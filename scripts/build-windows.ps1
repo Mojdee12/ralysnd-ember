@@ -191,18 +191,22 @@ try {
     if ($elevated) {
         $prevSha = 'c083c9d8906d7fe60982f83286f03be119067de9'
         $prevDir = Join-Path ([System.IO.Path]::GetTempPath()) "ember-prev-$BuildNumber"
+        $prevZip = Join-Path ([System.IO.Path]::GetTempPath()) "ember-prev-$BuildNumber.zip"
         try {
-            git -C $root cat-file -e "$prevSha^{commit}" 2>$null
-            if ($LASTEXITCODE -ne 0) {
-                git -C $root fetch --depth 100 origin
-                if ($LASTEXITCODE -ne 0) { throw 'SMOKE: cannot fetch the previous build commit for the upgrade smoke' }
-            }
-            git -C $root worktree prune
+            # The previous tree comes from the commit's archive,
+            # NOT from git: the CI checkout is shallow with a
+            # narrowed refspec, and a bare `git fetch` there
+            # exited 0 while never delivering the commit (run
+            # 46177628320: worktree add died with "invalid
+            # reference"). The archive is state-independent.
             Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
-            git -C $root worktree add --detach $prevDir $prevSha | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: cannot check out the previous build for the upgrade smoke' }
+            Remove-Item -Force $prevZip -ErrorAction SilentlyContinue
+            Invoke-WebRequest -Uri "https://codeload.github.com/Mojdee12/ralysnd-ember/zip/$prevSha" -OutFile $prevZip
+            Expand-Archive $prevZip -DestinationPath $prevDir -Force
+            $prevTree = Join-Path $prevDir "ralysnd-ember-$prevSha"
+            if (-not (Test-Path "$prevTree\core\cmd\ember-service")) { throw 'SMOKE: the previous build tree is incomplete after archive extraction' }
             $prevExe = Join-Path $prevDir 'ember-service-prev.exe'
-            Push-Location "$prevDir\core"
+            Push-Location "$prevTree\core"
             try {
                 go build -trimpath -tags ur_sdk -ldflags $ldflags -o $prevExe ./cmd/ember-service
                 if ($LASTEXITCODE -ne 0) { throw 'SMOKE: the previous service did not build for the upgrade smoke' }
@@ -246,8 +250,8 @@ try {
             Write-Host 'SMOKE: upgrade-over-2042 install + probe + delayprobe + service.log OK'
         } finally {
             & "$out\core\ember-service.exe" uninstall | Out-Null
-            git -C $root worktree remove --force $prevDir 2>$null | Out-Null
             Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
+            Remove-Item -Force $prevZip -ErrorAction SilentlyContinue
         }
     } else {
         # On CI the upgrade smoke IS the 2043 regression gate:
