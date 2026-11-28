@@ -162,13 +162,15 @@ foreach ($sc in @(
 #
 # 2043 addition — the UPGRADE smoke, the owner's exact 2042
 # failure scenario: the previous shipped service (2042, commit
-# c083c9d) is installed and probed first, then THIS build's
-# service is installed OVER it and probed again, including the
-# delayprobe — a hello whose first write is deliberately
-# delayed, which the 2042 pipe owner gate (impersonation at
-# Accept time) refused deterministically. The install records
-# the runner's SID as owner, so the gate is genuinely active
-# for these probes.
+# c083c9d) is placed registered + running first (via the SCM —
+# its own install verb cannot complete; that IS the bug), the
+# delayprobe must be REFUSED by it (negative control), then
+# THIS build's service is installed OVER it and probed again,
+# including the delayprobe — a hello whose first write is
+# deliberately delayed, which the 2042 pipe owner gate
+# (impersonation at Accept time) refused deterministically.
+# service.json records the runner's SID as owner, so the gate
+# is genuinely active for these probes.
 try {
     $svc = Start-Process "$out\core\ember-service.exe" -ArgumentList 'console' -PassThru -WindowStyle Hidden
     try {
@@ -211,29 +213,39 @@ try {
                 go build -trimpath -tags ur_sdk -ldflags $ldflags -o $prevExe ./cmd/ember-service
                 if ($LASTEXITCODE -ne 0) { throw 'SMOKE: the previous service did not build for the upgrade smoke' }
             } finally { Pop-Location }
-            # The fixture leg is RETRIED: the 2042 service's own
-            # install verifier carries the race being fixed, so
-            # a single attempt could false-red this build for
-            # the old bug's flakiness on the runner. The 2043
-            # legs below are NEVER retried — they are the gate.
-            $prevInstalled = $false
-            foreach ($attempt in 1..2) {
-                & $prevExe install
-                if ($LASTEXITCODE -eq 0) { $prevInstalled = $true; break }
-                Write-Host "SMOKE: previous (2042) install attempt $attempt failed; retrying the fixture"
-                Start-Sleep -Seconds 3
+            # The fixture pre-state is placed via the SCM, NOT
+            # via the 2042 install verb: that verb cannot
+            # complete — its own hello verify is the bug (run
+            # 46181065143 reproduced the owner's exact failure
+            # string on this runner, twice: "the service is
+            # RUNNING but its pipe did not answer a hello within
+            # 20s"). What the upgrade scenario needs is what the
+            # owner's machine had: a previous RalysndEmberService
+            # registered at the installed path, running, with a
+            # service.json recording roots + the owner's SID.
+            $pfDir = Join-Path $env:ProgramFiles 'Ralysnd Ember'
+            New-Item -ItemType Directory -Force $pfDir | Out-Null
+            $installedExe = Join-Path $pfDir 'ember-service.exe'
+            Copy-Item $prevExe $installedExe -Force
+            $pdDir = Join-Path $env:ProgramData 'Ralysnd Ember'
+            New-Item -ItemType Directory -Force $pdDir | Out-Null
+            $ownerSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            @{ appRoots = @("$prevTree"); ownerSid = $ownerSid } | ConvertTo-Json |
+                Set-Content (Join-Path $pdDir 'service.json') -Encoding utf8
+            & sc.exe create RalysndEmberService "binPath= `"$installedExe`"" 'start= auto' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: cannot register the previous (2042) service fixture' }
+            & sc.exe start RalysndEmberService | Out-Null
+            $prevRunning = $false
+            foreach ($attempt in 1..40) {
+                $q = & sc.exe query RalysndEmberService
+                if ($q -match 'RUNNING') { $prevRunning = $true; break }
+                Start-Sleep -Milliseconds 500
             }
-            if (-not $prevInstalled) { throw 'SMOKE: previous (2042) service install FAILED' }
-            $prevProbed = $false
-            foreach ($attempt in 1..5) {
-                & $prevExe probe
-                if ($LASTEXITCODE -eq 0) { $prevProbed = $true; break }
-                Start-Sleep -Seconds 2
-            }
-            if (-not $prevProbed) { throw 'SMOKE: previous (2042) service probe FAILED' }
-            Write-Host 'SMOKE: previous (2042) service installed + probed; upgrading over it'
+            if (-not $prevRunning) { throw 'SMOKE: the previous (2042) service did not reach RUNNING' }
+            Write-Host 'SMOKE: previous (2042) service registered + RUNNING; upgrading over it'
             # Negative control: the delayprobe MUST fail against
-            # the 2042 service still installed here. If it
+            # the 2042 service running here (its owner gate is
+            # active — service.json records the SID). If it
             # passes, the probe cannot discriminate the bug and
             # the whole gate is fiction.
             & "$out\core\ember-service.exe" delayprobe
@@ -250,6 +262,15 @@ try {
             Write-Host 'SMOKE: upgrade-over-2042 install + probe + delayprobe + service.log OK'
         } finally {
             & "$out\core\ember-service.exe" uninstall | Out-Null
+            # Belt-and-braces: if the uninstall above did not
+            # take (e.g. an earlier leg threw before the 2043
+            # install replaced the fixture), remove any leftover
+            # fixture registration so the runner is left clean.
+            $q = & sc.exe query RalysndEmberService 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                & sc.exe stop RalysndEmberService | Out-Null
+                & sc.exe delete RalysndEmberService | Out-Null
+            }
             Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
             Remove-Item -Force $prevZip -ErrorAction SilentlyContinue
         }
