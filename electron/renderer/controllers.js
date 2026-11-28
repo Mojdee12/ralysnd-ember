@@ -67,12 +67,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // claim — it is verified by proc.state only.
 const ENGINE_CFG = {
   v2ray:    { proc: 'xray',       folder: 'xray',      exe: 'xray.exe',             args: ['run', '-config', 'stdin:'], socksPort: 10808, verifySocks: true },
-  mozilla:  { proc: 'mozilla',    folder: 'core',      exe: 'firefox-vpn-core.exe', args: [],                          socksPort: 10810, verifySocks: false },
+  mozilla:  { proc: 'mozilla',    folder: 'core',      exe: 'firefox-vpn-core.exe', args: [],                          socksPort: 10810, verifySocks: false }, // args are built at start: ['-app','-data-dir',<mozillaDataDir>] (MozillaController.start)
   psiphon:  { proc: 'psiphon',    folder: 'psiphon',   exe: 'psiphon-core.exe',     args: [],                          socksPort: 10811, verifySocks: true },
   openvpn:  { proc: 'openvpn',    folder: 'openvpn',   exe: 'openvpn.exe',          args: [],                          socksPort: 0, verifySocks: false },
   singbox:  { proc: 'singbox',    folder: 'singbox',   exe: 'sing-box.exe',         argsFn: SingboxArgs,              socksPort: 20862, verifySocks: true },
   usque:    { proc: 'usque',      folder: 'usque',     exe: 'usque.exe',            args: [],                          socksPort: 10812, verifySocks: true }, // args built in WarpEngine.start (register + -c + socks)
-  aether:   { proc: 'aether',     folder: 'aether',    exe: 'aether.exe',           args: [],                          socksPort: 10813, verifySocks: true },
+  aether:   { proc: 'aether',     folder: 'aether',    exe: 'aether.exe',           args: [],                          socksPort: 20810, verifySocks: true }, // masque slot: the binary listens where AETHER_SOCKS says (aether_platform.dart masqueSocksPort) — WarpEngine.startAether passes the full env
   lantern:  { proc: 'lanternd',   folder: 'lantern',   exe: 'lanternd.exe',         args: [],                          socksPort: 0, verifySocks: false },
 };
 /* sing-box takes its config from a FILE (no stdin mode): the args
@@ -151,16 +151,30 @@ async function feedConfig(name, configText) {
   await svc('proc.close-stdin', { name });
 }
 
-/* Poll proc.state until the child reports running. A child that has
- * already exited (running:false with an exit code) fails fast. */
+/* Poll proc.state until the child reports running — AND STAYS
+ * running across a dwell (BUILD 2044, coordinator finding): the
+ * service creates the record Running:true at spawn, so the first
+ * running poll proves nothing about a child that dies within
+ * milliseconds (the bare-spawned Psiphon ConsoleClient did exactly
+ * that, and the connect then died later at waitTunUp with a
+ * misleading TUN error). 'Running' is earned only when two polls
+ * spanning >= PROC_RUNNING_DWELL_MS both report running; a child
+ * that exits inside the dwell fails HERE, with its exit code. */
+const PROC_RUNNING_DWELL_MS = 1500;
 async function waitProcRunning(name, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let last = null;
+  let firstRunningAt = 0;
   while (Date.now() < deadline) {
     last = await svc('proc.state', { name });
-    if (last && last.running) return last;
-    if (last && last.running === false && (last.exitCode !== undefined && last.exitCode !== null)) {
-      throw new Error('process exited during start (code ' + last.exitCode + ')');
+    if (last && last.running) {
+      if (!firstRunningAt) firstRunningAt = Date.now();
+      else if (Date.now() - firstRunningAt >= PROC_RUNNING_DWELL_MS) return last;
+    } else {
+      firstRunningAt = 0;
+      if (last && last.running === false && (last.exitCode !== undefined && last.exitCode !== null)) {
+        throw new Error('process exited during start (code ' + last.exitCode + ')');
+      }
     }
     await sleep(400);
   }
@@ -176,10 +190,19 @@ async function waitSocksAnswer(port, timeoutMs) {
   }
   const deadline = Date.now() + timeoutMs;
   let lastErr = 'no answer';
+  let firstOkAt = 0;
   while (Date.now() < deadline) {
     const r = await window.ember.tcpPing('127.0.0.1', port, 1500).catch(e => ({ ok: false, error: String(e.message || e) }));
-    if (r && r.ok) return r;
-    if (r && r.error) lastErr = r.error;
+    if (r && r.ok) {
+      // BUILD 2044 dwell (same shape as waitProcRunning): one
+      // answered ping can come from a child that is already dying;
+      // the port must still answer ~750 ms later.
+      if (!firstOkAt) firstOkAt = Date.now();
+      else if (Date.now() - firstOkAt >= 750) return r;
+    } else {
+      firstOkAt = 0;
+      if (r && r.error) lastErr = r.error;
+    }
     await sleep(400);
   }
   throw new Error('SOCKS port ' + port + ' did not answer within ' + Math.round(timeoutMs / 1000) + ' s (' + lastErr + ')');
@@ -211,13 +234,23 @@ async function waitTunUp(timeoutMs) {
 async function waitWgRunning(name, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let last = null;
+  let firstRunningAt = 0;
   while (Date.now() < deadline) {
     last = await svc('wg.state', { name });
-    if (last && (last.running === true || /^running$/i.test(String(last.state || '')))) return last;
-    if (last && /^(stopped|absent|failed|error)$/i.test(String(last.state || '')) && Date.now() > deadline - timeoutMs + 3000) {
-      // Give a fresh start a few seconds before treating a stopped
-      // reading as final; start_pending etc. keep polling.
-      throw new Error('WireGuard tunnel service state: ' + last.state);
+    if (last && (last.running === true || /^running$/i.test(String(last.state || '')))) {
+      // BUILD 2044 dwell: 'running' must persist across two polls
+      // spanning >= 1 s, like waitProcRunning — a tunnel service
+      // that flaps up and dies inside the first second has not
+      // earned the word.
+      if (!firstRunningAt) firstRunningAt = Date.now();
+      else if (Date.now() - firstRunningAt >= 1000) return last;
+    } else {
+      firstRunningAt = 0;
+      if (last && /^(stopped|absent|failed|error)$/i.test(String(last.state || '')) && Date.now() > deadline - timeoutMs + 3000) {
+        // Give a fresh start a few seconds before treating a stopped
+        // reading as final; start_pending etc. keep polling.
+        throw new Error('WireGuard tunnel service state: ' + last.state);
+      }
     }
     await sleep(500);
   }
@@ -242,6 +275,12 @@ class ProcEngine {
     const baseArgs = typeof this.cfg.argsFn === 'function' ? this.cfg.argsFn(opts || {}) : (this.cfg.args || []);
     const params = { name: this.cfg.proc, exe: exePath(this.cfg.folder, this.cfg.exe),
       args: [...baseArgs, ...(extraArgs || [])] };
+    // BUILD 2044: opts.env / opts.workDir pass through to the
+    // service's procSpec (manager.go Env, merged over the service
+    // environment by exec_launcher.go) — Aether's whole contract
+    // is env-carried; no other engine sets them.
+    if (opts && opts.env) params.env = opts.env;
+    if (opts && opts.workDir) params.workDir = opts.workDir;
     if (configText !== undefined && configText !== null) params.stdin = true;
     await svc('proc.start', params);
     if (params.stdin) await feedConfig(this.cfg.proc, configText);
@@ -282,6 +321,111 @@ class ProcEngine {
     this.running = false; engineState.set(this.engine, 'Idle');
   }
   async toggle(extraArgs, configText, opts) { return this.running ? this.stop() : this.start(extraArgs, configText, opts); }
+}
+
+/* ---------- Psiphon (BUILD 2044): the config the core requires ----------
+ * psiphon-core.exe is the official Psiphon ConsoleClient
+ * (psiphon-tunnel-core v2.0.43). It REQUIRES '-config <file>' plus
+ * a server list; spawned bare it exits immediately — which is what
+ * the shell did until 2044 (ENGINE_CFG.psiphon args:[] and no
+ * configText), so every Psiphon connect died at the TUN proof
+ * with a misleading error.
+ * The proven in-house shape (app/lib/psiphon/
+ * psiphon_platform_windows.dart _startAttempt): write
+ * psiphon.config (JSON from buildPsiphonConfig +
+ * PsiphonStrategy) and the embedded server-entries file into a
+ * data dir, then spawn
+ *   psiphon-core.exe -config <path> -serverList <path>
+ * with the data dir as working directory.
+ * buildPsiphonConfig below is the BASE attempt of
+ * buildPsiphonSessionConfig (psiphon_platform_windows.dart) with
+ * the MLM identity set from psiphon_bootstrap.dart (itself a
+ * verbatim port of PsiphonConstants.kt): same keys, same URL
+ * lists, same DNS trio, LocalSocksProxyPort = ENGINE_CFG.psiphon
+ * .socksPort (10811), LocalHttpProxyPort = 11811.
+ * NAMED DIVERGENCES from the Dart host (deliberate, minimal-but-
+ * real): no strategy ladder (A/E/D/C/P/X rungs — the base config
+ * carries EstablishTunnelTimeoutSeconds 120, the pre-rung budget);
+ * no Shiro bootstrap set; no preferred-country region phase;
+ * no clean-IP CIDRs; no server-quality gate or watchdog. */
+const PSIPHON_HTTP_PORT = 11811;
+const PSIPHON_MLM = {
+  clientVersion: '1',
+  propagationChannelId: 'FFFFFFFFFFFFFFFF',
+  sponsorId: '1111111111111111',
+  remoteServerListSignaturePublicKey: 'MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42KcotLFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7GstZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1OgeF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xalKxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM=',
+  serverEntrySignaturePublicKey: 'sHuUVTWaRyh5pZwy4UguSgkwmBe0EHtJJkoF5WrxmvA=',
+  exchangeObfuscationKey: 'DpXzloJk1Hw6aSzmKKky0xcahsEHubch81Mi6K0XMlU=',
+  remoteServerListUrls: [
+    { url: 'https://s3.amazonaws.com/psiphon/web/iohq-waa4-q4dt/server_list_compressed', onlyAfterAttempts: 0, skipVerify: false },
+    { url: 'https://www.gpallthingsnumberweather.com/web/iohq-waa4-q4dt/server_list_compressed', onlyAfterAttempts: 2, skipVerify: true },
+    { url: 'https://www.storagejsstrategiesfabulous.com/web/iohq-waa4-q4dt/server_list_compressed', onlyAfterAttempts: 2, skipVerify: true },
+    { url: 'https://www.diamondberlingamerplanet.com/web/iohq-waa4-q4dt/server_list_compressed', onlyAfterAttempts: 2, skipVerify: true },
+  ],
+  obfuscatedServerListRootUrls: [
+    { url: 'https://s3.amazonaws.com/psiphon/web/iohq-waa4-q4dt/osl', onlyAfterAttempts: 0, skipVerify: false },
+    { url: 'https://www.gpallthingsnumberweather.com/web/iohq-waa4-q4dt/osl', onlyAfterAttempts: 2, skipVerify: true },
+    { url: 'https://www.storagejsstrategiesfabulous.com/web/iohq-waa4-q4dt/osl', onlyAfterAttempts: 2, skipVerify: true },
+    { url: 'https://www.diamondberlingamerplanet.com/web/iohq-waa4-q4dt/osl', onlyAfterAttempts: 2, skipVerify: true },
+  ],
+  dnsPreferredAlternateServers: ['208.67.222.222:5353', '9.9.9.9:9953', '208.67.220.220:5353'],
+};
+function psiphonUrlList(entries) {
+  // The core's expected shape: {URL: base64(url), OnlyAfterAttempts, SkipVerify}.
+  return entries.map(e => ({ URL: btoa(e.url), OnlyAfterAttempts: e.onlyAfterAttempts, SkipVerify: e.skipVerify }));
+}
+function buildPsiphonConfig(dataRootPath, socksPort) {
+  const sep = dataRootPath.includes('\\') ? '\\' : '/';
+  return {
+    PropagationChannelId: PSIPHON_MLM.propagationChannelId,
+    SponsorId: PSIPHON_MLM.sponsorId,
+    EgressRegion: '',
+    EstablishTunnelTimeoutSeconds: 120,
+    DataDirectory: dataRootPath,
+    DataRootDirectory: dataRootPath,
+    ClientVersion: PSIPHON_MLM.clientVersion,
+    TunnelProtocol: '',
+    RemoteServerListURLs: psiphonUrlList(PSIPHON_MLM.remoteServerListUrls),
+    RemoteServerListDownloadFilename: dataRootPath + sep + 'psiphon_remote_server_list',
+    ObfuscatedServerListRootURLs: psiphonUrlList(PSIPHON_MLM.obfuscatedServerListRootUrls),
+    ObfuscatedServerListDownloadDirectory: dataRootPath + sep + 'psiphon_osl',
+    LocalSocksProxyPort: socksPort,
+    LocalHttpProxyPort: PSIPHON_HTTP_PORT,
+    RemoteServerListSignaturePublicKey: PSIPHON_MLM.remoteServerListSignaturePublicKey,
+    ServerEntrySignaturePublicKey: PSIPHON_MLM.serverEntrySignaturePublicKey,
+    ExchangeObfuscationKey: PSIPHON_MLM.exchangeObfuscationKey,
+    EmitBytesTransferred: true,
+    DeviceRegion: 'IR',
+    ConnectionWorkerPoolSize: 12,
+    EmitDiagnosticNotices: true,
+    EmitDiagnosticNetworkParameters: true,
+    EmitServerAlerts: true,
+    DNSResolverPreferredAlternateServers: PSIPHON_MLM.dnsPreferredAlternateServers,
+    DNSResolverPreferAlternateServerProbability: 1.0,
+    DNSResolverAttemptsPerPreferredServer: 2,
+  };
+}
+class PsiphonEngine extends ProcEngine {
+  constructor() { super('psiphon', ENGINE_CFG.psiphon); }
+  /* Stage the config + embedded server list through main
+   * (ember:stagePsiphon writes userData/psiphon/psiphon.config,
+   * copies the bundled server_entries.txt beside it and creates
+   * the psiphon_osl dir), then start with the ConsoleClient's
+   * required args. Any staging failure is the connect's error —
+   * the core is never spawned bare. */
+  async start(extraArgs, configText, opts) {
+    if (!window.ember || typeof window.ember.stagePsiphon !== 'function') {
+      throw new Error('stagePsiphon bridge unavailable — cannot write the Psiphon config.');
+    }
+    const dataDir = await userDataJoin('psiphon');
+    const cfg = buildPsiphonConfig(dataDir, this.cfg.socksPort);
+    const staged = await window.ember.stagePsiphon(JSON.stringify(cfg, null, 1));
+    if (!staged || !staged.ok) {
+      throw new Error('Psiphon config could not be staged: ' + ((staged && staged.error) || 'unknown error'));
+    }
+    return super.start(['-config', staged.configPath, '-serverList', staged.serverListPath],
+      null, { ...(opts || {}), workDir: staged.dataDir });
+  }
 }
 
 /* sing-box second core (repair 2042, SINGBOX): serves the profiles
@@ -385,6 +529,7 @@ class WarpEngine extends ProcEngine {
   async start(extraArgs, configText, opts) {
     const proxyMode = captureProxyMode(opts);
     this.cfg = this.pickCfg(); // connect-time core pick (H-6)
+    if (this.cfg.proc === 'aether') return this.startAether(proxyMode);
     if (this.cfg.proc !== 'usque') return super.start([], null, { proxyMode });
     const dir = await userDataJoin('usque');
     const sep = dir.includes('\\') ? '\\' : '/';
@@ -406,6 +551,87 @@ class WarpEngine extends ProcEngine {
     this.tunRaised = false;
     await svc('proc.start', { name: this.cfg.proc, exe: exePath('usque', 'usque.exe'),
       args: ['-c', cfgFile, 'socks', '-b', '127.0.0.1', '-p', String(this.cfg.socksPort)], workDir: dir });
+    try {
+      await waitProcRunning(this.cfg.proc, 8000);
+      if (!proxyMode) {
+        this.tunRaised = true;
+        await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
+          socksPort: this.cfg.socksPort, skip: [this.cfg.exe] });
+        await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
+      }
+      await waitSocksAnswer(this.cfg.socksPort, VERIFY_TIMEOUT_MS);
+    } catch (e) {
+      try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
+      this.tunRaised = false;
+      try { await svc('proc.stop', { name: this.cfg.proc }); } catch {}
+      this.running = false; engineState.set(this.engine, 'Failed');
+      throw e;
+    }
+    this.running = true; engineState.set(this.engine, 'Connected');
+  }
+  /* Aether fallback core (BUILD 2044) — the proven contract
+   * (app/lib/aether/aether_platform_windows.dart + aether_platform
+   * .dart, masque slot): identity dir 'aether-ralysnd' under the
+   * data dir, SOCKS 20810, and the whole configuration carried in
+   * env (AETHER_SOCKS / _PROTOCOL / _SCAN / _IP /
+   * _QUICK_RECONNECT / _CONFIG / _NOIZE / _MASQUE_HTTP2 + HOME /
+   * TMPDIR pinned to the identity dir). Registration is the
+   * binary's own ladder: --register masque with the ECH rungs
+   * udp -> doh -> tcp -> plain (each run gets the Dart host's
+   * per-run shape; 180 s total budget there — here each rung is
+   * polled to exit, first exit-0 wins, mirroring usque's register
+   * pattern above). The shell previously spawned aether.exe BARE
+   * with a wrong SOCKS port (10813) and no env: it could never
+   * work. The cfwarp slot (SOCKS 20870, dir 'cfwarp') belongs to
+   * the WARP page family and is NOT wired here — named divergence.
+   * Protocol/scan/ip are the Dart defaults (masque/turbo/v4);
+   * per-engine option pickers are not part of this build. */
+  async startAether(proxyMode) {
+    const dir = await userDataJoin('aether-ralysnd');
+    const sep = dir.includes('\\') ? '\\' : '/';
+    const exe = exePath('aether', 'aether.exe');
+    const env = {
+      RUST_BACKTRACE: '1',
+      RUST_LOG: 'info,aether::prober=trace',
+      AETHER_SOCKS: '127.0.0.1:' + ENGINE_CFG.aether.socksPort,
+      AETHER_PROTOCOL: 'masque',
+      AETHER_SCAN: 'turbo',
+      AETHER_IP: 'v4',
+      AETHER_QUICK_RECONNECT: '1',
+      AETHER_CONFIG: dir + sep + 'aether.toml',
+      AETHER_NOIZE: 'firewall',
+      AETHER_MASQUE_HTTP2: '0',
+      HOME: dir,
+      TMPDIR: dir,
+    };
+    if (!(await window.ember.store.get('aetherRegistered'))) {
+      engineState.set(this.engine, 'Registering');
+      const rungs = [['ech-udp', 'udp://1.1.1.1'], ['ech-doh', 'https://1.1.1.1/dns-query'],
+        ['ech-tcp', 'tcp://8.8.8.8'], ['plain', null]];
+      let registered = false;
+      for (const [, echDns] of rungs) {
+        const regArgs = ['--register', 'masque',
+          '--config', dir + sep + 'tunnel.toml',
+          '--wg-config', dir + sep + 'tunnel.toml',
+          '--masque-config', dir + sep + 'tunnel-masque.toml',
+          ...(echDns ? ['--ech', 'auto', '--ech-dns', echDns] : []),
+          '--log-level', 'info'];
+        await svc('proc.start', { name: 'aether-register', exe, args: regArgs, workDir: dir, env });
+        let code = null;
+        for (let i = 0; i < 240; i++) {
+          await sleep(500);
+          const s = await svc('proc.state', { name: 'aether-register' }).catch(() => null);
+          if (s && !s.running) { code = (s.exitCode === undefined ? null : s.exitCode); break; }
+        }
+        if (code === 0) { registered = true; break; }
+        try { await svc('proc.stop', { name: 'aether-register' }); } catch {}
+      }
+      if (!registered) { engineState.set(this.engine, 'Failed'); throw new Error('Aether identity registration did not complete on any ECH rung.'); }
+      await window.ember.store.set('aetherRegistered', true);
+    }
+    engineState.set(this.engine, 'Starting');
+    this.tunRaised = false;
+    await svc('proc.start', { name: this.cfg.proc, exe, args: [], workDir: dir, env });
     try {
       await waitProcRunning(this.cfg.proc, 8000);
       if (!proxyMode) {
@@ -756,8 +982,30 @@ class RegionHopController {
  * the donor egress, exactly the core's intended flow; any other
  * error surfaces as-is. When the core is not running the bridge
  * answers status:0 and callers show 'core not running'. */
+const MOZILLA_DASHBOARD_BASE = 'http://127.0.0.1:10820';
 class MozillaController extends ProcEngine {
   constructor() { super('mozilla', ENGINE_CFG.mozilla); }
+  /* The proven spawn shape (BUILD 2044; app/lib/core/
+   * core_process.dart): firefox-vpn-core.exe -app -data-dir
+   * <dataDir>, where <dataDir> is the SAME <exeDir>\user-data the
+   * 2040 app used — in this shell that is the packaged userData
+   * beside the exe (main.js sets it so when packaged; dev runs
+   * use Electron's userData), with config.json carrying
+   * dashboard.listen (default 127.0.0.1:10820 — main's
+   * ember:prepareMozillaData ensures it before every start).
+   * The shell previously spawned the core BARE (args: []): no
+   * -app, no data dir, no dashboard listen config. */
+  async start(extraArgs, configText, opts) {
+    if (!window.ember || typeof window.ember.prepareMozillaData !== 'function') {
+      throw new Error('prepareMozillaData bridge unavailable — cannot prepare the Mozilla core data dir.');
+    }
+    const prep = await window.ember.prepareMozillaData();
+    if (!prep || !prep.ok || !prep.dataDir) {
+      throw new Error('Mozilla core data dir could not be prepared: ' + ((prep && prep.error) || 'unknown error'));
+    }
+    this.cfg = { ...ENGINE_CFG.mozilla, args: ['-app', '-data-dir', prep.dataDir] };
+    return super.start([], null, opts);
+  }
   async api(method, path, body) {
     if (!window.ember || typeof window.ember.httpLocal !== 'function') {
       throw new Error('httpLocal bridge unavailable — cannot reach the Mozilla core dashboard.');
@@ -792,6 +1040,50 @@ class MozillaController extends ProcEngine {
   }
   async restartProxy() { return this.api('POST', '/api/proxy/restart', {}); }
   async setLocation(country) { return this.api('POST', '/api/location', { country }); }
+  /* Sign-in link (dashboard.go handleLoginLink; core_api.dart
+   * loginLink): POST /api/session/link is local-token only —
+   * main's net:httpLocal attaches X-Local-Token from the data
+   * dir's local-api.token — and answers {path: '/app/login/<code>',
+   * expires_in}; the app opens base + path in the browser, which
+   * is then signed in, once, within the link lifetime. */
+  async sessionLink() {
+    // The dashboard binds a moment after the process reports
+    // running — retry the not-running answer for up to ~12 s.
+    let lastErr = null;
+    for (let i = 0; i < 12; i++) {
+      try {
+        const r = await this.api('POST', '/api/session/link', {});
+        const p = r && r.path;
+        if (!p || typeof p !== 'string') throw new Error('The core did not return a sign-in link.');
+        return MOZILLA_DASHBOARD_BASE + (p.startsWith('/') ? p : '/' + p);
+      } catch (e) {
+        lastErr = e;
+        if (!/not running|unreachable/i.test(String(e.message || e))) throw e;
+        await sleep(1000);
+      }
+    }
+    throw lastErr || new Error('The core did not answer.');
+  }
+  /* Start ONLY the core process (for the dashboard / sign-in),
+   * without the connect flow's TUN + SOCKS proofs: sign-in must
+   * stay reachable while the tunnel path is broken. Idempotent —
+   * a core the service already holds is left alone. The full
+   * connect (start()) remains the only path that earns
+   * 'Connected'. */
+  async ensureCoreRunning() {
+    const st = await svc('proc.state', { name: ENGINE_CFG.mozilla.proc }).catch(() => null);
+    if (st && st.running) return;
+    if (!window.ember || typeof window.ember.prepareMozillaData !== 'function') {
+      throw new Error('prepareMozillaData bridge unavailable — cannot prepare the Mozilla core data dir.');
+    }
+    const prep = await window.ember.prepareMozillaData();
+    if (!prep || !prep.ok || !prep.dataDir) {
+      throw new Error('Mozilla core data dir could not be prepared: ' + ((prep && prep.error) || 'unknown error'));
+    }
+    this.cfg = { ...ENGINE_CFG.mozilla, args: ['-app', '-data-dir', prep.dataDir] };
+    await svc('proc.start', { name: this.cfg.proc, exe: exePath(this.cfg.folder, this.cfg.exe), args: this.cfg.args });
+    await waitProcRunning(this.cfg.proc, 15000);
+  }
 }
 
 /* URnetwork REAL SDK engine (UI-S-B2 task 10) — the service's
@@ -895,7 +1187,7 @@ engineState.on(() => trafficPoller.sync());
 const controllers = {
   v2ray: new ProcEngine('v2ray', ENGINE_CFG.v2ray),
   mozilla: new MozillaController(),
-  psiphon: new ProcEngine('psiphon', ENGINE_CFG.psiphon),
+  psiphon: new PsiphonEngine(),
   openvpn: new OpenVpnEngine(),
   // No fixed name (FIX-ADV W5): the profile engine must name
   // each tunnel after the SELECTED PROFILE (sanitised by
@@ -1008,7 +1300,7 @@ function wireServiceEvents() {
     }
   });
 }
-window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, parseStage, isConnectedWord, sanitizeWgName, reconcile, captureProxyMode, exePath, dirPath, warpConfigFromProfile, feedConfig, waitProcRunning, waitSocksAnswer, waitWgRunning, waitTunUp,
+window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, parseStage, isConnectedWord, sanitizeWgName, reconcile, captureProxyMode, exePath, dirPath, warpConfigFromProfile, feedConfig, waitProcRunning, waitSocksAnswer, waitWgRunning, waitTunUp, buildPsiphonConfig, PSIPHON_MLM,
   /* 2042 Phase 3 foundations (app.js wiring lands later):
    * logs — LogsController over the real service event stream;
    * byedpi — DPI Lab ciadpi controller (ZAPRET_STRATEGIES lists

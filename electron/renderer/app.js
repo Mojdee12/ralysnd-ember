@@ -325,7 +325,17 @@ function extractRail(html) {
  * itself lives in the rail's .brand). One constant, used by both
  * renderers; render() calls wireWindowControls() on every render,
  * so the controls bind on these pages exactly as on templated ones. */
-const TITLEBAR_HTML = `<div class="titlebar"><div class="tr"><div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div><div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></div><div class="avatar">R</div></div><div class="winbtns"><button class="winbtn" id="win-min" aria-label="Minimize"><svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M1 5.5h9"/></svg></button><button class="winbtn" id="win-max" aria-label="Maximize or restore"><svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.5" y="1.5" width="8" height="8" rx="1"/></svg></button><button class="winbtn close" id="win-close" aria-label="Close"><svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8"/></svg></button></div></div>`;
+const TITLEBAR_HTML = `<div class="titlebar"><div class="tr"><div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div><div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></div><div class="avatar">R</div></div></div>`;
+/* BUILD 2044 (F3): the #win-min/#win-max/#win-close buttons are
+ * NOT part of this markup any more. They live in the unscaled
+ * #win-controls overlay in index.html (outside the fitStage-
+ * scaled .stage): -webkit-app-region hit regions inside a
+ * transform-scaled subtree are computed in unscaled coordinates,
+ * which is the prime suspect for the owner's dead window
+ * controls at 1280x720 effective (scale 0.8) — the 2042 proofs
+ * ran at scale 1.0, where the two coordinate systems coincide.
+ * render() also strips any .winbtns the templates still carry,
+ * so the overlay holds the only #win-* elements in the DOM. */
 
 function accountHTML() {
   const rail = extractRail(templates.settings).replace('navrow on', 'navrow');
@@ -352,6 +362,10 @@ function render() {
   else if (currentScreen === 'logs') html = logsHTML();
   else html = templates[currentScreen] || templates.home;
   document.getElementById('app').innerHTML = html;
+  // BUILD 2044 (F3): the templates still carry in-stage .winbtns;
+  // remove them — the unscaled overlay in index.html owns the
+  // window controls (see TITLEBAR_HTML's note).
+  document.querySelectorAll('#app .winbtns').forEach(el => el.remove());
   if (window.__shootConnected) {
     engineState.set('v2ray', currentScreen === 'home-connected' ? 'Connected' : 'Idle');
   }
@@ -630,6 +644,16 @@ function paintEnginePage() {
 async function paintMozillaAccount() {
   const card = cardByHead(document, /account/i);
   if (!card) return;
+  // BUILD 2044 (F2): the card always offers the real sign-in
+  // action — including when the core is down (starting the core
+  // is part of the action). Rebuilt here because the account
+  // state above is painted asynchronously, after wireControls
+  // ran; wireChipbtns is re-run so the new buttons are live.
+  const fr = card.querySelector('.footrow');
+  if (fr) {
+    fr.innerHTML = '<span class="chipbtn o">Sign in</span><span class="chipbtn">Prepare now</span>';
+    wireChipbtns();
+  }
   try {
     const st = await CTRLS.mozilla.guardianStatus();
     const acct = st && st.active_account && (st.active_account.email || st.active_account.name);
@@ -649,7 +673,8 @@ async function paintMozillaAccount() {
     if (gVal && exp) gVal.innerHTML = (fresh ? 'Fresh' : 'Expired') + ' <span class="chev">›</span>';
   } catch (e) {
     setCard(card, 'Unknown', 'Account state unknown',
-      'The Mozilla core did not answer: ' + (e.message || e));
+      'The Mozilla core did not answer: ' + (e.message || e) +
+      ' Sign in starts the core and opens its panel in your browser.');
     setHeroSub('account state unknown — the core did not answer.');
   }
 }
@@ -995,8 +1020,12 @@ function wireChipbtns() {
       go(() => toggleConnect('urnetwork'));
     } else if (currentScreen === 'mozilla' && /prepare/i.test(label)) {
       go(async () => { await mozillaPrepare(); render(); });
+    } else if (currentScreen === 'mozilla' && /sign in/i.test(label)) {
+      go(mozillaSignIn);
+    } else if (currentScreen === 'mozilla' && /sign out/i.test(label)) {
+      disableWithReason(btn, 'Sign-out is not wired in this build — Sign in opens the core panel, which covers account management.');
     } else if (currentScreen === 'mozilla') {
-      disableWithReason(btn, 'Mozilla sign-in is not available in the Windows shell yet — the core ships without an account UI here.');
+      disableWithReason(btn, 'This Mozilla control is not wired in this build — Sign in opens the core panel, which covers account management.');
     } else if (currentScreen === 'lantern') {
       disableWithReason(btn, 'Private servers are not in the service Lantern API allow-list yet.');
     } else if (currentScreen === 'psiphon') {
@@ -1047,7 +1076,10 @@ function wireKrows() {
         } catch (e) { val.textContent = 'Retry ›'; showSvcError(e); }
       });
     }
-    else if (currentScreen === 'mozilla') disableWithReason(val, 'Mozilla account controls are not available in the Windows shell yet.');
+    else if (currentScreen === 'mozilla' && /sign-in/i.test(nm)) {
+      go(mozillaSignIn);
+    }
+    else if (currentScreen === 'mozilla') disableWithReason(val, 'Not wired in this build — Sign in opens the core panel, which covers account management.');
     else if (currentScreen === 'warp' && /mode/i.test(nm)) disableWithReason(val, 'Only plain WARP exists on Windows; the other modes live in Android Settings.');
     else if (currentScreen === 'psiphon') disableWithReason(val, 'Psiphon picks its region and egress itself; nothing to configure here.');
     else if (currentScreen === 'openvpn' && /auth/i.test(nm)) disableWithReason(val, 'OpenVPN credential entry is not part of this build; auth requests surface in the engine state.');
@@ -1193,7 +1225,7 @@ const ENGINE_SECTION_ROWS = {
     { t: 'Core', d: 'Bundled Mozilla core (firefox-vpn-core)', type: 'val', val: 'Bundled ›', act: 'dis', reason: 'Bundled core — nothing to configure.' },
     { t: 'Guardian pass', d: 'Guardian pass status from the running core (dashboard API)', type: 'val', val: 'Check ›', act: 'guardianStatus' },
     { t: 'Prepare / pass refresh', d: 'Fetch a fresh Guardian pass before it expires (core dashboard API)', type: 'val', val: 'Prepare ›', act: 'mozillaPrepare' },
-    { t: 'Sign-in & account', d: 'Mozilla account for this engine', type: 'val', val: '›', act: 'dis', reason: 'Mozilla sign-in is not available in the Windows shell yet — the core ships without an account UI here.' },
+    { t: 'Sign-in & account', d: 'Starts the core if needed and opens its sign-in panel in your browser', type: 'val', val: 'Sign in ›', act: 'mozillaSignIn' },
   ],
   lantern: [
     { t: 'Smart routing', d: 'Route only some traffic via the private server', type: 'tgl' },
@@ -1282,6 +1314,20 @@ async function refreshGuardianRow(val, row) {
     return null;
   }
 }
+/* Mozilla sign-in (BUILD 2044, F2): the core's own dashboard
+ * serves the account sign-in. The action starts the core process
+ * if it is not running (dashboard only — no TUN proof, so a
+ * broken bridge cannot block sign-in), asks the dashboard for a
+ * one-time sign-in link (POST /api/session/link, local-token
+ * only — main's bridge attaches the token) and opens it in the
+ * browser. Labelled honestly: the panel is the core's, in the
+ * browser, and the link works once within 15 minutes. */
+async function mozillaSignIn() {
+  await CTRLS.mozilla.ensureCoreRunning();
+  const url = await CTRLS.mozilla.sessionLink();
+  await window.ember.openExternal(url);
+  showSvcNote('Mozilla sign-in opened in your browser — the core panel link works once and expires in 15 minutes.');
+}
 async function mozillaPrepare() {
   // Donor egress for the bootstrap prepare: the live V2Ray SOCKS
   // when V2Ray is connected (the core's intended flow).
@@ -1311,6 +1357,7 @@ function wireEngineSection() {
       await mozillaPrepare();
       await refreshGuardianRow(val, row);
     });
+    else if (act === 'mozillaSignIn') go(mozillaSignIn);
     else if (act === 'corePick') {
       const paint = () => { val.textContent = (settingGet('emberwarpEngine') || 'usque') + ' ›'; };
       paint();
@@ -2710,14 +2757,18 @@ const blockedWatcher = {
  * After a connect failure's sticky error, offer the alternatives
  * panel: every button performs a REAL action, dismiss is always
  * available. No dead buttons. */
-function showEmergencyAlternatives(engine) {
+function showEmergencyAlternatives(engine, err) {
+  // BUILD 2044 (F4): never stack a second alternatives dialog —
+  // one failure, one dialog.
+  if (document.querySelector('.ember-dialog-wrap')) return;
   const wrap = document.createElement('div');
   wrap.className = 'ember-dialog-wrap';
   const panel = document.createElement('div');
   panel.className = 'ember-dialog';
   const msg = document.createElement('div');
   msg.className = 'ember-dialog-msg';
-  msg.textContent = (ENGINE_LABEL[engine] || 'Engine') + ' did not connect. Try one of these instead:';
+  msg.textContent = (ENGINE_LABEL[engine] || 'Engine') + ' did not connect' +
+    (err ? ': ' + (err.message || String(err)) : '') + ' Try one of these instead:';
   panel.appendChild(msg);
   const close = () => wrap.remove();
   const addBtn = (label, fn) => {
@@ -2870,11 +2921,19 @@ async function toggleConnect(engine) {
       await c.toggle(selectedProfileFor('openvpn'));
     } else await c.toggle(undefined, undefined, { proxyMode }); // mozilla / psiphon / emberwarp / masque (ProcEngine family)
   } catch (e) {
-    showSvcError(e); engineState.set(engine, 'Failed');
+    engineState.set(engine, 'Failed');
     // Emergency-connect walk (task 7): only on a CONNECT failure
     // (nothing live for this engine), never after a disconnect.
+    // BUILD 2044 (F4): when the walk opens, IT is the failure's
+    // one visible notice — the sticky bar must not ALSO present
+    // the same error underneath it (baseline probe: one Psiphon
+    // failure produced bar + dialog = 2 notices). Failures the
+    // walk does not cover (a disconnect that failed) keep the
+    // sticky bar as their notice.
     if (!isConnectedWord(engineState.get(engine)) && !(CTRLS[engine] && CTRLS[engine].running)) {
-      showEmergencyAlternatives(engine);
+      showEmergencyAlternatives(engine, e);
+    } else {
+      showSvcError(e);
     }
   }
   refreshRailStates(); refreshConnectBar();
@@ -2948,7 +3007,15 @@ async function refreshServiceBar(snap) {
   }
 }
 function showSvcError(e) {
-  svcStickyError = 'Ember service: ' + (e && e.message ? e.message : String(e));
+  const text = 'Ember service: ' + (e && e.message ? e.message : String(e));
+  // BUILD 2044 (F4 dedupe): the SAME error text is one notice,
+  // however many paths re-report it (connect catch, per-poll
+  // re-reporting, service events) — re-presenting it changes
+  // nothing visible and reads as spam. A different text, or the
+  // same text after the state changed (bar was cleared), shows
+  // normally.
+  if (svcStickyError === text) return;
+  svcStickyError = text;
   const bar = document.getElementById('svcbar');
   const word = document.getElementById('svcword');
   if (word) word.textContent = svcStickyError;

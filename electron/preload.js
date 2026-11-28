@@ -47,4 +47,8 @@ contextBridge.exposeInMainWorld('ember', {
    * engine config under userData/engine-configs/ and resolves to its
    * absolute path (sing-box takes its config from a file). */
   writeEngineConfig: (name, text) => ipcRenderer.invoke('ember:writeEngineConfig', { name, text }),
+  /* BUILD 2044: Mozilla data-dir preparation (ember:prepareMozillaData)
+   * and Psiphon config/server-list staging (ember:stagePsiphon). */
+  prepareMozillaData: () => ipcRenderer.invoke('ember:prepareMozillaData'),
+  stagePsiphon: (configText) => ipcRenderer.invoke('ember:stagePsiphon', { configText }),
 });

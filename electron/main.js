@@ -323,12 +323,37 @@ function trayIcon() {
   }
   return nativeImage.createEmpty();
 }
+/* BUILD 2044 (F0): keep the window inside the work area of the
+ * display it is actually on. createWindow previously clamped only
+ * against the PRIMARY display at creation time — a window opened
+ * or moved on a smaller/scaled secondary display (the owner's
+ * scaled 1080p class) could exceed that display. The clamp now
+ * targets the display nearest the cursor at creation and is
+ * re-applied whenever display metrics change (scaling flips,
+ * monitor (un)plug) for the display the window currently sits on. */
+function clampWindowToItsDisplay() {
+  if (!win || win.isDestroyed() || win.isMaximized()) return;
+  try {
+    const b = win.getBounds();
+    const wa = screen.getDisplayMatching(b).workArea;
+    const width = Math.min(b.width, wa.width);
+    const height = Math.min(b.height, wa.height);
+    const x = Math.max(wa.x, Math.min(b.x, wa.x + wa.width - width));
+    const y = Math.max(wa.y, Math.min(b.y, wa.y + wa.height - height));
+    if (width !== b.width || height !== b.height || x !== b.x || y !== b.y) {
+      win.setBounds({ x, y, width, height });
+    }
+  } catch { /* headless — no display to clamp against */ }
+}
 function createWindow() {
-  /* Clamp to the primary display's work area (audit B-4): never create a
-   * window larger than the usable screen, and never let the minimum size
-   * exceed it either. Centred in the work area. The renderer's fitStage
-   * scales to the window, so a clamped window fits the screen. */
-  const wa = screen.getPrimaryDisplay().workAreaSize;
+  /* Clamp to the work area of the display the window opens on
+   * (audit B-4 + BUILD 2044 F0): never create a window larger
+   * than the usable screen, and never let the minimum size
+   * exceed it either. Centred in the work area. The renderer's
+   * fitStage scales to the window, so a clamped window fits. */
+  let wa;
+  try { wa = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize; }
+  catch { wa = screen.getPrimaryDisplay().workAreaSize; }
   const width = Math.min(1440, wa.width);
   const height = Math.min(900, wa.height);
   win = new BrowserWindow({
@@ -475,6 +500,29 @@ ipcMain.handle('net:fetchText', async (_e, opts) => {
  * (json null when the body is not JSON); a refused connection is
  * {status:0, error} so the UI can say "core not running". */
 const MOZILLA_API_BASE = 'http://127.0.0.1:10820';
+/* Mozilla core data dir (BUILD 2044, F2): the core is spawned
+ * with -data-dir <this dir> (controllers.js MozillaController).
+ * DATA-DIR DECISION: the dir is the shell's own userData. When
+ * packaged, main.js sets userData to <appRoot>\user-data and
+ * appRoot() is the folder containing the app exe — i.e. exactly
+ * the <exeDir>\user-data the 2040 Flutter app used
+ * (core_api.dart dataDirFor), so an owner upgrading from 2040
+ * keeps the same Mozilla account location. Dev runs use
+ * Electron's default userData; the core follows the shell either
+ * way — one location, never two. */
+function mozillaDataDir() { return app.getPath('userData'); }
+/* The dashboard's local token (dashboard.go guard): API calls
+ * authenticate with X-Local-Token, read from <dataDir>/
+ * local-api.token — in -app mode tokenOnly is on, so without it
+ * every call 401s. Read fresh per call (the file appears when
+ * the core first runs); the value is NEVER logged or returned
+ * to the renderer. */
+function mozillaLocalToken() {
+  try {
+    const t = fs.readFileSync(path.join(mozillaDataDir(), 'local-api.token'), 'utf8').trim();
+    return t || null;
+  } catch { return null; }
+}
 ipcMain.handle('net:httpLocal', async (_e, opts) => {
   const method = String((opts && opts.method) || 'GET').toUpperCase();
   const p = String((opts && opts.path) || '');
@@ -498,9 +546,13 @@ ipcMain.handle('net:httpLocal', async (_e, opts) => {
   try {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 30000);
+    const headers = {};
+    if (opts && opts.body !== undefined) headers['content-type'] = 'application/json';
+    const token = mozillaLocalToken();
+    if (token) headers['x-local-token'] = token;
     const res = await fetch(MOZILLA_API_BASE + p, {
       method, signal: ctl.signal, redirect: 'manual',
-      headers: opts && opts.body !== undefined ? { 'content-type': 'application/json' } : {},
+      headers,
       body: opts && opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     });
     clearTimeout(timer);
@@ -746,7 +798,72 @@ ipcMain.handle('ember:writeEngineConfig', (_e, opts) => {
   fs.renameSync(tmp, file);
   return file;
 });
-ipcMain.handle('shell:open', (_e, url) => { if (/^https:\/\//.test(url)) return shell.openExternal(url); });
+/* Mozilla data-dir preparation (BUILD 2044, F2): before the core
+ * is spawned with -app -data-dir, ensure <dataDir>/config.json
+ * carries dashboard.listen (CoreLocator.setDashboardListen's
+ * shape; the default 127.0.0.1:10820 is written ONLY when no
+ * listen is configured — a moved listen is never overridden).
+ * Atomic write (tmp + rename), other config fields preserved. */
+ipcMain.handle('ember:prepareMozillaData', () => {
+  try {
+    const dir = mozillaDataDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'config.json');
+    let cfg = {};
+    try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { cfg = {}; }
+    if (!cfg.dashboard || typeof cfg.dashboard !== 'object') cfg.dashboard = {};
+    if (!cfg.dashboard.listen) {
+      cfg.dashboard.listen = '127.0.0.1:10820';
+      const tmp = file + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2));
+      fs.renameSync(tmp, file);
+    }
+    return { ok: true, dataDir: dir };
+  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+});
+/* Psiphon staging (BUILD 2044): the ConsoleClient needs its
+ * config and the embedded server list as FILES in its data dir
+ * (userData/psiphon — the Dart host's shape). The renderer builds
+ * the config JSON (controllers.js buildPsiphonConfig); main
+ * writes it to psiphon.config, copies the bundled
+ * server_entries.txt (electron/assets/psiphon-server-entries.txt,
+ * shipped via package.json "assets/**") to server_entries.txt,
+ * and creates the psiphon_osl download dir. A missing bundled
+ * list is an honest error — the core is never spawned bare. */
+ipcMain.handle('ember:stagePsiphon', (_e, opts) => {
+  const text = opts && opts.configText;
+  if (typeof text !== 'string' || !text) return { ok: false, error: 'ember:stagePsiphon needs the config text.' };
+  if (text.length > 1024 * 1024) return { ok: false, error: 'ember:stagePsiphon config text exceeds the 1 MiB cap.' };
+  try {
+    const dir = path.join(app.getPath('userData'), 'psiphon');
+    fs.mkdirSync(path.join(dir, 'psiphon_osl'), { recursive: true });
+    const candidates = [
+      path.join(__dirname, 'assets', 'psiphon-server-entries.txt'),
+      process.resourcesPath ? path.join(process.resourcesPath, 'app', 'assets', 'psiphon-server-entries.txt') : null,
+    ].filter(Boolean);
+    let entries = null;
+    for (const c of candidates) { try { entries = fs.readFileSync(c); break; } catch { /* next */ } }
+    if (!entries || !entries.length) return { ok: false, error: 'The bundled Psiphon server list is missing from this build.' };
+    const listPath = path.join(dir, 'server_entries.txt');
+    let needCopy = true;
+    try { needCopy = fs.statSync(listPath).size !== entries.length; } catch { /* absent */ }
+    if (needCopy) fs.writeFileSync(listPath, entries);
+    const configPath = path.join(dir, 'psiphon.config');
+    const tmp = configPath + '.tmp';
+    fs.writeFileSync(tmp, text); fs.renameSync(tmp, configPath);
+    return { ok: true, dataDir: dir, configPath, serverListPath: listPath };
+  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+});
+ipcMain.handle('shell:open', (_e, url) => {
+  if (/^https:\/\//.test(url)) return shell.openExternal(url);
+  /* BUILD 2044 (F2): the Mozilla sign-in link is the ONE http URL
+   * the shell may open — the core dashboard's own loopback base,
+   * exact origin, /app/login/<code> path shape only (dashboard.go
+   * handleLoginLink). Everything else http is refused. */
+  if (typeof url === 'string' && /^http:\/\/127\.0\.0\.1:10820\/app\/login\/[A-Za-z0-9_-]+$/.test(url)) {
+    return shell.openExternal(url);
+  }
+});
 ipcMain.handle('app:meta', () => ({ version: app.getVersion(), shoot: SHOOT, platform: process.platform,
   appRoot: appRoot(), userData: app.getPath('userData'),
   engineDirs: Object.fromEntries(ENGINE_FOLDERS.map(f => [f, engineDir(f)])) }));
@@ -759,6 +876,7 @@ else {
   app.on('before-quit', () => { quitting = true; try { globalShortcut.unregisterAll(); } catch {} });
   app.whenReady().then(() => {
     loadState(); applySettingsSideEffects(); service.connect();
+    try { screen.on('display-metrics-changed', clampWindowToItsDisplay); } catch {}
     service.onEvent(ev => { if (win && !win.isDestroyed()) win.webContents.send('svc:event', ev); });
     createWindow();
     try {

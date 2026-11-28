@@ -87,6 +87,28 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     transition:opacity .15s ease;}
 .winbtn:hover{background:rgba(255,255,255,.08);color:var(--text);}
 .winbtn.close:hover{background:var(--orange);color:#17110B;}
+/* BUILD 2044 (F3): unscaled window-controls overlay + drag strip.
+   Both are position:fixed siblings of #app — never inside the
+   transform-scaled .stage — so their app-region geometry is in
+   plain viewport coordinates at every fitStage scale. The strip
+   spans the top except the right-hand zone that carries the
+   stage titlebar's utility icons, the Home emergency action and
+   the controls themselves. The Center Stage look is unchanged:
+   same 44x36 buttons, same glyphs, same top-right placement the
+   scaled titlebar gave them at scale 1.0. */
+#win-dragstrip{position:fixed;left:0;top:0;right:470px;height:56px;z-index:290;
+    -webkit-app-region:drag;}
+#win-controls{position:fixed;top:0;right:0;z-index:300;display:flex;gap:2px;
+    align-items:center;padding:10px;-webkit-app-region:no-drag;}
+/* The titlebar's utility icons + avatar live in the overlay too
+   (#win-utils, index.html): in-stage they sat at the stage's
+   right edge, which at scale 0.8 lands exactly under the
+   unscaled controls. The in-stage copies are hidden; the overlay
+   copy is the single one, placed where the scale-1.0 layout put
+   it (ending 161px from the right = just left of the controls). */
+.titlebar .tr{display:none;}
+#win-utils{position:fixed;top:0;right:161px;z-index:300;display:flex;gap:9px;
+    align-items:center;padding:8px 0;-webkit-app-region:no-drag;}
 
 /* ================= LEFT RAIL — tabs + engines ================= */
 .rail{position:absolute;left:0;top:0;width:264px;height:900px;z-index:10;
@@ -370,9 +392,18 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .content.setpage::-webkit-scrollbar{width:10px;}
 .content.setpage::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;}
 .content.setpage::-webkit-scrollbar-track{background:transparent;}
-.setgrid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:18px;align-items:start;}
+/* BUILD 2044 (F5): cards flow in two CSS columns instead of a
+   grid. The grid paired cards into rows as tall as their tallest
+   member — beside the tall General card, the short Connection
+   card left most of its row empty (the owner's "half the page
+   empty" at 1280x720, measured by probe2044: the first viewport
+   carried a ~500-stage-px dead zone under the short column).
+   Columns pack each card directly under the previous one;
+   break-inside keeps a card whole. Same cards, same order
+   (column fill is top-to-bottom, left column first). */
+.setgrid{columns:2;column-gap:18px;margin-top:18px;}
 .setcard{background:var(--panel);border:1px solid var(--line);border-radius:24px;
-    padding:12px 20px 6px;}
+    padding:12px 20px 6px;break-inside:avoid;margin-bottom:18px;}
 .setcard .hd{margin-bottom:4px;}
 /* the per-engine section container: app.js/wiring swaps its rows
    per selected engine — marked with an ember-tinted rim */
