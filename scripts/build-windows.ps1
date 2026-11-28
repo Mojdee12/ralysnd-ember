@@ -232,26 +232,34 @@ try {
             $ownerSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
             @{ appRoots = @("$prevTree"); ownerSid = $ownerSid } | ConvertTo-Json |
                 Set-Content (Join-Path $pdDir 'service.json') -Encoding utf8
-            # Idempotent placement (any leftover registration
-            # is removed first) and NO swallowed diagnostics:
-            # sc's own output is printed before any throw — a
-            # smoke that hides its errors is how 2042 shipped
-            # blind.
-            & sc.exe query RalysndEmberService 2>$null | Out-Null
-            if ($LASTEXITCODE -eq 0) {
-                & sc.exe stop RalysndEmberService | Out-Null
-                & sc.exe delete RalysndEmberService | Out-Null
-                Start-Sleep -Seconds 2
+            # Idempotent placement via the SCM cmdlets, NOT
+            # sc.exe: sc's hand-rolled command-line parser
+            # mangles the escaped quotes PowerShell puts around
+            # a binPath with spaces (run 46185085444: "ERROR:
+            # Invalid start= field"), while New-Service talks
+            # to the SCM API directly — the same reason the
+            # product registers through Go's mgr package and
+            # never through sc create.
+            try {
+                if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
+                    Stop-Service RalysndEmberService -ErrorAction SilentlyContinue
+                    Remove-Service RalysndEmberService -ErrorAction SilentlyContinue
+                    Start-Sleep -Seconds 2
+                }
+                $fixtureSvc = New-Service -Name RalysndEmberService -BinaryPathName "`"$installedExe`"" `
+                    -DisplayName 'Ralysnd Ember Service' -StartupType Automatic -ErrorAction Stop
+                Write-Host "SMOKE: fixture service registered: $($fixtureSvc.Name) ($($fixtureSvc.Status))"
+                Start-Service RalysndEmberService -ErrorAction Stop
+            } catch {
+                # Re-throw with the SMOKE: prefix — the smoke's
+                # own catch only treats SMOKE: failures as build
+                # failures; an unprefixed cmdlet error would be
+                # downgraded to a warning and ship blind.
+                throw "SMOKE: fixture placement failed: $($_.Exception.Message)"
             }
-            $scOut = & sc.exe create RalysndEmberService "binPath= `"$installedExe`"" 'start= auto' 2>&1 | Out-String
-            Write-Host "SMOKE: sc create said: $scOut"
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: cannot register the previous (2042) service fixture' }
-            $scOut = & sc.exe start RalysndEmberService 2>&1 | Out-String
-            Write-Host "SMOKE: sc start said: $scOut"
             $prevRunning = $false
             foreach ($attempt in 1..40) {
-                $q = & sc.exe query RalysndEmberService
-                if ($q -match 'RUNNING') { $prevRunning = $true; break }
+                if ((Get-Service RalysndEmberService).Status -eq 'Running') { $prevRunning = $true; break }
                 Start-Sleep -Milliseconds 500
             }
             if (-not $prevRunning) { throw 'SMOKE: the previous (2042) service did not reach RUNNING' }
@@ -279,10 +287,9 @@ try {
             # take (e.g. an earlier leg threw before the 2043
             # install replaced the fixture), remove any leftover
             # fixture registration so the runner is left clean.
-            $q = & sc.exe query RalysndEmberService 2>$null
-            if ($LASTEXITCODE -eq 0) {
-                & sc.exe stop RalysndEmberService | Out-Null
-                & sc.exe delete RalysndEmberService | Out-Null
+            if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
+                Stop-Service RalysndEmberService -ErrorAction SilentlyContinue
+                Remove-Service RalysndEmberService -ErrorAction SilentlyContinue
             }
             Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
             Remove-Item -Force $prevZip -ErrorAction SilentlyContinue
