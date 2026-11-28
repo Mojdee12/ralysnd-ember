@@ -204,18 +204,22 @@ func TestPinBuildSmoke2043(t *testing.T) {
 	if !strings.Contains(src, "delayprobe") {
 		t.Fatal("build-windows.ps1 smoke must run the delayprobe (2043 regression proof)")
 	}
-	if !strings.Contains(src, "c083c9d") {
-		t.Fatal("build-windows.ps1 smoke must install the previous shipped service (c083c9d) before upgrading over it")
+	if !strings.Contains(src, "ec41d23") {
+		t.Fatal("build-windows.ps1 smoke must install the previous shipped service (ec41d23, build 2043 — the owner's installed build) before upgrading over it")
 	}
-	if !strings.Contains(src, "BuildNumber = 2043") {
-		t.Fatal("build-windows.ps1 must stamp build 2043")
+	if !strings.Contains(src, "BuildNumber = 2044") {
+		t.Fatal("build-windows.ps1 must stamp build 2044")
 	}
 	// Adversarial fix-round pins: the gate must not be able to
 	// skip itself silently on CI (H2), the delayprobe must
-	// carry its negative control (M5), and the smoke must
-	// assert the service log exists (H1).
-	if !strings.Contains(src, "negative control") {
-		t.Fatal("build-windows.ps1 smoke must run the delayprobe negative control against the 2042 service")
+	// carry its control (M5), and the smoke must assert the
+	// service log exists (H1). 2044: the control is POSITIVE —
+	// the fixture is now 2043, whose PID-based gate must ACCEPT
+	// the owner's delayed first write (the 2043-era negative
+	// control ran against 2042's broken impersonation gate and
+	// is proven history in 2043's CI run 46186835444).
+	if !strings.Contains(src, "positive control") {
+		t.Fatal("build-windows.ps1 smoke must run the delayprobe positive control against the 2043 service")
 	}
 	if !strings.Contains(src, "$env:CI") {
 		t.Fatal("build-windows.ps1 smoke must fail a non-elevated CI run instead of skipping the gate")
