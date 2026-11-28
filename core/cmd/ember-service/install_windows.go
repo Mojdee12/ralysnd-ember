@@ -601,6 +601,11 @@ func verifyPipeHello(timeout time.Duration) error {
 		if err != nil {
 			lastClass, lastErr = classifyHelloError("dial", err), err
 		} else {
+			// A per-attempt read deadline keeps the overall
+			// budget real (2043 adversarial M2): a service
+			// that accepts but never answers must fail the
+			// attempt, not hang it past the timeout.
+			_ = c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 			_, err = c.call("hello", map[string]interface{}{})
 			c.conn.Close()
 			if err == nil {

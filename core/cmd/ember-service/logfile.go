@@ -39,7 +39,24 @@ func initServiceLog() {
 		if err != nil {
 			return
 		}
-		log.SetOutput(io.MultiWriter(os.Stderr, f))
+		log.SetOutput(logTee{os.Stderr, f})
 		log.Printf("ember-service: logging to %s", p)
 	})
+}
+
+// logTee writes every record to BOTH writers, independently.
+// io.MultiWriter returns on the first writer's error without
+// writing to the remaining writers — and a service launched
+// by the SCM may hold an invalid stderr handle, so with
+// stderr first every log call could have died before reaching
+// the file, silently emptying the very log this file exists
+// to guarantee (2043 adversarial H1). The log package ignores
+// write errors anyway; what matters is that the file leg is
+// always attempted.
+type logTee struct{ a, b io.Writer }
+
+func (t logTee) Write(p []byte) (int, error) {
+	_, _ = t.a.Write(p)
+	_, _ = t.b.Write(p)
+	return len(p), nil
 }

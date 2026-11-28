@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"time"
 
 	"github.com/Microsoft/go-winio"
@@ -73,12 +74,40 @@ func (l ownerBoundListener) Accept() (net.Conn, error) {
 			// The reason lands in service.log (initServiceLog):
 			// a refusal the owner can read back, not a silent
 			// close (2043).
-			log.Printf("ember-service: refused pipe connection: %s", reason)
+			logRefusal(reason)
 			conn.Close()
 			continue
 		}
 		return conn, nil
 	}
+}
+
+// logRefusal throttles refusal logging (2043 adversarial M7):
+// Accept is a serial loop and any interactive account can
+// connect, so unthrottled per-connection logging would let a
+// local nuisance flood service.log and stall accepts. At most
+// one refusal is logged per 5s; the rest are counted and the
+// count rides the next logged line.
+var (
+	refusalLogMu      sync.Mutex
+	refusalLogLast    time.Time
+	refusalLogDropped int
+)
+
+func logRefusal(reason string) {
+	refusalLogMu.Lock()
+	defer refusalLogMu.Unlock()
+	now := time.Now()
+	if now.Sub(refusalLogLast) < 5*time.Second {
+		refusalLogDropped++
+		return
+	}
+	if refusalLogDropped > 0 {
+		reason += fmt.Sprintf(" (+%d similar refusals suppressed)", refusalLogDropped)
+		refusalLogDropped = 0
+	}
+	refusalLogLast = now
+	log.Printf("ember-service: refused pipe connection: %s", reason)
 }
 
 // pipeClientSID identifies the user on the other end of one
@@ -135,15 +164,15 @@ func runConsole() int {
 	initServiceLog()
 	roots := loadRoots()
 	srv := newServer(roots)
+	// The reap's candidate list is frozen before the listener
+	// exists; the kills run after it is up (2043).
+	stale := reapSnapshot(roots)
 	ln, err := listenPipe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "listen:", err)
 		return 1
 	}
-	// Reaping stale engine processes must not eat the start
-	// budget before the listener exists (2043): it runs after
-	// the pipe is up, in the background.
-	go reapOrphans(roots)
+	go reapKill(stale)
 	fmt.Println("ember-service console on", pipePath)
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt)
@@ -162,17 +191,19 @@ type svcHandler struct{ srv *server }
 func (h *svcHandler) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.Status) (bool, uint32) {
 	s <- svc.Status{State: svc.StartPending}
 	roots := loadRoots()
+	// Freeze the reap candidates BEFORE the listener exists,
+	// execute the kills after Running (2043): the snapshot can
+	// never contain a process this service started itself, and
+	// the kills stay off the SCM start path the installer's
+	// verify waits on.
+	stale := reapSnapshot(roots)
 	ln, err := listenPipe()
 	if err != nil {
 		return false, 1
 	}
 	go h.srv.serve(ln)
 	s <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
-	// After Running, off the SCM's start clock (2043): on a
-	// dirty machine the orphan reap (process snapshot + kills)
-	// is real work and must never delay the listener or the
-	// Running report the installer's verify waits on.
-	go reapOrphans(roots)
+	go reapKill(stale)
 	for {
 		c := <-r
 		switch c.Cmd {

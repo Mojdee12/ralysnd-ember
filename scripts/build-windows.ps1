@@ -177,6 +177,10 @@ try {
         if ($LASTEXITCODE -eq 0) { Write-Host 'SMOKE: service probe OK' } else { throw 'SMOKE: service probe FAILED' }
         & "$out\core\ember-service.exe" selftest
         if ($LASTEXITCODE -eq 0) { Write-Host 'SMOKE: service selftest OK' } else { throw 'SMOKE: service selftest FAILED' }
+        # Console mode has no recorded owner, so the gate is
+        # disabled here: this proves the verb and the round-trip
+        # only. The gate-active proofs are the elevated legs
+        # below (negative control + post-upgrade delayprobe).
         & "$out\core\ember-service.exe" delayprobe
         if ($LASTEXITCODE -eq 0) { Write-Host 'SMOKE: service delayprobe OK' } else { throw 'SMOKE: service delayprobe FAILED' }
     } finally {
@@ -203,24 +207,54 @@ try {
                 go build -trimpath -tags ur_sdk -ldflags $ldflags -o $prevExe ./cmd/ember-service
                 if ($LASTEXITCODE -ne 0) { throw 'SMOKE: the previous service did not build for the upgrade smoke' }
             } finally { Pop-Location }
-            & $prevExe install
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: previous (2042) service install FAILED' }
-            & $prevExe probe
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: previous (2042) service probe FAILED' }
+            # The fixture leg is RETRIED: the 2042 service's own
+            # install verifier carries the race being fixed, so
+            # a single attempt could false-red this build for
+            # the old bug's flakiness on the runner. The 2043
+            # legs below are NEVER retried — they are the gate.
+            $prevInstalled = $false
+            foreach ($attempt in 1..2) {
+                & $prevExe install
+                if ($LASTEXITCODE -eq 0) { $prevInstalled = $true; break }
+                Write-Host "SMOKE: previous (2042) install attempt $attempt failed; retrying the fixture"
+                Start-Sleep -Seconds 3
+            }
+            if (-not $prevInstalled) { throw 'SMOKE: previous (2042) service install FAILED' }
+            $prevProbed = $false
+            foreach ($attempt in 1..5) {
+                & $prevExe probe
+                if ($LASTEXITCODE -eq 0) { $prevProbed = $true; break }
+                Start-Sleep -Seconds 2
+            }
+            if (-not $prevProbed) { throw 'SMOKE: previous (2042) service probe FAILED' }
             Write-Host 'SMOKE: previous (2042) service installed + probed; upgrading over it'
+            # Negative control: the delayprobe MUST fail against
+            # the 2042 service still installed here. If it
+            # passes, the probe cannot discriminate the bug and
+            # the whole gate is fiction.
+            & "$out\core\ember-service.exe" delayprobe
+            if ($LASTEXITCODE -eq 0) { throw 'SMOKE: negative control FAILED — delayprobe passed against the 2042 service, so it cannot prove the 2043 fix' }
+            Write-Host 'SMOKE: negative control OK (delayprobe refused by the 2042 gate, as the bug predicts)'
             & "$out\core\ember-service.exe" install
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service install OVER the previous version FAILED (the 2042 owner scenario)' }
             & "$out\core\ember-service.exe" probe
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service probe after upgrade FAILED' }
             & "$out\core\ember-service.exe" delayprobe
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service delayprobe after upgrade FAILED (the owner gate refused a slow first write)' }
-            Write-Host 'SMOKE: upgrade-over-2042 install + probe + delayprobe OK'
+            $svcLog = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
+            if (-not (Test-Path $svcLog)) { throw 'SMOKE: service.log was not created under ProgramData (the 2043 diagnosability pillar)' }
+            Write-Host 'SMOKE: upgrade-over-2042 install + probe + delayprobe + service.log OK'
         } finally {
             & "$out\core\ember-service.exe" uninstall | Out-Null
             git -C $root worktree remove --force $prevDir 2>$null | Out-Null
             Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
         }
     } else {
+        # On CI the upgrade smoke IS the 2043 regression gate:
+        # skipping it silently would ship green with the gate
+        # unproven — the warn-only failure mode the F1 audit
+        # banned. A non-elevated CI run fails the build.
+        if ($env:CI) { throw 'SMOKE: CI runs must be elevated — the upgrade smoke is the 2043 regression gate and must not skip silently' }
         Write-Host 'SMOKE: not elevated; the SCM install/upgrade cycle is left to the installer on the owner''s PC.'
     }
 } catch {

@@ -82,6 +82,7 @@ func classifyHelloError(stage string, err error) helloAttemptClass {
 	if errors.Is(err, io.EOF) ||
 		strings.Contains(msg, "connection closed") ||
 		strings.Contains(msg, "pipe is being closed") ||
+		strings.Contains(msg, "pipe has been ended") ||
 		strings.Contains(msg, "broken pipe") {
 		return helloClosedByService
 	}

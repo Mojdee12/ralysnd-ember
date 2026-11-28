@@ -138,6 +138,10 @@ func TestClassifyHelloError(t *testing.T) {
 	if got := classifyHelloError("call", io.EOF); got != helloClosedByService {
 		t.Fatalf("EOF must classify as closed-by-service, got %v", got)
 	}
+	// ERROR_PIPE_ENDED's message text (adversarial M3).
+	if got := classifyHelloError("call", errors.New("read: The pipe has been ended.")); got != helloClosedByService {
+		t.Fatalf("a pipe-ended error must classify as closed-by-service, got %v", got)
+	}
 	if got := classifyHelloError("call", errors.New("hello: unsupported protocol version")); got != helloCallFailed {
 		t.Fatalf("an answered error frame must classify as call failure, got %v", got)
 	}
@@ -205,5 +209,36 @@ func TestPinBuildSmoke2043(t *testing.T) {
 	}
 	if !strings.Contains(src, "BuildNumber = 2043") {
 		t.Fatal("build-windows.ps1 must stamp build 2043")
+	}
+	// Adversarial fix-round pins: the gate must not be able to
+	// skip itself silently on CI (H2), the delayprobe must
+	// carry its negative control (M5), and the smoke must
+	// assert the service log exists (H1).
+	if !strings.Contains(src, "negative control") {
+		t.Fatal("build-windows.ps1 smoke must run the delayprobe negative control against the 2042 service")
+	}
+	if !strings.Contains(src, "$env:CI") {
+		t.Fatal("build-windows.ps1 smoke must fail a non-elevated CI run instead of skipping the gate")
+	}
+	if !strings.Contains(src, "service.log") {
+		t.Fatal("build-windows.ps1 smoke must assert service.log is created")
+	}
+}
+
+// The service log must reach the file even when stderr is a
+// dead handle (adversarial H1): the tee writes both legs
+// independently; an order-dependent MultiWriter over stderr
+// first is the banned shape.
+func TestPinLogTeeIndependentLegs(t *testing.T) {
+	b, err := os.ReadFile("logfile.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	if !strings.Contains(src, "logTee{") {
+		t.Fatal("logfile.go must install the independent-legs logTee")
+	}
+	if strings.Contains(src, "io.MultiWriter(os.Stderr") {
+		t.Fatal("logfile.go must not order stderr first in an io.MultiWriter (H1: a dead stderr starves the file)")
 	}
 }

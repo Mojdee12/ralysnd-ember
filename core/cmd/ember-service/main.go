@@ -197,6 +197,8 @@ func runDelayProbe(args []string) int {
 	}
 	defer c.conn.Close()
 	time.Sleep(delay)
+	// A silent service must fail the probe, not hang it.
+	_ = c.conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	hello, err := c.call("hello", map[string]interface{}{})
 	if err != nil {
 		fmt.Println("DELAYPROBE FAIL: hello after a", delay, "first-write delay:", err)

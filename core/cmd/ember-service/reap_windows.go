@@ -67,10 +67,17 @@ func reapExePath(exe string, owned map[int]bool) {
 	}
 }
 
-// reapOrphans clears allowlisted engine executables running
-// from under any registered app root at service start.
-func reapOrphans(roots *rootSet) {
+// reapSnapshot computes the pids reapOrphans would kill:
+// allowlisted engine executables running from under any
+// registered app root, snapshotted NOW. Splitting the snapshot
+// from the kills (2043) lets the caller freeze the candidate
+// list BEFORE its listener exists and execute the kills after
+// it is serving: a process the service itself starts after the
+// snapshot can never be a candidate (adversarial M1 — the
+// fully-async reap could have killed a just-started engine).
+func reapSnapshot(roots *rootSet) []uint32 {
 	self := uint32(windows.GetCurrentProcessId())
+	var out []uint32
 	for pid, image := range processImages() {
 		if pid == self {
 			continue
@@ -81,9 +88,23 @@ func reapOrphans(roots *rootSet) {
 		}
 		for _, root := range roots.list() {
 			if underRoot(cleanPath(image), root) {
-				killPID(pid)
+				out = append(out, pid)
 				break
 			}
 		}
 	}
+	return out
+}
+
+// reapKill executes a frozen reapSnapshot.
+func reapKill(pids []uint32) {
+	for _, pid := range pids {
+		killPID(pid)
+	}
+}
+
+// reapOrphans clears allowlisted engine executables running
+// from under any registered app root at service start.
+func reapOrphans(roots *rootSet) {
+	reapKill(reapSnapshot(roots))
 }
