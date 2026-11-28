@@ -20,7 +20,7 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2042)
+param([string]$AppVersion, [int]$BuildNumber = 2043)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -156,9 +156,19 @@ foreach ($sc in @(
 # the IPC round-trip and a harmless process lifecycle on the
 # build machine. A failed probe or selftest FAILS THE BUILD —
 # warn-only smoke is how 2041 shipped green with a broken shell↔
-# service contract. The SCM install/start cycle is attempted only
-# when this step already runs elevated (environment capability,
-# not a code gate, so it stays a warning).
+# service contract. The SCM install/start cycle runs only when
+# this step already runs elevated (environment capability);
+# when it runs, its failures are build failures too.
+#
+# 2043 addition — the UPGRADE smoke, the owner's exact 2042
+# failure scenario: the previous shipped service (2042, commit
+# c083c9d) is installed and probed first, then THIS build's
+# service is installed OVER it and probed again, including the
+# delayprobe — a hello whose first write is deliberately
+# delayed, which the 2042 pipe owner gate (impersonation at
+# Accept time) refused deterministically. The install records
+# the runner's SID as owner, so the gate is genuinely active
+# for these probes.
 try {
     $svc = Start-Process "$out\core\ember-service.exe" -ArgumentList 'console' -PassThru -WindowStyle Hidden
     try {
@@ -167,17 +177,51 @@ try {
         if ($LASTEXITCODE -eq 0) { Write-Host 'SMOKE: service probe OK' } else { throw 'SMOKE: service probe FAILED' }
         & "$out\core\ember-service.exe" selftest
         if ($LASTEXITCODE -eq 0) { Write-Host 'SMOKE: service selftest OK' } else { throw 'SMOKE: service selftest FAILED' }
+        & "$out\core\ember-service.exe" delayprobe
+        if ($LASTEXITCODE -eq 0) { Write-Host 'SMOKE: service delayprobe OK' } else { throw 'SMOKE: service delayprobe FAILED' }
     } finally {
         Stop-Process -Id $svc.Id -Force -ErrorAction SilentlyContinue
     }
     $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
     if ($elevated) {
-        & "$out\core\ember-service.exe" install
-        if ($LASTEXITCODE -eq 0) { Write-Host 'SMOKE: service install/start cycle OK' } else { Write-Warning 'SMOKE: service install FAILED' }
-        & "$out\core\ember-service.exe" uninstall | Out-Null
+        $prevSha = 'c083c9d8906d7fe60982f83286f03be119067de9'
+        $prevDir = Join-Path ([System.IO.Path]::GetTempPath()) "ember-prev-$BuildNumber"
+        try {
+            git -C $root cat-file -e "$prevSha^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                git -C $root fetch --depth 100 origin
+                if ($LASTEXITCODE -ne 0) { throw 'SMOKE: cannot fetch the previous build commit for the upgrade smoke' }
+            }
+            git -C $root worktree prune
+            Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
+            git -C $root worktree add --detach $prevDir $prevSha | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: cannot check out the previous build for the upgrade smoke' }
+            $prevExe = Join-Path $prevDir 'ember-service-prev.exe'
+            Push-Location "$prevDir\core"
+            try {
+                go build -trimpath -tags ur_sdk -ldflags $ldflags -o $prevExe ./cmd/ember-service
+                if ($LASTEXITCODE -ne 0) { throw 'SMOKE: the previous service did not build for the upgrade smoke' }
+            } finally { Pop-Location }
+            & $prevExe install
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: previous (2042) service install FAILED' }
+            & $prevExe probe
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: previous (2042) service probe FAILED' }
+            Write-Host 'SMOKE: previous (2042) service installed + probed; upgrading over it'
+            & "$out\core\ember-service.exe" install
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service install OVER the previous version FAILED (the 2042 owner scenario)' }
+            & "$out\core\ember-service.exe" probe
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service probe after upgrade FAILED' }
+            & "$out\core\ember-service.exe" delayprobe
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service delayprobe after upgrade FAILED (the owner gate refused a slow first write)' }
+            Write-Host 'SMOKE: upgrade-over-2042 install + probe + delayprobe OK'
+        } finally {
+            & "$out\core\ember-service.exe" uninstall | Out-Null
+            git -C $root worktree remove --force $prevDir 2>$null | Out-Null
+            Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
+        }
     } else {
-        Write-Host 'SMOKE: not elevated; the SCM install/start cycle is left to the installer on the owner''s PC.'
+        Write-Host 'SMOKE: not elevated; the SCM install/upgrade cycle is left to the installer on the owner''s PC.'
     }
 } catch {
     # A probe/selftest failure is a build failure (see above); only

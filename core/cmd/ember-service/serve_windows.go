@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"runtime"
 	"time"
 
 	"github.com/Microsoft/go-winio"
@@ -67,18 +66,14 @@ func (l ownerBoundListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		recorded := loadOwnerSID()
-		if recorded == "" {
-			return conn, nil
-		}
-		sid, err := pipeClientSID(conn)
-		if err != nil {
-			log.Printf("ember-service: cannot identify pipe client, refusing connection: %v", err)
-			conn.Close()
-			continue
-		}
-		if !ownerSIDAllows(recorded, sid) {
-			log.Printf("ember-service: refused pipe connection from SID %s (install owner is %s)", sid, recorded)
+		admitted, reason := admitPipeClient(loadOwnerSID(), func() (string, error) {
+			return pipeClientSID(conn)
+		})
+		if !admitted {
+			// The reason lands in service.log (initServiceLog):
+			// a refusal the owner can read back, not a silent
+			// close (2043).
+			log.Printf("ember-service: refused pipe connection: %s", reason)
 			conn.Close()
 			continue
 		}
@@ -86,36 +81,48 @@ func (l ownerBoundListener) Accept() (net.Conn, error) {
 	}
 }
 
-var procImpersonateNamedPipeClient = kernel32.NewProc("ImpersonateNamedPipeClient")
-
 // pipeClientSID identifies the user on the other end of one
-// pipe connection: impersonate the client on this (locked)
-// thread, read the impersonation token's user SID, revert.
-// The handle comes from the winio connection's Fd.
+// pipe connection WITHOUT impersonation: the client's process
+// id is read from the connection handle — valid from the
+// moment the connection exists — then that process's token
+// user SID. The handle comes from the winio connection's Fd.
+//
+// This replaces ImpersonateNamedPipeClient (2043 root-cause
+// fix). Impersonation is only possible after the client has
+// WRITTEN a first message to the pipe, so identifying at
+// Accept time raced the client's first write: on the owner's
+// loaded, AV-scanned PC the accept thread won that race on
+// every verify retry and refused the legitimate owner's hello
+// for the whole 20s window (the 2042 install failure), while
+// an idle CI runner always lost it and passed. Process
+// identity has no write-timing dependency, so the race class
+// is deleted, not narrowed. The admission decision itself
+// (owner SID or refuse) is unchanged.
 func pipeClientSID(conn net.Conn) (string, error) {
 	fder, ok := conn.(interface{ Fd() uintptr })
 	if !ok {
 		return "", fmt.Errorf("pipe connection does not expose a handle")
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	r, _, callErr := procImpersonateNamedPipeClient.Call(fder.Fd())
-	if r == 0 {
-		return "", fmt.Errorf("impersonate the pipe client: %v", callErr)
+	var pid uint32
+	if err := windows.GetNamedPipeClientProcessId(windows.Handle(fder.Fd()), &pid); err != nil {
+		return "", fmt.Errorf("read the pipe client process id: %w", err)
 	}
-	defer func() { _ = windows.RevertToSelf() }()
-	thread, err := windows.GetCurrentThread()
+	if pid == 0 {
+		return "", fmt.Errorf("the pipe reported a client process id of 0")
+	}
+	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		return "", fmt.Errorf("current thread: %w", err)
+		return "", fmt.Errorf("open the pipe client process %d: %w", pid, err)
 	}
+	defer windows.CloseHandle(proc)
 	var tok windows.Token
-	if err := windows.OpenThreadToken(thread, windows.TOKEN_QUERY, true, &tok); err != nil {
-		return "", fmt.Errorf("open the client token: %w", err)
+	if err := windows.OpenProcessToken(proc, windows.TOKEN_QUERY, &tok); err != nil {
+		return "", fmt.Errorf("open the pipe client token: %w", err)
 	}
 	defer tok.Close()
 	user, err := tok.GetTokenUser()
 	if err != nil {
-		return "", fmt.Errorf("read the client token user: %w", err)
+		return "", fmt.Errorf("read the pipe client token user: %w", err)
 	}
 	return user.User.Sid.String(), nil
 }
@@ -125,14 +132,18 @@ func dialPipe(timeout time.Duration) (net.Conn, error) {
 }
 
 func runConsole() int {
+	initServiceLog()
 	roots := loadRoots()
 	srv := newServer(roots)
-	reapOrphans(roots)
 	ln, err := listenPipe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "listen:", err)
 		return 1
 	}
+	// Reaping stale engine processes must not eat the start
+	// budget before the listener exists (2043): it runs after
+	// the pipe is up, in the background.
+	go reapOrphans(roots)
 	fmt.Println("ember-service console on", pipePath)
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt)
@@ -151,13 +162,17 @@ type svcHandler struct{ srv *server }
 func (h *svcHandler) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.Status) (bool, uint32) {
 	s <- svc.Status{State: svc.StartPending}
 	roots := loadRoots()
-	reapOrphans(roots)
 	ln, err := listenPipe()
 	if err != nil {
 		return false, 1
 	}
 	go h.srv.serve(ln)
 	s <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	// After Running, off the SCM's start clock (2043): on a
+	// dirty machine the orphan reap (process snapshot + kills)
+	// is real work and must never delay the listener or the
+	// Running report the installer's verify waits on.
+	go reapOrphans(roots)
 	for {
 		c := <-r
 		switch c.Cmd {
@@ -173,6 +188,7 @@ func (h *svcHandler) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- sv
 }
 
 func runServiceMain() int {
+	initServiceLog()
 	isSvc, err := svc.IsWindowsService()
 	if err != nil || !isSvc {
 		// Launched by hand (or by the installer for a smoke

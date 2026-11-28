@@ -582,20 +582,34 @@ func registerAndStart(m *mgr.Mgr, target string) error {
 }
 
 // verifyPipeHello proves the service's pipe answers a real
-// hello request (not just that a dial succeeds).
+// hello request (not just that a dial succeeds). Every failed
+// attempt is classified and the LAST one is surfaced in the
+// returned error (2043): in 2042 the per-attempt errors were
+// discarded and every cause — dial failure, the service
+// closing the connection (its owner gate refusing), a failed
+// hello — collapsed into the same generic timeout sentence,
+// which is why the owner's install failure was undiagnosable
+// from install-result.json alone.
 func verifyPipeHello(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
+	attempts := 0
+	var lastClass helloAttemptClass
+	var lastErr error
 	for {
+		attempts++
 		c, err := dialService(2 * time.Second)
-		if err == nil {
+		if err != nil {
+			lastClass, lastErr = classifyHelloError("dial", err), err
+		} else {
 			_, err = c.call("hello", map[string]interface{}{})
 			c.conn.Close()
 			if err == nil {
 				return nil
 			}
+			lastClass, lastErr = classifyHelloError("call", err), err
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the service is RUNNING but its pipe did not answer a hello within %s", timeout)
+			return helloTimeoutError(timeout, attempts, lastClass, lastErr)
 		}
 		time.Sleep(300 * time.Millisecond)
 	}

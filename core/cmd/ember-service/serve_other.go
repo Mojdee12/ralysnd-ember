@@ -26,6 +26,7 @@ func dialPipe(timeout time.Duration) (net.Conn, error) {
 }
 
 func runConsole() int {
+	initServiceLog()
 	roots := loadRoots()
 	srv := newServer(roots)
 	ln, err := listenDev()

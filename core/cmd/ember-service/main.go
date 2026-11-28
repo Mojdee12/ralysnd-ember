@@ -14,6 +14,7 @@
 //	ember-service uninstall  stop + remove the service (self-elevates)
 //	ember-service probe      dial the pipe, say hello, print the reply
 //	ember-service selftest   probe + a harmless proc lifecycle proof
+//	ember-service delayprobe dial, DELAY the first write, then hello
 //	ember-service version    print the build version
 package main
 
@@ -24,6 +25,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/version"
@@ -55,6 +57,8 @@ func main() {
 		os.Exit(runProbe(false))
 	case "selftest":
 		os.Exit(runProbe(true))
+	case "delayprobe":
+		os.Exit(runDelayProbe(os.Args[2:]))
 	default:
 		fmt.Fprintf(os.Stderr, "unknown verb %q\n", verb)
 		os.Exit(2)
@@ -167,6 +171,39 @@ func (c *pipeClient) waitExit(name string, timeout time.Duration) (int, bool) {
 
 func appRootOf(exe string) string {
 	return filepath.Dir(filepath.Dir(exe))
+}
+
+// runDelayProbe is the live regression proof for the 2043
+// pipe-gate fix: it connects and then DELIBERATELY waits
+// before writing its first frame. Under the 2042 gate — which
+// identified the client by impersonation at Accept time, an
+// operation that needs a first message to exist — this hello
+// was refused deterministically and the probe failed. Under
+// process-id identification the wait is irrelevant and the
+// hello must answer. Run it against an installed service
+// (owner gate active) for the proof to mean anything; the
+// build smoke does exactly that.
+func runDelayProbe(args []string) int {
+	delay := 1500 * time.Millisecond
+	if len(args) > 0 {
+		if ms, err := strconv.Atoi(args[0]); err == nil && ms >= 0 {
+			delay = time.Duration(ms) * time.Millisecond
+		}
+	}
+	c, err := dialService(5 * time.Second)
+	if err != nil {
+		fmt.Println("DELAYPROBE FAIL: cannot reach the Ember service:", err)
+		return 1
+	}
+	defer c.conn.Close()
+	time.Sleep(delay)
+	hello, err := c.call("hello", map[string]interface{}{})
+	if err != nil {
+		fmt.Println("DELAYPROBE FAIL: hello after a", delay, "first-write delay:", err)
+		return 1
+	}
+	fmt.Println("DELAYPROBE OK: hello answered after a", delay, "first-write delay:", string(hello))
+	return 0
 }
 
 func runProbe(selftest bool) int {
