@@ -1843,7 +1843,6 @@ class MainActivity : FlutterActivity() {
                                 call.argument<String>("locationId") ?: "",
                                 call.argument<String>("locationName") ?: "",
                                 call.argument<String>("locationCode") ?: "",
-                                call.argument<Int>("mtu") ?: 1500,
                                 call.argument<Boolean>("killSwitch") ?: false,
                             )
                         }

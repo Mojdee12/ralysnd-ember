@@ -122,14 +122,16 @@ class UrPlatform {
   /// credential: it crosses only as this start argument
   /// and is held by the service in memory, never written
   /// to disk there. [locationId] is a provider-locations
-  /// country id; '' means Best Available.
+  /// country id; '' means Best Available. No MTU crosses
+  /// (build 2158): the engine's TUN takes the SDK's own
+  /// MTU inside the service — the Xray tunnel MTU no
+  /// longer leaks into this engine.
   static Future<void> setOn({
     required bool on,
     String jwt = '',
     String locationId = '',
     String locationName = '',
     String locationCode = '',
-    required int mtu,
     bool killSwitch = false,
   }) => _channel.invokeMethod<void>('urSetOn', {
     'on': on,
@@ -137,7 +139,6 @@ class UrPlatform {
     'locationId': locationId,
     'locationName': locationName,
     'locationCode': locationCode,
-    'mtu': mtu,
     'killSwitch': killSwitch,
   });
 

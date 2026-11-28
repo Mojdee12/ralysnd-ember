@@ -45,11 +45,6 @@ class UrEngineController extends ChangeNotifier {
 
   Future<void> Function()? stopOtherEngine;
 
-  /// Set by the shell: the global tunnel MTU (the Xray
-  /// settings value), read at connect time. Defaults to
-  /// 1500 (the unchanged behaviour) when unwired.
-  int Function() tunnelMtu = () => 1500;
-
   /// Set by the shell: the Settings kill switch — read at
   /// connect time; with it on, an unexpectedly dead
   /// session's TUN is held as a blackhole and the SDK
@@ -380,7 +375,6 @@ class UrEngineController extends ChangeNotifier {
       locationId: locationId,
       locationName: locationName,
       locationCode: locationCode,
-      mtu: tunnelMtu(),
       killSwitch: killSwitchEnabled(),
     );
     final started = DateTime.now();

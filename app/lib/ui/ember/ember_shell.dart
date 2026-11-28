@@ -359,11 +359,12 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     _lantern.tunnelMtu = () => _xray.settings.tunnelMtu;
     _warp.tunnelMtu = () => _xray.settings.tunnelMtu;
     _masque.tunnelMtu = () => _xray.settings.tunnelMtu;
-    // Build 2156: the URnetwork engine reads the same
-    // globals at connect time, and its accounts are the
+    // Build 2156: the URnetwork engine reads the kill
+    // switch at connect time, and its accounts are the
     // build-2154 URnetwork accounts the Xray controller
     // owns (labels + ids; the keys stay in the vault).
-    _ur.tunnelMtu = () => _xray.settings.tunnelMtu;
+    // Build 2158: it no longer reads the tunnel MTU — the
+    // UR TUN takes the SDK's own MTU inside the service.
     _ur.killSwitchEnabled = () => _xray.settings.killSwitch;
     _ur.accountsProvider = () => _xray.urAccounts;
     // Build 2097 (post-2096 audit C7): the kill switch

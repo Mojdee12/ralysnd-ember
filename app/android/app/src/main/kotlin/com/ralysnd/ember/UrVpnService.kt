@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.IpPrefix
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -18,9 +19,12 @@ import com.bringyour.sdk.ConnectedProviderLocationChangeListener
 import com.bringyour.sdk.DeviceLocal
 import com.bringyour.sdk.IoLoop
 import com.bringyour.sdk.IoLoopDoneCallback
+import com.bringyour.sdk.NetworkSpace
 import com.bringyour.sdk.NetworkSpaceUpdate
 import com.bringyour.sdk.Sdk
+import com.bringyour.sdk.Sub
 import java.io.File
+import java.net.InetAddress
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,6 +71,28 @@ import org.json.JSONObject
  * and is held in memory only — never written to disk,
  * never logged. The service journal (service.log) carries
  * lifecycle lines: stages and location names only.
+ *
+ * Build 2158 (urnetwork-glue-delta-2026-11-28) aligns the
+ * glue with the official client's shape: the TUN carries
+ * the SDK's own MTU (never an Ember setting — the Xray
+ * TUN MTU inheritance of 2156–2157 is removed), the
+ * device is built with the official 64 MiB memory target,
+ * the TUN's local addresses are assigned by the device,
+ * the empty-DNS fallback is the SDK mask identity, the
+ * capture routes exclude the official local scopes, and
+ * ONE warm device lives in [UrDeviceHolder] for the
+ * process — a disconnect clears its destination and
+ * closes only the packet flow, and an unexpected packet
+ * flow death earns one TUN rebuild on the same device
+ * before the session is declared dead.
+ *
+ * Threading discipline (2158 post-review): the status
+ * watch polls on its own thread, never on the worker the
+ * rebuild is queued on; a death signal names its flow
+ * generation and a stale one is ignored; start, stop,
+ * fail and the rebuild serialize on one lock; and every
+ * teardown path leaves the warm device with its
+ * destination cleared.
  */
 object UrStateStore {
     const val STATE_FILE = "urnetwork_state.json"
@@ -375,6 +401,54 @@ object UrJournal {
     }
 }
 
+/**
+ * The warm SDK device (build 2158, glue-delta items 3+7):
+ * ONE DeviceLocal per :urnetwork process, owned here
+ * rather than by a service instance so it survives the
+ * service's stop/start cycle while the process lives. The
+ * platform session, the provider-performance history and
+ * the name caches the official app keeps for its whole
+ * life then survive our reconnects too, instead of every
+ * connect paying a cold grid. The device is closed only
+ * when the session it was built for is replaced (a
+ * different client session is handed in); process death
+ * reclaims it, as with every gomobile object.
+ */
+object UrDeviceHolder {
+    @Volatile
+    var space: NetworkSpace? = null
+
+    @Volatile
+    var device: DeviceLocal? = null
+
+    /** The session the live device was built with — held
+     *  in memory only: compared, never persisted, never
+     *  logged. */
+    @Volatile
+    var sessionJwt: String = ""
+
+    /** Kept reachable for the device's life: the SDK calls
+     *  back into it when the connected window changes. */
+    @Volatile
+    var listener: ConnectedProviderLocationChangeListener? = null
+
+    @Volatile
+    var listenerSub: Sub? = null
+
+    /** Closes the held device and its listener
+     *  subscription. The caller is replacing the session;
+     *  the packet flow must already be closed. */
+    fun closeDevice() {
+        runCatching { listenerSub?.close() }
+        listenerSub = null
+        listener = null
+        runCatching { device?.close() }
+        device = null
+        space = null
+        sessionJwt = ""
+    }
+}
+
 class UrVpnService : VpnService() {
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -395,18 +469,41 @@ class UrVpnService : VpnService() {
     private var tunPfd: ParcelFileDescriptor? = null
 
     @Volatile
-    private var device: DeviceLocal? = null
-
-    @Volatile
     private var ioLoop: IoLoop? = null
 
-    /** Kept reachable for the session's life: the SDK calls
-     *  back into it when the connected window changes. */
+    /** Bumped before every io-loop close and at every new
+     *  io loop (build 2158): a done callback from a flow we
+     *  closed or replaced ourselves sees a stale generation
+     *  and stays silent. */
     @Volatile
-    private var locationsListener: ConnectedProviderLocationChangeListener? = null
+    private var ioLoopGeneration = 0
+
+    /** Automatic TUN rebuilds already spent on this
+     *  session (build 2158): one, then a death is real. */
+    @Volatile
+    private var sessionRebuilds = 0
+
+    /** A rebuild claim (build 2158): the two death-signal
+     *  sources (the pump callback on a Go thread, the
+     *  watch poll) can fire for the same death at the same
+     *  moment, so the claim is an atomic compare-and-set —
+     *  exactly one signal queues the rebuild; the other
+     *  returns instead of falling through to teardown. */
+    private val rebuildPending = AtomicBoolean(false)
 
     @Volatile
     private var inKillSwitch = false
+
+    /** Serializes the session state machine (build 2158,
+     *  post-review): start, stop, fail and the rebuild run
+     *  on different threads (main, the worker, Go callback
+     *  threads) against the same TUN state and the same
+     *  warm device; their critical sections hold this lock.
+     *  The watch loop never holds it (it polls volatile
+     *  state and posts work), so a stop can never deadlock
+     *  behind a poll. Kotlin's synchronized is reentrant,
+     *  so fail() inside a locked start is safe. */
+    private val sessionLock = Any()
 
     override fun onCreate() {
         super.onCreate()
@@ -443,7 +540,6 @@ class UrVpnService : VpnService() {
                 val locationId = intent.getStringExtra(EXTRA_LOCATION_ID) ?: ""
                 val locationName = intent.getStringExtra(EXTRA_LOCATION_NAME) ?: ""
                 val locationCode = intent.getStringExtra(EXTRA_LOCATION_CODE) ?: ""
-                val mtu = clampMtu(intent.getIntExtra(EXTRA_MTU, MTU))
                 inKillSwitch = intent.getBooleanExtra(EXTRA_KILL_SWITCH, false)
                 // A fresh start over a kill-switch hold:
                 // close the held TUN and clear the hold
@@ -461,7 +557,7 @@ class UrVpnService : VpnService() {
                 }
                 worker.execute {
                     try {
-                        startTunnel(jwt, locationId, locationName, locationCode, mtu)
+                        startTunnel(jwt, locationId, locationName, locationCode)
                     } catch (e: Throwable) {
                         CrashLog.append(this, "UrVpnService.startTunnel", e)
                         Log.e(TAG, "the URnetwork tunnel did not start", e)
@@ -487,68 +583,60 @@ class UrVpnService : VpnService() {
         locationId: String,
         locationName: String,
         locationCode: String,
-        mtu: Int,
     ) {
-        UrStateStore.serviceError = null
-        UrStateStore.stage = "starting"
-        UrStateStore.reqName = locationName
-        UrStateStore.reqCode = locationCode
-        UrJournal.log(
-            this,
-            "start: ${if (locationId.isEmpty()) "best available" else locationName}",
-        )
+        synchronized(sessionLock) {
+            UrStateStore.serviceError = null
+            UrStateStore.stage = "starting"
+            UrStateStore.reqName = locationName
+            UrStateStore.reqCode = locationCode
+            UrJournal.log(
+                this,
+                "start: ${if (locationId.isEmpty()) "best available" else locationName}",
+            )
 
-        // The production network space ("ur.network"/"main";
-        // the migration host is what makes its API URLs
-        // resolve — the getting-started contract).
-        val storageDir = UrStateStore.workDir(this)
-        storageDir.mkdirs()
-        val manager = Sdk.newNetworkSpaceManager(storageDir.absolutePath)
-        val key = Sdk.newNetworkSpaceKey("ur.network", "main")
-        val space = manager.updateNetworkSpace(
-            key,
-            NetworkSpaceUpdate { values ->
-                values.migrationHostName = "bringyour.com"
-            },
-        ) ?: throw IllegalStateException("The network space did not open.")
-        space.api.setByJwt(jwt)
+            val dev = ensureDevice(jwt)
+            // PROVIDING OFF — the hard pin (class doc),
+            // applied on every connect, warm device or
+            // fresh: the device's live mode, before any
+            // connect. The vendor view controllers are
+            // never instantiated.
+            dev.setProvideMode(Sdk.ProvideModeNone)
+            // The kill switch: with it on, traffic must
+            // stop rather than fall back to local routes.
+            dev.setRouteLocal(!inKillSwitch)
+            dev.setConnectLocation(
+                connectLocation(locationId, locationName, locationCode),
+            )
 
-        // PROVIDING OFF — the hard pin (class doc): the
-        // local state's persisted mode AND the device's
-        // live mode, before any connect. The vendor view
-        // controllers are never instantiated.
-        val localState = space.asyncLocalState.localState
-        runCatching { localState.setProvideMode(Sdk.ProvideModeNone) }
+            sessionRebuilds = 0
+            // running goes true BEFORE the packet flow
+            // opens (build 2158, post-review): a pump that
+            // dies inside openPacketFlow fires its done
+            // callback while the start is still on this
+            // thread, and onSessionDied reads running —
+            // set afterwards, the death was discarded as
+            // stale and the session zombied as "connected"
+            // on provider count alone.
+            UrStateStore.running = true
+            UrStateStore.startedAtMs = System.currentTimeMillis()
+            UrStateStore.markTrafficBase()
+            if (!openPacketFlow(dev)) return
 
-        // The device instance id: minted once for the
-        // install and reused — a fresh id every launch
-        // would add a phantom device entry each time.
-        val instanceId = loadOrMintInstanceId()
-
-        val appVersion = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
-        } catch (_: Throwable) {
-            ""
+            UrJournal.log(this, "tunnel up; waiting for a provider")
+            updateNotification()
+            watchStatus(dev, ioLoopGeneration)
         }
-        val dev = DeviceLocal(
-            space,
-            jwt,
-            "Ralysnd Ember (Android)",
-            "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
-            appVersion,
-            instanceId,
-            false,
-        )
-        device = dev
-        dev.setProvideMode(Sdk.ProvideModeNone)
-        // The kill switch: with it on, traffic must stop
-        // rather than fall back to local routes.
-        dev.setRouteLocal(!inKillSwitch)
+    }
 
-        // The connect location: Best Available, or the
-        // picked country (the provider-locations row the
-        // Dart side chose).
-        val location = if (locationId.isEmpty()) {
+    /** The connect location: Best Available, or the picked
+     *  country (the provider-locations row the Dart side
+     *  chose). */
+    private fun connectLocation(
+        locationId: String,
+        locationName: String,
+        locationCode: String,
+    ): ConnectLocation {
+        return if (locationId.isEmpty()) {
             val id = ConnectLocationId()
             id.bestAvailable = true
             val loc = ConnectLocation()
@@ -575,18 +663,115 @@ class UrVpnService : VpnService() {
             loc.name = locationName
             loc
         }
-        dev.setConnectLocation(location)
+    }
 
-        // DNS comes from the device object (its tunnel DNS
-        // addresses) into the Builder; dual-stack follows
-        // what the device dictates — a v6 address + route
-        // only when the device returns v6 DNS.
-        val dnsV4 = readStringList { dev.tunnelDnsAddressesIpv4() }
-        val dnsV6 = readStringList { dev.tunnelDnsAddressesIpv6() }
-        if (dnsV4.isEmpty()) {
-            UrJournal.log(this, "device returned no IPv4 DNS; using 1.1.1.1")
+    /**
+     * The warm device for this start's session (glue-delta
+     * item 3): the holder's device when it was built for
+     * the same session, else a fresh one — closing the
+     * previous device first, since a different session is
+     * a different account shape to the grid. A fresh device
+     * is built with the official client's memory target
+     * (item 2): the target sizes the connect window's H3
+     * carrier limit, the packet-pressure drop gate and the
+     * transfer queue budgets, and the plain constructor's
+     * platform default (24 MiB) starved all three where
+     * the official 64 MiB does not.
+     */
+    private fun ensureDevice(jwt: String): DeviceLocal {
+        val held = UrDeviceHolder.device
+        if (held != null && UrDeviceHolder.sessionJwt == jwt) {
+            UrJournal.log(this, "device: warm reuse")
+            return held
         }
-        if (!establishTun(dnsV4, dnsV6, mtu)) return
+        if (held != null) {
+            UrJournal.log(this, "device: the session changed; rebuilding")
+            closePacketFlow()
+            UrDeviceHolder.closeDevice()
+        }
+
+        // The production network space ("ur.network"/"main";
+        // the migration host is what makes its API URLs
+        // resolve — the getting-started contract).
+        val storageDir = UrStateStore.workDir(this)
+        storageDir.mkdirs()
+        val manager = Sdk.newNetworkSpaceManager(storageDir.absolutePath)
+        val key = Sdk.newNetworkSpaceKey("ur.network", "main")
+        val space = manager.updateNetworkSpace(
+            key,
+            NetworkSpaceUpdate { values ->
+                values.migrationHostName = "bringyour.com"
+            },
+        ) ?: throw IllegalStateException("The network space did not open.")
+        space.api.setByJwt(jwt)
+
+        // PROVIDING OFF — the hard pin (class doc): the
+        // local state's persisted mode, before any connect.
+        // The vendor view controllers are never instantiated.
+        val localState = space.asyncLocalState.localState
+        runCatching { localState.setProvideMode(Sdk.ProvideModeNone) }
+
+        // The device instance id: minted once for the
+        // install and reused — a fresh id every launch
+        // would add a phantom device entry each time.
+        val instanceId = loadOrMintInstanceId()
+
+        val appVersion = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+        val dev = Sdk.newDeviceLocalWithMemoryTarget(
+            space,
+            jwt,
+            "Ralysnd Ember (Android)",
+            "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+            appVersion,
+            instanceId,
+            false,
+            null,
+            DEVICE_MEMORY_TARGET_BYTES,
+        )
+        val listener = ConnectedProviderLocationChangeListener {
+            refreshExit(dev)
+        }
+        UrDeviceHolder.space = space
+        UrDeviceHolder.device = dev
+        UrDeviceHolder.sessionJwt = jwt
+        UrDeviceHolder.listener = listener
+        UrDeviceHolder.listenerSub =
+            runCatching {
+                dev.addConnectedProviderLocationChangeListener(listener)
+            }.getOrNull()
+        return dev
+    }
+
+    /**
+     * Opens the packet flow on [dev]: reads the device's
+     * DNS, builds the TUN (establishTun) and hands the SDK
+     * a duplicate of its fd through a fresh io loop. On a
+     * TUN failure the start has already failed via fail()
+     * and this returns false.
+     */
+    private fun openPacketFlow(dev: DeviceLocal): Boolean {
+        // DNS comes from the device object (its tunnel DNS
+        // addresses); an entry equal to the bound TUN
+        // address is dropped — Android locally terminates
+        // those before the packet pump can hand them to the
+        // device's resolver (the official client's filter).
+        val localV4 = dev.tunnelLocalAddress()
+        val localV6 = dev.tunnelLocalAddressIpv6()
+        val dnsV4 = readStringList { dev.tunnelDnsAddressesIpv4() }
+            .filter { it != localV4 }
+        val dnsV6 = readStringList { dev.tunnelDnsAddressesIpv6() }
+            .filter { it != localV6 }
+        if (dnsV4.isEmpty()) {
+            UrJournal.log(
+                this,
+                "device returned no IPv4 DNS; using the SDK mask address",
+            )
+        }
+        if (!establishTun(dev, localV4, localV6, dnsV4, dnsV6)) return false
 
         // Hand the SDK a DUPLICATE of the TUN fd: the io
         // loop takes ownership of the detached duplicate;
@@ -594,26 +779,20 @@ class UrVpnService : VpnService() {
         val pfd = tunPfd ?: throw IllegalStateException("The TUN did not establish.")
         val dup = pfd.dup()
         val ioFd = dup.detachFd()
+        val generation = ++ioLoopGeneration
         ioLoop = Sdk.newIoLoop(dev, ioFd, IoLoopDoneCallback {
             // The packet pump ended. An end we did not ask
-            // for, mid-session, is a death.
-            if (!stopping.get() && UrStateStore.running) {
-                onSessionDied("the packet pump stopped")
+            // for, mid-session, is a death. (Our own closes
+            // bump the generation first, so a stale callback
+            // from a flow we closed or replaced stays
+            // silent.)
+            if (generation == ioLoopGeneration &&
+                !stopping.get() && UrStateStore.running
+            ) {
+                onSessionDied(generation, "the packet pump stopped")
             }
         })
-
-        val listener = ConnectedProviderLocationChangeListener {
-            refreshExit()
-        }
-        locationsListener = listener
-        runCatching { dev.addConnectedProviderLocationChangeListener(listener) }
-
-        UrStateStore.running = true
-        UrStateStore.startedAtMs = System.currentTimeMillis()
-        UrStateStore.markTrafficBase()
-        UrJournal.log(this, "tunnel up; waiting for a provider")
-        updateNotification()
-        watchStatus()
+        return true
     }
 
     private fun readStringList(block: () -> com.bringyour.sdk.StringList): List<String> {
@@ -632,30 +811,101 @@ class UrVpnService : VpnService() {
         }
     }
 
-    /** Builds and establishes the session's TUN (the
-     *  XrayVpnService shape). Any previous TUN — the kill
-     *  switch's held blackhole — is closed only after the
-     *  new one is up. On failure the start fails via
+    /** Builds and establishes the session's TUN. The shape
+     *  mirrors the official client's builder (glue-delta
+     *  items 1, 4, 5, 6): the SDK's own MTU, the device's
+     *  own local addresses, the device's DNS with the SDK
+     *  mask identity as the empty-list fallback, and the
+     *  official route exclusions. Any previous TUN — the
+     *  kill switch's held blackhole — is closed only after
+     *  the new one is up. On failure the start fails via
      *  fail(), which holds the new TUN as the blackhole
      *  when the kill switch is on. */
-    private fun establishTun(dnsV4: List<String>, dnsV6: List<String>, mtu: Int): Boolean {
+    private fun establishTun(
+        dev: DeviceLocal,
+        localV4: String?,
+        localV6: String?,
+        dnsV4: List<String>,
+        dnsV6: List<String>,
+    ): Boolean {
         if (prepare(this) != null) {
             Log.w(TAG, "the VPN has no permission")
             UrStateStore.serviceError = "The VPN permission was not granted."
             fail()
             return false
         }
+        // The device assigns the TUN's local addresses
+        // (item 4): the v4 at /32, the v6 at the SDK's own
+        // prefix length. The invented addresses of builds
+        // 2156–2157 are gone — the device's NAT works with
+        // its own locals, and its DNS collision guard
+        // filters against them. The addresses arrive as
+        // parameters, read ONCE by openPacketFlow, so the
+        // DNS filter and the bound address can never
+        // disagree (build 2158, post-review).
+        if (localV4.isNullOrEmpty()) {
+            Log.e(TAG, "the device assigned no tunnel address")
+            UrStateStore.serviceError =
+                "The device did not assign a tunnel address."
+            fail()
+            return false
+        }
         val builder = Builder()
             .setSession(getString(R.string.app_name))
-            .setMtu(mtu)
-            .addAddress("10.10.14.1", 30)
-            .addRoute("0.0.0.0", 0)
+            // The SDK's own MTU (item 1): it matches the
+            // provider packetizer and keeps one encrypted
+            // packet inside H3's single-DATAGRAM ceiling.
+            // Never an Ember setting again.
+            .setMtu(Sdk.getDefaultTunnelMtu())
+            .addAddress(localV4, 32)
         for (dns in dnsV4) builder.addDnsServer(dns)
-        if (dnsV4.isEmpty()) builder.addDnsServer("1.1.1.1")
-        if (dnsV6.isNotEmpty()) {
-            builder.addAddress("fdfe:dcba:9876::1", 126)
-            builder.addRoute("::", 0)
+        if (dnsV4.isEmpty()) {
+            // The empty-list fallback is the SDK's upgrade
+            // mask identity (item 6), not a real resolver:
+            // the device claims plain :53 to it and resolves
+            // over DoH.
+            builder.addDnsServer(Sdk.getDefaultTunnelDnsAddressIpv4())
+        }
+        // Capture routes (item 5): everything except the
+        // scopes that must stay on the native network. On
+        // API 33+ the builder excludes them directly;
+        // below, the split table tiles the same remainder
+        // (UrRoutes).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            builder.addRoute("0.0.0.0", 0)
+            builder.excludeRoute(
+                IpPrefix(InetAddress.getByName("10.0.0.0"), 8),
+            )
+            builder.excludeRoute(
+                IpPrefix(InetAddress.getByName("172.16.0.0"), 12),
+            )
+            builder.excludeRoute(
+                IpPrefix(InetAddress.getByName("192.168.0.0"), 16),
+            )
+        } else {
+            for (route in UrRoutes.ipv4CaptureRoutes()) {
+                builder.addRoute(route.address, route.prefixLength)
+            }
+        }
+        // Dual-stack follows the device (item 4): the v6
+        // half exists whenever the device assigns a v6
+        // local — no longer gated on the v6 DNS list.
+        if (!localV6.isNullOrEmpty()) {
+            builder.addAddress(
+                localV6,
+                Sdk.getTunnelLocalPrefixLengthIpv6().toInt(),
+            )
             for (dns in dnsV6) builder.addDnsServer(dns)
+            if (dnsV6.isEmpty()) {
+                builder.addDnsServer(
+                    Sdk.getDefaultTunnelDnsAddressIpv6(),
+                )
+            }
+            // The v6 capture is a split table on every API
+            // level: excludeRoute rejects ::1/128.
+            for (route in UrRoutes.ipv6CaptureRoutes()) {
+                builder.addRoute(route.address, route.prefixLength)
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -724,13 +974,27 @@ class UrVpnService : VpnService() {
      * from it. A session that was connected and stops
      * reporting providers, while no stop was requested, is
      * a death: the kill switch decides hold vs teardown.
+     *
+     * The loop runs on its OWN thread (build 2158,
+     * post-review): it used to run as a task on the
+     * single-thread worker — the same worker the TUN
+     * rebuild is queued on — so a pump death before the
+     * first connect, or with the provider grid still up,
+     * queued a rebuild behind a loop that only the
+     * rebuild could end, and the session hung or sat
+     * falsely "connected" forever. The watch now polls
+     * the device and the generation it was started for;
+     * a rebuild replaces both and this loop exits.
      */
-    private fun watchStatus() {
-        worker.execute {
+    private fun watchStatus(dev: DeviceLocal, generation: Int) {
+        val thread = Thread {
             var wasConnected = false
             var missedPolls = 0
-            while (!stopping.get() && UrStateStore.running) {
-                val providers = runCatching { device?.connectedProviderLocations }
+            while (!stopping.get() && UrStateStore.running &&
+                generation == ioLoopGeneration
+            ) {
+                val providers =
+                    runCatching { dev.connectedProviderLocations }
                 val count = try {
                     providers.getOrNull()?.len()?.toInt() ?: 0
                 } catch (_: Throwable) {
@@ -745,29 +1009,34 @@ class UrVpnService : VpnService() {
                         UrJournal.log(this, "connected")
                         updateNotification()
                     }
-                    refreshExit()
+                    refreshExit(dev)
                 } else if (wasConnected) {
                     missedPolls++
                     if (missedPolls >= 2) {
-                        onSessionDied("the device stopped reporting providers")
-                        return@execute
+                        onSessionDied(
+                            generation,
+                            "the device stopped reporting providers",
+                        )
+                        return@Thread
                     }
                 }
                 UrStateStore.republish()
                 try {
                     Thread.sleep(STATUS_POLL_MS)
                 } catch (e: InterruptedException) {
-                    return@execute
+                    return@Thread
                 }
             }
         }
+        thread.name = "ur-watch"
+        thread.isDaemon = true
+        thread.start()
     }
 
     /** The exit identity, from the device's first connected
      *  provider location. An unreadable or empty readback
      *  leaves the previous identity in place. */
-    private fun refreshExit() {
-        val dev = device ?: return
+    private fun refreshExit(dev: DeviceLocal) {
         try {
             val list = dev.connectedProviderLocations
             val count = list.len().toInt()
@@ -788,22 +1057,40 @@ class UrVpnService : VpnService() {
         }
     }
 
+    /** Clears the warm device's destination (build 2158,
+     *  post-review): every teardown path — disconnect,
+     *  failure, destroy — leaves the device in the SAME
+     *  end state, warm but not dialing. Without this, a
+     *  failed start left the SDK grid session live in the
+     *  cached process, burning data and writing exit state
+     *  for a session the UI called stopped. */
+    private fun clearDeviceDestination() {
+        runCatching { UrDeviceHolder.device?.setConnectLocation(null) }
+    }
+
     private fun fail() {
-        closeCore()
-        if (inKillSwitch && tunPfd != null) {
-            // The kill switch holds the failed TUN as a
-            // blackhole until the user disconnects or a
-            // fresh start replaces it.
-            UrStateStore.killSwitchHeld = true
-        } else {
-            closeTun()
+        synchronized(sessionLock) {
+            // The packet flow closes; the device stays warm
+            // in the holder (build 2158) for the next start
+            // — with its destination cleared, like every
+            // teardown path.
+            closePacketFlow()
+            clearDeviceDestination()
+            if (inKillSwitch && tunPfd != null) {
+                // The kill switch holds the failed TUN as a
+                // blackhole until the user disconnects or a
+                // fresh start replaces it.
+                UrStateStore.killSwitchHeld = true
+            } else {
+                closeTun()
+            }
+            UrStateStore.running = false
+            UrStateStore.connected = false
+            UrStateStore.stage = "error"
+            UrStateStore.republish()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
         }
-        UrStateStore.running = false
-        UrStateStore.connected = false
-        UrStateStore.stage = "error"
-        UrStateStore.republish()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
     }
 
     /**
@@ -811,37 +1098,105 @@ class UrVpnService : VpnService() {
      * on, the TUN stays established and unread (traffic
      * blackholes) and the service stays in the foreground
      * saying so, until the user disconnects or a fresh
-     * start replaces it. Otherwise the ordinary teardown.
+     * start replaces it. Otherwise the session first earns
+     * ONE rebuild of the TUN on the same warm device
+     * (build 2158, glue-delta item 7 — the official app
+     * rebuilds its packet flow instead of ending the
+     * session); a second death is real and tears down.
      * (If the :urnetwork process itself dies, no hold is
      * possible — the TUN closes with the process; that is
      * the gomobile shape's limit, as with Lantern.)
      */
-    private fun onSessionDied(reason: String) {
+    private fun onSessionDied(generation: Int, reason: String) {
+        // A death signal names the flow it belongs to
+        // (build 2158, post-review): a signal for a flow
+        // already replaced — by a rebuild, a stop, a fresh
+        // start — is not this session's death and must not
+        // touch the live one.
+        if (generation != ioLoopGeneration) return
         if (inKillSwitch && tunPfd != null) {
             stopping.set(true)
             CrashLog.breadcrumb(this, "urnetwork:kill-switch-hold ($reason)")
             UrJournal.log(this, "session died; kill switch holding ($reason)")
-            closeCore()
+            closePacketFlow()
             UrStateStore.killSwitchHeld = true
             UrStateStore.running = false
             UrStateStore.connected = false
             UrStateStore.republish()
             updateNotification()
-        } else {
-            UrJournal.log(this, "session died ($reason)")
-            stopTunnel()
+            return
         }
+        if (!stopping.get() && UrStateStore.running &&
+            sessionRebuilds < MAX_SESSION_REBUILDS &&
+            UrDeviceHolder.device != null
+        ) {
+            if (!rebuildPending.compareAndSet(false, true)) return
+            sessionRebuilds++
+            CrashLog.breadcrumb(this, "urnetwork:tun-rebuild ($reason)")
+            UrJournal.log(
+                this,
+                "session interrupted ($reason); rebuilding the tunnel",
+            )
+            worker.execute {
+                try {
+                    synchronized(sessionLock) {
+                        // The flow closes FIRST: the
+                        // generation bump silences the dead
+                        // flow's own callbacks before the
+                        // pending flag drops, so a second
+                        // signal for the same death reads as
+                        // stale, never as a fresh death.
+                        closePacketFlow()
+                        rebuildPending.set(false)
+                        if (!stopping.get() && UrStateStore.running) {
+                            val dev = UrDeviceHolder.device
+                            if (dev != null) {
+                                closeTun()
+                                UrStateStore.connected = false
+                                UrStateStore.stage = "starting"
+                                UrStateStore.republish()
+                                if (openPacketFlow(dev)) {
+                                    UrJournal.log(
+                                        this,
+                                        "tunnel rebuilt; waiting for a provider",
+                                    )
+                                    watchStatus(dev, ioLoopGeneration)
+                                }
+                                // A false return has already
+                                // run fail() inside.
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    // A throwing rebuild must end like a
+                    // failed one (build 2158, post-review):
+                    // never a zombie foreground session
+                    // stuck at "starting" with no flow. A
+                    // stop that already landed owns the end
+                    // state — never overwrite its clean
+                    // "idle" with "error".
+                    Log.e(TAG, "the tunnel rebuild failed", t)
+                    if (!stopping.get() && UrStateStore.running) {
+                        fail()
+                    }
+                }
+            }
+            return
+        }
+        UrJournal.log(this, "session died ($reason)")
+        stopTunnel()
     }
 
-    /** Closes the SDK side: the io loop first, then the
-     *  device (the binding's close is the CloseAndWait
-     *  equivalent the Java API exposes). */
-    private fun closeCore() {
+    /** Closes the packet flow: the io loop only. The
+     *  device stays warm in [UrDeviceHolder] (build 2158)
+     *  — it is closed there, on a session change, never on
+     *  a disconnect or a death. The generation bump comes
+     *  first, so the closing loop's own done callback sees
+     *  a stale generation and stays silent. */
+    private fun closePacketFlow() {
+        ioLoopGeneration++
         runCatching { ioLoop?.close() }
         ioLoop = null
-        locationsListener = null
-        runCatching { device?.close() }
-        device = null
     }
 
     private fun closeTun() {
@@ -855,21 +1210,27 @@ class UrVpnService : VpnService() {
 
     private fun stopTunnel() {
         stopping.set(true)
-        UrStateStore.killSwitchHeld = false
-        closeCore()
-        closeTun()
-        UrStateStore.running = false
-        UrStateStore.connected = false
-        UrStateStore.stage = "idle"
-        UrStateStore.exitCity = ""
-        UrStateStore.exitCountry = ""
-        UrStateStore.exitCode = ""
-        UrStateStore.exitRegion = ""
-        UrStateStore.providers = 0
-        UrStateStore.republish()
-        UrJournal.log(this, "stopped")
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        synchronized(sessionLock) {
+            UrStateStore.killSwitchHeld = false
+            closePacketFlow()
+            // A disconnect clears the device's destination;
+            // the device itself stays warm in the holder
+            // (build 2158) for the next start in this process.
+            clearDeviceDestination()
+            closeTun()
+            UrStateStore.running = false
+            UrStateStore.connected = false
+            UrStateStore.stage = "idle"
+            UrStateStore.exitCity = ""
+            UrStateStore.exitCountry = ""
+            UrStateStore.exitCode = ""
+            UrStateStore.exitRegion = ""
+            UrStateStore.providers = 0
+            UrStateStore.republish()
+            UrJournal.log(this, "stopped")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     override fun onRevoke() {
@@ -878,12 +1239,26 @@ class UrVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        stopping.set(true)
         underlyingWatch.stop()
         EngineClaim.release(this, EngineClaim.URNETWORK)
-        stopping.set(true)
-        closeCore()
-        closeTun()
-        UrStateStore.running = false
+        // The teardown holds the session lock (build 2158,
+        // post-review): a start or rebuild mid-flight on
+        // the worker finishes first, so nothing can assign
+        // a TUN or set running=true behind the destroy.
+        synchronized(sessionLock) {
+            closePacketFlow()
+            // The holder's device is NOT closed here: it
+            // is process-scoped and stays warm for the
+            // next service instance; the process's own
+            // death reclaims it. Its destination IS
+            // cleared, like every teardown path, so a
+            // destroyed service never leaves the grid
+            // session dialing.
+            clearDeviceDestination()
+            closeTun()
+            UrStateStore.running = false
+        }
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -957,18 +1332,20 @@ class UrVpnService : VpnService() {
         private const val EXTRA_LOCATION_ID = "locationId"
         private const val EXTRA_LOCATION_NAME = "locationName"
         private const val EXTRA_LOCATION_CODE = "locationCode"
-        private const val EXTRA_MTU = "mtu"
         private const val EXTRA_KILL_SWITCH = "killSwitch"
 
         private const val CHANNEL = "urnetwork_status"
         private const val NOTIFICATION_ID = 6
         private const val TAG = "UrVpnService"
-        private const val MTU = 1500
         private const val STATUS_POLL_MS = 3_500L
 
-        /** Clamps a tunnel MTU to the offered range: 1280
-         *  floor, 1500 ceiling. */
-        private fun clampMtu(mtu: Int) = mtu.coerceIn(1280, 1500)
+        /** The official client's per-device memory target
+         *  (build 2158, glue-delta item 2): 64 MiB. */
+        private const val DEVICE_MEMORY_TARGET_BYTES = 64L * 1024 * 1024
+
+        /** Automatic TUN rebuilds per session before a
+         *  death is treated as real (build 2158). */
+        private const val MAX_SESSION_REBUILDS = 1
 
         fun start(
             context: Context,
@@ -976,7 +1353,6 @@ class UrVpnService : VpnService() {
             locationId: String = "",
             locationName: String = "",
             locationCode: String = "",
-            mtu: Int = 1500,
             killSwitch: Boolean = false,
         ) {
             val intent = Intent(context, UrVpnService::class.java).apply {
@@ -985,7 +1361,6 @@ class UrVpnService : VpnService() {
                 putExtra(EXTRA_LOCATION_ID, locationId)
                 putExtra(EXTRA_LOCATION_NAME, locationName)
                 putExtra(EXTRA_LOCATION_CODE, locationCode)
-                putExtra(EXTRA_MTU, clampMtu(mtu))
                 putExtra(EXTRA_KILL_SWITCH, killSwitch)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
