@@ -232,9 +232,22 @@ try {
             $ownerSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
             @{ appRoots = @("$prevTree"); ownerSid = $ownerSid } | ConvertTo-Json |
                 Set-Content (Join-Path $pdDir 'service.json') -Encoding utf8
-            & sc.exe create RalysndEmberService "binPath= `"$installedExe`"" 'start= auto' | Out-Null
+            # Idempotent placement (any leftover registration
+            # is removed first) and NO swallowed diagnostics:
+            # sc's own output is printed before any throw — a
+            # smoke that hides its errors is how 2042 shipped
+            # blind.
+            & sc.exe query RalysndEmberService 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                & sc.exe stop RalysndEmberService | Out-Null
+                & sc.exe delete RalysndEmberService | Out-Null
+                Start-Sleep -Seconds 2
+            }
+            $scOut = & sc.exe create RalysndEmberService "binPath= `"$installedExe`"" 'start= auto' 2>&1 | Out-String
+            Write-Host "SMOKE: sc create said: $scOut"
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: cannot register the previous (2042) service fixture' }
-            & sc.exe start RalysndEmberService | Out-Null
+            $scOut = & sc.exe start RalysndEmberService 2>&1 | Out-String
+            Write-Host "SMOKE: sc start said: $scOut"
             $prevRunning = $false
             foreach ($attempt in 1..40) {
                 $q = & sc.exe query RalysndEmberService
