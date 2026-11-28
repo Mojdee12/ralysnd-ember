@@ -14,3 +14,8 @@ electron/dist/
 # Local environment files never belong in the repo
 .env
 .env.*
+
+# Host (Linux) go test runs of the service can create a literal
+# "C:\ProgramData" folder in the tree (ProgramData unset there).
+# Never commit it: the path is invalid on Windows checkouts.
+/C:*
