@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -67,6 +69,13 @@ type procState struct {
 	Exited    bool   `json:"exited"`
 	StartedAt int64  `json:"startedAtMs,omitempty"`
 	LastError string `json:"lastError,omitempty"`
+	// LastErrorLine is the most recent diagnosable output line
+	// the child produced: its last stderr line, or its last
+	// stdout line that begins with ERROR (the TUN bridge's
+	// failure protocol). Additive (2044): older clients ignore
+	// it; tun.state surfaces it so a dead bridge names its own
+	// cause instead of a bare "stopped".
+	LastErrorLine string `json:"lastErrorLine,omitempty"`
 }
 
 // child is one running process, abstracted so tests can fake it.
@@ -133,6 +142,10 @@ type procRecord struct {
 	child child
 	done  chan struct{}
 	stdin bool // the child was started with an open stdin pipe
+	// exe/args are kept for the exit log line (2044): an exit
+	// record that cannot say WHAT exited is half a diagnosis.
+	exe  string
+	args []string
 }
 
 type manager struct {
@@ -172,10 +185,17 @@ func newManager(l launcher, events *broadcaster, roots *rootSet) *manager {
 }
 
 func (m *manager) start(spec procSpec) (procState, error) {
+	// Full lifecycle logging (2044): the owner's first real use
+	// produced a two-line service.log because nothing here ever
+	// logged. Every start — accepted or refused — now leaves a
+	// record with the exe and args that were asked for.
+	log.Printf("ember-service: proc.start name=%s exe=%s args=%q stdin=%v", spec.Name, spec.Exe, spec.Args, spec.Stdin)
 	if !nameRe.MatchString(spec.Name) {
+		log.Printf("ember-service: proc.start name=%s REFUSED: bad process name", spec.Name)
 		return procState{}, fmt.Errorf("bad process name %q", spec.Name)
 	}
 	if err := m.roots.checkExe(spec.Exe); err != nil {
+		log.Printf("ember-service: proc.start name=%s REFUSED: %v", spec.Name, err)
 		return procState{}, err
 	}
 	// Claim the name BEFORE launching (review W4): the mark
@@ -186,6 +206,7 @@ func (m *manager) start(spec procSpec) (procState, error) {
 	m.mu.Lock()
 	if rec, ok := m.procs[spec.Name]; ok && rec.state.Running {
 		m.mu.Unlock()
+		log.Printf("ember-service: proc.start name=%s REFUSED: already running (pid %d)", spec.Name, rec.state.PID)
 		return procState{}, fmt.Errorf("%s is already running", spec.Name)
 	}
 	if m.starting == nil {
@@ -193,6 +214,7 @@ func (m *manager) start(spec procSpec) (procState, error) {
 	}
 	if m.starting[spec.Name] {
 		m.mu.Unlock()
+		log.Printf("ember-service: proc.start name=%s REFUSED: start already in progress", spec.Name)
 		return procState{}, fmt.Errorf("start already in progress for %s", spec.Name)
 	}
 	m.starting[spec.Name] = true
@@ -220,6 +242,7 @@ func (m *manager) start(spec procSpec) (procState, error) {
 
 	c, err := m.launcher.Launch(spec)
 	if err != nil {
+		log.Printf("ember-service: proc.start name=%s FAILED: %v", spec.Name, err)
 		return procState{}, fmt.Errorf("start %s: %w", spec.Name, err)
 	}
 	rec := &procRecord{
@@ -233,7 +256,10 @@ func (m *manager) start(spec procSpec) (procState, error) {
 		child: c,
 		done:  make(chan struct{}),
 		stdin: spec.Stdin,
+		exe:   spec.Exe,
+		args:  append([]string(nil), spec.Args...),
 	}
+	log.Printf("ember-service: proc.started name=%s pid=%d exe=%s", spec.Name, c.PID(), spec.Exe)
 	m.mu.Lock()
 	m.procs[spec.Name] = rec
 	m.mu.Unlock()
@@ -242,9 +268,31 @@ func (m *manager) start(spec procSpec) (procState, error) {
 	return rec.state, nil
 }
 
+// isTunProc reports whether a proc name belongs to the TUN
+// manager (tun-<session>): those children's FULL output —
+// stdout and stderr — is lifecycle evidence and is logged
+// line by line (2044). The bridge's stderr stage log was
+// previously discarded entirely, which is why a dead TUN
+// session left no trace anywhere.
+func isTunProc(name string) bool { return strings.HasPrefix(name, "tun-") }
+
 // pump streams the child's lines as events and records its exit.
 func (m *manager) pump(rec *procRecord) {
 	for ln := range rec.child.Lines() {
+		// Lifecycle logging (2044), volume-bounded: TUN procs
+		// log every line (their output IS the diagnosis);
+		// other procs log stderr only — their stdout stays on
+		// the pipe events, as before.
+		if isTunProc(rec.state.Name) {
+			log.Printf("ember-service: %s %s: %s", rec.state.Name, ln.Stream, ln.Line)
+		} else if ln.Stream == "stderr" {
+			log.Printf("ember-service: %s stderr: %s", rec.state.Name, ln.Line)
+		}
+		if ln.Stream == "stderr" || strings.HasPrefix(ln.Line, "ERROR") {
+			m.mu.Lock()
+			rec.state.LastErrorLine = ln.Line
+			m.mu.Unlock()
+		}
 		m.mu.Lock()
 		hooks := m.hooks
 		m.mu.Unlock()
@@ -271,7 +319,10 @@ func (m *manager) pump(rec *procRecord) {
 	if werr != nil && rec.state.LastError == "" {
 		rec.state.LastError = werr.Error()
 	}
+	lastErr, lastLine := rec.state.LastError, rec.state.LastErrorLine
 	m.mu.Unlock()
+	log.Printf("ember-service: proc.exit name=%s exe=%s code=%d lastError=%q lastLine=%q",
+		rec.state.Name, rec.exe, code, lastErr, lastLine)
 	close(rec.done)
 	m.events.emit(event{V: protocolVersion, Event: "proc.exit", Data: map[string]interface{}{
 		"name": rec.state.Name,
@@ -331,26 +382,32 @@ func (m *manager) closeStdin(name string) error {
 // their session politely on stdin close), waits a grace period,
 // then kills.
 func (m *manager) stop(name string) (procState, error) {
+	log.Printf("ember-service: proc.stop name=%s", name)
 	m.mu.Lock()
 	rec, ok := m.procs[name]
 	m.mu.Unlock()
 	if !ok {
+		log.Printf("ember-service: proc.stop name=%s: no such process", name)
 		return procState{Name: name, ExitCode: -1}, fmt.Errorf("%s is not running", name)
 	}
 	if !rec.state.Running {
+		log.Printf("ember-service: proc.stop name=%s: already exited (code %d)", name, rec.state.ExitCode)
 		return rec.state, nil
 	}
 	_ = rec.child.CloseStdin()
 	select {
 	case <-rec.done:
 	case <-time.After(1500 * time.Millisecond):
+		log.Printf("ember-service: proc.stop name=%s: grace period elapsed, killing", name)
 		_ = rec.child.Kill()
 		select {
 		case <-rec.done:
 		case <-time.After(2 * time.Second):
 		}
 	}
-	return m.state(name), nil
+	st := m.state(name)
+	log.Printf("ember-service: proc.stopped name=%s code=%d", name, st.ExitCode)
+	return st, nil
 }
 
 // stopAll ends every child; used on service shutdown so no

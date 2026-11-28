@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,15 @@ type tunState struct {
 	Up       int64  `json:"up"`
 	Down     int64  `json:"down"`
 	Counters bool   `json:"counters"` // Up/Down are the adapter's own counters
+	// ExitCode / LastError are additive (2044 diagnosability):
+	// when the bridge helper has exited, ExitCode is its real
+	// exit code and LastError its last ERROR/stderr line, and
+	// Message is composed to carry both — so the shell's
+	// waitTunUp error names the cause ("bridge exited (code 1):
+	// service-missing …") instead of a bare state word. Older
+	// clients reading only state/message are unaffected.
+	ExitCode  int    `json:"exitCode"`
+	LastError string `json:"lastError,omitempty"`
 }
 
 type tunManager struct {
@@ -46,13 +56,19 @@ type tunManager struct {
 	baseDown  uint64
 	haveBase  bool
 	now       func() time.Time
+	// lastStderr is the bridge's most recent stderr line (its
+	// stage log); lastErrLine its most recent failure line
+	// (an ERROR stdout line or a stderr line). Both feed the
+	// diagnosable failure message when the bridge dies.
+	lastStderr string
+	lastErrLine string
 }
 
 func newTunManager(mgr *manager, events *broadcaster) *tunManager {
 	t := &tunManager{
 		mgr:    mgr,
 		events: events,
-		cur:    tunState{State: "idle"},
+		cur:    tunState{State: "idle", ExitCode: -1},
 		now:    time.Now,
 	}
 	mgr.addLineHook(t.onLine)
@@ -62,16 +78,20 @@ func newTunManager(mgr *manager, events *broadcaster) *tunManager {
 func (t *tunManager) procLabel(session string) string { return "tun-" + session }
 
 func (t *tunManager) start(p tunStartParams) (tunState, error) {
+	log.Printf("ember-service: tun.start request name=%s socksPort=%d exe=%s skip=%v", p.Name, p.SocksPort, p.Exe, p.Skip)
 	if !nameRe.MatchString(p.Name) {
+		log.Printf("ember-service: tun.start name=%s REFUSED: bad session name", p.Name)
 		return tunState{}, fmt.Errorf("bad session name %q", p.Name)
 	}
 	if p.SocksPort <= 0 || p.SocksPort > 65535 {
+		log.Printf("ember-service: tun.start name=%s REFUSED: bad socks port %d", p.Name, p.SocksPort)
 		return tunState{}, fmt.Errorf("bad socks port %d", p.SocksPort)
 	}
 	t.mu.Lock()
 	if t.cur.State == "starting" || t.cur.State == "up" {
 		owner := t.cur.Name
 		t.mu.Unlock()
+		log.Printf("ember-service: tun.start name=%s REFUSED: TUN already held by %s", p.Name, owner)
 		return tunState{}, fmt.Errorf("the TUN is already held by %s", owner)
 	}
 	t.mu.Unlock()
@@ -87,15 +107,19 @@ func (t *tunManager) start(p tunStartParams) (tunState, error) {
 		Args:  args,
 		Stdin: true, // the bridge holds its session while stdin stays open
 	}); err != nil {
+		log.Printf("ember-service: tun.start name=%s FAILED at bridge spawn: %v", p.Name, err)
 		return tunState{}, err
 	}
 	t.mu.Lock()
-	t.cur = tunState{Name: p.Name, State: "starting", SinceMs: t.now().UnixMilli()}
+	t.cur = tunState{Name: p.Name, State: "starting", SinceMs: t.now().UnixMilli(), ExitCode: -1}
 	t.procName = procName
 	t.haveBase = false
 	t.ifIndex = 0
+	t.lastStderr = ""
+	t.lastErrLine = ""
 	st := t.cur
 	t.mu.Unlock()
+	log.Printf("ember-service: tun.state %s -> starting (bridge proc %s spawned)", p.Name, procName)
 	t.publish()
 	return st, nil
 }
@@ -104,30 +128,75 @@ func (t *tunManager) stop() (tunState, error) {
 	t.mu.Lock()
 	procName := t.procName
 	active := t.cur.State == "starting" || t.cur.State == "up"
+	name := t.cur.Name
 	t.mu.Unlock()
+	log.Printf("ember-service: tun.stop request name=%s active=%v", name, active)
 	if !active || procName == "" {
 		return t.state(), nil
 	}
 	if _, err := t.mgr.stop(procName); err != nil {
+		log.Printf("ember-service: tun.stop name=%s FAILED: %v", name, err)
 		return tunState{}, err
 	}
 	t.mu.Lock()
-	t.cur = tunState{State: "idle"}
+	t.cur = tunState{State: "idle", ExitCode: -1}
 	t.procName = ""
 	t.mu.Unlock()
+	log.Printf("ember-service: tun.state %s -> idle (stopped)", name)
 	t.publish()
 	return t.state(), nil
+}
+
+// bridgeFailureMessage composes the diagnosable failure text
+// for a bridge that exited: its exit code plus its last
+// ERROR/stderr line (preferring the recorded ERROR line, then
+// the bridge's own last output line, then the wait error).
+// This is the string the shell's waitTunUp surfaces, so it
+// must name the cause, not just the fact (2044).
+func bridgeFailureMessage(ps procState, lastErrLine string) string {
+	detail := lastErrLine
+	if detail == "" {
+		detail = ps.LastErrorLine
+	}
+	if detail == "" {
+		detail = ps.LastError
+	}
+	if detail != "" {
+		return fmt.Sprintf("the TUN bridge exited (code %d): %s", ps.ExitCode, detail)
+	}
+	return fmt.Sprintf("the TUN bridge exited (code %d)", ps.ExitCode)
 }
 
 func (t *tunManager) state() tunState {
 	// Reconcile with the helper's own record first: a bridge
 	// that died on its own must never leave a stale "up".
 	t.mu.Lock()
-	if (t.cur.State == "starting" || t.cur.State == "up") && t.procName != "" {
+	if t.procName != "" && t.cur.ExitCode == -1 &&
+		(t.cur.State == "starting" || t.cur.State == "up" || t.cur.State == "failed") {
 		if ps := t.mgr.state(t.procName); !ps.Running && ps.Exited {
-			t.cur.State = "down"
-			if t.cur.Message == "" {
-				t.cur.Message = "the TUN bridge stopped"
+			old := t.cur.State
+			t.cur.ExitCode = ps.ExitCode
+			if t.lastErrLine != "" {
+				t.cur.LastError = t.lastErrLine
+			} else if ps.LastErrorLine != "" {
+				t.cur.LastError = ps.LastErrorLine
+			} else {
+				t.cur.LastError = ps.LastError
+			}
+			if old == "failed" {
+				// The bridge already named its failure (an
+				// ERROR line): keep that text, add the exit
+				// code it died with.
+				detail := t.cur.Message
+				if detail == "" {
+					detail = t.lastErrLine
+				}
+				t.cur.Message = bridgeFailureMessage(ps, detail)
+				log.Printf("ember-service: tun.state %s failed (bridge exit recorded): %s", t.cur.Name, t.cur.Message)
+			} else {
+				t.cur.State = "down"
+				t.cur.Message = bridgeFailureMessage(ps, t.lastErrLine)
+				log.Printf("ember-service: tun.state %s %s -> down: %s", t.cur.Name, old, t.cur.Message)
 			}
 		}
 	}
@@ -145,16 +214,27 @@ func (t *tunManager) state() tunState {
 }
 
 // onLine parses the bridge helper's stdout protocol for the
-// session this manager started.
+// session this manager started. Stderr lines carry no state,
+// but they are the bridge's stage log: the last one is kept
+// for the failure message (the manager's pump logs every one
+// of them to service.log regardless — 2044).
 func (t *tunManager) onLine(name, stream, line string) {
-	if stream != "stdout" {
-		return
-	}
 	t.mu.Lock()
 	if name != t.procName {
 		t.mu.Unlock()
 		return
 	}
+	if stream == "stderr" {
+		t.lastStderr = line
+		t.lastErrLine = line
+		t.mu.Unlock()
+		return
+	}
+	if stream != "stdout" {
+		t.mu.Unlock()
+		return
+	}
+	oldState := t.cur.State
 	changed := false
 	switch {
 	case strings.HasPrefix(line, "UP "):
@@ -180,11 +260,21 @@ func (t *tunManager) onLine(name, stream, line string) {
 	case strings.HasPrefix(line, "DOWN"):
 		t.cur.State = "down"
 		t.cur.Message = strings.TrimSpace(strings.TrimPrefix(line, "DOWN"))
+		if t.cur.Message != "" {
+			t.lastErrLine = t.cur.Message
+			t.cur.LastError = t.cur.Message
+		}
 		changed = true
 	case strings.HasPrefix(line, "ERROR"):
 		t.cur.State = "failed"
 		t.cur.Message = strings.TrimSpace(strings.TrimPrefix(line, "ERROR"))
+		t.lastErrLine = line
+		t.cur.LastError = t.cur.Message
 		changed = true
+	}
+	if changed {
+		log.Printf("ember-service: tun.state %s %s -> %s adapter=%q message=%q",
+			t.cur.Name, oldState, t.cur.State, t.cur.Adapter, t.cur.Message)
 	}
 	t.mu.Unlock()
 	if changed {
@@ -195,14 +285,16 @@ func (t *tunManager) onLine(name, stream, line string) {
 func (t *tunManager) publish() {
 	st := t.state()
 	t.events.emit(event{V: protocolVersion, Event: "tun.state", Data: map[string]interface{}{
-		"name":     st.Name,
-		"state":    st.State,
-		"adapter":  st.Adapter,
-		"message":  st.Message,
-		"sinceMs":  st.SinceMs,
-		"up":       st.Up,
-		"down":     st.Down,
-		"counters": st.Counters,
+		"name":      st.Name,
+		"state":     st.State,
+		"adapter":   st.Adapter,
+		"message":   st.Message,
+		"sinceMs":   st.SinceMs,
+		"up":        st.Up,
+		"down":      st.Down,
+		"counters":  st.Counters,
+		"exitCode":  st.ExitCode,
+		"lastError": st.LastError,
 	}})
 }
 

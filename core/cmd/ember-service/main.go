@@ -16,6 +16,13 @@
 //	ember-service selftest   probe + a harmless proc lifecycle proof
 //	ember-service delayprobe dial, DELAY the first write, then hello
 //	ember-service version    print the build version
+//
+// CI probe verbs (2044, ciprobe.go — driven by build-windows.ps1):
+//
+//	ember-service socks5serve <port> [httpPort]  local CI endpoints
+//	ember-service tunprobe <bridgeExe> <port> [httpPort]
+//	ember-service bridgeprobe <bridgeExe> <port>
+//	ember-service matrixprobe <appRoot> <outFile>
 package main
 
 import (
@@ -59,6 +66,14 @@ func main() {
 		os.Exit(runProbe(true))
 	case "delayprobe":
 		os.Exit(runDelayProbe(os.Args[2:]))
+	case "socks5serve":
+		os.Exit(runSocksServe(os.Args[2:]))
+	case "tunprobe":
+		os.Exit(runTunProbe(os.Args[2:]))
+	case "bridgeprobe":
+		os.Exit(runBridgeProbe(os.Args[2:]))
+	case "matrixprobe":
+		os.Exit(runMatrixProbe(os.Args[2:]))
 	default:
 		fmt.Fprintf(os.Stderr, "unknown verb %q\n", verb)
 		os.Exit(2)

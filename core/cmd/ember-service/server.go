@@ -293,6 +293,10 @@ func (s *server) dispatchChecked(req request) response {
 		err = errors.New("unknown method " + req.Method)
 	}
 	if err != nil {
+		// Every refused/failed call leaves a record (2044):
+		// on the owner's PC the absence of exactly this line
+		// is what made engine failures undiagnosable.
+		log.Printf("ember-service: %s FAILED: %v", req.Method, err)
 		return failResp(req.ID, err.Error())
 	}
 	return response{V: protocolVersion, ID: req.ID, OK: true, Result: result}

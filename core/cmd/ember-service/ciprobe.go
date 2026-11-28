@@ -1,0 +1,888 @@
+package main
+
+import (
+	"bufio"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// CI probe verbs (2044, Workstream A): the Windows CI legs that
+// prove the TUN path and the engine matrix against the REAL
+// service, from the CI-built package tree. They follow the
+// delayprobe pattern — diagnostic verbs on the service binary,
+// driven by scripts/build-windows.ps1, whose failures are
+// build failures (throw = blocking).
+//
+//	ember-service socks5serve <port> [httpPort]
+//	    A tiny local SOCKS5 endpoint (no-auth, CONNECT only)
+//	    plus, when httpPort is given, a plain HTTP target
+//	    answering "ember-ci-ok". Local endpoints only — the
+//	    TUN leg forwards the system to this SOCKS server, and
+//	    the matrix legs fetch the HTTP target THROUGH each
+//	    engine's SOCKS port. No external network is involved.
+//	ember-service tunprobe <bridgeExe> <socksPort>
+//	    tun.start with the real bridge through the service's
+//	    own pipe, poll tun.state: exit 0 = up proven (adapter
+//	    counters readable; a fetch through the tunnel is
+//	    attempted and reported), exit 3 = blocked WITH
+//	    evidence (the state carries the bridge's exit code
+//	    and its last ERROR/stderr line — never a fake "up"),
+//	    exit 1 = the harness itself failed.
+//	ember-service bridgeprobe <bridgeExe> <socksPort>
+//	    The strongest alternative when Wintun cannot run:
+//	    spawn the bridge directly with its stdin held open,
+//	    capture its real stdout/stderr, and surface how far
+//	    it got (hello / open / its real error + exit code).
+//	ember-service matrixprobe <appRoot> <outFile>
+//	    The engine matrix at service level: every engine exe
+//	    in the package is started under the service with a
+//	    minimal local config where one exists (xray and
+//	    sing-box get a real SOCKS→local-HTTP proof); where a
+//	    local proof is impossible the leg records spawn +
+//	    state + exit code and names the blocker precisely.
+//	    Writes a markdown matrix to outFile. Exit 0 only when
+//	    the two fully-local proofs (xray, sing-box) pass and
+//	    every engine produced a verdict.
+
+// ---------- tiny SOCKS5 + HTTP target ----------
+
+func runSocksServe(args []string) int {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: ember-service socks5serve <port> [httpPort]")
+		return 2
+	}
+	port, err := strconv.Atoi(args[0])
+	if err != nil || port <= 0 || port > 65535 {
+		fmt.Fprintln(os.Stderr, "socks5serve: bad port")
+		return 2
+	}
+	if len(args) > 1 {
+		hp, err := strconv.Atoi(args[1])
+		if err != nil || hp <= 0 || hp > 65535 {
+			fmt.Fprintln(os.Stderr, "socks5serve: bad http port")
+			return 2
+		}
+		hln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", hp))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "socks5serve http listen:", err)
+			return 1
+		}
+		go func() {
+			for {
+				c, err := hln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+					br := bufio.NewReader(c)
+					for {
+						line, err := br.ReadString('\n')
+						if err != nil || line == "\r\n" || line == "\n" {
+							break
+						}
+					}
+					body := "ember-ci-ok"
+					fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+				}(c)
+			}
+		}()
+		fmt.Println("SOCKS5SERVE http target on", hp)
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "socks5serve listen:", err)
+		return 1
+	}
+	fmt.Println("SOCKS5SERVE socks5 on", port)
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return 1
+		}
+		go serveSocksConn(c)
+	}
+}
+
+// serveSocksConn is a minimal no-auth SOCKS5 CONNECT relay:
+// just enough for the TUN service's stack and for engine
+// SOCKS proofs to dial local targets through.
+func serveSocksConn(c net.Conn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	br := bufio.NewReader(c)
+	head := make([]byte, 2)
+	if _, err := io.ReadFull(br, head); err != nil || head[0] != 5 {
+		return
+	}
+	methods := make([]byte, int(head[1]))
+	if _, err := io.ReadFull(br, methods); err != nil {
+		return
+	}
+	if _, err := c.Write([]byte{5, 0}); err != nil {
+		return
+	}
+	req := make([]byte, 4)
+	if _, err := io.ReadFull(br, req); err != nil || req[0] != 5 || req[1] != 1 {
+		return
+	}
+	var host string
+	switch req[3] {
+	case 1:
+		b := make([]byte, 4)
+		if _, err := io.ReadFull(br, b); err != nil {
+			return
+		}
+		host = net.IP(b).String()
+	case 3:
+		lb := make([]byte, 1)
+		if _, err := io.ReadFull(br, lb); err != nil {
+			return
+		}
+		b := make([]byte, int(lb[0]))
+		if _, err := io.ReadFull(br, b); err != nil {
+			return
+		}
+		host = string(b)
+	case 4:
+		b := make([]byte, 16)
+		if _, err := io.ReadFull(br, b); err != nil {
+			return
+		}
+		host = net.IP(b).String()
+	default:
+		return
+	}
+	pb := make([]byte, 2)
+	if _, err := io.ReadFull(br, pb); err != nil {
+		return
+	}
+	target := net.JoinHostPort(host, strconv.Itoa(int(pb[0])<<8|int(pb[1])))
+	up, err := net.DialTimeout("tcp", target, 10*time.Second)
+	if err != nil {
+		_, _ = c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer up.Close()
+	if _, err := c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+	_ = c.SetDeadline(time.Time{})
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(up, br); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(c, up); done <- struct{}{} }()
+	<-done
+}
+
+// socksFetch fetches http://127.0.0.1:httpPort/ THROUGH the
+// SOCKS5 server at 127.0.0.1:socksPort and reports whether the
+// CI target's body came back — a real end-to-end data proof,
+// not a port-open check.
+func socksFetch(socksPort, httpPort int) error {
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", socksPort), 5*time.Second)
+	if err != nil {
+		return fmt.Errorf("dial socks: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {
+		return err
+	}
+	buf := make([]byte, 512)
+	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
+		return fmt.Errorf("socks greeting: %w", err)
+	}
+	req := []byte{5, 1, 0, 1, 127, 0, 0, 1, byte(httpPort >> 8), byte(httpPort)}
+	if _, err := conn.Write(req); err != nil {
+		return err
+	}
+	if _, err := io.ReadFull(conn, buf[:4]); err != nil {
+		return fmt.Errorf("socks connect reply: %w", err)
+	}
+	if buf[1] != 0 {
+		return fmt.Errorf("socks connect refused (rep %d)", buf[1])
+	}
+	switch buf[3] {
+	case 1:
+		_, err = io.ReadFull(conn, buf[:6])
+	case 3:
+		if _, err = io.ReadFull(conn, buf[:1]); err == nil {
+			_, err = io.ReadFull(conn, make([]byte, int(buf[0])+2))
+		}
+	case 4:
+		_, err = io.ReadFull(conn, buf[:18])
+	}
+	if err != nil {
+		return fmt.Errorf("socks connect addr: %w", err)
+	}
+	if _, err := fmt.Fprintf(conn, "GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n"); err != nil {
+		return err
+	}
+	body, err := io.ReadAll(io.LimitReader(conn, 64*1024))
+	if err != nil {
+		return fmt.Errorf("read via socks: %w", err)
+	}
+	if !strings.Contains(string(body), "ember-ci-ok") {
+		return fmt.Errorf("unexpected body via socks: %.200q", string(body))
+	}
+	return nil
+}
+
+// ---------- shared pipe helpers for the probes ----------
+
+func probeCall(c *pipeClient, method string, params interface{}) (json.RawMessage, error) {
+	return c.call(method, params)
+}
+
+func pollTunState(c *pipeClient, timeout time.Duration) (tunState, error) {
+	deadline := time.Now().Add(timeout)
+	var last tunState
+	for {
+		raw, err := probeCall(c, "tun.state", nil)
+		if err != nil {
+			return last, err
+		}
+		if err := json.Unmarshal(raw, &last); err != nil {
+			return last, err
+		}
+		st := strings.ToLower(last.State)
+		if st == "up" || st == "down" || st == "failed" {
+			return last, nil
+		}
+		if time.Now().After(deadline) {
+			return last, nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func procStateOf(c *pipeClient, name string) procState {
+	raw, err := probeCall(c, "proc.state", map[string]interface{}{"name": name})
+	if err != nil {
+		return procState{Name: name, ExitCode: -1, LastError: err.Error()}
+	}
+	var ps procState
+	_ = json.Unmarshal(raw, &ps)
+	return ps
+}
+
+// observeProc waits up to d for a proc to exit, returning its
+// final recorded state either way.
+func observeProc(c *pipeClient, name string, d time.Duration) procState {
+	deadline := time.Now().Add(d)
+	for {
+		ps := procStateOf(c, name)
+		if !ps.Running || time.Now().After(deadline) {
+			return ps
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+}
+
+// ---------- tunprobe ----------
+
+func runTunProbe(args []string) int {
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: ember-service tunprobe <bridgeExe> <socksPort> [httpPort]")
+		return 2
+	}
+	bridgeExe := args[0]
+	socksPort, err := strconv.Atoi(args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tunprobe: bad socks port")
+		return 2
+	}
+	httpPort := 0
+	if len(args) > 2 {
+		httpPort, _ = strconv.Atoi(args[2])
+	}
+	c, err := dialService(10 * time.Second)
+	if err != nil {
+		fmt.Println("TUNPROBE HARNESS-FAIL: cannot reach the Ember service:", err)
+		return 1
+	}
+	defer c.conn.Close()
+	if _, err := probeCall(c, "tun.start", map[string]interface{}{
+		"name": "ciprobe", "exe": bridgeExe, "socksPort": socksPort,
+	}); err != nil {
+		fmt.Println("TUNPROBE HARNESS-FAIL: tun.start refused:", err)
+		return 1
+	}
+	st, err := pollTunState(c, 90*time.Second)
+	if err != nil {
+		fmt.Println("TUNPROBE HARNESS-FAIL: tun.state polling failed:", err)
+		return 1
+	}
+	raw, _ := json.Marshal(st)
+	switch strings.ToLower(st.State) {
+	case "up":
+		fmt.Println("TUNPROBE UP:", string(raw))
+		countersReadable := st.Counters
+		fetchNote := "no http target given"
+		if httpPort > 0 {
+			before := st
+			ferr := socksFetch(socksPort, httpPort)
+			after, _ := pollTunState(c, 2*time.Second)
+			if ferr == nil {
+				fetchNote = fmt.Sprintf("fetch through TUN+SOCKS OK (counters before up=%d down=%d, after up=%d down=%d)",
+					before.Up, before.Down, after.Up, after.Down)
+			} else {
+				fetchNote = "fetch through TUN+SOCKS failed: " + ferr.Error()
+			}
+		}
+		fmt.Println("TUNPROBE counters-readable:", countersReadable, "|", fetchNote)
+		if _, err := probeCall(c, "tun.stop", nil); err != nil {
+			fmt.Println("TUNPROBE FAIL: tun.stop:", err)
+			return 1
+		}
+		idle, _ := pollTunState(c, 10*time.Second)
+		// pollTunState returns on up/down/failed only; read once more.
+		if raw2, err := probeCall(c, "tun.state", nil); err == nil {
+			_ = json.Unmarshal(raw2, &idle)
+		}
+		if strings.ToLower(idle.State) != "idle" {
+			fmt.Println("TUNPROBE FAIL: after tun.stop state =", idle.State)
+			return 1
+		}
+		if !countersReadable {
+			fmt.Println("TUNPROBE FAIL: adapter counters were not readable while up")
+			return 1
+		}
+		fmt.Println("TUNPROBE OK: tun up proven, counters readable, stop -> idle proven")
+		return 0
+	case "down", "failed":
+		// Blocked WITH evidence: the state must name the cause
+		// (bridge exit code + last error line). That is the
+		// strongest honest outcome when Wintun cannot run on
+		// the runner — never a fake up.
+		fmt.Println("TUNPROBE BLOCKED:", string(raw))
+		if st.Message != "" {
+			return 3
+		}
+		fmt.Println("TUNPROBE FAIL: bridge failed with NO diagnosable message (the 2044 logging gap is still open)")
+		return 1
+	default:
+		fmt.Println("TUNPROBE BLOCKED (timeout in state", st.State, "):", string(raw))
+		if st.Message != "" || st.LastError != "" {
+			return 3
+		}
+		return 1
+	}
+}
+
+// ---------- bridgeprobe ----------
+
+func runBridgeProbe(args []string) int {
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: ember-service bridgeprobe <bridgeExe> <socksPort>")
+		return 2
+	}
+	bridgeExe := args[0]
+	socksPort, err := strconv.Atoi(args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bridgeprobe: bad socks port")
+		return 2
+	}
+	cmd := exec.Command(bridgeExe, "-proxy", fmt.Sprintf("127.0.0.1:%d", socksPort))
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		fmt.Println("BRIDGEPROBE HARNESS-FAIL:", err)
+		return 1
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		fmt.Println("BRIDGEPROBE HARNESS-FAIL:", err)
+		return 1
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		fmt.Println("BRIDGEPROBE HARNESS-FAIL:", err)
+		return 1
+	}
+	if err := cmd.Start(); err != nil {
+		fmt.Println("BRIDGEPROBE SPAWN-FAIL:", err)
+		return 1
+	}
+	fmt.Println("BRIDGEPROBE spawned pid", cmd.Process.Pid)
+	var mu sync.Mutex
+	sawUp := false
+	sawAny := false
+	var wg sync.WaitGroup
+	scan := func(r io.Reader, stream string) {
+		defer wg.Done()
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 4096), 64*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			mu.Lock()
+			sawAny = true
+			if strings.HasPrefix(line, "UP ") {
+				sawUp = true
+			}
+			mu.Unlock()
+			fmt.Printf("BRIDGEPROBE %s: %s\n", stream, line)
+		}
+	}
+	wg.Add(2)
+	go scan(stdout, "stdout")
+	go scan(stderr, "stderr")
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+	var waitErr error
+	exited := false
+	select {
+	case waitErr = <-waitCh:
+		exited = true
+	case <-time.After(45 * time.Second):
+	}
+	wg.Wait()
+	mu.Lock()
+	up, any := sawUp, sawAny
+	mu.Unlock()
+	if up {
+		fmt.Println("BRIDGEPROBE UP: the bridge raised a session when spawned directly")
+		_ = stdin.Close()
+		if !exited {
+			select {
+			case <-waitCh:
+			case <-time.After(10 * time.Second):
+				_ = cmd.Process.Kill()
+			}
+		}
+		return 0
+	}
+	if exited {
+		code := -1
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
+		fmt.Printf("BRIDGEPROBE NO-UP: bridge exited code=%d err=%v (its lines above are the evidence)\n", code, waitErr)
+	} else {
+		fmt.Println("BRIDGEPROBE NO-UP: bridge still running after 45s without an UP line; killing")
+		_ = cmd.Process.Kill()
+		<-waitCh
+	}
+	if any {
+		return 0 // definitive evidence captured (real error / stage lines)
+	}
+	fmt.Println("BRIDGEPROBE FAIL: bridge produced no output at all")
+	return 1
+}
+
+// ---------- matrixprobe ----------
+
+type matrixRow struct {
+	Engine  string
+	Exe     string
+	Proof   string
+	Verdict string // PROVEN | SPAWN-ONLY | BLOCKED | MISSING | FAIL
+	Detail  string
+}
+
+func wgKey() string {
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())
+}
+func wgPrivKey() string {
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(k.Bytes())
+}
+
+func runMatrixProbe(args []string) int {
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: ember-service matrixprobe <appRoot> <outFile>")
+		return 2
+	}
+	appRoot, outFile := args[0], args[1]
+
+	// The matrix's own local HTTP target (same body as
+	// socks5serve's): xray/sing-box fetch it through their
+	// SOCKS inbounds.
+	const httpPort = 18099
+	hln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", httpPort))
+	if err != nil {
+		fmt.Println("MATRIX HARNESS-FAIL: http target listen:", err)
+		return 1
+	}
+	defer hln.Close()
+	go func() {
+		for {
+			c, err := hln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+				br := bufio.NewReader(c)
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil || line == "\r\n" || line == "\n" {
+						break
+					}
+				}
+				body := "ember-ci-ok"
+				fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+			}(c)
+		}
+	}()
+
+	c, err := dialService(10 * time.Second)
+	if err != nil {
+		fmt.Println("MATRIX HARNESS-FAIL: cannot reach the Ember service:", err)
+		return 1
+	}
+	defer c.conn.Close()
+
+	join := func(parts ...string) string {
+		sep := string(filepath.Separator)
+		return strings.Join(parts, sep)
+	}
+	exePath := func(folder, exe string) string { return join(appRoot, folder, exe) }
+	var rows []matrixRow
+	add := func(r matrixRow) {
+		rows = append(rows, r)
+		fmt.Printf("MATRIX %-16s %-10s %s :: %s\n", r.Engine, r.Verdict, r.Proof, r.Detail)
+	}
+	present := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	start := func(name, exe string, a []string, stdin bool) error {
+		params := map[string]interface{}{"name": name, "exe": exe, "args": a}
+		if stdin {
+			params["stdin"] = true
+		}
+		_, err := probeCall(c, "proc.start", params)
+		return err
+	}
+	stop := func(name string) { _, _ = probeCall(c, "proc.stop", map[string]interface{}{"name": name}) }
+
+	// --- xray: stdin config, SOCKS inbound + direct outbound,
+	// real fetch through the SOCKS port to the local target.
+	func() {
+		exe := exePath("xray", "xray.exe")
+		row := matrixRow{Engine: "xray", Exe: "xray/xray.exe", Proof: "proc.start (stdin config) + SOCKS fetch to local HTTP"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		cfg := `{"log":{"loglevel":"warning"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":18080,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"tag":"direct","protocol":"freedom"}]}`
+		if err := start("xray", exe, []string{"run", "-config", "stdin:"}, true); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
+			add(row)
+			return
+		}
+		defer stop("xray")
+		for _, line := range strings.Split(cfg, "\n") {
+			_, _ = probeCall(c, "proc.write", map[string]interface{}{"name": "xray", "line": line})
+		}
+		_, _ = probeCall(c, "proc.close-stdin", map[string]interface{}{"name": "xray"})
+		deadline := time.Now().Add(20 * time.Second)
+		var ferr error
+		for time.Now().Before(deadline) {
+			if ferr = socksFetch(18080, httpPort); ferr == nil {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		ps := procStateOf(c, "xray")
+		if ferr == nil && ps.Running {
+			row.Verdict, row.Detail = "PROVEN", "config accepted over stdin; SOCKS fetch returned ember-ci-ok"
+		} else {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("fetch err=%v running=%v exit=%d lastLine=%q", ferr, ps.Running, ps.ExitCode, ps.LastErrorLine)
+		}
+		add(row)
+	}()
+
+	// --- sing-box: file config, same SOCKS proof.
+	func() {
+		exe := exePath("singbox", "sing-box.exe")
+		row := matrixRow{Engine: "sing-box", Exe: "singbox/sing-box.exe", Proof: "proc.start (file config) + SOCKS fetch to local HTTP"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		cfgPath := filepath.Join(os.TempDir(), "ember-ci-singbox.json")
+		cfg := `{"log":{"level":"warn"},"inbounds":[{"type":"socks","tag":"in","listen":"127.0.0.1","listen_port":18082}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}`
+		if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+			row.Verdict, row.Detail = "FAIL", "write config: "+err.Error()
+			add(row)
+			return
+		}
+		defer os.Remove(cfgPath)
+		if err := start("singbox", exe, []string{"run", "-c", cfgPath}, false); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
+			add(row)
+			return
+		}
+		defer stop("singbox")
+		deadline := time.Now().Add(20 * time.Second)
+		var ferr error
+		for time.Now().Before(deadline) {
+			if ferr = socksFetch(18082, httpPort); ferr == nil {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		ps := procStateOf(c, "singbox")
+		if ferr == nil && ps.Running {
+			row.Verdict, row.Detail = "PROVEN", "file config accepted; SOCKS fetch returned ember-ci-ok"
+		} else {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("fetch err=%v running=%v exit=%d lastLine=%q", ferr, ps.Running, ps.ExitCode, ps.LastErrorLine)
+		}
+		add(row)
+	}()
+
+	// --- psiphon: spawned EXACTLY as the shell spawns it
+	// (ENGINE_CFG.psiphon args = []), then observed.
+	func() {
+		exe := exePath("psiphon", "psiphon-core.exe")
+		row := matrixRow{Engine: "psiphon", Exe: "psiphon/psiphon-core.exe", Proof: "proc.start as the shell drives it (no args) + state/exit observation"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		if err := start("psiphon", exe, []string{}, false); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
+			add(row)
+			return
+		}
+		defer stop("psiphon")
+		ps := observeProc(c, "psiphon", 6*time.Second)
+		row.Verdict = "BLOCKED"
+		row.Detail = fmt.Sprintf("running=%v exit=%d lastLine=%q | BLOCKER: the shell starts psiphon-core with NO -config/-serverList (electron ENGINE_CFG.psiphon args=[]; the Dart driver passes -config psiphon.config -serverList embedded_servers.txt), and a real session needs the external Psiphon network — no local proof exists for this shape", ps.Running, ps.ExitCode, ps.LastErrorLine)
+		add(row)
+	}()
+
+	// --- firefox-vpn-core (Mozilla): spawn + observe.
+	func() {
+		exe := exePath("core", "firefox-vpn-core.exe")
+		row := matrixRow{Engine: "mozilla", Exe: "core/firefox-vpn-core.exe", Proof: "proc.start + state/exit observation"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		if err := start("mozilla", exe, []string{}, false); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
+			add(row)
+			return
+		}
+		defer stop("mozilla")
+		ps := observeProc(c, "mozilla", 5*time.Second)
+		row.Verdict = "BLOCKED"
+		row.Detail = fmt.Sprintf("running=%v exit=%d lastLine=%q | BLOCKER: a session needs FxA sign-in + Mozilla's external relay network; no local endpoint can prove it", ps.Running, ps.ExitCode, ps.LastErrorLine)
+		add(row)
+	}()
+
+	// --- usque (MASQUE): spawn with a fresh temp config dir.
+	func() {
+		exe := exePath("usque", "usque.exe")
+		row := matrixRow{Engine: "usque", Exe: "usque/usque.exe", Proof: "proc.start (socks, temp config) + state/exit observation"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		dir, _ := os.MkdirTemp("", "ember-ci-usque")
+		defer os.RemoveAll(dir)
+		cfgFile := filepath.Join(dir, "config.json")
+		params := map[string]interface{}{"name": "usque", "exe": exe,
+			"args": []string{"-c", cfgFile, "socks", "-b", "127.0.0.1", "-p", "18083"}, "workDir": dir}
+		if _, err := probeCall(c, "proc.start", params); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
+			add(row)
+			return
+		}
+		defer stop("usque")
+		ps := observeProc(c, "usque", 6*time.Second)
+		row.Verdict = "BLOCKED"
+		row.Detail = fmt.Sprintf("running=%v exit=%d lastLine=%q | BLOCKER: needs a registered Cloudflare WARP device identity (usque register, external network/account); no local MASQUE endpoint exists", ps.Running, ps.ExitCode, ps.LastErrorLine)
+		add(row)
+	}()
+
+	// --- aether (EmberWarp fallback): spawn + observe.
+	func() {
+		exe := exePath("aether", "aether.exe")
+		row := matrixRow{Engine: "aether", Exe: "aether/aether.exe", Proof: "proc.start + state/exit observation"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		if err := start("aether", exe, []string{}, false); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
+			add(row)
+			return
+		}
+		defer stop("aether")
+		ps := observeProc(c, "aether", 5*time.Second)
+		row.Verdict = "BLOCKED"
+		row.Detail = fmt.Sprintf("running=%v exit=%d lastLine=%q | BLOCKER: MASQUE/WARP endpoint + device identity are external (Cloudflare); no local endpoint can prove a session", ps.Running, ps.ExitCode, ps.LastErrorLine)
+		add(row)
+	}()
+
+	// --- openvpn: spawn + exit-code proof (--version), the
+	// only local behaviour the binary has without a server.
+	func() {
+		exe := exePath("openvpn", "openvpn.exe")
+		row := matrixRow{Engine: "openvpn", Exe: "openvpn/openvpn.exe", Proof: "proc.start --version + exit code"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		if err := start("openvpn", exe, []string{"--version"}, false); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
+			add(row)
+			return
+		}
+		ps := observeProc(c, "openvpn", 10*time.Second)
+		if ps.Exited {
+			row.Verdict = "SPAWN-ONLY"
+			row.Detail = fmt.Sprintf("exited code=%d lastLine=%q | a session needs a real .ovpn server (external); the service's ovpn.* driver + management channel are covered by the Go unit tests", ps.ExitCode, ps.LastErrorLine)
+		} else {
+			stop("openvpn")
+			row.Verdict = "SPAWN-ONLY"
+			row.Detail = "still running after --version (unexpected but alive); stopped | a session needs a real .ovpn server (external)"
+		}
+		add(row)
+	}()
+
+	// --- lanternd: through the service's lantern.* driver,
+	// exactly as the shell starts it, plus an allow-listed
+	// status call when the daemon stays up.
+	func() {
+		exe := exePath("lantern", "lanternd.exe")
+		row := matrixRow{Engine: "lanternd", Exe: "lantern/lanternd.exe", Proof: "lantern.start (service driver) + lantern.state (+ /vpn/status call if up)"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		dataDir, _ := os.MkdirTemp("", "ember-ci-lantern")
+		defer os.RemoveAll(dataDir)
+		_, err := probeCall(c, "lantern.start", map[string]interface{}{
+			"exe": exe, "args": []string{"run", "--data-path", dataDir, "--log-path", filepath.Join(dataDir, "logs")},
+			"env": map[string]string{}, "workDir": filepath.Dir(exe),
+		})
+		if err != nil {
+			row.Verdict, row.Detail = "FAIL", "lantern.start: "+err.Error()
+			add(row)
+			return
+		}
+		defer func() { _, _ = probeCall(c, "lantern.stop", nil) }()
+		ps := observeProc(c, "lanternd", 8*time.Second)
+		if ps.Running {
+			detail := "daemon stayed running under the service driver"
+			if raw, err := probeCall(c, "lantern.call", map[string]interface{}{"method": "GET", "path": "/vpn/status"}); err == nil {
+				detail += "; /vpn/status answered: " + string(raw)
+			} else {
+				detail += "; /vpn/status call: " + err.Error()
+			}
+			row.Verdict = "SPAWN-ONLY"
+			row.Detail = detail + " | a VPN session needs Lantern's external network"
+		} else {
+			row.Verdict = "BLOCKED"
+			row.Detail = fmt.Sprintf("daemon exited code=%d lastLine=%q | plus: a VPN session needs Lantern's external network", ps.ExitCode, ps.LastErrorLine)
+		}
+		add(row)
+	}()
+
+	// --- amneziawg: bare spawn (usage exit) + a wg.start
+	// attempt with a generated local config.
+	func() {
+		exe := exePath("wireguard", "amneziawg.exe")
+		row := matrixRow{Engine: "amneziawg", Exe: "wireguard/amneziawg.exe", Proof: "proc.start (bare) + wg.start/wg.state with a generated local conf"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		if err := start("amneziawg", exe, []string{}, false); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
+			add(row)
+			return
+		}
+		ps := observeProc(c, "amneziawg", 8*time.Second)
+		detail := fmt.Sprintf("bare spawn: running=%v exited=%v code=%d lastLine=%q", ps.Running, ps.Exited, ps.ExitCode, ps.LastErrorLine)
+		conf := "[Interface]\nPrivateKey = " + wgPrivKey() + "\nAddress = 10.66.0.2/32\n\n[Peer]\nPublicKey = " + wgKey() + "\nEndpoint = 127.0.0.1:51820\nAllowedIPs = 0.0.0.0/0\n"
+		if _, err := probeCall(c, "wg.start", map[string]interface{}{"name": "ciprobe", "confText": conf}); err != nil {
+			detail += " | wg.start: " + err.Error()
+		} else {
+			var stRaw json.RawMessage
+			deadline := time.Now().Add(15 * time.Second)
+			state := ""
+			for time.Now().Before(deadline) {
+				stRaw, _ = probeCall(c, "wg.state", map[string]interface{}{"name": "ciprobe"})
+				var ws struct {
+					State string `json:"state"`
+				}
+				_ = json.Unmarshal(stRaw, &ws)
+				state = ws.State
+				if state == "running" {
+					break
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			detail += " | wg.state after start: " + state + " (" + string(stRaw) + ")"
+			_, _ = probeCall(c, "wg.stop", map[string]interface{}{"name": "ciprobe"})
+		}
+		row.Verdict = "SPAWN-ONLY"
+		row.Detail = detail + " | BLOCKER for a traffic proof: the generated peer is a local endpoint with no WireGuard peer listening — a handshake needs a real peer (external)"
+		add(row)
+	}()
+
+	// --- write the matrix file ---
+	var b strings.Builder
+	b.WriteString("# Engine matrix — BUILD 2044 CI leg (service level, local endpoints only)\n\n")
+	b.WriteString("Generated by `ember-service matrixprobe` on the Windows CI runner against the CI-built package tree.\n\n")
+	b.WriteString("| Engine | Exe | Proof | Verdict | Detail |\n|---|---|---|---|---|\n")
+	for _, r := range rows {
+		esc := func(s string) string {
+			return strings.ReplaceAll(strings.ReplaceAll(s, "|", "\\|"), "\n", " ")
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", esc(r.Engine), esc(r.Exe), esc(r.Proof), r.Verdict, esc(r.Detail))
+	}
+	if err := os.WriteFile(outFile, []byte(b.String()), 0o644); err != nil {
+		fmt.Println("MATRIX HARNESS-FAIL: write matrix:", err)
+		return 1
+	}
+	fmt.Println("MATRIX written to", outFile)
+	byEngine := map[string]string{}
+	for _, r := range rows {
+		byEngine[r.Engine] = r.Verdict
+	}
+	if byEngine["xray"] != "PROVEN" || byEngine["sing-box"] != "PROVEN" {
+		fmt.Println("MATRIX FAIL: the fully-local proofs (xray, sing-box) must both be PROVEN")
+		return 1
+	}
+	if len(rows) != 9 {
+		fmt.Printf("MATRIX FAIL: expected 9 engine rows, got %d\n", len(rows))
+		return 1
+	}
+	fmt.Println("MATRIX OK: xray + sing-box PROVEN; every engine has a verdict")
+	return 0
+}

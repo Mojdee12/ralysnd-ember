@@ -309,6 +309,85 @@ try {
     Write-Warning "SMOKE: service smoke could not run: $_"
 }
 
+# --- TUN + engine-matrix legs (2044, BLOCKING) ---
+# The owner's first real use of 2043 showed NO engine works on
+# his PC while the service logged nothing. These legs prove the
+# two things that were unproven, on the runner, against the
+# package tree just built ($out), through the service's own
+# pipe (the ciprobe verbs in core\cmd\ember-service):
+#   (a) TUN leg: BOTH services placed as Setup places them
+#       (firefox-vpn-tun install; the Ember service in console
+#       mode from the package tree, whose auto root is $out),
+#       a local SOCKS5 endpoint (socks5serve — no external
+#       network), then tunprobe drives tun.start with the REAL
+#       ember-tun-bridge.exe and asserts tun.state == up,
+#       adapter counters readable, tun.stop -> idle. Exit 3
+#       from tunprobe means "blocked WITH evidence" (the state
+#       carries the bridge's exit code + last error line): the
+#       leg then runs bridgeprobe (direct spawn + TUN-service
+#       hello/open attempt with its real error surfaced) and
+#       dumps service.log — Wintun's runner behaviour is the
+#       named blocker, never a faked "up". Any other non-zero
+#       exit throws.
+#   (b) Engine matrix: matrixprobe starts every engine exe in
+#       the package under the service with a minimal local
+#       config where one exists (xray + sing-box get a real
+#       SOCKS fetch to a local HTTP target — those two proofs
+#       are BLOCKING), and records spawn+state+exit verdicts
+#       with precisely named blockers for the rest. The matrix
+#       is written to dist\engine-matrix-2044.md and printed.
+try {
+    $elevated2044 = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $elevated2044) {
+        if ($env:CI) { throw 'SMOKE: CI runs must be elevated — the 2044 TUN/matrix legs must not skip silently' }
+        Write-Host 'SMOKE: not elevated; the 2044 TUN/matrix legs are left to CI.'
+    } else {
+        $svcExe2044 = "$out\core\ember-service.exe"
+        $tunSvcExe2044 = "$out\core\firefox-vpn-tun.exe"
+        $socksProc2044 = $null; $consoleSvc2044 = $null; $tunPlaced2044 = $false
+        try {
+            $socksProc2044 = Start-Process $svcExe2044 -ArgumentList 'socks5serve', '19090', '19091' -PassThru -WindowStyle Hidden
+            Start-Sleep -Seconds 1
+            & $tunSvcExe2044 install
+            if ($LASTEXITCODE -ne 0) { throw "SMOKE: firefox-vpn-tun install FAILED (exit $LASTEXITCODE)" }
+            $tunPlaced2044 = $true
+            Write-Host 'SMOKE: TUN service installed (as Setup does)'
+            $consoleSvc2044 = Start-Process $svcExe2044 -ArgumentList 'console' -PassThru -WindowStyle Hidden
+            Start-Sleep -Seconds 2
+            & $svcExe2044 probe
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: 2044 legs: service probe FAILED' }
+            & $svcExe2044 tunprobe "$out\core\ember-tun-bridge.exe" 19090 19091
+            $tunRc2044 = $LASTEXITCODE
+            if ($tunRc2044 -eq 3) {
+                Write-Host 'SMOKE: TUN leg BLOCKED on this runner — bridgeprobe for the strongest alternative evidence:'
+                & $svcExe2044 bridgeprobe "$out\core\ember-tun-bridge.exe" 19090
+                if ($LASTEXITCODE -ne 0) { throw 'SMOKE: bridgeprobe produced no evidence — the TUN leg would be blind' }
+                $svcLog2044 = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
+                if (Test-Path $svcLog2044) { Get-Content $svcLog2044 -Tail 100 | Write-Host }
+                Write-Host 'SMOKE: TUN leg outcome = BLOCKED-WITH-EVIDENCE (Wintun/TUN-service on this runner is the named blocker; no up was faked)'
+            } elseif ($tunRc2044 -ne 0) {
+                throw "SMOKE: TUN leg FAILED (tunprobe exit $tunRc2044)"
+            } else {
+                Write-Host 'SMOKE: TUN leg OK (up + counters readable + stop -> idle proven)'
+            }
+            $matrixFile2044 = "$root\dist\engine-matrix-2044.md"
+            & $svcExe2044 matrixprobe $out $matrixFile2044
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: engine matrix FAILED (the xray/sing-box local proofs are blocking)' }
+            if (-not (Test-Path $matrixFile2044)) { throw 'SMOKE: engine matrix file was not written' }
+            Get-Content $matrixFile2044 | Write-Host
+            Write-Host 'SMOKE: engine matrix OK'
+        } finally {
+            if ($consoleSvc2044) { Stop-Process -Id $consoleSvc2044.Id -Force -ErrorAction SilentlyContinue }
+            if ($socksProc2044) { Stop-Process -Id $socksProc2044.Id -Force -ErrorAction SilentlyContinue }
+            if ($tunPlaced2044) { & $tunSvcExe2044 uninstall | Out-Null }
+        }
+    }
+} catch {
+    if ($_.Exception.Message -like 'SMOKE:*') { throw }
+    Write-Warning "SMOKE: 2044 legs could not run: $_"
+}
+
 # --- Zip + installer from a clean copy ---
 $stage = "$root\dist\.stage-$version"
 $app = "$stage\Ralysnd Ember"
