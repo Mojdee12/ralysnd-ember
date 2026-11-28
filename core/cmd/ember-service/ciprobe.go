@@ -518,12 +518,98 @@ func wgPrivKey() string {
 	return base64.StdEncoding.EncodeToString(k.Bytes())
 }
 
+// psiphonConfigJSON mirrors electron buildPsiphonConfig's BASE
+// attempt (electron/renderer/controllers.js is the shape's
+// source of truth; identity constants verbatim from
+// PSIPHON_MLM there, themselves a port of PsiphonConstants.kt).
+// Used only by the matrix psiphon leg to stage the same config
+// the shell stages on a real connect. If the shell's base
+// attempt changes, change this with it.
+func psiphonConfigJSON(dataDir string) string {
+	sep := string(filepath.Separator)
+	urlList := func(entries []struct {
+		u string
+		n int
+		s bool
+	}) []map[string]interface{} {
+		out := []map[string]interface{}{}
+		for _, e := range entries {
+			out = append(out, map[string]interface{}{
+				"URL":               base64.StdEncoding.EncodeToString([]byte(e.u)),
+				"OnlyAfterAttempts": e.n,
+				"SkipVerify":        e.s,
+			})
+		}
+		return out
+	}
+	rsl := []struct {
+		u string
+		n int
+		s bool
+	}{
+		{"https://s3.amazonaws.com/psiphon/web/iohq-waa4-q4dt/server_list_compressed", 0, false},
+		{"https://www.gpallthingsnumberweather.com/web/iohq-waa4-q4dt/server_list_compressed", 2, true},
+		{"https://www.storagejsstrategiesfabulous.com/web/iohq-waa4-q4dt/server_list_compressed", 2, true},
+		{"https://www.diamondberlingamerplanet.com/web/iohq-waa4-q4dt/server_list_compressed", 2, true},
+	}
+	osl := []struct {
+		u string
+		n int
+		s bool
+	}{
+		{"https://s3.amazonaws.com/psiphon/web/iohq-waa4-q4dt/osl", 0, false},
+		{"https://www.gpallthingsnumberweather.com/web/iohq-waa4-q4dt/osl", 2, true},
+		{"https://www.storagejsstrategiesfabulous.com/web/iohq-waa4-q4dt/osl", 2, true},
+		{"https://www.diamondberlingamerplanet.com/web/iohq-waa4-q4dt/osl", 2, true},
+	}
+	cfg := map[string]interface{}{
+		"PropagationChannelId":                        "FFFFFFFFFFFFFFFF",
+		"SponsorId":                                   "1111111111111111",
+		"EgressRegion":                                "",
+		"EstablishTunnelTimeoutSeconds":               120,
+		"DataDirectory":                               dataDir,
+		"DataRootDirectory":                           dataDir,
+		"ClientVersion":                               "1",
+		"TunnelProtocol":                              "",
+		"RemoteServerListURLs":                        urlList(rsl),
+		"RemoteServerListDownloadFilename":            dataDir + sep + "psiphon_remote_server_list",
+		"ObfuscatedServerListRootURLs":                urlList(osl),
+		"ObfuscatedServerListDownloadDirectory":       dataDir + sep + "psiphon_osl",
+		"LocalSocksProxyPort":                         10811,
+		"LocalHttpProxyPort":                          11811,
+		"RemoteServerListSignaturePublicKey":          "MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42KcotLFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7GstZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1OgeF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xalKxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM=",
+		"ServerEntrySignaturePublicKey":               "sHuUVTWaRyh5pZwy4UguSgkwmBe0EHtJJkoF5WrxmvA=",
+		"ExchangeObfuscationKey":                      "DpXzloJk1Hw6aSzmKKky0xcahsEHubch81Mi6K0XMlU=",
+		"EmitBytesTransferred":                        true,
+		"DeviceRegion":                                "IR",
+		"ConnectionWorkerPoolSize":                    12,
+		"EmitDiagnosticNotices":                       true,
+		"EmitDiagnosticNetworkParameters":             true,
+		"EmitServerAlerts":                            true,
+		"DNSResolverPreferredAlternateServers":        []string{"208.67.222.222:5353", "9.9.9.9:9953", "208.67.220.220:5353"},
+		"DNSResolverPreferAlternateServerProbability": 1.0,
+		"DNSResolverAttemptsPerPreferredServer":       2,
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
 func runMatrixProbe(args []string) int {
 	if len(args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ember-service matrixprobe <appRoot> <outFile>")
+		fmt.Fprintln(os.Stderr, "usage: ember-service matrixprobe <appRoot> <outFile> [psiphonEntries]")
 		return 2
 	}
 	appRoot, outFile := args[0], args[1]
+	// Optional: the bundled Psiphon server-entries file (the
+	// repo's electron/assets/psiphon-server-entries.txt), so the
+	// psiphon leg can stage the shell's real 2044 spawn shape.
+	psiphonEntries := ""
+	if len(args) > 2 {
+		psiphonEntries = args[2]
+	}
 
 	// The matrix's own local HTTP target (same body as
 	// socks5serve's): xray/sing-box fetch it through their
@@ -665,25 +751,65 @@ func runMatrixProbe(args []string) int {
 		add(row)
 	}()
 
-	// --- psiphon: spawned EXACTLY as the shell spawns it
-	// (ENGINE_CFG.psiphon args = []), then observed.
+	// --- psiphon: spawned EXACTLY as the shell drives it since
+	// the 2044 shell fix — a staged psiphon.config (mirror of
+	// electron buildPsiphonConfig's base attempt; controllers.js
+	// is the shape's source of truth) plus the bundled server
+	// entries, args -config/-serverList, workDir = data dir.
+	// The pre-2044 bare spawn died instantly with "configuration
+	// file is required" (run 46199245509) — that was the owner's
+	// Psiphon failure, independent of TUN.
 	func() {
 		exe := exePath("psiphon", "psiphon-core.exe")
-		row := matrixRow{Engine: "psiphon", Exe: "psiphon/psiphon-core.exe", Proof: "proc.start as the shell drives it (no args) + state/exit observation"}
+		row := matrixRow{Engine: "psiphon", Exe: "psiphon/psiphon-core.exe", Proof: "proc.start with staged config + bundled server list (the shell's 2044 shape) + state/exit observation"}
 		if !present(exe) {
 			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
 			add(row)
 			return
 		}
-		if err := start("psiphon", exe, []string{}, false); err != nil {
+		if psiphonEntries == "" || !present(psiphonEntries) {
+			row.Verdict, row.Detail = "BLOCKED", "bundled server-entries file not supplied to matrixprobe (3rd arg) — the shell's spawn shape cannot be staged without it"
+			add(row)
+			return
+		}
+		dataDir, err := os.MkdirTemp("", "ember-ci-psiphon")
+		if err != nil {
+			row.Verdict, row.Detail = "FAIL", "mktemp: "+err.Error()
+			add(row)
+			return
+		}
+		defer os.RemoveAll(dataDir)
+		if err := os.MkdirAll(filepath.Join(dataDir, "psiphon_osl"), 0o755); err != nil {
+			row.Verdict, row.Detail = "FAIL", "mkdir psiphon_osl: "+err.Error()
+			add(row)
+			return
+		}
+		cfgPath := filepath.Join(dataDir, "psiphon.config")
+		if err := os.WriteFile(cfgPath, []byte(psiphonConfigJSON(dataDir)), 0o644); err != nil {
+			row.Verdict, row.Detail = "FAIL", "write config: "+err.Error()
+			add(row)
+			return
+		}
+		params := map[string]interface{}{"name": "psiphon", "exe": exe, "args": []string{"-config", cfgPath, "-serverList", psiphonEntries}, "workDir": dataDir}
+		if _, err := probeCall(c, "proc.start", params); err != nil {
 			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
 			add(row)
 			return
 		}
 		defer stop("psiphon")
-		ps := observeProc(c, "psiphon", 6*time.Second)
-		row.Verdict = "BLOCKED"
-		row.Detail = fmt.Sprintf("running=%v exit=%d lastLine=%q | BLOCKER: the shell starts psiphon-core with NO -config/-serverList (electron ENGINE_CFG.psiphon args=[]; the Dart driver passes -config psiphon.config -serverList embedded_servers.txt), and a real session needs the external Psiphon network — no local proof exists for this shape", ps.Running, ps.ExitCode, ps.LastErrorLine)
+		ps := observeProc(c, "psiphon", 25*time.Second)
+		socksUp := false
+		if conn, derr := net.DialTimeout("tcp", "127.0.0.1:10811", 2*time.Second); derr == nil {
+			socksUp = true
+			conn.Close()
+		}
+		if ps.Running {
+			row.Verdict = "SPAWN-ONLY"
+			row.Detail = fmt.Sprintf("still running with the shell's real shape after the 25 s window; socks10811 accepting=%v lastLine=%q | a full session needs the external Psiphon network — no local endpoint proof exists for this engine", socksUp, ps.LastErrorLine)
+		} else {
+			row.Verdict = "BLOCKED"
+			row.Detail = fmt.Sprintf("exited=%d lastLine=%q with the shell's real shape (config + server list staged)", ps.ExitCode, ps.LastErrorLine)
+		}
 		add(row)
 	}()
 

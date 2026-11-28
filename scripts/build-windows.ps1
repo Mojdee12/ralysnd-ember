@@ -20,7 +20,7 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2043)
+param([string]$AppVersion, [int]$BuildNumber = 2044)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -161,14 +161,16 @@ foreach ($sc in @(
 # when it runs, its failures are build failures too.
 #
 # 2043 addition — the UPGRADE smoke, the owner's exact 2042
-# failure scenario: the previous shipped service (2042, commit
-# c083c9d) is placed registered + running first (via the SCM —
-# its own install verb cannot complete; that IS the bug), the
-# delayprobe must be REFUSED by it (negative control), then
-# THIS build's service is installed OVER it and probed again,
-# including the delayprobe — a hello whose first write is
-# deliberately delayed, which the 2042 pipe owner gate
-# (impersonation at Accept time) refused deterministically.
+# failure scenario: the previous shipped service is placed
+# registered + running first (via the SCM), THIS build's
+# service is installed OVER it and probed again, including the
+# delayprobe — a hello whose first write is deliberately
+# delayed, which the 2042 pipe owner gate (impersonation at
+# Accept time) refused deterministically. 2044: the fixture is
+# 2043 (commit ec41d23, the owner's installed build); the
+# negative control now runs against 2043's PID-based gate,
+# which must REFUSE a hello from a non-owner SID only — the
+# delayprobe runs as the owner and must PASS.
 # service.json records the runner's SID as owner, so the gate
 # is genuinely active for these probes.
 try {
@@ -191,7 +193,7 @@ try {
     $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
     if ($elevated) {
-        $prevSha = 'c083c9d8906d7fe60982f83286f03be119067de9'
+        $prevSha = 'ec41d233150feb1731c8583bab927fb642838b03'
         $prevDir = Join-Path ([System.IO.Path]::GetTempPath()) "ember-prev-$BuildNumber"
         $prevZip = Join-Path ([System.IO.Path]::GetTempPath()) "ember-prev-$BuildNumber.zip"
         try {
@@ -214,15 +216,14 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw 'SMOKE: the previous service did not build for the upgrade smoke' }
             } finally { Pop-Location }
             # The fixture pre-state is placed via the SCM, NOT
-            # via the 2042 install verb: that verb cannot
-            # complete — its own hello verify is the bug (run
-            # 46181065143 reproduced the owner's exact failure
-            # string on this runner, twice: "the service is
-            # RUNNING but its pipe did not answer a hello within
-            # 20s"). What the upgrade scenario needs is what the
-            # owner's machine had: a previous RalysndEmberService
-            # registered at the installed path, running, with a
-            # service.json recording roots + the owner's SID.
+            # via the fixture's own install verb, so the scenario
+            # models exactly what the owner's machine has: a
+            # previous RalysndEmberService registered at the
+            # installed path, running, with a service.json
+            # recording roots + the owner's SID. (In 2043 this
+            # placement was forced — 2042's install verb could
+            # not complete; 2043's verb works, but SCM placement
+            # stays: it is state-exact and installer-independent.)
             $pfDir = Join-Path $env:ProgramFiles 'Ralysnd Ember'
             New-Item -ItemType Directory -Force $pfDir | Out-Null
             $installedExe = Join-Path $pfDir 'ember-service.exe'
@@ -262,16 +263,21 @@ try {
                 if ((Get-Service RalysndEmberService).Status -eq 'Running') { $prevRunning = $true; break }
                 Start-Sleep -Milliseconds 500
             }
-            if (-not $prevRunning) { throw 'SMOKE: the previous (2042) service did not reach RUNNING' }
-            Write-Host 'SMOKE: previous (2042) service registered + RUNNING; upgrading over it'
-            # Negative control: the delayprobe MUST fail against
-            # the 2042 service running here (its owner gate is
-            # active — service.json records the SID). If it
-            # passes, the probe cannot discriminate the bug and
-            # the whole gate is fiction.
+            if (-not $prevRunning) { throw 'SMOKE: the previous (2043) service did not reach RUNNING' }
+            Write-Host 'SMOKE: previous (2043) service registered + RUNNING; upgrading over it'
+            # Positive control (2044): the delayprobe MUST pass
+            # against the 2043 fixture — 2043's PID-based gate
+            # accepts a delayed first write from the owner (that
+            # acceptance IS the 2043 fix, and the fixture is the
+            # owner's exact installed build). The 2043-era
+            # negative control (delayprobe refused by 2042's
+            # impersonation gate) is history: it ran green in
+            # 2043's CI and its regression lock lives in the
+            # service's host tests. If the probe fails here, the
+            # fixture is not the owner's real state.
             & "$out\core\ember-service.exe" delayprobe
-            if ($LASTEXITCODE -eq 0) { throw 'SMOKE: negative control FAILED — delayprobe passed against the 2042 service, so it cannot prove the 2043 fix' }
-            Write-Host 'SMOKE: negative control OK (delayprobe refused by the 2042 gate, as the bug predicts)'
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: positive control FAILED — delayprobe refused by the 2043 fixture gate' }
+            Write-Host 'SMOKE: positive control OK (delayprobe accepted by the 2043 gate, as the fix predicts)'
             & "$out\core\ember-service.exe" install
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service install OVER the previous version FAILED (the 2042 owner scenario)' }
             & "$out\core\ember-service.exe" probe
@@ -280,7 +286,7 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service delayprobe after upgrade FAILED (the owner gate refused a slow first write)' }
             $svcLog = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
             if (-not (Test-Path $svcLog)) { throw 'SMOKE: service.log was not created under ProgramData (the 2043 diagnosability pillar)' }
-            Write-Host 'SMOKE: upgrade-over-2042 install + probe + delayprobe + service.log OK'
+            Write-Host 'SMOKE: upgrade-over-2043 install + probe + delayprobe + service.log OK'
         } finally {
             & "$out\core\ember-service.exe" uninstall | Out-Null
             # Belt-and-braces: if the uninstall above did not
@@ -372,7 +378,7 @@ try {
                 Write-Host 'SMOKE: TUN leg OK (up + counters readable + stop -> idle proven)'
             }
             $matrixFile2044 = "$root\dist\engine-matrix-2044.md"
-            & $svcExe2044 matrixprobe $out $matrixFile2044
+            & $svcExe2044 matrixprobe $out $matrixFile2044 "$root\electron\assets\psiphon-server-entries.txt"
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: engine matrix FAILED (the xray/sing-box local proofs are blocking)' }
             if (-not (Test-Path $matrixFile2044)) { throw 'SMOKE: engine matrix file was not written' }
             Get-Content $matrixFile2044 | Write-Host

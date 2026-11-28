@@ -396,6 +396,13 @@ try {
     if (-not $ovpnExe) { throw 'openvpn.exe not found in the extracted MSI' }
     New-Item -ItemType Directory -Force $ovpnDest | Out-Null
     Copy-Item $ovpnExe.FullName $ovpnDest -Force
+    # openvpn.exe is NOT standalone: it imports the OpenSSL and
+    # pkcs11-helper DLLs that ship beside it in the MSI's bin
+    # folder. Shipping the exe alone (builds 2041-2043) made it
+    # die with 0xC0000135 (DLL not found) on any clean machine —
+    # proven by the 2044 CI engine matrix on a clean runner.
+    # Copy every sibling DLL from the extracted bin folder.
+    Get-ChildItem $ovpnExe.DirectoryName -Filter '*.dll' | Copy-Item -Destination $ovpnDest -Force
 
     # Psiphon: verify the source archive, then build the
     # ConsoleClient for Windows from it (the vendored tree builds
