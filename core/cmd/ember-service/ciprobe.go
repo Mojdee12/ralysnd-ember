@@ -187,6 +187,30 @@ func serveSocksConn(c net.Conn) {
 	<-done
 }
 
+// lineWriter adapts a byte stream to per-line callbacks
+// (bridgeprobe's capture; safe as an exec.Cmd output writer).
+type lineWriter struct {
+	mu  sync.Mutex
+	buf []byte
+	fn  func(line string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := strings.IndexByte(string(w.buf), '\n')
+		if i < 0 {
+			break
+		}
+		line := strings.TrimRight(string(w.buf[:i]), "\r")
+		w.buf = w.buf[i+1:]
+		w.fn(line)
+	}
+	return len(p), nil
+}
+
 // socksFetch fetches http://127.0.0.1:httpPort/ THROUGH the
 // SOCKS5 server at 127.0.0.1:socksPort and reports whether the
 // CI target's body came back — a real end-to-end data proof,
@@ -402,43 +426,31 @@ func runBridgeProbe(args []string) int {
 		fmt.Println("BRIDGEPROBE HARNESS-FAIL:", err)
 		return 1
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		fmt.Println("BRIDGEPROBE HARNESS-FAIL:", err)
-		return 1
+	// Output goes through writer capture, NOT StdoutPipe:
+	// calling Wait concurrently with pipe reads can close the
+	// pipes early and truncate exactly the evidence lines this
+	// probe exists to surface.
+	var mu sync.Mutex
+	sawUp := false
+	sawAny := false
+	mkWriter := func(stream string) io.Writer {
+		return &lineWriter{fn: func(line string) {
+			mu.Lock()
+			sawAny = true
+			if stream == "stdout" && strings.HasPrefix(line, "UP ") {
+				sawUp = true
+			}
+			mu.Unlock()
+			fmt.Printf("BRIDGEPROBE %s: %s\n", stream, line)
+		}}
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		fmt.Println("BRIDGEPROBE HARNESS-FAIL:", err)
-		return 1
-	}
+	cmd.Stdout = mkWriter("stdout")
+	cmd.Stderr = mkWriter("stderr")
 	if err := cmd.Start(); err != nil {
 		fmt.Println("BRIDGEPROBE SPAWN-FAIL:", err)
 		return 1
 	}
 	fmt.Println("BRIDGEPROBE spawned pid", cmd.Process.Pid)
-	var mu sync.Mutex
-	sawUp := false
-	sawAny := false
-	var wg sync.WaitGroup
-	scan := func(r io.Reader, stream string) {
-		defer wg.Done()
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 4096), 64*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			mu.Lock()
-			sawAny = true
-			if strings.HasPrefix(line, "UP ") {
-				sawUp = true
-			}
-			mu.Unlock()
-			fmt.Printf("BRIDGEPROBE %s: %s\n", stream, line)
-		}
-	}
-	wg.Add(2)
-	go scan(stdout, "stdout")
-	go scan(stderr, "stderr")
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
 	var waitErr error
@@ -448,7 +460,6 @@ func runBridgeProbe(args []string) int {
 		exited = true
 	case <-time.After(45 * time.Second):
 	}
-	wg.Wait()
 	mu.Lock()
 	up, any := sawUp, sawAny
 	mu.Unlock()
