@@ -161,6 +161,10 @@ type procRecord struct {
 	// record that cannot say WHAT exited is half a diagnosis.
 	exe  string
 	args []string
+	// tailer follows the mozilla core's own log file while
+	// the proc runs (BUILD 2048, mozilla_logtail.go); nil for
+	// every other proc. The pump stops it on the exit path.
+	tailer *mozillaLogTailer
 }
 
 type manager struct {
@@ -240,6 +244,23 @@ func (m *manager) start(spec procSpec) (procState, error) {
 		m.mu.Unlock()
 	}()
 
+	// Adversarial fix round (2048 review S-8): for the
+	// mozilla proc, capture the core log day-file's size
+	// NOW — at the moment this start was requested, before
+	// the launch below. The tailer is only constructed
+	// after Launch returns, and a fast-failing core writes
+	// its diagnosable lines in exactly that spawn→prime
+	// window; priming at the post-launch size skipped them
+	// all. A file absent now is offset 0 (mozillaDayFileSize).
+	var mozLogDir string
+	var mozLogOffset int64
+	if spec.Name == "mozilla" {
+		if dataDir := mozillaDataDirFromArgs(spec.Args); dataDir != "" {
+			mozLogDir = mozillaLogDir(dataDir)
+			mozLogOffset = mozillaDayFileSize(mozLogDir, m.now())
+		}
+	}
+
 	// A previous instance of the same executable that this
 	// service does not own (the app or the service crashed
 	// earlier) must not hold the engine's ports or identity.
@@ -297,6 +318,26 @@ func (m *manager) start(spec procSpec) (procState, error) {
 	m.procs[spec.Name] = rec
 	m.mu.Unlock()
 
+	// BUILD 2048: the Mozilla core logs ONLY to its own daily
+	// file (mozilla_logtail.go) — follow it while the proc
+	// runs and re-emit its lines through the same emit path
+	// as the proc's own output. Attached to the record before
+	// the pump starts so the pump's exit path stops it.
+	if spec.Name == "mozilla" {
+		if mozLogDir != "" {
+			// S-8: the tailer starts from the offset captured
+			// before the launch (above), not from the size
+			// the file has reached by now.
+			rec.tailer = newMozillaLogTailerFrom(mozLogDir, func(stream, line string) {
+				m.handleLine(rec, stream, line)
+			}, mozLogOffset)
+			rec.tailer.Start()
+			log.Printf("ember-service: mozilla log tailer following %s", mozLogDir)
+		} else {
+			log.Printf("ember-service: mozilla started without -data-dir — no core log file to tail")
+		}
+	}
+
 	go m.pump(rec)
 	return rec.state, nil
 }
@@ -342,49 +383,59 @@ func ensureSpawnDirs(spec procSpec) error {
 // session left no trace anywhere.
 func isTunProc(name string) bool { return strings.HasPrefix(name, "tun-") }
 
+// handleLine is the ONE emit path for a line of child
+// output: the lifecycle log, the LastErrorLine record, the
+// line hooks and the proc.output event. The pump feeds it
+// the child's pipe lines; the Mozilla log tailer (BUILD 2048)
+// feeds it the core's own log-file lines, so tailed lines are
+// indistinguishable from printed ones downstream.
+func (m *manager) handleLine(rec *procRecord, stream, line string) {
+	// Lifecycle logging (2044), volume-bounded: TUN procs
+	// log every line (their output IS the diagnosis);
+	// other procs log stderr only — their stdout stays on
+	// the pipe events, as before.
+	if isTunProc(rec.state.Name) {
+		log.Printf("ember-service: %s %s: %s", rec.state.Name, stream, line)
+	} else if stream == "stderr" {
+		log.Printf("ember-service: %s stderr: %s", rec.state.Name, line)
+	} else if rec.state.Name == "mozilla" {
+		// BUILD 2047 (LML study §5/§8.7): the Mozilla core
+		// speaks on STDOUT in -app mode (its app-error and
+		// dashboard lines) — through 2046 none of it reached
+		// service.log, so the owner's sign-in/server-list
+		// failure carried no diagnosable reason anywhere
+		// (exit 1, lastLine=""). The core is chatty only
+		// around state changes; log both streams.
+		log.Printf("ember-service: %s stdout: %s", rec.state.Name, line)
+	}
+	if stream == "stderr" || strings.HasPrefix(line, "ERROR") {
+		m.mu.Lock()
+		rec.state.LastErrorLine = line
+		m.mu.Unlock()
+	}
+	m.mu.Lock()
+	hooks := m.hooks
+	m.mu.Unlock()
+	for _, h := range hooks {
+		// A panicking line hook must not kill the pump
+		// goroutine — and with it the whole service
+		// (2041 audit A3). The line is still emitted.
+		func() {
+			defer func() { _ = recover() }()
+			h(rec.state.Name, stream, line)
+		}()
+	}
+	m.events.emit(event{V: protocolVersion, Event: "proc.output", Data: map[string]interface{}{
+		"name":   rec.state.Name,
+		"stream": stream,
+		"line":   line,
+	}})
+}
+
 // pump streams the child's lines as events and records its exit.
 func (m *manager) pump(rec *procRecord) {
 	for ln := range rec.child.Lines() {
-		// Lifecycle logging (2044), volume-bounded: TUN procs
-		// log every line (their output IS the diagnosis);
-		// other procs log stderr only — their stdout stays on
-		// the pipe events, as before.
-		if isTunProc(rec.state.Name) {
-			log.Printf("ember-service: %s %s: %s", rec.state.Name, ln.Stream, ln.Line)
-		} else if ln.Stream == "stderr" {
-			log.Printf("ember-service: %s stderr: %s", rec.state.Name, ln.Line)
-		} else if rec.state.Name == "mozilla" {
-			// BUILD 2047 (LML study §5/§8.7): the Mozilla core
-			// speaks on STDOUT in -app mode (its app-error and
-			// dashboard lines) — through 2046 none of it reached
-			// service.log, so the owner's sign-in/server-list
-			// failure carried no diagnosable reason anywhere
-			// (exit 1, lastLine=""). The core is chatty only
-			// around state changes; log both streams.
-			log.Printf("ember-service: %s stdout: %s", rec.state.Name, ln.Line)
-		}
-		if ln.Stream == "stderr" || strings.HasPrefix(ln.Line, "ERROR") {
-			m.mu.Lock()
-			rec.state.LastErrorLine = ln.Line
-			m.mu.Unlock()
-		}
-		m.mu.Lock()
-		hooks := m.hooks
-		m.mu.Unlock()
-		for _, h := range hooks {
-			// A panicking line hook must not kill the pump
-			// goroutine — and with it the whole service
-			// (2041 audit A3). The line is still emitted.
-			func() {
-				defer func() { _ = recover() }()
-				h(rec.state.Name, ln.Stream, ln.Line)
-			}()
-		}
-		m.events.emit(event{V: protocolVersion, Event: "proc.output", Data: map[string]interface{}{
-			"name":   rec.state.Name,
-			"stream": ln.Stream,
-			"line":   ln.Line,
-		}})
+		m.handleLine(rec, ln.Stream, ln.Line)
 	}
 	code, werr := rec.child.Wait()
 	m.mu.Lock()
@@ -398,6 +449,14 @@ func (m *manager) pump(rec *procRecord) {
 	m.mu.Unlock()
 	log.Printf("ember-service: proc.exit name=%s exe=%s code=%d lastError=%q lastLine=%q",
 		rec.state.Name, rec.exe, code, lastErr, lastLine)
+	// BUILD 2048: the mozilla log tailer ends with the proc —
+	// its final drain runs BEFORE proc.exit is emitted, so
+	// the core's last log lines precede the exit record in
+	// service.log and the app Logs view.
+	if rec.tailer != nil {
+		rec.tailer.Stop()
+		rec.tailer = nil
+	}
 	close(rec.done)
 	m.events.emit(event{V: protocolVersion, Event: "proc.exit", Data: map[string]interface{}{
 		"name": rec.state.Name,

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -59,7 +60,40 @@ func (s *server) shutdown() {
 	s.mgr.stopAll()
 }
 
-func (s *server) serve(ln net.Listener) error {
+// logRecoveredPanic records a recovered panic in service.log
+// in the 2048 format — the panic value AND its stack. Before
+// 2048 a service panic could die undocumented (and dispatch's
+// own line carried no stack), so a silent death had no reason
+// anyone could read back.
+func logRecoveredPanic(r interface{}) {
+	log.Printf("ember-service: PANIC recovered: %v\n%s", r, debug.Stack())
+}
+
+// callGuarded runs fn and recovers any panic, logging it via
+// logRecoveredPanic and returning the panic value (nil when fn
+// completed). It is the testable core of the guards on serve,
+// handle and the event writer below.
+func callGuarded(fn func()) (recovered interface{}) {
+	defer func() {
+		if r := recover(); r != nil {
+			logRecoveredPanic(r)
+			recovered = r
+		}
+	}()
+	fn()
+	return nil
+}
+
+func (s *server) serve(ln net.Listener) (err error) {
+	// A panic in the accept loop itself is logged with its
+	// reason before the service exits (BUILD 2048, scope 6):
+	// serve is the one loop whose death is the service's.
+	defer func() {
+		if r := recover(); r != nil {
+			logRecoveredPanic(r)
+			err = fmt.Errorf("the serve loop panicked: %v", r)
+		}
+	}()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -69,7 +103,33 @@ func (s *server) serve(ln net.Listener) error {
 	}
 }
 
+// pumpEvents forwards subscription events to write until
+// the subscription closes. The panic guard is PER EVENT
+// (adversarial fix round, 2048 review S-7): the old shape
+// wrapped the WHOLE loop in one callGuarded, so a single
+// panicking write ended event flow for the connection
+// forever while its requests kept answering — a silently
+// half-dead client. Now a panicking write logs its PANIC
+// line and the loop continues with the next event.
+func pumpEvents(sub chan event, write func(event)) {
+	for ev := range sub {
+		ev := ev
+		_ = callGuarded(func() { write(ev) })
+	}
+}
+
 func (s *server) handle(conn net.Conn) {
+	// Per-connection guard (BUILD 2048): dispatch already
+	// recovers its own panics, but the scan loop and the event
+	// writer around it were unguarded — a panic there killed
+	// the whole SYSTEM service with nothing in service.log.
+	// Now it closes only this connection, with the reason on
+	// record first.
+	defer func() {
+		if r := recover(); r != nil {
+			logRecoveredPanic(r)
+		}
+	}()
 	defer conn.Close()
 	sub := s.events.subscribe()
 	defer s.events.unsubscribe(sub)
@@ -84,11 +144,7 @@ func (s *server) handle(conn net.Conn) {
 		_, _ = conn.Write(b)
 		wmu.Unlock()
 	}
-	go func() {
-		for ev := range sub {
-			write(ev)
-		}
-	}()
+	go pumpEvents(sub, func(ev event) { write(ev) })
 
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 4096), 1<<20)
@@ -110,7 +166,7 @@ func (s *server) handle(conn net.Conn) {
 func (s *server) dispatch(req request) (resp response) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("ember-service: dispatch %s panicked: %v", req.Method, r)
+			logRecoveredPanic(r)
 			resp = failResp(req.ID, fmt.Sprintf("internal error: %v", r))
 		}
 	}()
