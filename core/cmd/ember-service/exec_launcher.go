@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"sync"
@@ -46,6 +47,14 @@ func (execLauncher) Launch(spec procSpec) (child, error) {
 	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
+	}
+	// M-4 (2045): the child joins the service's kill-on-close
+	// job object, so a service death takes every engine with
+	// it. An assignment failure is logged loudly, not fatal —
+	// the child is still supervised, and the next start's
+	// reap remains as the backstop.
+	if err := assignChildToJob(cmd.Process); err != nil {
+		log.Printf("ember-service: job assignment for %s (pid %d) FAILED: %v", spec.Name, cmd.Process.Pid, err)
 	}
 	c := &execChild{cmd: cmd, stdin: stdin, lines: make(chan childLine, 128)}
 	var wg sync.WaitGroup

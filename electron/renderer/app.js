@@ -3274,9 +3274,14 @@ async function boot() {
   window.__emberSettings = store.settings || {};
   window.__appRoot = meta.appRoot || null;
   if (meta.shoot && !(store.profiles || []).length) {
+    // BUILD 2045 (scan F-5): the shoot-mode demo seeding is
+    // IN-MEMORY ONLY. It used to persist the demo profiles and
+    // the demo selection into the real store, so a diagnostic
+    // --shoot launch on a fresh profile injected fake servers
+    // into the owner's store. Nothing here is written back;
+    // the main process additionally refuses 'profiles' /
+    // 'selectedProfileId' writes in shoot mode as a backstop.
     store.profiles = DEMO_PROFILES; store.selectedProfileId = 'demo-1'; store.selectedEngine = 'mozilla';
-    await window.ember.store.set('profiles', DEMO_PROFILES);
-    await window.ember.store.set('selectedProfileId', 'demo-1');
   }
   if (meta.shoot) {
     // The connected demo state lives only on its own screen,

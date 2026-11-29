@@ -130,7 +130,14 @@ func (t *tunManager) start(p tunStartParams) (tunState, error) {
 func (t *tunManager) stop() (tunState, error) {
 	t.mu.Lock()
 	procName := t.procName
-	active := t.cur.State == "starting" || t.cur.State == "up"
+	// BUILD 2045 (analysis L-1): stop acts on ANY recorded
+	// session, not just starting/up — a bridge that reported
+	// DOWN or ERROR may still be alive (it holds its TUN
+	// session open on stdin), and skipping it left that
+	// process running with the session half-torn-down.
+	// manager.stop tolerates an already-exited proc, so this
+	// is safe for bridges that did die.
+	active := procName != "" && t.cur.State != "idle"
 	name := t.cur.Name
 	t.mu.Unlock()
 	log.Printf("ember-service: tun.stop request name=%s active=%v", name, active)

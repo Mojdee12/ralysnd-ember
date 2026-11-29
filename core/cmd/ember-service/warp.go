@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,10 +50,18 @@ func newWarpManager() *warpManager {
 	if dir == "" {
 		dir = `C:\ProgramData`
 	}
-	return &warpManager{
+	w := &warpManager{
 		http:  &http.Client{Timeout: 30 * time.Second},
 		store: filepath.Join(dir, "Ralysnd Ember", "warp.json"),
 	}
+	// L-7 heal (2045): an identity written by an older build
+	// sits on inherited ACLs; tighten it at service start.
+	if _, err := os.Stat(w.store); err == nil {
+		if err := secureWarpStoreFile(w.store); err != nil {
+			log.Printf("ember-service: warp store ACL tightening FAILED: %v", err)
+		}
+	}
+	return w
 }
 
 func (w *warpManager) stored() (*warpProfile, error) {
@@ -167,6 +176,12 @@ func (w *warpManager) register(force bool) (*warpProfile, error) {
 	}
 	if err := os.WriteFile(w.store, b, 0o600); err != nil {
 		return nil, err
+	}
+	// L-7 (2045): the file holds the WARP private key; pin
+	// its DACL to SYSTEM + Administrators instead of the
+	// inherited ProgramData ACLs.
+	if err := secureWarpStoreFile(w.store); err != nil {
+		log.Printf("ember-service: warp store ACL tightening FAILED: %v", err)
 	}
 	return p, nil
 }

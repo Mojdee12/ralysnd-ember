@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
@@ -26,6 +28,17 @@ import (
 // password" asks for credentials, answered with
 // username/password commands; "signal SIGTERM" ends the
 // session politely.
+//
+// BUILD 2045 (0–100 analysis M-2): the management channel
+// itself is password-protected. The service generates a
+// random password per session, hands it to the daemon via a
+// password FILE (the --management argument — the password
+// itself never appears in an argument, a log line, or the
+// pipe protocol), answers the daemon's "ENTER PASSWORD:"
+// prompt with it during attach, and deletes the file when
+// the session ends. Before this, any local process could
+// dial the loopback management port and drive or kill the
+// session.
 
 type ovpnStartParams struct {
 	Name       string `json:"name"`
@@ -52,6 +65,11 @@ type ovpnSession struct {
 	mu       sync.Mutex
 	state    ovpnState
 	done     chan struct{}
+	// mgmtPw is the per-session management password (memory
+	// only, never logged); pwFile is the temp file it was
+	// handed to the daemon through, deleted at session end.
+	mgmtPw string
+	pwFile string
 }
 
 type ovpnManager struct {
@@ -68,6 +86,9 @@ type ovpnManager struct {
 	dial       func(addr string) (net.Conn, error)
 	portPicker func() (int, error)
 	now        func() time.Time
+	// pwGen mints the per-session management password
+	// (M-2); a field so tests can pin it.
+	pwGen func() (string, error)
 }
 
 func newOvpnManager(mgr *manager, events *broadcaster) *ovpnManager {
@@ -81,6 +102,42 @@ func newOvpnManager(mgr *manager, events *broadcaster) *ovpnManager {
 		},
 		portPicker: freePort,
 		now:        time.Now,
+		pwGen:      randomMgmtPassword,
+	}
+}
+
+// randomMgmtPassword mints one session's management
+// password: 24 random bytes, hex-encoded.
+func randomMgmtPassword() (string, error) {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// writeMgmtPwFile stores pw in a fresh 0600 temp file for
+// the daemon's --management password-file argument. The
+// caller owns the path and deletes it at session end.
+func writeMgmtPwFile(pw string) (string, error) {
+	f, err := os.CreateTemp("", "ember-ovpn-mgmt-*.pw")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.WriteString(pw + "\n"); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// cleanupPwFile deletes the session's management password
+// file (idempotent).
+func (s *ovpnSession) cleanupPwFile() {
+	if s.pwFile != "" {
+		_ = os.Remove(s.pwFile)
+		s.pwFile = ""
 	}
 }
 
@@ -200,16 +257,30 @@ func (o *ovpnManager) start(p ovpnStartParams) (ovpnState, error) {
 	if err != nil {
 		return ovpnState{}, err
 	}
+	// M-2: mint this session's management password and hand
+	// it to the daemon through a password file. The password
+	// itself is never an argument and never logged (the
+	// manager's lifecycle log prints args — a file PATH is
+	// safe there, a password would not be).
+	mgmtPw, err := o.pwGen()
+	if err != nil {
+		return ovpnState{}, fmt.Errorf("mint the management password: %w", err)
+	}
+	pwFile, err := writeMgmtPwFile(mgmtPw)
+	if err != nil {
+		return ovpnState{}, fmt.Errorf("stage the management password file: %w", err)
+	}
 	procName := "ovpn-" + p.Name
 	args := []string{
 		"--config", p.ConfigPath,
-		"--management", "127.0.0.1", strconv.Itoa(port),
+		"--management", "127.0.0.1", strconv.Itoa(port), pwFile,
 		"--management-hold",
 		"--connect-retry-max", "1",
 	}
 	if _, err := o.mgr.start(procSpec{
 		Name: procName, Exe: p.Exe, Args: args, WorkDir: p.WorkDir, Stdin: true,
 	}); err != nil {
+		_ = os.Remove(pwFile)
 		return ovpnState{}, err
 	}
 	s := &ovpnSession{
@@ -217,6 +288,8 @@ func (o *ovpnManager) start(p ovpnStartParams) (ovpnState, error) {
 		procName: procName,
 		state:    ovpnState{Name: p.Name, State: "starting", SinceMs: o.now().UnixMilli()},
 		done:     make(chan struct{}),
+		mgmtPw:   mgmtPw,
+		pwFile:   pwFile,
 	}
 	o.mu.Lock()
 	o.sessions[p.Name] = s
@@ -247,15 +320,20 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 	}
 	if err != nil {
 		o.setState(s, "failed", "the management channel never opened")
+		s.cleanupPwFile()
 		return
 	}
 	s.conn = conn
+	sc := bufio.NewScanner(conn)
+	sc.Buffer(make([]byte, 4096), 64*1024)
+	if !o.mgmtHandshake(s, sc) {
+		s.cleanupPwFile()
+		return
+	}
 	_ = s.send("state on")
 	_ = s.send("bytecount 1")
 	_ = s.send("hold release")
 	o.setState(s, "connecting", "")
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 4096), 64*1024)
 	for sc.Scan() {
 		o.onLine(s, sc.Text())
 	}
@@ -265,6 +343,49 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 		o.setState(s, "exited", s.snapshot().Message)
 	}
 	closeOnce(s)
+	s.cleanupPwFile()
+}
+
+// mgmtHandshake answers the management channel's password
+// prompt (M-2). With a password file configured, the daemon
+// greets with "ENTER PASSWORD:" and accepts no command until
+// the password arrives on its own line; a correct password is
+// answered with a "SUCCESS:" line. A greeting of any other
+// shape (a daemon without a password, a test double) is
+// handed to onLine and the handshake is done — the caller
+// proceeds exactly as before. Returns false only when the
+// password exchange itself failed, with the state already
+// set to the reason.
+func (o *ovpnManager) mgmtHandshake(s *ovpnSession, sc *bufio.Scanner) bool {
+	if s.mgmtPw == "" {
+		return true
+	}
+	_ = s.conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	defer func() { _ = s.conn.SetReadDeadline(time.Time{}) }()
+	if !sc.Scan() {
+		// Dead on arrival: let the caller's command sends and
+		// scan loop reconcile the state, as they did before
+		// the password existed.
+		return true
+	}
+	line := sc.Text()
+	if !strings.HasPrefix(line, "ENTER PASSWORD:") {
+		o.onLine(s, line)
+		return true
+	}
+	if err := s.send(s.mgmtPw); err != nil {
+		o.setState(s, "failed", "could not answer the management channel password prompt")
+		return false
+	}
+	if !sc.Scan() {
+		o.setState(s, "failed", "the management channel closed during its password handshake")
+		return false
+	}
+	if resp := sc.Text(); !strings.HasPrefix(resp, "SUCCESS:") {
+		o.setState(s, "failed", "the management channel refused the session password")
+		return false
+	}
+	return true
 }
 
 func (s *ovpnSession) send(line string) error {
@@ -451,6 +572,7 @@ func (o *ovpnManager) stop(name string) (ovpnState, error) {
 		s.conn.Close()
 	}
 	closeOnce(s)
+	s.cleanupPwFile()
 	if _, err := o.mgr.stop(s.procName); err != nil {
 		return ovpnState{}, err
 	}

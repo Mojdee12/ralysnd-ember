@@ -729,6 +729,17 @@ func uninstallElevated() error {
 		_ = os.Remove(target)
 		_ = os.Remove(filepath.Dir(target))
 	}
-	_ = os.RemoveAll(filepath.Dir(configPath()))
+	// BUILD 2045 (analysis L-6): the uninstall used to
+	// RemoveAll the WHOLE data directory — silently wiping
+	// the WARP identity (warp.json), the WireGuard config
+	// store and the service log along with the service's own
+	// config, no keep-data choice anywhere. Scoped now: the
+	// uninstall removes only what the service itself owns and
+	// regenerates — service.json (roots + owner binding) and
+	// install-result.json. Identities and logs survive a
+	// service uninstall; removing them is the owner's call
+	// (delete the folder by hand), not a side effect.
+	_ = os.Remove(configPath())
+	_ = os.Remove(installResultPath())
 	return nil
 }

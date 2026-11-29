@@ -19,7 +19,9 @@ const SHOOT = process.argv.includes('--shoot') || process.env.EMBER_SHOOT === '1
  * in the install folder and the engine folders live BESIDE it, exactly as
  * the 2040 package: core\ xray\ psiphon\ aether\ usque\ openvpn\ wireguard\
  * lantern\ singbox\ sudokubox\ zapret\ mieru\ dnscrypt\ dnstt\ wstunnel\
- * olcrtc\. So appRoot = the folder containing the app exe.
+ * (BUILD 2045, M-8: no olcrtc folder — the sidecar shipped with no
+ * shell surface and was removed from the package.)
+ * So appRoot = the folder containing the app exe.
  * Dev layout: appRoot = the win-work repo root (electron/'s parent), where
  * core\ is built by the Go toolchain. */
 function appRoot() {
@@ -27,7 +29,7 @@ function appRoot() {
 }
 const ENGINE_FOLDERS = ['core', 'xray', 'psiphon', 'aether', 'usque', 'openvpn',
   'wireguard', 'lantern', 'singbox', 'sudokubox', 'zapret', 'mieru', 'dnscrypt',
-  'dnstt', 'wstunnel', 'olcrtc'];
+  'dnstt', 'wstunnel'];
 function engineDir(folder) { return path.join(appRoot(), folder); }
 function enginePath(folder, exe) { return path.join(engineDir(folder), exe); }
 function coreDir() { return engineDir('core'); }
@@ -273,6 +275,29 @@ class ServiceClient {
 const service = new ServiceClient();
 
 /* ---------- updater (pinned guard from build 2040) ---------- */
+// parseSemver extracts a plain dotted version (optional
+// leading v) from a release tag: "v2.2.0" → [2,2,0]. Anything
+// that is not a plain version tag — Android build tags like
+// "v2158", Windows channel tags like "v2045-windows" — yields
+// null and can never be an update for this app.
+function parseSemver(tag) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(tag || '').trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+// isNewerVersion: the tag is an update only when it parses
+// as a plain version AND is strictly greater than the
+// running one (BUILD 2045, analysis L-4 — the old check was
+// string inequality, so a LOWER tag, or any differently
+// spelled tag, was offered as an "update").
+function isNewerVersion(tag, current) {
+  const a = parseSemver(tag);
+  const b = parseSemver(current);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
 function checkUpdates() {
   return new Promise((resolve) => {
     const req = https.get('https://api.github.com/repos/Mojdee12/ralysnd-ember/releases/latest',
@@ -283,8 +308,7 @@ function checkUpdates() {
             const rel = JSON.parse(body);
             const asset = (rel.assets || []).find(a => a.name.includes('Setup') && a.name.endsWith('.exe'));
             if (!asset) return resolve({ available: false, reason: 'Latest release carries no Windows installer.' });
-            const latest = String(rel.tag_name || '').replace(/^v/, '');
-            resolve({ available: latest !== app.getVersion(), version: rel.tag_name,
+            resolve({ available: isNewerVersion(rel.tag_name, app.getVersion()), version: rel.tag_name,
                       url: asset.browser_download_url, name: asset.name });
           } catch (e) { resolve({ available: false, reason: 'Update check failed: ' + e.message }); }
         });
@@ -696,6 +720,12 @@ ipcMain.handle('ember:applyShortcut', (_e, opts) => {
 });
 ipcMain.handle('store:get', (_e, key) => { const s = loadState(); return key ? s[key] : s; });
 ipcMain.handle('store:set', (_e, key, value) => {
+  // BUILD 2045 (scan F-5): shoot mode's demo seeding is
+  // in-memory only in the renderer; this is the hard backstop —
+  // in shoot mode the profile list and the selected profile
+  // are NEVER persisted, so a diagnostic launch cannot write
+  // demo profiles into a real store through any code path.
+  if (SHOOT && (key === 'profiles' || key === 'selectedProfileId')) return true;
   const s = loadState(); s[key] = value; saveState();
   applySettingsSideEffects();   // startOnBoot / closeToTray take effect on save
   return true;

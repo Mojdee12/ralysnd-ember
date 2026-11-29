@@ -20,7 +20,7 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2044)
+param([string]$AppVersion, [int]$BuildNumber = 2045)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -76,16 +76,32 @@ try { $commit = (git -C $root rev-parse --short HEAD 2>$null) } catch {}
 # repo never sees the real values; without the variable the
 # build ships no defaults and the RegionHop page reports the
 # panel as not configured.
+#
+# 2045 (scan F-1) — BLOCKING completeness gate: the 2044 build
+# shipped a defaults JSON with only 3 of 5 fields (the
+# converter silently dropped the two concatenated-literal
+# fields) and RegionHop was dead in the package while the log
+# printed "extracted (3 fields)" and shipped anyway. Now the
+# converter hard-fails on any missing field, the produced JSON
+# is gated through check-regionhop-defaults.mjs against the
+# controller's contract (all 5 fields, non-placeholder, at
+# least one usable relay line), and in CI a MISSING secret is
+# itself a build failure — a CI package with RegionHop
+# silently dead must never ship again.
 if ($env:EMBER_REGIONHOP_DEFAULTS_B64) {
     $tmpDart = Join-Path ([System.IO.Path]::GetTempPath()) "rh-defaults-$BuildNumber.dart"
     try {
         [System.IO.File]::WriteAllBytes($tmpDart, [System.Convert]::FromBase64String($env:EMBER_REGIONHOP_DEFAULTS_B64))
         node "$root\electron\tools\extract-regionhop-defaults.mjs" $tmpDart "$out\resources\regionhop-defaults.json"
         if ($LASTEXITCODE -ne 0) { throw 'RegionHop defaults conversion failed' }
-        Write-Host 'RegionHop defaults: converted from the CI secret for this build.'
+        node "$root\electron\tools\check-regionhop-defaults.mjs" "$out\resources\regionhop-defaults.json"
+        if ($LASTEXITCODE -ne 0) { throw 'RegionHop defaults gate FAILED: the packaged defaults are incomplete (see the gate output above)' }
+        Write-Host 'RegionHop defaults: converted from the CI secret for this build (gate: complete).'
     } finally {
         Remove-Item $tmpDart -Force -ErrorAction SilentlyContinue
     }
+} elseif ($env:CI) {
+    throw 'EMBER_REGIONHOP_DEFAULTS_B64 is not set in CI — refusing to ship a package whose RegionHop defaults are silently absent (scan F-1 gate)'
 }
 
 # --- The Go cores + the Ember service ---
@@ -132,7 +148,11 @@ foreach ($sc in @(
     @('dnscrypt', 'dnscrypt-proxy.exe', 'DNSCrypt DNS will be unavailable'),
     @('dnstt', 'dnstt-client.exe', 'DNSTT legs will be unavailable'),
     @('wstunnel', 'wstunnel.exe', 'wstunnel legs will be unavailable'),
-    @('olcrtc', 'olcrtc.exe', 'OLCRTC legs will be unavailable'),
+    # BUILD 2045 (analysis M-8): no 'olcrtc' entry — the
+    # sidecar (33 MB) shipped in 2040–2044 with no shell or
+    # service code driving it (no controller, no IPC method,
+    # no page); it is excluded from the package. The fetch
+    # script still builds it into tools\sidecars.
     @('wireguard', 'amneziawg.exe', 'the native WireGuard engine will fall back to the Xray route'),
     @('lantern', 'lanternd.exe', 'the Lantern engine will report unavailable'),
     # 'core' is not an engine folder: it merges INTO the app's
@@ -166,9 +186,9 @@ foreach ($sc in @(
 # service is installed OVER it and probed again, including the
 # delayprobe — a hello whose first write is deliberately
 # delayed, which the 2042 pipe owner gate (impersonation at
-# Accept time) refused deterministically. 2044: the fixture is
-# 2043 (commit ec41d23, the owner's installed build); the
-# negative control now runs against 2043's PID-based gate,
+# Accept time) refused deterministically. 2045: the fixture is
+# 2044 (commit d18f462, the build the owner was delivered);
+# the negative control runs against 2044's PID-based gate,
 # which must REFUSE a hello from a non-owner SID only — the
 # delayprobe runs as the owner and must PASS.
 # service.json records the runner's SID as owner, so the gate
@@ -193,7 +213,7 @@ try {
     $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
     if ($elevated) {
-        $prevSha = 'ec41d233150feb1731c8583bab927fb642838b03'
+        $prevSha = 'd18f4628f2c50410d09974054afab6f6124d3c66'
         $prevDir = Join-Path ([System.IO.Path]::GetTempPath()) "ember-prev-$BuildNumber"
         $prevZip = Join-Path ([System.IO.Path]::GetTempPath()) "ember-prev-$BuildNumber.zip"
         try {
@@ -364,7 +384,7 @@ try {
 #       SOCKS fetch to a local HTTP target — those two proofs
 #       are BLOCKING), and records spawn+state+exit verdicts
 #       with precisely named blockers for the rest. The matrix
-#       is written to dist\engine-matrix-2044.md and printed.
+#       is written to dist\engine-matrix-2045.md and printed.
 try {
     $elevated2044 = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -433,7 +453,7 @@ try {
             } else {
                 Write-Host 'SMOKE: TUN leg OK (up + counters readable + stop -> idle proven)'
             }
-            $matrixFile2044 = "$root\dist\engine-matrix-2044.md"
+            $matrixFile2044 = "$root\dist\engine-matrix-2045.md"
             & $ciSvc2044 matrixprobe $out $matrixFile2044 "$root\electron\assets\psiphon-server-entries.txt"
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: engine matrix FAILED (the xray/sing-box local proofs are blocking)' }
             if (-not (Test-Path $matrixFile2044)) { throw 'SMOKE: engine matrix file was not written' }

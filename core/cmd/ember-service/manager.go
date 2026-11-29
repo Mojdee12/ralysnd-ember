@@ -120,6 +120,13 @@ func (b *broadcaster) subscribe() chan event {
 func (b *broadcaster) unsubscribe(ch chan event) {
 	b.mu.Lock()
 	delete(b.subs, ch)
+	// BUILD 2045 (analysis L-3): close the channel so the
+	// subscriber's range loop (server.handle's event pump)
+	// ends instead of leaking a goroutine per disconnected
+	// client. Safe against emit(): it sends only to channels
+	// still in subs, under this same lock — once deleted, no
+	// send can reach the channel, so closing cannot race one.
+	close(ch)
 	b.mu.Unlock()
 }
 

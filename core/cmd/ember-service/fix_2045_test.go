@@ -1,0 +1,289 @@
+package main
+
+import (
+	"bufio"
+	"net"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// BUILD 2045 regression locks (scan-2044 findings F-3/F-4):
+// M-2 OpenVPN management password, M-4 Job Object (pin),
+// L-1 tun.stop on DOWN/ERROR bridges, L-3 unsubscribe close,
+// L-6 scoped uninstall (pin), L-7 WARP store DACL (pin).
+
+// ---- M-2: the management channel is password-protected ----
+
+type captureLauncher struct {
+	spec  procSpec
+	child *fakeChild
+}
+
+func (c *captureLauncher) Launch(spec procSpec) (child, error) {
+	c.spec = spec
+	return c.child, nil
+}
+
+func ovpnTestManager(t *testing.T, daemon func(net.Conn)) (*ovpnManager, *captureLauncher, chan struct{}) {
+	t.Helper()
+	launcher := &captureLauncher{child: newFakeChild(4243, nil, 0)}
+	roots := newRootSet([]string{"/apps/ember"})
+	events := newBroadcaster()
+	mgr := newManager(launcher, events, roots)
+	o := newOvpnManager(mgr, events)
+	o.portPicker = func() (int, error) { return 19877, nil }
+	o.pwGen = func() (string, error) { return "test-mgmt-pw", nil }
+	daemonDone := make(chan struct{})
+	o.dial = func(addr string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer close(daemonDone)
+			daemon(server)
+		}()
+		return client, nil
+	}
+	return o, launcher, daemonDone
+}
+
+func waitOvpnState(t *testing.T, o *ovpnManager, name, want string) ovpnState {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st := o.state(name)
+		if st.State == want {
+			return st
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ovpn state = %q, want %q (message %q)", st.State, want, st.Message)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestOvpnManagementPasswordHandshake(t *testing.T) {
+	received := make(chan string, 8)
+	o, launcher, _ := ovpnTestManager(t, func(conn net.Conn) {
+		defer conn.Close()
+		_, _ = conn.Write([]byte("ENTER PASSWORD:\r\n"))
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			line := sc.Text()
+			received <- line
+			if line == "test-mgmt-pw" {
+				_, _ = conn.Write([]byte("SUCCESS: password is correct\r\n"))
+			}
+		}
+	})
+	if _, err := o.start(ovpnStartParams{
+		Name: "test", Exe: "/apps/ember/openvpn/openvpn.exe",
+		ConfigPath: "/apps/ember/openvpn/test.ovpn",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The daemon spawn must carry the password FILE as the
+	// 4th --management argument — never the password itself.
+	args := launcher.spec.Args
+	mi := -1
+	for i, a := range args {
+		if a == "--management" {
+			mi = i
+		}
+		if a == "test-mgmt-pw" {
+			t.Fatal("the management password appears as a process argument")
+		}
+	}
+	if mi < 0 || mi+3 >= len(args) {
+		t.Fatalf("args %q carry no complete --management triple", args)
+	}
+	if args[mi+1] != "127.0.0.1" || args[mi+2] != "19877" {
+		t.Fatalf("--management address/port = %q %q", args[mi+1], args[mi+2])
+	}
+	pwFile := args[mi+3]
+	b, err := os.ReadFile(pwFile)
+	if err != nil {
+		t.Fatalf("password file unreadable: %v", err)
+	}
+	if strings.TrimSpace(string(b)) != "test-mgmt-pw" {
+		t.Fatalf("password file content = %q, want the session password", strings.TrimSpace(string(b)))
+	}
+	// The handshake completes and the session proceeds.
+	waitOvpnState(t, o, "test", "connecting")
+	// The command lines follow the password, in order.
+	var seq []string
+	for len(seq) < 3 {
+		select {
+		case line := <-received:
+			if line != "test-mgmt-pw" {
+				seq = append(seq, line)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("daemon received %q, want the state/bytecount/hold commands", seq)
+		}
+	}
+	if strings.Join(seq, "|") != "state on|bytecount 1|hold release" {
+		t.Fatalf("management commands = %q", seq)
+	}
+	// Stop ends the session and deletes the password file.
+	if _, err := o.stop("test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(pwFile); !os.IsNotExist(err) {
+		t.Fatalf("password file still exists after stop (stat err = %v)", err)
+	}
+}
+
+func TestOvpnManagementPasswordRefused(t *testing.T) {
+	o, launcher, _ := ovpnTestManager(t, func(conn net.Conn) {
+		_, _ = conn.Write([]byte("ENTER PASSWORD:\r\n"))
+		sc := bufio.NewScanner(conn)
+		_ = sc.Scan() // the password line
+		conn.Close()  // the daemon refuses by dropping the channel
+	})
+	if _, err := o.start(ovpnStartParams{
+		Name: "test", Exe: "/apps/ember/openvpn/openvpn.exe",
+		ConfigPath: "/apps/ember/openvpn/test.ovpn",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := waitOvpnState(t, o, "test", "failed")
+	if !strings.Contains(st.Message, "password") {
+		t.Fatalf("failure message %q does not name the password handshake", st.Message)
+	}
+	args := launcher.spec.Args
+	pwFile := args[len(args)-4] // --management 127.0.0.1 <port> <pwFile> --management-hold …
+	// Find it robustly instead: the only arg ending in .pw.
+	for _, a := range args {
+		if strings.HasSuffix(a, ".pw") {
+			pwFile = a
+		}
+	}
+	if _, err := os.Stat(pwFile); !os.IsNotExist(err) {
+		t.Fatalf("password file not cleaned up after a refused handshake (stat err = %v)", err)
+	}
+}
+
+// ---- L-1: tun.stop stops DOWN / ERROR bridges too ----
+
+func TestTunStopStopsDownAndFailedBridges(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+		want string
+	}{
+		{"down", "DOWN adapter lost", "down"},
+		{"error", "ERROR wintun-missing no adapter", "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bridge := newFakeChild(777, []childLine{{Stream: "stdout", Line: tc.line}}, 0)
+			roots := newRootSet([]string{"/apps/ember"})
+			events := newBroadcaster()
+			mgr := newManager(fakeLauncher{children: map[string]*fakeChild{"ember-tun-bridge.exe": bridge}}, events, roots)
+			tun := newTunManager(mgr, events)
+			if _, err := tun.start(tunStartParams{
+				Name: "xray", Exe: "/apps/ember/core/ember-tun-bridge.exe", SocksPort: 10808,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for tun.state().State != tc.want {
+				if time.Now().After(deadline) {
+					t.Fatalf("tun state = %q, want %q", tun.state().State, tc.want)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if ps := mgr.state("tun-xray"); !ps.Running {
+				t.Fatal("bridge proc is not running — the test no longer exercises a live DOWN/ERROR bridge")
+			}
+			st, err := tun.stop()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.State != "idle" {
+				t.Fatalf("state after stop = %q, want idle", st.State)
+			}
+			select {
+			case <-bridge.done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the live bridge was NOT stopped by tun.stop (L-1 regression)")
+			}
+		})
+	}
+}
+
+// ---- L-3: unsubscribe closes the subscriber channel ----
+
+func TestUnsubscribeClosesChannel(t *testing.T) {
+	b := newBroadcaster()
+	ch := b.subscribe()
+	b.unsubscribe(ch)
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("received a value on an unsubscribed channel")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("unsubscribed channel was not closed (subscriber goroutine would leak)")
+	}
+	// Emitting after the unsubscribe must not panic (no send
+	// on a closed channel: the channel left the subs map
+	// under the same lock before the close).
+	b.emit(event{V: protocolVersion, Event: "test"})
+}
+
+// ---- Pins: M-4 job object, L-6 scoped uninstall, L-7 DACL ----
+
+func readSrc(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestPinJobObjectKillOnClose(t *testing.T) {
+	job := readSrc(t, "job_windows.go")
+	if !strings.Contains(job, "AssignProcessToJobObject") ||
+		!strings.Contains(job, "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE") {
+		t.Fatal("job_windows.go must assign children to a KILL_ON_JOB_CLOSE job object (M-4)")
+	}
+	launcher := readSrc(t, "exec_launcher.go")
+	start := strings.Index(launcher, "cmd.Start()")
+	assign := strings.Index(launcher, "assignChildToJob(cmd.Process)")
+	if start < 0 || assign < 0 || assign < start {
+		t.Fatal("exec_launcher.go must call assignChildToJob after cmd.Start() (M-4)")
+	}
+}
+
+func TestPinUninstallScoped(t *testing.T) {
+	src := readSrc(t, "install_windows.go")
+	if strings.Contains(src, "RemoveAll(filepath.Dir(configPath()))") {
+		t.Fatal("the uninstall must not RemoveAll the data directory (L-6: it wiped WARP/WG identities)")
+	}
+	i := strings.Index(src, "func uninstallElevated()")
+	if i < 0 {
+		t.Fatal("uninstallElevated not found")
+	}
+	body := src[i:]
+	if j := strings.Index(body[len("func uninstallElevated()"):], "\nfunc "); j >= 0 {
+		body = body[:len("func uninstallElevated()")+j]
+	}
+	if !strings.Contains(body, "os.Remove(configPath())") ||
+		!strings.Contains(body, "os.Remove(installResultPath())") {
+		t.Fatal("uninstallElevated must remove only service.json + install-result.json (L-6)")
+	}
+}
+
+func TestPinWarpStoreDACL(t *testing.T) {
+	warp := readSrc(t, "warp.go")
+	if strings.Count(warp, "secureWarpStoreFile(w.store)") < 2 {
+		t.Fatal("warp.go must tighten the store DACL after WriteFile AND heal it at manager construction (L-7)")
+	}
+	dacl := readSrc(t, "warp_dacl_windows.go")
+	if !strings.Contains(dacl, "PROTECTED_DACL_SECURITY_INFORMATION") ||
+		!strings.Contains(dacl, "SetNamedSecurityInfo") {
+		t.Fatal("warp_dacl_windows.go must apply a protected DACL via SetNamedSecurityInfo (L-7)")
+	}
+}

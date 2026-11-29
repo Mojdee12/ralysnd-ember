@@ -963,9 +963,25 @@ class RegionHopController {
     const d = await this.defaults();
     if (!d) return { enabled, available: false, locations: [],
       reason: 'No RegionHop defaults in this build — the panel defaults ship via the CI secret as regionhop-defaults.json and none is present (or the preload bridge is not wired yet).' };
-    if (/example\.invalid/i.test(String(d.panelUrl || '')) || !d.bridgeCredentials || d.bridgeCredentials === 'placeholder') {
+    if (/example\.invalid/i.test(String(d.panelUrl || '')) ||
+        d.panelPassword === 'placeholder' || d.bridgeCredentials === 'placeholder') {
       return { enabled, available: false, locations: [],
         reason: 'RegionHop defaults in this tree are placeholders — the real defaults are injected at build time from the CI secret.' };
+    }
+    // BUILD 2045 (scan F-1): a defaults file that is present
+    // and real but INCOMPLETE — the 2044 package shipped one
+    // with bridgeCredentials and panelCertificatePem silently
+    // dropped by the build-time converter — must say so, not
+    // blame placeholders. The build now gates completeness
+    // (check-regionhop-defaults.mjs), so this state should be
+    // unreachable; if it ever appears, it names the missing
+    // fields and itself as a build defect.
+    const missingFields = ['panelUrl', 'legacyPanelUrl', 'panelCertificatePem', 'panelPassword', 'bridgeCredentials']
+      .filter(f => typeof d[f] !== 'string' || d[f] === '');
+    if (missingFields.length) {
+      return { enabled, available: false, locations: [],
+        reason: 'RegionHop defaults in this build are INCOMPLETE — the packaged defaults file is missing ' +
+          missingFields.join(', ') + ' (a build defect in the defaults conversion). RegionHop cannot build its relays from it.' };
     }
     const relays = this.parseRelays(d);
     if (!relays.length) return { enabled, available: false, locations: [],
