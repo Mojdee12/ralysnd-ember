@@ -130,20 +130,80 @@ func randomMgmtPassword() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// writeMgmtPwFile stores pw in a fresh 0600 temp file for
-// the daemon's --management password-file argument. The
-// caller owns the path and deletes it at session end.
+// writeMgmtPwFile stores pw in a fresh temp file for the
+// daemon's --management password-file argument and returns
+// it already protected: the password is staged under an
+// unpredictable sibling name, the protected DACL is pinned
+// on the STAGING file (fail-closed), and only then is the
+// file renamed to its final name — the warp store's N-5
+// discipline, adopted for this file in 2046 (scan S45-1).
+// Before S45-1 the file was created under its final name
+// and tightened afterwards, so the live session password
+// sat at a known-shape path under the temp directory's
+// inherited ACLs for the write→tighten window. The caller
+// owns the returned path and deletes it at session end.
 func writeMgmtPwFile(pw string) (string, error) {
-	f, err := os.CreateTemp("", "ember-ovpn-mgmt-*.pw")
+	return stageMgmtPwFile(pw, secureOvpnPwFile)
+}
+
+// stageMgmtPwFile is writeMgmtPwFile with the DACL step
+// injected, so host tests can record and fail it (on the
+// host platforms the real step is a no-op — CreateTemp's
+// 0600 mode is what Unix has; the DACL itself is Windows).
+func stageMgmtPwFile(pw string, secure func(string) error) (string, error) {
+	f, err := os.CreateTemp("", "ember-ovpn-mgmt-*.stage")
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	stage := f.Name()
 	if _, err := f.WriteString(pw + "\n"); err != nil {
-		_ = os.Remove(f.Name())
+		_ = f.Close()
+		_ = os.Remove(stage)
 		return "", err
 	}
-	return f.Name(), nil
+	if err := f.Close(); err != nil {
+		_ = os.Remove(stage)
+		return "", err
+	}
+	// Fail-closed: a password file that cannot be
+	// protected aborts the session — it is never renamed
+	// into place unprotected.
+	if err := secure(stage); err != nil {
+		_ = os.Remove(stage)
+		return "", fmt.Errorf("protect the management password file: %w", err)
+	}
+	final, err := freshMgmtPwPath()
+	if err != nil {
+		_ = os.Remove(stage)
+		return "", err
+	}
+	// The rename carries the staging file's DACL: the
+	// password reaches its final path already protected.
+	if err := os.Rename(stage, final); err != nil {
+		_ = os.Remove(stage)
+		return "", err
+	}
+	return final, nil
+}
+
+// freshMgmtPwPath mints an unused final name for one
+// session's password file — same directory and prefix as
+// the staging files, so the rename never crosses devices
+// and the construction sweep sees both shapes.
+func freshMgmtPwPath() (string, error) {
+	for i := 0; i < 16; i++ {
+		uniq := make([]byte, 12)
+		if _, err := rand.Read(uniq); err != nil {
+			return "", err
+		}
+		path := filepath.Join(os.TempDir(), "ember-ovpn-mgmt-"+hex.EncodeToString(uniq)+".pw")
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return path, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("no free management password file name")
 }
 
 // cleanupPwFile deletes the session's management password
@@ -161,11 +221,15 @@ func (s *ovpnSession) cleanupPwFile() {
 // temp directory by a service that died mid-session (the
 // M-4 crash case). Runs when the manager is constructed —
 // before any session of this process can exist — and only
-// ever touches this prefix.
+// ever touches this prefix. Since S45-1 (2046) it covers
+// both shapes: final names, and staging files abandoned
+// by a crash between the tighten and the rename.
 func sweepOvpnPwResidue() {
-	matches, _ := filepath.Glob(filepath.Join(os.TempDir(), "ember-ovpn-mgmt-*.pw"))
-	for _, m := range matches {
-		_ = os.Remove(m)
+	for _, pattern := range []string{"ember-ovpn-mgmt-*.pw", "ember-ovpn-mgmt-*.stage"} {
+		matches, _ := filepath.Glob(filepath.Join(os.TempDir(), pattern))
+		for _, m := range matches {
+			_ = os.Remove(m)
+		}
 	}
 }
 
@@ -294,20 +358,19 @@ func (o *ovpnManager) start(p ovpnStartParams) (ovpnState, error) {
 	if err != nil {
 		return ovpnState{}, fmt.Errorf("mint the management password: %w", err)
 	}
+	// H-2 (2045 adversarial fix round) + S45-1 (2046):
+	// CreateTemp's 0600 is a Unix mode — on Windows the file
+	// would inherit the temp directory's ACLs and any local
+	// process could read the session password out of it.
+	// writeMgmtPwFile therefore returns the file ALREADY
+	// protected: staged under an unpredictable name, pinned
+	// with the protected DACL (SYSTEM + Administrators, the
+	// warp.json discipline) while staged, then renamed into
+	// place — all before the daemon ever starts, and if the
+	// file cannot be protected the session does not start.
 	pwFile, err := writeMgmtPwFile(mgmtPw)
 	if err != nil {
 		return ovpnState{}, fmt.Errorf("stage the management password file: %w", err)
-	}
-	// H-2 (adversarial fix round): CreateTemp's 0600 is a
-	// Unix mode — on Windows the file would inherit the temp
-	// directory's ACLs and any local process could read the
-	// session password out of it. Pin a protected DACL
-	// (SYSTEM + Administrators, the warp.json discipline)
-	// before the daemon ever starts; if the file cannot be
-	// protected, the session does not start.
-	if err := secureOvpnPwFile(pwFile); err != nil {
-		_ = os.Remove(pwFile)
-		return ovpnState{}, fmt.Errorf("protect the management password file: %w", err)
 	}
 	procName := "ovpn-" + p.Name
 	args := []string{

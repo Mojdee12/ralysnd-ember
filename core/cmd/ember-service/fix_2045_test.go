@@ -409,8 +409,14 @@ func TestPinWarpStoreDACL(t *testing.T) {
 
 func TestPinOvpnPwFileProtection(t *testing.T) {
 	ovpn := readSrc(t, "ovpn.go")
-	if !strings.Contains(ovpn, "secureOvpnPwFile(pwFile)") {
-		t.Fatal("ovpn.go must protect the management password file before the daemon starts (H-2)")
+	// 2046 (S45-1): the protection moved INSIDE
+	// writeMgmtPwFile — staged, tightened while staged,
+	// renamed into place — so the pin follows the stronger
+	// shape: the file is protected before the daemon starts
+	// AND never exists at its final path unprotected. The
+	// ordering itself is locked by fix_2046_test.go.
+	if !strings.Contains(ovpn, "stageMgmtPwFile(pw, secureOvpnPwFile)") {
+		t.Fatal("ovpn.go must protect the management password file before the daemon starts (H-2, staged shape per S45-1)")
 	}
 	if !strings.Contains(ovpn, "sweepOvpnPwResidue()") {
 		t.Fatal("newOvpnManager must sweep stale password files at construction (H-2 crash residue)")
