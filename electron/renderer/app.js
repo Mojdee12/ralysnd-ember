@@ -35,7 +35,7 @@ const SETTING_DEFAULTS = {
   smartRouting: false, killSwitch: false, autoConnect: false,
   byedpiHop: false, dailyProblemReport: false, appLock: false,
   sessionBudget: false, batteryReport: false, leakTestOnConnect: false,
-  tunMode: true, systemProxy: false, emberwarpEngine: 'usque',
+  tunMode: true, systemProxy: false, emberwarpEngine: 'aether',
   remoteDns: 'https://dns.google/dns-query', localDns: '8.8.8.8', socksPort: 10808,
   startOnBoot: false, closeToTray: false,
   sniffing: true, fakeDns: false, routingPreset: 'global', domainStrategy: 'IPIfNonMatch',
@@ -801,11 +801,11 @@ function paintEnginePage() {
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', null); setStat(sess, 'downloaded', null); setStat(sess, 'exit', null);
   } else if (eng === 'emberwarp' || eng === 'masque') {
-    const pick = settingGet('emberwarpEngine') || 'usque';
+    const pick = settingGet('emberwarpEngine') || 'aether';
     const other = pick === 'aether' ? 'usque' : 'aether';
     const card = cardByHead(document, /masque core/i);
     setCard(card, pick + '.exe', null,
-      'Connect-IP over HTTP/3, run by ' + pick + '.exe; ' + other + '.exe remains as the fallback core. EmberWarp and MASQUE are the two faces of this one engine.');
+      'Connect-IP over HTTP/3, run by ' + pick + '.exe; ' + other + '.exe remains as the explicit alternate pick. EmberWarp and MASQUE are the two faces of this one engine.');
     if (card) card.querySelectorAll('.footrow .chipbtn').forEach(b => {
       b.classList.toggle('o', b.textContent.trim().toLowerCase() === eng);
     });
@@ -962,6 +962,12 @@ function refreshConnectBar() {
   document.querySelectorAll('.pill').forEach(p => {
     const w = p.querySelector('.word');
     if (w) w.textContent = connected ? 'DISCONNECT' : (inFlight ? 'CONNECTING…' : 'CONNECT');
+    // BUILD 2048 (item 8, ring rule): .disc is the FULL-ORANGE
+    // paint, and it is bound to `connected` — the exact-word,
+    // proof-earned state (isConnectedWord) — and nothing else.
+    // In-flight words get .connecting (animated/partial) only;
+    // Failed / Idle / Disconnected get neither. The controllers'
+    // honesty gates are what make 'Connected' mean proven.
     p.classList.toggle('disc', connected);
     p.classList.toggle('connecting', inFlight);
   });
@@ -1642,7 +1648,7 @@ function wireEngineSection() {
     });
     else if (act === 'mozillaSignIn') go(mozillaAction(mozillaSignIn));
     else if (act === 'corePick') {
-      const paint = () => { val.textContent = (settingGet('emberwarpEngine') || 'usque') + ' ›'; };
+      const paint = () => { val.textContent = (settingGet('emberwarpEngine') || 'aether') + ' ›'; };
       paint();
       go(async () => {
         const next = settingGet('emberwarpEngine') === 'aether' ? 'usque' : 'aether';

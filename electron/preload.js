@@ -50,6 +50,11 @@ contextBridge.exposeInMainWorld('ember', {
   /* BUILD 2044: Mozilla data-dir preparation (ember:prepareMozillaData)
    * and Psiphon config/server-list staging (ember:stagePsiphon). */
   prepareMozillaData: () => ipcRenderer.invoke('ember:prepareMozillaData'),
+  /* BUILD 2048: read-only probe of the listen recorded in the core's
+   * config.json (ember:mozillaRecordedListen) — adoption after an app
+   * restart must find a still-running core on a previously moved port
+   * without re-running prepare (which would move the port again). */
+  mozillaRecordedListen: () => ipcRenderer.invoke('ember:mozillaRecordedListen'),
   /* BUILD 2047 (item 7): Lantern data dir (%ProgramData%\Lantern). */
   prepareLanternData: () => ipcRenderer.invoke('ember:prepareLanternData'),
   stagePsiphon: (configText) => ipcRenderer.invoke('ember:stagePsiphon', { configText }),

@@ -110,6 +110,148 @@ function parseStage(line) {
   return null;
 }
 
+/* ---------- BUILD 2048: the Android EmberWarp contract ----------
+ * AetherStageParser's STAGE_RULES, ported rule for rule from the
+ * Dart host (win-work/app/lib/aether/aether_platform_windows.dart,
+ * itself a port of AetherCore.kt): first match wins, and there is
+ * deliberately NO generic "connected" rule — the core earns the
+ * connected stage only from its own SOCKS-listen line, exactly as
+ * on Android. Progress ranks + regression stages mirror the Dart
+ * _Stage extension (a later stage may not drag the machine
+ * backwards; regression stages always apply). */
+const AETHER_STAGE_RULES = [
+  [/no (warp|masque) identity found|provisioning dedicated/i, 'identity'],
+  [/enrolling masque key/i, 'identity'],
+  [/loaded existing (warp|masque) identity/i, 'identity'],
+  [/identity ready: device=(\S+)/i, 'identity'],
+  [/verifying cached gateway|verifying cached wireguard endpoint/i, 'quickcheck'],
+  [/cached (gateway|endpoint) .* still works/i, 'quickcheck'],
+  [/cached (gateway|endpoint) .* no longer works/i, 'scan'],
+  [/candidate ok (\S+):(\d+)/i, 'scan'],
+  [/hunting for a working masque gateway/i, 'scan'],
+  [/hunting for a working wireguard endpoint/i, 'scan'],
+  [/selected masque gateway (\S+):(\d+)/i, 'selected'],
+  [/selected wireguard endpoint (\S+):(\d+)/i, 'selected'],
+  [/using forced peer/i, 'selected'],
+  [/using cloudflare edge/i, 'selected'],
+  [/confirming wireguard handshake/i, 'handshake'],
+  [/handshake successful/i, 'handshake'],
+  [/establishing outer warp tunnel/i, 'handshake'],
+  [/establishing inner warp tunnel/i, 'handshake'],
+  [/masque transport: http\/3/i, 'tunnel'],
+  [/masque transport: http\/2/i, 'tunnel'],
+  [/validating masque data-plane/i, 'validate'],
+  [/masque tunnel validated/i, 'validate'],
+  [/inner endpoint tunneled through outer warp/i, 'handshake'],
+  [/socks5 (server )?listening on/i, 'connected'],
+  [/tunnel (closed|ended|exited).*(reconnect)/i, 'reconnecting'],
+  [/no usable masque gateway found/i, 'scan'],
+  [/found no data-plane endpoint.*trying next profile/i, 'scan'],
+  [/prober: no clean endpoint found|no clean endpoint found/i, 'failed'],
+  [/handshake failed/i, 'failed'],
+  [/no valid data from peer|tunnel considered dead|wireguard tunnel stale/i, 'reconnecting'],
+  [/no usable.*endpoint found/i, 'scan'],
+  [/last known-good .* no longer responds|rescanning|scanning fresh/i, 'scan'],
+  [/tunnel (closed|ended|exited)/i, 'reconnecting'],
+];
+const AETHER_STAGE_RANK = { starting: 0, identity: 1, quickcheck: 2, scan: 3,
+  selected: 4, handshake: 5, tunnel: 6, validate: 7, connected: 8 };
+function aetherStageRank(stage) {
+  return Object.prototype.hasOwnProperty.call(AETHER_STAGE_RANK, stage) ? AETHER_STAGE_RANK[stage] : -1;
+}
+function isAetherRegression(stage) {
+  return stage === 'reconnecting' || stage === 'failed' || stage === 'crashed' || stage === 'stopped';
+}
+function parseAetherStage(line) {
+  const l = String(line || '');
+  for (const [re, stage] of AETHER_STAGE_RULES) if (re.test(l)) return stage;
+  if (/panicked at|stack backtrace|RUST_BACKTRACE/i.test(l)) return 'crashed';
+  return null;
+}
+/* The Dart backstop arithmetic (aether_platform.dart, build
+ * 2083), verbatim: per-mode scan deadlines, the identity /
+ * handshake headroom and proof allowance per ladder rung, the
+ * 5-rung ladder count, and the auto-connect timeout formula.
+ * The Windows shell drives ONE aether run (no native ladder —
+ * the service owns the process), so its stage wait is ONE rung's
+ * budget: masqueScanDeadlineMs(scan) + MASQUE_RUNG_HEADROOM_MS.
+ * ADVERSARIAL FIX (2048 review N-2): MASQUE_LADDER_RUNG_COUNT,
+ * MASQUE_PROOF_ALLOWANCE_MS and masqueAutoConnectTimeout are
+ * INTERNAL REFERENCE NUMBERS ONLY — the Dart ladder's figures,
+ * kept here so the single-rung budget's provenance is auditable.
+ * They are NOT bound anywhere in this shell and are deliberately
+ * NOT exported on window.EmberControllers: presenting them as
+ * controller API implied a 5-rung auto-connect deadline the
+ * shell never enforces. */
+function masqueScanDeadlineMs(scan) {
+  switch (scan) {
+    case 'turbo': return 45000;
+    case 'balanced': return 120000;
+    case 'thorough': return 300000;
+    case 'stealth': return 180000;
+    case 'ironclad': return 180000;
+    default: return 180000;
+  }
+}
+const MASQUE_RUNG_HEADROOM_MS = 45000;
+const MASQUE_PROOF_ALLOWANCE_MS = 135000;
+const MASQUE_LADDER_RUNG_COUNT = 5;
+function masqueAutoConnectTimeout(scan) {
+  return MASQUE_LADDER_RUNG_COUNT *
+    (masqueScanDeadlineMs(scan) + MASQUE_RUNG_HEADROOM_MS + MASQUE_PROOF_ALLOWANCE_MS) + 60000;
+}
+/* The Dart registration ladder's TOTAL budget (aether_platform
+ * _windows.dart ensureIdentity: 180 s across all ECH rungs). */
+const AETHER_REGISTER_BUDGET_MS = 180000;
+/* usque has no scan and no stage machine; its tunnel gate is
+ * bounded at 45 s — after that the failure is surfaced honestly
+ * instead of the old infinite silent loop (BUILD 2048, item 3). */
+const USQUE_TUNNEL_BUDGET_MS = 45000;
+/* The honesty-gate fetch: the SAME URL the Psiphon gate proves
+ * with (PSIPHON_PROOF_URL), through the SAME speedTest bridge —
+ * a real HTTPS fetch through the engine's own SOCKS. */
+const EMBERWARP_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
+async function fetchThroughSocksProof(socksPort, label) {
+  if (!window.ember || typeof window.ember.speedTest !== 'function') {
+    throw new Error('speedTest bridge unavailable — cannot prove the ' + label + ' tunnel with a real fetch.');
+  }
+  const r = await window.ember.speedTest({ socksPort, url: EMBERWARP_PROOF_URL })
+    .catch(e => ({ ok: false, error: String(e.message || e) }));
+  if (!r || !r.ok) {
+    throw new Error(label + ' reported its tunnel up, but a real HTTPS fetch through its SOCKS (127.0.0.1:' +
+      socksPort + ') failed: ' + ((r && r.error) || 'unknown error'));
+  }
+  return r;
+}
+/* The WireGuard honesty gate's fetch (BUILD 2048, item 4): the
+ * tunnel is OS-routed, so the proof is a plain DIRECT HTTPS
+ * fetch from the main process — its egress IS the tunnel.
+ * Bridge check (main.js net:fetchText): it accepts any http(s)
+ * URL with NO host allowlist (only the scheme is gated), returns
+ * {ok:true,text} | {ok:false,error} on a 20 s abort — exactly the
+ * contract this gate needs, so no new bridge was added. */
+const WG_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
+async function directFetchProof(label) {
+  if (!window.ember || typeof window.ember.fetchText !== 'function') {
+    throw new Error('fetchText bridge unavailable — cannot prove the ' + label + ' tunnel with a real fetch.');
+  }
+  const r = await window.ember.fetchText(WG_PROOF_URL)
+    .catch(e => ({ ok: false, error: String(e.message || e) }));
+  if (!r || !r.ok) {
+    throw new Error(label + ' tunnel reported running, but a real HTTPS fetch through it failed: ' +
+      ((r && r.error) || 'unknown error'));
+  }
+  return r;
+}
+/* shell.log from the controllers (app.js's shellLog is the same
+ * verb): fire-and-forget instrumentation into service.log. */
+function shellLogSvc(line) {
+  try {
+    const p = svc('shell.log', { line: String(line) });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch { /* instrumentation only */ }
+}
+
 class EngineState {
   constructor() { this.map = {}; this.listeners = []; }
   set(engine, word) {
@@ -282,8 +424,16 @@ class ProcEngine {
     if (opts && opts.env) params.env = opts.env;
     if (opts && opts.workDir) params.workDir = opts.workDir;
     if (configText !== undefined && configText !== null) params.stdin = true;
+    // BUILD 2048 fix-round F: opts.stdin asks for a real stdin
+    // pipe WITHOUT a config text to feed — Mozilla's core only
+    // engages its parent-death watch + polite stop when its
+    // stdin is a pipe (core/internal/desktop/app.go watchParent,
+    // active when stdinIsPipe; the service's procSpec field is
+    // the boolean `stdin`, manager.go — the 2041 mismatch was
+    // sending this field in the wrong shape).
+    if (opts && opts.stdin) params.stdin = true;
     await svc('proc.start', params);
-    if (params.stdin) await feedConfig(this.cfg.proc, configText);
+    if (params.stdin && configText !== undefined && configText !== null) await feedConfig(this.cfg.proc, configText);
     try {
       await waitProcRunning(this.cfg.proc, 8000);
       if (this.cfg.socksPort) {
@@ -350,10 +500,19 @@ class ProcEngine {
  * lists, same DNS trio, LocalSocksProxyPort = ENGINE_CFG.psiphon
  * .socksPort (10811), LocalHttpProxyPort = 11811.
  * NAMED DIVERGENCES from the Dart host (deliberate, minimal-but-
- * real): no strategy ladder (A/E/D/C/P/X rungs — the base config
- * carries EstablishTunnelTimeoutSeconds 120, the pre-rung budget);
- * no Shiro bootstrap set; no preferred-country region phase;
- * no clean-IP CIDRs; no server-quality gate or watchdog. */
+ * real): no Shiro bootstrap set; no preferred-country region
+ * phase; no clean-IP CIDRs; no server-quality gate or watchdog.
+ * BUILD 2048 fix-round F closed the two 2047-era divergences the
+ * MLMVPN study (§2.1/§2.3) proved load-bearing: the config now
+ * carries EstablishTunnelTimeoutSeconds 0 (the core never
+ * self-terminates under a live session — this shell owns the
+ * deadlines) and the connect runs a BOUNDED protocol ladder
+ * (PSIPHON_RUNGS: per-rung LimitTunnelProtocols config variants,
+ * staged + spawned sequentially under the Tunnels>=1 + fetch
+ * gate — the tunnel-core config schema's own rung mechanism,
+ * psiphon/config.go LimitTunnelProtocols; the Dart host's full
+ * A/E/D/C/P ladder with clean-IP/conduit feeds remains a named
+ * non-mirror). */
 const PSIPHON_HTTP_PORT = 11811;
 const PSIPHON_MLM = {
   clientVersion: '1',
@@ -380,13 +539,19 @@ function psiphonUrlList(entries) {
   // The core's expected shape: {URL: base64(url), OnlyAfterAttempts, SkipVerify}.
   return entries.map(e => ({ URL: btoa(e.url), OnlyAfterAttempts: e.onlyAfterAttempts, SkipVerify: e.skipVerify }));
 }
-function buildPsiphonConfig(dataRootPath, socksPort) {
+function buildPsiphonConfig(dataRootPath, socksPort, limitProtocols) {
   const sep = dataRootPath.includes('\\') ? '\\' : '/';
-  return {
+  const cfg = {
     PropagationChannelId: PSIPHON_MLM.propagationChannelId,
     SponsorId: PSIPHON_MLM.sponsorId,
     EgressRegion: '',
-    EstablishTunnelTimeoutSeconds: 120,
+    // BUILD 2048 fix-round F (MLMVPN study §2.1): 0 = the core
+    // NEVER gives up on its own — with 120 it exited when a
+    // dropped tunnel could not be rebuilt inside two minutes,
+    // which under a full tunnel is a machine with no internet.
+    // Deadlines belong to this shell (the ladder's per-rung
+    // budgets below), enforced by stopping the process.
+    EstablishTunnelTimeoutSeconds: 0,
     DataDirectory: dataRootPath,
     DataRootDirectory: dataRootPath,
     ClientVersion: PSIPHON_MLM.clientVersion,
@@ -414,6 +579,15 @@ function buildPsiphonConfig(dataRootPath, socksPort) {
     DNSResolverPreferAlternateServerProbability: 1.0,
     DNSResolverAttemptsPerPreferredServer: 2,
   };
+  // BUILD 2048 fix-round F: one ladder rung's protocol limit
+  // (tunnel-core config.go: LimitTunnelProtocols []string —
+  // the core restricts candidate selection to these protocols;
+  // absent/empty = every protocol the server entries offer,
+  // which is the final rung's shape).
+  if (Array.isArray(limitProtocols) && limitProtocols.length) {
+    cfg.LimitTunnelProtocols = limitProtocols.slice();
+  }
+  return cfg;
 }
 /* BUILD 2047 (item 8) — Psiphon notice parsing: the core emits
  * JSON notice lines on stdout (EmitDiagnosticNotices stays ON —
@@ -433,8 +607,43 @@ function parsePsiphonNotice(line) {
 }
 const PSIPHON_TUNNEL_BUDGET_MS = 90000;
 const PSIPHON_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
+/* BUILD 2048 fix-round F — the bounded protocol ladder (MLMVPN
+ * study §2.1: "connect runs a sequence of protocol rungs, each
+ * a config variant with its own time budget"; the rung resolves
+ * only on a Tunnels notice with count >= 1 — here, plus this
+ * shell's real-fetch proof, inside waitTunnelProof). Schema
+ * evidence: the shipped tunnel-core's config supports per-rung
+ * variants cleanly — psiphon/config.go `LimitTunnelProtocols
+ * []string` restricts candidate selection to the listed
+ * protocols (protocol names from psiphon/common/protocol/
+ * protocol.go), and the Dart host's own ladder rewrites the
+ * SAME psiphon.config file per attempt (psiphon_platform_
+ * windows.dart _startAttempt) — so each rung here is staged
+ * (ember:stagePsiphon rewrites psiphon.config) and spawned in
+ * sequence, exactly that shape. Order mirrors the study's
+ * ladder (fronted-meek variants, OSSH, unfronted, …) and ends
+ * with the unrestricted config — the pre-ladder behaviour — as
+ * the final rung. Bounded: 45+45+45+90 = 225 s worst case. */
+const PSIPHON_RUNGS = [
+  { name: 'fronted-meek', protocols: ['FRONTED-MEEK-OSSH', 'FRONTED-MEEK-CDN-OSSH', 'FRONTED-MEEK-QUIC-OSSH', 'FRONTED-MEEK-CDN-QUIC-OSSH'], budgetMs: 45000 },
+  { name: 'ossh-direct', protocols: ['OSSH', 'TLS-OSSH', 'QUIC-OSSH', 'SHADOWSOCKS-OSSH'], budgetMs: 45000 },
+  { name: 'unfronted-meek', protocols: ['UNFRONTED-MEEK-OSSH', 'UNFRONTED-MEEK-HTTPS-OSSH', 'UNFRONTED-MEEK-SESSION-TICKET-OSSH'], budgetMs: 45000 },
+  { name: 'all-protocols', protocols: null, budgetMs: PSIPHON_TUNNEL_BUDGET_MS },
+];
 class PsiphonEngine extends ProcEngine {
-  constructor() { super('psiphon', ENGINE_CFG.psiphon); this.tunnelCount = 0; this.tunnelLost = false; }
+  constructor() { super('psiphon', ENGINE_CFG.psiphon); this.tunnelCount = 0; this.tunnelLost = false;
+    this.ladderRungs = null;   // null = PSIPHON_RUNGS (test seam, same pattern as WarpEngine budgets)
+    /* ADVERSARIAL FIX (2048 review S-3): the connect generation.
+     * start() and stop() BOTH increment it; the ladder captures
+     * its generation at entry and the gate receives it too — a
+     * Disconnect mid-ladder invalidates every in-flight rung, so
+     * no rung may spawn after it. The rung budget is NOT shared
+     * state any more (the old this.tunnelBudgetMs, which stop()
+     * zeroed under in-flight waits): waitTunnelProof takes it as
+     * a parameter, per rung, from start(). */
+    this.connectGen = 0;
+    this.rungStopWaitMs = 0;   // 0 = 3000 ms between-rungs death poll (test seam)
+  }
   /* Notice stream → tunnel count (routed by wireServiceEvents
    * for proc name 'psiphon'). A drop to 0 AFTER Connected flips
    * the state back to 'Connecting' (tunnel lost — the proven
@@ -468,12 +677,19 @@ class PsiphonEngine extends ProcEngine {
    * tunnels the error NAMES that the core established no tunnel
    * (the owner's 2046 core sat at RequestingTactics with
    * establishedTunnelsCount 0 while the old UI said "up"). */
-  async waitTunnelProof() {
+  /* budgetMs is a PARAMETER (the calling rung's budget — S-3:
+   * never shared mutable state, so stop() cannot truncate an
+   * in-flight wait); gen, when given, is the connect generation
+   * the wait belongs to — a generation change (a stop() or a
+   * newer start()) aborts the wait as cancelled instead of
+   * letting it run to its budget against a dead connect. */
+  async waitTunnelProof(budgetMs, gen) {
     engineState.set(this.engine, 'Connecting');
     if (!window.ember || typeof window.ember.speedTest !== 'function') {
       throw new Error('speedTest bridge unavailable — cannot prove the Psiphon tunnel with a real fetch.');
     }
-    const deadline = Date.now() + PSIPHON_TUNNEL_BUDGET_MS;
+    budgetMs = budgetMs || PSIPHON_TUNNEL_BUDGET_MS;
+    const deadline = Date.now() + budgetMs;
     let lastFetchErr = '';
     // Adversarial fix (2047 review H3): never START a fetch
     // with <5 s of budget left, and re-check the deadline the
@@ -482,9 +698,23 @@ class PsiphonEngine extends ProcEngine {
     // 90 s budget can ever take, and the loop must not sleep
     // or retry past it.
     while (Date.now() < deadline) {
+      if (gen !== undefined && gen !== this.connectGen) {
+        throw new Error('Psiphon connect cancelled (a newer start or a stop superseded this rung).');
+      }
       if (this.tunnelCount >= 1 && deadline - Date.now() > 5000) {
         const r = await window.ember.speedTest({ socksPort: this.cfg.socksPort, url: PSIPHON_PROOF_URL })
           .catch(e => ({ ok: false, error: String(e.message || e) }));
+        // MINI FIX ROUND (2048 review, Psiphon connectGen race):
+        // re-check the generation AFTER the fetch await — the
+        // loop-top check alone let a fetch that returned ok
+        // AFTER stop() bumped the generation prove a tunnel for
+        // a torn-down connect (ProcEngine.start then set
+        // running=true on the dead engine). A stale generation
+        // is NOT proven: abort as cancelled, exactly like the
+        // loop-top check.
+        if (gen !== undefined && gen !== this.connectGen) {
+          throw new Error('Psiphon connect cancelled (a newer start or a stop superseded this rung).');
+        }
         if (r && r.ok) return r;
         lastFetchErr = (r && r.error) || 'unknown error';
         if (Date.now() >= deadline) break;
@@ -493,37 +723,109 @@ class PsiphonEngine extends ProcEngine {
     }
     if (this.tunnelCount >= 1) {
       throw new Error('Psiphon reported a tunnel but a real fetch through its SOCKS (127.0.0.1:' +
-        this.cfg.socksPort + ') never succeeded within ' + Math.round(PSIPHON_TUNNEL_BUDGET_MS / 1000) + ' s: ' + lastFetchErr);
+        this.cfg.socksPort + ') never succeeded within ' + Math.round(budgetMs / 1000) + ' s: ' + lastFetchErr);
     }
-    throw new Error('Psiphon core established no tunnel within ' + Math.round(PSIPHON_TUNNEL_BUDGET_MS / 1000) +
+    throw new Error('Psiphon core established no tunnel within ' + Math.round(budgetMs / 1000) +
       ' s — establishedTunnelsCount stayed 0 (the core kept requesting tactics / connecting and no tunnel ever came up).');
   }
   async stop() {
+    // S-3: bump the generation FIRST — any in-flight ladder or
+    // gate wait belonging to the old generation aborts at its
+    // next check, and no further rung spawns. No budget state is
+    // touched here: in-flight waits hold their budget as a
+    // parameter and end by their own deadline or the gen check.
+    this.connectGen++;
     this.tunnelCount = 0; this.tunnelLost = false;
     return super.stop();
+  }
+  /* S-3 (c): between rungs, the previous rung's proc must be
+   * SEEN not-running before the next spawn — ProcEngine.start's
+   * teardown issues proc.stop, but a slow-dying core would make
+   * the next proc.start refuse "already running" and burn the
+   * rung on our own race. Poll proc.state (bounded); false =
+   * it would not die in the window. */
+  async waitPrevRungDead() {
+    const budget = this.rungStopWaitMs || 3000;
+    const deadline = Date.now() + budget;
+    while (Date.now() < deadline) {
+      const st = await svc('proc.state', { name: this.cfg.proc }).catch(() => null);
+      if (st && !st.running) return true;
+      if (!st) return true; // no record at all — nothing to collide with
+      await sleep(150);
+    }
+    const st = await svc('proc.state', { name: this.cfg.proc }).catch(() => null);
+    return !!(st && !st.running);
   }
   /* Stage the config + embedded server list through main
    * (ember:stagePsiphon writes userData/psiphon/psiphon.config,
    * copies the bundled server_entries.txt beside it and creates
    * the psiphon_osl dir), then start with the ConsoleClient's
    * required args. Any staging failure is the connect's error —
-   * the core is never spawned bare. */
+   * the core is never spawned bare.
+   * BUILD 2048 fix-round F: the staging + spawn runs once per
+   * ladder rung (PSIPHON_RUNGS), each rung with its own
+   * LimitTunnelProtocols config variant and its own gate
+   * budget. A rung whose gate fails is torn down by
+   * ProcEngine.start itself (proc + TUN), so the next rung
+   * starts from a clean slate; the connect fails only when
+   * EVERY rung failed, with the last rung's reason named. */
   async start(extraArgs, configText, opts) {
     if (!window.ember || typeof window.ember.stagePsiphon !== 'function') {
       throw new Error('stagePsiphon bridge unavailable — cannot write the Psiphon config.');
     }
-    const dataDir = await userDataJoin('psiphon');
-    const cfg = buildPsiphonConfig(dataDir, this.cfg.socksPort);
-    const staged = await window.ember.stagePsiphon(JSON.stringify(cfg, null, 1));
-    if (!staged || !staged.ok) {
-      throw new Error('Psiphon config could not be staged: ' + ((staged && staged.error) || 'unknown error'));
+    // S-3 (a): this connect's generation. stop() (or a newer
+    // start()) bumps connectGen; every rung boundary and the
+    // gate check it — a Disconnect mid-ladder is terminal for
+    // THIS connect, never a pause before the next rung.
+    const gen = ++this.connectGen;
+    const rungs = (Array.isArray(this.ladderRungs) && this.ladderRungs.length) ? this.ladderRungs : PSIPHON_RUNGS;
+    let lastErr = null;
+    for (let i = 0; i < rungs.length; i++) {
+      const rung = rungs[i];
+      if (gen !== this.connectGen) { this.running = false; engineState.set(this.engine, 'Idle'); return; } // cancelled between rungs
+      if (i > 0) {
+        // S-3 (c): the previous rung's proc must read not-running
+        // before this rung spawns; if it will not die, fail the
+        // connect honestly instead of burning the remaining
+        // rungs on "already running" refusals.
+        const dead = await this.waitPrevRungDead();
+        if (gen !== this.connectGen) { this.running = false; engineState.set(this.engine, 'Idle'); return; }
+        if (!dead) {
+          throw new Error('Psiphon rung ' + rungs[i - 1].name + '\'s core process is still running ' +
+            Math.round((this.rungStopWaitMs || 3000) / 1000) + ' s after its stop — refusing to spawn rung ' +
+            rung.name + ' against it (it did not stop).');
+        }
+      }
+      const dataDir = await userDataJoin('psiphon');
+      const cfg = buildPsiphonConfig(dataDir, this.cfg.socksPort, rung.protocols);
+      const staged = await window.ember.stagePsiphon(JSON.stringify(cfg, null, 1));
+      if (!staged || !staged.ok) {
+        throw new Error('Psiphon config could not be staged: ' + ((staged && staged.error) || 'unknown error'));
+      }
+      if (gen !== this.connectGen) { this.running = false; engineState.set(this.engine, 'Idle'); return; } // cancelled while staging
+      // BUILD 2047 (item 8): a fresh attempt starts from zero
+      // tunnels; the gate runs as ProcEngine's extraProof, after
+      // the TUN + SOCKS proofs, before 'Connected' is earned.
+      // S-3 (b): the rung's budget travels as a PARAMETER.
+      this.tunnelCount = 0; this.tunnelLost = false;
+      const rungBudgetMs = rung.budgetMs || PSIPHON_TUNNEL_BUDGET_MS;
+      shellLogSvc('shell psiphon rung ' + (i + 1) + '/' + rungs.length + ': ' + rung.name +
+        ' protocols=' + (rung.protocols ? rung.protocols.join(',') : 'all') +
+        ' budget=' + Math.round(rungBudgetMs / 1000) + 's');
+      try {
+        const r = await super.start(['-config', staged.configPath, '-serverList', staged.serverListPath],
+          null, { ...(opts || {}), workDir: staged.dataDir, extraProof: () => this.waitTunnelProof(rungBudgetMs, gen) });
+        if (gen !== this.connectGen) { this.running = false; engineState.set(this.engine, 'Idle'); return; } // stop won the race at the gate's edge — clear running too: super.start may already have set it
+        return r;
+      } catch (e) {
+        if (gen !== this.connectGen) { this.running = false; engineState.set(this.engine, 'Idle'); return; } // cancelled — not a rung failure
+        lastErr = e;
+        shellLogSvc('shell psiphon rung ' + rung.name + ' failed: ' + String(e.message || e));
+      }
     }
-    // BUILD 2047 (item 8): a fresh attempt starts from zero
-    // tunnels; the gate runs as ProcEngine's extraProof, after
-    // the TUN + SOCKS proofs, before 'Connected' is earned.
-    this.tunnelCount = 0; this.tunnelLost = false;
-    return super.start(['-config', staged.configPath, '-serverList', staged.serverListPath],
-      null, { ...(opts || {}), workDir: staged.dataDir, extraProof: () => this.waitTunnelProof() });
+    throw new Error('Psiphon could not establish a tunnel on any protocol rung (' +
+      rungs.map(r => r.name).join(', ') + '). Last failure: ' +
+      String((lastErr && lastErr.message) || lastErr || 'unknown error'));
   }
 }
 
@@ -584,7 +886,16 @@ class WgEngine {
     try {
       await svc('wg.start', { name, confText });
       await waitWgRunning(name, VERIFY_TIMEOUT_MS);
+      // BUILD 2048 (item 4): the honesty gate — SCM 'running' is
+      // the service's word, not traffic proof (the owner's 2047
+      // WARP session stamped Connected with zero bytes proven).
+      // A real HTTPS fetch must egress through the tunnel (the
+      // tunnel is OS-routed, so a direct main-process fetch IS
+      // the through-tunnel fetch) before 'Connected' is earned;
+      // any failure tears the tunnel down and ends 'Failed'.
+      await directFetchProof(this.engine);
     } catch (e) {
+      try { await svc('wg.stop', { name }); } catch {}
       this.running = false; engineState.set(this.engine, 'Failed');
       throw e;
     }
@@ -604,30 +915,80 @@ class WgEngine {
   async toggle(confText, profileName) { return this.running ? this.stop() : this.start(confText, profileName); }
 }
 
-// MASQUE / EmberWarp: usque primary, aether fallback (settings pick).
+// MASQUE / EmberWarp (BUILD 2048): the Android contract — the
+// DEFAULT core is Aether (src2's masque slot, driven by the Dart
+// host's env/stage discipline); usque survives ONLY as the
+// explicit alternate pick, with a bounded, honestly-surfaced
+// tunnel gate instead of the old silent Connected stamp.
 class WarpEngine extends ProcEngine {
   constructor(engine) {
     // Construction-time pick is only a placeholder: the real core is
     // chosen at CONNECT time in start(), because __emberSettings is
-    // not populated until boot() runs (H-6).
-    super(engine, ENGINE_CFG.usque); this.stage = 'starting';
+    // not populated until boot() runs (H-6). The placeholder is the
+    // DEFAULT pick (aether) so proc.output routing matches it.
+    super(engine, ENGINE_CFG.aether);
+    this.stage = 'starting';
+    this.aetherStage = 'idle'; this.aetherServer = ''; this.aetherRtt = '';
+    this.aetherStageBudgetMs = 0;   // 0 = Dart rung budget (scan deadline + headroom)
+    this.usqueTunnelOk = false; this.usqueTunnelFailure = null;
+    this.usqueTunnelBudgetMs = 0;   // 0 = USQUE_TUNNEL_BUDGET_MS
   }
   pickCfg() {
-    const pick = (window.__emberSettings && window.__emberSettings.emberwarpEngine) || 'usque';
-    return ENGINE_CFG[pick] || ENGINE_CFG.usque;
+    const pick = (window.__emberSettings && window.__emberSettings.emberwarpEngine) || 'aether';
+    return ENGINE_CFG[pick] || ENGINE_CFG.aether;
   }
-  onOutput(line) { const s = parseStage(line); if (s) { this.stage = s; engineState.set(this.engine, s[0].toUpperCase() + s.slice(1)); } }
-  // usque's real CLI shape (v4.2.1): a one-time `register`
-  // mints config.json (it carries the device private key —
-  // kept under userData, never beside the binary); `socks`
-  // then serves loopback SOCKS5 (TCP+UDP) for the TUN bridge.
+  /* Output discipline (BUILD 2048): a core's output line NEVER
+   * stamps 'Connected' — that word is set only by start() after
+   * the stage + fetch proofs. Lines feed the stage machines:
+   * aether → the Dart stage parser (rank discipline included);
+   * usque → its tunnel vocabulary (success: "Connected to MASQUE
+   * server"; failure: "Failed to connect tunnel: …" /
+   * "Tunnel connection failed: …", usque api/tunnel.go). */
+  onOutput(line) {
+    const text = String(line || '');
+    if (this.cfg && this.cfg.proc === 'aether') {
+      const sel = /selected (?:MASQUE gateway|WireGuard endpoint) (\S+?):(\d+)(?:.*rtt ([^)]+))?/i.exec(text);
+      if (sel) { this.aetherServer = sel[1] + ':' + sel[2]; if (sel[3]) this.aetherRtt = sel[3]; }
+      const edge = /using cloudflare edge (\S+)/i.exec(text);
+      if (edge) this.aetherServer = edge[1];
+      const st = parseAetherStage(text);
+      if (st) {
+        const cur = this.aetherStage;
+        if (isAetherRegression(st) || aetherStageRank(st) >= aetherStageRank(cur) || aetherStageRank(cur) < 0) {
+          this.aetherStage = st;
+        }
+        if (st !== 'connected' && st !== 'failed' && st !== 'crashed') {
+          engineState.set(this.engine, st[0].toUpperCase() + st.slice(1));
+        } else if (st === 'connected') {
+          engineState.set(this.engine, 'Connecting'); // proven by the gate in start(), not by the line
+        }
+      }
+      return;
+    }
+    if (/failed to connect tunnel/i.test(text) || /tunnel connection failed/i.test(text)) {
+      this.usqueTunnelFailure = text.trim();
+    }
+    if (/connected to masque server/i.test(text)) this.usqueTunnelOk = true;
+    const s = parseStage(text);
+    if (s) {
+      this.stage = s;
+      engineState.set(this.engine, s === 'connected' ? 'Connecting' : s[0].toUpperCase() + s.slice(1));
+    }
+  }
   /* start(extraArgs, configText, opts): the ProcEngine signature —
-   * toggle() forwards opts here; the first two are unused (usque
-   * builds its own args, aether goes through super.start). Capture
-   * mode resolves via captureProxyMode(opts) (FIX-ROUND4). */
+   * toggle() forwards opts here; the first two are unused (each
+   * core builds its own spawn). Capture mode resolves via
+   * captureProxyMode(opts) (FIX-ROUND4). Sequencing (BUILD 2048,
+   * the Android discipline): the core's tunnel is PROVEN on direct
+   * egress first (aether stage / usque tunnel line + a real fetch
+   * through the core's SOCKS) and the TUN bridge rises ONLY after
+   * that proof — the core's own probes can never be captured by
+   * its own tunnel. In proxy mode the same proofs apply, minus
+   * the bridge. */
   async start(extraArgs, configText, opts) {
     const proxyMode = captureProxyMode(opts);
     this.cfg = this.pickCfg(); // connect-time core pick (H-6)
+    shellLogSvc('shell emberwarp pick=' + this.cfg.proc + ' engine=' + this.engine + ' proxyMode=' + proxyMode);
     if (this.cfg.proc === 'aether') return this.startAether(proxyMode);
     if (this.cfg.proc !== 'usque') return super.start([], null, { proxyMode });
     const dir = await userDataJoin('usque');
@@ -648,53 +1009,108 @@ class WarpEngine extends ProcEngine {
     }
     engineState.set(this.engine, 'Starting');
     this.tunRaised = false;
+    this.usqueTunnelOk = false; this.usqueTunnelFailure = null;
     await svc('proc.start', { name: this.cfg.proc, exe: exePath('usque', 'usque.exe'),
       args: ['-c', cfgFile, 'socks', '-b', '127.0.0.1', '-p', String(this.cfg.socksPort)], workDir: dir });
     try {
       await waitProcRunning(this.cfg.proc, 8000);
+      await waitSocksAnswer(this.cfg.socksPort, VERIFY_TIMEOUT_MS);
+      // The honesty gate (BUILD 2048): the tunnel itself must be
+      // proven BEFORE the bridge rises and before 'Connected'.
+      await this.waitUsqueTunnelProof();
       if (!proxyMode) {
         this.tunRaised = true;
         await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
           socksPort: this.cfg.socksPort, skip: [this.cfg.exe] });
         await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
+        // ADVERSARIAL FIX (2048 review S-4): waitTunUp is the
+        // bridge's SELF-REPORT — the assembled path (core →
+        // SOCKS → bridge → OS routing) is proven only by a
+        // direct OS-routed HTTPS fetch, whose egress IS the
+        // raised TUN (the same fetchText path the WG gate
+        // uses). Failure tears down like any other proof.
+        await directFetchProof('EmberWarp (usque, through the raised TUN)');
       }
-      await waitSocksAnswer(this.cfg.socksPort, VERIFY_TIMEOUT_MS);
     } catch (e) {
       try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
       this.tunRaised = false;
       try { await svc('proc.stop', { name: this.cfg.proc }); } catch {}
       this.running = false; engineState.set(this.engine, 'Failed');
+      shellLogSvc('shell emberwarp gate usque result=failed error=' + (e && e.message ? e.message : String(e)));
       throw e;
     }
+    shellLogSvc('shell emberwarp gate usque result=proven');
     this.running = true; engineState.set(this.engine, 'Connected');
   }
-  /* Aether fallback core (BUILD 2044) — the proven contract
-   * (app/lib/aether/aether_platform_windows.dart + aether_platform
-   * .dart, masque slot): identity dir 'aether-ralysnd' under the
-   * data dir, SOCKS 20810, and the whole configuration carried in
-   * env (AETHER_SOCKS / _PROTOCOL / _SCAN / _IP /
-   * _QUICK_RECONNECT / _CONFIG / _NOIZE / _MASQUE_HTTP2 + HOME /
-   * TMPDIR pinned to the identity dir). Registration is the
-   * binary's own ladder: --register masque with the ECH rungs
-   * udp -> doh -> tcp -> plain (each run gets the Dart host's
-   * per-run shape; one TOTAL deadline across all rungs here —
-   * 240 s, FIX ROUND 1 M1 — first exit-0 wins, mirroring usque's
-   * register pattern above). The shell previously spawned aether.exe BARE
-   * with a wrong SOCKS port (10813) and no env: it could never
-   * work. The cfwarp slot (SOCKS 20870, dir 'cfwarp') belongs to
-   * the WARP page family and is NOT wired here — named divergence.
-   * Protocol/scan/ip are the Dart defaults (masque/turbo/v4);
-   * per-engine option pickers are not part of this build. */
+  /* usque's tunnel gate: bounded polling of the core's own
+   * output + real fetches through its SOCKS (the fetch is also
+   * the outbound activity that makes usque dial at all — its
+   * MaintainTunnel idles until traffic arrives). A "Failed to
+   * connect tunnel" line ends the gate AT ONCE with the core's
+   * own words; budget expiry fails honestly. There is no path
+   * here that returns without BOTH the success line and a
+   * proven fetch. */
+  async waitUsqueTunnelProof() {
+    if (!window.ember || typeof window.ember.speedTest !== 'function') {
+      throw new Error('speedTest bridge unavailable — cannot prove the usque tunnel with a real fetch.');
+    }
+    const budget = this.usqueTunnelBudgetMs || USQUE_TUNNEL_BUDGET_MS;
+    const deadline = Date.now() + budget;
+    let lastFetchErr = '';
+    while (Date.now() < deadline) {
+      if (this.usqueTunnelFailure) throw new Error('usque MASQUE tunnel failed — ' + this.usqueTunnelFailure);
+      const r = await window.ember.speedTest({ socksPort: this.cfg.socksPort, url: EMBERWARP_PROOF_URL })
+        .catch(e => ({ ok: false, error: String(e.message || e) }));
+      if (r && r.ok) {
+        // The fetch answered; give the core's own success line a
+        // short window to land before calling the tunnel proven.
+        const lineDeadline = Math.min(Date.now() + 3000, deadline);
+        while (Date.now() < lineDeadline) {
+          if (this.usqueTunnelFailure) throw new Error('usque MASQUE tunnel failed — ' + this.usqueTunnelFailure);
+          if (this.usqueTunnelOk) return r;
+          await sleep(200);
+        }
+        if (this.usqueTunnelOk) return r;
+      } else {
+        lastFetchErr = (r && r.error) || 'unknown error';
+      }
+      if (this.usqueTunnelFailure) throw new Error('usque MASQUE tunnel failed — ' + this.usqueTunnelFailure);
+      await sleep(500);
+    }
+    if (this.usqueTunnelFailure) throw new Error('usque MASQUE tunnel failed — ' + this.usqueTunnelFailure);
+    throw new Error('usque never established its MASQUE tunnel within ' + Math.round(budget / 1000) +
+      ' s — no "Connected to MASQUE server" line and no proven fetch through its SOCKS (127.0.0.1:' +
+      this.cfg.socksPort + ')' + (lastFetchErr ? ' (last fetch: ' + lastFetchErr + ')' : ''));
+  }
+  /* Aether (BUILD 2048) — the Android contract, field by field
+   * against the Dart host (aether_platform_windows.dart +
+   * aether_platform.dart, masque slot): identity dir
+   * 'aether-ralysnd' under the data dir, SOCKS 20810, the whole
+   * configuration carried in env (AETHER_SOCKS / _PROTOCOL /
+   * _SCAN 'turbo' / _IP / _QUICK_RECONNECT / _CONFIG / _NOIZE /
+   * _MASQUE_HTTP2 + HOME / TMPDIR pinned to the identity dir —
+   * for protocol 'masque' the Dart host sets NO WG keepalive /
+   * stale keys and NO H2-fragment key at the defaults, and this
+   * env matches it key for key). Registration is the binary's
+   * own ladder: --register masque with the ECH rungs
+   * udp -> doh -> tcp -> plain, ONE total budget of 180 s (the
+   * Dart host's ensureIdentity budget), and a rung counts only
+   * when the identity file it minted actually exists afterwards
+   * (the Dart host's identityValid check, via the M1b bridge).
+   * The cfwarp slot (SOCKS 20870, dir 'cfwarp') belongs to the
+   * WARP page family and is NOT wired here — named divergence,
+   * unchanged from 2044. */
   async startAether(proxyMode) {
     const dir = await userDataJoin('aether-ralysnd');
     const sep = dir.includes('\\') ? '\\' : '/';
     const exe = exePath('aether', 'aether.exe');
+    const scan = 'turbo'; // AetherOptions default (aether_platform.dart)
     const env = {
       RUST_BACKTRACE: '1',
       RUST_LOG: 'info,aether::prober=trace',
       AETHER_SOCKS: '127.0.0.1:' + ENGINE_CFG.aether.socksPort,
       AETHER_PROTOCOL: 'masque',
-      AETHER_SCAN: 'turbo',
+      AETHER_SCAN: scan,
       AETHER_IP: 'v4',
       AETHER_QUICK_RECONNECT: '1',
       AETHER_CONFIG: dir + sep + 'aether.toml',
@@ -721,12 +1137,11 @@ class WarpEngine extends ProcEngine {
       engineState.set(this.engine, 'Registering');
       const rungs = [['ech-udp', 'udp://1.1.1.1'], ['ech-doh', 'https://1.1.1.1/dns-query'],
         ['ech-tcp', 'tcp://8.8.8.8'], ['plain', null]];
-      // FIX ROUND 1 (M1a): ONE total deadline across ALL rungs
-      // (240 s, the Dart host's 180 s total-budget shape plus
-      // headroom) — never 120 s per rung (~8 min of un-cancellable
-      // "Registering"). When the budget expires the in-flight
-      // rung is stopped and the connect fails honestly.
-      const deadline = Date.now() + 240000;
+      // The Dart host's ladder budget: 180 s TOTAL across all
+      // rungs (ensureIdentity), never per-rung. When the budget
+      // expires the in-flight rung is stopped and the connect
+      // fails honestly.
+      const deadline = Date.now() + AETHER_REGISTER_BUDGET_MS;
       let registered = false;
       for (const [, echDns] of rungs) {
         if (Date.now() >= deadline) break;
@@ -743,37 +1158,85 @@ class WarpEngine extends ProcEngine {
           const s = await svc('proc.state', { name: 'aether-register' }).catch(() => null);
           if (s && !s.running) { code = (s.exitCode === undefined ? null : s.exitCode); break; }
         }
-        if (code === 0) { registered = true; break; }
+        if (code === 0) {
+          // The Dart host validates the minted identity before
+          // accepting a rung (identityValid); the shell's form
+          // of that check is the M1b existence bridge.
+          let ok = true;
+          if (window.ember && typeof window.ember.aetherIdentityExists === 'function') {
+            ok = await window.ember.aetherIdentityExists().catch(() => false);
+          }
+          if (ok) { registered = true; break; }
+        }
         try { await svc('proc.stop', { name: 'aether-register' }); } catch {}
       }
       if (!registered) {
         engineState.set(this.engine, 'Failed');
         throw new Error(Date.now() >= deadline
-          ? 'Aether identity registration did not complete within the 240 s budget.'
+          ? 'Aether identity registration did not complete within the 180 s budget.'
           : 'Aether identity registration did not complete on any ECH rung.');
       }
       await window.ember.store.set('aetherRegistered', true);
     }
     engineState.set(this.engine, 'Starting');
     this.tunRaised = false;
+    this.aetherStage = 'starting'; this.aetherServer = ''; this.aetherRtt = '';
     await svc('proc.start', { name: this.cfg.proc, exe, args: [], workDir: dir, env });
     try {
       await waitProcRunning(this.cfg.proc, 8000);
+      // Sequencing (the Android discipline): the core scans and
+      // connects on DIRECT egress — its 'connected' stage must
+      // land BEFORE the TUN bridge rises, then a real fetch
+      // through its SOCKS proves the tunnel carries data.
+      await this.waitAetherStage(scan);
+      await waitSocksAnswer(this.cfg.socksPort, VERIFY_TIMEOUT_MS);
+      await fetchThroughSocksProof(this.cfg.socksPort, 'Aether');
       if (!proxyMode) {
         this.tunRaised = true;
         await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
           socksPort: this.cfg.socksPort, skip: [this.cfg.exe] });
         await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
+        // ADVERSARIAL FIX (2048 review S-4): same post-bridge
+        // proof as the usque face — a direct OS-routed HTTPS
+        // fetch through the raised TUN must pass before
+        // 'Connected'; the bridge's 'up' self-report alone
+        // never earns the word.
+        await directFetchProof('EmberWarp (aether, through the raised TUN)');
       }
-      await waitSocksAnswer(this.cfg.socksPort, VERIFY_TIMEOUT_MS);
     } catch (e) {
       try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
       this.tunRaised = false;
       try { await svc('proc.stop', { name: this.cfg.proc }); } catch {}
       this.running = false; engineState.set(this.engine, 'Failed');
+      shellLogSvc('shell emberwarp gate aether result=failed error=' + (e && e.message ? e.message : String(e)));
       throw e;
     }
+    shellLogSvc('shell emberwarp gate aether result=proven server=' + (this.aetherServer || 'unknown') +
+      (this.aetherRtt ? ' rtt=' + this.aetherRtt : '') + ' scan=' + scan);
     this.running = true; engineState.set(this.engine, 'Connected');
+  }
+  /* Wait for the core's own 'connected' stage (the Dart stage
+   * machine, fed by onOutput). Budget: ONE ladder rung's worth —
+   * masqueScanDeadlineMs(scan) + the identity/handshake headroom
+   * (the Dart backstop for the full 5-rung native ladder is
+   * masqueAutoConnectTimeout; the Windows shell drives a single
+   * run, so a single rung's budget is the honest bound). A
+   * failed/crashed stage fails at once with the stage named. */
+  async waitAetherStage(scan) {
+    const budget = this.aetherStageBudgetMs ||
+      (masqueScanDeadlineMs(scan) + MASQUE_RUNG_HEADROOM_MS);
+    const deadline = Date.now() + budget;
+    while (Date.now() < deadline) {
+      if (this.aetherStage === 'connected') return;
+      if (this.aetherStage === 'failed' || this.aetherStage === 'crashed') {
+        throw new Error('Aether core failed during its scan/connect stages (stage: ' +
+          this.aetherStage + ') — see the engine log for its own words.');
+      }
+      await sleep(200);
+    }
+    throw new Error('Aether core did not reach its connected stage within ' + Math.round(budget / 1000) +
+      ' s (last stage: ' + this.aetherStage + ', scan mode ' + scan +
+      ') — the endpoint scan found no proven gateway.');
   }
 }
 
@@ -784,9 +1247,24 @@ class WarpEngine extends ProcEngine {
 function warpConfigFromProfile(p) {
   const addr = [p.addressV4 ? p.addressV4 + '/32' : null, p.addressV6 ? p.addressV6 + '/128' : null]
     .filter(Boolean).join(', ');
-  return ['[Interface]', 'PrivateKey = ' + (p.privateKey || ''), 'Address = ' + addr,
-    'DNS = 1.1.1.1', '', '[Peer]', 'PublicKey = ' + (p.peerPublicKey || ''),
-    'Endpoint = ' + (p.endpoint || ''), 'AllowedIPs = 0.0.0.0/0, ::/0', ''].join('\n');
+  const lines = ['[Interface]', 'PrivateKey = ' + (p.privateKey || ''), 'Address = ' + addr,
+    'DNS = 1.1.1.1'];
+  // BUILD 2048 fix-round F (from fix-round E): the service
+  // stamps AmneziaWG junk-noise fields on the minted WARP
+  // profile (warp.go warpProfile: awgJc/awgJmin/awgJmax =
+  // 5/40/70) — emit them inside [Interface], in the service's
+  // canonical confText() order (after DNS, before [Peer]).
+  // Junk-only, deliberately NO S/H params: src2's build-2110
+  // diagnosis proves S/H breaks vanilla servers incl.
+  // Cloudflare WARP. Only THIS mint (the service-minted WARP
+  // profile) gains the lines — a user-imported WG config
+  // never passes through here and is never rewritten.
+  if (p.awgJc !== undefined && p.awgJc !== null) lines.push('Jc = ' + p.awgJc);
+  if (p.awgJmin !== undefined && p.awgJmin !== null) lines.push('Jmin = ' + p.awgJmin);
+  if (p.awgJmax !== undefined && p.awgJmax !== null) lines.push('Jmax = ' + p.awgJmax);
+  lines.push('', '[Peer]', 'PublicKey = ' + (p.peerPublicKey || ''),
+    'Endpoint = ' + (p.endpoint || ''), 'AllowedIPs = 0.0.0.0/0, ::/0', '');
+  return lines.join('\n');
 }
 class WarpProfileEngine {
   constructor() { this.engine = 'warp'; this.wg = new WgEngine('warp', 'warp'); this.profile = null; }
@@ -801,7 +1279,19 @@ class WarpProfileEngine {
   }
   async connect() {
     engineState.set('warp', 'Registering');
-    const profile = this.profile || await this.register(false);
+    // BUILD 2048 (item 4): reuse before register — a persisted
+    // profile (this instance's, or the store's warpProfile from
+    // an earlier session) is used WITHOUT any warp.register
+    // call; registration happens only when no profile exists
+    // anywhere. (The 2047 session re-registered against a live
+    // profile and the needless POST died on a transient DNS
+    // failure, breaking an otherwise-working connect.)
+    let profile = this.profile;
+    if (!profile && window.ember && window.ember.store && typeof window.ember.store.get === 'function') {
+      try { profile = await window.ember.store.get('warpProfile'); } catch { profile = null; }
+      if (profile) this.profile = profile;
+    }
+    if (!profile) profile = await this.register(false);
     engineState.set('warp', 'Connecting');
     await this.wg.start(warpConfigFromProfile(profile));
   }
@@ -874,7 +1364,7 @@ class OpenVpnEngine {
 // GET /server/selected, POST /server/selected, GET /servers.
 // lantern.call resolves to {status, body}; we surface the daemon's body.
 class LanternEngine {
-  constructor() { this.engine = 'lantern'; this.daemonRunning = false; }
+  constructor() { this.engine = 'lantern'; this.daemonRunning = false; this._daemonStartPromise = null; }
   async call(method, path, body) {
     const r = await svc('lantern.call', { method, path, body: body || null });
     if (r && typeof r === 'object' && 'status' in r && 'body' in r) {
@@ -883,17 +1373,51 @@ class LanternEngine {
     }
     return r;
   }
+  /* ADVERSARIAL FIX (2048 review S-6): single-flight — the
+   * connect tap and the status/servers refresh can call
+   * startDaemon concurrently; without a memo both see
+   * not-running and both issue lantern.start, and the second
+   * call's refusal paints a spurious Failed on a healthy
+   * daemon. Concurrent callers share ONE in-flight attempt;
+   * the memo clears when it settles, so a later call verifies
+   * (and may spawn) afresh. */
   async startDaemon() {
-    if (this.daemonRunning) return;
+    // The memo is assigned synchronously in this body (before
+    // any await), so concurrent callers in the same tick still
+    // share the one attempt.
+    if (this._daemonStartPromise) return this._daemonStartPromise;
+    const p = this._startDaemonOnce();
+    this._daemonStartPromise = p;
+    const clear = () => { if (this._daemonStartPromise === p) this._daemonStartPromise = null; };
+    p.then(clear, clear);
+    return p;
+  }
+  async _startDaemonOnce() {
+    // BUILD 2048 (item 2): ensure-spawn — the SERVICE is the only
+    // authority on whether the daemon runs, so verify with
+    // lantern.state EVERY time. The 2047 shell short-circuited on
+    // this renderer-local daemonRunning flag: the daemon died on
+    // its own (dirsecurity exit), nothing cleared the flag, and
+    // every later connect went straight to lantern.call →
+    // "daemon is not running", even across a service restart.
+    // Running per the service → adopt and return; not running →
+    // spawn, regardless of the local flag or the engine's state
+    // word (Failed included).
+    let st = null;
+    try { st = await this.daemonState(); } catch { st = null; }
+    if (st && st.running) { this.daemonRunning = true; return; }
+    this.daemonRunning = false;
     // Full-VPN radiance: it owns its TUN (no SOCKS env, no
     // bridge). The service adds _LANTERND_CHILD=1 and owns the
-    // lifecycle. BUILD 2047 (item 7): the data dir is radiance's
-    // OWN default, %ProgramData%\Lantern, prepared by main
-    // (ember:prepareLanternData) — no longer userData\lantern in
-    // the user-writable install tree, whose base name 'lantern'
-    // triggers radiance's managed-name secured-dir protocol on
-    // first start. A bridge failure surfaces honestly — the
-    // daemon is never spawned against an unprepared dir.
+    // lifecycle. BUILD 2047 (item 7) + BUILD 2048 (item 1): the
+    // data dir is radiance's OWN default, %ProgramData%\Lantern,
+    // whose path the main bridge now merely COMPUTES
+    // (ember:prepareLanternData performs no filesystem writes —
+    // a user-owned dir there is exactly what radiance's
+    // dirsecurity rejects); preparation/ownership belongs to
+    // the SYSTEM service inside lantern.start. A bridge failure
+    // surfaces honestly — the daemon is never spawned against
+    // an unprepared dir.
     if (!window.ember || typeof window.ember.prepareLanternData !== 'function') {
       throw new Error('prepareLanternData bridge unavailable — cannot prepare the Lantern data dir.');
     }
@@ -1184,7 +1708,92 @@ class RegionHopController {
  * answers status:0 and callers show 'core not running'. */
 const MOZILLA_DASHBOARD_BASE = 'http://127.0.0.1:10820';
 class MozillaController extends ProcEngine {
-  constructor() { super('mozilla', ENGINE_CFG.mozilla); }
+  constructor() { super('mozilla', ENGINE_CFG.mozilla);
+    /* BUILD 2048 fix-round F: the dashboard base follows the
+     * listen main's prepareMozillaData ACTUALLY settled on
+     * (it bind-tests the configured port and moves it when
+     * taken, like the old host's _moveApi) — the hard-coded
+     * 10820 above is only the pre-prepare default. Set by
+     * start() / ensureCoreRunning() from prep.listen. */
+    this.dashboardBase = MOZILLA_DASHBOARD_BASE;
+    /* ADVERSARIAL FIX (2048 review S-2): set once this session
+     * has prepared a core (start() or ensureCoreRunning()) —
+     * the marker that a running core's dashboard listen and
+     * data dir are OURS and known, so start() may adopt it
+     * instead of re-preparing under it. */
+    this._corePreparedSession = false;
+  }
+  /* Record the prepared listen ('127.0.0.1:<port>') as the
+   * dashboard base; a listen in any other shape leaves the
+   * current base alone. */
+  notePreparedListen(prep) {
+    this._corePreparedSession = true;
+    const listen = prep && prep.listen;
+    if (typeof listen === 'string' && /^127\.0\.0\.1:\d+$/.test(listen)) {
+      this.dashboardBase = 'http://' + listen;
+    }
+    return prep;
+  }
+  /* S-2 adoption: is the service-held core OUR already-prepared
+   * core? True when this session prepared it (the sign-in flow
+   * ran ensureCoreRunning, which prepared + spawned it), or
+   * when its dashboard answers on the base we would use — a
+   * core we can talk to on its prepared listen. A bare
+   * proc.state 'running' with neither is not adopted: its
+   * listen/data-dir are unknown to us, and the normal
+   * prepare+spawn path (which surfaces the service's real
+   * answer) owns that case. */
+  async _adoptableRunningCore() {
+    if (this._corePreparedSession) return true;
+    try { await this.guardianStatus(); return true; } catch { /* session base silent — try the recorded listen below */ }
+    /* MINI FIX ROUND (2048 review, S-2 residual): the session
+     * base is only the DEFAULT listen. If a PREVIOUS session's
+     * prepare moved the dashboard port, config.json records the
+     * moved listen and the still-running (service-owned) core
+     * answers THERE, while this session's dashboardBase reset
+     * to 10820 and no prepare has run — the probe above can
+     * never succeed, and falling through to prepare would make
+     * its bind test see the recorded port taken BY OUR OWN CORE
+     * and move the config to yet another port, desyncing every
+     * dashboard call from the live core. So before concluding
+     * "not ours", probe the listen RECORDED in config.json via
+     * main's READ-ONLY ember:mozillaRecordedListen bridge (no
+     * bind test, no move, no write; main aims its own dashboard
+     * calls — guardianStatus, with the core's local token — at
+     * the recorded listen once read). A dashboard answering
+     * there adopts the core with dashboardBase := the recorded
+     * listen; a silent recorded listen restores the session
+     * base and is NOT adoptable. */
+    let recorded = null;
+    try {
+      if (window.ember && typeof window.ember.mozillaRecordedListen === 'function') {
+        recorded = await window.ember.mozillaRecordedListen();
+      }
+    } catch { recorded = null; }
+    if (typeof recorded !== 'string' || !/^127\.0\.0\.1:\d+$/.test(recorded)) return false;
+    if ('http://' + recorded === this.dashboardBase) return false; // already probed above
+    const prevBase = this.dashboardBase;
+    this.dashboardBase = 'http://' + recorded;
+    try { await this.guardianStatus(); return true; }
+    catch { this.dashboardBase = prevBase; return false; }
+  }
+  /* The old host's spawn/stop shape (BUILD 2048 fix-round F;
+   * app/lib/core/core_process.dart): the core is spawned with
+   * a REAL stdin pipe — detachedWithStdio there, proc.start
+   * stdin:true here — because the core's parent-death watch +
+   * polite stop engage only when its stdin is a pipe
+   * (core/internal/desktop/app.go watchParent / stdinIsPipe);
+   * spawned with the null device (the pre-F shape) the watch
+   * never armed. Stop mirrors the old host's stop(): close
+   * stdin FIRST (the core exits politely and restores the
+   * system proxy), then the service's grace/kill path runs. */
+  mozillaSpawnOpts(opts) {
+    return { ...(opts || {}), stdin: true, workDir: dirPath(this.cfg.folder) };
+  }
+  async stop() {
+    try { await svc('proc.close-stdin', { name: this.cfg.proc }); } catch { /* not running / no stdin — proc.stop below is the path */ }
+    return super.stop();
+  }
   /* The proven spawn shape (BUILD 2044; app/lib/core/
    * core_process.dart): firefox-vpn-core.exe -app -data-dir
    * <dataDir>, where <dataDir> is the SAME <exeDir>\user-data the
@@ -1196,6 +1805,41 @@ class MozillaController extends ProcEngine {
    * The shell previously spawned the core BARE (args: []): no
    * -app, no data dir, no dashboard listen config. */
   async start(extraArgs, configText, opts) {
+    /* ADVERSARIAL FIX (2048 review S-2): check proc.state FIRST
+     * (mirroring ensureCoreRunning's guard). The reported flow:
+     * sign-in starts the core via ensureCoreRunning; the user
+     * then taps Connect, and the old start() re-prepared
+     * unconditionally — the bind test saw the dashboard port
+     * taken BY OUR OWN CORE, "moved" the config port, and every
+     * dashboard call then aimed at a dead port while proc.start
+     * refused "already running": a Failed paint with a healthy
+     * core. A running, adoptable core is ADOPTED instead: no
+     * prepare, no port move, no re-spawn — dashboardBase stays
+     * the running core's prepared listen, and 'Connected' is
+     * earned by the same proofs a fresh start runs (proc alive;
+     * in TUN mode the bridge raised + up — Mozilla's only
+     * proofs, per ENGINE_CFG). */
+    const runningSt = await svc('proc.state', { name: ENGINE_CFG.mozilla.proc }).catch(() => null);
+    if (runningSt && runningSt.running && await this._adoptableRunningCore()) {
+      const proxyMode = captureProxyMode(opts);
+      engineState.set(this.engine, 'Starting');
+      this.tunRaised = false;
+      try {
+        if (!proxyMode) {
+          this.tunRaised = true;
+          await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
+            socksPort: ENGINE_CFG.mozilla.socksPort, skip: [ENGINE_CFG.mozilla.exe] });
+          await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
+        }
+      } catch (e) {
+        try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
+        this.tunRaised = false;
+        this.running = false; engineState.set(this.engine, 'Failed');
+        throw e;
+      }
+      this.running = true; engineState.set(this.engine, 'Connected');
+      return;
+    }
     if (!window.ember || typeof window.ember.prepareMozillaData !== 'function') {
       throw new Error('prepareMozillaData bridge unavailable — cannot prepare the Mozilla core data dir.');
     }
@@ -1203,8 +1847,9 @@ class MozillaController extends ProcEngine {
     if (!prep || !prep.ok || !prep.dataDir) {
       throw new Error('Mozilla core data dir could not be prepared: ' + ((prep && prep.error) || 'unknown error'));
     }
+    this.notePreparedListen(prep);
     this.cfg = { ...ENGINE_CFG.mozilla, args: ['-app', '-data-dir', prep.dataDir] };
-    return super.start([], null, opts);
+    return super.start([], null, this.mozillaSpawnOpts(opts));
   }
   async api(method, path, body) {
     if (!window.ember || typeof window.ember.httpLocal !== 'function') {
@@ -1261,7 +1906,7 @@ class MozillaController extends ProcEngine {
         const r = await this.api('POST', '/api/session/link', {});
         const p = r && r.path;
         if (!p || typeof p !== 'string') throw new Error('The core did not return a sign-in link.');
-        return MOZILLA_DASHBOARD_BASE + (p.startsWith('/') ? p : '/' + p);
+        return this.dashboardBase + (p.startsWith('/') ? p : '/' + p);
       } catch (e) {
         lastErr = e;
         const retryable = /not running|unreachable/i.test(String(e.message || e)) || e.status === 403;
@@ -1287,8 +1932,11 @@ class MozillaController extends ProcEngine {
     if (!prep || !prep.ok || !prep.dataDir) {
       throw new Error('Mozilla core data dir could not be prepared: ' + ((prep && prep.error) || 'unknown error'));
     }
+    this.notePreparedListen(prep);
     this.cfg = { ...ENGINE_CFG.mozilla, args: ['-app', '-data-dir', prep.dataDir] };
-    await svc('proc.start', { name: this.cfg.proc, exe: exePath(this.cfg.folder, this.cfg.exe), args: this.cfg.args });
+    const spawnOpts = this.mozillaSpawnOpts(null);
+    await svc('proc.start', { name: this.cfg.proc, exe: exePath(this.cfg.folder, this.cfg.exe), args: this.cfg.args,
+      stdin: spawnOpts.stdin, workDir: spawnOpts.workDir });
     await waitProcRunning(this.cfg.proc, 15000);
   }
 }
@@ -1441,6 +2089,31 @@ async function proveProcLive(c, opts) {
       c.tunRaised = true;
     }
     if (c.cfg.verifySocks) await waitSocksAnswer(c.cfg.socksPort, 5000);
+    /* ADVERSARIAL FIX (2048 review S-1): EmberWarp adoption was
+     * stamping 'Connected' on TUN-up + SOCKS-answer alone — the
+     * pre-2048 proofs, weaker than start()'s gate. Adoption now
+     * earns the word with the SAME class of proof as start: a
+     * real HTTPS fetch THROUGH the core's SOCKS must pass. A
+     * failure throws → reconcile leaves the engine 'Idle' (the
+     * Psiphon-adoption precedent: child left running, untouched;
+     * the normal reconnect path owns recovery). WarpEngine is
+     * the only controller family with pickCfg. */
+    if (typeof c.pickCfg === 'function') {
+      await fetchThroughSocksProof(c.cfg.socksPort, 'EmberWarp (adopted session)');
+      /* MINI FIX ROUND (2048 review, EmberWarp adoption S-4
+       * parity): the SOCKS fetch alone was enough here, but
+       * start() in TUN mode additionally requires the direct
+       * OS-routed fetch AFTER the bridge rises (the assembled
+       * path proof). Adoption must hold the same bar: in TUN
+       * mode the direct fetch must also pass before 'Connected'
+       * (a failure throws → reconcile leaves the engine 'Idle',
+       * as the other adoption proofs do). Proxy mode raised no
+       * bridge, so it demands no direct fetch — the SOCKS proof
+       * alone adopts, exactly as start()'s proxy path. */
+      if (!captureProxyMode(opts)) {
+        await directFetchProof('EmberWarp (adopted session, through the TUN)');
+      }
+    }
   }
   return true;
 }
@@ -1467,7 +2140,14 @@ async function reconcile(opts) {
       } catch { /* daemon up, VPN word unknown — engine stays 'Idle' */ }
     }
   } catch { /* no daemon state — nothing to adopt */ }
-  // WireGuard tunnels, per name: SCM 'running' IS the proof.
+  // WireGuard tunnels, per name. ADVERSARIAL FIX (2048 review
+  // S-1): a 'running' wg.state is NOT proof — it is the same
+  // service word WgEngine.start's gate already distrusts.
+  // Adoption earns 'Connected' with the SAME proof as start:
+  // a real direct HTTPS fetch (OS-routed, so its egress is the
+  // tunnel) must pass first. On failure the tunnel is left
+  // running and untouched, the engine stays 'Idle', and the
+  // normal reconnect path owns recovery.
   const wgTargets = [{ engine: controllers.wireguard, names: (o.wgProfileNames || []).map(sanitizeWgName) },
                      { engine: controllers.warp.wg, names: ['warp'] }];
   for (const t of wgTargets) {
@@ -1476,11 +2156,12 @@ async function reconcile(opts) {
       try {
         const st = await svc('wg.state', { name });
         if (st && (st.running === true || /^running$/i.test(String(st.state || '')))) {
+          await directFetchProof(t.engine.engine + ' (adopted session)');
           t.engine.activeName = name; t.engine.running = true;
           engineState.set(t.engine.engine, 'Connected');
           break;
         }
-      } catch { /* unknown name / driver error — not adopted */ }
+      } catch { /* unknown name / driver error / fetch unproven — not adopted */ }
     }
   }
 }
@@ -1497,6 +2178,16 @@ function wireServiceEvents() {
     }
     if (ev.event === 'proc.exit') {
       if (ev.data) logs.push(ev.data.name || 'proc', '[exit code ' + ev.data.code + ']');
+      // BUILD 2048 (item 2): LanternEngine is not a ProcEngine
+      // (no cfg.proc), so the loop below never sees lanternd's
+      // exit — handle it explicitly: the local daemonRunning
+      // flag clears, and a daemon that died mid-session paints
+      // the engine Failed instead of leaving a stale Connected.
+      if (ev.data && ev.data.name === 'lanternd' && controllers.lantern) {
+        const word = String(engineState.get('lantern') || '').trim().toLowerCase();
+        controllers.lantern.daemonRunning = false;
+        if (word === 'connected' || word === 'connecting') engineState.set('lantern', 'Failed');
+      }
       for (const [name, c] of Object.entries(controllers)) {
         if (c && c.cfg && ev.data && ev.data.name === c.cfg.proc && c.running) {
           c.running = false; engineState.set(name, ev.data.code === 0 ? 'Idle' : 'Failed');
@@ -1513,7 +2204,7 @@ function wireServiceEvents() {
     }
   });
 }
-window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, parseStage, isConnectedWord, sanitizeWgName, reconcile, captureProxyMode, exePath, dirPath, warpConfigFromProfile, feedConfig, waitProcRunning, waitSocksAnswer, waitWgRunning, waitTunUp, buildPsiphonConfig, parsePsiphonNotice, PSIPHON_MLM,
+window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, parseStage, parseAetherStage, masqueScanDeadlineMs, isConnectedWord, sanitizeWgName, reconcile, captureProxyMode, exePath, dirPath, warpConfigFromProfile, feedConfig, waitProcRunning, waitSocksAnswer, waitWgRunning, waitTunUp, buildPsiphonConfig, parsePsiphonNotice, PSIPHON_MLM,
   /* 2042 Phase 3 foundations (app.js wiring lands later):
    * logs — LogsController over the real service event stream;
    * byedpi — DPI Lab ciadpi controller (ZAPRET_STRATEGIES lists

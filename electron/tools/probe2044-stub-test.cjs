@@ -63,7 +63,11 @@ const ok = (cond, name) => {
         if (method === 'tun.state') return { state: 'up' };
         return {};
       },
-      fetchText: async () => ({ ok: false, text: '' }),
+      // BUILD 2048 (S-4): the EmberWarp TUN-mode proof fetches the
+      // speed URL through the raised tunnel (OS-routed); the fixture
+      // answers that one URL and keeps failing the traffic poller's.
+      fetchText: async url => (typeof url === 'string' && url.startsWith('https://speed.cloudflare.com/')
+        ? { ok: true, text: '' } : { ok: false, text: '' }),
       tcpPing: async () => ({ ok: true }),
       speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
       onEvent: () => {},
@@ -160,7 +164,21 @@ const ok = (cond, name) => {
   calls.length = 0;
   const ew = EC.controllers.emberwarp;
   ew.running = false; ew.tunRaised = false;
-  await ew.start([], null, {});
+  // BUILD 2048: the aether face now proves its tunnel from the core's
+  // own stage lines before Connected (Android contract) — feed the
+  // core's connected-stage line once the aether spawn itself lands
+  // (the registration ladder runs first, so a fixed delay would
+  // arrive before the stage tracker exists), mirroring the §3
+  // Psiphon Tunnels-notice precedent above.
+  const ewStartPromise = ew.start([], null, {});
+  const feedTimer = setInterval(() => {
+    if (calls.some(c => c.method === 'proc.start' && c.params.name === 'aether')) {
+      clearInterval(feedTimer);
+      ew.onOutput('socks5 listening on 127.0.0.1:20810');
+    }
+  }, 25);
+  await ewStartPromise;
+  clearInterval(feedTimer);
   const reg = calls.find(c => c.method === 'proc.start' && c.params.name === 'aether-register');
   ok(!!reg && reg.params.args[0] === '--register' && reg.params.args[1] === 'masque' &&
      reg.params.args.includes('--ech') && reg.params.args.includes('udp://1.1.1.1'),
@@ -205,12 +223,27 @@ const ok = (cond, name) => {
     get: async k => (k === 'aetherRegistered' ? true : null),
     set: async (k, v) => { storeSets.push([k, v]); },
   };
-  global.window.ember.aetherIdentityExists = async () => false; // identity file gone
+  // BUILD 2048: the ladder now validates the identity AFTER each rung
+  // (Dart host contract), so "identity file gone" must flip to present
+  // once a register spawn has actually run; and every start needs the
+  // core's connected-stage line fed on the aether spawn (as §5).
+  global.window.ember.aetherIdentityExists = async () =>
+    calls.some(c => c.method === 'proc.start' && c.params.name === 'aether-register');
   procStateFn = params => (params && params.name === 'aether-register'
     ? { running: false, exitCode: 0 } : { running: true });
+  const startEw = async () => {
+    const p = ew.start([], null, {});
+    const t = setInterval(() => {
+      if (calls.some(c => c.method === 'proc.start' && c.params.name === 'aether')) {
+        clearInterval(t);
+        ew.onOutput('socks5 listening on 127.0.0.1:20810');
+      }
+    }, 25);
+    try { await p; } finally { clearInterval(t); }
+  };
   calls.length = 0;
   ew.running = false; ew.tunRaised = false;
-  await ew.start([], null, {});
+  await startEw();
   ok(calls.some(c => c.method === 'proc.start' && c.params.name === 'aether-register') &&
      storeSets.some(([k, v]) => k === 'aetherRegistered' && v === false),
     'aether: flag set but identity file missing -> flag cleared, registration re-runs');
@@ -218,7 +251,7 @@ const ok = (cond, name) => {
   global.window.ember.aetherIdentityExists = async () => true; // identity present
   calls.length = 0;
   ew.running = false; ew.tunRaised = false;
-  await ew.start([], null, {});
+  await startEw();
   ok(!calls.some(c => c.method === 'proc.start' && c.params.name === 'aether-register'),
     'aether: flag set and identity file present -> ladder skipped');
   await ew.stop();

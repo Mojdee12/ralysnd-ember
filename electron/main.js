@@ -58,7 +58,7 @@ const DEFAULT_STATE = {
     sessionBudget: false, batteryReport: false, leakTestOnConnect: false,
     tunMode: true, systemProxy: false,
     startOnBoot: false, closeToTray: false,   // side effects applied in main (see applySettingsSideEffects)
-    emberwarpEngine: 'usque',           // 'usque' (primary) | 'aether' (fallback)
+    emberwarpEngine: 'aether',          // BUILD 2048: 'aether' (default — the Android contract core) | 'usque' (explicit alternate pick only)
     // Renderer-consumed keys (2042 settings data layer): sniffing follows
     // v2rayNG's default (on, http/tls), the rest are Ember features and
     // therefore DEFAULT OFF / neutral per the owner's law.
@@ -527,12 +527,27 @@ ipcMain.handle('net:fetchText', async (_e, opts) => {
 /* ---------- UI-S-B2 loopback + diagnostics IPC ---------- */
 /* Mozilla core dashboard API (UI-S-B2 task 1): the running
  * firefox-vpn-core serves http://127.0.0.1:10820 (core/internal/
- * service/dashboard.go). This helper is HARD-CODED to that base —
- * method + path only, no host/port/url input is accepted, so the
- * renderer can never aim it anywhere else. Returns {status, json}
+ * service/dashboard.go; BUILD 2048 fix-round F: the port may be
+ * the prepared/moved one — mozillaApiBase()). This helper is
+ * confined to that loopback base — method + path only, no
+ * host/port/url input is accepted, so the renderer can never
+ * aim it anywhere else. Returns {status, json}
  * (json null when the body is not JSON); a refused connection is
  * {status:0, error} so the UI can say "core not running". */
 const MOZILLA_API_BASE = 'http://127.0.0.1:10820';
+/* BUILD 2048 fix-round F: the dashboard may MOVE — prepare-
+ * MozillaData bind-tests the configured port and rewrites
+ * dashboard.listen when it is taken (the old host's _moveApi
+ * behaviour), so the base above is only the default. The
+ * prepared listen is remembered here and every dashboard
+ * consumer in this process (net:httpLocal, shell:open) aims
+ * at the ACTUAL port via the helpers below. */
+let currentMozillaListen = '127.0.0.1:10820';
+function mozillaApiBase() { return 'http://' + currentMozillaListen; }
+function mozillaDashboardPort() {
+  const p = mozillaPortOf(currentMozillaListen);
+  return p === null ? 10820 : p;
+}
 /* Mozilla core data dir (BUILD 2044, F2): the core is spawned
  * with -data-dir <this dir> (controllers.js MozillaController).
  * DATA-DIR DECISION: the dir is the shell's own userData. When
@@ -572,7 +587,7 @@ ipcMain.handle('net:httpLocal', async (_e, opts) => {
     return { status: 0, error: 'net:httpLocal path must be a core /api/* path.' };
   }
   let parsedPath = '';
-  try { parsedPath = new URL(p, MOZILLA_API_BASE).pathname; } catch { parsedPath = ''; }
+  try { parsedPath = new URL(p, mozillaApiBase()).pathname; } catch { parsedPath = ''; }
   if (!parsedPath.startsWith('/api/')) {
     return { status: 0, error: 'net:httpLocal path must be a core /api/* path.' };
   }
@@ -583,7 +598,7 @@ ipcMain.handle('net:httpLocal', async (_e, opts) => {
     if (opts && opts.body !== undefined) headers['content-type'] = 'application/json';
     const token = mozillaLocalToken();
     if (token) headers['x-local-token'] = token;
-    const res = await fetch(MOZILLA_API_BASE + p, {
+    const res = await fetch(mozillaApiBase() + p, {
       method, signal: ctl.signal, redirect: 'manual',
       headers,
       body: opts && opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -837,13 +852,91 @@ ipcMain.handle('ember:writeEngineConfig', (_e, opts) => {
   fs.renameSync(tmp, file);
   return file;
 });
+/* Mozilla dashboard port helpers (BUILD 2048 fix-round F) —
+ * ports.dart / core_process.dart's _moveApi, ported: the old
+ * host bind-tested the dashboard port before starting the
+ * core and MOVED dashboard.listen in config.json when the
+ * port was taken (up to 3 moves), because a core that cannot
+ * bind its dashboard answers nothing at all. Pure helpers
+ * (the chooser takes its bind tester) so the stub suite can
+ * drive them without Electron. */
+function mozillaPortOf(listen) {
+  const s = String(listen || '');
+  const colon = s.lastIndexOf(':');
+  if (colon < 0) return null;
+  const p = Number(s.slice(colon + 1));
+  return Number.isInteger(p) && p >= 1 && p <= 65535 ? p : null;
+}
+function mozillaWithPort(listen, port) {
+  const s = String(listen || '');
+  const colon = s.lastIndexOf(':');
+  const host = colon < 0 ? '127.0.0.1' : (s.slice(0, colon) || '127.0.0.1');
+  return host + ':' + port;
+}
+function mozillaPortIsFree(port) {
+  return new Promise(resolve => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.listen(port, '127.0.0.1', () => { srv.close(() => resolve(true)); });
+  });
+}
+/* The listen to use: the configured one when its port binds
+ * free on 127.0.0.1, else the first free port above it within
+ * 3 moves (the old host's _apiMoves cap); null when the port
+ * and all 3 moves are taken. A listen whose port cannot be
+ * parsed is returned untouched — never mangled. */
+async function mozillaChooseListen(listen, isFree) {
+  const start = mozillaPortOf(listen);
+  if (start === null) return listen;
+  for (let move = 0; move <= 3; move++) {
+    const port = start + move;
+    if (port > 65535) break;
+    if (await isFree(port)) return mozillaWithPort(listen, port);
+  }
+  return null;
+}
+/* The listen RECORDED in config.json (BUILD 2048 mini fix round,
+ * S-2 residual) — READ-ONLY. Scenario: a previous session's
+ * prepare moved the dashboard port (e.g. to 127.0.0.1:10821) and
+ * the service-owned core is STILL running on it after an app
+ * restart, while this session's dashboard base reset to the
+ * 10820 default. Adoption must be able to probe the recorded
+ * listen before anyone re-prepares: prepare's bind test would
+ * see the recorded port taken BY OUR OWN CORE and move the
+ * config away from the live core. This reader therefore does
+ * NOT bind-test, does NOT move anything and writes NOTHING to
+ * disk — it returns dashboard.listen verbatim (null when the
+ * file or the listen is absent/unparseable). Its one in-memory
+ * effect is aiming THIS process's dashboard base
+ * (currentMozillaListen) at the recorded listen, so the
+ * renderer's guardianStatus probe — which travels through
+ * net:httpLocal with the core's local token — actually reaches
+ * the running core. */
+function mozillaRecordedListen() {
+  try {
+    const raw = fs.readFileSync(path.join(mozillaDataDir(), 'config.json'), 'utf8');
+    const cfg = JSON.parse(raw);
+    const listen = cfg && cfg.dashboard && typeof cfg.dashboard.listen === 'string'
+      ? cfg.dashboard.listen : null;
+    if (!listen || mozillaPortOf(listen) === null) return null;
+    currentMozillaListen = listen;
+    return listen;
+  } catch { return null; }
+}
 /* Mozilla data-dir preparation (BUILD 2044, F2): before the core
  * is spawned with -app -data-dir, ensure <dataDir>/config.json
  * carries dashboard.listen (CoreLocator.setDashboardListen's
  * shape; the default 127.0.0.1:10820 is written ONLY when no
  * listen is configured — a moved listen is never overridden).
- * Atomic write (tmp + rename), other config fields preserved. */
-ipcMain.handle('ember:prepareMozillaData', () => {
+ * Atomic write (tmp + rename), other config fields preserved.
+ * BUILD 2048 fix-round F: the configured listen is now also
+ * bind-tested (mozillaChooseListen above); when its port is
+ * taken the listen MOVES (up to 3) and the moved value is
+ * written + returned as `listen`, so the renderer and this
+ * process's own dashboard calls use the ACTUAL port. When
+ * every candidate is taken the prepare fails honestly rather
+ * than spawning a core whose dashboard can never bind. */
+ipcMain.handle('ember:prepareMozillaData', async () => {
   try {
     const dir = mozillaDataDir();
     fs.mkdirSync(dir, { recursive: true });
@@ -868,29 +961,45 @@ ipcMain.handle('ember:prepareMozillaData', () => {
       cfg = parsed;
     }
     if (!cfg.dashboard || typeof cfg.dashboard !== 'object') cfg.dashboard = {};
-    if (!cfg.dashboard.listen) {
-      cfg.dashboard.listen = '127.0.0.1:10820';
+    const configured = cfg.dashboard.listen || '127.0.0.1:10820';
+    const chosen = await mozillaChooseListen(configured, mozillaPortIsFree);
+    if (chosen === null) {
+      return { ok: false, error: 'Mozilla dashboard port ' + mozillaPortOf(configured) +
+        ' and the next 3 ports are all in use — close the program holding them and retry.' };
+    }
+    if (chosen !== cfg.dashboard.listen) {
+      cfg.dashboard.listen = chosen;
       const tmp = file + '.tmp';
       fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2));
       fs.renameSync(tmp, file);
     }
-    return { ok: true, dataDir: dir };
+    currentMozillaListen = chosen;
+    return { ok: true, dataDir: dir, listen: chosen };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 });
-/* Lantern data-dir preparation (BUILD 2047, item 7): radiance's
- * own default data location is %ProgramData%\Lantern — NOT the
- * user-writable install tree's user-data\lantern, whose base
- * name triggers radiance's managed-name secured-dir protocol on
- * first start. main creates the dir (and its logs subdir) and
- * returns the path; the renderer passes it to lanternd as
- * --data-path / --log-path. */
+/* Read-only recorded-listen bridge (S-2 residual, above):
+ * returns config.json's dashboard.listen or null — the renderer
+ * (MozillaController._adoptableRunningCore) probes it when the
+ * session dashboard base does not answer. */
+ipcMain.handle('ember:mozillaRecordedListen', () => mozillaRecordedListen());
+/* Lantern data-dir path (BUILD 2047, item 7; BUILD 2048, item 1):
+ * radiance's own default data location is %ProgramData%\Lantern —
+ * NOT the user-writable install tree's user-data\lantern, whose
+ * base name triggers radiance's managed-name secured-dir protocol
+ * on first start. BUILD 2048: this handler is a PURE path
+ * computation — it performs NO filesystem operations at all.
+ * The 2047 version mkdirSync'd the dir from this (user-context)
+ * process, so the dir was owned by the user's SID, and radiance's
+ * dirsecurity (running as SYSTEM, trusting only SYSTEM /
+ * Administrators owners) rejected it and the daemon exited
+ * before its pipe appeared. Preparation and ownership of the
+ * data dir now belong to the SYSTEM service, which creates /
+ * repairs it inside lantern.start; the renderer passes the path
+ * returned here to lanternd as --data-path / --log-path. */
 ipcMain.handle('ember:prepareLanternData', () => {
-  try {
-    const base = process.env.ProgramData || 'C:\\ProgramData';
-    const dir = path.join(base, 'Lantern');
-    fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
-    return { ok: true, dataDir: dir };
-  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+  const base = process.env.ProgramData || 'C:\\ProgramData';
+  const dir = path.join(base, 'Lantern');
+  return { ok: true, dataDir: dir };
 });
 /* Psiphon staging (BUILD 2044): the ConsoleClient needs its
  * config and the embedded server list as FILES in its data dir
@@ -944,7 +1053,10 @@ ipcMain.handle('shell:open', async (_e, url) => {
      * the shell may open — the core dashboard's own loopback base,
      * exact origin, /app/login/<code> path shape only (dashboard.go
      * handleLoginLink). Everything else http is refused. */
-    if (typeof url === 'string' && /^http:\/\/127\.0\.0\.1:10820\/app\/login\/[A-Za-z0-9_-]+$/.test(url)) {
+    /* BUILD 2048 fix-round F: the port is the PREPARED one
+     * (mozillaDashboardPort()) — the dashboard may have moved
+     * off 10820 when that port was taken. */
+    if (typeof url === 'string' && new RegExp('^http://127\\.0\\.0\\.1:' + mozillaDashboardPort() + '/app/login/[A-Za-z0-9_-]+$').test(url)) {
       await shell.openExternal(url);
       return true;
     }
