@@ -173,7 +173,7 @@ func (l *lanternManager) call(p lanternCallParams) (*lanternCallResult, error) {
 	if len(p.Body) > 0 {
 		body = bytes.NewReader(p.Body)
 	}
-	req, err := http.NewRequestWithContext(ctx, p.Method, "http://lantern"+p.Path, body)
+	req, err := http.NewRequestWithContext(ctx, p.Method, "http://pipe"+p.Path, body)
 	if err != nil {
 		return nil, err
 	}

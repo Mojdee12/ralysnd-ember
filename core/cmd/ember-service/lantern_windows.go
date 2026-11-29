@@ -49,6 +49,23 @@ func authenticateRadiancePipe(pid int, exePath string) error {
 	return nil
 }
 
+// radiancePipeClientAccess is the access mask radiance's own
+// IPC client requests (ipc/conn_windows.go pipeClientAccess) —
+// the exact rights the pipe's SDDL grants interactive users.
+const radiancePipeClientAccess = 0x12019b
+
 func dialRadiancePipe(ctx context.Context) (net.Conn, error) {
-	return winio.DialPipeContext(ctx, radiancePipePath)
+	// Mirror radiance's own client dial EXACTLY (ipc/
+	// conn_windows.go): DialPipeAccessImpLevel at
+	// PipeImpLevelIdentification. The plain DialPipeContext
+	// this replaced dials at SECURITY_ANONYMOUS (go-winio's
+	// default for every other DialPipe* helper), and at
+	// Anonymous the daemon cannot identify the pipe client:
+	// its winconn.Read fails the peer-token lookup after the
+	// first read and CLOSES the connection with no response —
+	// the deterministic "unexpected EOF" on every lantern.call
+	// through 2044's CI matrix (fix round 3 had fixed the
+	// HTTP/2 layer; this was the layer under it).
+	return winio.DialPipeAccessImpLevel(ctx, radiancePipePath,
+		radiancePipeClientAccess, winio.PipeImpLevelIdentification)
 }

@@ -1008,7 +1008,7 @@ func runMatrixProbe(args []string) int {
 
 	// --- usque (MASQUE): the shell's FULL shape (fix round 3;
 	// electron WarpEngine.start, controllers.js:540-553): first
-	// `usque -c <dir>/config.json register` in a fresh temp dir,
+	// `usque -c <dir>/config.json register --accept-tos` in a fresh temp dir (usque prompts for TOS on stdin without the flag and the service runs procs stdin-less — the shell passes it too),
 	// polled up to 60 s for exit — registration talks to the
 	// external Cloudflare API, so a non-zero exit (or a timeout)
 	// is BLOCKED with the verbatim last line, not a FAIL. Only
@@ -1020,7 +1020,7 @@ func runMatrixProbe(args []string) int {
 	// environmental cause once the tunnel itself accepted.
 	func() {
 		exe := exePath("usque", "usque.exe")
-		row := matrixRow{Engine: "usque", Exe: "usque/usque.exe", Proof: "proc.start usque-register (-c config.json register) -> proc.start socks on 127.0.0.1:10812 -> fetch http://cp.cloudflare.com/generate_204 through the SOCKS"}
+		row := matrixRow{Engine: "usque", Exe: "usque/usque.exe", Proof: "proc.start usque-register (-c config.json register --accept-tos) -> proc.start socks on 127.0.0.1:10812 -> fetch http://cp.cloudflare.com/generate_204 through the SOCKS"}
 		if !present(exe) {
 			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
 			add(row)
@@ -1030,7 +1030,7 @@ func runMatrixProbe(args []string) int {
 		defer os.RemoveAll(dir)
 		cfgFile := filepath.Join(dir, "config.json")
 		regParams := map[string]interface{}{"name": "usque-register", "exe": exe,
-			"args": []string{"-c", cfgFile, "register"}, "workDir": dir}
+			"args": []string{"-c", cfgFile, "register", "--accept-tos"}, "workDir": dir}
 		if _, err := probeCall(c, "proc.start", regParams); err != nil {
 			row.Verdict, row.Detail = "FAIL", "proc.start usque-register: "+err.Error()
 			add(row)

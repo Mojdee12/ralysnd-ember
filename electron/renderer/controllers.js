@@ -537,7 +537,7 @@ class WarpEngine extends ProcEngine {
     if (!(await window.ember.store.get('usqueRegistered'))) {
       engineState.set(this.engine, 'Registering');
       await svc('proc.start', { name: 'usque-register', exe: exePath('usque', 'usque.exe'),
-        args: ['-c', cfgFile, 'register'], workDir: dir });
+        args: ['-c', cfgFile, 'register', '--accept-tos'], workDir: dir });
       let code = null;
       for (let i = 0; i < 120; i++) {
         await sleep(500);

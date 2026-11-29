@@ -5,8 +5,34 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
 )
+
+// TestPinLanternDialIdentifiesClient locks the layer UNDER
+// the h2c fix (CI run 46211153013): radiance's pipe server
+// identifies the client from its token after the first read
+// and closes the connection when that fails; go-winio's plain
+// DialPipeContext dials at SECURITY_ANONYMOUS, where the
+// token lookup cannot succeed — every call EOF'd even with
+// the correct HTTP/2 transport. The dial must mirror
+// radiance's own client (ipc/conn_windows.go):
+// DialPipeAccessImpLevel at PipeImpLevelIdentification.
+func TestPinLanternDialIdentifiesClient(t *testing.T) {
+	b, err := os.ReadFile("lantern_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	if !strings.Contains(src, "winio.DialPipeAccessImpLevel") ||
+		!strings.Contains(src, "winio.PipeImpLevelIdentification") {
+		t.Fatal("lantern_windows.go must dial radiance's pipe with DialPipeAccessImpLevel at PipeImpLevelIdentification (radiance's own client shape) — an anonymous dial is closed by the daemon after the first read")
+	}
+	if strings.Contains(src, "winio.DialPipeContext(ctx, radiancePipePath)") {
+		t.Fatal("lantern_windows.go dials radiance's pipe anonymously (DialPipeContext) — the daemon will EOF every call")
+	}
+}
 
 // Regression lock for the Lantern h2c defect: radiance's IPC
 // server speaks ONLY unencrypted HTTP/2, so lanternManager's
