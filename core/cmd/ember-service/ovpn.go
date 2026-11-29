@@ -2,13 +2,18 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,6 +77,28 @@ type ovpnSession struct {
 	// handed to the daemon through, deleted at session end.
 	mgmtPw string
 	pwFile string
+	// logFile is the per-session daemon log (BUILD 2048):
+	// the path handed to openvpn via --log-append, staged
+	// beside the management password file and deleted at
+	// session end; tailLog streams it while the session
+	// lives.
+	logFile string
+	// tailDone closes when the log tailer has run its final
+	// drain and returned (adversarial fix round, 2048 review
+	// S-5). Teardown waits on it BEFORE deleting the log
+	// file: the old order deleted the file first, so the
+	// tailer's final pass opened a path that was already
+	// gone and the daemon's last lines were lost.
+	tailDone chan struct{}
+	// stopOnce makes ovpn.stop idempotent (BUILD 2048):
+	// the first stop runs the sequence; every repeat is a
+	// no-op returning the current snapshot. daemonStopOnce
+	// guarantees the process manager is asked to stop the
+	// daemon exactly once however the session ends — an
+	// ovpn.stop RPC racing an attach teardown previously
+	// produced duplicate proc.stop / proc.stopped pairs.
+	stopOnce       sync.Once
+	daemonStopOnce sync.Once
 	// doneOnce makes closeOnce actually once-safe
 	// (adversarial re-review N-1): stop() runs on an RPC
 	// goroutine while attach tears down on its own — the old
@@ -101,6 +128,11 @@ type ovpnManager struct {
 	// channel's greeting in attach (a field so tests can
 	// shorten it).
 	greetTimeout time.Duration
+	// ensureAdapter provisions the session's TUN adapter
+	// before spawn (BUILD 2048, MLMVPN contract — see
+	// ensureOvpnAdapter); a field so tests can pin the
+	// adapter or fail the provisioning.
+	ensureAdapter func(exe string) (ovpnAdapter, error)
 }
 
 func newOvpnManager(mgr *manager, events *broadcaster) *ovpnManager {
@@ -217,6 +249,114 @@ func (s *ovpnSession) cleanupPwFile() {
 	}
 }
 
+// createOvpnLogFile creates one session's daemon log file
+// ALREADY PROTECTED (adversarial fix round, 2048 review
+// A-5): the log carries remote IPs and config paths, so it
+// gets the management password file's discipline — staged
+// under an unpredictable sibling name, the protected DACL
+// pinned on the STAGING file (fail-closed), renamed into
+// place only then. Before A-5 only the NAME was minted and
+// openvpn created the file itself, under the shared temp
+// directory's inherited ACLs, for the whole session.
+func createOvpnLogFile() (string, error) {
+	return stageOvpnLogFile(secureOvpnPwFile)
+}
+
+// stageOvpnLogFile is createOvpnLogFile with the DACL step
+// injected, mirroring stageMgmtPwFile so host tests can
+// record and fail it.
+func stageOvpnLogFile(secure func(string) error) (string, error) {
+	f, err := os.CreateTemp("", "ember-ovpn-log-*.stage")
+	if err != nil {
+		return "", err
+	}
+	stage := f.Name()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(stage)
+		return "", err
+	}
+	// Fail-closed, exactly as for the password file: a log
+	// file that cannot be protected aborts the session —
+	// it is never renamed into place unprotected.
+	if err := secure(stage); err != nil {
+		_ = os.Remove(stage)
+		return "", fmt.Errorf("protect the daemon log file: %w", err)
+	}
+	final, err := freshOvpnLogPath()
+	if err != nil {
+		_ = os.Remove(stage)
+		return "", err
+	}
+	// The rename carries the staging file's DACL: the log
+	// reaches its final path already protected, and the
+	// daemon merely appends to it via --log-append.
+	if err := os.Rename(stage, final); err != nil {
+		_ = os.Remove(stage)
+		return "", err
+	}
+	return final, nil
+}
+
+// freshOvpnLogPath mints an unused name for one session's
+// daemon log file (BUILD 2048) — same temp directory and
+// prefix family as the management password file, so the
+// daemon's --log-append target is staged beside it and the
+// construction sweep sees the shape.
+func freshOvpnLogPath() (string, error) {
+	for i := 0; i < 16; i++ {
+		uniq := make([]byte, 12)
+		if _, err := rand.Read(uniq); err != nil {
+			return "", err
+		}
+		path := filepath.Join(os.TempDir(), "ember-ovpn-"+hex.EncodeToString(uniq)+".log")
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return path, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("no free daemon log file name")
+}
+
+// cleanupLogFile deletes the session's daemon log file
+// (idempotent; locked — attach and stop race here, exactly
+// as for the password file).
+func (s *ovpnSession) cleanupLogFile() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.logFile != "" {
+		_ = os.Remove(s.logFile)
+		s.logFile = ""
+	}
+}
+
+// stopDaemonOnce asks the process manager to stop the
+// daemon — the FIRST caller only (BUILD 2048). ovpn.stop
+// and both attach teardown paths funnel through here, so
+// service.log carries exactly one proc.stop / proc.stopped
+// pair per session however the end races.
+func (o *ovpnManager) stopDaemonOnce(s *ovpnSession) {
+	s.daemonStopOnce.Do(func() { _, _ = o.mgr.stop(s.procName) })
+}
+
+// finishSessionFiles deletes the session's password and
+// log files — but only AFTER the log tailer has run its
+// final drain (adversarial fix round, 2048 review S-5).
+// Every teardown path funnels through here, and every one
+// of them closes s.done first (closeOnce), which is what
+// triggers the tailer's final pass; waiting on tailDone is
+// therefore bounded by that pass. The old order — delete,
+// then let the tailer drain — lost the daemon's final log
+// lines whenever the delete won the race, which was
+// effectively always.
+func (o *ovpnManager) finishSessionFiles(s *ovpnSession) {
+	if s.tailDone != nil {
+		<-s.tailDone
+	}
+	s.cleanupPwFile()
+	s.cleanupLogFile()
+}
+
 // sweepOvpnPwResidue deletes password files left in the
 // temp directory by a service that died mid-session (the
 // M-4 crash case). Runs when the manager is constructed —
@@ -225,7 +365,7 @@ func (s *ovpnSession) cleanupPwFile() {
 // both shapes: final names, and staging files abandoned
 // by a crash between the tighten and the rename.
 func sweepOvpnPwResidue() {
-	for _, pattern := range []string{"ember-ovpn-mgmt-*.pw", "ember-ovpn-mgmt-*.stage"} {
+	for _, pattern := range []string{"ember-ovpn-mgmt-*.pw", "ember-ovpn-mgmt-*.stage", "ember-ovpn-*.log", "ember-ovpn-log-*.stage"} {
 		matches, _ := filepath.Glob(filepath.Join(os.TempDir(), pattern))
 		for _, m := range matches {
 			_ = os.Remove(m)
@@ -242,6 +382,163 @@ func freePort() (int, error) {
 	}
 	defer ln.Close()
 	return ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+// ---- Adapter provisioning (BUILD 2048, MLMVPN §6) ----
+//
+// The adapter is the contract. OpenVPN 2.6 does NOT create
+// Wintun adapters: with --windows-driver wintun and no free
+// adapter the daemon dies at open_tun ("All wintun adapters
+// on this system are currently in use or disabled") — on
+// the owner's adapter-crowded PC a prime suspect for the
+// silent exit-1s. MLMVPN's ensureAdapter() therefore runs
+// BEFORE connect, and so does ours (this service is SYSTEM,
+// the same privilege their elevated main process has):
+// tapctl list → reuse OUR named adapter → else CREATE our
+// own (tapctl create --hwid wintun --name <ours>) → adopt
+// an existing foreign adapter, with ITS OWN driver (the
+// driver must match the adapter, never be assumed), ONLY
+// when creation fails. The spawn then pins
+// --windows-driver <adapter.driver> and
+// --dev-node <adapter.name>.
+
+// ovpnAdapterName is Ember's own OpenVPN adapter name —
+// the identity ensureAdapter reuses across sessions.
+const ovpnAdapterName = "Ralysnd Ember OpenVPN"
+
+type ovpnAdapter struct {
+	Name   string // adapter (device) name for --dev-node; "" = unpinned
+	Driver string // wintun | tap-windows6 | ovpn-dco
+}
+
+// tapctlTimeout bounds every tapctl invocation (adversarial
+// fix round, 2048 review A-4): tapctl runs as SYSTEM during
+// a start, and an unbounded helper call could wedge the
+// start — and the session's starting-guard — forever.
+const tapctlTimeout = 15 * time.Second
+
+// tapctlRunner runs tapctl and returns its combined output
+// (a var so host tests can script tapctl's answers).
+var tapctlRunner = func(path string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), tapctlTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, args...).CombinedOutput()
+	return string(out), err
+}
+
+// adapterFor resolves the session's adapter through the
+// manager's seam (tests) or the real provisioning.
+func (o *ovpnManager) adapterFor(exe string) (ovpnAdapter, error) {
+	if o.ensureAdapter != nil {
+		return o.ensureAdapter(exe)
+	}
+	return ensureOvpnAdapter(exe)
+}
+
+// ensureOvpnAdapter is the production provisioning entry.
+// tapctl.exe is expected BESIDE openvpn.exe (the community
+// MSI ships it in the same bin folder; the fetch script
+// stages it into the openvpn folder — see the 2048 adapter
+// inventory in the workstream report). Its absence on
+// Windows is an honest start error, never a mute daemon.
+// Off Windows there is no tapctl to run (the service only
+// ships on Windows; host tests exercise provision logic
+// through provisionOvpnAdapter directly), so the default
+// wintun pin applies unpinned.
+func ensureOvpnAdapter(exe string) (ovpnAdapter, error) {
+	if runtime.GOOS != "windows" {
+		return ovpnAdapter{Driver: "wintun"}, nil
+	}
+	tapctl := filepath.Join(filepath.Dir(exe), "tapctl.exe")
+	if _, err := os.Stat(tapctl); err != nil {
+		return ovpnAdapter{}, fmt.Errorf("tapctl.exe is not shipped beside openvpn.exe (%s) — the OpenVPN adapter cannot be provisioned", tapctl)
+	}
+	return provisionOvpnAdapter(tapctl)
+}
+
+// provisionOvpnAdapter is the tapctl sequence itself:
+// list → reuse ours → CREATE ours as wintun → adopt an
+// existing foreign adapter with its matched driver ONLY
+// when creation fails (focused re-review A-4: the earlier
+// adopt-before-create order rested on a media-status flag
+// parsed from a listing line tapctl never prints — real `tapctl
+// list` output is exactly three lines per adapter, GUID /
+// name / driver description, with no media-status line —
+// so "idle foreign adapter" was a fiction and adoption
+// silently won over creating our own dedicated adapter).
+func provisionOvpnAdapter(tapctl string) (ovpnAdapter, error) {
+	out, err := tapctlRunner(tapctl, "list")
+	if err != nil {
+		return ovpnAdapter{}, fmt.Errorf("tapctl list: %w (output: %s)", err, strings.TrimSpace(out))
+	}
+	adapters := parseTapctlList(out)
+	for _, a := range adapters {
+		if a.Name == ovpnAdapterName {
+			return a, nil
+		}
+	}
+	out, err = tapctlRunner(tapctl, "create", "--hwid", "wintun", "--name", ovpnAdapterName)
+	if err != nil {
+		// Creation failed: NOW a foreign adapter may be
+		// adopted — the first one listed, with the driver
+		// parsed from its own listing. With nothing to
+		// adopt, the create failure is the honest error.
+		if len(adapters) > 0 {
+			log.Printf("ember-service: ovpn adapter: tapctl create failed (%v) — adopting foreign adapter %q (%s) as the fallback", err, adapters[0].Name, adapters[0].Driver)
+			return adapters[0], nil
+		}
+		return ovpnAdapter{}, fmt.Errorf("tapctl create --hwid wintun --name %q: %w (output: %s)", ovpnAdapterName, err, strings.TrimSpace(out))
+	}
+	// Confirm from a fresh list (the create output's own
+	// shape is not relied on); fall back to the known
+	// created identity if the listing lags.
+	if out, err := tapctlRunner(tapctl, "list"); err == nil {
+		for _, a := range parseTapctlList(out) {
+			if a.Name == ovpnAdapterName {
+				return a, nil
+			}
+		}
+	}
+	return ovpnAdapter{Name: ovpnAdapterName, Driver: "wintun"}, nil
+}
+
+// parseTapctlList parses `tapctl list` output: one block
+// per adapter — a {GUID} line, the adapter name, and the
+// driver description ("Wintun", "TAP-Windows Adapter V9",
+// "OpenVPN Data Channel Offload", …) — blocks separated
+// by blank lines. The driver is derived from the
+// adapter's OWN description, never assumed. Blocks whose
+// driver cannot be named are skipped: an adapter we
+// cannot pin a matching --windows-driver for is not an
+// adapter we may adopt.
+func parseTapctlList(out string) []ovpnAdapter {
+	var adapters []ovpnAdapter
+	out = strings.ReplaceAll(out, "\r\n", "\n")
+	for _, block := range strings.Split(out, "\n\n") {
+		var lines []string
+		for _, ln := range strings.Split(block, "\n") {
+			if ln = strings.TrimSpace(ln); ln != "" {
+				lines = append(lines, ln)
+			}
+		}
+		if len(lines) < 3 || !strings.HasPrefix(lines[0], "{") {
+			continue
+		}
+		desc := strings.ToLower(lines[2])
+		driver := ""
+		switch {
+		case strings.Contains(desc, "wintun"):
+			driver = "wintun"
+		case strings.Contains(desc, "tap-windows"):
+			driver = "tap-windows6"
+		case strings.Contains(desc, "data channel offload"), strings.Contains(desc, "ovpn-dco"):
+			driver = "ovpn-dco"
+		default:
+			continue
+		}
+		adapters = append(adapters, ovpnAdapter{Name: lines[1], Driver: driver})
+	}
+	return adapters
 }
 
 // ovpnBlockedDirectives are config directives that must
@@ -314,6 +611,36 @@ func checkOvpnConfigFile(path string) error {
 	return checkOvpnConfigText(string(b))
 }
 
+// ovpnConfigSetsVerb reports whether the config sets its
+// own "verb" level (BUILD 2048). Unlike log/log-append —
+// which the sanitiser REFUSES outright — "verb" is a
+// permitted user directive, so ovpn.start injects its
+// --verb 3 only when the config carries none: the user's
+// own verbosity is honoured, and a silent config still
+// gets a daemon that talks. The scan follows the
+// sanitiser's line rules (first token, '='-glued names
+// split, comment lines skipped).
+func ovpnConfigSetsVerb(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		token := strings.Fields(trimmed)[0]
+		if i := strings.IndexByte(token, '='); i >= 0 {
+			token = token[:i]
+		}
+		if strings.ToLower(token) == "verb" {
+			return true
+		}
+	}
+	return false
+}
+
 func (o *ovpnManager) start(p ovpnStartParams) (ovpnState, error) {
 	if !nameRe.MatchString(p.Name) {
 		return ovpnState{}, fmt.Errorf("bad session name %q", p.Name)
@@ -338,11 +665,43 @@ func (o *ovpnManager) start(p ovpnStartParams) (ovpnState, error) {
 		o.mu.Unlock()
 	}()
 
+	// Adversarial fix round (2048 review A-1, CRITICAL):
+	// validate the exe through the root set BEFORE anything
+	// else runs — adapter provisioning (below) executes
+	// tapctl.exe from beside p.Exe, so an unvalidated exe
+	// would let any pipe client have this SYSTEM service run
+	// a tapctl.exe from a directory IT controls. mgr.start
+	// re-checks the exe later, but that is after tapctl has
+	// already run; the confinement must gate provisioning.
+	// Focused re-review (A-1): the check FAILS CLOSED — a
+	// nil root set refuses the start outright. Every
+	// manager construction in the tree carries a root set
+	// (newServer is always handed newRootSet's result, and
+	// mgr.start would dereference the nil set and panic),
+	// so a rootless manager is never a legitimate shape;
+	// the old `!= nil` guard made validation fail-open.
+	if o.mgr.roots == nil {
+		return ovpnState{}, fmt.Errorf("openvpn start refused: the service has no root set to validate %q against", p.Exe)
+	}
+	if err := o.mgr.roots.checkExe(p.Exe); err != nil {
+		return ovpnState{}, err
+	}
+
 	// Sanitise before anything launches (audit B-S4): a
 	// config carrying script hooks or its own management
 	// directive never reaches openvpn.exe.
 	if err := checkOvpnConfigFile(p.ConfigPath); err != nil {
 		return ovpnState{}, err
+	}
+
+	// BUILD 2048 (MLMVPN §6): provision the TUN adapter
+	// BEFORE anything spawns. A provisioning failure is
+	// the honest start error — the alternative is the
+	// 2046 shape: a daemon spawned to die mutely at
+	// open_tun on an adapter-crowded machine.
+	adapter, err := o.adapterFor(p.Exe)
+	if err != nil {
+		return ovpnState{}, fmt.Errorf("provision the OpenVPN adapter: %w", err)
 	}
 
 	port, err := o.portPicker()
@@ -372,17 +731,49 @@ func (o *ovpnManager) start(p ovpnStartParams) (ovpnState, error) {
 	if err != nil {
 		return ovpnState{}, fmt.Errorf("stage the management password file: %w", err)
 	}
+	// BUILD 2048 (daemon voice): create this session's
+	// daemon log file. The daemon is MUTE to the service
+	// without it — see tailLog. The file is created HERE,
+	// already protected (A-5): openvpn only appends to it
+	// via --log-append.
+	logFile, err := createOvpnLogFile()
+	if err != nil {
+		_ = os.Remove(pwFile)
+		return ovpnState{}, fmt.Errorf("stage the daemon log file: %w", err)
+	}
 	procName := "ovpn-" + p.Name
 	args := []string{
 		"--config", p.ConfigPath,
 		"--management", "127.0.0.1", strconv.Itoa(port), pwFile,
 		"--management-hold",
 		"--connect-retry-max", "1",
+		// BUILD 2048: OUR directives, appended AFTER the
+		// sanitised config so they apply regardless of what
+		// the config carried (the sanitiser already refuses
+		// user log/log-append outright, so --log-append is
+		// unopposed; --verb is added only when the config
+		// sets no verb of its own). The --windows-driver /
+		// --dev-node pins appended below name the adapter
+		// provisioned above (MLMVPN §6).
+		"--log-append", logFile,
+	}
+	if !ovpnConfigSetsVerb(p.ConfigPath) {
+		args = append(args, "--verb", "3")
+	}
+	// The adapter pins (BUILD 2048, MLMVPN §6): the driver
+	// is the provisioned adapter's OWN driver and the
+	// device is that adapter by name — never an assumed
+	// driver against whatever adapter the daemon happens
+	// to grab.
+	args = append(args, "--windows-driver", adapter.Driver)
+	if adapter.Name != "" {
+		args = append(args, "--dev-node", adapter.Name)
 	}
 	if _, err := o.mgr.start(procSpec{
 		Name: procName, Exe: p.Exe, Args: args, WorkDir: p.WorkDir, Stdin: true,
 	}); err != nil {
 		_ = os.Remove(pwFile)
+		_ = os.Remove(logFile)
 		return ovpnState{}, err
 	}
 	s := &ovpnSession{
@@ -392,14 +783,108 @@ func (o *ovpnManager) start(p ovpnStartParams) (ovpnState, error) {
 		done:     make(chan struct{}),
 		mgmtPw:   mgmtPw,
 		pwFile:   pwFile,
+		logFile:  logFile,
+		tailDone: make(chan struct{}),
 	}
 	o.mu.Lock()
 	o.sessions[p.Name] = s
 	o.mu.Unlock()
 	o.publish(s)
 
+	go o.tailLog(s)
 	go o.attach(s, port)
 	return s.snapshot(), nil
+}
+
+// tailLog streams the daemon's own log file into the same
+// proc-output path the manager's pump feeds (BUILD 2048):
+// every line is logged to service.log and emitted as a
+// proc.output event under the proc's name, so the daemon's
+// words reach the app Logs view exactly like a pumped
+// child's.
+//
+// Why a file at all — the mute-daemon mechanism, traced in
+// the shipped code: (1) ovpn.start passed NO --log /
+// --log-append, and the config sanitiser refuses any
+// user-supplied log directive, so the daemon had no file
+// voice; (2) its only remaining voice was stdout, which
+// openvpn on Windows is not guaranteed to flush to a pipe
+// from a session-0 service process (upstream never relies
+// on it: the OpenVPN GUI and the interactive service both
+// pass --log); and (3) even the stdout that DID arrive was
+// invisible in service.log — manager.pump logs only stderr
+// for a proc that is neither TUN nor Mozilla, and
+// LastErrorLine records only stderr / ERROR-prefixed
+// lines, so the owner's log showed exit 1 with lastLine=""
+// after 16 s of daemon life. --log-append is upstream's
+// own facility; the tail is a poll loop (200 ms) that
+// opens, drains and closes per pass so the file is never
+// held open against the session-end delete.
+func (o *ovpnManager) tailLog(s *ovpnSession) {
+	// Panic guard (focused re-review): finishSessionFiles
+	// waits on tailDone before deleting the session files,
+	// so a tailer that panics must STILL close it on the
+	// way out — and the panic itself must not take the
+	// whole service down with it. The deferred guard
+	// recovers, logs the panic in the service's established
+	// format (logRecoveredPanic: "PANIC recovered" + stack),
+	// and closes tailDone on EVERY exit path.
+	defer func() {
+		if r := recover(); r != nil {
+			logRecoveredPanic(r)
+		}
+		if s.tailDone != nil {
+			close(s.tailDone)
+		}
+	}()
+	// Capture the path ONCE, under the session lock: the
+	// path never changes during a session, and reading the
+	// field lock-free raced cleanupLogFile's zeroing of it
+	// (race detector, 2048 fix round).
+	s.mu.Lock()
+	logPath := s.logFile
+	s.mu.Unlock()
+	if logPath == "" {
+		return
+	}
+	var offset int64
+	var partial string
+	drain := func() {
+		f, err := os.Open(logPath)
+		if err != nil {
+			return // the daemon has not created it yet
+		}
+		defer f.Close()
+		if _, err := f.Seek(offset, 0); err != nil {
+			return
+		}
+		b, err := io.ReadAll(f)
+		if err != nil || len(b) == 0 {
+			return
+		}
+		offset += int64(len(b))
+		text := partial + string(b)
+		lines := strings.Split(text, "\n")
+		partial = lines[len(lines)-1]
+		for _, line := range lines[:len(lines)-1] {
+			line = strings.TrimSuffix(line, "\r")
+			log.Printf("ember-service: %s stdout: %s", s.procName, line)
+			o.events.emit(event{V: protocolVersion, Event: "proc.output", Data: map[string]interface{}{
+				"name":   s.procName,
+				"stream": "stdout",
+				"line":   line,
+			}})
+		}
+	}
+	for {
+		select {
+		case <-s.done:
+			drain() // one last pass for the daemon's final words
+			return
+		case <-time.After(200 * time.Millisecond):
+			drain()
+		}
+	}
 }
 
 // attach dials the management channel (the daemon opens it
@@ -427,9 +912,9 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 		// never collide with a still-stopping daemon
 		// ("already running"). Leaving it running at all
 		// would orphan a live openvpn.exe.
-		_, _ = o.mgr.stop(s.procName)
+		o.stopDaemonOnce(s)
 		closeOnce(s)
-		s.cleanupPwFile()
+		o.finishSessionFiles(s)
 		o.setState(s, "failed", "the management channel never opened")
 		return
 	}
@@ -447,9 +932,9 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 		// failure state is published LAST (re-review N-4), so
 		// a retry never meets a still-stopping daemon.
 		_ = conn.Close()
-		_, _ = o.mgr.stop(s.procName)
+		o.stopDaemonOnce(s)
 		closeOnce(s)
-		s.cleanupPwFile()
+		o.finishSessionFiles(s)
 		o.setState(s, "failed", failMsg)
 		return
 	}
@@ -465,8 +950,13 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 	if ps := o.mgr.state(s.procName); !ps.Running {
 		o.setState(s, "exited", s.snapshot().Message)
 	}
+	// S-5 teardown order, as everywhere: the daemon is
+	// stopped FIRST (a channel that closed spuriously must
+	// not leave a live daemon behind either), the tailer
+	// drains, and only then are the files deleted.
+	o.stopDaemonOnce(s)
 	closeOnce(s)
-	s.cleanupPwFile()
+	o.finishSessionFiles(s)
 }
 
 // mgmtHandshake answers the management channel's password
@@ -693,15 +1183,31 @@ func (o *ovpnManager) stop(name string) (ovpnState, error) {
 	if !ok {
 		return ovpnState{Name: name, State: "idle"}, fmt.Errorf("no openvpn session %s", name)
 	}
+	// BUILD 2048: stop is idempotent. The 2046 session log
+	// showed duplicate proc.stop / proc.stopped pairs —
+	// every repeat ovpn.stop re-sent SIGTERM and re-ran the
+	// manager stop. The first caller runs the sequence;
+	// every repeat (including racing callers) is a no-op
+	// that returns the current snapshot.
+	first := false
+	s.stopOnce.Do(func() { first = true })
+	if !first {
+		return s.snapshot(), nil
+	}
 	_ = s.send("signal SIGTERM")
+	// S-5: the daemon stops FIRST — while it still lives it
+	// can write final log lines the tailer has not drained
+	// yet. Then the channel closes (ending attach), done
+	// closes (triggering the tailer's final drain), and
+	// only after that drain are the files deleted. The old
+	// order deleted the log file before the daemon was even
+	// asked to stop.
+	o.stopDaemonOnce(s)
 	if s.conn != nil {
 		s.conn.Close()
 	}
 	closeOnce(s)
-	s.cleanupPwFile()
-	if _, err := o.mgr.stop(s.procName); err != nil {
-		return ovpnState{}, err
-	}
+	o.finishSessionFiles(s)
 	o.setState(s, "exited", "")
 	return s.snapshot(), nil
 }
