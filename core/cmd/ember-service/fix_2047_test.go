@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // BUILD 2047 regression locks — the fresh-install directory
@@ -18,10 +19,44 @@ import (
 // the launch. On the 2046 tree both fail: nothing ever
 // created the directories.
 
+// recordingLauncher stats the spawn directories AT LAUNCH
+// TIME (adversarial fix, 2047 review H4): the original locks
+// asserted the dirs existed after start, which a regression
+// that created them after Launch (or in a deferred cleanup)
+// would also satisfy — while the real child still died in
+// chdir. This launcher records what the launcher itself saw.
+type recordingLauncher struct {
+	workDirExistedAtLaunch bool
+	argDirsExistedAtLaunch map[string]bool
+}
+
+func (r *recordingLauncher) Launch(spec procSpec) (child, error) {
+	if spec.WorkDir != "" {
+		if info, err := os.Stat(spec.WorkDir); err == nil && info.IsDir() {
+			r.workDirExistedAtLaunch = true
+		}
+	}
+	r.argDirsExistedAtLaunch = map[string]bool{}
+	for i, a := range spec.Args {
+		if (a == "--data-path" || a == "--log-path") && i+1 < len(spec.Args) {
+			d := spec.Args[i+1]
+			if info, err := os.Stat(d); err == nil && info.IsDir() {
+				r.argDirsExistedAtLaunch[d] = true
+			} else {
+				r.argDirsExistedAtLaunch[d] = false
+			}
+		}
+	}
+	c := newFakeChild(4243, nil, 0)
+	go func() { time.Sleep(10 * time.Millisecond); c.finish() }()
+	return c, nil
+}
+
 func TestStartCreatesMissingWorkDir(t *testing.T) {
 	events := newBroadcaster()
 	roots := newRootSet([]string{"/apps/ember"})
-	mgr := newManager(fakeLauncher{children: map[string]*fakeChild{}}, events, roots)
+	launcher := &recordingLauncher{}
+	mgr := newManager(launcher, events, roots)
 
 	workDir := filepath.Join(t.TempDir(), "user-data", "usque")
 	if _, err := os.Stat(workDir); !os.IsNotExist(err) {
@@ -39,6 +74,9 @@ func TestStartCreatesMissingWorkDir(t *testing.T) {
 	if !st.Running {
 		t.Fatalf("start did not report running: %+v", st)
 	}
+	if !launcher.workDirExistedAtLaunch {
+		t.Fatal("the workDir did NOT exist when the launcher was invoked — the child would die in chdir exactly as on the owner's PC")
+	}
 	if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
 		t.Fatalf("the service did not create the spawn workDir %s (err=%v)", workDir, err)
 	}
@@ -48,7 +86,8 @@ func TestStartCreatesMissingWorkDir(t *testing.T) {
 func TestStartCreatesLanternDataDirs(t *testing.T) {
 	events := newBroadcaster()
 	roots := newRootSet([]string{"/apps/ember"})
-	mgr := newManager(fakeLauncher{children: map[string]*fakeChild{}}, events, roots)
+	launcher := &recordingLauncher{}
+	mgr := newManager(launcher, events, roots)
 
 	base := filepath.Join(t.TempDir(), "user-data", "lantern")
 	logDir := filepath.Join(base, "logs")
@@ -70,6 +109,9 @@ func TestStartCreatesLanternDataDirs(t *testing.T) {
 	for _, d := range []string{base, logDir} {
 		if info, err := os.Stat(d); err != nil || !info.IsDir() {
 			t.Fatalf("the service did not create the daemon directory %s (err=%v)", d, err)
+		}
+		if !launcher.argDirsExistedAtLaunch[d] {
+			t.Fatalf("the daemon directory %s did NOT exist when the launcher was invoked", d)
 		}
 	}
 	_, _ = mgr.stop("lanternd")

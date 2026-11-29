@@ -1951,7 +1951,15 @@ async function scanDpiStrategies(onLine) {
       const t0 = Date.now();
       let r;
       try {
-        if (BYEDPI.running) await BYEDPI.stop();
+        // Adversarial fix (2047 review H2): the stop between
+        // strategies must be VERIFIED at the service — a
+        // surviving ciadpi would answer the next strategy's
+        // fetch on the shared port (false pass) or make its
+        // proc.start refuse (false fail). If it will not die,
+        // the scan aborts honestly instead of marching on.
+        if (BYEDPI.running && !(await BYEDPI.stopVerified())) {
+          throw new Error('ciadpi did not stop — scan aborted rather than risk a false result for this strategy');
+        }
         await BYEDPI.start(s.id); // start() itself waits for the SOCKS to answer
         const fr = await window.ember.speedTest({ socksPort: BYEDPI.socksPort, url: DPI_SCAN_URL })
           .catch(e => ({ ok: false, error: String(e.message || e) }));
@@ -1961,7 +1969,7 @@ async function scanDpiStrategies(onLine) {
       } catch (e) {
         r = { ok: false, error: String(e.message || e) };
       } finally {
-        try { if (BYEDPI.running) await BYEDPI.stop(); } catch { /* stop best-effort between strategies */ }
+        try { if (BYEDPI.running) await BYEDPI.stopVerified(); } catch { /* verified stop attempted between strategies */ }
       }
       const entry = { id: s.id, label: s.label, ...r };
       results.push(entry);
@@ -3291,6 +3299,15 @@ async function toggleConnect(engine) {
   const entryProfile = selectedProfileFor(engine) || selectedProfile();
   shellLog('shell toggleConnect engine=' + engine + ' state=' + engineState.get(engine) +
     ' running=' + !!c.running + ' profile=' + (entryProfile ? entryProfile.name : 'none'));
+  // Adversarial fix (2047 review H3): a second tap while a
+  // connect is in flight must not start a competing attempt
+  // (two Psiphon gates racing one core is the concrete case).
+  // The tap is answered honestly instead of silently doubled.
+  if (isInFlightWord(engineState.get(engine))) {
+    showSvcNote(engineLabel(engine) + ' is already ' + String(engineState.get(engine)).toLowerCase() + ' — wait for it to finish or fail.');
+    shellLog('shell toggleConnect engine=' + engine + ' ignored: already in flight');
+    return;
+  }
   // Capture mode (FIX-ROUND4): the canonical setting, read fresh at
   // every connect — Proxy mode is tunMode === false. Passed into
   // every ProcEngine-family start below (controllers resolve the

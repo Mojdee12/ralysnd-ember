@@ -339,6 +339,9 @@ const R5 = {};
         running: true, strategy: 'zap-split', socksPort: 20864, hopOwned: false,
         async start(id) { seq.push('start:' + id); this.running = true; this.strategy = id; },
         async stop() { seq.push('stop'); this.running = false; this.strategy = null; },
+        // Mirrors the real controller's verified stop (2047
+        // adversarial fix H2): the mock's stop always lands.
+        async stopVerified() { await this.stop(); return true; },
       };
       const window = { ember: { speedTest: async () => {
         seq.push('fetch:' + BYEDPI.strategy);

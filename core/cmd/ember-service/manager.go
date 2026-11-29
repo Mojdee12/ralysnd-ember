@@ -317,6 +317,14 @@ func ensureSpawnDirs(spec procSpec) error {
 		if (a == "--data-path" || a == "--log-path") && i+1 < len(spec.Args) && spec.Args[i+1] != "" {
 			dirs = append(dirs, spec.Args[i+1])
 		}
+		// The --flag=value form of the same two flags
+		// (adversarial fix, 2047 review): a spawn shape that
+		// switches to it must not silently lose the guarantee.
+		if strings.HasPrefix(a, "--data-path=") || strings.HasPrefix(a, "--log-path=") {
+			if v := strings.SplitN(a, "=", 2)[1]; v != "" {
+				dirs = append(dirs, v)
+			}
+		}
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o755); err != nil {

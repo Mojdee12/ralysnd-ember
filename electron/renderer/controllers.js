@@ -443,8 +443,16 @@ class PsiphonEngine extends ProcEngine {
   onOutput(line) {
     const n = parsePsiphonNotice(line);
     if (n === null) return;
+    // Adversarial fix (2047 review), corrected: a late notice
+    // after stop/failure must not re-arm the count (boot
+    // adoption reads it) — but the gate window itself runs
+    // BEFORE ProcEngine sets running=true, so the guard is
+    // the engine STATE, not the running flag: notices count
+    // while Starting/Connecting/Connected, never while
+    // Idle/Failed/Stopping.
+    const st = engineState.get(this.engine);
+    if (st === 'Idle' || st === 'Failed' || st === 'Stopping') return;
     this.tunnelCount = n;
-    if (!this.running) return;
     if (n === 0 && isConnectedWord(engineState.get(this.engine))) {
       this.tunnelLost = true;
       engineState.set(this.engine, 'Connecting');
@@ -467,12 +475,19 @@ class PsiphonEngine extends ProcEngine {
     }
     const deadline = Date.now() + PSIPHON_TUNNEL_BUDGET_MS;
     let lastFetchErr = '';
+    // Adversarial fix (2047 review H3): never START a fetch
+    // with <5 s of budget left, and re-check the deadline the
+    // moment a fetch returns — one in-flight fetch (the
+    // bridge's own abort is 60 s) is the only overshoot the
+    // 90 s budget can ever take, and the loop must not sleep
+    // or retry past it.
     while (Date.now() < deadline) {
-      if (this.tunnelCount >= 1) {
+      if (this.tunnelCount >= 1 && deadline - Date.now() > 5000) {
         const r = await window.ember.speedTest({ socksPort: this.cfg.socksPort, url: PSIPHON_PROOF_URL })
           .catch(e => ({ ok: false, error: String(e.message || e) }));
         if (r && r.ok) return r;
         lastFetchErr = (r && r.error) || 'unknown error';
+        if (Date.now() >= deadline) break;
       }
       await sleep(750);
     }
@@ -1039,6 +1054,28 @@ class ByeDpiController {
     engineState.set(this.engine, 'Stopping');
     try { await svc('proc.stop', { name: this.proc }); } catch {}
     this.running = false; this.strategy = null; engineState.set(this.engine, 'Idle');
+  }
+  /* Adversarial fix (2047 review H2): stop() swallows the
+   * service's answer, so a surviving ciadpi would poison the
+   * next strategy in the DPI scan (its SOCKS still answers on
+   * the shared port — a false pass — or proc.start refuses
+   * "already running" — a false fail). stopVerified polls the
+   * service's own proc.state until the process is really gone
+   * and reports whether that was proven. */
+  async stopVerified(timeoutMs = 6000) {
+    await this.stop();
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const st = await this.state();
+        if (!st || !st.running) { this.running = false; return true; }
+      } catch { /* a state error mid-stop is not proof either way */ }
+      await sleep(400);
+    }
+    try {
+      const st = await this.state();
+      return !(st && st.running);
+    } catch { return false; }
   }
   async state() { return svc('proc.state', { name: this.proc }); }
   async toggle(strategyId) { return this.running ? this.stop() : this.start(strategyId); }

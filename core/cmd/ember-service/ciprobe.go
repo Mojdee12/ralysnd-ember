@@ -768,6 +768,34 @@ func runMatrixProbe(args []string) int {
 		sep := string(filepath.Separator)
 		return strings.Join(parts, sep)
 	}
+	// BUILD 2047 (adversarial fix, review B3): service.log
+	// assertions are anchored to a unique marker line the
+	// probe writes through the shell.log verb, never to a raw
+	// byte offset — the log rotates (logfile.go) and an offset
+	// taken before a rotation silently points into the wrong
+	// generation. logSince returns the text after the marker;
+	// found=false means the marker itself is gone (rotated
+	// out or never landed) and any assertion on the window is
+	// impossible — legs must say so, not guess.
+	svcLogPath := filepath.Join(os.Getenv("ProgramData"), "Ralysnd Ember", "service.log")
+	logMarker := func(tag string) string {
+		m := fmt.Sprintf("MATRIX2047 %s %d", tag, time.Now().UnixNano())
+		_, _ = probeCall(c, "shell.log", map[string]interface{}{"line": m})
+		return m
+	}
+	logSince := func(marker string) (string, bool) {
+		raw, err := os.ReadFile(svcLogPath)
+		if err != nil {
+			return "", false
+		}
+		s := string(raw)
+		i := strings.Index(s, marker)
+		if i < 0 {
+			return "", false
+		}
+		return s[i:], true
+	}
+
 	// BUILD 2047 — the fresh-install condition. The owner's PC
 	// had a VIRGIN user-data tree; the pre-2047 legs staged
 	// every engine into os.MkdirTemp dirs that already existed,
@@ -906,11 +934,12 @@ func runMatrixProbe(args []string) int {
 			return
 		}
 		defer os.RemoveAll(dataDir)
-		if err := os.MkdirAll(filepath.Join(dataDir, "psiphon_osl"), 0o755); err != nil {
-			row.Verdict, row.Detail = "FAIL", "mkdir psiphon_osl: "+err.Error()
-			add(row)
-			return
-		}
+		// Adversarial fix (2047 review): the probe no longer
+		// hand-creates psiphon_osl — in the shipped shape the
+		// core creates its own state dirs under the data root
+		// (main's staging creates only the data dir + files),
+		// and pre-creating it here would mask a core that
+		// cannot.
 		cfgPath := filepath.Join(dataDir, "psiphon.config")
 		if err := os.WriteFile(cfgPath, []byte(psiphonConfigJSON(dataDir)), 0o644); err != nil {
 			row.Verdict, row.Detail = "FAIL", "write config: "+err.Error()
@@ -937,11 +966,8 @@ func runMatrixProbe(args []string) int {
 		// network, so a clean-running core that never lands a
 		// tunnel on this runner is BLOCKED with the last seen
 		// count verbatim — never SPAWN-ONLY, never PROVEN.
-		svcLogPath := filepath.Join(os.Getenv("ProgramData"), "Ralysnd Ember", "service.log")
-		var logOffset int64
-		if info, serr := os.Stat(svcLogPath); serr == nil {
-			logOffset = info.Size()
-		}
+		marker := logMarker("psiphon")
+		markerSeen := false
 		maxTunnels := -1
 		fetchCode := 0
 		var fetchErr error
@@ -953,9 +979,8 @@ func runMatrixProbe(args []string) int {
 				add(row)
 				return
 			}
-			if raw, rerr := os.ReadFile(svcLogPath); rerr == nil && int64(len(raw)) > logOffset {
-				chunk := string(raw[logOffset:])
-				logOffset = int64(len(raw))
+			if chunk, found := logSince(marker); found {
+				markerSeen = true
 				for _, m := range strings.Split(chunk, `"establishedTunnelsCount":`) {
 					n := 0
 					if _, serr := fmt.Sscanf(m, "%d", &n); serr == nil && n > maxTunnels {
@@ -968,6 +993,12 @@ func runMatrixProbe(args []string) int {
 				break
 			}
 			time.Sleep(2 * time.Second)
+		}
+		if !markerSeen {
+			row.Verdict = "BLOCKED"
+			row.Detail = "the probe's service.log marker never became readable (rotation or logging failure) — the tunnel evidence window is unreadable, so this leg asserts nothing"
+			add(row)
+			return
 		}
 		switch {
 		case maxTunnels >= 1 && fetchErr == nil && fetchCode == 204:
@@ -1100,8 +1131,26 @@ func runMatrixProbe(args []string) int {
 					}
 				}
 			}
-			row.Verdict = "SPAWN-ONLY"
-			row.Detail = fmt.Sprintf("dashboard live on 127.0.0.1:10820 (HTTP %d); sign-in link call HTTP %d (login path %s); /api/status with token HTTP %d;%s session completion needs the owner's FxA sign-in + Mozilla's external endpoints", httpCode, linkCode, map[bool]string{true: "issued", false: "NOT issued"}[linkCode > 0], statusCode, statusNote)
+			// Adversarial fix (2047 review B1): the verdict
+			// must be able to FAIL on the owner's exact 2046
+			// failure — dashboard up, sign-in dead. A missing
+			// token, an unissued sign-in link, or an
+			// unanswered status call is a FAIL, not a
+			// SPAWN-ONLY with the bad news buried in prose.
+			switch {
+			case token == "":
+				row.Verdict = "FAIL"
+				row.Detail = fmt.Sprintf("dashboard live on 127.0.0.1:10820 (HTTP %d) but the core wrote no local-api.token into its data dir — the app could not authenticate to the dashboard either", httpCode)
+			case linkCode <= 0:
+				row.Verdict = "FAIL"
+				row.Detail = fmt.Sprintf("dashboard live (HTTP %d) but the sign-in link was NOT issued (call result %d) — the owner's 2046 failure signature: page opens, sign-in dead", httpCode, linkCode)
+			case statusCode == 0:
+				row.Verdict = "FAIL"
+				row.Detail = fmt.Sprintf("dashboard live (HTTP %d), sign-in link issued, but /api/status with the token never answered — the app would show a silent dead end", httpCode)
+			default:
+				row.Verdict = "SPAWN-ONLY"
+				row.Detail = fmt.Sprintf("dashboard live on 127.0.0.1:10820 (HTTP %d); sign-in link issued; /api/status with token HTTP %d;%s session completion needs the owner's FxA sign-in + Mozilla's external endpoints", httpCode, statusCode, statusNote)
+			}
 		} else {
 			row.Verdict = "FAIL"
 			row.Detail = "dashboard port 127.0.0.1:10820 never answered with an HTTP response within 15 s"
@@ -1334,13 +1383,21 @@ func runMatrixProbe(args []string) int {
 			add(row)
 			return
 		}
-		// BUILD 2047: the data path is a fresh-install path
-		// that does NOT exist at lantern.start (the owner's
-		// daemon got a never-created user-data\lantern). The
-		// service must create --data-path/--log-path, and its
-		// client must now WAIT for the pipe (the 25 s poll
-		// below rides the service's own readiness wait).
-		dataDir := freshPath("user-data", "lantern")
+		// BUILD 2047 + adversarial fix (review B2): the leg
+		// uses the SHIPPED data path — %ProgramData%\Lantern,
+		// upstream's default, the exact dir the shell's
+		// prepareLanternData bridge hands the service. The
+		// pre-fix leg used a Temp user-data path, so the
+		// shipped shape (dirsecurity's secured-directory
+		// protocol on a ProgramData dir, paid by the daemon
+		// at first start inside the service's readiness wait)
+		// was exercised nowhere. Any stale dir from an
+		// earlier run is removed first: the fresh-install
+		// condition (dir does NOT exist at lantern.start)
+		// is preserved, and the leg cleans up after itself.
+		dataDir := filepath.Join(os.Getenv("ProgramData"), "Lantern")
+		_ = os.RemoveAll(dataDir)
+		defer os.RemoveAll(dataDir)
 		_, err := probeCall(c, "lantern.start", map[string]interface{}{
 			"exe": exe, "args": []string{"run", "--data-path", dataDir, "--log-path", filepath.Join(dataDir, "logs")},
 			"env": map[string]string{}, "workDir": filepath.Dir(exe),
@@ -1458,12 +1515,8 @@ func runMatrixProbe(args []string) int {
 	// talks to the external Cloudflare API: a refusal there
 	// is BLOCKED with the verbatim error.
 	func() {
-		row := matrixRow{Engine: "warp", Exe: "(service driver)", Proof: "warp.register + warp.profile through the pipe + 'warp.register OK' asserted in service.log"}
-		svcLogPath := filepath.Join(os.Getenv("ProgramData"), "Ralysnd Ember", "service.log")
-		var logOffset int64
-		if info, serr := os.Stat(svcLogPath); serr == nil {
-			logOffset = info.Size()
-		}
+		row := matrixRow{Engine: "warp", Exe: "(service driver)", Proof: "warp.register + warp.profile through the pipe + 'warp.register OK' asserted in service.log after a probe marker + wg.start with the registered profile reaching SCM running (adversarial fix H5)"}
+		marker := logMarker("warp")
 		raw, err := probeCall(c, "warp.register", map[string]interface{}{"force": false})
 		if err != nil {
 			row.Verdict = "BLOCKED"
@@ -1476,6 +1529,7 @@ func runMatrixProbe(args []string) int {
 			PeerPublicKey string `json:"peerPublicKey"`
 			Endpoint      string `json:"endpoint"`
 			AddressV4     string `json:"addressV4"`
+			AddressV6     string `json:"addressV6"`
 		}
 		if jerr := json.Unmarshal(raw, &prof); jerr != nil || prof.PeerPublicKey == "" || prof.Endpoint == "" {
 			row.Verdict = "FAIL"
@@ -1483,18 +1537,58 @@ func runMatrixProbe(args []string) int {
 			add(row)
 			return
 		}
-		logged := false
-		if rawLog, rerr := os.ReadFile(svcLogPath); rerr == nil && int64(len(rawLog)) > logOffset {
-			logged = strings.Contains(string(rawLog[logOffset:]), "warp.register OK")
+		chunk, markerFound := logSince(marker)
+		if !markerFound {
+			row.Verdict = "BLOCKED"
+			row.Detail = "the probe's service.log marker never became readable (rotation or logging failure) — the observability assertion cannot be made for this window"
+			add(row)
+			return
 		}
-		if !logged {
+		if !strings.Contains(chunk, "warp.register OK") {
 			row.Verdict = "FAIL"
-			row.Detail = "warp.register succeeded but service.log carries no 'warp.register OK' line — the 2047 observability fix is not in the running service"
+			row.Detail = "warp.register succeeded but service.log carries no 'warp.register OK' line after the probe marker — the 2047 observability fix is not in the running service"
+			add(row)
+			return
+		}
+		// H5: registration alone is not the WARP proof — run
+		// the registered profile through the wg driver, the
+		// shell's exact next step (warpConfigFromProfile's
+		// shape), and require the tunnel service to reach
+		// SCM running.
+		addr := prof.AddressV4 + "/32"
+		if prof.AddressV6 != "" {
+			addr += ", " + prof.AddressV6 + "/128"
+		}
+		conf := "[Interface]\nPrivateKey = " + prof.PrivateKey + "\nAddress = " + addr + "\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = " + prof.PeerPublicKey + "\nEndpoint = " + prof.Endpoint + "\nAllowedIPs = 0.0.0.0/0, ::/0\n"
+		if _, err := probeCall(c, "wg.start", map[string]interface{}{"name": "warp", "confText": conf}); err != nil {
+			row.Verdict = "FAIL"
+			row.Detail = "wg.start with the registered WARP profile refused: " + err.Error()
+			add(row)
+			return
+		}
+		defer func() { _, _ = probeCall(c, "wg.stop", map[string]interface{}{"name": "warp"}) }()
+		state := ""
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			stRaw, _ := probeCall(c, "wg.state", map[string]interface{}{"name": "warp"})
+			var ws struct {
+				State string `json:"state"`
+			}
+			_ = json.Unmarshal(stRaw, &ws)
+			state = ws.State
+			if state == "running" {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if state != "running" {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("wg.start accepted the WARP profile but the tunnel service never reached running (last state %q)", state)
 			add(row)
 			return
 		}
 		row.Verdict = "PROVEN"
-		row.Detail = fmt.Sprintf("identity registered/reused (endpoint %s, v4 %s), profile complete, and the attempt is visible in service.log; the tunnel itself runs on the wg driver proven by the amneziawg leg", prof.Endpoint, prof.AddressV4)
+		row.Detail = fmt.Sprintf("identity registered/reused (endpoint %s, v4 %s), attempt visible in service.log, and the registered profile's tunnel service reached SCM running via wg.start", prof.Endpoint, prof.AddressV4)
 		add(row)
 	}()
 

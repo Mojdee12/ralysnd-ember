@@ -87,7 +87,14 @@ func newLanternManager(mgr *manager) *lanternManager {
 		authenticate: authenticateRadiancePipe,
 		dial:         dialRadiancePipe,
 	}
-	l.waitPipe = func() error { return l.waitForPipe(45 * time.Second) }
+	// Adversarial fix (2047 review H1): the wait budget is
+	// 15 s, not 45 — httpClient's caller budget is bounded by
+	// the shell's 90 s svc timeout, and /vpn/connect already
+	// carries a 70 s service-side timeout; 15 + 70 stays
+	// inside it. A daemon still initialising past 15 s fails
+	// THIS call honestly; the next call re-enters the wait
+	// (the client is only cached after a successful auth).
+	l.waitPipe = func() error { return l.waitForPipe(15 * time.Second) }
 	return l
 }
 
@@ -161,21 +168,33 @@ func (l *lanternManager) state() procState { return l.mgr.state(lanternProcName)
 // httpClient returns the shared pipe client, building it
 // after authenticating the pipe server for this daemon run.
 func (l *lanternManager) httpClient() (*http.Client, error) {
+	// Adversarial fix (2047 review H1): the readiness wait
+	// must NOT hold l.mu — lantern.stop/state take the same
+	// mutex, and a multi-second wait under it starved a stop
+	// past the shell's call timeout. Snapshot under the lock,
+	// wait unlocked, then re-check under the lock (another
+	// goroutine may have built the client meanwhile).
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	st := l.mgr.state(lanternProcName)
 	if !st.Running {
+		l.mu.Unlock()
 		return nil, fmt.Errorf("the Lantern daemon is not running")
 	}
 	if l.client != nil && l.authedPID == st.PID {
-		return l.client, nil
+		client := l.client
+		l.mu.Unlock()
+		return client, nil
 	}
+	exePath := l.exePath
+	waitPipe := l.waitPipe
+	l.mu.Unlock()
+
 	// Readiness before authentication (BUILD 2047): the
 	// authenticate step opens the pipe, so it must not be the
 	// first thing to discover the pipe does not exist yet.
-	if l.waitPipe != nil {
+	if waitPipe != nil {
 		waitStart := time.Now()
-		if err := l.waitPipe(); err != nil {
+		if err := waitPipe(); err != nil {
 			log.Printf("ember-service: lantern pipe readiness FAILED after %s: %v", time.Since(waitStart).Round(time.Millisecond), err)
 			return nil, err
 		}
@@ -183,7 +202,17 @@ func (l *lanternManager) httpClient() (*http.Client, error) {
 			log.Printf("ember-service: lantern pipe ready after %s", waited.Round(time.Millisecond))
 		}
 	}
-	if err := l.authenticate(st.PID, l.exePath); err != nil {
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st = l.mgr.state(lanternProcName)
+	if !st.Running {
+		return nil, fmt.Errorf("the Lantern daemon is not running")
+	}
+	if l.client != nil && l.authedPID == st.PID {
+		return l.client, nil
+	}
+	if err := l.authenticate(st.PID, exePath); err != nil {
 		return nil, err
 	}
 	dial := l.dial

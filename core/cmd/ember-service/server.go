@@ -246,7 +246,17 @@ func (s *server) dispatchChecked(req request) response {
 			Line string `json:"line"`
 		}
 		if err = paramsInto(req.Params, &p); err == nil {
-			line := strings.TrimSpace(p.Line)
+			// One physical line, always (adversarial fix,
+			// 2047 review): the line carries shell-side text
+			// that can include an imported profile's name —
+			// embedded CR/LF would forge additional log
+			// lines, including fake "… OK" evidence lines.
+			line := strings.Map(func(r rune) rune {
+				if r == '\r' || r == '\n' {
+					return ' '
+				}
+				return r
+			}, strings.TrimSpace(p.Line))
 			if len(line) > 500 {
 				line = line[:500]
 			}
@@ -327,7 +337,7 @@ func (s *server) dispatchChecked(req request) response {
 	// "attempted and silently did nothing". Polling methods
 	// (state/profile reads by other engines) stay quiet.
 	switch req.Method {
-	case "warp.register", "wg.start", "wg.stop", "ovpn.start", "ovpn.stop":
+	case "warp.register", "warp.profile", "wg.start", "wg.stop", "ovpn.start", "ovpn.stop":
 		log.Printf("ember-service: %s OK", req.Method)
 	}
 	return response{V: protocolVersion, ID: req.ID, OK: true, Result: result}
