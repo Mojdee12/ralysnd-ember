@@ -70,10 +70,20 @@ function stripComments(src) {
       continue;
     }
     if (c === '/' && src[i + 1] === '*') {
-      const end = src.indexOf('*/', i + 2);
-      if (end < 0) throw new Error('unterminated block comment');
+      // Dart block comments NEST (re-review N-2): a depth
+      // counter, not a search for the first */ — otherwise a
+      // decoy declaration inside a nested comment survives
+      // stripping as live code and wins the first match.
+      let depth = 1;
+      let k = i + 2;
+      while (k < src.length && depth > 0) {
+        if (src.startsWith('/*', k)) { depth++; k += 2; }
+        else if (src.startsWith('*/', k)) { depth--; k += 2; }
+        else k++;
+      }
+      if (depth > 0) throw new Error('unterminated block comment');
       out += ' ';
-      i = end + 2;
+      i = k;
       continue;
     }
     // String literal start (optionally raw)?

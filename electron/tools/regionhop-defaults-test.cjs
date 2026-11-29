@@ -150,6 +150,20 @@ ok(run('extract-regionhop-defaults.mjs', [midPath, midOut]) === 0 &&
    JSON.parse(fs.readFileSync(midOut, 'utf8')).bridgeCredentials === d.bridgeCredentials,
   'block comment between concatenated literals joins cleanly');
 
+// (f) A decoy inside a NESTED block comment (re-review N-2):
+// Dart block comments nest, so the decoy is still comment
+// and the real declarations must win.
+const nestedDart = dartFixture.replace('class RegionHopDefaults {',
+  "/* outer /* inner */ static const String panelUrl = 'https://decoy.example.org/fake/'; */\n" +
+  'class RegionHopDefaults {');
+const nestedPath = path.join(tmp, 'nested.dart');
+fs.writeFileSync(nestedPath, nestedDart);
+const nestedOut = path.join(tmp, 'nested.json');
+ok(run('extract-regionhop-defaults.mjs', [nestedPath, nestedOut]) === 0,
+  'extractor exits 0 on the nested-comment fixture');
+ok(JSON.parse(fs.readFileSync(nestedOut, 'utf8')).panelUrl === d.panelUrl,
+  'decoy inside a nested block comment is ignored; the real value wins');
+
 // The gate: complete passes; the shipped-2044 3-field shape
 // fails; placeholders fail.
 ok(run('check-regionhop-defaults.mjs', [jsonPath]) === 0,

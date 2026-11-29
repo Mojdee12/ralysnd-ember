@@ -72,6 +72,12 @@ type ovpnSession struct {
 	// handed to the daemon through, deleted at session end.
 	mgmtPw string
 	pwFile string
+	// doneOnce makes closeOnce actually once-safe
+	// (adversarial re-review N-1): stop() runs on an RPC
+	// goroutine while attach tears down on its own — the old
+	// check-then-close let both close the channel and panic
+	// the whole service.
+	doneOnce sync.Once
 }
 
 type ovpnManager struct {
@@ -352,14 +358,16 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 		}
 	}
 	if err != nil {
-		// The daemon never opened its channel: the session is
-		// failed AND the daemon is stopped — leaving it running
-		// would orphan a live openvpn.exe the user's retry
-		// then collides with ("already running").
-		o.setState(s, "failed", "the management channel never opened")
+		// The daemon never opened its channel: the daemon is
+		// stopped FIRST and the failure published LAST
+		// (re-review N-4) — a retry that reads "failed" must
+		// never collide with a still-stopping daemon
+		// ("already running"). Leaving it running at all
+		// would orphan a live openvpn.exe.
+		_, _ = o.mgr.stop(s.procName)
 		closeOnce(s)
 		s.cleanupPwFile()
-		_, _ = o.mgr.stop(s.procName)
+		o.setState(s, "failed", "the management channel never opened")
 		return
 	}
 	s.conn = conn
@@ -368,16 +376,18 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 	if ok, failMsg := o.mgmtHandshake(s, sc); !ok {
 		// Adversarial fix round (B-2): a failed handshake
 		// tears the WHOLE session down — connection closed,
-		// done closed, password file deleted, daemon stopped.
+		// daemon stopped, done closed, password file deleted.
 		// The first version returned with the daemon alive and
 		// the session half-open, and a scanner killed by the
 		// greeting deadline could never scan again, leaving
-		// the session stamped "connecting" forever.
-		o.setState(s, "failed", failMsg)
+		// the session stamped "connecting" forever. The
+		// failure state is published LAST (re-review N-4), so
+		// a retry never meets a still-stopping daemon.
 		_ = conn.Close()
+		_, _ = o.mgr.stop(s.procName)
 		closeOnce(s)
 		s.cleanupPwFile()
-		_, _ = o.mgr.stop(s.procName)
+		o.setState(s, "failed", failMsg)
 		return
 	}
 	_ = s.send("state on")
@@ -634,9 +644,10 @@ func (o *ovpnManager) stop(name string) (ovpnState, error) {
 }
 
 func closeOnce(s *ovpnSession) {
-	select {
-	case <-s.done:
-	default:
-		close(s.done)
-	}
+	// sync.Once, not check-then-close (re-review N-1): the
+	// check-then-close shape raced whenever stop() and an
+	// attach teardown landed together — two goroutines both
+	// saw the channel open and both closed it, panicking the
+	// service. The pattern follows ur_pump_windows.go.
+	s.doneOnce.Do(func() { close(s.done) })
 }

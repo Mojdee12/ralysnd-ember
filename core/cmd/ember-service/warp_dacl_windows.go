@@ -63,20 +63,3 @@ func applyProtectedDACL(path string) error {
 	return nil
 }
 
-// warpStoreProtected reports whether the file's DACL is
-// already protected (inheritance cut), so the heal at
-// manager construction only rewrites ACLs that are not
-// already in the target state — it must not mutate the
-// owner's file on every service start (adversarial fix
-// round, L-7).
-func warpStoreProtected(path string) bool {
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		return false
-	}
-	ctrl, _, err := sd.Control()
-	if err != nil {
-		return false
-	}
-	return ctrl&windows.SE_DACL_PROTECTED != 0
-}

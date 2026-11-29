@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -225,6 +226,36 @@ func TestOvpnSilentDaemonFailsAndTearsDown(t *testing.T) {
 	}
 }
 
+// ---- N-1: closeOnce is once-safe under concurrency ----
+
+func TestCloseOnceConcurrent(t *testing.T) {
+	// Barrier-started goroutines pile onto closeOnce in the
+	// same instant — the interleave that panicked the old
+	// check-then-close shape (re-review N-1 demonstrated it
+	// against the shipped code). With sync.Once this can
+	// never panic and the channel always ends closed.
+	for iter := 0; iter < 300; iter++ {
+		s := &ovpnSession{done: make(chan struct{})}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for g := 0; g < 16; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				closeOnce(s)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		select {
+		case <-s.done:
+		default:
+			t.Fatal("done channel not closed")
+		}
+	}
+}
+
 // ---- L-1: tun.stop stops DOWN / ERROR bridges too ----
 
 func TestTunStopStopsDownAndFailedBridges(t *testing.T) {
@@ -361,8 +392,13 @@ func TestPinWarpStoreDACL(t *testing.T) {
 		!strings.Contains(warp, "os.Rename(tmp, w.store)") {
 		t.Fatal("warp.go must stage + tighten + rename the identity store (L-7 fix round)")
 	}
-	if !strings.Contains(warp, "warpStoreProtected(w.store)") {
-		t.Fatal("the construction heal must be gated on warpStoreProtected (no rewrite of an already-tight file)")
+	// Re-review N-5/N-6: register is mutex-serialized with a
+	// unique staging name, construction sweeps stale staging
+	// files, and the heal applies unconditionally.
+	if !strings.Contains(warp, "w.mu.Lock()") ||
+		!strings.Contains(warp, `".tmp-"`) ||
+		!strings.Contains(warp, `filepath.Glob(w.store + ".tmp*")`) {
+		t.Fatal("warp register must be serialized, uniquely staged, and swept at construction (N-5)")
 	}
 	dacl := readSrc(t, "warp_dacl_windows.go")
 	if !strings.Contains(dacl, "PROTECTED_DACL_SECURITY_INFORMATION") ||

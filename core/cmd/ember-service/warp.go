@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/curve25519"
@@ -43,6 +45,10 @@ type warpProfile struct {
 type warpManager struct {
 	http  *http.Client
 	store string // identity file path
+	// mu serializes register() (re-review N-5): two
+	// concurrent registrations must never interleave their
+	// staged writes.
+	mu sync.Mutex
 }
 
 func newWarpManager() *warpManager {
@@ -54,12 +60,21 @@ func newWarpManager() *warpManager {
 		http:  &http.Client{Timeout: 30 * time.Second},
 		store: filepath.Join(dir, "Ralysnd Ember", "warp.json"),
 	}
+	// Re-review N-5: sweep staged-write leftovers — a crash
+	// between the tighten and the rename would otherwise
+	// leave a copy of the private key on disk forever.
+	if stale, _ := filepath.Glob(w.store + ".tmp*"); len(stale) > 0 {
+		for _, s := range stale {
+			_ = os.Remove(s)
+		}
+	}
 	// L-7 heal (2045): an identity written by an older build
-	// sits on inherited ACLs; tighten it at service start —
-	// but ONLY when its DACL is not already protected, so
-	// construction never rewrites an already-tight file
-	// (adversarial fix round).
-	if _, err := os.Stat(w.store); err == nil && !warpStoreProtected(w.store) {
+	// sits on inherited ACLs; tighten it at service start.
+	// Re-review N-6: the heal re-applies unconditionally
+	// (the operation is idempotent and the file is ours) —
+	// a protected-bit-only check would skip a file whose
+	// DACL is protected but wrong.
+	if _, err := os.Stat(w.store); err == nil {
 		if err := secureWarpStoreFile(w.store); err != nil {
 			log.Printf("ember-service: warp store ACL tightening FAILED: %v", err)
 		}
@@ -85,6 +100,8 @@ func (w *warpManager) stored() (*warpProfile, error) {
 // register returns the stored profile, or registers a fresh
 // device when none exists (or force is set).
 func (w *warpManager) register(force bool) (*warpProfile, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if !force {
 		if p, err := w.stored(); err == nil {
 			return p, nil
@@ -186,7 +203,14 @@ func (w *warpManager) register(force bool) (*warpProfile, error) {
 	// inherited ACLs, and a tightening failure fails the
 	// registration instead of logging past an unprotected
 	// key (the rename carries the temp file's DACL).
-	tmp := w.store + ".tmp"
+	// Unique staging name per registration (re-review N-5):
+	// a fixed name let concurrent or crashed registrations
+	// collide over one temp file.
+	uniq := make([]byte, 6)
+	if _, err := rand.Read(uniq); err != nil {
+		return nil, err
+	}
+	tmp := w.store + ".tmp-" + hex.EncodeToString(uniq)
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return nil, err
 	}

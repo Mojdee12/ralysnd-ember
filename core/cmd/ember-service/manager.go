@@ -401,19 +401,24 @@ func (m *manager) closeStdin(name string) error {
 // before a slow stop use it to avoid killing a replacement
 // process started under the same name in the meantime.
 // stopped=false means the record was absent or superseded —
-// nothing was stopped and that is not an error.
+// nothing was stopped and that is not an error. The pid
+// check and the record extraction happen under ONE lock
+// acquisition (re-review N-3), and the stop sequence then
+// acts on the extracted record — a replacement start
+// installs a NEW record, so it can never be the one stopped.
 func (m *manager) stopPID(name string, pid int) (procState, bool, error) {
 	m.mu.Lock()
 	rec, ok := m.procs[name]
+	match := ok && rec.state.PID == pid
 	m.mu.Unlock()
 	if !ok {
 		return procState{Name: name, ExitCode: -1}, false, nil
 	}
-	if rec.state.PID != pid {
+	if !match {
 		log.Printf("ember-service: proc.stopPID name=%s: pid %d is not the recorded pid %d — not stopping a superseded process", name, pid, rec.state.PID)
 		return rec.state, false, nil
 	}
-	st, err := m.stop(name)
+	st, err := m.stopRec(name, rec)
 	return st, true, err
 }
 
@@ -426,6 +431,12 @@ func (m *manager) stop(name string) (procState, error) {
 		log.Printf("ember-service: proc.stop name=%s: no such process", name)
 		return procState{Name: name, ExitCode: -1}, fmt.Errorf("%s is not running", name)
 	}
+	return m.stopRec(name, rec)
+}
+
+// stopRec runs the stop sequence against one extracted
+// record (grace on stdin close, then kill).
+func (m *manager) stopRec(name string, rec *procRecord) (procState, error) {
 	if !rec.state.Running {
 		log.Printf("ember-service: proc.stop name=%s: already exited (code %d)", name, rec.state.ExitCode)
 		return rec.state, nil

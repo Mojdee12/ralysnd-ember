@@ -160,6 +160,18 @@ func (t *tunManager) stop() (tunState, error) {
 	// not the captured one, and the reset below only runs
 	// when the generation is still the captured one.
 	pid := t.mgr.state(procName).PID
+	// Re-review N-3: re-verify the generation AFTER reading
+	// the pid and BEFORE stopping — a same-name replacement
+	// installed in the gap would otherwise be read as this
+	// session's pid and stopped with its own identity, one
+	// step before the reset guard below could protect it.
+	t.mu.Lock()
+	superseded := t.gen != gen || t.procName != procName
+	t.mu.Unlock()
+	if superseded {
+		log.Printf("ember-service: tun.stop name=%s: session superseded before the stop — leaving the new session alone", name)
+		return t.state(), nil
+	}
 	if _, stopped, err := t.mgr.stopPID(procName, pid); err != nil {
 		log.Printf("ember-service: tun.stop name=%s FAILED: %v", name, err)
 		return tunState{}, err
