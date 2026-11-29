@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -128,6 +129,39 @@ func (l *lanternManager) waitForPipe(deadline time.Duration) error {
 			return fmt.Errorf("the Lantern pipe did not appear within %s: %v", deadline, lastErr)
 		}
 		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// errLanternPipeBusy marks the transient ERROR_PIPE_BUSY the
+// platform pipe opener returns while the daemon's pipe instance
+// is momentarily occupied — radiance's winio listener recycles
+// a single instance at a time, so a client that connects right
+// after another connection closed (our own readiness probe, or
+// a prior call draining) can land in the recycle window. It is
+// a wait-and-retry condition, never a verdict on the daemon.
+var errLanternPipeBusy = errors.New("all pipe instances are busy")
+
+// retryOnPipeBusy runs open until it succeeds, fails with a
+// non-busy error, or the budget expires — sleeping briefly
+// between busy answers. CI run 46280481485's Lantern leg failed
+// on exactly this: waitForPipe's probe connection closed, the
+// one-shot authenticate CreateFile landed in the recycle
+// window, and every poll of the leg repeated the same race for
+// 25 s (the previous run won it). The budget stays small
+// (callers pass 4 s) so the H1 arithmetic — 15 s pipe wait +
+// auth + the call's own timeout inside the shell's 90 s —
+// still holds.
+func retryOnPipeBusy(open func() error, budget time.Duration) error {
+	until := time.Now().Add(budget)
+	for {
+		err := open()
+		if err == nil || !errors.Is(err, errLanternPipeBusy) {
+			return err
+		}
+		if time.Now().After(until) {
+			return err
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
 }
 

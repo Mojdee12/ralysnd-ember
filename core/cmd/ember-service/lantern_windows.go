@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"time"
 	"unsafe"
 
 	"github.com/Microsoft/go-winio"
@@ -22,8 +24,17 @@ var (
 // process id, require it to be the lanternd this service
 // started, and require that process's image to be the exe we
 // launched. Anything else is refused before a single call is
-// proxied.
+// proxied. The open retries transient pipe-busy answers
+// (retryOnPipeBusy): the daemon's listener recycles its pipe
+// instance after each connection, and a one-shot open landing
+// in that window failed whole calls in CI (run 46280481485).
 func authenticateRadiancePipe(pid int, exePath string) error {
+	return retryOnPipeBusy(func() error {
+		return tryAuthenticateRadiancePipe(pid, exePath)
+	}, 4*time.Second)
+}
+
+func tryAuthenticateRadiancePipe(pid int, exePath string) error {
 	path, err := windows.UTF16PtrFromString(radiancePipePath)
 	if err != nil {
 		return err
@@ -31,6 +42,10 @@ func authenticateRadiancePipe(pid int, exePath string) error {
 	h, err := windows.CreateFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE,
 		0, nil, windows.OPEN_EXISTING, 0, 0)
 	if err != nil {
+		var errno windows.Errno
+		if errors.As(err, &errno) && errno == windows.ERROR_PIPE_BUSY {
+			return fmt.Errorf("open the Lantern pipe: %w", errLanternPipeBusy)
+		}
 		return fmt.Errorf("open the Lantern pipe: %w", err)
 	}
 	defer windows.CloseHandle(h)
