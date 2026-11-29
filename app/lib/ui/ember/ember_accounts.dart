@@ -14,6 +14,7 @@ import '../../core/core_controller.dart';
 import '../../core/models.dart';
 import '../../l10n/app_localizations.dart';
 import '../../xray/sub_fetcher.dart';
+import '../../xray/sub_fetch.dart';
 import '../../xray/xray_controller.dart';
 import '../../xray/xray_models.dart';
 import '../signin_dialog.dart';
@@ -1003,7 +1004,14 @@ class _SubCard extends StatelessWidget {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(subFetchErrorText(e, fallback: l.subUpdateFailed)),
+            content: Text(
+              subFailureText2159(
+                e,
+                resilient: xray.settings.subResilientDownload,
+                fallback: l.subUpdateFailed,
+                host: Uri.tryParse(sub.url)?.host ?? '',
+              ),
+            ),
             duration: const Duration(seconds: 6),
           ),
         );
@@ -1593,9 +1601,14 @@ Future<void> showAddSubscriptionSheet(
                               if (sheetContext.mounted) {
                                 setSheetState(() {
                                   busy = false;
-                                  errorText = subFetchErrorText(
+                                  errorText = subFailureText2159(
                                     e,
+                                    resilient:
+                                        xray.settings.subResilientDownload,
                                     fallback: l.subUpdateFailed,
+                                    host:
+                                        Uri.tryParse(url.text.trim())?.host ??
+                                        '',
                                   );
                                   offeredPin =
                                       e is SubFetchException &&
@@ -1723,9 +1736,14 @@ Future<void> showAddSubscriptionSheet(
                                 // Build 2050 (audit C-2): the
                                 // fetcher's specific words, in the
                                 // sheet — never a generic failure.
-                                errorText = subFetchErrorText(
+                                errorText = subFailureText2159(
                                   e,
+                                  resilient:
+                                      xray.settings.subResilientDownload,
                                   fallback: l.subUpdateFailed,
+                                  host:
+                                      Uri.tryParse(url.text.trim())?.host ??
+                                      '',
                                 );
                                 offeredPin =
                                     e is SubFetchException &&

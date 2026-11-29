@@ -20,6 +20,7 @@ import '../../core/system_ui_flight.dart';
 import '../../core/models.dart';
 import '../../lantern/lantern_controller.dart';
 import '../../l10n/app_localizations.dart';
+import '../../net/conflict_facts.dart';
 import '../../net/network_info.dart';
 import '../../openvpn/openvpn_controller.dart';
 import '../../openvpn/ovpn_link.dart';
@@ -373,6 +374,16 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     // build 2063, but the value never left the Xray path.
     _warp.killSwitchEnabled = () => _xray.settings.killSwitch;
     _masque.killSwitchEnabled = () => _xray.settings.killSwitch;
+    // Build 2159 (B2): the WARP learning opt-ins reach the
+    // Aether slots the same callback way.
+    _warp.warpPerNetworkLearning =
+        () => _xray.settings.warpPerNetworkLearning;
+    _masque.warpPerNetworkLearning =
+        () => _xray.settings.warpPerNetworkLearning;
+    _warp.warpDeepSearchEnabled =
+        () => _xray.settings.warpDeepSearchEnabled;
+    _masque.warpDeepSearchEnabled =
+        () => _xray.settings.warpDeepSearchEnabled;
     // Build 2125 (audit A25-15 / P-22): the Aether TUN
     // starts take the user's tunnel DNS and IPv6 choices
     // from the same Xray settings, like the MTU and the
@@ -913,12 +924,41 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     }
   }
 
+  /// Build 2159 (B13): the conflict warnings for one connect
+  /// attempt — shown ONCE, non-blocking (the connect proceeds
+  /// regardless), with the detector's texts verbatim. Off
+  /// unless XraySettings.conflictWarningsEnabled is on.
+  Future<void> _maybeShowConflictWarnings(BuildContext context) async {
+    if (!_xray.settings.conflictWarningsEnabled) return;
+    final warnings = await gatherConflictWarnings();
+    if (warnings.isEmpty || !context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Possible interference'),
+        content: Text(warnings.map((w) => w.text).join('\n\n')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _toggleXray(BuildContext context) async {
     final l = AppLocalizations.of(context);
     try {
       if (_xray.state.running) {
         await _xray.disconnect();
       } else {
+        // Build 2159 (B13): warn once per connect attempt —
+        // fired WITHOUT awaiting (adversarial review M-1):
+        // the dialog must never sit between the tap and the
+        // tunnel; the connect proceeds immediately and the
+        // warning surfaces alongside it.
+        unawaited(_maybeShowConflictWarnings(context));
         await _xray.connect();
         // Build 2065 (item 4): a connect that stays up and
         // carries traffic becomes this network's winner.
@@ -3719,19 +3759,25 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   /// above the control bar where the samples put it. Connected:
   /// pro3's single quiet text line — the engine names separated
   /// by middle dots, the current engine in orange. Disconnected:
-  /// pro5's compact chip row — the current engine wears the
+  /// two rows of filled chips — the current engine wears the
   /// orange rim and text. Every entry taps the rail's own
   /// _chipTap, so arbitration and cadence are unchanged.
-  /// Build 2150 (engine appearance audit E49-12): the
-  /// disconnected arm was two rows of filled chips (~78 dp)
-  /// where pro5 sets ONE compact row of seven hairline
-  /// chips. It is a single row now: eight chips flexed by
-  /// name length at the connected arm's own type size,
-  /// pro5's squarer radius, and a scale-down fit as the
-  /// backstop so no width or text scale can wrap or clip
-  /// the row. (The two-row form was the owner's accepted
-  /// R2 composition; the audit recorded the deviation and
-  /// this build's order closes it toward the sample.)
+  /// History: the disconnected arm's two-row filled-chip form
+  /// (~78 dp) was the owner's ACCEPTED R2 composition. Build
+  /// 2150 (engine appearance audit E49-12) compressed it to
+  /// ONE row of hairline chips toward the pro5 sample (chips
+  /// flexed by name length, squarer radius, scale-down fit) —
+  /// a recorded deviation from the accepted composition.
+  /// Build 2159 (A-1, owner order): the two-row composition
+  /// is RESTORED, superseding the 2150 E49-12 deviation. The
+  /// chip is the 2149 (R2) chip verbatim — filled surface,
+  /// pill radius, fontSmall — and the order list, now NINE
+  /// engines (URnetwork mode 8 joined in build 2156, after
+  /// the 2149 snapshot), splits 5 / 4 across the two rows.
+  /// Each row keeps a scale-down fit as the backstop so a
+  /// narrow width or a large text scale shrinks the row as
+  /// one piece instead of overflowing or wrapping into a
+  /// third row. The connected arm is untouched.
   Widget _homeEngineSwitcher({required bool anyRunning}) {
     if (anyRunning) {
       return Padding(
@@ -3782,53 +3828,60 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         ),
       );
     }
+    // Build 2159 (A-1): the restored R2 two-row arm. The
+    // nine-engine order list (2149 had eight; URnetwork
+    // joined in 2156) splits 5 / 4 — the split that keeps
+    // the rows closest in total name length. The chip is
+    // the 2149 chip: filled, pill radius, fontSmall, the
+    // selected engine in orange rim and text, every chip
+    // on the same _chipTap.
+    final rows = <List<int>>[
+      _homeEngineOrder.sublist(0, 5),
+      _homeEngineOrder.sublist(5),
+    ];
+    Widget chip(int i) => Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _chipTap(i),
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          decoration: BoxDecoration(
+            color: const Color(0xFF141518),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: i == mode ? Ember.orange : MapUi.line),
+          ),
+          child: Text(
+            _engineNames[i],
+            style: TextStyle(
+              fontSize: Ember.fontSmall,
+              color: i == mode ? Ember.orange : MapUi.dim,
+            ),
+          ),
+        ),
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      // Build 2150 (audit E49-12): one row, as pro5 — the
-      // chips share the width by name length; the fit is
-      // scale-down so a narrow width or a large text scale
-      // shrinks the row as one piece instead of wrapping
-      // it into the two-row tower the audit measured.
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          for (var k = 0; k < _homeEngineOrder.length; k++) ...[
-            if (k > 0) const SizedBox(width: 4),
-            Expanded(
-              flex: _engineNames[_homeEngineOrder[k]].length + 2,
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: () => _chipTap(_homeEngineOrder[k]),
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 2,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF141518),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: _homeEngineOrder[k] == mode
-                            ? Ember.orange
-                            : MapUi.line,
-                      ),
-                    ),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        _engineNames[_homeEngineOrder[k]],
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontSize: Ember.fontMicro,
-                          color: _homeEngineOrder[k] == mode
-                              ? Ember.orange
-                              : MapUi.dim,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+          for (var r = 0; r < rows.length; r++) ...[
+            if (r > 0) const SizedBox(height: 6),
+            // Scale-down backstop (kept from the 2150 arm):
+            // a narrow width or large text scale shrinks the
+            // row as one piece instead of overflowing it.
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var k = 0; k < rows[r].length; k++) ...[
+                    if (k > 0) const SizedBox(width: 6),
+                    chip(rows[r][k]),
+                  ],
+                ],
               ),
             ),
           ],

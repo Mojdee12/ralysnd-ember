@@ -1350,6 +1350,17 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
                   value: settings.edgeAutoUse,
                   onChanged: (v) => _edit((s) => s.edgeAutoUse = v),
                 ),
+                // Build 2159 (B1): the pre-connect edge scan
+                // gate — the probe is a plain TLS handshake.
+                _SwitchRow(
+                  icon: Icons.radar_rounded,
+                  label: 'Scan CDN edges before connecting',
+                  hint: 'Probe the edge list with a TLS handshake '
+                      'at connect, so fresh results feed the core',
+                  value: settings.psiphonEdgeScanEnabled,
+                  onChanged: (v) =>
+                      _edit((s) => s.psiphonEdgeScanEnabled = v),
+                ),
                 const SizedBox(height: 6),
                 MapGlass(
         blur: false,

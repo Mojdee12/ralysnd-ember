@@ -1922,6 +1922,11 @@ extension RoutingPresetLabel on RoutingPreset {
 /// Zapret 20864, Sudoku 20865, OLCRTC 20866 — plus the
 /// DNSCrypt proxy's 20530; all were assignable to an Xray
 /// port before this build and collided the same way.
+/// Build 2159 (O-5): the Mieru management RPC port 28964
+/// (mieruRpcPort, mieru_config.dart) joins the set — the
+/// 2149 pass reserved the other helper ports but missed
+/// this one, so a user Xray port could still collide
+/// with the Mieru RPC listener.
 const _xrayReservedPorts = <int>{
   11808,
   11809,
@@ -1942,6 +1947,7 @@ const _xrayReservedPorts = <int>{
   20865,
   20866,
   20870,
+  28964,
 };
 
 bool _isReservedXrayPort(int port) =>
@@ -2890,6 +2896,88 @@ class XraySettings {
   /// instead of the direct path.
   bool fetchViaTunnel = false;
 
+  // ---- Build 2159 feature gates — EVERY field below is
+  // DEFAULT OFF / empty / the module's own neutral default,
+  // per the standing law: a store that never sets them
+  // behaves byte-identically to build 2158. The feature
+  // modules themselves live in sub_fetch.dart (B3),
+  // sub_preresolve.dart (B14), ruleset_import.dart (B4),
+  // dynamic_selection.dart (B5), balancer_pool.dart (B7),
+  // rule_builder_model.dart (B6), service_exceptions.dart
+  // (B12) and their sibling modules; these fields are only
+  // the persisted gates + payloads the wiring reads.
+
+  /// B3: subscription refreshes try the resilient transport
+  /// chain (direct, then via the running tunnel) and surface
+  /// plain-language failure reasons.
+  bool subResilientDownload = false;
+
+  /// B14: subscription profiles' hostnames are resolved to
+  /// IPs at import/refresh time (hostname preserved as
+  /// SNI/host/authority per the builder's conventions).
+  bool subPreresolve = false;
+
+  /// B4: the paste importer recognises remote/inline routing
+  /// rule-sets and imports them into the custom rule lists.
+  bool rulesetImportEnabled = false;
+
+  /// Warp per-network learning gate (module: warp learning).
+  bool warpPerNetworkLearning = false;
+
+  /// Warp deep-search gate (module: warp learning).
+  bool warpDeepSearchEnabled = false;
+
+  /// B5: preselection on a network picks dynamically from
+  /// recent per-network delay outcomes instead of only the
+  /// remembered last winner.
+  bool dynamicProtocolSelection = false;
+
+  /// B7: balancer groups run through the self-healing pool
+  /// state machine (quarantine + reserve promotion) instead
+  /// of the plain build-2147 balancer fragment.
+  bool balancerPoolEnabled = false;
+
+  /// B7: failures inside the window that quarantine a member.
+  int balancerPoolFailureThreshold = 3;
+
+  /// B7: the sliding failure window, seconds.
+  int balancerPoolFailureWindowSec = 60;
+
+  /// B7: how long a quarantined member stays out, seconds.
+  int balancerPoolQuarantineSec = 120;
+
+  /// B7: balancer group (subscription) id → reserve profile
+  /// ids held back to replace a quarantined member.
+  Map<String, List<String>> balancerPoolReserveIds = {};
+
+  /// B8: the Effective JSON surface is offered.
+  bool effectiveJsonEnabled = false;
+
+  /// B6: visual builder rules ([builderRulesJson]) are
+  /// compiled into the routing rules.
+  bool visualRulesEnabled = false;
+
+  /// B6: the persisted BuilderRuleSet document (JSON text;
+  /// '' = none). A corrupt string compiles to no rules.
+  String builderRulesJson = '';
+
+  /// B12: per-service routing exceptions
+  /// ([serviceExceptionsJson]) are compiled into the
+  /// routing rules.
+  bool serviceExceptionsEnabled = false;
+
+  /// B12: the persisted ServiceExceptionPick list (JSON
+  /// text; '' = none). A corrupt string compiles to no
+  /// rules.
+  String serviceExceptionsJson = '';
+
+  /// Conflict/interference warnings surface is offered.
+  bool conflictWarningsEnabled = false;
+
+  /// The TUN interface is reused on reconnect where the
+  /// platform allows it.
+  bool tunReuseOnReconnect = false;
+
   /// Feature #2: PMTU black-hole walk before tunnel start;
   /// the winning size feeds the session's tunnel MTU and is
   /// kept in [autoMtuFound] (0 = nothing discovered yet).
@@ -3130,6 +3218,25 @@ class XraySettings {
     'subHealthIntervalHours': subHealthIntervalHours,
     'lastSubHealthAtMs': lastSubHealthAtMs,
     'fetchViaTunnel': fetchViaTunnel,
+    // Build 2159 gates + payloads (see the field block).
+    'subResilientDownload': subResilientDownload,
+    'subPreresolve': subPreresolve,
+    'rulesetImportEnabled': rulesetImportEnabled,
+    'warpPerNetworkLearning': warpPerNetworkLearning,
+    'warpDeepSearchEnabled': warpDeepSearchEnabled,
+    'dynamicProtocolSelection': dynamicProtocolSelection,
+    'balancerPoolEnabled': balancerPoolEnabled,
+    'balancerPoolFailureThreshold': balancerPoolFailureThreshold,
+    'balancerPoolFailureWindowSec': balancerPoolFailureWindowSec,
+    'balancerPoolQuarantineSec': balancerPoolQuarantineSec,
+    'balancerPoolReserveIds': balancerPoolReserveIds,
+    'effectiveJsonEnabled': effectiveJsonEnabled,
+    'visualRulesEnabled': visualRulesEnabled,
+    'builderRulesJson': builderRulesJson,
+    'serviceExceptionsEnabled': serviceExceptionsEnabled,
+    'serviceExceptionsJson': serviceExceptionsJson,
+    'conflictWarningsEnabled': conflictWarningsEnabled,
+    'tunReuseOnReconnect': tunReuseOnReconnect,
     'autoMtu': autoMtu,
     'autoMtuFound': autoMtuFound,
     'dpiLabRacing': dpiLabRacing,
@@ -3545,6 +3652,67 @@ class XraySettings {
     // Build 2147 (Iran features): field-defensive reads; an
     // absent key keeps the DEFAULT OFF in-memory value.
     s.fetchViaTunnel = _storedBool(j, 'fetchViaTunnel', s.fetchViaTunnel);
+    // Build 2159: plain stored reads, ALL DEFAULT OFF — a
+    // pre-2159 store carries none of these keys and keeps
+    // 2158 behaviour exactly.
+    s.subResilientDownload = _storedBool(j, 'subResilientDownload', false);
+    s.subPreresolve = _storedBool(j, 'subPreresolve', false);
+    s.rulesetImportEnabled = _storedBool(j, 'rulesetImportEnabled', false);
+    s.warpPerNetworkLearning = _storedBool(
+      j,
+      'warpPerNetworkLearning',
+      false,
+    );
+    s.warpDeepSearchEnabled = _storedBool(j, 'warpDeepSearchEnabled', false);
+    s.dynamicProtocolSelection = _storedBool(
+      j,
+      'dynamicProtocolSelection',
+      false,
+    );
+    s.balancerPoolEnabled = _storedBool(j, 'balancerPoolEnabled', false);
+    s.balancerPoolFailureThreshold = _storedInt(
+      j,
+      'balancerPoolFailureThreshold',
+      s.balancerPoolFailureThreshold,
+    );
+    s.balancerPoolFailureWindowSec = _storedInt(
+      j,
+      'balancerPoolFailureWindowSec',
+      s.balancerPoolFailureWindowSec,
+    );
+    s.balancerPoolQuarantineSec = _storedInt(
+      j,
+      'balancerPoolQuarantineSec',
+      s.balancerPoolQuarantineSec,
+    );
+    final rawReserve2159 = j['balancerPoolReserveIds'];
+    if (rawReserve2159 is Map) {
+      s.balancerPoolReserveIds = {
+        for (final e in rawReserve2159.entries)
+          e.key.toString(): e.value is List
+              ? [for (final v in e.value as List) v.toString()]
+              : <String>[],
+      };
+    }
+    s.effectiveJsonEnabled = _storedBool(j, 'effectiveJsonEnabled', false);
+    s.visualRulesEnabled = _storedBool(j, 'visualRulesEnabled', false);
+    s.builderRulesJson = _storedStr(j, 'builderRulesJson', s.builderRulesJson);
+    s.serviceExceptionsEnabled = _storedBool(
+      j,
+      'serviceExceptionsEnabled',
+      false,
+    );
+    s.serviceExceptionsJson = _storedStr(
+      j,
+      'serviceExceptionsJson',
+      s.serviceExceptionsJson,
+    );
+    s.conflictWarningsEnabled = _storedBool(
+      j,
+      'conflictWarningsEnabled',
+      false,
+    );
+    s.tunReuseOnReconnect = _storedBool(j, 'tunReuseOnReconnect', false);
     s.autoMtu = _storedBool(j, 'autoMtu', s.autoMtu);
     s.autoMtuFound = _storedInt(j, 'autoMtuFound', s.autoMtuFound);
     s.dpiLabRacing = _storedBool(j, 'dpiLabRacing', s.dpiLabRacing);

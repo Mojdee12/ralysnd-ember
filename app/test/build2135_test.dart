@@ -101,7 +101,7 @@ void main() {
     test('pubspec is build 2135', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2158'),
+        contains('version: 2.2.0+2159'),
       );
     });
   });
@@ -148,12 +148,14 @@ void main() {
     });
 
     test('a non-TLS TCP profile is offered the byte-level set', () {
+      // Build 2159 (F-7): the offer list is now gated by the
+      // SNI anchor — the zap byte-level modes anchor to an
+      // SNI a plain profile does not carry, so the OFFER is
+      // stock + TCP noise only. The remembered-win check
+      // (dpiLabCandidateApplies) keeps the pre-2159 reach;
+      // see the A34-01 pins below.
       expect(dpiLabCandidatesFor(_cfPlain()).map((c) => c.id), [
         's0',
-        'zap-split',
-        'zap-disorder',
-        'zap-oob',
-        'zap-disoob',
         'af-tcp-noise',
       ]);
     });
@@ -238,10 +240,26 @@ void main() {
       // (dpiLabCandidateApplies, the journal's "does not
       // apply" path) must never disagree, for any
       // candidate, on any profile class.
+      // Build 2159 (F-7 carve-out): ONE deliberate exception
+      // — an SNI-anchored zap strategy on a profile with no
+      // TLS SNI is no longer OFFERED (the gate), but a
+      // remembered win still APPLIES (the pre-2159 check,
+      // A34-01). For those candidates applies() may be true
+      // while the offer is false; every other candidate on
+      // every profile class still agrees exactly.
       final profiles = [_cfPlain(), _tls(), _cfPlain(network: 'kcp')];
       for (final p in profiles) {
         final offered = dpiLabCandidatesFor(p).map((c) => c.id).toSet();
         for (final c in dpiLabCandidates) {
+          if (!dpiLabCandidatePassesSniAnchor(p, c)) {
+            expect(
+              offered.contains(c.id),
+              isFalse,
+              reason: '${c.id} must not be offered on '
+                  '${p.security}/${p.network}',
+            );
+            continue;
+          }
           expect(
             dpiLabCandidateApplies(c.id, p),
             offered.contains(c.id),

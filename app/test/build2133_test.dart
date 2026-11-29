@@ -276,6 +276,6 @@ void main() {
   });
 
   test('pubspec is build 2133', () {
-    expect(pubspec, contains('version: 2.2.0+2158'));
+    expect(pubspec, contains('version: 2.2.0+2159'));
   });
 }

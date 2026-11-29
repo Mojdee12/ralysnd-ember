@@ -285,6 +285,32 @@ class _AetherStatusCard extends StatelessWidget {
             ],
           ),
         ],
+        // Build 2159 (B2): the deep-search offer — rendered
+        // only when a failed search left the offer standing
+        // (the controller decided it via decideDeepSearchOffer
+        // in warp_learning.dart); accepting re-runs the scan
+        // with the deep budget.
+        if (controller.deepSearchOffered && !controller.connected) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              MapActionPill(
+                icon: Icons.search_rounded,
+                label: 'Deep search',
+                onTap: () => controller.deepSearch(),
+              ),
+              if (controller.deepSearchReason.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    controller.deepSearchReason,
+                    style: Ember.caption,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
       ],
     );
   }

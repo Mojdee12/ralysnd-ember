@@ -14,6 +14,7 @@ import '../../xray/link_parser.dart';
 import '../../xray/profile_codec.dart';
 import '../../xray/shared_link.dart';
 import '../../xray/sub_fetcher.dart';
+import '../../xray/sub_fetch.dart';
 import '../../xray/wg_conf.dart';
 import '../../xray/xray_controller.dart';
 import '../../xray/xray_models.dart';
@@ -472,7 +473,12 @@ Future<void> importScannedCode(
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text(
-                    subFetchErrorText(e2, fallback: l.subUpdateFailed),
+                    subFailureText2159(
+                      e2,
+                      resilient: xray.settings.subResilientDownload,
+                      fallback: l.subUpdateFailed,
+                      host: Uri.tryParse(code)?.host ?? '',
+                    ),
                   ),
                   duration: const Duration(seconds: 6),
                 ),
@@ -486,7 +492,14 @@ Future<void> importScannedCode(
         // Build 2050 (audit C-2): the fetcher's specific words.
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(subFetchErrorText(e, fallback: l.subUpdateFailed)),
+            content: Text(
+              subFailureText2159(
+                e,
+                resilient: xray.settings.subResilientDownload,
+                fallback: l.subUpdateFailed,
+                host: Uri.tryParse(code)?.host ?? '',
+              ),
+            ),
             duration: const Duration(seconds: 6),
           ),
         );

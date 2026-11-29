@@ -18,6 +18,8 @@ import 'iran_features_2147.dart';
 import 'dns_hosts.dart';
 import 'dnstt_args.dart';
 import 'olcrtc_args.dart';
+import 'rule_builder_model.dart';
+import 'service_exceptions.dart';
 import 'tls_cert_pin.dart';
 import 'vless_encryption.dart';
 import 'warp_args.dart';
@@ -1731,6 +1733,27 @@ Map<String, dynamic> _directOutbound() => {
   },
 };
 
+/// Build 2159 (B12): decodes the persisted service-exception
+/// picks (XraySettings.serviceExceptionsJson — a JSON list of
+/// ServiceExceptionPick documents). Defensive like every
+/// stored-text reader in this file: empty, non-JSON, or a
+/// wrong-shaped document reads as NO picks, so a corrupt
+/// stored string changes nothing.
+List<ServiceExceptionPick> decodeServiceExceptionPicks(String text) {
+  if (text.trim().isEmpty) return const [];
+  try {
+    final v = jsonDecode(text);
+    if (v is! List) return const [];
+    return [
+      for (final e in v)
+        if (e is Map)
+          ServiceExceptionPick.fromJson(e.cast<String, dynamic>()),
+    ];
+  } catch (_) {
+    return const [];
+  }
+}
+
 /// Rules from the preset + the user's custom lists.
 List<Map<String, dynamic>> _routingRules(XraySettings s) {
   final rules = <Map<String, dynamic>>[
@@ -1835,6 +1858,38 @@ List<Map<String, dynamic>> _routingRules(XraySettings s) {
   }
   if (s.customDirectIps.isNotEmpty) {
     rules.add(rule(ips: s.customDirectIps));
+  }
+  // Build 2159 (B6/B12): the visual builder rules and the
+  // per-service exceptions splice in here — after the custom
+  // lists, before the preset switch — so a hand-built rule
+  // or a service exception wins over the preset's broad
+  // rules (first match wins) but never over the user's own
+  // custom lists above. Both gates DEFAULT OFF; a corrupt
+  // stored string compiles to no rules and changes nothing.
+  if (s.visualRulesEnabled && s.builderRulesJson.trim().isNotEmpty) {
+    try {
+      final doc = jsonDecode(s.builderRulesJson);
+      if (doc is Map) {
+        rules.addAll(
+          BuilderRuleSet.fromJson(doc.cast<String, dynamic>())
+              .compile()
+              .rules,
+        );
+      }
+    } catch (_) {
+      // Corrupt builder-rules document: no rules, as if unset.
+    }
+  }
+  if (s.serviceExceptionsEnabled) {
+    try {
+      rules.addAll(
+        compileServiceExceptions(
+          decodeServiceExceptionPicks(s.serviceExceptionsJson),
+        ),
+      );
+    } catch (_) {
+      // Corrupt picks document: no rules, as if unset.
+    }
   }
   switch (s.routingPreset) {
     case RoutingPreset.global:

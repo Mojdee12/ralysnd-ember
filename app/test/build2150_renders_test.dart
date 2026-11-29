@@ -699,9 +699,16 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('render (l): home disconnected — one chip row', (
+  testWidgets('render (l): home disconnected — two chip rows', (
     tester,
   ) async {
+    // Build 2159 (A-1): the switcher is restored to the
+    // owner's accepted two-row composition; this golden
+    // still holds the 2150 one-row capture and must be
+    // regenerated in the golden environment (it cannot be
+    // regenerated in the drifted local one — see the 2159
+    // progress file). The two-row structure itself is
+    // pinned by build2159_a1_test.dart.
     final core = await _pumpShell(tester, fakeOn: false);
     await _settle(tester);
     await expectLater(

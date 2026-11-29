@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import '../atomic_json_store.dart';
 import '../core/poll_policy.dart';
 import '../core/android_core.dart';
+import '../warp/warp_learning.dart';
+import '../warp/warp_learning_runtime.dart';
 import '../xray/wg_conf.dart';
 import 'aether_platform.dart';
 
@@ -166,6 +168,36 @@ class AetherController extends ChangeNotifier {
   /// shell wires one (the shared diagnostics journal) —
   /// the same callback shape as the reads above.
   void Function(String message)? dnsGuardNote;
+
+  /// Build 2159 (B2): the per-network WARP learning opt-ins,
+  /// read at connect time — the same callback shape as
+  /// [killSwitchEnabled] above. AetherController cannot see
+  /// XraySettings (the shell owns it), so the shell wires
+  /// these to XraySettings.warpPerNetworkLearning /
+  /// warpDeepSearchEnabled; unwired they read false (the
+  /// DEFAULT-OFF law).
+  bool Function() warpPerNetworkLearning = () => false;
+  bool Function() warpDeepSearchEnabled = () => false;
+
+  /// Build 2159 (B2): the learning runtime this slot records
+  /// into. One shared instance is fine — the store is one
+  /// file for both slots.
+  final WarpLearningRuntime warpLearning = WarpLearningRuntime();
+
+  /// Build 2159 (B2): a failed connect/search offered a deep
+  /// search (see [deepSearch]). The aether page renders this
+  /// as a 'Deep search' retry action.
+  bool deepSearchOffered = false;
+
+  /// Build 2159 (B2): the budget the offered deep search runs
+  /// under (WarpSearchBudgets.deep) and why it was offered.
+  Duration deepSearchBudget = WarpSearchBudgets.deep;
+  String deepSearchReason = '';
+
+  bool _deepSearchTried = false;
+  String _attemptNetworkKey = '';
+  WarpAttemptParams? _attemptParams;
+  DateTime? _connectStartedAt;
 
   Timer? _poller;
 
@@ -584,6 +616,14 @@ class AetherController extends ChangeNotifier {
     _busyToken = busyToken;
     _lastError = null;
     exitUnverified = false;
+    // Build 2159 (B2): a fresh attempt clears the last
+    // attempt's deep-search offer and learning bookkeeping.
+    deepSearchOffered = false;
+    deepSearchReason = '';
+    _deepSearchTried = false;
+    _attemptParams = null;
+    _attemptNetworkKey = '';
+    _connectStartedAt = DateTime.now();
     notifyListeners();
     try {
       await stopOtherEngine?.call();
@@ -605,16 +645,58 @@ class AetherController extends ChangeNotifier {
           );
         }
       }
+      // Build 2159 (B2): per-network learning — when the
+      // opt-in is on, the recorded winner for THIS network
+      // (same protocol only: a winner learned on another
+      // flavour is not this slot's shape) is ordered first
+      // and applied to this attempt; the attempt's params
+      // are remembered so the outcome can be recorded when
+      // the connect resolves. Learning is best-effort: any
+      // failure leaves the user's own options untouched.
+      var attemptOptions = options;
+      if (warpPerNetworkLearning()) {
+        try {
+          final key = await warpLearning.networkKey();
+          final current = WarpLearningRuntime.paramsFromAetherOptions(
+            options,
+          );
+          final winner = await warpLearning.winnerFor(key);
+          final candidates = [
+            current,
+            if (winner != null &&
+                winner != current &&
+                winner.protocol == current.protocol)
+              winner,
+          ];
+          final ordered = await warpLearning.orderFor(key, candidates);
+          if (ordered.isNotEmpty) {
+            _attemptNetworkKey = key;
+            _attemptParams = ordered.first;
+            if (ordered.first != current) {
+              final w = ordered.first;
+              attemptOptions = options.copyWith(
+                noize: w.noiseMode,
+                transport: w.transport,
+                scan: w.scan,
+                ip: w.ipVersion,
+              );
+            }
+          }
+        } catch (_) {
+          _attemptParams = null;
+        }
+        if (gen != _connectGen) return;
+      }
       // 2–4. The engine, proven. For MASQUE on 'auto' this
       // is the native carrier ladder (build 2083); every
       // other case runs the Dart-side flow.
       // Build 2129: mim rides the ladder too — both of its
       // hops are MASQUE on the one carrier.
       final ridesMasque =
-          options.protocol == 'masque' ||
-          options.protocol == 'gool' ||
-          options.protocol == 'mim';
-      if (!isWarp && ridesMasque && options.transport == 'auto') {
+          attemptOptions.protocol == 'masque' ||
+          attemptOptions.protocol == 'gool' ||
+          attemptOptions.protocol == 'mim';
+      if (!isWarp && ridesMasque && attemptOptions.transport == 'auto') {
         // The ladder: one native call walks the rungs, each
         // a real engine run proven by the warp trace and the
         // data proof before any TUN exists, the winner
@@ -627,9 +709,9 @@ class AetherController extends ChangeNotifier {
         // sit in "connecting" forever.
         final verdict = await AetherPlatform.connectMasque(
           slot,
-          options,
+          attemptOptions,
         ).timeout(
-          masqueAutoConnectTimeout(options.scan),
+          masqueAutoConnectTimeout(attemptOptions.scan),
           onTimeout: () => null,
         );
         await refresh();
@@ -652,7 +734,7 @@ class AetherController extends ChangeNotifier {
         exitUnverified = verdict['exitUnverified'] == true;
       } else {
         // 2. The engine to its CONNECTED stage.
-        final started = await AetherPlatform.start(slot, options);
+        final started = await AetherPlatform.start(slot, attemptOptions);
         if (!started) {
           throw StateError(_engine.error.isNotEmpty
               ? _engine.error
@@ -725,6 +807,9 @@ class AetherController extends ChangeNotifier {
           // stamp with the connect it belongs to, so a
           // restarted app re-stamps the adopted session.
           await _saveStamp();
+          // Build 2159 (B2): this attempt's shape won on
+          // this network — record it for the next connect.
+          await _recordAttemptOutcome(true);
           return;
         }
       }
@@ -738,6 +823,28 @@ class AetherController extends ChangeNotifier {
       return;
     } catch (e) {
       _lastError = e is StateError ? e.message : '$e';
+      // Build 2159 (B2): record the failed attempt, then —
+      // when the deep-search opt-in is on and the policy
+      // says offer — surface the offer state the aether
+      // page renders as a 'Deep search' retry action.
+      await _recordAttemptOutcome(false);
+      if (warpDeepSearchEnabled()) {
+        final offer = decideDeepSearchOffer(
+          WarpNormalSearchOutcome(
+            succeeded: false,
+            candidatesFound: 0,
+            elapsed: _connectStartedAt == null
+                ? Duration.zero
+                : DateTime.now().difference(_connectStartedAt!),
+            deepAlreadyTried: _deepSearchTried,
+          ),
+        );
+        if (offer.offer) {
+          deepSearchOffered = true;
+          deepSearchBudget = WarpSearchBudgets.deep;
+          deepSearchReason = offer.reason;
+        }
+      }
       await _teardownIfOwned(busyToken);
       await refresh();
       // Build 2116 (B5-3): when the engine refused the
@@ -949,6 +1056,36 @@ class AetherController extends ChangeNotifier {
       if (identical(_busyToken, busyToken)) _busyToken = null;
       await refresh();
     }
+  }
+
+  /// Build 2159 (B2): records this connect attempt's outcome
+  /// into the learning runtime, when learning was armed for
+  /// it. Best-effort — a store failure never reaches the
+  /// connect's own verdict.
+  Future<void> _recordAttemptOutcome(bool success) async {
+    final params = _attemptParams;
+    if (params == null || _attemptNetworkKey.isEmpty) return;
+    try {
+      await warpLearning.record(
+        _attemptNetworkKey,
+        params,
+        success: success,
+      );
+    } catch (_) {}
+  }
+
+  /// Build 2159 (B2): accepts the offered deep search —
+  /// re-runs the endpoint search (scanEndpoints) with the
+  /// deep budget stamped on [deepSearchBudget] for the page
+  /// to show. A second failure does not re-offer (the offer
+  /// policy's deepAlreadyTried input). No-op when no offer
+  /// is standing.
+  Future<void> deepSearch() async {
+    if (!deepSearchOffered) return;
+    deepSearchOffered = false;
+    _deepSearchTried = true;
+    notifyListeners();
+    await scanEndpoints();
   }
 
   /// Runs the engine proxy-only (no TUN) until it has scanned,

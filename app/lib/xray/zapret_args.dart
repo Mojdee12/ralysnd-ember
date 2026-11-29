@@ -89,6 +89,23 @@ const _zapretFlags = <String, List<String>>{
   'zap-disoob': ['--disoob', '2+s'],
 };
 
+/// Build 2159 (F-7): true when [candidateId]'s desync
+/// flags anchor a split position to the SNI — a position
+/// token carrying the `+s` suffix (an offset relative to
+/// the server name inside the TLS ClientHello, e.g.
+/// `--split 2+s`, `--tlsrec 3+s`). Derived from the args
+/// table itself, so a future strategy that anchors to
+/// the SNI is classified by its flags, not by a second
+/// hand-kept list. False for a non-zap id and for the
+/// one strategy whose positions are absolute (zap-fake:
+/// `--fake -1` plus a decoy `--fake-sni`, which does not
+/// read the profile's own SNI at all).
+bool zapretAnchorsToSni(String candidateId) {
+  final flags = _zapretFlags[candidateId];
+  if (flags == null) return false;
+  return flags.any((f) => f.endsWith('+s'));
+}
+
 /// The full command line for [candidateId]: loopback
 /// SOCKS on [zapretListenPort] plus the candidate's
 /// desync flags. Throws for a non-zap id — callers gate

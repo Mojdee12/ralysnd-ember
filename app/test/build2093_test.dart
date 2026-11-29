@@ -264,8 +264,15 @@ void main() {
       c.profiles = [a, b];
       await c.deleteProfile(a);
       await waitForCall();
-      expect(calls, hasLength(1));
-      expect(calls.single.arguments, {
+      // Build 2159 (S-1) re-point: the deletion now FIRST
+      // removes the profile's vaulted secrets (the S-1 store
+      // scrub), then republishes the remainder — the
+      // republish contract below is unchanged.
+      expect(calls, hasLength(2));
+      expect(calls.first.method, 'secretDelete');
+      expect(calls.first.arguments, {'key': 'profile_secrets_a'});
+      expect(calls.last.method, 'publishShortcuts');
+      expect(calls.last.arguments, {
         'shortcuts': [
           {'id': 'b', 'name': 'b'},
         ],

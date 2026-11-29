@@ -107,7 +107,10 @@ void main() {
       // Build 2156 re-point: the UR engine's two pushed
       // pages (engine settings + logs) follow the same
       // pattern → 49.
-      expect(count, 49);
+      // Build 2159 re-point: the two new pushed pages —
+      // the visual rule builder and the effective-JSON
+      // viewer — follow the same pattern → 51.
+      expect(count, 51);
       expect(_src('ui/browser_signin_page.dart'),
           isNot(contains('extendBodyBehindAppBar')));
       expect(_src('ui/ember/qr_pages.dart'),
@@ -138,7 +141,7 @@ void main() {
     test('pubspec is 2.2.0+2148', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2158'),
+        contains('version: 2.2.0+2159'),
       );
     });
 

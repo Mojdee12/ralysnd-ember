@@ -123,12 +123,15 @@ void main() {
       // itself is unchanged (31, pinned above and in
       // build2120).
       expect(dpiLabCandidatesFor(_profile()).length, 31);
+      // Build 2159 supersession (deep-scan F-7): the OFFER
+      // path now filters out candidates whose mechanism
+      // anchors to an SNI the profile does not carry — a
+      // non-TLS profile has no TLS ClientHello to anchor
+      // to, so the Zapret byte modes leave the OFFER (they
+      // still APPLY when remembered: dpiLabCandidateApplies
+      // reads the unfiltered table, build 2135's A34-01).
       expect(dpiLabCandidatesFor(_profile(security: '')).map((c) => c.id), [
         's0',
-        'zap-split',
-        'zap-disorder',
-        'zap-oob',
-        'zap-disoob',
         'af-tcp-noise',
       ]);
       expect(
@@ -141,6 +144,9 @@ void main() {
           'zap-disoob',
           'af-tcp-noise',
         ],
+        reason:
+            'REALITY carries an SNI in its ClientHello, so the '
+            'anchored byte modes stay offered (adversarial M-2)',
       );
     });
   });
@@ -721,9 +727,12 @@ void main() {
           endure: (config) async => null,
         );
         // Build 2135 supersession (audit A34-01): a non-TLS
-        // profile now sweeps six candidates (was two) — the
-        // byte-level Zapret engine modes joined the offer.
-        expect(results.length, 6);
+        // profile swept six candidates — the byte-level
+        // Zapret engine modes had joined the offer.
+        // Build 2159 supersession (deep-scan F-7): the offer
+        // is SNI-anchor-gated again, so a non-TLS profile
+        // sweeps the two unanchored candidates.
+        expect(results.length, 2);
         expect(
           results.every((r) => r.verdict == DpiLabVerdict.blocked),
           isTrue,
@@ -796,10 +805,14 @@ void main() {
       },
     );
 
-    test('a non-TLS profile probes its six candidates', () async {
+    test('a non-TLS profile probes its offered candidates', () async {
       // Build 2135 supersession (audit A34-01): was two
       // (stock + noise) up to 2134; the byte-level Zapret
       // engine modes joined the non-TLS offer.
+      // Build 2159 supersession (deep-scan F-7): the
+      // SNI-anchor gate removes them from the OFFER again
+      // (a non-TLS profile carries no ClientHello SNI to
+      // anchor to); remembered wins still apply at connect.
       final f = probers([-1, -1], []);
       final results = await runDpiLabDiscovery(
         profile: _profile(security: ''),
@@ -807,14 +820,7 @@ void main() {
         measure: f.measure,
         endure: f.endure,
       );
-      expect(results.map((r) => r.candidate.id), [
-        's0',
-        'zap-split',
-        'zap-disorder',
-        'zap-oob',
-        'zap-disoob',
-        'af-tcp-noise',
-      ]);
+      expect(results.map((r) => r.candidate.id), ['s0', 'af-tcp-noise']);
     });
   });
 

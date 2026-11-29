@@ -10,13 +10,17 @@
 /// 'warning', so the page could never show more.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../xray/log_rule.dart';
+import '../../xray/rule_builder_model.dart';
 import '../../xray/xray_controller.dart';
 import 'ember_theme.dart';
 import 'map_widgets.dart';
+import 'rule_builder_page.dart';
 
 class XrayLogsPage extends StatefulWidget {
   const XrayLogsPage({super.key, required this.xray});
@@ -133,6 +137,110 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
     }
   }
 
+  /// Build 2159 (B16): persist a drafted rule as a NEW
+  /// builder rule in the stored set (XraySettings
+  /// .builderRulesJson, decoded via BuilderRuleSet). The id
+  /// is made unique against the stored set — a draft never
+  /// overwrites an existing rule.
+  Future<void> _saveBuilderRule(BuilderRule rule) async {
+    final settings = widget.xray.settings;
+    var set = BuilderRuleSet();
+    try {
+      final raw = settings.builderRulesJson.trim();
+      if (raw.isNotEmpty) {
+        set = BuilderRuleSet.fromJson(
+          (jsonDecode(raw) as Map).cast<String, dynamic>(),
+        );
+      }
+    } catch (_) {
+      set = BuilderRuleSet();
+    }
+    final ids = set.rules.map((r) => r.id).toSet();
+    var id = rule.id;
+    var n = 1;
+    while (ids.contains(id)) {
+      n++;
+      id = '${rule.id}-$n';
+    }
+    rule.id = id;
+    set.rules.add(rule);
+    settings.builderRulesJson = jsonEncode(set.toJson());
+    await widget.xray.save();
+  }
+
+  /// Build 2159 (B16): 'Rule from log line' — paste a log
+  /// line, draft a rule from its target, and edit it in the
+  /// builder. A line with no target says so plainly instead
+  /// of opening an empty builder.
+  Future<void> _ruleFromLogLine() async {
+    final controller = TextEditingController();
+    final line = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        scrollable: true,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Text('Rule from log line', style: Ember.heading),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          minLines: 2,
+          maxLines: 4,
+          textDirection: TextDirection.ltr,
+          style: Ember.body,
+          decoration: emberField(dialogContext, 'Paste a log line'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel', style: TextStyle(color: Ember.dim)),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(controller.text.trim()),
+            child: const Text(
+              'Draft rule',
+              style: TextStyle(color: Ember.orange),
+            ),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (line == null || !mounted) return;
+    final draft = draftRuleFromLogLine(line);
+    if (draft == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No target found in that line.')),
+      );
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (pageContext) => RuleBuilderPage(
+          initial: draft,
+          onSave: (rule) async {
+            await _saveBuilderRule(rule);
+            if (pageContext.mounted) Navigator.of(pageContext).pop();
+            // Build 2159 (adversarial review L-5): a rule
+            // saved while the Visual rules gate is off is
+            // inert — say so, never leave a silently dead
+            // result.
+            if (mounted && !widget.xray.settings.visualRulesEnabled) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Rule saved. Visual rules are off — enable '
+                    'them in Settings to apply it.',
+                  ),
+                ),
+              );
+            }
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
@@ -150,6 +258,16 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
         foregroundColor: Ember.text,
         title: Text(l.navLogs, style: Ember.heading),
         actions: [
+          // Build 2159 (B16): the rule-from-log-line action,
+          // visible only behind the visual-rules gate (read
+          // through the controller this page already holds:
+          // widget.xray.settings).
+          if (widget.xray.settings.visualRulesEnabled)
+            IconButton(
+              tooltip: 'Rule from log line',
+              onPressed: () => unawaited(_ruleFromLogLine()),
+              icon: const Icon(Icons.playlist_add_rounded, color: Ember.dim),
+            ),
           IconButton(
             // Build 2074 (audit item 8): tooltips on both
             // AppBar actions.

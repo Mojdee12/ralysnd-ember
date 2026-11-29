@@ -21,8 +21,10 @@ void main() {
     expect(s.themeMode, ThemeMode.dark);
     expect(s.closeAction, CloseAction.ask);
     expect(s.firstRun, isTrue);
-    // Starting with Windows is on until the user turns it off.
-    expect(s.autostart, isTrue);
+    // Build 2159 (D-3): autostart now defaults OFF — an
+    // Ember-added behaviour under the owner's DEFAULT-OFF
+    // law; a stored true still loads as true.
+    expect(s.autostart, isFalse);
     // Connecting by itself is the user's choice.
     expect(s.autoConnect, isFalse);
   });

@@ -44,14 +44,22 @@ import 'shape_cache.dart';
 import 'shapes.dart';
 import 'sidecar_platform.dart';
 import 'singbox_config.dart';
+import 'store_secrets.dart';
 import 'sudoku_config.dart';
 import 'hwid.dart';
 import '../regionhop/regionhop_client.dart';
 import '../urnetwork/urnetwork_client.dart';
+import 'balancer_pool.dart';
+import 'dynamic_selection.dart';
 import 'iran_features_2147.dart';
+import 'ruleset_import.dart';
+import 'sub_fetch.dart';
 import 'sub_fetcher.dart';
+import 'sub_preresolve.dart';
 import 'traffic_history.dart';
 import 'warp_args.dart';
+import '../warp/warp_learning.dart';
+import '../warp/warp_learning_runtime.dart';
 import 'warp_platform.dart';
 import 'wg_conf.dart';
 import 'wstunnel_args.dart';
@@ -1281,6 +1289,60 @@ class XrayController extends ChangeNotifier {
   /// not engage and nothing is keyed on a guess).
   String networkFp = '';
 
+  /// Build 2159 (B5): per-network delay-outcome ring buffers
+  /// — network key → profile id → recent [DelayOutcome]s
+  /// (newest last, capped at 8 per profile per network).
+  /// testDelay appends one outcome per verdict (never for
+  /// 'sidecar-busy', where no test ran); the dynamic
+  /// preselection in [preselectForNetwork] and the B7
+  /// balancer pool feed read them. The network key is the
+  /// NetworkIdentity.key the shell hands [preselectForNetwork]
+  /// (kept in [_lastNetworkKey2159]); a test that runs before
+  /// any network application keys on 'any'. Persisted in the
+  /// stats sidecar (see _buildStatsDoc / _overlayStatsSidecar).
+  final Map<String, Map<String, List<DelayOutcome>>> _delayHistory2159 = {};
+  String _lastNetworkKey2159 = '';
+
+  /// Build 2159 (B5): records the verdict now sitting on [p]
+  /// (delayMs / delayFailed / delayStage) into the ring
+  /// buffer for the current network.
+  void _recordDelayOutcome2159(Profile p) {
+    if (p.delayStage == 'sidecar-busy') return;
+    final key = _lastNetworkKey2159.isNotEmpty ? _lastNetworkKey2159 : 'any';
+    final list =
+        ((_delayHistory2159[key] ??= {})[p.id] ??= <DelayOutcome>[]);
+    list.add(
+      DelayOutcome(
+        delayMs: p.delayMs,
+        failed: p.delayFailed,
+        stage: p.delayStage,
+        atMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+    if (list.length > 8) list.removeRange(0, list.length - 8);
+  }
+
+  /// Build 2159 (B5): [p]'s recorded history on [networkKey]
+  /// as the dynamic-selection module consumes it.
+  ProfileDelayHistory _delayHistoryFor2159(Profile p, String networkKey) {
+    final engine = p.protocol.servedBySingBox
+        ? 'sing-box'
+        : p.protocol.servedByMieru
+        ? 'mieru'
+        : p.protocol.servedBySudokuBox
+        ? 'sudoku'
+        : p.protocol.servedBySsh
+        ? 'sing-box'
+        : 'xray';
+    return ProfileDelayHistory(
+      profileId: p.id,
+      profileName: p.name,
+      protocol: p.protocol.name,
+      engine: engine,
+      outcomes: List.of(_delayHistory2159[networkKey]?[p.id] ?? const []),
+    );
+  }
+
   /// The guided check's latest stages, for the home card.
   List<CheckStage> lastCheck = [];
   bool checking = false;
@@ -2190,6 +2252,13 @@ class XrayController extends ChangeNotifier {
     var secretsPlaintextFound = false;
     if (docDecoded) {
       secretsPlaintextFound = await _overlayVaultSecrets();
+      // Build 2159 (S-1): the profile / warp / subscription
+      // secrets overlay under the same doctrine — plaintext
+      // found in the document joins the migration-save
+      // trigger below, so a pre-2159 store's profile and
+      // subscription secrets move to the vault in this
+      // session too.
+      if (await _overlayStoreSecrets()) secretsPlaintextFound = true;
     }
     _loaded = true;
     // Build 2103 (verification iteration 2): the defaults
@@ -2499,13 +2568,25 @@ class XrayController extends ChangeNotifier {
     // the vault (see vaultSettingsSecretKeys). The disk
     // write scrubs only after the vault write landed;
     // the backup export always scrubs (A43-10).
+    // Build 2159 (S-1): the same flag scrubs the profile,
+    // warp and subscription secrets (see store_secrets.dart)
+    // — the disk write scrubs them only after _vaultStoreSecrets
+    // landed every blob, the backup export always scrubs.
     final settingsJson = settings.toJson();
     return {
     'schemaVersion': 1,
-    'profiles': profiles.map((p) => p.toJson()).toList(),
-    'subscriptions': subscriptions.map((s) => s.toJson()).toList(),
+    'profiles': profiles
+        .map((p) => scrubSecrets ? scrubProfileJson(p.toJson()) : p.toJson())
+        .toList(),
+    'subscriptions': subscriptions
+        .map(
+          (s) => scrubSecrets ? scrubSubscriptionJson(s.toJson()) : s.toJson(),
+        )
+        .toList(),
     'settings': scrubSecrets ? scrubSettingsSecrets(settingsJson) : settingsJson,
-    'warpProfile': warpProfile.toJson(),
+    'warpProfile': scrubSecrets
+        ? scrubWarpProfileJson(warpProfile.toJson())
+        : warpProfile.toJson(),
     'selectedProfileId': selectedProfileId,
     // Build 2092 (UI audit item 5): every save carries
     // the live session's profile id (see the load side).
@@ -2565,7 +2646,14 @@ class XrayController extends ChangeNotifier {
       // plaintext document — a save can never lose a
       // secret to a Keystore error, and the next save
       // retries the migration.
-      final scrubbed = await _vaultSettingsSecrets();
+      final settingsScrubbed = await _vaultSettingsSecrets();
+      // Build 2159 (S-1): the profile / warp / subscription
+      // secrets take the same vault-first ride — the
+      // document is written scrubbed only when BOTH vault
+      // steps fully landed; any failure keeps the plaintext
+      // document, and the next save retries the migration.
+      final storeScrubbed = await _vaultStoreSecrets();
+      final scrubbed = settingsScrubbed && storeScrubbed;
       await file.parent.create(recursive: true);
       final tmp = File('${file.path}.tmp');
       await tmp.writeAsString(
@@ -2662,6 +2750,194 @@ class XrayController extends ChangeNotifier {
     return foundPlaintext;
   }
 
+  /// Build 2159 (S-1): writes the in-memory profile, warp
+  /// and subscription secrets to the Keystore-backed
+  /// vault, one JSON blob per owner (see store_secrets.dart).
+  /// Returns true when every non-empty blob is safely
+  /// there (an owner with no secrets deletes its vault
+  /// copy, so a cleared credential can never resurrect at
+  /// the next load). Any failure returns false and the
+  /// caller keeps the plaintext document — the lossless
+  /// fallback, exactly as in _vaultSettingsSecrets.
+  Future<bool> _vaultStoreSecrets() async {
+    var ok = true;
+    Future<void> put(String vaultKey, Map<String, Object?> blob) async {
+      if (blob.isEmpty) {
+        await SecretStore.delete(vaultKey);
+        return;
+      }
+      if (!await SecretStore.store(vaultKey, jsonEncode(blob))) ok = false;
+    }
+
+    for (final p in profiles) {
+      await put(
+        profileSecretsVaultKey(p.id),
+        extractProfileSecrets(p.toJson()),
+      );
+    }
+    await put(
+      warpProfileSecretsVaultKey,
+      extractWarpProfileSecrets(warpProfile.toJson()),
+    );
+    for (final s in subscriptions) {
+      await put(
+        subscriptionSecretsVaultKey(s.id),
+        extractSubscriptionSecrets(s.toJson()),
+      );
+    }
+    return ok;
+  }
+
+  /// Build 2159 (S-1): one vault blob, decoded tolerantly —
+  /// a missing or damaged blob is an empty map, never a
+  /// throw (the document's own values, if any, still load).
+  Future<Map<String, Object?>> _loadVaultBlob(String vaultKey) async {
+    final raw = await SecretStore.load(vaultKey);
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) return decoded.cast<String, Object?>();
+    } catch (_) {
+      // A damaged blob reads as no blob.
+    }
+    return const {};
+  }
+
+  /// Build 2159 (S-1): fills a profile's secret fields from
+  /// its vault blob — only the fields the profile carries
+  /// empty (a non-empty document value wins; see
+  /// store_secrets.dart's header).
+  void _fillProfileSecrets(Profile p, Map<String, Object?> secrets) {
+    String pick(String field, String current) {
+      final v = secrets[field];
+      return current.isEmpty && v is String && v.isNotEmpty ? v : current;
+    }
+
+    p.uuidOrPassword = pick('uuidOrPassword', p.uuidOrPassword);
+    p.sshPassword = pick('sshPassword', p.sshPassword);
+    p.sshPrivateKey = pick('sshPrivateKey', p.sshPrivateKey);
+    p.sshPrivateKeyPassphrase = pick(
+      'sshPrivateKeyPassphrase',
+      p.sshPrivateKeyPassphrase,
+    );
+    p.secretKey = pick('secretKey', p.secretKey);
+    p.preSharedKey = pick('preSharedKey', p.preSharedKey);
+    p.obfsPassword = pick('obfsPassword', p.obfsPassword);
+    p.tailscaleAuthKey = pick('tailscaleAuthKey', p.tailscaleAuthKey);
+    p.vlessEncryption = pick('vlessEncryption', p.vlessEncryption);
+    p.sudokuOptions = pick('sudokuOptions', p.sudokuOptions);
+    p.naiveExtraParams = pick('naiveExtraParams', p.naiveExtraParams);
+    p.wgExtraKeys = pick('wgExtraKeys', p.wgExtraKeys);
+  }
+
+  /// Build 2159 (S-1): fills a subscription's secret fields
+  /// from its vault blob, the retained deleted profiles
+  /// included — same fill-empty-only rule as
+  /// [_fillProfileSecrets].
+  void _fillSubscriptionSecrets(
+    Subscription s,
+    Map<String, Object?> secrets,
+  ) {
+    if (s.url.isEmpty && secrets['url'] is String) {
+      final v = secrets['url'] as String;
+      if (v.isNotEmpty) s.url = v;
+    }
+    if (s.fallbackUrl.isEmpty && secrets['fallbackUrl'] is String) {
+      final v = secrets['fallbackUrl'] as String;
+      if (v.isNotEmpty) s.fallbackUrl = v;
+    }
+    final storedHeaders = secrets['customHeaders'];
+    if (s.customHeaders.isEmpty && storedHeaders is Map) {
+      final headers = <String, String>{};
+      storedHeaders.forEach((k, v) {
+        if (k is String && v is String) headers[k] = v;
+      });
+      if (headers.isNotEmpty) s.customHeaders = headers;
+    }
+    final folded = secrets[deletedProfileDataBlobKey];
+    if (folded is Map && s.deletedProfileData.isNotEmpty) {
+      final restored = <String, Map<String, dynamic>>{};
+      s.deletedProfileData.forEach((key, entry) {
+        final entrySecrets = folded[key];
+        restored[key] = entrySecrets is Map
+            ? applyProfileSecrets(
+                entry,
+                entrySecrets.cast<String, Object?>(),
+              )
+            : entry;
+      });
+      s.deletedProfileData = restored;
+    }
+  }
+
+  /// Build 2159 (S-1): rehydrates the in-memory profiles,
+  /// warp profile and subscriptions from the vault after a
+  /// load or a restore, and reports whether the document
+  /// itself carried any of these secrets in plaintext. The
+  /// doctrine is _overlayVaultSecrets': a NON-EMPTY
+  /// document value wins (a pre-2159 store not yet
+  /// migrated, or a restored pre-2159 backup — both
+  /// complete snapshots newer than the vault); the vault
+  /// fills only the fields the document carries empty (the
+  /// scrubbed shape this build writes). When plaintext was
+  /// found, the load caller runs a save so the migration
+  /// lands in this session. On a restore, the fill reads
+  /// THIS device's vault by id — a same-device restore
+  /// comes back whole; a cross-device restore keeps the
+  /// scrubbed shape (the A43-10 trade).
+  Future<bool> _overlayStoreSecrets() async {
+    var foundPlaintext = false;
+    for (final p in profiles) {
+      if (extractProfileSecrets(p.toJson()).isNotEmpty) {
+        foundPlaintext = true;
+      }
+      final blob = await _loadVaultBlob(profileSecretsVaultKey(p.id));
+      if (blob.isNotEmpty) _fillProfileSecrets(p, blob);
+    }
+    if (extractWarpProfileSecrets(warpProfile.toJson()).isNotEmpty) {
+      foundPlaintext = true;
+    }
+    final warpBlob = await _loadVaultBlob(warpProfileSecretsVaultKey);
+    if (warpBlob.isNotEmpty) {
+      warpProfile.absorb(
+        WarpProfile.fromJson(
+          applyWarpProfileSecrets(warpProfile.toJson(), warpBlob),
+        ),
+      );
+    }
+    for (final s in subscriptions) {
+      if (extractSubscriptionSecrets(s.toJson()).isNotEmpty) {
+        foundPlaintext = true;
+      }
+      final blob = await _loadVaultBlob(subscriptionSecretsVaultKey(s.id));
+      if (blob.isNotEmpty) _fillSubscriptionSecrets(s, blob);
+    }
+    return foundPlaintext;
+  }
+
+  /// Build 2159 (S-1): a deleted profile's vault blob goes
+  /// with it, best-effort — the delete sites fire this
+  /// unawaited, and a blob that somehow survives is inert
+  /// (it is only ever read back for a profile carrying
+  /// that exact id). NOT called from the subscription /
+  /// UR refresh merges: a refresh recreates profiles and
+  /// can carry an old profile's id onto its replacement,
+  /// whose save re-vaults under that id — deleting there
+  /// could land after the replacement's vault write and
+  /// wipe the live secret.
+  void _deleteProfileVaultSecrets(String profileId) {
+    unawaited(SecretStore.delete(profileSecretsVaultKey(profileId)));
+  }
+
+  /// Build 2159 (S-1): a deleted subscription's vault blob
+  /// goes with it, best-effort — see
+  /// [_deleteProfileVaultSecrets].
+  void _deleteSubscriptionVaultSecrets(String subscriptionId) {
+    unawaited(
+      SecretStore.delete(subscriptionSecretsVaultKey(subscriptionId)),
+    );
+  }
+
   // ---- stats sidecar (build 2123, audit B-02 / P-10) ------
   //
   // The whole-store write re-encodes every profile,
@@ -2721,6 +2997,25 @@ class XrayController extends ChangeNotifier {
         'up': _heldStatsUp,
         'down': _heldStatsDown,
         'atMs': _heldStatsAtMs,
+      },
+    // Build 2159 (B5): the per-network delay-outcome ring
+    // buffers (see _delayHistory2159). Absent whenever no
+    // outcome has been recorded; older builds ignore the key.
+    if (_delayHistory2159.isNotEmpty)
+      'delayHistory2159': {
+        for (final net in _delayHistory2159.entries)
+          net.key: {
+            for (final prof in net.value.entries)
+              prof.key: [
+                for (final o in prof.value)
+                  {
+                    'delayMs': o.delayMs,
+                    'failed': o.failed,
+                    'stage': o.stage,
+                    'atMs': o.atMs,
+                  },
+              ],
+          },
       },
   };
 
@@ -2860,6 +3155,39 @@ class XrayController extends ChangeNotifier {
               : 0;
         }
       }
+      // Build 2159 (B5): restore the delay-outcome ring
+      // buffers (see _buildStatsDoc) — entry-checked like
+      // every field above; absent in older sidecars.
+      final history2159 = decoded['delayHistory2159'];
+      if (history2159 is Map) {
+        for (final net in history2159.entries) {
+          final perProfile = net.value;
+          if (perProfile is! Map) continue;
+          for (final prof in perProfile.entries) {
+            final raw = prof.value;
+            if (raw is! List) continue;
+            final outcomes = <DelayOutcome>[
+              for (final o in raw)
+                if (o is Map)
+                  DelayOutcome(
+                    delayMs: o['delayMs'] is num
+                        ? (o['delayMs'] as num).toInt()
+                        : -1,
+                    failed: o['failed'] == true,
+                    stage: o['stage'] is String ? o['stage'] as String : '',
+                    atMs: o['atMs'] is num ? (o['atMs'] as num).toInt() : 0,
+                  ),
+            ];
+            if (outcomes.length > 8) {
+              outcomes.removeRange(0, outcomes.length - 8);
+            }
+            if (outcomes.isNotEmpty) {
+              (_delayHistory2159[net.key.toString()] ??= {})[prof.key
+                  .toString()] = outcomes;
+            }
+          }
+        }
+      }
     } catch (_) {
       // Statistics overlay is best-effort by design.
     }
@@ -2938,6 +3266,44 @@ class XrayController extends ChangeNotifier {
     return parsed.length;
   }
 
+  /// Build 2159 (B4): the raw-body fetch for a remote
+  /// rule-set document. The subscription fetcher returns
+  /// parsed profiles, not a body, so this rides the same
+  /// transport shape it uses — the fetch-via-tunnel proxy
+  /// directive ([subFetchProxyDirective], maintained while a
+  /// session is up) and the same user agent — over a plain
+  /// HttpClient GET. A non-200 answer is a failure with the
+  /// status named, never an empty body imported as zero rules.
+  Future<String> _fetchRulesetBody2159(String url) async {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      throw const FormatException('That rule-set link is not a valid URL.');
+    }
+    final client = HttpClient();
+    if (subFetchProxyDirective.isNotEmpty) {
+      client.findProxy = (_) => subFetchProxyDirective;
+    }
+    client.connectionTimeout = const Duration(seconds: 20);
+    client.userAgent = 'v2rayNG/1.9.5 RalysndEmber/2.0';
+    try {
+      final request = await client.getUrl(uri);
+      final response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
+      final body = await response.transform(utf8.decoder).join();
+      if (response.statusCode != 200) {
+        throw FormatException(
+          'The rule-set server answered HTTP ${response.statusCode}.',
+        );
+      }
+      return body;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   /// Like [importLinks], but also resolves Lantern private-server
   /// links: each one is fetched from its server manager (direct,
   /// ~15 s) and becomes an ordinary Shadowsocks profile. Returns
@@ -2959,6 +3325,51 @@ class XrayController extends ChangeNotifier {
     })
   >
   importLinksAsync(String text) async {
+    // Build 2159 (B4): remote routing rule-set import — with
+    // the gate on, the paste is classified FIRST: a rule-set
+    // URL or inline rule-set JSON is imported into the custom
+    // rule lists instead of falling through to the link
+    // parsers (which would add 0 and say nothing useful).
+    // 'neither' falls through to the existing handling below,
+    // byte-identical. Counts are surfaced through the same
+    // feedback channel the other branches use (the returned
+    // errors list carries the dupes/skips notes today).
+    if (settings.rulesetImportEnabled) {
+      final detected = detectRulesetClipboard(text);
+      if (detected.kind != RulesetClipboardKind.neither) {
+        try {
+          final imported = detected.kind == RulesetClipboardKind.url
+              ? await importRemoteRuleset(
+                  detected.url!,
+                  fetcher: _fetchRulesetBody2159,
+                )
+              : parseRulesetBody(text);
+          imported.applyTo(settings);
+          await _save();
+          notifyListeners();
+          return (
+            added: 0,
+            errors: [
+              'Rule-set imported: ${imported.convertedValues} '
+                  'rule value(s) from ${imported.convertedEntries} '
+                  'of ${imported.totalEntries} entries added to '
+                  'the custom routing lists'
+                  '${imported.skipped.isEmpty ? '' : '; ${imported.skipped.length} entr${imported.skipped.length == 1 ? 'y was' : 'ies were'} skipped (${imported.skipped.map((s) => s.reason).join('; ')})'}.',
+            ],
+            subscriptions: const <({String name, int configs})>[],
+          );
+        } catch (e) {
+          return (
+            added: 0,
+            errors: [
+              'Rule-set import failed: '
+                  '${e is FormatException ? e.message : e}',
+            ],
+            subscriptions: const <({String name, int configs})>[],
+          );
+        }
+      }
+    }
     // Build 2102 (wg-ipv6-import-diagnosis.md, I2): a pasted
     // WireGuard .conf takes the WG path. Builds ≤2101 read
     // the text line-by-line as links and imported nothing —
@@ -3117,10 +3528,22 @@ class XrayController extends ChangeNotifier {
           );
         } else {
           errors.add(
-            subFetchErrorText(
-              e,
-              fallback: 'A subscription link could not be fetched.',
-            ),
+            // Build 2159 (B3): with the resilient-download
+            // gate on, the failure surfaces as the plain-
+            // language headline; the technical line stays in
+            // the diagnostics journal (updateSubscription
+            // journals it there, as today).
+            settings.subResilientDownload
+                ? explainSubFailure(
+                    e,
+                    host:
+                        Uri.tryParse(url)?.host ??
+                        'the subscription server',
+                  ).headline
+                : subFetchErrorText(
+                    e,
+                    fallback: 'A subscription link could not be fetched.',
+                  ),
           );
         }
       }
@@ -3403,6 +3826,10 @@ class XrayController extends ChangeNotifier {
     for (final p in victims) {
       _tombstoneProfile(p);
       shapeCache.forgetProfile(p.id);
+      // Build 2159 (S-1): the profile's vault blob goes
+      // with it (its data, when tombstoned, rides the
+      // subscription's blob from here on).
+      _deleteProfileVaultSecrets(p.id);
     }
     final ids = victims.map((p) => p.id).toSet();
     profiles.removeWhere((p) => ids.contains(p.id));
@@ -3475,6 +3902,9 @@ class XrayController extends ChangeNotifier {
     for (final p in plan.remove) {
       _tombstoneProfile(p);
       shapeCache.forgetProfile(p.id);
+      // Build 2159 (S-1): the profile's vault blob goes
+      // with it, as in keepOnlyWorking.
+      _deleteProfileVaultSecrets(p.id);
     }
     final ids = plan.remove.map((p) => p.id).toSet();
     profiles.removeWhere((p) => ids.contains(p.id));
@@ -3525,6 +3955,10 @@ class XrayController extends ChangeNotifier {
       await updateSubscription(sub);
     } catch (_) {
       subscriptions.remove(sub);
+      // Build 2159 (S-1): the rolled-back subscription's
+      // vault blob (if the failed refresh's save wrote one)
+      // goes with it.
+      _deleteSubscriptionVaultSecrets(sub.id);
       await _save();
       notifyListeners();
       rethrow;
@@ -3534,13 +3968,20 @@ class XrayController extends ChangeNotifier {
 
   /// Build 2147 (feature #21b): seed the two built-in
   /// default subscriptions ONCE (the shell calls this after
-  /// load). They are added WITHOUT a fetch — the existing
-  /// auto-update machinery refreshes them on its cadence
-  /// (seeded with auto-update ENABLED, the Subscription
-  /// default) — and they stay removable like any other
-  /// subscription; the seeded flag is what keeps a deletion
-  /// permanent. A URL already present (added by hand) is
-  /// not duplicated; the flag is set either way.
+  /// load). They are added WITHOUT a fetch — and they stay
+  /// removable like any other subscription; the seeded flag
+  /// is what keeps a deletion permanent. A URL already
+  /// present (added by hand) is not duplicated; the flag is
+  /// set either way.
+  /// Build 2159 (D-1): the seeds are created with
+  /// auto-update DISABLED (the per-subscription flag, set
+  /// explicitly here — the global Subscription.autoUpdate
+  /// default stays true, v2rayNG parity). Up to 2158 the
+  /// seeds inherited the enabled default, so a fresh
+  /// install fetched two third-party URLs on the
+  /// auto-update cadence before the owner had opted in to
+  /// anything; now nothing fetches until the owner enables
+  /// a seed's own toggle.
   Future<void> seedDefaultSubscriptions2147() async {
     if (settings.defaultSubsSeeded2147) return;
     settings.defaultSubsSeeded2147 = true;
@@ -3552,6 +3993,8 @@ class XrayController extends ChangeNotifier {
           id: 's-default-2147-${def.url.hashCode}',
           name: def.name,
           url: def.url,
+          // Build 2159 (D-1): see the doc comment above.
+          autoUpdate: false,
         ),
       );
       changed = true;
@@ -3695,14 +4138,47 @@ class XrayController extends ChangeNotifier {
     // safety warnings are journaled too. Warn, never block.
     final SubResult result;
     try {
-      result = await subscriptionFetcher(
-        sub.url,
-        certPin: sub.certPin,
-        hwid: sub.hwid,
-        headers: _fetchHeaders(sub),
-        fallbackUrl: sub.fallbackUrl,
-        hosts: settings.customDnsHosts,
-      );
+      if (settings.subResilientDownload) {
+        // Build 2159 (B3): the resilient download — direct
+        // first, then via the running tunnel (the in-tree
+        // build-2147 route), same arguments as the direct
+        // call below; every attempt is journaled. The
+        // injected [subscriptionFetcher] stays the transport
+        // seam, exactly as on the direct path.
+        final resilient = await fetchSubscriptionResilient(
+          sub.url,
+          transports: defaultResilientTransports(
+            tunnelSocksPort: () =>
+                state.running ? settings.socksPort : null,
+            directFetcher: subscriptionFetcher,
+            tunnelFetcher: subscriptionFetcher,
+          ),
+          certPin: sub.certPin,
+          hwid: sub.hwid,
+          headers: _fetchHeaders(sub),
+          fallbackUrl: sub.fallbackUrl,
+          hosts: settings.customDnsHosts,
+          onAttempt: (attempt) => diagnostics.add(
+            'subscription',
+            attempt.succeeded
+                ? 'Resilient download: the ${attempt.transport} '
+                      'transport served ${sub.name.isEmpty ? (Uri.tryParse(sub.url)?.host ?? 'a subscription') : sub.name}.'
+                : 'Resilient download: the ${attempt.transport} '
+                      'transport failed (${attempt.error is SubFetchException ? (attempt.error as SubFetchException).message : attempt.error}).',
+            ok: attempt.succeeded,
+          ),
+        );
+        result = resilient.result;
+      } else {
+        result = await subscriptionFetcher(
+          sub.url,
+          certPin: sub.certPin,
+          hwid: sub.hwid,
+          headers: _fetchHeaders(sub),
+          fallbackUrl: sub.fallbackUrl,
+          hosts: settings.customDnsHosts,
+        );
+      }
     } catch (e) {
       // Build 2050 (audit C-2): the real failure is journaled
       // here, once, and the typed exception propagates so the
@@ -3735,6 +4211,39 @@ class XrayController extends ChangeNotifier {
     // its profiles back now would resurrect orphans owned
     // by a subscription that no longer exists.
     if (!subscriptions.contains(sub)) return;
+    // Build 2159 (B14): subscription domain pre-resolution —
+    // with the gate on, hostname-addressed profiles are
+    // stored on their resolved IP (hostname preserved as
+    // SNI/host/authority by the module, per the builder's
+    // conventions); unresolved names keep their hostname and
+    // their note is journaled. Gate off: the fetched list
+    // rides through untouched.
+    var fetchedProfiles = result.profiles;
+    if (settings.subPreresolve) {
+      final outcome = await preresolveProfiles(
+        result.profiles,
+        resolver: (host) async {
+          try {
+            final addresses = await InternetAddress.lookup(host);
+            return [for (final a in addresses) a.address];
+          } catch (_) {
+            return const <String>[];
+          }
+        },
+      );
+      fetchedProfiles = outcome.profiles;
+      for (final note in outcome.report.notes) {
+        diagnostics.add('subscription', note, ok: false);
+      }
+      if (outcome.report.resolved > 0) {
+        diagnostics.add(
+          'subscription',
+          'Pre-resolved ${outcome.report.resolved} server '
+              'hostname(s) to IPs for this refresh.',
+          ok: true,
+        );
+      }
+    }
     // Traffic totals survive the refresh: profiles are recreated with
     // fresh ids, so carry the totals over by profile identity — the
     // share link without its display name (build 2047: without a
@@ -3807,7 +4316,7 @@ class XrayController extends ChangeNotifier {
         for (final old in queue) profileIdentityKey(old),
     };
     final storeFetched = <Profile>[
-      for (final p in result.profiles)
+      for (final p in fetchedProfiles)
         // Build 2097 (post-2096 audit C9): the tombstone
         // check uses the narrow tombstone key, not the
         // coarse identity — a same-endpoint variant the
@@ -3828,7 +4337,7 @@ class XrayController extends ChangeNotifier {
     // twins differing only in the blanked fields could
     // swap ids/totals.
     final exactReserved = <String>{
-      for (final f in result.profiles)
+      for (final f in fetchedProfiles)
         if (carried[identityOf(f)] case final List<Profile> queue)
           for (final c in queue) c.id,
     };
@@ -3977,7 +4486,7 @@ class XrayController extends ChangeNotifier {
       );
     }
     if (settings.importSafetyFilter) {
-      for (final p in result.profiles) {
+      for (final p in fetchedProfiles) {
         for (final w in importSafetyWarnings(p)) {
           diagnostics.add('import', w, ok: false);
         }
@@ -4107,7 +4616,16 @@ class XrayController extends ChangeNotifier {
       );
       if (hitsLive) await disconnect();
     }
+    // Build 2159 (S-1): the removed profiles' own secret
+    // blobs go with them (captured before the removal —
+    // the predicate's matches are gone afterwards).
+    final removedUrProfiles = profiles
+        .where((p) => urAccountIdOfProfileId(p.id) == accountId)
+        .toList();
     profiles.removeWhere((p) => urAccountIdOfProfileId(p.id) == accountId);
+    for (final p in removedUrProfiles) {
+      _deleteProfileVaultSecrets(p.id);
+    }
     if (!profiles.any((p) => p.id == selectedProfileId)) {
       selectedProfileId = profiles.isEmpty ? '' : profiles.first.id;
     }
@@ -4348,7 +4866,15 @@ class XrayController extends ChangeNotifier {
       _urJournalFailure(account, accounts, 'proxy delete', e);
       rethrow;
     }
+    // Build 2159 (S-1): the removed profiles' secret blobs
+    // go with them, as in removeUrNetworkAccount.
+    final removedProxyProfiles = profiles
+        .where((p) => p.id.startsWith(prefix))
+        .toList();
     profiles.removeWhere((p) => p.id.startsWith(prefix));
+    for (final p in removedProxyProfiles) {
+      _deleteProfileVaultSecrets(p.id);
+    }
     account.proxyCountries.remove(proxy.proxyId);
     if (!profiles.any((p) => p.id == selectedProfileId)) {
       selectedProfileId = profiles.isEmpty ? '' : profiles.first.id;
@@ -4536,8 +5062,18 @@ class XrayController extends ChangeNotifier {
       );
       if (hitsLive) await disconnect();
     }
+    // Build 2159 (S-1): the subscription's vault blob and
+    // its profiles' blobs go with them (the profile ids are
+    // captured before the removal — they are gone after).
+    final removedSubProfiles = profiles
+        .where((p) => p.subscriptionId == sub.id)
+        .toList();
     profiles.removeWhere((p) => p.subscriptionId == sub.id);
     subscriptions.removeWhere((s) => s.id == sub.id);
+    _deleteSubscriptionVaultSecrets(sub.id);
+    for (final p in removedSubProfiles) {
+      _deleteProfileVaultSecrets(p.id);
+    }
     if (!profiles.any((p) => p.id == selectedProfileId)) {
       selectedProfileId = profiles.isEmpty ? '' : profiles.first.id;
     }
@@ -4749,6 +5285,10 @@ class XrayController extends ChangeNotifier {
       await disconnect();
     }
     profiles.removeWhere((e) => e.id == p.id);
+    // Build 2159 (S-1): the profile's vault blob goes with
+    // it (its data, when tombstoned below, rides the
+    // subscription's blob from here on).
+    _deleteProfileVaultSecrets(p.id);
     // Build 2096 (post-2095 audit L29): tombstone the
     // identity on its subscription so the next refresh
     // does not resurrect a profile the user deleted on
@@ -4905,10 +5445,17 @@ class XrayController extends ChangeNotifier {
     // Build 2149 (audit A43-10): the export is scrubbed —
     // the settings secrets (panel password, bridge
     // credentials, LAN password, HWID) never ride a
-    // backup, local or synced. What still travels is the
-    // config data itself (profiles, subscription URLs):
-    // a backup that cannot restore the configs is not a
-    // backup, and those values are the configs.
+    // backup, local or synced.
+    // Build 2159 (S-1): the profile, warp and subscription
+    // secrets no longer ride a backup either — profile
+    // credentials, subscription URLs and their custom
+    // headers are vault-only now (see store_secrets.dart),
+    // so a backup carries the configs' shapes without
+    // their credentials. A same-device restore rehydrates
+    // the secrets from the local vault by id (see
+    // importBackup); a cross-device restore gets working
+    // structure with scrubbed credentials — the A43-10
+    // trade, extended to the whole store.
     final doc = _buildStoreDoc(scrubSecrets: true);
     if (appSettingsJson != null) {
       doc['appSettings'] = stripBackupSecrets(appSettingsJson);
@@ -5149,6 +5696,17 @@ class XrayController extends ChangeNotifier {
       clearParserDefaultFingerprints(profiles);
       settings.fingerprintDefaultMigrated = true;
     }
+    // Build 2159 (S-1): the restored profiles, warp
+    // profile and subscriptions are rehydrated from THIS
+    // device's vault by id before the save below — a
+    // backup never carries these secrets (the export
+    // scrubs them), so a same-device restore fills them
+    // back from the vault and comes back whole, while a
+    // cross-device restore keeps the scrubbed profiles
+    // (the established A43-10 trade). A pre-2159 backup's
+    // non-empty plaintext values win over the vault, and
+    // the save vaults them like any other value.
+    await _overlayStoreSecrets();
     await _save();
     notifyListeners();
     final rawSubs = doc['subscriptions'];
@@ -7188,6 +7746,34 @@ class XrayController extends ChangeNotifier {
     );
   }
 
+  // Build 2159 (B2): the shared per-network learning runtime
+  // (one instance; the Aether face uses the same store via
+  // its own field). All failures are swallowed — learning is
+  // an optimisation, never a connect blocker.
+  WarpLearningRuntime? _warpLearningRuntime2159;
+
+  String get _warpNetworkKey2159 =>
+      _lastNetworkKey2159.isNotEmpty ? _lastNetworkKey2159 : 'any';
+
+  Future<WarpAttemptParams?> _warpWinner2159() async {
+    try {
+      final rt = _warpLearningRuntime2159 ??= WarpLearningRuntime();
+      return await rt.winnerFor(_warpNetworkKey2159);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _recordWarpOutcome2159(
+    WarpAttemptParams params,
+    bool success,
+  ) async {
+    try {
+      final rt = _warpLearningRuntime2159 ??= WarpLearningRuntime();
+      await rt.record(_warpNetworkKey2159, params, success: success);
+    } catch (_) {}
+  }
+
   /// Starts the EmberWarp core with [args] (unless it already
   /// runs) and waits for its data-plane readiness — the core
   /// answers its SOCKS greeting only after a gateway carried
@@ -7322,8 +7908,43 @@ class XrayController extends ChangeNotifier {
     try {
       await stopOtherEngine?.call();
       if (state.running) await _stopTunnel();
-      final args = buildWarpArgs(warpProfile);
-      if (!await _awaitWarpReady(args)) {
+      // Build 2159 (B2): per-network learning, the EmberWarp
+      // face — a recorded winner for this network shapes the
+      // attempt (on a COPY; the stored profile is never
+      // mutated) and the outcome is recorded either way, the
+      // same contract the Aether face got. Off = the exact
+      // pre-2159 path.
+      var attemptProfile = warpProfile;
+      WarpAttemptParams? attemptParams2159;
+      if (settings.warpPerNetworkLearning) {
+        attemptParams2159 =
+            WarpLearningRuntime.paramsFromWarpProfile(warpProfile);
+        final winner = await _warpWinner2159();
+        // Adversarial review L-6: the learning store is
+        // shared with the Aether face — a winner only shapes
+        // this attempt when its protocol matches this
+        // profile's (the same guard the Aether face keeps).
+        if (winner != null && winner.protocol == warpProfile.protocol) {
+          attemptParams2159 = winner;
+          attemptProfile = warpProfile.copy()
+            ..protocol = winner.protocol
+            ..transport = winner.transport
+            ..scan = winner.scan
+            ..ipVersion = winner.ipVersion
+            ..obfuscation = winner.noiseMode;
+          diagnostics.add(
+            'warp',
+            'Trying the parameters that worked on this '
+            'network before (per-network learning).',
+          );
+        }
+      }
+      final args = buildWarpArgs(attemptProfile);
+      final warpReady = await _awaitWarpReady(args);
+      if (attemptParams2159 != null) {
+        await _recordWarpOutcome2159(attemptParams2159, warpReady);
+      }
+      if (!warpReady) {
         throw StateError('warp-failed');
       }
       if (gen != _tunnelGen) throw const _ConnectCancelled();
@@ -9577,6 +10198,146 @@ class XrayController extends ChangeNotifier {
     }
   }
 
+  /// Build 2159 (B7): the self-healing pool variant of the
+  /// balancer connect config. A [BalancerPool] is built per
+  /// group from the members' stored delay outcomes — the
+  /// B5 ring buffer for the current network when it has
+  /// entries, otherwise the profile's last test (delayFailed
+  /// = a failure outcome, a good delayMs = a success) — the
+  /// settings' threshold/window/quarantine and the group's
+  /// reserve ids are applied, and the pool compiles through
+  /// [compileBalancerFragment] in place of the build-2147
+  /// fragment: the fragment's observatory, outbounds and
+  /// balancers replace the 2147 ones in an otherwise
+  /// 2147-shaped config (its routing rules, DNS and inbounds
+  /// stand). Membership changes take effect at THIS connect
+  /// — the pool is rebuilt from the current members,
+  /// reserves and outcomes on every connect (next-connect
+  /// semantics); a running session is never re-pooled
+  /// mid-flight. Returns null when the pool cannot serve
+  /// (e.g. fewer than two servable members after quarantine)
+  /// so the caller falls back to the 2147 fragment.
+  String? _buildBalancerPoolConfig2159(
+    List<Profile> members, {
+    required Map<String, List<String>> serverHostPins,
+  }) {
+    try {
+      final reserveIds =
+          settings.balancerPoolReserveIds[members.first.subscriptionId] ??
+          const <String>[];
+      final memberIds = {for (final m in members) m.id};
+      final reserves = <Profile>[];
+      for (final id in reserveIds) {
+        if (memberIds.contains(id)) continue;
+        for (final p in profiles) {
+          if (p.id == id && !p.quarantined) {
+            reserves.add(p);
+            break;
+          }
+        }
+      }
+      final all = [...members, ...reserves];
+      final definition = BalancerPoolDefinition(
+        memberIds: [for (final m in members) m.id],
+        reserveIds: [for (final r in reserves) r.id],
+      );
+      final pool = BalancerPool(
+        definition,
+        nodes: [
+          for (final p in all)
+            PoolNode(id: p.id, address: '${p.address}:${p.port}'),
+        ],
+        failureThreshold: settings.balancerPoolFailureThreshold,
+        failureWindow: Duration(
+          seconds: settings.balancerPoolFailureWindowSec,
+        ),
+        quarantineDuration: Duration(
+          seconds: settings.balancerPoolQuarantineSec,
+        ),
+      );
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final netKey = _lastNetworkKey2159.isNotEmpty
+          ? _lastNetworkKey2159
+          : 'any';
+      for (final p in all) {
+        final outcomes =
+            _delayHistory2159[netKey]?[p.id] ?? const <DelayOutcome>[];
+        if (outcomes.isNotEmpty) {
+          for (final o in outcomes) {
+            if (o.isInconclusive) continue;
+            pool.recordProbe(
+              p.id,
+              success: o.isSuccess,
+              latencyMs: o.isSuccess ? o.delayMs : null,
+              nowMs: o.atMs > 0 ? o.atMs : now,
+            );
+          }
+        } else if (p.delayFailed || p.delayMs >= 0) {
+          final ok = !p.delayFailed && p.delayMs >= 0;
+          pool.recordProbe(
+            p.id,
+            success: ok,
+            latencyMs: ok ? p.delayMs : null,
+            nowMs: now,
+          );
+        }
+      }
+      final snapshot = pool.snapshot(nowMs: now);
+      if (snapshot.quarantinedNodeIds.isNotEmpty) {
+        diagnostics.add(
+          'connect',
+          'Balancer pool: quarantined '
+              '${snapshot.problemAddresses.join(', ')} after '
+              'repeated failures'
+              '${snapshot.promotedReserveIds.isNotEmpty ? '; a reserve took over' : ''}.',
+          ok: false,
+        );
+      }
+      final outboundsByProfileId = <String, Map<String, dynamic>>{};
+      for (final p in all) {
+        final o = buildOutbound(
+          p,
+          settings,
+          fingerprintOverride: effectiveFingerprint(
+            p,
+            settings,
+            rotationIndex: settings.tlsFingerprintIndex,
+          ),
+        );
+        if (o != null) outboundsByProfileId[p.id] = o;
+      }
+      final fragment = compileBalancerFragment(
+        definition,
+        outboundsByProfileId: outboundsByProfileId,
+        snapshot: snapshot,
+      );
+      final base =
+          jsonDecode(
+                buildBalancerTunnelConfig(
+                  members,
+                  settings,
+                  serverHostPins: serverHostPins,
+                ),
+              )
+              as Map<String, dynamic>;
+      final baseOutbounds = (base['outbounds'] as List)
+          .cast<Map<String, dynamic>>();
+      base['observatory'] = fragment['observatory'];
+      base['outbounds'] = [
+        ...(fragment['outbounds'] as List),
+        // The 2147 tail the fragment does not carry: the
+        // fakeDNS dns-out outbound, when the base has one.
+        for (final o in baseOutbounds)
+          if (o['tag'] == 'dns-out') o,
+      ];
+      (base['routing'] as Map<String, dynamic>)['balancers'] =
+          (fragment['routing'] as Map)['balancers'];
+      return jsonEncode(base);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Preselect the remembered winner for [networkKey], if the
   /// profile still exists. Returns true when a preselect happened.
   ///
@@ -9594,9 +10355,47 @@ class XrayController extends ChangeNotifier {
   /// sets the selection directly instead of through [select],
   /// so it can never trigger a session switch.
   bool preselectForNetwork(String networkKey) {
+    // Build 2159 (B5): this is where the controller learns
+    // the current NetworkIdentity.key (the shell hands it
+    // here on every network application) — testDelay keys
+    // its outcome buffers on the last key learned here.
+    _lastNetworkKey2159 = networkKey;
     if (_userChoseSelection) return false;
     if (state.running || connecting || _connectedProfileId.isNotEmpty) {
       return false;
+    }
+    // Build 2159 (B5): dynamic protocol selection — when the
+    // gate is on and at least two candidates carry recorded
+    // outcomes on THIS network, the policy's pick preselects
+    // instead of the remembered last winner. Same guards as
+    // the remembered path (never overrides an explicit
+    // choice, never touches a live/in-flight session).
+    if (settings.dynamicProtocolSelection) {
+      final histories = <ProfileDelayHistory>[
+        for (final p in profiles)
+          if ((_delayHistory2159[networkKey]?[p.id] ?? const []).isNotEmpty)
+            _delayHistoryFor2159(p, networkKey),
+      ];
+      if (histories.length >= 2) {
+        final pick = selectDynamically(histories);
+        final chosen = pick.chosen;
+        if (chosen != null) {
+          if (chosen.profileId == selectedProfileId) return false;
+          for (final p in profiles) {
+            if (p.id == chosen.profileId) {
+              selectedProfileId = p.id;
+              diagnostics.add(
+                'connect',
+                'Dynamic selection: ${pick.reason}',
+                ok: true,
+              );
+              unawaited(_save());
+              notifyListeners();
+              return true;
+            }
+          }
+        }
+      }
     }
     final id = settings.lastProfileByNetwork[networkKey];
     if (id == null || id.isEmpty) return false;
@@ -10885,17 +11684,30 @@ class XrayController extends ChangeNotifier {
             .toList();
         if (members.length > 1) {
           try {
-            balancerConfig = buildBalancerTunnelConfig(
-              members,
-              settings,
-              serverHostPins: _mergedServerPins(
-                _sessionServerPins = await _serverNamePins(
-                  dialProfile,
-                  journal: true,
-                ),
-                _sessionProviderPins = await _providerDnsPins(dialProfile),
+            final pins = _mergedServerPins(
+              _sessionServerPins = await _serverNamePins(
+                dialProfile,
+                journal: true,
               ),
+              _sessionProviderPins = await _providerDnsPins(dialProfile),
             );
+            // Build 2159 (B7): with the pool gate on, the
+            // self-healing pool compiles the balancer
+            // fragment for this group; a pool that cannot
+            // serve falls back to the 2147 fragment below.
+            // Gate off: the 2147 path is byte-identical.
+            balancerConfig =
+                (settings.balancerPoolEnabled
+                    ? _buildBalancerPoolConfig2159(
+                        members,
+                        serverHostPins: pins,
+                      )
+                    : null) ??
+                buildBalancerTunnelConfig(
+                  members,
+                  settings,
+                  serverHostPins: pins,
+                );
             diagnostics.add(
               'connect',
               'Balancer mode: ${members.length} configs of this '
@@ -11005,6 +11817,10 @@ class XrayController extends ChangeNotifier {
         // Build 2155 (the 2153 bridge swap): the session
         // runs on the Settings bridge choice.
         bridge: settings.v2rayBridge,
+        // Build 2159 (B15): TUN reuse on reconnect — the
+        // Settings choice rides to the service, which keeps
+        // the interface when the session shape is unchanged.
+        reuseTun: settings.tunReuseOnReconnect,
       );
       startIssued = true;
       // The service reports itself once the tunnel is really up.
@@ -11093,12 +11909,18 @@ class XrayController extends ChangeNotifier {
               'the background; this session is marked '
               'verified only when traffic lands.',
         );
-        recordProblem(
-          type: ProblemTypes.proofUnverified,
-          profile: p,
-          stage: 'adoption',
-          reason: 'connected before any proof traffic landed',
-        );
+        // Build 2159 (O-6): no problem-report entry is
+        // recorded at adoption any more — EVERY plain-Xray
+        // adoption starts unverified by design (the 2149
+        // demotion above), so the adoption call journaled
+        // an unverified-proof entry for every healthy
+        // connect and drowned the report's real signal.
+        // The re-proof site in refreshState (the poll's
+        // failed-proof branch) is now the single report
+        // source: it fires only when a session has actually
+        // failed to answer a proof inside its window. The
+        // unverified state stamp above and the diagnostics
+        // line stay.
       }
       _connectedProfileId = p.id;
       // Build 2098 (post-2097 audit M16): the session's
@@ -11477,6 +12299,10 @@ class XrayController extends ChangeNotifier {
         if (ip.isNotEmpty) p.exitIp = ip;
         if (cc.isNotEmpty) p.exitCountryCode = cc;
       }
+      // Build 2159 (B5): record the verdict in the
+      // per-network ring buffer before the sidecar save, so
+      // the outcome rides the same write.
+      _recordDelayOutcome2159(p);
       if (!bulk) await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
       return ms;
     } on StateError catch (e) {
@@ -11495,12 +12321,17 @@ class XrayController extends ChangeNotifier {
         p.delayFailed = true;
         p.delayStage = 'core';
       }
+      // Build 2159 (B5): record the verdict (the helper
+      // itself skips 'sidecar-busy' — no test ran).
+      _recordDelayOutcome2159(p);
       if (!bulk) await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
       return -1;
     } catch (_) {
       p.delayMs = -1;
       p.delayFailed = true;
       p.delayStage = 'core';
+      // Build 2159 (B5): record the verdict.
+      _recordDelayOutcome2159(p);
       if (!bulk) await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
       return -1;
     } finally {

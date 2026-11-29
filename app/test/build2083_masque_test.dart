@@ -276,8 +276,14 @@ void main() {
       final c = dartSrc('aether/aether_controller.dart');
       expect(c.contains('migrateMasqueTransport(options)'), isTrue);
       expect(c.contains('AetherPlatform.connectMasque('), isTrue);
-      expect(c.contains('masqueAutoConnectTimeout(options.scan)'), isTrue);
-      expect(c.contains("options.transport == 'auto'"), isTrue,
+      // Build 2159 (B2) re-point: the ladder now runs on the
+      // per-attempt options copy (the learning-ordered
+      // attempt); with learning off the copy IS the stored
+      // options, so the migration + ladder semantics are the
+      // ones this pin has always guarded.
+      expect(
+          c.contains('masqueAutoConnectTimeout(attemptOptions.scan)'), isTrue);
+      expect(c.contains("attemptOptions.transport == 'auto'"), isTrue,
           reason: 'only the auto route takes the ladder');
     });
   });

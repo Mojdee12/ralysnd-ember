@@ -534,16 +534,57 @@ const _dpiLabTcpOnlyCandidates = {
   'zap-disoob',
 };
 
+/// Build 2159 (F-7): the SNI-anchor gate — whether
+/// [candidate] may be offered for [p] at all as far as
+/// SNI anchoring goes. A Zapret strategy whose args
+/// anchor a split position to the SNI ([zapretAnchorsToSni]:
+/// the `+s` positions in zapret_args.dart) has nothing to
+/// anchor to on a profile with no TLS security or no
+/// effective server name — there is no ClientHello SNI
+/// for the desync to cut around, so a "win" there grades
+/// noise. Such a strategy is offered only where the
+/// profile actually carries TLS with a server name (the
+/// stored SNI, or the address the builder falls back to
+/// as the effective SNI). Every other candidate — the
+/// non-anchored zap strategy and all config-layer
+/// candidates — passes this gate unchanged; their own
+/// gates (tlsOnly, tcpByteLevel, transport) still apply
+/// separately in [dpiLabCandidatesFor].
+bool dpiLabCandidatePassesSniAnchor(Profile p, DpiLabCandidate candidate) {
+  if (!zapretAnchorsToSni(candidate.id)) return true;
+  final effectiveSni = p.sni.isEmpty ? p.address : p.sni;
+  // Build 2159 (adversarial review M-2): REALITY carries a
+  // real SNI in its ClientHello too — the anchor exists
+  // there exactly as it does for plain TLS, so both pass.
+  return (p.security == 'tls' || p.security == 'reality') &&
+      effectiveSni.isNotEmpty;
+}
+
+/// Build 2159 (F-7 carve-out): the PRE-2159 applicability
+/// enumeration — every candidate the build-2135 gates admit
+/// for [p], WITHOUT the F-7 SNI-anchor gate. Two readers
+/// split over this one table:
+///
+/// - the OFFER / discovery path ([dpiLabCandidatesFor] and
+///   its consumers) filters this list through
+///   [dpiLabCandidatePassesSniAnchor] — a strategy that
+///   anchors to an SNI the profile does not carry is never
+///   OFFERED for probing, because a "win" there grades
+///   noise;
+/// - the connect-time remembered-win check
+///   ([dpiLabCandidateApplies]) reads this list UNFILTERED:
+///   a zap win remembered from probing must KEEP applying
+///   to a plain profile — that is build 2135's ruling
+///   A34-01, device-proven owner behaviour, and the F-7
+///   gate must not retroactively un-apply it.
+///
 /// The candidates worth probing for [p], in probe order: the
 /// full set for a TLS profile; for any other eligible profile
 /// the transport-level subset (stock + TCP noise) plus —
 /// build 2135, audit A34-01 — the Zapret engine's byte-level
 /// modes (see [DpiLabCandidate.tcpByteLevel]), which shape
 /// the raw TCP stream below the config layer and so are not
-/// bound by the shaping layer's TLS-only rule. This function
-/// is the ONE gate: the Lab's offer list and the connect-time
-/// applicability check ([dpiLabCandidateApplies]) both read
-/// it, so the two can never disagree.
+/// bound by the shaping layer's TLS-only rule.
 ///
 /// The TLS set is offered only where the builder actually
 /// runs the shaping layer: a core protocol that builds TLS
@@ -552,7 +593,7 @@ const _dpiLabTcpOnlyCandidates = {
 /// the profile sanitiser, so this is defence in depth — but
 /// an unsanitised in-memory profile must not be offered dead
 /// probes either (verification iteration 1).
-List<DpiLabCandidate> dpiLabCandidatesFor(Profile p) {
+List<DpiLabCandidate> _dpiLabCandidatesAll(Profile p) {
   final tlsShaped =
       p.security == 'tls' &&
       (p.protocol == Protocol.vless ||
@@ -585,6 +626,19 @@ List<DpiLabCandidate> dpiLabCandidatesFor(Profile p) {
   ];
 }
 
+/// The candidates OFFERED for probing on [p] (build 2159,
+/// F-7): [_dpiLabCandidatesAll] filtered through the
+/// SNI-anchor gate — an SNI-anchored zap strategy is not
+/// offered where there is no TLS SNI to anchor to (see
+/// [dpiLabCandidatePassesSniAnchor]). The connect-time
+/// remembered-win check deliberately does NOT read this
+/// list (see [_dpiLabCandidatesAll]'s doc and
+/// [dpiLabCandidateApplies]).
+List<DpiLabCandidate> dpiLabCandidatesFor(Profile p) => [
+  for (final c in _dpiLabCandidatesAll(p))
+    if (dpiLabCandidatePassesSniAnchor(p, c)) c,
+];
+
 /// Whether [host] is an IP literal (IPv4, or an IPv6 form —
 /// a colon or a bracketed literal), mirroring the
 /// anti-filter layer's _isIpLiteral guard.
@@ -603,8 +657,16 @@ bool _dpiLabIsIpLiteral(String host) {
 /// Whether candidate [candidateId] can be applied to [p] —
 /// the memory-application gate: a strategy remembered from a
 /// TLS profile must never land on a profile it cannot shape.
+///
+/// Build 2159 (F-7 carve-out): this reads the PRE-2159
+/// enumeration ([_dpiLabCandidatesAll]), NOT the gated offer
+/// list — a remembered zap win on a plain profile KEEPS
+/// applying even though the F-7 gate no longer offers that
+/// strategy for fresh probing there (build 2135 ruling
+/// A34-01, device-proven owner behaviour).
 bool dpiLabCandidateApplies(String candidateId, Profile p) =>
-    dpiLabEligible(p) && dpiLabCandidatesFor(p).any((c) => c.id == candidateId);
+    dpiLabEligible(p) &&
+    _dpiLabCandidatesAll(p).any((c) => c.id == candidateId);
 
 /// [p] with its shaping layer cleared: the neutral base every
 /// non-stock candidate starts from, so candidates are mutually

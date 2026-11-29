@@ -324,6 +324,10 @@ class XrayPlatform {
     // XraySettings.v2rayBridge — 'hev' (hev-socks5-tunnel,
     // in-process) or 'tunlink' (the legacy subprocess).
     String bridge = 'hev',
+    // TUN reuse on reconnect (build 2159, B15):
+    // XraySettings.tunReuseOnReconnect, plumbed exactly
+    // like [bridge] above.
+    bool reuseTun = false,
   }) => _channel.invokeMethod('xraySetOn', {
     'on': true,
     'config': config,
@@ -345,6 +349,8 @@ class XrayPlatform {
     'wstunnelArgs': wstunnelArgs,
     'olcrtcArgs': olcrtcArgs,
     'bridge': bridge,
+    // Build 2159 (B15): see the [reuseTun] parameter.
+    'reuseTun': reuseTun,
   });
 
   /// Starts the standalone WARP tunnel (build 2030): the

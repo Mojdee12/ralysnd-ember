@@ -383,6 +383,73 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    /** Build 2159 (B13): the conflict facts the Dart-side
+     *  detector judges (lib/xray/conflict_check.dart):
+     *  which of the four known rival/filter packages are
+     *  installed, and whether a VPN transport owned by
+     *  ANOTHER uid holds the active network. alwaysOnOther
+     *  and lockdown are always false: Android exposes NO
+     *  public API for another app's always-on VPN or its
+     *  lockdown state (build 2159 C9 finding), so the honest
+     *  answer is false with this comment, never a guess. */
+    private fun conflictFactsMap(): Map<String, Any> {
+        val knownIds = listOf(
+            "com.cloudflare.onedotonedotonedotone",
+            "com.adguard.android",
+            "com.adguard.vpn",
+            "com.checkpoint.zonealarm",
+        )
+        val installedKnown = knownIds.filter { id ->
+            try {
+                packageManager.getPackageInfo(id, 0)
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+        var otherVpnActive = false
+        try {
+            val cm = getSystemService(
+                android.net.ConnectivityManager::class.java,
+            )
+            val network = cm?.activeNetwork
+            val caps = if (network != null) {
+                cm.getNetworkCapabilities(network)
+            } else {
+                null
+            }
+            if (caps != null &&
+                caps.hasTransport(
+                    android.net.NetworkCapabilities.TRANSPORT_VPN,
+                )
+            ) {
+                // getOwnerUid exists from API 29; on older
+                // systems the owner cannot be named, so the
+                // transport alone does not prove a rival.
+                otherVpnActive = if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                ) {
+                    try {
+                        caps.ownerUid != android.os.Process.myUid()
+                    } catch (e: Exception) {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            otherVpnActive = false
+        }
+        return mapOf(
+            "installedKnown" to installedKnown,
+            "otherVpnActive" to otherVpnActive,
+            // No public API (see the doc above) — always false.
+            "alwaysOnOther" to false,
+            "lockdown" to false,
+        )
+    }
+
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
     /** Build 2065: pushes a 'networkChanged' channel event whenever
@@ -717,6 +784,11 @@ class MainActivity : FlutterActivity() {
                                 // Tunnel bridge (build 2155, the
                                 // 2153 swap): 'hev' or 'tunlink'.
                                 call.argument<String>("bridge") ?: "hev",
+                                // TUN reuse on reconnect (build
+                                // 2159, B15): XraySettings
+                                // .tunReuseOnReconnect via the
+                                // xraySetOn 'reuseTun' argument.
+                                call.argument<Boolean>("reuseTun") ?: false,
                             )
                         }
                         // Build 2067: guarded start handoff
@@ -1667,6 +1739,11 @@ class MainActivity : FlutterActivity() {
                 // winner memory + auto-connect triggers.
                 "networkInfo" -> {
                     result.success(networkInfoMap())
+                }
+                // Build 2159 (B13): conflict facts for the
+                // Dart-side detector (lib/net/conflict_facts.dart).
+                "conflictFacts" -> {
+                    result.success(conflictFactsMap())
                 }
                 // Build 2065: reads and clears the boot flag
                 // BootReceiver recorded.

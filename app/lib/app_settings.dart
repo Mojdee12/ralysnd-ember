@@ -76,9 +76,15 @@ class AppSettings extends ChangeNotifier {
   String updateUrl = '';
 
   /// Downloads a newer version in the background and installs it the next
-  /// time the app starts (the Windows app, which updates itself); on unless
-  /// the user turned it off.
-  bool autoUpdate = true;
+  /// time the app starts (the Windows app, which updates itself).
+  /// Build 2159 (D-2): the DEFAULT is now false — the in-app
+  /// updater's launch check (an Ember-added behaviour, build
+  /// 2075) falls under the owner's DEFAULT-OFF law for Ember
+  /// extras, so it stays off until the user turns it on. Only
+  /// the fresh-install default changed: the stored-value
+  /// decode below is untouched, so an existing install keeps
+  /// whatever choice it stored.
+  bool autoUpdate = false;
 
   /// Build 2095 (feature 13 — update channels): 'stable'
   /// reads the repo's latest release; 'beta' reads the
@@ -93,9 +99,14 @@ class AppSettings extends ChangeNotifier {
   /// Build 2095 (feature 4): saved multi-hop chain entries.
   List<ChainEntry> chains = [];
 
-  /// Starts the app in the tray when the user signs in to Windows; on
-  /// unless the user turned it off.
-  bool autostart = true;
+  /// Starts the app in the tray when the user signs in to Windows.
+  /// Build 2159 (D-3): the DEFAULT is now false — the flag is
+  /// consumed only by the desktop paths, so on Android the old
+  /// default-true was a dead default shown in the legacy
+  /// settings page. Only the fresh-install default changed:
+  /// the stored-value decode below is untouched, so an
+  /// existing install keeps whatever choice it stored.
+  bool autostart = false;
 
   /// Connects by itself when started with the computer ([autostart]); off
   /// until the user turns it on. The core decides how (Daemon.AutoConnect).
@@ -269,6 +280,14 @@ class AppSettings extends ChangeNotifier {
   /// connected — an estimate, labelled as one in the product.
   /// Default OFF — off, nothing is recorded.
   bool batteryReportEnabled = false;
+
+  /// Build 2159 (B11): the assistant opt-ins — independent,
+  /// both DEFAULT OFF (the owner's DEFAULT-OFF law). Reads
+  /// let an assistant run Ember's diagnostics; changes let
+  /// it switch exits. Neither implies the other (the gate
+  /// matrix lives in lib/assistant/assistant_functions.dart).
+  bool assistantReadsAllowed = false;
+  bool assistantChangesAllowed = false;
   List<String> trustedSsids = [];
 
   /// The app's languages, in the order the language menus list them.
@@ -629,6 +648,9 @@ class AppSettings extends ChangeNotifier {
       // pre-2105 store must not grow either feature by itself).
       signinBrowserFallbackOffer = j['signin_browser_fallback_offer'] == true;
       batteryReportEnabled = j['battery_report_enabled'] == true;
+      // Build 2159 (B11): absent keys keep the OFF defaults.
+      assistantReadsAllowed = j['assistantReadsAllowed'] == true;
+      assistantChangesAllowed = j['assistantChangesAllowed'] == true;
       if (j['trusted_ssids'] case final List<Object?> v) {
         trustedSsids = v.whereType<String>().toList();
       }
@@ -895,6 +917,9 @@ class AppSettings extends ChangeNotifier {
         'defaults_reset_2116': defaultsReset2116,
         'signin_browser_fallback_offer': signinBrowserFallbackOffer,
         'battery_report_enabled': batteryReportEnabled,
+        // Build 2159 (B11): the assistant opt-ins.
+        'assistantReadsAllowed': assistantReadsAllowed,
+        'assistantChangesAllowed': assistantChangesAllowed,
         'trusted_ssids': trustedSsids,
       };
 

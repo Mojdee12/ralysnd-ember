@@ -16,6 +16,7 @@ import '../core/poll_policy.dart';
 import '../net/geo_country.dart';
 import '../net/probe.dart';
 import '../xray/exit_info.dart';
+import 'edge_scan.dart';
 import 'psiphon_platform.dart';
 import 'psiphon_strategy.dart';
 import 'psiphon_watchdog.dart';
@@ -147,6 +148,13 @@ class PsiphonSettings {
   /// the owner's to enable.
   bool edgeAutoUse = false;
 
+  /// Build 2159 (B1): scan the CDN edge candidates with a
+  /// plain TLS handshake before connecting (the pre-connect
+  /// scan in edge_scan.dart, run from connect()). Default
+  /// OFF: off, connect() probes exactly as before (the
+  /// stale-list refresh only).
+  bool psiphonEdgeScanEnabled = false;
+
   /// Build 2125 (audit A25-26 / F-05): the one-time
   /// defaults-reset marker, the 2114/2116 pattern — the
   /// two fields above were written on every save, so a
@@ -185,6 +193,8 @@ class PsiphonSettings {
         'strongMode': strongMode,
         'cdnEdges': cdnEdges.map((e) => e.toJson()).toList(),
         'edgeAutoUse': edgeAutoUse,
+        // Build 2159 (B1): the pre-connect edge scan gate.
+        'psiphonEdgeScanEnabled': psiphonEdgeScanEnabled,
         'defaultsReset2125': defaultsReset2125,
         'pinnedEdgeId': pinnedEdgeId,
         'edgesTestedAtMs': edgesTestedAtMs,
@@ -241,6 +251,8 @@ class PsiphonSettings {
         .where((e) => e.address.isNotEmpty)
         .toList();
     s.edgeAutoUse = flag(j['edgeAutoUse'], false);
+    // Build 2159 (B1): absent in older stores = OFF.
+    s.psiphonEdgeScanEnabled = flag(j['psiphonEdgeScanEnabled'], false);
     // Build 2125 (audit A25-26 / F-05) defaults reset, the
     // 2114/2116 pattern: cdnFronting and edgeAutoUse
     // shipped default-ON and are written on every save, so
@@ -753,6 +765,39 @@ class PsiphonController extends ChangeNotifier {
     await _save();
   }
 
+  /// Build 2159 (B1): the pre-connect CDN edge scan — runs
+  /// only when [PsiphonSettings.psiphonEdgeScanEnabled] is
+  /// on. scanCdnEdges probes the stored candidates with the
+  /// plain TLS handshake (tlsProbe from lib/net/probe.dart,
+  /// adapted to the module's EdgeProbe seam — a plain
+  /// handshake, never a fingerprint claim), and the hits are
+  /// written back onto the matching stored edges exactly as
+  /// testAllEdges() writes its results, then saved.
+  Future<void> _scanEdgesBeforeConnect() async {
+    final result = await scanCdnEdges(
+      edgeScanCandidates(settings.cdnEdges),
+      probe: (candidate, timeout) async {
+        final r = await tlsProbe(
+          candidate.address,
+          candidate.sni,
+          timeout: timeout,
+        );
+        return EdgeProbeOutcome(ok: r.ok, ms: r.ms, ip: r.ip);
+      },
+    );
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final hit in result.reachable) {
+      for (final e in settings.cdnEdges) {
+        if (e.id != hit.candidate.id) continue;
+        e.lastOk = true;
+        e.lastMs = hit.ms;
+        e.lastTestAtMs = now;
+        if (hit.ip != null) e.testedIp = hit.ip;
+      }
+    }
+    await _save();
+  }
+
   /// The edge IPs the core gets for this connect, per provider.
   ({List<String> akamai, List<String> fastly}) _edgesForCore() =>
       cdnEdgesForCore(
@@ -811,6 +856,10 @@ class PsiphonController extends ChangeNotifier {
       final method = settings.method;
       if (method == 'E') {
         await _refreshEdgesIfStale();
+        // Build 2159 (B1): the opt-in pre-connect edge scan.
+        if (settings.psiphonEdgeScanEnabled) {
+          await _scanEdgesBeforeConnect();
+        }
         checkAlive();
         if (!_hasEdges) {
           throw StateError(
@@ -834,6 +883,10 @@ class PsiphonController extends ChangeNotifier {
         // The fronted/clean-IP rungs feed on tested edges; refresh
         // a stale list first (bounded, a few seconds at most).
         await _refreshEdgesIfStale();
+        // Build 2159 (B1): the opt-in pre-connect edge scan.
+        if (settings.psiphonEdgeScanEnabled) {
+          await _scanEdgesBeforeConnect();
+        }
         checkAlive();
       }
       final edges = _edgesForCore();

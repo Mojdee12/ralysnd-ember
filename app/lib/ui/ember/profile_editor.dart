@@ -10,6 +10,7 @@ import '../../l10n/app_localizations.dart';
 import '../../xray/anti_filter.dart';
 import '../../xray/config_builder.dart';
 import '../../xray/dns_presets.dart';
+import '../../xray/effective_json.dart' show decodeEffectiveConfig;
 import '../../xray/link_parser.dart' show newProfileId;
 import '../../xray/profile_validation.dart';
 import '../../xray/tls_cert_pin.dart';
@@ -17,6 +18,7 @@ import '../../xray/vless_encryption.dart';
 import '../../xray/xray_controller.dart';
 import '../../xray/xray_models.dart';
 import '../../xray/xray_platform.dart';
+import 'effective_json_page.dart';
 import 'ember_format.dart';
 import 'ember_theme.dart';
 import 'map_widgets.dart';
@@ -1214,6 +1216,23 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
         } catch (_) {
           dnsServers = const <String>[];
         }
+        // Build 2159 (B8): the decoded effective config for
+        // the Effective JSON row — the same buildTunnelConfig
+        // call and the same try/catch guard as the DNS
+        // read-back above; a builder refusal (or the gate
+        // being off) means no row at all.
+        final Map<String, dynamic>? effectiveConfig =
+            !widget.xray.settings.effectiveJsonEnabled
+            ? null
+            : () {
+                try {
+                  return decodeEffectiveConfig(
+                    buildTunnelConfig(saved, widget.xray.settings),
+                  );
+                } catch (_) {
+                  return null;
+                }
+              }();
         return _section('Diagnostics', [
           line(
             'Delay',
@@ -1377,6 +1396,32 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
             'for the connected config is in Settings.',
             style: Ember.caption,
           ),
+          // Build 2159 (B8): the Effective JSON row — only
+          // when the gate is on AND the builder produced a
+          // decodable config above.
+          if (effectiveConfig != null) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: Center(
+                    child: MapActionPill(
+                      icon: Icons.data_object_rounded,
+                      label: 'Effective JSON',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => EffectiveJsonPage(
+                            profile: saved,
+                            effectiveConfig: effectiveConfig,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ]);
       },
     );

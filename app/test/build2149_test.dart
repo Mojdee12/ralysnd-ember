@@ -705,7 +705,18 @@ void main() {
       final page = File(
         'lib/ui/ember/daily_report_page.dart',
       ).readAsStringSync();
-      expect(page, isNot(contains('Timer')));
+      // Build 2159 re-point: build 2157's owner-ordered
+      // one-tap report added ONE timer to the page — the
+      // 1-second ticker that counts down the 10-minute
+      // detailed-logging window. The 2149 half of the pin
+      // stands (problem_report.dart above, timer-free);
+      // the page may carry exactly that one periodic timer
+      // and no other.
+      expect('Timer.periodic'.allMatches(page).length, 1);
+      expect(
+        page,
+        contains('Timer.periodic(const Duration(seconds: 1)'),
+      );
       expect(page, isNot(contains('HttpClient')));
     });
   });

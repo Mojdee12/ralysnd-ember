@@ -109,7 +109,10 @@ void main() {
 
     test('the Dart connect flow walks the ladder for mim', () {
       final c = _src('lib/aether/aether_controller.dart');
-      expect(c, contains("options.protocol == 'mim'"));
+      // Build 2159 (B2) re-point: the ladder walk now reads
+      // the per-attempt options copy (learning-ordered);
+      // with learning off the copy IS the stored options.
+      expect(c, contains("attemptOptions.protocol == 'mim'"));
     });
 
     test('both Aether protocol pickers offer mim', () {

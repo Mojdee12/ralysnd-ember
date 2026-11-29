@@ -245,6 +245,58 @@ class XrayVpnService : VpnService() {
     // startTunnel; the WARP / SOCKS starts never touch it
     // (their sessions always carry a bridge subprocess).
     private var sessionBridge = "hev"
+
+    // TUN-reuse session state (build 2159, B15): whether
+    // THIS session's start carried the Dart-supplied reuse
+    // flag (EXTRA_REUSE_TUN, default off — see the start
+    // handler), and the shape of the TUN this instance last
+    // established through startTunnel. The shape is written
+    // on every successful establishTun in startTunnel (flag
+    // or no flag — bookkeeping is free; only the reuse
+    // DECISION is gated) and cleared wherever the TUN fd is
+    // closed (stopProcessesLocked), so a non-null shape
+    // always describes the live tunPfd. The WARP / SOCKS
+    // starts clear it: their TUNs are built by their own
+    // bodies and are never reuse candidates.
+    private var sessionReuseTun = false
+    private var sessionTunShape: TunShape? = null
+
+    /**
+     * Build 2159 (B15): the shape of a startTunnel TUN —
+     * everything establishTun and the bridge start consume
+     * that decides the interface itself: the DNS server the
+     * Builder installs, the IPv6 flag (the ULA address and
+     * the ::/0 route ride on it), the interface MTU, the
+     * bridge that reads the fd, and a fingerprint of the
+     * per-app routing the Builder applies (CoreService's
+     * stored mode + Only/Bypass sets — applyApps reads the
+     * same store). The addresses and routes themselves are
+     * constants of establishTun (10.10.14.1/30, 0.0.0.0/0,
+     * plus the v6 pair when [ipv6]), so equality here IS
+     * "same addresses/routes/MTU/bridge/apps". A reconnect
+     * whose shape differs in ANY field re-establishes.
+     */
+    private data class TunShape(
+        val dns: String,
+        val ipv6: Boolean,
+        val mtu: Int,
+        val bridge: String,
+        val appsFingerprint: Int,
+    )
+
+    /** The per-app fingerprint [TunShape] compares: the
+     *  stored mode and both sets, order-free (the store is
+     *  a Set; sorted before hashing so an unchanged choice
+     *  fingerprints identically across starts). */
+    private fun tunAppsFingerprint(): Int {
+        val mode = CoreService.appMode(this)
+        val only = CoreService.appSet(this, CoreService.ONLY)
+            .sorted().joinToString(",")
+        val bypass = CoreService.appSet(this, CoreService.BYPASS)
+            .sorted().joinToString(",")
+        return listOf(mode, only, bypass).hashCode()
+    }
+
     private var wstunnelFails = 0
     private var wstunnelRespawns = 0
 
@@ -478,6 +530,14 @@ class XrayVpnService : VpnService() {
                 // the swap carries no extra and reads 'hev',
                 // the new default.
                 val bridge = intent.getStringExtra(EXTRA_BRIDGE) ?: "hev"
+                // TUN reuse on reconnect (build 2159, B15):
+                // the Dart-supplied flag, default OFF — an
+                // intent that carries no extra (every caller
+                // until the coordinator wires the Settings
+                // toggle) reads false and startTunnel behaves
+                // exactly as builds ≤2158.
+                val reuseTun =
+                    intent.getBooleanExtra(EXTRA_REUSE_TUN, false)
                 // Build 2110 (wg-start diagnosis, defect 3):
                 // the validity check moves BELOW
                 // startInForeground. This intent arrived via
@@ -511,7 +571,7 @@ class XrayVpnService : VpnService() {
                             underlayProtocols, warpArgs,
                             socksUser, socksPass,
                             dnsttArgs, wgWstunnel, wstunnelArgs,
-                            olcrtcArgs, bridge,
+                            olcrtcArgs, bridge, reuseTun,
                         )
                     } catch (e: Throwable) {
                         startFailed("XrayVpnService.startTunnel", e)
@@ -657,6 +717,13 @@ class XrayVpnService : VpnService() {
         // legacy subprocess). Applies to this path only —
         // the WARP / SOCKS starts keep their subprocess.
         bridge: String = "hev",
+        // TUN reuse on reconnect (build 2159, B15): when
+        // true AND this start's shape equals the live TUN's
+        // recorded shape, the existing TUN fd/interface is
+        // kept and only the data plane (core + bridge)
+        // restarts — see the reuse branch below. Default
+        // false: every start re-establishes, as ≤2158.
+        reuseTun: Boolean = false,
     ) {
         // Build 2068 breadcrumb (control trail): the worker
         // reached the tunnel builder.
@@ -683,6 +750,10 @@ class XrayVpnService : VpnService() {
         sessionWstunnelArgs = wstunnelArgs
         sessionOlcrtcArgs = olcrtcArgs
         sessionBridge = bridge
+        // Build 2159 (B15): kept like the other session args
+        // so a notification Resume re-runs the start with
+        // the same reuse consent the session began with.
+        sessionReuseTun = reuseTun
         wstunnelFails = 0
         wstunnelRespawns = 0
         sessionWarpMode = false
@@ -742,8 +813,48 @@ class XrayVpnService : VpnService() {
             // app-UID and disallowed from its own VPN, so
             // the spawn's dials are unaffected. With the
             // switch off, the order is 2126's exactly.
-            if (killSwitch) {
+            // Build 2159 (B15): TUN reuse on reconnect. The
+            // shape this start WOULD establish, against the
+            // shape of the TUN still live on this instance
+            // (a previous session's, or the kill switch's
+            // held blackhole — both are this instance's
+            // tunPfd with its recorded shape). Reuse needs
+            // ALL of: the Dart-supplied flag on THIS start, a
+            // live fd, and an UNCHANGED shape. Anything else
+            // — flag off, no fd, any shape field different —
+            // falls through to the full re-establish below,
+            // byte-for-byte the ≤2158 behaviour.
+            //
+            // DROP, never direct, while the data plane is
+            // down: the mechanism is that the TUN INTERFACE
+            // NEVER GOES AWAY on this path. Its addresses
+            // and routes stay installed for the whole
+            // reconnect, and stopProcesses(keepTun = true)
+            // stops the bridge FIRST (hev quit+join / the
+            // tunlink kill, in stopProcessesLocked) and then
+            // the core — from that moment until the new
+            // bridge starts on the same fd below, the TUN
+            // has NO READER: the kernel queues packets
+            // written to it and drops them when the queue
+            // fills. Nothing reroutes direct, because the
+            // route that captures the traffic — the TUN
+            // itself — is never torn down. (The same
+            // no-reader blackhole the kill switch's hold
+            // relies on, build 2063, here bounded to the
+            // reconnect instead of the retry wait.)
+            val newShape = TunShape(
+                dns, ipv6, mtu, bridge, tunAppsFingerprint(),
+            )
+            val reuseTunNow = reuseTun && tunPfd != null &&
+                sessionTunShape == newShape
+            if (reuseTunNow) {
+                CrashLog.breadcrumb(this, "xray:tun-reused-on-reconnect")
+                Log.i(TAG, "reconnect with an unchanged TUN shape; " +
+                    "keeping the TUN and restarting the data plane only")
+                stopProcesses(keepTun = true)
+            } else if (killSwitch) {
                 if (!establishTun(dns, ipv6, mtu)) return
+                sessionTunShape = newShape
                 stopProcesses(keepTun = true)
             } else {
                 stopProcesses(keepTun = blackholeHeld)
@@ -757,10 +868,11 @@ class XrayVpnService : VpnService() {
             }
             if (!coreSpawned) return
 
-            if (!killSwitch) {
+            if (!reuseTunNow && !killSwitch) {
                 // 2. The VPN interface (the classic order:
                 // after the core is proven).
                 if (!establishTun(dns, ipv6, mtu)) return
+                sessionTunShape = newShape
             }
             val pfd = tunPfd ?: return
 
@@ -844,6 +956,13 @@ class XrayVpnService : VpnService() {
                 serverSocket = null
             }
 
+            // Build 2159 (B15): a reused TUN that was the
+            // kill switch's held blackhole is a live tunnel
+            // again the moment its new bridge reads it — the
+            // hold is landed, so the flag clears here (the
+            // re-establish path clears it inside
+            // establishTun; the reuse path never calls it).
+            if (reuseTunNow) blackholeHeld = false
             running = true
             profileName = name
             startedAtMs = System.currentTimeMillis()
@@ -1070,6 +1189,10 @@ class XrayVpnService : VpnService() {
         sessionOlcrtcArgs = emptyList()
         sessionWarpMode = true
         sessionSocksMode = false
+        // Build 2159 (B15): this start builds its own TUN
+        // below; it is not the startTunnel TUN the recorded
+        // shape describes, so the shape must not survive it.
+        sessionTunShape = null
         warpFails = 0
         chainUnderlay = false
         chainProblem = ""
@@ -1201,6 +1324,10 @@ class XrayVpnService : VpnService() {
         sessionWarpMode = false
         sessionSocksMode = true
         sessionSocksEngine = engine
+        // Build 2159 (B15): as in startWarpTunnel — this
+        // start's own TUN replaces whatever the recorded
+        // startTunnel shape described.
+        sessionTunShape = null
         socksFails = 0
         chainUnderlay = false
         chainProblem = ""
@@ -2309,7 +2436,7 @@ class XrayVpnService : VpnService() {
                 sessionUnderlayUpstream, sessionUnderlayProtocols,
                 sessionWarpArgs, sessionSocksUser, sessionSocksPass,
                 sessionDnsttArgs, sessionWgWstunnel, sessionWstunnelArgs,
-                sessionOlcrtcArgs, sessionBridge,
+                sessionOlcrtcArgs, sessionBridge, sessionReuseTun,
             )
         } catch (e: Throwable) {
             startFailed("XrayVpnService.resumeTunnel", e)
@@ -2409,6 +2536,12 @@ class XrayVpnService : VpnService() {
                 // Already closed.
             }
             tunPfd = null
+            // Build 2159 (B15): the recorded TUN shape dies
+            // with its fd — a later start must never "reuse"
+            // a shape whose interface no longer exists (the
+            // reuse branch also requires tunPfd != null; this
+            // keeps the invariant in exactly one place).
+            sessionTunShape = null
         }
     }
 
@@ -2621,6 +2754,10 @@ class XrayVpnService : VpnService() {
         // OLCRTC underlay (build 2134).
         private const val EXTRA_OLCRTC_ARGS = "olcrtcArgs"
         private const val EXTRA_BRIDGE = "bridge"
+        // TUN reuse on reconnect (build 2159, B15): the
+        // Dart-supplied flag; absent = false = every start
+        // re-establishes the TUN, as builds ≤2158.
+        private const val EXTRA_REUSE_TUN = "reuseTun"
         private const val EXTRA_WG_WSTUNNEL = "wgWstunnel"
         private const val EXTRA_WSTUNNEL_ARGS = "wstunnelArgs"
         private const val EXTRA_ENGINE = "engine"
@@ -2793,6 +2930,10 @@ class XrayVpnService : VpnService() {
             // 'hev' or 'tunlink' — XraySettings.v2rayBridge
             // via the xraySetOn 'bridge' argument.
             bridge: String = "hev",
+            // TUN reuse on reconnect (build 2159, B15):
+            // XraySettings.tunReuseOnReconnect via the
+            // xraySetOn 'reuseTun' argument; default false.
+            reuseTun: Boolean = false,
         ) {
             val intent = Intent(context, XrayVpnService::class.java).apply {
                 action = ACTION_START
@@ -2816,6 +2957,7 @@ class XrayVpnService : VpnService() {
                 putStringArrayListExtra(EXTRA_DNSTT_ARGS, ArrayList(dnsttArgs))
                 putStringArrayListExtra(EXTRA_OLCRTC_ARGS, ArrayList(olcrtcArgs))
                 putExtra(EXTRA_BRIDGE, bridge)
+                putExtra(EXTRA_REUSE_TUN, reuseTun)
                 putExtra(EXTRA_WG_WSTUNNEL, wgWstunnel)
                 putStringArrayListExtra(
                     EXTRA_WSTUNNEL_ARGS,

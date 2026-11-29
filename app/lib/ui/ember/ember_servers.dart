@@ -16,7 +16,7 @@ import '../../psiphon/psiphon_controller.dart';
 import '../../xray/cf_scanner.dart';
 import '../../xray/shared_link.dart';
 import '../../xray/smart_groups.dart';
-import '../../xray/sub_fetcher.dart';
+import '../../xray/sub_fetch.dart';
 import '../../xray/xray_controller.dart';
 import '../../xray/xray_models.dart';
 import 'cf_scanner_page.dart';
@@ -2504,9 +2504,11 @@ class _V2rayServersState extends State<_V2rayServers> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              subFetchErrorText(
+              subFailureText2159(
                 e,
+                resilient: xray.settings.subResilientDownload,
                 fallback: AppLocalizations.of(context).subUpdateFailed,
+                host: Uri.tryParse(sub.url)?.host ?? '',
               ),
             ),
             duration: const Duration(seconds: 6),

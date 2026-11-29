@@ -6,6 +6,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' hide appBuildNumber;
@@ -30,6 +31,10 @@ import '../../xray/config_builder.dart'
 import '../../xray/config_mixins.dart';
 import '../../xray/dns_hosts.dart';
 import '../../xray/hwid.dart';
+import '../../xray/rule_builder_model.dart';
+import '../../xray/ruleset_import.dart';
+import '../../xray/service_exceptions.dart';
+import '../../xray/sub_fetcher.dart' show subFetchProxyDirective;
 import '../../xray/xray_controller.dart';
 import '../../xray/xray_models.dart';
 import '../../xray/xray_platform.dart';
@@ -55,7 +60,9 @@ import 'map_widgets.dart';
 import 'openvpn_pages.dart';
 import 'psiphon_pages.dart';
 import 'dpi_lab_page.dart';
+import 'assistant_page.dart';
 import 'regionhop_page.dart';
+import 'rule_builder_page.dart';
 import 'urnetwork_page.dart';
 import '../../urnetwork/ur_engine_controller.dart';
 import 'urnetwork_engine_pages.dart';
@@ -374,6 +381,59 @@ class EmberSettings extends StatelessWidget {
                 ],
               ),
             ),
+        const SizedBox(height: 14),
+        // Build 2159 (B11): the Assistant section — two
+        // independent opt-ins (checks / changes, both
+        // DEFAULT OFF) and the row into the diagnostics page.
+        MapSettingsPanel(
+          title: 'Assistant',
+          children: [
+            MapSettingRow(
+              label: 'Assistant: allow checks',
+              subtitle:
+                  'The assistant may run read-only diagnostics '
+                  '(DNS, TCP, TLS and exit checks)',
+              trailing: MapToggle(
+                value: settings.assistantReadsAllowed,
+                onChanged: (v) {
+                  // Build 2159 (B11): bound straight to the
+                  // AppSettings field; a bare update() carries
+                  // the notify + save (update() has no
+                  // assistant params).
+                  settings.assistantReadsAllowed = v;
+                  unawaited(settings.update());
+                },
+              ),
+            ),
+            MapSettingRow(
+              label: 'Assistant: allow changes',
+              subtitle:
+                  'The assistant may also act on what it finds '
+                  '(for example switch the exit) — off, it only '
+                  'reports',
+              trailing: MapToggle(
+                value: settings.assistantChangesAllowed,
+                onChanged: (v) {
+                  settings.assistantChangesAllowed = v;
+                  unawaited(settings.update());
+                },
+              ),
+            ),
+            MapSettingRow(
+              label: 'Assistant diagnostics',
+              subtitle: 'Staged checks with the remedy for the '
+                  'first failed step',
+              divider: false,
+              trailing: _navChevron,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      AssistantPage(xray: xray, settings: settings),
+                ),
+              ),
+            ),
+          ],
+        ),
         const SizedBox(height: 14),
         // Build 2075: Ember's own update feed (GitHub Releases).
         const _AppUpdatesPanel(),
@@ -1739,6 +1799,282 @@ class _XraySection extends StatelessWidget {
     }
   }
 
+  /// Build 2159 (B6): decode the stored builder rule set
+  /// (XraySettings.builderRulesJson). A damaged store reads
+  /// as an empty set — the panel must never break on the
+  /// thing it edits.
+  BuilderRuleSet _builderRuleSet() {
+    try {
+      final raw = s.builderRulesJson.trim();
+      if (raw.isEmpty) return BuilderRuleSet();
+      return BuilderRuleSet.fromJson(
+        (jsonDecode(raw) as Map).cast<String, dynamic>(),
+      );
+    } catch (_) {
+      return BuilderRuleSet();
+    }
+  }
+
+  /// Build 2159 (B6): a stored-set-unique id for a new rule.
+  String _newBuilderRuleId(BuilderRuleSet set) {
+    final ids = set.rules.map((r) => r.id).toSet();
+    var n = set.rules.length + 1;
+    var id = 'rule-$n';
+    while (ids.contains(id)) {
+      n++;
+      id = 'rule-$n';
+    }
+    return id;
+  }
+
+  /// Build 2159 (B6): open the visual builder on [existing]
+  /// (or a fresh rule when null); saving persists the edited
+  /// rule back into builderRulesJson and saves settings.
+  void _openBuilderRule(BuildContext context, BuilderRule? existing) {
+    final set = _builderRuleSet();
+    final initial =
+        existing ??
+        BuilderRule(id: _newBuilderRuleId(set), outboundTag: 'proxy');
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (pageContext) => RuleBuilderPage(
+          initial: initial,
+          onSave: (rule) async {
+            final idx = set.rules.indexWhere((r) => r.id == rule.id);
+            if (idx >= 0) {
+              set.rules[idx] = rule;
+            } else {
+              set.rules.add(rule);
+            }
+            s.builderRulesJson = jsonEncode(set.toJson());
+            await _saveSection();
+            if (pageContext.mounted) Navigator.of(pageContext).pop();
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Build 2159 (B12): decode the stored per-service picks
+  /// (XraySettings.serviceExceptionsJson). A damaged store
+  /// reads as no picks.
+  List<ServiceExceptionPick> _servicePicks() {
+    try {
+      final raw = s.serviceExceptionsJson.trim();
+      if (raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return [
+          for (final v in decoded)
+            if (v is Map)
+              ServiceExceptionPick.fromJson(v.cast<String, dynamic>()),
+        ];
+      }
+    } catch (_) {
+      // Falls through to no picks.
+    }
+    return const [];
+  }
+
+  /// Build 2159 (B12): the pick stored for [serviceId], or
+  /// the catalogue default (off, direct).
+  ServiceExceptionPick _servicePick(String serviceId) {
+    for (final p in _servicePicks()) {
+      if (p.serviceId == serviceId) return p;
+    }
+    return ServiceExceptionPick(serviceId: serviceId);
+  }
+
+  /// Build 2159 (B12): persist one pick into
+  /// serviceExceptionsJson and save settings.
+  Future<void> _saveServicePick(ServiceExceptionPick pick) async {
+    final picks = [
+      for (final p in _servicePicks())
+        if (p.serviceId != pick.serviceId) p,
+      pick,
+    ];
+    s.serviceExceptionsJson = jsonEncode([
+      for (final p in picks) p.toJson(),
+    ]);
+    await _saveSection();
+  }
+
+  /// Build 2159 (B12): one catalogue row — the service name,
+  /// a Proxy/Direct chip pair, and its on/off toggle.
+  MapSettingRow _serviceExceptionRow(ServiceException entry) {
+    final pick = _servicePick(entry.id);
+    return MapSettingRow(
+      label: entry.name,
+      subtitle: entry.note,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final tag in const ['proxy', 'direct'])
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: EmberChip(
+                label: tag == 'proxy' ? 'Proxy' : 'Direct',
+                compact: true,
+                selected: pick.outboundTag == tag,
+                onTap: () async => _saveServicePick(
+                  ServiceExceptionPick(
+                    serviceId: entry.id,
+                    enabled: pick.enabled,
+                    outboundTag: tag,
+                  ),
+                ),
+              ),
+            ),
+          const SizedBox(width: 8),
+          MapToggle(
+            value: pick.enabled,
+            onChanged: (v) async => _saveServicePick(
+              ServiceExceptionPick(
+                serviceId: entry.id,
+                enabled: v,
+                outboundTag: pick.outboundTag,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Build 2159 (B4): the rule-set body fetcher, built on
+  /// the subscription fetch helper's discipline
+  /// (lib/xray/sub_fetcher.dart): bounded waits, and the
+  /// fetch-via-tunnel proxy directive honoured exactly as
+  /// subscription fetches honour it.
+  Future<String> _fetchRulesetBody(String url) async {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      throw const FormatException('That is not an http(s) URL.');
+    }
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 20);
+    client.userAgent = 'v2rayNG/1.9.5 RalysndEmber/2.0';
+    if (subFetchProxyDirective.isNotEmpty) {
+      client.findProxy = (_) => subFetchProxyDirective;
+    }
+    try {
+      final request = await client.getUrl(uri);
+      request.headers.set('accept', 'application/json');
+      final response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw FormatException(
+          'The rule-set server answered HTTP ${response.statusCode}.',
+        );
+      }
+      return await response.transform(utf8.decoder).join();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Build 2159 (B4): 'Import rule-set from URL' — prompt
+  /// for the URL, fetch + convert through ruleset_import,
+  /// apply onto the custom rule lists, save, and report the
+  /// imported AND skipped counts with every skip reason —
+  /// never silent.
+  Future<void> _importRuleset(BuildContext context) async {
+    final controller = TextEditingController();
+    final url = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        scrollable: true,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+        ),
+        title: Text('Import rule-set from URL', style: Ember.heading),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textDirection: TextDirection.ltr,
+          keyboardType: TextInputType.url,
+          style: Ember.body,
+          decoration: emberField(dialogContext, 'https://…/rules.json'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(
+              AppLocalizations.of(dialogContext).closeAction,
+              style: const TextStyle(color: Ember.dim),
+            ),
+          ),
+          EmberButton(
+            label: 'Import',
+            onTap: () =>
+                Navigator.of(dialogContext).pop(controller.text.trim()),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (url == null || url.isEmpty || !context.mounted) return;
+    final RulesetImportResult result;
+    try {
+      result = await importRemoteRuleset(url, fetcher: _fetchRulesetBody);
+    } catch (e) {
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          scrollable: true,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          title: Text('Rule-set import', style: Ember.heading),
+          content: Text(
+            'The rule-set could not be imported: '
+            '${e is FormatException ? e.message : e}',
+            style: Ember.dimStyle,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text(
+                'OK',
+                style: TextStyle(color: Ember.orange),
+              ),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    result.applyTo(s);
+    await _saveSection();
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        scrollable: true,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+        ),
+        title: Text('Rule-set import', style: Ember.heading),
+        content: Text(
+          'Imported ${result.convertedValues} entries from '
+          '${result.convertedEntries} rule(s).'
+          '${result.skipped.isEmpty ? '' : '\n\nSkipped ${result.skipped.length} rule(s):\n${result.skipped.map((sk) => '• $sk').join('\n')}'}',
+          style: Ember.dimStyle,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('OK', style: TextStyle(color: Ember.orange)),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
@@ -2349,6 +2685,96 @@ class _XraySection extends StatelessWidget {
                   },
                 ),
               ),
+              // Build 2159 (B5): dynamic protocol selection —
+              // beside the other automatic-selection settings
+              // (fallback groups, auto-fastest). Default OFF.
+              MapSettingRow(
+                label: 'Dynamic protocol selection',
+                subtitle:
+                    'Automatic picks prefer the protocol shape '
+                    'this network answers, learned from past '
+                    'connects. Off: picks are protocol-blind, '
+                    'as before.',
+                trailing: MapToggle(
+                  value: s.dynamicProtocolSelection,
+                  onChanged: (v) async {
+                    s.dynamicProtocolSelection = v;
+                    await _saveSection();
+                  },
+                ),
+              ),
+              // Build 2159 (B2): WARP per-network learning —
+              // the Aether slots and the EmberWarp connect
+              // both read this gate (adversarial review H-1:
+              // the toggle ships with the feature). Default
+              // OFF.
+              MapSettingRow(
+                label: 'WARP per-network learning',
+                subtitle:
+                    'WARP and MASQUE connects remember which '
+                    'parameters worked on each network and try '
+                    'them first there. Off: every connect starts '
+                    'from the stored settings, as before.',
+                trailing: MapToggle(
+                  value: s.warpPerNetworkLearning,
+                  onChanged: (v) async {
+                    s.warpPerNetworkLearning = v;
+                    await _saveSection();
+                  },
+                ),
+              ),
+              // Build 2159 (B2): the deep-search opt-in — the
+              // aether page's 'Deep search' offer only exists
+              // while this is on. Default OFF.
+              MapSettingRow(
+                label: 'WARP deep search',
+                subtitle:
+                    'When a WARP or MASQUE search finds no '
+                    'working endpoint, offer a longer, deeper '
+                    'search. Off: a failed search just reports '
+                    'the failure.',
+                trailing: MapToggle(
+                  value: s.warpDeepSearchEnabled,
+                  onChanged: (v) async {
+                    s.warpDeepSearchEnabled = v;
+                    await _saveSection();
+                  },
+                ),
+              ),
+              // Build 2159 (B7): self-healing balancer pools.
+              // Default OFF — groups build exactly as before.
+              MapSettingRow(
+                label: 'Self-healing balancer pools',
+                subtitle:
+                    'Balancer groups quarantine members that '
+                    'keep failing and promote reserves in their '
+                    'place. Off: groups are built exactly as '
+                    'before.',
+                trailing: MapToggle(
+                  value: s.balancerPoolEnabled,
+                  onChanged: (v) async {
+                    s.balancerPoolEnabled = v;
+                    await _saveSection();
+                  },
+                ),
+              ),
+              // Build 2159 (B13): conflict warnings — a plain
+              // row in this section. Default OFF.
+              MapSettingRow(
+                label: 'Conflict warnings',
+                subtitle:
+                    'Before a V2Ray connect, warn about other '
+                    'VPN or filtering apps and VPN setups that '
+                    'can interfere with the tunnel. The warning '
+                    'never blocks the connect.',
+                trailing: MapToggle(
+                  value: s.conflictWarningsEnabled,
+                  onChanged: (v) async {
+                    s.conflictWarningsEnabled = v;
+                    await _saveSection();
+                  },
+                ),
+              ),
               // Build 2136 (item 1): stop on sleep.
               MapSettingRow(
                 label: 'Stop VPN when the screen turns off',
@@ -2432,6 +2858,24 @@ class _XraySection extends StatelessWidget {
                     },
                   ),
                 ],
+              ),
+              // Build 2159 (B15): reuse the TUN interface on
+              // reconnect — beside the Tunnel bridge row
+              // above. Default OFF: off, every reconnect
+              // builds a fresh interface, as before.
+              MapSettingRow(
+                label: 'Reuse TUN on reconnect',
+                subtitle:
+                    'An automatic reconnect reuses the tunnel '
+                    'interface instead of tearing it down and '
+                    'building a new one',
+                trailing: MapToggle(
+                  value: s.tunReuseOnReconnect,
+                  onChanged: (v) async {
+                    s.tunReuseOnReconnect = v;
+                    await _saveSection();
+                  },
+                ),
               ),
               // Build 2157 (feature pick 4): the ByeDPI
               // desync hop — the DPI Lab's zap strategies
@@ -3384,6 +3828,76 @@ class _XraySection extends StatelessWidget {
                   await _saveSection();
                 },
               ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // Build 2159 (B6/B12/B4): the visual rules panel,
+          // immediately after the Custom Rules panel. Both
+          // features are DEFAULT OFF — with both gates off
+          // the panel shows only the two toggles (and the B4
+          // import row when its own gate is on).
+          MapSettingsPanel(
+            title: 'Visual rules',
+            children: [
+              MapSettingRow(
+                label: 'Visual rule builder',
+                subtitle:
+                    'Build routing rules as condition cards '
+                    'instead of raw lists',
+                trailing: MapToggle(
+                  value: s.visualRulesEnabled,
+                  onChanged: (v) async {
+                    s.visualRulesEnabled = v;
+                    await _saveSection();
+                  },
+                ),
+              ),
+              if (s.visualRulesEnabled) ...[
+                for (final rule in _builderRuleSet().rules)
+                  MapSettingRow(
+                    label: rule.name.isEmpty ? 'Unnamed rule' : rule.name,
+                    subtitle:
+                        'Sends matches to ${rule.outboundTag}'
+                        '${rule.enabled ? '' : ' · off'}',
+                    trailing: _navChevron,
+                    onTap: () => _openBuilderRule(context, rule),
+                  ),
+                MapSettingRow(
+                  label: 'Add rule',
+                  subtitle: 'A new rule in the visual builder',
+                  trailing: _navChevron,
+                  onTap: () => _openBuilderRule(context, null),
+                ),
+              ],
+              MapSettingRow(
+                label: 'Per-service exceptions',
+                subtitle:
+                    'One-tap routing exceptions for known '
+                    'services',
+                divider: false,
+                trailing: MapToggle(
+                  value: s.serviceExceptionsEnabled,
+                  onChanged: (v) async {
+                    s.serviceExceptionsEnabled = v;
+                    await _saveSection();
+                  },
+                ),
+              ),
+              if (s.serviceExceptionsEnabled)
+                for (final entry in serviceExceptionCatalogue)
+                  _serviceExceptionRow(entry),
+              // Build 2159 (B4): the remote rule-set import,
+              // visible only behind its own gate.
+              if (s.rulesetImportEnabled)
+                MapSettingRow(
+                  label: 'Import rule-set from URL',
+                  subtitle:
+                      'Fetch a remote rule-set and merge it '
+                      'into the custom rule lists above',
+                  trailing: _navChevron,
+                  divider: false,
+                  onTap: () => _importRuleset(context),
+                ),
             ],
           ),
           const SizedBox(height: 14),
@@ -5128,6 +5642,30 @@ class _IranFeatures2147PanelState
               'instead of the open network',
           s.fetchViaTunnel,
           (v) => s.fetchViaTunnel = v,
+        ),
+        // Build 2159 (B3): resilient subscription download —
+        // a failed fetch retries over the other transport
+        // and explains the failure in plain words.
+        _toggle(
+          'Resilient subscription download',
+          'A failed subscription fetch retries over the '
+              'other transport and explains the failure in '
+              'plain words',
+          s.subResilientDownload,
+          (v) => s.subResilientDownload = v,
+        ),
+        // Build 2159 (B14): subscription domain
+        // pre-resolution — after an update lands, the
+        // fetched profiles' server names are resolved and
+        // the answers kept for the connect.
+        _toggle(
+          'Pre-resolve subscription servers',
+          'After a subscription update, its servers\' names '
+              'are resolved right away and the answers kept, '
+              'so a name that stops resolving is spotted at '
+              'update time, not at connect time',
+          s.subPreresolve,
+          (v) => s.subPreresolve = v,
         ),
         _toggle(
           'Auto MTU discovery',

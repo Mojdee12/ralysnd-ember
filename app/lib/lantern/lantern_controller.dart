@@ -21,6 +21,30 @@ import 'lantern_private.dart';
 /// core does not have).
 const lanternConnectBudget = Duration(seconds: 240);
 
+/// Build 2159 (S-3): the SecretStore vault key holding the
+/// Lantern private-server key (the lantern:// link token —
+/// the owner's most sensitive single-server secret). Before
+/// this build the key sat PLAINTEXT in lantern_options.json;
+/// now it lives only in the vault, like every other service's
+/// secret, and the JSON document carries it solely as the
+/// fallback when a vault write fails (never lose the token).
+const lanternPrivateKeyVaultKey = 'lantern_private_key';
+
+/// Build 2159 (S-3): the legacy plaintext key a pre-2159
+/// options document may still carry ("" when it carries
+/// none). Pure, so the migration is testable off the
+/// controller.
+String lanternKeyFromDoc(Map<String, dynamic> doc) =>
+    (doc['privateKey'] as String?) ?? '';
+
+/// Build 2159 (S-3): [doc] with the private-server key
+/// removed — the shape every post-2159 write takes once the
+/// key is safe in the vault, and the shape a legacy document
+/// is rewritten to by the load-time migration. Every other
+/// field rides through untouched.
+Map<String, dynamic> lanternDocWithoutKey(Map<String, dynamic> doc) =>
+    Map<String, dynamic>.of(doc)..remove('privateKey');
+
 /// The give-up words for a connect that never landed.
 String lanternGiveUpMessage() {
   return 'Lantern did not connect in four minutes. Try again a '
@@ -89,10 +113,13 @@ class LanternController extends ChangeNotifier {
     // server's key and confirmed identity, the picked server
     // tag and the smart-routing toggle (build 2129).
     try {
-      final doc = await (await _optionsStore()).read();
+      final store = await _optionsStore();
+      final doc = await store.read();
       if (doc != null) {
         privateMode = doc['privateMode'] == true;
-        privateKey = (doc['privateKey'] as String?) ?? '';
+        // Build 2159 (S-3): the key itself is resolved after
+        // the document fields below — see the vault block
+        // after this one.
         privateName = (doc['privateName'] as String?) ?? '';
         privateCountry = (doc['privateCountry'] as String?) ?? '';
         privateCode = (doc['privateCode'] as String?) ?? '';
@@ -115,6 +142,43 @@ class LanternController extends ChangeNotifier {
           } catch (_) {}
         }
       }
+      // Build 2159 (S-3): the private-server key comes from
+      // the SecretStore vault, never the document — except a
+      // legacy pre-2159 document that still carries it in
+      // plaintext. That legacy value is used as-is and, when
+      // the vault accepts it, the document is rewritten
+      // WITHOUT the key (self-migrating); when the vault
+      // write fails the document value is kept and the
+      // document left untouched, so the token is never lost.
+      // No key in the document (the post-2159 shape, or no
+      // document at all) — the vault is the source.
+      final legacyKey = doc == null ? '' : lanternKeyFromDoc(doc);
+      // Build 2159 (adversarial review M-3): the vault wins
+      // whenever it holds a key. A legacy document value may
+      // be STALE — it survives in the document only when a
+      // past document write failed after a successful vault
+      // write — so it must never overwrite the vaulted key;
+      // it migrates only when the vault is empty (the true
+      // pre-2159 store), and a stale copy left in the
+      // document is scrubbed on this load.
+      final vaultKey = await SecretStore.load(lanternPrivateKeyVaultKey);
+      if (vaultKey != null && vaultKey.isNotEmpty) {
+        privateKey = vaultKey;
+        if (doc != null && legacyKey.isNotEmpty) {
+          try {
+            await store.write(lanternDocWithoutKey(doc));
+          } catch (_) {}
+        }
+      } else if (doc != null && legacyKey.isNotEmpty) {
+        privateKey = legacyKey;
+        if (await SecretStore.store(lanternPrivateKeyVaultKey, legacyKey)) {
+          try {
+            await store.write(lanternDocWithoutKey(doc));
+          } catch (_) {}
+        }
+      } else {
+        privateKey = vaultKey ?? '';
+      }
     } catch (_) {}
     _state = await LanternPlatform.state();
     _syncPoller();
@@ -126,9 +190,27 @@ class LanternController extends ChangeNotifier {
   /// field.
   Future<void> _persistOptions() async {
     try {
+      // Build 2159 (S-3): the private-server key goes to the
+      // SecretStore vault FIRST. The document is written
+      // WITHOUT 'privateKey' when the vault write landed;
+      // only a failed vault write falls back to the pre-2159
+      // plaintext document, so a save can never lose the key.
+      // An empty key is a cleared private server: the vault
+      // entry is deleted and the document carries no key.
+      var includeKeyInDoc = false;
+      if (privateKey.isEmpty) {
+        await SecretStore.delete(lanternPrivateKeyVaultKey);
+      } else if (await SecretStore.store(
+        lanternPrivateKeyVaultKey,
+        privateKey,
+      )) {
+        includeKeyInDoc = false;
+      } else {
+        includeKeyInDoc = true;
+      }
       await (await _optionsStore()).write({
         'privateMode': privateMode,
-        'privateKey': privateKey,
+        if (includeKeyInDoc) 'privateKey': privateKey,
         'privateName': privateName,
         'privateCountry': privateCountry,
         'privateCode': privateCode,
@@ -269,7 +351,11 @@ class LanternController extends ChangeNotifier {
   bool privateMode = false;
 
   /// The private server's invite link (the access key),
-  /// stored verbatim; the app parses it at registration.
+  /// held verbatim; the app parses it at registration.
+  /// Build 2159 (S-3): persisted ONLY in the SecretStore
+  /// vault ([lanternPrivateKeyVaultKey]) — the options
+  /// document carries it solely as the fallback when a
+  /// vault write fails.
   String privateKey = '';
 
   /// The private entry's identity: its tag (the invite's
