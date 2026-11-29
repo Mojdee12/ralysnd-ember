@@ -84,10 +84,26 @@ func (w *rotatingLogWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.f == nil {
-		return len(p), nil
+		// A previous rotation could not reopen any file and
+		// dropped the handle (rotateLocked): retry the open
+		// here so logging resumes on its own once the failure
+		// clears, instead of dropping records forever. A
+		// still-failing open drops THIS record silently, as
+		// before.
+		f, err := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			return len(p), nil
+		}
+		w.f = f
+		if st, err := f.Stat(); err == nil {
+			w.written = st.Size()
+		}
 	}
 	if w.written > 0 && w.written+int64(len(p)) > w.max {
 		w.rotateLocked()
+	}
+	if w.f == nil {
+		return len(p), nil
 	}
 	n, err := w.f.Write(p)
 	w.written += int64(n)
@@ -96,21 +112,46 @@ func (w *rotatingLogWriter) Write(p []byte) (int, error) {
 
 // rotateLocked rolls the active file to <path>.old (one
 // generation, replacing) and opens a fresh file. Best-effort:
-// on any failure the current file stays open and logging
-// continues unrotated rather than being lost.
+// on any failure the writer falls back to a live handle —
+// the original file, or the rotated generation in append
+// mode — rather than being lost. H1 Low residual (fix round
+// 2): the round-1 failure paths could leave w.f pointing at
+// the CLOSED handle, so every later write errored against a
+// dead file until a later rotation happened to self-heal;
+// now, if no reopen succeeds at all, the handle is dropped
+// (nil) and the next Write retries opening.
 func (w *rotatingLogWriter) rotateLocked() {
 	old := w.path + ".old"
 	_ = w.f.Close()
+	w.f = nil
 	_ = os.Remove(old) // rename cannot replace an existing file on Windows
 	if err := os.Rename(w.path, old); err != nil {
 		// Reopen the original file and keep writing to it.
 		if f, err := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			w.f = f
+			return
+		}
+		// The original is unreachable too: append to the
+		// generation path rather than hold a closed handle.
+		if f, err := os.OpenFile(old, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			w.f = f
+			if st, err := f.Stat(); err == nil {
+				w.written = st.Size()
+			}
 		}
 		return
 	}
 	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
+		// The fresh file cannot be opened: fall back to
+		// appending to the generation just rotated, so the
+		// writer never holds the closed handle. written is
+		// reset so rotation is not retried on every write
+		// while in this degraded state.
+		if f2, err2 := os.OpenFile(old, os.O_APPEND|os.O_WRONLY, 0o644); err2 == nil {
+			w.f = f2
+			w.written = 0
+		}
 		return
 	}
 	w.f = f

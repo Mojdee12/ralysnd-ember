@@ -371,20 +371,35 @@ func runTunProbe(args []string) int {
 			fetchNote = "fetch through TUN+SOCKS OK"
 		}
 		fmt.Println("TUNPROBE counters-readable:", countersReadable, "|", fetchNote)
-		// B1b counter-movement assertion: the adapter counters
-		// must MOVE because of traffic this leg generates, not
-		// merely be readable. With the TUN routes up, SYNs to a
-		// routable address are captured by the adapter whether
-		// or not the handshake completes, so a burst of direct
-		// dial attempts must move (up+down) even though every
-		// dial is expected to error or time out.
-		before := st
+		// B1 counter-movement assertion, tightened in fix
+		// round 2 (B1-residual): the baseline is re-read
+		// IMMEDIATELY before the burst — the round-1 code used
+		// the up-detection snapshot taken before the fetch, so
+		// every adapter byte in the fetch+burst window counted
+		// toward the delta — and the UP delta must reach
+		// 100 bytes: three SYNs captured by the adapter, each
+		// wrapped in TUN encapsulation, exceed that on their
+		// own, while a >0 threshold on a stale baseline could
+		// pass on unrelated background chatter alone. With the
+		// TUN routes up, SYNs to a routable address are
+		// captured by the adapter whether or not the handshake
+		// completes, so the burst must move the UP counter
+		// even though every dial is expected to error or time
+		// out.
+		var before tunState
+		if raw2, err := probeCall(c, "tun.state", nil); err == nil {
+			_ = json.Unmarshal(raw2, &before)
+		} else {
+			fmt.Println("TUNPROBE FAIL: tun.state baseline re-read before the counter burst:", err)
+			return 1
+		}
 		for i := 0; i < 3; i++ {
 			conn, derr := net.DialTimeout("tcp", "1.1.1.1:443", 2*time.Second)
 			if derr == nil {
 				conn.Close()
 			}
 		}
+		time.Sleep(500 * time.Millisecond) // settle: let the burst's SYNs land in the counters
 		var after tunState
 		if raw2, err := probeCall(c, "tun.state", nil); err == nil {
 			_ = json.Unmarshal(raw2, &after)
@@ -392,12 +407,12 @@ func runTunProbe(args []string) int {
 			fmt.Println("TUNPROBE FAIL: tun.state re-read after the counter burst:", err)
 			return 1
 		}
-		delta := (after.Up + after.Down) - (before.Up + before.Down)
-		fmt.Printf("TUNPROBE counters before up=%d down=%d, after up=%d down=%d, delta=%d\n",
-			before.Up, before.Down, after.Up, after.Down, delta)
-		if delta <= 0 {
-			fmt.Printf("TUNPROBE FAIL: adapter counters did not move (before up=%d down=%d, after up=%d down=%d)\n",
-				before.Up, before.Down, after.Up, after.Down)
+		upDelta := after.Up - before.Up
+		fmt.Printf("TUNPROBE counters before up=%d down=%d, after up=%d down=%d, upDelta=%d\n",
+			before.Up, before.Down, after.Up, after.Down, upDelta)
+		if upDelta < 100 {
+			fmt.Printf("TUNPROBE FAIL: adapter UP counter moved %d bytes (< 100; the burst's own captured SYNs exceed that) (before up=%d down=%d, after up=%d down=%d)\n",
+				upDelta, before.Up, before.Down, after.Up, after.Down)
 			_, _ = probeCall(c, "tun.stop", nil)
 			return 1
 		}
@@ -926,10 +941,25 @@ func runMatrixProbe(args []string) int {
 		add(row)
 	}()
 
-	// --- usque (MASQUE): spawn with a fresh temp config dir.
+	// --- usque (MASQUE): spawned EXACTLY as the shell spawns
+	// it (controllers.js WarpEngine.start): `-c <dir>/config.json
+	// socks …`. The shell only reaches `socks` AFTER a one-time
+	// `usque register` has minted that config.json, and
+	// registration is external (Cloudflare account/network), so
+	// the CI temp dir deliberately holds NO config — fabricating
+	// one would load (usque's LoadConfig accepts any decodable
+	// JSON) and die later at key parsing, masking the gate this
+	// leg proves. Unregistered, usque's designed answer is a
+	// CLEAN exit 0 whose output is "Config not loaded. Please
+	// register first." (vendor/usque/cmd/socks.go; the root
+	// pre-run's stderr twin is "You may only use the register
+	// command to generate one."). Fix round 2 (B2-residual):
+	// that exact shape — or still running — earns SPAWN-ONLY;
+	// ANY other exit is a FAIL. The round-1 leg stamped BLOCKED
+	// unconditionally, so a dead binary shipped green.
 	func() {
 		exe := exePath("usque", "usque.exe")
-		row := matrixRow{Engine: "usque", Exe: "usque/usque.exe", Proof: "proc.start (socks, temp config) + state/exit observation"}
+		row := matrixRow{Engine: "usque", Exe: "usque/usque.exe", Proof: "proc.start (-c config.json socks, the shell's shape, unregistered) + state/exit observation"}
 		if !present(exe) {
 			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
 			add(row)
@@ -947,8 +977,24 @@ func runMatrixProbe(args []string) int {
 		}
 		defer stop("usque")
 		ps := observeProc(c, "usque", 6*time.Second)
-		row.Verdict = "BLOCKED"
-		row.Detail = fmt.Sprintf("running=%v exit=%d lastLine=%q | BLOCKER: needs a registered Cloudflare WARP device identity (usque register, external network/account); no local MASQUE endpoint exists", ps.Running, ps.ExitCode, ps.LastErrorLine)
+		lastText := strings.ToLower(ps.LastErrorLine + " " + ps.LastError)
+		registerShaped := false
+		for _, frag := range []string{"config not loaded", "register first", "register command to generate one", "config file not found"} {
+			if strings.Contains(lastText, frag) {
+				registerShaped = true
+			}
+		}
+		switch {
+		case ps.Running:
+			row.Verdict = "SPAWN-ONLY"
+			row.Detail = fmt.Sprintf("still running after the 6 s window with the shell's socks shape; lastLine=%q | BLOCKER: a session needs a registered Cloudflare WARP device identity (usque register, external network/account); no local MASQUE endpoint exists", ps.LastErrorLine)
+		case ps.Exited && ps.ExitCode == 0 && registerShaped:
+			row.Verdict = "SPAWN-ONLY"
+			row.Detail = fmt.Sprintf("clean exit 0 at the registration gate lastLine=%q — the binary loads, parses its CLI and reaches its config gate | BLOCKER: needs a registered Cloudflare WARP device identity (usque register, external network/account); no local MASQUE endpoint exists", ps.LastErrorLine)
+		default:
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("running=%v exited=%v exit=%d lastLine=%q — neither still running nor the clean register-first exit (code 0, \"Config not loaded. Please register first.\")", ps.Running, ps.Exited, ps.ExitCode, ps.LastErrorLine)
+		}
 		add(row)
 	}()
 
@@ -996,25 +1042,19 @@ func runMatrixProbe(args []string) int {
 			return
 		}
 		defer stop("aether")
-		startedAt := time.Now()
 		ps := observeProc(c, "aether", 10*time.Second)
-		elapsed := time.Since(startedAt)
-		envShaped := false
-		for _, frag := range []string{"AETHER_", "aether.toml", "config", "env", "missing", "no such file", "parse"} {
-			if strings.Contains(strings.ToLower(ps.LastErrorLine), strings.ToLower(frag)) {
-				envShaped = true
-			}
-		}
-		switch {
-		case ps.Running:
+		// Fix round 2 (B2-residual): ANY exit during the
+		// observation window is a FAIL. The round-1 escape
+		// hatch (FAIL only for a <5 s exit whose last line
+		// matched an env/config fragment list; BLOCKED
+		// otherwise) let an aether dying at 5–10 s, or dying
+		// with an unlisted last line, ship green.
+		if ps.Running {
 			row.Verdict = "SPAWN-ONLY"
 			row.Detail = fmt.Sprintf("still running after 10 s with the shell's AETHER_* masque env; lastLine=%q | BLOCKER: the MASQUE identity is external (registration via the shell's --register ladder + Cloudflare endpoint); no local endpoint can prove a session", ps.LastErrorLine)
-		case ps.Exited && elapsed < 5*time.Second && envShaped:
+		} else {
 			row.Verdict = "FAIL"
-			row.Detail = fmt.Sprintf("instant exit code=%d with an env/config-shaped error lastLine=%q — the shell's env shape is broken", ps.ExitCode, ps.LastErrorLine)
-		default:
-			row.Verdict = "BLOCKED"
-			row.Detail = fmt.Sprintf("running=%v exit=%d lastLine=%q | BLOCKER: MASQUE/WARP endpoint + device identity are external (Cloudflare); no local endpoint can prove a session", ps.Running, ps.ExitCode, ps.LastErrorLine)
+			row.Detail = fmt.Sprintf("exited code=%d during the 10 s window with the shell's AETHER_* masque env lastLine=%q — a live aether stays up waiting for its (external) MASQUE session; an exit here is a dead engine, not a blocker", ps.ExitCode, ps.LastErrorLine)
 		}
 		add(row)
 	}()
@@ -1035,7 +1075,17 @@ func runMatrixProbe(args []string) int {
 			return
 		}
 		ps := observeProc(c, "openvpn", 10*time.Second)
-		if ps.Exited {
+		if ps.Exited && ps.ExitCode != 0 {
+			// Fix round 2 (B2-residual): the exit code IS this
+			// leg's proof — round 1 stamped SPAWN-ONLY for ANY
+			// code, so openvpn.exe dying with 0xC0000135
+			// (STATUS_DLL_NOT_FOUND, the exact regression the
+			// sibling-DLL fix in this build addresses) shipped
+			// green. The code is recorded verbatim, decimal
+			// and hex, so an NTSTATUS death names itself.
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("--version exited code=%d (0x%08X) lastLine=%q | --version must exit 0; a non-zero exit means the binary cannot load or run (0xC0000135 = STATUS_DLL_NOT_FOUND)", ps.ExitCode, uint32(ps.ExitCode), ps.LastErrorLine)
+		} else if ps.Exited {
 			row.Verdict = "SPAWN-ONLY"
 			row.Detail = fmt.Sprintf("exited code=%d lastLine=%q | a session needs a real .ovpn server (external); the service's ovpn.* driver + management channel are covered by the Go unit tests", ps.ExitCode, ps.LastErrorLine)
 		} else {
@@ -1080,8 +1130,14 @@ func runMatrixProbe(args []string) int {
 			row.Verdict = "SPAWN-ONLY"
 			row.Detail = detail + " | a VPN session needs Lantern's external network"
 		} else {
-			row.Verdict = "BLOCKED"
-			row.Detail = fmt.Sprintf("daemon exited code=%d lastLine=%q | plus: a VPN session needs Lantern's external network", ps.ExitCode, ps.LastErrorLine)
+			// Fix round 2 (B2-residual): a daemon that EXITS
+			// during the window is a FAIL — round 1 stamped
+			// BLOCKED, so a lanternd dying instantly (missing
+			// DLL, bad data path) was indistinguishable from
+			// "session needs the external network" and shipped
+			// green (the pre-fix Psiphon hole, one leg over).
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("daemon exited code=%d during the 8 s window lastLine=%q — the daemon must stay up under the service driver; only a SESSION needs Lantern's external network, and a dead daemon never reaches one", ps.ExitCode, ps.LastErrorLine)
 		}
 		add(row)
 	}()
@@ -1104,8 +1160,14 @@ func runMatrixProbe(args []string) int {
 		ps := observeProc(c, "amneziawg", 8*time.Second)
 		detail := fmt.Sprintf("bare spawn: running=%v exited=%v code=%d lastLine=%q", ps.Running, ps.Exited, ps.ExitCode, ps.LastErrorLine)
 		conf := "[Interface]\nPrivateKey = " + wgPrivKey() + "\nAddress = 10.66.0.2/32\n\n[Peer]\nPublicKey = " + wgKey() + "\nEndpoint = 127.0.0.1:51820\nAllowedIPs = 0.0.0.0/0\n"
+		// Fix round 2 (B2-residual): the wg.start outcome
+		// DECIDES the verdict — round 1 stamped SPAWN-ONLY
+		// unconditionally and merely appended a wg.start error
+		// to the detail text, so a refused start shipped green.
+		verdict := "SPAWN-ONLY"
 		if _, err := probeCall(c, "wg.start", map[string]interface{}{"name": "ciprobe", "confText": conf}); err != nil {
 			detail += " | wg.start: " + err.Error()
+			verdict = "FAIL"
 		} else {
 			var stRaw json.RawMessage
 			deadline := time.Now().Add(15 * time.Second)
@@ -1123,9 +1185,13 @@ func runMatrixProbe(args []string) int {
 				time.Sleep(500 * time.Millisecond)
 			}
 			detail += " | wg.state after start: " + state + " (" + string(stRaw) + ")"
+			if state != "running" {
+				verdict = "FAIL"
+				detail += " | wg.start returned no error but wg.state never reported running"
+			}
 			_, _ = probeCall(c, "wg.stop", map[string]interface{}{"name": "ciprobe"})
 		}
-		row.Verdict = "SPAWN-ONLY"
+		row.Verdict = verdict
 		row.Detail = detail + " | BLOCKER for a traffic proof: the generated peer is a local endpoint with no WireGuard peer listening — a handshake needs a real peer (external)"
 		add(row)
 	}()

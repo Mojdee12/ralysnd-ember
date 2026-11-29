@@ -51,6 +51,57 @@ func TestRotatingLogWriterRotatesMidLife(t *testing.T) {
 	}
 }
 
+// H1 Low residual (fix round 2): when rotation cannot reopen
+// ANY file, the writer must drop the handle (nil) instead of
+// holding the closed one, drop records silently while the
+// failure lasts, and resume logging on its own once the path
+// is openable again (the next Write retries the open).
+func TestRotatingLogWriterReopenFailureDropsHandle(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service.log")
+	const capBytes = 1024
+	w, err := newRotatingLogWriter(path, capBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := strings.Repeat("x", 300) + "\n"
+	if _, err := w.Write([]byte(chunk)); err != nil {
+		t.Fatal(err)
+	}
+	// Repoint the writer at a path whose directory does not
+	// exist: rotation's rename fails, reopening the original
+	// fails, and the .old fallback fails too.
+	w.path = filepath.Join(dir, "gone", "service.log")
+	w.written = capBytes // force rotation on the next write
+	if n, err := w.Write([]byte(chunk)); err != nil || n != len(chunk) {
+		t.Fatalf("write across failed rotation = (%d, %v), want (%d, nil)", n, err, len(chunk))
+	}
+	if w.f != nil {
+		t.Fatal("writer still holds a handle after every reopen failed — it must drop to nil, never the closed file")
+	}
+	// While the path stays unopenable, writes drop silently.
+	if n, err := w.Write([]byte(chunk)); err != nil || n != len(chunk) {
+		t.Fatalf("write with dropped handle = (%d, %v), want (%d, nil)", n, err, len(chunk))
+	}
+	// Once the directory exists, the next write reopens and lands.
+	if err := os.MkdirAll(filepath.Join(dir, "gone"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(chunk)); err != nil {
+		t.Fatal(err)
+	}
+	if w.f == nil {
+		t.Fatal("writer did not reopen once the path became openable")
+	}
+	b, err := os.ReadFile(w.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), strings.TrimRight(chunk, "\n")) {
+		t.Fatalf("reopened log does not contain the post-recovery write: %q", string(b))
+	}
+}
+
 // L6 (fix round 1) source pin: the CI probe verbs live behind
 // the ci build tag, and the shipped (default-tag) binary gets
 // the stub instead. Deleting the tag would silently ship the
