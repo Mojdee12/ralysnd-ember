@@ -31,7 +31,7 @@ function extractFn(name) {
   throw new Error('unbalanced ' + name);
 }
 const sandbox = {};
-new Function('exports', extractFn('parseSemver') + '\n' + extractFn('isNewerVersion') +
+new Function('exports', extractFn('parseSemver') + '\n' + extractFn('parseCurrentVersion') + '\n' + extractFn('isNewerVersion') +
   '\nexports.parseSemver = parseSemver; exports.isNewerVersion = isNewerVersion;')(sandbox);
 const { parseSemver, isNewerVersion } = sandbox;
 
@@ -54,6 +54,9 @@ const cases = [
   ['', '2.2.0', false],
   [null, '2.2.0', false],
   ['v2.2.0', 'not-a-version', false],
+  ['v2.2.1', '2.2.0+2045', true],   // running version with a build suffix still compares (fix round)
+  ['v2.2.0', '2.2.0+2045', false],  // …and equality still holds under a suffix
+  ['v2.2.0-beta', '2.2.0', false],  // suffixed TAG stays a channel tag, never a version
 ];
 for (const [tag, cur, want] of cases) {
   check(`isNewerVersion(${JSON.stringify(tag)}, ${JSON.stringify(cur)}) === ${want}`,

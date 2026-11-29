@@ -65,6 +65,10 @@ type tunManager struct {
 	// could be quoted as the cause of death.
 	lastErrorLine  string
 	lastStderrLine string
+	// gen counts installed sessions (adversarial fix round,
+	// H-3): stop() captures it and refuses to reset state a
+	// NEWER session installed while the stop was in flight.
+	gen uint64
 }
 
 func newTunManager(mgr *manager, events *broadcaster) *tunManager {
@@ -116,6 +120,7 @@ func (t *tunManager) start(p tunStartParams) (tunState, error) {
 	t.mu.Lock()
 	t.cur = tunState{Name: p.Name, State: "starting", SinceMs: t.now().UnixMilli(), ExitCode: -1}
 	t.procName = procName
+	t.gen++
 	t.haveBase = false
 	t.ifIndex = 0
 	t.lastErrorLine = ""
@@ -139,16 +144,35 @@ func (t *tunManager) stop() (tunState, error) {
 	// is safe for bridges that did die.
 	active := procName != "" && t.cur.State != "idle"
 	name := t.cur.Name
+	gen := t.gen
 	t.mu.Unlock()
 	log.Printf("ember-service: tun.stop request name=%s active=%v", name, active)
 	if !active || procName == "" {
 		return t.state(), nil
 	}
-	if _, err := t.mgr.stop(procName); err != nil {
+	// Adversarial fix round (H-3): the stop is bound to the
+	// session it captured — by generation AND by process id.
+	// mgr.stop can take seconds (grace + kill); a start that
+	// lands in that window installs a new session under the
+	// same procName, and an unguarded stop would then kill
+	// the NEW bridge and reset the NEW session's state to
+	// idle. stopPID refuses to stop a process whose pid is
+	// not the captured one, and the reset below only runs
+	// when the generation is still the captured one.
+	pid := t.mgr.state(procName).PID
+	if _, stopped, err := t.mgr.stopPID(procName, pid); err != nil {
 		log.Printf("ember-service: tun.stop name=%s FAILED: %v", name, err)
 		return tunState{}, err
+	} else if !stopped {
+		log.Printf("ember-service: tun.stop name=%s: session superseded (pid changed) — leaving the new session alone", name)
+		return t.state(), nil
 	}
 	t.mu.Lock()
+	if t.gen != gen || t.procName != procName {
+		t.mu.Unlock()
+		log.Printf("ember-service: tun.stop name=%s: a new session was installed during the stop — its state is left untouched", name)
+		return t.state(), nil
+	}
 	t.cur = tunState{State: "idle", ExitCode: -1}
 	t.procName = ""
 	t.mu.Unlock()

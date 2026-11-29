@@ -284,6 +284,15 @@ function parseSemver(tag) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(tag || '').trim());
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
+// parseCurrentVersion is the lenient twin for the RUNNING
+// version: a build suffix ("2.2.0+2045") must not deaden the
+// updater (adversarial fix round, L-4) — the leading plain
+// version is what compares. Tags stay strict (parseSemver):
+// a suffixed TAG is a channel tag, not a version.
+function parseCurrentVersion(v) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(v || '').trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
 // isNewerVersion: the tag is an update only when it parses
 // as a plain version AND is strictly greater than the
 // running one (BUILD 2045, analysis L-4 — the old check was
@@ -291,7 +300,7 @@ function parseSemver(tag) {
 // spelled tag, was offered as an "update").
 function isNewerVersion(tag, current) {
   const a = parseSemver(tag);
-  const b = parseSemver(current);
+  const b = parseCurrentVersion(current);
   if (!a || !b) return false;
   for (let i = 0; i < 3; i++) {
     if (a[i] !== b[i]) return a[i] > b[i];
@@ -725,7 +734,7 @@ ipcMain.handle('store:set', (_e, key, value) => {
   // in shoot mode the profile list and the selected profile
   // are NEVER persisted, so a diagnostic launch cannot write
   // demo profiles into a real store through any code path.
-  if (SHOOT && (key === 'profiles' || key === 'selectedProfileId')) return true;
+  if (SHOOT && (key === 'profiles' || key === 'selectedProfileId' || key === 'selectedEngine')) return true;
   const s = loadState(); s[key] = value; saveState();
   applySettingsSideEffects();   // startOnBoot / closeToTray take effect on save
   return true;

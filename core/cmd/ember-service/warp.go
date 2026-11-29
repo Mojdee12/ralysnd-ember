@@ -55,8 +55,11 @@ func newWarpManager() *warpManager {
 		store: filepath.Join(dir, "Ralysnd Ember", "warp.json"),
 	}
 	// L-7 heal (2045): an identity written by an older build
-	// sits on inherited ACLs; tighten it at service start.
-	if _, err := os.Stat(w.store); err == nil {
+	// sits on inherited ACLs; tighten it at service start —
+	// but ONLY when its DACL is not already protected, so
+	// construction never rewrites an already-tight file
+	// (adversarial fix round).
+	if _, err := os.Stat(w.store); err == nil && !warpStoreProtected(w.store) {
 		if err := secureWarpStoreFile(w.store); err != nil {
 			log.Printf("ember-service: warp store ACL tightening FAILED: %v", err)
 		}
@@ -174,14 +177,26 @@ func (w *warpManager) register(force bool) (*warpProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(w.store, b, 0o600); err != nil {
-		return nil, err
-	}
 	// L-7 (2045): the file holds the WARP private key; pin
 	// its DACL to SYSTEM + Administrators instead of the
-	// inherited ProgramData ACLs.
-	if err := secureWarpStoreFile(w.store); err != nil {
-		log.Printf("ember-service: warp store ACL tightening FAILED: %v", err)
+	// inherited ProgramData ACLs. Adversarial fix round: the
+	// write is staged to a sibling temp file, tightened
+	// THERE, then renamed over the store — there is no
+	// window where the key sits at its real path under
+	// inherited ACLs, and a tightening failure fails the
+	// registration instead of logging past an unprotected
+	// key (the rename carries the temp file's DACL).
+	tmp := w.store + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return nil, err
+	}
+	if err := secureWarpStoreFile(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return nil, fmt.Errorf("protect the warp identity store: %w", err)
+	}
+	if err := os.Rename(tmp, w.store); err != nil {
+		_ = os.Remove(tmp)
+		return nil, err
 	}
 	return p, nil
 }

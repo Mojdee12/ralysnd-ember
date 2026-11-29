@@ -151,6 +151,11 @@ func TestOvpnManagementPasswordRefused(t *testing.T) {
 	if !strings.Contains(st.Message, "password") {
 		t.Fatalf("failure message %q does not name the password handshake", st.Message)
 	}
+	// Adversarial fix round (B-2): the failed handshake tears
+	// the whole session down — done closed and the DAEMON
+	// STOPPED, not left running behind a "failed" state the
+	// user's retry would collide with.
+	assertOvpnTornDown(t, o, "test")
 	args := launcher.spec.Args
 	pwFile := args[len(args)-4] // --management 127.0.0.1 <port> <pwFile> --management-hold …
 	// Find it robustly instead: the only arg ending in .pw.
@@ -161,6 +166,62 @@ func TestOvpnManagementPasswordRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(pwFile); !os.IsNotExist(err) {
 		t.Fatalf("password file not cleaned up after a refused handshake (stat err = %v)", err)
+	}
+}
+
+// assertOvpnTornDown proves a failed attach left nothing
+// behind: the session's done channel is closed and the
+// daemon process record is no longer running.
+func assertOvpnTornDown(t *testing.T, o *ovpnManager, name string) {
+	t.Helper()
+	o.mu.Lock()
+	s := o.sessions[name]
+	o.mu.Unlock()
+	if s == nil {
+		t.Fatalf("no session %q recorded", name)
+	}
+	select {
+	case <-s.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("session done channel not closed after the failed attach (B-2)")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for o.mgr.state("ovpn-" + name).Running {
+		if time.Now().After(deadline) {
+			t.Fatal("daemon still running after the failed attach — orphaned openvpn.exe (B-2)")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A daemon that accepts the management connection but never
+// greets must fail the session at the greeting deadline and
+// be torn down — the first version proceeded on a poisoned
+// scanner and stranded the session at "connecting" forever.
+func TestOvpnSilentDaemonFailsAndTearsDown(t *testing.T) {
+	o, launcher, _ := ovpnTestManager(t, func(conn net.Conn) {
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() { // swallow anything; never write
+		}
+	})
+	o.greetTimeout = 300 * time.Millisecond
+	if _, err := o.start(ovpnStartParams{
+		Name: "test", Exe: "/apps/ember/openvpn/openvpn.exe",
+		ConfigPath: "/apps/ember/openvpn/test.ovpn",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := waitOvpnState(t, o, "test", "failed")
+	if !strings.Contains(st.Message, "greet") {
+		t.Fatalf("failure message %q does not name the greeting failure", st.Message)
+	}
+	assertOvpnTornDown(t, o, "test")
+	for _, a := range launcher.spec.Args {
+		if strings.HasSuffix(a, ".pw") {
+			if _, err := os.Stat(a); !os.IsNotExist(err) {
+				t.Fatalf("password file %q survived the silent-daemon teardown", a)
+			}
+		}
 	}
 }
 
@@ -230,6 +291,21 @@ func TestUnsubscribeClosesChannel(t *testing.T) {
 	// on a closed channel: the channel left the subs map
 	// under the same lock before the close).
 	b.emit(event{V: protocolVersion, Event: "test"})
+	// Adversarial fix round (H-1): unsubscribe is idempotent
+	// — a second call, and a call for a channel that was
+	// never subscribed, must not panic (the unconditional
+	// close in the first version panicked with "close of
+	// closed channel", taking the whole service down).
+	b.unsubscribe(ch)
+	foreign := make(chan event, 1)
+	b.unsubscribe(foreign)
+	select {
+	case _, ok := <-foreign:
+		if !ok {
+			t.Fatal("a never-subscribed channel was closed by unsubscribe")
+		}
+	default:
+	}
 }
 
 // ---- Pins: M-4 job object, L-6 scoped uninstall, L-7 DACL ----
@@ -278,12 +354,48 @@ func TestPinUninstallScoped(t *testing.T) {
 
 func TestPinWarpStoreDACL(t *testing.T) {
 	warp := readSrc(t, "warp.go")
-	if strings.Count(warp, "secureWarpStoreFile(w.store)") < 2 {
-		t.Fatal("warp.go must tighten the store DACL after WriteFile AND heal it at manager construction (L-7)")
+	// Adversarial fix round: the key is staged to a temp
+	// file, tightened THERE, then renamed over the store —
+	// never written to its real path under inherited ACLs.
+	if !strings.Contains(warp, "secureWarpStoreFile(tmp)") ||
+		!strings.Contains(warp, "os.Rename(tmp, w.store)") {
+		t.Fatal("warp.go must stage + tighten + rename the identity store (L-7 fix round)")
+	}
+	if !strings.Contains(warp, "warpStoreProtected(w.store)") {
+		t.Fatal("the construction heal must be gated on warpStoreProtected (no rewrite of an already-tight file)")
 	}
 	dacl := readSrc(t, "warp_dacl_windows.go")
 	if !strings.Contains(dacl, "PROTECTED_DACL_SECURITY_INFORMATION") ||
 		!strings.Contains(dacl, "SetNamedSecurityInfo") {
 		t.Fatal("warp_dacl_windows.go must apply a protected DACL via SetNamedSecurityInfo (L-7)")
+	}
+}
+
+func TestPinOvpnPwFileProtection(t *testing.T) {
+	ovpn := readSrc(t, "ovpn.go")
+	if !strings.Contains(ovpn, "secureOvpnPwFile(pwFile)") {
+		t.Fatal("ovpn.go must protect the management password file before the daemon starts (H-2)")
+	}
+	if !strings.Contains(ovpn, "sweepOvpnPwResidue()") {
+		t.Fatal("newOvpnManager must sweep stale password files at construction (H-2 crash residue)")
+	}
+	pw := readSrc(t, "ovpn_pwfile_windows.go")
+	if !strings.Contains(pw, "applyProtectedDACL(path)") {
+		t.Fatal("ovpn_pwfile_windows.go must apply the shared protected DACL (H-2)")
+	}
+}
+
+func TestPinTunStopGenerationGuard(t *testing.T) {
+	tun := readSrc(t, "tun.go")
+	if !strings.Contains(tun, "t.mgr.stopPID(procName, pid)") ||
+		!strings.Contains(tun, "t.gen != gen") {
+		t.Fatal("tun.stop must stop via stopPID and reset state only for its own generation (H-3)")
+	}
+	job := readSrc(t, "job_windows.go")
+	// The defect shape was a sync.Once + cached error: both
+	// identifiers must be gone (the fix's comments may still
+	// NAME sync.Once while explaining why it left).
+	if strings.Contains(job, "childJobOnce") || strings.Contains(job, "childJobErr") {
+		t.Fatal("job_windows.go must not cache a job-creation failure forever via sync.Once (M-4 fix round)")
 	}
 }

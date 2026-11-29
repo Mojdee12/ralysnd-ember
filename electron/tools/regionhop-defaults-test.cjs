@@ -96,6 +96,60 @@ const badOut = path.join(tmp, 'bad.json');
 ok(run('extract-regionhop-defaults.mjs', [badPath, badOut]) === 1 && !fs.existsSync(badOut),
   'extractor hard-fails and writes nothing on an unparseable field');
 
+// Adversarial fix-round fixtures (2045): the extractor must
+// be VALUE-faithful, not merely shape-complete.
+// (a) \uXXXX, \xNN and \u{…} escapes decode to the real
+// characters (the first 2045 parser returned the escape
+// letter, corrupting the value while the gate still passed).
+const escDart = dartFixture.replace("'synthetic-password';",
+  "'pass-\\u0041\\x42\\u{43}-\\$x';");
+const escPath = path.join(tmp, 'esc.dart');
+fs.writeFileSync(escPath, escDart);
+const escOut = path.join(tmp, 'esc.json');
+ok(run('extract-regionhop-defaults.mjs', [escPath, escOut]) === 0,
+  'extractor exits 0 on the escape fixture');
+ok(JSON.parse(fs.readFileSync(escOut, 'utf8')).panelPassword === 'pass-ABC-$x',
+  '\\u0041 \\x42 \\u{43} \\$ decode to the exact characters');
+// (b) A commented-out decoy declaration must NOT win over the
+// real one (comments are stripped before extraction).
+const decoyDart = dartFixture.replace('class RegionHopDefaults {',
+  "// static const String panelUrl = 'https://decoy.example.org/fake/';\n" +
+  '/* static const String panelPassword = \'decoy\'; */\n' +
+  'class RegionHopDefaults {');
+const decoyPath = path.join(tmp, 'decoy.dart');
+fs.writeFileSync(decoyPath, decoyDart);
+const decoyOut = path.join(tmp, 'decoy.json');
+ok(run('extract-regionhop-defaults.mjs', [decoyPath, decoyOut]) === 0,
+  'extractor exits 0 on the decoy-comment fixture');
+const dd = JSON.parse(fs.readFileSync(decoyOut, 'utf8'));
+ok(dd.panelUrl === d.panelUrl && dd.panelPassword === d.panelPassword,
+  'commented-out decoy declarations are ignored; the real values win');
+// (c) Interpolation is unevaluable at build time: hard fail.
+const interpDart = dartFixture.replace("'synthetic-password';", "'abc${secret}def';");
+const interpPath = path.join(tmp, 'interp.dart');
+fs.writeFileSync(interpPath, interpDart);
+const interpOut = path.join(tmp, 'interp.json');
+ok(run('extract-regionhop-defaults.mjs', [interpPath, interpOut]) === 1 && !fs.existsSync(interpOut),
+  'extractor hard-fails on string interpolation (no corrupt value ships)');
+// (d) An unknown escape is a hard fail, not a silent letter.
+const unkDart = dartFixture.replace("'synthetic-password';", "'bad\\qescape';");
+const unkPath = path.join(tmp, 'unk.dart');
+fs.writeFileSync(unkPath, unkDart);
+const unkOut = path.join(tmp, 'unk.json');
+ok(run('extract-regionhop-defaults.mjs', [unkPath, unkOut]) === 1 && !fs.existsSync(unkOut),
+  'extractor hard-fails on an unknown escape');
+// (e) A block comment BETWEEN concatenated literals is legal
+// Dart and must join cleanly.
+const midCommentDart = dartFixture.replace(
+  "'de 26000 rh-de pass-de\\n'\n      'nl 26001 rh-nl pass-nl\\n'",
+  "'de 26000 rh-de pass-de\\n' /* relay list */ 'nl 26001 rh-nl pass-nl\\n'");
+const midPath = path.join(tmp, 'mid.dart');
+fs.writeFileSync(midPath, midCommentDart);
+const midOut = path.join(tmp, 'mid.json');
+ok(run('extract-regionhop-defaults.mjs', [midPath, midOut]) === 0 &&
+   JSON.parse(fs.readFileSync(midOut, 'utf8')).bridgeCredentials === d.bridgeCredentials,
+  'block comment between concatenated literals joins cleanly');
+
 // The gate: complete passes; the shipped-2044 3-field shape
 // fails; placeholders fail.
 ok(run('check-regionhop-defaults.mjs', [jsonPath]) === 0,

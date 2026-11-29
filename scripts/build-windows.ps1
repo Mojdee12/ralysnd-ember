@@ -40,6 +40,17 @@ if (-not $iscc) { throw 'Inno Setup 6 is needed for the installer (winget instal
 
 New-Item -ItemType Directory -Force "$root\dist" | Out-Null
 
+# --- Regression locks (2045 adversarial fix round) ---
+# The Node-side locks for this build's fixes run HERE, in the
+# blocking build path — a lock that only runs when a human
+# remembers it is not a lock. (The Go locks run in the core
+# test step below; the demoseed proof needs a display and
+# stays a pre-release manual gate.)
+node "$root\electron\tools\regionhop-defaults-test.cjs"
+if ($LASTEXITCODE -ne 0) { throw 'RegionHop defaults regression lock FAILED' }
+node "$root\electron\tools\updater-stub-test.cjs"
+if ($LASTEXITCODE -ne 0) { throw 'Updater regression lock FAILED' }
+
 # --- The Electron shell ---
 Push-Location "$root\electron"
 try {
@@ -102,6 +113,10 @@ if ($env:EMBER_REGIONHOP_DEFAULTS_B64) {
     }
 } elseif ($env:CI) {
     throw 'EMBER_REGIONHOP_DEFAULTS_B64 is not set in CI — refusing to ship a package whose RegionHop defaults are silently absent (scan F-1 gate)'
+} else {
+    # Not CI: a local build may legitimately carry no
+    # defaults — but never SILENTLY (adversarial fix round).
+    Write-Warning 'EMBER_REGIONHOP_DEFAULTS_B64 is not set: this package ships WITHOUT RegionHop defaults and the RegionHop page will report the panel as not configured. Release builds run in CI, where this is a hard failure.'
 }
 
 # --- The Go cores + the Ember service ---

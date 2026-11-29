@@ -225,6 +225,10 @@ Type: filesandordirs; Name: "{app}\mieru"
 Type: filesandordirs; Name: "{app}\dnscrypt"
 Type: filesandordirs; Name: "{app}\dnstt"
 Type: filesandordirs; Name: "{app}\wstunnel"
+; BUILD 2045 (M-8): olcrtc is no longer installed, but an
+; uninstall after upgrading from 2040-2044 must still remove
+; the legacy folder those builds left behind.
+Type: filesandordirs; Name: "{app}\olcrtc"
 Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\*.exe"
 Type: files; Name: "{app}\*.pak"

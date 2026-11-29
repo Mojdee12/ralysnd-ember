@@ -119,14 +119,21 @@ func (b *broadcaster) subscribe() chan event {
 
 func (b *broadcaster) unsubscribe(ch chan event) {
 	b.mu.Lock()
-	delete(b.subs, ch)
 	// BUILD 2045 (analysis L-3): close the channel so the
 	// subscriber's range loop (server.handle's event pump)
 	// ends instead of leaking a goroutine per disconnected
 	// client. Safe against emit(): it sends only to channels
 	// still in subs, under this same lock — once deleted, no
 	// send can reach the channel, so closing cannot race one.
-	close(ch)
+	// Adversarial fix round (H-1): close ONLY a channel that
+	// is actually subscribed — the unconditional close made
+	// unsubscribe non-idempotent, and a second call (or a
+	// foreign channel) would panic the whole service with
+	// "close of closed channel".
+	if _, ok := b.subs[ch]; ok {
+		delete(b.subs, ch)
+		close(ch)
+	}
 	b.mu.Unlock()
 }
 
@@ -388,6 +395,28 @@ func (m *manager) closeStdin(name string) error {
 // stop closes stdin first (children like the TUN bridge end
 // their session politely on stdin close), waits a grace period,
 // then kills.
+// stopPID stops the named process ONLY when its record
+// still carries the given pid (BUILD 2045, adversarial fix
+// round H-3): callers that captured a session's identity
+// before a slow stop use it to avoid killing a replacement
+// process started under the same name in the meantime.
+// stopped=false means the record was absent or superseded —
+// nothing was stopped and that is not an error.
+func (m *manager) stopPID(name string, pid int) (procState, bool, error) {
+	m.mu.Lock()
+	rec, ok := m.procs[name]
+	m.mu.Unlock()
+	if !ok {
+		return procState{Name: name, ExitCode: -1}, false, nil
+	}
+	if rec.state.PID != pid {
+		log.Printf("ember-service: proc.stopPID name=%s: pid %d is not the recorded pid %d — not stopping a superseded process", name, pid, rec.state.PID)
+		return rec.state, false, nil
+	}
+	st, err := m.stop(name)
+	return st, true, err
+}
+
 func (m *manager) stop(name string) (procState, error) {
 	log.Printf("ember-service: proc.stop name=%s", name)
 	m.mu.Lock()
