@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"sync"
@@ -77,13 +78,49 @@ type lanternManager struct {
 	exePath      string
 	authenticate func(pid int, exePath string) error
 	dial         func(ctx context.Context) (net.Conn, error)
+	waitPipe     func() error
 }
 
 func newLanternManager(mgr *manager) *lanternManager {
-	return &lanternManager{
+	l := &lanternManager{
 		mgr:          mgr,
 		authenticate: authenticateRadiancePipe,
 		dial:         dialRadiancePipe,
+	}
+	l.waitPipe = func() error { return l.waitForPipe(45 * time.Second) }
+	return l
+}
+
+// waitForPipe polls until the daemon's pipe exists and a dial
+// at the client's impersonation level succeeds, or the
+// deadline passes (BUILD 2047). The daemon creates its pipe
+// only after its first-run directory security, diagnostics
+// and owner setup complete; on the owner's PC the one call
+// that mattered was fired ~1 s after spawn, met "pipe not
+// found", and was never retried while the daemon ran on
+// healthily for 72 s. Readiness is now waited for, here, in
+// the only caller the daemon has — the shape the proven
+// integrations rely on (their daemon is up long before the
+// first call; ours must close that gap itself).
+func (l *lanternManager) waitForPipe(deadline time.Duration) error {
+	until := time.Now().Add(deadline)
+	var lastErr error
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		conn, err := l.dial(ctx)
+		cancel()
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		lastErr = err
+		if !l.mgr.state(lanternProcName).Running {
+			return fmt.Errorf("the Lantern daemon exited before its pipe appeared")
+		}
+		if time.Now().After(until) {
+			return fmt.Errorf("the Lantern pipe did not appear within %s: %v", deadline, lastErr)
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
 }
 
@@ -132,6 +169,19 @@ func (l *lanternManager) httpClient() (*http.Client, error) {
 	}
 	if l.client != nil && l.authedPID == st.PID {
 		return l.client, nil
+	}
+	// Readiness before authentication (BUILD 2047): the
+	// authenticate step opens the pipe, so it must not be the
+	// first thing to discover the pipe does not exist yet.
+	if l.waitPipe != nil {
+		waitStart := time.Now()
+		if err := l.waitPipe(); err != nil {
+			log.Printf("ember-service: lantern pipe readiness FAILED after %s: %v", time.Since(waitStart).Round(time.Millisecond), err)
+			return nil, err
+		}
+		if waited := time.Since(waitStart); waited > 300*time.Millisecond {
+			log.Printf("ember-service: lantern pipe ready after %s", waited.Round(time.Millisecond))
+		}
 	}
 	if err := l.authenticate(st.PID, l.exePath); err != nil {
 		return nil, err

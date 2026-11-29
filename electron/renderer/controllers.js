@@ -297,6 +297,12 @@ class ProcEngine {
           await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
         }
         if (this.cfg.verifySocks) await waitSocksAnswer(this.cfg.socksPort, VERIFY_TIMEOUT_MS);
+        // BUILD 2047 (item 8): an engine-specific extra proof,
+        // run INSIDE the same try (its failure tears down exactly
+        // like any other proof failure). Psiphon uses it for its
+        // tunnel-count + real-fetch honesty gate: TUN-up + SOCKS
+        // answers were never sufficient proof for Psiphon.
+        if (opts && typeof opts.extraProof === 'function') await opts.extraProof();
       }
     } catch (e) {
       // Verification failed: tear down what we started so a failed
@@ -395,6 +401,10 @@ function buildPsiphonConfig(dataRootPath, socksPort) {
     ServerEntrySignaturePublicKey: PSIPHON_MLM.serverEntrySignaturePublicKey,
     ExchangeObfuscationKey: PSIPHON_MLM.exchangeObfuscationKey,
     EmitBytesTransferred: true,
+    // BUILD 2047 (item 8): the proven Iran-tuned profile carries
+    // the fronted-meek CDN scan; Ember's config had no CDN-scan
+    // keys at all (LML study, Psiphon delta #1 companion).
+    FrontedMeekCDNScanUseBuiltInSpec: true,
     DeviceRegion: 'IR',
     ConnectionWorkerPoolSize: 12,
     EmitDiagnosticNotices: true,
@@ -405,8 +415,78 @@ function buildPsiphonConfig(dataRootPath, socksPort) {
     DNSResolverAttemptsPerPreferredServer: 2,
   };
 }
+/* BUILD 2047 (item 8) — Psiphon notice parsing: the core emits
+ * JSON notice lines on stdout (EmitDiagnosticNotices stays ON —
+ * deliberate divergence kept for observability: the honesty gate
+ * below READS these notices). Two shapes carry the tunnel count:
+ *   {"noticeType":"Tunnels","data":{"count":N},…}
+ *   {"noticeType":"ConnectingServer","data":{…,"establishedTunnelsCount":N},…}
+ * Returns the count, or null for any other / non-JSON line. */
+function parsePsiphonNotice(line) {
+  let j = null;
+  try { j = JSON.parse(String(line || '')); } catch { return null; }
+  if (!j || typeof j !== 'object') return null;
+  const d = j.data || {};
+  if (j.noticeType === 'Tunnels' && typeof d.count === 'number') return d.count;
+  if (typeof d.establishedTunnelsCount === 'number') return d.establishedTunnelsCount;
+  return null;
+}
+const PSIPHON_TUNNEL_BUDGET_MS = 90000;
+const PSIPHON_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
 class PsiphonEngine extends ProcEngine {
-  constructor() { super('psiphon', ENGINE_CFG.psiphon); }
+  constructor() { super('psiphon', ENGINE_CFG.psiphon); this.tunnelCount = 0; this.tunnelLost = false; }
+  /* Notice stream → tunnel count (routed by wireServiceEvents
+   * for proc name 'psiphon'). A drop to 0 AFTER Connected flips
+   * the state back to 'Connecting' (tunnel lost — the proven
+   * notice-driven shape); a later count >= 1 while in that
+   * tunnel-lost state restores 'Connected'. */
+  onOutput(line) {
+    const n = parsePsiphonNotice(line);
+    if (n === null) return;
+    this.tunnelCount = n;
+    if (!this.running) return;
+    if (n === 0 && isConnectedWord(engineState.get(this.engine))) {
+      this.tunnelLost = true;
+      engineState.set(this.engine, 'Connecting');
+    } else if (n >= 1 && this.tunnelLost && engineState.get(this.engine) === 'Connecting') {
+      this.tunnelLost = false;
+      engineState.set(this.engine, 'Connected');
+    }
+  }
+  /* The honesty gate (BUILD 2047, item 8): 'Connected' requires
+   * tunnelCount >= 1 (from the core's own notices) AND a real
+   * fetch through the Psiphon SOCKS. Until both hold the state
+   * stays 'Connecting'; a budget expiry fails honestly — with 0
+   * tunnels the error NAMES that the core established no tunnel
+   * (the owner's 2046 core sat at RequestingTactics with
+   * establishedTunnelsCount 0 while the old UI said "up"). */
+  async waitTunnelProof() {
+    engineState.set(this.engine, 'Connecting');
+    if (!window.ember || typeof window.ember.speedTest !== 'function') {
+      throw new Error('speedTest bridge unavailable — cannot prove the Psiphon tunnel with a real fetch.');
+    }
+    const deadline = Date.now() + PSIPHON_TUNNEL_BUDGET_MS;
+    let lastFetchErr = '';
+    while (Date.now() < deadline) {
+      if (this.tunnelCount >= 1) {
+        const r = await window.ember.speedTest({ socksPort: this.cfg.socksPort, url: PSIPHON_PROOF_URL })
+          .catch(e => ({ ok: false, error: String(e.message || e) }));
+        if (r && r.ok) return r;
+        lastFetchErr = (r && r.error) || 'unknown error';
+      }
+      await sleep(750);
+    }
+    if (this.tunnelCount >= 1) {
+      throw new Error('Psiphon reported a tunnel but a real fetch through its SOCKS (127.0.0.1:' +
+        this.cfg.socksPort + ') never succeeded within ' + Math.round(PSIPHON_TUNNEL_BUDGET_MS / 1000) + ' s: ' + lastFetchErr);
+    }
+    throw new Error('Psiphon core established no tunnel within ' + Math.round(PSIPHON_TUNNEL_BUDGET_MS / 1000) +
+      ' s — establishedTunnelsCount stayed 0 (the core kept requesting tactics / connecting and no tunnel ever came up).');
+  }
+  async stop() {
+    this.tunnelCount = 0; this.tunnelLost = false;
+    return super.stop();
+  }
   /* Stage the config + embedded server list through main
    * (ember:stagePsiphon writes userData/psiphon/psiphon.config,
    * copies the bundled server_entries.txt beside it and creates
@@ -423,8 +503,12 @@ class PsiphonEngine extends ProcEngine {
     if (!staged || !staged.ok) {
       throw new Error('Psiphon config could not be staged: ' + ((staged && staged.error) || 'unknown error'));
     }
+    // BUILD 2047 (item 8): a fresh attempt starts from zero
+    // tunnels; the gate runs as ProcEngine's extraProof, after
+    // the TUN + SOCKS proofs, before 'Connected' is earned.
+    this.tunnelCount = 0; this.tunnelLost = false;
     return super.start(['-config', staged.configPath, '-serverList', staged.serverListPath],
-      null, { ...(opts || {}), workDir: staged.dataDir });
+      null, { ...(opts || {}), workDir: staged.dataDir, extraProof: () => this.waitTunnelProof() });
   }
 }
 
@@ -717,13 +801,37 @@ class WarpProfileEngine {
 class OpenVpnEngine {
   constructor() { this.engine = 'openvpn'; this.name = 'openvpn'; this.running = false; this.last = null; }
   async start(profile) {
-    if (!profile || !profile.configPath) {
-      throw new Error('The selected OpenVPN profile has no config file path — import a .ovpn file so its path is known.');
+    if (!profile) {
+      throw new Error('No OpenVPN profile selected — import a .ovpn profile first.');
+    }
+    /* BUILD 2047 (item 5): profiles imported by pasting an
+     * ovpn:// link (or any import that could not supply a file
+     * path) carry configText but configPath='' — the old code
+     * threw here, in the shell, so the connect never reached the
+     * service at all (zero ovpn lines in the owner's 2046 log).
+     * Materialise the text to a file through the same
+     * main-process engine-config writer the sing-box engine
+     * uses, cache the path on the profile, and start with it.
+     * The honest error remains only when the profile carries
+     * NEITHER a path NOR any config content. */
+    let configPath = profile.configPath || '';
+    if (!configPath) {
+      const text = profile.configText || profile.confText || '';
+      if (!text) {
+        throw new Error('The selected OpenVPN profile has no config file path and no config content — re-import it as a .ovpn file or paste its full profile text.');
+      }
+      if (!window.ember || typeof window.ember.writeEngineConfig !== 'function') {
+        throw new Error('writeEngineConfig bridge unavailable — cannot write the OpenVPN config to a file.');
+      }
+      const safeId = String(profile.id || 'profile').replace(/[^A-Za-z0-9._-]/g, '_');
+      configPath = await window.ember.writeEngineConfig('openvpn-' + safeId + '.ovpn', String(text));
+      if (!configPath) throw new Error('The OpenVPN config file was not written.');
+      profile.configPath = configPath;
     }
     engineState.set('openvpn', 'Connecting');
     const r = await svc('ovpn.start', { name: this.name,
       exe: exePath(ENGINE_CFG.openvpn.folder, ENGINE_CFG.openvpn.exe),
-      configPath: profile.configPath,
+      configPath,
       workDir: dirPath(ENGINE_CFG.openvpn.folder) });
     this.running = true; return r;
   }
@@ -763,9 +871,22 @@ class LanternEngine {
   async startDaemon() {
     if (this.daemonRunning) return;
     // Full-VPN radiance: it owns its TUN (no SOCKS env, no
-    // bridge). Data + logs live under userData\lantern; the
-    // service adds _LANTERND_CHILD=1 and owns the lifecycle.
-    const dataDir = await userDataJoin('lantern');
+    // bridge). The service adds _LANTERND_CHILD=1 and owns the
+    // lifecycle. BUILD 2047 (item 7): the data dir is radiance's
+    // OWN default, %ProgramData%\Lantern, prepared by main
+    // (ember:prepareLanternData) — no longer userData\lantern in
+    // the user-writable install tree, whose base name 'lantern'
+    // triggers radiance's managed-name secured-dir protocol on
+    // first start. A bridge failure surfaces honestly — the
+    // daemon is never spawned against an unprepared dir.
+    if (!window.ember || typeof window.ember.prepareLanternData !== 'function') {
+      throw new Error('prepareLanternData bridge unavailable — cannot prepare the Lantern data dir.');
+    }
+    const prep = await window.ember.prepareLanternData();
+    if (!prep || !prep.ok || !prep.dataDir) {
+      throw new Error('Lantern data dir could not be prepared: ' + ((prep && prep.error) || 'unknown error'));
+    }
+    const dataDir = prep.dataDir;
     const sep = dataDir.includes('\\') ? '\\' : '/';
     await svc('lantern.start', { exe: exePath(ENGINE_CFG.lantern.folder, ENGINE_CFG.lantern.exe),
       args: ['run', '--data-path', dataDir, '--log-path', dataDir + sep + 'logs'],
@@ -1265,6 +1386,12 @@ const controllers = {
 async function proveProcLive(c, opts) {
   const st = await svc('proc.state', { name: c.cfg.proc });
   if (!st || !st.running) return false;
+  // BUILD 2047 (item 8): Psiphon adoption obeys the same honesty
+  // gate as a fresh connect — TUN/SOCKS proofs alone never adopt
+  // it; the core's notices must have reported a tunnel since the
+  // event stream was wired. Otherwise it stays 'Idle' (the child
+  // is left running and untouched, as with any failed proof).
+  if (c.engine === 'psiphon' && !(c.tunnelCount >= 1)) return false;
   if (c.cfg.socksPort) {
     // Capture mode (FIX-ROUND4): in Proxy mode a session was
     // started WITHOUT the TUN bridge, so adoption must not demand
@@ -1349,7 +1476,7 @@ function wireServiceEvents() {
     }
   });
 }
-window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, parseStage, isConnectedWord, sanitizeWgName, reconcile, captureProxyMode, exePath, dirPath, warpConfigFromProfile, feedConfig, waitProcRunning, waitSocksAnswer, waitWgRunning, waitTunUp, buildPsiphonConfig, PSIPHON_MLM,
+window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, parseStage, isConnectedWord, sanitizeWgName, reconcile, captureProxyMode, exePath, dirPath, warpConfigFromProfile, feedConfig, waitProcRunning, waitSocksAnswer, waitWgRunning, waitTunUp, buildPsiphonConfig, parsePsiphonNotice, PSIPHON_MLM,
   /* 2042 Phase 3 foundations (app.js wiring lands later):
    * logs — LogsController over the real service event stream;
    * byedpi — DPI Lab ciadpi controller (ZAPRET_STRATEGIES lists

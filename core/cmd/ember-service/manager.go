@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -254,6 +255,24 @@ func (m *manager) start(spec procSpec) (procState, error) {
 	m.mu.Unlock()
 	reapExePath(spec.Exe, owned)
 
+	// BUILD 2047: a fresh install has NO per-engine user-data
+	// directories yet — they were only ever created when the
+	// shell happened to write a file into them first. Engines
+	// whose first touch is this spawn died on the owner's PC:
+	// usque's register exited with "chdir …\user-data\usque:
+	// The system cannot find the file specified" because its
+	// working directory did not exist. Directory creation is
+	// now systematic and service-side, before every launch:
+	// the child's working directory plus the data/log
+	// directories named by the proven upstream spawn shapes
+	// (radiance's --data-path / --log-path). A directory that
+	// cannot be created fails the start honestly, here, with
+	// the reason in the log — never as a bare child error.
+	if err := ensureSpawnDirs(spec); err != nil {
+		log.Printf("ember-service: proc.start name=%s FAILED: %v", spec.Name, err)
+		return procState{}, fmt.Errorf("start %s: %w", spec.Name, err)
+	}
+
 	c, err := m.launcher.Launch(spec)
 	if err != nil {
 		log.Printf("ember-service: proc.start name=%s FAILED: %v", spec.Name, err)
@@ -282,6 +301,31 @@ func (m *manager) start(spec procSpec) (procState, error) {
 	return rec.state, nil
 }
 
+// ensureSpawnDirs creates every directory a spawn depends on
+// (BUILD 2047): the child's working directory, and any
+// --data-path / --log-path argument values (the radiance
+// daemon's proven spawn shape — the daemon's own dirsecurity
+// also creates them, but no engine may depend on reaching its
+// own setup code before the OS can start it in its cwd).
+// Existing directories are left untouched.
+func ensureSpawnDirs(spec procSpec) error {
+	dirs := make([]string, 0, 3)
+	if spec.WorkDir != "" {
+		dirs = append(dirs, spec.WorkDir)
+	}
+	for i, a := range spec.Args {
+		if (a == "--data-path" || a == "--log-path") && i+1 < len(spec.Args) && spec.Args[i+1] != "" {
+			dirs = append(dirs, spec.Args[i+1])
+		}
+	}
+	for _, d := range dirs {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return fmt.Errorf("create spawn directory %s: %w", d, err)
+		}
+	}
+	return nil
+}
+
 // isTunProc reports whether a proc name belongs to the TUN
 // manager (tun-<session>): those children's FULL output —
 // stdout and stderr — is lifecycle evidence and is logged
@@ -301,6 +345,15 @@ func (m *manager) pump(rec *procRecord) {
 			log.Printf("ember-service: %s %s: %s", rec.state.Name, ln.Stream, ln.Line)
 		} else if ln.Stream == "stderr" {
 			log.Printf("ember-service: %s stderr: %s", rec.state.Name, ln.Line)
+		} else if rec.state.Name == "mozilla" {
+			// BUILD 2047 (LML study §5/§8.7): the Mozilla core
+			// speaks on STDOUT in -app mode (its app-error and
+			// dashboard lines) — through 2046 none of it reached
+			// service.log, so the owner's sign-in/server-list
+			// failure carried no diagnosable reason anywhere
+			// (exit 1, lastLine=""). The core is chatty only
+			// around state changes; log both streams.
+			log.Printf("ember-service: %s stdout: %s", rec.state.Name, ln.Line)
 		}
 		if ln.Stream == "stderr" || strings.HasPrefix(ln.Line, "ERROR") {
 			m.mu.Lock()

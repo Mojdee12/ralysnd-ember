@@ -78,6 +78,37 @@ function engineOf(screen) {
   return null;
 }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+/* BUILD 2047 (item 2): the in-flight state words — while an
+ * engine carries one of these, the connect has NOT resolved and
+ * the UI must say so unmistakably (pulsing ring + explicit
+ * "Connecting… <Engine>" status line, painted by
+ * paintConnectStatus / refreshConnectBar). */
+const IN_FLIGHT_WORDS = ['starting', 'connecting', 'registering', 'reconnecting', 'stopping'];
+function isInFlightWord(word) {
+  return IN_FLIGHT_WORDS.includes(String(word || '').trim().toLowerCase());
+}
+/* BUILD 2047 (item 3): scroll + focus preservation across the
+ * full-page render() path. render() replaces #app's innerHTML,
+ * which used to throw Settings (and every other .content page)
+ * back to scrollTop 0 on every tap that re-rendered. The state
+ * is captured before the swap and restored after wiring, but
+ * ONLY for a re-render of the same screen — a navigation to a
+ * different screen still starts at the top, as it should. */
+function captureScrollState() {
+  const c = document.querySelector('#app .content');
+  return {
+    screen: currentScreen,
+    top: c ? c.scrollTop : 0,
+    activeId: (document.activeElement && document.activeElement.id) || null,
+  };
+}
+function restoreScrollState(saved) {
+  if (!saved || saved.screen !== currentScreen || !saved.top) return false;
+  const c = document.querySelector('#app .content');
+  if (!c) return false;
+  c.scrollTop = saved.top;
+  return true;
+}
 function disableWithReason(el, reason) {
   if (!el) return;
   el.classList.add('dis'); el.title = reason; el.style.cursor = 'not-allowed';
@@ -183,10 +214,12 @@ async function handleImportFiles(files) {
       if (/\.conf$/i.test(file.name)) added.push(EP.parseWireGuardConf(text, file.name));
       else if (/\.ovpn$/i.test(file.name)) {
         const p = EP.parseOvpn(text, file.name);
-        // ovpn.start needs the on-disk configPath; the preload's
+        // ovpn.start needs an on-disk configPath; the preload's
         // webUtils bridge supplies it (Electron 45 removed File.path).
+        // BUILD 2047 (item 5): a missing path is no longer an
+        // import defect — the profile keeps its configText and
+        // OpenVpnEngine materialises it to a file on connect.
         p.configPath = (window.ember.getPathForFile && window.ember.getPathForFile(file)) || file.path || '';
-        if (!p.configPath) errs.push(file.name + ': imported, but its file path is unavailable — OpenVPN connect needs the path');
         added.push(p);
       } else errs.push(file.name + ': only .conf and .ovpn files are supported');
     } catch (e) { errs.push(file.name + ': ' + e.message); }
@@ -477,6 +510,8 @@ function accountHTML() {
 
 function render() {
   stopUrPolling(); // UR polling lives only while its page is shown (task 10)
+  // BUILD 2047 (item 3): capture scroll/focus BEFORE the swap.
+  const savedScroll = captureScrollState();
   currentScreen = route();
   let html;
   if (currentScreen === 'account') html = accountHTML();
@@ -498,6 +533,16 @@ function render() {
   wireRail(); wireTopbar(); wireWindowControls(); wireControls(); refreshRailStates(); refreshConnectBar(); refreshServiceBar();
   if (pendingCardScroll && currentScreen === 'settings') {
     const t = pendingCardScroll; pendingCardScroll = null; scrollToCard(t);
+  } else {
+    // BUILD 2047 (item 3): a same-screen re-render keeps the
+    // user's scroll offset (and focus, when the focused element
+    // survives the swap with the same id). A pending card jump
+    // above is an explicit navigation and wins over the restore.
+    restoreScrollState(savedScroll);
+    if (savedScroll.activeId) {
+      const f = document.getElementById(savedScroll.activeId);
+      if (f && f.focus) f.focus();
+    }
   }
   const v = document.getElementById('acct-ver'); if (v && meta.version) v.textContent = meta.version;
 }
@@ -551,11 +596,13 @@ function refreshRailStates() {
     // Liveness is exact-word equality (audit C4): 'Disconnected'
     // must never light the live dot. Tested BEFORE the ON remap.
     const liveWord = isConnectedWord(word);
+    // BUILD 2047 (item 2): an in-flight engine blinks its dock dot.
+    const busyWord = isInFlightWord(word);
     if (word === 'Connected') word = 'On';
     const onOwnPage = ENGINES.includes(currentScreen) && engineOf(currentScreen) === eng;
     if ((word === 'Idle' || word === 'IDLE') && onOwnPage) word = 'Open';
     const dot = item.querySelector('.ddot');
-    if (dot) dot.classList.toggle('live', liveWord);
+    if (dot) { dot.classList.toggle('live', liveWord); dot.classList.toggle('busy', busyWord); }
     item.classList.toggle('sel', eng === selEng);
     item.title = (ENGINE_LABEL[eng] || eng) + ' — ' + word;
   });
@@ -863,10 +910,36 @@ function paintUrPage() {
  * written here, from the same engineState word, on every refresh:
  * Connected → CONNECTED, Idle → DISCONNECTED, any other state word
  * verbatim uppercased. The .herosub line carries the engine name. */
+/* BUILD 2047 (item 2): the explicit in-flight status line —
+ * "Connecting… <Engine>" (or "Stopping… <Engine>") rendered as
+ * its own element under the hero / hero-wrap while the engine's
+ * state word is in flight, and removed the moment the word
+ * resolves (Connected / Idle / Failed / …). Created on demand
+ * because render() rebuilds the DOM on every navigation. */
+function paintConnectStatus(eng, word) {
+  let el = document.getElementById('connect-status');
+  if (!isInFlightWord(word)) { if (el) el.remove(); return; }
+  if (!el) {
+    const anchor = document.querySelector('#app .herowrap') || document.querySelector('#app .hero');
+    if (!anchor || !anchor.parentNode) return;
+    el = document.createElement('div');
+    el.id = 'connect-status';
+    el.className = 'connect-status';
+    anchor.parentNode.insertBefore(el, anchor.nextSibling);
+  }
+  el.textContent = (String(word).trim().toLowerCase() === 'stopping' ? 'Stopping… ' : 'Connecting… ') +
+    (ENGINE_LABEL[eng] || eng);
+}
 function refreshConnectBar() {
   const eng = engineOf(currentScreen);
   if (!eng) return;
   const word = engineState.get(eng);
+  // BUILD 2047 (item 2): ring pulse + explicit status line for
+  // the whole in-flight window, from tap to Connected/Failed.
+  const inFlight = isInFlightWord(word);
+  document.querySelectorAll('.ringwrap .ring, .content .ring').forEach(r =>
+    r.classList.toggle('connecting', inFlight));
+  paintConnectStatus(eng, word);
   // Exact word only (audit C4): 'Disconnected' contains 'connected'
   // and must keep the pill on CONNECT, never flip it to DISCONNECT.
   const connected = isConnectedWord(word);
@@ -879,15 +952,18 @@ function refreshConnectBar() {
   });
   document.querySelectorAll('.herosub').forEach(el => {
     const p = connected ? selectedProfileFor(eng) : null;
-    el.textContent = (ENGINE_LABEL[eng] || eng) +
-      (p ? ' · ' + p.name : (connected ? '' : ' · auto server')) +
-      (connected ? ' · tap the ring to disconnect' : ' · tap the ring to connect');
+    el.textContent = inFlight
+      ? (String(word).trim().toLowerCase() === 'stopping' ? 'Stopping… ' : 'Connecting… ') + (ENGINE_LABEL[eng] || eng)
+      : (ENGINE_LABEL[eng] || eng) +
+        (p ? ' · ' + p.name : (connected ? '' : ' · auto server')) +
+        (connected ? ' · tap the ring to disconnect' : ' · tap the ring to connect');
   });
   paintBarCells(eng, connected);
   document.querySelectorAll('.pill').forEach(p => {
     const w = p.querySelector('.word');
-    if (w) w.textContent = connected ? 'DISCONNECT' : 'CONNECT';
+    if (w) w.textContent = connected ? 'DISCONNECT' : (inFlight ? 'CONNECTING…' : 'CONNECT');
     p.classList.toggle('disc', connected);
+    p.classList.toggle('connecting', inFlight);
   });
 }
 
@@ -1187,16 +1263,16 @@ function wireChipbtns() {
         const p = EP.parseOvpn(text, 'pasted.ovpn');
         p.configPath = '';
         await addProfiles([p]);
-        showSvcNote('OpenVPN profile imported — note: connect needs its on-disk file path, which a paste cannot provide in this build.');
+        showSvcNote('OpenVPN profile imported — on connect, its config text is written to a file for the OpenVPN core (BUILD 2047).');
       });
     } else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /^(emberwarp|masque)$/i.test(label)) {
       go(() => { location.hash = '#/' + label.toLowerCase(); });
     } else if (currentScreen === 'urnetwork' && /best available/i.test(label)) {
       go(() => toggleConnect('urnetwork'));
     } else if (currentScreen === 'mozilla' && /prepare/i.test(label)) {
-      go(async () => { await mozillaPrepare(); render(); });
+      go(async () => { await mozillaAction(mozillaPrepare)(); render(); });
     } else if (currentScreen === 'mozilla' && /sign in/i.test(label)) {
-      go(mozillaSignIn);
+      go(mozillaAction(mozillaSignIn));
     } else if (currentScreen === 'mozilla' && /sign out/i.test(label)) {
       disableWithReason(btn, 'Sign-out is not wired in this build — Sign in opens the core panel, which covers account management.');
     } else if (currentScreen === 'mozilla') {
@@ -1253,11 +1329,11 @@ function wireKrows() {
         try {
           const st = await CTRLS.mozilla.guardianStatus();
           val.textContent = guardianStatusText(st) + ' ›';
-        } catch (e) { val.textContent = 'Retry ›'; showSvcError(e); }
+        } catch (e) { val.textContent = 'Retry ›'; paintMozillaError(e); showSvcError(e); }
       });
     }
     else if (currentScreen === 'mozilla' && /sign-in/i.test(nm)) {
-      go(mozillaSignIn);
+      go(mozillaAction(mozillaSignIn));
     }
     else if (currentScreen === 'mozilla') disableWithReason(val, 'Not wired in this build — Sign in opens the core panel, which covers account management.');
     else if (currentScreen === 'warp' && /mode/i.test(nm)) info();
@@ -1502,6 +1578,30 @@ async function refreshGuardianRow(val, row) {
  * only — main's bridge attaches the token) and opens it in the
  * browser. Labelled honestly: the panel is the core's, in the
  * browser, and the link works once within 15 minutes. */
+/* BUILD 2047 (item 10): Mozilla failures must be visible ON
+ * the Mozilla page, not only in the transient service bar — the
+ * core's own error text is painted verbatim into the account
+ * card (created on demand; render() rebuilds the page, so a
+ * later successful paint replaces it). mozillaAction wraps an
+ * action so any failure is painted AND rethrown (the caller's
+ * existing showSvcError path still runs). */
+function paintMozillaError(err) {
+  const card = cardByHead(document, /account/i);
+  if (!card) return;
+  let el = card.querySelector('.mozilla-error');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'line mozilla-error';
+    card.appendChild(el);
+  }
+  el.textContent = 'Mozilla core error: ' + (err && err.message ? err.message : String(err));
+}
+function mozillaAction(fn) {
+  return async () => {
+    try { return await fn(); }
+    catch (e) { paintMozillaError(e); throw e; }
+  };
+}
 async function mozillaSignIn() {
   await CTRLS.mozilla.ensureCoreRunning();
   const url = await CTRLS.mozilla.sessionLink();
@@ -1537,10 +1637,10 @@ function wireEngineSection() {
     else if (act === 'protoSwap') go(() => { location.hash = eng === 'emberwarp' ? '#/masque' : '#/emberwarp'; });
     else if (act === 'guardianStatus') go(() => refreshGuardianRow(val, row));
     else if (act === 'mozillaPrepare') go(async () => {
-      await mozillaPrepare();
+      await mozillaAction(mozillaPrepare)();
       await refreshGuardianRow(val, row);
     });
-    else if (act === 'mozillaSignIn') go(mozillaSignIn);
+    else if (act === 'mozillaSignIn') go(mozillaAction(mozillaSignIn));
     else if (act === 'corePick') {
       const paint = () => { val.textContent = (settingGet('emberwarpEngine') || 'usque') + ' ›'; };
       paint();
@@ -1813,17 +1913,82 @@ async function wireRegionHopCard(card) {
   };
 }
 
+/* ---------- DPI Lab strategy scan (BUILD 2047, item 11) ----------
+ * The REAL Senpai-class scan, built from what already ships: for
+ * each zapret strategy, start ciadpi with it (ByeDpiController —
+ * which itself waits for the SOCKS to answer), run ONE small real
+ * fetch through its SOCKS (127.0.0.1:20864) via the speedTest
+ * bridge, record pass/fail + elapsed + the verbatim error, then
+ * stop ciadpi before the next strategy. Sequential throughout.
+ * Afterwards the previously running strategy is restored if the
+ * lab was running; if it was stopped, the lab is left stopped.
+ * No result is invented: a strategy that errors shows its error. */
+const DPI_SCAN_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
+let dpiScanCancelRequested = false;
+function dpiScanResultText(label, r) {
+  if (!r) return label + ' — not run';
+  if (r.ok) return label + ' — works · ' + r.ms + ' ms';
+  return label + ' — fails: ' + (r.error || 'unknown error');
+}
+async function scanDpiStrategies(onLine) {
+  if (BYEDPI.hopOwned) {
+    throw new Error('ciadpi is currently the V2Ray ByeDPI hop — disconnect V2Ray before running the strategy scan.');
+  }
+  if (!window.ember || typeof window.ember.speedTest !== 'function') {
+    throw new Error('speedTest bridge unavailable — cannot run a real fetch through ciadpi.');
+  }
+  const wasRunning = BYEDPI.running;
+  const prevStrategy = BYEDPI.strategy;
+  const results = [];
+  dpiScanCancelRequested = false;
+  try {
+    for (const s of ZAPRET_STRATEGIES) {
+      if (dpiScanCancelRequested) {
+        results.push({ id: s.id, label: s.label, ok: false, error: 'not run — scan cancelled' });
+        if (onLine) onLine(results[results.length - 1], results.slice());
+        continue;
+      }
+      const t0 = Date.now();
+      let r;
+      try {
+        if (BYEDPI.running) await BYEDPI.stop();
+        await BYEDPI.start(s.id); // start() itself waits for the SOCKS to answer
+        const fr = await window.ember.speedTest({ socksPort: BYEDPI.socksPort, url: DPI_SCAN_URL })
+          .catch(e => ({ ok: false, error: String(e.message || e) }));
+        r = fr && fr.ok
+          ? { ok: true, ms: Date.now() - t0 }
+          : { ok: false, error: (fr && fr.error) || 'fetch through the ciadpi SOCKS failed' };
+      } catch (e) {
+        r = { ok: false, error: String(e.message || e) };
+      } finally {
+        try { if (BYEDPI.running) await BYEDPI.stop(); } catch { /* stop best-effort between strategies */ }
+      }
+      const entry = { id: s.id, label: s.label, ...r };
+      results.push(entry);
+      if (onLine) onLine(entry, results.slice());
+    }
+  } finally {
+    // Restore the lab's previous state exactly: running strategy
+    // back on, or stopped stays stopped.
+    if (wasRunning && prevStrategy && !BYEDPI.running) {
+      try { await BYEDPI.start(prevStrategy); }
+      catch (e) {
+        if (onLine) onLine(null, results.slice(),
+          'Restore of the previously running strategy (' + prevStrategy + ') failed: ' + (e.message || e));
+      }
+    }
+  }
+  return results;
+}
+
 /* ---------- DPI Lab card (task 7) ---------- */
 function wireDpiLabCard(card) {
   const rows = [...card.querySelectorAll('.srow')];
   const first = rows.find(r => rowLabelOf(r) === 'DPI Strategy Lab');
   if (first) { const val = first.querySelector('.val'); if (val) makeToggle(val, 'dpiLabEnabled'); }
-  rows.forEach(r => {
-    if (/senpai/i.test(rowLabelOf(r))) {
-      const v = r.querySelector('.val');
-      if (v) disableWithReason(v, 'The Senpai scanner does not ship on Windows.');
-    }
-  });
+  // BUILD 2047 (item 11): the Senpai rows are no longer disabled —
+  // they are the strategy scan's entry point, wired below once
+  // the scan UI exists.
   const wrap = document.createElement('div');
   wrap.className = 'srow';
   wrap.style.display = 'block';
@@ -1831,7 +1996,12 @@ function wireDpiLabCard(card) {
     '<div class="pchips" id="dpi-strats">' +
     ZAPRET_STRATEGIES.map((s, i) => '<span class="pchip' + (i === 0 ? ' sel' : '') + '">' + esc(s.label) + '</span>').join('') +
     '</div><div class="d" id="dpi-state" style="margin-top:6px"></div>' +
-    '<div style="margin-top:8px"><button class="chipbtn o" data-action="dpi-toggle">' + (BYEDPI.running ? 'Stop' : 'Start') + '</button></div>';
+    '<div style="margin-top:8px"><button class="chipbtn o" data-action="dpi-toggle">' + (BYEDPI.running ? 'Stop' : 'Start') + '</button></div>' +
+    '<div class="t" style="margin-top:12px">Strategy scan (Senpai)</div>' +
+    '<div class="d">Starts each strategy in turn, fetches a real page through it, and reports works / fails per strategy.</div>' +
+    '<div class="d" id="dpi-scan-results" style="margin-top:6px"></div>' +
+    '<div style="margin-top:8px"><button class="chipbtn o" data-action="dpi-scan">Run strategy scan</button> ' +
+    '<button class="chipbtn" data-action="dpi-scan-cancel" style="display:none">Cancel scan</button></div>';
   card.appendChild(wrap);
   let selected = (ZAPRET_STRATEGIES[0] || {}).id || null;
   wireChipGroup(wrap.querySelector('#dpi-strats'), name => {
@@ -1856,6 +2026,59 @@ function wireDpiLabCard(card) {
       render();
     };
   }
+  /* BUILD 2047 (item 11): the strategy scan UI + the Senpai rows
+   * as its entry point. No render() after a scan — render would
+   * wipe the results; the state line is repainted in place. */
+  const scanResultsEl = wrap.querySelector('#dpi-scan-results');
+  const scanBtn = wrap.querySelector('[data-action="dpi-scan"]');
+  const cancelBtn = wrap.querySelector('[data-action="dpi-scan-cancel"]');
+  let dpiScanning = false;
+  const paintScanResults = list => {
+    scanResultsEl.innerHTML = list.map(e => '<div>' + esc(dpiScanResultText(e.label, e)) + '</div>').join('');
+  };
+  const startScan = async () => {
+    if (dpiScanning) return;
+    dpiScanning = true;
+    scanBtn.classList.add('dis'); cancelBtn.style.display = ''; cancelBtn.classList.remove('dis');
+    scanResultsEl.textContent = 'Scanning — each strategy is started, fetched through, and stopped in turn…';
+    try {
+      const list = await scanDpiStrategies((entry, all, note) => {
+        if (entry) paintScanResults(all);
+        if (note) scanResultsEl.innerHTML += '<div>' + esc(note) + '</div>';
+      });
+      if (list.length) paintScanResults(list);
+    } catch (e) {
+      scanResultsEl.textContent = 'Scan failed: ' + (e.message || e);
+    }
+    dpiScanning = false;
+    scanBtn.classList.remove('dis'); cancelBtn.style.display = 'none';
+    stateEl.textContent = BYEDPI.running
+      ? 'Running — strategy ' + (BYEDPI.strategy || '') + ' · ciadpi SOCKS on 127.0.0.1:20864 (no TUN; point an app at it).'
+      : 'Stopped.';
+    btn.textContent = BYEDPI.running ? 'Stop' : 'Start';
+  };
+  if (!enabled && !BYEDPI.running) {
+    disableWithReason(scanBtn, 'The DPI Lab is off — turn it on above first (settings.dpiLabEnabled).');
+  } else {
+    scanBtn.style.cursor = 'pointer';
+    scanBtn.onclick = () => { startScan().catch(() => {}); };
+    cancelBtn.style.cursor = 'pointer';
+    cancelBtn.onclick = () => { dpiScanCancelRequested = true; cancelBtn.classList.add('dis'); };
+  }
+  rows.forEach(r => {
+    if (/senpai/i.test(rowLabelOf(r))) {
+      const v = r.querySelector('.val');
+      if (!v) return;
+      if (!enabled && !BYEDPI.running) {
+        disableWithReason(v, 'The DPI Lab is off — turn it on above first (settings.dpiLabEnabled).');
+        return;
+      }
+      v.textContent = 'Scan ›';
+      v.style.cursor = 'pointer';
+      v.onclick = e => { if (e && e.stopPropagation) e.stopPropagation(); wrap.scrollIntoView({ block: 'center' }); startScan().catch(() => {}); };
+      bindSrowValRow(r, v, () => { wrap.scrollIntoView({ block: 'center' }); startScan().catch(() => {}); });
+    }
+  });
   rows.forEach(r => {
     if (/open the strategy lab/i.test(rowLabelOf(r))) {
       const v = r.querySelector('.val');
@@ -1969,7 +2192,9 @@ function markLocalDnsSelection() {
   });
 }
 function wireSettingsPage() {
-  wireEngineSection();
+  // BUILD 2047 (item 4): wireEngineSection is NOT called here any
+  // more — see wireControls. Calling it here rebuilt the engine
+  // section after wireToggles and killed its toggle bindings.
   /* --- fieldboxes, bound by their row labels (task 3: not just the first) --- */
   document.querySelectorAll('#app .fieldbox').forEach(fb => {
     const row = fb.closest('.srow');
@@ -2224,8 +2449,16 @@ function wireSettingsPage() {
     else if (/stall failover window/.test(l)) dis('Stall failover is an Android feature; it does not exist on Windows yet.');
     else if (/scheduled test interval/.test(l)) dis('Scheduled tests are not implemented on Windows yet.');
     else if (/quarantine/.test(l)) {
-      // UI-S-B2 task 4: the auto-cut toggle (settings.sweepAutoCut).
-      makeToggle(val, 'sweepAutoCut');
+      // BUILD 2047 (item 4): this row was mis-bound as the
+      // sweepAutoCut TOGGLE (UI-S-B2 task 4) — a row labelled
+      // "Quarantine list" flipped an invisible setting instead
+      // of opening the list. The list itself is real: quarantined
+      // configs are badged on the Servers page and restorable
+      // from each config's ⋮ menu, so the row goes there.
+      // (settings.sweepAutoCut is still consumed by
+      // pingAllProfiles; it simply has no Settings toggle now —
+      // a wrong-labelled toggle is worse than none.)
+      go(() => { location.hash = '#/servers'; showSvcNote('Quarantined configs are badged on the Servers page — restore one from its ⋮ menu.'); });
     }
     else if (/sweep cut threshold|sweep threshold/.test(l)) {
       // UI-S-B2 task 4: cycle 2..5 failed sweeps (settings.sweepThreshold).
@@ -2241,7 +2474,11 @@ function wireSettingsPage() {
       // FIX-ROUND3: inline val handler — same whole-row binding.
       bindSrowValRow(row, val, () => { cycleSweepThreshold().catch(e => showSvcError(e)); });
     }
-    else if (/run sni scan/.test(l)) dis('The SNI scanner does not ship on Windows.');
+    else if (/run sni scan/.test(l)) {
+      // BUILD 2047 (item 11): the real scan is the DPI Lab's
+      // strategy scan (Senpai) — this row opens that card.
+      go(() => gotoSettingsCard('DPI Lab'));
+    }
     else if (/guided diagnosis/.test(l)) dis('The diagnosis ladder is not implemented on Windows yet.');
     else if (/ralysnd ember for windows/.test(l)) { if (meta.version) val.textContent = meta.version; }
     else if (/built by/.test(l)) dis('Nothing to open here.');
@@ -2338,12 +2575,21 @@ function fmtBytes(n) {
 /* ---------- speed test (UI-S-B2 task 3a) ----------
  * For the CONNECTED v2ray config: measure through its live SOCKS
  * port directly. For any other v2ray profile: a start–stop cycle —
- * build its config on the alternate SOCKS port 10811, start xray
+ * build its config on the dedicated scratch SOCKS port, start xray
  * under the scratch proc name 'xray-speedtest' via the service,
  * wait for the port, measure, and ALWAYS stop in a finally. The
  * download runs in main (net:speedTest) through the session proxy. */
 const SPEED_TEST_URL = 'https://speed.cloudflare.com/__down?bytes=2000000';
-const SPEED_TEST_PORT = 10811;
+/* BUILD 2047 (item 6): the scratch port was 10811 — Psiphon's
+ * SOCKS port (ENGINE_CFG.psiphon), so a speed test could collide
+ * with a live Psiphon session (the owner's 2046 log shows the
+ * scratch xray dying silently). 10809 is dedicated to the speed
+ * test: every other port in the shell is taken by 10808 (V2Ray),
+ * 10810 (Mozilla), 10811 (Psiphon), 10812 (usque), 11811
+ * (Psiphon HTTP), 20810 (aether), 20862 (sing-box), 20864
+ * (ciadpi), 10820 (Mozilla dashboard) and 49201 (Xray metrics) —
+ * 10809 is none of them. */
+const SPEED_TEST_PORT = 10809;
 async function speedTestProfile(p) {
   if (!window.ember.speedTest) throw new Error('speedTest bridge unavailable.');
   const connectedP = trafficSession && trafficSession.profileId === p.id
@@ -2745,6 +2991,13 @@ function wireControls() {
   document.querySelectorAll('[data-action="install-service"]').forEach(b => b.onclick = installService);
   wireChipbtns();
   wireKrows();
+  // BUILD 2047 (item 4): the engine section's .val rows bind
+  // HERE, after wireToggles bound its .tgl knobs — and
+  // wireSettingsPage must NOT re-run wireEngineSection (it used
+  // to: buildEngineSection rebuilt the section's innerHTML
+  // AFTER wireToggles, discarding every toggle binding and
+  // leaving the section's toggles live-looking but inert).
+  if (currentScreen === 'settings') wireEngineSection();
   if (currentScreen === 'settings') wireSettingsPage();
   if (currentScreen === 'servers') wireServersPage();
   if (currentScreen === 'urnetwork') { wireUrEngineSection().catch(() => {}); wireUrForm(); }
@@ -3016,10 +3269,28 @@ function showEmergencyAlternatives(engine, err) {
   document.body.appendChild(wrap);
 }
 
+/* BUILD 2047 (item 9): shell connect instrumentation — the
+ * service accepts a `shell.log` verb that writes the line into
+ * service.log. Fire-and-forget: a logging failure must never
+ * disturb a connect. Purpose: the next PC log distinguishes
+ * "never attempted" from "attempted and died in the shell"
+ * (the 2046 log's WARP/OpenVPN silence was undiagnosable). */
+function shellLog(line) {
+  try {
+    const p = window.ember && window.ember.call && window.ember.call('shell.log', { line: String(line) });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch { /* instrumentation only */ }
+}
+
 /* ---------- connect orchestration ---------- */
 async function toggleConnect(engine) {
   if (!engine || !CTRLS[engine]) return;
   const c = CTRLS[engine];
+  // BUILD 2047 (item 9): entry instrumentation — engine, the
+  // state word at entry, and whether a profile is selected.
+  const entryProfile = selectedProfileFor(engine) || selectedProfile();
+  shellLog('shell toggleConnect engine=' + engine + ' state=' + engineState.get(engine) +
+    ' running=' + !!c.running + ' profile=' + (entryProfile ? entryProfile.name : 'none'));
   // Capture mode (FIX-ROUND4): the canonical setting, read fresh at
   // every connect — Proxy mode is tunMode === false. Passed into
   // every ProcEngine-family start below (controllers resolve the
@@ -3028,6 +3299,14 @@ async function toggleConnect(engine) {
   // function, so they inherit the live setting — including a mode
   // the walk itself just switched.
   const proxyMode = settingGet('tunMode') === false;
+  // BUILD 2047 (item 2): paint the in-flight word SYNCHRONOUSLY
+  // at tap time, before the first awaited service call — the
+  // controllers refine it (Starting / Registering / …) as the
+  // connect proceeds, and the catch below resolves it to Failed.
+  // Without this, a connect whose first step is a slow await
+  // (OpenVPN config materialisation, sing-box config write)
+  // showed a dead, idle-looking ring until it finished.
+  engineState.set(engine, (c.running || isConnectedWord(engineState.get(engine))) ? 'Stopping' : 'Connecting');
   try {
     if (engine === 'lantern') {
       if (engineState.get('lantern') === 'Connected') await c.disconnect(); else await c.connect(store.lantern && store.lantern.selectedServer);
@@ -3121,6 +3400,10 @@ async function toggleConnect(engine) {
       await c.toggle(selectedProfileFor('openvpn'));
     } else await c.toggle(undefined, undefined, { proxyMode }); // mozilla / psiphon / emberwarp / masque (ProcEngine family)
   } catch (e) {
+    // BUILD 2047 (item 9): the failure, with its message, goes to
+    // service.log too — "attempted and died in the shell" must be
+    // provable from the log alone.
+    shellLog('shell toggleConnect FAILED engine=' + engine + ' error=' + (e && e.message ? e.message : String(e)));
     engineState.set(engine, 'Failed');
     // Emergency-connect walk (task 7): only on a CONNECT failure
     // (nothing live for this engine), never after a disconnect.

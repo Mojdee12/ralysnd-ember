@@ -13,7 +13,10 @@
  *     data-root passthrough).
  *  3. PsiphonEngine.start: stages via ember:stagePsiphon and
  *     spawns with ['-config', cfg, '-serverList', list] — never
- *     bare.
+ *     bare. BUILD 2047 (item 8): 'Connected' additionally needs
+ *     the honesty gate — the stub feeds a Tunnels notice
+ *     (count 1) and a succeeding speedTest fetch; without them
+ *     the start would now fail honestly instead of connecting.
  *  4. MozillaController.start: prepares the data dir and spawns
  *     ['-app', '-data-dir', dir] — never bare.
  *  5. WarpEngine aether pick: registration ladder first (when no
@@ -62,6 +65,7 @@ const ok = (cond, name) => {
       },
       fetchText: async () => ({ ok: false, text: '' }),
       tcpPing: async () => ({ ok: true }),
+      speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
       onEvent: () => {},
       meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
       store: { get: async () => null, set: async () => {} },
@@ -117,7 +121,11 @@ const ok = (cond, name) => {
   calls.length = 0;
   const psi = EC.controllers.psiphon;
   psi.running = false; psi.tunRaised = false;
-  await psi.start(undefined, undefined, { proxyMode: true });
+  // BUILD 2047 (item 8): the core reports its tunnel via notices
+  // while the gate polls — feed count=1 shortly after start.
+  const psiStartPromise = psi.start(undefined, undefined, { proxyMode: true });
+  setTimeout(() => psi.onOutput('{"noticeType":"Tunnels","data":{"count":1}}'), 150);
+  await psiStartPromise;
   const psiStart = calls.find(c => c.method === 'proc.start' && c.params.name === 'psiphon');
   ok(!!psiStart, 'psiphon: proc.start issued');
   ok(psiStart && JSON.stringify(psiStart.params.args) ===
@@ -127,6 +135,7 @@ const ok = (cond, name) => {
   ok(!!staged && /"LocalSocksProxyPort": 10811/.test(staged.params.text),
     'psiphon: staged config text carries the SOCKS port');
   ok(EC.engineState.get('psiphon') === 'Connected', 'psiphon: Connected earned through the proofs');
+  ok(psi.tunnelCount === 1, 'psiphon: the honesty gate consumed the Tunnels notice (count 1)');
   await psi.stop();
 
   // ---- 4. MozillaController.start spawns -app -data-dir ----

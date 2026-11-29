@@ -699,6 +699,7 @@ func psiphonConfigJSON(dataDir string) string {
 		"EmitDiagnosticNotices":                       true,
 		"EmitDiagnosticNetworkParameters":             true,
 		"EmitServerAlerts":                            true,
+		"FrontedMeekCDNScanUseBuiltInSpec":            true,
 		"DNSResolverPreferredAlternateServers":        []string{"208.67.222.222:5353", "9.9.9.9:9953", "208.67.220.220:5353"},
 		"DNSResolverPreferAlternateServerProbability": 1.0,
 		"DNSResolverAttemptsPerPreferredServer":       2,
@@ -766,6 +767,19 @@ func runMatrixProbe(args []string) int {
 	join := func(parts ...string) string {
 		sep := string(filepath.Separator)
 		return strings.Join(parts, sep)
+	}
+	// BUILD 2047 — the fresh-install condition. The owner's PC
+	// had a VIRGIN user-data tree; the pre-2047 legs staged
+	// every engine into os.MkdirTemp dirs that already existed,
+	// which is exactly how the missing-directory class shipped
+	// green through 2046. freshPath returns a path that does
+	// NOT exist (and whose parents do not exist either): the
+	// service under test must create what the spawn needs, or
+	// the leg fails the way the owner's spawns did.
+	freshRoot := filepath.Join(os.TempDir(), fmt.Sprintf("ember-ci-fresh-%d", time.Now().UnixNano()))
+	defer os.RemoveAll(freshRoot)
+	freshPath := func(parts ...string) string {
+		return filepath.Join(append([]string{freshRoot}, parts...)...)
 	}
 	exePath := func(folder, exe string) string { return join(appRoot, folder, exe) }
 	var rows []matrixRow
@@ -874,7 +888,7 @@ func runMatrixProbe(args []string) int {
 	// Psiphon failure, independent of TUN.
 	func() {
 		exe := exePath("psiphon", "psiphon-core.exe")
-		row := matrixRow{Engine: "psiphon", Exe: "psiphon/psiphon-core.exe", Proof: "proc.start with staged config + bundled server list (the shell's 2044 shape) + state/exit observation"}
+		row := matrixRow{Engine: "psiphon", Exe: "psiphon/psiphon-core.exe", Proof: "proc.start with staged config + bundled server list (the shell's shape) + establishedTunnelsCount>=1 in the core's notices + fetch through the tunnel (BUILD 2047: TUN/SOCKS-listen is not a proof)"}
 		if !present(exe) {
 			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
 			add(row)
@@ -910,23 +924,61 @@ func runMatrixProbe(args []string) int {
 			return
 		}
 		defer stop("psiphon")
-		ps := observeProc(c, "psiphon", 25*time.Second)
-		socksUp := false
-		if conn, derr := net.DialTimeout("tcp", "127.0.0.1:10811", 2*time.Second); derr == nil {
-			socksUp = true
-			conn.Close()
+		// BUILD 2047 (owner addendum 3 + LML study §2): TUN-up
+		// and a listening SOCKS port are NOT a Psiphon proof —
+		// on the owner's PC the core sat at
+		// establishedTunnelsCount 0 for ~100 s while the UI
+		// showed the engine up. This leg now requires the
+		// core's own evidence: an establishedTunnelsCount >= 1
+		// in the notices the service logs, followed by a real
+		// fetch THROUGH the tunnel. The window is 120 s (the
+		// config's own EstablishTunnelTimeoutSeconds). Tunnel
+		// establishment depends on the external Psiphon
+		// network, so a clean-running core that never lands a
+		// tunnel on this runner is BLOCKED with the last seen
+		// count verbatim — never SPAWN-ONLY, never PROVEN.
+		svcLogPath := filepath.Join(os.Getenv("ProgramData"), "Ralysnd Ember", "service.log")
+		var logOffset int64
+		if info, serr := os.Stat(svcLogPath); serr == nil {
+			logOffset = info.Size()
 		}
-		if ps.Running {
-			row.Verdict = "SPAWN-ONLY"
-			row.Detail = fmt.Sprintf("still running with the shell's real shape after the 25 s window; socks10811 accepting=%v lastLine=%q | a full session needs the external Psiphon network — no local endpoint proof exists for this engine", socksUp, ps.LastErrorLine)
-		} else {
-			// B2b (fix round 1): a psiphon-core that EXITS
-			// during the observation window is a FAIL — the
-			// pre-fix BLOCKED verdict could not distinguish
-			// the fixed shape from the bare-spawn death it
-			// was built to catch.
-			row.Verdict = "FAIL"
-			row.Detail = fmt.Sprintf("exited=%d lastLine=%q with the shell's real shape (config + server list staged)", ps.ExitCode, ps.LastErrorLine)
+		maxTunnels := -1
+		fetchCode := 0
+		var fetchErr error
+		deadline := time.Now().Add(120 * time.Second)
+		for time.Now().Before(deadline) {
+			if ps := procStateOf(c, "psiphon"); ps.Exited && !ps.Running {
+				row.Verdict = "FAIL"
+				row.Detail = fmt.Sprintf("exited=%d lastLine=%q with the shell's real shape (config + server list staged)", ps.ExitCode, ps.LastErrorLine)
+				add(row)
+				return
+			}
+			if raw, rerr := os.ReadFile(svcLogPath); rerr == nil && int64(len(raw)) > logOffset {
+				chunk := string(raw[logOffset:])
+				logOffset = int64(len(raw))
+				for _, m := range strings.Split(chunk, `"establishedTunnelsCount":`) {
+					n := 0
+					if _, serr := fmt.Sscanf(m, "%d", &n); serr == nil && n > maxTunnels {
+						maxTunnels = n
+					}
+				}
+			}
+			if maxTunnels >= 1 {
+				fetchCode, fetchErr = socksFetchURL(10811, "cp.cloudflare.com", 80, "/generate_204")
+				break
+			}
+			time.Sleep(2 * time.Second)
+		}
+		switch {
+		case maxTunnels >= 1 && fetchErr == nil && fetchCode == 204:
+			row.Verdict = "PROVEN"
+			row.Detail = fmt.Sprintf("core established %d tunnel(s) (establishedTunnelsCount in its own notices) and a fetch through SOCKS 127.0.0.1:10811 returned 204 from cp.cloudflare.com/generate_204", maxTunnels)
+		case maxTunnels >= 1:
+			row.Verdict = "BLOCKED"
+			row.Detail = fmt.Sprintf("core established %d tunnel(s) but the fetch through the tunnel failed (code=%d err=%v) — runner egress policy is a plausible environmental cause", maxTunnels, fetchCode, fetchErr)
+		default:
+			row.Verdict = "BLOCKED"
+			row.Detail = fmt.Sprintf("core still running after 120 s but establishedTunnelsCount never exceeded %d in its notices — no tunnel landed on this runner (external Psiphon network); the owner's PC showed the same signature, so this leg stays BLOCKED until a runner lands one", maxTunnels)
 		}
 		add(row)
 	}()
@@ -997,8 +1049,59 @@ func runMatrixProbe(args []string) int {
 			time.Sleep(500 * time.Millisecond)
 		}
 		if httpCode > 0 {
+			// BUILD 2047 (Mozilla first-class): go as far as
+			// the leg can without the owner's credentials —
+			// with the core's local-api.token, ask the
+			// dashboard for a sign-in link (the owner's exact
+			// flow: dashboard opens → he signs in on Mozilla's
+			// site → the app verifies) and read /api/status
+			// WITH the token, recording what the core reports
+			// about its server list. A link issued + a status
+			// answered = the integration contract works; the
+			// FxA completion itself is the owner's.
+			linkCode, statusCode := 0, 0
+			statusNote := ""
+			token := ""
+			if raw, terr := os.ReadFile(filepath.Join(dataDir, "local-api.token")); terr == nil {
+				token = strings.TrimSpace(string(raw))
+			}
+			if token != "" {
+				call := func(method, path string) (int, string) {
+					conn, derr := net.DialTimeout("tcp", "127.0.0.1:10820", 2*time.Second)
+					if derr != nil {
+						return 0, ""
+					}
+					defer conn.Close()
+					_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+					fmt.Fprintf(conn, "%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nX-Local-Token: %s\r\nContent-Length: 0\r\n\r\n", method, path, token)
+					br := bufio.NewReader(conn)
+					line, rerr := br.ReadString('\n')
+					if rerr != nil || !strings.HasPrefix(line, "HTTP/") {
+						return 0, ""
+					}
+					code := 0
+					if f := strings.Fields(line); len(f) >= 2 {
+						code, _ = strconv.Atoi(f[1])
+					}
+					body, _ := io.ReadAll(io.LimitReader(br, 4096))
+					return code, string(body)
+				}
+				var linkBody string
+				linkCode, linkBody = call("POST", "/api/session/link")
+				if !strings.Contains(linkBody, "/app/login/") {
+					linkCode = -linkCode // answered, but no login path in the body
+				}
+				var statusBody string
+				statusCode, statusBody = call("GET", "/api/status")
+				if statusBody != "" {
+					statusNote = " status body (truncated): " + strings.Join(strings.Fields(statusBody), " ")
+					if len(statusNote) > 220 {
+						statusNote = statusNote[:220]
+					}
+				}
+			}
 			row.Verdict = "SPAWN-ONLY"
-			row.Detail = fmt.Sprintf("dashboard live on 127.0.0.1:10820 (HTTP %d); session needs FxA + external relay", httpCode)
+			row.Detail = fmt.Sprintf("dashboard live on 127.0.0.1:10820 (HTTP %d); sign-in link call HTTP %d (login path %s); /api/status with token HTTP %d;%s session completion needs the owner's FxA sign-in + Mozilla's external endpoints", httpCode, linkCode, map[bool]string{true: "issued", false: "NOT issued"}[linkCode > 0], statusCode, statusNote)
 		} else {
 			row.Verdict = "FAIL"
 			row.Detail = "dashboard port 127.0.0.1:10820 never answered with an HTTP response within 15 s"
@@ -1026,8 +1129,12 @@ func runMatrixProbe(args []string) int {
 			add(row)
 			return
 		}
-		dir, _ := os.MkdirTemp("", "ember-ci-usque")
-		defer os.RemoveAll(dir)
+		// BUILD 2047: the work dir is a fresh-install path —
+		// it does NOT exist when proc.start is called (the
+		// owner's exact failure: chdir into a never-created
+		// user-data\usque). Nothing in this leg creates it;
+		// the service must.
+		dir := freshPath("user-data", "usque")
 		cfgFile := filepath.Join(dir, "config.json")
 		regParams := map[string]interface{}{"name": "usque-register", "exe": exe,
 			"args": []string{"-c", cfgFile, "register", "--accept-tos"}, "workDir": dir}
@@ -1112,13 +1219,13 @@ func runMatrixProbe(args []string) int {
 			add(row)
 			return
 		}
-		dir, err := os.MkdirTemp("", "ember-ci-aether")
-		if err != nil {
-			row.Verdict, row.Detail = "FAIL", "mktemp: "+err.Error()
-			add(row)
-			return
-		}
-		defer os.RemoveAll(dir)
+		// BUILD 2047: the identity dir is a fresh-install
+		// path that does NOT exist at spawn time (the same
+		// never-created class as usque's workDir — the
+		// owner's aether fallback carried the identical
+		// chdir defect, masked only because usque failed
+		// first). The service must create it.
+		dir := freshPath("user-data", "aether-ralysnd")
 		env := map[string]string{
 			"RUST_BACKTRACE":      "1",
 			"RUST_LOG":            "info,aether::prober=trace",
@@ -1227,8 +1334,13 @@ func runMatrixProbe(args []string) int {
 			add(row)
 			return
 		}
-		dataDir, _ := os.MkdirTemp("", "ember-ci-lantern")
-		defer os.RemoveAll(dataDir)
+		// BUILD 2047: the data path is a fresh-install path
+		// that does NOT exist at lantern.start (the owner's
+		// daemon got a never-created user-data\lantern). The
+		// service must create --data-path/--log-path, and its
+		// client must now WAIT for the pipe (the 25 s poll
+		// below rides the service's own readiness wait).
+		dataDir := freshPath("user-data", "lantern")
 		_, err := probeCall(c, "lantern.start", map[string]interface{}{
 			"exe": exe, "args": []string{"run", "--data-path", dataDir, "--log-path", filepath.Join(dataDir, "logs")},
 			"env": map[string]string{}, "workDir": filepath.Dir(exe),
@@ -1336,9 +1448,110 @@ func runMatrixProbe(args []string) int {
 		add(row)
 	}()
 
+	// --- warp (BUILD 2047): the WARP page's service path —
+	// warp.register mints/reuses the Cloudflare identity
+	// service-side, warp.profile returns it. On the owner's
+	// PC this flow left NO trace at all; here it is driven
+	// end-to-end and the service's new "warp.register OK"
+	// log line is asserted in service.log, so a silent
+	// no-trace outcome can never ship again. Registration
+	// talks to the external Cloudflare API: a refusal there
+	// is BLOCKED with the verbatim error.
+	func() {
+		row := matrixRow{Engine: "warp", Exe: "(service driver)", Proof: "warp.register + warp.profile through the pipe + 'warp.register OK' asserted in service.log"}
+		svcLogPath := filepath.Join(os.Getenv("ProgramData"), "Ralysnd Ember", "service.log")
+		var logOffset int64
+		if info, serr := os.Stat(svcLogPath); serr == nil {
+			logOffset = info.Size()
+		}
+		raw, err := probeCall(c, "warp.register", map[string]interface{}{"force": false})
+		if err != nil {
+			row.Verdict = "BLOCKED"
+			row.Detail = "warp.register refused: " + err.Error() + " — registration depends on the external Cloudflare client API"
+			add(row)
+			return
+		}
+		var prof struct {
+			PrivateKey    string `json:"privateKey"`
+			PeerPublicKey string `json:"peerPublicKey"`
+			Endpoint      string `json:"endpoint"`
+			AddressV4     string `json:"addressV4"`
+		}
+		if jerr := json.Unmarshal(raw, &prof); jerr != nil || prof.PeerPublicKey == "" || prof.Endpoint == "" {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("warp.register answered but the profile is unusable (parse=%v peer=%q endpoint=%q)", jerr, prof.PeerPublicKey, prof.Endpoint)
+			add(row)
+			return
+		}
+		logged := false
+		if rawLog, rerr := os.ReadFile(svcLogPath); rerr == nil && int64(len(rawLog)) > logOffset {
+			logged = strings.Contains(string(rawLog[logOffset:]), "warp.register OK")
+		}
+		if !logged {
+			row.Verdict = "FAIL"
+			row.Detail = "warp.register succeeded but service.log carries no 'warp.register OK' line — the 2047 observability fix is not in the running service"
+			add(row)
+			return
+		}
+		row.Verdict = "PROVEN"
+		row.Detail = fmt.Sprintf("identity registered/reused (endpoint %s, v4 %s), profile complete, and the attempt is visible in service.log; the tunnel itself runs on the wg driver proven by the amneziawg leg", prof.Endpoint, prof.AddressV4)
+		add(row)
+	}()
+
+	// --- ping/delay path (BUILD 2047, owner addendum 4.3):
+	// the shell's per-config delay/speed test spawns a
+	// scratch xray named 'xray-speedtest', feeds it a config
+	// over stdin, waits for its SOCKS port and fetches through
+	// it. On the owner's PC that proc produced no output and
+	// was killed after the grace period with nothing proven.
+	// This leg drives the identical shape (same proc name,
+	// stdin config, SOCKS wait, fetch) against the local
+	// target: the scratch port answers and the fetch returns
+	// the target body, or the leg FAILs with the proc's last
+	// line. (The scratch port here is a CI-local one; the
+	// shell's own scratch port was moved off Psiphon's 10811
+	// in this build — the collision class is what this leg
+	// guards, by never sharing a port with another leg.)
+	func() {
+		exe := exePath("xray", "xray.exe")
+		row := matrixRow{Engine: "ping-delay", Exe: "xray/xray.exe", Proof: "proc.start name=xray-speedtest (stdin config, SOCKS 18084) + SOCKS-answer wait + fetch to local HTTP target — the shell delay-test shape"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		cfg := `{"log":{"loglevel":"warning"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":18084,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"tag":"direct","protocol":"freedom"}]}`
+		if err := start("xray-speedtest", exe, []string{"run", "-config", "stdin:"}, true); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start xray-speedtest: "+err.Error()
+			add(row)
+			return
+		}
+		defer stop("xray-speedtest")
+		for _, line := range strings.Split(cfg, "\n") {
+			_, _ = probeCall(c, "proc.write", map[string]interface{}{"name": "xray-speedtest", "line": line})
+		}
+		_, _ = probeCall(c, "proc.close-stdin", map[string]interface{}{"name": "xray-speedtest"})
+		deadline := time.Now().Add(15 * time.Second)
+		var ferr error
+		for time.Now().Before(deadline) {
+			if ferr = socksFetch(18084, httpPort); ferr == nil {
+				break
+			}
+			time.Sleep(400 * time.Millisecond)
+		}
+		ps := procStateOf(c, "xray-speedtest")
+		if ferr == nil && ps.Running {
+			row.Verdict, row.Detail = "PROVEN", "scratch xray answered on its SOCKS port and the fetch returned ember-ci-ok — the delay-test path works end-to-end at service level"
+		} else {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("scratch xray never served a fetch (err=%v running=%v exit=%d lastLine=%q) — the owner's dead speedtest signature", ferr, ps.Running, ps.ExitCode, ps.LastErrorLine)
+		}
+		add(row)
+	}()
+
 	// --- write the matrix file ---
 	var b strings.Builder
-	b.WriteString("# Engine matrix — BUILD 2044 CI leg (service level, local endpoints only)\n\n")
+	b.WriteString("# Engine matrix — BUILD 2047 CI leg (service level; fresh-install condition: engine work/data dirs do NOT exist before their spawns)\n\n")
 	b.WriteString("Generated by `ember-service matrixprobe` on the Windows CI runner against the CI-built package tree.\n\n")
 	b.WriteString("| Engine | Exe | Proof | Verdict | Detail |\n|---|---|---|---|---|\n")
 	for _, r := range rows {
@@ -1356,12 +1569,12 @@ func runMatrixProbe(args []string) int {
 	for _, r := range rows {
 		byEngine[r.Engine] = r.Verdict
 	}
-	if byEngine["xray"] != "PROVEN" || byEngine["sing-box"] != "PROVEN" {
-		fmt.Println("MATRIX FAIL: the fully-local proofs (xray, sing-box) must both be PROVEN")
+	if byEngine["xray"] != "PROVEN" || byEngine["sing-box"] != "PROVEN" || byEngine["ping-delay"] != "PROVEN" {
+		fmt.Println("MATRIX FAIL: the fully-local proofs (xray, sing-box, ping-delay) must all be PROVEN")
 		return 1
 	}
-	if len(rows) != 9 {
-		fmt.Printf("MATRIX FAIL: expected 9 engine rows, got %d\n", len(rows))
+	if len(rows) != 11 {
+		fmt.Printf("MATRIX FAIL: expected 11 engine rows, got %d\n", len(rows))
 		return 1
 	}
 	// B2a (fix round 1): ANY FAIL or MISSING row fails the

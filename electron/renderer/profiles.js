@@ -8,8 +8,9 @@
  *  - Files: .conf (WireGuard — the full config text is kept on the
  *    profile and fed to the wg.* service path at connect) and
  *    .ovpn (OpenVPN — the text is kept on the profile as configText;
- *    the service's ovpn.start takes a configPath, see app.js
- *    ensureOvpnConfigPath for how the text reaches a file).
+ *    the service's ovpn.start takes a configPath — when a profile
+ *    has text but no path, controllers.js OpenVpnEngine.start
+ *    materialises the text to a file via writeEngineConfig).
  *  - Subscription URLs: fetched by app.js, body base64-decoded when it
  *    looks like base64, then every line parsed as a share link.
  *

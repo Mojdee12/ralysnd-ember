@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -234,6 +235,24 @@ func (s *server) dispatchChecked(req request) response {
 			err = s.ovpn.auth(p.Name, p.Username, p.Password)
 			result = map[string]interface{}{"sent": err == nil}
 		}
+	case "shell.log":
+		// BUILD 2047 (LML study §8.6): the shell records its
+		// own connect-entry trace (page, profile presence,
+		// first service method, failure point) into the same
+		// service.log the owner sends us. Through 2046 a
+		// shell-side death (WARP, OpenVPN) left NO trace
+		// anywhere, indistinguishable from "never attempted".
+		var p struct {
+			Line string `json:"line"`
+		}
+		if err = paramsInto(req.Params, &p); err == nil {
+			line := strings.TrimSpace(p.Line)
+			if len(line) > 500 {
+				line = line[:500]
+			}
+			log.Printf("ember-service: shell: %s", line)
+			result = map[string]interface{}{"logged": true}
+		}
 	case "warp.register":
 		var p struct {
 			Force bool `json:"force,omitempty"`
@@ -298,6 +317,18 @@ func (s *server) dispatchChecked(req request) response {
 		// is what made engine failures undiagnosable.
 		log.Printf("ember-service: %s FAILED: %v", req.Method, err)
 		return failResp(req.ID, err.Error())
+	}
+	// BUILD 2047: the driver methods whose success used to be
+	// completely silent (warp.register / warp.profile /
+	// wg.start / wg.stop / ovpn.start / ovpn.stop) also leave a
+	// record. On the owner's PC, WARP and OpenVPN produced NO
+	// service lines at all — neither failure nor success — so
+	// it was impossible to tell "never attempted" from
+	// "attempted and silently did nothing". Polling methods
+	// (state/profile reads by other engines) stay quiet.
+	switch req.Method {
+	case "warp.register", "wg.start", "wg.stop", "ovpn.start", "ovpn.stop":
+		log.Printf("ember-service: %s OK", req.Method)
 	}
 	return response{V: protocolVersion, ID: req.ID, OK: true, Result: result}
 }

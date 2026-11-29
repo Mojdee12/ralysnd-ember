@@ -877,6 +877,21 @@ ipcMain.handle('ember:prepareMozillaData', () => {
     return { ok: true, dataDir: dir };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 });
+/* Lantern data-dir preparation (BUILD 2047, item 7): radiance's
+ * own default data location is %ProgramData%\Lantern — NOT the
+ * user-writable install tree's user-data\lantern, whose base
+ * name triggers radiance's managed-name secured-dir protocol on
+ * first start. main creates the dir (and its logs subdir) and
+ * returns the path; the renderer passes it to lanternd as
+ * --data-path / --log-path. */
+ipcMain.handle('ember:prepareLanternData', () => {
+  try {
+    const base = process.env.ProgramData || 'C:\\ProgramData';
+    const dir = path.join(base, 'Lantern');
+    fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
+    return { ok: true, dataDir: dir };
+  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+});
 /* Psiphon staging (BUILD 2044): the ConsoleClient needs its
  * config and the embedded server list as FILES in its data dir
  * (userData/psiphon — the Dart host's shape). The renderer builds

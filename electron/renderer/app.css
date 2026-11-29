@@ -136,8 +136,13 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .botshade{position:absolute;left:0;right:0;bottom:0;height:180px;z-index:5;
     pointer-events:none;
     background:linear-gradient(180deg,rgba(5,6,7,0) 0%,rgba(5,6,7,.82) 52%,rgba(5,6,7,.96) 100%);}
-.dockwrap{position:absolute;left:0;right:0;bottom:56px;z-index:6;
+/* BUILD 2047 (owner verdict, item 1): the dock is pinned FULLY to
+   the bottom edge (bottom:0 — it used to float 56px up, over page
+   content), and .content is bottom-bounded by the dock band
+   (see .content below) so no page content ever renders under it. */
+.dockwrap{position:absolute;left:0;right:0;bottom:0;z-index:6;
     display:flex;flex-direction:column;align-items:center;gap:11px;
+    padding-bottom:10px;
     pointer-events:none;}
 .dock{display:flex;gap:4px;align-items:stretch;pointer-events:auto;
     background:rgba(10,11,13,.78);border:1px solid var(--line-strong);
@@ -165,7 +170,12 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
    full-bleed map — 1060 stage px for engine/account/logs pages,
    ~1230 for Settings and Servers (their samples span wider).
    Bottom padding reserves the dock band. */
-.content{position:absolute;left:0;top:0;width:1440px;height:900px;z-index:4;
+/* BUILD 2047 (item 1): bottom:112px reserves the dock band
+   (dock ~66px + caption ~13px + gaps/padding ~21px, rounded up
+   with slack) — the scroll viewport ENDS above the dock, at
+   every window size, so content can never slide underneath it.
+   The 150px bottom padding stays as end-of-scroll slack. */
+.content{position:absolute;left:0;top:0;width:1440px;bottom:112px;z-index:4;
     padding:66px 190px 150px;overflow-y:auto;overflow-x:hidden;}
 .content.wideband{padding-left:105px;padding-right:105px;}
 .content::-webkit-scrollbar{width:10px;}
@@ -200,6 +210,25 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .ring.lit,.ring.disc{background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.42),rgba(20,10,4,.88) 68%);
     box-shadow:0 0 0 16px rgba(255,122,41,.07),0 0 0 44px rgba(255,122,41,.045),0 0 0 86px rgba(255,122,41,.025),0 0 130px rgba(255,122,41,.55),inset 0 0 54px rgba(255,122,41,.3);}
 .ring .word{font-size:11px;font-weight:700;letter-spacing:2.6px;color:var(--text);}
+/* BUILD 2047 (item 2): unmistakable in-flight state — the power
+   ring pulses (transform + opacity only, per the A2 rule at the
+   top of this file) while any engine is Connecting / Starting /
+   Registering / Reconnecting / Stopping, the dock item's state
+   dot blinks, and an explicit status line sits under the hero. */
+@keyframes ember-ring-pulse{
+    0%,100%{transform:scale(1);opacity:1;}
+    50%{transform:scale(1.035);opacity:.82;}}
+.ring.connecting{animation:ember-ring-pulse 1.05s ease-in-out infinite;}
+@keyframes ember-dot-blink{0%,100%{opacity:1;}50%{opacity:.25;}}
+.dockitem .ddot.busy{background:var(--orange);
+    box-shadow:0 0 8px rgba(255,122,41,.95);
+    animation:ember-dot-blink .8s ease-in-out infinite;}
+/* BUILD 2047 (item 10): Mozilla core failures painted on-page. */
+.mozilla-error{color:var(--red) !important;}
+.connect-status{margin:14px auto 0;text-align:center;
+    font-size:13px;font-weight:700;letter-spacing:2.6px;
+    color:var(--orange);text-transform:uppercase;
+    animation:ember-dot-blink 1.05s ease-in-out infinite;}
 
 .hero{margin-top:10px;}
 .hero .word{font-size:46px;font-weight:200;letter-spacing:11px;line-height:1.1;color:var(--text);

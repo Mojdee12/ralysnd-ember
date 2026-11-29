@@ -50,6 +50,8 @@ contextBridge.exposeInMainWorld('ember', {
   /* BUILD 2044: Mozilla data-dir preparation (ember:prepareMozillaData)
    * and Psiphon config/server-list staging (ember:stagePsiphon). */
   prepareMozillaData: () => ipcRenderer.invoke('ember:prepareMozillaData'),
+  /* BUILD 2047 (item 7): Lantern data dir (%ProgramData%\Lantern). */
+  prepareLanternData: () => ipcRenderer.invoke('ember:prepareLanternData'),
   stagePsiphon: (configText) => ipcRenderer.invoke('ember:stagePsiphon', { configText }),
   /* FIX ROUND 1 (M1b): Aether identity-file existence check
    * (ember:aetherIdentityExists) — gates trust in the
