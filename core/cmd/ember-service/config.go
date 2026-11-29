@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,7 +26,23 @@ type serviceConfig struct {
 	// adversarial review C2). Empty means "not recorded"
 	// (dev/console/portable runs) and disables the check.
 	OwnerSID string `json:"ownerSid,omitempty"`
+
+	// parseFailed is set when service.json existed but could
+	// not be parsed even after BOM tolerance. It is never
+	// serialised; it exists so a damaged state file FAILS
+	// CLOSED (see loadOwnerSID) instead of silently dropping
+	// the owner binding — the pre-fix loader swallowed the
+	// unmarshal error and a single invisible BOM byte turned
+	// the 2042/2043 owner gate off with no log line (0–100
+	// analysis M-1).
+	parseFailed bool
 }
+
+// ownerParseFailedSID is the recorded-owner value the gate
+// sees when service.json is present but unparseable: a string
+// no real client SID can equal, so every connection is
+// refused until the installer rewrites the file.
+const ownerParseFailedSID = "INVALID-UNPARSEABLE-CONFIG"
 
 func configPath() string {
 	dir := os.Getenv("ProgramData")
@@ -36,20 +55,39 @@ func configPath() string {
 // loadServiceConfig reads the persisted config; a missing or
 // unreadable file yields the zero config, never an error —
 // the service must still start (with no roots and no owner
-// binding) rather than die on a damaged state file.
+// binding) rather than die on a damaged state file. A file
+// that EXISTS but does not parse is a different case: the
+// UTF-8 BOM that Windows tools (PowerShell 5.1's default
+// UTF8 encoding, editors) prepend is stripped first; a file
+// still unparseable after that is logged loudly and marked
+// parseFailed so the owner gate fails closed (loadOwnerSID)
+// instead of silently opening to every local user (M-1).
 func loadServiceConfig() serviceConfig {
 	var cfg serviceConfig
-	if b, err := os.ReadFile(configPath()); err == nil {
-		_ = json.Unmarshal(b, &cfg)
+	b, err := os.ReadFile(configPath())
+	if err != nil {
+		return cfg
+	}
+	b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		log.Printf("ember-service: service.json at %s could not be parsed (%v) — the pipe owner gate is CLOSED until the file is repaired by a reinstall", configPath(), err)
+		cfg.parseFailed = true
 	}
 	return cfg
 }
 
 // loadOwnerSID returns the recorded owner SID, read fresh
 // from disk on every call so an install that records it after
-// the service started is honoured without a restart.
+// the service started is honoured without a restart. When
+// the file is present but unparseable it returns
+// ownerParseFailedSID, which no client can match: damaged
+// state must close the gate, never open it.
 func loadOwnerSID() string {
-	return strings.TrimSpace(loadServiceConfig().OwnerSID)
+	cfg := loadServiceConfig()
+	if cfg.parseFailed {
+		return ownerParseFailedSID
+	}
+	return strings.TrimSpace(cfg.OwnerSID)
 }
 
 // ownerSIDAllows is the pure accept/reject decision for one
@@ -154,8 +192,14 @@ func saveRoots(roots []string) error {
 		return err
 	}
 	// Preserve fields this function does not own (OwnerSID,
-	// recorded by the installer) instead of wiping them.
+	// recorded by the installer) instead of wiping them. A
+	// damaged file is never silently rewritten into a valid
+	// ownerless one (that would reopen the gate the damage
+	// closed, M-1): the installer is the repair path.
 	cfg := loadServiceConfig()
+	if cfg.parseFailed {
+		return fmt.Errorf("service.json is damaged and cannot be parsed; refusing to overwrite it (a reinstall repairs it)")
+	}
 	cfg.AppRoots = roots
 	b, err := json.Marshal(cfg)
 	if err != nil {
