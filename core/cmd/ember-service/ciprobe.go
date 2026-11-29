@@ -711,6 +711,24 @@ func psiphonConfigJSON(dataDir string) string {
 	return string(b)
 }
 
+// mozillaProbeRequest builds the raw request the Mozilla matrix
+// leg sends to the core dashboard. It mirrors the shell's
+// net:httpLocal shape exactly (electron/main.js): a POST always
+// carries Content-Type: application/json with a "{}" body — the
+// core's dashboard guard (src2/core dashboard.go) answers 415
+// "requests must be JSON" to anything else. The leg's first CI
+// run (46277689186) failed on exactly this: the probe sent no
+// Content-Type, the core answered 415, and the leg reported the
+// owner's failure signature for an instrument defect — the
+// shipped shell was contract-correct all along (the renderer's
+// api() passes {} and main sets the JSON content type).
+func mozillaProbeRequest(method, path, token string) string {
+	if method == "POST" {
+		return fmt.Sprintf("POST %s HTTP/1.0\r\nHost: 127.0.0.1\r\nX-Local-Token: %s\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}", path, token)
+	}
+	return fmt.Sprintf("%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nX-Local-Token: %s\r\nContent-Length: 0\r\n\r\n", method, path, token)
+}
+
 func runMatrixProbe(args []string) int {
 	if len(args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: ember-service matrixprobe <appRoot> <outFile> [psiphonEntries]")
@@ -1104,7 +1122,7 @@ func runMatrixProbe(args []string) int {
 					}
 					defer conn.Close()
 					_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-					fmt.Fprintf(conn, "%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nX-Local-Token: %s\r\nContent-Length: 0\r\n\r\n", method, path, token)
+					fmt.Fprint(conn, mozillaProbeRequest(method, path, token))
 					br := bufio.NewReader(conn)
 					line, rerr := br.ReadString('\n')
 					if rerr != nil || !strings.HasPrefix(line, "HTTP/") {
