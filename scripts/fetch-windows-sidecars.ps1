@@ -403,6 +403,25 @@ try {
     # proven by the 2044 CI engine matrix on a clean runner.
     # Copy every sibling DLL from the extracted bin folder.
     Get-ChildItem $ovpnExe.DirectoryName -Filter '*.dll' | Copy-Item -Destination $ovpnDest -Force
+    # BUILD 2048 (adapter inventory): wintun.dll beside
+    # openvpn.exe. The ovpn spawn now pins
+    # --windows-driver wintun; openvpn loads wintun.dll
+    # from its own folder, and the Wintun driver travels
+    # inside that DLL (adapters are created on demand by
+    # the SYSTEM service). Nothing else in the package
+    # gives OpenVPN an adapter: the administrative MSI
+    # extraction installs no driver, tapctl.exe and the
+    # TAP-Windows6 / ovpn-dco driver packages are not
+    # copied, and the app installer never runs the MSI.
+    Copy-Item (Join-Path $wintunDir 'wintun\bin\amd64\wintun.dll') $ovpnDest -Force
+    # BUILD 2048 (MLMVPN §6): tapctl.exe beside openvpn.exe
+    # — it ships in the same MSI bin folder and the
+    # service's ovpn driver provisions the session adapter
+    # with it before every spawn (tapctl list / create).
+    # Without it the driver refuses to start a session on
+    # Windows with an honest "tapctl.exe is not shipped"
+    # error instead of spawning a daemon to die at open_tun.
+    Copy-Item (Join-Path $ovpnExe.DirectoryName 'tapctl.exe') $ovpnDest -Force
 
     # Psiphon: verify the source archive, then build the
     # ConsoleClient for Windows from it (the vendored tree builds

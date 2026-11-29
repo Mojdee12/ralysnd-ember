@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,6 +59,12 @@ import (
 //	    Writes a markdown matrix to outFile. Exit 0 only when
 //	    the two fully-local proofs (xray, sing-box) pass and
 //	    every engine produced a verdict.
+//	    BUILD 2048 legs: lanternd-poison (the owner's PC
+//	    precondition — the Lantern data dir pre-created owned
+//	    by a non-admin SID — as a BLOCKING row), the warp
+//	    register-once assertion across two connect cycles, and
+//	    the openvpn leg driving the service's real ovpn.*
+//	    driver instead of a bare --version spawn.
 
 // ---------- tiny SOCKS5 + HTTP target ----------
 
@@ -729,6 +737,138 @@ func mozillaProbeRequest(method, path, token string) string {
 	return fmt.Sprintf("%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nX-Local-Token: %s\r\nContent-Length: 0\r\n\r\n", method, path, token)
 }
 
+// poisonLanternSID is the fabricated non-admin owner the
+// lanternd-poison leg pre-creates %ProgramData%\Lantern with
+// (BUILD 2048). It is deliberately NOT a real account on the
+// runner: radiance's dirsecurity trusts only S-1-5-18
+// (SYSTEM) and S-1-5-32-544 (Administrators) as a data dir's
+// owner when the daemon runs as SYSTEM, so ANY other owner —
+// the owner's interactive-user SID on his PC, this fabricated
+// one here — is the exact distrust precondition.
+const poisonLanternSID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
+
+// poisonLanternDataDir sets dir's owner to poisonLanternSID
+// and grants that SID full control, mimicking the dir the
+// 2047 renderer's ember:prepareLanternData bridge created in
+// the user's context before the service ever touched it.
+//
+// The operations mirror lantern_dir_windows.go's repair
+// (SeRestorePrivilege / SeTakeOwnershipPrivilege enabled
+// first, then the owner + DACL are set, then the result is
+// verified by reading the owner back) but are driven through
+// powershell.exe — a runner-guaranteed tool — instead of
+// golang.org/x/sys/windows: this file is built with only the
+// ci tag and must keep compiling on the Linux host (the
+// windows-only x/sys import would break that build), while
+// the matrix only ever RUNS on the Windows runner. The
+// script fails closed: any step that does not land —
+// privilege not held, owner read-back different — is an
+// error, so the leg never drives lantern.start against a
+// precondition it did not actually create.
+func poisonLanternDataDir(dir string) error {
+	if runtime.GOOS != "windows" {
+		return fmt.Errorf("the poison precondition can only be fabricated on a Windows runner (this probe is running on %s)", runtime.GOOS)
+	}
+	const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class EmberCiPriv {
+  [DllImport("advapi32.dll", SetLastError = true)]
+  static extern bool OpenProcessToken(IntPtr h, int access, out IntPtr tok);
+  [DllImport("advapi32.dll", SetLastError = true)]
+  static extern bool LookupPrivilegeValue(string sys, string name, out long luid);
+  [DllImport("advapi32.dll", SetLastError = true)]
+  static extern bool AdjustTokenPrivileges(IntPtr tok, bool disableAll, ref TP newState, int len, IntPtr prev, IntPtr retLen);
+  [DllImport("kernel32.dll")]
+  static extern IntPtr GetCurrentProcess();
+  [StructLayout(LayoutKind.Sequential)]
+  struct TP { public int Count; public long Luid; public int Attributes; }
+  public static void Enable(string name) {
+    IntPtr tok;
+    if (!OpenProcessToken(GetCurrentProcess(), 0x0028, out tok)) throw new InvalidOperationException("OpenProcessToken failed");
+    long luid;
+    if (!LookupPrivilegeValue(null, name, out luid)) throw new InvalidOperationException("LookupPrivilegeValue failed for " + name);
+    TP tp; tp.Count = 1; tp.Luid = luid; tp.Attributes = 0x00000002;
+    if (!AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero)) throw new InvalidOperationException("AdjustTokenPrivileges failed for " + name);
+    if (Marshal.GetLastWin32Error() == 1300) throw new InvalidOperationException(name + " is not held by this process token (ERROR_NOT_ALL_ASSIGNED)");
+  }
+}
+'@
+[EmberCiPriv]::Enable('SeRestorePrivilege')
+[EmberCiPriv]::Enable('SeTakeOwnershipPrivilege')
+$sid = New-Object System.Security.Principal.SecurityIdentifier($env:EMBER_CI_POISON_SID)
+$acl = Get-Acl -LiteralPath $env:EMBER_CI_POISON_DIR
+$acl.SetOwner($sid)
+$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+$acl.SetAccessRule($rule)
+Set-Acl -LiteralPath $env:EMBER_CI_POISON_DIR -AclObject $acl
+$owner = (Get-Acl -LiteralPath $env:EMBER_CI_POISON_DIR).Owner
+if ($owner -ne $env:EMBER_CI_POISON_SID) { throw "owner read-back is $owner, want $env:EMBER_CI_POISON_SID" }
+Write-Output "POISONED owner=$owner"
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd.Env = append(os.Environ(),
+		"EMBER_CI_POISON_DIR="+dir,
+		"EMBER_CI_POISON_SID="+poisonLanternSID)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("fabricate the poisoned Lantern data dir: %v (powershell output: %s)", err, strings.TrimSpace(string(out)))
+	}
+	if !strings.Contains(string(out), "POISONED owner="+poisonLanternSID) {
+		return fmt.Errorf("fabricate the poisoned Lantern data dir: powershell did not confirm the fabricated owner (output: %s)", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// warpProbeProfile mirrors the service's warpProfile JSON as
+// warp.register / warp.profile return it (warp.go) — the
+// subset the matrix warp leg consumes, including the
+// AmneziaWG junk fields fix-round E stamps on the identity.
+type warpProbeProfile struct {
+	PrivateKey    string `json:"privateKey"`
+	PeerPublicKey string `json:"peerPublicKey"`
+	Endpoint      string `json:"endpoint"`
+	AddressV4     string `json:"addressV4"`
+	AddressV6     string `json:"addressV6"`
+	AwgJc         int    `json:"awgJc"`
+	AwgJmin       int    `json:"awgJmin"`
+	AwgJmax       int    `json:"awgJmax"`
+}
+
+// warpProbeConfText mirrors warp.go's warpProfile.confText()
+// FIELD FOR FIELD — the service-side canonical mint the
+// shell's warpConfigFromProfile also mirrors — including the
+// AmneziaWG junk lines (Jc/Jmin/Jmax from the profile's awg
+// fields) inside [Interface]. If confText's field order or
+// set changes, change this with it. An all-zero junk triple
+// gets confText's own defaults (applyWarpNoises: 5/40/70),
+// exactly as a stored legacy identity is served.
+func warpProbeConfText(p warpProbeProfile) string {
+	jc, jmin, jmax := p.AwgJc, p.AwgJmin, p.AwgJmax
+	if jc == 0 && jmin == 0 && jmax == 0 {
+		jc, jmin, jmax = 5, 40, 70
+	}
+	addr := p.AddressV4 + "/32"
+	if p.AddressV6 != "" {
+		addr += ", " + p.AddressV6 + "/128"
+	}
+	var b strings.Builder
+	b.WriteString("[Interface]\n")
+	b.WriteString("PrivateKey = " + p.PrivateKey + "\n")
+	b.WriteString("Address = " + addr + "\n")
+	b.WriteString("DNS = 1.1.1.1\n")
+	fmt.Fprintf(&b, "Jc = %d\nJmin = %d\nJmax = %d\n", jc, jmin, jmax)
+	b.WriteString("\n[Peer]\n")
+	b.WriteString("PublicKey = " + p.PeerPublicKey + "\n")
+	b.WriteString("Endpoint = " + p.Endpoint + "\n")
+	b.WriteString("AllowedIPs = 0.0.0.0/0, ::/0\n")
+	return b.String()
+}
+
 func runMatrixProbe(args []string) int {
 	if len(args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: ember-service matrixprobe <appRoot> <outFile> [psiphonEntries]")
@@ -1353,39 +1493,228 @@ func runMatrixProbe(args []string) int {
 		add(row)
 	}()
 
-	// --- openvpn: spawn + exit-code proof (--version), the
-	// only local behaviour the binary has without a server.
+	// --- openvpn (BUILD 2048): beyond SPAWN-ONLY. The
+	// --version spawn stays as a sub-check (a binary that
+	// cannot load must still name itself — fix round 2's
+	// 0xC0000135 lesson), but the verdict now comes from
+	// driving the service's REAL ovpn.* driver with a
+	// deterministic-failure config: a syntactically valid
+	// client profile (inline throwaway CA — parseable, never
+	// handshaken with) pointing at an unreachable loopback
+	// endpoint (127.0.0.1:9, the discard port; nothing
+	// listens). The daemon CANNOT connect; what the leg
+	// asserts is that its failure is VISIBLE end to end:
+	//   (i)   the daemon's OWN log lines reach the service —
+	//         the 2048 --log-append tail lands them in
+	//         service.log as "ovpn-ciprobe stdout: …" lines;
+	//   (ii)  the management attach + hold release happened —
+	//         ovpn.state leaves "starting" for the driver's
+	//         post-release "connecting" (attach() sets that
+	//         state only after the password handshake and the
+	//         `hold release`), or the session ends failed
+	//         carrying the daemon's explicit error — never
+	//         one of the attach-failure messages;
+	//   (iii) adapter provisioning ran BEFORE spawn — after
+	//         the leg, tapctl lists the "Ralysnd Ember
+	//         OpenVPN" adapter provisioning creates (or the
+	//         existing adapter it adopted, named in the
+	//         detail).
+	// A silent exit-1 with no daemon words is a FAIL — that
+	// was the owner's 2046 signature across 3 real attempts.
 	func() {
 		exe := exePath("openvpn", "openvpn.exe")
-		row := matrixRow{Engine: "openvpn", Exe: "openvpn/openvpn.exe", Proof: "proc.start --version + exit code"}
+		row := matrixRow{Engine: "openvpn", Exe: "openvpn/openvpn.exe", Proof: "proc.start --version (sub-check) + ovpn.start through the service driver with a deterministic-failure loopback profile: daemon log lines tailed into service.log + ovpn.state past management attach/hold-release (or the daemon's explicit error) + tapctl adapter provisioned before spawn (BUILD 2048)"}
 		if !present(exe) {
 			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
 			add(row)
 			return
 		}
 		if err := start("openvpn", exe, []string{"--version"}, false); err != nil {
-			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
+			row.Verdict, row.Detail = "FAIL", "proc.start --version: "+err.Error()
 			add(row)
 			return
 		}
-		ps := observeProc(c, "openvpn", 10*time.Second)
-		if ps.Exited && ps.ExitCode != 0 {
-			// Fix round 2 (B2-residual): the exit code IS this
-			// leg's proof — round 1 stamped SPAWN-ONLY for ANY
-			// code, so openvpn.exe dying with 0xC0000135
-			// (STATUS_DLL_NOT_FOUND, the exact regression the
-			// sibling-DLL fix in this build addresses) shipped
-			// green. The code is recorded verbatim, decimal
-			// and hex, so an NTSTATUS death names itself.
+		vps := observeProc(c, "openvpn", 10*time.Second)
+		if !vps.Exited || vps.ExitCode != 0 {
+			// The exit code IS the sub-check's proof (fix
+			// round 2, kept): a non-zero --version exit means
+			// the binary cannot load or run, recorded decimal
+			// and hex so an NTSTATUS death names itself
+			// (0xC0000135 = STATUS_DLL_NOT_FOUND).
+			if vps.Running {
+				stop("openvpn")
+			}
 			row.Verdict = "FAIL"
-			row.Detail = fmt.Sprintf("--version exited code=%d (0x%08X) lastLine=%q | --version must exit 0; a non-zero exit means the binary cannot load or run (0xC0000135 = STATUS_DLL_NOT_FOUND)", ps.ExitCode, uint32(ps.ExitCode), ps.LastErrorLine)
-		} else if ps.Exited {
-			row.Verdict = "SPAWN-ONLY"
-			row.Detail = fmt.Sprintf("exited code=%d lastLine=%q | a session needs a real .ovpn server (external); the service's ovpn.* driver + management channel are covered by the Go unit tests", ps.ExitCode, ps.LastErrorLine)
+			row.Detail = fmt.Sprintf("--version sub-check failed: exited=%v code=%d (0x%08X) running=%v lastLine=%q | --version must exit 0", vps.Exited, vps.ExitCode, uint32(vps.ExitCode), vps.Running, vps.LastErrorLine)
+			add(row)
+			return
+		}
+		versionNote := fmt.Sprintf("--version exited 0 (lastLine=%q);", vps.LastErrorLine)
+		cfgDir, err := os.MkdirTemp("", "ember-ci-ovpn")
+		if err != nil {
+			row.Verdict, row.Detail = "FAIL", versionNote+" mktemp: "+err.Error()
+			add(row)
+			return
+		}
+		defer os.RemoveAll(cfgDir)
+		// The throwaway CA is a real self-signed cert minted
+		// for this leg only: the daemon parses it at config
+		// load and never gets to handshake (the endpoint is
+		// dead), so its key material proves nothing and
+		// protects nothing.
+		const caPEM = `-----BEGIN CERTIFICATE-----
+MIIDITCCAgmgAwIBAgIUD7mwaXLhuq4xG4dOeWajOmNhdgUwDQYJKoZIhvcNAQEL
+BQAwIDEeMBwGA1UEAwwVZW1iZXItY2ktdGhyb3dhd2F5LWNhMB4XDTI2MTEyOTIy
+NTIzN1oXDTM2MTEyNjIyNTIzN1owIDEeMBwGA1UEAwwVZW1iZXItY2ktdGhyb3dh
+d2F5LWNhMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApTdF9ZqT+xzi
+QzrHDGoegNPrJ3ktk+OP/eCaYP1Jcg3QrqL3Ch/hQemg+jVjTRYs/iW/hXd5vkgI
+WwgWDJIYF2SQYkbo0Rk0mrKKmJN6QTRykmPoDY+xv2oUQO2NdmEfD1nemeYv/26B
+RsAJyVUk5LqBs3SST9o11B2izk+vJHxBG5I+zSv/pTSfSQri8UVMX76BLJW/ofVB
+6eh6UPtuQryOxI0I17Xc62lkUtr84awF0GP+X5P8aNfLWITWcjp9ag2o0CfBqBDw
+5FdOvff2Xi7Zknw6sy7iuSJLaqwy1sMhP6tmrZMrlfu0JoI4Tmom2VOBc8hfcCuz
+lfPDvCM1gQIDAQABo1MwUTAdBgNVHQ4EFgQUOgwuys+JqGMYSQglAtj0j/gO+GEw
+HwYDVR0jBBgwFoAUOgwuys+JqGMYSQglAtj0j/gO+GEwDwYDVR0TAQH/BAUwAwEB
+/zANBgkqhkiG9w0BAQsFAAOCAQEAcrDpH5EgIn/l8ege2wB2m836NqH6zfow0r07
+j7+OFdTnOWJa0amOe4GSxOH7WxdA2bA23m4EQ6tpjGfIE89JfdV6EZ77nxPz5nCA
++lTEav8l4a7vddYuRW4AheUidSkK1Oswd4bUv1yXKbRoqBuuS5J5Y/BJAEUi0o9b
+gPZ9XT/1dQlp5Wcyo9RL+6wRJfTyuQbnkZ9Ddgx4Yw9gt8dQ03NvgrlxRW60dL6d
+qvtng7Z17MjK2GZz3JRTwJlYCOZsO04BWMCB4+IwIs4W3aY8NIwf3QHGSb6uUh+I
+tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
+-----END CERTIFICATE-----
+`
+		cfgPath := filepath.Join(cfgDir, "ciprobe.ovpn")
+		cfg := "client\ndev tun\nproto udp\nremote 127.0.0.1 9\nnobind\nauth-nocache\n<ca>\n" + caPEM + "</ca>\n"
+		if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+			row.Verdict, row.Detail = "FAIL", versionNote+" write config: "+err.Error()
+			add(row)
+			return
+		}
+		marker := logMarker("openvpn")
+		if _, err := probeCall(c, "ovpn.start", map[string]interface{}{
+			"name": "ciprobe", "exe": exe, "configPath": cfgPath, "workDir": cfgDir,
+		}); err != nil {
+			// A refusal here already names its stage —
+			// provisioning failures surface as "provision the
+			// OpenVPN adapter: …" before any spawn (ovpn.go).
+			row.Verdict, row.Detail = "FAIL", versionNote+" ovpn.start refused: "+err.Error()
+			add(row)
+			return
+		}
+		defer func() { _, _ = probeCall(c, "ovpn.stop", map[string]interface{}{"name": "ciprobe"}) }()
+		// (ii) watch the driver's state machine. "connecting"
+		// is published by attach() ONLY after the management
+		// password handshake succeeded and `hold release` was
+		// sent — observing it (or auth/connected beyond it)
+		// is the attach proof. A terminal "failed" is the
+		// daemon's explicit error only when its message did
+		// not come from the attach path itself (every
+		// attach-failure message starts "the management
+		// channel").
+		sawPastAttach := false
+		lastState := ""
+		terminalState, terminalMsg := "", ""
+		stateDeadline := time.Now().Add(75 * time.Second)
+		for time.Now().Before(stateDeadline) {
+			raw, err := probeCall(c, "ovpn.state", map[string]interface{}{"name": "ciprobe"})
+			if err == nil {
+				var st ovpnState
+				if jerr := json.Unmarshal(raw, &st); jerr == nil {
+					lastState = st.State
+					switch st.State {
+					case "connecting", "auth", "connected":
+						sawPastAttach = true
+					case "failed", "exited":
+						terminalState, terminalMsg = st.State, st.Message
+					}
+				}
+			}
+			if terminalState != "" {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		daemonError := terminalState == "failed" && terminalMsg != "" && !strings.HasPrefix(terminalMsg, "the management channel")
+		attachOK := sawPastAttach || daemonError
+		// (i) the daemon's words in service.log. The tailer
+		// re-emits each --log-append line as
+		// "ember-service: ovpn-ciprobe stdout: …"; poll past
+		// the state window because the tailer's final drain
+		// lands on session end.
+		markerSeen := false
+		daemonLines := 0
+		daemonSample := ""
+		logDeadline := time.Now().Add(20 * time.Second)
+		for {
+			if chunk, found := logSince(marker); found {
+				markerSeen = true
+				daemonLines = 0
+				daemonSample = ""
+				for _, ln := range strings.Split(chunk, "\n") {
+					i := strings.Index(ln, "ovpn-ciprobe stdout: ")
+					if i < 0 {
+						continue
+					}
+					daemonLines++
+					text := strings.TrimSpace(ln[i+len("ovpn-ciprobe stdout: "):])
+					if daemonSample == "" || strings.Contains(text, "OpenVPN") {
+						daemonSample = text
+					}
+				}
+				if daemonLines > 0 {
+					break
+				}
+			}
+			if time.Now().After(logDeadline) {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if len(daemonSample) > 180 {
+			daemonSample = daemonSample[:180]
+		}
+		// (iii) the adapter provisioning left behind: read
+		// tapctl's own listing (the same parser the service's
+		// provisioning uses — ovpn.go) and look for Ember's
+		// adapter by name.
+		adapterOK := false
+		adapterNote := ""
+		tapctl := filepath.Join(filepath.Dir(exe), "tapctl.exe")
+		if out, terr := tapctlRunner(tapctl, "list"); terr != nil {
+			adapterNote = fmt.Sprintf("tapctl list beside openvpn.exe failed: %v", terr)
 		} else {
-			stop("openvpn")
-			row.Verdict = "SPAWN-ONLY"
-			row.Detail = "still running after --version (unexpected but alive); stopped | a session needs a real .ovpn server (external)"
+			var names []string
+			for _, a := range parseTapctlList(out) {
+				names = append(names, a.Name+" ("+a.Driver+")")
+				if a.Name == ovpnAdapterName {
+					adapterOK = true
+				}
+			}
+			switch {
+			case adapterOK:
+				adapterNote = fmt.Sprintf("tapctl lists the provisioned %q adapter", ovpnAdapterName)
+			case len(names) > 0:
+				adapterOK = true
+				adapterNote = fmt.Sprintf("tapctl lists no %q adapter; provisioning adopted an existing adapter instead: %s", ovpnAdapterName, strings.Join(names, ", "))
+			default:
+				adapterNote = "tapctl lists NO adapters after the leg — provisioning left no adapter behind"
+			}
+		}
+		switch {
+		case !markerSeen:
+			row.Verdict = "BLOCKED"
+			row.Detail = versionNote + " the probe's service.log marker never became readable (rotation or logging failure) — the daemon-voice assertion cannot be made for this window"
+		case daemonLines == 0:
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("%s ovpn.start ran (last state %q, terminal %q msg %q) but ZERO daemon log lines reached service.log — the silent-daemon signature of the owner's 2046 attempts; the 2048 --log-append voice is not in the running service", versionNote, lastState, terminalState, terminalMsg)
+		case !attachOK:
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("%s the daemon spoke (%d log lines tailed, e.g. %q) but the management attach + hold release was never proven: last state %q, terminal %q msg %q — the state never left \"starting\" for the post-release states and no daemon error was reported", versionNote, daemonLines, daemonSample, lastState, terminalState, terminalMsg)
+		case !adapterOK:
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("%s daemon voice + attach proven (%d log lines, state %q) but adapter provisioning is not evidenced: %s", versionNote, daemonLines, lastState, adapterNote)
+		default:
+			row.Verdict = "PROVEN"
+			row.Detail = fmt.Sprintf("%s the daemon's own words reached service.log (%d tailed lines, e.g. %q); ovpn.state progressed past management attach + hold release (last state %q, terminal %q msg %q); %s — the deterministic loopback failure is fully visible, never a silent exit-1", versionNote, daemonLines, daemonSample, lastState, terminalState, terminalMsg, adapterNote)
 		}
 		add(row)
 	}()
@@ -1469,6 +1798,115 @@ func runMatrixProbe(args []string) int {
 		add(row)
 	}()
 
+	// --- lanternd POISON (BUILD 2048, BLOCKING): the owner's
+	// PC failure precondition, reproduced exactly. The fresh
+	// leg above starts from a MISSING data dir; on the
+	// owner's PC the dir already EXISTED at first launch,
+	// created by the 2047 renderer's prepareLanternData
+	// bridge in the user's context and therefore owned by
+	// the user's (non-admin) SID — and radiance's
+	// dirsecurity, judging for a SYSTEM daemon, trusts only
+	// SYSTEM / Administrators owners, so lanternd exited
+	// code 1 with "unsafe path: C:\ProgramData\Lantern is
+	// owned by S-1-5-21-…" before its pipe ever appeared.
+	// This leg pre-creates the same shipped data dir owned
+	// by a fabricated non-admin SID with a full-control DACL
+	// for that SID (poisonLanternDataDir — the renderer/user-
+	// created shape), then drives the SAME lantern.start +
+	// lantern.call GET /vpn/status poll as the fresh leg.
+	// PASS (PROVEN) requires BOTH the daemon API answering
+	// AND the service's repair line in service.log naming
+	// this leg's fabricated previous owner — the 2048
+	// prepare/repair is the only path from that precondition
+	// to a live daemon. On the 2047 tree this leg FAILS with
+	// the dirsecurity signature: the daemon exits during the
+	// window and its exit + last line (the "unsafe path …
+	// is owned by" line) land in the detail.
+	func() {
+		exe := exePath("lantern", "lanternd.exe")
+		row := matrixRow{Engine: "lanternd-poison", Exe: "lantern/lanternd.exe", Proof: "pre-create %ProgramData%\\Lantern owned by fabricated non-admin SID " + poisonLanternSID + " (full-control DACL) -> lantern.start + poll lantern.call GET /vpn/status up to 25 s + 'ownership REPAIRED previous-owner=<fabricated SID>' asserted in service.log (BUILD 2048 BLOCKING)"}
+		if !present(exe) {
+			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
+			add(row)
+			return
+		}
+		dataDir := filepath.Join(os.Getenv("ProgramData"), "Lantern")
+		_ = os.RemoveAll(dataDir)
+		// Cleanup discipline matches the fresh leg: after a
+		// successful start the dir is SYSTEM-owned with
+		// Administrators full control (the service's repair),
+		// so this RemoveAll works; it is deferred first so it
+		// also runs when fabrication itself fails midway.
+		defer os.RemoveAll(dataDir)
+		if err := os.MkdirAll(dataDir, 0o755); err != nil {
+			row.Verdict, row.Detail = "FAIL", "pre-create the Lantern data dir: "+err.Error()
+			add(row)
+			return
+		}
+		if err := poisonLanternDataDir(dataDir); err != nil {
+			row.Verdict, row.Detail = "FAIL", "the poison precondition could not be fabricated, so this leg asserts nothing about the service: "+err.Error()
+			add(row)
+			return
+		}
+		marker := logMarker("lantern-poison")
+		_, err := probeCall(c, "lantern.start", map[string]interface{}{
+			"exe": exe, "args": []string{"run", "--data-path", dataDir, "--log-path", filepath.Join(dataDir, "logs")},
+			"env": map[string]string{}, "workDir": filepath.Dir(exe),
+		})
+		if err != nil {
+			row.Verdict, row.Detail = "FAIL", "lantern.start against the poisoned data dir: "+err.Error()
+			add(row)
+			return
+		}
+		defer func() { _, _ = probeCall(c, "lantern.stop", nil) }()
+		answered := false
+		answerStatus := 0
+		var lastCallErr error
+		deadline := time.Now().Add(25 * time.Second)
+		for time.Now().Before(deadline) {
+			if ps := procStateOf(c, "lanternd"); ps.Exited && !ps.Running {
+				row.Verdict = "FAIL"
+				row.Detail = fmt.Sprintf("daemon exited code=%d during the 25 s window against the poisoned data dir (owner %s) lastLine=%q — the owner's PC failure: radiance dirsecurity refuses a non-SYSTEM/non-Administrators owner and the 2048 prepare/repair did not save the start", ps.ExitCode, poisonLanternSID, ps.LastErrorLine)
+				add(row)
+				return
+			}
+			raw, err := probeCall(c, "lantern.call", map[string]interface{}{"method": "GET", "path": "/vpn/status"})
+			if err == nil {
+				var res lanternCallResult
+				if jerr := json.Unmarshal(raw, &res); jerr == nil {
+					answered, answerStatus = true, res.Status
+					break
+				}
+				lastCallErr = fmt.Errorf("unparsable lantern.call result %q", string(raw))
+			} else {
+				lastCallErr = err
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if !answered {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("daemon API never answered in the 25 s window against the poisoned data dir (owner %s); last lantern.call error: %v", poisonLanternSID, lastCallErr)
+			add(row)
+			return
+		}
+		chunk, markerFound := logSince(marker)
+		if !markerFound {
+			row.Verdict = "BLOCKED"
+			row.Detail = "the daemon API answered, but the probe's service.log marker never became readable (rotation or logging failure) — the repair-evidence assertion cannot be made for this window, so this leg asserts nothing"
+			add(row)
+			return
+		}
+		if !strings.Contains(chunk, "lantern data dir ownership REPAIRED") || !strings.Contains(chunk, "previous-owner="+poisonLanternSID) {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("daemon API answers (HTTP %d) but service.log carries no 'lantern data dir ownership REPAIRED … previous-owner=%s' line after the probe marker — the daemon is up without the 2048 repair having run, so the poison precondition was not what got fixed", answerStatus, poisonLanternSID)
+			add(row)
+			return
+		}
+		row.Verdict = "PROVEN"
+		row.Detail = fmt.Sprintf("data dir pre-created owned by fabricated non-admin SID %s; the service repaired the ownership (REPAIRED line in service.log naming that previous owner) and the daemon API answers over h2c (HTTP %d via lantern.call) — the owner's PC precondition no longer kills the daemon", poisonLanternSID, answerStatus)
+		add(row)
+	}()
+
 	// --- amneziawg: bare spawn (usage exit) + a wg.start
 	// attempt with a generated local config.
 	func() {
@@ -1523,17 +1961,80 @@ func runMatrixProbe(args []string) int {
 		add(row)
 	}()
 
-	// --- warp (BUILD 2047): the WARP page's service path —
-	// warp.register mints/reuses the Cloudflare identity
-	// service-side, warp.profile returns it. On the owner's
-	// PC this flow left NO trace at all; here it is driven
-	// end-to-end and the service's new "warp.register OK"
-	// log line is asserted in service.log, so a silent
-	// no-trace outcome can never ship again. Registration
-	// talks to the external Cloudflare API: a refusal there
-	// is BLOCKED with the verbatim error.
+	// --- warp (BUILD 2047, extended 2048): the WARP page's
+	// service path — warp.register mints/reuses the
+	// Cloudflare identity service-side and returns it. On
+	// the owner's PC this flow left NO trace at all; here it
+	// is driven end-to-end and the service's "warp.register
+	// OK" log line is asserted in service.log, so a silent
+	// no-trace outcome can never ship again. BUILD 2048 adds
+	// the second connect cycle asserting the register-once
+	// invariant (see the weakening note inside the leg).
+	// Registration talks to the external Cloudflare API: a
+	// refusal there is BLOCKED with the verbatim error.
 	func() {
-		row := matrixRow{Engine: "warp", Exe: "(service driver)", Proof: "warp.register + warp.profile through the pipe + 'warp.register OK' asserted in service.log after a probe marker + wg.start with the registered profile reaching SCM running (adversarial fix H5)"}
+		row := matrixRow{Engine: "warp", Exe: "(service driver)", Proof: "warp.register through the pipe (returns the profile) + 'warp.register OK' asserted in service.log after a probe marker + wg.start with the registered profile (conf mirrors warpProfile.confText incl. the AWG junk lines) reaching SCM running — in TWO connect cycles; cycle 2 registers with force=true and must be served from the store ('stored identity reused', NO fresh registration) (BUILD 2048 register-once)"}
+		// BUILD 2048 weakening, stated plainly: the owner's
+		// second failure happened after an app/service
+		// RESTART, and a restart cycle is not drivable from
+		// this probe — the service under test is a console
+		// process owned by scripts/build-windows.ps1, and the
+		// pipe protocol carries no restart verb. The
+		// strongest equivalent the probe CAN drive is two
+		// full connect cycles (register → conf → wg.start →
+		// running → wg.stop) against the long-lived service,
+		// the second registering with force=true — the exact
+		// call shape that re-registered on the owner's PC and
+		// died on his DNS hiccup. The reuse decision is a
+		// pure function of the on-disk store's validity
+		// (warp.go stored()), which a restarted service reads
+		// identically, so the invariant proven here is the
+		// one a restart exercises.
+		//
+		// H5 (kept): registration alone is not the WARP proof
+		// — each cycle also runs the registered profile
+		// through the wg driver, the shell's exact next step,
+		// and requires the tunnel service to reach SCM
+		// running.
+		runCycle := func(p warpProbeProfile) error {
+			if _, err := probeCall(c, "wg.start", map[string]interface{}{"name": "warp", "confText": warpProbeConfText(p)}); err != nil {
+				return fmt.Errorf("wg.start with the registered WARP profile refused: %w", err)
+			}
+			state := ""
+			deadline := time.Now().Add(20 * time.Second)
+			for time.Now().Before(deadline) {
+				stRaw, _ := probeCall(c, "wg.state", map[string]interface{}{"name": "warp"})
+				var ws struct {
+					State string `json:"state"`
+				}
+				_ = json.Unmarshal(stRaw, &ws)
+				state = ws.State
+				if state == "running" {
+					break
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			if state != "running" {
+				_, _ = probeCall(c, "wg.stop", map[string]interface{}{"name": "warp"})
+				return fmt.Errorf("wg.start accepted the WARP profile but the tunnel service never reached running (last state %q)", state)
+			}
+			return nil
+		}
+		stopAndSettle := func() {
+			_, _ = probeCall(c, "wg.stop", map[string]interface{}{"name": "warp"})
+			deadline := time.Now().Add(15 * time.Second)
+			for time.Now().Before(deadline) {
+				stRaw, _ := probeCall(c, "wg.state", map[string]interface{}{"name": "warp"})
+				var ws struct {
+					State string `json:"state"`
+				}
+				_ = json.Unmarshal(stRaw, &ws)
+				if ws.State != "running" {
+					return
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+		}
 		marker := logMarker("warp")
 		raw, err := probeCall(c, "warp.register", map[string]interface{}{"force": false})
 		if err != nil {
@@ -1542,13 +2043,7 @@ func runMatrixProbe(args []string) int {
 			add(row)
 			return
 		}
-		var prof struct {
-			PrivateKey    string `json:"privateKey"`
-			PeerPublicKey string `json:"peerPublicKey"`
-			Endpoint      string `json:"endpoint"`
-			AddressV4     string `json:"addressV4"`
-			AddressV6     string `json:"addressV6"`
-		}
+		var prof warpProbeProfile
 		if jerr := json.Unmarshal(raw, &prof); jerr != nil || prof.PeerPublicKey == "" || prof.Endpoint == "" {
 			row.Verdict = "FAIL"
 			row.Detail = fmt.Sprintf("warp.register answered but the profile is unusable (parse=%v peer=%q endpoint=%q)", jerr, prof.PeerPublicKey, prof.Endpoint)
@@ -1568,45 +2063,62 @@ func runMatrixProbe(args []string) int {
 			add(row)
 			return
 		}
-		// H5: registration alone is not the WARP proof — run
-		// the registered profile through the wg driver, the
-		// shell's exact next step (warpConfigFromProfile's
-		// shape), and require the tunnel service to reach
-		// SCM running.
-		addr := prof.AddressV4 + "/32"
-		if prof.AddressV6 != "" {
-			addr += ", " + prof.AddressV6 + "/128"
-		}
-		conf := "[Interface]\nPrivateKey = " + prof.PrivateKey + "\nAddress = " + addr + "\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = " + prof.PeerPublicKey + "\nEndpoint = " + prof.Endpoint + "\nAllowedIPs = 0.0.0.0/0, ::/0\n"
-		if _, err := probeCall(c, "wg.start", map[string]interface{}{"name": "warp", "confText": conf}); err != nil {
-			row.Verdict = "FAIL"
-			row.Detail = "wg.start with the registered WARP profile refused: " + err.Error()
+		if err := runCycle(prof); err != nil {
+			row.Verdict, row.Detail = "FAIL", "connect cycle 1: "+err.Error()
 			add(row)
 			return
 		}
-		defer func() { _, _ = probeCall(c, "wg.stop", map[string]interface{}{"name": "warp"}) }()
-		state := ""
-		deadline := time.Now().Add(20 * time.Second)
-		for time.Now().Before(deadline) {
-			stRaw, _ := probeCall(c, "wg.state", map[string]interface{}{"name": "warp"})
-			var ws struct {
-				State string `json:"state"`
-			}
-			_ = json.Unmarshal(stRaw, &ws)
-			state = ws.State
-			if state == "running" {
-				break
-			}
-			time.Sleep(500 * time.Millisecond)
-		}
-		if state != "running" {
+		stopAndSettle()
+		// Connect cycle 2 — the BUILD 2048 no-re-register
+		// assertion. warp.register is called with force=true
+		// (the call shape that re-registered on the owner's
+		// PC while a valid profile existed); under the
+		// register-once invariant it must be served from the
+		// store: the SAME identity returned, the reuse line
+		// in service.log after this cycle's marker, and NO
+		// fresh-registration line anywhere in the window.
+		marker2 := logMarker("warp-cycle2")
+		raw2, err := probeCall(c, "warp.register", map[string]interface{}{"force": true})
+		if err != nil {
 			row.Verdict = "FAIL"
-			row.Detail = fmt.Sprintf("wg.start accepted the WARP profile but the tunnel service never reached running (last state %q)", state)
+			row.Detail = "connect cycle 2: warp.register (force=true) against a valid stored identity refused: " + err.Error() + " — under the 2048 register-once invariant this call is served from the store with no network at all; a refusal here is the owner's DNS-hiccup failure shape (a needless re-registration breaking a working connect)"
 			add(row)
 			return
 		}
+		var prof2 warpProbeProfile
+		if jerr := json.Unmarshal(raw2, &prof2); jerr != nil || prof2.PrivateKey != prof.PrivateKey || prof2.Endpoint != prof.Endpoint {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("connect cycle 2: warp.register returned a DIFFERENT identity (parse=%v endpoint %q, want the stored %q) — a fresh registration happened under the hood despite a valid stored identity", jerr, prof2.Endpoint, prof.Endpoint)
+			add(row)
+			return
+		}
+		chunk2, marker2Found := logSince(marker2)
+		if !marker2Found {
+			row.Verdict = "BLOCKED"
+			row.Detail = "the probe's cycle-2 service.log marker never became readable (rotation or logging failure) — the no-re-register assertion cannot be made for this window"
+			add(row)
+			return
+		}
+		if strings.Contains(chunk2, "new identity registered") {
+			row.Verdict = "FAIL"
+			row.Detail = "connect cycle 2: service.log records a FRESH network registration ('new identity registered') after the cycle-2 marker, although a valid stored identity existed — the 2048 register-once invariant is not in the running service"
+			add(row)
+			return
+		}
+		if !strings.Contains(chunk2, "stored identity reused") {
+			row.Verdict = "FAIL"
+			row.Detail = "connect cycle 2: warp.register succeeded but service.log carries no 'stored identity reused' line after the cycle-2 marker — the registration was not observably served from the store"
+			add(row)
+			return
+		}
+		if err := runCycle(prof2); err != nil {
+			row.Verdict, row.Detail = "FAIL", "connect cycle 2: "+err.Error()
+			add(row)
+			return
+		}
+		stopAndSettle()
 		row.Verdict = "PROVEN"
-		row.Detail = fmt.Sprintf("identity registered/reused (endpoint %s, v4 %s), attempt visible in service.log, and the registered profile's tunnel service reached SCM running via wg.start", prof.Endpoint, prof.AddressV4)
+		row.Detail = fmt.Sprintf("identity registered/reused (endpoint %s, v4 %s), attempt visible in service.log, and the registered profile's tunnel service reached SCM running via wg.start in cycle 1; cycle 2's warp.register (force=true) was served from the store — same identity returned, 'stored identity reused' logged, NO fresh registration — and wg.start reached running again", prof.Endpoint, prof.AddressV4)
 		add(row)
 	}()
 
@@ -1663,7 +2175,7 @@ func runMatrixProbe(args []string) int {
 
 	// --- write the matrix file ---
 	var b strings.Builder
-	b.WriteString("# Engine matrix — BUILD 2047 CI leg (service level; fresh-install condition: engine work/data dirs do NOT exist before their spawns)\n\n")
+	b.WriteString("# Engine matrix — BUILD 2048 CI leg (service level; fresh-install condition: engine work/data dirs do NOT exist before their spawns — except lanternd-poison, which pre-creates its data dir owned by a non-admin SID: the owner's PC condition)\n\n")
 	b.WriteString("Generated by `ember-service matrixprobe` on the Windows CI runner against the CI-built package tree.\n\n")
 	b.WriteString("| Engine | Exe | Proof | Verdict | Detail |\n|---|---|---|---|---|\n")
 	for _, r := range rows {
@@ -1685,8 +2197,8 @@ func runMatrixProbe(args []string) int {
 		fmt.Println("MATRIX FAIL: the fully-local proofs (xray, sing-box, ping-delay) must all be PROVEN")
 		return 1
 	}
-	if len(rows) != 11 {
-		fmt.Printf("MATRIX FAIL: expected 11 engine rows, got %d\n", len(rows))
+	if len(rows) != 12 {
+		fmt.Printf("MATRIX FAIL: expected 12 engine rows, got %d\n", len(rows))
 		return 1
 	}
 	// B2a (fix round 1): ANY FAIL or MISSING row fails the

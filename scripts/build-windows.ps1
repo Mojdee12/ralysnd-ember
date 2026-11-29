@@ -20,7 +20,7 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2047)
+param([string]$AppVersion, [int]$BuildNumber = 2048)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -468,7 +468,7 @@ try {
             } else {
                 Write-Host 'SMOKE: TUN leg OK (up + counters readable + stop -> idle proven)'
             }
-            $matrixFile2044 = "$root\dist\engine-matrix-2047.md"
+            $matrixFile2044 = "$root\dist\engine-matrix-2048.md"
             & $ciSvc2044 matrixprobe $out $matrixFile2044 "$root\electron\assets\psiphon-server-entries.txt"
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: engine matrix FAILED (the xray/sing-box local proofs are blocking)' }
             if (-not (Test-Path $matrixFile2044)) { throw 'SMOKE: engine matrix file was not written' }
