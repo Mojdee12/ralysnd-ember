@@ -523,9 +523,17 @@ class AppSettings extends ChangeNotifier {
         final String t => DateTime.tryParse(t),
         _ => null,
       };
-      autostart = j['autostart'] != false;
+      // Build 2160 (scan-2159 F-A): an ABSENT key reads
+      // OFF for both flags, as with udp_notice below
+      // (2119, F-10). Up to 2159 these read `!= false` —
+      // absent meant ON — so a settings document lacking
+      // the keys (an old or partial backup reaching
+      // load()) silently re-enabled autostart and the
+      // in-app updater against their 2159 OFF defaults.
+      // A stored true is still honoured.
+      autostart = j['autostart'] == true;
       autoConnect = j['auto_connect'] == true;
-      autoUpdate = j['auto_update'] != false;
+      autoUpdate = j['auto_update'] == true;
       if (j['update_channel'] case final String v) {
         updateChannel = v == 'beta' ? 'beta' : 'stable';
       }
