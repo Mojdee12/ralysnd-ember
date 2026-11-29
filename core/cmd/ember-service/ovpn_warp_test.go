@@ -113,6 +113,7 @@ func TestWarpRegistrationFlow(t *testing.T) {
 		gotKey, _ = body["key"].(string)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{
+			"id": "dev-1", "token": "tok-1", "warp_enabled": true,
 			"account": {"id": "acct-1", "license": "lic-1"},
 			"config": {
 				"client_id": "oem=",
