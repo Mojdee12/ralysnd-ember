@@ -238,6 +238,18 @@ func TestPinBuildSmoke2043(t *testing.T) {
 	if !strings.Contains(src, "service.log") {
 		t.Fatal("build-windows.ps1 smoke must assert service.log is created")
 	}
+	// firefox-vpn-tun.exe is built -H windowsgui: a bare `&`
+	// invocation neither waits nor sets $LASTEXITCODE, so the
+	// TUN-leg install check read a stale code (run 46205078432
+	// failed a healthy install on the stub assertion's 2; the
+	// run before passed on a stale 0). The waited Start-Process
+	// shape is pinned; the bare shape is banned.
+	if strings.Contains(src, "& $tunSvcExe2044 install") {
+		t.Fatal("build-windows.ps1 must not invoke the GUI-subsystem firefox-vpn-tun install with a bare & (stale $LASTEXITCODE)")
+	}
+	if !strings.Contains(src, "Start-Process $tunSvcExe2044 -ArgumentList 'install' -Wait -PassThru") {
+		t.Fatal("build-windows.ps1 TUN leg must install firefox-vpn-tun via waited Start-Process and check its real exit code")
+	}
 }
 
 // The service log must reach the file even when stderr is a

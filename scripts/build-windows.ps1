@@ -395,8 +395,17 @@ try {
             Write-Host 'SMOKE: packaged service carries no CI verbs (matrixprobe exited 2, as the stub requires)'
             $socksProc2044 = Start-Process $ciSvc2044 -ArgumentList 'socks5serve', '19090', '19091' -PassThru -WindowStyle Hidden
             Start-Sleep -Seconds 1
-            & $tunSvcExe2044 install
-            if ($LASTEXITCODE -ne 0) { throw "SMOKE: firefox-vpn-tun install FAILED (exit $LASTEXITCODE)" }
+            # firefox-vpn-tun.exe is built -H windowsgui: a bare
+            # `&` call does NOT wait for it and does NOT set
+            # $LASTEXITCODE — the check below then reads whatever
+            # code the previous command left behind (run
+            # 46205078432 read the stub assertion's 2 and failed a
+            # healthy install; run 46202139567 read a stale 0 and
+            # "passed" without verifying anything). Start-Process
+            # -Wait -PassThru returns the real exit code for both
+            # subsystem kinds.
+            $tunInstall2044 = Start-Process $tunSvcExe2044 -ArgumentList 'install' -Wait -PassThru -WindowStyle Hidden
+            if ($tunInstall2044.ExitCode -ne 0) { throw "SMOKE: firefox-vpn-tun install FAILED (exit $($tunInstall2044.ExitCode))" }
             $tunPlaced2044 = $true
             Write-Host 'SMOKE: TUN service installed (as Setup does)'
             $consoleSvc2044 = Start-Process $svcExe2044 -ArgumentList 'console' -PassThru -WindowStyle Hidden
@@ -433,7 +442,7 @@ try {
         } finally {
             if ($consoleSvc2044) { Stop-Process -Id $consoleSvc2044.Id -Force -ErrorAction SilentlyContinue }
             if ($socksProc2044) { Stop-Process -Id $socksProc2044.Id -Force -ErrorAction SilentlyContinue }
-            if ($tunPlaced2044) { & $tunSvcExe2044 uninstall | Out-Null }
+            if ($tunPlaced2044) { Start-Process $tunSvcExe2044 -ArgumentList 'uninstall' -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null }
         }
     }
 } catch {
