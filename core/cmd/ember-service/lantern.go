@@ -10,6 +10,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -165,7 +167,104 @@ func retryOnPipeBusy(open func() error, budget time.Duration) error {
 	}
 }
 
+// prepareLanternDataDirFn is the start path's seam onto
+// prepareLanternDataDir (lantern_dir_windows.go; a no-op on
+// other platforms). It is a package var only so the 2048
+// regression lock can prove the prepare runs before the spawn
+// and that its failure fails the start; production code never
+// reassigns it.
+var prepareLanternDataDirFn = prepareLanternDataDir
+
+// lanternDataPathFromArgs extracts the daemon's --data-path
+// value from a start's args, in both "--data-path X" and
+// "--data-path=X" forms. "" means the arg is absent (or has
+// no value): the shell's real start always carries it.
+func lanternDataPathFromArgs(args []string) string {
+	for i, a := range args {
+		if a == "--data-path" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		}
+		if v, ok := strings.CutPrefix(a, "--data-path="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// trustedLanternOwner reports whether sid is an owner
+// radiance's dirsecurity admits for a daemon running as
+// SYSTEM (protect_windows.go trusts() with a SYSTEM
+// principal: ONLY S-1-5-18 and S-1-5-32-544).
+func trustedLanternOwner(sid string) bool {
+	return sid == "S-1-5-18" || sid == "S-1-5-32-544"
+}
+
+// lanternDirSDDL is radiance's OWN security shape for a
+// SYSTEM principal (protect_windows.go directorySecurity()
+// with owner=grantee=S-1-5-18): owner SYSTEM, protected DACL
+// granting full access to SYSTEM and Administrators only.
+// Mounted verbatim, not reinvented.
+func lanternDirSDDL() string {
+	return `O:S-1-5-18D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;BA)`
+}
+
+// lanternProgramDataRoot is the %ProgramData% root the
+// daemon's data dir must live under — the environment value
+// the service itself runs with, defaulting to the platform
+// constant (the same fallback warp.go/wg.go use).
+func lanternProgramDataRoot() string {
+	if dir := os.Getenv("ProgramData"); dir != "" {
+		return dir
+	}
+	return `C:\ProgramData`
+}
+
+// validateLanternDataPath confines a renderer-supplied
+// --data-path to the expected Lantern location (adversarial
+// fix round, 2048 review A-2, CRITICAL): the canonical path
+// must be EXACTLY <ProgramData>\Lantern — the focused
+// re-review tightened the original strictly-under-ProgramData
+// rule to a leaf pin, because "anywhere under ProgramData"
+// still let the SYSTEM prepare create/seize/re-ACL another
+// application's directory there. The comparison runs on
+// canonical forms (paths.go: separators normalised,
+// "." / ".." resolved lexically, case folded), so a
+// traversal like %ProgramData%\..\Users\evil is judged by
+// where it LANDS, not by its prefix, and case variants of
+// the leaf itself still pass. The shipped shell always
+// passes %ProgramData%\Lantern, which passes unchanged.
+func validateLanternDataPath(p string) error {
+	root := canonicalPath(lanternProgramDataRoot())
+	clean := canonicalPath(p)
+	if clean != root+"/lantern" {
+		return fmt.Errorf("the Lantern data path %q is not %s\\Lantern — refused", p, lanternProgramDataRoot())
+	}
+	return nil
+}
+
 func (l *lanternManager) start(p lanternStartParams) (procState, error) {
+	// BUILD 2048: the service — running as SYSTEM — prepares
+	// the daemon's data dir BEFORE spawning. A dir the shell
+	// created in the user's context is owned by the user's
+	// SID, and radiance's dirsecurity refuses it: lanternd
+	// exited code 1 instantly on the owner's PC while the
+	// service's MkdirAll was a no-op over the existing dir.
+	// A prepare failure fails the start with the reason; the
+	// daemon is never spawned against an unprepared dir.
+	if dataPath := lanternDataPathFromArgs(p.Args); dataPath != "" {
+		// A-2: the path is renderer-supplied and prepare
+		// runs as SYSTEM — confine it to %ProgramData%
+		// BEFORE prepare touches it.
+		if err := validateLanternDataPath(dataPath); err != nil {
+			return procState{}, err
+		}
+		if err := prepareLanternDataDirFn(dataPath); err != nil {
+			return procState{}, fmt.Errorf("prepare the Lantern data directory: %w", err)
+		}
+	}
 	// _LANTERND_CHILD=1 makes `lanternd run` BE the daemon in
 	// this process (no self-babysitter respawn): the service
 	// owns the lifecycle, and the daemon exits when its stdin
