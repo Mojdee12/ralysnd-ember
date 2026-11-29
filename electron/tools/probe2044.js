@@ -151,6 +151,17 @@ const GEOM_EXPR = `(() => {
       firstColCards: cards.filter(c => Math.abs(c.l - lefts[0]) < 4).length,
       secondColCards: lefts.length > 1 ? cards.filter(c => Math.abs(c.l - lefts[1]) < 4).length : 0 };
   }
+  // BUILD 2044 (F5 fidelity): frame facts — the rail must be
+  // gone, the dock present with 9 items, the brand in the top
+  // bar, and (on engine pages) no wide connect bar.
+  const dock = document.querySelector('.dock');
+  out.frame = { rail: !!document.querySelector('.rail'),
+    dockItems: document.querySelectorAll('.dockitem').length,
+    dockRect: dock ? R(dock.getBoundingClientRect()) : null,
+    dockSel: (document.querySelector('.dockitem.sel .nm') || {}).textContent || '',
+    brand: !!document.querySelector('.titlebar .brand'),
+    bar: !!document.querySelector('#app .bar'),
+    cornerStats: !!document.getElementById('cs-session') };
   const wb = {};
   for (const id of ['win-min', 'win-max', 'win-close']) {
     const el = document.getElementById(id);
@@ -179,7 +190,9 @@ const SURFACE_EXPR = `(() => {
     barText: bar && bar.classList.contains('show') ? ((document.getElementById('svcword') || {}).textContent || '') : '',
     dialogs: wraps.length,
     dialogText: wraps.map(w => (w.querySelector('.ember-dialog-msg') || {}).textContent || '').join(' | '),
-    engineWord: (document.querySelector('.bar .staterow .word') || {}).textContent || '',
+    engineWord: (() => { const hw = document.querySelector('.heroword'); if (hw) return hw.textContent || '';
+      const b = document.querySelector('.hero .sub b'); const t = b ? (b.textContent || '') : '';
+      return t ? t.charAt(0).toUpperCase() + t.slice(1) : ''; })(),
     acctRow: (document.getElementById('acct-svc') || {}).textContent || null };
 })()`;
 
@@ -295,7 +308,9 @@ async function main() {
     screen = SCENARIO === 'spam' ? 'psiphon' : 'mozilla';
     await cdp.eval(`location.hash = '#/${screen}'`);
     await sleep(1000);
-    const clicked = await clickEl(cdp, `document.querySelector('.bar .pill')`);
+    // BUILD 2044 (F5 fidelity): the wide connect bar is gone —
+    // the engine page's RING is the connect control now.
+    const clicked = await clickEl(cdp, `document.querySelector('#app .content .ring.pill') || document.querySelector('#app .ring.pill')`);
     report.clicked = clicked;
     const samples = [];
     const distinctTexts = new Set();

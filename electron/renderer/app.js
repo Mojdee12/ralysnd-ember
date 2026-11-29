@@ -318,6 +318,115 @@ function extractRail(html) {
   return '';
 }
 
+/* ---------- Center Stage frame (BUILD 2044, F5 fidelity) ----------
+ * The approved win-cs compositions have NO left rail: the EMBER
+ * wordmark in the top bar is Home, the top-right overlay icons
+ * are Servers / Settings / Account, and the nine engines ride a
+ * bottom-centre glass DOCK. Templates still carry the old rail
+ * markup (extracted from the pre-cs renders); render() strips it
+ * and builds this frame instead — chrome only, every control id,
+ * data-* hook and behaviour of the pages below is untouched. */
+const DOCK_ORDER = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'masque', 'psiphon', 'openvpn', 'urnetwork'];
+const DOCK_ICONS = {
+  v2ray: '<path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/>',
+  mozilla: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.7 2.6 4 5.6 4 9s-1.3 6.4-4 9c-2.7-2.6-4-5.6-4-9s1.3-6.4 4-9z"/>',
+  lantern: '<rect x="7" y="3" width="10" height="18" rx="3"/><path d="M10 8h4M10 16h4"/>',
+  wireguard: '<path d="M12 2 4 5.5V11c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5.5L12 2z"/>',
+  warp: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/>',
+  masque: '<path d="M12 3c1 3.5-3.5 5.6-3.5 9.5a3.5 3.5 0 0 0 7 0c0-1.2-.5-2.2-1.2-3.2-.9 1-1.4 1.3-1.4 1.3.3-2.3-.2-5-0.9-7.1z"/><path d="M12 21a6.5 6.5 0 0 1-6.5-6.5c0-1 .2-2 .6-2.9"/>',
+  psiphon: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8a9.2 9.2 0 1 1-6.5 2.7"/><path d="M12 6.4a5.6 5.6 0 1 0 5.6 5.6"/>',
+  openvpn: '<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
+  urnetwork: '<circle cx="6" cy="12" r="2.6"/><circle cx="17.5" cy="5.5" r="2.6"/><circle cx="17.5" cy="18.5" r="2.6"/><path d="M8.3 10.8 15.2 6.7M8.3 13.2l6.9 4.1"/>',
+};
+function dockHTML() {
+  const items = DOCK_ORDER.map(eng =>
+    '<div class="dockitem" data-eng="' + eng + '" title="' + esc(ENGINE_LABEL[eng]) + '">' +
+    '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
+    DOCK_ICONS[eng] + '</svg><span class="nm">' + esc(ENGINE_LABEL[eng]) + '</span>' +
+    '<span class="ddot"></span></div>').join('');
+  return '<div class="dockwrap"><div class="dock">' + items + '</div>' +
+    '<div class="dockcap">Engines — pick one, it takes the full page</div></div>';
+}
+/* Session start per engine, for the Home corner SESSION clock.
+ * Written by the engineState listener in boot(); a boot-adopted
+ * session starts its clock at adoption (honest: unknown before). */
+const sessionStartByEngine = {};
+function fmtElapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const hh = String(Math.floor(s / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return hh + ':' + mm + ':' + ss;
+}
+/* applyFrame: strip the template rail + old chrome, build the cs
+ * frame. Runs on every render, right after innerHTML. */
+function applyFrame() {
+  const stage = document.querySelector('#app .stage');
+  if (!stage) return;
+  stage.querySelectorAll('.rail').forEach(el => el.remove());
+  // Top bar: EMBER wordmark (left) = Home.
+  const tb = stage.querySelector('.titlebar');
+  if (tb && !tb.querySelector('.brand')) {
+    const b = document.createElement('div');
+    b.className = 'brand';
+    b.innerHTML = '<span class="word">EMBER</span><span class="dot"></span>';
+    b.title = 'Home';
+    tb.prepend(b);
+  }
+  // Engine pages: the wide CONNECT bar is deleted — the ring IS
+  // the connect control (it joins the .pill family so the
+  // existing wireControls + refreshConnectBar drive it).
+  if (ENGINES.includes(currentScreen)) {
+    stage.querySelectorAll('.bar').forEach(el => el.remove());
+    const ring = stage.querySelector('.content .ring');
+    if (ring) ring.classList.add('pill');
+  }
+  // Home: icon-only ring, corner stats instead of the info bar,
+  // emergency connect as a link under the sub-line.
+  if (currentScreen === 'home' || currentScreen === 'home-connected') {
+    stage.querySelectorAll('.emergency').forEach(el => el.remove());
+    const rw = stage.querySelector('.ringwrap .ring .word');
+    if (rw) rw.remove();
+    const bar = stage.querySelector('.bar.homebar');
+    if (bar) {
+      const cs = document.createElement('div');
+      cs.className = 'cornerstats';
+      cs.innerHTML = '<div class="cs"><div class="l">Session</div>' +
+        '<div class="v" id="cs-session">UP — · DOWN — · <span class="cs-sess-time">00:00:00</span></div></div>' +
+        '<div class="cs right"><div class="l">Exit</div>' +
+        '<div class="v" id="cs-exit">— · No tunnel</div></div>';
+      bar.replaceWith(cs);
+    }
+    const hw = stage.querySelector('.herowrap');
+    if (hw && !hw.querySelector('.emlink')) {
+      const em = document.createElement('div');
+      em.className = 'emlink';
+      em.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="#FF7A29"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg><span>Emergency connect</span>';
+      hw.appendChild(em);
+    }
+    // The connected exit marker sits above the ring, centred.
+    const xm = stage.querySelector('.exit-marker');
+    if (xm) { xm.style.left = '720px'; xm.style.top = '168px'; }
+  }
+  // Servers: the wide band + toolbar/chips inside the panel.
+  if (currentScreen === 'servers') {
+    const content = stage.querySelector('.content');
+    if (content) content.classList.add('wideband');
+    const cols = stage.querySelector('.srvcols');
+    const toolbar = stage.querySelector('.toolbar');
+    const fchips = stage.querySelector('.fchips');
+    if (cols && toolbar && !cols.querySelector('.srvhead')) {
+      const head = document.createElement('div');
+      head.className = 'srvhead';
+      cols.prepend(head);
+      head.appendChild(toolbar);
+      if (fchips) head.appendChild(fchips);
+    }
+  }
+  // The dock rides every screen, over the bottom shade.
+  stage.insertAdjacentHTML('beforeend', '<div class="botshade"></div>' + dockHTML());
+}
+
 /* ---------- shared titlebar (Round-1 F2) ----------
  * The JS-rendered pages (account, logs) carry the SAME titlebar
  * markup as the templates: the .tr utility icons plus the
@@ -338,19 +447,31 @@ const TITLEBAR_HTML = `<div class="titlebar"><div class="tr"><div class="icobtn"
  * so the overlay holds the only #win-* elements in the DOM. */
 
 function accountHTML() {
-  const rail = extractRail(templates.settings).replace('navrow on', 'navrow');
+  // BUILD 2044 (F5 fidelity): the win-cs-account composition —
+  // centred avatar hero over two cards. Every id and data-action
+  // of the old page is preserved (acct-ver, update-word, acct-svc,
+  // acct-svc-val, update / install-service buttons).
   return `<div class="stage"><div class="map"><img src="../assets/map_backdrop_home.webp" alt=""></div><div class="faint"></div>
   ${TITLEBAR_HTML}
-  ${rail}
-  <div class="content"><div class="phead"><div><div class="micro-o">Ralysnd Ember</div>
-  <div class="hero" style="margin-top:10px"><div class="word" style="font-size:40px">Account</div>
-  <div class="sub">Version <b id="acct-ver">2.2.0</b> · Electron shell, Go service engine layer</div></div></div></div>
-  <div class="rows">
-    <div class="krow"><div class="t"><div class="nm">Check for updates</div><div class="ds">Offers a download only when the latest GitHub release carries a Windows Setup .exe.</div></div>
-    <div class="val"><button class="chipbtn o" data-action="update">Check</button></div></div>
-    <div class="krow"><div class="t"><div class="nm">Update status</div><div class="ds" id="update-word">Not checked yet.</div></div><div class="val"></div></div>
-    <div class="krow"><div class="t"><div class="nm">Ember service</div><div class="ds" id="acct-svc">State unknown.</div></div>
-    <div class="val" id="acct-svc-val"><button class="chipbtn" data-action="install-service">Install the Ember service</button></div></div>
+  <div class="content"><div class="accthero"><div class="micro-o csline">Tab · Account</div>
+  <div class="acctavatar">R</div>
+  <div class="hero" style="margin-top:12px"><div class="word" style="font-size:44px">Account</div>
+  <div class="sub">Rayan · Ember account — this machine</div></div></div>
+  <div class="cards">
+    <div class="gcard">
+      <div class="head"><span class="micro">This machine</span><span class="tag grey">Windows</span></div>
+      <div class="big">Ralysnd Ember <span id="acct-ver">2.2.0</span></div>
+      <div class="line">Nine engines, one service, one map. Protection state, the service and updates for this PC live here.</div>
+      <div class="footrow"><button class="chipbtn o" data-action="update">Check for updates</button></div>
+    </div>
+    <div class="gcard">
+      <div class="head"><span class="micro">Status</span></div>
+      <div class="rows" style="margin-top:6px;background:none;border:none;padding:0">
+        <div class="krow"><div class="t"><div class="nm">Update status</div><div class="ds" id="update-word">Not checked yet.</div></div><div class="val"></div></div>
+        <div class="krow"><div class="t"><div class="nm">Ember service</div><div class="ds" id="acct-svc">State unknown.</div></div>
+        <div class="val" id="acct-svc-val"><button class="chipbtn" data-action="install-service">Install the Ember service</button></div></div>
+      </div>
+    </div>
   </div></div></div>`;
 }
 
@@ -366,12 +487,15 @@ function render() {
   // remove them — the unscaled overlay in index.html owns the
   // window controls (see TITLEBAR_HTML's note).
   document.querySelectorAll('#app .winbtns').forEach(el => el.remove());
+  // BUILD 2044 (F5 fidelity): swap the templates' rail frame for
+  // the approved Center Stage frame (top bar + dock + band).
+  applyFrame();
   if (window.__shootConnected) {
     engineState.set('v2ray', currentScreen === 'home-connected' ? 'Connected' : 'Idle');
   }
   fitStage();
   document.querySelectorAll('.map img').forEach(img => { img.src = '../assets/map_backdrop_home.webp'; });
-  wireRail(); wireWindowControls(); wireControls(); refreshRailStates(); refreshConnectBar(); refreshServiceBar();
+  wireRail(); wireTopbar(); wireWindowControls(); wireControls(); refreshRailStates(); refreshConnectBar(); refreshServiceBar();
   if (pendingCardScroll && currentScreen === 'settings') {
     const t = pendingCardScroll; pendingCardScroll = null; scrollToCard(t);
   }
@@ -403,32 +527,39 @@ function fitStage() {
 }
 window.addEventListener('resize', fitStage);
 
+/* BUILD 2044 (F5 fidelity): the rail rows are gone — the same
+ * per-engine state now rides the DOCK items: .sel marks the
+ * engine in focus (its own page; on Home/Settings the selected
+ * engine, as the win-cs samples show; nothing selected on
+ * Servers/Account/Logs), the state dot lights on a live engine,
+ * and the item tooltip carries the exact state word the rail
+ * used to print (Connected reads ON, the open page's idle engine
+ * reads Open). The protection word still goes to the tray via
+ * setProtection, exactly as the rail foot did. */
 function refreshRailStates() {
-  document.querySelectorAll('.engrow').forEach(row => {
-    const nm = row.querySelector('.nm'); const st = row.querySelector('.st');
-    if (!nm || !st) return;
-    const eng = Object.keys(ENGINE_LABEL).find(k => ENGINE_LABEL[k] === nm.textContent.trim());
+  let selEng = ENGINES.includes(currentScreen)
+    ? engineOf(currentScreen)
+    : (currentScreen === 'home' || currentScreen === 'home-connected' || currentScreen === 'settings')
+      ? engineOf('home') : null;
+  // EmberWarp and MASQUE are two faces of one engine — the dock
+  // carries the single MASQUE item for both screens.
+  if (selEng === 'emberwarp') selEng = 'masque';
+  document.querySelectorAll('.dockitem').forEach(item => {
+    const eng = item.getAttribute('data-eng');
     if (!eng) return;
     let word = engineState.get(eng);
     // Liveness is exact-word equality (audit C4): 'Disconnected'
     // must never light the live dot. Tested BEFORE the ON remap.
     const liveWord = isConnectedWord(word);
-    // The renders' rail vocabulary: a connected engine reads ON.
     if (word === 'Connected') word = 'On';
-    // The renders' convention: selection + the OPEN word mark
-    // the engine whose own page is open (on Home/Servers/
-    // Settings no engine row is selected — Home names the
-    // current engine in its connect bar instead).
     const onOwnPage = ENGINES.includes(currentScreen) && engineOf(currentScreen) === eng;
     if ((word === 'Idle' || word === 'IDLE') && onOwnPage) word = 'Open';
-    st.textContent = word; st.classList.toggle('live', liveWord);
-    row.classList.toggle('sel', onOwnPage);
+    const dot = item.querySelector('.ddot');
+    if (dot) dot.classList.toggle('live', liveWord);
+    item.classList.toggle('sel', eng === selEng);
+    item.title = (ENGINE_LABEL[eng] || eng) + ' — ' + word;
   });
-  const foot = document.querySelector('.rail .foot .micro');
-  const sdot = document.querySelector('.rail .foot .sdot');
   const live = engineState.anyLive();
-  if (foot) foot.textContent = live ? 'Protected' : 'Not protected';
-  if (sdot) sdot.classList.toggle('green', live);
   window.ember.setProtection(live ? 'Protected' : 'Not protected');
 }
 
@@ -492,28 +623,40 @@ function setHeroSub(suffix) {
   const eng = engineOf(currentScreen);
   const word = eng ? engineState.get(eng) : 'Idle';
   const wtxt = word === 'Idle' ? 'disconnected' : String(word).toLowerCase();
-  sub.innerHTML = 'Status <b>' + esc(wtxt) + '</b>' + (suffix ? ' — ' + esc(suffix) : '');
+  // BUILD 2044 (F5 fidelity): the sample's sub-line LEADS with
+  // the state word ("DISCONNECTED — 24 CONFIGS READY · …"); the
+  // tracked-caps styling is in CSS (.hero .sub).
+  sub.innerHTML = '<b>' + esc(wtxt) + '</b>' + (suffix ? ' — ' + esc(suffix) : '');
 }
-/* The connect bar's cells + micro-line, from real state only:
- * Location / Exit IP have no live source in the shell (no exit
- * probe) and stay '—'; Up/Down come from the connected profile's
- * persisted traffic counters; the micro-line is the engine name
- * (the template's baked session timer was fiction). The
- * home-connected exit marker + arc show only while connected. */
+/* The Home corner stats, from real state only (BUILD 2044, F5
+ * fidelity — they replace the old bottom info bar):
+ * SESSION = the connected profile's persisted traffic counters
+ * + the session clock (sessionStartByEngine); EXIT = the
+ * connected profile's name + its last ping. Exit IP has no live
+ * source in the shell (no exit probe) and stays '—'. The
+ * home-connected exit marker shows only while connected, and
+ * its label is the real profile name — never the template's
+ * baked sample place. */
 function paintBarCells(eng, connected) {
-  const ml = document.querySelector('.bar .staterow .micro-line');
-  if (ml) ml.textContent = (ENGINE_LABEL[eng] || eng || '').toUpperCase();
   const p = connected ? selectedProfileFor(eng) : null;
-  document.querySelectorAll('.bar .cells .cell').forEach(cell => {
-    const l = cell.querySelector('.l'); const v = cell.querySelector('.v');
-    if (!l || !v) return;
-    const name = l.textContent.trim().toLowerCase();
-    if (name === 'up') v.textContent = p ? fmtBytes(p.upBytes || 0) : '—';
-    else if (name === 'down') v.textContent = p ? fmtBytes(p.downBytes || 0) : '—';
-    else v.textContent = '—';
-  });
-  document.querySelectorAll('.exit-marker, .arc').forEach(el => {
+  const sess = document.getElementById('cs-session');
+  if (sess) {
+    const t = sess.querySelector('.cs-sess-time');
+    sess.innerHTML = 'UP ' + (p ? fmtBytes(p.upBytes || 0) : '—') +
+      ' · DOWN ' + (p ? fmtBytes(p.downBytes || 0) : '—') +
+      ' · <span class="cs-sess-time">' + (t ? t.textContent : '00:00:00') + '</span>';
+  }
+  const exit = document.getElementById('cs-exit');
+  if (exit) {
+    exit.textContent = connected
+      ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) + ' · — · ' +
+        (p && p.ping != null ? p.ping + ' ms' : '—')
+      : '— · No tunnel';
+  }
+  document.querySelectorAll('.exit-marker').forEach(el => {
     el.style.display = connected ? '' : 'none';
+    const lbl = el.querySelector('.label');
+    if (lbl && connected) lbl.textContent = p ? p.name : (ENGINE_LABEL[eng] || '');
   });
 }
 const ROUTING_LABELS = { 'global': 'Global', 'bypass-lan': 'Bypass LAN', 'bypass-iran': 'Bypass Iran', 'direct-all': 'Direct all' };
@@ -521,18 +664,29 @@ function paintEnginePage() {
   const eng = currentScreen;
   if (!ENGINES.includes(eng)) return;
   const profiles = store.profiles || [];
+  // BUILD 2044 (F5 fidelity): engines whose branch below does
+  // not compose its own hero suffix (lantern, warp, emberwarp,
+  // masque, psiphon, urnetwork) keep the template's baked one —
+  // seed the suffix cache from it (minus the old "Status <b>…</b>
+  // —" lead) so setHeroSub normalises the line and later state
+  // changes re-compose it instead of dropping it.
+  if (heroSubSuffixByScreen[eng] === undefined) {
+    const sub0 = document.querySelector('#app .hero .sub');
+    const m = sub0 && /—\s*([\s\S]*)$/.exec(sub0.textContent || '');
+    if (m) heroSubSuffixByScreen[eng] = m[1].trim();
+  }
   if (eng === 'v2ray') {
     const mine = profiles.filter(p => p.engine === 'v2ray');
     const p = selectedProfileFor('v2ray');
     setHeroSub(mine.length
-      ? mine.length + ' config(s) on this machine; the selected one rides the connect bar.'
+      ? mine.length + ' config(s) on this machine; the selected one rides the ring.'
       : 'no configs yet; import one on the Servers page.');
     const card = cardByHead(document, /selected config/i);
     if (p) {
       const bits = [p.address + ':' + p.port];
       if (p.ping != null) bits.push('last ping ' + p.ping + ' ms');
       setCard(card, (PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + p.security : ''),
-        p.name, bits.join(' · ') + '. The connect bar runs this config; Servers holds the full list.');
+        p.name, bits.join(' · ') + '. The ring runs this config; Servers holds the full list.');
     }
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', profiles.reduce((a, x) => a + (x.upBytes || 0), 0));
@@ -573,7 +727,7 @@ function paintEnginePage() {
     const mine = profiles.filter(p => p.engine === 'wireguard');
     const p = selectedProfileFor('wireguard');
     setHeroSub(mine.length
-      ? mine.length + ' tunnel(s) imported; the selected one rides the connect bar.'
+      ? mine.length + ' tunnel(s) imported; the selected one rides the ring.'
       : 'no tunnels imported yet.');
     const card = cardByHead(document, /selected tunnel/i);
     if (p) {
@@ -619,7 +773,7 @@ function paintEnginePage() {
     const mine = profiles.filter(p => p.engine === 'openvpn');
     const p = selectedProfileFor('openvpn');
     setHeroSub(mine.length
-      ? mine.length + ' profile(s) imported; the selected one rides the connect bar.'
+      ? mine.length + ' profile(s) imported; the selected one rides the ring.'
       : 'no profiles imported yet.');
     const card = cardByHead(document, /selected profile/i);
     if (p) {
@@ -635,6 +789,9 @@ function paintEnginePage() {
   } else if (eng === 'urnetwork') {
     paintUrPage();
   }
+  // Engines without their own setHeroSub call above get the
+  // normalised line from the seeded suffix.
+  if (['lantern', 'warp', 'emberwarp', 'masque', 'psiphon', 'urnetwork'].includes(eng)) setHeroSub();
 }
 /* Mozilla account card from the core's own status (guardianStatus):
  * signed in only when the core reports an active account; the pass
@@ -713,15 +870,18 @@ function refreshConnectBar() {
   // Exact word only (audit C4): 'Disconnected' contains 'connected'
   // and must keep the pill on CONNECT, never flip it to DISCONNECT.
   const connected = isConnectedWord(word);
-  document.querySelectorAll('.bar .staterow .word').forEach(w => {
-    w.textContent = word === 'Idle' ? 'Not connected' : word;
-  });
+  // BUILD 2044 (F5 fidelity): the hero word is WHITE tracked caps
+  // in every state (the old green CONNECTED diverged from the
+  // approved sample), and the sub-line composes the sample's
+  // shape: ENGINE · PLACE — CONFIG · TAP THE RING TO …
   document.querySelectorAll('.heroword').forEach(w => {
     w.textContent = connected ? 'Connected' : (word === 'Idle' ? 'Disconnected' : word);
-    w.classList.toggle('green', connected);
   });
   document.querySelectorAll('.herosub').forEach(el => {
-    el.textContent = (ENGINE_LABEL[eng] || eng) + (connected ? ' · tap the ring to disconnect' : ' · tap the ring to connect');
+    const p = connected ? selectedProfileFor(eng) : null;
+    el.textContent = (ENGINE_LABEL[eng] || eng) +
+      (p ? ' · ' + p.name : (connected ? '' : ' · auto server')) +
+      (connected ? ' · tap the ring to disconnect' : ' · tap the ring to connect');
   });
   paintBarCells(eng, connected);
   document.querySelectorAll('.pill').forEach(p => {
@@ -731,18 +891,20 @@ function refreshConnectBar() {
   });
 }
 
+/* BUILD 2044 (F5 fidelity): the frame wiring that replaces the
+ * rail's — the EMBER wordmark (Home), the dock items (the old
+ * engine rows' exact behaviour: select + navigate; on Settings
+ * the pick only re-renders so the engine section follows), and
+ * the home emergency link. The top-bar overlay icons are wired
+ * separately in wireTopbar (they persist across renders). */
 function wireRail() {
-  document.querySelectorAll('.navrow').forEach(row => {
-    const nm = (row.querySelector('.nm') || {}).textContent || '';
-    row.style.cursor = 'pointer';
-    row.onclick = () => { location.hash = '#/' + nm.trim().toLowerCase(); };
-  });
-  document.querySelectorAll('.engrow').forEach(row => {
-    const nm = (row.querySelector('.nm') || {}).textContent || '';
-    const eng = Object.keys(ENGINE_LABEL).find(k => ENGINE_LABEL[k] === nm.trim());
+  const brand = document.querySelector('#app .titlebar .brand');
+  if (brand) brand.onclick = () => { location.hash = '#/home'; };
+  document.querySelectorAll('.dockitem').forEach(item => {
+    const eng = item.getAttribute('data-eng');
     if (!eng) return;
-    row.style.cursor = 'pointer';
-    row.onclick = async () => {
+    item.style.cursor = 'pointer';
+    item.onclick = async () => {
       await window.ember.store.set('selectedEngine', eng); store.selectedEngine = eng;
       // On Settings the engine pick only re-renders the page: the
       // engine section follows the selected engine (task UI-S-B1-4).
@@ -751,10 +913,23 @@ function wireRail() {
       if (currentScreen !== 'home') location.hash = '#/' + eng; else render();
     };
   });
-  const acct = document.querySelector('.rail .foot .acct');
-  if (acct) { acct.style.cursor = 'pointer'; acct.onclick = () => { location.hash = '#/account'; }; }
-  const em = [...document.querySelectorAll('.emergency .act')][0];
-  if (em) { em.style.cursor = 'pointer'; em.onclick = () => toggleConnect(engineOf(currentScreen)); }
+  const em = [...document.querySelectorAll('.emlink')][0];
+  if (em) em.onclick = () => toggleConnect(engineOf(currentScreen));
+}
+/* The #win-utils overlay (index.html) is the tab navigation:
+ * Servers / Settings icon buttons + the Account avatar. The
+ * elements persist across renders, so clicks bind once; the
+ * .on active-tab rim is re-painted on every render. */
+function wireTopbar() {
+  const srv = document.getElementById('util-servers');
+  const set = document.getElementById('util-settings');
+  const acct = document.getElementById('util-account');
+  if (srv && !srv.dataset.wired) { srv.dataset.wired = '1'; srv.onclick = () => { location.hash = '#/servers'; }; }
+  if (set && !set.dataset.wired) { set.dataset.wired = '1'; set.onclick = () => { location.hash = '#/settings'; }; }
+  if (acct && !acct.dataset.wired) { acct.dataset.wired = '1'; acct.onclick = () => { location.hash = '#/account'; }; }
+  if (srv) srv.classList.toggle('on', currentScreen === 'servers');
+  if (set) set.classList.toggle('on', currentScreen === 'settings');
+  if (acct) acct.classList.toggle('on', currentScreen === 'account');
 }
 
 /* ---------- toggles: canonical keys only ---------- */
@@ -1046,6 +1221,11 @@ function wireKrows() {
     const val = row.querySelector('.val');
     if (!val || val.querySelector('.tgl')) return; // toggle rows handled by wireToggles
     const go = fn => { val.style.cursor = 'pointer'; row.style.cursor = 'pointer'; row.onclick = () => { Promise.resolve().then(fn).catch(e => showSvcError(e)); }; };
+    // BUILD 2044 (owner acceptance bar): a row whose value is
+    // pure INFORMATION (a bundled core, a config-owned DNS) is
+    // not a control — strip the chevron affordance and present
+    // the value as plain text rather than a dimmed pseudo-button.
+    const info = () => { const c = val.querySelector('.chev'); if (c) c.remove(); val.style.cursor = 'default'; row.style.cursor = 'default'; };
     if (currentScreen === 'warp' && /endpoint/i.test(nm)) go(cycleWarpEndpoint);
     else if (currentScreen === 'lantern' && /server selection/i.test(nm)) go(() => cycleLanternServer(val));
     else if (currentScreen === 'v2ray' && /subscriptions/i.test(nm)) go(() => { location.hash = '#/servers'; });
@@ -1064,7 +1244,7 @@ function wireKrows() {
     else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /protocol/i.test(nm)) {
       go(() => { location.hash = currentScreen === 'emberwarp' ? '#/masque' : '#/emberwarp'; });
     }
-    else if (/core/i.test(nm)) disableWithReason(val, 'Bundled core — nothing to configure.');
+    else if (/core/i.test(nm)) info();
     else if (currentScreen === 'mozilla' && /guardian pass/i.test(nm)) {
       // Live Guardian status from the core dashboard API (task 1).
       val.textContent = 'Check ›';
@@ -1080,12 +1260,12 @@ function wireKrows() {
       go(mozillaSignIn);
     }
     else if (currentScreen === 'mozilla') disableWithReason(val, 'Not wired in this build — Sign in opens the core panel, which covers account management.');
-    else if (currentScreen === 'warp' && /mode/i.test(nm)) disableWithReason(val, 'Only plain WARP exists on Windows; the other modes live in Android Settings.');
-    else if (currentScreen === 'psiphon') disableWithReason(val, 'Psiphon picks its region and egress itself; nothing to configure here.');
-    else if (currentScreen === 'openvpn' && /auth/i.test(nm)) disableWithReason(val, 'OpenVPN credential entry is not part of this build; auth requests surface in the engine state.');
-    else if (currentScreen === 'wireguard' && /dns/i.test(nm)) disableWithReason(val, 'DNS is taken from the tunnel config.');
-    else if (currentScreen === 'urnetwork') disableWithReason(val, 'The URnetwork source page is not part of this build.');
-    else if (currentScreen === 'v2ray') disableWithReason(val, 'Owned by the Ember service; nothing to configure.');
+    else if (currentScreen === 'warp' && /mode/i.test(nm)) info();
+    else if (currentScreen === 'psiphon') info();
+    else if (currentScreen === 'openvpn' && /auth/i.test(nm)) info();
+    else if (currentScreen === 'wireguard' && /dns/i.test(nm)) info();
+    else if (currentScreen === 'urnetwork') info();
+    else if (currentScreen === 'v2ray') info();
     else disableWithReason(val, 'Nothing to configure here in this build.');
   });
 }
@@ -1692,13 +1872,13 @@ function wireDpiLabCard(card) {
 /* ---------- Logs page (task 8) ---------- */
 let logsSource = 'all';
 function logsHTML() {
-  const rail = extractRail(templates.settings).replace('navrow on', 'navrow');
+  // BUILD 2044 (F5 fidelity): no cs sample for Logs — the same
+  // language applies (centred band, kicker + hero, dock).
   return `<div class="stage"><div class="map"><img src="../assets/map_backdrop_home.webp" alt=""></div><div class="faint"></div>
   ${TITLEBAR_HTML}
-  ${rail}
-  <div class="content"><div class="phead"><div><div class="micro-o">Ralysnd Ember</div>
-  <div class="hero" style="margin-top:10px"><div class="word" style="font-size:40px">Logs</div>
-  <div class="sub">What the Ember service has sent this session — engine output, exits and service state. Back via Settings in the rail.</div></div></div></div>
+  <div class="content"><div class="micro-o csline">Tab · Diagnostics</div>
+  <div class="hero" style="margin-top:8px;text-align:center"><div class="word" style="font-size:40px">Logs</div>
+  <div class="sub">What the Ember service has sent this session — engine output, exits and service state.</div></div>
   <div class="rows">
     <div class="krow"><div class="t"><div class="nm">Source</div><div class="ds">Log sources received from the service event stream.</div></div>
     <div class="val"><span class="pchips" id="logs-srcs"></span></div></div>
@@ -3137,6 +3317,13 @@ async function boot() {
       store.selectedEngine = eng;
       window.ember.store.set('selectedEngine', eng);
     }
+    // BUILD 2044 (F5 fidelity): the Home corner SESSION clock —
+    // start on the transition into Connected, clear on the way
+    // out. (A boot-adopted session starts counting at adoption.)
+    if (eng) {
+      if (isConnectedWord(word)) { if (!sessionStartByEngine[eng]) sessionStartByEngine[eng] = Date.now(); }
+      else delete sessionStartByEngine[eng];
+    }
     refreshRailStates(); refreshConnectBar();
     // FIX-ROUND5 hero coherence: on an engine page, re-compose ONLY
     // the hero status sentence from the cached suffix (no full
@@ -3148,6 +3335,15 @@ async function boot() {
   });
   engineState.on(() => blockedWatcher.sync());
   blockedWatcher.sync();
+  // Home corner SESSION clock tick (1 s): repaints only the time
+  // span when Home is on screen with a live session.
+  setInterval(() => {
+    const t = document.querySelector('.cs-sess-time');
+    if (!t) return;
+    const eng = engineOf(currentScreen);
+    const start = eng ? sessionStartByEngine[eng] : null;
+    t.textContent = start ? fmtElapsed(Date.now() - start) : '00:00:00';
+  }, 1000);
   window.addEventListener('hashchange', render);
   document.getElementById('svcinstall').onclick = installService;
   const dismiss = document.getElementById('svcdismiss');

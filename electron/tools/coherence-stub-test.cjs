@@ -53,14 +53,19 @@ function sliceOf(hay, from, to) {
 /* ================= source-shape locks ================= */
 
 /* --- Defect 1: suffix cache inside setHeroSub --- */
-const heroChunk = sliceOf(src, 'const heroSubSuffixByScreen', '/* The connect bar\'s cells');
+const heroChunk = sliceOf(src, 'const heroSubSuffixByScreen', '/* The Home corner stats');
 check('hero suffix cache exists (module-level, keyed object)', heroChunk.length > 0);
 check('setHeroSub caches a supplied suffix under the current screen',
   /heroSubSuffixByScreen\[currentScreen\] = suffix/.test(heroChunk));
 check('setHeroSub reuses the cached suffix when called with no argument',
   /else suffix = heroSubSuffixByScreen\[currentScreen\]/.test(heroChunk));
-check('setHeroSub still composes "Status <word> — <suffix>" from engineState',
-  /sub\.innerHTML = 'Status <b>'/.test(heroChunk) && /engineState\.get\(eng\)/.test(heroChunk));
+/* BUILD 2044 (F5 fidelity): the approved win-cs sub-line LEADS
+ * with the state word ("DISCONNECTED — 24 CONFIGS READY · …");
+ * the old "Status <word> —" lead was superseded by the binding
+ * sample spec. The composition lock is unchanged in strength:
+ * word from engineState, suffix from the per-screen cache. */
+check('setHeroSub still composes "<word> — <suffix>" from engineState',
+  /sub\.innerHTML = '<b>' \+ esc\(wtxt\)/.test(heroChunk) && /engineState\.get\(eng\)/.test(heroChunk));
 
 /* --- the engineState listener in boot() --- */
 const listenerChunk = sliceOf(src, 'engineState.on((eng, word)', 'engineState.on(() => blockedWatcher.sync());');
@@ -110,6 +115,7 @@ const R = {}; // results filled by the driver inside the eval scope
   const persistCalls = [];
   const window = { ember: { store: { set: (k, v) => { persistCalls.push([k, v]); return Promise.resolve(); } } } };
   const engineOf = s => (ENGINES.includes(s) ? s : (s === 'home' || s === 'home-connected' ? store.selectedEngine : null));
+  const sessionStartByEngine = {}; // module-level in app.js (Home SESSION clock)
   const refreshCounts = { rail: 0, bar: 0 };
   function refreshRailStates() { refreshCounts.rail++; }
   function refreshConnectBar() { refreshCounts.bar++; }
@@ -181,23 +187,23 @@ const R = {}; // results filled by the driver inside the eval scope
 
 check('harness: exactly one listener was registered by the extracted code', R.listenerCount === 1);
 check('harness: setHeroSub composed the connected sentence',
-  R.heroConnected === 'Status <b>connected</b> — 3 config(s) on this machine.', R.heroConnected);
+  R.heroConnected === '<b>connected</b> — 3 config(s) on this machine.', R.heroConnected);
 check('harness: setHeroSub cached the suffix for the v2ray screen', R.cachedV2ray === '3 config(s) on this machine.');
 check('harness: no-arg setHeroSub re-composed with the cached suffix and the fresh (disconnected) word',
-  R.heroAfterDrop === 'Status <b>disconnected</b> — 3 config(s) on this machine.', R.heroAfterDrop);
+  R.heroAfterDrop === '<b>disconnected</b> — 3 config(s) on this machine.', R.heroAfterDrop);
 check('harness: suffix cache is keyed by screen (mozilla kept its own)',
-  R.cachedMozilla === 'signed in.' && R.heroBackOnV2ray === 'Status <b>disconnected</b> — 3 config(s) on this machine.',
+  R.cachedMozilla === 'signed in.' && R.heroBackOnV2ray === '<b>disconnected</b> — 3 config(s) on this machine.',
   R.heroBackOnV2ray);
 check('harness: Connected transition adopted the connected engine into store.selectedEngine', R.adopted === 'v2ray');
 check('harness: adoption persisted selectedEngine via window.ember.store.set',
   JSON.stringify(R.persistOnConnect) === JSON.stringify([['selectedEngine', 'v2ray']]), JSON.stringify(R.persistOnConnect));
 check('harness: listener still refreshed rail + connect bar', JSON.stringify(R.refreshed) === JSON.stringify([1, 1]));
 check('harness: listener re-composed the hero sentence to the connected word with the cached suffix',
-  R.heroAfterListenerConnect === 'Status <b>connected</b> — 3 config(s) on this machine.', R.heroAfterListenerConnect);
+  R.heroAfterListenerConnect === '<b>connected</b> — 3 config(s) on this machine.', R.heroAfterListenerConnect);
 check('harness: disconnect left the selection where it was and persisted nothing',
   R.selectionAfterDisconnect === 'v2ray' && (R.persistOnDisconnect || []).length === 0);
 check('harness: disconnect re-composed the hero sentence to disconnected (the proven stale-sentence defect)',
-  R.heroAfterListenerDrop === 'Status <b>disconnected</b> — 3 config(s) on this machine.', R.heroAfterListenerDrop);
+  R.heroAfterListenerDrop === '<b>disconnected</b> — 3 config(s) on this machine.', R.heroAfterListenerDrop);
 check('harness: Connecting/Failed/Stopping transitions never adopt and never persist',
   R.selectionAfterNonConnected === 'mozilla' && (R.persistOnNonConnected || []).length === 0);
 check('harness: Connected for the already-selected engine is a no-op (differs-guard)',

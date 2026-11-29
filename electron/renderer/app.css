@@ -66,10 +66,13 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
    the window controls sit at its right. The strip is the drag
    region; every interactive child is no-drag. */
 .titlebar{position:absolute;left:0;top:0;width:1440px;height:56px;z-index:40;
-    display:flex;align-items:center;justify-content:flex-end;gap:14px;
-    padding:0 10px 0 280px;
+    display:flex;align-items:center;justify-content:flex-start;gap:14px;
+    padding:0 10px 0 36px;
     -webkit-app-region:drag;
     background:rgba(5,6,7,.55);}
+/* BUILD 2044 (F5 fidelity): the EMBER wordmark lives in the top
+   bar (left) and IS the Home nav — the left rail is gone. */
+.titlebar .brand{cursor:pointer;-webkit-app-region:no-drag;}
 .titlebar .tr{display:flex;gap:9px;align-items:center;-webkit-app-region:no-drag;}
 .icobtn{width:40px;height:40px;border-radius:50%;background:rgba(13,14,17,.72);
     border:1px solid var(--line);display:flex;align-items:center;justify-content:center;
@@ -109,60 +112,71 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .titlebar .tr{display:none;}
 #win-utils{position:fixed;top:0;right:161px;z-index:300;display:flex;gap:9px;
     align-items:center;padding:8px 0;-webkit-app-region:no-drag;}
+/* BUILD 2044 (F5 fidelity): the overlay utility icons are the
+   tab navigation now (Servers / Settings / Account) — clickable,
+   with the active tab carrying the sample's orange rim. */
+#win-utils .icobtn,#win-utils .avatar{cursor:pointer;}
+#win-utils .avatar.on{box-shadow:0 0 0 2px rgba(255,122,41,.65);}
 
-/* ================= LEFT RAIL — tabs + engines ================= */
-.rail{position:absolute;left:0;top:0;width:264px;height:900px;z-index:10;
-    background:var(--rail);border-right:1px solid var(--line);
-    padding:20px 14px 16px;display:flex;flex-direction:column;}
 .brand{display:flex;align-items:center;padding:2px 10px 0;}
 .brand .word{font-size:21px;font-weight:300;letter-spacing:6px;color:var(--text);}
 .brand .dot{width:6px;height:6px;border-radius:50%;background:var(--orange);
     margin-left:5px;box-shadow:0 0 10px rgba(255,122,41,.9);}
-.rail .sect{margin-top:26px;padding:0 10px;}
-.rail .sect .micro{color:var(--faint);font-size:10px;letter-spacing:2.4px;}
-.nav{margin-top:10px;display:flex;flex-direction:column;gap:2px;}
-.navrow{display:flex;align-items:center;gap:11px;padding:9px 10px;
-    border-radius:10px;border:1px solid transparent;transition:opacity .15s ease;}
-.navrow svg{flex:none;display:block;}
-.navrow .nm{font-size:13.5px;font-weight:600;color:var(--body);}
-.navrow.on{background:var(--card);border-color:var(--line);}
-.navrow.on .nm{color:var(--text);}
-.engines{margin-top:8px;display:flex;flex-direction:column;gap:2px;}
-.engrow{display:flex;align-items:center;gap:11px;padding:8px 10px;
-    border-radius:10px;border:1px solid transparent;position:relative;
-    transition:opacity .15s ease;}
-.engrow .glyph{width:26px;height:26px;border-radius:8px;flex:none;
-    border:1px solid var(--line);display:flex;align-items:center;justify-content:center;
-    font-size:10px;font-weight:700;letter-spacing:.4px;color:var(--dim);
-    background:var(--field);}
-.engrow .nm{font-size:13.5px;font-weight:600;color:var(--body);}
-.engrow .st{margin-left:auto;font-size:10px;font-weight:700;letter-spacing:1.2px;
-    color:var(--faint);text-transform:uppercase;}
-.engrow .st.live{color:var(--orange);}
-.engrow.sel{background:linear-gradient(90deg,rgba(255,122,41,.10),rgba(255,122,41,.03));
-    border-color:rgba(255,122,41,.55);}
-.engrow.sel .nm{color:var(--text);}
-.engrow.sel .glyph{border-color:rgba(255,122,41,.55);color:var(--orange);}
-.engrow.sel .st{color:var(--orange);}
-.engrow.sel::before{content:"";position:absolute;left:-14px;top:8px;bottom:8px;
-    width:3px;border-radius:2px;background:var(--orange);}
-.rail .foot{margin-top:auto;border-top:1px solid var(--line);
-    padding:13px 10px 2px;}
-.rail .foot .row{display:flex;align-items:center;gap:7px;}
-.rail .foot .sdot{width:7px;height:7px;border-radius:50%;background:#6E6E73;}
-.rail .foot .sdot.green{background:var(--green);}
-.rail .foot .acct{margin-top:5px;font-size:11px;font-weight:600;
-    letter-spacing:2.2px;color:var(--orange);text-transform:uppercase;}
 
-/* ================= CONTENT — full engine page ================= */
-.content{position:absolute;left:264px;top:0;width:1176px;height:900px;z-index:4;
-    padding:70px 36px 24px;}
+/* ================= ENGINE DOCK (BUILD 2044, F5 fidelity) =================
+   The approved Center Stage frame: no left rail. The nine engines
+   ride a bottom-centre glass pill bar over the full-bleed map;
+   the active engine is the orange filled pill, a live engine
+   carries the orange state dot, and the tracked caption sits
+   under the bar. Content reserves the bottom band (see .content
+   padding) so the dock never overlaps a card. */
+/* Bottom shade: scrolled content fades into the bg before it
+   reaches the dock band (the samples' bottom vignette does the
+   same job); the dock never sits on readable text. */
+.botshade{position:absolute;left:0;right:0;bottom:0;height:180px;z-index:5;
+    pointer-events:none;
+    background:linear-gradient(180deg,rgba(5,6,7,0) 0%,rgba(5,6,7,.82) 52%,rgba(5,6,7,.96) 100%);}
+.dockwrap{position:absolute;left:0;right:0;bottom:56px;z-index:6;
+    display:flex;flex-direction:column;align-items:center;gap:11px;
+    pointer-events:none;}
+.dock{display:flex;gap:4px;align-items:stretch;pointer-events:auto;
+    background:rgba(10,11,13,.78);border:1px solid var(--line-strong);
+    border-radius:999px;padding:7px 9px;
+    box-shadow:0 18px 50px rgba(0,0,0,.5);}
+.dockitem{display:flex;flex-direction:column;align-items:center;gap:4px;
+    min-width:76px;padding:8px 10px 7px;border-radius:999px;position:relative;
+    border:1px solid transparent;transition:opacity .15s ease;}
+.dockitem svg{stroke:var(--dim);flex:none;}
+.dockitem .nm{font-size:10px;font-weight:600;letter-spacing:1.8px;
+    color:var(--dim);text-transform:uppercase;white-space:nowrap;}
+.dockitem .ddot{position:absolute;top:6px;right:12px;width:6px;height:6px;
+    border-radius:50%;background:transparent;}
+.dockitem .ddot.live{background:var(--orange);
+    box-shadow:0 0 8px rgba(255,122,41,.95);}
+.dockitem.sel{background:linear-gradient(180deg,rgba(255,122,41,.30),rgba(255,122,41,.16));
+    border-color:rgba(255,122,41,.45);}
+.dockitem.sel svg{stroke:var(--orange);}
+.dockitem.sel .nm{color:var(--text);}
+.dockcap{font-size:10.5px;font-weight:600;letter-spacing:2.6px;
+    color:var(--faint);text-transform:uppercase;}
+
+/* ================= CONTENT — centred band =================
+   BUILD 2044 (F5 fidelity): content is a centred band over the
+   full-bleed map — 1060 stage px for engine/account/logs pages,
+   ~1230 for Settings and Servers (their samples span wider).
+   Bottom padding reserves the dock band. */
+.content{position:absolute;left:0;top:0;width:1440px;height:900px;z-index:4;
+    padding:66px 190px 150px;overflow-y:auto;overflow-x:hidden;}
+.content.wideband{padding-left:105px;padding-right:105px;}
+.content::-webkit-scrollbar{width:10px;}
+.content::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;}
+.content::-webkit-scrollbar-track{background:transparent;}
 /* Round-1 F4: engine-page content scrolls inside the stage exactly
    like the Settings page (.setpage pattern below) when it exceeds
    the stage — styled scrollbar, region bounded by the stage; the
-   titlebar and rail are siblings and never scroll. No composition
+   titlebar and dock are siblings and never scroll. No composition
    change when the content fits. */
-.content.engpage{overflow-y:auto;overflow-x:hidden;padding-bottom:40px;}
+.content.engpage{overflow-y:auto;overflow-x:hidden;}
 .content.engpage::-webkit-scrollbar{width:10px;}
 .content.engpage::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;}
 .content.engpage::-webkit-scrollbar-track{background:transparent;}
@@ -175,25 +189,29 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 
 /* the power ring — small beside the hero on engine pages,
    huge and centre-stage on Home (where it IS the connect pill) */
-.ring{position:relative;border-radius:50%;margin:14px auto 0;
+.ring{position:relative;border-radius:50%;margin:10px auto 0;
     background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.16),rgba(10,11,13,.82) 66%);
     border:1px solid rgba(255,122,41,.55);
     box-shadow:0 0 0 16px rgba(255,122,41,.045),0 0 0 44px rgba(255,122,41,.028),0 0 0 86px rgba(255,122,41,.016),0 0 90px rgba(255,122,41,.30),inset 0 0 44px rgba(255,122,41,.13);
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;}
 .ring svg{stroke:var(--orange);flex:none;}
-.ring-s{width:104px;height:104px;flex:none;
+.ring-s{width:120px;height:120px;flex:none;
     box-shadow:0 0 0 9px rgba(255,122,41,.045),0 0 0 24px rgba(255,122,41,.028),0 0 50px rgba(255,122,41,.30),inset 0 0 24px rgba(255,122,41,.13);}
 .ring.lit,.ring.disc{background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.42),rgba(20,10,4,.88) 68%);
     box-shadow:0 0 0 16px rgba(255,122,41,.07),0 0 0 44px rgba(255,122,41,.045),0 0 0 86px rgba(255,122,41,.025),0 0 130px rgba(255,122,41,.55),inset 0 0 54px rgba(255,122,41,.3);}
 .ring .word{font-size:11px;font-weight:700;letter-spacing:2.6px;color:var(--text);}
 
-.hero{margin-top:14px;}
+.hero{margin-top:10px;}
 .hero .word{font-size:46px;font-weight:200;letter-spacing:11px;line-height:1.1;color:var(--text);
     text-transform:uppercase;}
 .content > .hero{text-align:center;}
 .content > .hero .word{text-indent:11px;}
-.hero .sub{margin-top:11px;font-size:13.5px;color:var(--dim);}
-.hero .sub b{color:var(--body);font-weight:600;}
+/* BUILD 2044 (F5 fidelity): hero sub-lines are tracked-caps
+   status lines, as in every win-cs sample. */
+.hero .sub{margin-top:11px;font-size:11.5px;font-weight:600;
+    letter-spacing:2.2px;text-transform:uppercase;color:var(--dim);
+    line-height:1.6;}
+.hero .sub b{color:var(--text);font-weight:700;}
 
 /* slim connect bar — glass, full width of the content zone */
 .bar{margin-top:18px;background:var(--panel);border:1px solid var(--line);
@@ -222,11 +240,15 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .pill.disc .word{color:#17110B;}
 /* …except when the pill IS the Home ring: there .disc means lit. */
 .ring.pill{flex:none;height:auto;}
+/* BUILD 2044 (F5 fidelity): on engine pages the ring joins the
+   .pill family (it IS the connect control) but keeps its circle
+   geometry — the Home exception above must not squash it. */
+.content .ring.pill{width:120px;height:120px;flex:none;}
 .ring.pill.disc{background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.42),rgba(20,10,4,.88) 68%);}
 .ring.pill.disc .word{color:var(--text);}
 
 /* glass panels (flat translucent — no backdrop-filter at this size) */
-.cards{display:flex;gap:22px;margin-top:16px;}
+.cards{display:flex;gap:22px;margin-top:14px;}
 .gcard{flex:1;background:var(--panel);border:1px solid var(--line);
     border-radius:24px;padding:18px 22px;}
 .gcard .head{display:flex;align-items:center;justify-content:space-between;}
@@ -251,7 +273,7 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     color:var(--faint);text-transform:uppercase;}
 
 /* key rows panel */
-.rows{margin-top:14px;background:var(--panel);border:1px solid var(--line);
+.rows{margin-top:12px;background:var(--panel);border:1px solid var(--line);
     border-radius:24px;padding:6px 22px;}
 .krow{display:flex;align-items:center;gap:14px;padding:9px 2px;}
 .krow + .krow{border-top:1px solid var(--line);}
@@ -269,26 +291,38 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .tgl.on::after{transform:translateX(20px);background:#fff;}
 .tgl.dis{opacity:.45;cursor:not-allowed;}
 
-/* ================= HOME — Center Stage ================= */
-.homestage{position:absolute;left:264px;top:56px;width:1176px;height:844px;z-index:4;}
-.centre{position:absolute;left:0;top:62px;width:1176px;text-align:center;}
-.ringwrap{position:absolute;left:0;top:148px;width:1176px;display:flex;justify-content:center;}
+/* ================= HOME — Center Stage =================
+   BUILD 2044 (F5 fidelity): the home stage spans the FULL stage
+   width (no rail offset); the ring is icon-only; the hero word is
+   white in every state; SESSION / EXIT live in the bottom
+   corners; the engine dock owns the bottom centre. */
+.homestage{position:absolute;left:0;top:56px;width:1440px;height:844px;z-index:4;}
+.centre{position:absolute;left:0;top:62px;width:1440px;text-align:center;}
+.ringwrap{position:absolute;left:0;top:148px;width:1440px;display:flex;justify-content:center;}
 .ringwrap .ring{width:228px;height:228px;margin:0;}
 /* Round-1 F3: the approved hero state word under the ring
    (win-cs-home .state: huge, light, letterspaced, centred).
    .heroword carries the live state word — refreshConnectBar
    writes it from the same engineState word as the bar. */
-.herowrap{position:absolute;left:0;top:404px;width:1176px;text-align:center;}
+.herowrap{position:absolute;left:0;top:404px;width:1440px;text-align:center;}
 .heroword{font-size:56px;font-weight:200;letter-spacing:13px;text-indent:13px;
     line-height:1.15;color:var(--text);text-transform:uppercase;}
-.heroword.green{color:var(--green);}
 .herosub{margin-top:12px;}
-.homestage .bar,.bar.homebar{position:absolute;left:50%;transform:translateX(-50%);bottom:20px;
-    width:660px;margin-top:0;}
-.emergency{position:absolute;right:28px;top:2px;z-index:5;}
-.emergency .act{display:flex;align-items:center;gap:6px;padding:10px 4px;
-    font-size:11px;font-weight:600;letter-spacing:2.2px;color:var(--orange);
-    text-transform:uppercase;}
+/* Emergency connect: a small tracked link under the home
+   sub-line (it left the top bar in the F5 frame). */
+.emlink{margin-top:14px;display:inline-flex;align-items:center;gap:7px;
+    font-size:11px;font-weight:600;letter-spacing:2.4px;color:var(--orange);
+    text-transform:uppercase;cursor:pointer;}
+/* Corner stats (win-cs-home): SESSION bottom-left, EXIT
+   bottom-right — they replace the old bottom info bar. */
+.cornerstats{position:absolute;left:36px;right:36px;bottom:20px;z-index:7;
+    display:flex;justify-content:space-between;align-items:flex-end;
+    pointer-events:none;}
+.cornerstats .cs .l{font-size:10px;font-weight:600;letter-spacing:2.4px;
+    color:var(--faint);text-transform:uppercase;}
+.cornerstats .cs .v{margin-top:5px;font-size:13.5px;font-weight:600;
+    letter-spacing:1.2px;color:var(--text);text-transform:uppercase;}
+.cornerstats .cs.right{text-align:right;}
 .pin-marker{position:absolute;width:0;height:0;z-index:3;}
 .pin-marker .ring{position:absolute;left:-9px;top:-9px;width:18px;height:18px;margin:0;
     border:2px solid var(--orange);border-radius:50%;background:none;box-shadow:none;}
@@ -306,9 +340,14 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     border-radius:50%;background:var(--orange);border:2px solid #0A0B0D;}
 .exit-marker .core{position:absolute;left:-2.5px;top:-2.5px;width:5px;height:5px;
     border-radius:50%;background:#FFF4E6;}
-.exit-marker .label{position:absolute;left:0;top:24px;transform:translateX(-50%);
-    font-size:11px;font-weight:700;letter-spacing:.6px;color:var(--badge);
+/* BUILD 2044 (F5 fidelity): the exit label rides BESIDE its dot
+   ("● FRANKFURT · DE") above the home ring; the old Tehran home
+   pin and the arc are not in the approved composition. */
+.exit-marker .label{position:absolute;left:15px;top:-7px;transform:none;
+    font-size:11px;font-weight:700;letter-spacing:1.8px;color:var(--text);
+    text-transform:uppercase;
     text-shadow:0 0 6px rgba(0,0,0,.9),0 1px 4px rgba(0,0,0,.9);white-space:nowrap;}
+.pin-marker,.home-marker,.arc{display:none;}
 .arc{position:absolute;left:0;top:0;z-index:2;}
 .home-marker{position:absolute;left:1096px;top:118px;width:0;height:0;z-index:3;}
 .home-marker .ring{position:absolute;left:-9px;top:-9px;width:18px;height:18px;margin:0;
@@ -338,8 +377,14 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     border:1px solid var(--line);color:var(--dim);font-size:11px;font-weight:600;
     letter-spacing:1.2px;text-transform:uppercase;transition:opacity .15s ease;}
 .fchip.sel{color:var(--orange);border-color:rgba(255,122,41,.6);background:rgba(255,122,41,.1);}
-.srvcols{display:flex;margin-top:14px;background:var(--panel);
+/* BUILD 2044 (F5 fidelity): the Servers sample carries the
+   search/import row and the filter chips INSIDE the one glass
+   panel, above the list|inspector columns. */
+.srvcols{display:flex;flex-wrap:wrap;margin-top:14px;background:var(--panel);
     border:1px solid var(--line);border-radius:24px;overflow:hidden;}
+.srvhead{flex:0 0 100%;padding:16px 18px 14px;border-bottom:1px solid var(--line);}
+.srvhead .toolbar{margin-top:0;}
+.srvhead .fchips{margin-bottom:2px;}
 .srvlist{flex:1;min-width:0;padding:8px 18px 14px;}
 .growhead{display:flex;justify-content:space-between;align-items:center;
     padding:14px 2px 10px;}
@@ -388,7 +433,8 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .dnsblk .r b{font-weight:600;}
 
 /* ================= SETTINGS ================= */
-.content.setpage{overflow-y:auto;overflow-x:hidden;padding-bottom:40px;}
+.content.setpage{overflow-y:auto;overflow-x:hidden;padding-bottom:150px;
+    padding-left:105px;padding-right:105px;}
 .content.setpage::-webkit-scrollbar{width:10px;}
 .content.setpage::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;}
 .content.setpage::-webkit-scrollbar-track{background:transparent;}
@@ -401,7 +447,9 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
    Columns pack each card directly under the previous one;
    break-inside keeps a card whole. Same cards, same order
    (column fill is top-to-bottom, left column first). */
-.setgrid{columns:2;column-gap:18px;margin-top:18px;}
+/* BUILD 2044 (F5 fidelity): the approved Settings sample is a
+   centred THREE-column masonry across the wide band. */
+.setgrid{columns:3;column-gap:18px;margin-top:18px;}
 .setcard{background:var(--panel);border:1px solid var(--line);border-radius:24px;
     padding:12px 20px 6px;break-inside:avoid;margin-bottom:18px;}
 .setcard .hd{margin-bottom:4px;}
@@ -427,8 +475,16 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     border:1px solid rgba(255,122,41,.65);color:var(--orange);background:rgba(255,122,41,.1);
     font-size:11px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;}
 
+/* ================= ACCOUNT hero (F5 fidelity) ================= */
+.accthero{text-align:center;margin-top:2px;}
+.acctavatar{width:84px;height:84px;border-radius:50%;margin:14px auto 0;
+    background:linear-gradient(135deg,#FF7A29,#B34700);
+    display:flex;align-items:center;justify-content:center;
+    font-size:34px;font-weight:700;color:#fff;
+    box-shadow:0 0 44px rgba(255,122,41,.35);}
+
 /* ================= service bar / menus / dialogs ================= */
-.svcbar{position:fixed;left:280px;bottom:14px;z-index:50;background:var(--card);
+.svcbar{position:fixed;left:14px;bottom:14px;z-index:280;background:var(--card);
     border:1px solid var(--line-strong);border-radius:12px;padding:10px 16px;
     font-size:12.5px;display:none;gap:12px;align-items:center}
 .svcbar.show{display:flex}
