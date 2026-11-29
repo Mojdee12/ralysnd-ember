@@ -10,7 +10,7 @@ import (
 
 // The Lantern proxy, exercised end to end against a real
 // HTTP server — the wire shape the radiance daemon speaks
-// (plain HTTP over its pipe; a loopback listener stands in
+// (h2c-only over its pipe; a loopback listener stands in
 // for the pipe in the test).
 func TestLanternCallAllowlistAndAuth(t *testing.T) {
 	roots := newRootSet([]string{"/apps/ember"})
@@ -25,12 +25,17 @@ func TestLanternCallAllowlistAndAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go func() {
-		_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var protocols http.Protocols
+	protocols.SetUnencryptedHTTP2(true)
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{"path":%q,"method":%q}`, r.URL.Path, r.Method)
-		}))
-	}()
+		}),
+		Protocols: &protocols,
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
 
 	var authedPID int
 	lm.authenticate = func(pid int, exePath string) error {

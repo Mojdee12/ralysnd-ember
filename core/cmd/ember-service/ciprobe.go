@@ -267,6 +267,71 @@ func socksFetch(socksPort, httpPort int) error {
 	return nil
 }
 
+// socksFetchURL fetches http://host:port<path> THROUGH the
+// SOCKS5 server at 127.0.0.1:socksPort and returns the HTTP
+// status code. Used by the matrix legs whose proof target is
+// an external URL reachable only through the engine's tunnel.
+func socksFetchURL(socksPort int, host string, port int, path string) (int, error) {
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", socksPort), 5*time.Second)
+	if err != nil {
+		return 0, fmt.Errorf("dial socks: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {
+		return 0, err
+	}
+	buf := make([]byte, 512)
+	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
+		return 0, fmt.Errorf("socks greeting: %w", err)
+	}
+	if len(host) > 255 {
+		return 0, fmt.Errorf("host too long")
+	}
+	req := []byte{5, 1, 0, 3, byte(len(host))}
+	req = append(req, host...)
+	req = append(req, byte(port>>8), byte(port))
+	if _, err := conn.Write(req); err != nil {
+		return 0, err
+	}
+	if _, err := io.ReadFull(conn, buf[:4]); err != nil {
+		return 0, fmt.Errorf("socks connect reply: %w", err)
+	}
+	if buf[1] != 0 {
+		return 0, fmt.Errorf("socks connect refused (rep %d)", buf[1])
+	}
+	switch buf[3] {
+	case 1:
+		_, err = io.ReadFull(conn, buf[:6])
+	case 3:
+		if _, err = io.ReadFull(conn, buf[:1]); err == nil {
+			_, err = io.ReadFull(conn, make([]byte, int(buf[0])+2))
+		}
+	case 4:
+		_, err = io.ReadFull(conn, buf[:18])
+	}
+	if err != nil {
+		return 0, fmt.Errorf("socks connect addr: %w", err)
+	}
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, host); err != nil {
+		return 0, err
+	}
+	br := bufio.NewReader(conn)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		return 0, fmt.Errorf("read status via socks: %w", err)
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 2 || !strings.HasPrefix(fields[0], "HTTP/") {
+		return 0, fmt.Errorf("unexpected response via socks: %.200q", line)
+	}
+	code, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, fmt.Errorf("bad status line via socks: %.200q", line)
+	}
+	return code, nil
+}
+
 // ---------- shared pipe helpers for the probes ----------
 
 func probeCall(c *pipeClient, method string, params interface{}) (json.RawMessage, error) {
@@ -941,25 +1006,21 @@ func runMatrixProbe(args []string) int {
 		add(row)
 	}()
 
-	// --- usque (MASQUE): spawned EXACTLY as the shell spawns
-	// it (controllers.js WarpEngine.start): `-c <dir>/config.json
-	// socks …`. The shell only reaches `socks` AFTER a one-time
-	// `usque register` has minted that config.json, and
-	// registration is external (Cloudflare account/network), so
-	// the CI temp dir deliberately holds NO config — fabricating
-	// one would load (usque's LoadConfig accepts any decodable
-	// JSON) and die later at key parsing, masking the gate this
-	// leg proves. Unregistered, usque's designed answer is a
-	// CLEAN exit 0 whose output is "Config not loaded. Please
-	// register first." (vendor/usque/cmd/socks.go; the root
-	// pre-run's stderr twin is "You may only use the register
-	// command to generate one."). Fix round 2 (B2-residual):
-	// that exact shape — or still running — earns SPAWN-ONLY;
-	// ANY other exit is a FAIL. The round-1 leg stamped BLOCKED
-	// unconditionally, so a dead binary shipped green.
+	// --- usque (MASQUE): the shell's FULL shape (fix round 3;
+	// electron WarpEngine.start, controllers.js:540-553): first
+	// `usque -c <dir>/config.json register` in a fresh temp dir,
+	// polled up to 60 s for exit — registration talks to the
+	// external Cloudflare API, so a non-zero exit (or a timeout)
+	// is BLOCKED with the verbatim last line, not a FAIL. Only
+	// on a clean register does the leg start `socks` on the
+	// shell's port 10812 and fetch generate_204 THROUGH it: a
+	// 204 is a real MASQUE data-plane proof (PROVEN). If the
+	// SOCKS port accepted but the fetch then fails, that is
+	// BLOCKED — the runner's egress policy is a plausible
+	// environmental cause once the tunnel itself accepted.
 	func() {
 		exe := exePath("usque", "usque.exe")
-		row := matrixRow{Engine: "usque", Exe: "usque/usque.exe", Proof: "proc.start (-c config.json socks, the shell's shape, unregistered) + state/exit observation"}
+		row := matrixRow{Engine: "usque", Exe: "usque/usque.exe", Proof: "proc.start usque-register (-c config.json register) -> proc.start socks on 127.0.0.1:10812 -> fetch http://cp.cloudflare.com/generate_204 through the SOCKS"}
 		if !present(exe) {
 			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
 			add(row)
@@ -968,32 +1029,69 @@ func runMatrixProbe(args []string) int {
 		dir, _ := os.MkdirTemp("", "ember-ci-usque")
 		defer os.RemoveAll(dir)
 		cfgFile := filepath.Join(dir, "config.json")
-		params := map[string]interface{}{"name": "usque", "exe": exe,
-			"args": []string{"-c", cfgFile, "socks", "-b", "127.0.0.1", "-p", "18083"}, "workDir": dir}
-		if _, err := probeCall(c, "proc.start", params); err != nil {
-			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
+		regParams := map[string]interface{}{"name": "usque-register", "exe": exe,
+			"args": []string{"-c", cfgFile, "register"}, "workDir": dir}
+		if _, err := probeCall(c, "proc.start", regParams); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start usque-register: "+err.Error()
 			add(row)
 			return
 		}
+		defer stop("usque-register")
 		defer stop("usque")
-		ps := observeProc(c, "usque", 6*time.Second)
-		lastText := strings.ToLower(ps.LastErrorLine + " " + ps.LastError)
-		registerShaped := false
-		for _, frag := range []string{"config not loaded", "register first", "register command to generate one", "config file not found"} {
-			if strings.Contains(lastText, frag) {
-				registerShaped = true
-			}
-		}
+		rps := observeProc(c, "usque-register", 60*time.Second)
 		switch {
-		case ps.Running:
-			row.Verdict = "SPAWN-ONLY"
-			row.Detail = fmt.Sprintf("still running after the 6 s window with the shell's socks shape; lastLine=%q | BLOCKER: a session needs a registered Cloudflare WARP device identity (usque register, external network/account); no local MASQUE endpoint exists", ps.LastErrorLine)
-		case ps.Exited && ps.ExitCode == 0 && registerShaped:
-			row.Verdict = "SPAWN-ONLY"
-			row.Detail = fmt.Sprintf("clean exit 0 at the registration gate lastLine=%q — the binary loads, parses its CLI and reaches its config gate | BLOCKER: needs a registered Cloudflare WARP device identity (usque register, external network/account); no local MASQUE endpoint exists", ps.LastErrorLine)
-		default:
+		case rps.Running:
+			row.Verdict = "BLOCKED"
+			row.Detail = fmt.Sprintf("usque register did not exit within 60 s lastLine=%q — registration depends on the external Cloudflare API", rps.LastErrorLine)
+			add(row)
+			return
+		case !rps.Exited || rps.ExitCode != 0:
+			row.Verdict = "BLOCKED"
+			row.Detail = fmt.Sprintf("usque register exited=%v exit=%d lastLine=%q — registration depends on the external Cloudflare API", rps.Exited, rps.ExitCode, rps.LastErrorLine)
+			add(row)
+			return
+		}
+		socksParams := map[string]interface{}{"name": "usque", "exe": exe,
+			"args": []string{"-c", cfgFile, "socks", "-b", "127.0.0.1", "-p", "10812"}, "workDir": dir}
+		if _, err := probeCall(c, "proc.start", socksParams); err != nil {
+			row.Verdict, row.Detail = "FAIL", "proc.start usque socks: "+err.Error()
+			add(row)
+			return
+		}
+		accepting := false
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if ps := procStateOf(c, "usque"); !ps.Running && ps.Exited {
+				row.Verdict = "FAIL"
+				row.Detail = fmt.Sprintf("usque socks exited code=%d before 127.0.0.1:10812 accepted lastLine=%q (register had exited 0)", ps.ExitCode, ps.LastErrorLine)
+				add(row)
+				return
+			}
+			if conn, derr := net.DialTimeout("tcp", "127.0.0.1:10812", 2*time.Second); derr == nil {
+				conn.Close()
+				accepting = true
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if !accepting {
+			ps := procStateOf(c, "usque")
 			row.Verdict = "FAIL"
-			row.Detail = fmt.Sprintf("running=%v exited=%v exit=%d lastLine=%q — neither still running nor the clean register-first exit (code 0, \"Config not loaded. Please register first.\")", ps.Running, ps.Exited, ps.ExitCode, ps.LastErrorLine)
+			row.Detail = fmt.Sprintf("127.0.0.1:10812 never accepted within 15 s after a clean register (running=%v) lastLine=%q", ps.Running, ps.LastErrorLine)
+			add(row)
+			return
+		}
+		code, ferr := socksFetchURL(10812, "cp.cloudflare.com", 80, "/generate_204")
+		switch {
+		case ferr == nil && code == 204:
+			row.Verdict = "PROVEN"
+			row.Detail = "registered (usque register exited 0) + fetch through the MASQUE tunnel returned 204 (http://cp.cloudflare.com/generate_204 via SOCKS 127.0.0.1:10812)"
+		case ferr != nil:
+			row.Verdict = "BLOCKED"
+			row.Detail = fmt.Sprintf("registered and SOCKS 127.0.0.1:10812 accepted, but the fetch through the MASQUE tunnel failed: %v — the runner's egress policy is a plausible environmental cause", ferr)
+		default:
+			row.Verdict = "BLOCKED"
+			row.Detail = fmt.Sprintf("registered and SOCKS 127.0.0.1:10812 accepted, but the fetch through the MASQUE tunnel returned HTTP %d, want 204 — the runner's egress policy is a plausible environmental cause", code)
 		}
 		add(row)
 	}()
@@ -1050,8 +1148,30 @@ func runMatrixProbe(args []string) int {
 		// otherwise) let an aether dying at 5–10 s, or dying
 		// with an unlisted last line, ship green.
 		if ps.Running {
-			row.Verdict = "SPAWN-ONLY"
-			row.Detail = fmt.Sprintf("still running after 10 s with the shell's AETHER_* masque env; lastLine=%q | BLOCKER: the MASQUE identity is external (registration via the shell's --register ladder + Cloudflare endpoint); no local endpoint can prove a session", ps.LastErrorLine)
+			// Fix round 3: a still-running aether gets one
+			// real data-plane attempt — if its SOCKS port
+			// (AETHER_SOCKS, 127.0.0.1:20810) accepts, fetch
+			// generate_204 through it; a 204 upgrades the leg
+			// to PROVEN. Accepting-but-unfetchable stays
+			// SPAWN-ONLY with the fetch error named.
+			if conn, derr := net.DialTimeout("tcp", "127.0.0.1:20810", 2*time.Second); derr == nil {
+				conn.Close()
+				code, ferr := socksFetchURL(20810, "cp.cloudflare.com", 80, "/generate_204")
+				switch {
+				case ferr == nil && code == 204:
+					row.Verdict = "PROVEN"
+					row.Detail = fmt.Sprintf("fetch http://cp.cloudflare.com/generate_204 through SOCKS 127.0.0.1:20810 returned 204; prober lastLine=%q", ps.LastErrorLine)
+				case ferr != nil:
+					row.Verdict = "SPAWN-ONLY"
+					row.Detail = fmt.Sprintf("still running with the shell's AETHER_* masque env and SOCKS 127.0.0.1:20810 accepting, but the fetch through it failed: %v; prober lastLine=%q", ferr, ps.LastErrorLine)
+				default:
+					row.Verdict = "SPAWN-ONLY"
+					row.Detail = fmt.Sprintf("still running with the shell's AETHER_* masque env and SOCKS 127.0.0.1:20810 accepting, but the fetch through it returned HTTP %d, want 204; prober lastLine=%q", code, ps.LastErrorLine)
+				}
+			} else {
+				row.Verdict = "SPAWN-ONLY"
+				row.Detail = fmt.Sprintf("still running after 10 s with the shell's AETHER_* masque env; lastLine=%q | BLOCKER: the MASQUE identity is external (registration via the shell's --register ladder + Cloudflare endpoint); no local endpoint can prove a session", ps.LastErrorLine)
+			}
 		} else {
 			row.Verdict = "FAIL"
 			row.Detail = fmt.Sprintf("exited code=%d during the 10 s window with the shell's AETHER_* masque env lastLine=%q — a live aether stays up waiting for its (external) MASQUE session; an exit here is a dead engine, not a blocker", ps.ExitCode, ps.LastErrorLine)
@@ -1101,7 +1221,7 @@ func runMatrixProbe(args []string) int {
 	// status call when the daemon stays up.
 	func() {
 		exe := exePath("lantern", "lanternd.exe")
-		row := matrixRow{Engine: "lanternd", Exe: "lantern/lanternd.exe", Proof: "lantern.start (service driver) + lantern.state (+ /vpn/status call if up)"}
+		row := matrixRow{Engine: "lanternd", Exe: "lantern/lanternd.exe", Proof: "lantern.start (service driver) + poll lantern.call GET /vpn/status up to 25 s until the daemon API answers"}
 		if !present(exe) {
 			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
 			add(row)
@@ -1119,25 +1239,45 @@ func runMatrixProbe(args []string) int {
 			return
 		}
 		defer func() { _, _ = probeCall(c, "lantern.stop", nil) }()
-		ps := observeProc(c, "lanternd", 8*time.Second)
-		if ps.Running {
-			detail := "daemon stayed running under the service driver"
-			if raw, err := probeCall(c, "lantern.call", map[string]interface{}{"method": "GET", "path": "/vpn/status"}); err == nil {
-				detail += "; /vpn/status answered: " + string(raw)
-			} else {
-				detail += "; /vpn/status call: " + err.Error()
+		// Fix round 3: poll lantern.call GET /vpn/status for
+		// up to ~25 s until the daemon API ANSWERS (any HTTP
+		// status — the call returning a lanternCallResult at
+		// all is the proof the h2c transport works). Before
+		// the h2c client fix every call died with EOF and this
+		// leg still stamped SPAWN-ONLY; now an unanswered
+		// window is a FAIL carrying the last call error
+		// verbatim, and a daemon exit during the window is a
+		// FAIL (fix round 2, kept).
+		answered := false
+		answerStatus := 0
+		var lastCallErr error
+		deadline := time.Now().Add(25 * time.Second)
+		for time.Now().Before(deadline) {
+			if ps := procStateOf(c, "lanternd"); ps.Exited && !ps.Running {
+				row.Verdict = "FAIL"
+				row.Detail = fmt.Sprintf("daemon exited code=%d during the 25 s window lastLine=%q — the daemon must stay up under the service driver; only a SESSION needs Lantern's external network, and a dead daemon never reaches one", ps.ExitCode, ps.LastErrorLine)
+				add(row)
+				return
 			}
+			raw, err := probeCall(c, "lantern.call", map[string]interface{}{"method": "GET", "path": "/vpn/status"})
+			if err == nil {
+				var res lanternCallResult
+				if jerr := json.Unmarshal(raw, &res); jerr == nil {
+					answered, answerStatus = true, res.Status
+					break
+				}
+				lastCallErr = fmt.Errorf("unparsable lantern.call result %q", string(raw))
+			} else {
+				lastCallErr = err
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if answered {
 			row.Verdict = "SPAWN-ONLY"
-			row.Detail = detail + " | a VPN session needs Lantern's external network"
+			row.Detail = fmt.Sprintf("daemon API answers over h2c (HTTP %d via lantern.call); a VPN session needs Lantern's external network", answerStatus)
 		} else {
-			// Fix round 2 (B2-residual): a daemon that EXITS
-			// during the window is a FAIL — round 1 stamped
-			// BLOCKED, so a lanternd dying instantly (missing
-			// DLL, bad data path) was indistinguishable from
-			// "session needs the external network" and shipped
-			// green (the pre-fix Psiphon hole, one leg over).
 			row.Verdict = "FAIL"
-			row.Detail = fmt.Sprintf("daemon exited code=%d during the 8 s window lastLine=%q — the daemon must stay up under the service driver; only a SESSION needs Lantern's external network, and a dead daemon never reaches one", ps.ExitCode, ps.LastErrorLine)
+			row.Detail = fmt.Sprintf("daemon API never answered in the 25 s window; last lantern.call error: %v", lastCallErr)
 		}
 		add(row)
 	}()

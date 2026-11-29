@@ -28,8 +28,10 @@ import (
 //     refused, plainly.
 //
 // The daemon's API itself is radiance's upstream contract:
-// plain HTTP (a Go http.Server + ServeMux) over the named
-// pipe — net/http with a pipe dial is the whole client.
+// unencrypted HTTP/2 only (h2c — ipc/server.go's Protocols
+// sets nothing else) over the named pipe. The client below
+// must mirror radiance's own client (ipc/client.go) or the
+// daemon closes every call without answering (EOF).
 
 var lanternAllowlist = map[string]bool{
 	"GET /vpn/status":       true,
@@ -135,9 +137,13 @@ func (l *lanternManager) httpClient() (*http.Client, error) {
 		return nil, err
 	}
 	dial := l.dial
+	var protocols http.Protocols
+	protocols.SetUnencryptedHTTP2(true)
 	l.client = &http.Client{
 		Transport: &http.Transport{
 			DisableKeepAlives: true,
+			ForceAttemptHTTP2: true,
+			Protocols:         &protocols,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return dial(ctx)
 			},
