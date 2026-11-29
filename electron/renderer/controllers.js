@@ -578,9 +578,9 @@ class WarpEngine extends ProcEngine {
    * TMPDIR pinned to the identity dir). Registration is the
    * binary's own ladder: --register masque with the ECH rungs
    * udp -> doh -> tcp -> plain (each run gets the Dart host's
-   * per-run shape; 180 s total budget there — here each rung is
-   * polled to exit, first exit-0 wins, mirroring usque's register
-   * pattern above). The shell previously spawned aether.exe BARE
+   * per-run shape; one TOTAL deadline across all rungs here —
+   * 240 s, FIX ROUND 1 M1 — first exit-0 wins, mirroring usque's
+   * register pattern above). The shell previously spawned aether.exe BARE
    * with a wrong SOCKS port (10813) and no env: it could never
    * work. The cfwarp slot (SOCKS 20870, dir 'cfwarp') belongs to
    * the WARP page family and is NOT wired here — named divergence.
@@ -604,12 +604,33 @@ class WarpEngine extends ProcEngine {
       HOME: dir,
       TMPDIR: dir,
     };
-    if (!(await window.ember.store.get('aetherRegistered'))) {
+    // FIX ROUND 1 (M1b): the aetherRegistered store flag is only
+    // a hint — if the identity file it stands for is gone
+    // (profile cleanup, manual reset, partial uninstall), the
+    // flag must not brick the engine forever: verify
+    // userData/aether-ralysnd/aether.toml exists via main, and
+    // fall through to re-registration when it does not.
+    let registeredFlag = !!(await window.ember.store.get('aetherRegistered'));
+    if (registeredFlag && window.ember && typeof window.ember.aetherIdentityExists === 'function') {
+      const hasIdentity = await window.ember.aetherIdentityExists().catch(() => false);
+      if (!hasIdentity) {
+        await window.ember.store.set('aetherRegistered', false);
+        registeredFlag = false;
+      }
+    }
+    if (!registeredFlag) {
       engineState.set(this.engine, 'Registering');
       const rungs = [['ech-udp', 'udp://1.1.1.1'], ['ech-doh', 'https://1.1.1.1/dns-query'],
         ['ech-tcp', 'tcp://8.8.8.8'], ['plain', null]];
+      // FIX ROUND 1 (M1a): ONE total deadline across ALL rungs
+      // (240 s, the Dart host's 180 s total-budget shape plus
+      // headroom) — never 120 s per rung (~8 min of un-cancellable
+      // "Registering"). When the budget expires the in-flight
+      // rung is stopped and the connect fails honestly.
+      const deadline = Date.now() + 240000;
       let registered = false;
       for (const [, echDns] of rungs) {
+        if (Date.now() >= deadline) break;
         const regArgs = ['--register', 'masque',
           '--config', dir + sep + 'tunnel.toml',
           '--wg-config', dir + sep + 'tunnel.toml',
@@ -618,7 +639,7 @@ class WarpEngine extends ProcEngine {
           '--log-level', 'info'];
         await svc('proc.start', { name: 'aether-register', exe, args: regArgs, workDir: dir, env });
         let code = null;
-        for (let i = 0; i < 240; i++) {
+        while (Date.now() < deadline) {
           await sleep(500);
           const s = await svc('proc.state', { name: 'aether-register' }).catch(() => null);
           if (s && !s.running) { code = (s.exitCode === undefined ? null : s.exitCode); break; }
@@ -626,7 +647,12 @@ class WarpEngine extends ProcEngine {
         if (code === 0) { registered = true; break; }
         try { await svc('proc.stop', { name: 'aether-register' }); } catch {}
       }
-      if (!registered) { engineState.set(this.engine, 'Failed'); throw new Error('Aether identity registration did not complete on any ECH rung.'); }
+      if (!registered) {
+        engineState.set(this.engine, 'Failed');
+        throw new Error(Date.now() >= deadline
+          ? 'Aether identity registration did not complete within the 240 s budget.'
+          : 'Aether identity registration did not complete on any ECH rung.');
+      }
       await window.ember.store.set('aetherRegistered', true);
     }
     engineState.set(this.engine, 'Starting');
@@ -1049,6 +1075,12 @@ class MozillaController extends ProcEngine {
   async sessionLink() {
     // The dashboard binds a moment after the process reports
     // running — retry the not-running answer for up to ~12 s.
+    // FIX ROUND 1 (M2): the same cold-start window also covers
+    // the token race — handleLoginLink rejects a missing/stale
+    // local-api.token with HTTP 403 ("only the app on this
+    // device…") while main has not yet read/written the token;
+    // that 403 is transient in this window and must ride the
+    // retry loop too, not fail the sign-in instantly.
     let lastErr = null;
     for (let i = 0; i < 12; i++) {
       try {
@@ -1058,7 +1090,8 @@ class MozillaController extends ProcEngine {
         return MOZILLA_DASHBOARD_BASE + (p.startsWith('/') ? p : '/' + p);
       } catch (e) {
         lastErr = e;
-        if (!/not running|unreachable/i.test(String(e.message || e))) throw e;
+        const retryable = /not running|unreachable/i.test(String(e.message || e)) || e.status === 403;
+        if (!retryable) throw e;
         await sleep(1000);
       }
     }

@@ -1325,7 +1325,10 @@ async function refreshGuardianRow(val, row) {
 async function mozillaSignIn() {
   await CTRLS.mozilla.ensureCoreRunning();
   const url = await CTRLS.mozilla.sessionLink();
-  await window.ember.openExternal(url);
+  // FIX ROUND 1 (M3): shell:open returns a boolean — a refused
+  // open must surface honestly, never claim success.
+  const opened = await window.ember.openExternal(url);
+  if (!opened) throw new Error('The sign-in link could not be opened in your browser.');
   showSvcNote('Mozilla sign-in opened in your browser — the core panel link works once and expires in 15 minutes.');
 }
 async function mozillaPrepare() {
@@ -2760,9 +2763,26 @@ const blockedWatcher = {
 function showEmergencyAlternatives(engine, err) {
   // BUILD 2044 (F4): never stack a second alternatives dialog —
   // one failure, one dialog.
-  if (document.querySelector('.ember-dialog-wrap')) return;
+  // FIX ROUND 1 (H3): the alternatives dialog carries its OWN
+  // marker (#ember-alt-dialog). The old guard matched ANY
+  // .ember-dialog-wrap — a class shared by emberDialog
+  // (confirm/prompt) and the app-lock gate — so a connect failure
+  // landing while an unrelated dialog was open got ZERO notices:
+  // the sticky bar is suppressed when the walk is routed to
+  // (F4), and the walk declined silently. Invariant now: exactly
+  // one notice in every path — this dialog XOR the sticky bar,
+  // never zero, never two. An alternatives dialog already open
+  // IS this failure class's notice, so a repeat failure adds
+  // nothing; an UNRELATED dialog blocking the walk falls back
+  // to the sticky bar.
+  if (document.querySelector('#ember-alt-dialog')) return;
+  if (document.querySelector('.ember-dialog-wrap')) {
+    showSvcError(err instanceof Error ? err : new Error(String((err && err.message) || err || 'Connect failed.')));
+    return;
+  }
   const wrap = document.createElement('div');
   wrap.className = 'ember-dialog-wrap';
+  wrap.id = 'ember-alt-dialog';
   const panel = document.createElement('div');
   panel.className = 'ember-dialog';
   const msg = document.createElement('div');
@@ -2927,9 +2947,12 @@ async function toggleConnect(engine) {
     // BUILD 2044 (F4): when the walk opens, IT is the failure's
     // one visible notice — the sticky bar must not ALSO present
     // the same error underneath it (baseline probe: one Psiphon
-    // failure produced bar + dialog = 2 notices). Failures the
-    // walk does not cover (a disconnect that failed) keep the
-    // sticky bar as their notice.
+    // failure produced bar + dialog = 2 notices). FIX ROUND 1
+    // (H3): showEmergencyAlternatives itself guarantees exactly
+    // one notice — if an unrelated dialog blocks the walk it
+    // falls back to the sticky bar there. Failures the walk does
+    // not cover (a disconnect that failed) keep the sticky bar
+    // as their notice here.
     if (!isConnectedWord(engineState.get(engine)) && !(CTRLS[engine] && CTRLS[engine].running)) {
       showEmergencyAlternatives(engine, e);
     } else {

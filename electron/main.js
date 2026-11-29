@@ -810,7 +810,24 @@ ipcMain.handle('ember:prepareMozillaData', () => {
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'config.json');
     let cfg = {};
-    try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { cfg = {}; }
+    let raw = null;
+    try { raw = fs.readFileSync(file, 'utf8'); } catch { raw = null; /* absent: fresh {} below */ }
+    if (raw !== null) {
+      // FIX ROUND 1 (M4): a config that exists but does not parse
+      // (or parses to a non-object) is NEVER overwritten blind —
+      // it may hold recoverable settings this build's parser
+      // rejects. Back the original up and fail honestly.
+      let parsed = null, parseErr = null;
+      try { parsed = JSON.parse(raw); } catch (e) { parseErr = e; }
+      if (parseErr || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        const bad = file + '.bad-' + Date.now();
+        try { fs.copyFileSync(file, bad); } catch { /* backup best-effort; still refuse */ }
+        return { ok: false, error: 'Mozilla core config.json ' +
+          (parseErr ? 'is not valid JSON (' + String(parseErr.message || parseErr) + ')' : 'is not a JSON object') +
+          ' — the original was preserved as ' + path.basename(bad) + '; fix or remove config.json and retry.' };
+      }
+      cfg = parsed;
+    }
     if (!cfg.dashboard || typeof cfg.dashboard !== 'object') cfg.dashboard = {};
     if (!cfg.dashboard.listen) {
       cfg.dashboard.listen = '127.0.0.1:10820';
@@ -845,24 +862,51 @@ ipcMain.handle('ember:stagePsiphon', (_e, opts) => {
     for (const c of candidates) { try { entries = fs.readFileSync(c); break; } catch { /* next */ } }
     if (!entries || !entries.length) return { ok: false, error: 'The bundled Psiphon server list is missing from this build.' };
     const listPath = path.join(dir, 'server_entries.txt');
+    // FIX ROUND 1 (L1): freshness is a sha256 comparison, not a
+    // size comparison (a same-length but different/corrupt staged
+    // list was never refreshed), and the staged copy lands via
+    // tmp+rename like the config — never a torn direct write.
+    const sha256 = b => require('crypto').createHash('sha256').update(b).digest('hex');
     let needCopy = true;
-    try { needCopy = fs.statSync(listPath).size !== entries.length; } catch { /* absent */ }
-    if (needCopy) fs.writeFileSync(listPath, entries);
+    try { needCopy = sha256(fs.readFileSync(listPath)) !== sha256(entries); } catch { /* absent */ }
+    if (needCopy) {
+      const listTmp = listPath + '.tmp';
+      fs.writeFileSync(listTmp, entries); fs.renameSync(listTmp, listPath);
+    }
     const configPath = path.join(dir, 'psiphon.config');
     const tmp = configPath + '.tmp';
     fs.writeFileSync(tmp, text); fs.renameSync(tmp, configPath);
     return { ok: true, dataDir: dir, configPath, serverListPath: listPath };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 });
-ipcMain.handle('shell:open', (_e, url) => {
-  if (/^https:\/\//.test(url)) return shell.openExternal(url);
-  /* BUILD 2044 (F2): the Mozilla sign-in link is the ONE http URL
-   * the shell may open — the core dashboard's own loopback base,
-   * exact origin, /app/login/<code> path shape only (dashboard.go
-   * handleLoginLink). Everything else http is refused. */
-  if (typeof url === 'string' && /^http:\/\/127\.0\.0\.1:10820\/app\/login\/[A-Za-z0-9_-]+$/.test(url)) {
-    return shell.openExternal(url);
-  }
+/* FIX ROUND 1 (M3): resolves a BOOLEAN — true = the URL was
+ * handed to the OS browser, false = refused/failed — so callers
+ * (mozillaSignIn) can surface an honest error instead of
+ * claiming success on a silent no-op. */
+ipcMain.handle('shell:open', async (_e, url) => {
+  try {
+    if (typeof url === 'string' && /^https:\/\//.test(url)) { await shell.openExternal(url); return true; }
+    /* BUILD 2044 (F2): the Mozilla sign-in link is the ONE http URL
+     * the shell may open — the core dashboard's own loopback base,
+     * exact origin, /app/login/<code> path shape only (dashboard.go
+     * handleLoginLink). Everything else http is refused. */
+    if (typeof url === 'string' && /^http:\/\/127\.0\.0\.1:10820\/app\/login\/[A-Za-z0-9_-]+$/.test(url)) {
+      await shell.openExternal(url);
+      return true;
+    }
+  } catch { /* fall through to refusal */ }
+  return false;
+});
+/* FIX ROUND 1 (M1b): Aether identity existence — the renderer's
+ * aetherRegistered store flag is trusted only when the identity
+ * file it stands for (userData/aether-ralysnd/aether.toml, the
+ * AETHER_CONFIG path) actually exists; otherwise the renderer
+ * clears the flag and re-registers. Fixed path, no renderer
+ * input. */
+ipcMain.handle('ember:aetherIdentityExists', () => {
+  try {
+    return fs.existsSync(path.join(app.getPath('userData'), 'aether-ralysnd', 'aether.toml'));
+  } catch { return false; }
 });
 ipcMain.handle('app:meta', () => ({ version: app.getVersion(), shoot: SHOOT, platform: process.platform,
   appRoot: appRoot(), userData: app.getPath('userData'),

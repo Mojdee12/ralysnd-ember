@@ -20,6 +20,18 @@
  *     identity is recorded), then a start carrying the full
  *     AETHER_* env with SOCKS 20810 and the TUN skip for
  *     aether.exe.
+ *  6. FIX ROUND 1 (M2): MozillaController.sessionLink rides a
+ *     403 from /api/session/link (stale local token, cold start)
+ *     and completes when the retry succeeds; a non-retryable
+ *     error still throws on the first attempt.
+ *  7. FIX ROUND 1 (M1b): a recorded aetherRegistered flag whose
+ *     identity file is GONE re-registers (flag cleared first);
+ *     flag + identity present skips the ladder.
+ *  8. FIX ROUND 1 (H3): showEmergencyAlternatives (extracted from
+ *     the real app.js) — an unrelated dialog open -> exactly one
+ *     notice, the sticky bar (showSvcError), no dialog appended;
+ *     no dialog open -> the alternatives dialog (own marker) and
+ *     no bar; alternatives already open -> nothing new.
  *
  * Run: node electron/tools/probe2044-stub-test.cjs
  * Exit code is the gate: 0 = all green. */
@@ -154,6 +166,92 @@ const ok = (cond, name) => {
     'aether: TUN raised on 20810 with aether.exe skipped');
   ok(EC.engineState.get('emberwarp') === 'Connected', 'aether: Connected earned through the proofs');
   await ew.stop();
+
+  // ---- 6. FIX ROUND 1 (M2): sessionLink rides a 403, then succeeds ----
+  let linkCalls = 0;
+  global.window.ember.httpLocal = async () => {
+    linkCalls++;
+    if (linkCalls === 1) {
+      return { status: 403, json: { error: 'only the app on this device can make a sign-in link' }, text: '' };
+    }
+    return { status: 200, json: { path: '/app/login/abc123' }, text: '' };
+  };
+  const link = await moz.sessionLink();
+  ok(link === 'http://127.0.0.1:10820/app/login/abc123' && linkCalls === 2,
+    'mozilla sessionLink: 403 (stale token) retried within the window, sign-in completes');
+  linkCalls = 0;
+  global.window.ember.httpLocal = async () => {
+    linkCalls++;
+    return { status: 500, json: { error: 'boom' }, text: '' };
+  };
+  let linkErr = null;
+  try { await moz.sessionLink(); } catch (e) { linkErr = e; }
+  ok(!!linkErr && linkCalls === 1,
+    'mozilla sessionLink: a non-retryable dashboard error still throws on the first attempt');
+
+  // ---- 7. FIX ROUND 1 (M1b): stale aetherRegistered flag re-registers ----
+  await ew.stop();
+  const storeSets = [];
+  global.window.ember.store = {
+    get: async k => (k === 'aetherRegistered' ? true : null),
+    set: async (k, v) => { storeSets.push([k, v]); },
+  };
+  global.window.ember.aetherIdentityExists = async () => false; // identity file gone
+  procStateFn = params => (params && params.name === 'aether-register'
+    ? { running: false, exitCode: 0 } : { running: true });
+  calls.length = 0;
+  ew.running = false; ew.tunRaised = false;
+  await ew.start([], null, {});
+  ok(calls.some(c => c.method === 'proc.start' && c.params.name === 'aether-register') &&
+     storeSets.some(([k, v]) => k === 'aetherRegistered' && v === false),
+    'aether: flag set but identity file missing -> flag cleared, registration re-runs');
+  await ew.stop();
+  global.window.ember.aetherIdentityExists = async () => true; // identity present
+  calls.length = 0;
+  ew.running = false; ew.tunRaised = false;
+  await ew.start([], null, {});
+  ok(!calls.some(c => c.method === 'proc.start' && c.params.name === 'aether-register'),
+    'aether: flag set and identity file present -> ladder skipped');
+  await ew.stop();
+
+  // ---- 8. FIX ROUND 1 (H3): exactly one notice in every path ----
+  const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
+  const h3Start = appSrc.indexOf('function showEmergencyAlternatives');
+  let h3Depth = 0, h3End = -1;
+  for (let i = appSrc.indexOf('{', h3Start); i < appSrc.length; i++) {
+    if (appSrc[i] === '{') h3Depth++;
+    else if (appSrc[i] === '}') { h3Depth--; if (h3Depth === 0) { h3End = i + 1; break; } }
+  }
+  ok(h3Start >= 0 && h3End > h3Start, 'h3: showEmergencyAlternatives extracted from the real app.js');
+  const h3 = { appended: [], svcErrors: [] };
+  const fakeEl = () => ({ className: '', id: '', textContent: '', children: [], onclick: null,
+    appendChild(c) { this.children.push(c); }, addEventListener() {}, remove() {} });
+  let unrelatedOpen = false, altOpen = false;
+  const fakeDocument = {
+    querySelector: sel => {
+      if (sel === '#ember-alt-dialog') return altOpen ? fakeEl() : null;
+      if (sel === '.ember-dialog-wrap') return (unrelatedOpen || altOpen) ? fakeEl() : null;
+      return null;
+    },
+    createElement: () => fakeEl(),
+    body: { appendChild(el) { h3.appended.push(el); } },
+  };
+  const showAlt = new Function('document', 'ENGINE_LABEL', 'store', 'showSvcError',
+    appSrc.slice(h3Start, h3End) + '; return showEmergencyAlternatives;')(
+    fakeDocument, { psiphon: 'Psiphon' }, { profiles: [] },
+    e => h3.svcErrors.push(String((e && e.message) || e)));
+  unrelatedOpen = true; altOpen = false;
+  showAlt('psiphon', new Error('connect boom'));
+  ok(h3.svcErrors.length === 1 && h3.appended.length === 0,
+    'h3: unrelated dialog open -> exactly one notice, the sticky bar (no dialog, no silence)');
+  unrelatedOpen = false; altOpen = false;
+  showAlt('psiphon', new Error('connect boom'));
+  ok(h3.appended.length === 1 && h3.appended[0].id === 'ember-alt-dialog' && h3.svcErrors.length === 1,
+    'h3: no dialog open -> the alternatives dialog (own #ember-alt-dialog marker), no bar');
+  altOpen = true;
+  showAlt('psiphon', new Error('connect boom again'));
+  ok(h3.appended.length === 1 && h3.svcErrors.length === 1,
+    'h3: alternatives dialog already open -> nothing stacked, nothing duplicated');
 
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');

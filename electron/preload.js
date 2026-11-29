@@ -51,4 +51,8 @@ contextBridge.exposeInMainWorld('ember', {
    * and Psiphon config/server-list staging (ember:stagePsiphon). */
   prepareMozillaData: () => ipcRenderer.invoke('ember:prepareMozillaData'),
   stagePsiphon: (configText) => ipcRenderer.invoke('ember:stagePsiphon', { configText }),
+  /* FIX ROUND 1 (M1b): Aether identity-file existence check
+   * (ember:aetherIdentityExists) — gates trust in the
+   * aetherRegistered store flag. */
+  aetherIdentityExists: () => ipcRenderer.invoke('ember:aetherIdentityExists'),
 });
