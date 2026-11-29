@@ -287,6 +287,29 @@ try {
             $svcLog = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
             if (-not (Test-Path $svcLog)) { throw 'SMOKE: service.log was not created under ProgramData (the 2043 diagnosability pillar)' }
             Write-Host 'SMOKE: upgrade-over-2043 install + probe + delayprobe + service.log OK'
+            # Non-owner control (fix round 1, H2) — DISCRIMINATING:
+            # the pipe gate reads service.json per connection
+            # (serve_windows.go admits via admitPipeClient(loadOwnerSID(), ...)
+            # at accept), so rewriting the recorded owner needs no
+            # restart. With a foreign ownerSid recorded, the
+            # delayprobe MUST be refused; with the real one
+            # restored it MUST pass again. A gate regression that
+            # admits everyone fails the first leg; a gate that
+            # refuses everyone fails the second. (The positive
+            # control alone proved nothing: a disabled gate also
+            # accepts an owner hello.)
+            $svcJson2044 = Join-Path $pdDir 'service.json'
+            $svcCfg = Get-Content $svcJson2044 -Raw | ConvertFrom-Json
+            $svcCfg.ownerSid = 'S-1-5-21-1111111111-2222222222-3333333333-4444'
+            $svcCfg | ConvertTo-Json | Set-Content $svcJson2044 -Encoding utf8
+            & "$out\core\ember-service.exe" delayprobe
+            if ($LASTEXITCODE -eq 0) { throw 'SMOKE: non-owner control FAILED — gate admitted a hello with a foreign recorded owner' }
+            Write-Host 'SMOKE: non-owner control OK (delayprobe refused with a foreign recorded owner)'
+            $svcCfg.ownerSid = $ownerSid
+            $svcCfg | ConvertTo-Json | Set-Content $svcJson2044 -Encoding utf8
+            & "$out\core\ember-service.exe" delayprobe
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: non-owner control restore FAILED - delayprobe refused after the real owner SID was restored' }
+            Write-Host 'SMOKE: owner control OK (delayprobe accepted again with the real owner SID)'
         } finally {
             & "$out\core\ember-service.exe" uninstall | Out-Null
             # Belt-and-braces: if the uninstall above did not
@@ -332,9 +355,9 @@ try {
 #       carries the bridge's exit code + last error line): the
 #       leg then runs bridgeprobe (direct spawn + TUN-service
 #       hello/open attempt with its real error surfaced) and
-#       dumps service.log — Wintun's runner behaviour is the
-#       named blocker, never a faked "up". Any other non-zero
-#       exit throws.
+#       dumps service.log as evidence — and THROWS (fix round 1,
+#       B1a): ANY non-zero tunprobe exit fails the build. Exit 3
+#       never ships as a green "blocked" outcome again.
 #   (b) Engine matrix: matrixprobe starts every engine exe in
 #       the package under the service with a minimal local
 #       config where one exists (xray + sing-box get a real
@@ -351,9 +374,26 @@ try {
     } else {
         $svcExe2044 = "$out\core\ember-service.exe"
         $tunSvcExe2044 = "$out\core\firefox-vpn-tun.exe"
+        # L6 (fix round 1): the CI probe verbs live ONLY in a
+        # CI-tagged binary built OUTSIDE the package tree
+        # (dist-smoke\ — never copied into $out or the artifact).
+        # The packaged ember-service.exe carries stubs that exit
+        # 2 for these verbs; the smoke asserts exactly that below.
+        # probe/selftest/delayprobe/install/uninstall and the
+        # console service under test stay on the PACKAGED exe.
+        $ciSvc2044 = "$root\dist-smoke\ember-service-ci.exe"
+        New-Item -ItemType Directory -Force "$root\dist-smoke" | Out-Null
+        Push-Location "$root\core"
+        try {
+            go build -trimpath -tags "ur_sdk ci" -ldflags $ldflags -o $ciSvc2044 ./cmd/ember-service
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: the CI service binary (tags ur_sdk ci) did not build' }
+        } finally { Pop-Location }
         $socksProc2044 = $null; $consoleSvc2044 = $null; $tunPlaced2044 = $false
         try {
-            $socksProc2044 = Start-Process $svcExe2044 -ArgumentList 'socks5serve', '19090', '19091' -PassThru -WindowStyle Hidden
+            & $svcExe2044 matrixprobe $out "$root\dist-smoke\must-not-be-written.md"
+            if ($LASTEXITCODE -ne 2) { throw 'SMOKE: packaged service must not carry the CI verbs' }
+            Write-Host 'SMOKE: packaged service carries no CI verbs (matrixprobe exited 2, as the stub requires)'
+            $socksProc2044 = Start-Process $ciSvc2044 -ArgumentList 'socks5serve', '19090', '19091' -PassThru -WindowStyle Hidden
             Start-Sleep -Seconds 1
             & $tunSvcExe2044 install
             if ($LASTEXITCODE -ne 0) { throw "SMOKE: firefox-vpn-tun install FAILED (exit $LASTEXITCODE)" }
@@ -363,22 +403,29 @@ try {
             Start-Sleep -Seconds 2
             & $svcExe2044 probe
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: 2044 legs: service probe FAILED' }
-            & $svcExe2044 tunprobe "$out\core\ember-tun-bridge.exe" 19090 19091
+            & $ciSvc2044 tunprobe "$out\core\ember-tun-bridge.exe" 19090 19091
             $tunRc2044 = $LASTEXITCODE
             if ($tunRc2044 -eq 3) {
+                # B1a (fix round 1): exit 3 FAILS THE BUILD. The
+                # diagnostics (bridgeprobe + service.log tail) run
+                # FIRST so the failure is evidenced in the log;
+                # then the leg throws. The pre-fix shape printed
+                # BLOCKED-WITH-EVIDENCE and fell through to
+                # packaging — a green build on a runner whose TUN
+                # could not even start (the owner's 2043 complaint).
                 Write-Host 'SMOKE: TUN leg BLOCKED on this runner — bridgeprobe for the strongest alternative evidence:'
-                & $svcExe2044 bridgeprobe "$out\core\ember-tun-bridge.exe" 19090
+                & $ciSvc2044 bridgeprobe "$out\core\ember-tun-bridge.exe" 19090
                 if ($LASTEXITCODE -ne 0) { throw 'SMOKE: bridgeprobe produced no evidence — the TUN leg would be blind' }
                 $svcLog2044 = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
                 if (Test-Path $svcLog2044) { Get-Content $svcLog2044 -Tail 100 | Write-Host }
-                Write-Host 'SMOKE: TUN leg outcome = BLOCKED-WITH-EVIDENCE (Wintun/TUN-service on this runner is the named blocker; no up was faked)'
+                throw 'SMOKE: TUN leg FAILED (tunprobe exit 3 — blocked WITH evidence above: bridgeprobe lines + service.log tail; no up was faked and none will ship)'
             } elseif ($tunRc2044 -ne 0) {
                 throw "SMOKE: TUN leg FAILED (tunprobe exit $tunRc2044)"
             } else {
                 Write-Host 'SMOKE: TUN leg OK (up + counters readable + stop -> idle proven)'
             }
             $matrixFile2044 = "$root\dist\engine-matrix-2044.md"
-            & $svcExe2044 matrixprobe $out $matrixFile2044 "$root\electron\assets\psiphon-server-entries.txt"
+            & $ciSvc2044 matrixprobe $out $matrixFile2044 "$root\electron\assets\psiphon-server-entries.txt"
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: engine matrix FAILED (the xray/sing-box local proofs are blocking)' }
             if (-not (Test-Path $matrixFile2044)) { throw 'SMOKE: engine matrix file was not written' }
             Get-Content $matrixFile2044 | Write-Host
@@ -390,8 +437,13 @@ try {
         }
     }
 } catch {
-    if ($_.Exception.Message -like 'SMOKE:*') { throw }
-    Write-Warning "SMOKE: 2044 legs could not run: $_"
+    # M5 (fix round 1): rethrow UNCONDITIONALLY. The pre-fix
+    # catch degraded any non-SMOKE exception (a failed
+    # Start-Process, a file IO error in the harness) to a
+    # Write-Warning and shipped anyway — warn-only with extra
+    # steps. A blocking leg's harness failures are build
+    # failures too.
+    throw
 }
 
 # --- Zip + installer from a clean copy ---

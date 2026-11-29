@@ -8,12 +8,20 @@ import (
 	"sync"
 )
 
-// serviceLogMaxBytes caps the service log file; when the file
-// at startup is already past the cap it is renamed to
-// service.log.old (one generation kept) and a fresh file
-// starts. The service's log volume is small (refusals,
-// panics, lifecycle notes), so start-time rotation suffices.
+// serviceLogMaxBytes caps the service log file at startup;
+// when the file at startup is already past the cap it is
+// renamed to service.log.old (one generation kept) and a
+// fresh file starts.
 const serviceLogMaxBytes = 1 << 20
+
+// serviceLogRotateBytes is the MID-LIFE cap (H1, fix round 1):
+// the rotating writer rolls service.log to service.log.old
+// whenever the active file passes this size, within the same
+// service lifetime. 2044 made the log chatty (every engine's
+// stderr is mirrored into it) and the service runs for weeks
+// between restarts, so the startup-only check left growth
+// unbounded until the disk filled.
+const serviceLogRotateBytes = 4 << 20
 
 var serviceLogOnce sync.Once
 
@@ -35,13 +43,78 @@ func initServiceLog() {
 		if st, err := os.Stat(p); err == nil && st.Size() >= serviceLogMaxBytes {
 			_ = os.Rename(p, p+".old")
 		}
-		f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		w, err := newRotatingLogWriter(p, serviceLogRotateBytes)
 		if err != nil {
 			return
 		}
-		log.SetOutput(logTee{os.Stderr, f})
+		log.SetOutput(logTee{os.Stderr, w})
 		log.Printf("ember-service: logging to %s", p)
 	})
+}
+
+// rotatingLogWriter appends to a log file and rotates it
+// mid-life: when the active file passes maxBytes, it is closed,
+// renamed to <path>.old (replacing any previous generation),
+// and a fresh file is opened. The size check runs on Write
+// under a mutex, amortised by tracking the bytes written
+// (seeded from the file's size at open) instead of stat-ing
+// per record. A rotation failure never blocks logging: the
+// write falls through to the current file.
+type rotatingLogWriter struct {
+	mu      sync.Mutex
+	path    string
+	max     int64
+	f       *os.File
+	written int64
+}
+
+func newRotatingLogWriter(path string, maxBytes int64) (*rotatingLogWriter, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	w := &rotatingLogWriter{path: path, max: maxBytes, f: f}
+	if st, err := f.Stat(); err == nil {
+		w.written = st.Size()
+	}
+	return w, nil
+}
+
+func (w *rotatingLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		return len(p), nil
+	}
+	if w.written > 0 && w.written+int64(len(p)) > w.max {
+		w.rotateLocked()
+	}
+	n, err := w.f.Write(p)
+	w.written += int64(n)
+	return n, err
+}
+
+// rotateLocked rolls the active file to <path>.old (one
+// generation, replacing) and opens a fresh file. Best-effort:
+// on any failure the current file stays open and logging
+// continues unrotated rather than being lost.
+func (w *rotatingLogWriter) rotateLocked() {
+	old := w.path + ".old"
+	_ = w.f.Close()
+	_ = os.Remove(old) // rename cannot replace an existing file on Windows
+	if err := os.Rename(w.path, old); err != nil {
+		// Reopen the original file and keep writing to it.
+		if f, err := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			w.f = f
+		}
+		return
+	}
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	w.f = f
+	w.written = 0
 }
 
 // logTee writes every record to BOTH writers, independently.

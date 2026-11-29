@@ -157,7 +157,8 @@ func TestLifecycleLoggingPins2044(t *testing.T) {
 		"tun.start request",
 		"tun.state %s %s -> %s",
 		"bridgeFailureMessage",
-		"lastStderr",
+		"lastStderrLine",
+		"lastErrorLine",
 	} {
 		if !strings.Contains(string(tun), want) {
 			t.Fatalf("tun.go lost the 2044 diagnosability piece %q", want)

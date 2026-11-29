@@ -211,15 +211,26 @@ func TestPinBuildSmoke2043(t *testing.T) {
 		t.Fatal("build-windows.ps1 must stamp build 2044")
 	}
 	// Adversarial fix-round pins: the gate must not be able to
-	// skip itself silently on CI (H2), the delayprobe must
-	// carry its control (M5), and the smoke must assert the
-	// service log exists (H1). 2044: the control is POSITIVE —
-	// the fixture is now 2043, whose PID-based gate must ACCEPT
-	// the owner's delayed first write (the 2043-era negative
-	// control ran against 2042's broken impersonation gate and
-	// is proven history in 2043's CI run 46186835444).
-	if !strings.Contains(src, "positive control") {
-		t.Fatal("build-windows.ps1 smoke must run the delayprobe positive control against the 2043 service")
+	// skip itself silently on CI, the delayprobe must carry
+	// its control, and the smoke must assert the service log
+	// exists. Fix round 1 (H2): the positive control alone did
+	// not discriminate — a disabled gate also accepts. The
+	// smoke must ALSO run a NON-OWNER control against the
+	// freshly installed service (rewrite service.json's
+	// ownerSid to a foreign SID; the delayprobe must then be
+	// REFUSED, then pass again once the real owner SID is
+	// restored). These pins are on CODE tokens — the throw
+	// string, the bogus SID literal and the ownerSid restore
+	// assignment — not on prose: deleting the control's code
+	// while keeping its comments must fail this test.
+	if !strings.Contains(src, "SMOKE: non-owner control FAILED") {
+		t.Fatal("build-windows.ps1 smoke must run the non-owner gate control (its throw string is missing)")
+	}
+	if !strings.Contains(src, "S-1-5-21-1111111111-2222222222-3333333333-4444") {
+		t.Fatal("build-windows.ps1 non-owner control must rewrite ownerSid to the bogus foreign SID literal")
+	}
+	if !strings.Contains(src, ".ownerSid = $ownerSid") {
+		t.Fatal("build-windows.ps1 non-owner control must restore the real ownerSid after the refusal")
 	}
 	if !strings.Contains(src, "$env:CI") {
 		t.Fatal("build-windows.ps1 smoke must fail a non-elevated CI run instead of skipping the gate")

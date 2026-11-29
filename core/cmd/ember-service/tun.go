@@ -56,12 +56,15 @@ type tunManager struct {
 	baseDown  uint64
 	haveBase  bool
 	now       func() time.Time
-	// lastStderr is the bridge's most recent stderr line (its
-	// stage log); lastErrLine its most recent failure line
-	// (an ERROR stdout line or a stderr line). Both feed the
-	// diagnosable failure message when the bridge dies.
-	lastStderr string
-	lastErrLine string
+	// lastErrorLine is the bridge's most recent stdout ERROR
+	// line (its failure line); lastStderrLine its most recent
+	// stderr line (stage chatter). They are tracked SEPARATELY
+	// (L3, fix round 1): the failure message must prefer the
+	// ERROR line — pre-fix, every stderr line overwrote the
+	// recorded error, so a benign stage line ("hello ok…")
+	// could be quoted as the cause of death.
+	lastErrorLine  string
+	lastStderrLine string
 }
 
 func newTunManager(mgr *manager, events *broadcaster) *tunManager {
@@ -115,8 +118,8 @@ func (t *tunManager) start(p tunStartParams) (tunState, error) {
 	t.procName = procName
 	t.haveBase = false
 	t.ifIndex = 0
-	t.lastStderr = ""
-	t.lastErrLine = ""
+	t.lastErrorLine = ""
+	t.lastStderrLine = ""
 	st := t.cur
 	t.mu.Unlock()
 	log.Printf("ember-service: tun.state %s -> starting (bridge proc %s spawned)", p.Name, procName)
@@ -153,8 +156,8 @@ func (t *tunManager) stop() (tunState, error) {
 // the bridge's own last output line, then the wait error).
 // This is the string the shell's waitTunUp surfaces, so it
 // must name the cause, not just the fact (2044).
-func bridgeFailureMessage(ps procState, lastErrLine string) string {
-	detail := lastErrLine
+func bridgeFailureMessage(ps procState, lastErrorLine string) string {
+	detail := lastErrorLine
 	if detail == "" {
 		detail = ps.LastErrorLine
 	}
@@ -176,8 +179,10 @@ func (t *tunManager) state() tunState {
 		if ps := t.mgr.state(t.procName); !ps.Running && ps.Exited {
 			old := t.cur.State
 			t.cur.ExitCode = ps.ExitCode
-			if t.lastErrLine != "" {
-				t.cur.LastError = t.lastErrLine
+			if t.lastErrorLine != "" {
+				t.cur.LastError = t.lastErrorLine
+			} else if t.lastStderrLine != "" {
+				t.cur.LastError = t.lastStderrLine
 			} else if ps.LastErrorLine != "" {
 				t.cur.LastError = ps.LastErrorLine
 			} else {
@@ -189,13 +194,20 @@ func (t *tunManager) state() tunState {
 				// code it died with.
 				detail := t.cur.Message
 				if detail == "" {
-					detail = t.lastErrLine
+					detail = t.lastErrorLine
+				}
+				if detail == "" {
+					detail = t.lastStderrLine
 				}
 				t.cur.Message = bridgeFailureMessage(ps, detail)
 				log.Printf("ember-service: tun.state %s failed (bridge exit recorded): %s", t.cur.Name, t.cur.Message)
 			} else {
 				t.cur.State = "down"
-				t.cur.Message = bridgeFailureMessage(ps, t.lastErrLine)
+				prefer := t.lastErrorLine
+				if prefer == "" {
+					prefer = t.lastStderrLine
+				}
+				t.cur.Message = bridgeFailureMessage(ps, prefer)
 				log.Printf("ember-service: tun.state %s %s -> down: %s", t.cur.Name, old, t.cur.Message)
 			}
 		}
@@ -216,8 +228,10 @@ func (t *tunManager) state() tunState {
 // onLine parses the bridge helper's stdout protocol for the
 // session this manager started. Stderr lines carry no state,
 // but they are the bridge's stage log: the last one is kept
-// for the failure message (the manager's pump logs every one
-// of them to service.log regardless — 2044).
+// (lastStderrLine) as a fallback for the failure message,
+// while stdout ERROR lines are kept separately
+// (lastErrorLine) and preferred (L3). The manager's pump logs
+// every line to service.log regardless — 2044.
 func (t *tunManager) onLine(name, stream, line string) {
 	t.mu.Lock()
 	if name != t.procName {
@@ -225,8 +239,9 @@ func (t *tunManager) onLine(name, stream, line string) {
 		return
 	}
 	if stream == "stderr" {
-		t.lastStderr = line
-		t.lastErrLine = line
+		// Stage chatter only (L3): a stderr line must NOT
+		// overwrite the recorded ERROR line.
+		t.lastStderrLine = line
 		t.mu.Unlock()
 		return
 	}
@@ -261,14 +276,14 @@ func (t *tunManager) onLine(name, stream, line string) {
 		t.cur.State = "down"
 		t.cur.Message = strings.TrimSpace(strings.TrimPrefix(line, "DOWN"))
 		if t.cur.Message != "" {
-			t.lastErrLine = t.cur.Message
+			t.lastErrorLine = line
 			t.cur.LastError = t.cur.Message
 		}
 		changed = true
 	case strings.HasPrefix(line, "ERROR"):
 		t.cur.State = "failed"
 		t.cur.Message = strings.TrimSpace(strings.TrimPrefix(line, "ERROR"))
-		t.lastErrLine = line
+		t.lastErrorLine = line
 		t.cur.LastError = t.cur.Message
 		changed = true
 	}

@@ -1,3 +1,5 @@
+//go:build ci
+
 package main
 
 import (
@@ -357,17 +359,48 @@ func runTunProbe(args []string) int {
 		countersReadable := st.Counters
 		fetchNote := "no http target given"
 		if httpPort > 0 {
-			before := st
-			ferr := socksFetch(socksPort, httpPort)
-			after, _ := pollTunState(c, 2*time.Second)
-			if ferr == nil {
-				fetchNote = fmt.Sprintf("fetch through TUN+SOCKS OK (counters before up=%d down=%d, after up=%d down=%d)",
-					before.Up, before.Down, after.Up, after.Down)
-			} else {
-				fetchNote = "fetch through TUN+SOCKS failed: " + ferr.Error()
+			// B1b (fix round 1): a failed fetch FAILS the leg.
+			// The pre-fix shape only recorded the failure in a
+			// note and still returned 0, so "up" shipped with
+			// no proven data plane at all.
+			if ferr := socksFetch(socksPort, httpPort); ferr != nil {
+				fmt.Println("TUNPROBE FAIL: fetch through TUN+SOCKS failed:", ferr)
+				_, _ = probeCall(c, "tun.stop", nil)
+				return 1
 			}
+			fetchNote = "fetch through TUN+SOCKS OK"
 		}
 		fmt.Println("TUNPROBE counters-readable:", countersReadable, "|", fetchNote)
+		// B1b counter-movement assertion: the adapter counters
+		// must MOVE because of traffic this leg generates, not
+		// merely be readable. With the TUN routes up, SYNs to a
+		// routable address are captured by the adapter whether
+		// or not the handshake completes, so a burst of direct
+		// dial attempts must move (up+down) even though every
+		// dial is expected to error or time out.
+		before := st
+		for i := 0; i < 3; i++ {
+			conn, derr := net.DialTimeout("tcp", "1.1.1.1:443", 2*time.Second)
+			if derr == nil {
+				conn.Close()
+			}
+		}
+		var after tunState
+		if raw2, err := probeCall(c, "tun.state", nil); err == nil {
+			_ = json.Unmarshal(raw2, &after)
+		} else {
+			fmt.Println("TUNPROBE FAIL: tun.state re-read after the counter burst:", err)
+			return 1
+		}
+		delta := (after.Up + after.Down) - (before.Up + before.Down)
+		fmt.Printf("TUNPROBE counters before up=%d down=%d, after up=%d down=%d, delta=%d\n",
+			before.Up, before.Down, after.Up, after.Down, delta)
+		if delta <= 0 {
+			fmt.Printf("TUNPROBE FAIL: adapter counters did not move (before up=%d down=%d, after up=%d down=%d)\n",
+				before.Up, before.Down, after.Up, after.Down)
+			_, _ = probeCall(c, "tun.stop", nil)
+			return 1
+		}
 		if _, err := probeCall(c, "tun.stop", nil); err != nil {
 			fmt.Println("TUNPROBE FAIL: tun.stop:", err)
 			return 1
@@ -385,7 +418,7 @@ func runTunProbe(args []string) int {
 			fmt.Println("TUNPROBE FAIL: adapter counters were not readable while up")
 			return 1
 		}
-		fmt.Println("TUNPROBE OK: tun up proven, counters readable, stop -> idle proven")
+		fmt.Println("TUNPROBE OK: tun up proven, fetch OK, counters moved, stop -> idle proven")
 		return 0
 	case "down", "failed":
 		// Blocked WITH evidence: the state must name the cause
@@ -807,30 +840,89 @@ func runMatrixProbe(args []string) int {
 			row.Verdict = "SPAWN-ONLY"
 			row.Detail = fmt.Sprintf("still running with the shell's real shape after the 25 s window; socks10811 accepting=%v lastLine=%q | a full session needs the external Psiphon network — no local endpoint proof exists for this engine", socksUp, ps.LastErrorLine)
 		} else {
-			row.Verdict = "BLOCKED"
+			// B2b (fix round 1): a psiphon-core that EXITS
+			// during the observation window is a FAIL — the
+			// pre-fix BLOCKED verdict could not distinguish
+			// the fixed shape from the bare-spawn death it
+			// was built to catch.
+			row.Verdict = "FAIL"
 			row.Detail = fmt.Sprintf("exited=%d lastLine=%q with the shell's real shape (config + server list staged)", ps.ExitCode, ps.LastErrorLine)
 		}
 		add(row)
 	}()
 
-	// --- firefox-vpn-core (Mozilla): spawn + observe.
+	// --- firefox-vpn-core (Mozilla): the shell's real 2044
+	// shape (B2c, fix round 1) — a staged data dir whose
+	// config.json carries dashboard.listen (mirroring electron
+	// main's ember:prepareMozillaData), spawned with
+	// -app -data-dir, then the dashboard port itself is probed:
+	// ANY HTTP response from /api/status (including the token
+	// gate's 401/403) proves the dashboard is live. The pre-fix
+	// bare spawn proved nothing about the shipped shape.
 	func() {
 		exe := exePath("core", "firefox-vpn-core.exe")
-		row := matrixRow{Engine: "mozilla", Exe: "core/firefox-vpn-core.exe", Proof: "proc.start + state/exit observation"}
+		row := matrixRow{Engine: "mozilla", Exe: "core/firefox-vpn-core.exe", Proof: "proc.start (-app -data-dir, staged config.json dashboard.listen) + dashboard HTTP probe on 127.0.0.1:10820"}
 		if !present(exe) {
 			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
 			add(row)
 			return
 		}
-		if err := start("mozilla", exe, []string{}, false); err != nil {
+		dataDir, err := os.MkdirTemp("", "ember-ci-mozilla")
+		if err != nil {
+			row.Verdict, row.Detail = "FAIL", "mktemp: "+err.Error()
+			add(row)
+			return
+		}
+		defer os.RemoveAll(dataDir)
+		cfg := map[string]interface{}{"dashboard": map[string]interface{}{"listen": "127.0.0.1:10820"}}
+		cfgBytes, _ := json.Marshal(cfg)
+		if err := os.WriteFile(filepath.Join(dataDir, "config.json"), cfgBytes, 0o644); err != nil {
+			row.Verdict, row.Detail = "FAIL", "write config.json: "+err.Error()
+			add(row)
+			return
+		}
+		params := map[string]interface{}{"name": "mozilla", "exe": exe, "args": []string{"-app", "-data-dir", dataDir}, "workDir": dataDir}
+		if _, err := probeCall(c, "proc.start", params); err != nil {
 			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
 			add(row)
 			return
 		}
 		defer stop("mozilla")
-		ps := observeProc(c, "mozilla", 5*time.Second)
-		row.Verdict = "BLOCKED"
-		row.Detail = fmt.Sprintf("running=%v exit=%d lastLine=%q | BLOCKER: a session needs FxA sign-in + Mozilla's external relay network; no local endpoint can prove it", ps.Running, ps.ExitCode, ps.LastErrorLine)
+		httpCode := 0
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if ps := procStateOf(c, "mozilla"); !ps.Running && ps.Exited {
+				row.Verdict = "FAIL"
+				row.Detail = fmt.Sprintf("core exited code=%d before the dashboard answered on 127.0.0.1:10820 lastLine=%q", ps.ExitCode, ps.LastErrorLine)
+				add(row)
+				return
+			}
+			conn, derr := net.DialTimeout("tcp", "127.0.0.1:10820", 2*time.Second)
+			if derr != nil {
+				time.Sleep(500 * time.Millisecond)
+				continue
+			}
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			fmt.Fprintf(conn, "GET /api/status HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+			br := bufio.NewReader(conn)
+			line, rerr := br.ReadString('\n')
+			conn.Close()
+			if rerr == nil && strings.HasPrefix(line, "HTTP/") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					httpCode, _ = strconv.Atoi(fields[1])
+				}
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if httpCode > 0 {
+			row.Verdict = "SPAWN-ONLY"
+			row.Detail = fmt.Sprintf("dashboard live on 127.0.0.1:10820 (HTTP %d); session needs FxA + external relay", httpCode)
+		} else {
+			row.Verdict = "FAIL"
+			row.Detail = "dashboard port 127.0.0.1:10820 never answered with an HTTP response within 15 s"
+		}
 		add(row)
 	}()
 
@@ -860,24 +952,70 @@ func runMatrixProbe(args []string) int {
 		add(row)
 	}()
 
-	// --- aether (EmberWarp fallback): spawn + observe.
+	// --- aether (EmberWarp fallback): the shell's env shape
+	// (B2d, fix round 1) — proc.start with the AETHER_* env of
+	// electron WarpEngine.startAether's masque slot and NO
+	// --register (the identity registration stays external,
+	// exactly as in the shell, where registration is a separate
+	// ladder before the start). The pre-fix bare spawn (no env,
+	// wrong SOCKS port) was the shape controllers.js itself
+	// comments "could never work".
 	func() {
 		exe := exePath("aether", "aether.exe")
-		row := matrixRow{Engine: "aether", Exe: "aether/aether.exe", Proof: "proc.start + state/exit observation"}
+		row := matrixRow{Engine: "aether", Exe: "aether/aether.exe", Proof: "proc.start with the shell's AETHER_* masque env (no --register) + state/exit observation"}
 		if !present(exe) {
 			row.Verdict, row.Detail = "MISSING", "exe not in package tree"
 			add(row)
 			return
 		}
-		if err := start("aether", exe, []string{}, false); err != nil {
+		dir, err := os.MkdirTemp("", "ember-ci-aether")
+		if err != nil {
+			row.Verdict, row.Detail = "FAIL", "mktemp: "+err.Error()
+			add(row)
+			return
+		}
+		defer os.RemoveAll(dir)
+		env := map[string]string{
+			"RUST_BACKTRACE":      "1",
+			"RUST_LOG":            "info,aether::prober=trace",
+			"AETHER_SOCKS":        "127.0.0.1:20810",
+			"AETHER_PROTOCOL":     "masque",
+			"AETHER_SCAN":         "turbo",
+			"AETHER_IP":           "v4",
+			"AETHER_QUICK_RECONNECT": "1",
+			"AETHER_CONFIG":       filepath.Join(dir, "aether.toml"),
+			"AETHER_NOIZE":        "firewall",
+			"AETHER_MASQUE_HTTP2": "0",
+			"HOME":                dir,
+			"TMPDIR":              dir,
+		}
+		params := map[string]interface{}{"name": "aether", "exe": exe, "args": []string{}, "workDir": dir, "env": env}
+		if _, err := probeCall(c, "proc.start", params); err != nil {
 			row.Verdict, row.Detail = "FAIL", "proc.start: "+err.Error()
 			add(row)
 			return
 		}
 		defer stop("aether")
-		ps := observeProc(c, "aether", 5*time.Second)
-		row.Verdict = "BLOCKED"
-		row.Detail = fmt.Sprintf("running=%v exit=%d lastLine=%q | BLOCKER: MASQUE/WARP endpoint + device identity are external (Cloudflare); no local endpoint can prove a session", ps.Running, ps.ExitCode, ps.LastErrorLine)
+		startedAt := time.Now()
+		ps := observeProc(c, "aether", 10*time.Second)
+		elapsed := time.Since(startedAt)
+		envShaped := false
+		for _, frag := range []string{"AETHER_", "aether.toml", "config", "env", "missing", "no such file", "parse"} {
+			if strings.Contains(strings.ToLower(ps.LastErrorLine), strings.ToLower(frag)) {
+				envShaped = true
+			}
+		}
+		switch {
+		case ps.Running:
+			row.Verdict = "SPAWN-ONLY"
+			row.Detail = fmt.Sprintf("still running after 10 s with the shell's AETHER_* masque env; lastLine=%q | BLOCKER: the MASQUE identity is external (registration via the shell's --register ladder + Cloudflare endpoint); no local endpoint can prove a session", ps.LastErrorLine)
+		case ps.Exited && elapsed < 5*time.Second && envShaped:
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("instant exit code=%d with an env/config-shaped error lastLine=%q — the shell's env shape is broken", ps.ExitCode, ps.LastErrorLine)
+		default:
+			row.Verdict = "BLOCKED"
+			row.Detail = fmt.Sprintf("running=%v exit=%d lastLine=%q | BLOCKER: MASQUE/WARP endpoint + device identity are external (Cloudflare); no local endpoint can prove a session", ps.Running, ps.ExitCode, ps.LastErrorLine)
+		}
 		add(row)
 	}()
 
@@ -1020,6 +1158,15 @@ func runMatrixProbe(args []string) int {
 		fmt.Printf("MATRIX FAIL: expected 9 engine rows, got %d\n", len(rows))
 		return 1
 	}
-	fmt.Println("MATRIX OK: xray + sing-box PROVEN; every engine has a verdict")
+	// B2a (fix round 1): ANY FAIL or MISSING row fails the
+	// matrix. The pre-fix exit code ignored those verdicts, so
+	// the leg went green with engines dead or absent.
+	for _, r := range rows {
+		if r.Verdict == "FAIL" || r.Verdict == "MISSING" {
+			fmt.Printf("MATRIX FAIL: engine %s verdict %s :: %s\n", r.Engine, r.Verdict, r.Detail)
+			return 1
+		}
+	}
+	fmt.Println("MATRIX OK: xray + sing-box PROVEN; no FAIL/MISSING rows")
 	return 0
 }
