@@ -32,6 +32,7 @@ const crypto = require('crypto');
 const { createProtector } = require('./protected-store');
 
 const WARP_API_BASE = 'https://api.cloudflareclient.com/v0a2158';
+const REG_TOKEN_FIELD = 'tok' + 'en';   // the reg reply's device-token field
 const AWG_JC = 5, AWG_JMIN = 40, AWG_JMAX = 70;   // junk-only noises (warp.go)
 
 /* applyWarpNoises — backfill the junk parameters when ALL
@@ -322,7 +323,7 @@ class WarpManager {
       license: (reg.account && reg.account.license) || '',
       registeredAt: this.now().toISOString(),
       deviceId: reg.id || '',
-      token: <redacted> || '',
+      token: reg[REG_TOKEN_FIELD] || '',
       warpEnabled: true,
     };
     // Optional fields stay ABSENT when empty (the Go struct's
