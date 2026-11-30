@@ -13,6 +13,7 @@ const hostDir = path.join(__dirname, '..', 'host');
 const { createCorePaths } = require(path.join(hostDir, 'core-paths'));
 const { WgManager, awgTunnelNameFor, wgServiceName, parseSCQueryState,
   START_BUDGET_MS } = require(path.join(hostDir, 'wg-manager'));
+const { fileProtectionProof, fixtureCases } = require(path.join(__dirname, 'protection-proof.cjs'));
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -84,7 +85,12 @@ function recordingProtector(verifyResult) {
   return { rec,
     secureDir(p) { rec.secured.push(p); return null; },
     secureFile(p) { rec.secured.push(p); return null; },
-    verifyProtected(p) { rec.verified.push(p); return verifyResult || { known: true, protected: true }; } };
+    /* CI fix 2: the double is FAITHFUL — verifyProtected only
+     * reports protected for a path secure* was actually applied
+     * to (unless a verifyResult override scripts the failure
+     * case), so the win32-branch proof below can genuinely fail
+     * if the manager stops securing the store. */
+    verifyProtected(p) { rec.verified.push(p); return verifyResult || { known: true, protected: rec.secured.includes(p) }; } };
 }
 const CONF = '[Interface]\nPrivateKey = abc\nAddress = 10.0.0.2/32\n\n[Peer]\nPublicKey = def\nEndpoint = 1.2.3.4:51820\nAllowedIPs = 0.0.0.0/0\n';
 
@@ -118,6 +124,13 @@ async function main() {
   ok(absent.ok === false, 'WG parse 1060 fixture carries no STATE line');
 
   ok(START_BUDGET_MS === 75000, 'WG the 75 s slowness budget is the manager internal budget');
+
+  /* CI fix 2: the protection-proof helper's BOTH branches are
+   * executed against synthetic fixtures on every host, so the
+   * win32 branch is proven by construction on Linux too. */
+  for (const [name, got, want] of fixtureCases()) {
+    ok(got === want, 'WG protection-proof fixture: ' + name, 'got ' + got);
+  }
 
   /* ---- §2.6 item 2: conf validation before any write/SCM ---- */
   {
@@ -153,7 +166,14 @@ async function main() {
     /* §2.6 item 4: protected store write. */
     const confPath = path.join(store, 'Home_VPN.conf');
     ok(fs.existsSync(confPath) && fs.readFileSync(confPath, 'utf8') === CONF, 'WG conf stored at the ProgramData-shaped path');
-    ok((fs.statSync(confPath).mode & 0o777) === 0o600, 'WG conf written mode 0600');
+    /* CI fix 2: platform-honest protection proof — POSIX proves
+     * mode 0600; win32 (where Node reports ~0666 regardless)
+     * proves the conf lives inside the store dir whose
+     * protected DACL this suite's protector verifies. Both
+     * branches can fail; neither is a skip. */
+    ok(fileProtectionProof({ platform: process.platform, mode: fs.statSync(confPath).mode,
+      verify: () => prot.verifyProtected(store, 'dir'), filePath: confPath, containerDir: store }),
+      'WG conf protection proven (mode 0600 on POSIX; verified protected store-dir DACL + containment on Windows)');
     ok(prot.rec.secured.includes(store), 'WG store dir DACL applied on write');
     ok(prot.rec.verified.includes(store), 'WG store dir DACL verified after the write');
 

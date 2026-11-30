@@ -16,6 +16,7 @@ const path = require('path');
 const hostDir = path.join(__dirname, '..', 'host');
 const { WarpManager, confText, registrationBody, formatTos, defaultKeygen,
   WARP_API_BASE } = require(path.join(hostDir, 'warp-manager'));
+const { fileProtectionProof, fixtureCases } = require(path.join(__dirname, 'protection-proof.cjs'));
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -51,11 +52,18 @@ function scriptedHttp(script) {
 }
 const ok200 = (obj) => ({ status: 200, bodyText: JSON.stringify(obj) });
 function recordingProtector() {
-  const rec = { securedAtCall: [] };
+  const rec = { securedAtCall: [], securedPaths: [] };
   return { rec,
-    secureFile(p) { rec.securedAtCall.push({ path: p, existed: fs.existsSync(p) }); return null; },
+    secureFile(p) { rec.securedAtCall.push({ path: p, existed: fs.existsSync(p) }); rec.securedPaths.push(p); return null; },
     secureDir() { return null; },
-    verifyProtected() { return { known: true, protected: true }; } };
+    /* CI fix 2: FAITHFUL double — protected only for a path
+     * secureFile was applied to, or for the rename destination
+     * of a secured staged temp (the DACL travels with the
+     * rename, exactly as on a real volume). */
+    verifyProtected(p) {
+      const viaRename = rec.securedPaths.some((s) => s.startsWith(p + '.tmp-'));
+      return { known: true, protected: rec.securedPaths.includes(p) || viaRename };
+    } };
 }
 function tmpStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'warp2050-'));
@@ -242,7 +250,16 @@ async function main() {
       'WARP persist tightens the DACL on the staged temp file while staged');
     ok(!fs.readdirSync(path.dirname(store)).some((n) => n.includes('.tmp-')),
       'WARP no temp residue remains after the rename');
-    ok((fs.statSync(store).mode & 0o777) === 0o600, 'WARP store written mode 0600');
+    /* CI fix 2: platform-honest protection proof — POSIX proves
+     * mode 0600; win32 proves the store's protected DACL via the
+     * protector's verify (the DACL was pinned on the staged temp
+     * and travels with the rename). Both branches can fail. */
+    ok(fileProtectionProof({ platform: process.platform, mode: fs.statSync(store).mode,
+      verify: () => prot.verifyProtected(store, 'file') }),
+      'WARP store protection proven (mode 0600 on POSIX; verified protected DACL on Windows)');
+    for (const [name, got, want] of fixtureCases()) {
+      ok(got === want, 'WARP protection-proof fixture: ' + name, 'got ' + got);
+    }
     /* residue sweep + DACL re-apply, exposed for converge-on-start */
     fs.writeFileSync(store + '.tmp-dead1', 'x');
     fs.writeFileSync(store + '.tmp-dead2', 'x');

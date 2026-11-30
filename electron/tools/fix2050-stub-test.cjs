@@ -308,8 +308,24 @@ async function sectionToken(tmp) {
   const tc = createTestControl({ log: { log: () => {} }, hostLogPath: logPath,
     env: { EMBER2050_TEST: '1' }, call: async () => null });
   await tc.start();
+  /* CI fix 2: this check previously asserted mode === 0600
+   * unconditionally while its own label admitted the Windows
+   * proof is the DACL — on Windows Node reports ~0666, so it
+   * could never pass there. Now platform-honest via the shared
+   * helper: POSIX proves mode 0600; win32 proves the REAL
+   * protector's verifyProtected over the token file (test-
+   * control secured it with the default real protector). Both
+   * branches can fail; the fixture cases below execute the
+   * win32 branch on this host too. */
+  const { fileProtectionProof, fixtureCases } = require(path.join(__dirname, 'protection-proof.cjs'));
+  const { createProtector } = require(path.join(hostDir, 'protected-store'));
   const mode = fs.statSync(tc.tokenFile).mode & 0o777;
-  ok(mode === 0o600, 'G: the token file carries the protected-store discipline (mode ' + mode.toString(8) + ' = 0600 off-Windows; protected DACL on Windows)');
+  ok(fileProtectionProof({ platform: process.platform, mode: fs.statSync(tc.tokenFile).mode,
+    verify: () => createProtector({}).verifyProtected(tc.tokenFile, 'file') }),
+    'G: the token file carries the protected-store discipline (mode ' + mode.toString(8) + ' = 0600 off-Windows; protected DACL verified on Windows)');
+  for (const [name, got, want] of fixtureCases()) {
+    ok(got === want, 'G protection-proof fixture: ' + name, 'got ' + got);
+  }
   await tc.stop();
   /* write-failure wart: protector throws → start rejects AND the listener is closed */
   const tc2 = createTestControl({ log: { log: () => {} }, hostLogPath: logPath,
