@@ -479,7 +479,7 @@ function accountHTML() {
   // BUILD 2044 (F5 fidelity): the win-cs-account composition —
   // centred avatar hero over two cards. Every id and data-action
   // of the old page is preserved (acct-ver, update-word, acct-svc,
-  // acct-svc-val, update / install-service buttons).
+  // acct-svc-val, the update button).
   return `<div class="stage"><div class="map"><img src="../assets/map_backdrop_home.webp" alt=""></div><div class="faint"></div>
   ${TITLEBAR_HTML}
   <div class="content"><div class="accthero"><div class="micro-o csline">Tab · Account</div>
@@ -490,14 +490,14 @@ function accountHTML() {
     <div class="gcard">
       <div class="head"><span class="micro">This machine</span><span class="tag grey">Windows</span></div>
       <div class="big">Ralysnd Ember <span id="acct-ver">2.2.0</span></div>
-      <div class="line">Nine engines, one service, one map. Protection state, the service and updates for this PC live here.</div>
+      <div class="line">Nine engines, one host, one map. Protection state and updates for this PC live here.</div>
       <div class="footrow"><button class="chipbtn o" data-action="update">Check for updates</button></div>
     </div>
     <div class="gcard">
       <div class="head"><span class="micro">Status</span></div>
       <div class="rows" style="margin-top:6px;background:none;border:none;padding:0">
         <div class="krow"><div class="t"><div class="nm">Update status</div><div class="ds" id="update-word">Not checked yet.</div></div><div class="val"></div></div>
-        <div class="krow"><div class="t"><div class="nm">Ember service</div><div class="ds" id="acct-svc">State unknown.</div></div>
+        <div class="krow"><div class="t"><div class="nm">Ember host</div><div class="ds" id="acct-svc">State unknown.</div></div>
         <div class="val" id="acct-svc-val"></div></div>
       </div>
     </div>
@@ -1174,19 +1174,19 @@ function engineToggleBinding(l, engine) {
     if (/block quic/.test(l)) return { disabled: 'No QUIC-blocking rule is emitted by the Xray config builder in this build.' };
   }
   if (engine === 'lantern' && /smart routing/.test(l)) {
-    return { disabled: 'Smart routing is not in the service Lantern API allow-list yet.' };
+    return { disabled: 'Smart routing is not in the host Lantern API allow-list yet.' };
   }
   if (engine === 'urnetwork' && /providing/.test(l)) {
     return { disabled: 'Providing is hard-pinned OFF — this device never becomes an exit for strangers.', forceOff: true };
   }
-  if (/kill switch/.test(l)) return { disabled: 'Kill switch is not wired on Windows yet — nothing in the shell or service consumes it.' };
+  if (/kill switch/.test(l)) return { disabled: 'Kill switch is not wired on Windows yet — nothing in the app consumes it.' };
   return { disabled: 'No behaviour is bound to this switch for ' + (ENGINE_LABEL[engine] || 'this engine') + ' in this build.' };
 }
 function toggleBinding(label, ctx) {
   const l = label.toLowerCase();
   if (ctx && ctx.engineSection) return engineToggleBinding(l, ctx.engine);
   if (currentScreen === 'lantern' && /smart routing/.test(l)) {
-    return { disabled: 'Smart routing is not in the service Lantern API allow-list yet.' };
+    return { disabled: 'Smart routing is not in the host Lantern API allow-list yet.' };
   }
   if (currentScreen === 'urnetwork' && /providing/.test(l)) {
     return { disabled: 'Providing is hard-pinned OFF — this device never becomes an exit for strangers.', forceOff: true };
@@ -1197,8 +1197,8 @@ function toggleBinding(label, ctx) {
   // Windows shell or service (audit W11): honest disabled-with-reason
   // rows, not live write-only toggles. (The Lantern page's smart
   // routing row is handled above with its own allow-list reason.)
-  if (/kill switch/.test(l)) return { disabled: 'Kill switch is not wired on Windows yet — nothing in the shell or service consumes it.' };
-  if (/smart routing/.test(l)) return { disabled: 'Smart routing is not wired on Windows yet — nothing in the shell or service consumes it.' };
+  if (/kill switch/.test(l)) return { disabled: 'Kill switch is not wired on Windows yet — nothing in the app consumes it.' };
+  if (/smart routing/.test(l)) return { disabled: 'Smart routing is not wired on Windows yet — nothing in the app consumes it.' };
   if (/daily problem report/.test(l)) return { key: 'dailyProblemReport' };
   if (/fakedns/.test(l)) return { key: 'fakeDns' };
   if (/sniffing/.test(l)) return { key: 'sniffing' };
@@ -1417,7 +1417,7 @@ async function cycleLanternServer(valEl) {
 }
 function wireChipbtns() {
   document.querySelectorAll('#app .chipbtn').forEach(btn => {
-    if (btn.dataset.action) return; // update / install-service handled elsewhere
+    if (btn.dataset.action) return; // update handled elsewhere
     const label = btn.textContent.trim();
     const go = fn => { btn.style.cursor = 'pointer'; btn.onclick = () => { Promise.resolve().then(fn).catch(e => showSvcError(e)); }; };
     if (currentScreen === 'warp' && /^register$/i.test(label)) {
@@ -1456,7 +1456,7 @@ function wireChipbtns() {
     } else if (currentScreen === 'mozilla') {
       disableWithReason(btn, 'This Mozilla control is not wired in this build — sign-in and locations live on the Mozilla page, in the app.');
     } else if (currentScreen === 'lantern') {
-      disableWithReason(btn, 'Private servers are not in the service Lantern API allow-list yet.');
+      disableWithReason(btn, 'Private servers are not in the host Lantern API allow-list yet.');
     } else if (currentScreen === 'psiphon') {
       disableWithReason(btn, 'Psiphon region / server-entry controls are not wired to the core in this build.');
     } else if (currentScreen === 'urnetwork' && /pick country/i.test(label)) {
@@ -1653,7 +1653,7 @@ const ENGINE_SECTION_ROWS = {
     { t: 'Sniff TLS', d: 'Sniff TLS SNI', type: 'tgl' },
     { t: 'Sniff QUIC', d: 'Sniff QUIC — off by default', type: 'tgl' },
     { t: 'Block QUIC', d: 'Block all UDP/443 so apps fall back to TCP', type: 'tgl' },
-    { t: 'Tunnel bridge', d: 'Hev (default) or legacy tunlink — the 2155 A/B switch', type: 'val', val: 'Hev ›', act: 'dis', reason: 'The Windows TUN is owned by the Ember service (ember-tun-bridge); the Android Hev/tunlink A/B switch does not exist on Windows.' },
+    { t: 'Tunnel bridge', d: 'Hev (default) or legacy tunlink — the 2155 A/B switch', type: 'val', val: 'Hev ›', act: 'dis', reason: 'The Windows TUN is owned by the Ember host (ember-tun-bridge); the Android Hev/tunlink A/B switch does not exist on Windows.' },
   ],
   mozilla: [
     { t: 'Core', d: 'Bundled Mozilla core (firefox-vpn-core)', type: 'val', val: 'Bundled ›', act: 'dis', reason: 'Bundled core — nothing to configure.' },
@@ -1665,7 +1665,7 @@ const ENGINE_SECTION_ROWS = {
   lantern: [
     { t: 'Smart routing', d: 'Route only some traffic via the private server', type: 'tgl' },
     { t: 'Server selection', d: 'Which Lantern server carries the session — cycles the daemon list', type: 'val', val: 'Cycle ›', act: 'lanternServer' },
-    { t: 'Private servers', d: 'Your own Lantern server', type: 'val', val: '›', act: 'dis', reason: 'Private servers are not in the service Lantern API allow-list yet.' },
+    { t: 'Private servers', d: 'Your own Lantern server', type: 'val', val: '›', act: 'dis', reason: 'Private servers are not in the host Lantern API allow-list yet.' },
   ],
   wireguard: [
     { t: 'Selected tunnel', d: 'The WireGuard profile used on connect', type: 'val', val: 'Servers ›', act: 'servers' },
@@ -2626,9 +2626,9 @@ function logsHTML() {
   ${TITLEBAR_HTML}
   <div class="content"><div class="micro-o csline">Tab · Diagnostics</div>
   <div class="hero" style="margin-top:8px;text-align:center"><div class="word" style="font-size:40px">Logs</div>
-  <div class="sub">What the Ember service has sent this session — engine output, exits and service state.</div></div>
+  <div class="sub">What the Ember host has logged this session — engine output, exits and host state.</div></div>
   <div class="rows">
-    <div class="krow"><div class="t"><div class="nm">Source</div><div class="ds">Log sources received from the service event stream.</div></div>
+    <div class="krow"><div class="t"><div class="nm">Source</div><div class="ds">Log sources received from the host event stream.</div></div>
     <div class="val"><span class="pchips" id="logs-srcs"></span></div></div>
     <div class="krow"><div class="t"><div class="nm">Lines</div><div class="ds" id="logs-count">—</div></div>
     <div class="val"><button class="chipbtn" data-action="logs-clear">Clear</button> <button class="chipbtn o" data-action="logs-refresh">Refresh</button></div></div>
@@ -3444,15 +3444,18 @@ function wireServersPage() {
 }
 
 /* ---------- URnetwork SDK engine mode (UI-S-B2 task 10) ----------
- * The service's ur.* contract (ur.go) drives the REAL SDK engine:
- * Best Available connect + country picker, state from ur.status
- * ONLY. The account key comes from the vault under the SAME key
- * names the account form below has always used ('urnetwork:<id>')
- * — it is handed to ur.connect per call and never logged/stored
- * by the service. Polling is bounded: a 4 s interval that lives
- * only while the URnetwork page is shown (cleared on every
- * render) or the SDK reports connected. Managed profiles stay
- * below as the fallback. */
+ * The ur.* contract drives the REAL SDK engine: Best Available
+ * connect + country picker, state from ur.status ONLY. The
+ * account key comes from the vault under the SAME key names the
+ * account form below has always used ('urnetwork:<id>') — it is
+ * handed to ur.connect per call and never logged/stored by the
+ * host. BUILD 2050: there is no ur.* backend in this build
+ * (B-UR, host/integration.js) — ur.status resolves available:false
+ * with the honest reason, which the paint below surfaces
+ * verbatim. Polling is bounded: a 4 s interval that lives only
+ * while the URnetwork page is shown (cleared on every render) or
+ * the SDK reports connected. Managed profiles stay below as the
+ * fallback. */
 let urPollTimer = null;
 /* BUILD 2049 (Item 4, D-9c): while the SDK reports connecting
  * or connected, polling CONTINUES off-page (a bare render()
@@ -3470,7 +3473,7 @@ async function wireUrEngineSection() {
   const UR = window.EmberControllers.ur;
   const div = document.createElement('div');
   div.className = 'krow'; div.id = 'ur-engine';
-  div.innerHTML = `<div class="t"><div class="nm">SDK engine mode</div><div class="ds" id="ur-engine-state">Checking the service's URnetwork engine…</div></div>
+  div.innerHTML = `<div class="t"><div class="nm">SDK engine mode</div><div class="ds" id="ur-engine-state">Checking the URnetwork engine…</div></div>
     <div class="val"><button class="chipbtn o" id="ur-best">Best Available</button>
     <button class="chipbtn" id="ur-disconnect">Disconnect</button></div>`;
   const countryWrap = document.createElement('div');
@@ -3487,7 +3490,7 @@ async function wireUrEngineSection() {
     if (!acct) return null;
     return window.ember.secrets.get('urnetwork:' + acct.id).catch(() => null);
   };
-  // FIX-ADV B1: the service's ur.connect is asynchronous — the
+  // FIX-ADV B1: ur.connect is asynchronous — the
   // word painted here comes ONLY from ur.status's state machine
   // (idle/connecting/connected/failed + lastError), refreshed by
   // the poll below. Connected is painted only when status's own
@@ -3497,8 +3500,10 @@ async function wireUrEngineSection() {
     if (st && st.state) urLastState = String(st.state); // BUILD 2049 (D-9c): the off-page poll continuation keys on this
     if (!st) { stateEl.textContent = 'URnetwork engine state unavailable.'; return; }
     if (!st.available) {
-      stateEl.textContent = 'SDK engine unavailable in this service build: ' + (st.reason || 'unknown reason') +
-        ' — managed profiles below remain the working path.';
+      // BUILD 2050 (scan F-01): the host's reason IS the sentence —
+      // paint it verbatim, with no renderer prefix or suffix of our
+      // own (the reason already ends with the managed-profiles path).
+      stateEl.textContent = st.reason || 'The URnetwork SDK engine is unavailable in this build.';
       disableWithReason(bestBtn, st.reason || 'SDK engine unavailable.');
       disableWithReason(discBtn, st.reason || 'SDK engine unavailable.');
       return;
@@ -3536,7 +3541,7 @@ async function wireUrEngineSection() {
           // 'connecting' word at once; the poll below follows
           // ur.status to Connected or Failed from there.
           paint(await UR.connect(key, ''));
-          showSvcNote('URnetwork engine: Best Available connect started — the state above follows the service\u2019s ur.status.');
+          showSvcNote('URnetwork engine: Best Available connect started — the state above follows ur.status.');
         } catch (e) { showSvcError(e); }
       };
       // Country list (from the account session) as chips.
@@ -4309,15 +4314,16 @@ async function toggleConnect(engine) {
  * and no Install flow (svc:status / svc:install are gone with
  * the pipe). What remains of the bar is its note/error role —
  * sticky engine errors and notes (showSvcError / showSvcNote)
- * and the blocked alert — plus the Account page's service
- * row, which now simply states the host fact. */
+ * and the blocked alert — plus the Account page's host row,
+ * which states the one host fact a painted page proves: this
+ * app process (the host) is running. */
 let svcStickyError = null, svcStickyNote = null;
 function refreshServiceBar() {
   const bar = document.getElementById('svcbar');
   const word = document.getElementById('svcword');
   const acctSvc = document.getElementById('acct-svc');
   const acctSvcVal = document.getElementById('acct-svc-val');
-  if (acctSvc) acctSvc.textContent = 'Running.';
+  if (acctSvc) acctSvc.textContent = 'Running (the host is this app process).';
   if (acctSvcVal) acctSvcVal.style.display = 'none';
   if (!bar || !word) return;
   if (blockedAlertOn) { word.textContent = BLOCKED_ALERT_TEXT; bar.classList.add('show'); return; }
@@ -4326,7 +4332,7 @@ function refreshServiceBar() {
   bar.classList.remove('show');
 }
 function showSvcError(e) {
-  const text = 'Ember service: ' + (e && e.message ? e.message : String(e));
+  const text = 'Ember: ' + (e && e.message ? e.message : String(e));
   // BUILD 2044 (F4 dedupe): the SAME error text is one notice,
   // however many paths re-report it (connect catch, per-poll
   // re-reporting, service events) — re-presenting it changes

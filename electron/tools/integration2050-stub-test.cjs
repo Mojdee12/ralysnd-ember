@@ -16,6 +16,12 @@
  *      WG DACL verify, LanternManager.state) and leaves the
  *      genuinely-absent capabilities as NO seam (skip-and-log),
  *      never a fake;
+ *   E. SCAN 2050 F-01: the UR page's painted sentence, driven
+ *      behaviourally — app.js's real wireUrEngineSection +
+ *      disableWithReason, eval-sliced over a fake DOM, fed the
+ *      router's real ur.status shape: the painted text must be
+ *      UR_UNAVAILABLE_REASON verbatim (no renderer prefix, no
+ *      duplicated tail, no "service build").
  *   D. main.js source pins: converge fires after first paint
  *      and is not awaited; before-quit is HELD for
  *      settleForQuit; session-end runs syncSettle; the
@@ -233,11 +239,56 @@ function sectionMainPins() {
   ok(!html.includes('svcinstall'), 'D: the service bar\'s Install button is gone (the note/error bar itself stays)');
 }
 
+async function sectionUrPaint() {
+  console.log('E. the UR page paints the B-UR reason verbatim (scan F-01)');
+  const appSrc = fs.readFileSync(path.join(electronDir, 'renderer', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+  const sliceOf = (hay, from, to) => {
+    const a = hay.indexOf(from); if (a < 0) return '';
+    const b = to ? hay.indexOf(to, a + from.length) : hay.length;
+    return hay.slice(a, b < 0 ? hay.length : b);
+  };
+  class FakeEl {
+    constructor(tag) {
+      this.tagName = tag; this.children = []; this._qs = {}; this.style = {};
+      this.textContent = ''; this._innerHTML = ''; this.id = ''; this.className = '';
+      this.classList = { add: () => {}, remove: () => {}, toggle: () => {} };
+    }
+    set innerHTML(v) { this._innerHTML = v; }
+    get innerHTML() { return this._innerHTML; }
+    querySelector(sel) { if (!this._qs[sel]) this._qs[sel] = new FakeEl('div'); return this._qs[sel]; }
+    appendChild(c) { this.children.push(c); return c; }
+  }
+  const rows = new FakeEl('div');
+  global.document = {
+    querySelector: (sel) => (sel === '.rows' ? rows : null),
+    getElementById: () => null,
+    createElement: (t) => new FakeEl(t),
+  };
+  global.window = { EmberControllers: { ur: { status: async () => urUnavailableStatus() } } };
+  global.store = { urnetworkAccounts: [] };
+  const code =
+    sliceOf(appSrc, 'function disableWithReason', '/* ---------- profiles ----------') + '\n' +
+    'let urPollTimer = null; let urLastState = \'\';\n' +
+    'function stopUrPolling() {}\n' +
+    sliceOf(appSrc, 'async function wireUrEngineSection()', '/* ---------- URnetwork account form') + '\n' +
+    ';(async () => { await wireUrEngineSection();' +
+    ' const div = rows.children.find((c) => c.id === \'ur-engine\');' +
+    ' return div ? div.querySelector(\'#ur-engine-state\').textContent : null; })()';
+  /* Direct eval: the driver reads this scope's `rows` (the same
+   * FakeEl the fake document hands wireUrEngineSection). */
+  const painted = await eval(code);
+  ok(painted === UR_UNAVAILABLE_REASON,
+    'E: the painted UR sentence is the host reason VERBATIM — no prefix, no duplicated tail', JSON.stringify(painted));
+  ok(!/service build/.test(String(painted)), 'E: the painted sentence never claims a "service build" (there is no service)');
+  delete global.document; delete global.window; delete global.store;
+}
+
 (async () => {
   await sectionRouting();
   await sectionUr();
   sectionConverge();
   sectionMainPins();
+  await sectionUrPaint();
   console.log('integration2050: ' + checks + ' checks, ' + failures + ' failures');
   process.exit(failures ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

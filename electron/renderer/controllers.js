@@ -2,9 +2,11 @@
 'use strict';
 /* Engine controllers — renderer side. Engine semantics mirror the Dart
  * backends in win-work/app/lib (xray/psiphon/openvpn/warp/lantern platform
- * _windows.dart); process + TUN ownership belongs to the Go service, reached
- * only through window.ember.call (named-pipe IPC, protocol v=1).
- * The service is the single source of truth: no fake connected states.
+ * _windows.dart); process + TUN ownership belongs to the Ember host —
+ * this app's own elevated main process (BUILD 2050: the Go service and
+ * its named pipe are retired) — reached through window.ember.call
+ * (in-process svc:call IPC, the pipe verbs' names/shapes unchanged).
+ * The host is the single source of truth: no fake connected states.
  *
  * Repair 2042 changes:
  *  - B-1: config-fed processes use the service's real flow —
@@ -2604,15 +2606,15 @@ class LanternEngine {
     throw new Error('Lantern disconnect could not be confirmed (the daemon last reported "' +
       (word || 'no status') + '").');
   }
-  async addPrivateServer() { throw new Error('Private servers are not in the service Lantern API allow-list yet.'); }
-  async setSmartRouting() { throw new Error('Smart routing is not in the service Lantern API allow-list yet.'); }
+  async addPrivateServer() { throw new Error('Private servers are not in the host Lantern API allow-list yet.'); }
+  async setSmartRouting() { throw new Error('Smart routing is not in the host Lantern API allow-list yet.'); }
 }
 function safeJson(s) { try { return JSON.parse(s); } catch { return s; } }
 
 /* ---------- Logs (2042 Phase 3) ----------
- * The shell's ONLY log source is the service event stream the main
- * process forwards (window.ember.onEvent): the service emits
- * proc.output {name, line} for every child it spawns (manager.go),
+ * The shell's ONLY log source is the host event stream the main
+ * process forwards (window.ember.onEvent): the host emits
+ * proc.output {name, line} for every child it spawns (proc-manager),
  * proc.exit, ovpn.state and service.state. There is no other log
  * plumbing — no engine writes a log file the shell can read, and
  * Lantern's daemon logs live under userData\lantern on disk, which
@@ -3962,25 +3964,27 @@ class MozillaController extends ProcEngine {
   }
 }
 
-/* URnetwork REAL SDK engine (UI-S-B2 task 10) — the service's
- * ur.* contract (core/cmd/ember-service/ur.go, present in tree):
+/* URnetwork REAL SDK engine (UI-S-B2 task 10) — the ur.*
+ * contract (its 2049 shape was the Go service's ur.go, retired
+ * with the service in BUILD 2050; the shape below is unchanged):
  *   ur.status {} → {available, reason?, connected, country?,
  *     tunneled, state, lastError?} — state is the connect state
  *     machine: idle | connecting | connected | failed.
  *   ur.connect {apiKey, country?} → urStatus (apiKey = the vault
  *     `urn_` key, handed per connect, never stored by the
- *     service). ASYNCHRONOUS (FIX-ADV B1): the call validates,
+ *     host). ASYNCHRONOUS (FIX-ADV B1): the call validates,
  *     kicks the attempt off and returns the current state word
  *     at once ('connecting'); the outcome arrives via ur.status
  *     polling — never treat this call's return as the result.
  *   ur.disconnect {} → urStatus (cancels an in-flight attempt
  *     and wins over it)
  *   ur.countries {apiKey?} → [{id, name}]
- * available:false (SDK not compiled into the service build) is
- * surfaced verbatim — the page keeps managed profiles as the
- * fallback. tunneled:false is reported honestly: the SDK session
- * can be up while the Wintun packet pump is not running (see
- * ur.go's header). */
+ * BUILD 2050: no ur.* backend exists in this build (B-UR) — the
+ * host's integration router resolves every ur.* verb to the
+ * honest available:false shape, whose reason the page surfaces
+ * verbatim; managed profiles remain the working path.
+ * tunneled:false is reported honestly: the SDK session can be up
+ * while the Wintun packet pump is not running. */
 class UrEngineController {
   constructor() { this.engine = 'urnetwork-sdk'; }
   async status() { return svc('ur.status', {}); }

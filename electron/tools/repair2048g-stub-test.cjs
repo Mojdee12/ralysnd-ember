@@ -438,7 +438,7 @@ global.window = {
     'G-INFO-ROWS: info-only krows (Psiphon, UR Source, WireGuard DNS, V2Ray residue) have their chevron stripped — presentation, not controls');
   ok(/currentScreen === 'mozilla'\) disableWithReason\(val, 'Not wired in this build/.test(krowSlice) &&
      /currentScreen === 'psiphon'\) \{\s*disableWithReason\(btn, 'Psiphon region \/ server-entry controls are not wired to the core in this build\.'\)/.test(chipSlice) &&
-     /currentScreen === 'lantern'\) \{\s*disableWithReason\(btn, 'Private servers are not in the service Lantern API allow-list yet\.'\)/.test(chipSlice),
+     /currentScreen === 'lantern'\) \{\s*disableWithReason\(btn, 'Private servers are not in the host Lantern API allow-list yet\.'\)/.test(chipSlice),
     'G-DISABLED-REASONS-TRUE: the remaining engine-page disabled rows state reasons this tree makes true (template residue / no region knob consumed / allow-list)');
   ok(appSrc.includes("[...document.querySelectorAll('.emlink')][0]") && /em\.onclick = \(\) => toggleConnect\(engineOf\(currentScreen\)\)/.test(appSrc),
     'G-HOME-EMERGENCY-LINK: the Home emergency link drives toggleConnect for the selected engine');
