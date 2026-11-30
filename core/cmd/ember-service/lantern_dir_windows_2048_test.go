@@ -16,10 +16,17 @@ import (
 // owner-PC poison — a Lantern data dir pre-created owned by a
 // NON-ADMIN SID (BUILTIN\Users stands in for the owner's user
 // SID) — must be REPAIRED by prepareLanternDataDir to radiance's
-// shape: owner SYSTEM, protected DACL, full access for SYSTEM
-// and Administrators only. Before 2048 the service spawned
-// lanternd against this dir and the daemon exited code 1 with
-// "unsafe path … is owned by S-1-5-…".
+// shape FOR THE CURRENT PROCESS's principal: owner = the
+// principal's owner (the process token user SID itself for the
+// SYSTEM and plain-user classes; the Administrators group for
+// an elevated administrator, per dirsecurity's
+// currentPrincipals()), protected DACL, full access for the
+// principal's grantee and Administrators only. Before 2048 the
+// service spawned lanternd against this dir and the daemon
+// exited code 1 with "unsafe path … is owned by S-1-5-…"; the
+// first 2048 shape hardcoded owner=SYSTEM and CreateDirectory
+// itself failed when the preparing process was not SYSTEM
+// (CI run 46323055201, console mode as the runner admin).
 
 const usersSID2048 = "S-1-5-32-545" // BUILTIN\Users
 
@@ -125,21 +132,47 @@ func dirSecurity2048(t *testing.T, path string) (owner string, control uint16, a
 	return owner, control, aceSIDs, aceMasks
 }
 
-func assertRadianceShape2048(t *testing.T, path string) {
+// currentPrincipals2048 resolves the principals of THIS test
+// process and cross-checks them against the raw inputs (the
+// token user SID and the elevation probe), so the shape
+// assertions below are anchored to the process, not to the
+// implementation's say-so alone — the class mapping itself is
+// pinned independently in lantern_dir_2048_test.go.
+func currentPrincipals2048(t *testing.T) lanternPrincipals {
+	t.Helper()
+	p, err := lanternCurrentPrincipals()
+	if err != nil {
+		t.Fatalf("lanternCurrentPrincipals: %v", err)
+	}
+	user, err := currentUserSID()
+	if err != nil {
+		t.Fatalf("currentUserSID: %v", err)
+	}
+	if p.user != user {
+		t.Fatalf("principals user = %s, want the current process user SID %s", p.user, user)
+	}
+	want := lanternPrincipalsFor(user, lanternIsElevatedAdministrator())
+	if p != want {
+		t.Fatalf("principals = %+v, want %+v for user %s", p, want, user)
+	}
+	return p
+}
+
+func assertRadianceShape2048(t *testing.T, path string, p lanternPrincipals) {
 	t.Helper()
 	owner, control, sids, masks := dirSecurity2048(t, path)
-	if owner != "S-1-5-18" {
-		t.Fatalf("owner = %s, want S-1-5-18 (SYSTEM)", owner)
+	if owner != p.owner {
+		t.Fatalf("owner = %s, want %s (the current process principal's owner)", owner, p.owner)
 	}
 	if control&uint16(windows.SE_DACL_PROTECTED) == 0 {
 		t.Fatalf("DACL is not protected (control=%#x)", control)
 	}
 	if len(sids) != 2 {
-		t.Fatalf("DACL ACEs = %v, want exactly SYSTEM + Administrators", sids)
+		t.Fatalf("DACL ACEs = %v, want exactly the grantee + Administrators", sids)
 	}
 	joined := strings.Join(sids, ",")
-	if !strings.Contains(joined, "S-1-5-18") || !strings.Contains(joined, "S-1-5-32-544") {
-		t.Fatalf("DACL ACE SIDs = %v, want S-1-5-18 and S-1-5-32-544", sids)
+	if !strings.Contains(joined, p.grantee) || !strings.Contains(joined, "S-1-5-32-544") {
+		t.Fatalf("DACL ACE SIDs = %v, want %s and S-1-5-32-544", sids, p.grantee)
 	}
 	for _, m := range masks {
 		// 0x001F01FF is FILE_ALL_ACCESS — the SDDL's "FA".
@@ -150,6 +183,7 @@ func assertRadianceShape2048(t *testing.T, path string) {
 }
 
 func TestPrepareLanternDataDirRepairsForeignOwner2048(t *testing.T) {
+	p := currentPrincipals2048(t)
 	path := filepath.Join(t.TempDir(), "Lantern")
 	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
@@ -161,16 +195,21 @@ func TestPrepareLanternDataDirRepairsForeignOwner2048(t *testing.T) {
 	if err := prepareLanternDataDir(path); err != nil {
 		t.Fatalf("prepareLanternDataDir(foreign-owned): %v", err)
 	}
-	assertRadianceShape2048(t, path)
+	// Repaired to the CURRENT PROCESS principal — on the
+	// owner's PC (LocalSystem service) that is S-1-5-18; in
+	// CI console mode it is the runner admin's own principal,
+	// never a hardcoded SYSTEM the process cannot assign.
+	assertRadianceShape2048(t, path, p)
 	// Idempotent: a second prepare over the now-trusted dir
 	// is a no-op success.
 	if err := prepareLanternDataDir(path); err != nil {
 		t.Fatalf("prepareLanternDataDir(trusted): %v", err)
 	}
-	assertRadianceShape2048(t, path)
+	assertRadianceShape2048(t, path, p)
 }
 
 func TestPrepareLanternDataDirCreatesMissing2048(t *testing.T) {
+	p := currentPrincipals2048(t)
 	path := filepath.Join(t.TempDir(), "a", "Lantern")
 	if err := prepareLanternDataDir(path); err != nil {
 		t.Fatalf("prepareLanternDataDir(missing): %v", err)
@@ -180,8 +219,9 @@ func TestPrepareLanternDataDirCreatesMissing2048(t *testing.T) {
 		t.Fatalf("created path: info=%v err=%v", info, err)
 	}
 	// Created directly with the descriptor: never briefly
-	// user-owned, so the owner is SYSTEM from birth.
-	assertRadianceShape2048(t, path)
+	// foreign-owned, so the owner is the current process
+	// principal's owner from birth.
+	assertRadianceShape2048(t, path, p)
 }
 
 func TestPrepareLanternDataDirRefusesFile2048(t *testing.T) {

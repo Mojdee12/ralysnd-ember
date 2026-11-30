@@ -194,21 +194,54 @@ func lanternDataPathFromArgs(args []string) string {
 	return ""
 }
 
-// trustedLanternOwner reports whether sid is an owner
-// radiance's dirsecurity admits for a daemon running as
-// SYSTEM (protect_windows.go trusts() with a SYSTEM
-// principal: ONLY S-1-5-18 and S-1-5-32-544).
-func trustedLanternOwner(sid string) bool {
-	return sid == "S-1-5-18" || sid == "S-1-5-32-544"
+const (
+	lanternLocalSystemSID    = "S-1-5-18"     // SYSTEM
+	lanternAdministratorsSID = "S-1-5-32-544" // BUILTIN\Administrators
+)
+
+// lanternPrincipals mirrors radiance dirsecurity's principals
+// (protect_windows.go): who a restricted object is owned by
+// and granted to, besides Administrators, and the user the
+// process runs as. The daemon is spawned by this service, so
+// the principal is the SERVICE PROCESS's own token user —
+// LocalSystem in production, the runner admin in CI console
+// mode. The original 2048 shape hardcoded the SYSTEM class
+// and CreateDirectory with owner=SYSTEM failed for any other
+// principal ("This security ID may not be assigned as the
+// owner of this object", CI run 46323055201).
+type lanternPrincipals struct {
+	owner, grantee, user string
 }
 
-// lanternDirSDDL is radiance's OWN security shape for a
-// SYSTEM principal (protect_windows.go directorySecurity()
-// with owner=grantee=S-1-5-18): owner SYSTEM, protected DACL
-// granting full access to SYSTEM and Administrators only.
-// Mounted verbatim, not reinvented.
-func lanternDirSDDL() string {
-	return `O:S-1-5-18D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;BA)`
+// lanternPrincipalsFor is dirsecurity's currentPrincipals()
+// selection, verbatim: SYSTEM access for SYSTEM itself,
+// Administrators ownership with a SYSTEM grant for an
+// elevated administrator, and the user itself otherwise.
+func lanternPrincipalsFor(user string, elevatedAdmin bool) lanternPrincipals {
+	switch {
+	case user == lanternLocalSystemSID:
+		return lanternPrincipals{owner: lanternLocalSystemSID, grantee: lanternLocalSystemSID, user: user}
+	case elevatedAdmin:
+		return lanternPrincipals{owner: lanternAdministratorsSID, grantee: lanternLocalSystemSID, user: user}
+	default:
+		return lanternPrincipals{owner: user, grantee: user, user: user}
+	}
+}
+
+// trusts mirrors dirsecurity's trusts(): the running user
+// itself, SYSTEM, and Administrators — in every class.
+func (p lanternPrincipals) trusts(sid string) bool {
+	return sid == p.user || sid == lanternLocalSystemSID || sid == lanternAdministratorsSID
+}
+
+// directorySecurity mirrors dirsecurity's
+// directorySecurity(): the owner, a protected DACL granting
+// full access to the grantee and to Administrators only.
+// Mounted verbatim, not reinvented. For the SYSTEM class it
+// reproduces the pre-fix-round hardcoded SDDL byte for byte,
+// so production (LocalSystem) behaviour is unchanged.
+func (p lanternPrincipals) directorySecurity() string {
+	return fmt.Sprintf(`O:%sD:P(A;OICI;FA;;;%s)(A;OICI;FA;;;BA)`, p.owner, p.grantee)
 }
 
 // lanternProgramDataRoot is the %ProgramData% root the
@@ -246,8 +279,8 @@ func validateLanternDataPath(p string) error {
 }
 
 func (l *lanternManager) start(p lanternStartParams) (procState, error) {
-	// BUILD 2048: the service — running as SYSTEM — prepares
-	// the daemon's data dir BEFORE spawning. A dir the shell
+	// BUILD 2048: the service — the daemon's own principal —
+	// prepares the daemon's data dir BEFORE spawning. A dir the shell
 	// created in the user's context is owned by the user's
 	// SID, and radiance's dirsecurity refuses it: lanternd
 	// exited code 1 instantly on the owner's PC while the

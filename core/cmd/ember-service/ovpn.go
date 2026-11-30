@@ -128,6 +128,14 @@ type ovpnManager struct {
 	// channel's greeting in attach (a field so tests can
 	// shorten it).
 	greetTimeout time.Duration
+	// attachBudget bounds the dial retry loop in attach —
+	// how long the session waits for the daemon's management
+	// socket to appear (a field so tests can shorten it,
+	// like greetTimeout). Production is ~30 s (CI fix round,
+	// 2048): the original ~50 × 200 ms ≈ 10 s was too short
+	// behind a cold first adapter-open, where the daemon was
+	// alive and logging but its socket had not appeared yet.
+	attachBudget time.Duration
 	// ensureAdapter provisions the session's TUN adapter
 	// before spawn (BUILD 2048, MLMVPN contract — see
 	// ensureOvpnAdapter); a field so tests can pin the
@@ -149,6 +157,7 @@ func newOvpnManager(mgr *manager, events *broadcaster) *ovpnManager {
 		now:          time.Now,
 		pwGen:        randomMgmtPassword,
 		greetTimeout: 15 * time.Second,
+		attachBudget: 30 * time.Second,
 	}
 }
 
@@ -888,15 +897,21 @@ func (o *ovpnManager) tailLog(s *ovpnSession) {
 }
 
 // attach dials the management channel (the daemon opens it
-// during start-up; retry briefly), enables notifications and
-// releases the hold so the connection proceeds.
+// during start-up; retry at a 200 ms cadence for the whole
+// attach budget), enables notifications and releases the
+// hold so the connection proceeds.
 func (o *ovpnManager) attach(s *ovpnSession, port int) {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	budget := o.attachBudget
+	if budget <= 0 {
+		budget = 30 * time.Second
+	}
+	until := time.Now().Add(budget)
 	var conn net.Conn
 	var err error
-	for i := 0; i < 50; i++ {
+	for {
 		conn, err = o.dial(addr)
-		if err == nil {
+		if err == nil || !time.Now().Before(until) {
 			break
 		}
 		select {

@@ -38,39 +38,96 @@ func TestLanternDataPathFromArgs2048(t *testing.T) {
 	}
 }
 
-// radiance's dirsecurity trusts ONLY SYSTEM and Administrators
-// as a Lantern dir owner when the daemon runs as SYSTEM
-// (protect_windows.go trusts() with a SYSTEM principal). The
-// owner's PC proved the cost of any wider trust: the dir owned
-// by his user SID made lanternd exit code 1 instantly.
-func TestTrustedLanternOwner2048(t *testing.T) {
-	for _, sid := range []string{"S-1-5-18", "S-1-5-32-544"} {
-		if !trustedLanternOwner(sid) {
-			t.Errorf("trustedLanternOwner(%q) = false, want true", sid)
-		}
+// The per-principal shapes, parameterised (CI fix round,
+// 2048): radiance's dirsecurity shapes the dir for the
+// DAEMON'S OWN principal — the process that runs it — via
+// currentPrincipals() / directorySecurity() / trusts() in
+// protect_windows.go. The daemon is spawned by THIS service,
+// so the principal is the service process's own token user:
+// LocalSystem on the owner's PC (where the original SYSTEM
+// shape was correct), the runner admin in CI console mode
+// (where CreateDirectory with owner=SYSTEM failed with "This
+// security ID may not be assigned as the owner of this
+// object"). The three principal classes in the source:
+//
+//   - user == SYSTEM:          owner=SYSTEM,         grantee=SYSTEM
+//   - elevated administrator:  owner=Administrators, grantee=SYSTEM
+//   - any other user:          owner=user,           grantee=user
+//
+// and trusts() admits exactly the running user, SYSTEM and
+// Administrators in every class. The owner's PC proved the
+// cost of a foreign owner: the dir owned by his user SID
+// made a SYSTEM daemon exit code 1 instantly.
+const fabricatedUserSID2048 = "S-1-5-21-1112132875-3896472481-2420202292-1000" // the owner's SID, service__3.log
+
+func TestLanternPrincipalsTrust2048(t *testing.T) {
+	classes := []struct {
+		name          string
+		user          string
+		elevatedAdmin bool
+	}{
+		{"SYSTEM", "S-1-5-18", false},
+		{"elevated administrator", fabricatedUserSID2048, true},
+		{"plain user", fabricatedUserSID2048, false},
 	}
-	for _, sid := range []string{
-		"S-1-5-21-1112132875-3896472481-2420202292-1000", // the owner's SID, service__3.log
-		"S-1-5-32-545", // BUILTIN\Users
-		"S-1-5-11",     // Authenticated Users
-		"",
-	} {
-		if trustedLanternOwner(sid) {
-			t.Errorf("trustedLanternOwner(%q) = true, want false", sid)
+	for _, c := range classes {
+		p := lanternPrincipalsFor(c.user, c.elevatedAdmin)
+		// trusts(): the running principal itself, SYSTEM and
+		// Administrators — in every class.
+		for _, sid := range []string{c.user, "S-1-5-18", "S-1-5-32-544"} {
+			if !p.trusts(sid) {
+				t.Errorf("%s: principals %+v do not trust %q, want trusted", c.name, p, sid)
+			}
+		}
+		for _, sid := range []string{
+			"S-1-5-21-9999999999-8888888888-7777777777-1001", // some other user
+			"S-1-5-32-545", // BUILTIN\Users
+			"S-1-5-11",     // Authenticated Users
+			"",
+		} {
+			if sid == c.user {
+				continue
+			}
+			if p.trusts(sid) {
+				t.Errorf("%s: principals %+v trust %q, want untrusted", c.name, p, sid)
+			}
 		}
 	}
 }
 
-// The SDDL is radiance's OWN security shape for a SYSTEM
-// principal (protect_windows.go directorySecurity():
-// O:<owner>D:P(A;OICI;FA;;;<grantee>)(A;OICI;FA;;;BA) with
-// owner=grantee=S-1-5-18) — mounted, not reinvented. Any drift
-// from this exact string is a divergence from the daemon's
-// own trust contract and must fail here first.
+// The SDDL per class is radiance's OWN directorySecurity()
+// (protect_windows.go: O:<owner>D:P(A;OICI;FA;;;<grantee>)
+// (A;OICI;FA;;;BA)) with currentPrincipals()' owner/grantee
+// selection — mounted, not reinvented. Any drift from these
+// exact strings is a divergence from the daemon's own trust
+// contract and must fail here first. Note the SYSTEM class
+// reproduces the pre-fix-round hardcoded shape byte for
+// byte: production (LocalSystem) behaviour is unchanged.
 func TestLanternDirSDDL2048(t *testing.T) {
-	const want = `O:S-1-5-18D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;BA)`
-	if got := lanternDirSDDL(); got != want {
-		t.Fatalf("lanternDirSDDL() = %q, want %q", got, want)
+	cases := []struct {
+		name          string
+		user          string
+		elevatedAdmin bool
+		wantOwner     string
+		wantGrantee   string
+		wantSDDL      string
+	}{
+		{"SYSTEM", "S-1-5-18", false, "S-1-5-18", "S-1-5-18",
+			`O:S-1-5-18D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;BA)`},
+		{"elevated administrator", fabricatedUserSID2048, true, "S-1-5-32-544", "S-1-5-18",
+			`O:S-1-5-32-544D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;BA)`},
+		{"plain user", fabricatedUserSID2048, false, fabricatedUserSID2048, fabricatedUserSID2048,
+			`O:` + fabricatedUserSID2048 + `D:P(A;OICI;FA;;;` + fabricatedUserSID2048 + `)(A;OICI;FA;;;BA)`},
+	}
+	for _, c := range cases {
+		p := lanternPrincipalsFor(c.user, c.elevatedAdmin)
+		if p.owner != c.wantOwner || p.grantee != c.wantGrantee || p.user != c.user {
+			t.Errorf("%s: lanternPrincipalsFor(%q, %v) = %+v, want owner=%s grantee=%s user=%s",
+				c.name, c.user, c.elevatedAdmin, p, c.wantOwner, c.wantGrantee, c.user)
+		}
+		if got := p.directorySecurity(); got != c.wantSDDL {
+			t.Errorf("%s: directorySecurity() = %q, want %q", c.name, got, c.wantSDDL)
+		}
 	}
 }
 
