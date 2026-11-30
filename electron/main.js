@@ -15,7 +15,6 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
-const { spawn } = require('child_process');
 if (process.env.EMBER_NO_SANDBOX === '1') app.commandLine.appendSwitch('no-sandbox');
 
 const SHOOT = process.argv.includes('--shoot') || process.env.EMBER_SHOOT === '1';
@@ -32,7 +31,8 @@ const SHOOT = process.argv.includes('--shoot') || process.env.EMBER_SHOOT === '1
 const { HostLog } = require('./host/host-log');
 const { createCorePaths } = require('./host/core-paths');
 const { createJobBackend } = require('./host/job-object');
-const { createReaper } = require('./host/reap');
+const { createReaper, createProcessSeam } = require('./host/reap');
+const { createTestControl, isTestMode } = require('./host/test-control');
 const { createBoundary, installUncaughtPolicy } = require('./host/manager-boundary');
 const { ProcManager } = require('./host/proc-manager');
 const { TunManager } = require('./host/tun-manager');
@@ -84,10 +84,23 @@ const procManager = new ProcManager({
  * transport edge below routes the pipe-era verbs to them
  * in-process with the verbs' exact names/params/result
  * shapes. */
+/* WS-F (R-40 step 3): the real reap/proc seam converge was
+ * missing — enumerate processes by image+PID, enable
+ * SeDebugPrivilege, kill by PID (host/reap.js). */
+const processSeam = createProcessSeam({ log: hostLog });
+/* WS-F (R-36 tier a): fixture stores ONLY under the test flag —
+ * a harness launch may point the wg/warp stores at a fixture
+ * dir (EMBER2050_TEST_FIXTURE_DIR) so store legs touch no
+ * machine state. In the shipped configuration (no flag) the
+ * managers keep their real ProgramData stores, unchanged. */
+const TEST_FIXTURE_DIR = isTestMode(process.env) && process.env.EMBER2050_TEST_FIXTURE_DIR
+  ? process.env.EMBER2050_TEST_FIXTURE_DIR : null;
 const tunManager = new TunManager({ proc: procManager, log: hostLog, emit: emitSvcEvent });
 const openvpnManager = new OpenvpnManager({ corePaths, log: hostLog, emit: emitSvcEvent, procManager });
-const wgManager = new WgManager({ corePaths, log: hostLog });
-const warpManager = new WarpManager({ log: hostLog });
+const wgManager = new WgManager({ corePaths, log: hostLog,
+  ...(TEST_FIXTURE_DIR ? { storeDir: path.join(TEST_FIXTURE_DIR, 'wireguard') } : {}) });
+const warpManager = new WarpManager({ log: hostLog,
+  ...(TEST_FIXTURE_DIR ? { store: path.join(TEST_FIXTURE_DIR, 'warp.json') } : {}) });
 const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager });
 /* R-39 quit settle: Lantern disconnect-then-stop, then
  * proc-manager's serial stopAll, bounded; syncSettle is the
@@ -140,6 +153,47 @@ const svcRouter = createSvcRouter({
   managers: { tun: tunManager, ovpn: openvpnManager, wg: wgManager, warp: warpManager, lantern: lanternManager },
 });
 
+/* WS-F (R-36): the ONE call surface svc:call and the test
+ * control both dispatch through — identical routing, so a
+ * harness call proves the shipped path, not a parallel one. */
+async function hostCall(method, params) {
+  if (typeof method === 'string' && method.startsWith('proc.')) return procCall(method, params);
+  if (method === 'shell.log') { hostLog.shell(params && params.line); return { logged: true }; }
+  return svcRouter(method, params);
+}
+/* The Mozilla dashboard leg for the test control: the same
+ * loopback base + local-api.token discipline as net:httpLocal
+ * (the token is attached here, never returned). */
+async function mozillaDashboardForTest(opts) {
+  const method = String((opts && opts.method) || 'GET').toUpperCase();
+  const p = String((opts && opts.path) || '');
+  if (!p.startsWith('/api/') || p.includes('%') || p.includes('..')) {
+    return { status: 0, error: 'mozilla.dashboard path must be a core /api/* path.' };
+  }
+  try {
+    const headers = {};
+    const token = mozillaLocalToken();
+    if (token) headers['x-local-token'] = token;
+    if (opts && opts.body !== undefined) headers['content-type'] = 'application/json';
+    const res = await fetch(mozillaApiBase() + p, { method, headers,
+      body: opts && opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* non-JSON — json stays null */ }
+    return { status: res.status, json };
+  } catch (e) { return { status: 0, error: String((e && e.message) || e) }; }
+}
+/* R-36 test-control surface: created ONLY when
+ * EMBER2050_TEST=1 (isTestMode gate inside createTestControl);
+ * in the shipped configuration this handle is disabled, start()
+ * is never called, and no listener or token file exists. The
+ * start itself happens in whenReady (below). */
+const testControl = createTestControl({
+  log: hostLog, hostLogPath: hostLog.filePath, env: process.env,
+  call: hostCall, mozillaCall: mozillaDashboardForTest,
+  mozillaTokenPresent: () => mozillaLocalToken() != null,
+});
+
 /* ---------- paths ----------
  * Packaged layout (Inno installer): the app exe ("Ralysnd Ember.exe") sits
  * in the install folder and the engine folders live BESIDE it, exactly as
@@ -157,7 +211,6 @@ const ENGINE_FOLDERS = ['core', 'xray', 'psiphon', 'aether', 'usque', 'openvpn',
   'wireguard', 'lantern', 'singbox', 'sudokubox', 'zapret', 'mieru', 'dnscrypt',
   'dnstt', 'wstunnel'];
 function engineDir(folder) { return path.join(appRoot(), folder); }
-function enginePath(folder, exe) { return path.join(engineDir(folder), exe); }
 function coreDir() { return engineDir('core'); }
 
 /* User data location (installer contract): the packaged build keeps its
@@ -1519,8 +1572,15 @@ else {
         logAbsentConvergeSeams(hostLog);
         new Converge(buildConvergeDeps({
           log: hostLog, sweepOvpnResidue, warpManager, wgManager, lanternManager,
+          processSeam, corePaths, procManager,
         })).runConverge();
       });
+    }
+    /* R-36: the test-control surface opens only under
+     * EMBER2050_TEST=1 — in the shipped configuration
+     * testControl.enabled is false and nothing happens here. */
+    if (testControl.enabled) {
+      testControl.start().catch((e) => hostLog.log('ember-host: test-control start FAILED: ' + String((e && e.message) || e)));
     }
     try {
       tray = new Tray(trayIcon());

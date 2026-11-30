@@ -127,12 +127,104 @@ function win32Images(opts, log) {
   }
   function kill(pid) {
     const L = load();
-    if (!L) return;
+    if (!L) return false;
     const h = L.OpenProcess(PROCESS_TERMINATE_W, false, pid);
-    if (!h) return;
-    try { L.TerminateProcess(h, 1); } finally { try { L.CloseHandle(h); } catch {} }
+    if (!h) return false;
+    try { return !!L.TerminateProcess(h, 1); } finally { try { L.CloseHandle(h); } catch {} }
   }
   return { images, kill };
 }
 
-module.exports = { createReaper };
+/* ---------------- BUILD 2050 WS-F: the converge step-3 seam (R-40) ----------------
+ * createProcessSeam(opts) — the REAL process seam converge-on-start
+ * step 3 was missing (WS-E named the gap: reap exported only
+ * reapExePath, so step 3 was skip-and-log). It provides exactly
+ * the three operations converge's _stepOrphans consumes:
+ *   listProcesses()       → [{pid, image}] — every process the OS
+ *                           will show us, image = full path where
+ *                           the OS gives one (Toolhelp32 +
+ *                           QueryFullProcessImageNameW on win32,
+ *                           /proc/<pid>/exe on Linux);
+ *   enableDebugPrivilege()→ bool — SeDebugPrivilege enabled on
+ *                           THIS process's token BEFORE any kill
+ *                           attempt (win32: OpenProcessToken +
+ *                           LookupPrivilegeValueW('SeDebugPrivilege')
+ *                           + AdjustTokenPrivileges, honouring
+ *                           ERROR_NOT_ALL_ASSIGNED; Linux: there is
+ *                           no token privilege to enable — true
+ *                           only when already root, else false,
+ *                           honestly);
+ *   killProcess(pid)      → bool — TerminateProcess on win32,
+ *                           SIGKILL on Linux; false when the OS
+ *                           refuses (an unkillable orphan is
+ *                           converge's occupied evidence).
+ * Test seams: opts.listProcesses / opts.enableDebugPrivilege /
+ * opts.killProcess / opts.processImages+opts.killPID override the
+ * platform legs, exactly as createReaper's seam does. */
+function createProcessSeam(opts) {
+  opts = opts || {};
+  const platform = opts.platform || process.platform;
+  const log = opts.log || (() => {});
+  const reaper = createReaper(opts);
+  if (opts.listProcesses && opts.enableDebugPrivilege && opts.killProcess) {
+    return { reapExePath: reaper.reapExePath,
+      listProcesses: opts.listProcesses,
+      enableDebugPrivilege: opts.enableDebugPrivilege,
+      killProcess: opts.killProcess };
+  }
+  if (platform === 'win32') {
+    const w = win32Images(opts, log);
+    return { reapExePath: reaper.reapExePath,
+      listProcesses: async () => [...w.images().entries()].map(([pid, image]) => ({ pid, image })),
+      enableDebugPrivilege: async () => win32EnableDebugPrivilege(opts),
+      killProcess: async (pid) => { try { return !!w.kill(pid); } catch { return false; } } };
+  }
+  if (platform === 'linux') {
+    return { reapExePath: reaper.reapExePath,
+      listProcesses: async () => [...linuxImages().entries()].map(([pid, image]) => ({ pid, image })),
+      enableDebugPrivilege: async () => (typeof process.getuid === 'function' ? process.getuid() === 0 : false),
+      killProcess: async (pid) => { try { process.kill(pid, 'SIGKILL'); return true; } catch { return false; } } };
+  }
+  return { reapExePath: reaper.reapExePath,
+    listProcesses: async () => [],
+    enableDebugPrivilege: async () => false,
+    killProcess: async () => false };
+}
+
+/* win32EnableDebugPrivilege — enable SeDebugPrivilege on the
+ * current process token (advapi32 via koffi). Returns true only
+ * when AdjustTokenPrivileges succeeded AND GetLastError is not
+ * ERROR_NOT_ALL_ASSIGNED (1300) — the privilege must actually be
+ * held, not merely requested. Fails soft to false when FFI is
+ * unavailable (converge then still attempts the kill and records
+ * the outcome honestly). */
+function win32EnableDebugPrivilege(opts) {
+  try {
+    const koffi = (opts && opts.koffi) || require('koffi');
+    const adv = koffi.load('advapi32.dll');
+    const k32 = koffi.load('kernel32.dll');
+    const OpenProcessToken = adv.func('bool __stdcall OpenProcessToken(void *ProcessHandle, uint32 DesiredAccess, void **TokenHandle)');
+    const LookupPrivilegeValue = adv.func('bool __stdcall LookupPrivilegeValueW(const char16 *lpSystemName, const char16 *lpName, void *lpLuid)');
+    const AdjustTokenPrivileges = adv.func('bool __stdcall AdjustTokenPrivileges(void *TokenHandle, bool DisableAllPrivileges, void *NewState, uint32 BufferLength, void *PreviousState, uint32 *ReturnLength)');
+    const GetCurrentProcess = k32.func('void* __stdcall GetCurrentProcess()');
+    const CloseHandle = k32.func('bool __stdcall CloseHandle(void *hObject)');
+    const GetLastError = k32.func('uint32 __stdcall GetLastError()');
+    const tokOut = [null];
+    // TOKEN_ADJUST_PRIVILEGES (0x20) | TOKEN_QUERY (0x08)
+    if (!OpenProcessToken(GetCurrentProcess(), 0x0020 | 0x0008, tokOut)) return false;
+    const token = tokOut[0];
+    try {
+      const luid = Buffer.alloc(8);
+      if (!LookupPrivilegeValue(null, 'SeDebugPrivilege', luid)) return false;
+      const privs = Buffer.alloc(16);
+      privs.writeUInt32LE(1, 0);
+      luid.copy(privs, 4);
+      privs.writeUInt32LE(0x00000002 /* SE_PRIVILEGE_ENABLED */, 12);
+      if (!AdjustTokenPrivileges(token, false, privs, 0, null, null)) return false;
+      if (GetLastError() === 1300 /* ERROR_NOT_ALL_ASSIGNED */) return false;
+      return true;
+    } finally { try { CloseHandle(token); } catch {} }
+  } catch { return false; }
+}
+
+module.exports = { createReaper, createProcessSeam, win32EnableDebugPrivilege };

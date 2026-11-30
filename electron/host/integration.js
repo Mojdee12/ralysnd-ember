@@ -160,7 +160,13 @@ function createSvcRouter(deps) {
  * (WS-B §5 item 4), wired to the REAL implementations that
  * exist in this build and NOTHING else:
  *
- *   REAL:  step 6 sweepOvpnResidue (openvpn-manager's export)
+ *   REAL:  step 3 orphan list/kill (reap.js createProcessSeam —
+ *                 WS-F closed WS-E's leftover: listProcesses /
+ *                 enableDebugPrivilege / killProcess over the
+ *                 real Toolhelp32/token FFI on win32, /proc on
+ *                 Linux; engineImages = core-paths exe names,
+ *                 ownedPids = proc-manager's live children)
+ *          step 6 sweepOvpnResidue (openvpn-manager's export)
  *          step 7 warpConverge (WarpManager.converge)
  *          step 7 wgStoreState / wgStoreSecure (the wg-manager
  *                 protector's verifyProtected / secureDir over
@@ -175,16 +181,13 @@ function createSvcRouter(deps) {
  *          step 2 system-proxy release — Ember has no WinINET
  *                 system-proxy setter in this build (the
  *                 2048 F-15e removal), so no proxy can be ours
- *          step 3 orphan list/kill — the reap module exposes
- *                 only reapExePath (already run by proc-manager
- *                 on every spawn, R-08); it exports no process
- *                 listing / per-PID kill seam for converge
  *          step 4 stranded-TUN observation — no host-side
  *                 FirefoxVPNTun session observer exists
  *          step 5 AWG/OpenVPN residue enumeration — no service
  *                 enumeration seam exists in the managers
  * deps: { log, sweepOvpnResidue, warpManager, wgManager,
- *         lanternManager, stateDir? , fsImpl? } */
+ *         lanternManager, processSeam, corePaths, procManager,
+ *         stateDir? , fsImpl? } */
 function buildConvergeDeps(deps) {
   deps = deps || {};
   const log = deps.log || { log: () => {} };
@@ -192,6 +195,24 @@ function buildConvergeDeps(deps) {
   const out = { log };
   if (deps.stateDir) out.stateDir = deps.stateDir;
 
+  /* Step 3 — REAL (WS-F): the reap/proc process seam. Converge
+   * enables SeDebugPrivilege BEFORE any kill attempt (its own
+   * normative order); this wiring only supplies the operations. */
+  if (deps.processSeam && typeof deps.processSeam.listProcesses === 'function'
+      && typeof deps.processSeam.killProcess === 'function') {
+    out.listProcesses = () => deps.processSeam.listProcesses();
+    out.killProcess = (pid) => deps.processSeam.killProcess(pid);
+    if (typeof deps.processSeam.enableDebugPrivilege === 'function') {
+      out.enableDebugPrivilege = () => deps.processSeam.enableDebugPrivilege();
+    }
+    if (deps.corePaths && typeof deps.corePaths.keys === 'function') {
+      out.engineImages = deps.corePaths.keys().map((k) => deps.corePaths.exeName(k));
+    }
+    if (deps.procManager && typeof deps.procManager.states === 'function') {
+      const pm = deps.procManager;
+      out.ownedPids = () => new Set(pm.states().filter((s) => s.running && s.pid > 0).map((s) => s.pid));
+    }
+  }
   /* Step 6 — REAL. */
   if (typeof deps.sweepOvpnResidue === 'function') {
     out.sweepOvpnResidue = () => deps.sweepOvpnResidue();
@@ -224,7 +245,6 @@ function buildConvergeDeps(deps) {
 const CONVERGE_ABSENT_SEAMS = [
   ['aether-guard restore (step 1)', 'Ember has no aether-guard — no host code changes firewall/DNS state, so there is no journal writer side and nothing to restore'],
   ['system-proxy release (step 2)', 'Ember has no WinINET system-proxy setter in this build (2048 F-15e), so no system proxy can be this app\'s to release'],
-  ['orphan list/kill (step 3)', 'the reap module exposes only reapExePath, which proc-manager already runs on every spawn (R-08); no process-listing seam exists for converge'],
   ['stranded-TUN residue (step 4)', 'no host-side FirefoxVPNTun session observer exists in this build'],
   ['AWG/OpenVPN residue (step 5)', 'no AmneziaWG-service / adapter residue enumeration seam exists in the managers'],
 ];
