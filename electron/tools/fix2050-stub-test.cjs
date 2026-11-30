@@ -173,6 +173,37 @@ async function sectionConvergeStep2(tmp) {
   const d = mk('d', { enabled: true, server: '127.0.0.1:10808', port: 10808 }, true);
   await new Converge(d.deps).runConverge();
   ok(d.state.released === 0, 'D: an Ember port with a live listener is not stranded — kept');
+  /* FIX ROUND 2 (B-5 residue) — HOSTILE fixtures: a block port
+   * on a FOREIGN host is not Ember's shape, whatever the port. */
+  const e = mk('e', { enabled: true, server: 'proxy.corp.example:10811', port: 10811 }, false);
+  await new Converge(e.deps).runConverge();
+  ok(e.state.released === 0 && !fs.existsSync(e.journalPath),
+    'D: HOSTILE — a corporate hostname on a block port (10811) is foreign: untouched, no journal');
+  const f = mk('f', { enabled: true, server: '192.168.1.5:10808', port: 10808 }, false);
+  await new Converge(f.deps).runConverge();
+  ok(f.state.released === 0 && !fs.existsSync(f.journalPath),
+    'D: HOSTILE — a LAN IP on a block port (10808) is foreign: untouched, no journal');
+  /* per-protocol values are judged PER ENTRY, never last-port-wins */
+  const g = mk('g', { enabled: true, server: 'http=10.0.0.9:8080;https=127.0.0.1:10811', port: 10811 }, false);
+  await new Converge(g.deps).runConverge();
+  ok(g.state.released === 0 && !fs.existsSync(g.journalPath),
+    'D: a per-protocol value with ANY foreign entry is foreign as a whole — untouched');
+  const h = mk('h', { enabled: true, server: 'http=127.0.0.1:10808;https=localhost:10811', port: 10811 }, false);
+  await new Converge(h.deps).runConverge();
+  ok(h.state.released === 1, 'D: a per-protocol value whose entries are ALL loopback block ports is Ember-shaped — released');
+  /* FIX ROUND 2 (B-5) — the HONEST release seam: a failing
+   * release leaves the journal PENDING, never settles applied,
+   * and the proxy is unchanged. */
+  const i = mk('i', { enabled: true, server: '127.0.0.1:10811', port: 10811 }, false);
+  let releaseAttempts = 0;
+  i.deps.releaseSystemProxy = async () => { releaseAttempts++; throw new Error('reg.exe exited 1'); };
+  const sumI = await new Converge(i.deps).runConverge();
+  const jI = JSON.parse(fs.readFileSync(i.journalPath, 'utf8'));
+  const eI = jI.entries.find((x) => x.step === 'system-proxy');
+  ok(releaseAttempts === 1 && !!eI && eI.status === 'pending' && sumI.steps[1].changed === 0,
+    'D: a FAILED release leaves the journal entry pending — no applied settle, no change claimed');
+  ok(!!sumI.steps[1].error && /reg\.exe/.test(sumI.steps[1].error),
+    'D: the failed release is reported honestly on the step (the failure is not swallowed)');
   /* integration wiring: step 2 seams exist when a proxySeam is supplied */
   const { buildConvergeDeps, CONVERGE_ABSENT_SEAMS } = require(path.join(hostDir, 'integration'));
   const deps = buildConvergeDeps({ log: { log: () => {} },

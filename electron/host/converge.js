@@ -19,8 +19,10 @@
  *   1. aether-guard journal restore (firewall/DNS snapshots
  *      this run's predecessor wrote, freshness-checked);
  *   2. stranded system-proxy release — released ONLY if it is
- *      ours (the setter's note names our port) and the port
- *      serves nobody; a foreign proxy is left exactly as found;
+ *      ours (EVERY entry of the proxy value is a loopback host
+ *      on the setter-note port or a known local SOCKS port —
+ *      host AND port, fix round 2) and the port serves nobody;
+ *      a foreign proxy is left exactly as found;
  *   3. surviving engine children of a previous run, NAMED by
  *      image + PID in the host log — attempt-with-
  *      SeDebugPrivilege first (the normative orphan behaviour,
@@ -227,41 +229,72 @@ class Converge {
   }
 
   /* Step 2 — stranded system proxy: release only if ours
-   * (the setter's note names the port the proxy points at)
    * AND the port serves nobody now. Journal-before-change:
-   * the proxy's current state is recorded before release. */
+   * the proxy's current state is recorded before release.
+   * FIX ROUND 2 (B-5 residue): "ours" is an ENDPOINT test —
+   * host AND port. Every entry of the ProxyServer value must
+   * parse to a LOOPBACK host (127.0.0.1 / localhost / ::1)
+   * AND a port that is either the legacy setter note's port
+   * or one of Ember's KNOWN local SOCKS ports (the fixed
+   * port block, study §2.7: knownSocksPorts). A foreign host
+   * on a block port (a corporate hostname, a LAN IP) is NOT
+   * Ember's shape and is never touched; a per-protocol value
+   * is judged per entry, never last-port-wins; an entry that
+   * does not parse fails the test closed. */
   async _stepSystemProxy(rec) {
     const d = this.deps;
     if (!d.readSystemProxy || !d.releaseSystemProxy) { rec.skipped = true; return; }
     const proxy = await d.readSystemProxy();
-    if (!proxy || !proxy.enabled || !proxy.port) return;
-    /* FIX ROUND 1 (B-5): ownership is EITHER the legacy setter
-     * note (proxyNotePort) OR — the narrow 2050 shape — the
-     * proxy points at one of Ember's KNOWN local SOCKS
-     * endpoints (the fixed port block, study §2.7:
-     * knownSocksPorts). Any other proxy is foreign: observed
-     * and left strictly alone. */
-    let ours = false;
-    if (typeof d.proxyNotePort === 'function') {
-      const notePort = await d.proxyNotePort();
-      ours = notePort != null && Number(notePort) === Number(proxy.port);
-    }
-    if (!ours && Array.isArray(d.knownSocksPorts)) {
-      ours = d.knownSocksPorts.map(Number).includes(Number(proxy.port));
-    }
-    if (!ours) {
-      this._log('ember-host: converge system-proxy: a system proxy points at port ' + proxy.port +
-        ' but it is not ours (not an Ember local SOCKS endpoint) — left exactly as found');
+    if (!proxy || !proxy.enabled) return;
+    const endpoints = parseProxyEndpoints(proxy.server);
+    if (!endpoints || !endpoints.length) {
+      if (proxy.port || proxy.server) {
+        this._log('ember-host: converge system-proxy: the system proxy value (' +
+          (proxy.server || proxy.port) + ') does not parse to a loopback endpoint — ' +
+          'ownership unprovable, left exactly as found');
+      }
       return;
     }
-    if (d.isListening && await d.isListening(proxy.port)) return;   // still served: not stranded
+    let notePort = null;
+    if (typeof d.proxyNotePort === 'function') notePort = await d.proxyNotePort();
+    const block = Array.isArray(d.knownSocksPorts) ? d.knownSocksPorts.map(Number) : [];
+    const ours = endpoints.every((e) => LOOPBACK_HOSTS.has(e.host) &&
+      ((notePort != null && Number(notePort) === e.port) || block.includes(e.port)));
+    if (!ours) {
+      this._log('ember-host: converge system-proxy: a system proxy points at ' +
+        endpoints.map((e) => e.host + ':' + e.port).join(', ') +
+        ' but it is not ours (not an Ember loopback SOCKS endpoint) — left exactly as found');
+      return;
+    }
+    if (d.isListening) {
+      for (const e of endpoints) {
+        if (await d.isListening(e.port)) return;   // still served: not stranded
+      }
+    }
     const entry = this.journal.record('system-proxy', 'release-stranded-proxy',
-      { enabled: proxy.enabled, server: proxy.server || '', port: proxy.port });
-    await d.releaseSystemProxy();
+      { enabled: proxy.enabled, server: proxy.server || '', port: endpoints[0].port });
+    /* FIX ROUND 2 (B-5): the release seam is HONEST — a
+     * rejected release (or one returned as an Error) leaves
+     * the journal entry PENDING (the step-7 pattern) and the
+     * step reports the failure; it never settles 'applied'
+     * over a proxy that is still set. */
+    let relErr = null;
+    try {
+      const r = await d.releaseSystemProxy();
+      if (r instanceof Error) relErr = r;
+    } catch (e) { relErr = e; }
+    if (relErr) {
+      this.journal.settle(entry, 'pending');
+      rec.error = String((relErr && relErr.message) || relErr);
+      this._log('ember-host: converge system-proxy: release of our stranded proxy (' +
+        (proxy.server || endpoints[0].port) + ') FAILED: ' + rec.error +
+        ' — journal entry left pending, proxy unchanged');
+      return;
+    }
     this.journal.settle(entry, 'applied');
     rec.changed++;
     this._log('ember-host: converge system-proxy: released our stranded proxy (' +
-      (proxy.server || proxy.port) + ') — nothing serves that port');
+      (proxy.server || endpoints[0].port) + ') — nothing serves that port');
   }
 
   /* Step 3 — surviving engine children. NORMATIVE orphan
@@ -427,5 +460,48 @@ class Converge {
 const EMBER_KNOWN_SOCKS_PORTS = [10808, 10809, 10810, 10811, 11811, 10812,
   20810, 20862, 20864, 20890, 20891];
 
+/* The loopback hosts of the Ember shape (fix round 2, B-5
+ * residue): a block port on any other host — a corporate
+ * hostname, a LAN IP — is a FOREIGN proxy. */
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+
+/* parseProxyEndpoints(server) → [{host, port}] | null.
+ * Parses a WinINET ProxyServer value PER ENTRY: a plain
+ * "host:port", a scheme-prefixed "http://host:port" /
+ * "socks=host:port", or a per-protocol list
+ * "http=h:1;https=h:2". IPv6 hosts may be bracketed
+ * ("[::1]:10811") or bare. Returns null when ANY entry does
+ * not parse — the caller fails closed. */
+function parseProxyEndpoints(server) {
+  if (typeof server !== 'string' || !server.trim()) return null;
+  const out = [];
+  for (const rawEntry of server.split(';')) {
+    let entry = rawEntry.trim();
+    if (!entry) continue;
+    const eq = entry.indexOf('=');
+    if (eq > 0 && !entry.slice(0, eq).includes(':')) entry = entry.slice(eq + 1).trim();
+    entry = entry.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+    let host = null, port = null;
+    if (entry.startsWith('[')) {
+      const close = entry.indexOf(']');
+      if (close < 0 || entry[close + 1] !== ':') return null;
+      host = entry.slice(1, close);
+      port = Number(entry.slice(close + 2));
+    } else {
+      const first = entry.indexOf(':');
+      const last = entry.lastIndexOf(':');
+      if (last < 0) return null;
+      /* bare IPv6: more than one colon — the port follows the LAST one */
+      host = entry.slice(0, last);
+      port = Number(entry.slice(last + 1));
+      if (first !== last && !/^[0-9a-f:]+$/i.test(host)) return null;
+    }
+    host = String(host || '').trim().toLowerCase();
+    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
+    out.push({ host, port });
+  }
+  return out.length ? out : null;
+}
+
 module.exports = { Converge, Journal, AETHER_JOURNAL_FRESH_MS, JOURNAL_FILE, defaultStateDir,
-  EMBER_KNOWN_SOCKS_PORTS };
+  EMBER_KNOWN_SOCKS_PORTS, LOOPBACK_HOSTS, parseProxyEndpoints };

@@ -220,11 +220,15 @@ const wininetProxySeam = process.platform === 'win32' ? {
     const m = /:(\d+)\s*$/.exec(server.replace(/^https?=|^socks=/i, ''));
     return { enabled: enable === '0x1', server, port: m ? parseInt(m[1], 10) : null };
   },
+  /* FIX ROUND 2 (B-5): the release is HONEST — a failed
+   * reg.exe write REJECTS, so Converge leaves its journal
+   * entry pending and reports the failure instead of
+   * settling 'applied' over a proxy that is still set. */
   releaseSystemProxy() {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       _execFileCb('reg.exe', ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
         '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '0', '/f'], { windowsHide: true, timeout: 5000 },
-        () => resolve());
+        (err) => (err ? reject(err) : resolve()));
     });
   },
   isListening(port) {
