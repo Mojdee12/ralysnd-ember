@@ -16,6 +16,7 @@
  *   H. test.stateValue observable store read (fix round 2, W-e)
  *      + scan-2050 F-02: key-required refusal, NO_SYSTEM /
  *      FIXTURE_DIR host-log announcement pins
+ *   I. scan-2050 F-09: §2.5 sync-IO caches (Mozilla token, vault)
  * Exit code is the gate. */
 const fs = require('fs');
 const os = require('os');
@@ -381,6 +382,20 @@ async function sectionStateValue(tmp) {
     'H: EMBER2050_TEST_FIXTURE_DIR writes a startup host-log line naming the re-point when it takes effect');
 }
 
+/* ---------- I. §2.5 sync-IO hot-path caches (scan F-09) ---------- */
+function sectionSyncIo() {
+  console.log('I. sync-IO caches on the Mozilla-token + vault paths (scan F-09)');
+  const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
+  ok(main.includes('mozillaTokenCache') && main.includes('mozillaTokenCache.mtimeMs === st.mtimeMs'),
+    'I: mozillaLocalToken is cached on the token file\'s mtime+size — no per-call readFileSync on the dashboard path');
+  ok(!/function mozillaLocalToken\(\) \{\s*try \{\s*const t = fs\.readFileSync/.test(main),
+    'I: the old read-fresh-per-call token body is gone');
+  ok(main.includes('secretsCache') && main.includes('secretsCache.mtimeMs === st.mtimeMs'),
+    'I: readSecrets is cached on the vault file\'s mtime+size — secret:get/has no longer re-parse the vault per call');
+  ok(fs.existsSync(path.join(electronDir, '..', '..', 'windows-parity', '2050-sync-io-audit.md')),
+    'I: the §2.5 sync-IO audit artefact exists (windows-parity/2050-sync-io-audit.md)');
+}
+
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2050-fix-'));
   try {
@@ -392,6 +407,7 @@ async function sectionStateValue(tmp) {
     sectionJob();
     await sectionToken(tmp);
     await sectionStateValue(tmp);
+    sectionSyncIo();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));

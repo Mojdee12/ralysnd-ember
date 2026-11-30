@@ -399,7 +399,26 @@ function saveState() {
 
 /* ---------- secrets (safeStorage) ---------- */
 function secretsFile() { return path.join(app.getPath('userData'), 'ember-secrets.json'); }
-function readSecrets() { try { return JSON.parse(fs.readFileSync(secretsFile(), 'utf8')); } catch { return {}; } }
+/* SCAN 2050 F-09 (§2.5 sync-IO audit): the vault file used to be
+ * re-read + re-parsed on EVERY secret:get / secret:has — calls
+ * the renderer makes per page wiring and per UR connect. The
+ * parsed vault is now cached, keyed on the file's mtime+size:
+ * an unchanged file costs one statSync; any write (ours via
+ * secretSet/secretDelete, whose tmp+rename changes mtime, or an
+ * external one) re-reads. Writers mutate the object readSecrets
+ * returns and persist it whole, so the cache can never serve a
+ * value a completed write did not intend. */
+let secretsCache = null; // { mtimeMs, size, all }
+function readSecrets() {
+  const f = secretsFile();
+  try {
+    const st = fs.statSync(f);
+    if (secretsCache && secretsCache.mtimeMs === st.mtimeMs && secretsCache.size === st.size) return secretsCache.all;
+    const all = JSON.parse(fs.readFileSync(f, 'utf8'));
+    secretsCache = { mtimeMs: st.mtimeMs, size: st.size, all };
+    return all;
+  } catch { secretsCache = null; return {}; }
+}
 function secretGet(key) {
   const all = readSecrets(); if (!all[key]) return null;
   try { return safeStorage.decryptString(Buffer.from(all[key], 'base64')); } catch { return null; }
@@ -712,14 +731,26 @@ function mozillaDataDir() { return app.getPath('userData'); }
 /* The dashboard's local token (dashboard.go guard): API calls
  * authenticate with X-Local-Token, read from <dataDir>/
  * local-api.token — in -app mode tokenOnly is on, so without it
- * every call 401s. Read fresh per call (the file appears when
- * the core first runs); the value is NEVER logged or returned
- * to the renderer. */
+ * every call 401s. The value is NEVER logged or returned to the
+ * renderer. SCAN 2050 F-09 (§2.5 sync-IO audit): this used to
+ * re-read the file on EVERY call — and calls are per dashboard
+ * request, including the Mozilla page's 2 s status poll. The
+ * token is now cached, keyed on the file's mtime+size: the file
+ * appears when the core first runs and is rewritten when the
+ * core rotates it, and either event changes the key and forces
+ * exactly one re-read. */
+let mozillaTokenCache = { mtimeMs: -1, size: -1, value: null };
 function mozillaLocalToken() {
+  const p = path.join(mozillaDataDir(), 'local-api.token');
   try {
-    const t = fs.readFileSync(path.join(mozillaDataDir(), 'local-api.token'), 'utf8').trim();
-    return t || null;
-  } catch { return null; }
+    const st = fs.statSync(p);
+    if (mozillaTokenCache.mtimeMs === st.mtimeMs && mozillaTokenCache.size === st.size) {
+      return mozillaTokenCache.value;
+    }
+    const t = fs.readFileSync(p, 'utf8').trim();
+    mozillaTokenCache = { mtimeMs: st.mtimeMs, size: st.size, value: t || null };
+    return mozillaTokenCache.value;
+  } catch { mozillaTokenCache = { mtimeMs: -1, size: -1, value: null }; return null; }
 }
 ipcMain.handle('net:httpLocal', async (_e, opts) => {
   const method = String((opts && opts.method) || 'GET').toUpperCase();
