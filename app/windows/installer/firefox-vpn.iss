@@ -4,22 +4,34 @@
 ;   ISCC /DAppVersion=1.1.9 /DSourceDir=<the app's folder> /DOutputDir=<dir>
 ;        /DOutputName=<file name without .exe> firefox-vpn.iss
 ;
-; It installs for the current user only, without administrator rights, by
-; default into %LOCALAPPDATA%\Programs\Ralysnd Ember Client (apart from
-; Mozilla's own client). The first install lets the user choose another
-; folder; it must be one the user can write to, because the app keeps its
-; data (accounts, settings, logs) in user-data beside it. A new version
-; installs over the old one, in the same folder, and keeps user-data; the
-; app also updates itself (core\internal\update): it replaces its files with
-; a new version's and sets the version this Setup's entry in Windows' list
-; of installed apps shows (AppId). An uninstall that keeps the data notes
-; its folder, which the next install offers again.
+; BUILD 2050: the install is PER-MACHINE (PrivilegesRequired=
+; admin) into Program Files, and the app exe itself carries
+; requireAdministrator — privilege is a launch property now,
+; not a resident service. There is NO Ember service anymore:
+; the only bundled service is Mozilla's TUN service
+; (core\firefox-vpn-tun.exe install, at ssPostInstall), whose
+; registration R-15 keeps exactly as it was.
 ;
-; The TUN mode's service is the one part that needs administrator rights:
-; Setup always runs core\firefox-vpn-tun.exe install, which asks for them
-; itself and installs the service in Program Files; the uninstall removes it
-; again.
-
+; Installing over a 2049 (per-user) install follows the
+; normative sequence of delta2050-architecture.md S2.8, in
+; [Code] (PrepareToInstall): (1) discover the old per-user
+; install via its HKCU uninstall registration (KeptDataIn
+; fallback; UsePreviousAppDir is NOT relied on); (2) stop the
+; app (CloseApplications=force); (3) stop-prove the old
+; RalysndEmberService via SCM while it lives, so its own stop
+; path kills its engine children; (4) delete the service
+; registration only (the binary stays in the old tree, so an
+; abort here can re-register it); (5) migrate user-data by
+; COPY from the quiescent old tree, verified; (6) remove the
+; old tree + HKCU entry — the point of no return; (7) install
+; the new tree (this [Files] section + the TUN install).
+;
+; Uninstall (R-42): the keep/delete-data question is asked
+; once, then the app exe runs headless with
+; --uninstall-cleanup (plus --delete-data on the delete
+; choice) BEFORE any file is deleted; its failure aborts the
+; uninstall. The TUN service's own uninstall verb follows.
+;
 #define AppName "Ralysnd Ember"
 #define AppExe "Ralysnd Ember.exe"
 #define AppDir "Ralysnd Ember"
@@ -48,13 +60,15 @@ AppPublisherURL=https://github.com/Mojdee12/ralysnd-ember
 AppSupportURL=https://github.com/Mojdee12/ralysnd-ember/issues
 AppUpdatesURL=https://github.com/Mojdee12/ralysnd-ember/releases
 VersionInfoVersion={#AppVersion}
-DefaultDirName={code:DefaultDir}
+DefaultDirName={autopf}\{#AppDir}
 ; The folder is asked on the first install only; an update goes where the
-; installed version is.
+; installed version is. UsePreviousAppDir is NOT relied on for the
+; 2049 per-user -> 2050 per-machine move: S2.8 step 1 discovers the
+; old install explicitly in [Code].
 DisableDirPage=auto
-UsePreviousAppDir=yes
+UsePreviousAppDir=no
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
@@ -140,20 +154,6 @@ bn.DataQuestion=আপনার অ্যাকাউন্ট ও সেটি�
 bn.DataText=এগুলো user-data ফোল্ডারে থেকে যায়, তাই অ্যাপটি আবার ইনস্টল করলে ফিরে আসে। ProgramData-তে থাকা পরিষেবা ডেটা (Ralysnd Ember ফোল্ডার — WARP পরিচয় ও WireGuard কীসহ — এবং Lantern ফোল্ডার) ও রেখে দেওয়া হয়। Ralysnd Ember আর ব্যবহার না করলে তবেই মুছুন: মুছলে সেই পরিষেবা ডেটা ও তার ব্যক্তিগত কীগুলোও মুছে যাবে।
 bn.DataKeep=রেখে দিন (প্রস্তাবিত)
 bn.DataDelete=মুছে ফেলুন
-; A chosen folder the user cannot write to (such as Program Files).
-DirNotWritable=Ralysnd Ember can't write to this folder. It keeps your accounts and settings beside itself, so it needs a folder you can change without administrator rights (not Program Files). Choose another folder.
-fa.DirNotWritable=Ralysnd Ember نمی‌تواند در این پوشه بنویسد. حساب‌ها و تنظیمات کنار خود برنامه نگه داشته می‌شوند، پس پوشه‌ای لازم است که بدون دسترسی Administrator قابل تغییر باشد (نه Program Files). پوشه دیگری انتخاب کنید.
-ar.DirNotWritable=لا يستطيع Ralysnd Ember الكتابة في هذا المجلد. فهو يحتفظ بحساباتك وإعداداتك بجانبه، لذا يحتاج إلى مجلد يمكنك تعديله دون صلاحيات المسؤول (وليس Program Files). اختر مجلدًا آخر.
-ru.DirNotWritable=Ralysnd Ember не может записывать в эту папку. Аккаунты и настройки хранятся рядом с программой, поэтому нужна папка, которую можно менять без прав администратора (не Program Files). Выберите другую папку.
-tr.DirNotWritable=Ralysnd Ember bu klasöre yazamıyor. Hesaplarınız ve ayarlarınız uygulamanın yanında tutulur; bu yüzden yönetici hakları olmadan değiştirebileceğiniz bir klasör gerekir (Program Files değil). Başka bir klasör seçin.
-az.DirNotWritable=Ralysnd Ember bu qovluğa yaza bilmir. Hesablarınız və ayarlarınız tətbiqin yanında saxlanılır, ona görə də administrator hüquqları olmadan dəyişə biləcəyiniz qovluq lazımdır (Program Files yox). Başqa qovluq seçin.
-id.DirNotWritable=Ralysnd Ember tidak dapat menulis ke folder ini. Akun dan pengaturan Anda disimpan di samping aplikasi, jadi diperlukan folder yang dapat Anda ubah tanpa hak administrator (bukan Program Files). Pilih folder lain.
-es.DirNotWritable=Ralysnd Ember no puede escribir en esta carpeta. Guarda tus cuentas y ajustes junto a sí mismo, así que necesita una carpeta que puedas modificar sin permisos de administrador (no Program Files). Elige otra carpeta.
-fr.DirNotWritable=Ralysnd Ember ne peut pas écrire dans ce dossier. Il garde vos comptes et paramètres à côté de lui ; il lui faut donc un dossier modifiable sans droits d'administrateur (pas Program Files). Choisissez un autre dossier.
-hu.DirNotWritable=A Ralysnd Ember nem tud írni ebbe a mappába. A fiókjait és a beállításait maga mellett tárolja, ezért olyan mappa kell, amelyet rendszergazdai jogok nélkül módosíthat (nem a Program Files). Válasszon másik mappát.
-pt.DirNotWritable=O Ralysnd Ember não consegue gravar nesta pasta. Ele guarda suas contas e configurações ao lado de si, então precisa de uma pasta que você possa alterar sem direitos de administrador (não a Program Files). Escolha outra pasta.
-vi.DirNotWritable=Ralysnd Ember không thể ghi vào thư mục này. Tài khoản và cài đặt của bạn được lưu ngay cạnh ứng dụng, nên cần một thư mục bạn có thể thay đổi mà không cần quyền quản trị (không phải Program Files). Hãy chọn thư mục khác.
-bn.DirNotWritable=Ralysnd Ember এই ফোল্ডারে লিখতে পারছে না। আপনার অ্যাকাউন্ট ও সেটিংস অ্যাপের পাশেই রাখা হয়, তাই এমন একটি ফোল্ডার দরকার যা অ্যাডমিনিস্ট্রেটর অনুমতি ছাড়াই বদলানো যায় (Program Files নয়)। অন্য একটি ফোল্ডার বেছে নিন।
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -170,8 +170,9 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "user-data,portable"; Flag
 ; import, W2 port): a browser tap opens Ember with the link
 ; as the argument; the runner hands it to the running copy
 ; (or the first instance reads its own arguments) and the
-; shell routes it to the OpenVPN importer. Per-user keys —
-; the installer needs no administrator rights for them, and
+; shell routes it to the OpenVPN importer. The keys stay
+; per-user (HKCU) as in 2049 — they belong to the interactive
+; user's browser handoff, not to the machine — and
 ; uninstalling removes them.
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\ovpn"; ValueType: string; ValueName: ""; ValueData: "URL:OpenVPN profile link"; Flags: uninsdeletekey
@@ -186,166 +187,78 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
-; The two services are NOT installed from here anymore (audit
-; D1/D2): [Run] entries cannot inspect exit codes, so a failed
+; The one bundled service is NOT installed from here (audit
+; D1/D2): a [Run] entry cannot inspect exit codes, so a failed
 ; or declined service install used to complete "successfully"
-; with no service at all. They are installed from [Code]
-; (InstallBundledServices, at ssPostInstall), where the exit
-; code is checked and a failure aborts Setup loudly. In a
-; silent run no UAC prompt is possible, so nothing is
-; installed there — but SCAN 2048 (F-16c) requires both
-; registrations to EXIST afterwards (an update's do; a first
-; silent install's do not, and that now fails Setup instead
-; of reporting success for a dead app).
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
-
-; The services go with the app — removed from [Code]
-; (RemoveBundledServices, at usUninstall), NOT from an
-; [UninstallRun] section (SCAN 2048, F-13): [UninstallRun]
-; cannot inspect exit codes, so a declined or failed service
-; uninstall used to "succeed" while the auto-start SYSTEM
-; service stayed registered against files [UninstallDelete]
-; then deleted. In [Code] the exit code is checked and a
-; failure aborts the uninstall loudly, before any file goes.
-
-; The app updates itself (core\internal\update) by replacing its files, so
-; this uninstaller does not know every file a later version brought: the
-; app's own files and folders go, whichever version put them there.
-; user-data stays for the question below.
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}\core"
-Type: filesandordirs; Name: "{app}\data"
-Type: filesandordirs; Name: "{app}\resources"
-Type: filesandordirs; Name: "{app}\locales"
-Type: filesandordirs; Name: "{app}\xray"
-Type: filesandordirs; Name: "{app}\psiphon"
-Type: filesandordirs; Name: "{app}\aether"
-Type: filesandordirs; Name: "{app}\usque"
-Type: filesandordirs; Name: "{app}\openvpn"
-Type: filesandordirs; Name: "{app}\singbox"
-Type: filesandordirs; Name: "{app}\wireguard"
-Type: filesandordirs; Name: "{app}\lantern"
-Type: filesandordirs; Name: "{app}\sudokubox"
-Type: filesandordirs; Name: "{app}\zapret"
-Type: filesandordirs; Name: "{app}\mieru"
-Type: filesandordirs; Name: "{app}\dnscrypt"
-Type: filesandordirs; Name: "{app}\dnstt"
-Type: filesandordirs; Name: "{app}\wstunnel"
-; BUILD 2045 (M-8): olcrtc is no longer installed, but an
-; uninstall after upgrading from 2040-2044 must still remove
-; the legacy folder those builds left behind.
-Type: filesandordirs; Name: "{app}\olcrtc"
-Type: files; Name: "{app}\*.dll"
-Type: files; Name: "{app}\*.exe"
-Type: files; Name: "{app}\*.pak"
-Type: files; Name: "{app}\*.bin"
-Type: files; Name: "{app}\*.dat"
-Type: files; Name: "{app}\LICENSE*"
-Type: files; Name: "{app}\version"
-Type: files; Name: "{app}\native_assets.json"
-
-[Code]
+; with no service at all. It is installed from [Code]
 var
-  // Set by PrepareToInstall once a bundled service is confirmed
-  // stopped for file replacement (audit W7): if Setup then
-  // aborts, DeinitializeSetup tries to start the services again
-  // instead of leaving the machine with a dead app until reboot.
+  // BUILD 2050 (§2.8): the old per-user install's folder,
+  // discovered at step 1. '' = no old per-user install found.
+  OldInstallDir: String;
+  // Set once RalysndEmberService is confirmed stopped (step 3):
+  // an abort from here on must try to bring the still-registered
+  // services back instead of leaving a dead app (2049 audit W7).
   StoppedBundledServices: Boolean;
-  // Set in CurStepChanged at ssDone, which fires only after a
-  // successful install; its absence in DeinitializeSetup means
-  // Setup aborted (or was cancelled) mid-flight.
+  // Set once the service REGISTRATION is deleted (step 4) while
+  // its binary still sits in the old tree: an abort before the
+  // point of no return re-registers it from that binary.
+  OldServiceDeleted: Boolean;
+  // §2.8 step 6 is the named PointOfNoReturn: once the old tree
+  // and the HKCU entry are gone, no abort may promise the old
+  // install back — Setup rolls forward or fails loudly.
+  PointOfNoReturn: Boolean;
+  // Set in CurStepChanged at ssDone (successful install only);
+  // its absence in DeinitializeSetup means Setup aborted.
   SetupCompletedOK: Boolean;
-  // The uninstall keep/delete choice (SCAN 2048, F-14): asked
-  // ONCE, at usUninstall — before the services are removed,
-  // because choosing Delete passes --delete-data to the Ember
-  // service's uninstall verb — and consumed at usPostUninstall
-  // for the user-data folder. Default (and silent) is Keep.
+  // The uninstall keep/delete choice (2048 F-14): asked ONCE at
+  // usUninstall — before the cleanup helper consumes it as its
+  // --delete-data flag — and used again at usPostUninstall for
+  // the user-data folder. Default (and silent) is Keep.
   DeleteAllData: Boolean;
 
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   InternetKey = 'Software\Microsoft\Windows\CurrentVersion\Internet Settings';
-  // Where an uninstall that kept the data notes the folder it is in.
+  // Where an uninstall that kept the data notes the folder it
+  // is in (§2.8 step 1's fallback locator for the next install).
   KeptKey = 'Software\{#AppName}';
   KeptValue = 'KeptDataIn';
+  // The 2049 per-user uninstall registration for this same
+  // AppId (§2.8 step 1's primary locator).
+  OldUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F3A2C1E-9B4D-4E7A-8C21-5D0F7B9E4A63}_is1';
+  EmberServiceName = 'RalysndEmberService';
+  TunServiceName = 'FirefoxVPNTun';
 
-// The folder a first install offers: the one an uninstalled copy left its
-// data in, so installing again brings the data back; else the usual one.
-function DefaultDir(Param: String): String;
+// SameDir tells whether two folder spellings name one folder.
+function SameDir(A, B: String): Boolean;
 begin
-  if not RegQueryStringValue(HKCU, KeptKey, KeptValue, Result) or
-     not DirExists(AddBackslash(Result) + 'user-data') then
-    Result := ExpandConstant('{localappdata}\Programs\{#AppDir}');
+  Result := Lowercase(AddBackslash(A)) = Lowercase(AddBackslash(B));
 end;
 
-// TunServiceInstalled tells whether the TUN mode's Windows service is
-// installed (core\cmd\firefox-vpn-tun).
-function TunServiceInstalled: Boolean;
-begin
-  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\FirefoxVPNTun');
-end;
-
-// EmberServiceInstalled tells whether the Ember service is
-// registered (SCAN 2048, F-16c — the silent-install check).
-function EmberServiceInstalled: Boolean;
-begin
-  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\RalysndEmberService');
-end;
-
-// IsUnder tells whether Dir is Parent or a folder inside it.
-function IsUnder(Dir, Parent: String): Boolean;
-begin
-  Result := Pos(AddBackslash(Lowercase(Parent)), AddBackslash(Lowercase(Dir))) = 1;
-end;
-
-// CanWrite tells whether the user can create files in Dir, which the app's
-// user-data needs; a folder it had to make for the test is removed again.
-// Setup started as administrator can write to the system's folders, which
-// the app, started normally, cannot: those are refused outright.
-function CanWrite(Dir: String): Boolean;
+// --- §2.8 step 1: discover the old per-user install ----------
+// Primary: the HKCU uninstall registration 2049 wrote for this
+// AppId (its InstallLocation). Fallback: the KeptDataIn note a
+// keep-uninstall left. UsePreviousAppDir is NOT relied on —
+// its behaviour across a per-user/HKCU -> per-machine/HKLM
+// move is exactly what must not be left to Inno defaults.
+procedure DiscoverOldInstall;
 var
-  Made: Boolean;
-  Probe: String;
+  Loc: String;
 begin
-  if IsAdmin and (IsUnder(Dir, ExpandConstant('{commonpf32}')) or
-     IsUnder(Dir, ExpandConstant('{commonpf64}')) or
-     IsUnder(Dir, ExpandConstant('{commonappdata}')) or
-     IsUnder(Dir, ExpandConstant('{win}'))) then
-  begin
-    Result := False;
-    Exit;
-  end;
-  Made := not DirExists(Dir);
-  Result := ForceDirectories(Dir);
-  if Result then
-  begin
-    Probe := AddBackslash(Dir) + 'write-test.tmp';
-    Result := SaveStringToFile(Probe, '', False);
-    DeleteFile(Probe);
-  end;
-  if Made then
-    RemoveDir(Dir);
+  OldInstallDir := '';
+  if RegQueryStringValue(HKCU, OldUninstallKey, 'InstallLocation', Loc) and
+     DirExists(Loc) then
+    OldInstallDir := Loc
+  else if RegQueryStringValue(HKCU, KeptKey, KeptValue, Loc) and
+     DirExists(AddBackslash(Loc) + 'user-data') then
+    OldInstallDir := Loc;
+  // An "old" folder that IS the new one (a same-dir reinstall)
+  // needs no migration and must never be removed at step 6.
+  if (OldInstallDir <> '') and SameDir(OldInstallDir, ExpandConstant('{app}')) then
+    OldInstallDir := '';
 end;
 
-// A chosen folder the user cannot write to is refused before anything is
-// installed (also in a silent install with /DIR).
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if (CurPageID = wpSelectDir) and not CanWrite(WizardDirValue) then
-  begin
-    SuppressibleMsgBox(CustomMessage('DirNotWritable'), mbError, MB_OK, IDOK);
-    Result := False;
-  end;
-end;
-
-// --- Service stop before file replacement (audit D2) -------
-// Before [Files] copies over {app}, both services must be
-// stopped AND verified stopped: their children execute from
-// {app}\xray, {app}\lantern, {app}\core..., and locked images
-// mid-upgrade produced replace errors while the old service
-// kept running the old build.
-
+// --- Service stop-prove (2049 StopServiceAndWait shape) ------
 // ServiceStoppedOrAbsent tells whether sc.exe agrees the
 // service is STOPPED, or does not exist at all (sc query exit
 // code 1060 = no such service — nothing to wait for then).
@@ -367,9 +280,9 @@ begin
 end;
 
 // StopServiceAndWait asks one service to stop, then polls the
-// SCM until it is stopped or gone (up to ~30 s: the Ember
-// service's children stop serially). False = still not
-// stopped; the caller must not proceed over its locked files.
+// SCM (500 ms, 30 s budget — the 2049 shape) until it is
+// stopped or gone. False = still not stopped; the caller must
+// not proceed over its locked files or its live children.
 function StopServiceAndWait(Name: String): Boolean;
 var
   ResultCode: Integer;
@@ -392,49 +305,178 @@ begin
   Result := False;
 end;
 
-// PrepareToInstall runs BEFORE any file is copied. Returning
-// a string shows it to the user and aborts Setup — the loud
-// outcome D2 asks for when a service will not stop, instead
-// of copying files over a running service's locked images.
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// ServiceAbsent tells whether the SCM has no such service.
+function ServiceAbsent(Name: String): Boolean;
+var
+  ResultCode: Integer;
 begin
-  Result := '';
-  if StopServiceAndWait('RalysndEmberService') then
-    // Confirmed stopped (or absent): remember it, so an abort
-    // from here on can try to bring the services back (W7).
-    StoppedBundledServices := True
-  else
-    Result := 'The Ralysnd Ember service did not stop, so its files cannot be replaced safely. Close Ralysnd Ember, wait a few seconds, and run Setup again.';
-  if Result = '' then
+  Result := Exec(ExpandConstant('{sys}\sc.exe'), 'query "' + Name + '"', '',
+    SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 1060);
+end;
+
+// --- §2.8 step 4: delete the service registration only -------
+// The binary stays in the old tree until step 6 — that is what
+// keeps an abort here honourable (ReRegisterOldService below).
+function DeleteServiceRegistration(Name: String): Boolean;
+var
+  ResultCode: Integer;
+  Tries: Integer;
+begin
+  Result := ServiceAbsent(Name);
+  if Result then
+    Exit;
+  Exec(ExpandConstant('{sys}\sc.exe'), 'delete "' + Name + '"', '',
+    SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  for Tries := 0 to 59 do
   begin
-    if StopServiceAndWait('FirefoxVPNTun') then
-      StoppedBundledServices := True
-    else
-      Result := 'The Ralysnd Ember TUN service (FirefoxVPNTun) did not stop, so its files cannot be replaced safely. Close Ralysnd Ember, wait a few seconds, and run Setup again.';
+    Sleep(500);
+    if ServiceAbsent(Name) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+  Result := False;
+end;
+
+// --- §2.8 step 5: migrate user-data by copy, verified --------
+// CountFilesRecursive counts every file under Dir.
+function CountFilesRecursive(Dir: String): Integer;
+var
+  FindRec: TFindRec;
+  Sub: String;
+begin
+  Result := 0;
+  if FindFirst(AddBackslash(Dir) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          Sub := AddBackslash(Dir) + FindRec.Name;
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+            Result := Result + CountFilesRecursive(Sub)
+          else
+            Result := Result + 1;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
   end;
 end;
 
-// --- Best-effort service restart after an abort (audit W7) --
-// PrepareToInstall stopped both services before [Files]; if
-// Setup then aborts, its own rollback restores FILES but
-// nothing restarted the still-registered old services, leaving
-// a dead app until reboot. DeinitializeSetup runs on every
-// termination: when Setup did not complete successfully and we
-// stopped the services, try to start them again. Strictly
-// best-effort and defensive: starting an absent service fails
-// harmlessly, starting a running one is refused by the SCM,
-// and no error may escape DeinitializeSetup.
+// JsonLooksParseable is Inno Pascal's honest level of "parses":
+// the file exists, is non-empty, and is a single JSON object
+// (first non-space char '{', last '}'). The first 2050 launch
+// does the real parse; this gate exists so a truncated or
+// empty copy aborts Setup instead of stranding the owner.
+function JsonLooksParseable(FileName: String): Boolean;
+var
+  Content: String;
+begin
+  Result := False;
+  if not LoadStringFromFile(FileName, Content) then
+    Exit;
+  Content := Trim(Content);
+  Result := (Length(Content) >= 2) and (Content[1] = '{') and
+    (Content[Length(Content)] = '}');
+end;
+
+// VerifyCopiedFile: a store file present in the source must be
+// present and parseable in the copy.
+function VerifyCopiedFile(Name, SrcDir, DstDir: String): Boolean;
+begin
+  Result := True;
+  if FileExists(AddBackslash(SrcDir) + Name) then
+    Result := JsonLooksParseable(AddBackslash(DstDir) + Name);
+end;
+
+// MigrateUserData copies (NEVER moves — robocopy /E) the old
+// tree's user-data into the new per-machine dir and verifies
+// the copy: equal file counts, and ember-state.json +
+// ember-secrets.json present and parseable when the source
+// has them. False aborts Setup with the old install intact.
+function MigrateUserData: Boolean;
+var
+  Src, Dst: String;
+  ResultCode: Integer;
+begin
+  Result := True;
+  if OldInstallDir = '' then
+    Exit;
+  Src := AddBackslash(OldInstallDir) + 'user-data';
+  if not DirExists(Src) then
+    Exit;
+  Dst := ExpandConstant('{app}\user-data');
+  if not ForceDirectories(Dst) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  // robocopy exit codes 0..7 are success shapes; >= 8 failed.
+  if not Exec(ExpandConstant('{sys}\Robocopy.exe'),
+     '"' + Src + '" "' + Dst + '" /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NJH /NJS', '',
+     SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode >= 8) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  Result := (CountFilesRecursive(Src) = CountFilesRecursive(Dst)) and
+    VerifyCopiedFile('ember-state.json', Src, Dst) and
+    VerifyCopiedFile('ember-secrets.json', Src, Dst);
+end;
+
+// --- §2.8 step 6: remove the old tree + HKCU entry -----------
+// The PointOfNoReturn. Only ever called after step 5 verified.
+procedure RemoveOldInstall;
+begin
+  PointOfNoReturn := True;
+  if OldInstallDir <> '' then
+    DelTree(OldInstallDir, True, True, True);
+  RegDeleteKeyIncludingSubkeys(HKCU, OldUninstallKey);
+end;
+
+// --- Abort honour (2049 W7, extended for §2.8 step 4) --------
+// ReRegisterOldService re-creates the Ember service from the
+// binary still present in the old tree (step 4 deleted only
+// the registration) and starts it, so an abort between steps
+// 4 and 6 leaves the old install runnable again.
+procedure ReRegisterOldService;
+var
+  ResultCode: Integer;
+  Exe: String;
+begin
+  try
+    if OldInstallDir = '' then
+      Exit;
+    Exe := AddBackslash(OldInstallDir) + 'core\ember-service.exe';
+    if not FileExists(Exe) then
+      Exit;
+    Exec(ExpandConstant('{sys}\sc.exe'),
+      'create "' + EmberServiceName + '" binPath= "' + Exe + '" start= auto DisplayName= "Ralysnd Ember Service"', '',
+      SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\sc.exe'), 'start "' + EmberServiceName + '"', '',
+      SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  except
+  end;
+end;
+
+// RestartStoppedBundledServices starts the still-registered
+// services again after an abort (best-effort, defensive: an
+// absent service fails harmlessly, a running one is refused
+// by the SCM, and no error may escape DeinitializeSetup).
 procedure RestartStoppedBundledServices;
 var
   ResultCode: Integer;
 begin
   try
-    Exec(ExpandConstant('{sys}\sc.exe'), 'start "RalysndEmberService"', '',
+    Exec(ExpandConstant('{sys}\sc.exe'), 'start "' + EmberServiceName + '"', '',
       SW_HIDE, ewWaitUntilTerminated, ResultCode);
   except
   end;
   try
-    Exec(ExpandConstant('{sys}\sc.exe'), 'start "FirefoxVPNTun"', '',
+    Exec(ExpandConstant('{sys}\sc.exe'), 'start "' + TunServiceName + '"', '',
       SW_HIDE, ewWaitUntilTerminated, ResultCode);
   except
   end;
@@ -443,17 +485,75 @@ end;
 procedure DeinitializeSetup;
 begin
   try
-    if StoppedBundledServices and not SetupCompletedOK then
+    if SetupCompletedOK or PointOfNoReturn then
+      // Completed: nothing to restore. Past the point of no
+      // return: the old install cannot be promised back —
+      // Setup either completed step 7 or failed loudly.
+      Exit;
+    if OldServiceDeleted then
+      ReRegisterOldService
+    else if StoppedBundledServices then
       RestartStoppedBundledServices;
   except
   end;
 end;
 
-// --- Service install after files land (audit D1 visibility) -
+// PrepareToInstall runs BEFORE any file is copied and performs
+// §2.8 steps 1-6 in order. Returning a string shows it to the
+// user and aborts Setup — the loud outcome — before any file
+// is copied or removed, with the old install intact.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  // Step 1: discover the old per-user install.
+  DiscoverOldInstall;
+  // Step 2 (stop the app) is declarative: CloseApplications=
+  // force in [Setup]; a copy that will not close aborts Setup
+  // before this code runs, rather than copying over it.
+  // Step 3: stop-prove the Ember service via SCM while it
+  // still lives, so its own stop path kills its engine
+  // children with SYSTEM's reach.
+  if not StopServiceAndWait(EmberServiceName) then
+  begin
+    Result := 'The Ralysnd Ember service did not stop, so its files cannot be replaced safely. Close Ralysnd Ember, wait a few seconds, and run Setup again.';
+    Exit;
+  end;
+  StoppedBundledServices := True;
+  // FirefoxVPNTun is stopped for file replacement only — its
+  // registration is untouched by the 2050 sequence (R-15).
+  if not StopServiceAndWait(TunServiceName) then
+  begin
+    Result := 'The Ralysnd Ember TUN service (FirefoxVPNTun) did not stop, so its files cannot be replaced safely. Close Ralysnd Ember, wait a few seconds, and run Setup again.';
+    Exit;
+  end;
+  // Step 4: delete the Ember service registration only.
+  if not DeleteServiceRegistration(EmberServiceName) then
+  begin
+    Result := 'Setup could not remove the old Ralysnd Ember service registration. Nothing was changed — run Setup again.';
+    Exit;
+  end;
+  OldServiceDeleted := True;
+  // Step 5: migrate user-data by copy, from the quiescent old
+  // tree, verified. A failure leaves the old install intact.
+  if not MigrateUserData then
+  begin
+    Result := 'Setup could not copy your existing Ralysnd Ember data (accounts, settings, keys) to the new location, or the copy did not verify. Nothing was removed — your current install is untouched. Run Setup again.';
+    Exit;
+  end;
+  // Step 6: remove the old tree + HKCU entry (point of no
+  // return — named, deliberate, and only after step 5).
+  RemoveOldInstall;
+end;
+
+// --- §2.8 step 7: install the new tree's one service ---------
 // RunServiceInstall runs one self-elevating install verb and
 // CHECKS its exit code. False (with the reason shown) when the
 // verb could not even start, was declined at UAC, or exited
-// non-zero.
+// non-zero. Per-machine Setup is already elevated — silent
+// runs included — so the verb runs in every mode: the F-16c
+// silent-install trap's premise (a non-elevated silent setup)
+// is gone, and 2050 proves the silent path instead of
+// inheriting the old guard.
 function RunServiceInstall(FileName, LabelName: String): Boolean;
 var
   ResultCode: Integer;
@@ -466,61 +566,41 @@ begin
   end;
   if ResultCode <> 0 then
   begin
-    SuppressibleMsgBox('Installing the ' + LabelName + ' failed (exit code ' + IntToStr(ResultCode) + '). This usually means the administrator prompt was declined. Ralysnd Ember will not work without it — run Setup again and approve the prompt.', mbCriticalError, MB_OK, IDOK);
+    SuppressibleMsgBox('Installing the ' + LabelName + ' failed (exit code ' + IntToStr(ResultCode) + '). Ralysnd Ember will not work without it — run Setup again.', mbCriticalError, MB_OK, IDOK);
     Result := False;
   end;
 end;
 
-// InstallBundledServices installs both services, TUN first
-// (the order the old [Run] section used). Any failure raises:
-// an exception in CurStepChanged aborts Setup with the error
-// visible — never a silent "success" with no service (D1).
-// Silent runs cannot prompt for elevation, so they install
-// nothing — the update case the rationale always covered —
-// but SCAN 2048 (F-16c) closes the other case: after a silent
-// run BOTH registrations must exist, or Setup FAILS. A first
-// silent install must not yield a dead app reporting success.
-procedure InstallBundledServices;
+// InstallTunService installs the ONLY bundled service 2050
+// ships (R-15). There is no ember-service.exe install step:
+// the service is retired, and §2.8 steps 3-4 removed the old
+// one's registration. A failure raises: an exception in
+// CurStepChanged aborts Setup loudly — never a silent
+// "success" with a dead capture path.
+procedure InstallTunService;
 begin
-  if WizardSilent then
-  begin
-    if not TunServiceInstalled then
-      RaiseException('Silent install: the TUN service (FirefoxVPNTun) is not installed and a silent Setup cannot prompt to install it. Run Setup interactively once, then silent updates will work.');
-    if not EmberServiceInstalled then
-      RaiseException('Silent install: the Ember service (RalysndEmberService) is not installed and a silent Setup cannot prompt to install it. Run Setup interactively once, then silent updates will work.');
-    Exit;
-  end;
   if not RunServiceInstall(ExpandConstant('{app}\core\firefox-vpn-tun.exe'), 'TUN service') then
     RaiseException('The TUN service did not install; Setup is aborting instead of leaving Ralysnd Ember without it.');
-  if not RunServiceInstall(ExpandConstant('{app}\core\ember-service.exe'), 'Ember service') then
-    RaiseException('The Ember service did not install; Setup is aborting instead of leaving Ralysnd Ember without it.');
 end;
 
-// Installed: the services go in first (a failure aborts
-// loudly, above), then the new copy's own uninstall entry
-// knows its folder now.
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    InstallBundledServices;
+    InstallTunService;
     RegDeleteValue(HKCU, KeptKey, KeptValue);
     RegDeleteKeyIfEmpty(HKCU, KeptKey);
   end;
-  // ssDone fires only after a successful install: it is the
-  // signal DeinitializeSetup uses to tell a completed Setup
-  // (services freshly installed and started — nothing to
-  // restart) from an aborted one (W7 restart path).
+  // ssDone fires only after a successful install: it tells
+  // DeinitializeSetup a completed Setup (nothing to restore)
+  // from an aborted one (the §2.8 abort-honour paths).
   if CurStep = ssDone then
     SetupCompletedOK := True;
 end;
 
-// --- Service removal at uninstall (SCAN 2048, F-13) -------
-// RunServiceUninstall is RunServiceInstall's mirror for the
-// uninstall verbs: it runs one self-elevating uninstall verb
-// and CHECKS its exit code. False (with the reason shown)
-// when the verb could not even start, was declined at UAC,
-// or exited non-zero.
+// --- Uninstall (R-41/R-42) ------------------------------------
+// RunServiceUninstall is RunServiceInstall's mirror: it runs
+// one uninstall verb and CHECKS its exit code.
 function RunServiceUninstall(FileName, LabelName, Params: String): Boolean;
 var
   ResultCode: Integer;
@@ -528,39 +608,45 @@ begin
   Result := Exec(FileName, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   if not Result then
   begin
-    SuppressibleMsgBox('The uninstaller could not start the ' + LabelName + ' uninstaller (' + FileName + '). The service is still installed — Ralysnd Ember is NOT being uninstalled, so nothing is left pointing at deleted files. Run the uninstall again.', mbCriticalError, MB_OK, IDOK);
+    SuppressibleMsgBox('The uninstaller could not start the ' + LabelName + ' uninstaller (' + FileName + '). It is still installed — Ralysnd Ember is NOT being uninstalled, so nothing is left pointing at deleted files. Run the uninstall again.', mbCriticalError, MB_OK, IDOK);
     Exit;
   end;
   if ResultCode <> 0 then
   begin
-    SuppressibleMsgBox('Removing the ' + LabelName + ' failed (exit code ' + IntToStr(ResultCode) + '). This usually means the administrator prompt was declined. The service is still installed — Ralysnd Ember is NOT being uninstalled, so nothing is left pointing at deleted files. Run the uninstall again and approve the prompt.', mbCriticalError, MB_OK, IDOK);
+    SuppressibleMsgBox('Removing the ' + LabelName + ' failed (exit code ' + IntToStr(ResultCode) + '). It is still installed — Ralysnd Ember is NOT being uninstalled, so nothing is left pointing at deleted files. Run the uninstall again.', mbCriticalError, MB_OK, IDOK);
     Result := False;
   end;
 end;
 
-// RemoveBundledServices removes both services, TUN first
-// (the order the old [UninstallRun] section used). Any
-// failure raises: an exception here aborts the uninstall
-// BEFORE [UninstallDelete] deletes the app's files — never
-// an auto-start SYSTEM service left registered against a
-// deleted exe (F-13). DeleteAllData rides to the Ember
-// service's verb as its --delete-data flag (F-14).
-procedure RemoveBundledServices;
+// RunUninstallCleanup runs the app exe's headless cleanup mode
+// (R-42: AmneziaWGTunnel$* enumeration, the OpenVPN adapter,
+// keep/delete-data) BEFORE any file is deleted. Its failure
+// raises, aborting the uninstall — the RemoveBundledServices
+// discipline: never leave an auto-start tunnel service or an
+// adapter pointing at files the uninstaller then deletes.
+procedure RunUninstallCleanup;
 var
-  EmberParams: String;
+  Params: String;
+begin
+  Params := '--uninstall-cleanup';
+  if DeleteAllData then
+    Params := Params + ' --delete-data';
+  if not RunServiceUninstall(ExpandConstant('{app}\{#AppExe}'), 'uninstall cleanup', Params) then
+    RaiseException('The uninstall cleanup did not complete; the uninstall is aborting with Ralysnd Ember still installed.');
+end;
+
+// RemoveTunService removes the TUN service (R-15: its own
+// uninstall verb, unchanged). A failure raises and aborts the
+// uninstall before [UninstallDelete] deletes any file (F-13).
+procedure RemoveTunService;
 begin
   if not RunServiceUninstall(ExpandConstant('{app}\core\firefox-vpn-tun.exe'), 'TUN service', 'uninstall') then
     RaiseException('The TUN service did not uninstall; the uninstall is aborting with Ralysnd Ember still installed.');
-  EmberParams := 'uninstall';
-  if DeleteAllData then
-    EmberParams := 'uninstall --delete-data';
-  if not RunServiceUninstall(ExpandConstant('{app}\core\ember-service.exe'), 'Ember service', EmberParams) then
-    RaiseException('The Ember service did not uninstall; the uninstall is aborting with Ralysnd Ember still installed.');
 end;
 
 // AskDeleteAllData asks the keep/delete question ONCE, at
-// usUninstall (F-14: the answer must exist before the service
-// removal consumes it). Keep is the first and default button;
+// usUninstall (F-14: the answer must exist before the cleanup
+// helper consumes it). Keep is the first and default button;
 // a silent uninstall keeps too.
 function AskDeleteAllData: Boolean;
 begin
@@ -574,13 +660,13 @@ begin
     MB_YESNO, [CustomMessage('DataKeep'), CustomMessage('DataDelete')], 0) = IDNO;
 end;
 
-// Uninstalling: the data question is asked and the services
-// are removed FIRST (usUninstall — a failure aborts loudly,
-// F-13); the app's autostart entry goes, and so does a
-// Windows proxy setting the app left pointing at its own
-// (now gone) proxy; then, at usPostUninstall, the user-data
-// folder follows the choice already made. Kept data's folder
-// is noted for the next install.
+// Uninstalling: the data question is asked and the cleanup +
+// service removal run FIRST (usUninstall — a failure aborts
+// loudly, F-13); the app's autostart entry goes, and so does a
+// Windows proxy setting the app left pointing at its own (now
+// gone) proxy; then, at usPostUninstall, the user-data folder
+// follows the choice already made. Kept data's folder is noted
+// for the next install (HKCU, as the §2.8 fallback expects).
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Enabled: Cardinal;
@@ -590,7 +676,8 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     DeleteAllData := AskDeleteAllData;
-    RemoveBundledServices;
+    RunUninstallCleanup;
+    RemoveTunService;
     RegDeleteValue(HKCU, RunKey, '{#AppName}');
     if RegQueryDWordValue(HKCU, InternetKey, 'ProxyEnable', Enabled) and (Enabled = 1) and
        RegQueryStringValue(HKCU, InternetKey, 'ProxyServer', Server) and
