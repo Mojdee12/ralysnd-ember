@@ -177,7 +177,7 @@ function sectionConverge() {
     'listProcesses', 'killProcess', 'tunResidue', 'awgResidue', 'ovpnAdapterResidue']) {
     ok(!(absent in deps), 'C: absent seam stays ABSENT (skip-and-log, never faked): ' + absent);
   }
-  ok(CONVERGE_ABSENT_SEAMS.length === 5, 'C: exactly five absent seams are enumerated for the skip-and-log lines');
+  ok(CONVERGE_ABSENT_SEAMS.length === 4, 'C: exactly four absent seams remain after WS-F wired step 3 real (steps 1/2/4/5)');
 }
 
 function sectionMainPins() {

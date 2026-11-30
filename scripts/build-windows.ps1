@@ -87,10 +87,16 @@ $stubSuites = @(
     'repair2049e-stub-test.cjs',
     'foundation2050-stub-test.cjs',
     'installer2050-stub-test.cjs',
-    # <<< BUILD 2050: repair2050* suites land here — every
-    # repair2050*-stub-test.cjs the other Phase 2 workstreams
-    # add MUST be enumerated in this list before 2050 ships
-    # (an unlisted suite does not run; see the A-1 note above).
+    'tun2050-stub-test.cjs',
+    'mozilla2050-stub-test.cjs',
+    'converge2050-stub-test.cjs',
+    'quitsettle2050-stub-test.cjs',
+    'wg2050-stub-test.cjs',
+    'warp2050-stub-test.cjs',
+    'openvpn2050-stub-test.cjs',
+    'lantern2050-stub-test.cjs',
+    'integration2050-stub-test.cjs',
+    'harness2050-stub-test.cjs',
     'rowclick-stub-test.cjs',
     'singbox-stub-test.cjs',
     'updater-stub-test.cjs',
@@ -149,9 +155,16 @@ Write-Host 'Go regression locks OK (firefox-vpn-core + gated internal packages, 
 # the 2050 gate: its successor is the R-36 host matrix harness
 # driving the packaged elevated host through the test-control
 # surface (study S2.9, tiers a/b).
-# <<< 2050 HARNESS GATE PLACEHOLDER: the harness workstream's
-# blocking gate invocation lands here when its legs exist;
-# no engine may be declared migrated until its leg runs. >>>
+# BUILD 2050 (WS-F): the R-36 harness gate. Tier (a) — the
+# NO_SYSTEM drive-surface suites — runs in the stub list
+# above (harness2050-stub-test.cjs, BLOCKING like every lock
+# there). Tier (b) — the real-machine legs
+# (electron\tools\harness2050-tierb.ps1: Job Object, Lantern
+# fabricated-SID repair + h2c call, TUN session, wg/warp
+# stores + 2047 migration, GetIfEntry2) — needs the packaged
+# tree, so it is invoked BLOCKING after the sidecars are
+# staged (see "R-36 harness tier-(b)" below). No engine may
+# be declared migrated until its leg runs.
 
 # --- The Electron shell ---
 Push-Location "$root\electron"
@@ -313,6 +326,24 @@ foreach ($sc in @(
     } else {
         Write-Warning "No $($sc[0]) sidecar in $scDir (run scripts\fetch-windows-sidecars.ps1 first): $($sc[2])"
     }
+}
+
+# --- R-36 harness tier-(b): real-machine legs (BUILD 2050, WS-F, BLOCKING) ---
+# The packaged elevated host's machine-touching proofs, on
+# this (disposable, elevated) runner only — the same
+# elevated/CI discipline as the install-over smoke below:
+# a CI run that is not elevated FAILS rather than skipping
+# the gate silently; a local non-elevated build leaves the
+# legs to CI and says so.
+$elevatedTierB = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $elevatedTierB) {
+    if ($env:CI) { throw 'R-36 tier-(b): CI runs must be elevated — the real-machine harness legs are the migration gate and must not skip silently' }
+    Write-Host 'R-36 tier-(b): not elevated; the real-machine harness legs are left to CI.'
+} else {
+    & "$root\electron\tools\harness2050-tierb.ps1" -InstallRoot $out
+    if ($LASTEXITCODE -ne 0) { throw 'R-36 harness tier-(b) FAILED' }
+    Write-Host 'R-36 harness tier-(b) OK (Job Object, Lantern repair + h2c, TUN, wg/warp stores, GetIfEntry2)'
 }
 
 # --- Service smoke + ciprobe TUN/matrix legs: RETIRED (S-1) ---

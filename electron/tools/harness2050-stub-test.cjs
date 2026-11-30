@@ -1,0 +1,319 @@
+'use strict';
+/* BUILD 2050 — Workstream F stub locks: the R-36 successor
+ * harness (study §2.9, migration R-36 as amended + Part 2.11).
+ *
+ * Tier (a) — NO_SYSTEM drive surface, proven HERE:
+ *   A. inertness: EMBER2050_TEST absent → no listener, no
+ *      token file, no IPC registration (module + main pins);
+ *   B. the enabled surface: loopback-only, per-run token
+ *      required (401 without/wrong), token file beside the
+ *      host log, dispatch reaches the REAL managers;
+ *   C. spawn lifecycle per engine through the surface
+ *      (proc.start/state/stop against a stub xray);
+ *   D. store legs against FIXTURE dirs (allowed here; the
+ *      fixture prohibition applies only to the leaf-pinned
+ *      Lantern path): warp three tiers incl. the seeded-2047
+ *      heal + reuse, wg conf store write/verify;
+ *   E. Mozilla dashboard + local-api.token legs against a
+ *      fixture dashboard server (token attached, never
+ *      returned; dashboard JSON reaches the driver);
+ *   F. converge step-3 seam (WS-F closing WS-E's leftover):
+ *      the REAL reap/proc seam lists + kills a real sleeper,
+ *      an unkillable PID reports false, SeDebugPrivilege is
+ *      attempted before kills through Converge, and
+ *      buildConvergeDeps wires step 3 real (absent seams = 4);
+ *   G. tier-(b) source pins: the runner legs + the build
+ *      script's blocking harness gate exist and name every
+ *      leg (i)–(vi) — the legs themselves are runner proofs.
+ * Exit code is the gate. */
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const electronDir = path.join(__dirname, '..');
+const winWork = path.join(electronDir, '..');
+const hostDir = path.join(electronDir, 'host');
+
+let fails = 0, count = 0;
+const ok = (cond, name, extra) => {
+  count++;
+  console.log((cond ? 'ok   ' : 'FAIL ') + name + (cond ? '' : (extra ? ' :: ' + extra : '')));
+  if (!cond) fails++;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tmpRoot = () => fs.mkdtempSync(path.join(os.tmpdir(), 'harness2050-'));
+
+const { createTestControl, isTestMode, TOKEN_FILE_NAME } = require(path.join(hostDir, 'test-control'));
+const { createProcessSeam } = require(path.join(hostDir, 'reap'));
+const { createCorePaths } = require(path.join(hostDir, 'core-paths'));
+const { createJobBackend } = require(path.join(hostDir, 'job-object'));
+const { createReaper } = require(path.join(hostDir, 'reap'));
+const { ProcManager } = require(path.join(hostDir, 'proc-manager'));
+const { WarpManager } = require(path.join(hostDir, 'warp-manager'));
+const { WgManager } = require(path.join(hostDir, 'wg-manager'));
+const { Converge } = require(path.join(hostDir, 'converge'));
+const { buildConvergeDeps } = require(path.join(hostDir, 'integration'));
+const { connect } = require('./harness2050-driver.cjs');
+
+function captureLog() { const lines = []; return { lines, log: (l) => lines.push(String(l)), text: () => lines.join('\n') }; }
+
+/* ---------- A. inertness ---------- */
+async function sectionInert() {
+  console.log('A. inertness (shipped configuration)');
+  ok(isTestMode({}) === false && isTestMode({ EMBER2050_TEST: '0' }) === false && isTestMode({ EMBER2050_TEST: '1' }) === true,
+    'A: isTestMode is true only for EMBER2050_TEST=1 exactly');
+  const dir = tmpRoot();
+  const logPath = path.join(dir, 'service.log');
+  const ctl = createTestControl({ env: {}, hostLogPath: logPath, call: async () => ({}) });
+  ok(ctl.enabled === false, 'A: without the flag the handle is disabled');
+  const started = await ctl.start();
+  ok(started === null && ctl.port === 0, 'A: a disabled handle start() is a no-op — no listener is opened');
+  ok(!fs.existsSync(path.join(dir, TOKEN_FILE_NAME)), 'A: no token file is written without the flag');
+  const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
+  ok(main.includes('createTestControl({') && main.includes('if (testControl.enabled)'),
+    'A: main starts the surface only behind testControl.enabled (the isTestMode gate)');
+  ok(!/ipcMain\.(handle|on)\('test/.test(main) && !main.includes('ember2050-test:'),
+    'A: no test IPC channel is registered in main — the surface is the loopback listener only');
+  const tc = fs.readFileSync(path.join(hostDir, 'test-control.js'), 'utf8');
+  ok(tc.includes("env.EMBER2050_TEST === '1'") && tc.includes("'127.0.0.1'"),
+    'A: the module itself gates on the flag and binds loopback only');
+}
+
+/* ---------- B–E. the enabled surface over real managers ---------- */
+const STUB_SRC = `#!/usr/bin/env node
+'use strict';
+process.stdin.on('end', () => process.exit(0));
+console.log('stub-ready');
+setInterval(() => {}, 1000);
+`;
+
+async function sectionSurface() {
+  console.log('B. enabled surface — token, loopback, dispatch');
+  const dir = tmpRoot();
+  const logPath = path.join(dir, 'service.log');
+  const log = captureLog();
+
+  /* Real proc-manager over a stub install root. */
+  const root = path.join(dir, 'install');
+  const stubExe = path.join(root, 'xray', 'xray.exe');
+  fs.mkdirSync(path.dirname(stubExe), { recursive: true });
+  fs.writeFileSync(stubExe, STUB_SRC, { mode: 0o755 });
+  const corePaths = createCorePaths(root);
+  const pm = new ProcManager({ corePaths, log, job: createJobBackend({ log }),
+    reaper: createReaper({ log }), emit: () => {} });
+
+  /* Fixture stores (tier a — fixture dirs are fine here). */
+  const fixture = path.join(dir, 'fixture');
+  fs.mkdirSync(fixture, { recursive: true });
+  let patchCalls = 0, mintCalls = 0;
+  const fakeHttp = async (req) => {
+    if (req.method === 'PATCH') { patchCalls++; return { status: 200, bodyText: JSON.stringify({ warp_enabled: true }) }; }
+    mintCalls++;
+    return { status: 201, bodyText: JSON.stringify({ id: 'dev-2047', token: 'tok-2047', warp_enabled: true,
+      config: { client_id: 'cid', interface: { addresses: { v4: '172.16.0.2', v6: 'fd01::2' } },
+        peers: [{ public_key: 'peerPK', endpoint: { host: '162.159.192.1:2408' } }] },
+      account: { id: 'acct', license: 'lic' } }) };
+  };
+  const warp = new WarpManager({ log, store: path.join(fixture, 'warp.json'), httpDo: fakeHttp,
+    keygen: () => ({ privateKey: 'privK', publicKey: 'pubK' }), randomBytes: (n) => Buffer.alloc(n, 7),
+    protector: { secureFile: () => null, secureDir: () => null, verifyProtected: () => ({ known: true, protected: true }) } });
+  const wg = new WgManager({ corePaths, log, storeDir: path.join(fixture, 'wireguard'),
+    runner: async () => ({ out: '', err: new Error('no sc in fixture') }),
+    protector: { secureFile: () => null, secureDir: () => null, verifyProtected: () => ({ known: true, protected: true }) } });
+
+  /* Fixture Mozilla dashboard + token file. */
+  const mozDir = path.join(dir, 'mozilla');
+  fs.mkdirSync(mozDir, { recursive: true });
+  fs.writeFileSync(path.join(mozDir, 'local-api.token'), 'fixture-token-value');
+  let dashTokenSeen = null;
+  const dash = http.createServer((req, res) => {
+    dashTokenSeen = req.headers['x-local-token'];
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ version: 'fixture-core', signedIn: true }));
+  });
+  await new Promise((r) => dash.listen(0, '127.0.0.1', r));
+  const dashPort = dash.address().port;
+
+  const call = async (method, params) => {
+    const p = params || {};
+    if (method.startsWith('proc.')) {
+      switch (method) {
+        case 'proc.start': return pm.start(p);
+        case 'proc.stop': return pm.stop(p.name);
+        case 'proc.state': return pm.state(p.name);
+        case 'proc.states': return pm.states();
+        default: throw new Error('unknown proc method ' + method);
+      }
+    }
+    if (method === 'warp.register') return warp.register(p);
+    if (method === 'warp.profile') return warp.profile();
+    if (method === 'wg.writeConf') return { confPath: await wg.writeConf(p.tunnel || 'fixturetun', p.confText) };
+    throw new Error('unknown method ' + method);
+  };
+  const mozillaCall = async (opts) => {
+    const token = fs.readFileSync(path.join(mozDir, 'local-api.token'), 'utf8').trim();
+    return new Promise((resolve) => {
+      const req = http.request({ host: '127.0.0.1', port: dashPort, path: opts.path, method: opts.method || 'GET',
+        headers: { 'x-local-token': token } }, (res) => {
+        let raw = ''; res.on('data', (c) => { raw += c; });
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(raw) }));
+      });
+      req.on('error', (e) => resolve({ status: 0, error: String(e.message || e) }));
+      req.end();
+    });
+  };
+  const mozillaTokenPresent = () => { try { return !!fs.readFileSync(path.join(mozDir, 'local-api.token'), 'utf8').trim(); } catch { return false; } };
+
+  const ctl = createTestControl({ env: { EMBER2050_TEST: '1' }, hostLogPath: logPath, log,
+    call, mozillaCall, mozillaTokenPresent, randomBytes: (n) => Buffer.alloc(n, 3) });
+  ok(ctl.enabled === true, 'B: with EMBER2050_TEST=1 the handle is enabled');
+  const { port, tokenFile } = await ctl.start();
+  ok(port > 0 && tokenFile === path.join(dir, TOKEN_FILE_NAME),
+    'B: the listener is on an ephemeral port; the token file sits beside the host log');
+  const info = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
+  ok(info.port === port && typeof info.token === 'string' && info.token.length >= 32 && info.host === '127.0.0.1',
+    'B: the token file carries the ephemeral port + a per-run token + the loopback host');
+
+  const client = await connect(tokenFile);
+  const noTok = await client.raw(port, 'wrong-token');
+  ok(noTok.status === 401, 'B: a request with a wrong token is refused 401 before dispatch');
+  const noTok2 = await new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port, path: '/health', method: 'GET' }, (res) => resolve(res.statusCode));
+    req.on('error', () => resolve(0)); req.end();
+  });
+  ok(noTok2 === 401, 'B: a request with NO token is refused 401');
+
+  console.log('C. spawn lifecycle through the surface');
+  const started = await client.callOk('proc.start', { name: 'xray', exe: 'xray' });
+  ok(started.running && started.pid > 0, 'C: proc.start through the surface spawns the stub engine (running + pid)');
+  const st = await client.callOk('proc.state', { name: 'xray' });
+  ok(st.running === true && st.pid === started.pid, 'C: proc.state reports the same live child');
+  const dup = await client.call('proc.start', { name: 'xray', exe: 'xray' });
+  ok(dup.ok === false && /already running/.test(dup.error), 'C: a duplicate start is refused through the surface (name-claim holds)');
+  const stopped = await client.callOk('proc.stop', { name: 'xray' });
+  ok(stopped.running === false, 'C: proc.stop ends the child through the surface');
+
+  console.log('D. store legs against fixture dirs');
+  /* Seed a 2047-shape store: complete identity, deviceId+token,
+   * NO warpEnabled marker — the Probeable tier. */
+  fs.writeFileSync(path.join(fixture, 'warp.json'), JSON.stringify({
+    privateKey: 'oldPriv', peerPublicKey: 'peerPK', endpoint: '162.159.192.1:2408',
+    addressV4: '172.16.0.2', deviceId: 'dev-2047', token: 'tok-2047' }));
+  const healed = await client.callOk('warp.register', { force: false });
+  ok(patchCalls === 1 && mintCalls === 0 && healed.identitySource === 'probed',
+    'D: seeded 2047 store heals by exactly ONE PATCH probe (no re-mint)');
+  const onDisk = JSON.parse(fs.readFileSync(path.join(fixture, 'warp.json'), 'utf8'));
+  ok(onDisk.warpEnabled === true && !('identitySource' in onDisk),
+    'D: the heal stamps warpEnabled through the store write; provenance never reaches disk');
+  const reused = await client.callOk('warp.register', { force: false });
+  ok(patchCalls === 1 && mintCalls === 0 && reused.identitySource === 'verified',
+    'D: the healed identity is then REUSED with zero network calls (Verified tier)');
+  const confPath = await client.callOk('wg.writeConf', { tunnel: 'fixturetun', confText: '[Interface]\nPrivateKey = x\n[Peer]\nPublicKey = y\n' });
+  ok(fs.existsSync(confPath.confPath) && fs.readFileSync(confPath.confPath, 'utf8').includes('[Peer]'),
+    'D: wg conf store leg writes the conf into the fixture store dir (temp+rename shape)');
+
+  console.log('E. Mozilla dashboard + local-api.token legs');
+  const dashRes = await client.callOk('mozilla.dashboard', { method: 'GET', path: '/api/version' });
+  ok(dashRes.status === 200 && dashRes.json && dashRes.json.version === 'fixture-core',
+    'E: mozilla.dashboard reaches the fixture core and returns its JSON');
+  ok(dashTokenSeen === 'fixture-token-value', 'E: the dashboard leg attaches the local-api.token value as X-Local-Token');
+  const tok = await client.callOk('mozilla.tokenPresent', {});
+  ok(tok.present === true && JSON.stringify(tok).indexOf('fixture-token-value') === -1,
+    'E: mozilla.tokenPresent reports presence only — the token value never crosses the surface');
+
+  await ctl.stop();
+  ok(!fs.existsSync(tokenFile), 'B: stop() removes the token file');
+  dash.close();
+}
+
+/* ---------- F. converge step-3 seam ---------- */
+async function sectionSeam() {
+  console.log('F. converge step-3 seam (real reap/proc seam)');
+  const seam = createProcessSeam({ log: () => {} });
+  for (const fn of ['listProcesses', 'enableDebugPrivilege', 'killProcess']) {
+    ok(typeof seam[fn] === 'function', 'F: the seam exposes ' + fn);
+  }
+  const sleeper = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
+  await sleep(200);
+  const list = await seam.listProcesses();
+  ok(Array.isArray(list) && list.some((p) => p.pid === sleeper.pid && /node/.test(String(p.image))),
+    'F: listProcesses enumerates the real sleeper by PID + image');
+  const priv = await seam.enableDebugPrivilege();
+  ok(typeof priv === 'boolean', 'F: enableDebugPrivilege returns an honest boolean on this platform (' + priv + ')');
+  const killed = await seam.killProcess(sleeper.pid);
+  await sleep(200);
+  let alive = true;
+  try { process.kill(sleeper.pid, 0); } catch { alive = false; }
+  ok(killed === true && !alive, 'F: killProcess kills the killable sleeper');
+  const noKill = await seam.killProcess(999999);
+  ok(noKill === false, 'F: killProcess on a nonexistent PID returns false (the unkillable shape converge records as occupied)');
+
+  /* Through Converge itself: privilege BEFORE kill, killable +
+   * unkillable fixtures (the module's own seam shape). */
+  const order = [];
+  const logs = [];
+  const conv = new Converge({ log: { log: (l) => logs.push(l) }, stateDir: tmpRoot(),
+    listProcesses: async () => [{ pid: 4241, image: 'xray.exe' }, { pid: 4242, image: 'aether.exe' }],
+    engineImages: ['xray.exe', 'aether.exe'], ownedPids: async () => new Set(),
+    enableDebugPrivilege: async () => { order.push('priv'); return true; },
+    killProcess: async (pid) => { order.push('kill:' + pid); return pid === 4241; } });
+  const sum = await conv.runConverge();
+  ok(order[0] === 'priv' && order.indexOf('kill:4241') > 0,
+    'F: converge enables SeDebugPrivilege BEFORE the first kill attempt (normative R-40 order)');
+  ok(sum.occupied.length === 1 && sum.occupied[0].pid === 4242,
+    'F: the unkillable child lands in summary.occupied — occupied evidence, never adopted');
+  ok(sum.steps[2].changed === 1, 'F: the killable child counts as the step-3 change');
+
+  /* buildConvergeDeps wires the seam REAL. */
+  const corePaths = createCorePaths('/install/root');
+  const deps = buildConvergeDeps({ log: { log: () => {} }, processSeam: seam, corePaths,
+    procManager: { states: () => [{ name: 'xray', running: true, pid: 777 }, { name: 'old', running: false, pid: 778 }] } });
+  ok(typeof deps.listProcesses === 'function' && typeof deps.killProcess === 'function'
+    && typeof deps.enableDebugPrivilege === 'function',
+    'F: buildConvergeDeps wires listProcesses/killProcess/enableDebugPrivilege from the seam');
+  ok(Array.isArray(deps.engineImages) && deps.engineImages.includes('xray.exe') && deps.engineImages.includes('lanternd.exe'),
+    'F: engineImages are the core-paths exe names');
+  const owned = deps.ownedPids();
+  ok(owned.has(777) && !owned.has(778), 'F: ownedPids are proc-manager\'s LIVE children only');
+  const { CONVERGE_ABSENT_SEAMS } = require(path.join(hostDir, 'integration'));
+  ok(CONVERGE_ABSENT_SEAMS.length === 4 && !CONVERGE_ABSENT_SEAMS.some(([n]) => /step 3/.test(n)),
+    'F: step 3 is no longer an absent seam (four remain, steps 1/2/4/5)');
+}
+
+/* ---------- G. tier-(b) source pins ---------- */
+function sectionTierB() {
+  console.log('G. tier-(b) runner legs — source pins (legs run on the CI runner)');
+  const ps1 = fs.readFileSync(path.join(__dirname, 'harness2050-tierb.ps1'), 'utf8');
+  for (const leg of ['Leg-JobObject', 'Leg-LanternRepair', 'Leg-LanternH2C', 'Leg-TunSession', 'Leg-WgWarpStores', 'Leg-GetIfEntry2']) {
+    ok(ps1.includes('function ' + leg), 'G: tier-b script defines ' + leg);
+  }
+  ok(ps1.includes('fabricated') && ps1.includes('S-1-5-21-'), 'G: the Lantern leg fabricates an untrusted owner SID (lanternd-poison precedent)');
+  ok(ps1.includes("Join-Path $env:ProgramData 'Lantern'"),
+    'G: the Lantern leg runs at the REAL leaf-pinned %ProgramData%\\Lantern — never a fixture path');
+  ok(ps1.includes('ownership REPAIRED'), 'G: the Lantern leg requires the ownership REPAIRED host-log line');
+  ok(ps1.includes('harness2050-jobobject-leg.cjs'), 'G: leg (i) runs the standalone Job Object artefact');
+  ok(ps1.includes('throw'), 'G: tier-b legs fail by throwing — BLOCKING in the pipeline, never warn-only');
+  const build = fs.readFileSync(path.join(winWork, 'scripts', 'build-windows.ps1'), 'utf8');
+  ok(build.includes('harness2050-stub-test.cjs'), 'G: build-windows.ps1 enumerates the tier-(a) harness suite in the stub list');
+  ok(build.includes('harness2050-tierb.ps1'), 'G: build-windows.ps1 invokes the tier-(b) legs at the R-36 placeholder');
+  ok(!build.includes('HARNESS GATE PLACEHOLDER'), 'G: the WS-D placeholder comment is replaced by the real gate');
+  const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
+  ok(!/function enginePath\(/.test(main), 'G: main.js cleanup — the unused enginePath helper is gone');
+  ok(!main.includes("const { spawn } = require('child_process')"), 'G: main.js cleanup — the unused child_process spawn import is gone');
+}
+
+(async () => {
+  try {
+    await sectionInert();
+    await sectionSurface();
+    await sectionSeam();
+    sectionTierB();
+  } catch (e) {
+    fails++;
+    console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));
+  }
+  console.log('harness2050: ' + count + ' checks, ' + fails + ' failures');
+  process.exit(fails ? 1 : 0);
+})();
