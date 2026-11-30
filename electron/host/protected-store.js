@@ -1,0 +1,109 @@
+'use strict';
+/* BUILD 2050 — protected-store: the protected-DACL discipline
+ * the Go service applied to its ProgramData stores and temp
+ * secrets (warp_dacl_windows.go applyProtectedDACL,
+ * wg_dacl_windows.go secureWGStoreDir, ovpn_pwfile_windows.go
+ * secureOvpnPwFile), ported for the host managers:
+ *
+ *   - files: a protected DACL (inheritance cut) granting full
+ *     control to SYSTEM + BUILTIN\Administrators only;
+ *   - directories: the same, with object+container inherit so
+ *     files created inside carry it.
+ *
+ * Windows mechanism: FFI via koffi to advapi32 —
+ * ConvertStringSecurityDescriptorToSecurityDescriptorW turns
+ * the SDDL form of exactly those DACLs into a descriptor and
+ * SetNamedSecurityInfoW pins it with PROTECTED_DACL. No helper
+ * binary. Off Windows (dev/test hosts — the shipped app is
+ * Windows-only) the fallback is the POSIX shape the Go code
+ * relied on there: mode 0600 files / 0700 dirs.
+ *
+ * verifyProtected(path, kind) reads the protection back: on
+ * Windows the SE_DACL_PROTECTED control bit via
+ * GetNamedSecurityInfoW + GetSecurityDescriptorControl; off
+ * Windows the mode bits. It returns { known, protected } —
+ * known=false means the platform could not answer, and callers
+ * must not claim a verification they did not get. */
+const fs = require('fs');
+
+const SDDL_FILE = 'D:P(A;;FA;;;SY)(A;;FA;;;BA)';
+const SDDL_DIR = 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)';
+const SE_DACL_PROTECTED = 0x1000;
+const DACL_SECURITY_INFORMATION = 0x00000004;
+const PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
+
+/* createProtector(opts) — opts: { platform, koffi } injectable
+ * for tests. Returns { secureFile, secureDir, verifyProtected,
+ * available, detail }. secure* return null on success or an
+ * Error (callers fail closed, exactly as the Go staging did). */
+function createProtector(opts) {
+  opts = opts || {};
+  const platform = opts.platform || process.platform;
+  if (platform !== 'win32') {
+    return {
+      platform, available: true, mechanism: 'posix-mode',
+      secureFile(p) { try { fs.chmodSync(p, 0o600); return null; } catch (e) { return e; } },
+      secureDir(p) { try { fs.chmodSync(p, 0o700); return null; } catch (e) { return e; } },
+      verifyProtected(p, kind) {
+        try {
+          const mode = fs.statSync(p).mode;
+          return { known: true, protected: (mode & 0o077) === 0 };
+        } catch { return { known: false, protected: false }; }
+      },
+    };
+  }
+  let lib = null, loadError = null;
+  function load() {
+    if (lib || loadError) return lib;
+    try {
+      const koffi = opts.koffi || require('koffi');
+      const adv = koffi.load('advapi32.dll');
+      lib = {
+        koffi,
+        ConvertSD: adv.func('bool __stdcall ConvertStringSecurityDescriptorToSecurityDescriptorW(const char16 *StringSecurityDescriptor, uint32 StringSDRevision, void **SecurityDescriptor, uint32 *SecurityDescriptorSize)'),
+        SetNamed: adv.func('uint32 __stdcall SetNamedSecurityInfoW(char16 *pObjectName, int ObjectType, uint32 SecurityInfo, void *psidOwner, void *psidGroup, void *pDacl, void *pSacl)'),
+        GetNamed: adv.func('uint32 __stdcall GetNamedSecurityInfoW(char16 *pObjectName, int ObjectType, uint32 SecurityInfo, void **ppsidOwner, void **ppsidGroup, void **ppDacl, void **ppSacl, void **ppSecurityDescriptor)'),
+        GetControl: adv.func('bool __stdcall GetSecurityDescriptorControl(void *pSecurityDescriptor, uint16 *pControl, uint32 *lpdwRevision)'),
+        GetDacl: adv.func('bool __stdcall GetSecurityDescriptorDacl(void *pSecurityDescriptor, bool *lpbDaclPresent, void **pDacl, bool *lpbDaclDefaulted)'),
+        LocalFree: koffi.load('kernel32.dll').func('void* __stdcall LocalFree(void *hMem)'),
+      };
+    } catch (e) { loadError = e; }
+    return lib;
+  }
+  function apply(p, sddl) {
+    const L = load();
+    if (!L) return new Error('protected-store: advapi32 unavailable: ' + String((loadError && loadError.message) || loadError));
+    const out = [null];
+    if (!L.ConvertSD(sddl, 1, out, null)) return new Error('protected-store: ConvertStringSecurityDescriptor failed for ' + p);
+    const sd = out[0];
+    try {
+      const daclOut = [null]; const present = [false]; const defaulted = [false];
+      if (!L.GetDacl(sd, present, daclOut, defaulted) || !present[0]) {
+        return new Error('protected-store: converted descriptor carries no DACL for ' + p);
+      }
+      const rc = L.SetNamed(p, 1 /* SE_FILE_OBJECT */, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        null, null, daclOut[0], null);
+      if (rc !== 0) return new Error('protected-store: SetNamedSecurityInfo failed (' + rc + ') for ' + p);
+      return null;
+    } finally { try { L.LocalFree(sd); } catch {} }
+  }
+  return {
+    platform, available: true, mechanism: 'koffi-advapi32-sddl',
+    secureFile(p) { return apply(p, SDDL_FILE); },
+    secureDir(p) { return apply(p, SDDL_DIR); },
+    verifyProtected(p) {
+      const L = load();
+      if (!L) return { known: false, protected: false };
+      const sdOut = [null];
+      const rc = L.GetNamed(p, 1, DACL_SECURITY_INFORMATION, null, null, null, null, sdOut);
+      if (rc !== 0 || !sdOut[0]) return { known: false, protected: false };
+      try {
+        const control = [0]; const rev = [0];
+        if (!L.GetControl(sdOut[0], control, rev)) return { known: false, protected: false };
+        return { known: true, protected: (control[0] & SE_DACL_PROTECTED) !== 0 };
+      } finally { try { L.LocalFree(sdOut[0]); } catch {} }
+    },
+  };
+}
+
+module.exports = { createProtector, SDDL_FILE, SDDL_DIR, SE_DACL_PROTECTED };
