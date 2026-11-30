@@ -96,6 +96,8 @@ $stubSuites = @(
     'openvpn2050-stub-test.cjs',
     'lantern2050-stub-test.cjs',
     'integration2050-stub-test.cjs',
+    # The repair2050 successor suite (WS-F): harness2050,
+    # enumerated directly below — the R-36 gate's tier (a).
     'harness2050-stub-test.cjs',
     'rowclick-stub-test.cjs',
     'singbox-stub-test.cjs',
