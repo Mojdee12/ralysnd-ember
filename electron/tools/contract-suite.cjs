@@ -77,6 +77,50 @@ function tcpPing(port) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+/* SCAN 2048 F-6: fetch a known body THROUGH a SOCKS5 server
+ * (greeting + CONNECT + relayed HTTP response), not a bare
+ * TCP connect. Resolves with the full response text; rejects
+ * on any protocol failure. The target is the fake xray's own
+ * local HTTP server (127.0.0.1:18099, body
+ * "ember-contract-ok") — the relay must really relay. */
+function socksFetchBody(socksPort, targetPort) {
+  return new Promise((resolve, reject) => {
+    const s = net.connect({ host: '127.0.0.1', port: socksPort });
+    let buf = Buffer.alloc(0);
+    let stage = 0;
+    const chunks = [];
+    const fail = e => { try { s.destroy(); } catch {} reject(e); };
+    s.setTimeout(5000, () => fail(new Error('socks fetch timeout')));
+    s.on('error', fail);
+    s.on('connect', () => s.write(Buffer.from([5, 1, 0])));
+    s.on('data', d => {
+      if (stage === 2) { chunks.push(d); return; }
+      buf = Buffer.concat([buf, d]);
+      if (stage === 0) {
+        if (buf.length < 2) return;
+        if (buf[0] !== 5 || buf[1] !== 0) return fail(new Error('socks greeting refused: ' + buf[1]));
+        buf = buf.slice(2);
+        stage = 1;
+        s.write(Buffer.from([5, 1, 0, 1, 127, 0, 0, 1, (targetPort >> 8) & 255, targetPort & 255]));
+      }
+      if (stage === 1) {
+        if (buf.length < 4) return;
+        if (buf[1] !== 0) return fail(new Error('socks CONNECT refused (rep ' + buf[1] + ')'));
+        const atyp = buf[3];
+        const need = atyp === 1 ? 10 : atyp === 3 ? (buf.length >= 5 ? 5 + buf[4] + 2 : -1) : atyp === 4 ? 22 : -1;
+        if (need < 0 || buf.length < need) return;
+        const rest = buf.slice(need);
+        if (rest.length) chunks.push(rest);
+        buf = Buffer.alloc(0);
+        stage = 2;
+        s.write('GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n');
+      }
+    });
+    s.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    s.on('close', () => { if (stage === 2) resolve(Buffer.concat(chunks).toString('utf8')); });
+  });
+}
+
 async function main() {
   const pipe = new Pipe();
   await pipe.connect();
@@ -201,7 +245,15 @@ async function main() {
   check('L2 fake xray received the config verbatim over stdin (EOF reached)',
     received.replace(/\r\n/g, '\n').replace(/\n$/, '') === configText.replace(/\n$/, ''), 'received ' + received.length + ' bytes');
 
-  check('L2 SOCKS port 10808 answers', await tcpPing(10808));
+  /* F-6: the SOCKS evidence is a real relayed fetch of the
+   * target's known body THROUGH the fake xray's SOCKS5 —
+   * a connect-only ping against an accept-and-close fake
+   * was the pre-fix fiction. */
+  let socksBody = '', socksErr = null;
+  try { socksBody = await socksFetchBody(10808, 18099); } catch (e) { socksErr = e; }
+  check('L2 SOCKS port 10808 relays a fetch of the known body (ember-contract-ok) from the local target',
+    !socksErr && socksBody.includes('ember-contract-ok'),
+    socksErr ? String(socksErr.message || socksErr) : 'body=' + JSON.stringify(socksBody.slice(0, 120)));
 
   const tunState = await pipe.callOk('tun.state', {}).catch(() => null);
   check('L2 tun.state reports the bridge session up after connect',

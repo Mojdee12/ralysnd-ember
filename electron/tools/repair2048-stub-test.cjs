@@ -142,7 +142,13 @@ async function harness() {
     R.stageIdentity = typeof parseAetherStage === 'function' ? parseAetherStage('identity ready: device=abc123') : 'missing';
     R.stageGenericConnected = typeof parseAetherStage === 'function' ? parseAetherStage('Connected to MASQUE server') : 'missing';
     R.scanDeadlineTurbo = typeof masqueScanDeadlineMs === 'function' ? masqueScanDeadlineMs('turbo') : 'missing';
-    R.autoTimeoutTurbo = typeof masqueAutoConnectTimeout === 'function' ? masqueAutoConnectTimeout('turbo') : 'missing';
+    /* BUILD 2048 (A-10, suite change flagged): masqueAutoConnectTimeout
+     * was DEAD code (zero production callers) and is deleted. The live
+     * invariant it carried — the shell's single-rung stage budget is
+     * scan deadline + rung headroom — is re-expressed below. */
+    R.autoTimeoutGone = typeof masqueAutoConnectTimeout === 'undefined';
+    R.singleRungBudgetTurbo = (typeof masqueScanDeadlineMs === 'function' && typeof MASQUE_RUNG_HEADROOM_MS === 'number')
+      ? masqueScanDeadlineMs('turbo') + MASQUE_RUNG_HEADROOM_MS : 'missing';
     R.parseStageDisconnected = parseStage('Disconnected');
     const probe = new WarpEngine('emberwarp');
     window.__emberSettings = {};
@@ -267,7 +273,8 @@ async function harness() {
   check('aether stage: identity ready → identity', R.stageIdentity === 'identity', String(R.stageIdentity));
   check('aether stage: generic "Connected to MASQUE server" is NOT an aether stage', R.stageGenericConnected === null, String(R.stageGenericConnected));
   check('masqueScanDeadlineMs(turbo) === 45000 (Dart)', R.scanDeadlineTurbo === 45000, String(R.scanDeadlineTurbo));
-  check('masqueAutoConnectTimeout(turbo) === 1185000 (Dart formula)', R.autoTimeoutTurbo === 1185000, String(R.autoTimeoutTurbo));
+  check('A-10: masqueAutoConnectTimeout is deleted (dead code, zero production callers)', R.autoTimeoutGone === true);
+  check('A-10: the live single-rung budget invariant survives — masqueScanDeadlineMs(turbo) + MASQUE_RUNG_HEADROOM_MS === 90000', R.singleRungBudgetTurbo === 90000, String(R.singleRungBudgetTurbo));
   check('parseStage regression: Disconnected → disconnected', R.parseStageDisconnected === 'disconnected', String(R.parseStageDisconnected));
 
   check('default core pick is aether', R.pickDefault === 'aether', String(R.pickDefault));

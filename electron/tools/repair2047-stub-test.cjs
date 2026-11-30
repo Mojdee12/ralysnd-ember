@@ -258,6 +258,8 @@ const R5 = {};
     const isConnectedWord = w => String(w || '').toLowerCase() === 'connected';
     const sleep = () => Promise.resolve();
     const userDataJoin = async () => 'C:\\ud\\psiphon';
+    const PSIPHON_TUNNEL_BUDGET_MS = 90000;
+    const PSIPHON_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
     let fetchOk = true;
     const window = { ember: {
       stagePsiphon: async () => ({ ok: true, configPath: 'c', serverListPath: 's', dataDir: 'd' }),
@@ -273,7 +275,15 @@ const R5 = {};
       eng.onOutput('{"noticeType":"Tunnels","data":{"count":0}}');
       R8.afterDrop = [eng.tunnelCount, words[words.length - 1], eng.tunnelLost];
       eng.onOutput('{"noticeType":"Tunnels","data":{"count":1}}');
-      R8.afterBack = [eng.tunnelCount, words[words.length - 1], eng.tunnelLost];
+      // F-15b (scan 2048): the restore no longer stamps Connected
+      // synchronously on tunnel count — it re-runs the async fetch
+      // proof (reproveTunnelRestore, single-flight). Await that
+      // re-proof (the harness speedTest stub proves: fetchOk=true)
+      // before reading the word; the check's intent — tunnel return
+      // restores Connected — is unchanged.
+      R8.backPromise = eng.reproveTunnelRestore().then(() => {
+        R8.afterBack = [eng.tunnelCount, words[words.length - 1], eng.tunnelLost];
+      });
     `;
     eval(noticeChunk + '\n' + psiChunk + '\n' + driver);
   })();
@@ -283,6 +293,7 @@ const R5 = {};
     check('harness: non-JSON / unrelated notices parse to null', R8.junk === null && R8.other === null);
     check('harness: tunnel drop to 0 after Connected flips back to Connecting',
       JSON.stringify(R8.afterDrop) === JSON.stringify([0, 'Connecting', true]), JSON.stringify(R8.afterDrop));
+    await R8.backPromise;
     check('harness: tunnel return >= 1 restores Connected', JSON.stringify(R8.afterBack) === JSON.stringify([1, 'Connected', false]));
     // waitTunnelProof behavioural check with a fresh engine:
     const noticeChunk = sliceOf(ctrlSrc, 'function parsePsiphonNotice', 'const PSIPHON_TUNNEL_BUDGET_MS');

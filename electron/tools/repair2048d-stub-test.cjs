@@ -162,8 +162,14 @@ function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c
     fileAfter = fs.readFileSync(path.join(MH.dir, 'config.json'), 'utf8');
     dirAfter = fs.readdirSync(MH.dir).sort().join(',');
     ok(recResult === '127.0.0.1:10821', 'main: recorded listen 10821 is returned verbatim', String(recResult));
-    ok(MH.aimedAt === '127.0.0.1:10821',
-      'main: after reading, main\'s own dashboard base aims at the recorded listen (guardianStatus can probe it)', String(MH.aimedAt));
+    /* BUILD 2048 G5 (N2) SUPERSEDES the original aimedAt lock:
+     * the read used to re-aim main's base unconditionally —
+     * that side effect WAS the defect (a dead recorded listen
+     * stranded every dashboard call, nothing restored it).
+     * The read is now PURE; re-aiming belongs to main's adopt
+     * verb, which probes first (locked in repair2048l). */
+    ok(MH.aimedAt === '127.0.0.1:10820',
+      'main: after reading, main\'s dashboard base is UNCHANGED (the read is pure — adoption probes in main, G5/N2)', String(MH.aimedAt));
     ok(fileAfter === cfgText && dirAfter === 'config.json',
       'main: reading the recorded listen leaves config.json byte-identical and creates nothing', dirAfter);
     // No listen configured -> null; missing file -> null.

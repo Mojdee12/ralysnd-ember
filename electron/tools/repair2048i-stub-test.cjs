@@ -1,0 +1,887 @@
+'use strict';
+/* Repair-2048I (BUILD 2048, effect-gap workstream G3 — Servers +
+ * Account + Logs + Misc surfaces; owner rule 2026-11-30 ~05:58:
+ * every control must have a PROVEN real effect in executable
+ * tests, or be surfaced by name — never a live-looking dead
+ * control).
+ *
+ * Assigned fix (scan F-17 remainder) + reference check (owner
+ * addition 2026-11-30 ~06:24 — doubtful LOGIC is checked against
+ * the proven open-source / Android host, not just patched):
+ *  - The Servers inspector DNS-ping gating keyed off
+ *    trafficSession ONLY, so a boot-ADOPTED session
+ *    (reconcile-proven, no trafficSession) and adopted sing-box
+ *    sessions left DNS ping disabled for the very config
+ *    carrying the tunnel. Reference: src2 (Android, proven host)
+ *    xray_controller.testDnsPings defines live as
+ *    `state.running && selectedProfileId == p.id` and — when NOT
+ *    live — probes through a THROWAWAY instance of the config
+ *    (the testSpeed discipline), never disabling the control for
+ *    a connectable config. MLMVPN's rule (windows-parity study
+ *    §ARCH Rule 7) agrees on the principle: "connected" is a
+ *    protocol proof from the engine, not shell bookkeeping.
+ *    app.js now: liveProfileSession() = trafficSession OR
+ *    (face word Connected + owning controller running + profile
+ *    selected for that face); DNS ping rides the live session's
+ *    own SOCKS port (sing-box 20862) when live, else a scratch
+ *    'xray-speedtest' instance on 10809 (always stopped in a
+ *    finally), else — non-Xray config, not live — disabled with
+ *    the exact reason. The speed test's connected shortcut uses
+ *    the same helper (its old check required CTRLS.v2ray.running
+ *    only, so an adopted sing-box session was never "connected"
+ *    there either).
+ *  - Subscription HWID logic was checked against src2
+ *    sub_fetcher.dart:532 (`if (hwid.isNotEmpty) headers.set(
+ *    'x-hwid', hwid)`) — Windows fetchSubscriptionBody matches
+ *    (header only when non-empty; a subscription's own hwid
+ *    wins, new ones inherit settings.hwid). Test-addition only.
+ *
+ * Coverage (enumeration §4 Servers, §9 Account, §10 Logs,
+ * §11 Misc): search/filter render, row select, the four kebab
+ * mutations, inspector Ping / Speed test / DNS ping / Reset
+ * traffic, toolbar Import menu (paste link, QR image,
+ * subscription + refetch-replace), Ping-all dispatch, Edit-DNS
+ * navigation, boot subscription refresh gating, LogsController
+ * over the REAL wireServiceEvents stream + Logs page chips /
+ * Refresh / Clear, emberPrompt/emberConfirm/showMenu semantics,
+ * hidden file inputs, the emergency walk's five buttons +
+ * dismiss + exactly-one-notice fallback, Account update /
+ * install actions, window IPC + closeToTray + tray + shortcut +
+ * backup/save dialogs in the real main.js under an electron stub.
+ *
+ * Run: node electron/tools/repair2048i-stub-test.cjs */
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const rendererDir = path.join(__dirname, '..', 'renderer');
+const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
+const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8');
+const profilesSrc = fs.readFileSync(path.join(rendererDir, 'profiles.js'), 'utf8');
+const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+
+let fails = 0, count = 0;
+const ok = (cond, name, extra) => {
+  count++;
+  console.log((cond ? 'ok   ' : 'FAIL ') + name + (!cond && extra ? ' :: ' + extra : ''));
+  if (!cond) fails++;
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const t2 = (cond, name, extra) => ok(cond, name, extra);
+function sliceOf(hay, from, to) {
+  const a = hay.indexOf(from);
+  if (a < 0) return '';
+  const b = to ? hay.indexOf(to, a + from.length) : hay.length;
+  return hay.slice(a, b < 0 ? hay.length : b);
+}
+
+/* =================================================================
+ * PART 1 — LogsController over the REAL service event stream
+ * ================================================================= */
+function part1() {
+  const P1 = { eventCb: null };
+  global.window = {
+    __appRoot: 'C:\\app',
+    __emberSettings: { tunMode: true },
+    ember: {
+      call: async () => ({ ok: true }),
+      meta: async () => ({ userData: 'C:\\ud' }),
+      store: { get: async () => null, set: async () => {} },
+      tcpPing: async () => ({ ok: true, ms: 1 }),
+      speedTest: async () => ({ ok: true, bytes: 1, ms: 1 }),
+      fetchText: async () => ({ ok: true, text: 'x' }),
+      prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
+      prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
+      mozillaRecordedListen: async () => null,
+      stagePsiphon: async () => ({ ok: true, dataDir: 'C:\\ud\\psiphon', configPath: 'C:\\ud\\psiphon\\psiphon.config', serverListPath: 'C:\\ud\\psiphon\\server_entries.txt' }),
+      aetherIdentityExists: async () => true,
+      writeEngineConfig: async name => 'C:\\ud\\engine-configs\\' + name,
+      regionhopDefaults: async () => null,
+      httpLocal: async () => ({ status: 200, json: { state: 'ready' }, text: '' }),
+      onEvent: cb => { P1.eventCb = cb; },
+    },
+  };
+  eval(ctrlSrc);
+  const EC = global.window.EmberControllers;
+  ok(!!EC && !!EC.logs, 'P1 Logs: controllers load; LogsController exposed');
+  const L = EC.logs;
+  L.clear();
+  EC.wireServiceEvents();
+  ok(typeof P1.eventCb === 'function', 'P1 Logs: wireServiceEvents subscribed to the svc:event stream');
+  P1.eventCb({ event: 'proc.output', data: { name: 'xray', line: 'xray core started' } });
+  P1.eventCb({ event: 'proc.output', data: { name: 'xray', line: 'accepted tcp:example' } });
+  P1.eventCb({ event: 'proc.output', data: { name: 'singbox', line: 'sing-box inbound up' } });
+  P1.eventCb({ event: 'proc.exit', data: { name: 'ciadpi', code: 3 } });
+  P1.eventCb({ event: 'service.state', data: { state: 'running' } });
+  ok(L.lines('xray').length === 2 && L.lines('xray')[0].line === 'xray core started',
+    'P1 Logs: proc.output events land in the per-source buffer', JSON.stringify(L.keys()));
+  ok(L.lines(null).length === 5, 'P1 Logs: lines(null) aggregates every source', String(L.lines(null).length));
+  ok(L.lines('v2ray').length === 2 && L.lines('v2ray')[1].line === 'accepted tcp:example',
+    'P1 Logs: lines(engineId) maps v2ray -> its proc buffer (xray)');
+  ok(L.lines('ciadpi').some(e => /exit code 3/.test(e.line)),
+    'P1 Logs: proc.exit events are logged with their exit code');
+  ok(L.keys().includes('service') && L.lines('service').some(e => /running/.test(e.line)),
+    'P1 Logs: service.state events land under the service source');
+  L.clear('xray');
+  ok(L.lines('xray').length === 0 && L.lines('singbox').length === 1,
+    'P1 Logs: clear(source) empties only that source');
+  L.clear();
+  ok(L.lines(null).length === 0 && L.keys().length === 0, 'P1 Logs: clear() empties every source');
+  for (let i = 0; i < 505; i++) L.push('xray', 'line ' + i);
+  ok(L.lines('xray').length === 500 && L.lines('xray')[0].line === 'line 5',
+    'P1 Logs: ring buffer caps at 500 lines, oldest dropped', String(L.lines('xray').length));
+  L.clear();
+  return EC;
+}
+
+/* =================================================================
+ * PART 2 — app.js chunks under a fake DOM (coherence style)
+ * ================================================================= */
+class El {
+  constructor(tag) {
+    this.tagName = String(tag || 'div').toUpperCase();
+    this.children = []; this.parentNode = null;
+    this.style = {}; this.dataset = {}; this._q = {}; this._qsa = {};
+    this._listeners = {}; this._text = ''; this._html = '';
+    this.value = ''; this.files = []; this.removed = false; this.id = '';
+    const set = new Set(); this._set = set;
+    this.classList = {
+      add: (...c) => c.forEach(x => set.add(x)),
+      remove: (...c) => c.forEach(x => set.delete(x)),
+      toggle: (c, f) => { if (f === undefined) f = !set.has(c); if (f) set.add(c); else set.delete(c); return f; },
+      contains: c => set.has(c),
+    };
+  }
+  set className(v) { this._set.clear(); String(v).split(/\s+/).filter(Boolean).forEach(x => this._set.add(x)); }
+  get className() { return [...this._set].join(' '); }
+  set innerHTML(v) { this._html = String(v); if (v === '') this.children = []; }
+  get innerHTML() { return this._html; }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  get textContent() { return this._text !== '' ? this._text : this.children.map(c => c.textContent).join(''); }
+  appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+  remove() {
+    this.removed = true;
+    if (this.parentNode) { const i = this.parentNode.children.indexOf(this); if (i >= 0) this.parentNode.children.splice(i, 1); }
+  }
+  querySelector(sel) { if (!(sel in this._q)) this._q[sel] = new El('div'); return this._q[sel]; }
+  querySelectorAll(sel) { return this._qsa[sel] || []; }
+  addEventListener(t, f) { (this._listeners[t] = this._listeners[t] || []).push(f); }
+  removeEventListener() {}
+  getBoundingClientRect() { return { left: 10, bottom: 10, right: 60, top: 0, width: 50, height: 20 }; }
+  focus() {} select() {}
+  click() { if (this.onclick) return this.onclick({ stopPropagation() {}, target: this }); }
+  closest() { return null; }
+  scrollIntoView() {}
+}
+
+async function part2(EC) {
+  const calls = [];
+  const createdEls = [];
+  const docListeners = {};
+  const documentStub = {
+    body: new El('body'),
+    _byId: {}, _qs: {}, _qsa: {},
+    createElement: t => { const e = new El(t); createdEls.push(e); return e; },
+    getElementById(id) {
+      if (id in this._byId) return this._byId[id];
+      const walk = el => {
+        for (const c of el.children) { if (c.id === id) return c; const hit = walk(c); if (hit) return hit; }
+        return null;
+      };
+      return walk(this.body);
+    },
+    querySelector(sel) {
+      if (sel in this._qs) return this._qs[sel];
+      // Fall back to a body-tree search so class/id guards in the
+      // real code (e.g. the emergency walk's .ember-dialog-wrap
+      // check) see the dialogs the harness actually opened.
+      const walk = el => {
+        for (const c of el.children) {
+          if (sel[0] === '.' && c.classList && c.classList.contains(sel.slice(1))) return c;
+          if (sel[0] === '#' && c.id === sel.slice(1)) return c;
+          const hit = walk(c); if (hit) return hit;
+        }
+        return null;
+      };
+      return walk(this.body);
+    },
+    querySelectorAll(sel) { return this._qsa[sel] || []; },
+    addEventListener(t, f) { (docListeners[t] = docListeners[t] || []).push(f); },
+    removeEventListener(t, f) { const a = docListeners[t] || []; const i = a.indexOf(f); if (i >= 0) a.splice(i, 1); },
+  };
+  const fetchPlan = { fn: async () => ({ ok: true, text: '' }) };
+  const dnsPlan = { fn: async () => ({ ok: true, ms: 42 }) };
+  const updPlan = { fn: async () => ({ available: false, reason: 'You are up to date.' }) };
+  const windowStub = {
+    innerWidth: 1400,
+    __emberSettings: {},
+    EmberControllers: {
+      feedConfig: async () => { calls.push(['feedConfig']); },
+      waitSocksAnswer: async () => { calls.push(['waitSocksAnswer']); },
+      exePath: (a, b) => 'C:\\engines\\' + b,
+    },
+    EmberQr: { decodeFromFile: async () => null },
+    ember: {
+      store: {
+        get: async () => ({}),
+        set: async (k, v) => { calls.push(['store.set', k, v]); },
+      },
+      secrets: { get: async () => null, set: async () => {}, has: async () => false },
+      fetchText: async (url, headers) => { calls.push(['fetchText', url, headers]); return fetchPlan.fn(url, headers); },
+      tcpPing: async (host, port) => { calls.push(['tcpPing', host, port]); return { ok: true, ms: 33 }; },
+      speedTest: async opts => { calls.push(['speedTest', opts]); return { ok: true, mbps: 12.5, bytes: 2000000, ms: 1300 }; },
+      dnsProbe: async opts => { calls.push(['dnsProbe', opts]); return dnsPlan.fn(opts); },
+      call: async (m, p) => { calls.push(['svc', m, p]); return { ok: true }; },
+      installService: async () => { calls.push(['installService']); return { ok: true, message: 'installed ok' }; },
+      updater: { check: async () => { calls.push(['updater.check']); return updPlan.fn(); } },
+      openExternal: url => { calls.push(['openExternal', url]); },
+      minimize: async () => { calls.push(['win.minimize']); },
+      maximizeToggle: async () => { calls.push(['win.maximizeToggle']); },
+      closeWindow: async () => { calls.push(['win.close']); },
+      getPathForFile: () => '',
+    },
+  };
+  const window = windowStub, document = documentStub, location = { hash: '' };
+  eval(profilesSrc); // sets window.EmberProfiles (the real EP)
+  ok(!!window.EmberProfiles, 'P2: real profiles.js loaded (EP)');
+
+  const chunks = [
+    sliceOf(ctrlSrc, 'function isConnectedWord(word) {', '}') + '}',
+    sliceOf(appSrc, 'const ENGINE_LABEL', 'let templates'),
+    sliceOf(appSrc, 'const SETTING_DEFAULTS', 'function route()'),
+    sliceOf(appSrc, 'function esc(s)', '/* BUILD 2047 (item 2)'),
+    sliceOf(appSrc, 'function disableWithReason', '/* ---------- import (B-3)'),
+    sliceOf(appSrc, 'async function importLinksText', '/* QR image import'),
+    sliceOf(appSrc, 'function pickQrImageFile', '/* ---------- small popup menu'),
+    sliceOf(appSrc, 'function closeMenu()', '/* ---------- in-app dialogs'),
+    sliceOf(appSrc, 'function emberDialog', '/* ---------- account page'),
+    sliceOf(appSrc, 'function accountHTML()', 'function render()'),
+    sliceOf(appSrc, 'let winMaxGlyph = null;', '/* ---------- settings helpers'),
+    sliceOf(appSrc, 'function gotoSettingsCard', '\n}\n') + '\n}',
+    sliceOf(appSrc, 'async function pingProfileInto', 'const WARP_ENDPOINTS'),
+    sliceOf(appSrc, 'function fillLogs()', '/* ---------- Settings page'),
+    sliceOf(appSrc, 'function selectChip', 'function dnsPresetGroup'),
+    sliceOf(appSrc, 'function fmtBytes', '/* ---------- Servers page'),
+    sliceOf(appSrc, 'const PROTO_LABEL', '/* ---------- URnetwork SDK engine mode'),
+    sliceOf(appSrc, 'function showEmergencyAlternatives', '/* BUILD 2047 (item 9)'),
+    sliceOf(appSrc, 'async function installService()', 'async function boot()'),
+  ];
+  chunks.forEach((c, i) => ok(c.length > 40, 'P2: app.js chunk ' + i + ' extracted', 'len=' + c.length));
+
+  const prelude = `
+    let store = { profiles: [], subscriptions: [], urnetworkAccounts: [], settings: {}, selectedProfileId: null, selectedEngine: 'v2ray' };
+    let currentScreen = 'servers';
+    let serversFilter = 'all', serversQuery = '';
+    let trafficSession = null;
+    let logsSource = 'all';
+    let pendingCardScroll = null;
+    let svcInstalling = false, svcStickyNote = '', svcStickyError = null;
+    const CTRLS = {
+      v2ray: { running: false, cfg: { socksPort: 10808 } },
+      singbox: { running: false, cfg: { socksPort: 20862 } },
+      urnetwork: { running: false, cfg: { socksPort: 10808 } },
+    };
+    const engineState = { _m: new Map(),
+      get(k) { return this._m.get(k) || 'Idle'; }, set(k, v) { this._m.set(k, v); } };
+    const EP = window.EmberProfiles;
+    const LOGS = EC.logs;
+    const TITLEBAR_HTML = '';
+    let toggleConnect = async e => { calls.push(['toggleConnect', e]); };
+    let pingAllProfiles = async () => { calls.push(['pingAllProfiles']); };
+    let saveProblemReport = async () => { calls.push(['saveProblemReport']); };
+    let scrollToCard = t => { calls.push(['scrollToCard', t]); };
+    let render = () => { calls.push(['render']); };
+    /* BUILD 2048 (A-5, suite change flagged): accountHTML now
+     * appends the shipped Center Stage dock itself (dockHTML is
+     * a sibling renderer function, not under test in this suite),
+     * so the harness stubs it. */
+    let dockHTML = () => '<div class="dockwrap"></div>';
+    let refreshServiceBar = async () => { calls.push(['refreshServiceBar']); };
+    let showSvcNote = t => { calls.push(['note', String(t)]); };
+    let showSvcError = e => { calls.push(['error', String((e && e.message) || e)]); };
+  `;
+
+  const driver = `
+  (async () => {
+    const tick = async (n) => { for (let i = 0; i < (n || 8); i++) await new Promise(r => setTimeout(r, 0)); };
+    const lastDialog = () => document.body.children.filter(c => c.classList && c.classList.contains('ember-dialog-wrap') && !c.removed).pop();
+    const lastMenu = () => document.body.children.filter(c => c.id === 'ember-menu' && !c.removed).pop();
+    const dialogParts = wrap => { const panel = wrap.children[0]; const row = panel.children[panel.children.length - 1];
+      return { panel, input: panel.children.find(c => c.tagName === 'INPUT') || null, ok: row.children[1], cancel: row.children[0] }; };
+    const pressKey = k => { for (const f of [...(docListeners.keydown || [])]) f({ key: k, stopPropagation() {} }); };
+    const menuItem = (menu, label) => menu.children.find(c => c.textContent === label);
+    const has = (arr) => calls.some(arr);
+    const VLESS = 'vless://11111111-1111-1111-1111-111111111111@de.example.net:443?security=tls#NodeA';
+    const VLESS2 = 'vless://22222222-2222-2222-2222-222222222222@nl.example.net:443?security=tls#NodeB';
+
+    /* ---------- F-17: liveProfileSession (the gating logic) ---------- */
+    const sbP = { id: 'sb1', name: 'SB', protocol: 'hysteria2', engine: 'singbox', address: 'sb.example.net', port: 443, security: 'tls', upBytes: 5, downBytes: 6 };
+    const xrP = { id: 'xr1', name: 'XR', protocol: 'vless', engine: 'v2ray', address: 'de.example.net', port: 443, security: 'tls', upBytes: 0, downBytes: 0 };
+    const xr2 = { id: 'xr2', name: 'XR2', protocol: 'vless', engine: 'v2ray', address: 'nl.example.net', port: 443, security: 'tls' };
+    store.profiles = [sbP, xrP, xr2];
+    trafficSession = { engine: 'v2ray', profileId: 'xr1', bytes: 0, down: 0, lastPersist: 0 };
+    t2(!!liveProfileSession(xrP) && liveProfileSession(xrP).ctrl === CTRLS.v2ray,
+      'F-17: a shell-started trafficSession still counts as live');
+    trafficSession = null;
+    t2(liveProfileSession(xrP) === null,
+      'F-17: no session anywhere -> not live (control case)');
+    // Adopted sing-box session: reconcile's exact end state — word
+    // Connected on the v2ray face, CTRLS.singbox running, profile
+    // selected, NO trafficSession. The OLD gating expression:
+    const oldGating = !!(trafficSession && trafficSession.profileId === sbP.id);
+    store.selectedProfileId = 'sb1';
+    CTRLS.singbox.running = true; engineState.set('v2ray', 'Connected');
+    t2(oldGating === false && !!liveProfileSession(sbP) && liveProfileSession(sbP).ctrl === CTRLS.singbox,
+      'F-17 RED->GREEN: adopted sing-box session is live under the new gating (old trafficSession-only gating said false)');
+    t2(liveProfileSession(sbP).ctrl.cfg.socksPort === 20862,
+      'F-17: the live session carries the sing-box SOCKS port (20862), not Xray 10808');
+    t2(liveProfileSession(xrP) === null,
+      'F-17: a different profile is NOT live just because some session is up');
+    CTRLS.singbox.running = false;
+    t2(liveProfileSession(sbP) === null,
+      'F-17: Connected word without the owning controller running is NOT live (proof, not paint)');
+    CTRLS.singbox.running = true;
+    store.selectedProfileId = 'xr1'; CTRLS.v2ray.running = true;
+    t2(!!liveProfileSession(xrP) && liveProfileSession(xrP).ctrl === CTRLS.v2ray,
+      'F-17: adopted Xray session (word + running + selected) is live');
+
+    /* ---------- Servers inspector (fake DOM) ---------- */
+    const insp = new El('div'); document._qs['.insp'] = insp;
+    const list = new El('div'); document._qs['.srvlist'] = list;
+    // Inspector scenario A: the ADOPTED sing-box profile is selected
+    store.selectedProfileId = 'sb1';
+    CTRLS.v2ray.running = false; CTRLS.singbox.running = true; engineState.set('v2ray', 'Connected');
+    renderInspector();
+    const dnsBtn = insp._q['#insp-dnsping'];
+    t2(typeof dnsBtn.onclick === 'function' && !dnsBtn.classList.contains('dis'),
+      'Inspector DNS ping: ENABLED for the adopted-session profile (was disabled pre-fix)');
+    t2(insp.innerHTML.includes('DISCONNECT'),
+      'Inspector CONNECT label flips to DISCONNECT for the live profile');
+    await dnsBtn.onclick();
+    const probe = calls.filter(c => c[0] === 'dnsProbe').pop();
+    t2(!!probe && probe[1].socksPort === 20862 && probe[1].dnsServer === '8.8.8.8',
+      'Inspector DNS ping: dnsProbe rides the LIVE sing-box SOCKS (20862) to the chain DNS server', JSON.stringify(probe));
+    t2((insp._q['#insp-diag-result'].textContent || '').includes('DNS ping (8.8.8.8 via this config): 42 ms'),
+      'Inspector DNS ping: result text paints the measured ms', insp._q['#insp-diag-result'].textContent);
+    // Inspector scenario B: the Xray profile, live via trafficSession
+    store.selectedProfileId = 'xr1';
+    CTRLS.singbox.running = false; CTRLS.v2ray.running = true;
+    trafficSession = { engine: 'v2ray', profileId: 'xr1', bytes: 0, down: 0, lastPersist: 0 };
+    // Inspector Reset traffic
+    xrP.upBytes = 111; xrP.downBytes = 222; renderInspector();
+    await insp._q['#insp-reset'].onclick();
+    t2(xrP.upBytes === 0 && xrP.downBytes === 0 && has(c => c[0] === 'store.set' && c[1] === 'profiles'),
+      'Inspector Reset traffic: counters zeroed AND persisted');
+    // Inspector Ping
+    renderInspector();
+    await insp._q['#insp-ping'].onclick(); await tick();
+    t2(has(c => c[0] === 'tcpPing' && c[1] === 'de.example.net' && c[2] === 443) && xrP.ping === 33,
+      'Inspector Ping: net:tcpPing to the profile endpoint; ms stamped on the profile');
+    // Inspector Speed test rides the live session (no scratch start)
+    calls.length = 0; renderInspector();
+    await insp._q['#insp-speed'].onclick();
+    t2(has(c => c[0] === 'speedTest' && c[1].socksPort === 10808) && !has(c => c[0] === 'svc' && c[2] && c[2].name === 'xray-speedtest'),
+      'Inspector Speed test: live Xray session measured directly on 10808, no scratch core started');
+    t2((insp._q['#insp-diag-result'].textContent || '').includes('Speed:'),
+      'Inspector Speed test: result text paints Mbps');
+
+    /* ---------- DNS ping: scratch discipline for a non-live Xray config ---------- */
+    CTRLS.v2ray.running = false; CTRLS.singbox.running = false; engineState.set('v2ray', 'Idle');
+    store.selectedProfileId = 'xr2'; renderInspector();
+    const dnsBtn2 = insp._q['#insp-dnsping'];
+    t2(typeof dnsBtn2.onclick === 'function',
+      'DNS ping (Android 2149): a non-live Xray config is NOT disabled — it probes via a throwaway instance');
+    calls.length = 0;
+    await dnsBtn2.onclick();
+    const startIx = calls.findIndex(c => c[0] === 'svc' && c[1] === 'proc.start');
+    const probeIx = calls.findIndex(c => c[0] === 'dnsProbe');
+    const stopIx = calls.findIndex(c => c[0] === 'svc' && c[1] === 'proc.stop');
+    t2(startIx >= 0 && calls[startIx][2].name === 'xray-speedtest' && probeIx > startIx && stopIx > probeIx,
+      'DNS ping scratch: xray-speedtest started, probe through 10809, scratch stopped after', JSON.stringify(calls.map(c => c[0])));
+    t2(calls[probeIx][1].socksPort === 10809, 'DNS ping scratch: probe port is the dedicated scratch port 10809');
+    // Scratch teardown also on probe failure
+    dnsPlan.fn = async () => ({ ok: false, error: 'no answer' });
+    calls.length = 0;
+    await dnsBtn2.onclick();
+    t2(has(c => c[0] === 'svc' && c[1] === 'proc.stop') && (insp._q['#insp-diag-result'].textContent || '').includes('DNS ping failed'),
+      'DNS ping scratch: scratch core stopped even when the probe fails; failure painted honestly');
+    dnsPlan.fn = async () => ({ ok: true, ms: 42 });
+    // Non-Xray, non-live: disabled with the exact reason
+    const wgP = { id: 'wg1', name: 'WG', protocol: 'wireguard', engine: 'wireguard', address: 'wg.example.net', port: 51820, security: '', confText: 'x' };
+    store.profiles = [wgP]; store.selectedProfileId = 'wg1'; renderInspector();
+    const dnsBtn3 = insp._q['#insp-dnsping'];
+    t2(dnsBtn3.onclick === null && dnsBtn3.classList.contains('dis') && /another engine/.test(dnsBtn3.title || ''),
+      'DNS ping: a non-Xray config that is not live stays disabled — reason names the true cause', dnsBtn3.title);
+
+    /* ---------- Speed test: scratch discipline ---------- */
+    store.profiles = [xrP, xr2]; store.selectedProfileId = 'xr2';
+    calls.length = 0;
+    const sr = await speedTestProfile(xr2);
+    t2(sr.ok === true && has(c => c[0] === 'svc' && c[1] === 'proc.start' && c[2].name === 'xray-speedtest')
+      && has(c => c[0] === 'speedTest' && c[1].socksPort === 10809) && has(c => c[0] === 'svc' && c[1] === 'proc.stop'),
+      'Speed test (toolbar path): scratch core on 10809, measured, always stopped');
+    let stErr = null;
+    try { await speedTestProfile(wgP); } catch (e) { stErr = e; }
+    t2(!!stErr && /Xray engine/.test(stErr.message),
+      'Speed test: a WireGuard profile is refused with the engine reason, not silently run');
+
+    /* ---------- Servers list: render, search, filter, select ---------- */
+    const pA = { id: 'pa', name: 'Alpha VLESS', protocol: 'vless', engine: 'v2ray', address: 'a.example.net', port: 443, security: 'tls', upBytes: 10, downBytes: 20, quarantined: true, failStreak: 3 };
+    const pB = { id: 'pb', name: 'Beta Trojan', protocol: 'trojan', engine: 'v2ray', address: 'b.example.net', port: 443, security: 'tls', upBytes: 1, downBytes: 2 };
+    store.profiles = [pA, pB]; store.selectedProfileId = 'pa';
+    renderServersPage();
+    t2(list.children.length === 3 && list.children[1].innerHTML.includes('QUARANTINED'),
+      'Servers list: rows render with the quarantine badge on the cut config');
+    serversQuery = 'beta';
+    renderServersPage();
+    t2(list.children.length === 2 && list.children[1].innerHTML.includes('Beta Trojan'),
+      'Servers search: the list narrows to the matching config');
+    serversQuery = ''; serversFilter = 'vless';
+    renderServersPage();
+    t2(list.children.length === 2 && list.children[1].innerHTML.includes('Alpha VLESS'),
+      'Servers filter chips: the list filters by protocol');
+    serversFilter = 'all';
+    renderServersPage();
+    const rowB = list.children[2];
+    await rowB.onclick();
+    t2(store.selectedProfileId === 'pb' && has(c => c[0] === 'store.set' && c[1] === 'selectedProfileId' && c[2] === 'pb'),
+      'Servers row click: selection changes AND persists');
+
+    /* ---------- Kebab menu: the four mutations ---------- */
+    renderServersPage();
+    const rowA = list.children[1];
+    rowA._q['.kebab'].onclick({ stopPropagation() {} });
+    let menu = lastMenu();
+    t2(!!menu && !!menuItem(menu, 'Restore from quarantine') && !!menuItem(menu, 'Reset traffic')
+      && !!menuItem(menu, 'Rename') && !!menuItem(menu, 'Delete'),
+      'Kebab menu: quarantined row offers Restore + Reset traffic + Rename + Delete');
+    menuItem(menu, 'Restore from quarantine').onclick({ stopPropagation() {} }); await tick();
+    t2(pA.quarantined === false && pA.failStreak === 0 && has(c => c[0] === 'store.set' && c[1] === 'profiles'),
+      'Kebab Restore from quarantine: flags cleared AND persisted');
+    rowA._q['.kebab'].onclick({ stopPropagation() {} }); menu = lastMenu();
+    menuItem(menu, 'Reset traffic').onclick({ stopPropagation() {} }); await tick();
+    t2(pA.upBytes === 0 && pA.downBytes === 0, 'Kebab Reset traffic: counters zeroed');
+    rowA._q['.kebab'].onclick({ stopPropagation() {} }); menu = lastMenu();
+    menuItem(menu, 'Rename').onclick({ stopPropagation() {} }); await tick();
+    let dlg = lastDialog(); let parts = dialogParts(dlg);
+    parts.input.value = 'Alpha Renamed'; parts.ok.click(); await tick();
+    t2(pA.name === 'Alpha Renamed', 'Kebab Rename: emberPrompt value persisted on the profile');
+    store.selectedProfileId = 'pb';
+    renderServersPage();
+    const rowB2 = list.children[2];
+    rowB2._q['.kebab'].onclick({ stopPropagation() {} }); menu = lastMenu();
+    menuItem(menu, 'Delete').onclick({ stopPropagation() {} }); await tick();
+    dlg = lastDialog(); parts = dialogParts(dlg); parts.ok.click(); await tick();
+    t2(!store.profiles.some(p => p.id === 'pb') && store.selectedProfileId === 'pa'
+      && has(c => c[0] === 'store.set' && c[1] === 'selectedProfileId' && c[2] === 'pa'),
+      'Kebab Delete: profile removed; selection fix-up re-picks and persists');
+
+    /* ---------- Dialogs: resolution semantics ---------- */
+    let res = emberPrompt('Name?', 'old'); await tick();
+    pressKey('Escape'); t2((await res) === null, 'emberPrompt: Escape resolves null (caller aborts)');
+    res = emberPrompt('Name?', 'old'); await tick();
+    dialogParts(lastDialog()).input.value = 'typed'; pressKey('Enter');
+    t2((await res) === 'typed', 'emberPrompt: Enter resolves the typed value');
+    res = emberConfirm('Sure?'); await tick();
+    dialogParts(lastDialog()).cancel.click(); t2((await res) === false, 'emberConfirm: Cancel resolves false');
+    res = emberConfirm('Sure?'); await tick();
+    const wrap = lastDialog();
+    wrap._listeners.mousedown[0]({ target: wrap }); t2((await res) === false, 'emberConfirm: backdrop click resolves false');
+    // showMenu outside-click close
+    const anchor = new El('div'); showMenu(anchor, [{ label: 'X', fn: () => {} }]); await sleep(10);
+    const m2 = lastMenu();
+    for (const f of [...(docListeners.click || [])]) f({});
+    t2(!!m2 && m2.removed === true, 'showMenu: an outside click closes the menu');
+
+    /* ---------- Toolbar: Import menu (paste link / QR / subscription) ---------- */
+    const search = new El('div'); document._qs['.search'] = search;
+    const srvQ = new El('input'); document._byId['srv-q'] = srvQ;
+    const bImport = new El('div'); bImport.textContent = 'Import ▾';
+    const bPing = new El('div'); bPing.textContent = 'Ping all';
+    const bSpeed = new El('div'); bSpeed.textContent = 'Speed test';
+    const bDns = new El('div'); bDns.textContent = 'Edit DNS';
+    document._qsa['.tbtn'] = [bImport, bPing, bSpeed, bDns];
+    const chipAll = new El('span'); chipAll.textContent = 'All';
+    const chipTrojan = new El('span'); chipTrojan.textContent = 'Trojan';
+    document._qsa['.fchip'] = [chipAll, chipTrojan];
+    store.profiles = []; store.selectedProfileId = null; store.settings = { hwid: 'HWID-1' };
+    wireServersPage();
+    srvQ.oninput({ target: { value: 'ALPHA' } });
+    t2(serversQuery === 'alpha', 'Servers search input: typing re-filters (query lower-cased into the render)');
+    chipTrojan.onclick();
+    t2(serversFilter === 'trojan', 'Servers filter chip click: filter state switches to trojan');
+    chipAll.onclick();
+    bImport.onclick(); menu = lastMenu();
+    t2(!!menuItem(menu, 'Paste link…') && !!menuItem(menu, 'QR image…') && !!menuItem(menu, 'Add subscription…'),
+      'Import menu: Paste link / file / QR image / Add subscription all offered');
+    menuItem(menu, 'Paste link…').onclick({ stopPropagation() {} }); await tick();
+    dlg = lastDialog(); parts = dialogParts(dlg);
+    parts.input.value = VLESS; parts.ok.click(); await tick();
+    t2(store.profiles.length === 1 && store.profiles[0].name === 'NodeA' && store.profiles[0].engine === 'v2ray',
+      'Import Paste link: the vless link parses into a stored profile');
+    // QR image import: the hidden input is created, the picked file decoded
+    window.EmberQr.decodeFromFile = async () => VLESS2;
+    bImport.onclick(); menu = lastMenu();
+    menuItem(menu, 'QR image…').onclick({ stopPropagation() {} }); await tick();
+    const qrInput = createdEls.filter(e => e.id === 'ember-qr-import').pop();
+    t2(!!qrInput, 'Import QR image: the hidden file input is created and clicked');
+    qrInput.files = [{ name: 'qr.png' }]; await qrInput.onchange(); await tick();
+    t2(store.profiles.some(p => p.name === 'NodeB'), 'Import QR image: the decoded payload imports as a profile');
+    window.EmberQr.decodeFromFile = async () => null;
+    // Subscription: HWID header (src2 sub_fetcher shape) + record + refetch-replace
+    fetchPlan.fn = async () => ({ ok: true, text: Buffer.from(VLESS + '\\n' + VLESS2).toString('base64') });
+    bImport.onclick(); menu = lastMenu();
+    menuItem(menu, 'Add subscription…').onclick({ stopPropagation() {} }); await tick();
+    dlg = lastDialog(); parts = dialogParts(dlg);
+    parts.input.value = 'https://sub.example.com/feed'; parts.ok.click(); await tick(14);
+    const fetchCall = calls.filter(c => c[0] === 'fetchText').pop();
+    t2(!!fetchCall && fetchCall[1] === 'https://sub.example.com/feed'
+      && fetchCall[2] && fetchCall[2]['x-hwid'] === 'HWID-1',
+      'Add subscription: body fetched via net:fetchText WITH the inherited x-hwid header', JSON.stringify(fetchCall));
+    t2(store.profiles.filter(p => p.group === 'https://sub.example.com/feed').length === 2
+      && store.subscriptions.length === 1 && store.subscriptions[0].url === 'https://sub.example.com/feed',
+      'Add subscription: configs added under the group; the subscription record persisted');
+    fetchPlan.fn = async () => ({ ok: true, text: Buffer.from(VLESS2).toString('base64') });
+    const note = await importSubscription('https://sub.example.com/feed', store.subscriptions[0]);
+    t2(store.profiles.filter(p => p.group === 'https://sub.example.com/feed').length === 1
+      && store.profiles.find(p => p.group === 'https://sub.example.com/feed').name === 'NodeB',
+      'Subscription refetch: the previous group members are replaced, not duplicated', note);
+    // Boot refresh gating: toggle off -> nothing; fresh -> skip; stale -> fetch
+    calls.length = 0;
+    store.settings = { subscriptionAutoUpdate: false };
+    await refreshSubscriptionsOnBoot();
+    t2(!has(c => c[0] === 'fetchText'), 'Boot subscription refresh: toggle OFF fetches nothing');
+    store.settings = { subscriptionAutoUpdate: true, subRefreshHours: 24 };
+    store.subscriptions[0].lastFetchedAt = Date.now();
+    await refreshSubscriptionsOnBoot();
+    t2(!has(c => c[0] === 'fetchText'), 'Boot subscription refresh: a fresh subscription is skipped (interval honoured)');
+    store.subscriptions[0].lastFetchedAt = 0;
+    await refreshSubscriptionsOnBoot();
+    t2(has(c => c[0] === 'fetchText'), 'Boot subscription refresh: a stale subscription is refetched on launch');
+    // Ping all + Edit DNS toolbar dispatch
+    calls.length = 0;
+    await bPing.onclick();
+    t2(has(c => c[0] === 'pingAllProfiles'), 'Servers Ping all button: dispatches the sweep');
+    location.hash = ''; bDns.onclick();
+    t2(location.hash === '#/settings' && pendingCardScroll === 'DNS',
+      'Servers Edit DNS button: navigates to Settings with the DNS card targeted');
+
+    /* ---------- Logs page: chips / Refresh / Clear ---------- */
+    LOGS.clear(); LOGS.push('xray', 'line one'); LOGS.push('service', 'svc line');
+    const logsView = new El('div'); document._byId['logs-view'] = logsView;
+    const logsCount = new El('div'); document._byId['logs-count'] = logsCount;
+    const logsSrcs = new El('div'); document._byId['logs-srcs'] = logsSrcs;
+    const chipLogAll = new El('span'); chipLogAll.textContent = 'all';
+    const chipLogXray = new El('span'); chipLogXray.textContent = 'xray';
+    logsSrcs._qsa['.pchip'] = [chipLogAll, chipLogXray];
+    const btnRefresh = new El('button'); const btnClear = new El('button');
+    document._qs['[data-action="logs-refresh"]'] = btnRefresh;
+    document._qs['[data-action="logs-clear"]'] = btnClear;
+    logsSource = 'all';
+    wireLogsPage();
+    t2(logsView.textContent.includes('[xray]') && logsView.textContent.includes('line one')
+      && logsCount.textContent.includes('2 line(s) across all sources'),
+      'Logs page: all-sources view renders buffered lines with source tags + count', logsCount.textContent);
+    chipLogXray.onclick();
+    t2(logsSource === 'xray' && logsView.textContent.includes('line one') && !logsView.textContent.includes('svc line'),
+      'Logs source chips: the view filters to the chosen source');
+    LOGS.push('xray', 'line two'); btnRefresh.onclick();
+    t2(logsView.textContent.includes('line two'), 'Logs Refresh: newly arrived lines render');
+    calls.length = 0; btnClear.onclick();
+    t2(LOGS.lines('xray').length === 0 && LOGS.lines('service').length === 1 && has(c => c[0] === 'render'),
+      'Logs Clear: only the shown source buffer empties; the page re-renders');
+
+    /* ---------- Window controls + maximize glyph ---------- */
+    const wMin = new El('div'), wMax = new El('div'), wClose = new El('div');
+    document._byId['win-min'] = wMin; document._byId['win-max'] = wMax; document._byId['win-close'] = wClose;
+    wMax.innerHTML = 'MAXGLYPH';
+    wireWindowControls();
+    await wMin.onclick(); await wClose.onclick(); await wMax.onclick();
+    t2(has(c => c[0] === 'win.minimize') && has(c => c[0] === 'win.close') && has(c => c[0] === 'win.maximizeToggle'),
+      'Window controls: min / close / maximize each invoke their preload bridge');
+    setMaxGlyph(true);
+    t2(wMax.title === 'Restore' && wMax.innerHTML !== 'MAXGLYPH', 'Maximize glyph: the win:maximized push swaps the glyph to Restore');
+    setMaxGlyph(false);
+    t2(wMax.title === 'Maximize' && wMax.innerHTML === 'MAXGLYPH', 'Maximize glyph: unmaximize push restores the original glyph');
+
+    /* ---------- Emergency walk ---------- */
+    const eA = { id: 'ea', name: 'Current', protocol: 'vless', engine: 'v2ray', address: 'a', port: 443, lastPingMs: 90 };
+    const eB = { id: 'eb', name: 'Slow', protocol: 'vless', engine: 'v2ray', address: 'b', port: 443, lastPingMs: 80 };
+    const eC = { id: 'ec', name: 'Fast', protocol: 'vless', engine: 'v2ray', address: 'c', port: 443, lastPingMs: 20 };
+    store.profiles = [eA, eB, eC]; store.selectedProfileId = 'ea'; store.settings = { tunMode: true };
+    const altBtn = label => { const w = document.body.children.filter(c => c.id === 'ember-alt-dialog' && !c.removed).pop();
+      return w ? w.children[0].children.find(c => c.textContent === label) : null; };
+    showEmergencyAlternatives('v2ray', new Error('boom'));
+    t2(!!altBtn('Try next best config') && !!altBtn('Switch capture mode and retry') && !!altBtn('Enable ByeDPI hop and retry')
+      && !!altBtn('Open logs') && !!altBtn('Save problem report') && !!altBtn('Dismiss'),
+      'Emergency walk: all five actions + Dismiss are offered for a V2Ray failure');
+    calls.length = 0;
+    await altBtn('Try next best config').onclick();
+    t2(store.selectedProfileId === 'ec' && has(c => c[0] === 'toggleConnect' && c[1] === 'v2ray'),
+      'Emergency Try next best: lowest-ping non-quarantined config selected and retried');
+    showEmergencyAlternatives('v2ray', new Error('boom')); calls.length = 0;
+    await altBtn('Switch capture mode and retry').onclick();
+    t2(store.settings.tunMode === false && has(c => c[0] === 'toggleConnect'),
+      'Emergency Switch capture mode: tunMode flips (persisted) and the connect retries');
+    t2(!('systemProxy' in (store.settings || {})),
+      'Emergency Switch capture mode: no write-only systemProxy key is written (F-15e stays fixed)');
+    showEmergencyAlternatives('v2ray', new Error('boom')); calls.length = 0;
+    await altBtn('Enable ByeDPI hop and retry').onclick();
+    t2(store.settings.byedpiHop === true && has(c => c[0] === 'toggleConnect'),
+      'Emergency ByeDPI hop: byedpiHop persisted ON and the connect retries through ciadpi');
+    showEmergencyAlternatives('v2ray', new Error('boom'));
+    await altBtn('Open logs').onclick();
+    t2(location.hash === '#/logs', 'Emergency Open logs: navigates to the Logs page');
+    showEmergencyAlternatives('v2ray', new Error('boom')); calls.length = 0;
+    await altBtn('Save problem report').onclick();
+    t2(has(c => c[0] === 'saveProblemReport'), 'Emergency Save problem report: the report flow runs');
+    showEmergencyAlternatives('v2ray', new Error('boom'));
+    const altWrap = document.body.children.filter(c => c.id === 'ember-alt-dialog' && !c.removed).pop();
+    await altBtn('Dismiss').onclick();
+    t2(altWrap.removed === true, 'Emergency Dismiss: the walk closes');
+    // Exactly one notice: an unrelated dialog open -> sticky bar fallback, no walk
+    calls.length = 0;
+    const pending = emberConfirm('unrelated'); await tick();
+    showEmergencyAlternatives('v2ray', new Error('boom2'));
+    t2(!document.body.children.some(c => c.id === 'ember-alt-dialog' && !c.removed)
+      && has(c => c[0] === 'error' && /boom2/.test(c[1])),
+      'Emergency walk: blocked by an unrelated dialog it falls back to the sticky error (exactly one notice)');
+    pressKey('Escape'); await pending;
+
+    /* ---------- Account: update + install-service ---------- */
+    const acct = accountHTML();
+    t2(acct.includes('data-action="update"') && acct.includes('data-action="install-service"')
+      && acct.includes('id="acct-ver"') && acct.includes('id="update-word"'),
+      'Account page: Check-for-updates + Install-service actions and status ids are on the surface');
+    const updWord = new El('div'); document._byId['update-word'] = updWord;
+    updPlan.fn = async () => ({ available: true, version: '9.9', name: 'Ralysnd Ember 9.9', url: 'https://example.com/dl' });
+    const updPromise = checkUpdate(); await tick();
+    dialogParts(lastDialog()).ok.click(); await updPromise;
+    t2(has(c => c[0] === 'openExternal' && c[1] === 'https://example.com/dl')
+      && updWord.textContent.includes('9.9'),
+      'Account Check for updates: available -> word paints; confirm -> the download opens externally');
+    updPlan.fn = async () => { throw new Error('bridge down'); };
+    await checkUpdate();
+    t2(updWord.textContent.includes('Update check failed') && has(c => c[0] === 'note' && /Update check failed/.test(c[1])),
+      'Account Check for updates: a bridge failure is VISIBLE (word + note), never silent');
+    const svcBtn = new El('button'); svcBtn.textContent = 'Install the Ember service';
+    document._byId['svcinstall'] = svcBtn;
+    const svcBar = new El('div'); document._byId['svcbar'] = svcBar;
+    const svcWord = new El('div'); document._byId['svcword'] = svcWord;
+    calls.length = 0;
+    await installService();
+    t2(has(c => c[0] === 'installService') && has(c => c[0] === 'note' && /Ember service installed/.test(c[1]))
+      && svcBtn.textContent === 'Install the Ember service',
+      'Account Install service: svc:install bridge runs, success note shown, button label restored');
+  })();
+  `;
+  const p = eval(prelude + '\n' + chunks.join('\n') + '\n' + driver);
+  await p;
+}
+
+/* =================================================================
+ * PART 3 — the REAL main.js under a stubbed 'electron' module:
+ * window IPC, closeToTray, tray, shortcut, backup/save dialogs
+ * ================================================================= */
+async function part3() {
+  const Module = require('module');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2048i-'));
+  fs.writeFileSync(path.join(tmp, 'ember-state.json'), JSON.stringify({
+    version: 1, selectedEngine: 'v2ray',
+    profiles: [{ id: 'bk1', name: 'Backup Node', protocol: 'vless' }],
+    subscriptions: [], selectedProfileId: 'bk1',
+    settings: { closeToTray: true, globalShortcut: false, startOnBoot: false },
+  }));
+  const mcalls = { loginItem: null, quit: false, tooltip: '', menu: null, shortcutReg: [], shortcutUnreg: [], wcSend: [] };
+  const handlers = {}, onHandlers = {}, appHandlers = {};
+  const dialogPlan = { save: async () => ({ canceled: true }), open: async () => ({ canceled: true }) };
+  let resolveReady;
+  const readyP = new Promise(r => { resolveReady = r; });
+  class FakeBW {
+    constructor() {
+      this._h = {}; this._max = false;
+      this.minCalls = 0; this.hideCalls = 0; this.showCalls = 0; this.focusCalls = 0;
+      const self = this;
+      this.webContents = { send: (...a) => mcalls.wcSend.push(a), once: () => {} };
+      FakeBW.last = self;
+    }
+    on(ev, fn) { this._h[ev] = fn; }
+    center() {} loadFile() {}
+    isDestroyed() { return false; }
+    isVisible() { return true; }
+    isMaximized() { return this._max; }
+    maximize() { this._max = true; } unmaximize() { this._max = false; }
+    minimize() { this.minCalls++; }
+    hide() { this.hideCalls++; } show() { this.showCalls++; } focus() { this.focusCalls++; }
+    close() { const h = this._h.close; if (h) h({ preventDefault: () => { this._prevented = true; } }); }
+    getBounds() { return { x: 0, y: 0, width: 1000, height: 800 }; }
+    setBounds() {}
+  }
+  class FakeTray {
+    constructor() { FakeTray.last = this; }
+    setToolTip(t) { mcalls.tooltip = t; }
+    setContextMenu(m) { mcalls.menu = m; }
+  }
+  const electronStub = {
+    app: {
+      isPackaged: false,
+      commandLine: { appendSwitch() {} },
+      setPath() {},
+      getPath: () => tmp,
+      getVersion: () => '2.2.0',
+      setLoginItemSettings: o => { mcalls.loginItem = o; },
+      requestSingleInstanceLock: () => true,
+      on: (ev, fn) => { appHandlers[ev] = fn; },
+      whenReady: () => readyP,
+      quit: () => { mcalls.quit = true; },
+    },
+    BrowserWindow: FakeBW,
+    Tray: FakeTray,
+    Menu: { buildFromTemplate: t => t },
+    ipcMain: { handle: (n, f) => { handlers[n] = f; }, on: (n, f) => { onHandlers[n] = f; } },
+    safeStorage: {
+      isEncryptionAvailable: () => true,
+      encryptString: s => Buffer.from(String(s)),
+      decryptString: b => Buffer.from(b).toString(),
+    },
+    shell: { openExternal: () => {} },
+    nativeImage: { createFromPath: () => ({ isEmpty: () => true, resize: () => ({}) }), createEmpty: () => ({}) },
+    screen: {
+      getDisplayNearestPoint: () => ({ workAreaSize: { width: 1600, height: 1000 } }),
+      getPrimaryDisplay: () => ({ workAreaSize: { width: 1600, height: 1000 } }),
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+      getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }),
+      on() {},
+    },
+    dialog: {
+      showSaveDialog: (...a) => dialogPlan.save(...a),
+      showOpenDialog: (...a) => dialogPlan.open(...a),
+    },
+    session: { fromPartition: () => ({ webRequest: { onBeforeRequest() {} } }) },
+    globalShortcut: {
+      register: (acc, cb) => { mcalls.shortcutReg.push([acc, cb]); return true; },
+      unregister: acc => { mcalls.shortcutUnreg.push(acc); },
+      unregisterAll: () => {},
+    },
+  };
+  const origLoad = Module._load;
+  Module._load = function (req, ...rest) { return req === 'electron' ? electronStub : origLoad.call(this, req, ...rest); };
+  try { require(path.join(__dirname, '..', 'main.js')); } finally { Module._load = origLoad; }
+  ok(!!handlers['win:minimize'] && !!handlers['svc:call'], 'P3 Misc: the real main.js loaded under the electron stub; IPC handlers registered');
+  resolveReady();
+  await sleep(30);
+  const win = FakeBW.last;
+  ok(!!win && !!FakeTray.last, 'P3 Misc: window + tray created on ready');
+  ok(mcalls.tooltip === 'Ralysnd Ember — Not protected',
+    'P3 Tray: initial tooltip carries the protection word', mcalls.tooltip);
+  // Window IPC
+  handlers['win:minimize']();
+  ok(win.minCalls === 1, 'P3 Window: win:minimize IPC minimizes the window');
+  const r1 = handlers['win:maximizeToggle']();
+  ok(r1 === true && win.isMaximized(), 'P3 Window: win:maximizeToggle maximizes and returns the new state');
+  const r2 = handlers['win:maximizeToggle']();
+  ok(r2 === false && !win.isMaximized(), 'P3 Window: a second toggle restores');
+  ok(handlers['win:isMaximized']() === false, 'P3 Window: win:isMaximized reports the live state');
+  // closeToTray interception (settings seeded closeToTray:true, tray exists)
+  handlers['win:close']();
+  ok(win._prevented === true && win.hideCalls === 1 && mcalls.quit === false,
+    'P3 Window: win:close with closeToTray hides to the tray instead of quitting');
+  // Tray menu: Show / protection push / Quit
+  const showItem = mcalls.menu.find(i => i.label === 'Show');
+  showItem.click();
+  ok(win.showCalls >= 1 && win.focusCalls >= 1, 'P3 Tray: Show brings the window back (show + focus)');
+  onHandlers['app:protection'](null, 'Protected');
+  ok(mcalls.tooltip === 'Ralysnd Ember — Protected'
+    && mcalls.menu[0].label === 'Ralysnd Ember — Protected' && mcalls.menu[0].enabled === false,
+    'P3 Tray: the protection push repaints tooltip + the disabled header item');
+  // Settings side effects through the real store:set handler
+  handlers['store:set'](null, 'settings', { closeToTray: true, globalShortcut: true, startOnBoot: true });
+  ok(mcalls.loginItem && mcalls.loginItem.openAtLogin === true,
+    'P3 Settings side effect: startOnBoot reaches app.setLoginItemSettings');
+  ok(mcalls.shortcutReg.length === 1 && mcalls.shortcutReg[0][0] === 'CommandOrControl+Alt+E',
+    'P3 Shortcut: globalShortcut ON registers Ctrl+Alt+E');
+  mcalls.wcSend.length = 0;
+  mcalls.shortcutReg[0][1]();
+  ok(mcalls.wcSend.some(a => a[0] === 'app:shortcutToggle'),
+    'P3 Shortcut: pressing it pushes app:shortcutToggle to the renderer (toggleConnect lives there)');
+  handlers['store:set'](null, 'settings', { closeToTray: true, globalShortcut: false, startOnBoot: false });
+  ok(mcalls.shortcutUnreg.includes('CommandOrControl+Alt+E') && mcalls.loginItem.openAtLogin === false,
+    'P3 Shortcut: globalShortcut OFF unregisters; startOnBoot OFF clears the login item');
+  // Backup export/import through the real dialogs
+  const savePath = path.join(tmp, 'out-backup.json');
+  dialogPlan.save = async () => ({ canceled: false, filePath: savePath });
+  const exp = await handlers['ember:backupExport']();
+  let exported = null;
+  try { exported = JSON.parse(fs.readFileSync(savePath, 'utf8')); } catch {}
+  ok(exp.ok === true && !!exported && exported.profiles[0].id === 'bk1',
+    'P3 Pickers: backup export writes the full state JSON to the chosen path');
+  const impPath = path.join(tmp, 'in-backup.json');
+  fs.writeFileSync(impPath, JSON.stringify({ profiles: [{ id: 'bk2' }], settings: {} }));
+  dialogPlan.open = async () => ({ canceled: false, filePaths: [impPath] });
+  const imp = await handlers['ember:backupImport']();
+  ok(imp.ok === true && imp.data.profiles[0].id === 'bk2',
+    'P3 Pickers: backup import reads + parses the chosen file for the renderer to validate');
+  fs.writeFileSync(impPath, 'this is not json');
+  const impBad = await handlers['ember:backupImport']();
+  ok(impBad.ok === false && /not valid JSON/.test(impBad.error || ''),
+    'P3 Pickers: a corrupt backup file is refused with the parse reason');
+  dialogPlan.open = async () => ({ canceled: true });
+  const impCancel = await handlers['ember:backupImport']();
+  ok(impCancel.ok === false && impCancel.cancelled === true,
+    'P3 Pickers: cancelling the open dialog reports cancelled, not an error');
+  // Problem-report save dialog + daily report writer
+  const repPath = path.join(tmp, 'report.txt');
+  dialogPlan.save = async () => ({ canceled: false, filePath: repPath });
+  const sv = await handlers['ember:saveTextFile'](null, { suggestedName: 'ember-report.txt', text: 'REPORT BODY' });
+  ok(sv.ok === true && fs.readFileSync(repPath, 'utf8') === 'REPORT BODY',
+    'P3 Pickers: saveTextFile writes the report to the user-chosen path');
+  dialogPlan.save = async () => ({ canceled: true });
+  const svCancel = await handlers['ember:saveTextFile'](null, { suggestedName: 'x.txt', text: 'y' });
+  ok(svCancel.ok === false && svCancel.cancelled === true, 'P3 Pickers: cancelling the save dialog reports cancelled');
+  const daily = handlers['ember:saveDailyReport'](null, { date: '2026-11-30', text: 'daily body' });
+  ok(daily.ok === true && fs.readFileSync(path.join(tmp, 'reports', '2026-11-30.txt'), 'utf8') === 'daily body',
+    'P3 Misc: saveDailyReport writes userData/reports/<date>.txt');
+  const dailyBad = handlers['ember:saveDailyReport'](null, { date: '30-11-2026', text: 'x' });
+  ok(dailyBad.ok === false, 'P3 Misc: saveDailyReport refuses a non-YYYY-MM-DD date');
+  // Quit last (flips the internal quitting flag)
+  const quitItem = mcalls.menu.find(i => i.label === 'Quit');
+  quitItem.click();
+  ok(mcalls.quit === true, 'P3 Tray: Quit quits the app (bypassing closeToTray)');
+}
+
+/* =================================================================
+ * PART 4 — source locks for the bindings a fake DOM cannot reach
+ * ================================================================= */
+function part4() {
+  ok(appSrc.includes("document.querySelectorAll('[data-action=\"update\"]').forEach(b => b.onclick = checkUpdate);"),
+    'P4 Account: wireControls binds every [data-action=update] (Account + Settings) to checkUpdate');
+  ok(appSrc.includes("document.querySelectorAll('[data-action=\"install-service\"]').forEach(b => b.onclick = installService);"),
+    'P4 Account: wireControls binds every [data-action=install-service] to installService');
+  ok(appSrc.includes("document.getElementById('svcinstall').onclick = installService;"),
+    'P4 Account/service bar: the service-bar Install button shares the same installService');
+  ok(preloadSrc.includes("dnsProbe: (opts) => ipcRenderer.invoke('net:dnsProbe', opts)"),
+    'P4 Bridges: preload exposes net:dnsProbe (inspector DNS ping + blocked watcher)');
+  ok(preloadSrc.includes("installService: () => ipcRenderer.invoke('svc:install')"),
+    'P4 Bridges: preload exposes svc:install');
+  ok(mainSrc.includes("ipcMain.handle('net:dnsProbe'"),
+    'P4 Bridges: main handles net:dnsProbe (SOCKS5 DNS probe)');
+  const inspSlice = sliceOf(appSrc, 'function renderInspector()', 'function wireServersPage');
+  ok(!/trafficSession && trafficSession\.profileId === p\.id/.test(inspSlice)
+    && inspSlice.includes('liveProfileSession(p)'),
+    'P4 F-17 lock: the inspector no longer gates on trafficSession alone — liveProfileSession is the gate');
+  const helperSlice = sliceOf(appSrc, 'function liveProfileSession(p)', 'function renderInspector()');
+  ok(helperSlice.includes('CTRLS.singbox') && helperSlice.includes('isConnectedWord(engineState.get(face))')
+    && helperSlice.includes('selectedProfileFor(face)'),
+    'P4 F-17 lock: liveProfileSession checks the sing-box owner, the connected word, and face selection');
+}
+
+(async () => {
+  const EC = part1();
+  await part2(EC);
+  await part3();
+  part4();
+  console.log('---');
+  console.log(count + ' checks, ' + fails + ' failures');
+  process.exit(fails ? 1 : 0);
+})().catch(e => { console.log('HARNESS ERROR: ' + (e && e.stack || e)); process.exit(1); });
