@@ -26,8 +26,11 @@ const MIDLIFE_ROLL_BYTES = 4 << 20;   // serviceLogRotateBytes (logfile.go)
 const SHELL_LINE_CAP = 500;           // shell.log verb cap (server.go)
 
 function defaultLogPath(env) {
-  const base = (env && env.ProgramData) || 'C:\\ProgramData';
-  return path.join(base, 'Ralysnd Ember', 'service.log');
+  if (env && env.ProgramData) return path.join(env.ProgramData, 'Ralysnd Ember', 'service.log');
+  if (process.platform === 'win32') return path.join('C:\\ProgramData', 'Ralysnd Ember', 'service.log');
+  // Dev/test hosts (the shipped app is Windows-only): a
+  // 'C:\ProgramData' relative dir would be litter — use tmp.
+  return path.join(require('os').tmpdir(), 'Ralysnd Ember', 'service.log');
 }
 
 /* Rotating append writer — a faithful port of rotatingLogWriter:
