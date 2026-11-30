@@ -22,15 +22,20 @@
  *      router's real ur.status shape: the painted text must be
  *      UR_UNAVAILABLE_REASON verbatim (no renderer prefix, no
  *      duplicated tail, no "service build").
- *   D. main.js source pins: converge fires after first paint
- *      and is not awaited; before-quit is HELD for
+ *   D. main.js source pins: converge fires on the app-ready
+ *      trigger, de-gated from the renderer (SCAN R2-03), writes
+ *      its own start line and is not awaited; before-quit is HELD for
  *      settleForQuit; session-end runs syncSettle; the
  *      --uninstall-cleanup gate invokes WS-D's real body with
  *      an honest exit code; proc-manager is constructed with
  *      skipSpawnDir: isLanternDataPath; the Mozilla tailer is
  *      attached with the offset captured BEFORE the spawn and
  *      the gate wraps proc-manager's emit sink; the pipe
- *      client / svc:status / svc:install are gone.
+ *      client / svc:status / svc:install are gone;
+ *   F. SCAN 2050 round 2 pins: R2-01 (the MTU disabled-reason
+ *      names the host tun.start contract) and R2-02 (the dead
+ *      service.state chain retired; the problem report paints
+ *      the host truth from the renderer's own engineState).
  */
 const fs = require('fs');
 const os = require('os');
@@ -199,8 +204,16 @@ function sectionMainPins() {
   ok(main.includes('attachMozillaTailer({ logDir, primeOffset: off'),
     'D: the tailer attaches after the spawn, primed at the captured offset');
   const ready = main.slice(main.indexOf('app.whenReady()'));
-  ok(ready.includes("once('did-finish-load'") && ready.includes('runConverge()') && !/await\s+new Converge/.test(ready),
-    'D: converge fires after first paint (did-finish-load) and is NOT awaited');
+  /* SCAN 2050 ROUND 2 (R2-03) re-pin: the original pin asserted
+   * converge fires on did-finish-load. That gating was the
+   * finding — a renderer load failure silenced the whole pass.
+   * The pin now proves the de-gate: no did-finish-load hook in
+   * the whenReady body, the pass still runs and is NOT awaited. */
+  ok(!ready.includes("once('did-finish-load'") && ready.includes('runConverge()') && !/await\s+new Converge/.test(ready),
+    'D: SCAN R2-03 — converge fires on the app-ready trigger (NOT gated on did-finish-load) and is NOT awaited');
+  ok(ready.includes('converge-on-start: starting') && ready.includes('logAbsentConvergeSeams(hostLog)')
+    && main.includes("on('did-fail-load'") && main.includes('renderer main-frame load FAILED'),
+    'D: SCAN R2-03 — converge writes its own start line on the app-ready path (absent seams announced with it), and a renderer load failure is host-logged, never silent');
   ok(ready.includes('EMBER2050_NO_SYSTEM') || main.includes('NO_SYSTEM'),
     'D: converge is skipped under EMBER2050_NO_SYSTEM=1 (R-36 tier a)');
   ok(main.includes("app.on('before-quit', async (e)") && main.includes('e.preventDefault()')
@@ -283,12 +296,33 @@ async function sectionUrPaint() {
   delete global.document; delete global.window; delete global.store;
 }
 
+function sectionScanRound2() {
+  console.log('F. SCAN 2050 round 2 — R2-01 / R2-02 renderer pins');
+  const appSrc = fs.readFileSync(path.join(electronDir, 'renderer', 'app.js'), 'utf8');
+  const ctrlSrc = fs.readFileSync(path.join(electronDir, 'renderer', 'controllers.js'), 'utf8');
+  ok(appSrc.includes('the host tun.start contract carries no MTU field')
+    && !appSrc.includes('the service tun.start contract'),
+    'F: R2-01 — the MTU disabled-reason names the HOST tun.start contract (substance unchanged: the contract still carries no MTU field)');
+  /* Executable shapes only — the names survive in comments as
+   * the retirement's paper trail, never as code. */
+  ok(!appSrc.includes('window.__lastSvcState') && !appSrc.includes("'Service: '")
+    && !appSrc.includes('window.__onServiceState =') && !ctrlSrc.includes('window.__onServiceState')
+    && !ctrlSrc.includes("ev.event === 'service.state'") && !ctrlSrc.includes("logs.push('service'"),
+    'F: R2-02 — the dead service.state chain is retired end to end (no __lastSvcState read, no __onServiceState registration, no service.state branch, no service log buffer)');
+  const report = appSrc.slice(appSrc.indexOf('function buildProblemReport()'),
+    appSrc.indexOf('async function saveProblemReport'));
+  ok(report.includes('Ember host: this app process') && report.includes('engineState.get(e)')
+    && report.includes('engines not idle:'),
+    'F: R2-02 — the problem report paints the host truth derived from the renderer\'s own engineState surface, never an unconditional or permanently-unknown service label');
+}
+
 (async () => {
   await sectionRouting();
   await sectionUr();
   sectionConverge();
   sectionMainPins();
   await sectionUrPaint();
+  sectionScanRound2();
   console.log('integration2050: ' + checks + ' checks, ' + failures + ' failures');
   process.exit(failures ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -3055,8 +3055,8 @@ function buildProblemReport() {
   lines.push('App version: ' + (meta.version || 'unknown') + ' · platform: ' + (meta.platform || 'unknown'));
   lines.push('');
   /* BUILD 2050 SCAN R2-02: there is no service whose state this
-   * could report — in 2049 a service.state event fed
-   * window.__lastSvcState; the 2050 host emits no such event, so
+   * could report — in 2049 a service.state event fed the
+   * renderer's last-service-state global; the 2050 host emits no such event, so
    * the old line painted 'Service: unknown' forever. The host
    * truth, derived from the state surface the renderer actually
    * holds: the host IS this app process (this report is built

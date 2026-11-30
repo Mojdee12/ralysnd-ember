@@ -1666,18 +1666,31 @@ else {
     try { screen.on('display-metrics-changed', clampWindowToItsDisplay); } catch {}
     createWindow();
     /* BUILD 2050 (R-40, WS-B §5 item 4): converge-on-start
-     * fires AFTER FIRST PAINT and is NOT awaited — the chain
-     * repairs what a previous run left behind while the user
-     * is already looking at the app. Skipped entirely under
-     * EMBER2050_NO_SYSTEM=1 (R-36 tier a). */
+     * repairs what a previous run left behind. Skipped entirely
+     * under EMBER2050_NO_SYSTEM=1 (R-36 tier a).
+     * SCAN 2050 ROUND 2 (R2-03): the pass is DE-GATED from the
+     * renderer. It originally fired on did-finish-load ("after
+     * first paint"), so a renderer load failure silenced the
+     * whole pass — no announcement, no repair, no log line. It
+     * now fires on the app-ready lifecycle, immediately after
+     * window creation: that is BEFORE first paint, and it stays
+     * async and NOT awaited, so it can never delay the window.
+     * The pass writes its own start line first, so every launch
+     * leaves a host-log trace; a renderer load failure is
+     * host-logged separately below and changes nothing here. */
     if (NO_SYSTEM) logNoSystem('converge-on-start');
     if (win && !NO_SYSTEM) {
-      win.webContents.once('did-finish-load', () => {
-        logAbsentConvergeSeams(hostLog);
-        new Converge(buildConvergeDeps({
-          log: hostLog, sweepOvpnResidue, warpManager, wgManager, lanternManager,
-          processSeam, corePaths, procManager, proxySeam: wininetProxySeam,
-        })).runConverge();
+      hostLog.log('ember-host: converge-on-start: starting (app-ready trigger — not gated on the renderer loading; runs before first paint, not awaited)');
+      logAbsentConvergeSeams(hostLog);
+      new Converge(buildConvergeDeps({
+        log: hostLog, sweepOvpnResidue, warpManager, wgManager, lanternManager,
+        processSeam, corePaths, procManager, proxySeam: wininetProxySeam,
+      })).runConverge();
+    }
+    if (win) {
+      win.webContents.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
+        if (isMainFrame === false) return;
+        hostLog.log('ember-host: renderer main-frame load FAILED (' + code + ' ' + desc + ') — converge-on-start is not gated on the renderer and runs on the app-ready trigger regardless');
       });
     }
     /* R-36: the test-control surface opens only under
