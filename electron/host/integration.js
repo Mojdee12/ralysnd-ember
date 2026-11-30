@@ -213,6 +213,24 @@ function buildConvergeDeps(deps) {
       out.ownedPids = () => new Set(pm.states().filter((s) => s.running && s.pid > 0).map((s) => s.pid));
     }
   }
+  /* Step 2 — REAL (FIX ROUND 1, B-5), narrowly: detect-and-
+   * release of OUR OWN stranded shape only. The seam
+   * (deps.proxySeam: { readSystemProxy, releaseSystemProxy,
+   * isListening }) is wired by main.js on win32 over the
+   * current user's WinINET registry values; knownSocksPorts is
+   * the fixed port block (§2.7) — a proxy pointing anywhere
+   * else is foreign and left strictly alone (Converge's own
+   * rule). Journal-before-change is Converge's discipline. */
+  const { EMBER_KNOWN_SOCKS_PORTS } = require('./converge');
+  out.knownSocksPorts = EMBER_KNOWN_SOCKS_PORTS;
+  if (deps.proxySeam && typeof deps.proxySeam.readSystemProxy === 'function'
+      && typeof deps.proxySeam.releaseSystemProxy === 'function') {
+    out.readSystemProxy = () => deps.proxySeam.readSystemProxy();
+    out.releaseSystemProxy = () => deps.proxySeam.releaseSystemProxy();
+    if (typeof deps.proxySeam.isListening === 'function') {
+      out.isListening = (port) => deps.proxySeam.isListening(port);
+    }
+  }
   /* Step 6 — REAL. */
   if (typeof deps.sweepOvpnResidue === 'function') {
     out.sweepOvpnResidue = () => deps.sweepOvpnResidue();
@@ -244,7 +262,6 @@ function buildConvergeDeps(deps) {
  * implementation in this build (never silently, never faked). */
 const CONVERGE_ABSENT_SEAMS = [
   ['aether-guard restore (step 1)', 'Ember has no aether-guard — no host code changes firewall/DNS state, so there is no journal writer side and nothing to restore'],
-  ['system-proxy release (step 2)', 'Ember has no WinINET system-proxy setter in this build (2048 F-15e), so no system proxy can be this app\'s to release'],
   ['stranded-TUN residue (step 4)', 'no host-side FirefoxVPNTun session observer exists in this build'],
   ['AWG/OpenVPN residue (step 5)', 'no AmneziaWG-service / adapter residue enumeration seam exists in the managers'],
 ];

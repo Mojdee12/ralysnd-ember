@@ -21,7 +21,7 @@
  *      the REAL reap/proc seam lists + kills a real sleeper,
  *      an unkillable PID reports false, SeDebugPrivilege is
  *      attempted before kills through Converge, and
- *      buildConvergeDeps wires step 3 real (absent seams = 4);
+ *      buildConvergeDeps wires step 3 real (absent seams = 3 after fix round 1);
  *   G. tier-(b) source pins: the runner legs + the build
  *      script's blocking harness gate exist and name every
  *      leg (i)–(vi) — the legs themselves are runner proofs.
@@ -278,15 +278,15 @@ async function sectionSeam() {
   const owned = deps.ownedPids();
   ok(owned.has(777) && !owned.has(778), 'F: ownedPids are proc-manager\'s LIVE children only');
   const { CONVERGE_ABSENT_SEAMS } = require(path.join(hostDir, 'integration'));
-  ok(CONVERGE_ABSENT_SEAMS.length === 4 && !CONVERGE_ABSENT_SEAMS.some(([n]) => /step 3/.test(n)),
-    'F: step 3 is no longer an absent seam (four remain, steps 1/2/4/5)');
+  ok(CONVERGE_ABSENT_SEAMS.length === 3 && !CONVERGE_ABSENT_SEAMS.some(([n]) => /step 3/.test(n)),
+    'F: step 3 is no longer an absent seam (three remain, steps 1/4/5 — step 2 wired real in fix round 1)');
 }
 
 /* ---------- G. tier-(b) source pins ---------- */
 function sectionTierB() {
   console.log('G. tier-(b) runner legs — source pins (legs run on the CI runner)');
   const ps1 = fs.readFileSync(path.join(__dirname, 'harness2050-tierb.ps1'), 'utf8');
-  for (const leg of ['Leg-JobObject', 'Leg-LanternRepair', 'Leg-LanternH2C', 'Leg-TunSession', 'Leg-WgWarpStores', 'Leg-GetIfEntry2']) {
+  for (const leg of ['Leg-JobObject', 'Leg-LanternRepair', 'Leg-LanternH2C', 'Leg-TunSession', 'Leg-WgWarpStores', 'Leg-GetIfEntry2', 'Leg-OpenVpnDaemon', 'Leg-MozillaParentDeath', 'Leg-R35BlockedMain']) {
     ok(ps1.includes('function ' + leg), 'G: tier-b script defines ' + leg);
   }
   ok(ps1.includes('fabricated') && ps1.includes('S-1-5-21-'), 'G: the Lantern leg fabricates an untrusted owner SID (lanternd-poison precedent)');

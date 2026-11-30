@@ -29,6 +29,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 let checks = 0, failures = 0;
 function ok(cond, label, extra) {
@@ -177,7 +178,7 @@ function sectionConverge() {
     'listProcesses', 'killProcess', 'tunResidue', 'awgResidue', 'ovpnAdapterResidue']) {
     ok(!(absent in deps), 'C: absent seam stays ABSENT (skip-and-log, never faked): ' + absent);
   }
-  ok(CONVERGE_ABSENT_SEAMS.length === 4, 'C: exactly four absent seams remain after WS-F wired step 3 real (steps 1/2/4/5)');
+  ok(CONVERGE_ABSENT_SEAMS.length === 3, 'C: exactly three absent seams remain after fix round 1 wired step 2 real (steps 1/4/5)');
 }
 
 function sectionMainPins() {
@@ -203,11 +204,20 @@ function sectionMainPins() {
     'D: session-end runs the synchronous settle');
   ok(main.includes('installUncaughtPolicy') && main.includes('quitSettle.syncSettle()'),
     'D: the last-resort uncaught policy settles through the same sync path');
-  const gate = main.slice(main.indexOf("process.argv.includes('--uninstall-cleanup')"),
-    main.indexOf('requestSingleInstanceLock'));
-  ok(gate.includes("require('./host/uninstall-cleanup')") && gate.includes('runUninstallCleanup({ deleteData:')
-    && gate.includes('process.exit(r.ok ? 0 : 1)'),
-    'D: the --uninstall-cleanup gate invokes WS-D\'s real body and exits with its honest code');
+  /* FIX ROUND 1 (B-2): text pin replaced by a behavioural
+   * subprocess check of the real entry branch. */
+  {
+    const fx = path.join(os.tmpdir(), 'ember2050-fx-int-' + process.pid + '.log');
+    try { fs.unlinkSync(fx); } catch {}
+    const r = spawnSync(process.execPath,
+      [path.join(__dirname, 'fix2050-entry-driver.cjs'), '--uninstall-cleanup'],
+      { env: { ...process.env, FX_EFFECTS: fx, FX_MODE: 'ok' }, encoding: 'utf8', timeout: 15000 });
+    let text = ''; try { text = fs.readFileSync(fx, 'utf8'); } catch {}
+    try { fs.unlinkSync(fx); } catch {}
+    ok(r.status === 0 && text.includes('cleanup:false') && !text.includes('launch')
+      && main.includes("require('./host/main-entry')") && main.includes('runUninstallCleanup'),
+      'D: BEHAVIOURAL — the cleanup branch runs only the awaited WS-D body and exits with its honest code, never launching (B-2)');
+  }
   ok(!main.includes('class ServiceClient') && !main.includes("ipcMain.handle('svc:status'")
     && !main.includes("ipcMain.handle('svc:install'") && !main.includes('service.call('),
     'D: the pipe client, svc:status and svc:install are retired (R-01/R-04)');

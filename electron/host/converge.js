@@ -232,13 +232,26 @@ class Converge {
    * the proxy's current state is recorded before release. */
   async _stepSystemProxy(rec) {
     const d = this.deps;
-    if (!d.readSystemProxy || !d.proxyNotePort || !d.releaseSystemProxy) { rec.skipped = true; return; }
+    if (!d.readSystemProxy || !d.releaseSystemProxy) { rec.skipped = true; return; }
     const proxy = await d.readSystemProxy();
     if (!proxy || !proxy.enabled || !proxy.port) return;
-    const notePort = await d.proxyNotePort();
-    if (notePort == null || Number(notePort) !== Number(proxy.port)) {
+    /* FIX ROUND 1 (B-5): ownership is EITHER the legacy setter
+     * note (proxyNotePort) OR — the narrow 2050 shape — the
+     * proxy points at one of Ember's KNOWN local SOCKS
+     * endpoints (the fixed port block, study §2.7:
+     * knownSocksPorts). Any other proxy is foreign: observed
+     * and left strictly alone. */
+    let ours = false;
+    if (typeof d.proxyNotePort === 'function') {
+      const notePort = await d.proxyNotePort();
+      ours = notePort != null && Number(notePort) === Number(proxy.port);
+    }
+    if (!ours && Array.isArray(d.knownSocksPorts)) {
+      ours = d.knownSocksPorts.map(Number).includes(Number(proxy.port));
+    }
+    if (!ours) {
       this._log('ember-host: converge system-proxy: a system proxy points at port ' + proxy.port +
-        ' but it is not ours (no setter note for that port) — left exactly as found');
+        ' but it is not ours (not an Ember local SOCKS endpoint) — left exactly as found');
       return;
     }
     if (d.isListening && await d.isListening(proxy.port)) return;   // still served: not stranded
@@ -407,4 +420,12 @@ class Converge {
   }
 }
 
-module.exports = { Converge, Journal, AETHER_JOURNAL_FRESH_MS, JOURNAL_FILE, defaultStateDir };
+/* Ember's known local SOCKS endpoints — the fixed port block
+ * (study §2.7): fronts + second block + UR CLI. A WinINET proxy
+ * pointing at 127.0.0.1:<one of these> is Ember's own stranded
+ * shape; anything else is foreign. */
+const EMBER_KNOWN_SOCKS_PORTS = [10808, 10809, 10810, 10811, 11811, 10812,
+  20810, 20862, 20864, 20890, 20891];
+
+module.exports = { Converge, Journal, AETHER_JOURNAL_FRESH_MS, JOURNAL_FILE, defaultStateDir,
+  EMBER_KNOWN_SOCKS_PORTS };

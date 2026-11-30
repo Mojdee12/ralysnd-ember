@@ -3,8 +3,10 @@
  * (R-22/R-23, migration §2.7 checklist, 10 items). HTTP is a
  * scripted seam — every tier assertion counts its calls. The
  * store is a real temp file; the registration body is diffed
- * field-by-field against the 2049 Go body shape (warp.go
- * mint), and confText() is diffed against the renderer's own
+ * field-by-field against the fixture RECONSTRUCTED FROM THE
+ * 2049 GO BODY (warp.go mint) — honestly a reconstruction from
+ * the Go source, NOT a captured 2049 fixture (fix round 1,
+ * W-3) — and confText() is diffed against the renderer's own
  * builder (controllers.js warpConfigFromProfile, mirrored
  * below from source). Exit code is the gate. */
 const fs = require('fs');

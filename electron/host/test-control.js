@@ -59,6 +59,16 @@ function createTestControl(deps) {
 
   async function dispatch(method, params) {
     if (method === 'test.ping') return { ok: true, pid: process.pid };
+    /* FIX ROUND 1 (R-35 leg): test-only main-thread block —
+     * busy-waits the host's event loop for params.ms so the
+     * harness can prove a manager call issued during the block
+     * resolves AFTER it clears (Part 2.11 R-35 successor). */
+    if (method === 'test.blockMain') {
+      const ms = Math.max(0, Math.min(30000, Number(params && params.ms) || 0));
+      const until = Date.now() + ms;
+      while (Date.now() < until) { /* deliberate block */ }
+      return { blockedMs: ms };
+    }
     if (method === 'test.methods') {
       return { methods: ['proc.*', 'tun.*', 'ovpn.*', 'wg.*', 'warp.*', 'lantern.*',
         'shell.log', 'mozilla.dashboard', 'mozilla.tokenPresent', 'test.ping', 'test.methods'] };
@@ -81,7 +91,9 @@ function createTestControl(deps) {
       res.writeHead(code, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
       res.end(body);
     };
-    if (req.headers['x-ember-test-token'] !== token) return send(401, { error: 'test-control: missing or wrong per-run token' });
+    const presented = String(req.headers['x-ember-test-token'] || '');
+    const a = Buffer.from(presented), b = Buffer.from(token);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return send(401, { error: 'test-control: missing or wrong per-run token' });
     if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true, pid: process.pid });
     if (req.method !== 'POST' || req.url !== '/call') return send(404, { error: 'test-control: not found' });
     let raw = '';
@@ -113,7 +125,19 @@ function createTestControl(deps) {
       try {
         fs.mkdirSync(logDir, { recursive: true });
         fs.writeFileSync(tokenFile, JSON.stringify({ port, token, pid: process.pid, host: '127.0.0.1' }, null, 1));
+        /* FIX ROUND 1 (W-2): the token file gets the protected
+         * store's DACL discipline (SYSTEM+Admins on Windows,
+         * 0600 off it) — it must not sit world-readable in
+         * ProgramData while the flag is on. */
+        const protector = deps.protector || require('./protected-store').createProtector({});
+        const serr = protector.secureFile(tokenFile);
+        if (serr) throw serr;
       } catch (e) {
+        /* FIX ROUND 1 (W-2 wart): a failed token write must not
+         * leave the listener bound with a token nobody knows —
+         * close the server before propagating. */
+        const s = server; server = null; port = 0;
+        try { await new Promise((r) => s.close(r)); } catch {}
         try { log.log('ember-host: test-control token file write FAILED: ' + String((e && e.message) || e)); } catch {}
         throw e;
       }

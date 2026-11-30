@@ -52,6 +52,15 @@ const TAPCTL_TIMEOUT_MS = 15000;
 const ATTACH_BUDGET_MS = 30000;
 const ATTACH_RETRY_MS = 200;
 const GREET_TIMEOUT_MS = 15000;
+/* KNOWN CARRIED BEHAVIOUR (fix round 1, W-4, registered):
+ * PROMPT_GRACE_MS = 500 is the Go shape, frozen — a daemon
+ * that emits ENTER PASSWORD: only AFTER this post-greeting
+ * grace is treated as a no-prompt daemon. On a slow machine
+ * the prompt can land late; the race is carried knowingly for
+ * frozen-contract fidelity and is registered in
+ * 2050-fix-round-1.md. The tier-(b) real-daemon leg
+ * (harness2050-openvpn-leg.cjs) is the artefact that can catch
+ * the genuine version on the runner. */
 const PROMPT_GRACE_MS = 500;
 const TAIL_POLL_MS = 200;
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;

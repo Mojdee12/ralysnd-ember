@@ -96,10 +96,38 @@ function win32Backend(opts, log) {
     job = h;   // cache SUCCESS only (Go parity)
     return job;
   }
-  return {
-    name: 'job-object', available: true,
-    detail: 'Job Object KILL_ON_JOB_CLOSE via koffi/kernel32',
+  /* FIX ROUND 1 (W-1): availability is HONEST — the backend
+   * reports available:false until probe() has actually loaded
+   * koffi, created the job, configured it AND assigned a real
+   * test process successfully. The startup log must not
+   * announce the guarantee before that proof. */
+  const backend = {
+    name: 'job-object', available: false,
+    detail: 'Job Object KILL_ON_JOB_CLOSE via koffi/kernel32 — UNPROVEN (probe not yet run)',
     wrapSpawn: (exe, args) => ({ exe, args }),
+    /* probe(spawnSleeper) → bool: load + ensureJob + a real
+     * test assignment. spawnSleeper() must return a child with
+     * a pid (the caller spawns a disposable sleeper). */
+    probe(spawnSleeper) {
+      try {
+        const j = ensureJob();
+        if (!j) return false;
+        if (typeof spawnSleeper === 'function') {
+          const child = spawnSleeper();
+          if (!child || !child.pid) return false;
+          const err = backend.assign(child);
+          try { child.kill(); } catch {}
+          if (err) { log('ember-host: job-object probe: test assignment FAILED: ' + String((err && err.message) || err)); return false; }
+        }
+        backend.available = true;
+        backend.detail = 'Job Object KILL_ON_JOB_CLOSE via koffi/kernel32 — PROVEN (load + create + test assignment succeeded)';
+        return true;
+      } catch (e) {
+        backend.available = false;
+        backend.detail = 'Job Object UNAVAILABLE: ' + String((e && e.message) || e);
+        return false;
+      }
+    },
     /* assign(child) → null on success, an Error otherwise. */
     assign(child) {
       if (!child || !child.pid) return null;
@@ -118,6 +146,7 @@ function win32Backend(opts, log) {
       } catch (e) { return e instanceof Error ? e : new Error(String(e)); }
     },
   };
+  return backend;
 }
 
 /* ---------------- Linux (dev/test): setpriv PDEATHSIG ---------------- */
@@ -130,7 +159,7 @@ function linuxBackend(opts, log) {
       wrapSpawn: (exe, args) => ({ exe, args }), assign: () => null };
   }
   return {
-    name: 'pdeathsig', available: true,
+    name: 'pdeathsig', available: true, probe: () => true,
     detail: 'setpriv --pdeathsig SIGKILL wrap (Linux dev/test analogue of the Job Object)',
     wrapSpawn: (exe, args) => ({ exe: setpriv, args: ['--pdeathsig', 'SIGKILL', '--', exe, ...(args || [])] }),
     assign: () => null,   // the wrap armed the child before exec; nothing to assign
