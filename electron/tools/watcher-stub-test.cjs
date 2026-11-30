@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
-const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
+const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let fails = 0, count = 0;
 const ok = (cond, name) => {
@@ -108,8 +108,8 @@ ok(r.s === 1.5 && r.left === 840 && r.top === 405,
       meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
     },
   };
-  eval(fs.readFileSync(path.join(rendererDir, 'profiles.js'), 'utf8'));
-  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8'));
+  eval(fs.readFileSync(path.join(rendererDir, 'profiles.js'), 'utf8').replace(/\r\n/g, '\n'));
+  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   const EC = global.window.EmberControllers;
   ok(!!EC && !!EC.trafficPoller && !!EC.controllers.wireguard, 'controllers load under the stub');
 

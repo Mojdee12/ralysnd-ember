@@ -53,9 +53,9 @@ const fs = require('fs');
 const path = require('path');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
-const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8');
-const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
-const tplSrc = fs.readFileSync(path.join(rendererDir, 'templates.json'), 'utf8');
+const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
+const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+const tplSrc = fs.readFileSync(path.join(rendererDir, 'templates.json'), 'utf8').replace(/\r\n/g, '\n');
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {

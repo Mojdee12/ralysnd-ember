@@ -18,7 +18,7 @@ function check(name, cond) {
   else { fail++; console.log('  FAIL ' + name); }
 }
 
-const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
 function extractFn(name) {
   const start = mainSrc.indexOf('function ' + name + '(');
   if (start < 0) throw new Error(name + ' not found in main.js');

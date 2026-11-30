@@ -51,7 +51,7 @@ const ok = (cond, name) => {
       store: { get: async () => null, set: async () => {} },
     },
   };
-  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8'));
+  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   const EC = global.window.EmberControllers;
   ok(!!EC && !!EC.controllers.v2ray && typeof EC.captureProxyMode === 'function',
     'controllers load under the stub, captureProxyMode exported');

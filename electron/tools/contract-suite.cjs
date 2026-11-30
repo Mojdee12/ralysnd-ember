@@ -210,8 +210,8 @@ async function main() {
   } catch (e) {
     check('L2 renderer scripts compile together (no cross-file identifier collisions)', false, String(e.message || e));
   }
-  eval(fs.readFileSync(path.join(rendererDir, 'profiles.js'), 'utf8'));
-  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8'));
+  eval(fs.readFileSync(path.join(rendererDir, 'profiles.js'), 'utf8').replace(/\r\n/g, '\n'));
+  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   const EP = global.window.EmberProfiles;
   const EC = global.window.EmberControllers;
   check('L2 renderer modules load', !!EP && !!EC && !!EC.controllers.v2ray);

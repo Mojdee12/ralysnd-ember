@@ -195,7 +195,7 @@ ok(run('check-regionhop-defaults.mjs', [placeholderJson]) === 1,
     __emberSettings: { regionHopEnabled: true },
     ember: { regionhopDefaults: async () => current },
   };
-  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8'));
+  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   const rh = window.EmberControllers.regionhop;
   ok(!!rh, 'controllers load; RegionHopController exposed');
 

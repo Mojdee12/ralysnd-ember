@@ -30,11 +30,11 @@ const os = require('os');
 const path = require('path');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
-const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
-const cssSrc = fs.readFileSync(path.join(rendererDir, 'app.css'), 'utf8');
-const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8');
-const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-const tpl = JSON.parse(fs.readFileSync(path.join(rendererDir, 'templates.json'), 'utf8'));
+const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+const cssSrc = fs.readFileSync(path.join(rendererDir, 'app.css'), 'utf8').replace(/\r\n/g, '\n');
+const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
+const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+const tpl = JSON.parse(fs.readFileSync(path.join(rendererDir, 'templates.json'), 'utf8').replace(/\r\n/g, '\n'));
 const samplePath = path.join(__dirname, '..', '..', '..', 'windows-parity', 'renders', 'win-cs-home-2026-11-28.html');
 const sampleSrc = fs.readFileSync(samplePath, 'utf8');
 

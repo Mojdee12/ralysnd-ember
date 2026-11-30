@@ -82,7 +82,7 @@ const ok = (cond, name) => {
       },
     },
   };
-  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8'));
+  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   const EC = global.window.EmberControllers;
   ok(!!EC && typeof EC.waitProcRunning === 'function' && typeof EC.buildPsiphonConfig === 'function',
     'controllers load under the stub; waitProcRunning + buildPsiphonConfig exported');
@@ -257,7 +257,7 @@ const ok = (cond, name) => {
   await ew.stop();
 
   // ---- 8. FIX ROUND 1 (H3): exactly one notice in every path ----
-  const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
   const h3Start = appSrc.indexOf('function showEmergencyAlternatives');
   let h3Depth = 0, h3End = -1;
   for (let i = appSrc.indexOf('{', h3Start); i < appSrc.length; i++) {

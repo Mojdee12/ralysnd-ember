@@ -30,8 +30,8 @@ const path = require('path');
 const net = require('net');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
-const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8');
-const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
+const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let failures = 0, count = 0;
 function check(name, cond, extra) {

@@ -14,7 +14,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 global.window = {};
-eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'profiles.js'), 'utf8'));
+eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'profiles.js'), 'utf8').replace(/\r\n/g, '\n'));
 const EP = global.window.EmberProfiles;
 
 let failures = 0, count = 0;
