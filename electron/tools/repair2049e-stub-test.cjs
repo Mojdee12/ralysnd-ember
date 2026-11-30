@@ -339,7 +339,10 @@ function extractFn(src, marker) {
    * before and after Ember's TUN adapter appears. */
   let keyNamesFn = null, keyRawFn = null;
   try {
-    const mainSrc = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+    /* FIX ROUND 1 (DEV-11): the helpers moved verbatim from
+     * main.js to host/aether-network.js — the extraction
+     * follows their home (WS-E pin-adaptation precedent). */
+    const mainSrc = fs.readFileSync(path.join(electronDir, 'host', 'aether-network.js'), 'utf8').replace(/\r\n/g, '\n');
     eval(extractFn(mainSrc, 'function aetherKeyInterfaceNames') + '\n' +
          extractFn(mainSrc, 'function aetherNetworkKeyRaw') +
          '\n;keyNamesFn = aetherKeyInterfaceNames; keyRawFn = aetherNetworkKeyRaw;');

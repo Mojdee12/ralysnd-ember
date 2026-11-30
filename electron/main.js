@@ -56,7 +56,20 @@ const hostLog = new HostLog({});
 const hostBoundary = createBoundary(hostLog);
 const corePaths = createCorePaths(appRoot());
 const jobBackend = createJobBackend({ log: hostLog });
-hostLog.log('ember-host: kill-on-host-death backend: ' + jobBackend.name + ' (' + jobBackend.detail + ')');
+/* FIX ROUND 1 (W-1): the backend's availability is proven, not
+ * announced — probe() loads koffi, creates/configures the job
+ * and assigns a real disposable sleeper before any log line
+ * claims the kill-on-host-death guarantee. */
+try {
+  const { spawn: _spawnProbe } = require('child_process');
+  const proven = typeof jobBackend.probe === 'function'
+    ? jobBackend.probe(() => _spawnProbe(process.execPath, ['-e', 'setTimeout(()=>{},5000)'], { windowsHide: true, stdio: 'ignore' }))
+    : jobBackend.available;
+  hostLog.log('ember-host: kill-on-host-death backend: ' + jobBackend.name + ' (' + jobBackend.detail + ')' +
+    (proven ? '' : ' — NOT PROVEN on this host; assignment failures will be logged per spawn'));
+} catch (e) {
+  hostLog.log('ember-host: kill-on-host-death backend probe FAILED: ' + String((e && e.message) || e));
+}
 /* The ONE svc:event sink: manager/proc events reach the
  * renderer over the same forwarding the pipe era used, minus
  * the pipe (R-33). */
@@ -139,7 +152,7 @@ function mozillaStart(p) {
 const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, params) => {
   const p = params || {};
   switch (method) {
-    case 'proc.start': return p.name === 'mozilla' ? mozillaStart(p) : procManager.start(withExeKey(p, corePaths));
+    case 'proc.start': try { aetherNet.reset(); } catch {} return p.name === 'mozilla' ? mozillaStart(p) : procManager.start(withExeKey(p, corePaths));
     case 'proc.stop': return procManager.stop(p.name);
     case 'proc.state': return procManager.state(p.name);
     case 'proc.states': return procManager.states();
@@ -183,6 +196,47 @@ async function mozillaDashboardForTest(opts) {
     return { status: res.status, json };
   } catch (e) { return { status: 0, error: String((e && e.message) || e) }; }
 }
+/* FIX ROUND 1 (B-5): converge step 2's real seam — the
+ * current user's WinINET proxy (HKCU Internet Settings) read
+ * and released via reg.exe, ASYNC only. Wired only on win32;
+ * Converge releases ONLY the Ember-shaped stranded shape
+ * (known local SOCKS ports) and journals before changing. */
+const { execFile: _execFileCb } = require('child_process');
+function _regQueryValue(name) {
+  return new Promise((resolve) => {
+    _execFileCb('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', name],
+      { windowsHide: true, timeout: 5000 }, (err, stdout) => {
+        if (err) return resolve(null);
+        const m = new RegExp(name + '\\s+REG_\\w+\\s+(.+)$', 'm').exec(String(stdout || ''));
+        resolve(m ? m[1].trim() : null);
+      });
+  });
+}
+const wininetProxySeam = process.platform === 'win32' ? {
+  async readSystemProxy() {
+    const enable = await _regQueryValue('ProxyEnable');
+    const server = await _regQueryValue('ProxyServer');
+    if (!server) return { enabled: enable === '0x1', server: '', port: null };
+    const m = /:(\d+)\s*$/.exec(server.replace(/^https?=|^socks=/i, ''));
+    return { enabled: enable === '0x1', server, port: m ? parseInt(m[1], 10) : null };
+  },
+  releaseSystemProxy() {
+    return new Promise((resolve) => {
+      _execFileCb('reg.exe', ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+        '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '0', '/f'], { windowsHide: true, timeout: 5000 },
+        () => resolve());
+    });
+  },
+  isListening(port) {
+    return new Promise((resolve) => {
+      const s = net.connect({ host: '127.0.0.1', port, timeout: 800 });
+      s.once('connect', () => { s.destroy(); resolve(true); });
+      s.once('error', () => resolve(false));
+      s.once('timeout', () => { s.destroy(); resolve(false); });
+    });
+  },
+} : null;
+
 /* R-36 test-control surface: created ONLY when
  * EMBER2050_TEST=1 (isTestMode gate inside createTestControl);
  * in the shipped configuration this handle is disabled, start()
@@ -1430,15 +1484,18 @@ ipcMain.handle('shell:open', async (_e, url) => {
   } catch { /* fall through to refusal */ }
   return false;
 });
-/* FIX ROUND 1 (M1b): Aether identity existence — the renderer's
- * aetherRegistered store flag is trusted only when the identity
- * file it stands for (userData/aether-ralysnd/aether.toml, the
- * AETHER_CONFIG path) actually exists; otherwise the renderer
- * clears the flag and re-registers. Fixed path, no renderer
- * input. */
+/* Aether identity existence — the renderer's aetherRegistered
+ * store flag is trusted only when the identity file it stands
+ * for actually exists; otherwise the renderer clears the flag
+ * and re-registers. Fixed path, no renderer input. */
+/* FIX ROUND 1 (B-3 wart resolution): the existence bridge is
+ * re-pointed at tunnel-masque.toml — the contents bridge
+ * (ember:aetherReadIdentity, 2049 D4) is authoritative, so
+ * "the identity" names exactly ONE file in this host. The old
+ * aether.toml meaning is deleted. Suite-pinned in fix2050. */
 ipcMain.handle('ember:aetherIdentityExists', () => {
   try {
-    return fs.existsSync(path.join(app.getPath('userData'), 'aether-ralysnd', 'aether.toml'));
+    return fs.existsSync(path.join(app.getPath('userData'), 'aether-ralysnd', 'tunnel-masque.toml'));
   } catch { return false; }
 });
 /* BUILD 2049 (Item 3, D4): the MASQUE identity file's CONTENTS
@@ -1468,74 +1525,38 @@ ipcMain.handle('ember:aetherReadIdentity', () => {
  * session is up, Ember's own TUN adapter APPEARS in
  * os.networkInterfaces(), and keying the network on it made
  * the per-network winner memory change the moment Ember's
- * own tunnel rose — the app destabilised its own key. Pure
- * helpers (extracted verbatim by repair2049e's M-7b lock). */
-function aetherKeyInterfaceNames(ifaces) {
-  return Object.keys(ifaces || {})
-    .filter(name => !/ember|wintun/i.test(name))
-    .sort();
-}
-function aetherNetworkKeyRaw(gateway, keyNames, ssid) {
-  return 'gw|' + gateway + '|if|' + keyNames.join(',') + '|ssid|' + ssid;
-}
-ipcMain.handle('ember:aetherNetworkInfo', () => {
-  try {
-    const ifaces = os.networkInterfaces();
-    let gateway = '';
-    try {
-      const { execFileSync } = require('child_process');
-      const out = String(execFileSync('powershell.exe',
-        ['-NoProfile', '-Command', '(Get-NetRoute -DestinationPrefix "0.0.0.0/0" | Sort-Object RouteMetric | Select-Object -First 1).NextHop'],
-        { timeout: 3000, windowsHide: true }) || '').trim();
-      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(out)) gateway = out;
-    } catch { /* no gateway read — the interface set still keys the network */ }
-    let ssid = '';
-    try {
-      const { execFileSync } = require('child_process');
-      const out = String(execFileSync('netsh.exe', ['wlan', 'show', 'interfaces'],
-        { timeout: 3000, windowsHide: true }) || '');
-      const m = /^\s*SSID\s*:\s*(.+)$/m.exec(out);
-      if (m) ssid = m[1].trim();
-    } catch { /* not on Wi-Fi / netsh unavailable */ }
-    const names = Object.keys(ifaces).sort();
-    let hasIpv6Route = false;
-    for (const name of names) {
-      for (const a of ifaces[name] || []) {
-        if (a.internal) continue;
-        const fam = String(a.family || '');
-        if (fam !== 'IPv6' && fam !== '6') continue;
-        const addr = String(a.address || '').toLowerCase();
-        if (!addr || addr.startsWith('fe80') || addr.startsWith('fc') || addr.startsWith('fd') || addr === '::1') continue;
-        hasIpv6Route = true;
-      }
-    }
-    /* WS-C (M-7): the KEY hashes the filtered interface set
-     * (Ember's own tunnel adapters excluded — see
-     * aetherKeyInterfaceNames); `names` above still drives the
-     * IPv6-route scan over every real interface. */
-    const raw = aetherNetworkKeyRaw(gateway, aetherKeyInterfaceNames(ifaces), ssid);
-    const key = crypto.createHash('sha256').update(raw).digest('hex');
-    return { key, hasIpv6Route };
-  } catch { return { key: 'unknown', hasIpv6Route: false }; }
-});
+ * own tunnel rose — the app destabilised its own key. */
+/* FIX ROUND 1 (DEV-11, B-3): the computation now lives in
+ * host/aether-network.js and is ASYNC (execFile, never a sync
+ * spawn on the main thread), cached once per connect
+ * sequence — the cache resets when a new proc.start begins a
+ * connect sequence (procCall below). */
+const { createAetherNetworkInfo } = require('./host/aether-network');
+const aetherNet = createAetherNetworkInfo({});
+ipcMain.handle('ember:aetherNetworkInfo', async () => aetherNet.get());
 ipcMain.handle('app:meta', () => ({ version: app.getVersion(), shoot: SHOOT, platform: process.platform,
   appRoot: appRoot(), userData: app.getPath('userData'),
   engineDirs: Object.fromEntries(ENGINE_FOLDERS.map(f => [f, engineDir(f)])) }));
 ipcMain.on('app:protection', (_e, word) => { protectionWord = String(word || 'Not protected'); refreshTray(); });
 
 /* ---------- lifecycle ---------- */
-/* BUILD 2050 (R-42, spec §2.2 edge iv): --uninstall-cleanup is
- * evaluated BEFORE the single-instance lock is taken and before
- * any window exists — a cleanup run works while the app is
- * running, opens no window, creates no second host, and exits
- * with its own code for Inno to read. The body is the installer
- * workstream's runUninstallCleanup (R-42/R-43). */
-if (process.argv.includes('--uninstall-cleanup')) {
-  const { runUninstallCleanup } = require('./host/uninstall-cleanup');
-  runUninstallCleanup({ deleteData: process.argv.includes('--delete-data') })
-    .then((r) => process.exit(r.ok ? 0 : 1))
-    .catch(() => process.exit(1));
-}
+/* BUILD 2050 (R-42, spec §2.2 edge iv) + FIX ROUND 1 (B-2):
+ * --uninstall-cleanup is a HARD BRANCH (host/main-entry.js):
+ * when the arg is present this process runs ONLY the cleanup
+ * (awaited), exits with its honest code for Inno to read, and
+ * can never reach the single-instance lock, a window, converge
+ * or any engine code. The launch path exists solely inside
+ * launch()'s body below. Behavioural lock: fix2050 suite §A
+ * drives runMainEntry in a subprocess and asserts by EFFECTS. */
+const { runMainEntry } = require('./host/main-entry');
+runMainEntry({
+  argv: process.argv,
+  runCleanup: ({ deleteData }) => {
+    const { runUninstallCleanup } = require('./host/uninstall-cleanup');
+    return runUninstallCleanup({ deleteData });
+  },
+  exit: (code) => process.exit(code),
+  launch: () => {
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 else {
   app.on('second-instance', () => { if (win) { win.show(); win.focus(); } });
@@ -1572,7 +1593,7 @@ else {
         logAbsentConvergeSeams(hostLog);
         new Converge(buildConvergeDeps({
           log: hostLog, sweepOvpnResidue, warpManager, wgManager, lanternManager,
-          processSeam, corePaths, procManager,
+          processSeam, corePaths, procManager, proxySeam: wininetProxySeam,
         })).runConverge();
       });
     }
@@ -1589,3 +1610,6 @@ else {
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 }
+  },
+}).catch(() => process.exit(1));
+

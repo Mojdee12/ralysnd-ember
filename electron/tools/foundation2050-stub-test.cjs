@@ -18,7 +18,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const electronDir = path.join(__dirname, '..');
 const winWork = path.join(electronDir, '..');
@@ -415,13 +415,31 @@ function sectionEdges() {
     'F: shell.log is a direct host-log write in main (R-32)');
   ok(main.includes("event: 'proc.exit'") === false && main.includes("win.webContents.send('svc:event', ev)"),
     'F: events still forward over svc:event (R-33)');
-  const cleanupAt = main.indexOf("--uninstall-cleanup");
-  const lockAt = main.indexOf('requestSingleInstanceLock');
-  ok(cleanupAt > 0 && lockAt > 0 && cleanupAt < lockAt,
-    'F: --uninstall-cleanup is evaluated BEFORE the single-instance lock (§2.2 iv)');
-  const cleanupBlock = main.slice(cleanupAt, lockAt);
-  ok(!cleanupBlock.includes('BrowserWindow') && !cleanupBlock.includes('createWindow'),
-    'F: the cleanup gate opens no window');
+  /* FIX ROUND 1 (B-2): the text-order pins that masked the
+   * fall-through are REPLACED by behavioural subprocess checks
+   * against the real entry branch (host/main-entry.js via
+   * tools/fix2050-entry-driver.cjs): effects, not text. */
+  {
+    const driver = path.join(__dirname, 'fix2050-entry-driver.cjs');
+    const runFx = (args, mode) => {
+      const fx = path.join(os.tmpdir(), 'ember2050-fx-' + process.pid + '-' + Math.random().toString(36).slice(2) + '.log');
+      const r = spawnSync(process.execPath, [driver, ...args],
+        { env: { ...process.env, FX_EFFECTS: fx, FX_MODE: mode || 'ok' }, encoding: 'utf8', timeout: 15000 });
+      let text = ''; try { text = fs.readFileSync(fx, 'utf8'); } catch {}
+      try { fs.unlinkSync(fx); } catch {}
+      return { status: r.status, text };
+    };
+    const okRun = runFx(['--uninstall-cleanup', '--delete-data']);
+    ok(okRun.status === 0 && okRun.text.includes('cleanup:true') && okRun.text.includes('exit:0')
+      && !okRun.text.includes('launch'),
+      'F: BEHAVIOURAL — cleanup mode runs ONLY the awaited cleanup, exits 0, never reaches launch/lock/window (§2.2 iv, B-2)');
+    const failRun = runFx(['--uninstall-cleanup'], 'fail');
+    ok(failRun.status === 1 && failRun.text.includes('exit:1') && !failRun.text.includes('launch'),
+      'F: BEHAVIOURAL — a failed cleanup exits 1 honestly and still never launches (B-2)');
+    const plainRun = runFx([]);
+    ok(plainRun.text.includes('launch') && !plainRun.text.includes('cleanup:'),
+      'F: BEHAVIOURAL — without the arg the entry launches and runs no cleanup (B-2)');
+  }
   const pkg = JSON.parse(fs.readFileSync(path.join(electronDir, 'package.json'), 'utf8'));
   ok(pkg.build.win.requestedExecutionLevel === 'requireAdministrator',
     'F: elevation — requestedExecutionLevel: requireAdministrator (§2.2)');
