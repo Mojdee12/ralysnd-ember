@@ -5,6 +5,10 @@
  * injection seam, recording EFFECTS (lines appended to
  * $FX_EFFECTS) instead of asserting source text:
  *   cleanup:<deleteData>  — the cleanup body ran (awaited)
+ *   beforeLaunch          — launch-only preparation ran (fix
+ *                             round 2: stands in for main.js's
+ *                             W-1 job probe, which spawns a
+ *                             disposable sleeper)
  *   launch                — the launch path was reached
  *   exit:<code>           — the exit the process used
  * FX_MODE=fail makes the fake cleanup resolve {ok:false}.
@@ -23,6 +27,7 @@ runMainEntry({
     mark('cleanup:' + deleteData);
     return { ok: process.env.FX_MODE !== 'fail' };
   },
+  beforeLaunch: () => mark('beforeLaunch'),
   launch: () => mark('launch'),
   exit: (code) => { mark('exit:' + code); process.exit(code); },
 }).catch(() => process.exit(1));

@@ -49,9 +49,21 @@ function sectionEntry() {
     'A: --delete-data reaches the cleanup body; failure exits 1 and still never launches');
   const c = runFx([]);
   ok(c.text.includes('launch') && !c.text.includes('cleanup:'), 'A: a plain launch runs no cleanup');
+  /* FIX ROUND 2 (W-a): cleanup mode spawns NO sleeper — the
+   * launch-only preparation (main.js's W-1 job probe) never
+   * runs on the cleanup path, and on the launch path it runs
+   * BEFORE launch. */
+  ok(!a.text.includes('beforeLaunch'),
+    'A: cleanup mode runs NO launch-only preparation (no job probe, no sleeper spawned)');
+  ok(c.text.indexOf('beforeLaunch') >= 0 && c.text.indexOf('beforeLaunch') < c.text.indexOf('launch'),
+    'A: on the launch path the preparation runs, and runs BEFORE launch');
   const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
   ok(main.includes("require('./host/main-entry')") && main.includes('runMainEntry({'),
     'A: main.js wires the REAL entry branch this lock drives (same module, not a copy)');
+  ok(main.includes('beforeLaunch: () => probeJobBackend()')
+    && (main.match(/jobBackend\.probe\(/g) || []).length === 1
+    && main.indexOf('jobBackend.probe(') > main.indexOf('function probeJobBackend()'),
+    'A: main.js wires the job probe ONLY as beforeLaunch — the single probe() call site lives inside probeJobBackend, below the branch');
 }
 
 /* ---------- B. DEV-11: async vs sync ORACLE ---------- */

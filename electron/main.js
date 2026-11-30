@@ -59,16 +59,25 @@ const jobBackend = createJobBackend({ log: hostLog });
 /* FIX ROUND 1 (W-1): the backend's availability is proven, not
  * announced — probe() loads koffi, creates/configures the job
  * and assigns a real disposable sleeper before any log line
- * claims the kill-on-host-death guarantee. */
-try {
-  const { spawn: _spawnProbe } = require('child_process');
-  const proven = typeof jobBackend.probe === 'function'
-    ? jobBackend.probe(() => _spawnProbe(process.execPath, ['-e', 'setTimeout(()=>{},5000)'], { windowsHide: true, stdio: 'ignore' }))
-    : jobBackend.available;
-  hostLog.log('ember-host: kill-on-host-death backend: ' + jobBackend.name + ' (' + jobBackend.detail + ')' +
-    (proven ? '' : ' — NOT PROVEN on this host; assignment failures will be logged per spawn'));
-} catch (e) {
-  hostLog.log('ember-host: kill-on-host-death backend probe FAILED: ' + String((e && e.message) || e));
+ * claims the kill-on-host-death guarantee.
+ * FIX ROUND 2 (W-a wart): the probe SPAWNS that sleeper, so it
+ * is launch-only work — it runs via runMainEntry's
+ * beforeLaunch hook (below), never at module top level, so
+ * --uninstall-cleanup mode spawns nothing. The function is
+ * only DEFINED here; engines spawn solely inside the launch
+ * path, which beforeLaunch precedes, so the proof still lands
+ * before any engine can start. */
+function probeJobBackend() {
+  try {
+    const { spawn: _spawnProbe } = require('child_process');
+    const proven = typeof jobBackend.probe === 'function'
+      ? jobBackend.probe(() => _spawnProbe(process.execPath, ['-e', 'setTimeout(()=>{},5000)'], { windowsHide: true, stdio: 'ignore' }))
+      : jobBackend.available;
+    hostLog.log('ember-host: kill-on-host-death backend: ' + jobBackend.name + ' (' + jobBackend.detail + ')' +
+      (proven ? '' : ' — NOT PROVEN on this host; assignment failures will be logged per spawn'));
+  } catch (e) {
+    hostLog.log('ember-host: kill-on-host-death backend probe FAILED: ' + String((e && e.message) || e));
+  }
 }
 /* The ONE svc:event sink: manager/proc events reach the
  * renderer over the same forwarding the pipe era used, minus
@@ -1560,6 +1569,10 @@ runMainEntry({
     return runUninstallCleanup({ deleteData });
   },
   exit: (code) => process.exit(code),
+  /* FIX ROUND 2 (W-a): the W-1 job probe is launch-only work
+   * (it spawns a disposable sleeper) — wired as beforeLaunch
+   * so cleanup mode runs nothing but the cleanup. */
+  beforeLaunch: () => probeJobBackend(),
   launch: () => {
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 else {
