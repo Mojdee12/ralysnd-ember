@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -470,11 +469,18 @@ func ensureOvpnAdapter(exe string) (ovpnAdapter, error) {
 // existing foreign adapter with its matched driver ONLY
 // when creation fails (focused re-review A-4: the earlier
 // adopt-before-create order rested on a media-status flag
-// parsed from a listing line tapctl never prints — real `tapctl
-// list` output is exactly three lines per adapter, GUID /
-// name / driver description, with no media-status line —
-// so "idle foreign adapter" was a fiction and adoption
-// silently won over creating our own dedicated adapter).
+// parsed from a listing line tapctl never prints — no
+// form of `tapctl list` output carries a media-status
+// line — so "idle foreign adapter" was a fiction and
+// adoption silently won over creating our own dedicated
+// adapter). CI fix round 3 (2048): the listing itself
+// comes in two forms (see parseTapctlList) — reuse finds
+// Ember's own adapter in EITHER form (in the one-line
+// form it is wintun by construction), and the adoption
+// fallback below only ever takes an adapter whose driver
+// is KNOWN: a foreign adapter from a one-line listing
+// has no driver we can pin honestly, so it is skipped
+// and the create failure stands as the honest error.
 func provisionOvpnAdapter(tapctl string) (ovpnAdapter, error) {
 	out, err := tapctlRunner(tapctl, "list")
 	if err != nil {
@@ -489,12 +495,17 @@ func provisionOvpnAdapter(tapctl string) (ovpnAdapter, error) {
 	out, err = tapctlRunner(tapctl, "create", "--hwid", "wintun", "--name", ovpnAdapterName)
 	if err != nil {
 		// Creation failed: NOW a foreign adapter may be
-		// adopted — the first one listed, with the driver
-		// parsed from its own listing. With nothing to
-		// adopt, the create failure is the honest error.
-		if len(adapters) > 0 {
-			log.Printf("ember-service: ovpn adapter: tapctl create failed (%v) — adopting foreign adapter %q (%s) as the fallback", err, adapters[0].Name, adapters[0].Driver)
-			return adapters[0], nil
+		// adopted — the first one listed WITH a known
+		// driver, the driver parsed from its own listing.
+		// An unknown-driver adapter (the one-line form)
+		// is never adopted. With nothing adoptable, the
+		// create failure is the honest error.
+		for _, a := range adapters {
+			if a.Driver == "" {
+				continue
+			}
+			log.Printf("ember-service: ovpn adapter: tapctl create failed (%v) — adopting foreign adapter %q (%s) as the fallback", err, a.Name, a.Driver)
+			return a, nil
 		}
 		return ovpnAdapter{}, fmt.Errorf("tapctl create --hwid wintun --name %q: %w (output: %s)", ovpnAdapterName, err, strings.TrimSpace(out))
 	}
@@ -511,18 +522,52 @@ func provisionOvpnAdapter(tapctl string) (ovpnAdapter, error) {
 	return ovpnAdapter{Name: ovpnAdapterName, Driver: "wintun"}, nil
 }
 
-// parseTapctlList parses `tapctl list` output: one block
-// per adapter — a {GUID} line, the adapter name, and the
-// driver description ("Wintun", "TAP-Windows Adapter V9",
-// "OpenVPN Data Channel Offload", …) — blocks separated
-// by blank lines. The driver is derived from the
-// adapter's OWN description, never assumed. Blocks whose
-// driver cannot be named are skipped: an adapter we
-// cannot pin a matching --windows-driver for is not an
-// adapter we may adopt.
+// parseTapctlList parses `tapctl list` output, which
+// comes in TWO shapes depending on the shipped build:
+//
+//   - the one-line form (the shipped 2.6.23 build, proven
+//     by CI run 46329143149): ONE line per adapter,
+//     "{GUID}\t{name}" — tab-separated, with NO driver
+//     line at all;
+//   - the block form: one block per adapter — a {GUID}
+//     line, the adapter name, and the driver description
+//     ("Wintun", "TAP-Windows Adapter V9", "OpenVPN Data
+//     Channel Offload", …) — blocks separated by blank
+//     lines, the driver derived from the adapter's OWN
+//     description, never assumed.
+//
+// In the one-line form an adapter's driver is UNKNOWN
+// (Driver "") — with ONE exception: Ember's OWN named
+// adapter is wintun BY CONSTRUCTION (provisioning
+// creates it with `tapctl create --hwid wintun`), so it
+// is reported as wintun and may be reused. A foreign
+// adapter with an unknown driver is listed truthfully
+// but must never be ADOPTED (provisionOvpnAdapter's
+// fallback skips Driver "" entries): we cannot pin a
+// matching --windows-driver for it honestly. Block-form
+// blocks whose driver cannot be named are skipped
+// outright, as before: an adapter we cannot pin a
+// matching --windows-driver for is not an adapter we
+// may adopt.
 func parseTapctlList(out string) []ovpnAdapter {
 	var adapters []ovpnAdapter
 	out = strings.ReplaceAll(out, "\r\n", "\n")
+	// The one-line form first: "{GUID}\t{name}" per line.
+	for _, ln := range strings.Split(out, "\n") {
+		guid, name, ok := strings.Cut(strings.TrimSpace(ln), "\t")
+		if !ok {
+			continue
+		}
+		guid, name = strings.TrimSpace(guid), strings.TrimSpace(name)
+		if !strings.HasPrefix(guid, "{") || name == "" {
+			continue
+		}
+		driver := ""
+		if name == ovpnAdapterName {
+			driver = "wintun" // ours, by construction
+		}
+		adapters = append(adapters, ovpnAdapter{Name: name, Driver: driver})
+	}
 	for _, block := range strings.Split(out, "\n\n") {
 		var lines []string
 		for _, ln := range strings.Split(block, "\n") {
@@ -530,7 +575,10 @@ func parseTapctlList(out string) []ovpnAdapter {
 				lines = append(lines, ln)
 			}
 		}
-		if len(lines) < 3 || !strings.HasPrefix(lines[0], "{") {
+		if len(lines) < 3 || !strings.HasPrefix(lines[0], "{") || strings.Contains(lines[0], "\t") {
+			// (A first line carrying a tab is a one-line-
+			// form adapter, already parsed above — never
+			// reinterpret it as a block's GUID line.)
 			continue
 		}
 		desc := strings.ToLower(lines[2])
@@ -934,9 +982,31 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 		return
 	}
 	s.conn = conn
+	// The connection's ONE buffered reader for its whole
+	// life (CI fix round 3, 2048): a single Scanner, pumped
+	// into a line channel that BOTH the handshake and the
+	// notification loop below consume — no second reader
+	// is ever created over the socket, so greeting bytes
+	// buffered during the handshake can never be stranded
+	// in a discarded reader. The pump (not a read deadline)
+	// is also what lets the handshake bound its waits with
+	// timers: a deadline-expired Scanner never scans again,
+	// which is exactly the poisoned-scanner trap the B-2
+	// teardown comment below records.
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 4096), 64*1024)
-	if ok, failMsg := o.mgmtHandshake(s, sc); !ok {
+	lines := make(chan string, 16)
+	go func() {
+		defer close(lines)
+		for sc.Scan() {
+			select {
+			case lines <- sc.Text():
+			case <-s.done:
+				return
+			}
+		}
+	}()
+	if ok, failMsg := o.mgmtHandshake(s, lines); !ok {
 		// Adversarial fix round (B-2): a failed handshake
 		// tears the WHOLE session down — connection closed,
 		// daemon stopped, done closed, password file deleted.
@@ -957,8 +1027,8 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 	_ = s.send("bytecount 1")
 	_ = s.send("hold release")
 	o.setState(s, "connecting", "")
-	for sc.Scan() {
-		o.onLine(s, sc.Text())
+	for line := range lines {
+		o.onLine(s, line)
 	}
 	// The channel closing means the daemon exited or was
 	// stopped; reconcile with the process record.
@@ -974,19 +1044,69 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 	o.finishSessionFiles(s)
 }
 
+// mgmtPromptGrace bounds the wait for a password prompt
+// AFTER async greeting lines have already arrived (CI fix
+// round 3, 2048): a password daemon flushes its greeting
+// and its "ENTER PASSWORD:" prompt together, so a prompt
+// that has not followed promptly is not coming at all —
+// the daemon has no password prompt. The grace only ever
+// runs after a greeting line was received; a channel that
+// says NOTHING is bounded by greetTimeout alone, as
+// before.
+const mgmtPromptGrace = 500 * time.Millisecond
+
 // mgmtHandshake answers the management channel's password
-// prompt (M-2). With a password file configured, the daemon
-// greets with "ENTER PASSWORD:" and accepts no command until
-// the password arrives on its own line; a correct password is
-// answered with a "SUCCESS:" line. A greeting of any other
-// shape (a daemon without a password, a test double) is
-// handed to onLine and the handshake is done. On failure it
-// returns the reason and the CALLER tears the session down:
-// a bufio.Scanner that has returned false (greeting deadline,
-// closed channel) never scans again, so proceeding "as
-// before" would strand the session at "connecting" with a
-// live, unread daemon.
-func (o *ovpnManager) mgmtHandshake(s *ovpnSession, sc *bufio.Scanner) (bool, string) {
+// prompt (M-2). With a password file configured, the REAL
+// daemon's greeting is TWO lines: a ">INFO:OpenVPN
+// Management Interface Version 5 -- type 'help' for more
+// info" line FIRST and only then "ENTER PASSWORD:" — and
+// it accepts no command until the password arrives on its
+// own line; a correct password is answered with a
+// "SUCCESS:" line, with async ">..." notifications
+// (>STATE:, >HOLD:) free to interleave before it.
+//
+// CI fix round 3 (2048): the first version read exactly
+// ONE greeting line and treated any non-"ENTER PASSWORD:"
+// line as a completed no-password greeting, so against
+// the real daemon it consumed the >INFO line, declared
+// the handshake done, and never answered the password
+// prompt — the daemon waited for the password, the driver
+// sent its enable lines INTO that wait (where the daemon
+// reads them as a password attempt) and then waited back,
+// until the greeting deadline killed the channel ("the
+// management channel closed during its password
+// handshake", CI run 46329143149: exactly greetTimeout of
+// silence after connect). The handshake therefore READS
+// LINES UNTIL each protocol landmark: >-prefixed lines
+// are handed to onLine and the wait continues, in both
+// the greeting phase (until "ENTER PASSWORD:") and the
+// verdict phase (until "SUCCESS:"; a FAILURE or any other
+// non-async line is the refusal, surfaced as before).
+//
+// lines is fed by the connection's ONE buffered reader,
+// created in attach and shared with the notification loop
+// after the handshake: the handshake must never create a
+// reader of its own, because greeting bytes a discarded
+// reader had already pulled from the socket would be
+// lost. The waits are bounded by TIMERS selecting on the
+// line channel, never by a read deadline on the socket:
+// a Scanner whose read has timed out never scans again,
+// so a deadline-based wait would poison the reader the
+// notification loop still needs.
+//
+// One back-compat shape survives, deliberately: a daemon
+// with NO password prompt (the pre-M-2 shape, pinned by
+// TestOvpnSessionViaManagement) sends its >INFO greeting
+// and then simply awaits commands. A password daemon
+// sends its greeting lines and the prompt in ONE flush,
+// so when async greeting lines have arrived but no
+// prompt follows within mgmtPromptGrace, there is no
+// prompt coming: the greeting lines go to onLine and the
+// handshake is done. A greeting of any other non-async
+// shape is likewise handed to onLine and the handshake
+// is done, as before. On failure the handshake returns
+// the reason and the CALLER tears the session down.
+func (o *ovpnManager) mgmtHandshake(s *ovpnSession, lines <-chan string) (bool, string) {
 	if s.mgmtPw == "" {
 		return true, ""
 	}
@@ -994,29 +1114,79 @@ func (o *ovpnManager) mgmtHandshake(s *ovpnSession, sc *bufio.Scanner) (bool, st
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	_ = s.conn.SetReadDeadline(time.Now().Add(timeout))
-	defer func() { _ = s.conn.SetReadDeadline(time.Time{}) }()
-	if !sc.Scan() {
-		if err := sc.Err(); err != nil && errors.Is(err, os.ErrDeadlineExceeded) {
-			return false, "the management channel did not greet in time"
+	// ONE timer bounds the whole greeting + password
+	// exchange (greetTimeout's established role).
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	// Greeting phase: read until the password prompt,
+	// tolerating the >INFO line (and any other async
+	// notification) the real daemon sends before it.
+	greeted := false
+greeting:
+	for {
+		var grace <-chan time.Time
+		var graceTimer *time.Timer
+		if greeted {
+			graceTimer = time.NewTimer(mgmtPromptGrace)
+			grace = graceTimer.C
 		}
-		return false, "the management channel closed before its greeting"
-	}
-	line := sc.Text()
-	if !strings.HasPrefix(line, "ENTER PASSWORD:") {
-		o.onLine(s, line)
-		return true, ""
+		select {
+		case <-timer.C:
+			if graceTimer != nil {
+				graceTimer.Stop()
+			}
+			return false, "the management channel did not greet in time"
+		case <-grace:
+			// Greeting lines arrived but no password
+			// prompt followed in the same flush: this
+			// daemon has no prompt (see the doc comment).
+			return true, ""
+		case line, ok := <-lines:
+			if graceTimer != nil {
+				graceTimer.Stop()
+			}
+			if !ok {
+				return false, "the management channel closed before its greeting"
+			}
+			switch {
+			case strings.HasPrefix(line, "ENTER PASSWORD:"):
+				break greeting
+			case strings.HasPrefix(line, ">"):
+				o.onLine(s, line)
+				greeted = true
+			default:
+				o.onLine(s, line)
+				return true, ""
+			}
+		}
 	}
 	if err := s.send(s.mgmtPw); err != nil {
 		return false, "could not answer the management channel password prompt"
 	}
-	if !sc.Scan() {
-		return false, "the management channel closed during its password handshake"
+	// Verdict phase: read until the SUCCESS line,
+	// tolerating async notifications interleaved before
+	// it; anything else (FAILURE:, a refusal line) is the
+	// daemon refusing the session password, and the
+	// exchange timer expiring mid-verdict is the channel
+	// dying during the handshake, as before.
+	for {
+		select {
+		case <-timer.C:
+			return false, "the management channel closed during its password handshake"
+		case resp, ok := <-lines:
+			if !ok {
+				return false, "the management channel closed during its password handshake"
+			}
+			switch {
+			case strings.HasPrefix(resp, "SUCCESS:"):
+				return true, ""
+			case strings.HasPrefix(resp, ">"):
+				o.onLine(s, resp)
+			default:
+				return false, "the management channel refused the session password"
+			}
+		}
 	}
-	if resp := sc.Text(); !strings.HasPrefix(resp, "SUCCESS:") {
-		return false, "the management channel refused the session password"
-	}
-	return true, ""
 }
 
 func (s *ovpnSession) send(line string) error {
