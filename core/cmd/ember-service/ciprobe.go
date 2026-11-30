@@ -1012,8 +1012,8 @@ var matrixBlockedAllowlist = map[string]bool{
 // passes, else the reason it must fail (exit 1). Kept pure
 // so the exit logic itself is host-testable.
 func matrixFailureReason(rows []matrixRow) string {
-	if len(rows) != 12 {
-		return fmt.Sprintf("expected 12 engine rows, got %d", len(rows))
+	if len(rows) != 13 {
+		return fmt.Sprintf("expected 13 engine rows, got %d", len(rows))
 	}
 	byEngine := map[string]string{}
 	for _, r := range rows {

@@ -13,7 +13,7 @@ import (
 // semantics cannot silently weaken again.
 
 func scan2048Rows() []matrixRow {
-	engines := []string{"xray", "sing-box", "psiphon", "mozilla", "usque", "aether", "openvpn", "lanternd", "lanternd-poison", "amneziawg", "warp", "ping-delay"}
+	engines := []string{"xray", "sing-box", "psiphon", "mozilla", "usque", "aether", "openvpn", "lanternd", "lanternd-poison", "amneziawg", "warp", "warp (2047-store migration)", "ping-delay"}
 	rows := make([]matrixRow, 0, len(engines))
 	for _, e := range engines {
 		v := "SPAWN-ONLY"
