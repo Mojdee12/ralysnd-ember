@@ -34,8 +34,12 @@ const DEMO_PROFILES = [
 const SETTING_DEFAULTS = {
   smartRouting: false, killSwitch: false, autoConnect: false,
   byedpiHop: false, dailyProblemReport: false, appLock: false,
-  sessionBudget: false, batteryReport: false, leakTestOnConnect: false,
-  tunMode: true, systemProxy: false, emberwarpEngine: 'aether',
+  // BUILD 2048 (scan F-17/F-15e): dead keys sessionBudget /
+  // batteryReport / leakTestOnConnect (zero readers — the live
+  // budget is sessionBudgetMb below) and the write-only
+  // system-proxy key (no consumer ever existed) removed, mirroring
+  // main.js DEFAULT_STATE.
+  tunMode: true, emberwarpEngine: 'aether',
   remoteDns: 'https://dns.google/dns-query', localDns: '8.8.8.8', socksPort: 10808,
   startOnBoot: false, closeToTray: false,
   sniffing: true, fakeDns: false, routingPreset: 'global', domainStrategy: 'IPIfNonMatch',
@@ -290,7 +294,13 @@ function showMenu(anchor, items) {
  * return null/false), which silently killed the import, rename,
  * delete and update flows that used them. These DOM dialogs are the
  * replacements; both return Promises. */
-function emberDialog(message, withInput, initial, inputType) {
+function emberDialog(message, withInput, initial, inputType, imageDataUrl, opts) {
+  /* BUILD 2048 (A-9): a dialog may carry a KIND (opts.kind).
+   * Only 'signin'-kind dialogs are programmatically dismissable
+   * (see dismissEmberDialog) — a generic prompt/confirm open
+   * during navigation must survive render() instead of being
+   * cancelled out from under the user. */
+  const dialogKind = (opts && opts.kind) || null;
   return new Promise(resolve => {
     const wrap = document.createElement('div');
     wrap.className = 'ember-dialog-wrap';
@@ -299,6 +309,17 @@ function emberDialog(message, withInput, initial, inputType) {
     const label = document.createElement('div');
     label.className = 'ember-dialog-msg'; label.textContent = message;
     panel.appendChild(label);
+    /* BUILD 2048J (H4): an optional image rendered IN the
+     * dialog — the Mozilla need_captcha prompt carries the
+     * core's captcha data-URL here, so the challenge the user
+     * must answer is the one on screen, not an image in a
+     * window main already closed. */
+    if (imageDataUrl) {
+      const img = document.createElement('img');
+      img.className = 'ember-dialog-captcha'; img.src = imageDataUrl;
+      img.alt = 'CAPTCHA challenge from the Mozilla core';
+      panel.appendChild(img);
+    }
     let input = null;
     if (withInput) {
       input = document.createElement('input');
@@ -316,7 +337,21 @@ function emberDialog(message, withInput, initial, inputType) {
     panel.appendChild(row);
     wrap.appendChild(panel);
     document.body.appendChild(wrap);
-    const done = val => { wrap.remove(); document.removeEventListener('keydown', onKey, true); resolve(val); };
+    const done = val => {
+      if (emberDialog._dismiss === dismiss) { emberDialog._dismiss = null; emberDialog._dismissKind = null; }
+      wrap.remove(); document.removeEventListener('keydown', onKey, true); resolve(val);
+    };
+    /* BUILD 2048 G5 (N3): a programmatic dismiss — the
+     * sign-in answer prompt must not outlive its race (the
+     * flow's deadline/cancel settles the race, and render()
+     * or the flow's settle dismisses the dialog itself,
+     * resolving it as a dismissal). Only the LATEST open
+     * dialog is dismissable this way. BUILD 2048 (A-9): the
+     * dismiss is recorded WITH its kind; dismissEmberDialog
+     * only fires it for 'signin'-kind dialogs. */
+    const dismiss = () => done(withInput ? null : false);
+    emberDialog._dismiss = dismiss;
+    emberDialog._dismissKind = dialogKind;
     const onKey = ev => {
       if (ev.key === 'Escape') { ev.stopPropagation(); done(withInput ? null : false); }
       if (ev.key === 'Enter') { ev.stopPropagation(); done(withInput ? input.value : true); }
@@ -328,37 +363,40 @@ function emberDialog(message, withInput, initial, inputType) {
     if (input) { input.focus(); input.select(); } else ok.focus();
   });
 }
-const emberPrompt = (message, initial, inputType) => emberDialog(message, true, initial, inputType);
+/* BUILD 2048 G5 (N3): dismiss the currently open emberDialog
+ * (if any) as a dismissal — used by render() and by the
+ * Mozilla sign-in flow's settle paths so an answer prompt
+ * never outlives the race that opened it.
+ * BUILD 2048 (A-9): SCOPED to the sign-in prompt — only a
+ * dialog opened with kind 'signin' is dismissed here. The
+ * pre-fix singleton dismissed ANY open dialog (rename, HWID,
+ * budget prompts…) whenever a service event re-rendered,
+ * silently cancelling it and losing typed input. Generic
+ * prompts/confirms survive render() now. */
+function dismissEmberDialog() {
+  if (typeof emberDialog._dismiss === 'function' && emberDialog._dismissKind === 'signin') emberDialog._dismiss();
+}
+const emberPrompt = (message, initial, inputType, imageDataUrl, opts) => emberDialog(message, true, initial, inputType, imageDataUrl, opts);
 const emberConfirm = message => emberDialog(message, false);
 
 /* ---------- account page ---------- */
-// extractRail pulls the full rail element out of a screen
-// template by counting div depth (a regex stops at the first
-// nested close and truncates the engines list + foot).
-function extractRail(html) {
-  const start = html.indexOf('<div class="rail">');
-  if (start < 0) return '';
-  let depth = 0, i = start;
-  while (i < html.length) {
-    if (html.startsWith('<div', i)) { depth++; i += 4; continue; }
-    if (html.startsWith('</div>', i)) {
-      depth--; i += 6;
-      if (depth === 0) return html.slice(start, i);
-      continue;
-    }
-    i++;
-  }
-  return '';
-}
+/* BUILD 2048 (A-10): extractRail() is DELETED — it had zero
+ * callers and the rail it extracted no longer exists anywhere
+ * (the shipped templates carry the Center Stage frame, A-5). */
 
 /* ---------- Center Stage frame (BUILD 2044, F5 fidelity) ----------
  * The approved win-cs compositions have NO left rail: the EMBER
  * wordmark in the top bar is Home, the top-right overlay icons
  * are Servers / Settings / Account, and the nine engines ride a
- * bottom-centre glass DOCK. Templates still carry the old rail
- * markup (extracted from the pre-cs renders); render() strips it
- * and builds this frame instead — chrome only, every control id,
- * data-* hook and behaviour of the pages below is untouched. */
+ * bottom-centre glass DOCK. BUILD 2048 (A-5): templates.json
+ * SHIPS this frame — the markup render() paints is already the
+ * post-frame shape (brand in the titlebar, no rail, no wide
+ * CONNECT bar, engine ring carries .pill, Home carries the
+ * corner stats + emergency link, Servers carries the wideband
+ * .srvhead, every stage ends with botshade + dock). dockHTML()
+ * below is the single source the shipped templates were baked
+ * from, and the JS-rendered pages (account, logs) append it
+ * directly; applyFrame() is a verifying no-op. */
 const DOCK_ORDER = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'masque', 'psiphon', 'openvpn', 'urnetwork'];
 const DOCK_ICONS = {
   v2ray: '<path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/>',
@@ -391,83 +429,40 @@ function fmtElapsed(ms) {
   const ss = String(s % 60).padStart(2, '0');
   return hh + ':' + mm + ':' + ss;
 }
-/* applyFrame: strip the template rail + old chrome, build the cs
- * frame. Runs on every render, right after innerHTML. */
+/* applyFrame: BUILD 2048 (A-5) — a VERIFYING no-op. The frame
+ * used to be built here by mutating the templates' rejected
+ * rail/wide-bar markup on every render; the shipped templates
+ * (and the JS-rendered account/logs pages) now carry the final
+ * Center Stage frame directly, so there is nothing to mutate.
+ * What remains is the drift alarm the mutation era lacked: if
+ * a future template edit resurrects the old frame or drops a
+ * frame marker, this names it in the console instead of the
+ * mutation silently papering over it. The final-DOM lock lives
+ * in repair2048m-stub-test.cjs (A-5). */
 function applyFrame() {
   const stage = document.querySelector('#app .stage');
   if (!stage) return;
-  stage.querySelectorAll('.rail').forEach(el => el.remove());
-  // Top bar: EMBER wordmark (left) = Home.
-  const tb = stage.querySelector('.titlebar');
-  if (tb && !tb.querySelector('.brand')) {
-    const b = document.createElement('div');
-    b.className = 'brand';
-    b.innerHTML = '<span class="word">EMBER</span><span class="dot"></span>';
-    b.title = 'Home';
-    tb.prepend(b);
+  const drift = [];
+  if (stage.querySelector('.rail')) drift.push('rail');
+  if (stage.querySelector('.bar')) drift.push('wide-bar');
+  if (stage.querySelector('.winbtns')) drift.push('winbtns');
+  if (!stage.querySelector('.brand')) drift.push('brand-missing');
+  if (!stage.querySelector('.dockwrap')) drift.push('dock-missing');
+  if (!stage.querySelector('.botshade')) drift.push('botshade-missing');
+  if (drift.length && typeof console !== 'undefined' && typeof console.warn === 'function') {
+    console.warn('Ember frame drift on ' + currentScreen + ': ' + drift.join(', '));
   }
-  // Engine pages: the wide CONNECT bar is deleted — the ring IS
-  // the connect control (it joins the .pill family so the
-  // existing wireControls + refreshConnectBar drive it).
-  if (ENGINES.includes(currentScreen)) {
-    stage.querySelectorAll('.bar').forEach(el => el.remove());
-    const ring = stage.querySelector('.content .ring');
-    if (ring) ring.classList.add('pill');
-  }
-  // Home: icon-only ring, corner stats instead of the info bar,
-  // emergency connect as a link under the sub-line.
-  if (currentScreen === 'home' || currentScreen === 'home-connected') {
-    stage.querySelectorAll('.emergency').forEach(el => el.remove());
-    const rw = stage.querySelector('.ringwrap .ring .word');
-    if (rw) rw.remove();
-    const bar = stage.querySelector('.bar.homebar');
-    if (bar) {
-      const cs = document.createElement('div');
-      cs.className = 'cornerstats';
-      cs.innerHTML = '<div class="cs"><div class="l">Session</div>' +
-        '<div class="v" id="cs-session">UP — · DOWN — · <span class="cs-sess-time">00:00:00</span></div></div>' +
-        '<div class="cs right"><div class="l">Exit</div>' +
-        '<div class="v" id="cs-exit">— · No tunnel</div></div>';
-      bar.replaceWith(cs);
-    }
-    const hw = stage.querySelector('.herowrap');
-    if (hw && !hw.querySelector('.emlink')) {
-      const em = document.createElement('div');
-      em.className = 'emlink';
-      em.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="#FF7A29"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg><span>Emergency connect</span>';
-      hw.appendChild(em);
-    }
-    // The connected exit marker sits above the ring, centred.
-    const xm = stage.querySelector('.exit-marker');
-    if (xm) { xm.style.left = '720px'; xm.style.top = '168px'; }
-  }
-  // Servers: the wide band + toolbar/chips inside the panel.
-  if (currentScreen === 'servers') {
-    const content = stage.querySelector('.content');
-    if (content) content.classList.add('wideband');
-    const cols = stage.querySelector('.srvcols');
-    const toolbar = stage.querySelector('.toolbar');
-    const fchips = stage.querySelector('.fchips');
-    if (cols && toolbar && !cols.querySelector('.srvhead')) {
-      const head = document.createElement('div');
-      head.className = 'srvhead';
-      cols.prepend(head);
-      head.appendChild(toolbar);
-      if (fchips) head.appendChild(fchips);
-    }
-  }
-  // The dock rides every screen, over the bottom shade.
-  stage.insertAdjacentHTML('beforeend', '<div class="botshade"></div>' + dockHTML());
 }
 
 /* ---------- shared titlebar (Round-1 F2) ----------
  * The JS-rendered pages (account, logs) carry the SAME titlebar
- * markup as the templates: the .tr utility icons plus the
- * #win-min/#win-max/#win-close window controls (the EMBER wordmark
- * itself lives in the rail's .brand). One constant, used by both
+ * markup as the templates: the .brand EMBER wordmark (Home)
+ * plus the .tr utility icons. (The #win-min/#win-max/#win-close
+ * window controls are NOT here — see the F3 note below.) One
+ * constant, used by both
  * renderers; render() calls wireWindowControls() on every render,
  * so the controls bind on these pages exactly as on templated ones. */
-const TITLEBAR_HTML = `<div class="titlebar"><div class="tr"><div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div><div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></div><div class="avatar">R</div></div></div>`;
+const TITLEBAR_HTML = `<div class="titlebar"><div class="brand" title="Home"><span class="word">EMBER</span><span class="dot"></span></div><div class="tr"><div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div><div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></div><div class="avatar">R</div></div></div>`;
 /* BUILD 2044 (F3): the #win-min/#win-max/#win-close buttons are
  * NOT part of this markup any more. They live in the unscaled
  * #win-controls overlay in index.html (outside the fitStage-
@@ -505,25 +500,39 @@ function accountHTML() {
         <div class="val" id="acct-svc-val"><button class="chipbtn" data-action="install-service">Install the Ember service</button></div></div>
       </div>
     </div>
-  </div></div></div>`;
+  </div></div><div class="botshade"></div>${dockHTML()}</div>`;
 }
 
 function render() {
+  /* BUILD 2048 G5 (N3): a re-render dismisses an open SIGN-IN
+   * answer prompt — it must not outlive the page/race that
+   * opened it (it resolves as a dismissal). BUILD 2048 (A-9):
+   * dismissEmberDialog is scoped to that prompt's kind; generic
+   * prompts/confirms survive the re-render. */
+  dismissEmberDialog();
   stopUrPolling(); // UR polling lives only while its page is shown (task 10)
   // BUILD 2047 (item 3): capture scroll/focus BEFORE the swap.
   const savedScroll = captureScrollState();
+  const prevScreen = currentScreen;
   currentScreen = route();
+  /* BUILD 2048J (M4): navigating AWAY from the Mozilla page
+   * cancels an in-flight sign-in (core session DELETE via the
+   * controller) — the poll is tied to the page's lifecycle. */
+  if (prevScreen === 'mozilla' && currentScreen !== 'mozilla' &&
+      CTRLS.mozilla && typeof CTRLS.mozilla.cancelSignInFlow === 'function') {
+    CTRLS.mozilla.cancelSignInFlow().catch(() => {});
+  }
   let html;
   if (currentScreen === 'account') html = accountHTML();
   else if (currentScreen === 'logs') html = logsHTML();
   else html = templates[currentScreen] || templates.home;
   document.getElementById('app').innerHTML = html;
-  // BUILD 2044 (F3): the templates still carry in-stage .winbtns;
-  // remove them — the unscaled overlay in index.html owns the
-  // window controls (see TITLEBAR_HTML's note).
-  document.querySelectorAll('#app .winbtns').forEach(el => el.remove());
-  // BUILD 2044 (F5 fidelity): swap the templates' rail frame for
-  // the approved Center Stage frame (top bar + dock + band).
+  // BUILD 2048 (A-5): the painted markup IS the approved Center
+  // Stage frame — templates.json ships it and the JS-rendered
+  // pages build it (the unscaled overlay in index.html owns the
+  // window controls, so no template carries .winbtns). The old
+  // runtime mutation (strip .winbtns/.rail/.bar, inject brand/
+  // dock) is gone; applyFrame() only VERIFIES the final frame.
   applyFrame();
   if (window.__shootConnected) {
     engineState.set('v2ray', currentScreen === 'home-connected' ? 'Connected' : 'Idle');
@@ -753,6 +762,7 @@ function paintEnginePage() {
   } else if (eng === 'mozilla') {
     setHeroSub('account state is read from the running core.');
     paintMozillaAccount();
+    paintMozillaLocations().catch(() => {});
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', null); setStat(sess, 'downloaded', null); setStat(sess, 'exit', null);
   } else if (eng === 'lantern') {
@@ -855,7 +865,7 @@ async function paintMozillaAccount() {
   // ran; wireChipbtns is re-run so the new buttons are live.
   const fr = card.querySelector('.footrow');
   if (fr) {
-    fr.innerHTML = '<span class="chipbtn o">Sign in</span><span class="chipbtn">Prepare now</span>';
+    fr.innerHTML = '<span class="chipbtn o">Sign in</span><span class="chipbtn">Prepare now</span><span class="chipbtn">Sign out</span>';
     wireChipbtns();
   }
   try {
@@ -873,12 +883,19 @@ async function paintMozillaAccount() {
         'The core reports no active account. Sign-in tokens stay in the protected vault, never in plain files.');
       setHeroSub('not signed in — the core reports no active account.');
     }
+    // G5 (contract): bootstrap / connect failure reasons from
+    // GET /api/status are surfaced on the page in the core's own
+    // words — never a silent dead panel.
+    const failWords = [];
+    if (st && st.connect_failure) failWords.push('Last connect failure (core): ' + st.connect_failure);
+    if (st && st.proxy && st.proxy.wake_error) failWords.push('Mozilla connect error (core): ' + st.proxy.wake_error);
+    if (failWords.length) paintMozillaError(new Error(failWords.join(' · ')));
     const gVal = krowVal(/guardian pass/i);
     if (gVal && exp) gVal.innerHTML = (fresh ? 'Fresh' : 'Expired') + ' <span class="chev">›</span>';
   } catch (e) {
     setCard(card, 'Unknown', 'Account state unknown',
       'The Mozilla core did not answer: ' + (e.message || e) +
-      ' Sign in starts the core and opens its panel in your browser.');
+      ' Sign in starts the core and opens Mozilla\u2019s own sign-in page; this app verifies the sign-in itself.');
     setHeroSub('account state unknown — the core did not answer.');
   }
 }
@@ -1067,7 +1084,26 @@ function toggleBinding(label, ctx) {
   if (/auto-update/.test(l)) return { disabled: 'Updates are checked manually in this build — the updater has no background auto-update.' };
   if (/speed in notification/.test(l)) return { disabled: 'The tray tooltip shows the protection state only; live speed is not measured on Windows yet.' };
   if (/notification actions/.test(l)) return { disabled: 'Windows notifications are not part of this shell yet.' };
-  if (/browser sign-in fallback/.test(l)) return { disabled: 'There is no account sign-in in the Windows shell yet, so there is nothing to fall back to.' };
+  // BUILD 2048 (G2 reason-truth): account sign-in DOES exist in this
+  // shell since 2048E (the Mozilla in-app flow, with its own paste-the-
+  // success-address fallback on the Mozilla page) — the old reason
+  // ("no account sign-in in the shell yet") was STALE. The true claim
+  // is narrower: no consumer reads a browser-fallback setting.
+  if (/browser sign-in fallback/.test(l)) return { disabled: 'No browser-fallback setting is consumed in this build — Mozilla sign-in runs in the app\u2019s own sign-in view, with a paste-the-success-address fallback on the Mozilla page.' };
+  // BUILD 2048 (G2 label-truth): the Advanced card's "Auto-reconnect"
+  // row promises reconnect-after-a-drop; the only consumer of the
+  // autoConnect key is boot (Connect on startup). Never bind this
+  // label to that key — the drop-reconnect it names does not exist,
+  // exactly as its Reconnect delay / attempts neighbours state.
+  if (/^auto-reconnect/.test(l)) return { disabled: 'Auto-reconnect after a drop is not implemented on Windows yet — the live switch is Connect on startup, which connects only when Ember opens.' };
+  // BUILD 2048 (G2 reason-truth): sing-box fragmentation is not a
+  // generic unknown — buildSingboxConfig emits no fragmentation
+  // option at all and no Settings key is consumed for it.
+  if (/fragmentation \(sing-box\)/.test(l)) return { disabled: 'Fragmentation is not emitted by the sing-box config builder in this build (buildSingboxConfig has no fragmentation option) — no setting consumes this switch.' };
+  // BUILD 2048 (G2 reason-truth): the uTLS fingerprint IS real, but
+  // it is fixed per profile (the profile's fp, default chrome, in
+  // profiles.js) — nothing rotates it per session from a switch.
+  if (/rotate tls fingerprint/.test(l)) return { disabled: 'No fingerprint rotation is consumed in this build — the uTLS fingerprint is fixed per profile in profiles.js (the profile\u2019s fp, default chrome) and does not rotate per session.' };
   if (/session data budget/.test(l)) return { custom: 'sessionBudget' };
   if (/byedpi desync hop/.test(l)) return { key: 'byedpiHop' };
   if (/block ads/.test(l)) return { disabled: 'No ad/tracker blocklist is consumed by the Xray config builder in this build.' };
@@ -1280,9 +1316,9 @@ function wireChipbtns() {
     } else if (currentScreen === 'mozilla' && /sign in/i.test(label)) {
       go(mozillaAction(mozillaSignIn));
     } else if (currentScreen === 'mozilla' && /sign out/i.test(label)) {
-      disableWithReason(btn, 'Sign-out is not wired in this build — Sign in opens the core panel, which covers account management.');
+      go(mozillaAction(mozillaSignOut));
     } else if (currentScreen === 'mozilla') {
-      disableWithReason(btn, 'This Mozilla control is not wired in this build — Sign in opens the core panel, which covers account management.');
+      disableWithReason(btn, 'This Mozilla control is not wired in this build — sign-in and locations live on the Mozilla page, in the app.');
     } else if (currentScreen === 'lantern') {
       disableWithReason(btn, 'Private servers are not in the service Lantern API allow-list yet.');
     } else if (currentScreen === 'psiphon') {
@@ -1341,7 +1377,7 @@ function wireKrows() {
     else if (currentScreen === 'mozilla' && /sign-in/i.test(nm)) {
       go(mozillaAction(mozillaSignIn));
     }
-    else if (currentScreen === 'mozilla') disableWithReason(val, 'Not wired in this build — Sign in opens the core panel, which covers account management.');
+    else if (currentScreen === 'mozilla') disableWithReason(val, 'Not wired in this build — sign-in and locations live on the Mozilla page, in the app.');
     else if (currentScreen === 'warp' && /mode/i.test(nm)) info();
     else if (currentScreen === 'psiphon') info();
     else if (currentScreen === 'openvpn' && /auth/i.test(nm)) info();
@@ -1487,7 +1523,8 @@ const ENGINE_SECTION_ROWS = {
     { t: 'Core', d: 'Bundled Mozilla core (firefox-vpn-core)', type: 'val', val: 'Bundled ›', act: 'dis', reason: 'Bundled core — nothing to configure.' },
     { t: 'Guardian pass', d: 'Guardian pass status from the running core (dashboard API)', type: 'val', val: 'Check ›', act: 'guardianStatus' },
     { t: 'Prepare / pass refresh', d: 'Fetch a fresh Guardian pass before it expires (core dashboard API)', type: 'val', val: 'Prepare ›', act: 'mozillaPrepare' },
-    { t: 'Sign-in & account', d: 'Starts the core if needed and opens its sign-in panel in your browser', type: 'val', val: 'Sign in ›', act: 'mozillaSignIn' },
+    { t: 'Sign-in & account', d: 'Sign in on Mozilla\u2019s own page; the app verifies it and loads locations in-app (no dashboard)', type: 'val', val: 'Sign in ›', act: 'mozillaSignIn' },
+    { t: 'Core web dashboard', d: 'Diagnostics only \u2014 the core\u2019s own web panel; sign-in and locations live in the app', type: 'val', val: 'Open \u203a', act: 'mozillaDashboard' },
   ],
   lantern: [
     { t: 'Smart routing', d: 'Route only some traffic via the private server', type: 'tgl' },
@@ -1513,12 +1550,12 @@ const ENGINE_SECTION_ROWS = {
     { t: 'Auth', d: 'Username / password for the selected profile', type: 'val', val: '›', act: 'dis', reason: 'OpenVPN credential entry is not part of this build; auth requests surface in the engine state.' },
   ],
   emberwarp: [
-    { t: 'Core pick', d: 'usque (primary) or aether (fallback) — read at connect time', type: 'val', val: '', act: 'corePick' },
+    { t: 'Core pick', d: 'aether (default) or usque (alternate) — read at connect time', type: 'val', val: '', act: 'corePick' },
     { t: 'Protocol', d: 'EmberWarp and MASQUE are the two sides of one engine', type: 'val', val: 'MASQUE ›', act: 'protoSwap' },
     { t: 'Kill switch', d: 'Block traffic if the tunnel drops', type: 'tgl' },
   ],
   masque: [
-    { t: 'Core pick', d: 'usque (primary) or aether (fallback) — read at connect time', type: 'val', val: '', act: 'corePick' },
+    { t: 'Core pick', d: 'aether (default) or usque (alternate) — read at connect time', type: 'val', val: '', act: 'corePick' },
     { t: 'Protocol', d: 'EmberWarp and MASQUE are the two sides of one engine', type: 'val', val: 'EmberWarp ›', act: 'protoSwap' },
     { t: 'Kill switch', d: 'Block traffic if the tunnel drops', type: 'tgl' },
   ],
@@ -1576,14 +1613,25 @@ async function refreshGuardianRow(val, row) {
     return null;
   }
 }
-/* Mozilla sign-in (BUILD 2044, F2): the core's own dashboard
- * serves the account sign-in. The action starts the core process
- * if it is not running (dashboard only — no TUN proof, so a
- * broken bridge cannot block sign-in), asks the dashboard for a
- * one-time sign-in link (POST /api/session/link, local-token
- * only — main's bridge attaches the token) and opens it in the
- * browser. Labelled honestly: the panel is the core's, in the
- * browser, and the link works once within 15 minutes. */
+/* Mozilla sign-in (BUILD 2048E — owner spec 2026-11-30): the
+ * core's dashboard web panel is NOT the sign-in surface. The
+ * flow is the first Windows app's (the old Flutter host): the
+ * app asks the core for a sign-in link (POST /api/signin
+ * {browser:true} — the FxA authorize URL on Mozilla's OWN site),
+ * opens it in the system browser, and the APP verifies the
+ * sign-in itself by polling GET /api/signin/{id} at the old
+ * host's 1 s cadence until the core reports it done; then the
+ * server list loads in-app (paintMozillaLocations). A system
+ * browser cannot hand the OAuth code back on its own, so when
+ * Mozilla's page finishes, the user pastes its final address
+ * into the verify box the flow paints on this page; the app
+ * parses it (parseMozillaSignInRedirect — the old host's
+ * WebView intercept, by hand) and answers the core through
+ * POST /api/signin/{id}/browser. Failures paint the core's own
+ * words (paintMozillaError), never a generic panel error.
+ * The dashboard session link survives ONLY as mozillaDashboard
+ * Link below — the diagnostics affordance the old host also
+ * exposed as its Settings "Web dashboard" row. */
 /* BUILD 2047 (item 10): Mozilla failures must be visible ON
  * the Mozilla page, not only in the transient service bar — the
  * core's own error text is painted verbatim into the account
@@ -1608,14 +1656,246 @@ function mozillaAction(fn) {
     catch (e) { paintMozillaError(e); throw e; }
   };
 }
+/* BUILD 2048J (H3): the page's sign-in is single-flight — a
+ * second tap joins the in-flight flow instead of starting a
+ * second core session. The session id is NOT kept here at all:
+ * it is per-flow controller state (CTRLS.mozilla.activeSignInId()),
+ * so the paste hand-back below can only ever answer the live
+ * flow's own session, never a settled or foreign one. */
+let mozillaSignInFlight = null;
+let mozillaSignInUsesView = false;
 async function mozillaSignIn() {
+  if (mozillaSignInFlight) return mozillaSignInFlight;
+  const p = (async () => {
+    const st = await CTRLS.mozilla.mozillaSignInFlow({
+      // The contract path (G6): Mozilla's page opens in the
+      // app-controlled sign-in view; main intercepts the success
+      // navigation and the flow hands code+state to the core.
+      openSignInView: (typeof window.ember.mozillaSignInView === 'function')
+        ? url => window.ember.mozillaSignInView(url) : undefined,
+      // Fallback only (no view bridge): system browser + the
+      // paste hand-back painted by paintMozillaSignInVerify.
+      openExternal: url => window.ember.openExternal(url),
+      // Intermediate need_* steps are answered in-app: the core's
+      // own message is the prompt; the typed value goes back via
+      // POST /api/signin/{id} {value}. BUILD 2048J (H4): a
+      // need_captcha step carries the core's captcha image
+      // (state.captcha, a data-URL) INTO the prompt — the image
+      // is rendered in the dialog itself. A dismissed prompt
+      // returns null, which the flow treats as a cancel.
+      answerPrompt: async s => {
+        const label = (s && (s.message || s.error)) || 'Mozilla asks for a code to continue the sign-in:';
+        const v = await emberPrompt(label + (s && s.step === 'need_captcha' ? ' (CAPTCHA — type the characters in the image shown in this prompt.)' : ''), '', undefined, (s && s.captcha) || undefined, { kind: 'signin' });
+        return v == null ? null : String(v).trim();
+      },
+      onState: s => {
+        if (s && s.step === 'need_browser') paintMozillaSignInVerify();
+      },
+    });
+    showSvcNote('Mozilla sign-in verified in the app' +
+      (st && st.email ? ' — account ' + st.email : '') + '.');
+    await paintMozillaAccount();
+    await paintMozillaLocations();
+    return st;
+  })();
+  mozillaSignInFlight = p;
+  mozillaSignInUsesView = typeof window.ember.mozillaSignInView === 'function';
+  /* BUILD 2048 G5 (L4): a flow starting NOW re-evaluates the
+   * disabled state of an already-painted paste-verify box —
+   * the box may have been painted by an earlier need_browser
+   * paint while no view flow was in flight. */
+  refreshMozillaVerifyDisabled();
+  try { return await p; }
+  finally {
+    /* BUILD 2048 G5 (N3): the flow has settled — an answer
+     * prompt it opened must not outlive it. */
+    dismissEmberDialog();
+    if (mozillaSignInFlight === p) { mozillaSignInFlight = null; mozillaSignInUsesView = false; }
+  }
+}
+/* BUILD 2048 G5 (L4): re-evaluate the paste-verify box's
+ * disabled state against the LIVE flight state (the view owns
+ * the session while a view flow is in flight; the box is the
+ * hand-back only in the no-view fallback). Safe to call when
+ * no box is painted. */
+function refreshMozillaVerifyDisabled() {
+  const box = document.querySelector('.mozilla-verify');
+  if (!box) return;
+  const viewFlowInFlight = !!mozillaSignInFlight && mozillaSignInUsesView;
+  const input = box.querySelector('.mozilla-verify-input');
+  const btn = box.querySelector('.mozilla-verify-btn');
+  if (input) input.disabled = viewFlowInFlight;
+  if (btn) {
+    btn.disabled = viewFlowInFlight;
+    btn.style.opacity = viewFlowInFlight ? '0.5' : '';
+    btn.style.pointerEvents = viewFlowInFlight ? 'none' : '';
+  }
+}
+/* The verify box (BUILD 2048E): while a sign-in waits at
+ * need_browser, Mozilla's own page is open in the system
+ * browser and the app is polling the core. A system browser
+ * cannot hand the OAuth code back by itself, so when Mozilla's
+ * page finishes, its final address (…/oauth/success/…?code=…)
+ * is pasted here; the app parses it with
+ * parseMozillaSignInRedirect and answers the core through
+ * CTRLS.mozilla.signInAnswerBrowser (POST /api/signin/{id}/
+ * browser) — the old host's WebView intercept, by hand. The
+ * running poll then observes the core's verdict. */
+function paintMozillaSignInVerify() {
+  const card = cardByHead(document, /account/i);
+  if (!card || card.querySelector('.mozilla-verify')) return;
+  const box = document.createElement('div');
+  box.className = 'line mozilla-verify';
+  box.innerHTML = 'Sign in on Mozilla\u2019s page in your browser — this app is checking with the core until it verifies. ' +
+    'If Mozilla\u2019s page finishes at an address starting with accounts.firefox.com/oauth/success, paste that address here: ' +
+    '<input class="mozilla-verify-input" type="text" placeholder="https://accounts.firefox.com/oauth/success/\u2026" style="width:100%">' +
+    '<span class="chipbtn o mozilla-verify-btn">Verify</span>';
+  card.appendChild(box);
+  const btn = box.querySelector('.mozilla-verify-btn');
+  const input = box.querySelector('.mozilla-verify-input');
+  /* BUILD 2048J (L4/H3): while the app-controlled VIEW flow is
+   * in flight, the view owns the session — the paste box is
+   * disabled so a pasted address cannot cross-answer the view
+   * flow's session. (In the no-view fallback the box stays
+   * enabled: there it IS the hand-back.) */
+  const viewFlowInFlight = !!mozillaSignInFlight && mozillaSignInUsesView;
+  if (input && viewFlowInFlight) input.disabled = true;
+  if (btn && viewFlowInFlight) { btn.disabled = true; btn.style.opacity = '0.5'; btn.style.pointerEvents = 'none'; }
+  if (btn) btn.onclick = async () => {
+    /* G5 (L4): the guard reads the LIVE flight state, not the
+     * creation-time snapshot above — a flow may have started
+     * (or settled) after this box was painted. */
+    if (mozillaSignInFlight && mozillaSignInUsesView) return;
+    try {
+      const parsed = window.EmberControllers.parseMozillaSignInRedirect(input && input.value);
+      if (!parsed) throw new Error('That is not Mozilla\u2019s sign-in success address — finish the sign-in on Mozilla\u2019s page and paste the address it lands on.');
+      const sessionId = CTRLS.mozilla.activeSignInId();
+      if (!sessionId) throw new Error('No sign-in is waiting — tap Sign in first.');
+      await CTRLS.mozilla.signInAnswerBrowser(sessionId, parsed);
+      /* L4: the pasted address (it carries the OAuth code) is
+       * cleared from the DOM after use, and the box locks. */
+      if (input) { input.value = ''; input.disabled = true; }
+      showSvcNote('Answer sent to the core — the app keeps polling until the core verifies the sign-in.');
+    } catch (e) { paintMozillaError(e); showSvcError(e); }
+  };
+}
+/* The in-app Mozilla Locations panel (BUILD 2048E): the
+ * server/country list is fetched from the core API and rendered
+ * HERE (country -> city/server rows), never in the core's web
+ * dashboard. "Ping all" measures through the core API
+ * (CTRLS.mozilla.pingLocations — the old host's mechanism) and
+ * the rows then stand fastest-first, failed last, each showing
+ * its measured ms or the core's failure words. Tapping a row
+ * picks that location through the core API
+ * (CTRLS.mozilla.setLocation — POST /api/location {country}),
+ * exactly as the old host's panel did; the ring's own connect
+ * then runs it and earns Connected by its existing proofs. */
+async function paintMozillaLocations() {
+  if (currentScreen !== 'mozilla') return;
+  const rowsHost = document.querySelector('#app .rows') || document.querySelector('#app .cards');
+  if (!rowsHost) return;
+  let panel = document.getElementById('mozilla-locations');
+  if (!panel) {
+    panel = document.createElement('div');
+    panel.className = 'krow';
+    panel.id = 'mozilla-locations';
+    rowsHost.appendChild(panel);
+  }
+  const paintRows = locations => {
+    const sorted = window.EmberControllers.sortMozillaLocationsByPing(locations);
+    panel.innerHTML = '<div class="t"><div class="nm">Mozilla Locations</div>' +
+      '<div class="ds mozilla-locations-note">Loaded in the app from the Mozilla core. Tap a location to choose it; Ping all measures real delay through the core.</div></div>' +
+      '<div class="val"><span class="chipbtn o mozilla-ping-all">Ping all</span></div>' +
+      '<div class="mozilla-location-rows" style="width:100%">' +
+      sorted.map(loc => {
+        const p = window.EmberControllers.mozillaLocationPing(loc);
+        const right = p.ms > 0 ? p.ms + ' ms' : (p.error ? 'Failed' : '—');
+        return '<div class="krow mozilla-location-row" data-code="' + esc(loc.code || '') + '">' +
+          '<div class="t"><div class="nm">' + esc(loc.city || loc.name || loc.code || '') + '</div>' +
+          '<div class="ds">' + esc(loc.name || '') + (loc.server ? ' · ' + esc(loc.server) : '') + (loc.recommended ? ' · Recommended' : '') + '</div></div>' +
+          '<div class="val">' + esc(right) + '</div></div>';
+      }).join('') + '</div>';
+    const pingBtn = panel.querySelector('.mozilla-ping-all');
+    if (pingBtn) pingBtn.onclick = async () => {
+      try {
+        // Ping is gated behind sign-in (contract §7): the core
+        // measures through a Guardian pass and fails with no
+        // accounts at all — say so in-app before calling.
+        // BUILD 2048J (L2): core-UNREACHABLE and NO-ACCOUNT are
+        // two different failures with two different messages —
+        // the pre-fix gate swallowed the status error and
+        // misreported an unreachable core as "sign in first".
+        let st = null, coreErr = null;
+        try { st = await CTRLS.mozilla.guardianStatus(); } catch (e) { coreErr = e; }
+        if (coreErr) {
+          throw new Error('The Mozilla core is unreachable — ping cannot run until the core answers: ' + (coreErr.message || coreErr));
+        }
+        const counts = (st && st.accounts) || {};
+        if (!st || (!st.active_account && !(Number(counts.total) > 0))) {
+          throw new Error('Sign in first — the Mozilla core cannot ping locations without an account (it measures through a Guardian pass).');
+        }
+        const codes = sorted.map(l => l.code).filter(Boolean);
+        await CTRLS.mozilla.pingLocations(codes);
+        // Display comes from a fresh GET /api/locations (the
+        // core merges the measurement into the list it serves).
+        const fresh = await CTRLS.mozilla.locations();
+        paintRows((fresh && fresh.locations) || []);
+      } catch (e) { paintMozillaError(e); showSvcError(e); }
+    };
+    panel.querySelectorAll('.mozilla-location-row').forEach(row => {
+      row.style.cursor = 'pointer';
+      row.onclick = async () => {
+        try {
+          /* BUILD 2048J (M5): a pick while Connected restarts
+           * the core proxy — the controller drops the word to
+           * Connecting and re-proves before Connected stands
+           * again; the note says which shape actually happened. */
+          const wasConnected = isConnectedWord(engineState.get('mozilla'));
+          await CTRLS.mozilla.setLocation(row.dataset.code || '');
+          showSvcNote(wasConnected
+            ? 'Mozilla location set to ' + (row.dataset.code || 'recommended') + ' — the core proxy restarted on it and the connection was re-verified.'
+            : 'Mozilla location set to ' + (row.dataset.code || 'recommended') + ' — connect from the ring to run it.');
+        } catch (e) { paintMozillaError(e); showSvcError(e); }
+      };
+    });
+  };
+  try {
+    const list = await CTRLS.mozilla.locations();
+    const locations = (list && list.locations) || [];
+    if (!locations.length) {
+      panel.innerHTML = '<div class="t"><div class="nm">Mozilla Locations</div>' +
+        '<div class="ds">The core reports no locations yet — sign in first, then this list loads in the app.</div></div>';
+      return;
+    }
+    paintRows(locations);
+  } catch (e) {
+    panel.innerHTML = '<div class="t"><div class="nm">Mozilla Locations</div>' +
+      '<div class="ds">The core did not answer: ' + esc(e.message || String(e)) + '</div></div>';
+  }
+}
+/* The core's web dashboard, kept ONLY as a diagnostics link
+ * (BUILD 2048E): the old host exposed the same affordance as a
+ * Settings "Web dashboard" row ("Advanced settings and more
+ * tools") — it is never the sign-in or locations surface. */
+async function mozillaDashboardLink() {
   await CTRLS.mozilla.ensureCoreRunning();
   const url = await CTRLS.mozilla.sessionLink();
   // FIX ROUND 1 (M3): shell:open returns a boolean — a refused
   // open must surface honestly, never claim success.
   const opened = await window.ember.openExternal(url);
-  if (!opened) throw new Error('The sign-in link could not be opened in your browser.');
-  showSvcNote('Mozilla sign-in opened in your browser — the core panel link works once and expires in 15 minutes.');
+  if (!opened) throw new Error('The dashboard link could not be opened in your browser.');
+  showSvcNote('Core web dashboard opened (diagnostics) — the link works once and expires in 15 minutes. Sign-in and locations live in the app.');
+}
+/* Mozilla sign-out (BUILD 2048G): the core's account-delete
+ * (DELETE /api/accounts/{id}, mozilla-flow-contract §5) is the
+ * sign-out surface — CTRLS.mozilla.signOut removes every
+ * signed-in account from the core, then the account card and
+ * locations repaint from the core's new state. */
+async function mozillaSignOut() {
+  const removed = await CTRLS.mozilla.signOut();
+  showSvcNote('Mozilla sign-out complete — ' + removed + ' account(s) removed from the core.');
+  await paintMozillaAccount();
+  await paintMozillaLocations();
 }
 async function mozillaPrepare() {
   // Donor egress for the bootstrap prepare: the live V2Ray SOCKS
@@ -1647,6 +1927,7 @@ function wireEngineSection() {
       await refreshGuardianRow(val, row);
     });
     else if (act === 'mozillaSignIn') go(mozillaAction(mozillaSignIn));
+    else if (act === 'mozillaDashboard') go(mozillaAction(mozillaDashboardLink));
     else if (act === 'corePick') {
       const paint = () => { val.textContent = (settingGet('emberwarpEngine') || 'aether') + ' ›'; };
       paint();
@@ -2123,7 +2404,7 @@ function logsHTML() {
     <div class="val"><button class="chipbtn" data-action="logs-clear">Clear</button> <button class="chipbtn o" data-action="logs-refresh">Refresh</button></div></div>
   </div>
   <div class="fieldbox" id="logs-view" style="white-space:pre-wrap;overflow:auto;max-height:400px;text-align:left;font-size:11.5px;line-height:1.5"></div>
-  </div></div>`;
+  </div><div class="botshade"></div>${dockHTML()}</div>`;
 }
 function fillLogs() {
   const view = document.getElementById('logs-view');
@@ -2293,7 +2574,13 @@ function wireSettingsPage() {
       wireChipGroup(group, async name => {
         const tun = /tun/i.test(name);
         await persistSetting('tunMode', tun);
-        await persistSetting('systemProxy', !tun);
+        // BUILD 2048 (scan F-15e): Proxy mode only stops the TUN
+        // bridge from rising — Ember's SOCKS stays up for apps
+        // configured to use it. It does NOT set the Windows
+        // system proxy (no WinINET setter exists in this build;
+        // that is a named follow-up). The old system-proxy write
+        // here claimed exactly that effect and nothing ever
+        // consumed the key, so the write is gone.
       });
     } else {
       group.querySelectorAll('.pchip').forEach(c => disableWithReason(c, 'This chip group is not bound to a setting in this build.'));
@@ -2326,7 +2613,7 @@ function wireSettingsPage() {
     };
     if (/language/.test(l)) dis('English only in this build — the whole app is English by the owner\u2019s ruling.');
     else if (/check for updates/.test(l)) go(checkUpdate);
-    else if (/update channel/.test(l)) dis('Only the stable channel exists: the updater reads the latest GitHub release.');
+    else if (/update channel/.test(l)) dis('Only the stable channel exists: the updater reads the GitHub releases list for the newest Windows build.');
     else if (/per-app routing/.test(l)) dis('Android-only concept — no Windows equivalent, as the row itself says.');
     else if (/launcher shortcuts/.test(l)) {
       // UI-S-B2 task 9: the global shortcut toggle — main registers
@@ -2340,7 +2627,7 @@ function wireSettingsPage() {
     }
     else if (/tunnel mtu/.test(l)) dis('No MTU consumer exists: Xray has no MTU knob and the service tun.start contract carries no MTU field.');
     else if (/fallback chain/.test(l)) dis('No fallback-chain engine exists on Windows yet.');
-    else if (/custom chains/.test(l)) dis('Chained connects are not implemented on Windows yet.');
+    else if (/custom chains/.test(l)) dis('Arbitrary custom chains are not implemented on Windows yet — the only chain that exists is the fixed ByeDPI desync hop (Advanced card).');
     else if (/leak test/.test(l)) dis('The leak test is not implemented on Windows yet — no probe is wired.');
     else if (/filtering probe/.test(l)) dis('The filtering probe is not implemented on Windows yet.');
     else if (/logs/.test(l) && card === 'Automation & diagnostics') go(() => { location.hash = '#/logs'; });
@@ -2497,7 +2784,7 @@ function wireSettingsPage() {
     else if (/ralysnd ember for windows/.test(l)) { if (meta.version) val.textContent = meta.version; }
     else if (/built by/.test(l)) dis('Nothing to open here.');
     else if (/licences/.test(l)) dis('The licence list is not bundled in this build.');
-    else if (/diagnostics/.test(l)) dis('Diagnostics are not available on Windows yet.');
+    else if (/diagnostics/.test(l)) dis('No guided diagnostics ladder exists on Windows yet — the diagnostics that do exist are the Logs page and the problem report (Automation & diagnostics card).');
     else if (val.querySelector('.chev') || /›/.test(val.textContent)) dis('Nothing to open here in this build.');
   });
   /* --- dedicated cards --- */
@@ -2606,10 +2893,9 @@ const SPEED_TEST_URL = 'https://speed.cloudflare.com/__down?bytes=2000000';
 const SPEED_TEST_PORT = 10809;
 async function speedTestProfile(p) {
   if (!window.ember.speedTest) throw new Error('speedTest bridge unavailable.');
-  const connectedP = trafficSession && trafficSession.profileId === p.id
-    ? p : (CTRLS.v2ray.running && selectedProfileFor('v2ray') && selectedProfileFor('v2ray').id === p.id ? p : null);
-  if (connectedP) {
-    const port = (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort');
+  const live = liveProfileSession(p);
+  if (live) {
+    const port = (live.ctrl && live.ctrl.cfg && live.ctrl.cfg.socksPort) || settingGet('socksPort');
     return window.ember.speedTest({ socksPort: port, url: SPEED_TEST_URL });
   }
   if (!['vless', 'vmess', 'trojan', 'ss', 'socks'].includes(p.protocol)) {
@@ -2631,6 +2917,54 @@ async function speedTestProfile(p) {
     await window.EmberControllers.feedConfig(name, JSON.stringify(cfg, null, 1));
     await window.EmberControllers.waitSocksAnswer(SPEED_TEST_PORT, 15000);
     return await window.ember.speedTest({ socksPort: SPEED_TEST_PORT, url: SPEED_TEST_URL });
+  } finally {
+    try { await window.ember.call('proc.stop', { name }); } catch {}
+  }
+}
+/* ---------- DNS ping (per-config, Android 2149 discipline) ----------
+ * Reference logic (src2 xray_controller.testDnsPings, the proven
+ * host): a config's DNS servers are probed THROUGH that config —
+ * when the config IS the live one, the probes ride the live
+ * tunnel's own SOCKS; otherwise they ride a THROWAWAY instance
+ * of the config (the testSpeed discipline above — the active
+ * connection is never disturbed), and the scratch core is always
+ * stopped in a finally. The pre-2048 Windows shape instead
+ * DISABLED the button for every non-connected config; the
+ * enumeration's "connect first" reason was therefore only half
+ * the proven behaviour. Non-Xray profiles have no scratch
+ * instance to ride, so for them (when not live) the inspector
+ * keeps the button disabled with the true reason. */
+async function dnsPingProfile(p, dnsChain) {
+  if (!window.ember.dnsProbe) throw new Error('DNS ping bridge unavailable.');
+  const dnsServer = (dnsChain || []).find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s)) || '8.8.8.8';
+  const live = liveProfileSession(p);
+  if (live) {
+    const port = (live.ctrl && live.ctrl.cfg && live.ctrl.cfg.socksPort) || settingGet('socksPort');
+    const r = await window.ember.dnsProbe({ socksHost: '127.0.0.1', socksPort: port, dnsServer })
+      .catch(e => ({ ok: false, error: String(e.message || e) }));
+    return { r, dnsServer };
+  }
+  if (!['vless', 'vmess', 'trojan', 'ss', 'socks'].includes(p.protocol)) {
+    throw new Error('"' + p.name + '" (' + p.protocol + ') has no Xray scratch instance to probe through — connect it first.');
+  }
+  const { exePath } = window.EmberControllers;
+  const cfg = EP.buildXrayConfig(p, {
+    socksPort: SPEED_TEST_PORT,
+    remoteDns: settingGet('remoteDns'), domainStrategy: settingGet('domainStrategy'),
+    routingPreset: settingGet('routingPreset'), sniffing: settingGet('sniffing'),
+    fakeDns: settingGet('fakeDns'), dnsPreset: settingGet('dnsPreset'),
+    dnsTransport: settingGet('dnsTransport'), localDns: settingGet('localDns'),
+    listenAddress: settingGet('listenAddress'), trafficAccounting: false,
+  });
+  const name = 'xray-speedtest';
+  try {
+    await window.ember.call('proc.start', { name, exe: exePath('xray', 'xray.exe'),
+      args: ['run', '-config', 'stdin:'], stdin: true });
+    await window.EmberControllers.feedConfig(name, JSON.stringify(cfg, null, 1));
+    await window.EmberControllers.waitSocksAnswer(SPEED_TEST_PORT, 15000);
+    const r = await window.ember.dnsProbe({ socksHost: '127.0.0.1', socksPort: SPEED_TEST_PORT, dnsServer })
+      .catch(e => ({ ok: false, error: String(e.message || e) }));
+    return { r, dnsServer };
   } finally {
     try { await window.ember.call('proc.stop', { name }); } catch {}
   }
@@ -2719,6 +3053,36 @@ function renderServersPage() {
   }
   renderInspector();
 }
+/* BUILD 2048 (scan F-17 remainder): the ACTUAL live session for a
+ * profile, or null. The Servers inspector's DNS-ping gating (and
+ * the speed test's already-connected shortcut) used to key off
+ * trafficSession ONLY — but trafficSession exists solely for
+ * sessions THIS shell started. A boot-ADOPTED session
+ * (controllers.reconcile proves it, stamps the engine word
+ * Connected and sets its controller running — no trafficSession)
+ * was misread as "not connected": DNS ping stayed disabled for
+ * the very config carrying the tunnel, and sing-box sessions
+ * (whose word lives on the 'v2ray' face while the session is
+ * owned by CTRLS.singbox) misfired the same way. The gating now
+ * follows the live session itself: a trafficSession for this
+ * profile, OR a proven/adopted session — this profile is the
+ * selected one for its engine face, the face's word is a
+ * connected word, and the session's controller reports running.
+ * Returns { ctrl } — the session's controller, whose cfg carries
+ * the live SOCKS port (sing-box: 20862, Xray faces: 10808). */
+function liveProfileSession(p) {
+  if (!p) return null;
+  if (trafficSession && trafficSession.profileId === p.id) {
+    return { ctrl: p.engine === 'singbox' ? CTRLS.singbox : (CTRLS[p.engine] || CTRLS.v2ray) };
+  }
+  const face = p.engine === 'singbox' ? 'v2ray' : (p.engine || 'v2ray');
+  if (!isConnectedWord(engineState.get(face))) return null;
+  const ctrl = p.engine === 'singbox' ? CTRLS.singbox : CTRLS[face];
+  if (!ctrl || !ctrl.running) return null;
+  const sel = p.engine === 'singbox' ? selectedProfile() : selectedProfileFor(face);
+  if (!sel || sel.id !== p.id) return null;
+  return { ctrl };
+}
 function renderInspector() {
   const insp = document.querySelector('.insp');
   if (!insp) return;
@@ -2733,7 +3097,8 @@ function renderInspector() {
     dnsPreset: settingGet('dnsPreset'), dnsTransport: settingGet('dnsTransport'),
     remoteDns: settingGet('remoteDns'), localDns: settingGet('localDns'),
   });
-  const isConnectedProfile = !!(trafficSession && trafficSession.profileId === p.id);
+  const liveSession = liveProfileSession(p);
+  const isConnectedProfile = !!liveSession;
   insp.innerHTML = `<div class="micro" style="color:var(--faint)">Selected config</div>
     <div class="nm">${esc(p.name)}</div>
     <div class="heroping"><span class="n">${p.ping != null ? p.ping : '—'}</span><span class="ms">ms</span></div>
@@ -2746,7 +3111,7 @@ function renderInspector() {
       <div class="fact"><span class="k">DNS chain</span><span class="v">${esc(dnsChain.join(' → ') || '—')}</span></div>
     </div>
     <div class="ds" style="margin-top:6px">DNS chain is the app-wide chain this config will use (Settings → DNS).</div>
-    <div class="connectbtn">CONNECT</div>
+    <div class="connectbtn">${isConnectedWord(engineState.get(p.engine === 'singbox' ? 'v2ray' : (p.engine || 'v2ray'))) ? 'DISCONNECT' : 'CONNECT'}</div>
     <div class="diag"><div class="b" id="insp-ping">Ping</div><div class="b" id="insp-speed">Speed test</div></div>
     <div class="diag"><div class="b" id="insp-dnsping">DNS ping</div><div class="b" id="insp-reset">Reset traffic</div></div>
     <div class="ds" id="insp-diag-result" style="margin-top:8px"></div>`;
@@ -2769,19 +3134,24 @@ function renderInspector() {
     speedBtn.textContent = 'Speed test';
   };
   const dnsBtn = insp.querySelector('#insp-dnsping');
-  if (!isConnectedProfile) {
-    disableWithReason(dnsBtn, 'DNS ping measures through the live tunnel — connect this config first.');
+  /* BUILD 2048 (F-17 remainder + Android 2149 discipline): enabled
+   * whenever the probe can ride SOMETHING real — the live session
+   * for this config (liveProfileSession, incl. adopted/sing-box),
+   * or a throwaway Xray instance for an Xray-family config.
+   * Disabled only when neither exists (a non-Xray config that is
+   * not connected), with that exact reason. */
+  const dnsPingable = isConnectedProfile || ['vless', 'vmess', 'trojan', 'ss', 'socks'].includes(p.protocol);
+  if (!dnsPingable) {
+    disableWithReason(dnsBtn, 'DNS ping probes through the live tunnel or a throwaway Xray instance — this config runs on another engine, so connect it first.');
   } else {
     dnsBtn.style.cursor = 'pointer';
     dnsBtn.onclick = async () => {
-      if (!window.ember.dnsProbe) { result.textContent = 'DNS ping bridge unavailable.'; return; }
-      const dnsServer = dnsChain.find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s)) || '8.8.8.8';
       dnsBtn.textContent = 'Probing…';
-      const r = await window.ember.dnsProbe({ socksHost: '127.0.0.1',
-        socksPort: (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort'),
-        dnsServer }).catch(e => ({ ok: false, error: String(e.message || e) }));
-      result.textContent = r.ok ? 'DNS ping (' + dnsServer + ' via this config): ' + r.ms + ' ms'
-        : 'DNS ping failed: ' + (r.error || 'unknown error');
+      try {
+        const { r, dnsServer } = await dnsPingProfile(p, dnsChain);
+        result.textContent = r.ok ? 'DNS ping (' + dnsServer + ' via this config): ' + r.ms + ' ms'
+          : 'DNS ping failed: ' + (r.error || 'unknown error');
+      } catch (e) { result.textContent = 'DNS ping failed: ' + (e.message || e); }
       dnsBtn.textContent = 'DNS ping';
     };
   }
@@ -2970,6 +3340,12 @@ async function wireUrEngineSection() {
 function wireUrForm() {
   const rows = document.querySelector('.rows');
   if (!rows || document.getElementById('ur-form')) return;
+  // BUILD 2048K: the stored-account list (each row carries its
+  // Remove control) mounts above the Add form.
+  const list = document.createElement('div');
+  list.id = 'ur-accounts';
+  rows.appendChild(list);
+  renderUrAccounts();
   const div = document.createElement('div');
   div.className = 'krow'; div.id = 'ur-form';
   div.innerHTML = `<div class="t"><div class="nm">Add account</div><div class="ds">API key is stored encrypted (safeStorage) — never in the state file.</div></div>
@@ -2985,7 +3361,90 @@ function wireUrForm() {
     store.urnetworkAccounts = [...(store.urnetworkAccounts || []), { id, label }];
     await window.ember.store.set('urnetworkAccounts', store.urnetworkAccounts);
     document.getElementById('ur-key').value = '';
+    renderUrAccounts();
   };
+}
+
+/* ---------- URnetwork account removal (BUILD 2048K) ----------
+ * The Add flow above had NO inverse: the secret bridge exposed
+ * only get/set/has, so a removed account's `urn_` key would have
+ * survived in the vault forever. Removal is now complete, in
+ * this order: emberConfirm (the destructive-action shape every
+ * other delete in this file uses) -> the live-session guard ->
+ * the store record is dropped AND persisted -> the vault key is
+ * deleted outright via secrets.delete('urnetwork:<id>').
+ * Selection: there is no account picker in this build — the SDK
+ * engine connects with the FIRST stored account (paintUrPage /
+ * firstAccountKey in wireUrEngineSection), so the first account
+ * IS the active one. Removing it falls back honestly to the
+ * first remaining account (or none); removing any other account
+ * never changes the active one.
+ * Live-session guard shape — REFUSE, never disconnect-first:
+ * silently tearing down a live tunnel the owner may be relying
+ * on (other apps ride it) would be a worse surprise than the
+ * removal itself, and this file's honest shape for "cannot do
+ * that right now" is a surfaced reason (showSvcError /
+ * disableWithReason), not a hidden side effect. Only the ACTIVE
+ * account is guarded: a live session connected with ITS key —
+ * any other account's key is not in use and removes freely. */
+function renderUrAccounts() {
+  const list = document.getElementById('ur-accounts');
+  if (!list) return;
+  list.innerHTML = '';
+  (store.urnetworkAccounts || []).forEach((acct, idx) => {
+    const row = document.createElement('div');
+    row.className = 'krow'; row.id = 'ur-account-' + acct.id;
+    row.innerHTML = '<div class="t"><div class="nm">' + esc(acct.label || 'URnetwork account') + '</div>' +
+      '<div class="ds">' + (idx === 0
+        ? 'Active account — the SDK engine connects with this account. Key lives in the vault.'
+        : 'Stored account — key lives in the vault.') + '</div></div>';
+    const val = document.createElement('div');
+    val.className = 'val';
+    const btn = document.createElement('button');
+    btn.className = 'chipbtn'; btn.id = 'ur-remove-' + acct.id; btn.textContent = 'Remove';
+    btn.onclick = () => { removeUrAccount(acct.id).catch(e => showSvcError(e)); };
+    val.appendChild(btn);
+    row.appendChild(val);
+    list.appendChild(row);
+  });
+}
+async function urSessionLive() {
+  try {
+    const UR = window.EmberControllers && window.EmberControllers.ur;
+    if (UR && typeof UR.status === 'function') {
+      const st = await UR.status();
+      if (st && (st.connected || isConnectedWord(st.state))) return true;
+    }
+  } catch { /* the engine word below is the other live proof */ }
+  return isConnectedWord(engineState.get('urnetwork'));
+}
+async function removeUrAccount(id) {
+  const accounts = store.urnetworkAccounts || [];
+  const acct = accounts.find(a => a.id === id);
+  if (!acct) return false;
+  const label = acct.label || 'URnetwork account';
+  if (!(await emberConfirm('Remove URnetwork account "' + label + '"? Its API key will be deleted from the vault.'))) return false;
+  const isActive = accounts[0] && accounts[0].id === id;
+  if (isActive && await urSessionLive()) {
+    showSvcError(new Error('URnetwork account "' + label + '" is the active account and a URnetwork session is live on it — disconnect URnetwork first, then remove the account.'));
+    return false;
+  }
+  store.urnetworkAccounts = accounts.filter(a => a.id !== id);
+  await window.ember.store.set('urnetworkAccounts', store.urnetworkAccounts);
+  if (window.ember.secrets && typeof window.ember.secrets.delete === 'function') {
+    await window.ember.secrets.delete('urnetwork:' + id);
+  } else if (window.ember.secrets) {
+    // Pre-2048K bridge (no secret:delete): clearing via set('')
+    // is main's other deletion path — the key still ends up gone.
+    await window.ember.secrets.set('urnetwork:' + id, '');
+  }
+  renderUrAccounts();
+  const next = store.urnetworkAccounts[0];
+  showSvcNote('URnetwork account "' + label + '" removed — its vault key was deleted.' +
+    (isActive ? (next
+      ? ' The SDK engine will now connect with "' + (next.label || 'URnetwork account') + '".'
+      : ' No URnetwork accounts remain.') : ''));
+  return true;
 }
 
 function wireControls() {
@@ -3261,7 +3720,10 @@ function showEmergencyAlternatives(engine, err) {
   addBtn('Switch capture mode and retry', async () => {
     const tun = settingGet('tunMode') !== false;
     await persistSetting('tunMode', !tun);
-    await persistSetting('systemProxy', tun);
+    // BUILD 2048 (scan F-15e): no system-proxy write — the key was
+    // write-only (nothing ever set the Windows system proxy from
+    // it). Switching to Proxy mode only drops the TUN bridge;
+    // Ember's SOCKS remains for apps configured to use it.
     showSvcNote('Capture mode switched to ' + (!tun ? 'TUN' : 'Proxy') + ' — retrying.');
     await toggleConnect(engine);
   });
@@ -3329,10 +3791,17 @@ async function toggleConnect(engine) {
   // Without this, a connect whose first step is a slow await
   // (OpenVPN config materialisation, sing-box config write)
   // showed a dead, idle-looking ring until it finished.
+  // BUILD 2048 (scan F-8): capture wasConnected BEFORE the
+  // pre-paint below overwrites the word. LanternEngine has no
+  // `running` property, so a Connected Lantern was repainted
+  // 'Stopping' first and the lantern branch's === 'Connected'
+  // test could NEVER be true — tapping DISCONNECT re-connected.
+  // The branch now tests this captured value.
+  const wasConnected = isConnectedWord(engineState.get(engine));
   engineState.set(engine, (c.running || isConnectedWord(engineState.get(engine))) ? 'Stopping' : 'Connecting');
   try {
     if (engine === 'lantern') {
-      if (engineState.get('lantern') === 'Connected') await c.disconnect(); else await c.connect(store.lantern && store.lantern.selectedServer);
+      if (wasConnected) await c.disconnect(); else await c.connect(store.lantern && store.lantern.selectedServer);
     } else if (engine === 'warp') {
       await c.toggle();
     } else if (engine === 'v2ray' || engine === 'urnetwork') {
@@ -3427,7 +3896,14 @@ async function toggleConnect(engine) {
     // service.log too — "attempted and died in the shell" must be
     // provable from the log alone.
     shellLog('shell toggleConnect FAILED engine=' + engine + ' error=' + (e && e.message ? e.message : String(e)));
-    engineState.set(engine, 'Failed');
+    // BUILD 2048 (scan F-17): a FAILED STOP leaves the engine
+    // running (the stop() honesty pattern keeps running=true and
+    // rethrows) — painting 'Failed' would claim the session is
+    // down while the tunnel is still up. Restore the 'Connected'
+    // paint whenever the controller still reports running; only
+    // a genuinely dead connect attempt earns 'Failed'.
+    const stillRunning = !!(CTRLS[engine] && CTRLS[engine].running);
+    engineState.set(engine, stillRunning ? 'Connected' : 'Failed');
     // Emergency-connect walk (task 7): only on a CONNECT failure
     // (nothing live for this engine), never after a disconnect.
     // BUILD 2044 (F4): when the walk opens, IT is the failure's
@@ -3560,7 +4036,21 @@ async function installService() {
 }
 async function checkUpdate() {
   const word = document.getElementById('update-word');
-  const r = await window.ember.updater.check();
+  // BUILD 2048 (scan F-17): the bridge call used to be awaited
+  // bare — a rejection (bridge down, IPC failure) became an
+  // unhandled rejection with ZERO user feedback. It is wrapped
+  // now, and a failure is shown in the update word AND the
+  // service note bar.
+  let r;
+  try {
+    r = await window.ember.updater.check();
+    if (!r) throw new Error('the updater bridge returned no answer');
+  } catch (e) {
+    const msg = 'Update check failed: ' + (e && e.message ? e.message : String(e));
+    if (word) word.textContent = msg;
+    showSvcNote(msg);
+    return;
+  }
   if (r.available) {
     if (word) word.textContent = `Version ${r.version} is available (${r.name}).`;
     if (await emberConfirm(`Ralysnd Ember ${r.version} is available. Open the download page?`)) window.ember.openExternal(r.url);
@@ -3604,7 +4094,8 @@ async function boot() {
     reconciled = true;
     const wgProfileNames = (store.profiles || []).filter(p => p.engine === 'wireguard')
       .map(p => p.name || p.id);
-    reconcile({ wgProfileNames, proxyMode: settingGet('tunMode') === false }).then(async () => {
+    reconcile({ wgProfileNames, proxyMode: settingGet('tunMode') === false,
+      sessionEngine: store.selectedEngine }).then(async () => {
       // settings.autoConnect consumer: connect the selected engine
       // once at boot, only when nothing was adopted live.
       if (settingGet('autoConnect') && !engineState.anyLive()) {

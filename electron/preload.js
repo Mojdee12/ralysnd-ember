@@ -9,7 +9,7 @@ contextBridge.exposeInMainWorld('ember', {
   tcpPing: (host, port, timeoutMs) => ipcRenderer.invoke('net:tcpPing', { host, port, timeoutMs }),
   fetchText: (url, headers) => ipcRenderer.invoke('net:fetchText', { url, headers }),
   /* UI-S-B2 bridges (main.js net:* / ember:* handlers). */
-  httpLocal: (method, path, body) => ipcRenderer.invoke('net:httpLocal', { method, path, body }),
+  httpLocal: (method, path, body, timeoutMs) => ipcRenderer.invoke('net:httpLocal', { method, path, body, timeoutMs }),
   speedTest: (opts) => ipcRenderer.invoke('net:speedTest', opts),
   dnsProbe: (opts) => ipcRenderer.invoke('net:dnsProbe', opts),
   saveTextFile: (suggestedName, text) => ipcRenderer.invoke('ember:saveTextFile', { suggestedName, text }),
@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('ember', {
     get: (key) => ipcRenderer.invoke('secret:get', key),
     set: (key, value) => ipcRenderer.invoke('secret:set', key, value),
     has: (key) => ipcRenderer.invoke('secret:has', key),
+    delete: (key) => ipcRenderer.invoke('secret:delete', key),
   },
   updater: { check: () => ipcRenderer.invoke('updater:check') },
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
@@ -53,8 +54,32 @@ contextBridge.exposeInMainWorld('ember', {
   /* BUILD 2048: read-only probe of the listen recorded in the core's
    * config.json (ember:mozillaRecordedListen) — adoption after an app
    * restart must find a still-running core on a previously moved port
-   * without re-running prepare (which would move the port again). */
+   * without re-running prepare (which would move the port again).
+   * BUILD 2048 G5 (N2): the read is PURE (no side effect in main);
+   * adoption goes through mozillaAdoptRecordedListen, which probes
+   * in main and re-aims main's base only on success. */
   mozillaRecordedListen: () => ipcRenderer.invoke('ember:mozillaRecordedListen'),
+  mozillaAdoptRecordedListen: () => ipcRenderer.invoke('ember:mozillaAdoptRecordedListen'),
+  /* BUILD 2048 G5 (M3): main's ACTUAL current dashboard base —
+   * the sign-in flow pins against this, not a renderer variable. */
+  mozillaCurrentBase: () => ipcRenderer.invoke('ember:mozillaCurrentBase'),
+  /* BUILD 2048E: the app-controlled Mozilla sign-in view
+   * (ember:mozillaSignInView) — resolves {code, state, error}
+   * intercepted on Mozilla's OAuth success page, null when the
+   * user closed the view first, or {superseded:true} when a
+   * newer invoke replaced it (G5, N1). */
+  mozillaSignInView: (url) => ipcRenderer.invoke('ember:mozillaSignInView', url),
+  /* BUILD 2048 G5 (N1): the flow's close verb for the sign-in
+   * view — every flow settle path calls it so the view never
+   * outlives its flow. BUILD 2048 (A-6): the close names the
+   * flow's view id; main no-ops a close whose id is not the
+   * current window's. mozillaSignInViewId reads the current
+   * window's id (the flow stores its own right after invoke). */
+  mozillaSignInViewClose: (viewId) => ipcRenderer.invoke('ember:mozillaSignInViewClose', viewId),
+  mozillaSignInViewId: () => ipcRenderer.invoke('ember:mozillaSignInViewId'),
+  /* BUILD 2048 G5 (L5): Mozilla sign-out clears the sign-in
+   * partition's storage in main (ember:mozillaClearSignInStorage). */
+  mozillaClearSignInStorage: () => ipcRenderer.invoke('ember:mozillaClearSignInStorage'),
   /* BUILD 2047 (item 7): Lantern data dir (%ProgramData%\Lantern). */
   prepareLanternData: () => ipcRenderer.invoke('ember:prepareLanternData'),
   stagePsiphon: (configText) => ipcRenderer.invoke('ember:stagePsiphon', { configText }),

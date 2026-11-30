@@ -169,20 +169,20 @@ function parseAetherStage(line) {
   return null;
 }
 /* The Dart backstop arithmetic (aether_platform.dart, build
- * 2083), verbatim: per-mode scan deadlines, the identity /
- * handshake headroom and proof allowance per ladder rung, the
- * 5-rung ladder count, and the auto-connect timeout formula.
- * The Windows shell drives ONE aether run (no native ladder —
- * the service owns the process), so its stage wait is ONE rung's
- * budget: masqueScanDeadlineMs(scan) + MASQUE_RUNG_HEADROOM_MS.
- * ADVERSARIAL FIX (2048 review N-2): MASQUE_LADDER_RUNG_COUNT,
- * MASQUE_PROOF_ALLOWANCE_MS and masqueAutoConnectTimeout are
- * INTERNAL REFERENCE NUMBERS ONLY — the Dart ladder's figures,
- * kept here so the single-rung budget's provenance is auditable.
- * They are NOT bound anywhere in this shell and are deliberately
- * NOT exported on window.EmberControllers: presenting them as
- * controller API implied a 5-rung auto-connect deadline the
- * shell never enforces. */
+ * 2083), verbatim: per-mode scan deadlines and the identity /
+ * handshake headroom. The Windows shell drives ONE aether run
+ * (no native ladder — the service owns the process), so its
+ * stage wait is ONE rung's budget: masqueScanDeadlineMs(scan)
+ * + MASQUE_RUNG_HEADROOM_MS.
+ * BUILD 2048 (A-10): masqueAutoConnectTimeout() and the two
+ * constants only it consumed (MASQUE_LADDER_RUNG_COUNT,
+ * MASQUE_PROOF_ALLOWANCE_MS) are DELETED — zero production
+ * callers; they were the Dart 5-rung ladder's total-timeout
+ * arithmetic, kept as "internal reference numbers" (2048
+ * review N-2) but presenting as live shell behaviour. The
+ * live invariant they carried — the single-rung budget is
+ * scan deadline + headroom — is bound at the aether stage
+ * wait itself and locked there (repair2048m, A-10). */
 function masqueScanDeadlineMs(scan) {
   switch (scan) {
     case 'turbo': return 45000;
@@ -194,12 +194,6 @@ function masqueScanDeadlineMs(scan) {
   }
 }
 const MASQUE_RUNG_HEADROOM_MS = 45000;
-const MASQUE_PROOF_ALLOWANCE_MS = 135000;
-const MASQUE_LADDER_RUNG_COUNT = 5;
-function masqueAutoConnectTimeout(scan) {
-  return MASQUE_LADDER_RUNG_COUNT *
-    (masqueScanDeadlineMs(scan) + MASQUE_RUNG_HEADROOM_MS + MASQUE_PROOF_ALLOWANCE_MS) + 60000;
-}
 /* The Dart registration ladder's TOTAL budget (aether_platform
  * _windows.dart ensureIdentity: 180 s across all ECH rungs). */
 const AETHER_REGISTER_BUDGET_MS = 180000;
@@ -469,11 +463,20 @@ class ProcEngine {
   }
   async stop() {
     engineState.set(this.engine, 'Stopping');
-    // tun.stop only for a session this engine actually raised
-    // (this.tunRaised, set by start): in Proxy mode there is no
-    // TUN session to stop.
-    if (this.tunRaised) { try { await svc('tun.stop', { name: this.cfg.proc }); } catch {} this.tunRaised = false; }
-    try { await svc('proc.stop', { name: this.cfg.proc }); } catch {}
+    // BUILD 2048 (scan F-15d): stop() honesty, the WgEngine
+    // pattern — a stop the service REFUSES must not paint Idle
+    // while the child/TUN may still be up. On error the engine
+    // stays marked running, the word is 'Failed', and the error
+    // RETHROWS to the caller. tun.stop only for a session this
+    // engine actually raised (this.tunRaised, set by start): in
+    // Proxy mode there is no TUN session to stop.
+    try {
+      if (this.tunRaised) { await svc('tun.stop', { name: this.cfg.proc }); this.tunRaised = false; }
+      await svc('proc.stop', { name: this.cfg.proc });
+    } catch (e) {
+      this.running = true; engineState.set(this.engine, 'Failed');
+      throw e;
+    }
     this.running = false; engineState.set(this.engine, 'Idle');
   }
   async toggle(extraArgs, configText, opts) { return this.running ? this.stop() : this.start(extraArgs, configText, opts); }
@@ -643,6 +646,8 @@ class PsiphonEngine extends ProcEngine {
      * a parameter, per rung, from start(). */
     this.connectGen = 0;
     this.rungStopWaitMs = 0;   // 0 = 3000 ms between-rungs death poll (test seam)
+    this._restoreProof = null; // in-flight tunnel-lost re-proof (scan F-15b)
+    this.restoreProofBudgetMs = 0;   // 0 = PSIPHON_TUNNEL_BUDGET_MS (test seam)
   }
   /* Notice stream → tunnel count (routed by wireServiceEvents
    * for proc name 'psiphon'). A drop to 0 AFTER Connected flips
@@ -666,9 +671,40 @@ class PsiphonEngine extends ProcEngine {
       this.tunnelLost = true;
       engineState.set(this.engine, 'Connecting');
     } else if (n >= 1 && this.tunnelLost && engineState.get(this.engine) === 'Connecting') {
-      this.tunnelLost = false;
-      engineState.set(this.engine, 'Connected');
+      // BUILD 2048 (scan F-15b): a returning tunnel count is NOT
+      // proof — the old code re-stamped 'Connected' on the count
+      // alone, the 2047 "core says up, no traffic" class. The
+      // restore must re-run the SAME honesty gate as the initial
+      // connect (waitTunnelProof: tunnels >= 1 AND a real fetch
+      // through the SOCKS) before 'Connected' is re-earned; a
+      // failed proof leaves the word at 'Connecting'.
+      this.reproveTunnelRestore();
     }
+  }
+  /* The tunnel-lost restore gate (scan F-15b): re-runs
+   * waitTunnelProof with a bounded restore budget. Single-flight
+   * (this._restoreProof); a stop() during the proof bumps
+   * connectGen and clears tunnelLost, and the post-proof guard
+   * re-checks both, so a torn-down session can never be
+   * re-stamped. Proof failure is silent here by design: the word
+   * simply stays 'Connecting' and a later count >= 1 notice may
+   * retry — the engine never claims Connected unproven. */
+  async reproveTunnelRestore() {
+    if (this._restoreProof) return this._restoreProof;
+    const gen = this.connectGen;
+    const p = (async () => {
+      try {
+        await this.waitTunnelProof(this.restoreProofBudgetMs || PSIPHON_TUNNEL_BUDGET_MS, gen);
+        if (gen === this.connectGen && this.tunnelLost && this.running &&
+            engineState.get(this.engine) === 'Connecting') {
+          this.tunnelLost = false;
+          engineState.set(this.engine, 'Connected');
+        }
+      } catch { /* unproven — stay 'Connecting', never 'Connected' */ }
+      finally { if (this._restoreProof === p) this._restoreProof = null; }
+    })();
+    this._restoreProof = p;
+    return p;
   }
   /* The honesty gate (BUILD 2047, item 8): 'Connected' requires
    * tunnelCount >= 1 (from the core's own notices) AND a real
@@ -927,6 +963,15 @@ class WarpEngine extends ProcEngine {
     // not populated until boot() runs (H-6). The placeholder is the
     // DEFAULT pick (aether) so proc.output routing matches it.
     super(engine, ENGINE_CFG.aether);
+    /* BUILD 2048 (scan F-9): emberwarp and masque are TWO FACES OF
+     * ONE core — the controllers map holds ONE WarpEngine instance
+     * under both keys, so there is exactly one running flag, one
+     * cfg pick and one stage machine; the two faces can no longer
+     * diverge (the old pair of instances left the idle face stuck
+     * at 'Connecting' forever). faceEngines names every engineState
+     * word this instance owns: setWord() paints them all, so both
+     * pages always show the same word. */
+    this.faceEngines = ['emberwarp', 'masque'];
     this.stage = 'starting';
     this.aetherStage = 'idle'; this.aetherServer = ''; this.aetherRtt = '';
     this.aetherStageBudgetMs = 0;   // 0 = Dart rung budget (scan deadline + headroom)
@@ -936,6 +981,19 @@ class WarpEngine extends ProcEngine {
   pickCfg() {
     const pick = (window.__emberSettings && window.__emberSettings.emberwarpEngine) || 'aether';
     return ENGINE_CFG[pick] || ENGINE_CFG.aether;
+  }
+  /* Scan F-9: paint a state word on EVERY face this one instance
+   * serves (emberwarp + masque) — the faces share the core, so
+   * they share the word, always. */
+  setWord(word) {
+    for (const f of this.faceEngines) engineState.set(f, word);
+  }
+  /* Stop mirrors too: ProcEngine.stop paints only this.engine's
+   * word, so the sibling face is re-painted from it afterwards —
+   * on success ('Idle') and on a refused stop ('Failed') alike. */
+  async stop() {
+    try { return await super.stop(); }
+    finally { for (const f of this.faceEngines) if (f !== this.engine) engineState.set(f, engineState.get(this.engine)); }
   }
   /* Output discipline (BUILD 2048): a core's output line NEVER
    * stamps 'Connected' — that word is set only by start() after
@@ -958,9 +1016,9 @@ class WarpEngine extends ProcEngine {
           this.aetherStage = st;
         }
         if (st !== 'connected' && st !== 'failed' && st !== 'crashed') {
-          engineState.set(this.engine, st[0].toUpperCase() + st.slice(1));
+          this.setWord(st[0].toUpperCase() + st.slice(1));
         } else if (st === 'connected') {
-          engineState.set(this.engine, 'Connecting'); // proven by the gate in start(), not by the line
+          this.setWord('Connecting'); // proven by the gate in start(), not by the line
         }
       }
       return;
@@ -972,7 +1030,7 @@ class WarpEngine extends ProcEngine {
     const s = parseStage(text);
     if (s) {
       this.stage = s;
-      engineState.set(this.engine, s === 'connected' ? 'Connecting' : s[0].toUpperCase() + s.slice(1));
+      this.setWord(s === 'connected' ? 'Connecting' : s[0].toUpperCase() + s.slice(1));
     }
   }
   /* start(extraArgs, configText, opts): the ProcEngine signature —
@@ -990,12 +1048,18 @@ class WarpEngine extends ProcEngine {
     this.cfg = this.pickCfg(); // connect-time core pick (H-6)
     shellLogSvc('shell emberwarp pick=' + this.cfg.proc + ' engine=' + this.engine + ' proxyMode=' + proxyMode);
     if (this.cfg.proc === 'aether') return this.startAether(proxyMode);
-    if (this.cfg.proc !== 'usque') return super.start([], null, { proxyMode });
+    if (this.cfg.proc !== 'usque') {
+      // Unreachable with today's picks (aether/usque only) — kept
+      // face-consistent anyway: ProcEngine paints this.engine's
+      // word, so mirror it onto the sibling face on the way out.
+      try { return await super.start([], null, { proxyMode }); }
+      finally { for (const f of this.faceEngines) if (f !== this.engine) engineState.set(f, engineState.get(this.engine)); }
+    }
     const dir = await userDataJoin('usque');
     const sep = dir.includes('\\') ? '\\' : '/';
     const cfgFile = dir + sep + 'config.json';
     if (!(await window.ember.store.get('usqueRegistered'))) {
-      engineState.set(this.engine, 'Registering');
+      this.setWord('Registering');
       await svc('proc.start', { name: 'usque-register', exe: exePath('usque', 'usque.exe'),
         args: ['-c', cfgFile, 'register', '--accept-tos'], workDir: dir });
       let code = null;
@@ -1004,10 +1068,10 @@ class WarpEngine extends ProcEngine {
         const s = await svc('proc.state', { name: 'usque-register' });
         if (s && !s.running) { code = (s.exitCode === undefined ? null : s.exitCode); break; }
       }
-      if (code !== 0) { engineState.set(this.engine, 'Failed'); throw new Error('usque registration did not complete'); }
+      if (code !== 0) { this.setWord('Failed'); throw new Error('usque registration did not complete'); }
       await window.ember.store.set('usqueRegistered', true);
     }
-    engineState.set(this.engine, 'Starting');
+    this.setWord('Starting');
     this.tunRaised = false;
     this.usqueTunnelOk = false; this.usqueTunnelFailure = null;
     await svc('proc.start', { name: this.cfg.proc, exe: exePath('usque', 'usque.exe'),
@@ -1035,12 +1099,12 @@ class WarpEngine extends ProcEngine {
       try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
       this.tunRaised = false;
       try { await svc('proc.stop', { name: this.cfg.proc }); } catch {}
-      this.running = false; engineState.set(this.engine, 'Failed');
+      this.running = false; this.setWord('Failed');
       shellLogSvc('shell emberwarp gate usque result=failed error=' + (e && e.message ? e.message : String(e)));
       throw e;
     }
     shellLogSvc('shell emberwarp gate usque result=proven');
-    this.running = true; engineState.set(this.engine, 'Connected');
+    this.running = true; this.setWord('Connected');
   }
   /* usque's tunnel gate: bounded polling of the core's own
    * output + real fetches through its SOCKS (the fetch is also
@@ -1134,7 +1198,7 @@ class WarpEngine extends ProcEngine {
       }
     }
     if (!registeredFlag) {
-      engineState.set(this.engine, 'Registering');
+      this.setWord('Registering');
       const rungs = [['ech-udp', 'udp://1.1.1.1'], ['ech-doh', 'https://1.1.1.1/dns-query'],
         ['ech-tcp', 'tcp://8.8.8.8'], ['plain', null]];
       // The Dart host's ladder budget: 180 s TOTAL across all
@@ -1171,14 +1235,14 @@ class WarpEngine extends ProcEngine {
         try { await svc('proc.stop', { name: 'aether-register' }); } catch {}
       }
       if (!registered) {
-        engineState.set(this.engine, 'Failed');
+        this.setWord('Failed');
         throw new Error(Date.now() >= deadline
           ? 'Aether identity registration did not complete within the 180 s budget.'
           : 'Aether identity registration did not complete on any ECH rung.');
       }
       await window.ember.store.set('aetherRegistered', true);
     }
-    engineState.set(this.engine, 'Starting');
+    this.setWord('Starting');
     this.tunRaised = false;
     this.aetherStage = 'starting'; this.aetherServer = ''; this.aetherRtt = '';
     await svc('proc.start', { name: this.cfg.proc, exe, args: [], workDir: dir, env });
@@ -1207,21 +1271,22 @@ class WarpEngine extends ProcEngine {
       try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
       this.tunRaised = false;
       try { await svc('proc.stop', { name: this.cfg.proc }); } catch {}
-      this.running = false; engineState.set(this.engine, 'Failed');
+      this.running = false; this.setWord('Failed');
       shellLogSvc('shell emberwarp gate aether result=failed error=' + (e && e.message ? e.message : String(e)));
       throw e;
     }
     shellLogSvc('shell emberwarp gate aether result=proven server=' + (this.aetherServer || 'unknown') +
       (this.aetherRtt ? ' rtt=' + this.aetherRtt : '') + ' scan=' + scan);
-    this.running = true; engineState.set(this.engine, 'Connected');
+    this.running = true; this.setWord('Connected');
   }
   /* Wait for the core's own 'connected' stage (the Dart stage
    * machine, fed by onOutput). Budget: ONE ladder rung's worth —
    * masqueScanDeadlineMs(scan) + the identity/handshake headroom
-   * (the Dart backstop for the full 5-rung native ladder is
-   * masqueAutoConnectTimeout; the Windows shell drives a single
-   * run, so a single rung's budget is the honest bound). A
-   * failed/crashed stage fails at once with the stage named. */
+   * (the Dart native ladder runs 5 rungs; the Windows shell
+   * drives a single run, so a single rung's budget is the
+   * honest bound — the ladder's total-timeout helper was dead
+   * code here and is deleted, A-10). A failed/crashed stage
+   * fails at once with the stage named. */
   async waitAetherStage(scan) {
     const budget = this.aetherStageBudgetMs ||
       (masqueScanDeadlineMs(scan) + MASQUE_RUNG_HEADROOM_MS);
@@ -1300,11 +1365,14 @@ class WarpProfileEngine {
 }
 
 // OpenVPN: the service's management-interface driver owns the process —
-// ovpn.start/state/stop + ovpn.auth for credentials; state arrives as
-// unsolicited ovpn.state events (see wireServiceEvents). No raw proc.*.
+// ovpn.start/state/stop; state arrives as unsolicited ovpn.state
+// events (see wireServiceEvents). No raw proc.*.
 // The selected profile's configPath is what ovpn.start receives (H-6).
 class OpenVpnEngine {
-  constructor() { this.engine = 'openvpn'; this.name = 'openvpn'; this.running = false; this.last = null; }
+  constructor() { this.engine = 'openvpn'; this.name = 'openvpn'; this.running = false; this.last = null;
+    this.stateBudgetMs = 0;   // 0 = 60 s state-tracking budget (test seam)
+    this.statePollMs = 0;     // 0 = 250 ms (test seam)
+  }
   async start(profile) {
     if (!profile) {
       throw new Error('No OpenVPN profile selected — import a .ovpn profile first.');
@@ -1338,14 +1406,60 @@ class OpenVpnEngine {
       exe: exePath(ENGINE_CFG.openvpn.folder, ENGINE_CFG.openvpn.exe),
       configPath,
       workDir: dirPath(ENGINE_CFG.openvpn.folder) });
-    this.running = true; return r;
+    /* BUILD 2048 (scan F-15c): service ACCEPTANCE is not a
+     * session. The old code set running=true the moment
+     * ovpn.start returned, which suppressed toggleConnect's
+     * emergency walk for sessions that never came up and let a
+     * second tap race a phantom. start() now TRACKS the service
+     * session state (ovpn.state — the service always answers the
+     * full ovpnState shape: idle|starting|connecting|connected|
+     * auth|failed|exited + the authoritative connected bool):
+     *   connected      -> running=true, 'Connected', return.
+     *   auth           -> the session is held and awaits
+     *                     credentials: running=true, 'Needs auth'.
+     *   failed/exited  -> honest failure with the service's own
+     *                     message; running stays false.
+     *   starting/connecting keep polling until the budget
+     *   (stateBudgetMs, test seam) expires; on expiry — or when
+     *   the state channel carries no session state at all — the
+     *   start RESOLVES WITHOUT claiming running: the service's
+     *   ovpn.state event stream (onStateEvent) owns the word
+     *   from there, and boot reconcile() adopts the session if
+     *   it comes up. running is only ever set from state. */
+    const budget = this.stateBudgetMs || 60000; // 60 s state-tracking budget (scan F-15c)
+    const deadline = Date.now() + budget;
+    let blind = 0;
+    for (;;) {
+      const st = await this.state().catch(() => null);
+      const word = st && typeof st.state === 'string' ? st.state : '';
+      if (st && (st.connected === true || isConnectedWord(word))) {
+        this.running = true; engineState.set('openvpn', 'Connected');
+        return r;
+      }
+      if (word === 'auth') {
+        this.running = true; engineState.set('openvpn', 'Needs auth');
+        return r;
+      }
+      if (word === 'failed' || word === 'exited') {
+        this.running = false; engineState.set('openvpn', 'Failed');
+        throw new Error('OpenVPN session ' + word + (st.message ? ': ' + st.message : '') + ' — see the engine log for the daemon\'s own words.');
+      }
+      if (!word) { if (++blind >= 3) break; } else blind = 0;
+      if (Date.now() >= deadline) break;
+      await new Promise(res => setTimeout(res, this.statePollMs || 250));
+    }
+    return r;
   }
   async stop() {
-    try { await svc('ovpn.stop', { name: this.name }); } catch {}
+    // BUILD 2048 (scan F-15d): the WgEngine pattern — a refused
+    // stop keeps running=true, paints 'Failed', and rethrows
+    // instead of painting Idle over a live session.
+    engineState.set('openvpn', 'Stopping');
+    try { await svc('ovpn.stop', { name: this.name }); }
+    catch (e) { this.running = true; engineState.set('openvpn', 'Failed'); throw e; }
     this.running = false; engineState.set('openvpn', 'Idle');
   }
   async state() { return svc('ovpn.state', { name: this.name }); }
-  async auth(username, password) { return svc('ovpn.auth', { name: this.name, username, password }); }
   async toggle(profile) { return this.running ? this.stop() : this.start(profile); }
   onStateEvent(d) {
     this.last = d;
@@ -1432,7 +1546,6 @@ class LanternEngine {
       env: {}, workDir: dirPath(ENGINE_CFG.lantern.folder) });
     this.daemonRunning = true;
   }
-  async stopDaemon() { try { await svc('lantern.stop', {}); } catch {} this.daemonRunning = false; }
   async daemonState() { return svc('lantern.state', {}); }
   async status() { await this.startDaemon(); return this.call('GET', '/vpn/status'); }
   async servers() { await this.startDaemon(); return this.call('GET', '/servers'); }
@@ -1576,18 +1689,27 @@ class ByeDpiController {
   }
   async stop() {
     engineState.set(this.engine, 'Stopping');
-    try { await svc('proc.stop', { name: this.proc }); } catch {}
+    // BUILD 2048 (scan F-15d): the WgEngine pattern — a refused
+    // stop keeps running=true (and the strategy), paints
+    // 'Failed', and rethrows instead of painting Idle over a
+    // ciadpi that may still be serving the shared SOCKS port.
+    try { await svc('proc.stop', { name: this.proc }); }
+    catch (e) { this.running = true; engineState.set(this.engine, 'Failed'); throw e; }
     this.running = false; this.strategy = null; engineState.set(this.engine, 'Idle');
   }
-  /* Adversarial fix (2047 review H2): stop() swallows the
-   * service's answer, so a surviving ciadpi would poison the
-   * next strategy in the DPI scan (its SOCKS still answers on
-   * the shared port — a false pass — or proc.start refuses
-   * "already running" — a false fail). stopVerified polls the
-   * service's own proc.state until the process is really gone
-   * and reports whether that was proven. */
+  /* Adversarial fix (2047 review H2): a surviving ciadpi would
+   * poison the next strategy in the DPI scan (its SOCKS still
+   * answers on the shared port — a false pass — or proc.start
+   * refuses "already running" — a false fail). stopVerified
+   * polls the service's own proc.state until the process is
+   * really gone and reports whether that was proven. */
   async stopVerified(timeoutMs = 6000) {
-    await this.stop();
+    // BUILD 2048 (scan F-15d): stop() itself now RETHROWS a
+    // service refusal (honesty for direct callers); this
+    // verifier's contract is a boolean verdict, so a refusal is
+    // folded into the poll below — proc.state will still read
+    // running and the verdict comes back false, as designed.
+    try { await this.stop(); } catch { /* refused — the poll decides */ }
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       try {
@@ -1665,6 +1787,18 @@ class RegionHopController {
         reason: 'RegionHop defaults in this build are INCOMPLETE — the packaged defaults file is missing ' +
           missingFields.join(', ') + ' (a build defect in the defaults conversion). RegionHop cannot build its relays from it.' };
     }
+    // BUILD 2048 (scan F-15f): a present, non-placeholder panelUrl
+    // was never actually PARSED here — status() could report
+    // available:true for a URL no relay can be built from, and
+    // makeProfiles() was the first parse (throwing there instead
+    // of reporting here). Validate it now: unparseable, or no
+    // hostname, is available:false with the reason.
+    let panelHost = '';
+    try { panelHost = new URL(d.panelUrl).hostname; } catch { panelHost = ''; }
+    if (!panelHost) {
+      return { enabled, available: false, locations: [],
+        reason: 'RegionHop panel URL is not a usable URL (' + String(d.panelUrl) + ') — the relays cannot be addressed from it.' };
+    }
     const relays = this.parseRelays(d);
     if (!relays.length) return { enabled, available: false, locations: [],
       reason: 'The RegionHop bridge credentials carry no usable location lines.' };
@@ -1707,6 +1841,67 @@ class RegionHopController {
  * error surfaces as-is. When the core is not running the bridge
  * answers status:0 and callers show 'core not running'. */
 const MOZILLA_DASHBOARD_BASE = 'http://127.0.0.1:10820';
+/* BUILD 2048E: the old host's sign-in polling cadence
+ * (app/lib/ui/signin_dialog.dart: Timer.periodic 1 s) and the
+ * core's own whole-sign-in bound (core/internal/service/
+ * signin_flow.go: signInTimeout = 15 min), mirrored locally so
+ * a poll timeout fails with the core's last words at the same
+ * moment the core itself gives up. */
+const MOZILLA_SIGNIN_POLL_MS = 1000;
+const MOZILLA_SIGNIN_TIMEOUT_MS = 15 * 60 * 1000;
+/* BUILD 2048J (L1): the contract's timeout classes (arman shell;
+ * mozilla-flow-contract §1) — 10 s normal, 60 s slow, 150 s for
+ * ping. api() applies the normal class when a caller names none;
+ * prepare names the slow class; pingLocations the slowest. */
+const MOZILLA_API_TIMEOUT_MS = 10000;
+const MOZILLA_API_SLOW_TIMEOUT_MS = 60000;
+const MOZILLA_PING_TIMEOUT_MS = 150000;
+/* The registered success page of the Firefox for Android OAuth
+ * client (core/internal/fxa/oauth.go browserRedirectURI;
+ * app/lib/ui/browser_signin_page.dart _successPrefix): a
+ * navigation/address under it carries code+state (or error).
+ * BUILD 2048J (H1): the prefix carries the FULL client id — a
+ * different client's success address is not our sign-in answer. */
+const MOZILLA_SIGNIN_SUCCESS_PREFIX = 'https://accounts.firefox.com/oauth/success/a2270f727f45f648';
+/* Parses a pasted Mozilla sign-in success address into the
+ * {code, state, error} hand-back for POST /api/signin/{id}/
+ * browser — the old host's WebView intercept, by hand. Anything
+ * that is not that success address, or carries neither a code
+ * nor an error, is null (refused). */
+function parseMozillaSignInRedirect(text) {
+  const s = String(text || '').trim();
+  if (!s.startsWith(MOZILLA_SIGNIN_SUCCESS_PREFIX)) return null;
+  let q;
+  try { q = new URL(s).searchParams; } catch { return null; }
+  const code = q.get('code') || '';
+  const state = q.get('state') || '';
+  const error = q.get('error') || '';
+  if (!code && !error) return null;
+  return { code, state, error };
+}
+/* One location's measured ping, normalised across the two API
+ * shapes: GET /api/locations names the failure ping_error, the
+ * ping answer names it error (app/lib/core/models_more.dart
+ * Location). {ms:0, error:''} = not measured yet. */
+function mozillaLocationPing(loc) {
+  if (!loc) return { ms: 0, error: '' };
+  return { ms: Number(loc.ping_ms) || 0, error: String(loc.ping_error || loc.error || '') };
+}
+/* The old host's display sort after a ping run (models_more.dart
+ * sortedLocationsByPing): measured fastest-first, then
+ * unmeasured, failed last; stable; display only. */
+function sortMozillaLocationsByPing(locations) {
+  const rank = l => { const p = mozillaLocationPing(l); return p.ms > 0 ? 0 : (p.error ? 2 : 1); };
+  return (locations || []).map((l, i) => [l, i]).sort((a, b) => {
+    const ra = rank(a[0]), rb = rank(b[0]);
+    if (ra !== rb) return ra - rb;
+    if (ra === 0) {
+      const byPing = mozillaLocationPing(a[0]).ms - mozillaLocationPing(b[0]).ms;
+      if (byPing !== 0) return byPing;
+    }
+    return a[1] - b[1];
+  }).map(d => d[0]);
+}
 class MozillaController extends ProcEngine {
   constructor() { super('mozilla', ENGINE_CFG.mozilla);
     /* BUILD 2048 fix-round F: the dashboard base follows the
@@ -1722,6 +1917,14 @@ class MozillaController extends ProcEngine {
      * data dir are OURS and known, so start() may adopt it
      * instead of re-preparing under it. */
     this._corePreparedSession = false;
+    /* BUILD 2048J (H3): sign-in single-flight + per-flow session
+     * state. _signInFlow is the ONE in-flight mozillaSignInFlow
+     * promise (a second tap joins it); _signInCtx is that flow's
+     * own {id, cancelled, deleteSent} — the session id lives
+     * here, never in a shared global a paste box can cross-answer
+     * after the flow has settled. */
+    this._signInFlow = null;
+    this._signInCtx = null;
   }
   /* Record the prepared listen ('127.0.0.1:<port>') as the
    * dashboard base; a listen in any other shape leaves the
@@ -1755,15 +1958,27 @@ class MozillaController extends ProcEngine {
      * never succeed, and falling through to prepare would make
      * its bind test see the recorded port taken BY OUR OWN CORE
      * and move the config to yet another port, desyncing every
-     * dashboard call from the live core. So before concluding
-     * "not ours", probe the listen RECORDED in config.json via
-     * main's READ-ONLY ember:mozillaRecordedListen bridge (no
-     * bind test, no move, no write; main aims its own dashboard
-     * calls — guardianStatus, with the core's local token — at
-     * the recorded listen once read). A dashboard answering
-     * there adopts the core with dashboardBase := the recorded
-     * listen; a silent recorded listen restores the session
-     * base and is NOT adoptable. */
+     * dashboard call from the live core.
+     * BUILD 2048 G5 (N2): adoption itself now lives in MAIN —
+     * the renderer's dashboardBase routes nothing; main's
+     * currentMozillaListen decides where net:httpLocal goes.
+     * The adopt verb (ember:mozillaAdoptRecordedListen) reads
+     * the recorded listen, probes it WITH the core's local
+     * token in main, and re-aims main's base ONLY on success;
+     * on failure main's base is unchanged. This side follows
+     * the base main settled on, then confirms with its own
+     * guardianStatus before calling the core ours. */
+    if (window.ember && typeof window.ember.mozillaAdoptRecordedListen === 'function') {
+      let res = null;
+      try { res = await window.ember.mozillaAdoptRecordedListen(); } catch { res = null; }
+      if (!res || !res.ok || typeof res.base !== 'string') return false;
+      if (res.base === this.dashboardBase) return false; // already probed above
+      this.dashboardBase = res.base;
+      try { await this.guardianStatus(); return true; }
+      catch { return false; }
+    }
+    /* Legacy fallback (no adopt verb in the bridge): the
+     * pre-G5 read-and-probe path over ember:mozillaRecordedListen. */
     let recorded = null;
     try {
       if (window.ember && typeof window.ember.mozillaRecordedListen === 'function') {
@@ -1791,6 +2006,10 @@ class MozillaController extends ProcEngine {
     return { ...(opts || {}), stdin: true, workDir: dirPath(this.cfg.folder) };
   }
   async stop() {
+    /* BUILD 2048J (M4): stopping the engine cancels an in-flight
+     * sign-in first (core session DELETE, poll stops) — a sign-in
+     * must never outlive the core it is polling. */
+    await this.cancelSignInFlow().catch(() => {});
     try { await svc('proc.close-stdin', { name: this.cfg.proc }); } catch { /* not running / no stdin — proc.stop below is the path */ }
     return super.stop();
   }
@@ -1851,14 +2070,26 @@ class MozillaController extends ProcEngine {
     this.cfg = { ...ENGINE_CFG.mozilla, args: ['-app', '-data-dir', prep.dataDir] };
     return super.start([], null, this.mozillaSpawnOpts(opts));
   }
-  async api(method, path, body) {
+  async api(method, path, body, timeoutMs, label) {
     if (!window.ember || typeof window.ember.httpLocal !== 'function') {
       throw new Error('httpLocal bridge unavailable — cannot reach the Mozilla core dashboard.');
     }
-    const r = await window.ember.httpLocal(method, path, body);
-    if (!r || r.status === 0) throw new Error('Mozilla core not running (dashboard unreachable).');
+    /* L1: an unnamed timeout is the contract's normal class,
+     * applied HERE per call — not a bridge-side global clamp. */
+    const r = await window.ember.httpLocal(method, path, body,
+      timeoutMs != null ? timeoutMs : MOZILLA_API_TIMEOUT_MS);
+    if (!r || r.status === 0) throw new Error('Mozilla core dashboard unreachable (the core may not be running).');
     if (r.status === 401) {
-      throw new Error('Core dashboard login is set — Prepare unavailable from Ember until you sign in on the core panel.');
+      /* L3: the wording is per-call and the core's own words
+       * lead — never a fixed "Prepare unavailable" for a
+       * sign-in / ping / location failure. */
+      const words = (r.json && (r.json.error || r.json.message)) || r.text || '';
+      const e = new Error(words
+        ? 'Mozilla core dashboard: ' + words
+        : 'Mozilla core dashboard: dashboard login is set (401) — ' +
+          (label || 'this core call') + ' is unavailable until you sign in on the core panel.');
+      e.status = 401;
+      throw e;
     }
     if (r.status >= 400) {
       const msg = (r.json && (r.json.error || r.json.message)) || r.text || ('HTTP ' + r.status);
@@ -1875,16 +2106,86 @@ class MozillaController extends ProcEngine {
    * with it — the core's intended bootstrap flow. Without a donor
    * the 400 surfaces verbatim. */
   async prepare(donorSocks) {
-    try { return await this.api('POST', '/api/bootstrap/prepare', {}); }
+    try { return await this.api('POST', '/api/bootstrap/prepare', {}, MOZILLA_API_SLOW_TIMEOUT_MS, 'Prepare'); }
     catch (e) {
       if (e.status === 400 && donorSocks) {
-        return await this.api('POST', '/api/bootstrap/prepare', { socks: donorSocks });
+        return await this.api('POST', '/api/bootstrap/prepare', { socks: donorSocks }, MOZILLA_API_SLOW_TIMEOUT_MS, 'Prepare');
       }
       throw e;
     }
   }
   async restartProxy() { return this.api('POST', '/api/proxy/restart', {}); }
-  async setLocation(country) { return this.api('POST', '/api/location', { country }); }
+  /* Pick a location (POST /api/location {country}). BUILD 2048J
+   * (M5): the core restarts its proxy on a pick — when the engine
+   * word is Connected that word was earned by the OLD location's
+   * proofs, so it drops to Connecting and Connected must be
+   * RE-EARNED by a fresh proof (proc alive + the dashboard
+   * answering, Mozilla's proofs per ENGINE_CFG); a failed
+   * re-proof paints Failed and surfaces, never a stale Connected
+   * over an unproven proxy. When not Connected the pick is the
+   * plain API call, exactly as before. */
+  async setLocation(country) {
+    const wasConnected = isConnectedWord(engineState.get(this.engine));
+    const r = await this.api('POST', '/api/location', { country });
+    if (!wasConnected) return r;
+    engineState.set(this.engine, 'Connecting');
+    try {
+      const st = await svc('proc.state', { name: ENGINE_CFG.mozilla.proc }).catch(() => null);
+      if (!st || !st.running) throw new Error('The Mozilla core stopped during the location change.');
+      const status = await this.guardianStatus();
+      /* BUILD 2048 G5 (M5+): the re-proof ALSO fails when the
+       * status the core returns carries a failure word — both
+       * fields are in the core's real StatusView
+       * (core/internal/service/dashboard_api.go: top-level
+       * connect_failure, proxy.wake_error; both omitempty, so
+       * non-empty means the last connect/wake attempt failed).
+       * A dashboard that merely ANSWERS while reporting its
+       * proxy dead has not re-earned Connected. */
+      const cf = (status && status.connect_failure) || '';
+      const we = (status && status.proxy && status.proxy.wake_error) || '';
+      if (cf || we) throw new Error('The Mozilla core reports the new location is not carrying traffic: ' + (cf || we));
+    } catch (e) {
+      engineState.set(this.engine, 'Failed');
+      throw e;
+    }
+    engineState.set(this.engine, 'Connected');
+    return r;
+  }
+  /* Accounts on the core (mozilla-flow-contract §5): GET
+   * /api/accounts -> {accounts:[AccountView]}; signed-in <=>
+   * at least one account exists. */
+  async accounts() {
+    const r = await this.api('GET', '/api/accounts');
+    return (r && Array.isArray(r.accounts)) ? r.accounts : [];
+  }
+  /* Sign out (BUILD 2048G): the contract's account-delete IS
+   * the sign-out surface — DELETE /api/accounts/{id} removes
+   * the account (and its device registration) from the core.
+   * Every signed-in account is removed; the count removed is
+   * returned so the page can say what happened. With no
+   * account on the core there is nothing to sign out of and
+   * the call fails honestly instead of painting success. */
+  async signOut() {
+    const accts = await this.accounts();
+    if (!accts.length) throw new Error('No Mozilla account is signed in on the core — nothing to sign out of.');
+    let removed = 0;
+    for (const a of accts) {
+      if (!a || !a.id) continue;
+      await this.api('DELETE', '/api/accounts/' + encodeURIComponent(a.id));
+      removed++;
+    }
+    if (!removed) throw new Error('The core reported accounts without ids — sign-out could not target any of them.');
+    /* BUILD 2048 G5 (L5): sign-out also clears the sign-in
+     * view's session partition in main — the FxA cookies that
+     * signed this account in must not outlive it. Best-effort:
+     * the accounts are already removed core-side. */
+    try {
+      if (window.ember && typeof window.ember.mozillaClearSignInStorage === 'function') {
+        await window.ember.mozillaClearSignInStorage();
+      }
+    } catch { /* best-effort */ }
+    return removed;
+  }
   /* Sign-in link (dashboard.go handleLoginLink; core_api.dart
    * loginLink): POST /api/session/link is local-token only —
    * main's net:httpLocal attaches X-Local-Token from the data
@@ -1916,6 +2217,383 @@ class MozillaController extends ProcEngine {
     }
     throw lastErr || new Error('The core did not answer.');
   }
+  /* ---------- BUILD 2048E: the in-app Mozilla flow (owner spec
+   * 2026-11-30) — the old Flutter host's contract, NOT the core's
+   * dashboard web panel. Sign-in: POST /api/signin {browser:true}
+   * starts a browser sign-in (core/internal/service/dashboard_
+   * api.go handleSignInStart -> signin_flow.go startBrowser); the
+   * session waits at step need_browser with the FxA authorize URL
+   * in auth_url (fxa.BrowserAuthURL — Mozilla's OWN site). The
+   * user signs in there in the system browser; the APP verifies
+   * by polling GET /api/signin/{id} at the old host's cadence
+   * (signin_dialog.dart: Timer.periodic 1 s) until the core
+   * reports a finished step; the core bounds the whole sign-in
+   * at 15 min (signin_flow.go signInTimeout), which the poll
+   * mirrors. A system browser cannot hand the OAuth code back
+   * by itself — the old host's WebView intercepted the success
+   * redirect (browser_signin_page.dart) and answered through
+   * POST /api/signin/{id}/browser {code, state, error}; here the
+   * same route is fed by parseMozillaSignInRedirect over the
+   * success address the user pastes back into the app. Servers:
+   * GET /api/locations; ping: POST /api/locations/ping {codes}
+   * (the old host's core-API mechanism — core_api.dart
+   * pingLocations, its slowest 150 s window); pick: POST
+   * /api/location {country} (setLocation). ---------- */
+  async signInStartBrowser() { return this.api('POST', '/api/signin', { browser: true }, undefined, 'Sign-in'); }
+  async signInState(id) { return this.api('GET', '/api/signin/' + encodeURIComponent(id), undefined, undefined, 'Sign-in'); }
+  async signInAnswerBrowser(id, result) {
+    const body = { code: (result && result.code) || '', state: (result && result.state) || '' };
+    if (result && result.error) body.error = result.error;
+    return this.api('POST', '/api/signin/' + encodeURIComponent(id) + '/browser', body, undefined, 'Sign-in');
+  }
+  /* Answers a need_* step (email code / TOTP / unblock code /
+   * CAPTCHA) with the value the user typed in-app:
+   * POST /api/signin/{id} {value} (handleSignInAnswer; 409 when
+   * the session is not waiting for an answer). */
+  async signInAnswer(id, value) {
+    return this.api('POST', '/api/signin/' + encodeURIComponent(id), { value }, undefined, 'Sign-in');
+  }
+  /* Cancels a sign-in session core-side (mozilla-flow-contract
+   * §4: DELETE /api/signin/{id} -> {"cancelled": true}). BUILD
+   * 2048J (M1): the contract's cancel, wired — main's
+   * net:httpLocal allows DELETE for the sign-in session and
+   * account routes only; this call uses the session route. */
+  async signInCancel(id) {
+    return this.api('DELETE', '/api/signin/' + encodeURIComponent(id), undefined, undefined, 'Sign-in');
+  }
+  /* The in-flight flow's core session id (H3) — per-flow state
+   * for the page's paste hand-back; '' when no flow is running,
+   * so a settled session can never be cross-answered. */
+  activeSignInId() { return (this._signInCtx && this._signInCtx.id) || ''; }
+  /* Best-effort core-side cancel of a flow context: exactly one
+   * DELETE per flow (deleteSent), failures swallowed — the local
+   * settle never depends on the core answering. */
+  async _deleteSignInSession(ctx) {
+    if (!ctx || !ctx.id || ctx.deleteSent) return;
+    ctx.deleteSent = true;
+    try { await this.signInCancel(ctx.id); } catch { /* best-effort */ }
+  }
+  /* BUILD 2048 G5 (N1): closes the sign-in VIEW in main —
+   * the view's lifecycle belongs to the flow. Best-effort and
+   * synchronous-safe: the bridge verb settles the view's
+   * pending invoke as a user-close and closes the window.
+   * Called on EVERY flow settle path (the _runSignInFlow
+   * finally) and by cancelSignInFlow, so no outcome — success,
+   * deadline, cancel, terminal failure — leaves a live
+   * sign-in window behind. */
+  /* BUILD 2048 (A-6): the close carries the FLOW's view id —
+   * main no-ops a close whose id is not the current window's,
+   * so a superseded flow's late settle can never close the
+   * newer flow's window. With no id known (legacy bridge /
+   * injected view stub) the close is sent without one and main
+   * applies its legacy behaviour. */
+  _closeSignInView(viewId) {
+    try {
+      if (window.ember && typeof window.ember.mozillaSignInViewClose === 'function') {
+        const r = window.ember.mozillaSignInViewClose(viewId);
+        if (r && typeof r.catch === 'function') r.catch(() => {});
+      }
+    } catch { /* best-effort */ }
+  }
+  /* Cancels the in-flight sign-in, if any (M1/M4): flags the
+   * flow (its poll loop / prompt race settles it as cancelled
+   * within a tick), closes the sign-in view (G5, N1) and
+   * DELETEs the core session. Called by stop() and by the
+   * page when it navigates away. */
+  async cancelSignInFlow() {
+    const ctx = this._signInCtx;
+    this._closeSignInView(ctx ? ctx.viewId : undefined);
+    if (!ctx) return;
+    ctx.cancelled = true;
+    await this._deleteSignInSession(ctx);
+  }
+  /* Races an answer prompt against the flow deadline and the
+   * cancel flag (M2): an unanswered prompt at the deadline ends
+   * the flow instead of overrunning it. */
+  async _raceSignInPrompt(answerPrompt, state, remainingMs, ctx) {
+    return await new Promise(resolve => {
+      let done = false;
+      const finish = v => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer); clearInterval(watch);
+        resolve(v);
+      };
+      const timer = setTimeout(() => finish({ kind: 'timeout' }), Math.max(0, remainingMs));
+      const watch = setInterval(() => { if (ctx.cancelled) finish({ kind: 'cancelled' }); }, 25);
+      Promise.resolve().then(() => answerPrompt(state)).then(
+        v => finish({ kind: 'value', value: v }),
+        () => finish({ kind: 'value', value: null }));
+    });
+  }
+  /* BUILD 2048 G5 (N5): the standalone pollSignIn() helper is
+   * DELETED — it had zero callers and a divergent contract
+   * (its own deadline/return shape, no view phase, no cancel,
+   * no session DELETE). _runSignInFlow's poll loop below is
+   * the one sign-in poll; do not re-add a second one. */
+  /* The whole sign-in (mozilla-flow-contract-2026-11-30.md §2):
+   * start the core if needed, ask it for the sign-in link, open
+   * Mozilla's page in the APP-CONTROLLED sign-in view (G6: a
+   * pure system browser can never hand the OAuth code back —
+   * main's ember:mozillaSignInView intercepts the success
+   * navigation), hand the intercepted {code, state, error} to
+   * the core via signInAnswerBrowser, then verify in-app by
+   * polling GET /api/signin/{id} at 1 s until a terminal step.
+   * Intermediate need_* steps are answered in-app through
+   * opts.answerPrompt(state) -> signInAnswer {value};
+   * need_email_link is wait-only (keep polling). When no view
+   * bridge exists, the fallback opens the page externally and
+   * the paste hand-back (signInAnswerBrowser) remains available
+   * to the page. Resolves with the core's finished view (step
+   * done, account_id set); any other outcome throws the core's
+   * own error/message verbatim. */
+  /* Single-flight entry (H3): a second call while a flow is in
+   * flight JOINS that flow — it never starts a second
+   * POST /api/signin, never paints a false failure from a
+   * shared session id, and never orphans a core session. */
+  async mozillaSignInFlow(opts) {
+    if (this._signInFlow) return this._signInFlow;
+    const p = this._runSignInFlow(opts || {});
+    this._signInFlow = p;
+    try { return await p; }
+    finally { if (this._signInFlow === p) this._signInFlow = null; }
+  }
+  async _runSignInFlow(o) {
+    const intervalMs = o.intervalMs != null ? o.intervalMs : MOZILLA_SIGNIN_POLL_MS;
+    const timeoutMs = o.timeoutMs != null ? o.timeoutMs : MOZILLA_SIGNIN_TIMEOUT_MS;
+    /* B1: ONE shell-side deadline — the core's own 15-min bound
+     * — starts NOW and covers BOTH the view phase and the poll
+     * phase. The pre-fix flow awaited the view before its poll
+     * loop (and its deadline) even existed, so a view that never
+     * answered hung forever. */
+    const deadline = Date.now() + timeoutMs;
+    await this.ensureCoreRunning();
+    /* M3 (G5): the flow pins the dashboard base it started
+     * with; a listen change under a live flow fails it honestly
+     * (below) instead of silently polling a dead port. The pin
+     * is MAIN's actual current base — the renderer's
+     * dashboardBase routes nothing (net:httpLocal goes where
+     * main's currentMozillaListen points), so the pin is read
+     * through the ember:mozillaCurrentBase getter and re-read
+     * at every pin check. Without the getter (legacy bridge)
+     * the renderer variable is the fallback.
+     * BUILD 2048 (A-7): a getter FAILURE is not a fallback —
+     * the pre-fix catch silently returned dashboardBase (a
+     * value that routes nothing), so the pin compared against
+     * a dead value and the honest-failure protection was
+     * silently disabled for that iteration. Now a failed or
+     * empty getter read fails the pin check itself with a
+     * listen-unverifiable error; the flow's error paths DELETE
+     * the core session exactly like a proven listen change. */
+    const mainBaseGetter = (window.ember && typeof window.ember.mozillaCurrentBase === 'function')
+      ? () => window.ember.mozillaCurrentBase() : null;
+    const mainBaseNow = async () => {
+      if (mainBaseGetter) {
+        let b = null;
+        try { b = await mainBaseGetter(); } catch { b = null; }
+        if (typeof b === 'string' && b) return b;
+        throw new Error('The Mozilla core dashboard listen could not be verified — main did not report its current base, so the sign-in was cancelled rather than polling an unverified port.');
+      }
+      return this.dashboardBase;
+    };
+    const pinnedBase = await mainBaseNow();
+    const start = await this.signInStartBrowser();
+    if (!start || !start.id) throw new Error('The core did not start a sign-in.');
+    const ctx = { id: start.id, cancelled: false, deleteSent: false, viewId: null };
+    this._signInCtx = ctx;
+    const emit = s => { if (typeof o.onState === 'function') { try { o.onState(s); } catch { /* painter only */ } } };
+    try {
+      emit(start);
+      let current = start;
+      let last = current;
+      const timeoutError = () => new Error('Mozilla sign-in was not verified in time — the core last said: ' +
+        ((last && (last.error || last.message)) || (last && last.step) || 'no answer from the core'));
+      /* B1: the view phase runs CONCURRENTLY with the poll — the
+       * core session exists from POST /api/signin and the old
+       * Flutter host polled from the start. The view's outcome
+       * is consumed by the poll loop when it settles; the poll
+       * reaching a terminal step first (e.g. the paste
+       * hand-back answered the session) also ends the flow. */
+      let viewSettled = false, viewResult = null, viewError = null, viewHandled = false;
+      if (current.step === 'need_browser') {
+        const url = current.auth_url;
+        /* G5 (N4): a hand-off failure deletes the session —
+         * a session the flow abandons must not linger core-side. */
+        if (!url) { await this._deleteSignInSession(ctx); throw new Error(current.message || 'The core returned no sign-in link.'); }
+        const openSignInView = o.openSignInView ||
+          (window.ember && typeof window.ember.mozillaSignInView === 'function'
+            ? u => window.ember.mozillaSignInView(u) : null);
+        if (openSignInView) {
+          Promise.resolve().then(() => openSignInView(url)).then(
+            r => { viewSettled = true; viewResult = r; },
+            e => { viewSettled = true; viewError = e; });
+          /* BUILD 2048 (A-6): learn THIS flow's view id from
+           * main while the view is open, so the flow's settle
+           * close (finally, below) names its own window and can
+           * never close a successor's. The settle result also
+           * carries the id (adopted in the poll loop) as a
+           * second source. A missing getter (legacy bridge /
+           * injected stub) leaves the id unknown and the close
+           * falls back to main's legacy no-id behaviour. */
+          if (window.ember && typeof window.ember.mozillaSignInViewId === 'function') {
+            try {
+              const vid = await window.ember.mozillaSignInViewId();
+              if (typeof vid === 'number') ctx.viewId = vid;
+            } catch { /* id unknown — legacy close */ }
+          }
+        } else {
+          const openExternal = o.openExternal ||
+            (window.ember && typeof window.ember.openExternal === 'function'
+              ? u => window.ember.openExternal(u) : null);
+          /* G5-1 (confirmation re-review): the external-fallback open
+           * failures DELETE the session before throwing, like every
+           * other exit path — N4's leak class, fallback branch. */
+          if (!openExternal) { await this._deleteSignInSession(ctx); throw new Error('No sign-in view or browser bridge available — cannot open Mozilla\'s sign-in page.'); }
+          const opened = await openExternal(url);
+          if (opened === false) { await this._deleteSignInSession(ctx); throw new Error('Mozilla\'s sign-in page could not be opened in your browser.'); }
+          viewHandled = true; // external browser: the paste hand-back + poll own the wait
+        }
+      } else {
+        viewHandled = true;
+      }
+      const ANSWER_STEPS = ['need_email_code', 'need_totp', 'need_unblock_code', 'need_captcha'];
+      let promptedKey = null;
+      /* G5 (M2 variant): the step instance an answer was
+       * submitted for, and the one that already spent its
+       * single wrong-code re-prompt. */
+      let answeredKey = null;
+      let repromptUsedKey = null;
+      if (!(current.step === 'done' || current.step === 'failed' || current.step === 'cancelled')) {
+        for (;;) {
+          if (ctx.cancelled) {
+            await this._deleteSignInSession(ctx);
+            throw new Error('Mozilla sign-in cancelled.');
+          }
+          /* BUILD 2048 (A-7): an unverifiable pin fails the
+           * flow with the getter's error AND deletes the core
+           * session, exactly like a proven listen change. */
+          let baseNow;
+          try { baseNow = await mainBaseNow(); }
+          catch (e) { await this._deleteSignInSession(ctx); throw e; }
+          if (baseNow !== pinnedBase) {
+            await this._deleteSignInSession(ctx);
+            throw new Error('The Mozilla core dashboard listen changed during sign-in (was ' + pinnedBase +
+              ', now ' + baseNow + ') — the sign-in was cancelled rather than polling a dead port.');
+          }
+          if (!viewHandled && viewSettled) {
+            viewHandled = true;
+            if (viewResult && typeof viewResult.viewId === 'number') ctx.viewId = viewResult.viewId;
+            if (viewError) { await this._deleteSignInSession(ctx); throw viewError; }
+            if (viewResult && viewResult.superseded) {
+              /* G5 (N1): a NEWER sign-in invoke replaced this
+               * flow's window. Neither a success nor a
+               * user-close: hand the core session back (DELETE)
+               * and say exactly what happened — never the false
+               * "window was closed" cancel, never a success. */
+              await this._deleteSignInSession(ctx);
+              throw new Error('This sign-in was replaced by a newer sign-in window — the newer one owns the sign-in now.');
+            }
+            if (!viewResult) {
+              /* The user closed the view with no success: the
+               * contract's cancel path (M1) — DELETE the core
+               * session and settle honestly. */
+              await this._deleteSignInSession(ctx);
+              throw new Error('The sign-in window was closed before Mozilla verified the sign-in.');
+            }
+            /* G5 (N4): a failed hand-off deletes the session
+             * once before the flow fails. */
+            try { await this.signInAnswerBrowser(ctx.id, viewResult); }
+            catch (e) { await this._deleteSignInSession(ctx); throw e; }
+          }
+          if (Date.now() >= deadline) { await this._deleteSignInSession(ctx); throw timeoutError(); }
+          try {
+            last = await this.signInState(ctx.id);
+            emit(last);
+            if (last && (last.step === 'done' || last.step === 'failed' || last.step === 'cancelled')) { current = last; break; }
+          } catch (e) {
+            if (Date.now() >= deadline) { await this._deleteSignInSession(ctx); throw e; }
+          }
+          if (last && ANSWER_STEPS.includes(last.step)) {
+            /* M2: prompt ONCE per step instance (step + the
+             * core's updated stamp); a dismissal cancels the
+             * flow honestly instead of re-asking every tick,
+             * and the deadline races the open prompt.
+             * G5 (M2 variant): a WRONG answer leaves the core
+             * re-waiting on the SAME step — sometimes with the
+             * stamp bumped (a fresh instance: the key changes
+             * and the normal path re-prompts), sometimes with
+             * the stamp UNCHANGED (the key never changes, and
+             * prompt-once would strand the user with no way to
+             * retry). So after an answer was submitted for a
+             * step instance, exactly ONE re-prompt for that
+             * persisting instance is allowed (repromptUsedKey);
+             * a second wrong answer ends the prompts and the
+             * deadline owns the flow from there. */
+            const key = last.step + '|' + (last.updated || '');
+            const askStep = async () => {
+              const outcome = await this._raceSignInPrompt(o.answerPrompt, last, deadline - Date.now(), ctx);
+              if (outcome.kind === 'timeout') { await this._deleteSignInSession(ctx); throw timeoutError(); }
+              if (outcome.kind === 'cancelled') {
+                await this._deleteSignInSession(ctx);
+                throw new Error('Mozilla sign-in cancelled.');
+              }
+              const value = outcome.value;
+              if (value == null || String(value).trim() === '') {
+                await this._deleteSignInSession(ctx);
+                throw new Error('Mozilla sign-in cancelled — the code prompt was dismissed.');
+              }
+              /* G5 (N4): a failed answer hand-off deletes the
+               * session once before the flow fails. */
+              try { await this.signInAnswer(ctx.id, value); }
+              catch (e) { await this._deleteSignInSession(ctx); throw e; }
+              answeredKey = key;
+            };
+            if (typeof o.answerPrompt === 'function' && key !== promptedKey) {
+              promptedKey = key;
+              repromptUsedKey = null;
+              await askStep();
+            } else if (typeof o.answerPrompt === 'function' && answeredKey === key && repromptUsedKey !== key) {
+              repromptUsedKey = key;
+              await askStep();
+            }
+          } else if (last) {
+            promptedKey = null;
+            answeredKey = null;
+            repromptUsedKey = null;
+          }
+          if (Date.now() >= deadline) { await this._deleteSignInSession(ctx); throw timeoutError(); }
+          await sleep(Math.max(0, Math.min(intervalMs, deadline - Date.now())));
+        }
+      }
+      if (current.step !== 'done') {
+        throw new Error(current.error || current.message ||
+          (current.step === 'cancelled' ? 'Sign-in cancelled' : 'Mozilla sign-in did not complete (' + current.step + ').'));
+      }
+      return current;
+    } finally {
+      /* G5 (N1): EVERY settle path out of this flow — poll
+       * success (incl. a need_email_link completed elsewhere),
+       * deadline, cancel, terminal failure — closes the
+       * sign-in view; the view never outlives its flow.
+       * BUILD 2048 (A-6): the close names THIS flow's view id —
+       * if a newer flow's window has replaced it, main no-ops
+       * the close instead of killing the successor's window. */
+      this._closeSignInView(ctx.viewId);
+      if (this._signInCtx === ctx) this._signInCtx = null;
+    }
+  }
+  /* The server/country list, in-app (core_api.dart locations):
+   * {locations:[{code,name,city,server,recommended,ping_ms?,
+   * ping_error?}], pinged_at}. */
+  async locations() { return this.api('GET', '/api/locations'); }
+  /* In-app ping via the core API (core_api.dart pingLocations —
+   * the core measures the real delay through each location; the
+   * answer can take up to two minutes, so the bridge is given
+   * the old host's 150 s-class window, not its 30 s default). A
+   * core refusal (e.g. 409) surfaces its own words via api(). */
+  async pingLocations(codes) {
+    return this.api('POST', '/api/locations/ping', { codes: codes || [] }, MOZILLA_PING_TIMEOUT_MS, 'Ping');
+  }
   /* Start ONLY the core process (for the dashboard / sign-in),
    * without the connect flow's TUN + SOCKS proofs: sign-in must
    * stay reachable while the tunnel path is broken. Idempotent —
@@ -1924,7 +2602,20 @@ class MozillaController extends ProcEngine {
    * 'Connected'. */
   async ensureCoreRunning() {
     const st = await svc('proc.state', { name: ENGINE_CFG.mozilla.proc }).catch(() => null);
-    if (st && st.running) return;
+    if (st && st.running) {
+      /* BUILD 2048J (H2): a running core is ADOPTED through the
+       * same path start() uses (session base, then the recorded
+       * listen) before any dashboard call — the pre-fix early
+       * return left the base aimed at the session default, so
+       * after an app restart with the core on a moved port the
+       * sign-in called a dead 10820 and reported the FALSE
+       * "core not running". A running core whose dashboard
+       * answers nowhere is reported as exactly that — never as
+       * "not running", and prepare is never run under it (its
+       * bind test would move the live core's port, M3). */
+      if (await this._adoptableRunningCore()) return;
+      throw new Error('The Mozilla core is running, but its dashboard did not answer on the session or recorded listen — stop the Mozilla engine and try again.');
+    }
     if (!window.ember || typeof window.ember.prepareMozillaData !== 'function') {
       throw new Error('prepareMozillaData bridge unavailable — cannot prepare the Mozilla core data dir.');
     }
@@ -2039,6 +2730,8 @@ const trafficPoller = {
 };
 engineState.on(() => trafficPoller.sync());
 
+/* The one shared EmberWarp/MASQUE engine instance (scan F-9). */
+const warpShared = new WarpEngine('emberwarp');
 const controllers = {
   v2ray: new ProcEngine('v2ray', ENGINE_CFG.v2ray),
   mozilla: new MozillaController(),
@@ -2052,8 +2745,13 @@ const controllers = {
   // and shared one tunnel identity across every profile. Only
   // WARP's engine (WarpProfileEngine) keeps a fixed name.
   wireguard: new WgEngine('wireguard'),
-  emberwarp: new WarpEngine('emberwarp'),
-  masque: new WarpEngine('masque'),
+  // BUILD 2048 (scan F-9): ONE WarpEngine instance under BOTH
+  // keys — emberwarp and masque are two faces of the same core
+  // (the stored pick chooses aether/usque at connect time), and
+  // two instances diverged: the idle face stuck at 'Connecting'
+  // and could attempt a second proc.start against the live core.
+  emberwarp: warpShared,
+  masque: warpShared,
   warp: new WarpProfileEngine(),
   lantern: new LanternEngine(),
   urnetwork: new ProcEngine('urnetwork', ENGINE_CFG.v2ray), // managed profiles run via Xray
@@ -2119,11 +2817,41 @@ async function proveProcLive(c, opts) {
 }
 async function reconcile(opts) {
   const o = opts || {};
+  /* BUILD 2048 (scan F-15a): several engines can be ProcEngines
+   * over ONE service proc — v2ray and urnetwork are both
+   * ProcEngine over ENGINE_CFG.v2ray (proc 'xray', SOCKS 10808),
+   * so proveProcLive's proofs (proc + TUN + SOCKS) cannot tell
+   * the faces apart: one live Xray session stamped BOTH pages
+   * Connected, and the engineState listener then rewrote the
+   * persisted selectedEngine to whichever face painted last.
+   * Adoption now keys to the engine the session BELONGS to:
+   * opts.sessionEngine (app.js passes the persisted/selected
+   * engine — the one whose connect started the session) when it
+   * is one of the proc's faces, else the proc's first face. The
+   * unselected face is skipped entirely and stays 'Idle'. */
+  const procFaces = {};
+  for (const c of Object.values(controllers)) {
+    if (c instanceof ProcEngine && c.cfg && c.cfg.proc) {
+      const arr = procFaces[c.cfg.proc] = procFaces[c.cfg.proc] || [];
+      if (!arr.includes(c.engine)) arr.push(c.engine);
+    }
+  }
+  const procOwner = {};
+  for (const [proc, faces] of Object.entries(procFaces)) {
+    if (faces.length > 1) procOwner[proc] = faces.includes(o.sessionEngine) ? o.sessionEngine : faces[0];
+  }
+  const seen = new Set();
   for (const c of Object.values(controllers)) {
     if (!(c instanceof ProcEngine) || c.running) continue;
+    if (seen.has(c)) continue; // scan F-9: the shared WarpEngine sits under two keys — prove it once
+    seen.add(c);
     try {
       if (typeof c.pickCfg === 'function') c.cfg = c.pickCfg(); // WarpEngine: connect-time pick
-      if (await proveProcLive(c, o)) { c.running = true; engineState.set(c.engine, 'Connected'); }
+      if (c.cfg && procOwner[c.cfg.proc] && procOwner[c.cfg.proc] !== c.engine) continue; // F-15a: not this session's face
+      if (await proveProcLive(c, o)) {
+        c.running = true; engineState.set(c.engine, 'Connected');
+        if (Array.isArray(c.faceEngines)) for (const f of c.faceEngines) if (f !== c.engine) engineState.set(f, 'Connected');
+      }
     } catch { /* proof failed — leave 'Idle', do not touch the child */ }
   }
   // Lantern: adopt an already-running daemon instead of throwing
@@ -2140,6 +2868,27 @@ async function reconcile(opts) {
       } catch { /* daemon up, VPN word unknown — engine stays 'Idle' */ }
     }
   } catch { /* no daemon state — nothing to adopt */ }
+  // OpenVPN (BUILD 2048, scan F-15c): adopt a service-held
+  // session on app restart. The service owns the daemon across
+  // shell restarts; without adoption the engine read 'Idle'
+  // while a session was live, and a connect tap issued a second
+  // ovpn.start against it (the service refuses those as "already
+  // active"). Adoption mirrors the session's own state; only a
+  // proven connected state earns 'Connected'.
+  try {
+    const ovpn = controllers.openvpn;
+    if (ovpn && !ovpn.running) {
+      const st = await ovpn.state();
+      const word = st && typeof st.state === 'string' ? st.state : '';
+      if (st && (st.connected === true || isConnectedWord(word))) {
+        ovpn.running = true; engineState.set('openvpn', 'Connected');
+      } else if (word === 'auth') {
+        ovpn.running = true; engineState.set('openvpn', 'Needs auth');
+      } else if (word === 'starting' || word === 'connecting') {
+        ovpn.running = true; engineState.set('openvpn', 'Connecting');
+      }
+    }
+  } catch { /* no state answer — nothing to adopt */ }
   // WireGuard tunnels, per name. ADVERSARIAL FIX (2048 review
   // S-1): a 'running' wg.state is NOT proof — it is the same
   // service word WgEngine.start's gate already distrusts.
@@ -2188,9 +2937,15 @@ function wireServiceEvents() {
         controllers.lantern.daemonRunning = false;
         if (word === 'connected' || word === 'connecting') engineState.set('lantern', 'Failed');
       }
+      const seenExit = new Set();
       for (const [name, c] of Object.entries(controllers)) {
-        if (c && c.cfg && ev.data && ev.data.name === c.cfg.proc && c.running) {
-          c.running = false; engineState.set(name, ev.data.code === 0 ? 'Idle' : 'Failed');
+        if (!c || seenExit.has(c)) continue; // scan F-9: the shared WarpEngine sits under two keys — handle it once
+        seenExit.add(c);
+        if (c.cfg && ev.data && ev.data.name === c.cfg.proc && c.running) {
+          c.running = false;
+          const word = ev.data.code === 0 ? 'Idle' : 'Failed';
+          engineState.set(name, word);
+          if (Array.isArray(c.faceEngines)) for (const f of c.faceEngines) if (f !== name) engineState.set(f, word);
         }
       }
     }
@@ -2205,6 +2960,9 @@ function wireServiceEvents() {
   });
 }
 window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, parseStage, parseAetherStage, masqueScanDeadlineMs, isConnectedWord, sanitizeWgName, reconcile, captureProxyMode, exePath, dirPath, warpConfigFromProfile, feedConfig, waitProcRunning, waitSocksAnswer, waitWgRunning, waitTunUp, buildPsiphonConfig, parsePsiphonNotice, PSIPHON_MLM,
+  /* BUILD 2048E: the in-app Mozilla flow's pure helpers +
+   * contract constants (see MozillaController's 2048E block). */
+  MOZILLA_SIGNIN_POLL_MS, MOZILLA_SIGNIN_TIMEOUT_MS, MOZILLA_API_TIMEOUT_MS, MOZILLA_API_SLOW_TIMEOUT_MS, MOZILLA_PING_TIMEOUT_MS, parseMozillaSignInRedirect, mozillaLocationPing, sortMozillaLocationsByPing,
   /* 2042 Phase 3 foundations (app.js wiring lands later):
    * logs — LogsController over the real service event stream;
    * byedpi — DPI Lab ciadpi controller (ZAPRET_STRATEGIES lists

@@ -502,7 +502,7 @@ function buildXrayConfig(profile, opts) {
       settings: socksSettings,
       sniffing: o.sniffing === false
         ? { enabled: false }
-        : { enabled: true, destOverride: ['http', 'tls'] },
+        : { enabled: true, destOverride: o.fakeDns ? ['http', 'tls', 'fakedns'] : ['http', 'tls'] },
     }],
     outbounds,
     routing: { domainStrategy: o.domainStrategy || 'IPIfNonMatch', rules },
@@ -518,8 +518,12 @@ function buildXrayConfig(profile, opts) {
     cfg.inbounds.push({ tag: 'metrics', listen: '127.0.0.1', port: 49201,
       protocol: 'dokodemo-door', settings: { address: '127.0.0.1' } });
   }
-  if (o.fakeDns) cfg.fakedns = [{ ipPool: '198.18.0.0/15', poolSize: 10000 }];
+  // FakeDNS shape aligned to src2's config_builder.dart (the proven
+  // host; scan-2048 G2 lane-block): poolSize 65535, 'fakedns' first in
+  // the DNS servers, and 'fakedns' in the sniffing destOverride above.
+  if (o.fakeDns) cfg.fakedns = [{ ipPool: '198.18.0.0/15', poolSize: 65535 }];
   const dnsServers = resolveDnsServers(o);
+  if (o.fakeDns) dnsServers.unshift('fakedns');
   if (dnsServers.length) cfg.dns = { servers: dnsServers };
   return cfg;
 }

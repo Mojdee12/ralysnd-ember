@@ -55,8 +55,13 @@ const DEFAULT_STATE = {
     smartRouting: false, killSwitch: false, autoConnect: false,
     byedpiHop: false, dailyProblemReport: false, appLock: false,
     connectedButBlocked: true, // consumer: app.js blockedWatcher (owner's 2151 exception — DEFAULT ON)
-    sessionBudget: false, batteryReport: false, leakTestOnConnect: false,
-    tunMode: true, systemProxy: false,
+    // BUILD 2048 (scan F-17/F-15e): the dead keys sessionBudget /
+    // batteryReport / leakTestOnConnect (zero readers — the live
+    // budget is sessionBudgetMb below) and the write-only
+    // system-proxy key (written by the capture-mode chips and the
+    // emergency walk, consumed by NOTHING — no code ever set the
+    // Windows system proxy) are removed from the defaults.
+    tunMode: true,
     startOnBoot: false, closeToTray: false,   // side effects applied in main (see applySettingsSideEffects)
     emberwarpEngine: 'aether',          // BUILD 2048: 'aether' (default — the Android contract core) | 'usque' (explicit alternate pick only)
     // Renderer-consumed keys (2042 settings data layer): sniffing follows
@@ -126,6 +131,18 @@ function secretSet(key, value) {
   const all = readSecrets();
   if (value == null || value === '') delete all[key];
   else all[key] = safeStorage.encryptString(String(value)).toString('base64');
+  const f = secretsFile(), tmp = f + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(all)); fs.renameSync(tmp, f);
+}
+/* BUILD 2048K: outright vault deletion (secret:delete). Same
+ * tmp+rename discipline as secretSet; deleting an absent key is
+ * a clean no-op (no write, no throw) — callers removing an
+ * account must be able to prove its key is GONE, not merely
+ * overwritten with an empty value. */
+function secretDelete(key) {
+  const all = readSecrets();
+  if (!(key in all)) return;
+  delete all[key];
   const f = secretsFile(), tmp = f + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(all)); fs.renameSync(tmp, f);
 }
@@ -307,18 +324,52 @@ function isNewerVersion(tag, current) {
   }
   return false;
 }
+/* The app version a Windows release carries lives in its Setup
+ * asset's name — scripts/build-windows.ps1 names it
+ * Ralysnd-Ember-<version>-Windows-Setup-x64.exe — NOT in the
+ * release tag: the standing Windows route publishes channel tags
+ * (v<build>-windows) that parseSemver deliberately refuses (see
+ * the updater lock). Returns the version string or null. */
+function windowsAssetVersion(assetName) {
+  const m = /^Ralysnd-Ember-(\d+\.\d+\.\d+)-Windows-Setup/.exec(String(assetName || ''));
+  return m ? m[1] : null;
+}
 function checkUpdates() {
   return new Promise((resolve) => {
-    const req = https.get('https://api.github.com/repos/Mojdee12/ralysnd-ember/releases/latest',
+    /* BUILD 2048 (scan F-17): discovery must NOT depend on
+     * the latest-release endpoint being a Windows release — the
+     * standing route publishes v<build>-windows as a NON-latest
+     * release (and the latest release is usually Android's), so
+     * the old latest-only check made every Windows update
+     * invisible whenever Android shipped last. Read the releases LIST
+     * (newest first) and let the first release carrying a
+     * Windows Setup installer decide. A plain version tag is
+     * judged by the pinned guard (isNewerVersion on the tag);
+     * a windows channel tag is judged by the version its Setup
+     * asset carries — the tag itself is never treated as a
+     * version (the 2045 L-4 lock). */
+    const req = https.get('https://api.github.com/repos/Mojdee12/ralysnd-ember/releases?per_page=30',
       { headers: { 'User-Agent': 'RalysndEmber/2.2.0', Accept: 'application/vnd.github+json' } }, res => {
         let body = ''; res.on('data', c => body += c);
         res.on('end', () => {
           try {
-            const rel = JSON.parse(body);
-            const asset = (rel.assets || []).find(a => a.name.includes('Setup') && a.name.endsWith('.exe'));
-            if (!asset) return resolve({ available: false, reason: 'Latest release carries no Windows installer.' });
-            resolve({ available: isNewerVersion(rel.tag_name, app.getVersion()), version: rel.tag_name,
-                      url: asset.browser_download_url, name: asset.name });
+            const parsed = JSON.parse(body);
+            const list = Array.isArray(parsed) ? parsed : [parsed];
+            for (const rel of list) {
+              if (!rel || !Array.isArray(rel.assets)) continue;
+              const asset = rel.assets.find(a => a.name.includes('Setup') && a.name.endsWith('.exe'));
+              if (!asset) continue;
+              const assetVer = windowsAssetVersion(asset.name);
+              const newer = isNewerVersion(rel.tag_name, app.getVersion()) ||
+                (assetVer ? isNewerVersion('v' + assetVer, app.getVersion()) : false);
+              if (!newer) {
+                return resolve({ available: false,
+                  reason: 'You are up to date — the newest Windows release is ' + rel.tag_name + '.' });
+              }
+              return resolve({ available: true, version: assetVer ? 'v' + assetVer : rel.tag_name,
+                        url: asset.browser_download_url, name: asset.name });
+            }
+            resolve({ available: false, reason: 'No Windows installer found in the recent releases.' });
           } catch (e) { resolve({ available: false, reason: 'Update check failed: ' + e.message }); }
         });
       });
@@ -448,10 +499,44 @@ ipcMain.handle('svc:status', async () => {
   try { return { state: 'running', detail: await service.call('service.status', {}) }; }
   catch (e) { return { state: 'error', error: String(e.message || e) }; }
 });
+/* BUILD 2048 (scan F-10): THE shell-side service-install timeout —
+ * the one documented constant for this wait. The service's elevated
+ * installer allows itself installWaitTimeout = 150 s
+ * (core/cmd/ember-service/install_windows.go: 30 s stop + 15 s
+ * gone-wait + 20 s RUNNING + 20 s hello, ×2 on rollback), so the
+ * shell's kill deadline must be STRICTLY greater: 180 s = the
+ * installer's 150 s budget + 30 s for the non-elevated stub to read
+ * the result file and exit. The old 120 s deadline killed the stub
+ * while the separately elevated installer was still legitimately
+ * working — and killing the stub does NOT kill that installer,
+ * which could then succeed after the UI had reported failure
+ * (state desync). On timeout the handler therefore re-checks the
+ * install result file and the service status BEFORE reporting
+ * failure (see the timeout path in svc:install below). */
+const SVC_INSTALL_TIMEOUT_MS = 180000;
+/* The install-result channel (audit W8, install_windows.go): the
+ * elevated installer writes {ok, message, finishedAt} to
+ * %ProgramData%\Ralysnd Ember\install-result.json on EVERY ending.
+ * A result counts only when it was written during THIS install
+ * attempt (finishedAt at/after the attempt start, small clock
+ * slack allowed) — a stale file from an earlier install proves
+ * nothing about this one. */
+function installResultPath() {
+  return path.join(process.env.ProgramData || 'C:\\ProgramData', 'Ralysnd Ember', 'install-result.json');
+}
+function readFreshInstallResult(attemptStartMs) {
+  try {
+    const rel = JSON.parse(fs.readFileSync(installResultPath(), 'utf8'));
+    const finished = Date.parse(rel.finishedAt || '');
+    if (!Number.isFinite(finished) || finished < attemptStartMs - 5000) return null;
+    return { ok: rel.ok === true, message: String(rel.message || '') };
+  } catch { return null; }
+}
 /* Install (audit H-3): run the service's `install` verb NOT detached —
- * capture stdout/stderr, await the exit (120 s timeout), and report the
- * verb's real outcome. ok:true means the verb exited 0, never "spawned".
- * On success the ServiceClient reconnect is kicked immediately. */
+ * capture stdout/stderr, await the exit (SVC_INSTALL_TIMEOUT_MS), and
+ * report the verb's real outcome. ok:true means the verb exited 0,
+ * never "spawned". On success the ServiceClient reconnect is kicked
+ * immediately. */
 ipcMain.handle('svc:install', () => new Promise((resolve) => {
   const exe = enginePath('core', 'ember-service.exe');
   if (!fs.existsSync(exe)) return resolve({ ok: false, code: null, message: 'ember-service.exe not found in the core folder.' });
@@ -459,11 +544,36 @@ ipcMain.handle('svc:install', () => new Promise((resolve) => {
   try { child = spawn(exe, ['install'], { stdio: ['ignore', 'pipe', 'pipe'] }); }
   catch (e) { return resolve({ ok: false, code: null, message: 'Failed to launch the service installer: ' + String(e.message || e) }); }
   let out = '', err = '', done = false;
+  const attemptStart = Date.now();
   const finish = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
   const timer = setTimeout(() => {
     try { child.kill(); } catch {}
-    finish({ ok: false, code: null, message: 'Service install timed out after 120 s.' });
-  }, 120000);
+    /* Scan F-10: the stub is dead, but the ELEVATED installer is a
+     * separate process and may have finished (or still finish)
+     * successfully. Give it a short grace window, then believe
+     * install-result.json first and the live service status
+     * second — report failure only when neither proves success. */
+    (async () => {
+      for (let i = 0; i < 10 && !done; i++) {
+        const rel = readFreshInstallResult(attemptStart);
+        if (rel) {
+          if (rel.ok) service.reconnectNow();
+          return finish({ ok: rel.ok, code: null,
+            message: rel.message || (rel.ok ? 'Ember service installed.' : 'Service install failed (per the installer result file).') });
+        }
+        await new Promise(r => setTimeout(r, 1000));
+      }
+      if (done) return;
+      try {
+        const snap = service.snapshot();
+        if (snap.state === 'running') {
+          service.reconnectNow();
+          return finish({ ok: true, code: null, message: 'Ember service installed (the installer outlived the shell wait, and the service is running).' });
+        }
+      } catch { /* status unreadable — fall through to the honest timeout */ }
+      finish({ ok: false, code: null, message: 'Service install timed out after ' + Math.round(SVC_INSTALL_TIMEOUT_MS / 1000) + ' s, and no successful install result or running service could be confirmed.' });
+    })();
+  }, SVC_INSTALL_TIMEOUT_MS);
   if (child.stdout) child.stdout.on('data', d => { out += d; });
   if (child.stderr) child.stderr.on('data', d => { err += d; });
   child.on('error', e => finish({ ok: false, code: null, message: 'Failed to launch the service installer: ' + String(e.message || e) }));
@@ -574,7 +684,15 @@ function mozillaLocalToken() {
 ipcMain.handle('net:httpLocal', async (_e, opts) => {
   const method = String((opts && opts.method) || 'GET').toUpperCase();
   const p = String((opts && opts.path) || '');
-  if (!['GET', 'POST'].includes(method)) return { status: 0, error: 'net:httpLocal allows GET/POST only.' };
+  /* BUILD 2048J (M1): DELETE is allowed for TWO routes only —
+   * the sign-in session route (DELETE /api/signin/{id}, the
+   * contract's cancel) and the account route (DELETE
+   * /api/accounts/{id}, the core's own removeAccount that the
+   * shell's Sign out drives — added when G4's review caught
+   * signOut being refused by this very gate) — and is re-checked
+   * against the PARSED pathname below before any fetch. Every
+   * other method beyond GET/POST stays refused. */
+  if (!['GET', 'POST', 'DELETE'].includes(method)) return { status: 0, error: 'net:httpLocal allows GET/POST, plus DELETE for the sign-in session and account routes only.' };
   if (!p.startsWith('/api/') || p.includes('://') || p.includes('..')) {
     return { status: 0, error: 'net:httpLocal path must be a core /api/* path.' };
   }
@@ -591,9 +709,24 @@ ipcMain.handle('net:httpLocal', async (_e, opts) => {
   if (!parsedPath.startsWith('/api/')) {
     return { status: 0, error: 'net:httpLocal path must be a core /api/* path.' };
   }
+  if (method === 'DELETE' && !/^\/api\/(signin|accounts)\/[^/]+$/.test(parsedPath)) {
+    return { status: 0, error: 'net:httpLocal allows DELETE only for the sign-in session route (/api/signin/{id}) and the account route (/api/accounts/{id}).' };
+  }
   try {
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 30000);
+    /* BUILD 2048J (L1): the timeout classes are the contract's
+     * (mozilla-flow-contract §1: 10 s normal / 60 s slow /
+     * 150 s ping), chosen by the RENDERER per call (controllers'
+     * api() applies the 10 s normal class when a caller names
+     * none). A renderer-asked value is honoured as asked,
+     * bounded only by a 50 ms sanity floor and the 150 s
+     * slowest class — the pre-fix global clamp (30 s default,
+     * 1 s floor) pretended to be per-call design and was not. */
+    const askedTimeout = Number(opts && opts.timeoutMs);
+    const timeoutMs = Number.isFinite(askedTimeout) && askedTimeout > 0
+      ? Math.min(Math.max(askedTimeout, 50), 150000)
+      : 10000;
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
     const headers = {};
     if (opts && opts.body !== undefined) headers['content-type'] = 'application/json';
     const token = mozillaLocalToken();
@@ -757,6 +890,7 @@ ipcMain.handle('store:set', (_e, key, value) => {
 ipcMain.handle('secret:get', (_e, key) => secretGet(key));
 ipcMain.handle('secret:set', (_e, key, value) => { secretSet(key, value); return true; });
 ipcMain.handle('secret:has', (_e, key) => secretGet(key) != null);
+ipcMain.handle('secret:delete', (_e, key) => { secretDelete(key); return true; });
 ipcMain.handle('updater:check', () => checkUpdates());
 /* ---------- window controls (owner requirement C) ----------
  * The frameless window's minimize / maximize / close, driven by the
@@ -896,7 +1030,8 @@ async function mozillaChooseListen(listen, isFree) {
   return null;
 }
 /* The listen RECORDED in config.json (BUILD 2048 mini fix round,
- * S-2 residual) — READ-ONLY. Scenario: a previous session's
+ * S-2 residual) — READ-ONLY, and (BUILD 2048 G5, N2) PURE: no
+ * side effect of any kind. Scenario: a previous session's
  * prepare moved the dashboard port (e.g. to 127.0.0.1:10821) and
  * the service-owned core is STILL running on it after an app
  * restart, while this session's dashboard base reset to the
@@ -904,14 +1039,17 @@ async function mozillaChooseListen(listen, isFree) {
  * listen before anyone re-prepares: prepare's bind test would
  * see the recorded port taken BY OUR OWN CORE and move the
  * config away from the live core. This reader therefore does
- * NOT bind-test, does NOT move anything and writes NOTHING to
- * disk — it returns dashboard.listen verbatim (null when the
- * file or the listen is absent/unparseable). Its one in-memory
- * effect is aiming THIS process's dashboard base
- * (currentMozillaListen) at the recorded listen, so the
- * renderer's guardianStatus probe — which travels through
- * net:httpLocal with the core's local token — actually reaches
- * the running core. */
+ * NOT bind-test, does NOT move anything, writes NOTHING to
+ * disk and — since G5 — does NOT re-aim this process's
+ * dashboard base either: the pre-G5 version set
+ * currentMozillaListen unconditionally on read, so a recorded
+ * listen where NOTHING answered silently stranded every
+ * dashboard call on a dead port and nothing ever restored the
+ * base. Re-aiming is now the ADOPT verb's job
+ * (mozillaAdoptRecordedListen below): probe first, re-aim
+ * only on success. This reader returns dashboard.listen
+ * verbatim (null when the file or the listen is
+ * absent/unparseable). */
 function mozillaRecordedListen() {
   try {
     const raw = fs.readFileSync(path.join(mozillaDataDir(), 'config.json'), 'utf8');
@@ -919,9 +1057,25 @@ function mozillaRecordedListen() {
     const listen = cfg && cfg.dashboard && typeof cfg.dashboard.listen === 'string'
       ? cfg.dashboard.listen : null;
     if (!listen || mozillaPortOf(listen) === null) return null;
-    currentMozillaListen = listen;
     return listen;
   } catch { return null; }
+}
+/* Does a Mozilla dashboard ANSWER at the given listen? The
+ * probe carries the core's local token; a dashboard answers
+ * 200 with it, or 401/403 without a valid one — any of those
+ * proves a dashboard is live at that listen (the same rule
+ * prepareMozillaData's live-core check uses). */
+async function mozillaProbeListen(listen) {
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 1500);
+    const headers = {};
+    const token = mozillaLocalToken();
+    if (token) headers['x-local-token'] = token;
+    const res = await fetch('http://' + listen + '/api/status', { signal: ctl.signal, headers });
+    clearTimeout(timer);
+    return !!res && (res.status === 200 || res.status === 401 || res.status === 403);
+  } catch { return false; }
 }
 /* Mozilla data-dir preparation (BUILD 2044, F2): before the core
  * is spawned with -app -data-dir, ensure <dataDir>/config.json
@@ -962,6 +1116,20 @@ ipcMain.handle('ember:prepareMozillaData', async () => {
     }
     if (!cfg.dashboard || typeof cfg.dashboard !== 'object') cfg.dashboard = {};
     const configured = cfg.dashboard.listen || '127.0.0.1:10820';
+    /* BUILD 2048J (M3): prepare during a LIVE core follows the
+     * adoption rule — when a dashboard already ANSWERS at the
+     * configured listen, a core is running there and the listen
+     * is NEVER bind-tested or moved under it (the bind test
+     * would see our own core's port taken and rewrite the
+     * config away from the live core). The probe carries the
+     * core's local token; a dashboard answers 200 with it, or
+     * 401/403 without a valid one — any of those proves a
+     * dashboard is live at that listen. */
+    const liveThere = await mozillaProbeListen(configured);
+    if (liveThere) {
+      currentMozillaListen = configured;
+      return { ok: true, dataDir: dir, listen: configured };
+    }
     const chosen = await mozillaChooseListen(configured, mozillaPortIsFree);
     if (chosen === null) {
       return { ok: false, error: 'Mozilla dashboard port ' + mozillaPortOf(configured) +
@@ -978,10 +1146,44 @@ ipcMain.handle('ember:prepareMozillaData', async () => {
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 });
 /* Read-only recorded-listen bridge (S-2 residual, above):
- * returns config.json's dashboard.listen or null — the renderer
- * (MozillaController._adoptableRunningCore) probes it when the
- * session dashboard base does not answer. */
+ * returns config.json's dashboard.listen or null. PURE since
+ * G5 (N2) — reading it changes nothing in this process. */
 ipcMain.handle('ember:mozillaRecordedListen', () => mozillaRecordedListen());
+/* BUILD 2048 G5 (N2): recorded-listen ADOPTION, in main —
+ * where the state it settles actually lives. Reads the
+ * recorded listen, probes it with the core's local token
+ * (mozillaProbeListen), and ONLY on success re-aims this
+ * process's dashboard base (currentMozillaListen) at it.
+ * Returns {ok, listen?, base} where base is the base main
+ * settled on: the recorded listen on success, the UNCHANGED
+ * current base on any failure (no recorded listen, unparseable,
+ * or nothing answering there). The renderer's
+ * _adoptableRunningCore drives adoption through this verb;
+ * its own dashboardBase follows the returned base. */
+ipcMain.handle('ember:mozillaAdoptRecordedListen', async () => {
+  const recorded = mozillaRecordedListen();
+  if (!recorded) return { ok: false, base: mozillaApiBase() };
+  if (!await mozillaProbeListen(recorded)) return { ok: false, base: mozillaApiBase() };
+  currentMozillaListen = recorded;
+  return { ok: true, listen: recorded, base: mozillaApiBase() };
+});
+/* BUILD 2048 G5 (M3): main's ACTUAL current dashboard base —
+ * the base net:httpLocal will use for the next call. The
+ * sign-in flow pins against this at pin-check time, not
+ * against a renderer-side variable that routes nothing. */
+ipcMain.handle('ember:mozillaCurrentBase', () => mozillaApiBase());
+/* BUILD 2048 G5 (L5): Mozilla sign-out clears the sign-in
+ * view's dedicated session partition from main (FxA cookies
+ * must not outlive the account they signed in). Fixed
+ * partition name, no renderer input. */
+ipcMain.handle('ember:mozillaClearSignInStorage', async () => {
+  try {
+    const ses = session.fromPartition('ember-mozilla-signin');
+    if (!ses || typeof ses.clearStorageData !== 'function') return false;
+    await ses.clearStorageData();
+    return true;
+  } catch { return false; }
+});
 /* Lantern data-dir path (BUILD 2047, item 7; BUILD 2048, item 1):
  * radiance's own default data location is %ProgramData%\Lantern —
  * NOT the user-writable install tree's user-data\lantern, whose
@@ -1041,6 +1243,179 @@ ipcMain.handle('ember:stagePsiphon', (_e, opts) => {
     fs.writeFileSync(tmp, text); fs.renameSync(tmp, configPath);
     return { ok: true, dataDir: dir, configPath, serverListPath: listPath };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
+});
+/* BUILD 2048E (Mozilla in-app sign-in view — arman contract,
+ * mozilla-flow-contract-2026-11-30.md §2 Step 2 + G6): the FxA
+ * authorize URL is opened in an APP-CONTROLLED window, because
+ * the OAuth redirect target is Mozilla's registered success
+ * PAGE (…/oauth/success/<client_id>), not anything the app
+ * owns — a pure system-browser flow can never hand the code
+ * back. The window's navigations are watched for a main-frame
+ * URL under the success prefix; that navigation is CANCELLED
+ * and its {code, state, error} resolves the invoke — the old
+ * hosts' WebView intercept (browser_signin_page.dart), in
+ * Electron shape. The login itself happens entirely on
+ * Mozilla's own pages inside the view; the shell never sees a
+ * password. Confined to the exact FxA authorize shape the core
+ * issues (accounts.firefox.com /oauth/authorize); the view has
+ * no preload, no Node, and cannot navigate the app window.
+ * Resolves null when the user closes the window first, and
+ * {superseded:true} when a newer invoke replaces it (G5, N1 —
+ * see closeMozillaSignInView below). */
+let mozillaSignInWin = null;
+/* BUILD 2048J (B1/H1): the intercept prefix is the FULL
+ * contract prefix, client id included — another client's
+ * success address is not our sign-in answer. A navigation is
+ * a success hit only under this exact prefix; confinement is
+ * decided per navigation below, never initial-URL-only. */
+const MOZILLA_SIGNIN_SUCCESS_PREFIX = 'https://accounts.firefox.com/oauth/success/a2270f727f45f648';
+const MOZILLA_FXA_ORIGIN = 'https://accounts.firefox.com';
+function mozillaSignInSuccessResult(navUrl) {
+  if (typeof navUrl !== 'string' || !navUrl.startsWith(MOZILLA_SIGNIN_SUCCESS_PREFIX)) return null;
+  let out = { code: '', state: '', error: '' };
+  try {
+    const q = new URL(navUrl).searchParams;
+    out = { code: q.get('code') || '', state: q.get('state') || '', error: q.get('error') || '' };
+  } catch { /* unparseable success URL — empty result, the poll will say so */ }
+  return out;
+}
+/* BUILD 2048 G5 (N1): the sign-in view's lifecycle belongs to
+ * the FLOW, not to whichever invoke happens to be pending.
+ * mozillaSignInSettle is the pending invoke's resolver for the
+ * CURRENT window; closeMozillaSignInView(outcome) settles it
+ * with the given outcome and closes the window. Outcomes:
+ *   {code, state, error}  the intercepted success (settleWith)
+ *   null                  user-close semantics (the window was
+ *                         closed, by the user or by the flow's
+ *                         own settle via ember:mozillaSignInViewClose)
+ *   {superseded: true}    a NEWER invoke replaced this window —
+ *                         distinct from null so the superseded
+ *                         flow treats it as neither success nor
+ *                         user-close (it hands its core session
+ *                         back via DELETE and reports the
+ *                         supersede, never a false "window
+ *                         closed" and never a false success). */
+let mozillaSignInSettle = null;
+/* BUILD 2048 (A-6): every sign-in window carries a per-window
+ * ID, registered here when the invoke creates it. The flow
+ * learns its own window's id (ember:mozillaSignInViewId, and
+ * attached to the invoke's settle result) and names it when it
+ * asks for the close — a close whose id is not the CURRENT
+ * window's id is a no-op, so a superseded flow's late settle
+ * can never close the newer flow's window. */
+let mozillaSignInViewSeq = 0;
+let mozillaSignInViewId = null;
+function closeMozillaSignInView(outcome) {
+  const w = mozillaSignInWin;
+  mozillaSignInWin = null;
+  mozillaSignInViewId = null;
+  const settle = mozillaSignInSettle;
+  mozillaSignInSettle = null;
+  if (settle) settle(outcome === undefined ? null : outcome);
+  if (w && !w.isDestroyed()) { try { w.close(); } catch { /* already gone */ } }
+}
+/* The flow's close verb (G5, N1): every flow settle path in
+ * the renderer (deadline, cancel, page-leave, poll-success,
+ * terminal failure) calls this so the view never outlives the
+ * flow that opened it. Settles the pending invoke as a
+ * user-close (null); a no-op when no view is open.
+ * BUILD 2048 (A-6): the verb takes the caller's view id — when
+ * an id is given and it is NOT the current window's id, the
+ * close is a no-op (returns false): that caller is a stale,
+ * superseded flow and the window now belongs to a newer one.
+ * A close with no id keeps the legacy behaviour (the direct
+ * main-side callers and older bridges). */
+ipcMain.handle('ember:mozillaSignInViewClose', (_e, viewId) => {
+  if (typeof viewId === 'number' && mozillaSignInViewId !== null && viewId !== mozillaSignInViewId) return false;
+  closeMozillaSignInView(null);
+  return true;
+});
+/* BUILD 2048 (A-6): the current sign-in window's id (null when
+ * no window is open) — the renderer reads it right after it
+ * starts its view invoke and stores it as its flow identity. */
+ipcMain.handle('ember:mozillaSignInViewId', () => mozillaSignInViewId);
+ipcMain.handle('ember:mozillaSignInView', async (_e, url) => {
+  if (typeof url !== 'string' ||
+      !/^https:\/\/accounts\.firefox\.com\/oauth\/authorize\?/.test(url)) {
+    return null;
+  }
+  /* G5 (N1): a second invoke while a window exists SUPERSEDES
+   * it — the existing window is closed first (its pending
+   * invoke resolves {superseded:true}, NEVER null-as-cancel:
+   * the pre-G5 shape focused the old window and returned null,
+   * which the new flow read as "user closed the view" and
+   * cancelled a sign-in the user never touched) — and a FRESH
+   * window opens for the new invoke below. */
+  if (mozillaSignInWin) closeMozillaSignInView({ superseded: true });
+  return await new Promise(resolve => {
+    let settled = false;
+    /* BUILD 2048 (A-6): this window's identity — object settle
+     * results carry it back to the invoker ({...result, viewId})
+     * so the flow can name its own window on close. */
+    const viewId = ++mozillaSignInViewSeq;
+    const done = v => {
+      if (settled) return;
+      settled = true;
+      resolve(v && typeof v === 'object' ? { ...v, viewId } : v);
+    };
+    const w = new BrowserWindow({
+      width: 520, height: 720, title: 'Sign in with Mozilla',
+      autoHideMenuBar: true, parent: win || undefined, modal: false,
+      /* L5: a dedicated session partition — FxA cookies never
+       * mix with the app window's default session. The verified
+       * properties are unchanged: sandboxed, isolated, no Node,
+       * nothing injected. */
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, partition: 'ember-mozilla-signin' },
+    });
+    mozillaSignInWin = w;
+    mozillaSignInSettle = done;
+    mozillaSignInViewId = viewId;
+    const settleWith = out => {
+      if (mozillaSignInWin === w) mozillaSignInWin = null;
+      if (mozillaSignInSettle === done) mozillaSignInSettle = null;
+      if (mozillaSignInViewId === viewId) mozillaSignInViewId = null;
+      done(out);
+      try { w.close(); } catch { /* already gone */ }
+    };
+    /* H1: EVERY main-frame navigation + redirect is confined
+     * to accounts.firefox.com. A success hit is intercepted
+     * and cancelled; an FxA page is allowed; anything else is
+     * denied (preventDefault) and the window STAYS on FxA —
+     * a foreign navigation neither leaves Mozilla's site nor
+     * ends the flow. */
+    const guard = (e, navUrl) => {
+      const hit = mozillaSignInSuccessResult(navUrl);
+      if (hit) {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault();
+        settleWith(hit);
+        return;
+      }
+      if (navUrl === 'about:blank') return;
+      let origin = '';
+      try { origin = new URL(String(navUrl || '')).origin; } catch { origin = ''; }
+      if (origin !== MOZILLA_FXA_ORIGIN && e && typeof e.preventDefault === 'function') e.preventDefault();
+    };
+    w.webContents.on('will-navigate', guard);
+    w.webContents.on('will-redirect', guard);
+    /* B1: an SPA transition to the success URL fires no
+     * will-navigate/will-redirect — watch in-page navigations
+     * too, or that transition hangs the flow forever. */
+    w.webContents.on('did-navigate-in-page', (_e, navUrl) => {
+      const hit = mozillaSignInSuccessResult(navUrl);
+      if (hit) settleWith(hit);
+    });
+    /* H1: the view opens no new windows, ever. */
+    if (typeof w.webContents.setWindowOpenHandler === 'function') {
+      w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    }
+    w.on('closed', () => {
+      if (mozillaSignInWin === w) mozillaSignInWin = null;
+      if (mozillaSignInSettle === done) mozillaSignInSettle = null;
+      if (mozillaSignInViewId === viewId) mozillaSignInViewId = null;
+      done(null);
+    });
+    w.loadURL(url).catch(() => { settleWith(null); });
+  });
 });
 /* FIX ROUND 1 (M3): resolves a BOOLEAN — true = the URL was
  * handed to the OS browser, false = refused/failed — so callers
