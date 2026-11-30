@@ -1,0 +1,499 @@
+'use strict';
+/* BUILD 2050 — Workstream A (host foundation) stub locks.
+ * Covers R-03 (core-paths lockstep), R-05…R-11 (proc-manager
+ * semantics ported from core/cmd/ember-service), R-09 (the Job
+ * Object / kill-on-host-death proof), R-01 as amended (panic
+ * containment: spawn-guard + per-manager boundaries + the
+ * log/settle/exit last resort), R-31/R-32 (host log at the old
+ * service.log path, rotation constants, shell.log sanitisation),
+ * R-33 (the proc.* transport edge in main.js), §2.2 (elevation
+ * config + --uninstall-cleanup before the single-instance lock),
+ * and §2.4 (mvEvery telemetry timers; proof loops untouched).
+ *
+ * The proc-manager legs run REAL child processes: a stub
+ * "xray.exe" (a node script) under a temp install root, spawned
+ * through the real manager, real job backend and real reaper.
+ * Exit code is the gate: 0 = all green. A leg that cannot run
+ * on this platform prints SKIP with its reason — never a pass. */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const electronDir = path.join(__dirname, '..');
+const winWork = path.join(electronDir, '..');
+const hostDir = path.join(electronDir, 'host');
+
+let fails = 0, count = 0, skips = 0;
+const ok = (cond, name, extra) => {
+  count++;
+  console.log((cond ? 'ok   ' : 'FAIL ') + name + (cond ? '' : (extra ? ' :: ' + extra : '')));
+  if (!cond) fails++;
+};
+const skip = (name, reason) => { skips++; console.log('SKIP ' + name + ' :: ' + reason); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const { createCorePaths, BINARIES } = require(path.join(hostDir, 'core-paths'));
+const { HostLog, RotatingLogWriter, sanitizeShellLine,
+  STARTUP_ROLL_BYTES, MIDLIFE_ROLL_BYTES } = require(path.join(hostDir, 'host-log'));
+const { createJobBackend, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+  JobObjectExtendedLimitInformation } = require(path.join(hostDir, 'job-object'));
+const { createBoundary, installUncaughtPolicy } = require(path.join(hostDir, 'manager-boundary'));
+const { ProcManager, spawnDirs, MAX_LINE, STOP_GRACE_MS } = require(path.join(hostDir, 'proc-manager'));
+
+function captureLog() {
+  const lines = [];
+  return { lines, log: (l) => lines.push(String(l)),
+    text: () => lines.join('\n') };
+}
+
+/* ================= A. core-paths (R-03) ================= */
+function sectionCorePaths() {
+  const cp = createCorePaths('/install/root');
+  // Lockstep 1: every spawn-kind basename is in the Go allowlist.
+  const mgr = fs.readFileSync(path.join(winWork, 'core/cmd/ember-service/manager.go'), 'utf8');
+  const allowBlock = /allowedExes = map\[string\]bool\{([\s\S]*?)\}/.exec(mgr)[1];
+  const allowed = new Set([...allowBlock.matchAll(/"([a-z0-9.-]+\.exe)":\s*true/g)].map((m) => m[1]));
+  for (const key of cp.keys()) {
+    if (cp.kind(key) === 'spawn') {
+      ok(allowed.has(cp.exeName(key)), 'A: spawn binary ' + cp.exeName(key) + ' is in the Go allowlist');
+    }
+  }
+  // Lockstep 2: the renderer's ENGINE_CFG resolves identically here.
+  const ctrls = fs.readFileSync(path.join(electronDir, 'renderer/controllers.js'), 'utf8');
+  const cfgBlock = /const ENGINE_CFG = \{([\s\S]*?)\};/.exec(ctrls)[1];
+  const pairs = [...cfgBlock.matchAll(/folder: '([a-z]+)',\s+exe: '([a-z0-9.-]+)'/g)];
+  ok(pairs.length >= 8, 'A: ENGINE_CFG pairs found in controllers.js', String(pairs.length));
+  for (const [, folder, exe] of pairs) {
+    const key = cp.keys().find((k) => {
+      const p = cp.path(k).replace(/\\/g, '/').toLowerCase();
+      return p.endsWith('/' + folder + '/' + exe);
+    });
+    ok(!!key, 'A: ENGINE_CFG ' + folder + '/' + exe + ' resolves through core-paths');
+  }
+  // Lockstep 3 (the allowlist_reconcile idea): every basename is
+  // named by the packaging scripts — i.e. exists in the shipped tree.
+  const pkg = fs.readFileSync(path.join(winWork, 'scripts/build-windows.ps1'), 'utf8') +
+    fs.readFileSync(path.join(winWork, 'scripts/fetch-windows-sidecars.ps1'), 'utf8');
+  for (const key of cp.keys()) {
+    ok(pkg.includes(cp.exeName(key)), 'A: ' + cp.exeName(key) + ' is named by the packaging scripts (shipped tree)');
+  }
+  // Confinement: exact path accepted (any case/separator spelling),
+  // traversal and foreign exes refused, tools are not spawnable.
+  const xrayPath = cp.path('xray');
+  ok(cp.keyForExePath(xrayPath) === 'xray', 'A: keyForExePath accepts the exact resolved path');
+  ok(cp.keyForExePath(xrayPath.toUpperCase().replace(/\//g, '\\')) === 'xray',
+    'A: keyForExePath folds case + separators (paths.go canonical form)');
+  ok(cp.keyForExePath(path.join('/install/root', 'xray', '..', '..', 'Temp', 'xray.exe')) === null,
+    'A: keyForExePath refuses a .. traversal out of the root');
+  ok(cp.keyForExePath('/install/root/xray/notepad.exe') === null,
+    'A: keyForExePath refuses a foreign exe under the root');
+  ok(cp.keyForExePath(cp.path('tapctl')) === null,
+    'A: tapctl (kind tool) is not a spawnable engine path');
+  let threw = false;
+  try { cp.path('nope'); } catch { threw = true; }
+  ok(threw, 'A: an unknown key throws — no general spawn-anything surface');
+}
+
+/* ================= B. host log (R-31/R-32) ================= */
+function sectionHostLog(tmp) {
+  ok(STARTUP_ROLL_BYTES === (1 << 20), 'B: startup roll constant is 1 MiB (logfile.go)');
+  ok(MIDLIFE_ROLL_BYTES === (4 << 20), 'B: mid-life roll constant is 4 MiB (logfile.go)');
+  // Startup roll: a file already >= 1 MiB becomes .old, fresh file starts.
+  const dir = path.join(tmp, 'log1');
+  fs.mkdirSync(dir, { recursive: true });
+  const p = path.join(dir, 'service.log');
+  fs.writeFileSync(p, 'x'.repeat(STARTUP_ROLL_BYTES + 10));
+  const hl = new HostLog({ filePath: p, stderr: { write: () => {} } });
+  ok(fs.existsSync(p + '.old') && fs.statSync(p + '.old').size >= STARTUP_ROLL_BYTES,
+    'B: startup roll renamed the >=1 MiB file to service.log.old');
+  ok(fs.statSync(p).size < 4096, 'B: a fresh service.log starts after the startup roll');
+  hl.log('hello host');
+  ok(fs.readFileSync(p, 'utf8').includes('hello host'), 'B: records land in the file at the same path');
+  hl.close();
+  // Mid-life roll: the rotating writer rolls past its cap, one generation.
+  const p2 = path.join(tmp, 'log2', 'service.log');
+  fs.mkdirSync(path.dirname(p2), { recursive: true });
+  const w = new RotatingLogWriter(p2, 100);
+  for (let i = 0; i < 5; i++) w.write('line-' + i + ' ' + 'y'.repeat(40) + '\n');
+  w.close();
+  ok(fs.existsSync(p2 + '.old'), 'B: mid-life roll produced service.log.old');
+  ok(fs.statSync(p2).size <= 200, 'B: the active file stays bounded after mid-life rolls');
+  // Tee discipline: a dead file leg never starves stderr (2043 H1).
+  const errLines = [];
+  const blocker = path.join(tmp, 'blocker');
+  fs.writeFileSync(blocker, 'not a dir');
+  const hl2 = new HostLog({ filePath: path.join(blocker, 'service.log'),
+    stderr: { write: (s) => errLines.push(s) } });
+  hl2.log('tee survives a dead file leg');
+  ok(errLines.join('').includes('tee survives a dead file leg'),
+    'B: tee — stderr is attempted even when the file cannot open');
+  // shell.log sanitisation (server.go, verbatim semantics).
+  ok(sanitizeShellLine('  a\r\nb  ') === 'a  b',
+    'B: shell sanitisation trims, then maps EACH CR/LF char to a space');
+  ok(sanitizeShellLine('x'.repeat(600)).length === 500,
+    'B: shell sanitisation caps at 500 (bytes for ASCII)');
+  ok(!/[\r\n]/.test(sanitizeShellLine('a\rb\nc')), 'B: no CR/LF survives sanitisation');
+  const hl3dir = path.join(tmp, 'log3');
+  const hl3 = new HostLog({ filePath: path.join(hl3dir, 'service.log'), stderr: { write: () => {} } });
+  hl3.shell('shell trace\r\nforged line');
+  const body = fs.readFileSync(path.join(hl3dir, 'service.log'), 'utf8');
+  ok(body.includes('ember-service: shell: shell trace  forged line'),
+    'B: shell() writes the sanitised line with the shell: lineage');
+  ok(!body.includes('\nforged'), 'B: a forged second log line is impossible');
+  hl3.close();
+}
+
+/* ================= C. proc-manager semantics (R-05…R-11) ================= */
+const STUB_SRC = `#!/usr/bin/env node
+'use strict';
+const mode = process.env.STUB_MODE || 'sleep';
+if (mode === 'echo-env') {
+  console.log('MERGED=' + (process.env.STUB_MERGED || ''));
+  console.log('HOSTVAR=' + (process.env.STUB_HOSTVAR || ''));
+  console.error('an error line');
+  process.exit(3);
+}
+if (mode === 'stdin-echo') {
+  let buf = '';
+  process.stdin.on('data', (d) => { buf += d; });
+  process.stdin.on('end', () => { console.log('GOT:' + buf.trim().replace(/\\n/g, ',')); console.log('EOF'); process.exit(0); });
+}
+if (mode === 'longline') { console.log('L'.repeat(9000)); process.exit(0); }
+if (mode === 'lines') {
+  console.log('a stdout line');
+  console.error('a stderr line');
+  console.log('ERROR a bridge failure');
+  setTimeout(() => process.exit(0), 50);
+}
+if (mode === 'stubborn') { process.stdin.on('data', () => {}); setInterval(() => {}, 1000); }
+else { process.stdin.on('end', () => process.exit(0)); setInterval(() => {}, 1000); }
+`;
+
+async function sectionProcManager(tmp) {
+  const root = path.join(tmp, 'install');
+  const stubExe = path.join(root, 'xray', 'xray.exe');
+  fs.mkdirSync(path.dirname(stubExe), { recursive: true });
+  fs.writeFileSync(stubExe, STUB_SRC, { mode: 0o755 });
+  process.env.STUB_HOSTVAR = 'from-host';
+  const log = captureLog();
+  const events = [];
+  const boundary = createBoundary(log);
+  const job = createJobBackend({ log });
+  const pm = new ProcManager({ corePaths: createCorePaths(root), log, boundary, job,
+    reaper: { reapExePath: (exe, owned) => { pm._reapCalls.push({ exe, owned: [...owned] }); } },
+    emit: (ev) => events.push(ev) });
+  pm._reapCalls = [];
+  const outLines = (name) => events.filter((e) => e.event === 'proc.output' && e.data.name === name)
+    .map((e) => e.data.line);
+
+  // R-05 env merge-over + exit record + proc.exit payload.
+  const st = await pm.start({ name: 'xray', exe: 'xray', env: { STUB_MODE: 'echo-env', STUB_MERGED: 'spec-wins' } });
+  ok(st.running && st.pid > 0, 'C: start returns a running state with a pid');
+  await sleep(400);
+  ok(outLines('xray').includes('MERGED=spec-wins'), 'C: spec env reaches the child (merge-over)');
+  ok(outLines('xray').includes('HOSTVAR=from-host'), 'C: host env reaches the child (merge base)');
+  const exitEv = events.find((e) => e.event === 'proc.exit' && e.data.name === 'xray');
+  ok(exitEv && exitEv.data.code === 3, 'C: proc.exit payload is {name, code} with the real code');
+  ok(pm.state('xray').exitCode === 3 && pm.state('xray').exited, 'C: exit is recorded on the state');
+
+  // Line cap: a 9000-char line arrives truncated to 8192 + '…'.
+  await pm.start({ name: 'xray', exe: 'xray', env: { STUB_MODE: 'longline' } });
+  await sleep(400);
+  const ll = outLines('xray').find((l) => l.startsWith('LLL'));
+  ok(ll && ll.length === MAX_LINE + 1 && ll.endsWith('…'),
+    'C: the 8 KiB line cap truncates with … (exec_launcher.go)', ll ? 'len=' + ll.length : 'no line');
+
+  // R-06 name-claim: duplicate start refused, never a second orphan.
+  await pm.start({ name: 'xray', exe: 'xray', env: { STUB_MODE: 'sleep' } });
+  let dupErr = '';
+  try { await pm.start({ name: 'xray', exe: 'xray', env: { STUB_MODE: 'sleep' } }); } catch (e) { dupErr = e.message; }
+  ok(/already running/.test(dupErr), 'C: a duplicate start for a running name is refused', dupErr);
+  pm.starting.add('psiphon');
+  let progErr = '';
+  try { await pm.start({ name: 'psiphon', exe: 'xray', env: { STUB_MODE: 'sleep' } }); } catch (e) { progErr = e.message; }
+  ok(/start already in progress/.test(progErr), 'C: a start already in progress is refused (claim branch)', progErr);
+  pm.starting.delete('psiphon');
+  let badErr = '';
+  try { await pm.start({ name: 'Bad Name!', exe: 'xray' }); } catch (e) { badErr = e.message; }
+  ok(/bad process name/.test(badErr), 'C: a bad proc name is refused (nameRe)');
+  let exeErr = '';
+  try { await pm.start({ name: 'xray2', exe: '/tmp/evil.exe' }); } catch (e) { exeErr = e.message; }
+  ok(/is not an Ember engine executable/.test(exeErr), 'C: a foreign exe is refused (checkExe)', exeErr);
+  let rootErr = '';
+  try { await pm.start({ name: 'xray2', exe: path.join(tmp, 'elsewhere', 'xray.exe') }); } catch (e) { rootErr = e.message; }
+  ok(/outside every registered app folder/.test(rootErr), 'C: an exe outside the install root is refused', rootErr);
+
+  // R-08: the reap ran before launch, sparing owned pids.
+  ok(pm._reapCalls.length >= 3, 'C: same-image reap ran before launches');
+  const sleepPid = pm.state('xray').pid;
+  ok(pm._reapCalls.every((c) => !c.owned.includes(0)), 'C: reap receives the owned-pid set');
+
+  // R-11 stopPID: a superseded pid stops nothing; the recorded pid stops.
+  const wrong = await pm.stopPID('xray', sleepPid + 9999);
+  ok(wrong.stopped === false && pm.state('xray').running,
+    'C: stopPID with a superseded pid stops nothing and is not an error');
+  const right = await pm.stopPID('xray', sleepPid);
+  ok(right.stopped === true && !pm.state('xray').running, 'C: stopPID with the recorded pid stops it');
+
+  // R-05 stdin flow + polite stop: stdin-echo ends on EOF.
+  await pm.start({ name: 'xray', exe: 'xray', stdin: true, env: { STUB_MODE: 'stdin-echo' } });
+  await pm.write('xray', 'line-one');
+  await pm.write('xray', 'line-two');
+  await pm.closeStdin('xray');
+  await sleep(400);
+  ok(outLines('xray').includes('GOT:line-one,line-two'), 'C: proc.write lines reach the child stdin');
+  ok(outLines('xray').includes('EOF'), 'C: proc.close-stdin delivers EOF');
+  let wErr = '';
+  try { await pm.write('xray', 'late'); } catch (e) { wErr = e.message; }
+  ok(/is not running/.test(wErr), 'C: write to a stopped proc fails honestly');
+
+  // R-07 ensureSpawnDirs: the dir set (both flag forms) + creation.
+  const dirs = spawnDirs({ workDir: '/w', args: ['--data-path', '/d1', '--log-path=/d2', '--other', '/no'] });
+  ok(JSON.stringify(dirs) === JSON.stringify(['/w', '/d1', '/d2']),
+    'C: ensureSpawnDirs set = workDir + --data-path v + --log-path=v (both forms)', JSON.stringify(dirs));
+  const wd = path.join(tmp, 'wd'), dd = path.join(tmp, 'data');
+  await pm.start({ name: 'tun-test', exe: 'xray', workDir: wd,
+    args: ['--data-path', dd], env: { STUB_MODE: 'sleep' } });
+  ok(fs.existsSync(wd) && fs.existsSync(dd), 'C: spawn dirs are created before launch');
+  await pm.stop('tun-test');
+
+  // R-10 lifecycle discipline: TUN logs every line; a plain proc
+  // logs stderr only; mozilla logs both; LastErrorLine recorded.
+  log.lines.length = 0;
+  await pm.start({ name: 'tun-x', exe: 'xray', env: { STUB_MODE: 'lines' } });
+  await pm.start({ name: 'plain', exe: 'xray', env: { STUB_MODE: 'lines' } });
+  await pm.start({ name: 'mozilla', exe: 'xray', env: { STUB_MODE: 'lines' } });
+  await sleep(600);
+  const lt = log.text();
+  ok(lt.includes('tun-x stdout: a stdout line') && lt.includes('tun-x stderr: a stderr line'),
+    'C: TUN procs log EVERY line (2044 rule)');
+  ok(lt.includes('plain stderr: a stderr line') && !lt.includes('plain stdout: a stdout line'),
+    'C: other procs log stderr only');
+  ok(lt.includes('mozilla stdout: a stdout line'), 'C: mozilla logs both streams');
+  ok(pm.state('plain').lastErrorLine === 'ERROR a bridge failure' ||
+     pm.state('plain').lastErrorLine === 'a stderr line',
+    'C: LastErrorLine records stderr / ERROR lines', pm.state('plain').lastErrorLine);
+
+  // R-01 layer 2 at the pump: a throwing line hook is contained.
+  log.lines.length = 0;
+  pm.addLineHook(() => { throw new Error('hook boom'); });
+  await pm.start({ name: 'xray', exe: 'xray', env: { STUB_MODE: 'echo-env', STUB_MERGED: 'x' } });
+  await sleep(400);
+  ok(log.text().includes('PANIC contained'), 'C: a throwing line hook is contained + logged, pump survives');
+  ok(events.some((e) => e.event === 'proc.exit' && e.data.name === 'xray'),
+    'C: the exit event still fires after a hook panic');
+
+  // R-11 stop semantics: polite (stdin EOF) stop is fast and
+  // never reaches the kill; a stubborn child is killed after
+  // exactly the 1.5 s grace.
+  await pm.start({ name: 'xray', exe: 'xray', stdin: true, env: { STUB_MODE: 'stdin-echo' } });
+  const t0 = Date.now();
+  await pm.stop('xray');
+  ok(Date.now() - t0 < STOP_GRACE_MS, 'C: a stdin-polite child stops inside the grace, unkilled');
+  ok(!log.text().includes('proc.stop name=xray: grace period elapsed'),
+    'C: no kill line for the polite stop');
+  await pm.start({ name: 'xray', exe: 'xray', stdin: true, env: { STUB_MODE: 'stubborn' } });
+  const stubbornPid = pm.state('xray').pid;
+  const t1 = Date.now();
+  await pm.stop('xray');
+  const elapsed = Date.now() - t1;
+  ok(elapsed >= STOP_GRACE_MS && elapsed < STOP_GRACE_MS + 2500,
+    'C: a stubborn child is killed after the 1.5 s grace', elapsed + ' ms');
+  ok(log.text().includes('grace period elapsed, killing'), 'C: the grace→kill step is logged');
+  let alive = true;
+  try { process.kill(stubbornPid, 0); } catch { alive = false; }
+  ok(!alive, 'C: the killed child is really gone');
+
+  // stopAll: serial, everything ends.
+  await pm.start({ name: 'one', exe: 'xray', env: { STUB_MODE: 'sleep' } });
+  await pm.start({ name: 'two', exe: 'xray', env: { STUB_MODE: 'sleep' } });
+  await pm.stopAll();
+  ok(!pm.state('one').running && !pm.state('two').running, 'C: stopAll ends every running child');
+}
+
+/* ================= D. kill-on-host-death (R-09) ================= */
+async function sectionJobObject(tmp) {
+  ok(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE === 0x2000, 'D: KILL_ON_JOB_CLOSE constant is 0x2000');
+  ok(JobObjectExtendedLimitInformation === 9, 'D: JobObjectExtendedLimitInformation class is 9');
+  const src = fs.readFileSync(path.join(hostDir, 'job-object.js'), 'utf8');
+  for (const pin of ['CreateJobObjectW', 'SetInformationJobObject', 'AssignProcessToJobObject',
+    'PROCESS_SET_QUOTA', 'koffi.load(\'kernel32.dll\')']) {
+    ok(src.includes(pin), 'D: source pin — job-object.js uses ' + pin);
+  }
+  // The win32 backend fails SOFT (an Error return, never a throw)
+  // when kernel32 cannot load — the Go "log loudly, not fatal" shape.
+  const badKoffi = { load: () => { throw new Error('no kernel32 here'); } };
+  const wb = createJobBackend({ platform: 'win32', koffi: badKoffi, log: captureLog() });
+  const aerr = wb.assign({ pid: 1234 });
+  ok(aerr instanceof Error, 'D: win32 assign returns an Error (does not throw) when FFI is unavailable');
+  const backend = createJobBackend({ log: captureLog() });
+  if (!backend.available) {
+    skip('D: host-death proof', 'no kill-on-host-death mechanism on this platform (' + backend.detail + ')');
+    return;
+  }
+  ok(backend.name === 'job-object' || backend.name === 'pdeathsig',
+    'D: a real kill-on-host-death backend is active: ' + backend.name);
+  /* The executable proof: a host process spawns a long-lived
+   * child through proc-manager; the host is then KILLED
+   * (SIGKILL — no graceful stop, no quit settle); the child
+   * must die with it. */
+  const root = path.join(tmp, 'death-install');
+  const stubExe = path.join(root, 'xray', 'xray.exe');
+  fs.mkdirSync(path.dirname(stubExe), { recursive: true });
+  fs.writeFileSync(stubExe, '#!/bin/sh\nexec sleep 120\n', { mode: 0o755 });
+  const hostScript = path.join(tmp, 'death-host.cjs');
+  fs.writeFileSync(hostScript, `'use strict';
+const path = require('path');
+const { createCorePaths } = require(${JSON.stringify(path.join(hostDir, 'core-paths'))});
+const { createJobBackend } = require(${JSON.stringify(path.join(hostDir, 'job-object'))});
+const { createReaper } = require(${JSON.stringify(path.join(hostDir, 'reap'))});
+const { ProcManager } = require(${JSON.stringify(path.join(hostDir, 'proc-manager'))});
+const log = { log: () => {} };
+(async () => {
+  const pm = new ProcManager({ corePaths: createCorePaths(${JSON.stringify(root)}),
+    log, job: createJobBackend({ log }), reaper: createReaper({ log }), emit: () => {} });
+  const st = await pm.start({ name: 'xray', exe: 'xray' });
+  console.log('CHILD_PID=' + st.pid);
+  setInterval(() => {}, 1000);
+})().catch((e) => { console.error(e); process.exit(2); });
+`);
+  const host = spawn(process.execPath, [hostScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const childPid = await new Promise((resolve, reject) => {
+    let buf = '';
+    host.stdout.on('data', (d) => {
+      buf += d;
+      const m = /CHILD_PID=(\d+)/.exec(buf);
+      if (m) resolve(Number(m[1]));
+    });
+    host.on('exit', () => reject(new Error('host exited early: ' + buf)));
+    setTimeout(() => reject(new Error('no CHILD_PID within 15 s')), 15000);
+  });
+  ok(childPid > 0, 'D: the proof host spawned its child (pid ' + childPid + ')');
+  host.kill('SIGKILL');
+  let childAlive = true;
+  for (let i = 0; i < 50 && childAlive; i++) {
+    await sleep(100);
+    try { process.kill(childPid, 0); } catch { childAlive = false; }
+  }
+  ok(!childAlive, 'D: PROOF — the child DIED when the host was killed (SIGKILL, no graceful stop)');
+}
+
+/* ================= E. panic containment (R-01) ================= */
+function sectionBoundary() {
+  const log = captureLog();
+  const b = createBoundary(log);
+  const thrower = b.entry('mgr', 'start', () => { throw new Error('entry boom'); });
+  let caught = '';
+  try { thrower(); } catch (e) { caught = e.message; }
+  ok(caught === 'entry boom', 'E: a boundary entry rethrows — the one call fails honestly');
+  ok(log.text().includes('PANIC contained at mgr.start'), 'E: the entry panic is logged with its origin');
+  const cb = b.callback('mgr', 'onLine', () => { throw new Error('cb boom'); });
+  let cbThrew = false;
+  try { cb(); } catch { cbThrew = true; }
+  ok(!cbThrew && log.text().includes('PANIC contained at mgr.onLine'),
+    'E: a throwing engine callback is contained — the host survives');
+  // Last resort: log → settle → exit, never swallow-and-continue.
+  const fakeProc = new (require('events').EventEmitter)();
+  let settled = false, exitCode = null;
+  installUncaughtPolicy({ log, proc: fakeProc,
+    settle: () => { settled = true; }, exit: (c) => { exitCode = c; } });
+  fakeProc.emit('uncaughtException', new Error('fatal boom'));
+  ok(settled && exitCode === 1, 'E: uncaughtException runs the settle, then exits 1');
+  ok(log.text().includes('uncaughtException (last-resort policy'), 'E: the last-resort path is logged');
+}
+
+/* ================= F. transport edge + elevation (R-33, §2.2, §2.4) ================= */
+function sectionEdges() {
+  const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
+  const svcCall = /ipcMain\.handle\('svc:call'[\s\S]*?\}\);/.exec(main);
+  ok(!!svcCall && svcCall[0].includes("method.startsWith('proc.')") && svcCall[0].includes('procCall(method, params)'),
+    'F: svc:call routes the proc.* family to the in-process proc-manager');
+  ok(!!svcCall && svcCall[0].indexOf("startsWith('proc.')") < svcCall[0].indexOf('service.call'),
+    'F: the proc.* route is taken BEFORE the pipe fallback');
+  ok(main.includes("method === 'shell.log'") && main.includes('hostLog.shell'),
+    'F: shell.log is a direct host-log write in main (R-32)');
+  ok(main.includes("event: 'proc.exit'") === false && main.includes("win.webContents.send('svc:event', ev)"),
+    'F: events still forward over svc:event (R-33)');
+  const cleanupAt = main.indexOf("--uninstall-cleanup");
+  const lockAt = main.indexOf('requestSingleInstanceLock');
+  ok(cleanupAt > 0 && lockAt > 0 && cleanupAt < lockAt,
+    'F: --uninstall-cleanup is evaluated BEFORE the single-instance lock (§2.2 iv)');
+  const cleanupBlock = main.slice(cleanupAt, lockAt);
+  ok(!cleanupBlock.includes('BrowserWindow') && !cleanupBlock.includes('createWindow'),
+    'F: the cleanup gate opens no window');
+  const pkg = JSON.parse(fs.readFileSync(path.join(electronDir, 'package.json'), 'utf8'));
+  ok(pkg.build.win.requestedExecutionLevel === 'requireAdministrator',
+    'F: elevation — requestedExecutionLevel: requireAdministrator (§2.2)');
+  ok(pkg.devDependencies.electron === '45.5.0', 'F: Electron stays pinned at 45.5.0 (Δ-19)');
+  ok(pkg.build.files.includes('host/**'), 'F: the host modules ship in the package');
+  const html = fs.readFileSync(path.join(electronDir, 'renderer/index.html'), 'utf8');
+  ok(html.indexOf('mv-every.js') > 0 && html.indexOf('mv-every.js') < html.indexOf('controllers.js'),
+    'F: index.html loads mv-every.js before controllers.js');
+  // §2.4 conversions: telemetry via mvEvery; proof loops untouched.
+  const ctrls = fs.readFileSync(path.join(electronDir, 'renderer/controllers.js'), 'utf8');
+  ok(ctrls.includes('this.timer = telemetryEvery(') && ctrls.includes('}, 5000);'),
+    'F: the Xray traffic 5 s poll runs through mvEvery');
+  const app = fs.readFileSync(path.join(electronDir, 'renderer/app.js'), 'utf8');
+  ok(app.includes('mozillaStatusTimer = telemetryEvery('), 'F: the Mozilla status poll runs through mvEvery');
+  ok(app.includes('urPollTimer = telemetryEvery('), 'F: the UR status poll runs through mvEvery');
+  ok(app.includes('telemetryEvery(() => {') && app.includes('.cs-sess-time'),
+    'F: the session clock runs through mvEvery');
+  ok(ctrls.includes('setInterval(() => { if (ctx.cancelled)'),
+    'F: proof machinery is NOT converted (the 25 ms cancel watch stays a plain poll)');
+}
+
+/* ================= G. mvEvery behaviour ================= */
+async function sectionMvEvery() {
+  const listeners = {};
+  const doc = { hidden: false,
+    addEventListener: (n, f) => { listeners[n] = f; },
+    removeEventListener: (n) => { delete listeners[n]; } };
+  global.document = doc;
+  global.window = {};
+  delete require.cache[require.resolve(path.join(electronDir, 'renderer/mv-every.js'))];
+  const { mvEvery } = require(path.join(electronDir, 'renderer/mv-every.js'));
+  ok(typeof mvEvery === 'function' && typeof global.window.mvEvery === 'function',
+    'G: mvEvery is exposed on window');
+  let ticks = 0;
+  const h = mvEvery(() => { ticks++; }, 30);
+  await sleep(110);
+  const visibleTicks = ticks;
+  ok(visibleTicks >= 2, 'G: ticks run on cadence while visible', String(visibleTicks));
+  doc.hidden = true; listeners['visibilitychange']();
+  const atHide = ticks;
+  await sleep(110);
+  ok(ticks === atHide, 'G: ticks PAUSE while hidden');
+  doc.hidden = false; listeners['visibilitychange']();
+  ok(ticks === atHide + 1, 'G: a catch-up tick fires on return');
+  await sleep(80);
+  ok(ticks > atHide + 1, 'G: the cadence resumes after return');
+  h.stop();
+  const atStop = ticks;
+  doc.hidden = true; if (listeners['visibilitychange']) listeners['visibilitychange']();
+  doc.hidden = false; if (listeners['visibilitychange']) listeners['visibilitychange']();
+  await sleep(80);
+  ok(ticks === atStop, 'G: stop() is final — no resume, no catch-up');
+  delete global.document; delete global.window;
+}
+
+(async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2050-foundation-'));
+  try {
+    sectionCorePaths();
+    sectionHostLog(tmp);
+    await sectionProcManager(tmp);
+    await sectionJobObject(tmp);
+    sectionBoundary();
+    sectionEdges();
+    await sectionMvEvery();
+  } catch (e) {
+    fails++;
+    console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+    delete process.env.STUB_HOSTVAR;
+  }
+  console.log('foundation2050: ' + count + ' checks, ' + fails + ' failures, ' + skips + ' skips');
+  process.exit(fails ? 1 : 0);
+})();

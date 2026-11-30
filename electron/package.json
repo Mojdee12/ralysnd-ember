@@ -7,6 +7,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "host/**",
       "renderer/**",
       "node_modules/jsqr/dist/jsQR.js",
       "assets/**",
@@ -19,12 +20,13 @@
     "productName": "Ralysnd Ember",
     "win": {
       "artifactName": "${productName} Setup ${version}.${ext}",
+      "requestedExecutionLevel": "requireAdministrator",
       "target": [
         "nsis"
       ]
     }
   },
-  "description": "Ralysnd Ember \u2014 Windows shell (Electron client of the Ember service)",
+  "description": "Ralysnd Ember — Windows shell (Electron client of the Ember service)",
   "devDependencies": {
     "electron": "45.5.0",
     "electron-builder": "26.18.0"
@@ -39,6 +41,7 @@
   },
   "version": "2.2.0",
   "dependencies": {
-    "jsqr": "^1.4.0"
+    "jsqr": "^1.4.0",
+    "koffi": "^3.3.8"
   }
 }
