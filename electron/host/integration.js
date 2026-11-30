@@ -160,7 +160,11 @@ function createSvcRouter(deps) {
  * (WS-B §5 item 4), wired to the REAL implementations that
  * exist in this build and NOTHING else:
  *
- *   REAL:  step 3 orphan list/kill (reap.js createProcessSeam —
+ *   REAL:  step 2 system-proxy release (fix round 1, B-5 —
+ *                 detect-and-release of OUR OWN stranded shape
+ *                 only, over main.js's WinINET proxySeam; see
+ *                 the step-2 wiring below)
+ *          step 3 orphan list/kill (reap.js createProcessSeam —
  *                 WS-F closed WS-E's leftover: listProcesses /
  *                 enableDebugPrivilege / killProcess over the
  *                 real Toolhelp32/token FFI on win32, /proc on
@@ -178,9 +182,6 @@ function createSvcRouter(deps) {
  *          step 1 restoreAetherGuard — Ember has no aether-guard
  *                 (no host code changes firewall/DNS state, so
  *                 there is no writer side and nothing to restore)
- *          step 2 system-proxy release — Ember has no WinINET
- *                 system-proxy setter in this build (the
- *                 2048 F-15e removal), so no proxy can be ours
  *          step 4 stranded-TUN observation — no host-side
  *                 FirefoxVPNTun session observer exists
  *          step 5 AWG/OpenVPN residue enumeration — no service
