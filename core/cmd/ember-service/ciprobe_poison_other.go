@@ -11,8 +11,8 @@ import "fmt"
 // is ciprobe_poison_windows.go; the matrix only ever RUNS on
 // the Windows runner, and this stub exists so the ci-tagged
 // probe still compiles on the Linux host.
-func fabricatePoisonedLanternDir(dir, sid string) (string, error) {
-	return "", fmt.Errorf("unavailable on this platform: the poisoned Lantern data dir (dir %s, fabricated owner %s) can only be fabricated on Windows — Windows SIDs, token privileges and SetSecurityInfo do not exist here", dir, sid)
+func fabricatePoisonedLanternDir(dir, sid string) (string, string, error) {
+	return "", "", fmt.Errorf("unavailable on this platform: the poisoned Lantern data dir (dir %s, fabricated owner %s) can only be fabricated on Windows — Windows SIDs, token privileges and SetSecurityInfo do not exist here", dir, sid)
 }
 
 // cleanupPoisonedLanternDir mirrors the Windows helper's

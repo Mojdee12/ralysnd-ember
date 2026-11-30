@@ -33,47 +33,92 @@ import (
 // verdict honoured), then the owner + DACL are set through a
 // handle opened BEFORE the security change (so the read-back
 // below is not itself locked out by the DACL just applied),
-// and the owner is READ BACK and returned: the leg asserts
-// the precondition it created is the one it claims.
-func fabricatePoisonedLanternDir(dir, sid string) (string, error) {
+// and the owner AND the DACL are READ BACK and returned:
+// the leg asserts the precondition it created is the one it
+// claims. (SCAN 2048 F-7: the pre-fix fabrication read back
+// the owner only; the "DACL granting the fabricated SID
+// full control, excluding the service" half of the
+// precondition was asserted by construction — a single
+// SetSecurityInfo call — and never verified.)
+func fabricatePoisonedLanternDir(dir, sid string) (string, string, error) {
 	if err := enableLanternDirPrivileges(); err != nil {
-		return "", fmt.Errorf("enable SeRestorePrivilege/SeTakeOwnershipPrivilege: %w", err)
+		return "", "", fmt.Errorf("enable SeRestorePrivilege/SeTakeOwnershipPrivilege: %w", err)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("create the Lantern data dir %s: %w", dir, err)
+		return "", "", fmt.Errorf("create the Lantern data dir %s: %w", dir, err)
 	}
 	ownerSID, err := windows.StringToSid(sid)
 	if err != nil {
-		return "", fmt.Errorf("parse the fabricated owner SID %q: %w", sid, err)
+		return "", "", fmt.Errorf("parse the fabricated owner SID %q: %w", sid, err)
 	}
 	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + sid + ")")
 	if err != nil {
-		return "", fmt.Errorf("build the fabricated owner's DACL: %w", err)
+		return "", "", fmt.Errorf("build the fabricated owner's DACL: %w", err)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil || dacl == nil {
-		return "", fmt.Errorf("build the fabricated owner's DACL: %v", err)
+		return "", "", fmt.Errorf("build the fabricated owner's DACL: %v", err)
 	}
 	handle, _, err := openLanternDirAccess(dir,
 		windows.READ_CONTROL|windows.WRITE_OWNER|windows.WRITE_DAC,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
 	if err != nil {
-		return "", fmt.Errorf("open the Lantern data dir %s for fabrication: %w", dir, err)
+		return "", "", fmt.Errorf("open the Lantern data dir %s for fabrication: %w", dir, err)
 	}
 	defer windows.CloseHandle(handle)
 	if err := windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT,
 		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 		ownerSID, nil, dacl, nil); err != nil {
-		return "", fmt.Errorf("set the fabricated owner %s + full-control DACL on %s: %w", sid, dir, err)
+		return "", "", fmt.Errorf("set the fabricated owner %s + full-control DACL on %s: %w", sid, dir, err)
 	}
 	got, err := lanternDirOwner(handle)
 	if err != nil {
-		return "", fmt.Errorf("read back the fabricated owner of %s: %w", dir, err)
+		return "", "", fmt.Errorf("read back the fabricated owner of %s: %w", dir, err)
 	}
 	if got != sid {
-		return got, fmt.Errorf("owner read-back of %s is %s, want the fabricated %s — the poison precondition was not actually created", dir, got, sid)
+		return got, "", fmt.Errorf("owner read-back of %s is %s, want the fabricated %s — the poison precondition was not actually created", dir, got, sid)
 	}
-	return got, nil
+	daclSummary, err := lanternDirDACLReadback(handle, sid)
+	if err != nil {
+		return got, "", fmt.Errorf("read back the fabricated DACL of %s: %w", dir, err)
+	}
+	return got, daclSummary, nil
+}
+
+// lanternDirDACLReadback reads the DACL of an open dir
+// handle back and verifies it grants the fabricated SID
+// full control (FILE_ALL_ACCESS) through an allow ACE —
+// the second half of the poison precondition. It returns a
+// one-line summary of what was actually read (ACE count +
+// the matching ACE's mask) for the leg's detail, and an
+// error when no such ACE exists.
+func lanternDirDACLReadback(handle windows.Handle, sid string) (string, error) {
+	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return "", err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return "", err
+	}
+	if dacl == nil {
+		return "", fmt.Errorf("the read-back DACL is null (unprotected) — the fabricated full-control DACL was not applied")
+	}
+	const fileAllAccess = 0x001F01FF // FILE_ALL_ACCESS (SDDL "FA")
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return "", err
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			continue
+		}
+		aceSID := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if aceSID.String() == sid && uint32(ace.Mask)&fileAllAccess == fileAllAccess {
+			return fmt.Sprintf("DACL read back: %d ACE(s), incl. an allow ACE granting full control (mask 0x%08X) to %s", dacl.AceCount, uint32(ace.Mask), sid), nil
+		}
+	}
+	return "", fmt.Errorf("the read-back DACL (%d ACE(s)) grants no full-control allow ACE to %s — the fabricated DACL was not applied", dacl.AceCount, sid)
 }
 
 // cleanupPoisonedLanternDir undoes the poison fabrication so

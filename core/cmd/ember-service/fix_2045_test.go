@@ -369,17 +369,27 @@ func TestPinUninstallScoped(t *testing.T) {
 	if strings.Contains(src, "RemoveAll(filepath.Dir(configPath()))") {
 		t.Fatal("the uninstall must not RemoveAll the data directory (L-6: it wiped WARP/WG identities)")
 	}
-	i := strings.Index(src, "func uninstallElevated()")
+	i := strings.Index(src, "func uninstallElevated(deleteData bool)")
 	if i < 0 {
 		t.Fatal("uninstallElevated not found")
 	}
 	body := src[i:]
-	if j := strings.Index(body[len("func uninstallElevated()"):], "\nfunc "); j >= 0 {
-		body = body[:len("func uninstallElevated()")+j]
+	if j := strings.Index(body[len("func uninstallElevated(deleteData bool)"):], "\nfunc "); j >= 0 {
+		body = body[:len("func uninstallElevated(deleteData bool)")+j]
 	}
 	if !strings.Contains(body, "os.Remove(configPath())") ||
 		!strings.Contains(body, "os.Remove(installResultPath())") {
 		t.Fatal("uninstallElevated must remove only service.json + install-result.json (L-6)")
+	}
+	// SCAN 2048 (F-14): the ONLY wholesale data removal is
+	// the explicit-delete path — the RemoveAll must sit
+	// behind the deleteData gate and go through the
+	// host-locked uninstallDataDirs selection.
+	gate := strings.Index(body, "if deleteData {")
+	rm := strings.Index(body, "os.RemoveAll")
+	if gate < 0 || rm < 0 || rm < gate ||
+		!strings.Contains(body, "uninstallDataDirs(true,") {
+		t.Fatal("uninstallElevated may RemoveAll data dirs only on the explicit-delete path, via uninstallDataDirs (F-14)")
 	}
 }
 

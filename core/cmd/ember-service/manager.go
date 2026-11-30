@@ -420,8 +420,16 @@ func (m *manager) handleLine(rec *procRecord, stream, line string) {
 		// A panicking line hook must not kill the pump
 		// goroutine — and with it the whole service
 		// (2041 audit A3). The line is still emitted.
+		// The recovery is LOGGED (audit 2048 A-8): the
+		// pre-fix `_ = recover()` swallowed the panic
+		// silently, so a panicking TUN/mozilla hook
+		// would fail invisibly on every line, forever.
 		func() {
-			defer func() { _ = recover() }()
+			defer func() {
+				if r := recover(); r != nil {
+					logRecoveredPanic(r)
+				}
+			}()
 			h(rec.state.Name, stream, line)
 		}()
 	}

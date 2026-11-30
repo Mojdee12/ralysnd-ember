@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -310,6 +311,11 @@ func installElevatedBody() error {
 
 	m, err := mgr.Connect()
 	if err != nil {
+		// SCAN 2048 (F-17): a failed early install must not
+		// leave the staged binary behind beside the target.
+		if !sameFile {
+			_ = os.Remove(staged)
+		}
 		return fmt.Errorf("connect to the service manager: %w", err)
 	}
 	defer m.Disconnect()
@@ -500,9 +506,16 @@ func deleteRegistration(m *mgr.Mgr) error {
 }
 
 func waitServiceGone(m *mgr.Mgr, timeout time.Duration) bool {
+	return waitNamedServiceGone(m, serviceName, timeout)
+}
+
+// waitNamedServiceGone is waitServiceGone for an arbitrary
+// service name (the AmneziaWG tunnel services the uninstaller
+// removes, F-16a).
+func waitNamedServiceGone(m *mgr.Mgr, name string, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		s, err := m.OpenService(serviceName)
+		s, err := m.OpenService(name)
 		if err != nil {
 			return true
 		}
@@ -557,9 +570,14 @@ func registerAndStart(m *mgr.Mgr, target string) error {
 	}
 	defer s.Close()
 	// Restart on failure, three times a minute apart; `sc` is
-	// the reliable way to set failure actions.
-	_ = exec.Command("sc.exe", "failure", serviceName,
-		"reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000").Run()
+	// the reliable way to set failure actions. SCAN 2048
+	// (F-17): its failure SURFACES — an install that could not
+	// set the restart-on-failure policy must not report
+	// success as if the policy were in place.
+	if out, err := exec.Command("sc.exe", "failure", serviceName,
+		"reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000").CombinedOutput(); err != nil {
+		return fmt.Errorf("set the service restart-on-failure policy: %w (sc.exe output: %s)", err, strings.TrimSpace(string(out)))
+	}
 	if err := s.Start(); err != nil {
 		return fmt.Errorf("start the service: %w", err)
 	}
@@ -694,51 +712,178 @@ func copyFile(src, dst string) error {
 }
 
 func runUninstall() int {
+	// SCAN 2048 (F-14): the explicit-delete choice the Inno
+	// uninstaller made travels as a verb flag; it must ride
+	// through the self-elevation relaunch unchanged.
+	deleteData := parseUninstallDeleteData(os.Args[2:])
 	if !isElevated() {
-		code, err := relaunchElevated("uninstall")
+		params := "uninstall"
+		if deleteData {
+			params += " " + uninstallDeleteDataFlag
+		}
+		code, err := relaunchElevated(params)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "uninstall:", err)
 			return 1
 		}
 		return code
 	}
-	if err := uninstallElevated(); err != nil {
+	if err := uninstallElevated(deleteData); err != nil {
 		fmt.Fprintln(os.Stderr, "uninstall:", err)
 		return 1
 	}
+	// F-16d: this line prints ONLY when uninstallElevated
+	// actually removed the service — every failure above
+	// returns non-zero instead of posing as a removal.
 	fmt.Println("ember-service removed")
 	return 0
 }
 
-func uninstallElevated() error {
+// removeOvpnAdapter deletes the runtime-created OpenVPN
+// adapter (SCAN 2048, F-12) with the staged tapctl.exe from
+// an app root's openvpn folder. It runs ONLY here, on
+// service uninstall — never on session stop, because adapter
+// reuse across sessions is the design. Log-but-continue
+// throughout: a missing tapctl or an absent/failing delete
+// must never hang or fail the uninstall.
+func removeOvpnAdapter(roots []string, selfRoot string) {
+	for _, tapctl := range tapctlCandidates(roots, selfRoot) {
+		if _, err := os.Stat(tapctl); err != nil {
+			continue
+		}
+		out, err := tapctlRunner(tapctl, "delete", "--name", ovpnAdapterName)
+		if err != nil {
+			log.Printf("ember-service: uninstall: tapctl delete of the %q adapter failed (continuing): %v (output: %s)", ovpnAdapterName, err, strings.TrimSpace(out))
+		} else {
+			log.Printf("ember-service: uninstall: removed the %q OpenVPN adapter via %s", ovpnAdapterName, tapctl)
+		}
+		return
+	}
+	log.Printf("ember-service: uninstall: no staged tapctl.exe found — the %q adapter, if present, was left in place", ovpnAdapterName)
+}
+
+// removeAWGTunnelServices enumerates and removes every
+// AmneziaWGTunnel$<name> service (SCAN 2048, F-16a): left
+// behind, each is an orphaned auto-start tunnel service
+// pointing at a .conf in the data store. Each removal is
+// proven the deleteRegistration way — stop verified, delete,
+// wait until the SCM agrees it is gone — and failures are
+// aggregated and returned, never swallowed.
+func removeAWGTunnelServices(m *mgr.Mgr) error {
+	names, err := m.ListServices()
+	if err != nil {
+		return fmt.Errorf("list services to find AmneziaWG tunnels: %w", err)
+	}
+	var problems []string
+	for _, name := range names {
+		if !isAWGTunnelService(name) {
+			continue
+		}
+		s, err := m.OpenService(name)
+		if err != nil {
+			continue // raced away between listing and opening
+		}
+		if err := stopService(s); err != nil {
+			s.Close()
+			problems = append(problems, fmt.Sprintf("stop %s: %v", name, err))
+			continue
+		}
+		err = s.Delete()
+		s.Close()
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("delete %s: %v", name, err))
+			continue
+		}
+		if !waitNamedServiceGone(m, name, 15*time.Second) {
+			problems = append(problems, fmt.Sprintf("%s is still pending deletion", name))
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func uninstallElevated(deleteData bool) error {
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
 	}
 	defer m.Disconnect()
-	if s, err := m.OpenService(serviceName); err == nil {
-		_ = stopService(s)
-		err = s.Delete()
-		s.Close()
-		if err != nil {
-			return err
-		}
+
+	// Capture the app roots and this binary's own root BEFORE
+	// the service config is removed below: the F-12 tapctl
+	// lookup reads them.
+	self, selfErr := os.Executable()
+	selfRoot := ""
+	if selfErr == nil {
+		selfRoot = appRootOf(self)
 	}
+	roots := loadRoots().list()
+
+	// F-12: the OpenVPN adapter goes with the service
+	// (log-but-continue by design, see removeOvpnAdapter).
+	removeOvpnAdapter(roots, selfRoot)
+
+	// F-16a: orphaned AmneziaWG tunnel services go too.
+	var problems []string
+	if err := removeAWGTunnelServices(m); err != nil {
+		problems = append(problems, err.Error())
+	}
+	// The service itself, via deleteRegistration (F-16d):
+	// the stop failure PROPAGATES (the old code swallowed it
+	// and deleted under a possibly-live service), and the
+	// deletion is waited out like every other path.
+	if err := deleteRegistration(m); err != nil {
+		problems = append(problems, err.Error())
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("uninstall incomplete: %s", strings.Join(problems, "; "))
+	}
+
 	target := installedExe()
-	if self, err := os.Executable(); err == nil && !strings.EqualFold(filepath.Clean(self), filepath.Clean(target)) {
-		_ = os.Remove(target)
+	if selfErr == nil && !strings.EqualFold(filepath.Clean(self), filepath.Clean(target)) {
+		// F-16d: a failed binary removal is reported, not
+		// swallowed — "removed" must mean removed.
+		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove the installed service binary: %w", err)
+		}
 		_ = os.Remove(filepath.Dir(target))
 	}
-	// BUILD 2045 (analysis L-6): the uninstall used to
-	// RemoveAll the WHOLE data directory — silently wiping
-	// the WARP identity (warp.json), the WireGuard config
-	// store and the service log along with the service's own
-	// config, no keep-data choice anywhere. Scoped now: the
+
+	if deleteData {
+		// SCAN 2048 (F-14 + F-16b): the user EXPLICITLY chose
+		// "Delete my data" in the uninstaller — the whole
+		// %ProgramData%\Ralysnd Ember store goes with the app:
+		// warp.json (the WARP private key + token),
+		// wireguard\*.conf (WireGuard private keys), the
+		// service log and the service's own config alike.
+		// %ProgramData%\Lantern (radiance state, logs and
+		// private-server material) goes too.
+		for _, dir := range uninstallDataDirs(true, filepath.Dir(configPath()), filepath.Join(lanternProgramDataRoot(), "Lantern")) {
+			if err := os.RemoveAll(dir); err != nil {
+				return fmt.Errorf("delete the data folder %s: %w", dir, err)
+			}
+		}
+		return nil
+	}
+
+	// BUILD 2045 (analysis L-6) — the KEEP path, unchanged in
+	// scope by SCAN 2048: the uninstall used to RemoveAll the
+	// WHOLE data directory — silently wiping the WARP
+	// identity (warp.json), the WireGuard config store and
+	// the service log along with the service's own config, no
+	// keep-data choice anywhere. Scoped now: a plain service
 	// uninstall removes only what the service itself owns and
 	// regenerates — service.json (roots + owner binding) and
-	// install-result.json. Identities and logs survive a
-	// service uninstall; removing them is the owner's call
-	// (delete the folder by hand), not a side effect.
+	// install-result.json. The documented KEPT-DATA list is:
+	// warp.json (WARP identity), wireguard\*.conf (WireGuard
+	// configs), the service log, and %ProgramData%\Lantern
+	// (radiance state — F-16b: named here and in the Inno
+	// keep/delete wording, removed only on the explicit-
+	// delete path above). Identities and logs survive a
+	// service uninstall; removing them is the owner's
+	// explicit choice, not a side effect.
 	_ = os.Remove(configPath())
 	_ = os.Remove(installResultPath())
 	return nil

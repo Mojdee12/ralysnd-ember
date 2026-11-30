@@ -16,6 +16,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -847,6 +848,7 @@ const poisonLanternSID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 // AmneziaWG junk fields fix-round E stamps on the identity.
 type warpProbeProfile struct {
 	PrivateKey    string `json:"privateKey"`
+	PublicKey     string `json:"publicKey"`
 	PeerPublicKey string `json:"peerPublicKey"`
 	Endpoint      string `json:"endpoint"`
 	AddressV4     string `json:"addressV4"`
@@ -884,6 +886,156 @@ func warpProbeConfText(p warpProbeProfile) string {
 	b.WriteString("Endpoint = " + p.Endpoint + "\n")
 	b.WriteString("AllowedIPs = 0.0.0.0/0, ::/0\n")
 	return b.String()
+}
+
+// warpIdentityMismatch names the first identity field in
+// which cycle 2's profile b differs from cycle 1's a, or ""
+// when the identities match (SCAN 2048 F-7: the comparison
+// covers the FULL identity — PrivateKey, PublicKey,
+// PeerPublicKey, Endpoint, AddressV4 — not only the two
+// fields the pre-fix leg compared; a fresh registration
+// changes the keypair and the assigned address even when an
+// endpoint string happens to repeat).
+func warpIdentityMismatch(a, b warpProbeProfile) string {
+	switch {
+	case a.PrivateKey != b.PrivateKey:
+		return "PrivateKey"
+	case a.PublicKey != b.PublicKey:
+		return "PublicKey"
+	case a.PeerPublicKey != b.PeerPublicKey:
+		return "PeerPublicKey"
+	case a.Endpoint != b.Endpoint:
+		return "Endpoint"
+	case a.AddressV4 != b.AddressV4:
+		return "AddressV4"
+	}
+	return ""
+}
+
+// directGenerate204 fetches http://cp.cloudflare.com/
+// generate_204 with a DIRECT dial (no proxy of any kind:
+// Proxy nil, so the request follows the OS routing table).
+// While the WARP tunnel service is up, the registered
+// profile's AllowedIPs (0.0.0.0/0, ::/0 — warpProbeConfText)
+// put the default route through the tunnel, so a 204 here
+// is traffic that actually crossed the tunnel — the
+// data-plane proof the usque/aether legs get through their
+// SOCKS ports, in the only form a SOCKS-less WireGuard
+// tunnel offers (SCAN 2048 F-3).
+func directGenerate204() (int, error) {
+	client := &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+	}
+	resp, err := client.Get("http://cp.cloudflare.com/generate_204")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode, nil
+}
+
+// openvpnAdapterProven judges the openvpn leg's step (iii)
+// (SCAN 2048 F-5): the adapter evidence counts ONLY when it
+// is tied to THIS session — Ember's named adapter is listed,
+// or the adapter set changed versus the pre-start snapshot
+// (provisioning created one), or the service log surfaced
+// this session's adopted foreign adapter by name (the
+// provisioning fallback logs it) and that adapter is listed.
+// A pre-existing foreign adapter that was already there
+// before ovpn.start and never adopted proves nothing.
+func openvpnAdapterProven(before, after []string, adopted string) (bool, string) {
+	in := func(list []string, name string) bool {
+		for _, n := range list {
+			if n == name {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case in(after, ovpnAdapterName):
+		return true, fmt.Sprintf("tapctl lists the provisioned %q adapter", ovpnAdapterName)
+	case adopted != "" && in(after, adopted):
+		return true, fmt.Sprintf("the service log surfaced this session's adopted adapter %q and tapctl lists it", adopted)
+	}
+	for _, n := range after {
+		if !in(before, n) {
+			return true, fmt.Sprintf("the adapter set changed across ovpn.start (new adapter %q appeared) — provisioning ran for this session", n)
+		}
+	}
+	return false, "tapctl's adapter set is unchanged from before ovpn.start and carries neither Ember's named adapter nor a session-adopted one — a pre-existing foreign adapter alone proves nothing"
+}
+
+// adoptedAdapterName extracts the foreign adapter name the
+// service's provisioning fallback logged for this session
+// ("adopting foreign adapter %q" — ovpn.go
+// provisionOvpnAdapter), or "" when the log window carries
+// no adoption line.
+func adoptedAdapterName(logChunk string) string {
+	const marker = "adopting foreign adapter \""
+	i := strings.Index(logChunk, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := logChunk[i+len(marker):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		return ""
+	}
+	return rest[:j]
+}
+
+// matrixBlockedAllowlist is the EXPLICIT, enumerated set of
+// engines whose BLOCKED verdict is environmental and does
+// not fail the matrix (SCAN 2048 F-2). It contains ONLY
+// psiphon: its BLOCKED-with-reason is a designed acceptance
+// (the core could not reach the external Psiphon network
+// from this runner). Every other BLOCKED — in particular
+// lanternd-poison, warp and openvpn, whose BLOCKED branches
+// mean "the leg's own assertion could not be made" (e.g. the
+// service.log marker never became readable) — FAILS the
+// matrix. The exception is this list, in code, not an
+// emergent property of unchecked verdicts.
+var matrixBlockedAllowlist = map[string]bool{
+	"psiphon": true,
+}
+
+// matrixFailureReason returns "" when the finished matrix
+// passes, else the reason it must fail (exit 1). Kept pure
+// so the exit logic itself is host-testable.
+func matrixFailureReason(rows []matrixRow) string {
+	if len(rows) != 12 {
+		return fmt.Sprintf("expected 12 engine rows, got %d", len(rows))
+	}
+	byEngine := map[string]string{}
+	for _, r := range rows {
+		byEngine[r.Engine] = r.Verdict
+	}
+	if byEngine["xray"] != "PROVEN" || byEngine["sing-box"] != "PROVEN" || byEngine["ping-delay"] != "PROVEN" {
+		return "the fully-local proofs (xray, sing-box, ping-delay) must all be PROVEN"
+	}
+	// B2a (fix round 1): ANY FAIL or MISSING row fails the
+	// matrix. The pre-fix exit code ignored those verdicts,
+	// so the leg went green with engines dead or absent.
+	for _, r := range rows {
+		if r.Verdict == "FAIL" || r.Verdict == "MISSING" {
+			return fmt.Sprintf("engine %s verdict %s :: %s", r.Engine, r.Verdict, r.Detail)
+		}
+	}
+	// SCAN 2048 F-2: a BLOCKED verdict fails the matrix
+	// unless the engine is on the explicit environmental
+	// allowlist above (psiphon only). BLOCKED for
+	// lanternd-poison / warp / openvpn means the leg could
+	// not make its assertion at all — that must never pass
+	// silently again.
+	for _, r := range rows {
+		if r.Verdict == "BLOCKED" && !matrixBlockedAllowlist[r.Engine] {
+			return fmt.Sprintf("engine %s verdict BLOCKED (not on the environmental-BLOCKED allowlist) :: %s", r.Engine, r.Detail)
+		}
+	}
+	return ""
 }
 
 func runMatrixProbe(args []string) int {
@@ -1534,11 +1686,13 @@ func runMatrixProbe(args []string) int {
 	//         `hold release`), or the session ends failed
 	//         carrying the daemon's explicit error — never
 	//         one of the attach-failure messages;
-	//   (iii) adapter provisioning ran BEFORE spawn — after
-	//         the leg, tapctl lists the "Ralysnd Ember
-	//         OpenVPN" adapter provisioning creates (or the
-	//         existing adapter it adopted, named in the
-	//         detail).
+	//   (iii) adapter provisioning ran BEFORE spawn — the
+	//         tapctl set is snapshotted before ovpn.start
+	//         and afterwards must show Ember's named
+	//         "Ralysnd Ember OpenVPN" adapter, a changed
+	//         set, or the session's adopted adapter named
+	//         in service.log (SCAN 2048 F-5: a pre-existing
+	//         foreign adapter alone satisfies nothing).
 	// A silent exit-1 with no daemon words is a FAIL — that
 	// was the owner's 2046 signature across 3 real attempts.
 	func() {
@@ -1638,6 +1792,20 @@ func runMatrixProbe(args []string) int {
 		}
 		tapctlRaw := ""     // raw `tapctl list` output from step (iii)
 		tapctlListErr := "" // the `tapctl list` invocation error, if any
+		// SCAN 2048 F-5: snapshot the adapter set BEFORE
+		// ovpn.start. Step (iii) is judged against this
+		// snapshot (openvpnAdapterProven): a foreign adapter
+		// that was already here proves nothing about THIS
+		// session's provisioning.
+		beforeAdapterNames := []string{}
+		beforeTapctlErr := ""
+		if bout, berr := tapctlRunner(tapctlPath, "list"); berr != nil {
+			beforeTapctlErr = berr.Error()
+		} else {
+			for _, a := range parseTapctlList(bout) {
+				beforeAdapterNames = append(beforeAdapterNames, a.Name)
+			}
+		}
 		diag := func(reason string) string {
 			tailText := "(no daemon lines tailed)"
 			if len(daemonTail) > 0 {
@@ -1661,8 +1829,16 @@ func runMatrixProbe(args []string) int {
 			if fatalReason != "" {
 				fatalText = fmt.Sprintf("%q", fatalReason)
 			}
-			return fmt.Sprintf("%s %s | daemon-log tail (last %d of %d tailed lines): %s | daemon-stated-reason: %s | ovpn.state sequence: %s | final tapctl adapters: %s | tapctl.exe: %s | last-state=%q terminal=%q msg=%q",
-				versionNote, reason, len(daemonTail), daemonLineCount, tailText, fatalText, seqText, adText, tapctlStat, lastState, terminalState, terminalMsg)
+			beforeText := "(tapctl list before ovpn.start unread)"
+			if beforeTapctlErr != "" {
+				beforeText = fmt.Sprintf("(before-list invocation error: %s)", beforeTapctlErr)
+			} else if len(beforeAdapterNames) > 0 {
+				beforeText = strings.Join(beforeAdapterNames, ", ")
+			} else {
+				beforeText = "(none)"
+			}
+			return fmt.Sprintf("%s %s | daemon-log tail (last %d of %d tailed lines): %s | daemon-stated-reason: %s | ovpn.state sequence: %s | tapctl adapters before ovpn.start: %s | final tapctl adapters: %s | tapctl.exe: %s | last-state=%q terminal=%q msg=%q",
+				versionNote, reason, len(daemonTail), daemonLineCount, tailText, fatalText, seqText, beforeText, adText, tapctlStat, lastState, terminalState, terminalMsg)
 		}
 		if _, err := probeCall(c, "ovpn.start", map[string]interface{}{
 			"name": "ciprobe", "exe": exe, "configPath": cfgPath, "workDir": cfgDir,
@@ -1788,8 +1964,12 @@ func runMatrixProbe(args []string) int {
 		}
 		// (iii) the adapter provisioning left behind: read
 		// tapctl's own listing (the same parser the service's
-		// provisioning uses — ovpn.go) and look for Ember's
-		// adapter by name.
+		// provisioning uses — ovpn.go) and judge it against
+		// the BEFORE snapshot + the session's adopted name
+		// surfaced from service.log (SCAN 2048 F-5,
+		// openvpnAdapterProven). The pre-fix leg passed on
+		// ANY adapter in the after list, including a foreign
+		// one that predated the session.
 		adapterOK := false
 		adapterNote := ""
 		if out, terr := tapctlRunner(tapctlPath, "list"); terr != nil {
@@ -1798,24 +1978,15 @@ func runMatrixProbe(args []string) int {
 			adapterNote = fmt.Sprintf("tapctl list beside openvpn.exe failed: %v", terr)
 		} else {
 			tapctlRaw = out
-			var names []string
 			adapterNames = []string{}
 			for _, a := range parseTapctlList(out) {
-				names = append(names, a.Name+" ("+a.Driver+")")
 				adapterNames = append(adapterNames, a.Name)
-				if a.Name == ovpnAdapterName {
-					adapterOK = true
-				}
 			}
-			switch {
-			case adapterOK:
-				adapterNote = fmt.Sprintf("tapctl lists the provisioned %q adapter", ovpnAdapterName)
-			case len(names) > 0:
-				adapterOK = true
-				adapterNote = fmt.Sprintf("tapctl lists no %q adapter; provisioning adopted an existing adapter instead: %s", ovpnAdapterName, strings.Join(names, ", "))
-			default:
-				adapterNote = "tapctl lists NO adapters after the leg — provisioning left no adapter behind"
+			adopted := ""
+			if chunk, found := logSince(marker); found {
+				adopted = adoptedAdapterName(chunk)
 			}
+			adapterOK, adapterNote = openvpnAdapterProven(beforeAdapterNames, adapterNames, adopted)
 		}
 		switch {
 		case !markerSeen:
@@ -1983,7 +2154,7 @@ func runMatrixProbe(args []string) int {
 		// (PrivilegeNotHeldException from the old PowerShell
 		// fabrication, with no way to tell a not-held privilege
 		// from a defective enable).
-		fabricatedOwner, ferr := fabricatePoisonedLanternDir(dataDir, poisonLanternSID)
+		fabricatedOwner, fabricatedDACL, ferr := fabricatePoisonedLanternDir(dataDir, poisonLanternSID)
 		if ferr != nil {
 			row.Verdict = "FAIL"
 			row.Detail = fmt.Sprintf("the poison precondition could not be fabricated, so this leg asserts nothing about the service: %v | probe token privileges: %s", ferr, poisonTokenPrivilegeSummary())
@@ -1993,6 +2164,12 @@ func runMatrixProbe(args []string) int {
 		if fabricatedOwner != poisonLanternSID {
 			row.Verdict = "FAIL"
 			row.Detail = fmt.Sprintf("fabrication read back owner %q, want the fabricated %q — the precondition is not the one this leg claims | probe token privileges: %s", fabricatedOwner, poisonLanternSID, poisonTokenPrivilegeSummary())
+			add(row)
+			return
+		}
+		if fabricatedDACL == "" {
+			row.Verdict = "FAIL"
+			row.Detail = "fabrication returned no DACL read-back summary — the DACL half of the poison precondition is unverified (SCAN 2048 F-7)"
 			add(row)
 			return
 		}
@@ -2051,7 +2228,7 @@ func runMatrixProbe(args []string) int {
 			return
 		}
 		row.Verdict = "PROVEN"
-		row.Detail = fmt.Sprintf("data dir pre-created owned by fabricated non-admin SID %s; the service repaired the ownership (REPAIRED line in service.log naming that previous owner) and the daemon API answers over h2c (HTTP %d via lantern.call) — the owner's PC precondition no longer kills the daemon", poisonLanternSID, answerStatus)
+		row.Detail = fmt.Sprintf("data dir pre-created owned by fabricated non-admin SID %s (%s — owner AND DACL read back, SCAN 2048 F-7); the service repaired the ownership (REPAIRED line in service.log naming that previous owner) and the daemon API answers over h2c (HTTP %d via lantern.call) — the owner's PC precondition no longer kills the daemon", poisonLanternSID, fabricatedDACL, answerStatus)
 		add(row)
 	}()
 
@@ -2121,7 +2298,7 @@ func runMatrixProbe(args []string) int {
 	// Registration talks to the external Cloudflare API: a
 	// refusal there is BLOCKED with the verbatim error.
 	func() {
-		row := matrixRow{Engine: "warp", Exe: "(service driver)", Proof: "warp.register through the pipe (returns the profile) + 'warp.register OK' asserted in service.log after a probe marker + wg.start with the registered profile (conf mirrors warpProfile.confText incl. the AWG junk lines) reaching SCM running — in TWO connect cycles; cycle 2 registers with force=true and must be served from the store ('stored identity reused', NO fresh registration) (BUILD 2048 register-once)"}
+		row := matrixRow{Engine: "warp", Exe: "(service driver)", Proof: "warp.register through the pipe (returns the profile) + 'warp.register OK' asserted in service.log after a probe marker + wg.start with the registered profile (conf mirrors warpProfile.confText incl. the AWG junk lines) reaching SCM running AND a direct fetch of http://cp.cloudflare.com/generate_204 returning 204 while the tunnel is up (OS-routed through it — SCAN 2048 F-3; SCM running alone is NOT proven) — in TWO connect cycles; cycle 2 registers with force=true and must be served from the store ('stored identity reused', NO fresh registration, full identity compared) (BUILD 2048 register-once)"}
 		// BUILD 2048 weakening, stated plainly: the owner's
 		// second failure happened after an app/service
 		// RESTART, and a restart cycle is not drivable from
@@ -2144,9 +2321,29 @@ func runMatrixProbe(args []string) int {
 		// through the wg driver, the shell's exact next step,
 		// and requires the tunnel service to reach SCM
 		// running.
-		runCycle := func(p warpProbeProfile) error {
+		//
+		// SCAN 2048 F-3: SCM running alone is NOT the proof
+		// either — that was the owner's exact 2047 failure
+		// ("WARP stamps connected but NOTHING loads") passing
+		// as PROVEN. runCycle therefore also fetches
+		// cp.cloudflare.com/generate_204 DIRECTLY (no proxy:
+		// the OS routing table decides, and the profile's
+		// AllowedIPs 0.0.0.0/0, ::/0 put the default route
+		// through the tunnel while it is up) and returns the
+		// proof note; an empty note + the reason means the
+		// cycle reached SCM running with NO data plane, and
+		// the row then reports SPAWN-ONLY, never PROVEN.
+		// wg.state carries no handshake/byte counters, so a
+		// handshake-recency assertion is not available from
+		// the probe's position — the fetch is the proof.
+		// runCycle returns (proof, noProofReason, err):
+		// err != "" shape is a hard failure (refused start /
+		// never running); proof == "" with err == nil means
+		// SCM running was reached but no data plane was
+		// proven, with noProofReason saying why.
+		runCycle := func(p warpProbeProfile) (string, string, error) {
 			if _, err := probeCall(c, "wg.start", map[string]interface{}{"name": "warp", "confText": warpProbeConfText(p)}); err != nil {
-				return fmt.Errorf("wg.start with the registered WARP profile refused: %w", err)
+				return "", "", fmt.Errorf("wg.start with the registered WARP profile refused: %w", err)
 			}
 			state := ""
 			deadline := time.Now().Add(20 * time.Second)
@@ -2164,9 +2361,24 @@ func runMatrixProbe(args []string) int {
 			}
 			if state != "running" {
 				_, _ = probeCall(c, "wg.stop", map[string]interface{}{"name": "warp"})
-				return fmt.Errorf("wg.start accepted the WARP profile but the tunnel service never reached running (last state %q)", state)
+				return "", "", fmt.Errorf("wg.start accepted the WARP profile but the tunnel service never reached running (last state %q)", state)
 			}
-			return nil
+			// Through-tunnel proof: poll the direct 204
+			// fetch while the tunnel is up (handshake +
+			// route settle get a bounded window).
+			fetchDeadline := time.Now().Add(45 * time.Second)
+			var code int
+			var ferr error
+			for time.Now().Before(fetchDeadline) {
+				if code, ferr = directGenerate204(); ferr == nil && code == 204 {
+					return "direct fetch of http://cp.cloudflare.com/generate_204 returned 204 while the tunnel service was running (OS-routed through the tunnel)", "", nil
+				}
+				time.Sleep(1 * time.Second)
+			}
+			if ferr != nil {
+				return "", fmt.Sprintf("the through-tunnel fetch failed while the tunnel service was SCM running: %v", ferr), nil
+			}
+			return "", fmt.Sprintf("the through-tunnel fetch returned HTTP %d while the tunnel service was SCM running, want 204", code), nil
 		}
 		stopAndSettle := func() {
 			_, _ = probeCall(c, "wg.stop", map[string]interface{}{"name": "warp"})
@@ -2211,7 +2423,8 @@ func runMatrixProbe(args []string) int {
 			add(row)
 			return
 		}
-		if err := runCycle(prof); err != nil {
+		proof1, noProof1, err := runCycle(prof)
+		if err != nil {
 			row.Verdict, row.Detail = "FAIL", "connect cycle 1: "+err.Error()
 			add(row)
 			return
@@ -2234,9 +2447,9 @@ func runMatrixProbe(args []string) int {
 			return
 		}
 		var prof2 warpProbeProfile
-		if jerr := json.Unmarshal(raw2, &prof2); jerr != nil || prof2.PrivateKey != prof.PrivateKey || prof2.Endpoint != prof.Endpoint {
+		if jerr := json.Unmarshal(raw2, &prof2); jerr != nil || warpIdentityMismatch(prof, prof2) != "" {
 			row.Verdict = "FAIL"
-			row.Detail = fmt.Sprintf("connect cycle 2: warp.register returned a DIFFERENT identity (parse=%v endpoint %q, want the stored %q) — a fresh registration happened under the hood despite a valid stored identity", jerr, prof2.Endpoint, prof.Endpoint)
+			row.Detail = fmt.Sprintf("connect cycle 2: warp.register returned a DIFFERENT identity (parse=%v, first differing field: %s; endpoint %q, want the stored %q) — a fresh registration happened under the hood despite a valid stored identity (SCAN 2048 F-7: PrivateKey/PublicKey/PeerPublicKey/Endpoint/AddressV4 all compared)", jerr, warpIdentityMismatch(prof, prof2), prof2.Endpoint, prof.Endpoint)
 			add(row)
 			return
 		}
@@ -2259,14 +2472,29 @@ func runMatrixProbe(args []string) int {
 			add(row)
 			return
 		}
-		if err := runCycle(prof2); err != nil {
+		proof2, noProof2, err := runCycle(prof2)
+		if err != nil {
 			row.Verdict, row.Detail = "FAIL", "connect cycle 2: "+err.Error()
 			add(row)
 			return
 		}
 		stopAndSettle()
+		if proof1 == "" || proof2 == "" {
+			// SCAN 2048 F-3: SCM running in both cycles but
+			// no through-tunnel data plane in at least one —
+			// SPAWN-ONLY with the reason, never PROVEN.
+			reason := noProof1
+			which := "cycle 1"
+			if proof1 != "" {
+				reason, which = noProof2, "cycle 2"
+			}
+			row.Verdict = "SPAWN-ONLY"
+			row.Detail = fmt.Sprintf("identity registered/reused (endpoint %s, v4 %s), attempt visible in service.log, the registered profile's tunnel service reached SCM running via wg.start in both cycles, and cycle 2's register was served from the store (same full identity, 'stored identity reused' logged, NO fresh registration) — but NO through-tunnel proof in %s: %s. SCM running alone is not a data plane (the owner's 2047 shape), so this row is SPAWN-ONLY, not PROVEN", prof.Endpoint, prof.AddressV4, which, reason)
+			add(row)
+			return
+		}
 		row.Verdict = "PROVEN"
-		row.Detail = fmt.Sprintf("identity registered/reused (endpoint %s, v4 %s), attempt visible in service.log, and the registered profile's tunnel service reached SCM running via wg.start in cycle 1; cycle 2's warp.register (force=true) was served from the store — same identity returned, 'stored identity reused' logged, NO fresh registration — and wg.start reached running again", prof.Endpoint, prof.AddressV4)
+		row.Detail = fmt.Sprintf("identity registered/reused (endpoint %s, v4 %s), attempt visible in service.log; cycle 1: wg.start reached SCM running and %s; cycle 2's warp.register (force=true) was served from the store — same full identity returned, 'stored identity reused' logged, NO fresh registration — wg.start reached running again and %s", prof.Endpoint, prof.AddressV4, proof1, proof2)
 		add(row)
 	}()
 
@@ -2337,27 +2565,15 @@ func runMatrixProbe(args []string) int {
 		return 1
 	}
 	fmt.Println("MATRIX written to", outFile)
-	byEngine := map[string]string{}
-	for _, r := range rows {
-		byEngine[r.Engine] = r.Verdict
-	}
-	if byEngine["xray"] != "PROVEN" || byEngine["sing-box"] != "PROVEN" || byEngine["ping-delay"] != "PROVEN" {
-		fmt.Println("MATRIX FAIL: the fully-local proofs (xray, sing-box, ping-delay) must all be PROVEN")
+	// Exit logic (SCAN 2048 F-2): matrixFailureReason holds
+	// the whole verdict — row count, the fully-local PROVEN
+	// requirement, FAIL/MISSING, and BLOCKED failing for
+	// every engine except the explicitly allowlisted
+	// psiphon (environmental BLOCKED only).
+	if reason := matrixFailureReason(rows); reason != "" {
+		fmt.Println("MATRIX FAIL:", reason)
 		return 1
 	}
-	if len(rows) != 12 {
-		fmt.Printf("MATRIX FAIL: expected 12 engine rows, got %d\n", len(rows))
-		return 1
-	}
-	// B2a (fix round 1): ANY FAIL or MISSING row fails the
-	// matrix. The pre-fix exit code ignored those verdicts, so
-	// the leg went green with engines dead or absent.
-	for _, r := range rows {
-		if r.Verdict == "FAIL" || r.Verdict == "MISSING" {
-			fmt.Printf("MATRIX FAIL: engine %s verdict %s :: %s\n", r.Engine, r.Verdict, r.Detail)
-			return 1
-		}
-	}
-	fmt.Println("MATRIX OK: xray + sing-box PROVEN; no FAIL/MISSING rows")
+	fmt.Println("MATRIX OK: xray + sing-box + ping-delay PROVEN; no FAIL/MISSING rows; no non-allowlisted BLOCKED rows")
 	return 0
 }
