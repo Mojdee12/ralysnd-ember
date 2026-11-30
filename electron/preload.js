@@ -87,4 +87,14 @@ contextBridge.exposeInMainWorld('ember', {
    * (ember:aetherIdentityExists) — gates trust in the
    * aetherRegistered store flag. */
   aetherIdentityExists: () => ipcRenderer.invoke('ember:aetherIdentityExists'),
+  /* BUILD 2049 (Item 3): the Aether data probe's transfer bridge
+   * (net:aetherProbe — status/method/body/response-text through
+   * a throwaway SOCKS-pinned session, confined to the probe's
+   * endpoint families), the MASQUE identity CONTENTS reader
+   * (ember:aetherReadIdentity — strict validation, D4), and the
+   * per-network facts (ember:aetherNetworkInfo — hashed network
+   * key + IPv6-route verdict for the ladder memories, D1/D5). */
+  aetherProbe: (opts) => ipcRenderer.invoke('net:aetherProbe', opts),
+  aetherReadIdentity: () => ipcRenderer.invoke('ember:aetherReadIdentity'),
+  aetherNetworkInfo: () => ipcRenderer.invoke('ember:aetherNetworkInfo'),
 });

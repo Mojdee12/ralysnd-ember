@@ -205,7 +205,11 @@ const R5 = {};
     await eng.start({ id: 'p-3', configPath: 'D:\\\\x.ovpn', configText: 'client' });
     R5.writesWithPath = writes;
   `;
-  await eval(ovpnChunk + '\n; (async () => {' + driver + '})()');
+  /* BUILD 2049: OpenVpnEngine now carries a ConnectGeneration
+   * (D-3/D-7) — the harness evals the shared helpers alongside
+   * the class slice, exactly as the real file defines them. */
+  const genChunk = sliceOf(ctrlSrc, 'function connectCancelledError', 'const AETHER_REGISTER_BUDGET_MS');
+  await eval(genChunk + '\n' + ovpnChunk + '\n; (async () => {' + driver + '})()');
 })().then(() => {
   check('harness: configText-only profile materialises via writeEngineConfig exactly once', R5.writes === 1);
   check('harness: ovpn.start receives the materialised path',
@@ -242,7 +246,9 @@ const R5 = {};
   check('MLM identity constants untouched (verified real set)',
     ctrlSrc.includes("propagationChannelId: 'FFFFFFFFFFFFFFFF'") && ctrlSrc.includes("sponsorId: '1111111111111111'"));
   check('ProcEngine runs an engine extraProof inside the proof try',
-    sliceOf(ctrlSrc, 'async start(extraArgs, configText, opts)', 'async stop()').includes("typeof opts.extraProof === 'function'"));
+    // BUILD 2049: ProcEngine.start is the single-flight wrapper;
+    // the proof try lives in _startImpl.
+    sliceOf(ctrlSrc, 'async _startImpl(extraArgs, configText, opts)', 'async stop()').includes("typeof opts.extraProof === 'function'"));
   check('Psiphon gate failure names the no-tunnel outcome',
     ctrlSrc.includes('Psiphon core established no tunnel within'));
 

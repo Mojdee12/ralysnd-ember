@@ -57,6 +57,22 @@ const ok = (cond, name, extra) => {
   if (!cond) fails++;
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* BUILD 2049: URL-aware Aether-probe responder — the D6 data
+ * probe (generate_204 / 64 KiB download / echo upload / trace)
+ * rides the same speedTest bridge in these fixtures; answer its
+ * endpoint families with the shapes the probe judges whenever
+ * the fixture's base fetch succeeds, and pass everything else
+ * (incl. all failures) through untouched. */
+function probeAware(opts, base) {
+  if (!base || !base.ok) return base;
+  const url = String((opts && opts.url) || '');
+  if (/generate_204/.test(url)) return { ok: true, status: 204, bytes: 0, ms: 1 };
+  if (/__down\?bytes=/.test(url)) return { ok: true, status: 200, bytes: 65536, ms: 1 };
+  if (/\/(post)$/.test(url) || url.includes('/post')) return { ok: true, status: 200, bytes: 10, ms: 1, text: String((opts && opts.body) || '') };
+  if (/cdn-cgi\/trace/.test(url)) return { ok: true, status: 200, bytes: 60, ms: 1, text: 'fl=1\nwarp=on\n' };
+  return base;
+}
+
 function sliceOf(hay, from, to) {
   const a = hay.indexOf(from);
   if (a < 0) return '';
@@ -118,7 +134,7 @@ global.window = {
     meta: async () => ({ userData: 'C:\\ud' }),
     store: { get: async k => (k in S.storeData ? S.storeData[k] : null), set: async (k, v) => { S.storeData[k] = v; } },
     tcpPing: async () => ({ ok: true, ms: 1 }),
-    speedTest: async opts => (S.speedTestFn ? S.speedTestFn(opts) : S.fetchSocks),
+    speedTest: async opts => probeAware(opts, S.speedTestFn ? S.speedTestFn(opts) : S.fetchSocks),
     fetchText: async () => ({ ok: true, text: 'x' }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
@@ -293,9 +309,13 @@ function resetWord(e) { EC.engineState.set(e, 'Idle'); }
   ok(/if \(wasConnected\) await c\.disconnect\(\)/.test(toggleSlice),
     'F-8: the lantern branch disconnects on the captured wasConnected, not the pre-painted word');
 
-  /* ================= F-17 — toggleConnect catch restores Connected ================= */
-  ok(/stillRunning/.test(toggleSlice) && /stillRunning \? 'Connected' : 'Failed'/.test(toggleSlice),
-    'F-17: the toggleConnect catch restores the Connected paint when the engine is still running (failed stop)');
+  /* ================= F-17 — toggleConnect catch resolves from real state =================
+   * BUILD 2049 (Item 4, D-2) SUPERSEDES the F-17 local-flag
+   * rule: the catch re-reads the engine's real state through
+   * resolveFromRealState before painting anything; the
+   * stillRunning flag read is gone. */
+  ok(/resolveFromRealState\(engine, togglePhase\)/.test(toggleSlice) && !/stillRunning/.test(toggleSlice),
+    'F-17→2049-D2: the toggleConnect catch resolves via resolveFromRealState (re-read), never a local running flag');
 
   /* ================= F-10 — svc:install timeout (main.js source) ================= */
   ok(/SVC_INSTALL_TIMEOUT_MS = 180000/.test(mainSrc),

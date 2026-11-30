@@ -5,6 +5,8 @@
  * the persistent store, the safeStorage secret vault and the updater guard. */
 const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, shell, nativeImage, screen, dialog, session, globalShortcut } = require('electron');
 const net = require('net');
+const os = require('os');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
@@ -73,6 +75,7 @@ const DEFAULT_STATE = {
     remoteDns: 'https://dns.google/dns-query',
     localDns: '8.8.8.8',
     socksPort: 10808,
+    mozillaBootstrap: 'off',    // BUILD 2049 (Item 1): the persisted Mozilla bootstrap donor choice — 'off'|'psiphon'|'v2ray'|'warp'|'relay' (mobile AppSettings.mozillaBootstrap, default 'off'); consumer: controllers.js MozillaController.bootstrapDonor
     // 2042 Phase 3 (UI-S-A foundations). Every key below names its
     // real consumer; a key with no consumer is not added (see the
     // phase report's remainder list). Ember-added features stay
@@ -182,6 +185,7 @@ class ServiceClient {
   constructor() {
     this.sock = null; this.buf = ''; this.nextId = 1;
     this.pending = new Map(); this.retry = null;
+    this.timedOutIds = new Map(); // BUILD 2049 (D-5): id → {method, at} for calls the renderer timed out on
     this.pipeUp = false;      // socket connected to the pipe
     this.helloOk = false;     // hello answered on this socket
     this.helloSettled = false; // first hello outcome (ok OR fail) seen — latches
@@ -247,6 +251,21 @@ class ServiceClient {
         if (msg.event) { this.emitEvent(msg); continue; }
         const p = this.pending.get(msg.id);
         if (p) { this.pending.delete(msg.id); msg.ok ? p.resolve(msg.result) : p.reject(new Error(msg.error || 'service error')); }
+        else if (msg.id !== undefined && this.timedOutIds && this.timedOutIds.has(msg.id)) {
+          /* BUILD 2049 (Item 4, D-5 shell half): a LATE reply to
+           * a call the renderer already timed out on — the call
+           * was MARKED at timeout (see call()), never silently
+           * deleted: the late arrival is logged with its method
+           * and outcome, so service.log can prove the service
+           * finished the work the shell had given up on. The
+           * reply itself updates nothing directly — the
+           * renderer's D-2 re-read is what resolves state. */
+          const meta = this.timedOutIds.get(msg.id);
+          this.timedOutIds.delete(msg.id);
+          console.log('[svc] late reply for timed-out call ' + meta.method +
+            ' (id ' + msg.id + ', ' + Math.round((Date.now() - meta.at) / 1000) + ' s after the call): ' +
+            (msg.ok ? 'ok' : 'error: ' + (msg.error || 'service error')));
+        }
       }
     });
     const down = () => {
@@ -259,6 +278,7 @@ class ServiceClient {
       else if (wasUp) this.lastError = 'Ember service connection closed';
       for (const p of this.pending.values()) p.reject(new Error('Ember service unreachable'));
       this.pending.clear();
+      this.timedOutIds.clear(); // the socket is gone — no late reply can arrive for its marks
       if (this.sock === s) this.sock = null;
       this.emitState(); // pipe is gone → 'absent' with the connect/close error
       if (!this.retry) this.retry = setTimeout(() => { this.retry = null; this.connect(); }, 4000);
@@ -285,7 +305,20 @@ class ServiceClient {
       this.pending.set(id, { resolve, reject });
       this.sock.write(JSON.stringify({ v: 1, id, method, params: params || {} }) + '\n');
       const timeoutMs = CALL_TIMEOUTS_MS[method] || DEFAULT_CALL_TIMEOUT_MS;
-      setTimeout(() => { if (this.pending.delete(id)) reject(new Error('service call timed out: ' + method)); }, timeoutMs);
+      setTimeout(() => {
+        if (this.pending.delete(id)) {
+          // BUILD 2049 (D-5): MARK the timed-out call (id →
+          // method + time) and log it — the pending entry is
+          // not silently deleted, and a late reply is logged
+          // by the data handler instead of dropped unnoticed.
+          this.timedOutIds.set(id, { method, at: Date.now() });
+          if (this.timedOutIds.size > 64) {
+            this.timedOutIds.delete(this.timedOutIds.keys().next().value);
+          }
+          console.log('[svc] call timed out: ' + method + ' (id ' + id + ', budget ' + timeoutMs + ' ms) — marked; a late reply will be logged');
+          reject(new Error('service call timed out: ' + method));
+        }
+      }, timeoutMs);
     });
   }
 }
@@ -772,6 +805,55 @@ ipcMain.handle('net:speedTest', async (_e, opts) => {
     clearTimeout(timer);
     const ms = Date.now() - started;
     return { ok: true, bytes, ms, mbps: ms > 0 ? (bytes * 8 / (ms / 1000) / 1e6) : 0 };
+  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+});
+/* BUILD 2049 (Item 3, D6): the Aether data probe's transfer
+ * bridge — a SEPARATE handler from net:speedTest, whose
+ * contract ({ok} only for 2xx, https-only, byte counting) the
+ * existing callers rely on. The probe needs what speedTest
+ * cannot say: plain-HTTP endpoints, the exact status (204 vs
+ * 200), a POST body, and the response text (the echo check and
+ * the Cloudflare trace). Same throwaway-session discipline
+ * (FIX-ADV H1): a dedicated partition pinned to the test SOCKS,
+ * the app's own session never mutated. The URL is confined to
+ * the probe's own endpoint families (generate_204 hosts,
+ * httpbin / nghttp2 mirrors, speed.cloudflare.com,
+ * postman-echo, the Cloudflare trace) — this is not a general
+ * fetch proxy. Returns {ok, status, bytes, text?, ms} where ok
+ * means the transfer COMPLETED (any status); the probe judges
+ * the status itself. */
+const AETHER_PROBE_URL_RE = /^https?:\/\/(www\.gstatic\.com|connectivitycheck\.gstatic\.com|www\.google\.com|httpbin\.org|nghttp2\.org|speed\.cloudflare\.com|postman-echo\.com|www\.cloudflare\.com)\//i;
+ipcMain.handle('net:aetherProbe', async (_e, opts) => {
+  const port = Number(opts && opts.socksPort);
+  const url = String((opts && opts.url) || '');
+  const method = String((opts && opts.method) || 'GET').toUpperCase();
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, error: 'net:aetherProbe needs a valid socksPort.' };
+  if (!AETHER_PROBE_URL_RE.test(url)) return { ok: false, error: 'net:aetherProbe is confined to the Aether probe endpoint families.' };
+  if (method !== 'GET' && method !== 'POST') return { ok: false, error: 'net:aetherProbe allows GET/POST only.' };
+  const body = (opts && typeof opts.body === 'string') ? opts.body : undefined;
+  if (body !== undefined && body.length > 1024 * 1024) return { ok: false, error: 'net:aetherProbe body too large.' };
+  const ses = session.fromPartition('ember-speedtest', { cache: false });
+  const started = Date.now();
+  try {
+    await ses.setProxy({ proxyRules: 'socks5://127.0.0.1:' + port });
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 60000);
+    const res = await ses.fetch(url, { signal: ctl.signal, method,
+      body, headers: body !== undefined ? { 'content-type': 'text/plain' } : undefined });
+    let bytes = 0;
+    let text = '';
+    const wantBody = !!(opts && opts.wantBody);
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.length;
+      if (wantBody && text.length < 1024 * 1024) text += Buffer.from(value).toString('utf8');
+    }
+    clearTimeout(timer);
+    const out = { ok: true, status: res.status, bytes, ms: Date.now() - started };
+    if (wantBody) out.text = text.slice(0, 1024 * 1024);
+    return out;
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 });
 /* Through-proxy DNS probe (UI-S-B2 task 3c): manual SOCKS5 TCP
@@ -1448,6 +1530,83 @@ ipcMain.handle('ember:aetherIdentityExists', () => {
   try {
     return fs.existsSync(path.join(app.getPath('userData'), 'aether-ralysnd', 'aether.toml'));
   } catch { return false; }
+});
+/* BUILD 2049 (Item 3, D4): the MASQUE identity file's CONTENTS
+ * (userData/aether-ralysnd/tunnel-masque.toml — the register
+ * ladder's --masque-config path) for the renderer's strict
+ * contents validation. Fixed path, no renderer input; null
+ * when the file does not exist. */
+ipcMain.handle('ember:aetherReadIdentity', () => {
+  try {
+    return fs.readFileSync(path.join(app.getPath('userData'), 'aether-ralysnd', 'tunnel-masque.toml'), 'utf8');
+  } catch { return null; }
+});
+/* BUILD 2049 (Item 3, D1/D3/D5): the per-network facts the
+ * Aether ladders key on, computed in main (the renderer has no
+ * os access): `key` is a SHA-256 HASH of the active network's
+ * identity (default gateway + interface + SSID where Windows
+ * reports one) — the raw value never leaves main, mirroring
+ * AetherNetworkKey; `hasIpv6Route` is AetherFamily's route
+ * check in its address form: a global (non-link-local,
+ * non-unique-local) IPv6 address on an up, non-internal
+ * interface. The reachability-socket half of Android's check
+ * has no equivalent here — named in delta2049c's locks. */
+/* BUILD 2049 WS-C (review M-7): the winner-memory key's
+ * interface material EXCLUDES Ember's own tunnel adapters
+ * (the Wintun/OpenVPN adapters the app itself creates —
+ * "Ralysnd Ember…", "Ember TUN", any Wintun adapter): while a
+ * session is up, Ember's own TUN adapter APPEARS in
+ * os.networkInterfaces(), and keying the network on it made
+ * the per-network winner memory change the moment Ember's
+ * own tunnel rose — the app destabilised its own key. Pure
+ * helpers (extracted verbatim by repair2049e's M-7b lock). */
+function aetherKeyInterfaceNames(ifaces) {
+  return Object.keys(ifaces || {})
+    .filter(name => !/ember|wintun/i.test(name))
+    .sort();
+}
+function aetherNetworkKeyRaw(gateway, keyNames, ssid) {
+  return 'gw|' + gateway + '|if|' + keyNames.join(',') + '|ssid|' + ssid;
+}
+ipcMain.handle('ember:aetherNetworkInfo', () => {
+  try {
+    const ifaces = os.networkInterfaces();
+    let gateway = '';
+    try {
+      const { execFileSync } = require('child_process');
+      const out = String(execFileSync('powershell.exe',
+        ['-NoProfile', '-Command', '(Get-NetRoute -DestinationPrefix "0.0.0.0/0" | Sort-Object RouteMetric | Select-Object -First 1).NextHop'],
+        { timeout: 3000, windowsHide: true }) || '').trim();
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(out)) gateway = out;
+    } catch { /* no gateway read — the interface set still keys the network */ }
+    let ssid = '';
+    try {
+      const { execFileSync } = require('child_process');
+      const out = String(execFileSync('netsh.exe', ['wlan', 'show', 'interfaces'],
+        { timeout: 3000, windowsHide: true }) || '');
+      const m = /^\s*SSID\s*:\s*(.+)$/m.exec(out);
+      if (m) ssid = m[1].trim();
+    } catch { /* not on Wi-Fi / netsh unavailable */ }
+    const names = Object.keys(ifaces).sort();
+    let hasIpv6Route = false;
+    for (const name of names) {
+      for (const a of ifaces[name] || []) {
+        if (a.internal) continue;
+        const fam = String(a.family || '');
+        if (fam !== 'IPv6' && fam !== '6') continue;
+        const addr = String(a.address || '').toLowerCase();
+        if (!addr || addr.startsWith('fe80') || addr.startsWith('fc') || addr.startsWith('fd') || addr === '::1') continue;
+        hasIpv6Route = true;
+      }
+    }
+    /* WS-C (M-7): the KEY hashes the filtered interface set
+     * (Ember's own tunnel adapters excluded — see
+     * aetherKeyInterfaceNames); `names` above still drives the
+     * IPv6-route scan over every real interface. */
+    const raw = aetherNetworkKeyRaw(gateway, aetherKeyInterfaceNames(ifaces), ssid);
+    const key = crypto.createHash('sha256').update(raw).digest('hex');
+    return { key, hasIpv6Route };
+  } catch { return { key: 'unknown', hasIpv6Route: false }; }
 });
 ipcMain.handle('app:meta', () => ({ version: app.getVersion(), shoot: SHOOT, platform: process.platform,
   appRoot: appRoot(), userData: app.getPath('userData'),

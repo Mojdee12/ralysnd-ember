@@ -64,6 +64,22 @@ const ok = (cond, name, extra) => {
   if (!cond) fails++;
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* BUILD 2049: URL-aware Aether-probe responder — the D6 data
+ * probe (generate_204 / 64 KiB download / echo upload / trace)
+ * rides the same speedTest bridge in these fixtures; answer its
+ * endpoint families with the shapes the probe judges whenever
+ * the fixture's base fetch succeeds, and pass everything else
+ * (incl. all failures) through untouched. */
+function probeAware(opts, base) {
+  if (!base || !base.ok) return base;
+  const url = String((opts && opts.url) || '');
+  if (/generate_204/.test(url)) return { ok: true, status: 204, bytes: 0, ms: 1 };
+  if (/__down\?bytes=/.test(url)) return { ok: true, status: 200, bytes: 65536, ms: 1 };
+  if (/\/(post)$/.test(url) || url.includes('/post')) return { ok: true, status: 200, bytes: 10, ms: 1, text: String((opts && opts.body) || '') };
+  if (/cdn-cgi\/trace/.test(url)) return { ok: true, status: 200, bytes: 60, ms: 1, text: 'fl=1\nwarp=on\n' };
+  return base;
+}
+
 function sliceOf(hay, from, to) {
   const a = hay.indexOf(from);
   if (a < 0) return '';
@@ -115,8 +131,12 @@ async function svcImpl(method, params) {
       if (p === '/servers') body = [{ id: 'srv-a', name: 'Alpha' }, { id: 'srv-b', name: 'Beta' }];
       else if (p === '/server/selected' && params.method === 'GET') body = { id: S.lanternSelected || 'srv-a' };
       else if (p === '/server/selected' && params.method === 'POST') { S.lanternSelected = params.body && params.body.id; body = { ok: true }; }
-      else if (p === '/vpn/status') body = { state: 'Connected' };
-      else if (p === '/vpn/disconnect') { S.lanternDisconnected = true; body = { ok: true }; }
+      /* BUILD 2049 (D-1): the radiance-TRUE shape — the status
+       * answer is a bare JSON string driven by the fake's VPN
+       * state, never an object. */
+      else if (p === '/vpn/status') body = S.lanternVpnUp ? 'connected' : 'disconnected';
+      else if (p === '/vpn/connect') { S.lanternVpnUp = true; body = { ok: true }; }
+      else if (p === '/vpn/disconnect') { S.lanternDisconnected = true; S.lanternVpnUp = false; body = { ok: true }; }
       return { status: 200, body: JSON.stringify(body) };
     }
     case 'ovpn.start': return { ...S.ovpnState, state: 'starting' };
@@ -156,7 +176,7 @@ global.window = {
     meta: async () => ({ userData: 'C:\\ud' }),
     store: { get: async k => (k in S.storeData ? S.storeData[k] : null), set: async (k, v) => { S.storeData[k] = v; } },
     tcpPing: async () => ({ ok: true, ms: 1 }),
-    speedTest: async () => S.fetchSocks,
+    speedTest: async opts => probeAware(opts, S.fetchSocks),
     fetchText: async () => ({ ok: true, text: 'x' }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
@@ -306,18 +326,23 @@ global.window = {
   S.storeData.warpProfile = { ...WARP_PROFILE }; S.warpRegisterCalls = 0; S.wgStarts = []; S.calls = [];
   EC.engineState.set('warp', 'Idle');
   await warp.connect();
-  ok(S.warpRegisterCalls === 0 && svcCalls('warp.register').length === 0,
-    'G-WARP-REUSE: connect reuses the stored profile — zero warp.register calls');
+  /* BUILD 2049 (Item 2, D3) SUPERSEDES the 2048 reuse lock:
+   * connect goes through the service on EVERY connect — the
+   * stored profile is a display cache only. Exactly one
+   * register {force:false} (never a replace on the happy path). */
+  ok(S.warpRegisterCalls === 1 && svcCalls('warp.register').length === 1 &&
+     JSON.stringify(svcCalls('warp.register')[0][1]) === JSON.stringify({ force: false }),
+    'G-WARP-REUSE→2049-D3: connect re-reads the identity through the service — exactly one warp.register {force:false}, no replace');
   ok(S.wgStarts.length === 1 && S.wgStarts[0].name === 'warp' &&
      /Endpoint = engage\.cloudflareclient\.com:2408/.test(S.wgStarts[0].confText) &&
      /PrivateKey = PK=/.test(S.wgStarts[0].confText) && /Jc = 5/.test(S.wgStarts[0].confText) &&
      word('warp') === 'Connected',
     'G-WARP-CONNECT: wg.start receives the built profile (endpoint + identity + AWG junk) and the fetch proof earns Connected',
     JSON.stringify(S.wgStarts[0] && S.wgStarts[0].confText));
-  // Endpoint cycle: the app-side cycle mutates + persists the profile
-  // (source-locked below); the picked endpoint must reach the NEXT
-  // connect's built profile.
-  warp.profile.endpoint = '162.159.192.1:2408';
+  // Endpoint cycle (BUILD 2049 D3): the pick is the persisted
+  // warpEndpointPref, applied to the service profile when the
+  // tunnel conf is built — it must reach the NEXT connect.
+  S.storeData.warpEndpointPref = '162.159.192.1:2408';
   await warp.disconnect();
   ok(word('warp') === 'Idle' && svcCalls('wg.stop').some(c => c[1] && c[1].name === 'warp'),
     'G-WARP-DISCONNECT: disconnect drives wg.stop for the warp tunnel');
@@ -327,8 +352,8 @@ global.window = {
     'G-WARP-ENDPOINT-REACHES-PROFILE: after the cycle, the next connect peers with the picked endpoint', JSON.stringify(S.wgStarts[0] && S.wgStarts[0].confText));
   await warp.disconnect();
   const cycSlice = sliceOf(appSrc, 'async function cycleWarpEndpoint()', 'async function cycleLanternServer');
-  ok(/p\.endpoint = next/.test(cycSlice) && /window\.ember\.store\.set\('warpProfile', p\)/.test(cycSlice) && /WARP_ENDPOINTS/.test(cycSlice),
-    'G-WARP-ENDPOINT-CYCLE: cycleWarpEndpoint advances within WARP_ENDPOINTS and persists the pick to the store');
+  ok(!/p\.endpoint = next/.test(cycSlice) && /window\.ember\.store\.set\('warpEndpointPref', next\)/.test(cycSlice) && /WARP_ENDPOINTS/.test(cycSlice),
+    'G-WARP-ENDPOINT-CYCLE: cycleWarpEndpoint advances within WARP_ENDPOINTS and persists the pick as warpEndpointPref (BUILD 2049 D3 — never mutates the cached profile)');
   ok(/warpConfigFromProfile\(profile\)/.test(ctrlSrc) && /'Endpoint = ' \+ \(p\.endpoint/.test(ctrlSrc),
     'G-WARP-ENDPOINT-BUILDER: warpConfigFromProfile emits the profile endpoint into the tunnel config');
   // No profile anywhere -> register exactly once, then connect.

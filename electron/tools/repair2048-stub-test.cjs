@@ -85,6 +85,17 @@ async function harness() {
   if (!chunks.every(s => s.length > 60)) return;
   const calls = [];
   const words = [];
+
+/* BUILD 2049: URL-aware Aether-probe responder (see repair2048c). */
+function probeAware(opts, base) {
+  if (!base || !base.ok) return base;
+  const url = String((opts && opts.url) || '');
+  if (/generate_204/.test(url)) return { ok: true, status: 204, bytes: 0, ms: 1 };
+  if (/__down\?bytes=/.test(url)) return { ok: true, status: 200, bytes: 65536, ms: 1 };
+  if (url.includes('/post')) return { ok: true, status: 200, bytes: 10, ms: 1, text: String((opts && opts.body) || '') };
+  if (/cdn-cgi\/trace/.test(url)) return { ok: true, status: 200, bytes: 60, ms: 1, text: 'fl=1\nwarp=on\n' };
+  return base;
+}
   const storeData = { usqueRegistered: true, aetherRegistered: false, warpProfile: null };
   let lanternState = { running: false };
   let fetchSocks = { ok: true, bytes: 1000, ms: 5 };
@@ -111,8 +122,11 @@ async function harness() {
       case 'lantern.state': return lanternState;
       case 'lantern.start': return { ok: true };
       case 'lantern.stop': return { ok: true };
-      case 'warp.register': throw new Error('warp.register must not be called when a profile exists');
-      case 'warp.profile': return { privateKey: 'k', endpoint: 'e' };
+      /* BUILD 2049 (Item 2, D3): connect goes through the service on
+       * EVERY connect — register answers the stored identity with
+       * its provenance; warp.profile re-reads the same profile. */
+      case 'warp.register': return { privateKey: 'PK', addressV4: '172.16.0.2', peerPublicKey: 'PP', endpoint: '162.159.192.1:2408', identitySource: 'verified' };
+      case 'warp.profile': return { privateKey: 'PK', addressV4: '172.16.0.2', peerPublicKey: 'PP', endpoint: '162.159.192.1:2408' };
       default: return { ok: true };
     }
   };
@@ -124,11 +138,17 @@ async function harness() {
       meta: async () => ({ userData: 'C:\\ud' }),
       store: { get: async k => storeData[k], set: async (k, v) => { storeData[k] = v; } },
       tcpPing: async () => ({ ok: true, ms: 1 }),
-      speedTest: async (opts) => { calls.push(['speedTest', opts]); return fetchSocks; },
+      speedTest: async (opts) => { calls.push(['speedTest', opts]); return probeAware(opts, fetchSocks); },
       fetchText: async (url) => { calls.push(['fetchText', { url }]); return fetchDirect; },
       fetchDirect: async (url) => { calls.push(['fetchDirect', { url }]); return fetchDirect; },
+      writeEngineConfig: async (name) => 'C:\\ud\\engine-configs\\' + name, // BUILD 2049: the tlshello rung's Xray exit config
       prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
-      aetherIdentityExists: async () => true,
+      /* BUILD 2049 (D4): existence follows the suite's own
+       * aetherRegistered flag OR a register spawn that has run
+       * (the spawn is what creates the file) — flag=false still
+       * forces the ladder on the first connect. */
+      aetherIdentityExists: async () => !!storeData.aetherRegistered ||
+        calls.some(c => c[0] === 'proc.start' && c[1].name === 'aether-register'),
       onEvent: (cb) => { window.__evHandler = cb; },
     },
   };
@@ -240,9 +260,12 @@ async function harness() {
     fetchDirect = { ok: true, text: 'x' };
     calls.length = 0; words.length = 0;
     await wp.connect();
-    R.warpReusedNoRegister = !calls.some(c => c[0] === 'warp.register');
+    const regCalls2049 = calls.filter(c => c[0] === 'warp.register');
+    R.warpRegisterOncePerConnect = regCalls2049.length === 1 &&
+      JSON.stringify(regCalls2049[0][1]) === JSON.stringify({ force: false });
     R.warpConnected = engineState.get('warp');
     const wg = new WgEngine('wireguard');
+    if ('proofRetryMs' in wg) { wg.proofRetryMs = 600; wg.proofRetryPauseMs = 50; } // BUILD 2049 (D-9b): keep the proof-retry window short in the fixture
     fetchDirect = { ok: false, error: 'HTTP 503' };
     calls.length = 0; words.length = 0;
     let wgErr = '';
@@ -311,7 +334,7 @@ async function harness() {
   check('usque success line + fetch proof reaches Connected', R.usqueConnected === 'Connected', String(R.usqueConnected));
   check('usque fetch proof runs BEFORE the TUN bridge rises', R.usqueFetchBeforeBridge === true);
 
-  check('WARP connect reuses persisted profile — NO warp.register call', R.warpReusedNoRegister === true);
+  check('WARP connect re-reads the identity via the service — exactly one warp.register {force:false} (BUILD 2049 D3 supersedes the 2048 no-register lock)', R.warpRegisterOncePerConnect === true);
   check('WARP connect with reused profile reaches Connected (gate fetch ok)', R.warpConnected === 'Connected', String(R.warpConnected));
   check('WgEngine gate: fetch failure surfaces + Failed + never Connected',
     !!R.wgGateErr && R.wgGateWord === 'Failed' && R.wgGateNeverConnected === true, R.wgGateErr);

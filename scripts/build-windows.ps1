@@ -20,7 +20,7 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2048)
+param([string]$AppVersion, [int]$BuildNumber = 2049)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -79,6 +79,11 @@ $stubSuites = @(
     'repair2048k-stub-test.cjs',
     'repair2048l-stub-test.cjs',
     'repair2048m-stub-test.cjs',
+    'repair2049-stub-test.cjs',
+    'repair2049b-stub-test.cjs',
+    'repair2049c-stub-test.cjs',
+    'repair2049d-stub-test.cjs',
+    'repair2049e-stub-test.cjs',
     'rowclick-stub-test.cjs',
     'singbox-stub-test.cjs',
     'updater-stub-test.cjs',

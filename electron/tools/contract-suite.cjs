@@ -319,6 +319,54 @@ async function main() {
     !!wgError && EC.engineState.get('wireguard') !== 'Connected',
     wgError ? String(wgError.message || wgError) : 'no error thrown');
 
+  /* ---------- G-2 (BUILD 2049, delta2049-lantern.md): the Lantern leg ----------
+   * The radiance daemon's GET /vpn/status answers a BARE JSON
+   * STRING ("connected") — the shape the pre-2049 shell parser
+   * could not read, which painted Failed over a live tunnel on
+   * the owner's PC. The service side of this boundary is locked
+   * by the service's own Go tests (the h2c transport + body
+   * passthrough); here the leg locks (a) the real service's
+   * honest refusal when no daemon is running — it never
+   * fabricates a status — and (b) the REAL shell parser
+   * (LanternEngine) driven through the service's exact result
+   * shape ({status, body} with body the already-decoded JSON
+   * value, as json.RawMessage delivers it) against a fake
+   * daemon answering the radiance-true bare string. A full
+   * pipe-level leg would need a fake lanternd.exe inside the
+   * service's own module (the service authenticates the pipe
+   * server's PID + image against the daemon it spawned, and
+   * go-winio is unavailable to this runner's stdlib fakes) —
+   * that fixture belongs to the service workstream. */
+  const lanNoDaemon = await pipe.call('lantern.call', { method: 'GET', path: '/vpn/status' });
+  check('G-2 L1 lantern.call with no daemon running refuses honestly (no fabricated status)',
+    lanNoDaemon.ok === false && /not running|only on Windows|did not appear|not.*running/i.test(String(lanNoDaemon.error || '')),
+    JSON.stringify(lanNoDaemon));
+
+  let daemonWord = 'disconnected';
+  const origCall = global.window.ember.call;
+  global.window.ember.prepareLanternData = async () => ({ ok: true, dataDir: ROOT });
+  global.window.ember.call = async (method, params) => {
+    if (method === 'lantern.state') return { running: true };
+    if (method === 'lantern.call') {
+      if (params.path === '/vpn/status') return { status: 200, body: daemonWord };
+      if (params.path === '/vpn/connect') { daemonWord = 'connected'; return { status: 200, body: {} }; }
+      if (params.path === '/vpn/disconnect') { daemonWord = 'disconnected'; return { status: 200, body: {} }; }
+      return { status: 200, body: {} };
+    }
+    return origCall(method, params);
+  };
+  const lan = EC.controllers.lantern;
+  lan.pollPauseMs = 25;
+  await lan.connect();
+  check('G-2 L2 the real LanternEngine resolves Connected from the bare-string status (radiance-true shape)',
+    EC.engineState.get('lantern') === 'Connected' && lan.running === true,
+    'state=' + EC.engineState.get('lantern'));
+  await lan.disconnect();
+  check('G-2 L2 disconnect resolves Idle when the daemon reports the bare string "disconnected"',
+    EC.engineState.get('lantern') === 'Idle' && lan.running === false,
+    'state=' + EC.engineState.get('lantern'));
+  global.window.ember.call = origCall;
+
   console.log('---');
   console.log(count + ' checks, ' + failures + ' failures');
   process.exit(failures ? 1 : 0);

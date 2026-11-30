@@ -41,6 +41,22 @@ const ok = (cond, name, extra) => {
   if (!cond) fails++;
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* BUILD 2049: URL-aware Aether-probe responder — the D6 data
+ * probe (generate_204 / 64 KiB download / echo upload / trace)
+ * rides the same speedTest bridge in these fixtures; answer its
+ * endpoint families with the shapes the probe judges whenever
+ * the fixture's base fetch succeeds, and pass everything else
+ * (incl. all failures) through untouched. */
+function probeAware(opts, base) {
+  if (!base || !base.ok) return base;
+  const url = String((opts && opts.url) || '');
+  if (/generate_204/.test(url)) return { ok: true, status: 204, bytes: 0, ms: 1 };
+  if (/__down\?bytes=/.test(url)) return { ok: true, status: 200, bytes: 65536, ms: 1 };
+  if (/\/(post)$/.test(url) || url.includes('/post')) return { ok: true, status: 200, bytes: 10, ms: 1, text: String((opts && opts.body) || '') };
+  if (/cdn-cgi\/trace/.test(url)) return { ok: true, status: 200, bytes: 60, ms: 1, text: 'fl=1\nwarp=on\n' };
+  return base;
+}
+
 
 /* ---------------- stub state ---------------- */
 const S = {
@@ -105,7 +121,10 @@ async function svcImpl(method, params) {
     case 'wg.state': return { running: S.wgRunning, state: S.wgRunning ? 'running' : 'stopped' };
     case 'lantern.state': return { running: S.lanternRunning };
     case 'lantern.start': S.lanternStarts++; await sleep(80); S.lanternRunning = true; return { ok: true };
-    case 'lantern.call': return { status: 200, body: JSON.stringify({ state: 'Disconnected' }) };
+    /* BUILD 2049 (D-1): the radiance-TRUE shape — GET /vpn/status
+     * answers a bare JSON string, never an object. The old
+     * {state:'Disconnected'} fake was the masking defect. */
+    case 'lantern.call': return { status: 200, body: JSON.stringify('disconnected') };
     default: return { ok: true };
   }
 }
@@ -118,7 +137,7 @@ global.window = {
     meta: async () => ({ userData: 'C:\\ud' }),
     store: { get: async k => (k in S.storeData ? S.storeData[k] : null), set: async (k, v) => { S.storeData[k] = v; } },
     tcpPing: async () => ({ ok: true, ms: 1 }),
-    speedTest: async opts => { S.calls.push(['speedTest', opts]); return S.speedTestFn ? S.speedTestFn() : S.fetchSocks; },
+    speedTest: async opts => { S.calls.push(['speedTest', opts]); const base = S.speedTestFn ? S.speedTestFn() : S.fetchSocks; return probeAware(opts, base); },
     fetchText: async url => { S.calls.push(['fetchText', { url }]); return S.fetchDirect; },
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => { S.prepMozCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }; },

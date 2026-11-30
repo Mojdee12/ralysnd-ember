@@ -352,9 +352,18 @@ global.window = {
   await moz.pingLocations(['DE']);
   const pingCall = S.httpCalls.find(c => c[1] === '/api/locations/ping');
   ok(!!pingCall && pingCall[3] === 150000, 'L1: ping uses the 150 s (slowest) class', String(pingCall && pingCall[3]));
-  await moz.prepare(null);
+  /* BUILD 2049 (Item 1): prepare REQUIRES an arranged egress —
+   * a bare prepare is never sent (the old bare-{} first attempt
+   * is deleted); with a donor SOCKS it posts {socks} on the
+   * 60 s (slow) class. */
+  let bareErr = null;
+  try { await moz.prepare(null); } catch (e) { bareErr = e; }
+  ok(!!bareErr && !S.httpCalls.some(c => c[1] === '/api/bootstrap/prepare'),
+    'L1→2049: prepare(null) refuses — a bare prepare is never sent', bareErr && bareErr.message);
+  await moz.prepare('127.0.0.1:11808');
   const prepCall = S.httpCalls.find(c => c[1] === '/api/bootstrap/prepare');
-  ok(!!prepCall && prepCall[3] === 60000, 'L1: prepare uses the 60 s (slow) class', String(prepCall && prepCall[3]));
+  ok(!!prepCall && prepCall[3] === 60000 && prepCall[2] && prepCall[2].socks === '127.0.0.1:11808',
+    'L1: prepare {socks} uses the 60 s (slow) class', String(prepCall && prepCall[3]));
   await moz.signInStartBrowser();
   const startCall = S.httpCalls.find(c => c[1] === '/api/signin');
   ok(!!startCall && startCall[3] === 10000, 'L1: a normal call uses the 10 s class', String(startCall && startCall[3]));

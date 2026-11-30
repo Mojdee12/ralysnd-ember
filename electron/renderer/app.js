@@ -40,6 +40,7 @@ const SETTING_DEFAULTS = {
   // system-proxy key (no consumer ever existed) removed, mirroring
   // main.js DEFAULT_STATE.
   tunMode: true, emberwarpEngine: 'aether',
+  mozillaBootstrap: 'off', // BUILD 2049 (Item 1): mirrors main.js DEFAULT_STATE.settings — the Mozilla bootstrap donor choice
   remoteDns: 'https://dns.google/dns-query', localDns: '8.8.8.8', socksPort: 10808,
   startOnBoot: false, closeToTray: false,
   sniffing: true, fakeDns: false, routingPreset: 'global', domainStrategy: 'IPIfNonMatch',
@@ -503,6 +504,24 @@ function accountHTML() {
   </div></div><div class="botshade"></div>${dockHTML()}</div>`;
 }
 
+/* BUILD 2049 (Item 1, D6): the Mozilla status refresh cadence
+ * while the Mozilla page is open — the mobile host polls
+ * /api/status continuously (2 s foreground); the page paint
+ * re-reads status on the same cadence so pass_expires_at is
+ * current when a connect tap lands. The interval is owned by
+ * render(): started by the Mozilla page paint, stopped by
+ * every render (stopMozillaStatusPolling above). */
+let mozillaStatusTimer = null;
+function stopMozillaStatusPolling() {
+  if (mozillaStatusTimer) { clearInterval(mozillaStatusTimer); mozillaStatusTimer = null; }
+}
+function startMozillaStatusPolling() {
+  stopMozillaStatusPolling();
+  mozillaStatusTimer = setInterval(() => {
+    if (currentScreen !== 'mozilla') { stopMozillaStatusPolling(); return; }
+    paintMozillaAccount().catch(() => {});
+  }, 2000);
+}
 function render() {
   /* BUILD 2048 G5 (N3): a re-render dismisses an open SIGN-IN
    * answer prompt — it must not outlive the page/race that
@@ -511,6 +530,7 @@ function render() {
    * prompts/confirms survive the re-render. */
   dismissEmberDialog();
   stopUrPolling(); // UR polling lives only while its page is shown (task 10)
+  stopMozillaStatusPolling(); // BUILD 2049 (D6): the Mozilla status refresh lives only while its page is shown
   // BUILD 2047 (item 3): capture scroll/focus BEFORE the swap.
   const savedScroll = captureScrollState();
   const prevScreen = currentScreen;
@@ -762,6 +782,7 @@ function paintEnginePage() {
   } else if (eng === 'mozilla') {
     setHeroSub('account state is read from the running core.');
     paintMozillaAccount();
+    startMozillaStatusPolling(); // BUILD 2049 (D6): status refresh while the page is open
     paintMozillaLocations().catch(() => {});
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', null); setStat(sess, 'downloaded', null); setStat(sess, 'exit', null);
@@ -850,6 +871,101 @@ function paintEnginePage() {
   // normalised line from the seeded suffix.
   if (['lantern', 'warp', 'emberwarp', 'masque', 'psiphon', 'urnetwork'].includes(eng)) setHeroSub();
 }
+/* BUILD 2049 (Item 1, D3) + WS-C (review H-6): the V2Ray
+ * donor's hooks — the handoff's donor lifecycle needs a
+ * SELECTED Xray config, which only app.js can build. WS-C:
+ * the donor starts the v2ray FACE directly at controller
+ * level — never through the toggleConnect funnel, whose catch
+ * swallows a failure into the emergency dialog and leaves the
+ * handoff burning its full 60 s donor wait on a donor that
+ * already failed. The preparation mirrors the funnel's v2ray
+ * branch exactly (selection, sing-box profiles, ByeDPI hop,
+ * traffic session), every failure THROWS to the handoff
+ * (fail-fast), and the starter RETURNS the controller it
+ * actually started — the same object the donor wait reads
+ * and the donor stop stops. */
+async function startV2rayDonorFace() {
+  const sb = CTRLS.singbox; // sing-box second core (hy2/tuic/naive/snell/anytls profiles)
+  if (CTRLS.v2ray.running) return CTRLS.v2ray;
+  if (sb && sb.running) return sb;
+  const sel = selectedProfile();
+  const p = (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) ? sel : selectedProfileFor('v2ray');
+  if (!p) throw new Error('No V2Ray config selected — import one on the Servers page first.');
+  if (p.quarantined) throw new Error('Profile "' + p.name + '" is quarantined by the ping sweep — restore it on the Servers page first.');
+  const proxyMode = settingGet('tunMode') === false;
+  if (p.engine === 'singbox') {
+    const sbCfg = EP.buildSingboxConfig(p, {
+      remoteDns: settingGet('remoteDns'),
+      dnsPreset: settingGet('dnsPreset'),
+      dnsTransport: settingGet('dnsTransport'),
+      localDns: settingGet('localDns'),
+      listenAddress: settingGet('listenAddress'),
+      lanSharing: settingGet('lanSharing'),
+    });
+    await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode });
+    trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
+    return sb;
+  }
+  if (!['vless', 'vmess', 'trojan', 'ss', 'socks'].includes(p.protocol)) {
+    throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
+  }
+  const lanPass = settingGet('lanSharing')
+    ? await window.ember.secrets.get('lanAuthPass').catch(() => null) : null;
+  let hop = null;
+  if (settingGet('byedpiHop') === true) {
+    await BYEDPI.startForHop();
+    v2rayHopActive = true;
+    hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
+  }
+  try {
+    const cfg = EP.buildXrayConfig(p, {
+      socksPort: (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort'),
+      remoteDns: settingGet('remoteDns'),
+      domainStrategy: settingGet('domainStrategy'),
+      routingPreset: settingGet('routingPreset'),
+      sniffing: settingGet('sniffing'),
+      fakeDns: settingGet('fakeDns'),
+      dnsPreset: settingGet('dnsPreset'),
+      dnsTransport: settingGet('dnsTransport'),
+      localDns: settingGet('localDns'),
+      listenAddress: settingGet('listenAddress'),
+      lanSharing: settingGet('lanSharing'),
+      lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
+      trafficAccounting: settingGet('trafficAccounting'),
+      hop,
+    });
+    await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode });
+  } catch (e) {
+    if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
+    throw e;
+  }
+  trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
+  return CTRLS.v2ray;
+}
+/* The donor stop (WS-C, H-6): stops the SAME object the start
+ * started, through the same cleanup the funnel's own v2ray
+ * disconnect performs — the face's stop, the ByeDPI hop
+ * teardown, and the traffic session's end. */
+async function stopV2rayDonorFace(face) {
+  const sb = CTRLS.singbox;
+  if (face && typeof face.stop === 'function') await face.stop();
+  else if (sb && sb.running) await sb.stop();
+  else await CTRLS.v2ray.stop();
+  if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
+  await endTrafficSession();
+}
+function wireMozillaDonorHooks() {
+  if (!CTRLS.mozilla) return;
+  CTRLS.mozilla.donorStartHook = async donor => {
+    if (donor !== 'v2ray') return null;
+    return startV2rayDonorFace();
+  };
+  CTRLS.mozilla.donorStopHook = async (donor, face) => {
+    if (donor !== 'v2ray') return;
+    await stopV2rayDonorFace(face);
+  };
+}
+wireMozillaDonorHooks();
 /* Mozilla account card from the core's own status (guardianStatus):
  * signed in only when the core reports an active account; the pass
  * is fresh only when its reported expiry is in the future. Any
@@ -869,13 +985,21 @@ async function paintMozillaAccount() {
     wireChipbtns();
   }
   try {
+    /* BUILD 2049 (Item 1, D7): the paint ENSURES the core is
+     * running first — "did not answer" is reserved for a core
+     * that genuinely fails to answer after being started, not
+     * for a merely stopped one. */
+    await CTRLS.mozilla.ensureCoreRunning();
     const st = await CTRLS.mozilla.guardianStatus();
     const acct = st && st.active_account && (st.active_account.email || st.active_account.name);
     const exp = st && st.pass_expires_at ? Number(st.pass_expires_at) : 0;
-    const fresh = exp > 0 && exp * 1000 > Date.now();
+    /* BUILD 2049 (Item 1, D6): freshness is the ONE shared
+     * ≥5-minute predicate — the same one the connect gate
+     * consults — not "any life left". */
+    const fresh = window.EmberControllers.mozillaPassFreshEnough(exp, Date.now());
     if (acct) {
       setCard(card, 'Signed in', acct,
-        'Guardian pass ' + (exp ? (fresh ? 'is fresh (expires ' + new Date(exp * 1000).toLocaleString() + ')' : 'has expired — Prepare renews it') : 'state not reported by the core') +
+        'Guardian pass ' + (exp ? (fresh ? 'is fresh (expires ' + new Date(exp * 1000).toLocaleString() + ')' : 'is not fresh enough — the next connect bootstraps first, or Prepare renews it now') : 'state not reported by the core') +
         '. Sign-in tokens stay in the protected vault, never in plain files.');
       setHeroSub('signed in as ' + acct + ' — Guardian pass ' + (fresh ? 'fresh.' : 'not fresh.'));
     } else {
@@ -891,7 +1015,8 @@ async function paintMozillaAccount() {
     if (st && st.proxy && st.proxy.wake_error) failWords.push('Mozilla connect error (core): ' + st.proxy.wake_error);
     if (failWords.length) paintMozillaError(new Error(failWords.join(' · ')));
     const gVal = krowVal(/guardian pass/i);
-    if (gVal && exp) gVal.innerHTML = (fresh ? 'Fresh' : 'Expired') + ' <span class="chev">›</span>';
+    if (gVal && exp) gVal.innerHTML = (fresh ? 'Fresh' : 'Not fresh') + ' <span class="chev">›</span>';
+    paintMozillaBootstrapCard(st);
   } catch (e) {
     setCard(card, 'Unknown', 'Account state unknown',
       'The Mozilla core did not answer: ' + (e.message || e) +
@@ -1246,25 +1371,36 @@ async function pingProfileInto(p, el) {
 }
 async function refreshWarpDisplay() {
   const p = CTRLS.warp.profile || store.warpProfile;
+  // BUILD 2049 (D3): the endpoint slot paints the persisted
+  // dial preference when one is set (it is what the next
+  // connect will dial), else the service profile's endpoint.
+  const pref = await window.ember.store.get('warpEndpointPref').catch(() => null);
   document.querySelectorAll('#app .krow').forEach(row => {
     const nm = (row.querySelector('.nm') || {}).textContent || '';
     const val = row.querySelector('.val');
     // No profile yet: the endpoint slot paints '—', never a
     // baked endpoint (Round-1 F5).
-    if (val && /endpoint/i.test(nm)) val.innerHTML = esc(p ? (p.endpoint || '—') : '—') + ' <span class="chev">›</span>';
+    if (val && /endpoint/i.test(nm)) val.innerHTML = esc(p ? (pref || p.endpoint || '—') : '—') + ' <span class="chev">›</span>';
   });
   if (currentScreen === 'warp') paintEnginePage();
 }
 const WARP_ENDPOINTS = ['engage.cloudflareclient.com:2408', '162.159.192.1:2408', '162.159.193.1:2408'];
 async function cycleWarpEndpoint() {
+  /* BUILD 2049 (Item 2, D3): the endpoint pick is a persisted
+   * DIAL PREFERENCE (warpEndpointPref), applied by
+   * WarpProfileEngine to the service-returned profile when the
+   * tunnel conf is built. The old shape mutated the shell's
+   * cached profile copy — diverging the two identity stores
+   * (the service store never learned the pick, and a connect
+   * that re-read the service silently lost it). The identity
+   * itself always comes from the service now. */
   if (!CTRLS.warp.profile && !store.warpProfile) await CTRLS.warp.register(false);
   const p = CTRLS.warp.profile || store.warpProfile;
   if (!p) throw new Error('No WARP profile yet — register first.');
+  const current = (await window.ember.store.get('warpEndpointPref').catch(() => null)) || p.endpoint;
   const list = [...new Set([p.endpoint, ...WARP_ENDPOINTS].filter(Boolean))];
-  const next = list[(list.indexOf(p.endpoint) + 1) % list.length];
-  p.endpoint = next;
-  CTRLS.warp.profile = p; store.warpProfile = p;
-  await window.ember.store.set('warpProfile', p);
+  const next = list[(list.indexOf(current) + 1) % list.length];
+  await window.ember.store.set('warpEndpointPref', next);
   await refreshWarpDisplay();
   showSvcNote('WARP endpoint set to ' + next + ' — applies on the next connect.');
 }
@@ -1898,13 +2034,107 @@ async function mozillaSignOut() {
   await paintMozillaLocations();
 }
 async function mozillaPrepare() {
-  // Donor egress for the bootstrap prepare: the live V2Ray SOCKS
-  // when V2Ray is connected (the core's intended flow).
-  const donor = isConnectedWord(engineState.get('v2ray')) ? '127.0.0.1:10808' : null;
-  const r = await CTRLS.mozilla.prepare(donor);
-  showSvcNote('Guardian pass prepared' + (r && r.pass_expires_at
-    ? ' — expires ' + new Date(r.pass_expires_at * 1000).toLocaleString() : '') + '.');
-  return r;
+  /* BUILD 2049 (Item 1, D2/D4): "Prepare now" is the force:true
+   * form of the same prepareIfNeeded the connect toggle runs —
+   * the chosen donor is started, waited on, prepared through,
+   * and stopped by the controller. The old hardcoded
+   * 127.0.0.1:10808 borrow-a-live-V2Ray shape is deleted. */
+  const verdict = await CTRLS.mozilla.prepareIfNeeded({ force: true });
+  if (verdict && verdict.verdict === 'failed') {
+    throw new Error(verdict.message || 'Bootstrap via the chosen donor failed.');
+  }
+  if (verdict && verdict.verdict === 'cancelled') {
+    showSvcNote('Guardian pass prepare cancelled.');
+    return null;
+  }
+  const st = await CTRLS.mozilla.guardianStatus().catch(() => null);
+  const exp = st && st.pass_expires_at ? Number(st.pass_expires_at) : 0;
+  showSvcNote('Guardian pass prepared' + (exp
+    ? ' — expires ' + new Date(exp * 1000).toLocaleString() : '') + '.');
+  return st;
+}
+/* BUILD 2049 (Item 1, D4/D5/D6): the Bootstrap card — the
+ * mobile MozillaBootstrapCard mirror, painted into the Mozilla
+ * account card: five donor pills bound to the persisted
+ * mozillaBootstrap setting; when 'relay' is chosen, the Worker
+ * relay URL + key fields and a Save action (CTRLS.mozilla.
+ * saveRelay — the key goes straight to the core's owner-only
+ * config and is never echoed back); the status line reads the
+ * shared freshness predicate + the chosen donor. */
+const MOZILLA_DONORS = [
+  ['off', 'Off'], ['psiphon', 'Psiphon'], ['v2ray', 'V2Ray'], ['warp', 'WARP'], ['relay', 'Relay'],
+];
+function paintMozillaBootstrapCard(st) {
+  const card = cardByHead(document, /account/i);
+  if (!card) return;
+  let host = card.querySelector('.mozilla-bootstrap');
+  if (!host) {
+    host = document.createElement('div');
+    host.className = 'line mozilla-bootstrap';
+    card.appendChild(host);
+  }
+  const donor = settingGet('mozillaBootstrap') || 'off';
+  const exp = st && st.pass_expires_at ? Number(st.pass_expires_at) : 0;
+  const fresh = window.EmberControllers.mozillaPassFreshEnough(exp, Date.now());
+  const donorName = (MOZILLA_DONORS.find(d => d[0] === donor) || MOZILLA_DONORS[0])[1];
+  const statusLine = fresh ? 'Pass ready'
+    : donor === 'off' ? 'Direct'
+    : donor === 'relay' ? 'Bootstrap via Cloudflare relay on next connect'
+    : 'Bootstrap via ' + donorName + ' on next connect';
+  /* BUILD 2049 WS-C (review H-4): this card is repainted by the
+   * 2 s Mozilla status poll — the relay URL/key inputs must
+   * survive the repaint WITH their typed values and focus, or
+   * the relay (the only engine-independent egress) is
+   * effectively unenterable: whatever the user typed was
+   * destroyed at the next tick. Capture value + focus before
+   * the rebuild, restore both onto the fresh nodes after it. */
+  const prevUrl = host.querySelector('.mozilla-relay-url');
+  const prevKey = host.querySelector('.mozilla-relay-key');
+  const savedUrl = prevUrl ? prevUrl.value : null;
+  const savedKey = prevKey ? prevKey.value : null;
+  const activeEl = document.activeElement;
+  const focusCls = activeEl && activeEl.classList && activeEl.classList.contains('mozilla-relay-url')
+    ? 'mozilla-relay-url'
+    : activeEl && activeEl.classList && activeEl.classList.contains('mozilla-relay-key')
+      ? 'mozilla-relay-key' : null;
+  host.innerHTML = '<div class="mozilla-bootstrap-status">' + esc(statusLine) + '</div>' +
+    '<div class="mozilla-bootstrap-pills">' +
+    MOZILLA_DONORS.map(([key, label]) =>
+      '<span class="chipbtn mozilla-donor-pill' + (key === donor ? ' o' : '') + '" data-donor="' + key + '">' + label + '</span>').join('') +
+    '</div>' +
+    (donor === 'relay'
+      ? '<input class="mozilla-relay-url" type="text" placeholder="Worker relay URL" style="width:100%">' +
+        '<input class="mozilla-relay-key" type="password" placeholder="Relay key" style="width:100%">' +
+        '<span class="chipbtn o mozilla-relay-save">Save relay</span>'
+      : '');
+  /* WS-C (H-4): restore the relay inputs' values + focus onto
+   * the rebuilt nodes (see the capture above). */
+  if (savedUrl !== null || savedKey !== null) {
+    const urlIn = host.querySelector('.mozilla-relay-url');
+    const keyIn = host.querySelector('.mozilla-relay-key');
+    if (urlIn && savedUrl !== null) urlIn.value = savedUrl;
+    if (keyIn && savedKey !== null) keyIn.value = savedKey;
+    if (focusCls) {
+      const focusTarget = focusCls === 'mozilla-relay-url' ? urlIn : keyIn;
+      if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
+    }
+  }
+  host.querySelectorAll('.mozilla-donor-pill').forEach(pill => {
+    pill.style.cursor = 'pointer';
+    pill.onclick = async () => {
+      await persistSetting('mozillaBootstrap', pill.dataset.donor);
+      paintMozillaBootstrapCard(st);
+    };
+  });
+  const saveBtn = host.querySelector('.mozilla-relay-save');
+  if (saveBtn) saveBtn.onclick = async () => {
+    try {
+      const url = (host.querySelector('.mozilla-relay-url') || {}).value || '';
+      const key = (host.querySelector('.mozilla-relay-key') || {}).value || '';
+      await CTRLS.mozilla.saveRelay(url.trim(), key);
+      showSvcNote('Bootstrap relay saved in the Mozilla core.');
+    } catch (e) { paintMozillaError(e); showSvcError(e); }
+  };
 }
 function wireEngineSection() {
   const eng = store.selectedEngine || 'mozilla';
@@ -3224,7 +3454,16 @@ function wireServersPage() {
  * render) or the SDK reports connected. Managed profiles stay
  * below as the fallback. */
 let urPollTimer = null;
-function stopUrPolling() { if (urPollTimer) { clearInterval(urPollTimer); urPollTimer = null; } }
+/* BUILD 2049 (Item 4, D-9c): while the SDK reports connecting
+ * or connected, polling CONTINUES off-page (a bare render()
+ * must not freeze the word at 'connecting'); it stops for
+ * real once the state settles idle/failed, or when forced by
+ * the section's own re-wire. */
+let urLastState = '';
+function stopUrPolling(force) {
+  if (!force && (urLastState === 'connecting' || urLastState === 'connected')) return;
+  if (urPollTimer) { clearInterval(urPollTimer); urPollTimer = null; }
+}
 async function wireUrEngineSection() {
   const rows = document.querySelector('.rows');
   if (!rows || document.getElementById('ur-engine')) return;
@@ -3255,6 +3494,7 @@ async function wireUrEngineSection() {
   // connected field says so, never from a connect call returning.
   let lastUrErrorShown = '';
   const paint = st => {
+    if (st && st.state) urLastState = String(st.state); // BUILD 2049 (D-9c): the off-page poll continuation keys on this
     if (!st) { stateEl.textContent = 'URnetwork engine state unavailable.'; return; }
     if (!st.available) {
       stateEl.textContent = 'SDK engine unavailable in this service build: ' + (st.reason || 'unknown reason') +
@@ -3326,12 +3566,16 @@ async function wireUrEngineSection() {
       try { paint(await UR.disconnect()); } catch (e) { showSvcError(e); }
       render();
     };
-    // Bounded polling: only while this page is shown (render
-    // clears it) — refreshed state comes from ur.status only.
-    stopUrPolling();
+    // Bounded polling: refreshed state comes from ur.status
+    // only. BUILD 2049 (D-9c): the interval survives leaving
+    // the page while connecting/connected (render's
+    // stopUrPolling spares it) and stops once settled.
+    stopUrPolling(true);
     urPollTimer = setInterval(async () => {
-      if (currentScreen !== 'urnetwork') { stopUrPolling(); return; }
-      try { paint(await UR.status()); } catch { /* keep last painted state */ }
+      if (currentScreen !== 'urnetwork' && urLastState !== 'connecting' && urLastState !== 'connected') {
+        stopUrPolling(true); return;
+      }
+      try { const st = await UR.status(); if (st && st.state) urLastState = String(st.state); if (currentScreen === 'urnetwork') paint(st); } catch { /* keep last painted state */ }
     }, 4000);
   }
 }
@@ -3666,6 +3910,18 @@ const blockedWatcher = {
  * After a connect failure's sticky error, offer the alternatives
  * panel: every button performs a REAL action, dismiss is always
  * available. No dead buttons. */
+/* BUILD 2049 (Item 4, D-10): transport plumbing never reaches
+ * the user — strings carrying IPC wrapping or internal verb
+ * names are replaced by the engine's own plain sentence; the
+ * raw text still goes to service.log via shellLog. */
+function userFacingFailureText(engine, err, realState) {
+  const raw = String((err && err.message) || err || '');
+  if (/svc:call|invoking remote method|service call timed out/i.test(raw)) {
+    return (ENGINE_LABEL[engine] || 'Engine') + ' did not answer in time' +
+      (realState && realState.detail ? ' — ' + realState.detail : '') + '.';
+  }
+  return raw;
+}
 function showEmergencyAlternatives(engine, err) {
   // BUILD 2044 (F4): never stack a second alternatives dialog —
   // one failure, one dialog.
@@ -3759,6 +4015,67 @@ function shellLog(line) {
 }
 
 /* ---------- connect orchestration ---------- */
+/* BUILD 2049 (Item 4, D-2): a timeout is NOT a verdict — after
+ * any connect/disconnect rejection, the engine's REAL state is
+ * re-read through the controllers' readRealState (the same
+ * proof-grade surfaces reconcile() uses at boot) and THAT is
+ * painted: Connected only on the engine's own proof-grade
+ * reading; Failed only on a confirmed dead/failed reading (or
+ * an unreachable re-read, and then the reason says the state
+ * could not be confirmed — never the raw call error dressed as
+ * a connect verdict). Returns the reading (or null). */
+async function resolveFromRealState(engine, phase) {
+  const read = window.EmberControllers.readRealState;
+  if (typeof read !== 'function') return null;
+  let rs = null;
+  try { rs = await read(engine, { sessionEngine: engine }); } catch { rs = null; }
+  if (!rs) {
+    engineState.set(engine, 'Failed');
+    return { word: 'Failed', running: false, detail: 'state could not be confirmed', unconfirmed: true };
+  }
+  const c = CTRLS[engine];
+  if (engine === 'lantern') {
+    // The Lantern controller's running accessor already tracks
+    // the daemon word the re-read just refreshed.
+  } else if (engine === 'warp') {
+    CTRLS.warp.wg.running = !!rs.running;
+  } else if (c) {
+    c.running = !!rs.running;
+  }
+  engineState.set(engine, rs.word);
+  if ((engine === 'emberwarp' || engine === 'masque') && CTRLS.emberwarp) {
+    for (const f of CTRLS.emberwarp.faceEngines) engineState.set(f, rs.word);
+  }
+  shellLog('shell resolveFromRealState engine=' + engine + ' phase=' + (phase || '') +
+    ' word=' + rs.word + (rs.detail ? ' detail=' + rs.detail : ''));
+  return rs;
+}
+/* BUILD 2049 (Item 4, D-3): the deliberate cancel — a second
+ * tap during Connecting. The engine's own stop path runs (its
+ * generation bump invalidates the in-flight connect, which
+ * settles as cancelled), the word resolves to Idle, and NO
+ * dialog opens: a user cancel is not a failure. */
+async function cancelInFlightConnect(engine, c) {
+  shellLog('shell toggleConnect engine=' + engine + ' second tap during Connecting = deliberate cancel');
+  try {
+    if (engine === 'lantern') await c.disconnect();
+    else if (engine === 'warp') await c.disconnect();
+    else if (typeof c.stop === 'function') await c.stop();
+  } catch (e) {
+    // The cancel's teardown was refused — resolve from the
+    // engine's real state instead of painting the refusal.
+    await resolveFromRealState(engine, 'cancel');
+    refreshRailStates(); refreshConnectBar();
+    return;
+  }
+  if (engine === 'v2ray' || engine === 'urnetwork') {
+    if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
+    await endTrafficSession().catch(() => {});
+  }
+  engineState.set(engine, 'Idle');
+  showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' connect cancelled.');
+  refreshRailStates(); refreshConnectBar();
+}
 async function toggleConnect(engine) {
   if (!engine || !CTRLS[engine]) return;
   const c = CTRLS[engine];
@@ -3767,13 +4084,22 @@ async function toggleConnect(engine) {
   const entryProfile = selectedProfileFor(engine) || selectedProfile();
   shellLog('shell toggleConnect engine=' + engine + ' state=' + engineState.get(engine) +
     ' running=' + !!c.running + ' profile=' + (entryProfile ? entryProfile.name : 'none'));
-  // Adversarial fix (2047 review H3): a second tap while a
-  // connect is in flight must not start a competing attempt
-  // (two Psiphon gates racing one core is the concrete case).
-  // The tap is answered honestly instead of silently doubled.
-  if (isInFlightWord(engineState.get(engine))) {
-    showSvcNote(engineLabel(engine) + ' is already ' + String(engineState.get(engine)).toLowerCase() + ' — wait for it to finish or fail.');
-    shellLog('shell toggleConnect engine=' + engine + ' ignored: already in flight');
+  // BUILD 2049 (Item 4, D-3): a second tap during Connecting
+  // is a DELIBERATE CANCEL — it routes to the engine's stop
+  // path and resolves to Idle (no dialog). This supersedes the
+  // 2047 H3 refusal note for the Connecting family; a tap
+  // during Stopping remains the only refused tap. (The 2046
+  // anti-shape is locked the other way: a SETTLED Connected
+  // engine's second tap is its normal disconnect, below —
+  // cancel applies only while Connecting.)
+  const entryWord = String(engineState.get(engine) || '').trim().toLowerCase();
+  if (entryWord === 'stopping') {
+    showSvcNote(engineLabel(engine) + ' is already stopping — wait for it to finish.');
+    shellLog('shell toggleConnect engine=' + engine + ' ignored: already stopping');
+    return;
+  }
+  if (isInFlightWord(engineState.get(engine)) && !isConnectedWord(engineState.get(engine))) {
+    await cancelInFlightConnect(engine, c);
     return;
   }
   // Capture mode (FIX-ROUND4): the canonical setting, read fresh at
@@ -3798,6 +4124,7 @@ async function toggleConnect(engine) {
   // test could NEVER be true — tapping DISCONNECT re-connected.
   // The branch now tests this captured value.
   const wasConnected = isConnectedWord(engineState.get(engine));
+  const togglePhase = wasConnected ? 'disconnect' : 'connect';
   engineState.set(engine, (c.running || isConnectedWord(engineState.get(engine))) ? 'Stopping' : 'Connecting');
   try {
     if (engine === 'lantern') {
@@ -3890,35 +4217,79 @@ async function toggleConnect(engine) {
       }
     } else if (engine === 'openvpn') {
       await c.toggle(selectedProfileFor('openvpn'));
-    } else await c.toggle(undefined, undefined, { proxyMode }); // mozilla / psiphon / emberwarp / masque (ProcEngine family)
+    } else if (engine === 'mozilla' && !wasConnected) {
+      /* BUILD 2049 (Item 1, D1): the connect-time bootstrap
+       * handoff — prepareIfNeeded runs BEFORE the core is told
+       * to connect; a failed verdict aborts the connect with
+       * the verdict's plain sentence, a cancelled verdict
+       * aborts quietly (mirrors ember_shell.dart _toggleMozilla). */
+      const verdict = await CTRLS.mozilla.prepareIfNeeded();
+      if (verdict && verdict.verdict === 'failed') {
+        throw new Error(verdict.message || 'Bootstrap via the chosen donor failed.');
+      }
+      if (verdict && verdict.verdict === 'cancelled') {
+        engineState.set(engine, 'Idle');
+        refreshRailStates(); refreshConnectBar();
+        return;
+      }
+      await c.toggle(undefined, undefined, { proxyMode });
+    } else await c.toggle(undefined, undefined, { proxyMode }); // mozilla disconnect / psiphon / emberwarp / masque (ProcEngine family)
   } catch (e) {
     // BUILD 2047 (item 9): the failure, with its message, goes to
     // service.log too — "attempted and died in the shell" must be
     // provable from the log alone.
     shellLog('shell toggleConnect FAILED engine=' + engine + ' error=' + (e && e.message ? e.message : String(e)));
-    // BUILD 2048 (scan F-17): a FAILED STOP leaves the engine
-    // running (the stop() honesty pattern keeps running=true and
-    // rethrows) — painting 'Failed' would claim the session is
-    // down while the tunnel is still up. Restore the 'Connected'
-    // paint whenever the controller still reports running; only
-    // a genuinely dead connect attempt earns 'Failed'.
-    const stillRunning = !!(CTRLS[engine] && CTRLS[engine].running);
-    engineState.set(engine, stillRunning ? 'Connected' : 'Failed');
-    // Emergency-connect walk (task 7): only on a CONNECT failure
-    // (nothing live for this engine), never after a disconnect.
-    // BUILD 2044 (F4): when the walk opens, IT is the failure's
-    // one visible notice — the sticky bar must not ALSO present
-    // the same error underneath it (baseline probe: one Psiphon
-    // failure produced bar + dialog = 2 notices). FIX ROUND 1
-    // (H3): showEmergencyAlternatives itself guarantees exactly
-    // one notice — if an unrelated dialog blocks the walk it
-    // falls back to the sticky bar there. Failures the walk does
-    // not cover (a disconnect that failed) keep the sticky bar
-    // as their notice here.
-    if (!isConnectedWord(engineState.get(engine)) && !(CTRLS[engine] && CTRLS[engine].running)) {
-      showEmergencyAlternatives(engine, e);
+    if (e && e.cancelled) {
+      // BUILD 2049 (D-3/D-7): a superseded connect is a cancel,
+      // not a failure — Idle, no dialog, no sticky error.
+      engineState.set(engine, 'Idle');
+      refreshRailStates(); refreshConnectBar();
+      return;
+    }
+    /* BUILD 2049 (Item 4, D-2): a timeout is not a verdict —
+     * resolve from the engine's REAL state before painting
+     * anything. The dialog opens only on a confirmed
+     * not-connected reading, its text is built from the
+     * re-read state (D-10), and a failed DISCONNECT never
+     * produces a "did not connect" dialog. This supersedes the
+     * F-17 local-flag rule, whose Lantern case was always-false
+     * (no running property) and whose ProcEngine case painted
+     * from a memory of the call instead of a reading of the
+     * state. */
+    let rs = await resolveFromRealState(engine, togglePhase);
+    /* BUILD 2049 WS-C (review M-4): a re-read of 'Connecting'
+     * is NOT a verdict either — the engine is still resolving,
+     * so the "did not connect" dialog must not open over it.
+     * Keep re-reading on a bounded poll (1 s × up to ~30 s)
+     * until the engine resolves: Connected paints Connected;
+     * a confirmed failed/idle reading falls through to the
+     * dialog with the true reason; a still-Connecting engine
+     * at the bound keeps its Connecting word and gets a note,
+     * never the dialog. */
+    if (rs && rs.word === 'Connecting' && togglePhase === 'connect') {
+      const rereadDeadline = Date.now() + 30000;
+      while (rs && rs.word === 'Connecting' && Date.now() < rereadDeadline) {
+        await new Promise(r => setTimeout(r, 1000));
+        rs = await resolveFromRealState(engine, togglePhase);
+      }
+      if (rs && rs.word === 'Connecting') {
+        showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' is still connecting — its state has not resolved yet.');
+        refreshRailStates(); refreshConnectBar();
+        return;
+      }
+    }
+    const live = !!(rs && rs.running) || isConnectedWord(engineState.get(engine));
+    if (live) {
+      showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' is connected' +
+        (togglePhase === 'disconnect' ? ' — the disconnect did not take effect.' : '.'));
+    } else if (togglePhase === 'disconnect') {
+      showSvcError(new Error((ENGINE_LABEL[engine] || 'Engine') + ' disconnect failed' +
+        (rs && rs.detail ? ' — ' + rs.detail : '') + '.'));
+    } else if (rs && rs.unconfirmed) {
+      showSvcError(new Error((ENGINE_LABEL[engine] || 'Engine') +
+        ' did not connect — its state could not be confirmed after the failure.'));
     } else {
-      showSvcError(e);
+      showEmergencyAlternatives(engine, new Error(userFacingFailureText(engine, e, rs)));
     }
   }
   refreshRailStates(); refreshConnectBar();

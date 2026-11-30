@@ -69,7 +69,21 @@ const ok = (cond, name) => {
       fetchText: async url => (typeof url === 'string' && url.startsWith('https://speed.cloudflare.com/')
         ? { ok: true, text: '' } : { ok: false, text: '' }),
       tcpPing: async () => ({ ok: true }),
-      speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
+      /* BUILD 2049: URL-aware for the D6 Aether data probe
+       * (generate_204 / 64 KiB download / echo / trace shapes);
+       * every other URL keeps the fixture's plain success. */
+      speedTest: async opts => {
+        const url = String((opts && opts.url) || '');
+        if (/generate_204/.test(url)) return { ok: true, status: 204, bytes: 0, ms: 1 };
+        if (/__down\?bytes=/.test(url)) return { ok: true, status: 200, bytes: 65536, ms: 1 };
+        if (url.includes('/post')) return { ok: true, status: 200, bytes: 10, ms: 1, text: String((opts && opts.body) || '') };
+        if (/cdn-cgi\/trace/.test(url)) return { ok: true, status: 200, bytes: 60, ms: 1, text: 'fl=1\nwarp=on\n' };
+        return { ok: true, bytes: 1000, ms: 5 };
+      },
+      /* BUILD 2049 (D4): identity existence mirrors §7's dynamic
+       * shape — absent until a register spawn has actually run. */
+      aetherIdentityExists: async () =>
+        calls.some(c => c.method === 'proc.start' && c.params.name === 'aether-register'),
       onEvent: () => {},
       meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
       store: { get: async () => null, set: async () => {} },
@@ -244,9 +258,13 @@ const ok = (cond, name) => {
   calls.length = 0;
   ew.running = false; ew.tunRaised = false;
   await startEw();
+  /* BUILD 2049 (D4) SUPERSEDES the flag-clearing shape: the
+   * identity is validated on its CONTENTS at every connect and
+   * the ladder's success re-marks the flag — what matters is
+   * that registration RAN when the identity was absent. */
   ok(calls.some(c => c.method === 'proc.start' && c.params.name === 'aether-register') &&
-     storeSets.some(([k, v]) => k === 'aetherRegistered' && v === false),
-    'aether: flag set but identity file missing -> flag cleared, registration re-runs');
+     storeSets.some(([k, v]) => k === 'aetherRegistered' && v === true),
+    'aether: identity file missing -> registration ladder re-runs (contents re-validated per connect, BUILD 2049 D4)');
   await ew.stop();
   global.window.ember.aetherIdentityExists = async () => true; // identity present
   calls.length = 0;
