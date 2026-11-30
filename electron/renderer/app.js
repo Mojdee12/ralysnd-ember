@@ -498,7 +498,7 @@ function accountHTML() {
       <div class="rows" style="margin-top:6px;background:none;border:none;padding:0">
         <div class="krow"><div class="t"><div class="nm">Update status</div><div class="ds" id="update-word">Not checked yet.</div></div><div class="val"></div></div>
         <div class="krow"><div class="t"><div class="nm">Ember service</div><div class="ds" id="acct-svc">State unknown.</div></div>
-        <div class="val" id="acct-svc-val"><button class="chipbtn" data-action="install-service">Install the Ember service</button></div></div>
+        <div class="val" id="acct-svc-val"></div></div>
       </div>
     </div>
   </div></div><div class="botshade"></div>${dockHTML()}</div>`;
@@ -3705,7 +3705,6 @@ function wireControls() {
     el.onclick = () => toggleConnect(engineOf(currentScreen));
   });
   document.querySelectorAll('[data-action="update"]').forEach(b => b.onclick = checkUpdate);
-  document.querySelectorAll('[data-action="install-service"]').forEach(b => b.onclick = installService);
   wireChipbtns();
   wireKrows();
   // BUILD 2047 (item 4): the engine section's .val rows bind
@@ -4306,72 +4305,27 @@ async function toggleConnect(engine) {
   refreshRailStates(); refreshConnectBar();
 }
 
-/* ---------- service bar: tri-state truthfulness (H-1/M-3) ----------
- * svc:status / service.state snapshots resolve to exactly:
- *   {state:'running', detail?} | {state:'error', error} | {state:'absent', error}
- * A sticky real error (engine failure, install failure) is never
- * overwritten by a later generic state event; it clears only when
- * the user dismisses it or the service reaches 'running'. */
-let svcStickyError = null, svcStickyNote = null, svcInstalling = false;
-async function refreshServiceBar(snap) {
-  const st = snap || await window.ember.serviceStatus().catch(() => ({ state: 'error', error: 'status check failed' }));
-  window.__lastSvcState = st.state + (st.error ? ' — ' + st.error : '');
+/* ---------- note/error bar (BUILD 2050, R-04) ----------
+ * The tri-state service bar is RETIRED: the host IS the app,
+ * so there is no second process whose health needs painting
+ * and no Install flow (svc:status / svc:install are gone with
+ * the pipe). What remains of the bar is its note/error role —
+ * sticky engine errors and notes (showSvcError / showSvcNote)
+ * and the blocked alert — plus the Account page's service
+ * row, which now simply states the host fact. */
+let svcStickyError = null, svcStickyNote = null;
+function refreshServiceBar() {
   const bar = document.getElementById('svcbar');
   const word = document.getElementById('svcword');
-  const installBtn = document.getElementById('svcinstall');
   const acctSvc = document.getElementById('acct-svc');
   const acctSvcVal = document.getElementById('acct-svc-val');
-  // Account page service row (Round-1 F6): the SAME tri-state as the
-  // svcbar, from this same snapshot — running shows 'Running.' and
-  // NO install button; absent shows the button; error shows the
-  // button plus the error text. No second poller: this function is
-  // the single consumer of svc:status / service.state snapshots.
-  const paintAcctSvc = showBtn => { if (acctSvcVal) acctSvcVal.style.display = showBtn ? '' : 'none'; };
-  if (!bar || !word) { // the account page has no svcbar elements in
-    // some harnesses — still paint its row from the snapshot.
-    if (st.state === 'running') { if (acctSvc) acctSvc.textContent = 'Running.'; paintAcctSvc(false); }
-    else if (st.state === 'error' && st.error === 'connecting') { if (acctSvc) acctSvc.textContent = 'Connecting…'; paintAcctSvc(false); }
-    else if (st.state === 'error') { if (acctSvc) acctSvc.textContent = 'Error: ' + (st.error || 'unknown'); paintAcctSvc(true); }
-    else { if (acctSvc) acctSvc.textContent = 'Not installed.'; paintAcctSvc(true); }
-    return;
-  }
-  if (st.state === 'running') {
-    svcStickyError = null; // state changed to running — the error's cause is gone
-    if (acctSvc) acctSvc.textContent = 'Running.';
-    paintAcctSvc(false);
-    if (blockedAlertOn) { // the blocked alert outranks a stale note while it holds
-      word.textContent = BLOCKED_ALERT_TEXT;
-      if (installBtn) installBtn.style.display = 'none';
-      bar.classList.add('show');
-    }
-    else if (svcStickyNote) { word.textContent = svcStickyNote; bar.classList.add('show'); }
-    else bar.classList.remove('show');
-    return;
-  }
-  if (!meta.shoot) bar.classList.add('show');
-  if (installBtn) installBtn.style.display = st.state === 'absent' ? '' : 'none';
-  if (svcInstalling) { word.textContent = 'Installing the Ember service — approve the elevation prompt…'; return; }
-  if (st.state === 'error' && st.error === 'connecting') {
-    // Pre-hello sentinel (audit W12): the service may well be
-    // installed and starting — render a neutral connecting bar,
-    // WITHOUT the Install button and without "not installed".
-    word.textContent = 'Connecting to the Ember service…';
-    if (installBtn) installBtn.style.display = 'none';
-    if (acctSvc) acctSvc.textContent = 'Connecting…';
-    paintAcctSvc(false);
-    return;
-  }
-  if (svcStickyError) { word.textContent = svcStickyError; if (acctSvc) acctSvc.textContent = svcStickyError; paintAcctSvc(true); return; }
-  if (st.state === 'error') {
-    word.textContent = 'Ember service error — ' + (st.error || 'the service answered but its status check failed.');
-    if (acctSvc) acctSvc.textContent = 'Error: ' + (st.error || 'unknown');
-    paintAcctSvc(true);
-  } else { // absent — the ONLY state that may say "not installed"
-    word.textContent = 'Service not installed — engine actions are unavailable until the Ember service is installed.' +
-      (st.error ? ' (' + st.error + ')' : '');
-    if (acctSvc) acctSvc.textContent = 'Not installed.';
-    paintAcctSvc(true);
-  }
+  if (acctSvc) acctSvc.textContent = 'Running.';
+  if (acctSvcVal) acctSvcVal.style.display = 'none';
+  if (!bar || !word) return;
+  if (blockedAlertOn) { word.textContent = BLOCKED_ALERT_TEXT; bar.classList.add('show'); return; }
+  if (svcStickyError) { word.textContent = svcStickyError; bar.classList.add('show'); return; }
+  if (svcStickyNote) { word.textContent = svcStickyNote; bar.classList.add('show'); return; }
+  bar.classList.remove('show');
 }
 function showSvcError(e) {
   const text = 'Ember service: ' + (e && e.message ? e.message : String(e));
@@ -4394,27 +4348,6 @@ function showSvcNote(text) {
   const word = document.getElementById('svcword');
   if (word && !svcStickyError) word.textContent = svcStickyNote;
   if (bar) bar.classList.add('show');
-}
-async function installService() {
-  if (svcInstalling) return;
-  svcInstalling = true; svcStickyError = null; svcStickyNote = null;
-  const btn = document.getElementById('svcinstall');
-  const old = btn ? btn.textContent : '';
-  if (btn) { btn.textContent = 'Installing…'; btn.classList.add('dis'); }
-  refreshServiceBar({ state: 'absent' });
-  // svc:install resolves {ok, code, message} only after the verb
-  // finishes — `message` carries the real outcome either way.
-  const r = await window.ember.installService().catch(e => ({ ok: false, code: null, message: String(e.message || e) }));
-  svcInstalling = false;
-  if (btn) { btn.textContent = old; btn.classList.remove('dis'); }
-  if (r.ok) {
-    svcStickyNote = 'Ember service installed — ' + (r.message || 'install finished.');
-    await refreshServiceBar();
-    if (!document.getElementById('svcbar').classList.contains('show')) showSvcNote(svcStickyNote);
-    else document.getElementById('svcword').textContent = svcStickyNote;
-  } else {
-    showSvcError(new Error('Service install failed: ' + (r.message || 'unknown error')));
-  }
 }
 async function checkUpdate() {
   const word = document.getElementById('update-word');
@@ -4485,7 +4418,7 @@ async function boot() {
       }
     }).catch(() => {});
   };
-  window.__onServiceState = data => { refreshServiceBar(data); maybeReconcile(data); };
+  window.__onServiceState = data => { maybeReconcile(data); };
   engineState.on((eng, word) => {
     // FIX-ROUND5 adoption: a connect can start from its engine page,
     // hash navigation, a menu, the emergency walk, auto-connect or
@@ -4529,7 +4462,6 @@ async function boot() {
     t.textContent = start ? fmtElapsed(Date.now() - start) : '00:00:00';
   }, 1000);
   window.addEventListener('hashchange', render);
-  document.getElementById('svcinstall').onclick = installService;
   const dismiss = document.getElementById('svcdismiss');
   if (dismiss) dismiss.onclick = () => {
     svcStickyError = null; svcStickyNote = null;
@@ -4552,8 +4484,8 @@ async function boot() {
   // report (task 6) and the on-launch subscription refresh (task 5).
   maybeDailyReport().catch(() => {});
   refreshSubscriptionsOnBoot().catch(() => {});
-  // The service may already be running before the first state
-  // event arrives — check once so reconciliation is not missed.
-  window.ember.serviceStatus().then(st => { if (st) maybeReconcile(st); }).catch(() => {});
+  // BUILD 2050 (R-04): there is no service to wait for — the
+  // host IS the app, so boot reconciliation runs at once.
+  maybeReconcile({ state: 'running' });
 }
 boot().catch(e => { document.getElementById('app').textContent = 'Failed to start: ' + e.message; });

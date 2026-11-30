@@ -1,8 +1,13 @@
 'use strict';
 /* Ralysnd Ember — Electron main process.
- * Pure client of the Go Windows service (named pipe \\.\pipe\RalysndEmberService.v1,
- * JSON lines, protocol v=1). No engine logic lives here beyond the IPC client,
- * the persistent store, the safeStorage secret vault and the updater guard. */
+ * BUILD 2050 (D10): the elevated host IS the app — main-process
+ * manager modules (electron/host/) own engine state and every
+ * engine child, and the renderer's svc:call verbs are answered
+ * by direct in-process calls to them (R-01/R-02/R-04: the
+ * named pipe, its hello/service.status verbs and the
+ * svc:install flow are retired; there is no second process).
+ * Also here: the persistent store, the safeStorage secret
+ * vault and the updater guard. */
 const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, shell, nativeImage, screen, dialog, session, globalShortcut } = require('electron');
 const net = require('net');
 const os = require('os');
@@ -13,7 +18,6 @@ const https = require('https');
 const { spawn } = require('child_process');
 if (process.env.EMBER_NO_SANDBOX === '1') app.commandLine.appendSwitch('no-sandbox');
 
-const PIPE = '\\\\.\\pipe\\RalysndEmberService.v1';
 const SHOOT = process.argv.includes('--shoot') || process.env.EMBER_SHOOT === '1';
 
 /* ---------- BUILD 2050 host foundation (Workstream A) ----------
@@ -31,42 +35,98 @@ const { createJobBackend } = require('./host/job-object');
 const { createReaper } = require('./host/reap');
 const { createBoundary, installUncaughtPolicy } = require('./host/manager-boundary');
 const { ProcManager } = require('./host/proc-manager');
+const { TunManager } = require('./host/tun-manager');
+const { OpenvpnManager, sweepOvpnResidue } = require('./host/openvpn-manager');
+const { WgManager } = require('./host/wg-manager');
+const { WarpManager } = require('./host/warp-manager');
+const { LanternManager, isLanternDataPath } = require('./host/lantern-manager');
+const { MozillaTailGate, attachMozillaTailer, captureMozillaOffset,
+  mozillaLogDir, mozillaDataDirFromArgs } = require('./host/mozilla-tailer');
+const { Converge } = require('./host/converge');
+const { QuitSettle } = require('./host/quit-settle');
+const { createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
+  withExeKey } = require('./host/integration');
+
+/* R-36 tier (a): under EMBER2050_NO_SYSTEM=1 the host performs
+ * no system-touching startup/shutdown work — converge-on-start
+ * is not run and the quit settle wiring is skipped. */
+const NO_SYSTEM = process.env.EMBER2050_NO_SYSTEM === '1';
 
 const hostLog = new HostLog({});
 const hostBoundary = createBoundary(hostLog);
 const corePaths = createCorePaths(appRoot());
 const jobBackend = createJobBackend({ log: hostLog });
 hostLog.log('ember-host: kill-on-host-death backend: ' + jobBackend.name + ' (' + jobBackend.detail + ')');
+/* The ONE svc:event sink: manager/proc events reach the
+ * renderer over the same forwarding the pipe era used, minus
+ * the pipe (R-33). */
+const emitSvcEvent = (ev) => { if (win && !win.isDestroyed()) win.webContents.send('svc:event', ev); };
+/* BUILD 2050 (WS-B §5 item 3): the Mozilla drain-before-exit
+ * gate sits at proc-manager's emit sink — a mozilla proc.exit
+ * is delivered only after the log tailer's final drain, so
+ * tailed lines always land first in the real host. */
+const mozillaGate = new MozillaTailGate({});
 const procManager = new ProcManager({
   corePaths, log: hostLog, boundary: hostBoundary,
   job: jobBackend, reaper: createReaper({ log: hostLog }),
-  emit: (ev) => { if (win && !win.isDestroyed()) win.webContents.send('svc:event', ev); },
-  /* R-07 exception: Lantern paths are NEVER created by the
-   * generic ensureSpawnDirs — lantern-manager's R-24
-   * prepare/repair owns %ProgramData%\Lantern and its logs
-   * subdir and runs instead of the generic duty there. */
-  skipSpawnDir: (dir) => {
-    const lanRoot = path.join(process.env.ProgramData || 'C:\\ProgramData', 'Lantern');
-    const c = String(dir).replace(/\\/g, '/').toLowerCase();
-    const l = lanRoot.replace(/\\/g, '/').toLowerCase();
-    return c === l || c.startsWith(l + '/');
-  },
+  emit: mozillaGate.wrapEmit(emitSvcEvent),
+  /* R-07 exception + WS-B §5 item 1: Lantern paths are NEVER
+   * created by the generic ensureSpawnDirs — lantern-manager's
+   * R-24 prepare/repair owns %ProgramData%\Lantern and its
+   * logs subdir. The skip is lantern-manager's own
+   * isLanternDataPath, so the generic duty can never create a
+   * Lantern path even where prepare was bypassed. */
+  skipSpawnDir: isLanternDataPath,
 });
-installUncaughtPolicy({ log: hostLog, settle: () => { try { procManager.killAllSync(); } catch {} } });
 
-/* The proc.* transport edge (R-33): the renderer's existing
- * svc:call shapes for the proc family are answered by DIRECT
- * in-process calls to proc-manager — same method names, same
- * params, same result shapes as the pipe verbs (server.go) —
- * and proc.output / proc.exit reach the renderer over the same
- * svc:event forwarding, minus the pipe. shell.log (R-32) is a
- * direct host-log write with the service verb's sanitisation.
- * Every other method keeps the pipe path until its manager
- * lands (other 2050 workstreams). */
+/* ---------- BUILD 2050 managers (Workstreams B + C) ----------
+ * One instance per family, constructed once here; the
+ * transport edge below routes the pipe-era verbs to them
+ * in-process with the verbs' exact names/params/result
+ * shapes. */
+const tunManager = new TunManager({ proc: procManager, log: hostLog, emit: emitSvcEvent });
+const openvpnManager = new OpenvpnManager({ corePaths, log: hostLog, emit: emitSvcEvent, procManager });
+const wgManager = new WgManager({ corePaths, log: hostLog });
+const warpManager = new WarpManager({ log: hostLog });
+const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager });
+/* R-39 quit settle: Lantern disconnect-then-stop, then
+ * proc-manager's serial stopAll, bounded; syncSettle is the
+ * session-end / last-resort path. DEV-10: it holds no wg/warp
+ * reference — vendor tunnels are never stopped by either
+ * path. */
+const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, log: hostLog });
+installUncaughtPolicy({ log: hostLog, settle: () => { try { quitSettle.syncSettle(); } catch {} } });
+
+/* The transport edge (R-33, completed by WS-E): svc:call
+ * routes proc.* to proc-manager and every other family to its
+ * manager, in-process; shell.log (R-32) is a direct host-log
+ * write with the service verb's sanitisation. There is no
+ * pipe fallback: an unknown method rejects honestly. */
+function mozillaStart(p) {
+  /* WS-B §5 item 3 (R-30): the S-8 offset capture happens
+   * BEFORE the spawn (the day file's size at the moment the
+   * start is requested); the tailer attaches after the spawn
+   * returns, primed at that offset, and its lines enter
+   * through proc-manager's ONE handleLine path. A spawn
+   * without -data-dir gets no tailer (logged, as Go does). */
+  const dataDir = mozillaDataDirFromArgs(p.args);
+  let logDir = null, off = 0;
+  if (dataDir) { logDir = mozillaLogDir(dataDir); off = captureMozillaOffset(logDir, () => new Date()); }
+  else hostLog.log('ember-host: mozilla spawn carries no -data-dir — no log tailer attached');
+  return procManager.start(withExeKey(p, corePaths)).then((st) => {
+    if (logDir) {
+      const rec = procManager.procs.get(String(p.name));
+      const tailer = attachMozillaTailer({ logDir, primeOffset: off, log: hostLog,
+        emitLine: (stream, line) => { if (rec) procManager.handleLine(rec, stream, line); } });
+      mozillaGate.attach(tailer);
+    }
+    return st;
+  });
+}
 const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, params) => {
   const p = params || {};
   switch (method) {
-    case 'proc.start': return procManager.start(p);
+    case 'proc.start': return p.name === 'mozilla' ? mozillaStart(p) : procManager.start(withExeKey(p, corePaths));
     case 'proc.stop': return procManager.stop(p.name);
     case 'proc.state': return procManager.state(p.name);
     case 'proc.states': return procManager.states();
@@ -74,6 +134,10 @@ const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, p
     case 'proc.close-stdin': await procManager.closeStdin(p.name); return null;
     default: throw new Error('unknown proc method ' + String(method));
   }
+});
+const svcRouter = createSvcRouter({
+  corePaths, boundary: hostBoundary,
+  managers: { tun: tunManager, ovpn: openvpnManager, wg: wgManager, warp: warpManager, lantern: lanternManager },
 });
 
 /* ---------- paths ----------
@@ -209,180 +273,6 @@ function secretDelete(key) {
   const f = secretsFile(), tmp = f + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(all)); fs.renameSync(tmp, f);
 }
-
-/* ---------- service client (JSON lines over the named pipe) ---------- */
-/* Tri-state service truthfulness (audit H-1/M-4). Three distinguishable
- * states, never collapsed into one another:
- *   'running' — pipe connected AND hello answered (svc:status additionally
- *               requires service.status to answer; see the IPC handler).
- *   'error'   — the pipe connected but something is wrong: hello failed, or
- *               a live service.status call threw / timed out. `error`
- *               carries the actual message.
- *   'absent'  — the pipe connection itself is refused / unreachable; the
- *               service is not there. `error` carries the connect error.
- * Socket-connect and hello success are tracked SEPARATELY (pipeUp vs
- * helloOk): a connected socket alone never proves a running service. */
-/* Per-method IPC timeouts (audit W1): the default stays 30 s, but
- * methods whose service-side work legitimately runs longer get a
- * budget that covers it — lantern.call wraps daemon calls the
- * service allows 70 s, and wg.start polls the SCM through slow
- * sc.exe runs. A shell timeout shorter than the service's own
- * duration desyncs state: the shell marks Failed while the service
- * completes the start. */
-/* ur.connect is ASYNCHRONOUS in the service (FIX-ADV B1: it
- * validates, kicks the attempt off, and returns the state word
- * at once; progress is followed via ur.status), so its 15 s is
- * a formality over a fast call. ur.countries can legitimately
- * take ~60 s (30 s JWT exchange + the SDK's location lookup),
- * so it gets a budget that covers the service's own. ur.status
- * and ur.disconnect are fast state reads/writes — the default
- * covers them. */
-const CALL_TIMEOUTS_MS = { 'lantern.call': 90000, 'wg.start': 75000,
-  'ur.connect': 15000, 'ur.countries': 90000 };
-const DEFAULT_CALL_TIMEOUT_MS = 30000;
-
-class ServiceClient {
-  constructor() {
-    this.sock = null; this.buf = ''; this.nextId = 1;
-    this.pending = new Map(); this.retry = null;
-    this.timedOutIds = new Map(); // BUILD 2049 (D-5): id → {method, at} for calls the renderer timed out on
-    this.pipeUp = false;      // socket connected to the pipe
-    this.helloOk = false;     // hello answered on this socket
-    this.helloSettled = false; // first hello outcome (ok OR fail) seen — latches
-    this.lastError = null;    // last connect / hello error message
-    this.listeners = [];
-  }
-  onEvent(fn) { this.listeners.push(fn); }
-  emitEvent(ev) { this.listeners.forEach(fn => { try { fn(ev); } catch {} }); }
-  emitState() { this.emitEvent({ event: 'service.state', data: this.snapshot() }); }
-  /* Current tri-state snapshot (no live call). `error` is present on
-   * 'error' and 'absent', absent on 'running'.
-   * Pre-hello phase (audit W12): until the FIRST hello settles, the
-   * snapshot is the sentinel {state:'error', error:'connecting'} —
-   * "not yet connected" must never be reported as 'absent' ("not
-   * installed"): at every launch there is a window where the socket
-   * is still connecting and hello has not answered. The first
-   * socket error/close also settles the phase (a refused pipe IS
-   * the first outcome). After that, normal tri-state rules apply. */
-  snapshot() {
-    if (!this.helloSettled) return { state: 'error', error: 'connecting' };
-    if (this.sock && this.pipeUp && this.helloOk) return { state: 'running' };
-    if (this.sock && this.pipeUp) {
-      return { state: 'error', error: this.lastError || 'Ember service hello failed' };
-    }
-    return { state: 'absent', error: this.lastError || 'Ember service unreachable' };
-  }
-  connect() {
-    if (this.sock) return;
-    // Dev/test override (never set in production): EMBER_SERVICE_ADDR=
-    // host:port dials the service's loopback console listener instead of
-    // the named pipe — this is how the contract suite and the end-to-end
-    // verification drive the real shell against the real service.
-    const devAddr = process.env.EMBER_SERVICE_ADDR;
-    let s;
-    if (devAddr) {
-      const i = devAddr.lastIndexOf(':');
-      s = net.connect({ host: devAddr.slice(0, i), port: Number(devAddr.slice(i + 1)) });
-    } else {
-      s = net.connect(PIPE);
-    }
-    this.sock = s;
-    let sockError = null;
-    s.setEncoding('utf8');
-    s.on('connect', async () => {
-      this.pipeUp = true;
-      try {
-        await this.call('hello', { appRoot: appRoot() });
-        this.helloOk = true; this.lastError = null;
-      } catch (e) {
-        this.helloOk = false;
-        this.lastError = String(e.message || e);
-      }
-      this.helloSettled = true; // first hello outcome, ok or fail (W12)
-      if (this.sock === s) this.emitState();
-    });
-    s.on('data', d => {
-      this.buf += d;
-      let i;
-      while ((i = this.buf.indexOf('\n')) >= 0) {
-        const line = this.buf.slice(0, i).trim(); this.buf = this.buf.slice(i + 1);
-        if (!line) continue;
-        let msg; try { msg = JSON.parse(line); } catch { continue; }
-        if (msg.event) { this.emitEvent(msg); continue; }
-        const p = this.pending.get(msg.id);
-        if (p) { this.pending.delete(msg.id); msg.ok ? p.resolve(msg.result) : p.reject(new Error(msg.error || 'service error')); }
-        else if (msg.id !== undefined && this.timedOutIds && this.timedOutIds.has(msg.id)) {
-          /* BUILD 2049 (Item 4, D-5 shell half): a LATE reply to
-           * a call the renderer already timed out on — the call
-           * was MARKED at timeout (see call()), never silently
-           * deleted: the late arrival is logged with its method
-           * and outcome, so service.log can prove the service
-           * finished the work the shell had given up on. The
-           * reply itself updates nothing directly — the
-           * renderer's D-2 re-read is what resolves state. */
-          const meta = this.timedOutIds.get(msg.id);
-          this.timedOutIds.delete(msg.id);
-          console.log('[svc] late reply for timed-out call ' + meta.method +
-            ' (id ' + msg.id + ', ' + Math.round((Date.now() - meta.at) / 1000) + ' s after the call): ' +
-            (msg.ok ? 'ok' : 'error: ' + (msg.error || 'service error')));
-        }
-      }
-    });
-    const down = () => {
-      if (this.sock && this.sock !== s) return; // stale socket (reconnectNow already replaced it)
-      this.helloSettled = true; // a refused/closed pipe settles the pre-hello phase (W12)
-      const wasUp = this.pipeUp || this.helloOk;
-      this.pipeUp = false; this.helloOk = false;
-      if (sockError) this.lastError = String(sockError.message || sockError);
-      else if (!wasUp && !this.lastError) this.lastError = 'Ember service unreachable';
-      else if (wasUp) this.lastError = 'Ember service connection closed';
-      for (const p of this.pending.values()) p.reject(new Error('Ember service unreachable'));
-      this.pending.clear();
-      this.timedOutIds.clear(); // the socket is gone — no late reply can arrive for its marks
-      if (this.sock === s) this.sock = null;
-      this.emitState(); // pipe is gone → 'absent' with the connect/close error
-      if (!this.retry) this.retry = setTimeout(() => { this.retry = null; this.connect(); }, 4000);
-    };
-    s.on('error', e => { sockError = e; down(); });
-    s.on('close', down);
-  }
-  /* Kick an immediate reconnect (e.g. right after a successful install).
-   * No-op when the service is already proven running. */
-  reconnectNow() {
-    if (this.retry) { clearTimeout(this.retry); this.retry = null; }
-    if (this.sock && this.helloOk) return;
-    if (this.sock) {
-      const s = this.sock; this.sock = null;
-      this.pipeUp = false; this.helloOk = false;
-      try { s.destroy(); } catch {}
-    }
-    this.connect();
-  }
-  call(method, params) {
-    if (!this.sock || !this.pipeUp) return Promise.reject(new Error('Ember service unreachable'));
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.sock.write(JSON.stringify({ v: 1, id, method, params: params || {} }) + '\n');
-      const timeoutMs = CALL_TIMEOUTS_MS[method] || DEFAULT_CALL_TIMEOUT_MS;
-      setTimeout(() => {
-        if (this.pending.delete(id)) {
-          // BUILD 2049 (D-5): MARK the timed-out call (id →
-          // method + time) and log it — the pending entry is
-          // not silently deleted, and a late reply is logged
-          // by the data handler instead of dropped unnoticed.
-          this.timedOutIds.set(id, { method, at: Date.now() });
-          if (this.timedOutIds.size > 64) {
-            this.timedOutIds.delete(this.timedOutIds.keys().next().value);
-          }
-          console.log('[svc] call timed out: ' + method + ' (id ' + id + ', budget ' + timeoutMs + ' ms) — marked; a late reply will be logged');
-          reject(new Error('service call timed out: ' + method));
-        }
-      }, timeoutMs);
-    });
-  }
-}
-const service = new ServiceClient();
 
 /* ---------- updater (pinned guard from build 2040) ---------- */
 // parseSemver extracts a plain dotted version (optional
@@ -582,105 +472,8 @@ function refreshTray() {
 ipcMain.handle('svc:call', (_e, method, params) => {
   if (typeof method === 'string' && method.startsWith('proc.')) return procCall(method, params);
   if (method === 'shell.log') { hostLog.shell(params && params.line); return { logged: true }; }
-  return service.call(method, params);
+  return svcRouter(method, params);
 });
-/* Tri-state status (audit H-1/M-4) — exact return shapes:
- *   { state: 'running', detail: <service.status payload> }
- *   { state: 'error',   error: <actual message> }   pipe up / status call failed
- *   { state: 'absent',  error: <connect error> }    pipe unreachable
- *   { state: 'error',   error: 'connecting' }       pre-hello sentinel (W12)
- * A failed or timed-out service.status call is 'error', NEVER 'absent'. */
-ipcMain.handle('svc:status', async () => {
-  const snap = service.snapshot();
-  if (snap.state !== 'running') return snap;
-  try { return { state: 'running', detail: await service.call('service.status', {}) }; }
-  catch (e) { return { state: 'error', error: String(e.message || e) }; }
-});
-/* BUILD 2048 (scan F-10): THE shell-side service-install timeout —
- * the one documented constant for this wait. The service's elevated
- * installer allows itself installWaitTimeout = 150 s
- * (core/cmd/ember-service/install_windows.go: 30 s stop + 15 s
- * gone-wait + 20 s RUNNING + 20 s hello, ×2 on rollback), so the
- * shell's kill deadline must be STRICTLY greater: 180 s = the
- * installer's 150 s budget + 30 s for the non-elevated stub to read
- * the result file and exit. The old 120 s deadline killed the stub
- * while the separately elevated installer was still legitimately
- * working — and killing the stub does NOT kill that installer,
- * which could then succeed after the UI had reported failure
- * (state desync). On timeout the handler therefore re-checks the
- * install result file and the service status BEFORE reporting
- * failure (see the timeout path in svc:install below). */
-const SVC_INSTALL_TIMEOUT_MS = 180000;
-/* The install-result channel (audit W8, install_windows.go): the
- * elevated installer writes {ok, message, finishedAt} to
- * %ProgramData%\Ralysnd Ember\install-result.json on EVERY ending.
- * A result counts only when it was written during THIS install
- * attempt (finishedAt at/after the attempt start, small clock
- * slack allowed) — a stale file from an earlier install proves
- * nothing about this one. */
-function installResultPath() {
-  return path.join(process.env.ProgramData || 'C:\\ProgramData', 'Ralysnd Ember', 'install-result.json');
-}
-function readFreshInstallResult(attemptStartMs) {
-  try {
-    const rel = JSON.parse(fs.readFileSync(installResultPath(), 'utf8'));
-    const finished = Date.parse(rel.finishedAt || '');
-    if (!Number.isFinite(finished) || finished < attemptStartMs - 5000) return null;
-    return { ok: rel.ok === true, message: String(rel.message || '') };
-  } catch { return null; }
-}
-/* Install (audit H-3): run the service's `install` verb NOT detached —
- * capture stdout/stderr, await the exit (SVC_INSTALL_TIMEOUT_MS), and
- * report the verb's real outcome. ok:true means the verb exited 0,
- * never "spawned". On success the ServiceClient reconnect is kicked
- * immediately. */
-ipcMain.handle('svc:install', () => new Promise((resolve) => {
-  const exe = enginePath('core', 'ember-service.exe');
-  if (!fs.existsSync(exe)) return resolve({ ok: false, code: null, message: 'ember-service.exe not found in the core folder.' });
-  let child;
-  try { child = spawn(exe, ['install'], { stdio: ['ignore', 'pipe', 'pipe'] }); }
-  catch (e) { return resolve({ ok: false, code: null, message: 'Failed to launch the service installer: ' + String(e.message || e) }); }
-  let out = '', err = '', done = false;
-  const attemptStart = Date.now();
-  const finish = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
-  const timer = setTimeout(() => {
-    try { child.kill(); } catch {}
-    /* Scan F-10: the stub is dead, but the ELEVATED installer is a
-     * separate process and may have finished (or still finish)
-     * successfully. Give it a short grace window, then believe
-     * install-result.json first and the live service status
-     * second — report failure only when neither proves success. */
-    (async () => {
-      for (let i = 0; i < 10 && !done; i++) {
-        const rel = readFreshInstallResult(attemptStart);
-        if (rel) {
-          if (rel.ok) service.reconnectNow();
-          return finish({ ok: rel.ok, code: null,
-            message: rel.message || (rel.ok ? 'Ember service installed.' : 'Service install failed (per the installer result file).') });
-        }
-        await new Promise(r => setTimeout(r, 1000));
-      }
-      if (done) return;
-      try {
-        const snap = service.snapshot();
-        if (snap.state === 'running') {
-          service.reconnectNow();
-          return finish({ ok: true, code: null, message: 'Ember service installed (the installer outlived the shell wait, and the service is running).' });
-        }
-      } catch { /* status unreadable — fall through to the honest timeout */ }
-      finish({ ok: false, code: null, message: 'Service install timed out after ' + Math.round(SVC_INSTALL_TIMEOUT_MS / 1000) + ' s, and no successful install result or running service could be confirmed.' });
-    })();
-  }, SVC_INSTALL_TIMEOUT_MS);
-  if (child.stdout) child.stdout.on('data', d => { out += d; });
-  if (child.stderr) child.stderr.on('data', d => { err += d; });
-  child.on('error', e => finish({ ok: false, code: null, message: 'Failed to launch the service installer: ' + String(e.message || e) }));
-  child.on('close', code => {
-    const message = err.trim() || out.trim() ||
-      (code === 0 ? 'Ember service installed.' : `Service install exited with code ${code}.`);
-    if (code === 0) service.reconnectNow();
-    finish({ ok: code === 0, code, message });
-  });
-}));
 /* TCP reachability probe for the renderer's Servers test buttons and
  * SOCKS readiness checks: {host, port, timeoutMs} →
  * {ok:true, ms} | {ok:false, error}. */
@@ -1682,25 +1475,53 @@ ipcMain.on('app:protection', (_e, word) => { protectionWord = String(word || 'No
  * evaluated BEFORE the single-instance lock is taken and before
  * any window exists — a cleanup run works while the app is
  * running, opens no window, creates no second host, and exits
- * with its own code for Inno to read. The cleanup BODY (AWG
- * tunnel enumeration, OpenVPN adapter removal, keep/delete-data)
- * belongs to the installer workstream; this gate is only the
- * early-arg evaluation + lock ordering. Until the body lands,
- * the mode fails loudly (exit 1) rather than pretending a
- * cleanup it did not perform. */
+ * with its own code for Inno to read. The body is the installer
+ * workstream's runUninstallCleanup (R-42/R-43). */
 if (process.argv.includes('--uninstall-cleanup')) {
-  hostLog.log('ember-host: --uninstall-cleanup invoked before the single-instance lock (foundation gate only — cleanup body not yet landed)');
-  process.exit(1);
+  const { runUninstallCleanup } = require('./host/uninstall-cleanup');
+  runUninstallCleanup({ deleteData: process.argv.includes('--delete-data') })
+    .then((r) => process.exit(r.ok ? 0 : 1))
+    .catch(() => process.exit(1));
 }
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 else {
   app.on('second-instance', () => { if (win) { win.show(); win.focus(); } });
-  app.on('before-quit', () => { quitting = true; try { globalShortcut.unregisterAll(); } catch {} });
+  /* BUILD 2050 (R-39, WS-B §5 item 5): before-quit is HELD
+   * while settleForQuit() runs (bounded — its internal
+   * deadline hands over to the sync path); only then does the
+   * quit proceed. Close-to-tray is unchanged: the window
+   * 'close' handler hides instead of quitting, so this fires
+   * only on a real quit. */
+  let quitSettled = false;
+  app.on('before-quit', async (e) => {
+    quitting = true;
+    try { globalShortcut.unregisterAll(); } catch {}
+    if (quitSettled || NO_SYSTEM) return;
+    e.preventDefault();
+    await quitSettle.settleForQuit();
+    quitSettled = true;
+    app.quit();
+  });
+  /* Session-end (Windows shutdown / logoff): before-quit
+   * never fires, so the synchronous settle runs here. */
+  app.on('session-end', () => { if (!NO_SYSTEM) quitSettle.syncSettle(); });
   app.whenReady().then(() => {
-    loadState(); applySettingsSideEffects(); service.connect();
+    loadState(); applySettingsSideEffects();
     try { screen.on('display-metrics-changed', clampWindowToItsDisplay); } catch {}
-    service.onEvent(ev => { if (win && !win.isDestroyed()) win.webContents.send('svc:event', ev); });
     createWindow();
+    /* BUILD 2050 (R-40, WS-B §5 item 4): converge-on-start
+     * fires AFTER FIRST PAINT and is NOT awaited — the chain
+     * repairs what a previous run left behind while the user
+     * is already looking at the app. Skipped entirely under
+     * EMBER2050_NO_SYSTEM=1 (R-36 tier a). */
+    if (win && !NO_SYSTEM) {
+      win.webContents.once('did-finish-load', () => {
+        logAbsentConvergeSeams(hostLog);
+        new Converge(buildConvergeDeps({
+          log: hostLog, sweepOvpnResidue, warpManager, wgManager, lanternManager,
+        })).runConverge();
+      });
+    }
     try {
       tray = new Tray(trayIcon());
       refreshTray();

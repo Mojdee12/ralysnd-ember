@@ -4,8 +4,6 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('ember', {
   call: (method, params) => ipcRenderer.invoke('svc:call', method, params),
-  serviceStatus: () => ipcRenderer.invoke('svc:status'),
-  installService: () => ipcRenderer.invoke('svc:install'),
   tcpPing: (host, port, timeoutMs) => ipcRenderer.invoke('net:tcpPing', { host, port, timeoutMs }),
   fetchText: (url, headers) => ipcRenderer.invoke('net:fetchText', { url, headers }),
   /* UI-S-B2 bridges (main.js net:* / ember:* handlers). */
