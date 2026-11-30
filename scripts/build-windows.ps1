@@ -41,15 +41,113 @@ if (-not $iscc) { throw 'Inno Setup 6 is needed for the installer (winget instal
 New-Item -ItemType Directory -Force "$root\dist" | Out-Null
 
 # --- Regression locks (2045 adversarial fix round) ---
-# The Node-side locks for this build's fixes run HERE, in the
-# blocking build path — a lock that only runs when a human
-# remembers it is not a lock. (The Go locks run in the core
-# test step below; the demoseed proof needs a display and
+# The locks for this build's fixes run HERE, in the blocking
+# build path — a lock that only runs when a human remembers
+# it is not a lock. (The demoseed proof needs a display and
 # stays a pre-release manual gate.)
-node "$root\electron\tools\regionhop-defaults-test.cjs"
-if ($LASTEXITCODE -ne 0) { throw 'RegionHop defaults regression lock FAILED' }
-node "$root\electron\tools\updater-stub-test.cjs"
-if ($LASTEXITCODE -ne 0) { throw 'Updater regression lock FAILED' }
+#
+# AUDIT 2048 A-1: this step used to run only the RegionHop
+# and updater suites; the repair*/capture/coherence/probe/
+# rowclick/singbox/watcher locks that prove this build's own
+# fixes existed on disk but NOTHING in the shipping pipeline
+# executed them. EVERY electron stub suite is now enumerated
+# EXPLICITLY below (no globbing — a suite that is not listed
+# here does not run, and a listed suite that is missing or
+# skipped fails the build via the count assertion after the
+# loop). contract-suite.cjs is deliberately NOT in this
+# list: it is env-gated (needs the fixture built by
+# run-contract-suite.sh) and runs as its own blocking gate
+# below — running it here would double-run it without its
+# fixture. probe2044-stub.cjs / probe2044.js are helpers the
+# probe suite loads, not suites, and are not listed.
+$stubSuites = @(
+    'capture-mode-stub-test.cjs',
+    'coherence-stub-test.cjs',
+    'probe2044-stub-test.cjs',
+    'regionhop-defaults-test.cjs',
+    'repair2047-stub-test.cjs',
+    'repair2048-stub-test.cjs',
+    'repair2048b-stub-test.cjs',
+    'repair2048c-stub-test.cjs',
+    'repair2048d-stub-test.cjs',
+    'repair2048e-stub-test.cjs',
+    'repair2048f-stub-test.cjs',
+    'repair2048g-stub-test.cjs',
+    'repair2048h-stub-test.cjs',
+    'repair2048i-stub-test.cjs',
+    'repair2048j-stub-test.cjs',
+    'repair2048k-stub-test.cjs',
+    'repair2048l-stub-test.cjs',
+    'repair2048m-stub-test.cjs',
+    'rowclick-stub-test.cjs',
+    'singbox-stub-test.cjs',
+    'updater-stub-test.cjs',
+    'watcher-stub-test.cjs'
+)
+$stubSuitesRun = 0
+foreach ($suite in $stubSuites) {
+    $suitePath = "$root\electron\tools\$suite"
+    if (-not (Test-Path $suitePath)) { throw "Electron stub suite listed but missing on disk: $suite" }
+    node $suitePath
+    if ($LASTEXITCODE -ne 0) { throw "Electron stub regression lock FAILED: $suite" }
+    $stubSuitesRun++
+}
+if ($stubSuitesRun -ne $stubSuites.Count) { throw "Electron stub regression locks INCOMPLETE: ran $stubSuitesRun of $($stubSuites.Count) listed suites" }
+Write-Host "Electron stub regression locks OK ($stubSuitesRun/$($stubSuites.Count) suites)"
+
+# --- Go regression locks (SCAN 2048 F-1, BLOCKING) ---
+# The pre-fix script claimed "the Go locks run in the core
+# test step below" — no such step existed, and the shipping
+# pipeline ran ZERO Go tests: every 2048 lock (OpenVPN
+# greeting, WARP register-once, Lantern dir repair, the
+# adversarial-review locks) executed only when a human ran
+# go test by hand. This step is that missing gate: the
+# service package's tests under the exact tag combo the CI
+# service binary is built with, throw on any failure.
+# AUDIT 2048 A-2: the gate used to cover ./cmd/ember-service/
+# only, while the Mozilla contract's other half — the core
+# the service spawns (cmd/firefox-vpn-core) and the
+# internal packages carrying its accounts/fxa/guardian
+# tests — ran nowhere in the pipeline. The package set below
+# is every core package whose tests PASS on the build host
+# under this tag combo (verified firsthand when this gate
+# was widened). Deliberately NOT gated, because their tests
+# fail on the host for pre-existing environmental reasons
+# (do not wire a red gate): internal/config, internal/desktop,
+# internal/proxy, internal/resolver (whole-module failures,
+# 2046 record), internal/service (TestDNSTestEndpointComparesWithSystem
+# performs live external DNS lookups), internal/tunservice
+# (TestDirectUDPGoesOutAndComesBack performs live UDP).
+# internal/tunstack and internal/wfp carry no test files.
+Push-Location "$root\core"
+try {
+    go test -count=1 -tags "ci ur_sdk" ./cmd/ember-service/ ./cmd/firefox-vpn-core/ ./internal/accounts/ ./internal/controlplane/ ./internal/egress/ ./internal/fxa/ ./internal/guardian/ ./internal/logx/ ./internal/netcheck/ ./internal/netstate/ ./internal/routing/ ./internal/securefile/ ./internal/serverlist/ ./internal/signing/ ./internal/tun/ ./internal/tunapi/ ./internal/update/ ./internal/version/ ./mobile/
+    if ($LASTEXITCODE -ne 0) { throw 'Go regression locks FAILED (ember-service + firefox-vpn-core + gated internal packages, -tags "ci ur_sdk")' }
+} finally { Pop-Location }
+Write-Host 'Go regression locks OK (ember-service + firefox-vpn-core + gated internal packages, -tags "ci ur_sdk")'
+
+# --- Contract suite (SCAN 2048 F-1, BLOCKING) ---
+# The real-payload shell<->service contract gate
+# (electron\tools\run-contract-suite.sh + contract-suite.cjs)
+# also runs HERE, on the runner, through Git Bash: the
+# runner logs show Git Bash in use, and setup-go + node are
+# on PATH there. The script is portable by contract — go and
+# node from PATH, the fake sidecars compiled from Go sources
+# it generates (a Windows service cannot spawn the old node
+# scripts named *.exe), fixture paths cygpath-converted for
+# the Windows binaries. A red suite throws; no header-only
+# gate, no warn-only path.
+$gitBash = @(
+    (Get-Command bash.exe -ErrorAction SilentlyContinue).Source,
+    "$env:ProgramFiles\Git\bin\bash.exe",
+    "$env:ProgramFiles\Git\usr\bin\bash.exe",
+    "${env:ProgramFiles(x86)}\Git\bin\bash.exe"
+) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $gitBash) { throw 'Contract suite could not start: Git Bash (bash.exe) not found — the shell<->service contract gate is BLOCKING and must run in the shipping pipeline (install Git for Windows or put bash.exe on PATH)' }
+$contractScript = ("$root\electron\tools\run-contract-suite.sh" -replace '\\', '/')
+& $gitBash $contractScript
+if ($LASTEXITCODE -ne 0) { throw 'Contract suite FAILED (shell<->service real-payload gate)' }
+Write-Host 'Contract suite OK (shell<->service real-payload gate)'
 
 # --- The Electron shell ---
 Push-Location "$root\electron"
@@ -100,7 +198,11 @@ try { $commit = (git -C $root rev-parse --short HEAD 2>$null) } catch {}
 # itself a build failure — a CI package with RegionHop
 # silently dead must never ship again.
 if ($env:EMBER_REGIONHOP_DEFAULTS_B64) {
-    $tmpDart = Join-Path ([System.IO.Path]::GetTempPath()) "rh-defaults-$BuildNumber.dart"
+    # SCAN 2048 F-7: randomised temp name, like every other
+    # secret-adjacent file in this tree — the pre-fix name
+    # (rh-defaults-<BuildNumber>.dart) was predictable in a
+    # shared temp dir.
+    $tmpDart = Join-Path ([System.IO.Path]::GetTempPath()) ("rh-defaults-" + [System.IO.Path]::GetRandomFileName() + ".dart")
     try {
         [System.IO.File]::WriteAllBytes($tmpDart, [System.Convert]::FromBase64String($env:EMBER_REGIONHOP_DEFAULTS_B64))
         node "$root\electron\tools\extract-regionhop-defaults.mjs" $tmpDart "$out\resources\regionhop-defaults.json"
@@ -145,42 +247,68 @@ try {
 
 # --- Engine sidecars (scripts\fetch-windows-sidecars.ps1) ---
 # Each folder beside the app, where the shell's controllers look
-# for it. Absent, the build still succeeds and that engine
-# reports it has no core. warp-plus is RETIRED (WARP is a
-# WireGuard profile now); usque is the MASQUE core (aether stays
-# as its fallback); sing-box is the second core for the
+# for it. warp-plus is RETIRED (WARP is a WireGuard profile
+# now); usque is the MASQUE core (aether stays as its fallback);
+# sing-box is the second core for the
 # TUIC/Hysteria2/Naive/Snell/AnyTLS/ShadowTLS bundle.
+#
+# SCAN 2048 F-11 — REQUIRED vs OPTIONAL, explicit in the data:
+# every entry carries a 4th element, 'required' or 'optional'.
+# A missing REQUIRED sidecar FAILS THE BUILD (throw): xray,
+# psiphon, usque, openvpn (plus its DLLs + tapctl.exe, checked
+# after the copy), sing-box, wireguard (amneziawg), lantern and
+# core\wintun.dll are engines the package promises; the pre-fix
+# warn-and-continue shipped packages with dead engines green.
+# Warn-only applies ONLY to the enumerated 'optional' set:
+# aether (usque fallback), sudokubox, zapret, mieru, dnscrypt,
+# dnstt, wstunnel — each degrades one named feature, never a
+# headline engine.
 foreach ($sc in @(
-    @('xray', 'xray.exe', 'the V2Ray engine will have no core'),
-    @('psiphon', 'psiphon-core.exe', 'the Psiphon engine will have no core'),
-    @('aether', 'aether.exe', 'the EmberWarp/MASQUE fallback will have no core'),
-    @('usque', 'usque.exe', 'the MASQUE engine will have no core'),
-    @('openvpn', 'openvpn.exe', 'the OpenVPN engine will have no core'),
-    @('singbox', 'sing-box.exe', 'the TUIC/Snell/NaiveProxy/ShadowTLS profiles will have no core'),
-    @('sudokubox', 'sudokubox.exe', 'Sudoku profiles will have no core'),
-    @('zapret', 'ciadpi.exe', 'the DPI Lab zap candidates and the ByeDPI hop will be unavailable'),
-    @('mieru', 'mieru.exe', 'Mieru profiles will have no core'),
-    @('dnscrypt', 'dnscrypt-proxy.exe', 'DNSCrypt DNS will be unavailable'),
-    @('dnstt', 'dnstt-client.exe', 'DNSTT legs will be unavailable'),
-    @('wstunnel', 'wstunnel.exe', 'wstunnel legs will be unavailable'),
+    @('xray', 'xray.exe', 'the V2Ray engine will have no core', 'required'),
+    @('psiphon', 'psiphon-core.exe', 'the Psiphon engine will have no core', 'required'),
+    @('aether', 'aether.exe', 'the EmberWarp/MASQUE fallback will have no core', 'optional'),
+    @('usque', 'usque.exe', 'the MASQUE engine will have no core', 'required'),
+    @('openvpn', 'openvpn.exe', 'the OpenVPN engine will have no core', 'required'),
+    @('singbox', 'sing-box.exe', 'the TUIC/Snell/NaiveProxy/ShadowTLS profiles will have no core', 'required'),
+    @('sudokubox', 'sudokubox.exe', 'Sudoku profiles will have no core', 'optional'),
+    @('zapret', 'ciadpi.exe', 'the DPI Lab zap candidates and the ByeDPI hop will be unavailable', 'optional'),
+    @('mieru', 'mieru.exe', 'Mieru profiles will have no core', 'optional'),
+    @('dnscrypt', 'dnscrypt-proxy.exe', 'DNSCrypt DNS will be unavailable', 'optional'),
+    @('dnstt', 'dnstt-client.exe', 'DNSTT legs will be unavailable', 'optional'),
+    @('wstunnel', 'wstunnel.exe', 'wstunnel legs will be unavailable', 'optional'),
     # BUILD 2045 (analysis M-8): no 'olcrtc' entry — the
     # sidecar (33 MB) shipped in 2040–2044 with no shell or
     # service code driving it (no controller, no IPC method,
     # no page); it is excluded from the package. The fetch
     # script still builds it into tools\sidecars.
-    @('wireguard', 'amneziawg.exe', 'the native WireGuard engine will fall back to the Xray route'),
-    @('lantern', 'lanternd.exe', 'the Lantern engine will report unavailable'),
+    @('wireguard', 'amneziawg.exe', 'the native WireGuard engine will fall back to the Xray route', 'required'),
+    @('lantern', 'lanternd.exe', 'the Lantern engine will report unavailable', 'required'),
     # 'core' is not an engine folder: it merges INTO the app's
     # core\ folder (created above), landing wintun.dll beside
     # ember-service.exe, whose URnetwork packet pump loads it
     # by name (SVC-UR2; staged by the fetch script).
-    @('core', 'wintun.dll', 'the URnetwork engine will connect but its packet pump will have no Wintun DLL to load')
+    @('core', 'wintun.dll', 'the URnetwork engine will connect but its packet pump will have no Wintun DLL to load', 'required')
 )) {
     $scDir = "$root\tools\sidecars\$($sc[0])"
     if (Test-Path "$scDir\$($sc[1])") {
         New-Item -ItemType Directory -Force "$out\$($sc[0])" | Out-Null
         Copy-Item "$scDir\*" "$out\$($sc[0])" -Recurse -Force
         Write-Host "$($sc[0]) sidecar copied from $scDir"
+        if ($sc[0] -eq 'openvpn') {
+            # F-11: openvpn.exe alone is not the sidecar — it
+            # imports its OpenSSL DLLs, loads wintun.dll for
+            # --windows-driver wintun, and the service drives
+            # tapctl.exe beside it for adapter provisioning.
+            # Any of those missing is a dead engine in the
+            # package (the 0xC0000135 class), so all three are
+            # build failures, not warnings.
+            if (-not (Test-Path "$out\openvpn\tapctl.exe")) { throw 'REQUIRED sidecar incomplete: openvpn\tapctl.exe missing after the copy — the service cannot provision the OpenVPN adapter (SCAN 2048 F-11)' }
+            if (-not (Test-Path "$out\openvpn\wintun.dll")) { throw 'REQUIRED sidecar incomplete: openvpn\wintun.dll missing after the copy — openvpn --windows-driver wintun cannot load its driver DLL (SCAN 2048 F-11)' }
+            $ovpnDlls = @(Get-ChildItem "$out\openvpn" -Filter *.dll)
+            if ($ovpnDlls.Count -lt 2) { throw "REQUIRED sidecar incomplete: openvpn folder carries $($ovpnDlls.Count) DLL(s) after the copy — openvpn.exe needs its OpenSSL DLLs beside wintun.dll or it dies at load (SCAN 2048 F-11)" }
+        }
+    } elseif ($sc[3] -eq 'required') {
+        throw "REQUIRED sidecar missing: no $($sc[0]) in $scDir (run scripts\fetch-windows-sidecars.ps1 first): $($sc[2]) — refusing to ship a package with a dead engine (SCAN 2048 F-11)"
     } else {
         Write-Warning "No $($sc[0]) sidecar in $scDir (run scripts\fetch-windows-sidecars.ps1 first): $($sc[2])"
     }
@@ -201,11 +329,18 @@ foreach ($sc in @(
 # service is installed OVER it and probed again, including the
 # delayprobe — a hello whose first write is deliberately
 # delayed, which the 2042 pipe owner gate (impersonation at
-# Accept time) refused deterministically. 2047: the fixture is
-# 2046 (commit ea708f2, the build the owner was delivered);
-# the negative control runs against 2044's PID-based gate,
-# which must REFUSE a hello from a non-owner SID only — the
-# delayprobe runs as the owner and must PASS.
+# Accept time) refused deterministically.
+#
+# Fixture identity (SCAN 2048 F-7 — the pre-fix prose labelled
+# this one fixture 2043, 2044 and 2046 in different sentences):
+# the fixture is build 2046, commit ea708f2, the build the
+# owner was delivered. Its pipe gate is the PID-based gate
+# (the 2043 fix, carried unchanged into 2046). The positive
+# control below runs the delayprobe as the recorded owner
+# against the 2046 fixture and it must PASS; the non-owner
+# control runs against THIS build's installed service (the
+# gate reads service.json per connection) and must REFUSE.
+# Every label below names the 2046 fixture as such.
 # service.json records the runner's SID as owner, so the gate
 # is genuinely active for these probes.
 try {
@@ -298,21 +433,21 @@ try {
                 if ((Get-Service RalysndEmberService).Status -eq 'Running') { $prevRunning = $true; break }
                 Start-Sleep -Milliseconds 500
             }
-            if (-not $prevRunning) { throw 'SMOKE: the previous (2043) service did not reach RUNNING' }
-            Write-Host 'SMOKE: previous (2043) service registered + RUNNING; upgrading over it'
-            # Positive control (2044): the delayprobe MUST pass
-            # against the 2043 fixture — 2043's PID-based gate
-            # accepts a delayed first write from the owner (that
-            # acceptance IS the 2043 fix, and the fixture is the
-            # owner's exact installed build). The 2043-era
-            # negative control (delayprobe refused by 2042's
-            # impersonation gate) is history: it ran green in
-            # 2043's CI and its regression lock lives in the
-            # service's host tests. If the probe fails here, the
-            # fixture is not the owner's real state.
+            if (-not $prevRunning) { throw 'SMOKE: the previous (2046, commit ea708f2) service did not reach RUNNING' }
+            Write-Host 'SMOKE: previous (2046, commit ea708f2) service registered + RUNNING; upgrading over it'
+            # Positive control: the delayprobe MUST pass
+            # against the 2046 fixture — its PID-based gate
+            # (the 2043 fix, carried into 2046) accepts a
+            # delayed first write from the owner, and the
+            # fixture is the owner's exact installed build.
+            # The 2043-era negative control (delayprobe refused
+            # by 2042's impersonation gate) is history: it ran
+            # green in 2043's CI and its regression lock lives
+            # in the service's host tests. If the probe fails
+            # here, the fixture is not the owner's real state.
             & "$out\core\ember-service.exe" delayprobe
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: positive control FAILED — delayprobe refused by the 2043 fixture gate' }
-            Write-Host 'SMOKE: positive control OK (delayprobe accepted by the 2043 gate, as the fix predicts)'
+            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: positive control FAILED — delayprobe refused by the 2046 fixture gate' }
+            Write-Host 'SMOKE: positive control OK (delayprobe accepted by the 2046 fixture gate, as the PID-based fix predicts)'
             & "$out\core\ember-service.exe" install
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service install OVER the previous version FAILED (the 2042 owner scenario)' }
             & "$out\core\ember-service.exe" probe
@@ -321,7 +456,7 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service delayprobe after upgrade FAILED (the owner gate refused a slow first write)' }
             $svcLog = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
             if (-not (Test-Path $svcLog)) { throw 'SMOKE: service.log was not created under ProgramData (the 2043 diagnosability pillar)' }
-            Write-Host 'SMOKE: upgrade-over-2043 install + probe + delayprobe + service.log OK'
+            Write-Host 'SMOKE: upgrade-over-2046 install + probe + delayprobe + service.log OK'
             # Non-owner control (fix round 1, H2) — DISCRIMINATING:
             # the pipe gate reads service.json per connection
             # (serve_windows.go admits via admitPipeClient(loadOwnerSID(), ...)
@@ -348,9 +483,10 @@ try {
         } finally {
             & "$out\core\ember-service.exe" uninstall | Out-Null
             # Belt-and-braces: if the uninstall above did not
-            # take (e.g. an earlier leg threw before the 2043
-            # install replaced the fixture), remove any leftover
-            # fixture registration so the runner is left clean.
+            # take (e.g. an earlier leg threw before this
+            # build's install replaced the 2046 fixture),
+            # remove any leftover fixture registration so the
+            # runner is left clean.
             if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
                 Stop-Service RalysndEmberService -ErrorAction SilentlyContinue
                 Remove-Service RalysndEmberService -ErrorAction SilentlyContinue
@@ -359,11 +495,13 @@ try {
             Remove-Item -Force $prevZip -ErrorAction SilentlyContinue
         }
     } else {
-        # On CI the upgrade smoke IS the 2043 regression gate:
-        # skipping it silently would ship green with the gate
-        # unproven — the warn-only failure mode the F1 audit
-        # banned. A non-elevated CI run fails the build.
-        if ($env:CI) { throw 'SMOKE: CI runs must be elevated — the upgrade smoke is the 2043 regression gate and must not skip silently' }
+        # On CI the upgrade smoke IS the regression gate for
+        # the 2043 pipe-gate fix (exercised against the 2046
+        # fixture): skipping it silently would ship green with
+        # the gate unproven — the warn-only failure mode the
+        # F1 audit banned. A non-elevated CI run fails the
+        # build.
+        if ($env:CI) { throw 'SMOKE: CI runs must be elevated — the upgrade smoke is the regression gate for the 2043 pipe-gate fix and must not skip silently' }
         Write-Host 'SMOKE: not elevated; the SCM install/upgrade cycle is left to the installer on the owner''s PC.'
     }
 } catch {
@@ -399,7 +537,11 @@ try {
 #       SOCKS fetch to a local HTTP target — those two proofs
 #       are BLOCKING), and records spawn+state+exit verdicts
 #       with precisely named blockers for the rest. The matrix
-#       is written to dist\engine-matrix-2046.md and printed.
+#       is written to dist\engine-matrix-<BuildNumber>.md and
+#       printed, then copied into the package tree ($out) so
+#       it rides inside the dist zip the workflow uploads —
+#       the build's acceptance evidence must survive as an
+#       artifact, not only as runner log text (SCAN 2048 F-7).
 try {
     $elevated2044 = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -425,9 +567,18 @@ try {
         } finally { Pop-Location }
         $socksProc2044 = $null; $consoleSvc2044 = $null; $tunPlaced2044 = $false
         try {
-            & $svcExe2044 matrixprobe $out "$root\dist-smoke\must-not-be-written.md"
-            if ($LASTEXITCODE -ne 2) { throw 'SMOKE: packaged service must not carry the CI verbs' }
-            Write-Host 'SMOKE: packaged service carries no CI verbs (matrixprobe exited 2, as the stub requires)'
+            # SCAN 2048 F-7: ALL FOUR stubbed CI verbs are
+            # asserted at exit 2 on the packaged service, not
+            # matrixprobe alone — socks5serve is the
+            # security-relevant one (an unauthenticated SOCKS
+            # relay must never ship live in the package). The
+            # stubs ignore their arguments and exit 2 before
+            # doing anything, so invoking each bare is safe.
+            foreach ($ciVerb2048 in @('matrixprobe', 'socks5serve', 'tunprobe', 'bridgeprobe')) {
+                & $svcExe2044 $ciVerb2048
+                if ($LASTEXITCODE -ne 2) { throw "SMOKE: packaged service must not carry the CI verbs ($ciVerb2048 exited $LASTEXITCODE, want the stub's 2)" }
+            }
+            Write-Host 'SMOKE: packaged service carries no CI verbs (matrixprobe, socks5serve, tunprobe, bridgeprobe all exited 2, as the stubs require)'
             $socksProc2044 = Start-Process $ciSvc2044 -ArgumentList 'socks5serve', '19090', '19091' -PassThru -WindowStyle Hidden
             Start-Sleep -Seconds 1
             # firefox-vpn-tun.exe is built -H windowsgui: a bare
@@ -468,12 +619,24 @@ try {
             } else {
                 Write-Host 'SMOKE: TUN leg OK (up + counters readable + stop -> idle proven)'
             }
-            $matrixFile2044 = "$root\dist\engine-matrix-2048.md"
+            # SCAN 2048 F-7: the filename derives from
+            # -BuildNumber — the pre-fix script hard-coded
+            # engine-matrix-2048.md for every build.
+            $matrixFile2044 = "$root\dist\engine-matrix-$BuildNumber.md"
             & $ciSvc2044 matrixprobe $out $matrixFile2044 "$root\electron\assets\psiphon-server-entries.txt"
             if ($LASTEXITCODE -ne 0) { throw 'SMOKE: engine matrix FAILED (the xray/sing-box local proofs are blocking)' }
             if (-not (Test-Path $matrixFile2044)) { throw 'SMOKE: engine matrix file was not written' }
             Get-Content $matrixFile2044 | Write-Host
-            Write-Host 'SMOKE: engine matrix OK'
+            # F-7 (owner hardening): the matrix .md must
+            # survive as an artifact. The workflow's
+            # upload-artifact paths cover dist\*.zip and the
+            # setup exe only, so the matrix is bundled INTO
+            # the package tree here — the zip staging below
+            # copies $out wholesale, which puts
+            # engine-matrix-<BuildNumber>.md inside the
+            # uploaded zip.
+            Copy-Item $matrixFile2044 "$out\engine-matrix-$BuildNumber.md" -Force
+            Write-Host "SMOKE: engine matrix OK (also bundled into the package as engine-matrix-$BuildNumber.md, inside the dist zip)"
         } finally {
             if ($consoleSvc2044) { Stop-Process -Id $consoleSvc2044.Id -Force -ErrorAction SilentlyContinue }
             if ($socksProc2044) { Stop-Process -Id $socksProc2044.Id -Force -ErrorAction SilentlyContinue }

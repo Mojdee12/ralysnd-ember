@@ -59,10 +59,11 @@
 #     https://github.com/patterniha/Aether/archive/d58f9d5.zip
 #     SHA-256 db8c47027a6eeb24c723301a225145d7b3f7d5b96ffcfbef388f7af803f89631
 #     (GitHub's archive of the commit, hashed 2026-11-12)
-#     Built with cargo for x86_64-pc-windows-gnu ONLY when a Rust
-#     toolchain and the mingw-w64 linker are on the machine; the
-#     section warns (and the app reports the engine unavailable)
-#     otherwise. BoringSSL needs NASM on PATH.
+#     Built with cargo for x86_64-pc-windows-gnu when a Rust
+#     toolchain and the mingw-w64 linker are on the machine;
+#     SCAN 2048 (F-11): aether is a REQUIRED sidecar — a failed
+#     build or a missing toolchain FAILS the fetch. BoringSSL
+#     needs NASM on PATH.
 #   OpenVPN 2.6.23-I002 amd64 MSI (the OpenVPN engine's sidecar)
 #     https://build.openvpn.net/downloads/releases/OpenVPN-2.6.23-I002-amd64.msi
 #     SHA-256 31809e97debe44c12be06ed892c2a43e55b67b31cb852827b7ec8f2d6c0b8dc6
@@ -263,8 +264,11 @@ try {
     # runs (cc-rs never found a prefixed archiver), so the
     # script now downloads its own pinned winlibs mingw-w64
     # + NASM and puts them on PATH. A provisioning failure is
-    # a loud warning, not a pipeline kill — both builds keep
-    # their warn-and-continue contract.
+    # a loud warning, not a pipeline kill — the ambient hunt
+    # below may still find a usable toolchain; but the aether
+    # build itself is REQUIRED (SCAN 2048 F-11) and fails the
+    # fetch when no toolchain can complete it. ciadpi keeps
+    # its warn-and-continue contract.
     $provisionedMingwBin = $null
     try {
         $winlibsZip = Join-Path $tmp 'winlibs.zip'
@@ -296,9 +300,9 @@ try {
 
     # aether.exe: verify the source archive, then build with
     # cargo for the windows-gnu target when the Rust + mingw
-    # toolchains are present. Absent toolchains are a loud
-    # warning, not a failure: the app reports the EmberWarp and
-    # MASQUE engines unavailable without their core.
+    # toolchains are present. SCAN 2048 (F-11): aether is a
+    # REQUIRED sidecar — absent toolchains or a failed build
+    # FAIL the fetch, never warn-and-continue.
     $aetherZip = Join-Path $tmp 'aether-d58f9d5.zip'
     Get-Verified `
         'https://github.com/patterniha/Aether/archive/d58f9d5.zip' `
@@ -360,13 +364,14 @@ try {
             # mingw32-make first on PATH is the working pair.
             $env:CMAKE_GENERATOR = 'MinGW Makefiles'
             & rustup target add x86_64-pc-windows-gnu
+            if ($LASTEXITCODE -ne 0) { throw 'rustup target add x86_64-pc-windows-gnu failed — aether is a REQUIRED sidecar (SCAN 2048 F-11)' }
             & cargo build --release --locked --target x86_64-pc-windows-gnu --bin aether
             if ($LASTEXITCODE -ne 0) {
-                # NOT a throw: a failed optional engine build must
-                # not kill the whole sidecar fetch. The app
-                # reports EmberWarp/MASQUE unavailable without
-                # their core — loudly, here and in the app.
-                Write-Warning 'aether build failed on this machine — the EmberWarp and MASQUE engines will report unavailable in this package.'
+                # SCAN 2048 (F-11): aether is a REQUIRED sidecar —
+                # a failed build FAILS the fetch instead of
+                # warn-and-continuing into a package whose
+                # EmberWarp/MASQUE engines are silently dead.
+                throw 'aether build failed — aether is a REQUIRED sidecar; refusing to ship a package without it (SCAN 2048 F-11)'
             } else {
                 Copy-Item (Join-Path $crate 'target\x86_64-pc-windows-gnu\release\aether.exe') $aetherDest -Force
             }
@@ -375,7 +380,9 @@ try {
             Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER, Env:CC_x86_64_pc_windows_gnu, Env:CXX_x86_64_pc_windows_gnu, Env:AR_x86_64_pc_windows_gnu, Env:CMAKE_GENERATOR -ErrorAction SilentlyContinue
         }
     } else {
-        Write-Warning 'No Rust/mingw toolchain on this machine: aether.exe not built — the EmberWarp and MASQUE engines will report unavailable. (Install rustup + mingw-w64 + NASM and re-run.)'
+        # SCAN 2048 (F-11): aether is REQUIRED — no toolchain
+        # means no package, not a warning.
+        throw 'No Rust/mingw toolchain on this machine: aether.exe cannot be built — aether is a REQUIRED sidecar. (Install rustup + mingw-w64 + NASM and re-run.) (SCAN 2048 F-11)'
     }
 
     # openvpn.exe: the official MSI, Authenticode-verified, then
@@ -571,16 +578,24 @@ try {
     # (winipcfg) inside the scratch tree.
     $sudokuSrc = Join-Path $tmp 'sudoku\hiddify-sing-box'
     New-Item -ItemType Directory -Force (Join-Path $tmp 'sudoku') | Out-Null
+    # SCAN 2048 (F-11): every step of this clone is exit-code
+    # checked and the result is HEAD-verified against the pin
+    # — every other source in this script is hash-verified;
+    # this one silently was not.
+    $sudokuPin = '1614c5edb52dd44a4cc079201ba1e790fdfad8a0'
     & git clone --quiet https://github.com/hiddify/hiddify-sing-box.git $sudokuSrc
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning 'sudokubox source clone failed — Sudoku profiles will report their engine unavailable in this package.'
-    } else {
-        & git -C $sudokuSrc checkout --quiet '1614c5edb52dd44a4cc079201ba1e790fdfad8a0'
-        # The fork's replace/ tree is git SUBMODULES
-        # (hiddify/psiphon-tls and friends) — a plain clone
-        # leaves them empty and the build dies reading
-        # replace/psiphon-tls/go.mod (CI run 46055590275).
-        & git -C $sudokuSrc submodule update --init --recursive --quiet
+    if ($LASTEXITCODE -ne 0) { throw 'sudokubox source clone failed (SCAN 2048 F-11)' }
+    & git -C $sudokuSrc checkout --quiet $sudokuPin
+    if ($LASTEXITCODE -ne 0) { throw "sudokubox checkout of pin $sudokuPin failed (SCAN 2048 F-11)" }
+    # The fork's replace/ tree is git SUBMODULES
+    # (hiddify/psiphon-tls and friends) — a plain clone
+    # leaves them empty and the build dies reading
+    # replace/psiphon-tls/go.mod (CI run 46055590275).
+    & git -C $sudokuSrc submodule update --init --recursive --quiet
+    if ($LASTEXITCODE -ne 0) { throw 'sudokubox submodule update failed (SCAN 2048 F-11)' }
+    $sudokuHead = (& git -C $sudokuSrc rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $sudokuHead -ne $sudokuPin) {
+        throw "sudokubox HEAD verification failed: expected pin $sudokuPin, got $sudokuHead (SCAN 2048 F-11)"
     }
     New-Item -ItemType Directory -Force $sudokuDest | Out-Null
     Push-Location $sudokuSrc
@@ -698,9 +713,9 @@ try {
     # from a clean cache), so the build runs under
     # radiance's own declared toolchain, Go 1.26.10, via
     # GOTOOLCHAIN — proven host-side 2026-11-28 (binary
-    # 68,995,584 B, sha256 69efa166…). Warns instead of
-    # failing: without it the Lantern engine reports
-    # unavailable in-app.
+    # 68,995,584 B, sha256 69efa166…). SCAN 2048 (F-11):
+    # lanternd is a REQUIRED sidecar — a failed build FAILS
+    # the fetch (see the build site below).
     $radianceZip = Join-Path $tmp 'radiance-src.zip'
     Get-Verified `
         'https://github.com/getlantern/radiance/archive/e28b97171b177fda824f06644c45a4c73df7782b.zip' `
@@ -719,7 +734,9 @@ try {
         $buildTime = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         & go build -p 2 -trimpath -tags 'with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api' -ldflags "-s -w -X github.com/getlantern/radiance/common.Commit=e28b971 -X github.com/getlantern/radiance/common.BuildTime=$buildTime" -o (Join-Path $lanternDest 'lanternd.exe') ./cmd/lanternd
         if ($LASTEXITCODE -ne 0) {
-            Write-Warning 'lanternd build failed on this machine — the Lantern engine will report unavailable in this package.'
+            # SCAN 2048 (F-11): lanternd is a REQUIRED sidecar —
+            # a failed build FAILS the fetch.
+            throw 'lanternd build failed — lanternd is a REQUIRED sidecar; refusing to ship a package without it (SCAN 2048 F-11)'
         }
     } finally {
         Pop-Location
@@ -736,8 +753,9 @@ try {
     # pinned vendored fork at vendor\usque (v4.2.1). Its
     # go.mod asks for Go 1.26.3; the ambient toolchain
     # (1.27.x) builds it — proven host-side 2026-11-28
-    # (13,139,456 B, sha256 6b5db810…). Warns instead of
-    # failing: EmberWarp/MASQUE then fall back to aether.
+    # (13,139,456 B, sha256 6b5db810…). SCAN 2048 (F-11):
+    # usque is a REQUIRED sidecar — a failed build or a
+    # missing vendor tree FAILS the fetch.
     $usqueSrc = Join-Path $root 'vendor\usque'
     if (Test-Path (Join-Path $usqueSrc 'go.mod')) {
         New-Item -ItemType Directory -Force $usqueDest | Out-Null
@@ -748,14 +766,16 @@ try {
             $env:CGO_ENABLED = '0'
             & go build -p 2 -trimpath -ldflags '-s -w' -o (Join-Path $usqueDest 'usque.exe') .
             if ($LASTEXITCODE -ne 0) {
-                Write-Warning 'usque build failed on this machine — MASQUE will fall back to aether in this package.'
+                # SCAN 2048 (F-11): usque is a REQUIRED sidecar —
+                # a failed build FAILS the fetch.
+                throw 'usque build failed — usque is a REQUIRED sidecar; refusing to ship a package without it (SCAN 2048 F-11)'
             }
         } finally {
             Pop-Location
             Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue
         }
     } else {
-        Write-Warning 'vendor\usque is missing — MASQUE will fall back to aether in this package.'
+        throw 'vendor\usque is missing — usque is a REQUIRED sidecar; refusing to ship a package without it (SCAN 2048 F-11)'
     }
 
     # ciadpi.exe (the Zapret desync proxy): built from the
@@ -815,10 +835,14 @@ try {
     if (-not $awgExe) { throw 'amneziawg.exe not found in the extracted MSI' }
     New-Item -ItemType Directory -Force $wireguardDest | Out-Null
     Copy-Item $awgExe.FullName $wireguardDest -Force
-    $awgWintun = Get-ChildItem $awgExtract -Recurse -Filter 'wintun.dll' | Select-Object -First 1
-    if ($awgWintun) {
-        Copy-Item $awgWintun.FullName $wireguardDest -Force
-    } else {
+    # SCAN 2048 (F-16e): copy ALL sibling DLLs from the MSI
+    # extraction, not only wintun.dll — staging just the exe +
+    # wintun was the exact assumption behind the OpenVPN
+    # 0xC0000135 (DLL not found) class; whatever amneziawg.exe
+    # imports from its own folder must travel with it (the
+    # OpenVPN section above follows the same rule).
+    Get-ChildItem $awgExe.DirectoryName -Filter '*.dll' | Copy-Item -Destination $wireguardDest -Force
+    if (-not (Test-Path (Join-Path $wireguardDest 'wintun.dll'))) {
         # The fork loads wintun.dll from its own folder; fall
         # back to the Wintun distribution fetched above.
         Copy-Item (Join-Path $wintunDir 'wintun\bin\amd64\wintun.dll') $wireguardDest -Force
