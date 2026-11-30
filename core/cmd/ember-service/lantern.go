@@ -91,12 +91,16 @@ func newLanternManager(mgr *manager) *lanternManager {
 		dial:         dialRadiancePipe,
 	}
 	// Adversarial fix (2047 review H1): the wait budget is
-	// 15 s, not 45 — httpClient's caller budget is bounded by
-	// the shell's 90 s svc timeout, and /vpn/connect already
-	// carries a 70 s service-side timeout; 15 + 70 stays
-	// inside it. A daemon still initialising past 15 s fails
-	// THIS call honestly; the next call re-enters the wait
-	// (the client is only cached after a successful auth).
+	// 15 s, not 45. The 2047 arithmetic (15 + the call's own
+	// timeout inside the shell's 90 s) was superseded by
+	// BUILD 2049: /vpn/connect's service ctx is now 300 s by
+	// design (see call() — resolution lives in the shell's
+	// 240 s status poller, not in any single call), and this
+	// readiness wait runs BEFORE that ctx starts, so 15 s
+	// stays: it bounds only the pipe-appearance wait, and a
+	// daemon still initialising past it fails THIS call
+	// honestly; the next call re-enters the wait (the client
+	// is only cached after a successful auth).
 	l.waitPipe = func() error { return l.waitForPipe(15 * time.Second) }
 	return l
 }
@@ -410,7 +414,30 @@ func (l *lanternManager) call(p lanternCallParams) (*lanternCallResult, error) {
 	}
 	timeout := 20 * time.Second
 	if p.Path == "/vpn/connect" {
-		timeout = 70 * time.Second
+		// BUILD 2049 (delta study delta2049-lantern.md D-4,
+		// must-verify settled against the vendored radiance
+		// source): cancelling this context CAN abort the
+		// daemon's in-flight connect. LocalBackend.ConnectVPN
+		// (tools/radiance-src/backend/radiance.go:1947) runs
+		// its pre-bring-up waits — awaitConnectable,
+		// checkConnectSelection — under a context derived
+		// from the REQUEST context, and a disconnect (or a
+		// client that goes away) cancels exactly those waits;
+		// only once VPNClient.Connect (vpn/vpn.go:250) starts
+		// the sing-box bring-up does it detach via
+		// context.WithoutCancel. So the pre-2049 70 s budget
+		// could kill a slow-but-healthy connect outright (wait
+		// phase), or abandon its waiter and report failure
+		// while the daemon finished connecting alone
+		// (bring-up phase). The shell now resolves Lantern
+		// state by polling GET /vpn/status under a 240 s
+		// budget (MLMVPN's proven 4-minute patience class);
+		// this budget must EXCEED that poll budget so the
+		// service can never cancel a connect the shell is
+		// still truthfully polling: 300 s = 240 s + headroom.
+		// Concurrent dispatch (server.go, D-5) means this
+		// long call no longer wedges any other verb.
+		timeout = 300 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()

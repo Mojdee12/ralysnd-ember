@@ -856,6 +856,12 @@ type warpProbeProfile struct {
 	AwgJc         int    `json:"awgJc"`
 	AwgJmin       int    `json:"awgJmin"`
 	AwgJmax       int    `json:"awgJmax"`
+	// BUILD 2049: the register result's transient provenance
+	// and the store's verification fields, consumed by the
+	// warp migration leg below.
+	IdentitySource string `json:"identitySource"`
+	DeviceID       string `json:"deviceId"`
+	WarpEnabled    bool   `json:"warpEnabled"`
 }
 
 // warpProbeConfText mirrors warp.go's warpProfile.confText()
@@ -2495,6 +2501,228 @@ func runMatrixProbe(args []string) int {
 		}
 		row.Verdict = "PROVEN"
 		row.Detail = fmt.Sprintf("identity registered/reused (endpoint %s, v4 %s), attempt visible in service.log; cycle 1: wg.start reached SCM running and %s; cycle 2's warp.register (force=true) was served from the store — same full identity returned, 'stored identity reused' logged, NO fresh registration — wg.start reached running again and %s", prof.Endpoint, prof.AddressV4, proof1, proof2)
+		add(row)
+	}()
+
+	// --- warp migration leg (BUILD 2049, study delta2049-warp.md
+	// §6 T8): the owner's actual 2048 defect, driven end-to-end.
+	// The service store is seeded with the exact 2047 shape
+	// (structurally complete; NO deviceId, NO token, NO
+	// warpEnabled marker). Cycle 1's register must HEAL it —
+	// log the re-mint, return a NEW identity with provenance
+	// "reminted", and leave a marked store on disk — and the
+	// healed profile must run a tunnel cycle. Cycle 2
+	// (force=true) must then reuse the HEALED identity with
+	// provenance "verified", 'stored identity reused' logged
+	// and NO second re-mint. On the pre-2049 service this leg
+	// FAILs at the first assertion: register serves the seeded
+	// legacy identity with zero network calls. The pre-seed
+	// store is restored when the leg ends.
+	func() {
+		row := matrixRow{Engine: "warp (2047-store migration)", Exe: "(service driver)", Proof: "seed %ProgramData%\\Ralysnd Ember\\warp.json with the 2047 shape (no deviceId/token/marker) -> warp.register must log the re-mint and return a NEW identity (provenance 'reminted') leaving deviceId+warpEnabled on disk + wg.start cycle with a through-tunnel fetch attempt; cycle 2 (force=true) reuses the HEALED identity (provenance 'verified', 'stored identity reused', NO second re-mint) + wg.start cycle"}
+		storePath := filepath.Join(os.Getenv("ProgramData"), "Ralysnd Ember", "warp.json")
+		backup, backupErr := os.ReadFile(storePath)
+		defer func() {
+			if backupErr == nil {
+				_ = os.WriteFile(storePath, backup, 0o600)
+			} else {
+				_ = os.Remove(storePath)
+			}
+		}()
+		const legacyPriv = "legacy2047priv="
+		seed, _ := json.Marshal(map[string]interface{}{
+			"privateKey":    legacyPriv,
+			"publicKey":     "legacy2047pub=",
+			"addressV4":     "172.16.0.2",
+			"peerPublicKey": "legacy2047peer=",
+			"endpoint":      "engage.cloudflareclient.com:2408",
+		})
+		if err := os.MkdirAll(filepath.Dir(storePath), 0o755); err != nil {
+			row.Verdict, row.Detail = "BLOCKED", "cannot create the store directory to seed the 2047-shaped identity: "+err.Error()
+			add(row)
+			return
+		}
+		if err := os.WriteFile(storePath, seed, 0o600); err != nil {
+			row.Verdict, row.Detail = "BLOCKED", "cannot seed the 2047-shaped warp store: "+err.Error()
+			add(row)
+			return
+		}
+		runCycle := func(p warpProbeProfile) (string, string, error) {
+			if _, err := probeCall(c, "wg.start", map[string]interface{}{"name": "warp", "confText": warpProbeConfText(p)}); err != nil {
+				return "", "", fmt.Errorf("wg.start with the healed WARP profile refused: %w", err)
+			}
+			state := ""
+			deadline := time.Now().Add(20 * time.Second)
+			for time.Now().Before(deadline) {
+				stRaw, _ := probeCall(c, "wg.state", map[string]interface{}{"name": "warp"})
+				var ws struct {
+					State string `json:"state"`
+				}
+				_ = json.Unmarshal(stRaw, &ws)
+				state = ws.State
+				if state == "running" {
+					break
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			if state != "running" {
+				_, _ = probeCall(c, "wg.stop", map[string]interface{}{"name": "warp"})
+				return "", "", fmt.Errorf("wg.start accepted the healed profile but the tunnel service never reached running (last state %q)", state)
+			}
+			fetchDeadline := time.Now().Add(45 * time.Second)
+			var code int
+			var ferr error
+			for time.Now().Before(fetchDeadline) {
+				if code, ferr = directGenerate204(); ferr == nil && code == 204 {
+					return "direct fetch of http://cp.cloudflare.com/generate_204 returned 204 while the tunnel service was running", "", nil
+				}
+				time.Sleep(1 * time.Second)
+			}
+			if ferr != nil {
+				return "", fmt.Sprintf("the through-tunnel fetch failed while the tunnel service was SCM running: %v", ferr), nil
+			}
+			return "", fmt.Sprintf("the through-tunnel fetch returned HTTP %d while the tunnel service was SCM running, want 204", code), nil
+		}
+		stopAndSettle := func() {
+			_, _ = probeCall(c, "wg.stop", map[string]interface{}{"name": "warp"})
+			deadline := time.Now().Add(15 * time.Second)
+			for time.Now().Before(deadline) {
+				stRaw, _ := probeCall(c, "wg.state", map[string]interface{}{"name": "warp"})
+				var ws struct {
+					State string `json:"state"`
+				}
+				_ = json.Unmarshal(stRaw, &ws)
+				if ws.State != "running" {
+					return
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+		}
+
+		// Cycle 1 — the heal.
+		marker := logMarker("warp-migration")
+		raw, err := probeCall(c, "warp.register", map[string]interface{}{"force": false})
+		if err != nil {
+			row.Verdict = "BLOCKED"
+			row.Detail = "warp.register over the seeded 2047 store refused: " + err.Error() + " — the heal's re-mint depends on the external Cloudflare client API"
+			add(row)
+			return
+		}
+		var healed warpProbeProfile
+		if jerr := json.Unmarshal(raw, &healed); jerr != nil || healed.PeerPublicKey == "" {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("warp.register over the seeded 2047 store answered an unusable profile (parse=%v peer=%q)", jerr, healed.PeerPublicKey)
+			add(row)
+			return
+		}
+		if healed.PrivateKey == legacyPriv {
+			row.Verdict = "FAIL"
+			row.Detail = "warp.register SERVED THE SEEDED 2047 IDENTITY unchanged — the 2049 heal is not in the running service; this is the owner's exact 2048 defect (a pre-full-shape identity register-once serves forever)"
+			add(row)
+			return
+		}
+		if healed.IdentitySource != "reminted" {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("healed identity's provenance = %q, want %q (the register result must report that this identity was re-minted, study D5)", healed.IdentitySource, "reminted")
+			add(row)
+			return
+		}
+		chunk, markerFound := logSince(marker)
+		if !markerFound {
+			row.Verdict = "BLOCKED"
+			row.Detail = "the probe's service.log marker never became readable (rotation or logging failure) — the heal assertion cannot be made for this window"
+			add(row)
+			return
+		}
+		if !strings.Contains(chunk, "predates the full registration shape") || !strings.Contains(chunk, "new identity registered") {
+			row.Verdict = "FAIL"
+			row.Detail = "service.log after the marker carries no re-mint record for the seeded legacy store (want the 'predates the full registration shape' heal line and a 'new identity registered' line) — the heal was not observably performed"
+			add(row)
+			return
+		}
+		onDisk, derr := os.ReadFile(storePath)
+		if derr != nil {
+			row.Verdict = "FAIL"
+			row.Detail = "the warp store is unreadable after the heal: " + derr.Error()
+			add(row)
+			return
+		}
+		var diskProf warpProbeProfile
+		if jerr := json.Unmarshal(onDisk, &diskProf); jerr != nil || diskProf.DeviceID == "" || !diskProf.WarpEnabled {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("the on-disk store after the heal is not a MARKED identity (parse=%v deviceId=%q warpEnabled=%v) — without the marker the next service start re-grades it unverified", jerr, diskProf.DeviceID, diskProf.WarpEnabled)
+			add(row)
+			return
+		}
+		proof1, noProof1, err := runCycle(healed)
+		if err != nil {
+			row.Verdict, row.Detail = "FAIL", "migration cycle 1: "+err.Error()
+			add(row)
+			return
+		}
+		stopAndSettle()
+
+		// Cycle 2 — the healed identity is reused, not re-healed.
+		marker2 := logMarker("warp-migration-cycle2")
+		raw2, err := probeCall(c, "warp.register", map[string]interface{}{"force": true})
+		if err != nil {
+			row.Verdict = "FAIL"
+			row.Detail = "migration cycle 2: warp.register (force=true) against the healed store refused: " + err.Error()
+			add(row)
+			return
+		}
+		var healed2 warpProbeProfile
+		if jerr := json.Unmarshal(raw2, &healed2); jerr != nil || warpIdentityMismatch(healed, healed2) != "" {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("migration cycle 2: warp.register returned a DIFFERENT identity than the healed one (parse=%v, first differing field: %s) — the heal did not stick", jerr, warpIdentityMismatch(healed, healed2))
+			add(row)
+			return
+		}
+		if healed2.IdentitySource != "verified" {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("migration cycle 2 provenance = %q, want %q (the healed store is verified now)", healed2.IdentitySource, "verified")
+			add(row)
+			return
+		}
+		chunk2, marker2Found := logSince(marker2)
+		if !marker2Found {
+			row.Verdict = "BLOCKED"
+			row.Detail = "the probe's cycle-2 service.log marker never became readable — the reuse assertion cannot be made for this window"
+			add(row)
+			return
+		}
+		if strings.Contains(chunk2, "new identity registered") || strings.Contains(chunk2, "predates the full registration shape") {
+			row.Verdict = "FAIL"
+			row.Detail = "migration cycle 2: service.log records ANOTHER re-mint after the cycle-2 marker — the healed identity was healed twice"
+			add(row)
+			return
+		}
+		if !strings.Contains(chunk2, "stored identity reused") {
+			row.Verdict = "FAIL"
+			row.Detail = "migration cycle 2: service.log carries no 'stored identity reused' line after the cycle-2 marker — the healed identity was not observably served from the store"
+			add(row)
+			return
+		}
+		proof2, noProof2, err := runCycle(healed2)
+		if err != nil {
+			row.Verdict, row.Detail = "FAIL", "migration cycle 2: "+err.Error()
+			add(row)
+			return
+		}
+		stopAndSettle()
+		if proof1 == "" || proof2 == "" {
+			reason := noProof1
+			which := "cycle 1"
+			if proof1 != "" {
+				reason, which = noProof2, "cycle 2"
+			}
+			row.Verdict = "SPAWN-ONLY"
+			row.Detail = fmt.Sprintf("the seeded 2047 store HEALED (new marked identity, provenance reminted -> verified, cycle 2 reused it with no second re-mint) and the healed profile's tunnel service reached SCM running in both cycles — but NO through-tunnel proof in %s: %s. SCM running alone is not a data plane, so this row is SPAWN-ONLY, not PROVEN", which, reason)
+			add(row)
+			return
+		}
+		row.Verdict = "PROVEN"
+		row.Detail = fmt.Sprintf("the seeded 2047 store healed on cycle 1 (re-mint logged, NEW identity endpoint %s v4 %s, provenance 'reminted', deviceId+warpEnabled marker on disk) and %s; cycle 2 (force=true) reused the HEALED identity (provenance 'verified', 'stored identity reused', NO second re-mint) and %s", healed.Endpoint, healed.AddressV4, proof1, proof2)
 		add(row)
 	}()
 

@@ -84,9 +84,18 @@ func writeStoredWarp(t *testing.T, store string) warpProfile {
 // and a forced register must still not touch the network.
 // RED on the pre-2048 tree: force=true bypassed stored() and
 // POSTed (calls=1, a fresh identity came back).
+//
+// BUILD 2049 fixture migration (delta study delta2049-warp.md
+// §5): the seed is now the VERIFIED shape (deviceId+token+
+// warpEnabled marker) — the zero-call invariant is locked
+// where it is earned. The pre-2049 fixture was exactly the
+// 2047 legacy shape, whose premise ("this store is valid")
+// the 2049 defect disproved; that shape is preserved in
+// TestWarpRegisterLegacy2047StoreHealsByRemint (warp_2049_test.go).
 func TestWarpRegisterForcedReusesStoredIdentity(t *testing.T) {
 	store := filepath.Join(t.TempDir(), "warp.json")
-	want := writeStoredWarp(t, store)
+	want := verifiedWarpSeed()
+	writeWarpSeed(t, store, want)
 	ft := &fakeWarpTransport{}
 	wm := warpManagerWithTransport(store, ft)
 

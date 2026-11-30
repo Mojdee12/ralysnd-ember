@@ -271,9 +271,15 @@ func TestWarpStudyRegisterFailsWhenPatchDoesNotEnable(t *testing.T) {
 // C's register-once invariant against the study transport:
 // a valid stored identity → ZERO calls, so the new POST /
 // PATCH pair can never fire on a reuse path either.
+//
+// BUILD 2049 fixture migration (delta study delta2049-warp.md
+// §5): the seed is the VERIFIED shape (deviceId+token+
+// warpEnabled marker). The old fixture was the 2047 legacy
+// shape, which 2049 heals by re-mint instead of serving —
+// see TestWarpRegisterLegacy2047StoreHealsByRemint.
 func TestWarpStudyStoredValidZeroCalls(t *testing.T) {
 	store := filepath.Join(t.TempDir(), "warp.json")
-	writeStoredWarp(t, store)
+	writeWarpSeed(t, store, verifiedWarpSeed())
 	ft := &studyTransport{patchReply: `{"warp_enabled":true}`}
 	wm := studyManager(store, ft)
 

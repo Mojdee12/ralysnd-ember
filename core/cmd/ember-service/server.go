@@ -18,7 +18,8 @@ import (
 // The server: accepts pipe connections, speaks the JSON-lines
 // protocol, and forwards the managers' events to every client.
 // One connection per client; requests on a connection are
-// handled in order, events interleave freely.
+// dispatched CONCURRENTLY (BUILD 2049, D-5 — see handle) and
+// matched to responses by request ID, events interleave freely.
 
 type server struct {
 	mgr       *manager
@@ -148,13 +149,93 @@ func (s *server) handle(conn net.Conn) {
 
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 4096), 1<<20)
+	// BUILD 2049 (delta study delta2049-lantern.md D-5):
+	// dispatch is CONCURRENT per connection. The pre-2049
+	// loop ran dispatch inline — one blocking verb (a
+	// lantern.call whose daemon connect takes tens of
+	// seconds) wedged every later verb on the shell's only
+	// connection behind it: state polls, stops, other
+	// engines all timed out against a healthy-but-busy
+	// service ("it sticks"). Responses carry request IDs and
+	// the shell matches them by ID, so out-of-order
+	// completion is safe; write() is mutex-guarded, and
+	// dispatch() recovers its own panics per request.
+	//
+	// Lock audit behind this change (2049 WS-A): every
+	// manager serialises its own state — the proc manager
+	// (manager.mu + per-child state locks; the launch itself
+	// runs outside the map lock behind the starting[] claim),
+	// tun (tun.mu), ovpn (manager mu + per-session mu), wg
+	// (wg.mu), warp (warp.mu around the whole register), ur
+	// (controller + manager mu), rootSet (rootSet.mu), the
+	// event broadcaster (broadcaster.mu) — and the Lantern
+	// manager was already built for it (its readiness wait
+	// deliberately releases lantern.mu, 2047 H1). dispatch
+	// itself holds no lock and keeps no cross-request state.
+	var inflight sync.WaitGroup
+	// connDone closes when the scan loop below exits. The
+	// scanner is this connection's only reader, so its exit
+	// (EOF or a read error) IS the connection-close signal
+	// handle() can observe — there is no other disconnect
+	// notification on a net.Conn. The post-loop drain selects
+	// on it (M-6, below).
+	connDone := make(chan struct{})
 	for sc.Scan() {
 		var req request
 		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
 			write(response{V: protocolVersion, OK: false, Error: "bad request frame"})
 			continue
 		}
-		write(s.dispatch(req))
+		inflight.Add(1)
+		go func() {
+			defer inflight.Done()
+			write(s.dispatch(req))
+		}()
+	}
+	close(connDone)
+	// BUILD 2049 adversarial fix round, M-6: the drain must
+	// NOT block on in-flight work once the connection is
+	// done. The original shape waited with a bare
+	// inflight.Wait() here — well-intentioned (let in-flight
+	// dispatches finish rather than abandoning engine work
+	// mid-flight) but wrong once dispatch went concurrent:
+	// the client has ALREADY gone away (that is why the scan
+	// loop ended), so the wait parked handle() — and with it
+	// this connection's whole teardown, the deferred
+	// conn.Close() and event unsubscribe — behind the
+	// longest in-flight verb, up to the 300 s lantern
+	// connect context. A renderer that went away left its
+	// handler goroutine parked for minutes.
+	//
+	// Now the WaitGroup wait runs in its own goroutine and
+	// handle() selects drain-complete against connDone.
+	// connDone is already closed at this point (the scan
+	// loop's exit is the disconnect), so handle() returns
+	// promptly; the graceful drain still wins the select
+	// whenever the in-flight verbs finished as the
+	// connection ended, which includes the common
+	// nothing-in-flight case. Verbs still in flight are NOT
+	// abandoned: their goroutines keep running to
+	// completion in the background (engine work is never
+	// cancelled by a client leaving), and their response
+	// writes fail safe against the closed connection —
+	// write() discards the conn.Write error under wmu, and
+	// net.Conn's Write-after-Close is an ordinary error,
+	// never a panic, on every transport this service uses
+	// (TCP, Windows named pipe, net.Pipe in tests). The
+	// waiter goroutine itself ends the moment the last
+	// in-flight verb does, so a disconnect leaks nothing
+	// beyond the verbs' own lifetimes. The G-1 property is
+	// untouched: on a LIVE connection the scan loop is
+	// still running and this code is never reached.
+	drained := make(chan struct{})
+	go func() {
+		inflight.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-connDone:
 	}
 }
 
@@ -320,11 +401,18 @@ func (s *server) dispatchChecked(req request) response {
 			result = map[string]interface{}{"logged": true}
 		}
 	case "warp.register":
+		// BUILD 2049 (delta study delta2049-warp.md D4): the
+		// params carry {force, replace} — replace is the
+		// shell's proof-failure re-mint trigger. Before 2049
+		// the handler parsed {force} only and DROPPED replace,
+		// making the manager's re-mint-while-valid path
+		// unreachable from the shell.
 		var p struct {
-			Force bool `json:"force,omitempty"`
+			Force   bool `json:"force,omitempty"`
+			Replace bool `json:"replace,omitempty"`
 		}
 		_ = paramsInto(req.Params, &p)
-		result, err = s.warp.register(p.Force)
+		result, err = s.warp.register(p.Force, p.Replace)
 	case "warp.profile":
 		result, err = s.warp.stored()
 	case "lantern.start":

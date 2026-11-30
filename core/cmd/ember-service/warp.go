@@ -50,6 +50,23 @@ type warpProfile struct {
 	// can re-PATCH without re-registering.
 	DeviceID string `json:"deviceId,omitempty"`
 	Token    string `json:"token,omitempty"`
+	// WarpEnabled is the persisted enablement marker (BUILD
+	// 2049, delta study delta2049-warp.md §2): true ONLY when
+	// this identity's warp_enabled state has been CONFIRMED —
+	// by the mint path's fail-closed discipline, or by a
+	// PATCH probe of a stored 2048-shape identity. It is the
+	// marker that earns register-once zero-call reuse; a
+	// store without it is graded probeable or unverifiable
+	// and healed at register time, never assumed enabled.
+	WarpEnabled bool `json:"warpEnabled,omitempty"`
+	// IdentitySource is TRANSIENT provenance carried on the
+	// register RESULT only (study D5): "verified" | "probed"
+	// | "minted" | "reminted". It is set after any store
+	// write, and persist() strips it defensively, so it
+	// never reaches disk. The shell's proof-failure loop
+	// guard keys on it: re-mint only an identity that was
+	// NOT minted in this very connect.
+	IdentitySource string `json:"identitySource,omitempty"`
 	// AmneziaWG junk (noise) parameters for the minted WARP
 	// profile — see applyWarpNoises. Zero = unset (a legacy
 	// store), backfilled by stored().
@@ -199,34 +216,93 @@ func (w *warpManager) stored() (*warpProfile, error) {
 }
 
 // register returns the stored profile, or registers a fresh
-// device when no valid stored identity exists.
+// device when no verified stored identity exists.
 //
-// BUILD 2048 — the register-once invariant. On the owner's PC
-// (2047 session, attempt 2 after an app reopen) wg.start had
-// already succeeded with the existing profile when a forced
-// warp.register still attempted a network POST, which failed
-// on a DNS hiccup (`lookup api.cloudflareclient.com: no such
-// host`) and broke an otherwise-working connect. So: while
-// stored() yields a valid identity, register returns it
-// WITHOUT any network call — for force=false AND force=true
-// alike; force is retained in the signature for the existing
-// callers but no longer re-mints. A network registration
-// happens ONLY when stored() errors (missing/incomplete).
-// The one deliberate re-mint path is the explicit replace
-// flag (register(force, true)): NO current caller sends it —
-// the pipe handler passes only force — it exists for a future
-// proven-invalid flow (e.g. a tunnel proof failing against
-// the stored identity) to opt into, explicitly.
+// BUILD 2049 — the three-tier identity lifecycle (delta
+// study delta2049-warp.md §4a). The 2048 register-once
+// invariant (below) made identities immortal in the same
+// build that proved the pre-2048 mint shape yields data-dead
+// identities — handshake yes, traffic no — and the store
+// survives uninstall, so the owner's 2047-minted identity
+// was served forever with zero network calls and every
+// connect failed its fetch proof identically. register()
+// now grades the store at every call:
+//
+//   - Verified (warpEnabled marker present): return as the
+//     2048 invariant promised — ZERO network calls, for
+//     force=false AND force=true alike. Register-once
+//     survives exactly where it was earned. (The 2048
+//     history: a forced register on the owner's PC attempted
+//     a network POST that failed on a DNS hiccup and broke
+//     an otherwise-working connect.)
+//   - Probeable (deviceId+token present, marker absent — a
+//     2048 full-shape mint): ONE idempotent enableWarp PATCH
+//     probe. On confirmation the marker is stamped through
+//     the protected staged write (persist) and the SAME
+//     identity is returned; on failure the identity falls
+//     through to one re-mint.
+//   - Unverifiable (deviceId/token missing — the owner's
+//     2047 shape) or probe-failed: re-mint ONCE through the
+//     unchanged mint path (full body + fail-closed PATCH +
+//     marker stamped). A failed heal returns the error and
+//     serves NOTHING — never a fallback to the unverified
+//     identity — and the old store stays byte-identical on
+//     disk (the mint writes only on success), so the NEXT
+//     connect retries the heal once, never in a loop.
+//
+// The explicit replace flag (register(force, true)) re-mints
+// regardless of tier: the shell's proof-failure trigger
+// (study §4b) is its caller, plumbed through the pipe
+// handler in server.go. force itself remains call-shape
+// only — no tier consults it.
 func (w *warpManager) register(force bool, replace ...bool) (*warpProfile, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if p, err := w.stored(); err == nil {
-		if len(replace) == 0 || !replace[0] {
-			log.Printf("ember-service: warp.register OK — stored identity reused, no network registration performed (force=%v ignored under the 2048 register-once invariant)", force)
-			return p, nil
+		if len(replace) > 0 && replace[0] {
+			log.Printf("ember-service: warp.register: explicit replace requested — re-minting despite a valid stored identity")
+			return w.mint("reminted")
 		}
-		log.Printf("ember-service: warp.register: explicit replace requested — re-minting despite a valid stored identity")
+		switch {
+		case p.WarpEnabled:
+			log.Printf("ember-service: warp.register OK — stored identity reused, no network registration performed (force=%v ignored under the 2048 register-once invariant)", force)
+			p.IdentitySource = "verified"
+			return p, nil
+		case p.DeviceID != "" && p.Token != "":
+			if err := w.enableWarp(p.DeviceID, p.Token); err == nil {
+				p.WarpEnabled = true
+				if err := w.persist(p); err != nil {
+					// D7: a failed persist fails the heal —
+					// serving an identity whose verification
+					// could not be stamped would re-probe on
+					// every connect and hide a store problem.
+					return nil, fmt.Errorf("stamp the probe-verified WARP identity: %w", err)
+				}
+				log.Printf("ember-service: warp.register OK — stored identity verified by PATCH probe, warp_enabled confirmed")
+				p.IdentitySource = "probed"
+				return p, nil
+			} else {
+				log.Printf("ember-service: warp.register: PATCH probe of the stored identity failed (%v) — re-minting once", err)
+				return w.mint("reminted")
+			}
+		default:
+			log.Printf("ember-service: warp.register: stored identity predates the full registration shape (no device id/token to verify it with) — re-minting once")
+			return w.mint("reminted")
+		}
 	}
+	return w.mint("minted")
+}
+
+// mint performs one full registration — the official-client
+// body, the fail-closed enabling PATCH, completeness
+// re-validation — then stamps the warpEnabled marker and
+// stores the identity through persist(). It writes ONLY on
+// success: a failed mint leaves any previous store
+// byte-identical (the heal-failure rule, study §4a).
+// source is the provenance reported on the returned profile
+// ("minted" for a fresh registration, "reminted" for a heal
+// or an explicit replace). Caller holds w.mu.
+func (w *warpManager) mint(source string) (*warpProfile, error) {
 	priv := make([]byte, 32)
 	if _, err := rand.Read(priv); err != nil {
 		return nil, err
@@ -382,6 +458,11 @@ func (w *warpManager) register(force bool, replace ...bool) (*warpProfile, error
 		RegisteredAt:  time.Now().UTC().Format(time.RFC3339),
 		DeviceID:      reg.ID,
 		Token:         reg.Token,
+		// The fail-closed enablement discipline above has
+		// PASSED for this identity (explicit warp_enabled=true
+		// or a confirming PATCH) — stamp the 2049 marker so
+		// every later register serves it network-free.
+		WarpEnabled: true,
 	}
 	// Focused re-review (A-3): validate the MINT itself
 	// before anything is stored or returned — the same
@@ -396,43 +477,61 @@ func (w *warpManager) register(force bool, replace ...bool) (*warpProfile, error
 		return nil, fmt.Errorf("WARP registration reply minted an incomplete profile (peer public key, endpoint and IPv4 address are all required) — refusing to store an identity that could never connect")
 	}
 	p.applyWarpNoises()
-	if err := os.MkdirAll(filepath.Dir(w.store), 0o755); err != nil {
-		return nil, err
-	}
-	b, err := json.Marshal(p)
-	if err != nil {
-		return nil, err
-	}
-	// L-7 (2045): the file holds the WARP private key; pin
-	// its DACL to SYSTEM + Administrators instead of the
-	// inherited ProgramData ACLs. Adversarial fix round: the
-	// write is staged to a sibling temp file, tightened
-	// THERE, then renamed over the store — there is no
-	// window where the key sits at its real path under
-	// inherited ACLs, and a tightening failure fails the
-	// registration instead of logging past an unprotected
-	// key (the rename carries the temp file's DACL).
-	// Unique staging name per registration (re-review N-5):
-	// a fixed name let concurrent or crashed registrations
-	// collide over one temp file.
-	uniq := make([]byte, 6)
-	if _, err := rand.Read(uniq); err != nil {
-		return nil, err
-	}
-	tmp := w.store + ".tmp-" + hex.EncodeToString(uniq)
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return nil, err
-	}
-	if err := secureWarpStoreFile(tmp); err != nil {
-		_ = os.Remove(tmp)
-		return nil, fmt.Errorf("protect the warp identity store: %w", err)
-	}
-	if err := os.Rename(tmp, w.store); err != nil {
-		_ = os.Remove(tmp)
+	if err := w.persist(p); err != nil {
 		return nil, err
 	}
 	log.Printf("ember-service: warp.register OK — new identity registered (full official-client body + enabling PATCH) and stored")
+	p.IdentitySource = source
 	return p, nil
+}
+
+// persist writes the identity to the store through the
+// protected staged write — the ONE write path for the store,
+// shared by the mint path and the 2049 probe-heal (study D7:
+// before 2049 no persisted-heal write existed; stored()'s
+// backfills were memory-only).
+//
+// L-7 (2045): the file holds the WARP private key; pin its
+// DACL to SYSTEM + Administrators instead of the inherited
+// ProgramData ACLs. Adversarial fix round: the write is
+// staged to a sibling temp file, tightened THERE, then
+// renamed over the store — there is no window where the key
+// sits at its real path under inherited ACLs, and a
+// tightening failure fails the write instead of logging past
+// an unprotected key (the rename carries the temp file's
+// DACL). Unique staging name per write (re-review N-5): a
+// fixed name let concurrent or crashed writes collide over
+// one temp file.
+func (w *warpManager) persist(p *warpProfile) error {
+	// Provenance is a property of the register RESULT, never
+	// of the store (D5) — marshal a copy with it stripped so
+	// no call order can ever persist it.
+	cp := *p
+	cp.IdentitySource = ""
+	if err := os.MkdirAll(filepath.Dir(w.store), 0o755); err != nil {
+		return err
+	}
+	b, err := json.Marshal(&cp)
+	if err != nil {
+		return err
+	}
+	uniq := make([]byte, 6)
+	if _, err := rand.Read(uniq); err != nil {
+		return err
+	}
+	tmp := w.store + ".tmp-" + hex.EncodeToString(uniq)
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if err := secureWarpStoreFile(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("protect the warp identity store: %w", err)
+	}
+	if err := os.Rename(tmp, w.store); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // enableWarp performs the official client's post-register
