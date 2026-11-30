@@ -1,11 +1,26 @@
-// ember-service: the Ralysnd Ember Windows service. It owns
-// the lifecycle of the app's engine processes and of the
-// system TUN session, and serves the app over a named pipe
-// (see protocol.go). It is a supervisor, not a monolith:
-// engine semantics stay with the app and the engines; this
-// binary only starts, stops, watches and reports.
+// RETIRED — BUILD 2050 (scan 2050 F-04). ember-service was
+// the Ralysnd Ember Windows service; it is RETIRED. The
+// elevated Electron host (electron/main.js + electron/host/)
+// owns the engine processes now, in-process; there is no
+// service binary in the 2050 tree — build-windows.ps1 does
+// not build or stage this package, and the install-over smoke
+// asserts its absence. This code remains in the tree ONLY as
+// the old contract's record: the frozen source the 2050
+// migration maps and host headers cite for the pipe era's
+// exact verb shapes, timeouts and behaviours. Nothing here
+// is built, shipped, installed, or gated. Do not "fix" this
+// package back to life; if a behaviour below is needed, its
+// successor lives in electron/host/.
 //
-// Verbs:
+// Historical description (the retired binary, past tense):
+// it owned the lifecycle of the app's engine processes and
+// of the system TUN session, and served the app over a named
+// pipe (see protocol.go). It was a supervisor, not a
+// monolith: engine semantics stayed with the app and the
+// engines; this binary only started, stopped, watched and
+// reported.
+//
+// Verbs (of the retired binary):
 //
 //	ember-service            run as a Windows service (or console
 //	                         when not under the SCM)

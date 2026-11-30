@@ -10,6 +10,23 @@ import (
 	"time"
 )
 
+// RETIRED — BUILD 2050 (scan 2050 F-04). This file is part
+// of the retired ember-service package (see main.go's
+// tombstone). Its tests are executed by NO gate:
+// build-windows.ps1's Go gate deliberately excludes
+// ./cmd/ember-service/ because the binary is not built or
+// shipped anymore, and the pipe contract these tests locked
+// is retired with it — the successor locks are the 2050 host
+// stub suites (foundation2050 / integration2050 /
+// harness2050 / installer2050), which DO run in the build.
+// Nothing in this file is a live lock; do not quote it as
+// one, and do not re-pin its constants (including the
+// BuildNumber = 2050 source pin in TestPinBuildSmoke2043 —
+// its subject, the build script's stamped default, lives at
+// scripts/build-windows.ps1 and is guarded by the shipped
+// build itself, not by this file). The file remains as the
+// 2043 contract's historical record, verbatim below.
+//
 // Regression locks for the 2043 pipe-gate fix (the 2042
 // install failure on the owner's PC: service RUNNING, hello
 // never answered, rollback). Each test was verified to FAIL
