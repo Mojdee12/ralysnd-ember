@@ -409,8 +409,8 @@ function sectionEdges() {
   const svcCall = /ipcMain\.handle\('svc:call'[\s\S]*?\}\);/.exec(main);
   ok(!!svcCall && svcCall[0].includes("method.startsWith('proc.')") && svcCall[0].includes('procCall(method, params)'),
     'F: svc:call routes the proc.* family to the in-process proc-manager');
-  ok(!!svcCall && svcCall[0].indexOf("startsWith('proc.')") < svcCall[0].indexOf('service.call'),
-    'F: the proc.* route is taken BEFORE the pipe fallback');
+  ok(!!svcCall && !svcCall[0].includes('service.call') && !main.includes('class ServiceClient'),
+    'F: no pipe fallback remains after WS-E — svc:call is fully in-process (R-01/R-04 retirement)');
   ok(main.includes("method === 'shell.log'") && main.includes('hostLog.shell'),
     'F: shell.log is a direct host-log write in main (R-32)');
   ok(main.includes("event: 'proc.exit'") === false && main.includes("win.webContents.send('svc:event', ev)"),

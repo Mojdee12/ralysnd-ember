@@ -233,7 +233,6 @@ async function part2(EC) {
       speedTest: async opts => { calls.push(['speedTest', opts]); return { ok: true, mbps: 12.5, bytes: 2000000, ms: 1300 }; },
       dnsProbe: async opts => { calls.push(['dnsProbe', opts]); return dnsPlan.fn(opts); },
       call: async (m, p) => { calls.push(['svc', m, p]); return { ok: true }; },
-      installService: async () => { calls.push(['installService']); return { ok: true, message: 'installed ok' }; },
       updater: { check: async () => { calls.push(['updater.check']); return updPlan.fn(); } },
       openExternal: url => { calls.push(['openExternal', url]); },
       minimize: async () => { calls.push(['win.minimize']); },
@@ -265,7 +264,7 @@ async function part2(EC) {
     sliceOf(appSrc, 'function fmtBytes', '/* ---------- Servers page'),
     sliceOf(appSrc, 'const PROTO_LABEL', '/* ---------- URnetwork SDK engine mode'),
     sliceOf(appSrc, 'function showEmergencyAlternatives', '/* BUILD 2047 (item 9)'),
-    sliceOf(appSrc, 'async function installService()', 'async function boot()'),
+    sliceOf(appSrc, 'async function checkUpdate()', 'async function boot()'),
   ];
   chunks.forEach((c, i) => ok(c.length > 40, 'P2: app.js chunk ' + i + ' extracted', 'len=' + c.length));
 
@@ -651,9 +650,9 @@ async function part2(EC) {
 
     /* ---------- Account: update + install-service ---------- */
     const acct = accountHTML();
-    t2(acct.includes('data-action="update"') && acct.includes('data-action="install-service"')
+    t2(acct.includes('data-action="update"') && !acct.includes('data-action="install-service"')
       && acct.includes('id="acct-ver"') && acct.includes('id="update-word"'),
-      'Account page: Check-for-updates + Install-service actions and status ids are on the surface');
+      'Account page: Check-for-updates action and status ids are on the surface; the Install-service action is retired (2050 R-04)');
     const updWord = new El('div'); document._byId['update-word'] = updWord;
     updPlan.fn = async () => ({ available: true, version: '9.9', name: 'Ralysnd Ember 9.9', url: 'https://example.com/dl' });
     const updPromise = checkUpdate(); await tick();
@@ -665,15 +664,9 @@ async function part2(EC) {
     await checkUpdate();
     t2(updWord.textContent.includes('Update check failed') && has(c => c[0] === 'note' && /Update check failed/.test(c[1])),
       'Account Check for updates: a bridge failure is VISIBLE (word + note), never silent');
-    const svcBtn = new El('button'); svcBtn.textContent = 'Install the Ember service';
-    document._byId['svcinstall'] = svcBtn;
-    const svcBar = new El('div'); document._byId['svcbar'] = svcBar;
-    const svcWord = new El('div'); document._byId['svcword'] = svcWord;
     calls.length = 0;
-    await installService();
-    t2(has(c => c[0] === 'installService') && has(c => c[0] === 'note' && /Ember service installed/.test(c[1]))
-      && svcBtn.textContent === 'Install the Ember service',
-      'Account Install service: svc:install bridge runs, success note shown, button label restored');
+    t2(typeof window.ember.installService === 'undefined' && !document._byId['svcinstall'],
+      'Account Install service (2050 R-04): the svc:install flow is retired — no bridge on window.ember, no Install button in the bar');
   })();
   `;
   const p = eval(prelude + '\n' + chunks.join('\n') + '\n' + driver);
@@ -856,14 +849,14 @@ async function part3() {
 function part4() {
   ok(appSrc.includes("document.querySelectorAll('[data-action=\"update\"]').forEach(b => b.onclick = checkUpdate);"),
     'P4 Account: wireControls binds every [data-action=update] (Account + Settings) to checkUpdate');
-  ok(appSrc.includes("document.querySelectorAll('[data-action=\"install-service\"]').forEach(b => b.onclick = installService);"),
-    'P4 Account: wireControls binds every [data-action=install-service] to installService');
-  ok(appSrc.includes("document.getElementById('svcinstall').onclick = installService;"),
-    'P4 Account/service bar: the service-bar Install button shares the same installService');
+  ok(!appSrc.includes('data-action="install-service"') && !appSrc.includes('installService'),
+    'P4 Account (2050 R-04): no [data-action=install-service] binding remains — the Install flow is retired');
+  ok(!appSrc.includes("getElementById('svcinstall')"),
+    'P4 Account/service bar (2050 R-04): no svcinstall button is wired anywhere in app.js');
   ok(preloadSrc.includes("dnsProbe: (opts) => ipcRenderer.invoke('net:dnsProbe', opts)"),
     'P4 Bridges: preload exposes net:dnsProbe (inspector DNS ping + blocked watcher)');
-  ok(preloadSrc.includes("installService: () => ipcRenderer.invoke('svc:install')"),
-    'P4 Bridges: preload exposes svc:install');
+  ok(!preloadSrc.includes('installService') && !preloadSrc.includes('svc:install'),
+    'P4 Bridges (2050 R-04): preload no longer exposes the retired svc:install');
   ok(mainSrc.includes("ipcMain.handle('net:dnsProbe'"),
     'P4 Bridges: main handles net:dnsProbe (SOCKS5 DNS probe)');
   const inspSlice = sliceOf(appSrc, 'function renderInspector()', 'function wireServersPage');

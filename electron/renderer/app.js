@@ -3814,9 +3814,7 @@ function showBlockedAlert() {
   blockedAlertOn = true;
   const bar = document.getElementById('svcbar');
   const word = document.getElementById('svcword');
-  const installBtn = document.getElementById('svcinstall');
   if (word) word.textContent = BLOCKED_ALERT_TEXT;
-  if (installBtn) installBtn.style.display = 'none';
   if (bar) bar.classList.add('show');
 }
 function clearBlockedAlert() {

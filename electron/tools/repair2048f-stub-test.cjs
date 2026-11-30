@@ -318,13 +318,12 @@ function resetWord(e) { EC.engineState.set(e, 'Idle'); }
     'F-17→2049-D2: the toggleConnect catch resolves via resolveFromRealState (re-read), never a local running flag');
 
   /* ================= F-10 — svc:install timeout (main.js source) ================= */
-  ok(/SVC_INSTALL_TIMEOUT_MS = 180000/.test(mainSrc),
-    'F-10: one documented shell install-timeout constant of 180 s exists in main.js');
-  const installSlice = sliceOf(mainSrc, "ipcMain.handle('svc:install'", "ipcMain.handle('net:tcpPing'");
-  ok(installSlice.includes('SVC_INSTALL_TIMEOUT_MS') && !/120000/.test(installSlice),
-    'F-10: the svc:install handler waits on the 180 s constant (no 120 s kill remains)');
-  ok(/install-result\.json/.test(installSlice) && /snapshot\(\)|svc:status|service\.call\('service\.status'/.test(installSlice),
-    'F-10: on timeout the handler re-checks install-result.json / service status before reporting failure');
+  ok(!/SVC_INSTALL_TIMEOUT_MS/.test(mainSrc),
+    'F-10→2050: svc:install is retired with the pipe (R-04) — no shell install-timeout constant remains in main.js');
+  ok(!mainSrc.includes("ipcMain.handle('svc:install'"),
+    'F-10→2050: the svc:install handler itself is gone — the host IS the app, nothing installs a service');
+  ok(!mainSrc.includes('install-result.json') && !mainSrc.includes('ember-service.exe'),
+    'F-10→2050: the install-result channel and the retired ember-service binary have no reader left in main.js');
 
   /* ================= F-15e — systemProxy write-only key gone ================= */
   ok(!appSrc.includes('systemProxy'), 'F-15e: app.js carries no systemProxy write or default any more');
