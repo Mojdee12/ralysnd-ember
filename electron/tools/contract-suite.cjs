@@ -17,7 +17,15 @@ const net = require('net');
 const fs = require('fs');
 const path = require('path');
 
+/* Transport: the service's console mode serves the SAME protocol
+ * on a loopback TCP port off Windows (serve_other.go's devAddr)
+ * and on the real named pipe on Windows (serve_windows.go) —
+ * connect to whichever this platform's service is actually on.
+ * (2048 final CI run 5: the TCP-only client could never reach
+ * the Windows console service; the fixtures were portable, the
+ * transport was not.) */
 const ADDR = { host: '127.0.0.1', port: 47832 };
+const PIPE_PATH = '\\\\.\\pipe\\RalysndEmberService.v1';
 const ROOT = process.env.CONTRACT_FIXTURE_ROOT;
 const RECEIVED = process.env.CONTRACT_RECEIVED_FILE;
 if (!ROOT || !RECEIVED) { console.error('CONTRACT_FIXTURE_ROOT / CONTRACT_RECEIVED_FILE unset'); process.exit(2); }
@@ -32,24 +40,49 @@ function check(name, cond, extra) {
 /* --- pipe client: JSON lines, id-matched, events skipped --- */
 class Pipe {
   constructor() { this.buf = ''; this.nextId = 1; this.pending = new Map(); }
-  connect() {
-    return new Promise((resolve, reject) => {
-      this.sock = net.connect(ADDR, resolve);
-      this.sock.setEncoding('utf8');
-      this.sock.on('data', d => {
-        this.buf += d;
-        let i;
-        while ((i = this.buf.indexOf('\n')) >= 0) {
-          const line = this.buf.slice(0, i); this.buf = this.buf.slice(i + 1);
-          if (!line.trim()) continue;
-          let msg; try { msg = JSON.parse(line); } catch { continue; }
-          if (msg.event) continue;                       // event frame
-          const p = this.pending.get(msg.id);
-          if (p) { this.pending.delete(msg.id); p(msg); }
-        }
-      });
-      this.sock.on('error', reject);
+  async connect(deadlineMs = 15000) {
+    // Bounded connect retry: the runner script starts the
+    // console service and immediately runs this suite, so the
+    // transport may need a moment to exist. Retry the connect
+    // itself (200 ms cadence) until the deadline, then fail
+    // with the last error — never a silent fall-through.
+    const until = Date.now() + deadlineMs;
+    let lastErr = null;
+    for (;;) {
+      try {
+        await new Promise((resolve, reject) => {
+          const sock = process.platform === 'win32'
+            ? net.connect(PIPE_PATH, resolve)
+            : net.connect(ADDR, resolve);
+          sock.once('error', reject);
+          this.sock = sock;
+        });
+        break;
+      } catch (e) {
+        lastErr = e;
+        try { this.sock.destroy(); } catch {}
+        if (Date.now() >= until) throw lastErr;
+        await new Promise(r => setTimeout(r, 200));
+      }
+    }
+    this.sock.setEncoding('utf8');
+    this.sock.on('data', d => {
+      this.buf += d;
+      let i;
+      while ((i = this.buf.indexOf('\n')) >= 0) {
+        const line = this.buf.slice(0, i); this.buf = this.buf.slice(i + 1);
+        if (!line.trim()) continue;
+        let msg; try { msg = JSON.parse(line); } catch { continue; }
+        if (msg.event) continue;                       // event frame
+        const p = this.pending.get(msg.id);
+        if (p) { this.pending.delete(msg.id); p(msg); }
+      }
     });
+    // Post-connect socket errors surface through call()'s own
+    // timeouts (the pre-retry client rejected an already-settled
+    // promise here, i.e. they were ignored); keep a handler so
+    // an error event can never crash the suite runner itself.
+    this.sock.on('error', () => {});
   }
   call(method, params) {
     const id = this.nextId++;

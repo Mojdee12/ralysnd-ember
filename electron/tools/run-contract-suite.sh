@@ -202,15 +202,13 @@ export FAKE_XRAY_OUT="$CONTRACT_RECEIVED_FILE"
 
 "$FIX/app/core/ember-service$EXE" console > "$FIX/service.log" 2>&1 &
 SVC_PID=$!
-# Readiness via node (guaranteed present wherever this suite
-# runs) rather than bash /dev/tcp, which MSYS builds do not
-# all support.
-for i in $(seq 1 50); do
-  if node -e "const s=require('net').connect(47832,'127.0.0.1',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1))" 2>/dev/null; then
-    break
-  fi
-  sleep 0.2
-done
+# Readiness is the suite client's own job: contract-suite.cjs
+# retries its connect for a bounded window before failing
+# (the transport differs per platform — named pipe on Windows,
+# dev TCP elsewhere — so the retry lives next to the transport
+# choice, not in a shell probe; the pre-2048-final shell probe
+# both hard-coded the TCP form and fell through silently when
+# the service never came up).
 
 node electron/tools/contract-suite.cjs
 RC=$?
