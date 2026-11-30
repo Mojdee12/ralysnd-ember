@@ -1,0 +1,286 @@
+'use strict';
+/* BUILD 2050 (R-42/R-43) — the headless uninstall cleanup body.
+ *
+ * This module is the successor of the Go service's
+ * `ember-service uninstall` verb (core/cmd/ember-service/
+ * install_windows.go: uninstallElevated + removeAWGTunnelServices
+ * + removeOvpnAdapter + uninstall_plan.go). In 2050 there is no
+ * service binary: Inno runs the installed app exe as
+ *   "Ralysnd Ember.exe" --uninstall-cleanup [--delete-data]
+ * before any file is deleted, and a non-zero exit aborts the
+ * uninstall (R-41 — the RemoveBundledServices discipline).
+ *
+ * Duties, in order (R-42):
+ *   1. Enumerate every `AmneziaWGTunnel$*` service, stop-prove
+ *      each (sc stop + poll until STOPPED), delete it, and wait
+ *      until the SCM agrees it is gone. Failures are AGGREGATED
+ *      and returned — an orphaned auto-start tunnel pointing at
+ *      a deleted conf is the hazard this exists to prevent
+ *      (2048 F-16a), so one bad tunnel never hides another.
+ *   2. Remove the `Ralysnd Ember OpenVPN` adapter via the
+ *      bundled tapctl.exe — log-but-continue, as in 2049 (F-12):
+ *      a missing tapctl or a failed delete never fails cleanup.
+ *   3. Data: with deleteData, remove %ProgramData%\Ralysnd Ember
+ *      and %ProgramData%\Lantern wholesale (2048 F-14/F-16b).
+ *      On keep, remove NOTHING outside the install dir — and
+ *      this module never touches the install dir at all (Inno
+ *      owns it): warp.json, the wireguard confs, the host log
+ *      and the Lantern data all survive a keep-uninstall (L-6).
+ *
+ * There is deliberately NO RalysndEmberService handling here:
+ * on a 2050 uninstall that registration is already gone (the
+ * 2050 installer's §2.8 sequence deleted it at upgrade; a fresh
+ * 2050 install never created it).
+ *
+ * INTEGRATOR WIRING (one line in main.js's early-arg gate,
+ * which the foundation built before the single-instance lock):
+ *   if (process.argv.includes('--uninstall-cleanup')) {
+ *     const { runUninstallCleanup } = require('./host/uninstall-cleanup');
+ *     runUninstallCleanup({ deleteData: process.argv.includes('--delete-data') })
+ *       .then((r) => process.exit(r.ok ? 0 : 1))
+ *       .catch(() => process.exit(1));
+ *   }
+ * (replacing the foundation's loud exit-1 placeholder body;
+ * the gate's position — before the lock, windowless — is
+ * already correct and must not move.)
+ *
+ * Testability: every machine touch goes through injectable
+ * deps ({ run, fsx, log, programData, installRoot, pollMs,
+ * stopTimeoutMs, goneTimeoutMs }) so the stub suite can drive
+ * faked sc.exe/tapctl.exe outputs on any platform. `run(file,
+ * args)` resolves { code, stdout, stderr } and never rejects
+ * for a non-zero exit (sc query of an absent service exits
+ * 1060 — that is data, not an exception). */
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+
+const AWG_TUNNEL_PREFIX = 'AmneziaWGTunnel$';
+const OVPN_ADAPTER_NAME = 'Ralysnd Ember OpenVPN';
+const SC_ABSENT = 1060;               // ERROR_SERVICE_DOES_NOT_EXIST
+const STOP_POLL_MS = 500;             // 2049 StopServiceAndWait shape
+const STOP_TIMEOUT_MS = 30 * 1000;
+const GONE_POLL_MS = 500;
+const GONE_TIMEOUT_MS = 15 * 1000;    // Go waitNamedServiceGone budget
+
+function defaultScExe(env) {
+  const root = (env && env.SystemRoot) || 'C:\\Windows';
+  return path.join(root, 'System32', 'sc.exe');
+}
+
+function defaultRun(file, args) {
+  return new Promise((resolve) => {
+    execFile(file, args, { windowsHide: true, maxBuffer: 4 << 20 },
+      (err, stdout, stderr) => {
+        if (err && typeof err.code !== 'number') {
+          // Spawn failure (binary missing/unlaunchable): surface
+          // as a non-zero code with the message in stderr.
+          resolve({ code: -1, stdout: String(stdout || ''), stderr: String(stderr || '') + String(err.message || err) });
+          return;
+        }
+        resolve({ code: err ? err.code : 0, stdout: String(stdout || ''), stderr: String(stderr || '') });
+      });
+  });
+}
+
+function defaultLog() {
+  // Install-time logging (R-37): the helper's lines land in the
+  // host log at the old service.log path, so an uninstall's
+  // evidence survives even though no app start follows it.
+  try {
+    const { HostLog } = require('./host-log');
+    const hl = new HostLog({});
+    return {
+      log: (line) => hl.log('ember-host: uninstall-cleanup: ' + line),
+      close: () => hl.close(),
+    };
+  } catch {
+    return { log: (line) => { try { process.stderr.write('uninstall-cleanup: ' + line + '\n'); } catch {} }, close: () => {} };
+  }
+}
+
+/* sc.exe output parsing — pure, pinned by the stub suite. */
+function parseServiceNames(queryAllStdout) {
+  const names = [];
+  for (const line of String(queryAllStdout || '').split(/\r?\n/)) {
+    const m = /^\s*SERVICE_NAME:\s*(.+?)\s*$/.exec(line);
+    if (m) names.push(m[1]);
+  }
+  return names;
+}
+
+/* Returns the numeric STATE from `sc query` output
+ * (1 STOPPED, 2 START_PENDING, 3 STOP_PENDING, 4 RUNNING, …)
+ * or null when no STATE line is present. */
+function parseServiceState(queryStdout) {
+  const m = /STATE\s*:\s*(\d+)\s/.exec(String(queryStdout || ''));
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function isAWGTunnelService(name) {
+  return String(name).startsWith(AWG_TUNNEL_PREFIX);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* createCleanup(deps) — the testable core. runUninstallCleanup
+ * below is the production entry the integrator wires. */
+function createCleanup(deps) {
+  deps = deps || {};
+  const run = deps.run || defaultRun;
+  const fsx = deps.fsx || fs;
+  const logger = deps.log || null; // {log(line)} or fn(line)
+  const logLine = (line) => {
+    if (!logger) return;
+    try { if (typeof logger === 'function') logger(line); else logger.log(line); } catch {}
+  };
+  const scExe = deps.scExe || defaultScExe(process.env);
+  const programData = deps.programData ||
+    (process.env.ProgramData || 'C:\\ProgramData');
+  const pollMs = deps.pollMs != null ? deps.pollMs : STOP_POLL_MS;
+  const stopTimeoutMs = deps.stopTimeoutMs != null ? deps.stopTimeoutMs : STOP_TIMEOUT_MS;
+  const goneTimeoutMs = deps.goneTimeoutMs != null ? deps.goneTimeoutMs : GONE_TIMEOUT_MS;
+
+  async function queryState(name) {
+    const r = await run(scExe, ['query', name]);
+    if (r.code === SC_ABSENT) return { absent: true, state: null };
+    if (r.code !== 0) return { absent: false, state: null, error: 'sc query exited ' + r.code };
+    return { absent: false, state: parseServiceState(r.stdout) };
+  }
+
+  /* Stop-prove one service: already STOPPED/absent is proven;
+   * otherwise sc stop, then poll until STOPPED or absent.
+   * Returns null on proof, an error string otherwise. */
+  async function stopProve(name) {
+    let q = await queryState(name);
+    if (q.absent || q.state === 1) return null;
+    if (q.error) return q.error;
+    await run(scExe, ['stop', name]); // exit code is not proof; the poll is
+    const deadline = Date.now() + stopTimeoutMs;
+    for (;;) {
+      q = await queryState(name);
+      if (q.absent || q.state === 1) return null;
+      if (q.error) return q.error;
+      if (Date.now() >= deadline) {
+        return 'did not stop within ' + Math.round(stopTimeoutMs / 1000) + 's (state ' + q.state + ')';
+      }
+      await sleep(pollMs);
+    }
+  }
+
+  async function waitGone(name) {
+    const deadline = Date.now() + goneTimeoutMs;
+    for (;;) {
+      const q = await queryState(name);
+      if (q.absent) return true;
+      if (Date.now() >= deadline) return false;
+      await sleep(pollMs);
+    }
+  }
+
+  async function removeAWGTunnels(failures) {
+    const all = await run(scExe, ['query', 'state=', 'all']);
+    if (all.code !== 0) {
+      failures.push('list services to find AmneziaWG tunnels: sc query exited ' + all.code);
+      return;
+    }
+    const names = parseServiceNames(all.stdout).filter(isAWGTunnelService);
+    logLine('found ' + names.length + ' AmneziaWG tunnel service(s) to remove');
+    for (const name of names) {
+      const stopErr = await stopProve(name);
+      if (stopErr) { failures.push('stop ' + name + ': ' + stopErr); continue; }
+      const del = await run(scExe, ['delete', name]);
+      // 1060 on delete = raced away between listing and deleting:
+      // the wait-gone poll below is the real verdict either way.
+      if (del.code !== 0 && del.code !== SC_ABSENT) {
+        failures.push('delete ' + name + ': sc delete exited ' + del.code);
+        continue;
+      }
+      if (!(await waitGone(name))) {
+        failures.push(name + ' is still pending deletion');
+        continue;
+      }
+      logLine('removed tunnel service ' + name);
+    }
+  }
+
+  /* R-43: log-but-continue — never pushes into failures. */
+  async function removeOvpnAdapter() {
+    let tapctl = deps.tapctlPath || null;
+    if (!tapctl && deps.installRoot) {
+      try {
+        const { createCorePaths } = require('./core-paths');
+        tapctl = createCorePaths(deps.installRoot).path('tapctl');
+      } catch { tapctl = null; }
+    }
+    if (!tapctl) {
+      logLine('no install root known — the "' + OVPN_ADAPTER_NAME + '" adapter, if present, was left in place');
+      return;
+    }
+    let exists = false;
+    try { exists = !!fsx.statSync(tapctl); } catch { exists = false; }
+    if (!exists) {
+      logLine('no staged tapctl.exe at ' + tapctl + ' — the "' + OVPN_ADAPTER_NAME + '" adapter, if present, was left in place');
+      return;
+    }
+    const r = await run(tapctl, ['delete', '--name', OVPN_ADAPTER_NAME]);
+    if (r.code !== 0) {
+      logLine('tapctl delete of the "' + OVPN_ADAPTER_NAME + '" adapter failed (continuing): exit ' + r.code +
+        ' (output: ' + String(r.stdout + ' ' + r.stderr).trim() + ')');
+    } else {
+      logLine('removed the "' + OVPN_ADAPTER_NAME + '" OpenVPN adapter via ' + tapctl);
+    }
+  }
+
+  async function runCleanup(opts) {
+    const deleteData = !!(opts && opts.deleteData);
+    const failures = [];
+    logLine('starting (deleteData=' + deleteData + ')');
+    await removeAWGTunnels(failures);
+    await removeOvpnAdapter();
+    if (deleteData) {
+      for (const dir of [path.join(programData, 'Ralysnd Ember'), path.join(programData, 'Lantern')]) {
+        try {
+          fsx.rmSync(dir, { recursive: true, force: true });
+          logLine('deleted data folder ' + dir);
+        } catch (e) {
+          failures.push('delete the data folder ' + dir + ': ' + (e && e.message ? e.message : String(e)));
+        }
+      }
+    } else {
+      logLine('keep-data: nothing outside the install dir was removed');
+    }
+    if (failures.length) logLine('INCOMPLETE: ' + failures.join('; '));
+    else logLine('complete');
+    return { ok: failures.length === 0, failures };
+  }
+
+  return { runCleanup, stopProve, waitGone, queryState };
+}
+
+/* The single production entry (see the wiring note above).
+ * opts: { deleteData, ...deps } — deps exist for the suite. */
+async function runUninstallCleanup(opts) {
+  opts = opts || {};
+  const ownLog = !opts.log;
+  const logger = opts.log || defaultLog();
+  const cleanup = createCleanup({
+    ...opts,
+    log: logger,
+    installRoot: opts.installRoot || path.dirname(process.execPath),
+  });
+  try {
+    return await cleanup.runCleanup({ deleteData: !!opts.deleteData });
+  } finally {
+    if (ownLog && logger && typeof logger.close === 'function') {
+      try { logger.close(); } catch {}
+    }
+  }
+}
+
+module.exports = {
+  runUninstallCleanup, createCleanup,
+  parseServiceNames, parseServiceState, isAWGTunnelService,
+  AWG_TUNNEL_PREFIX, OVPN_ADAPTER_NAME, SC_ABSENT,
+  STOP_POLL_MS, STOP_TIMEOUT_MS, GONE_TIMEOUT_MS,
+};
