@@ -259,6 +259,11 @@ const testControl = createTestControl({
   log: hostLog, hostLogPath: hostLog.filePath, env: process.env,
   call: hostCall, mozillaCall: mozillaDashboardForTest,
   mozillaTokenPresent: () => mozillaLocalToken() != null,
+  /* FIX ROUND 2 (W-e): the observable state read behind
+   * test.stateValue — the host's own loadState() (the same
+   * store the store:get IPC serves), so a harness leg can
+   * prove a launch READ its persisted store. */
+  stateValue: (key) => { const s = loadState(); return key ? s[key] : s; },
 });
 
 /* ---------- paths ----------

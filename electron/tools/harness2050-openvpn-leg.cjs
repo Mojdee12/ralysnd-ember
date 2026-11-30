@@ -4,15 +4,26 @@
  * the PACKAGED host's test-control surface. The bundled
  * openvpn.exe is spawned by the shipped openvpn-manager; the
  * leg asserts the management channel ATTACHED to the real
- * daemon (the state machine leaves 'starting' without the
- * 'management channel never opened' failure) — the proof the
- * byte-stream stub suite cannot give. The remote is a dead
- * loopback port: attach is the claim, not egress.
+ * daemon — the proof the byte-stream stub suite cannot give.
+ * The remote is a dead loopback port: attach is the claim,
+ * not egress.
+ * FIX ROUND 2 (W-d tightening): mere attach is NOT enough.
+ * The leg passes ONLY on a NON-ERROR state beyond the dial —
+ * 'connecting' / 'connected' / 'auth' — which openvpn-manager
+ * reaches solely after a SUCCESSFUL management handshake plus
+ * the `state on` / `bytecount 1` / `hold release` writes
+ * (_attach sets 'connecting' only on that path). A handshake
+ * failure paints 'failed' and an early daemon death paints
+ * 'exited'; both are REAL FINDINGS here, never a pass.
  * Runner-only (win32, elevated). Exit 0 = proof, 1 = finding. */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { launchPackagedHost, waitFor } = require('./harness2050-host-leg.cjs');
+
+/* States that prove the full handshake + hold-release path,
+ * not any post-dial state. */
+const PROOF_STATES = new Set(['connecting', 'connected', 'auth']);
 
 async function main() {
   const [installRoot] = process.argv.slice(2);
@@ -32,10 +43,16 @@ async function main() {
       if (st && st.state === 'failed' && /management channel never opened/.test(st.message || '')) {
         throw new Error('REAL FINDING: the management channel never opened against the real daemon');
       }
-      return st && st.state !== 'starting' ? st : null;
-    }, 45000, 'the real-daemon management attach');
-    console.log('openvpn leg(vii): PASS — management attach proven against the real bundled openvpn.exe; state=' +
-      attached.state + ' (attach is the claim; no egress asserted)');
+      if (st && st.state === 'failed') {
+        throw new Error('REAL FINDING: the management handshake FAILED against the real daemon: ' + (st.message || ''));
+      }
+      if (st && st.state === 'exited') {
+        throw new Error('REAL FINDING: the real daemon exited before proving the handshake: ' + (st.message || ''));
+      }
+      return st && PROOF_STATES.has(st.state) ? st : null;
+    }, 45000, 'a post-handshake management state (connecting/connected/auth)');
+    console.log('openvpn leg(vii): PASS — management handshake + hold release proven against the real bundled ' +
+      'openvpn.exe; state=' + attached.state + ' (a non-error state beyond mere attach; no egress asserted)');
   } finally {
     try { await host.client.call('ovpn.stop', { name: 'leg' }); } catch {}
     await host.kill();

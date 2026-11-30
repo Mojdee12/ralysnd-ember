@@ -13,6 +13,7 @@
  *   E. R-35 successor leg, tier-(a) scaled (B-4)
  *   F. Job Object honest availability (W-1)
  *   G. test-control token file DACL + listener-close wart (W-2)
+ *   H. test.stateValue observable store read (fix round 2, W-e)
  * Exit code is the gate. */
 const fs = require('fs');
 const os = require('os');
@@ -316,6 +317,40 @@ async function sectionToken(tmp) {
   ok(rejected && tc2.port === 0, 'G: a token-securing failure rejects start() and leaves NO bound listener behind');
 }
 
+/* ---------- H. test.stateValue observable read (W-e) ---------- */
+async function sectionStateValue(tmp) {
+  const { createTestControl } = require(path.join(hostDir, 'test-control'));
+  const { connect } = require(path.join(__dirname, 'harness2050-driver.cjs'));
+  const logPath = path.join(tmp, 'service.log'); fs.writeFileSync(logPath, '');
+  /* a store whose ONLY distinctive content is the seeded key —
+   * the tier-(b) first-launch premise in miniature */
+  const store = { seed: 'ember-state-2050-smoke' };
+  const tc = createTestControl({ log: { log: () => {} }, hostLogPath: logPath,
+    env: { EMBER2050_TEST: '1' }, call: async () => null,
+    stateValue: (key) => (key ? store[key] : store) });
+  await tc.start();
+  try {
+    const client = await connect(tc.tokenFile);
+    const r = await client.callOk('test.stateValue', { key: 'seed' });
+    ok(r && r.value === 'ember-state-2050-smoke',
+      'H: test.stateValue surfaces a value that exists only in the host\'s loaded store (observable read, W-e)');
+    const absent = await client.callOk('test.stateValue', { key: 'no-such-key' });
+    ok(absent && absent.value === null, 'H: an absent key reports null honestly — no fabricated state');
+  } finally { await tc.stop(); }
+  /* unwired host: the method refuses honestly instead of faking */
+  const tc2 = createTestControl({ log: { log: () => {} }, hostLogPath: logPath,
+    env: { EMBER2050_TEST: '1' }, call: async () => null });
+  await tc2.start();
+  try {
+    const client2 = await connect(tc2.tokenFile);
+    const refused = await client2.call('test.stateValue', { key: 'seed' });
+    ok(refused && refused.ok === false, 'H: without the stateValue wiring the surface refuses — the leg cannot fake a read');
+  } finally { await tc2.stop(); }
+  const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
+  ok(main.includes('stateValue: (key) =>') && main.includes('loadState()'),
+    'H: main.js wires test.stateValue to its own loadState() — the store store:get serves');
+}
+
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2050-fix-'));
   try {
@@ -326,6 +361,7 @@ async function sectionToken(tmp) {
     await sectionR35(tmp);
     sectionJob();
     await sectionToken(tmp);
+    await sectionStateValue(tmp);
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));

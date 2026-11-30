@@ -52,11 +52,19 @@ function Leg-LanternRepair {
     Set-Acl -Path $dir -AclObject $acl
     $ownerNow = (Get-Acl $dir).Owner
     Write-Host "tier-(b) leg (ii): fabricated owner set (Get-Acl reports: $ownerNow)"
+    # FIX ROUND 2 (W-f): the host log is append-only — record
+    # its length BEFORE the leg runs and scope the REPAIRED
+    # search to content written after this offset, so a stale
+    # line from an earlier run can never false-pass.
+    $logFile = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
+    $logOffset = 0
+    if (Test-Path $logFile) { $logOffset = (Get-Content $logFile -Raw).Length }
     Invoke-LegNode 'harness2050-lantern-leg.cjs' @('prepare', $InstallRoot)
     $after = (Get-FileHash $marker -Algorithm SHA256).Hash
     if ($after -ne $before) { throw 'tier-(b) leg (ii) FAILED: seeded contents changed across the repair (contents fence)' }
-    $logText = Get-Content (Join-Path $env:ProgramData 'Ralysnd Ember\service.log') -Raw
-    if ($logText -notmatch 'ownership REPAIRED') { throw 'tier-(b) leg (ii) FAILED: no ownership REPAIRED line in the host log' }
+    $logText = Get-Content $logFile -Raw
+    if ($logText.Length -gt $logOffset) { $logText = $logText.Substring($logOffset) } else { $logText = '' }
+    if ($logText -notmatch 'ownership REPAIRED') { throw 'tier-(b) leg (ii) FAILED: no ownership REPAIRED line in the host log since this leg started' }
     Remove-Item $marker -Force -ErrorAction SilentlyContinue
 }
 
@@ -120,8 +128,10 @@ function Leg-OpenVpnDaemon {
 }
 
 # (viii) Mozilla parent-death on the packaged build (S2.2
-# checklist item 2): kill the host, the core exits via its
-# parent-death watch (fix round 1, B-6).
+# checklist item 2): kill the host, the core must not outlive
+# it; the core's own polite-stop log signature decides whether
+# the parent-death WATCH itself is proven or the Job Object
+# confound stands (fix round 1, B-6; fix round 2, W-c).
 function Leg-MozillaParentDeath {
     Write-Host 'tier-(b) leg (viii): Mozilla parent-death (packaged host)'
     Invoke-LegNode 'harness2050-mozilla-leg.cjs' @($InstallRoot)

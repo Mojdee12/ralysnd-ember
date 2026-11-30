@@ -71,7 +71,21 @@ function createTestControl(deps) {
     }
     if (method === 'test.methods') {
       return { methods: ['proc.*', 'tun.*', 'ovpn.*', 'wg.*', 'warp.*', 'lantern.*',
-        'shell.log', 'mozilla.dashboard', 'mozilla.tokenPresent', 'test.ping', 'test.methods'] };
+        'shell.log', 'mozilla.dashboard', 'mozilla.tokenPresent', 'test.ping', 'test.methods',
+        'test.stateValue'] };
+    }
+    /* FIX ROUND 2 (W-e): test-only OBSERVABLE state read — the
+     * host reports a value from its OWN loaded persistent
+     * store (deps.stateValue, wired in main.js to the same
+     * loadState() the store:get IPC reads). The first-launch
+     * tier-(b) leg asserts a value that exists ONLY in the
+     * seeded migrated store, proving the launch READ it —
+     * not merely that the file survived unclobbered. */
+    if (method === 'test.stateValue') {
+      if (typeof deps.stateValue !== 'function') throw new Error('test.stateValue is not wired in this host');
+      const key = params && params.key != null ? String(params.key) : null;
+      const value = deps.stateValue(key);
+      return { key, value: value === undefined ? null : value };
     }
     if (method === 'mozilla.dashboard') {
       if (typeof deps.mozillaCall !== 'function') throw new Error('mozilla.dashboard is not wired in this host');

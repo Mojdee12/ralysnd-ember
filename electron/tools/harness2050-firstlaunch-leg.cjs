@@ -10,6 +10,14 @@
  * stays up, writes its startup lines to the host log, and the
  * migrated ember-state.json still parses with its seed intact
  * after the launch (read, not clobbered).
+ * FIX ROUND 2 (W-e tightening): "reads" is now OBSERVED, not
+ * inferred. The leg asks the host itself, through the
+ * test-control surface (test.stateValue → main.js's own
+ * loadState(), the store the store:get IPC serves), for the
+ * `seed` key — a value that exists ONLY in the seeded
+ * migrated store (the smoke seeds {"seed":"ember-state-2050-
+ * smoke"}; DEFAULT_STATE has no such key). The seeded value
+ * surfacing in the host's reported state IS the read.
  *   node harness2050-firstlaunch-leg.cjs <newInstallRoot>
  * Runner-only (win32, elevated). Exit 0 = proof, 1 = finding. */
 const fs = require('fs');
@@ -29,6 +37,14 @@ async function main() {
   try {
     const health = await host.client.health();
     if (health.status !== 200) throw new Error('first launch health check failed: HTTP ' + health.status);
+    /* OBSERVABLE READ: the seeded value, which exists only in
+     * the migrated store, must surface in the host's own
+     * reported state through the drive surface. */
+    const reported = await host.client.callOk('test.stateValue', { key: 'seed' });
+    if (!reported || reported.value !== before.seed) {
+      throw new Error('the first launch did NOT observably read the migrated store: test.stateValue(seed) = ' +
+        JSON.stringify(reported) + ', expected the seeded value ' + JSON.stringify(before.seed));
+    }
     await new Promise((r) => setTimeout(r, 3000));
     const after = JSON.parse(fs.readFileSync(storePath, 'utf8'));
     if (after.seed !== before.seed) throw new Error('the first launch clobbered the migrated store seed');
@@ -36,8 +52,9 @@ async function main() {
     if (logNow.length <= logSizeBefore && !logNow.includes('ember-host:')) {
       throw new Error('the first launch wrote no host-log startup lines — it did not come up as the 2050 host');
     }
-    console.log('first-launch leg: PASS — the packaged 2050 host launched over the migrated store, ' +
-      'answered health, and the seeded store survived the read intact (seed=' + after.seed + ')');
+    console.log('first-launch leg: PASS — the packaged 2050 host launched over the migrated store, answered ' +
+      'health, OBSERVABLY READ it (test.stateValue(seed) returned the seeded value ' +
+      JSON.stringify(reported.value) + ', which exists only in that store), and the store survived intact');
   } finally { await host.kill(); }
 }
 main().catch((e) => { console.error('first-launch leg: FAIL — ' + String((e && e.message) || e)); process.exit(1); });
