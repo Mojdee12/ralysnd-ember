@@ -1,0 +1,129 @@
+//go:build ci && windows
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// fabricatePoisonedLanternDir creates dir and hands it the
+// renderer/user-created shape the owner's PC had (BUILD 2048
+// lanternd-poison leg): owned by the fabricated non-admin SID
+// sid, with a protected DACL granting that SID full control.
+// Radiance's dirsecurity trusts only S-1-5-18 (SYSTEM) and
+// S-1-5-32-544 (Administrators) as a data dir's owner when
+// the daemon runs as SYSTEM, so ANY other owner is the exact
+// distrust precondition the leg reproduces.
+//
+// This replaces the leg's original PowerShell fabrication,
+// whose P/Invoke privilege enable was defective: it threw
+// PrivilegeNotHeldException ("SeRestorePrivilege is not held
+// by this process token") on the CI runner even though the
+// elevated runner token holds the privilege DISABLED — the
+// snippet never actually enabled it. Here the privileges are
+// enabled the service's own way (enableLanternDirPrivileges
+// in lantern_dir_windows.go: OpenProcessToken with
+// TOKEN_ADJUST_PRIVILEGES|TOKEN_QUERY, LookupPrivilegeValue,
+// AdjustTokenPrivileges, and the ERROR_NOT_ALL_ASSIGNED
+// verdict honoured), then the owner + DACL are set through a
+// handle opened BEFORE the security change (so the read-back
+// below is not itself locked out by the DACL just applied),
+// and the owner is READ BACK and returned: the leg asserts
+// the precondition it created is the one it claims.
+func fabricatePoisonedLanternDir(dir, sid string) (string, error) {
+	if err := enableLanternDirPrivileges(); err != nil {
+		return "", fmt.Errorf("enable SeRestorePrivilege/SeTakeOwnershipPrivilege: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create the Lantern data dir %s: %w", dir, err)
+	}
+	ownerSID, err := windows.StringToSid(sid)
+	if err != nil {
+		return "", fmt.Errorf("parse the fabricated owner SID %q: %w", sid, err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + sid + ")")
+	if err != nil {
+		return "", fmt.Errorf("build the fabricated owner's DACL: %w", err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return "", fmt.Errorf("build the fabricated owner's DACL: %v", err)
+	}
+	handle, _, err := openLanternDirAccess(dir,
+		windows.READ_CONTROL|windows.WRITE_OWNER|windows.WRITE_DAC,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+	if err != nil {
+		return "", fmt.Errorf("open the Lantern data dir %s for fabrication: %w", dir, err)
+	}
+	defer windows.CloseHandle(handle)
+	if err := windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		ownerSID, nil, dacl, nil); err != nil {
+		return "", fmt.Errorf("set the fabricated owner %s + full-control DACL on %s: %w", sid, dir, err)
+	}
+	got, err := lanternDirOwner(handle)
+	if err != nil {
+		return "", fmt.Errorf("read back the fabricated owner of %s: %w", dir, err)
+	}
+	if got != sid {
+		return got, fmt.Errorf("owner read-back of %s is %s, want the fabricated %s — the poison precondition was not actually created", dir, got, sid)
+	}
+	return got, nil
+}
+
+// poisonTokenPrivilegeSummary reports the probe process
+// token's reality for the two privileges the poison
+// fabrication needs — held or not, enabled or not — via
+// GetTokenInformation(TokenPrivileges). The lanternd-poison
+// leg appends it to the row detail whenever fabrication
+// fails, so a repeat CI failure is self-diagnosing (was the
+// privilege absent from the token, or merely disabled and
+// the enable at fault?) instead of a bare exception string.
+func poisonTokenPrivilegeSummary() string {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token); err != nil {
+		return fmt.Sprintf("token privileges unreadable (OpenProcessToken: %v)", err)
+	}
+	defer token.Close()
+	var retLen uint32
+	_ = windows.GetTokenInformation(token, windows.TokenPrivileges, nil, 0, &retLen)
+	if retLen == 0 {
+		return "token privileges unreadable (GetTokenInformation returned no data)"
+	}
+	buf := make([]byte, retLen)
+	if err := windows.GetTokenInformation(token, windows.TokenPrivileges, &buf[0], uint32(len(buf)), &retLen); err != nil {
+		return fmt.Sprintf("token privileges unreadable (GetTokenInformation: %v)", err)
+	}
+	privs := (*windows.Tokenprivileges)(unsafe.Pointer(&buf[0])).AllPrivileges()
+	var parts []string
+	for _, name := range []string{"SeRestorePrivilege", "SeTakeOwnershipPrivilege"} {
+		state := "not held"
+		namePtr, err := windows.UTF16PtrFromString(name)
+		if err != nil {
+			parts = append(parts, name+"=unreadable")
+			continue
+		}
+		var luid windows.LUID
+		if err := windows.LookupPrivilegeValue(nil, namePtr, &luid); err != nil {
+			parts = append(parts, name+"=unreadable")
+			continue
+		}
+		for _, p := range privs {
+			if p.Luid.LowPart == luid.LowPart && p.Luid.HighPart == luid.HighPart {
+				if p.Attributes&windows.SE_PRIVILEGE_ENABLED != 0 {
+					state = "held, ENABLED"
+				} else {
+					state = "held, disabled"
+				}
+				break
+			}
+		}
+		parts = append(parts, name+"="+state)
+	}
+	return strings.Join(parts, "; ")
+}

@@ -4,7 +4,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
@@ -15,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -747,82 +745,22 @@ func mozillaProbeRequest(method, path, token string) string {
 // one here — is the exact distrust precondition.
 const poisonLanternSID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 
-// poisonLanternDataDir sets dir's owner to poisonLanternSID
-// and grants that SID full control, mimicking the dir the
-// 2047 renderer's ember:prepareLanternData bridge created in
-// the user's context before the service ever touched it.
-//
-// The operations mirror lantern_dir_windows.go's repair
-// (SeRestorePrivilege / SeTakeOwnershipPrivilege enabled
-// first, then the owner + DACL are set, then the result is
-// verified by reading the owner back) but are driven through
-// powershell.exe — a runner-guaranteed tool — instead of
-// golang.org/x/sys/windows: this file is built with only the
-// ci tag and must keep compiling on the Linux host (the
-// windows-only x/sys import would break that build), while
-// the matrix only ever RUNS on the Windows runner. The
-// script fails closed: any step that does not land —
-// privilege not held, owner read-back different — is an
-// error, so the leg never drives lantern.start against a
-// precondition it did not actually create.
-func poisonLanternDataDir(dir string) error {
-	if runtime.GOOS != "windows" {
-		return fmt.Errorf("the poison precondition can only be fabricated on a Windows runner (this probe is running on %s)", runtime.GOOS)
-	}
-	const script = `
-$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class EmberCiPriv {
-  [DllImport("advapi32.dll", SetLastError = true)]
-  static extern bool OpenProcessToken(IntPtr h, int access, out IntPtr tok);
-  [DllImport("advapi32.dll", SetLastError = true)]
-  static extern bool LookupPrivilegeValue(string sys, string name, out long luid);
-  [DllImport("advapi32.dll", SetLastError = true)]
-  static extern bool AdjustTokenPrivileges(IntPtr tok, bool disableAll, ref TP newState, int len, IntPtr prev, IntPtr retLen);
-  [DllImport("kernel32.dll")]
-  static extern IntPtr GetCurrentProcess();
-  [StructLayout(LayoutKind.Sequential)]
-  struct TP { public int Count; public long Luid; public int Attributes; }
-  public static void Enable(string name) {
-    IntPtr tok;
-    if (!OpenProcessToken(GetCurrentProcess(), 0x0028, out tok)) throw new InvalidOperationException("OpenProcessToken failed");
-    long luid;
-    if (!LookupPrivilegeValue(null, name, out luid)) throw new InvalidOperationException("LookupPrivilegeValue failed for " + name);
-    TP tp; tp.Count = 1; tp.Luid = luid; tp.Attributes = 0x00000002;
-    if (!AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero)) throw new InvalidOperationException("AdjustTokenPrivileges failed for " + name);
-    if (Marshal.GetLastWin32Error() == 1300) throw new InvalidOperationException(name + " is not held by this process token (ERROR_NOT_ALL_ASSIGNED)");
-  }
-}
-'@
-[EmberCiPriv]::Enable('SeRestorePrivilege')
-[EmberCiPriv]::Enable('SeTakeOwnershipPrivilege')
-$sid = New-Object System.Security.Principal.SecurityIdentifier($env:EMBER_CI_POISON_SID)
-$acl = Get-Acl -LiteralPath $env:EMBER_CI_POISON_DIR
-$acl.SetOwner($sid)
-$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
-$acl.SetAccessRule($rule)
-Set-Acl -LiteralPath $env:EMBER_CI_POISON_DIR -AclObject $acl
-$owner = (Get-Acl -LiteralPath $env:EMBER_CI_POISON_DIR).Owner
-if ($owner -ne $env:EMBER_CI_POISON_SID) { throw "owner read-back is $owner, want $env:EMBER_CI_POISON_SID" }
-Write-Output "POISONED owner=$owner"
-`
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
-	cmd.Env = append(os.Environ(),
-		"EMBER_CI_POISON_DIR="+dir,
-		"EMBER_CI_POISON_SID="+poisonLanternSID)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("fabricate the poisoned Lantern data dir: %v (powershell output: %s)", err, strings.TrimSpace(string(out)))
-	}
-	if !strings.Contains(string(out), "POISONED owner="+poisonLanternSID) {
-		return fmt.Errorf("fabricate the poisoned Lantern data dir: powershell did not confirm the fabricated owner (output: %s)", strings.TrimSpace(string(out)))
-	}
-	return nil
-}
+// The fabrication itself is platform code:
+// fabricatePoisonedLanternDir (ciprobe_poison_windows.go —
+// golang.org/x/sys/windows, the service's own privilege
+// enable from lantern_dir_windows.go, SetSecurityInfo owner
+// := poisonLanternSID + a DACL granting that SID full
+// control, owner read back and returned; ciprobe_poison_
+// other.go on non-Windows) mimics the dir the 2047
+// renderer's ember:prepareLanternData bridge created in the
+// user's context before the service ever touched it. It
+// fails closed: any step that does not land — privilege not
+// held, owner read-back different — is an error, so the leg
+// never drives lantern.start against a precondition it did
+// not actually create. (The original PowerShell fabrication
+// was deleted in the 2048 CI fix round: its P/Invoke
+// privilege enable was defective and threw
+// PrivilegeNotHeldException on the runner.)
 
 // warpProbeProfile mirrors the service's warpProfile JSON as
 // warp.register / warp.profile return it (warp.go) — the
@@ -1434,18 +1372,18 @@ func runMatrixProbe(args []string) int {
 		// first). The service must create it.
 		dir := freshPath("user-data", "aether-ralysnd")
 		env := map[string]string{
-			"RUST_BACKTRACE":      "1",
-			"RUST_LOG":            "info,aether::prober=trace",
-			"AETHER_SOCKS":        "127.0.0.1:20810",
-			"AETHER_PROTOCOL":     "masque",
-			"AETHER_SCAN":         "turbo",
-			"AETHER_IP":           "v4",
+			"RUST_BACKTRACE":         "1",
+			"RUST_LOG":               "info,aether::prober=trace",
+			"AETHER_SOCKS":           "127.0.0.1:20810",
+			"AETHER_PROTOCOL":        "masque",
+			"AETHER_SCAN":            "turbo",
+			"AETHER_IP":              "v4",
 			"AETHER_QUICK_RECONNECT": "1",
-			"AETHER_CONFIG":       filepath.Join(dir, "aether.toml"),
-			"AETHER_NOIZE":        "firewall",
-			"AETHER_MASQUE_HTTP2": "0",
-			"HOME":                dir,
-			"TMPDIR":              dir,
+			"AETHER_CONFIG":          filepath.Join(dir, "aether.toml"),
+			"AETHER_NOIZE":           "firewall",
+			"AETHER_MASQUE_HTTP2":    "0",
+			"HOME":                   dir,
+			"TMPDIR":                 dir,
 		}
 		params := map[string]interface{}{"name": "aether", "exe": exe, "args": []string{}, "workDir": dir, "env": env}
 		if _, err := probeCall(c, "proc.start", params); err != nil {
@@ -1590,13 +1528,52 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 			return
 		}
 		marker := logMarker("openvpn")
+		// Self-diagnosing failure detail (BUILD 2048 CI fix
+		// round): the leg's first CI run failed with only
+		// "the state never left starting" — no daemon words
+		// quoted, no adapter state, no way to tell WHY. Every
+		// assertion failure from here on goes through diag(),
+		// which quotes the daemon's own tailed log lines (the
+		// last ~8 observed), the daemon's stated fatal reason
+		// verbatim when one appears in those lines, the
+		// ovpn.state sequence observed, and the final tapctl
+		// adapter list — the leg explains itself.
+		var daemonTail []string
+		daemonLineCount := 0
+		var stateSeq []string
+		var adapterNames []string // nil until the final tapctl list is read
+		fatalReason := ""
+		lastState, terminalState, terminalMsg := "", "", ""
+		diag := func(reason string) string {
+			tailText := "(no daemon lines tailed)"
+			if len(daemonTail) > 0 {
+				tailText = strings.Join(daemonTail, " ⏎ ")
+			}
+			seqText := "(no ovpn.state observed)"
+			if len(stateSeq) > 0 {
+				seqText = strings.Join(stateSeq, " -> ")
+			}
+			adText := "(tapctl list not read)"
+			if adapterNames != nil {
+				adText = "(tapctl lists no adapters)"
+				if len(adapterNames) > 0 {
+					adText = strings.Join(adapterNames, ", ")
+				}
+			}
+			fatalText := "(none in the tailed lines)"
+			if fatalReason != "" {
+				fatalText = fmt.Sprintf("%q", fatalReason)
+			}
+			return fmt.Sprintf("%s %s | daemon-log tail (last %d of %d tailed lines): %s | daemon-stated-reason: %s | ovpn.state sequence: %s | final tapctl adapters: %s | last-state=%q terminal=%q msg=%q",
+				versionNote, reason, len(daemonTail), daemonLineCount, tailText, fatalText, seqText, adText, lastState, terminalState, terminalMsg)
+		}
 		if _, err := probeCall(c, "ovpn.start", map[string]interface{}{
 			"name": "ciprobe", "exe": exe, "configPath": cfgPath, "workDir": cfgDir,
 		}); err != nil {
 			// A refusal here already names its stage —
 			// provisioning failures surface as "provision the
 			// OpenVPN adapter: …" before any spawn (ovpn.go).
-			row.Verdict, row.Detail = "FAIL", versionNote+" ovpn.start refused: "+err.Error()
+			row.Verdict, row.Detail = "FAIL", diag("ovpn.start refused: "+err.Error())
 			add(row)
 			return
 		}
@@ -1611,14 +1588,21 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 		// attach-failure message starts "the management
 		// channel").
 		sawPastAttach := false
-		lastState := ""
-		terminalState, terminalMsg := "", ""
-		stateDeadline := time.Now().Add(75 * time.Second)
+		// Poll across the service's NEW management attach
+		// budget (~30 s, raised from ~10 s in the 2048 CI fix
+		// round) plus propagation margin — ~45 s total —
+		// before assertion (ii) is judged; a terminal state
+		// still ends the poll early. Every distinct state is
+		// recorded in stateSeq for the failure detail.
+		stateDeadline := time.Now().Add(45 * time.Second)
 		for time.Now().Before(stateDeadline) {
 			raw, err := probeCall(c, "ovpn.state", map[string]interface{}{"name": "ciprobe"})
 			if err == nil {
 				var st ovpnState
 				if jerr := json.Unmarshal(raw, &st); jerr == nil {
+					if st.State != lastState {
+						stateSeq = append(stateSeq, st.State)
+					}
 					lastState = st.State
 					switch st.State {
 					case "connecting", "auth", "connected":
@@ -1641,33 +1625,66 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 		// the state window because the tailer's final drain
 		// lands on session end.
 		markerSeen := false
-		daemonLines := 0
-		daemonSample := ""
+		// collectDaemonLines rebuilds the leg's view of the
+		// daemon's words from the service.log window: total
+		// count, the last 8 lines verbatim (daemonTail, for
+		// the failure detail), and the daemon's stated fatal
+		// reason when a line carries one.
+		collectDaemonLines := func() {
+			chunk, found := logSince(marker)
+			if !found {
+				return
+			}
+			markerSeen = true
+			daemonLineCount = 0
+			daemonTail = nil
+			fatalReason = ""
+			for _, ln := range strings.Split(chunk, "\n") {
+				i := strings.Index(ln, "ovpn-ciprobe stdout: ")
+				if i < 0 {
+					continue
+				}
+				daemonLineCount++
+				text := strings.TrimSpace(ln[i+len("ovpn-ciprobe stdout: "):])
+				daemonTail = append(daemonTail, text)
+				if len(daemonTail) > 8 {
+					daemonTail = daemonTail[len(daemonTail)-8:]
+				}
+				if fatalReason == "" {
+					for _, frag := range []string{"Options error", "Exiting due to fatal error", "Cannot open TUN/TAP"} {
+						if strings.Contains(text, frag) {
+							fatalReason = text
+							break
+						}
+					}
+				}
+			}
+		}
 		logDeadline := time.Now().Add(20 * time.Second)
 		for {
-			if chunk, found := logSince(marker); found {
-				markerSeen = true
-				daemonLines = 0
-				daemonSample = ""
-				for _, ln := range strings.Split(chunk, "\n") {
-					i := strings.Index(ln, "ovpn-ciprobe stdout: ")
-					if i < 0 {
-						continue
-					}
-					daemonLines++
-					text := strings.TrimSpace(ln[i+len("ovpn-ciprobe stdout: "):])
-					if daemonSample == "" || strings.Contains(text, "OpenVPN") {
-						daemonSample = text
-					}
+			collectDaemonLines()
+			if daemonLineCount > 0 {
+				if terminalState != "" {
+					// The tailer's final drain lands on
+					// session end: one grace re-read so the
+					// tail (and any fatal line) is complete
+					// before the detail quotes it.
+					time.Sleep(1 * time.Second)
+					collectDaemonLines()
 				}
-				if daemonLines > 0 {
-					break
-				}
+				break
 			}
 			if time.Now().After(logDeadline) {
 				break
 			}
 			time.Sleep(500 * time.Millisecond)
+		}
+		daemonLines := daemonLineCount
+		daemonSample := ""
+		for _, text := range daemonTail {
+			if daemonSample == "" || strings.Contains(text, "OpenVPN") {
+				daemonSample = text
+			}
 		}
 		if len(daemonSample) > 180 {
 			daemonSample = daemonSample[:180]
@@ -1683,8 +1700,10 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 			adapterNote = fmt.Sprintf("tapctl list beside openvpn.exe failed: %v", terr)
 		} else {
 			var names []string
+			adapterNames = []string{}
 			for _, a := range parseTapctlList(out) {
 				names = append(names, a.Name+" ("+a.Driver+")")
+				adapterNames = append(adapterNames, a.Name)
 				if a.Name == ovpnAdapterName {
 					adapterOK = true
 				}
@@ -1702,16 +1721,16 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 		switch {
 		case !markerSeen:
 			row.Verdict = "BLOCKED"
-			row.Detail = versionNote + " the probe's service.log marker never became readable (rotation or logging failure) — the daemon-voice assertion cannot be made for this window"
+			row.Detail = diag("the probe's service.log marker never became readable (rotation or logging failure) — the daemon-voice assertion cannot be made for this window")
 		case daemonLines == 0:
 			row.Verdict = "FAIL"
-			row.Detail = fmt.Sprintf("%s ovpn.start ran (last state %q, terminal %q msg %q) but ZERO daemon log lines reached service.log — the silent-daemon signature of the owner's 2046 attempts; the 2048 --log-append voice is not in the running service", versionNote, lastState, terminalState, terminalMsg)
+			row.Detail = diag("ovpn.start ran but ZERO daemon log lines reached service.log — the silent-daemon signature of the owner's 2046 attempts; the 2048 --log-append voice is not in the running service")
 		case !attachOK:
 			row.Verdict = "FAIL"
-			row.Detail = fmt.Sprintf("%s the daemon spoke (%d log lines tailed, e.g. %q) but the management attach + hold release was never proven: last state %q, terminal %q msg %q — the state never left \"starting\" for the post-release states and no daemon error was reported", versionNote, daemonLines, daemonSample, lastState, terminalState, terminalMsg)
+			row.Detail = diag("the daemon spoke but the management attach + hold release was never proven within the ~45 s state poll (the service's ~30 s attach budget + propagation margin): the state never left \"starting\" for the post-release states and no daemon error was reported")
 		case !adapterOK:
 			row.Verdict = "FAIL"
-			row.Detail = fmt.Sprintf("%s daemon voice + attach proven (%d log lines, state %q) but adapter provisioning is not evidenced: %s", versionNote, daemonLines, lastState, adapterNote)
+			row.Detail = diag(fmt.Sprintf("daemon voice + attach proven but adapter provisioning is not evidenced: %s", adapterNote))
 		default:
 			row.Verdict = "PROVEN"
 			row.Detail = fmt.Sprintf("%s the daemon's own words reached service.log (%d tailed lines, e.g. %q); ovpn.state progressed past management attach + hold release (last state %q, terminal %q msg %q); %s — the deterministic loopback failure is fully visible, never a silent exit-1", versionNote, daemonLines, daemonSample, lastState, terminalState, terminalMsg, adapterNote)
@@ -1811,8 +1830,8 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 	// owned by S-1-5-21-…" before its pipe ever appeared.
 	// This leg pre-creates the same shipped data dir owned
 	// by a fabricated non-admin SID with a full-control DACL
-	// for that SID (poisonLanternDataDir — the renderer/user-
-	// created shape), then drives the SAME lantern.start +
+	// for that SID (fabricatePoisonedLanternDir — the
+	// renderer/user-created shape), then drives the SAME lantern.start +
 	// lantern.call GET /vpn/status poll as the fresh leg.
 	// PASS (PROVEN) requires BOTH the daemon API answering
 	// AND the service's repair line in service.log naming
@@ -1838,13 +1857,25 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 		// so this RemoveAll works; it is deferred first so it
 		// also runs when fabrication itself fails midway.
 		defer os.RemoveAll(dataDir)
-		if err := os.MkdirAll(dataDir, 0o755); err != nil {
-			row.Verdict, row.Detail = "FAIL", "pre-create the Lantern data dir: "+err.Error()
+		// The helper creates the dir itself and hands it the
+		// fabricated owner + DACL, returning the owner it read
+		// back. A fabrication failure names the probe token's
+		// privilege reality (held/enabled per privilege) so a
+		// repeat failure is self-diagnosing instead of a bare
+		// exception — the first CI run died exactly there
+		// (PrivilegeNotHeldException from the old PowerShell
+		// fabrication, with no way to tell a not-held privilege
+		// from a defective enable).
+		fabricatedOwner, ferr := fabricatePoisonedLanternDir(dataDir, poisonLanternSID)
+		if ferr != nil {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("the poison precondition could not be fabricated, so this leg asserts nothing about the service: %v | probe token privileges: %s", ferr, poisonTokenPrivilegeSummary())
 			add(row)
 			return
 		}
-		if err := poisonLanternDataDir(dataDir); err != nil {
-			row.Verdict, row.Detail = "FAIL", "the poison precondition could not be fabricated, so this leg asserts nothing about the service: "+err.Error()
+		if fabricatedOwner != poisonLanternSID {
+			row.Verdict = "FAIL"
+			row.Detail = fmt.Sprintf("fabrication read back owner %q, want the fabricated %q — the precondition is not the one this leg claims | probe token privileges: %s", fabricatedOwner, poisonLanternSID, poisonTokenPrivilegeSummary())
 			add(row)
 			return
 		}
