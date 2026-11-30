@@ -35,8 +35,14 @@ const cssSrc = fs.readFileSync(path.join(rendererDir, 'app.css'), 'utf8').replac
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
 const tpl = JSON.parse(fs.readFileSync(path.join(rendererDir, 'templates.json'), 'utf8').replace(/\r\n/g, '\n'));
-const samplePath = path.join(__dirname, '..', '..', '..', 'windows-parity', 'renders', 'win-cs-home-2026-11-28.html');
-const sampleSrc = fs.readFileSync(samplePath, 'utf8');
+/* The A-4 lock compares app.css against the APPROVED Center Stage home
+ * sample. The sample's home is windows-parity/renders/ — outside this
+ * repo — so a byte-identical copy is vendored beside this suite
+ * (fixtures/); CI run 46355099244 crashed ENOENT on the out-of-repo path.
+ * The sample is a frozen, owner-approved artifact; if it is ever
+ * re-approved, refresh the fixture in the same commit. */
+const samplePath = path.join(__dirname, 'fixtures', 'win-cs-home-2026-11-28.html');
+const sampleSrc = fs.readFileSync(samplePath, 'utf8').replace(/\r\n/g, '\n');
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
