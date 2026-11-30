@@ -1216,7 +1216,15 @@ greeting:
 		}
 	}
 	if err := s.send(s.mgmtPw); err != nil {
-		return false, "could not answer the management channel password prompt"
+		// SCAN 2048 F-4: EVERY mgmtHandshake failure string
+		// must carry the "the management channel" prefix —
+		// the CI openvpn leg treats a non-prefixed terminal
+		// message as a daemon-stated error (attach proven),
+		// and this path is a channel failure: the password
+		// was never delivered, so the hold was never
+		// released. Locked by
+		// TestScan2048OvpnHandshakeSendFailureCarriesChannelPrefix.
+		return false, "the management channel password prompt could not be answered"
 	}
 	// Verdict phase: read until the SUCCESS line,
 	// tolerating async notifications interleaved before

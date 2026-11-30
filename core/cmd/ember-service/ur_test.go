@@ -370,7 +370,24 @@ func TestURDispatchShapes(t *testing.T) {
 		t.Fatalf("ur.status result does not decode as urStatus: %v", err)
 	}
 	if st.Available {
-		t.Fatal("the default (no ur_sdk tag) build must report available=false")
+		// A ur_sdk build (the shipping flavour — the F-1 pipeline
+		// gate runs `go test -tags "ci ur_sdk"`): the SDK IS
+		// compiled in, so available=true is the only honest
+		// answer, the state word must still be present, and
+		// disconnect stays a clean no-op. ur.connect is NOT
+		// exercised in this flavour: with the SDK compiled in it
+		// would attempt a real key exchange, which no unit test
+		// may do. The no-SDK assertions below pin the DEFAULT
+		// build's shape and run in that flavour (host gates +
+		// the contract suite, which builds without tags).
+		if st.State != urStateIdle {
+			t.Fatalf("ur.status state = %q; want %q (the B1 state machine word is always present)", st.State, urStateIdle)
+		}
+		resp = s.dispatch(request{V: protocolVersion, ID: 9, Method: "ur.disconnect"})
+		if !resp.OK {
+			t.Fatalf("ur.disconnect with no session must be a clean no-op: %s", resp.Error)
+		}
+		return
 	}
 	if st.State != urStateIdle {
 		t.Fatalf("ur.status state = %q; want %q (the B1 state machine word is always present)", st.State, urStateIdle)
