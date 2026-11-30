@@ -42,8 +42,8 @@ defaults you already know from v2rayNG — including its DNS — stay verbatim u
 
 | Platform | Get it | Notes |
 |---|---|---|
-| **Android** | [**RalysndEmber2.apk**](https://github.com/Mojdee12/ralysnd-ember/releases/download/v2158/RalysndEmber2.apk) (build 2158) | Android 8.0+, arm64. The in-app updater follows the [latest release](https://github.com/Mojdee12/ralysnd-ember/releases/latest). |
-| **Windows** | [**Ralysnd-Ember-2.2.0-Windows-Setup-x64.exe**](https://github.com/Mojdee12/ralysnd-ember/releases/download/v2044-windows/Ralysnd-Ember-2.2.0-Windows-Setup-x64.exe) (build 2044) | Windows 10/11 x64 installer — no extraction needed, just run it. Installs the app plus the Ember engine service. |
+| **Android** | [**RalysndEmber2.apk**](https://github.com/Mojdee12/ralysnd-ember/releases/download/v2160/RalysndEmber2.apk) (build 2160) | Android 8.0+, arm64. The in-app updater follows the [latest release](https://github.com/Mojdee12/ralysnd-ember/releases/latest). |
+| **Windows** | [**Ralysnd-Ember-2.2.0-Windows-Setup-x64.exe**](https://github.com/Mojdee12/ralysnd-ember/releases/download/v2048-windows/Ralysnd-Ember-2.2.0-Windows-Setup-x64.exe) (build 2048) | Windows 10/11 x64 installer — no extraction needed, just run it. Installs the app plus the Ember engine service. |
 
 All releases: [github.com/Mojdee12/ralysnd-ember/releases](https://github.com/Mojdee12/ralysnd-ember/releases)
 

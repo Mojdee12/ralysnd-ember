@@ -42,8 +42,8 @@ v2rayNG می‌شناسی — از جمله DNS آن — دست‌نخورده �
 
 | پلتفرم | دریافت | توضیح |
 |---|---|---|
-| **اندروید** | [**RalysndEmber2.apk**](https://github.com/Mojdee12/ralysnd-ember/releases/download/v2158/RalysndEmber2.apk) (بیلد ۲۱۵۸) | اندروید ۸ به بالا، arm64. آپدیتر داخل اپ [آخرین ریلیز](https://github.com/Mojdee12/ralysnd-ember/releases/latest) را دنبال می‌کند. |
-| **ویندوز** | [**Ralysnd-Ember-2.2.0-Windows-Setup-x64.exe**](https://github.com/Mojdee12/ralysnd-ember/releases/download/v2044-windows/Ralysnd-Ember-2.2.0-Windows-Setup-x64.exe) (بیلد ۲۰۴۴) | اینستالر ویندوز ۱۰/۱۱ نسخهٔ ۶۴بیتی — بدون نیاز به اکسترکت، فقط اجراش کن. اپ به‌همراه سرویس موتور اِمبر نصب می‌شود. |
+| **اندروید** | [**RalysndEmber2.apk**](https://github.com/Mojdee12/ralysnd-ember/releases/download/v2160/RalysndEmber2.apk) (بیلد ۲۱۶۰) | اندروید ۸ به بالا، arm64. آپدیتر داخل اپ [آخرین ریلیز](https://github.com/Mojdee12/ralysnd-ember/releases/latest) را دنبال می‌کند. |
+| **ویندوز** | [**Ralysnd-Ember-2.2.0-Windows-Setup-x64.exe**](https://github.com/Mojdee12/ralysnd-ember/releases/download/v2048-windows/Ralysnd-Ember-2.2.0-Windows-Setup-x64.exe) (بیلد ۲۰۴۸) | اینستالر ویندوز ۱۰/۱۱ نسخهٔ ۶۴بیتی — بدون نیاز به اکسترکت، فقط اجراش کن. اپ به‌همراه سرویس موتور اِمبر نصب می‌شود. |
 
 همهٔ ریلیزها: [github.com/Mojdee12/ralysnd-ember/releases](https://github.com/Mojdee12/ralysnd-ember/releases)
 
