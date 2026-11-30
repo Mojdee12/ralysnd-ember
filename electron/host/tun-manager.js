@@ -1,0 +1,308 @@
+'use strict';
+/* BUILD 2050 (R-13/R-14) — tun-manager: the host successor of
+ * the Go service's TUN session manager (core/cmd/ember-service/
+ * tun.go). It owns the system's capture session for whichever
+ * engine is up. A session is the bundled ember-tun-bridge
+ * helper (UNCHANGED binary, R-14 — it holds a session with the
+ * FirefoxVPNTun service and forwards the system to the
+ * engine's SOCKS proxy; its own ensureService/hello-update
+ * duties stay inside it per R-14's named exception); the
+ * helper's stdout line protocol — "UP <adapter> index=<i> ...",
+ * "DOWN <reason>", "ERROR <code> <message>" — is the session's
+ * own confirmation, and this manager turns it into plain state
+ * plus the adapter's real byte counters.
+ *
+ * Carried verbatim from tun.go:
+ *   - spawn through proc-manager as proc `tun-<name>` with
+ *     `-proxy 127.0.0.1:<port>` + one `-skip <exe>` per skip,
+ *     stdin held (the bridge holds its session while stdin
+ *     stays open);
+ *   - the UP/DOWN/ERROR state machine; stderr lines are stage
+ *     chatter tracked SEPARATELY (lastStderrLine) and never
+ *     overwrite the recorded ERROR line (lastErrorLine) — the
+ *     L3 discipline;
+ *   - state reconciliation against the bridge's exit record
+ *     (a bridge that died on its own never leaves a stale "up");
+ *   - generation+PID-guarded stop (H-3 + re-review N-3): a stop
+ *     acts on the session it captured, never on a newer session
+ *     installed under the same proc name during the stop;
+ *   - byte counters as DELTAS from the UP baseline, read via
+ *     adapterBytes(ifIndex) — GetIfEntry2's successor (below);
+ *   - `tun.state` event payloads unchanged (R-33).
+ *
+ * adapterBytes seam: deps.adapterBytes(ifIndex) →
+ * {up, down, ok} | null. The shipped default on Windows reads
+ * the adapter's InOctets/OutOctets through GetIfEntry2
+ * (iphlpapi, via koffi — the stats_windows.go shape: up =
+ * OutOctets, down = InOctets). That live Windows read cannot
+ * execute in a Linux dev/test host; it is a §2.9 tier-(b)
+ * proof, named in the workstream record — the suite drives
+ * the seam with fixtures in the GetIfEntry2 result shape. */
+const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;   // manager.go nameRe (tun.go uses it too)
+
+function bridgeFailureMessage(ps, lastErrorLine) {
+  const detail = lastErrorLine || ps.lastErrorLine || ps.lastError || '';
+  if (detail) return 'the TUN bridge exited (code ' + ps.exitCode + '): ' + detail;
+  return 'the TUN bridge exited (code ' + ps.exitCode + ')';
+}
+
+/* The Windows adapter-counter read (stats_windows.go's
+ * successor). MIB_IF_ROW2: InterfaceIndex at offset 8 (after
+ * InterfaceLuid 8 bytes), InOctets at 56, OutOctets at 88 in
+ * the x64 layout. Fails soft ({ok:false}) whenever the FFI
+ * leg is unavailable — counters are additive evidence, never
+ * a state input. */
+function win32AdapterBytes(opts) {
+  opts = opts || {};
+  let lib = null, loadError = null;
+  function load() {
+    if (lib || loadError) return lib;
+    try {
+      const koffi = opts.koffi || require('koffi');
+      const iphlp = koffi.load('iphlpapi.dll');
+      lib = { koffi,
+        GetIfEntry2: iphlp.func('uint32 __stdcall GetIfEntry2(void *Row)'),
+      };
+    } catch (e) { loadError = e; }
+    return lib;
+  }
+  return function adapterBytes(ifIndex) {
+    if (!ifIndex) return { up: 0, down: 0, ok: false };
+    const L = load();
+    if (!L) return { up: 0, down: 0, ok: false };
+    try {
+      // MIB_IF_ROW2 is 1368 bytes on x64; zero-filled, index set.
+      const row = Buffer.alloc(1368);
+      row.writeUInt32LE(ifIndex >>> 0, 8);
+      const rc = L.GetIfEntry2(row);
+      if (rc !== 0) return { up: 0, down: 0, ok: false };
+      const inOctets = row.readBigUInt64LE(56);
+      const outOctets = row.readBigUInt64LE(88);
+      return { up: Number(outOctets), down: Number(inOctets), ok: true };
+    } catch { return { up: 0, down: 0, ok: false }; }
+  };
+}
+function defaultAdapterBytes() {
+  if (process.platform === 'win32') return win32AdapterBytes();
+  return () => ({ up: 0, down: 0, ok: false });
+}
+
+class TunManager {
+  /* deps: { proc, log, emit, adapterBytes, now } — proc is the
+   * host proc-manager (R-05); emit is the R-33 event sink with
+   * payloads {v:1, event, data}; now() → epoch ms. */
+  constructor(deps) {
+    deps = deps || {};
+    this.proc = deps.proc || null;
+    this.log = deps.log || { log: () => {} };
+    this.emit = deps.emit || (() => {});
+    this.adapterBytes = deps.adapterBytes || defaultAdapterBytes();
+    this.now = deps.now || Date.now;
+    this.cur = { name: '', state: 'idle', exitCode: -1, up: 0, down: 0, counters: false };
+    this.procName = '';
+    this.ifIndex = 0;
+    this.baseUp = 0; this.baseDown = 0; this.haveBase = false;
+    this.lastErrorLine = '';
+    this.lastStderrLine = '';
+    this.gen = 0;
+    if (this.proc && typeof this.proc.addLineHook === 'function') {
+      this.proc.addLineHook((name, stream, line) => this.onLine(name, stream, line));
+    }
+  }
+  _log(line) { try { this.log.log(line); } catch {} }
+  procLabel(session) { return 'tun-' + session; }
+
+  /* start(params{name, exe?, socksPort, skip?}) → tunState.
+   * The bridge exe resolves through core-paths: params.exe may
+   * carry the 2049 shape (the exact resolved path of the
+   * tunBridge entry, which proc-manager accepts at its edge)
+   * or be omitted, in which case the 'tunBridge' KEY is used. */
+  async start(params) {
+    const p = params || {};
+    const exe = p.exe || 'tunBridge';
+    const skip = Array.isArray(p.skip) ? p.skip : [];
+    this._log('ember-service: tun.start request name=' + p.name + ' socksPort=' + p.socksPort +
+      ' exe=' + exe + ' skip=' + JSON.stringify(skip));
+    if (!NAME_RE.test(String(p.name || ''))) {
+      this._log('ember-service: tun.start name=' + p.name + ' REFUSED: bad session name');
+      throw new Error('bad session name ' + JSON.stringify(String(p.name || '')));
+    }
+    if (!(p.socksPort > 0) || p.socksPort > 65535) {
+      this._log('ember-service: tun.start name=' + p.name + ' REFUSED: bad socks port ' + p.socksPort);
+      throw new Error('bad socks port ' + p.socksPort);
+    }
+    if (this.cur.state === 'starting' || this.cur.state === 'up') {
+      const owner = this.cur.name;
+      this._log('ember-service: tun.start name=' + p.name + ' REFUSED: TUN already held by ' + owner);
+      throw new Error('the TUN is already held by ' + owner);
+    }
+    const args = ['-proxy', '127.0.0.1:' + p.socksPort];
+    for (const s of skip) args.push('-skip', String(s));
+    const procName = this.procLabel(p.name);
+    try {
+      await this.proc.start({ name: procName, exe, args, stdin: true });
+    } catch (e) {
+      this._log('ember-service: tun.start name=' + p.name + ' FAILED at bridge spawn: ' +
+        String((e && e.message) || e));
+      throw e;
+    }
+    // tun.go installs the session state AFTER the spawn returns
+    // (its hook checks the proc name, so lines from a previous
+    // session's proc can never land in the new one).
+    this.cur = { name: String(p.name), state: 'starting', sinceMs: this.now(), exitCode: -1,
+      up: 0, down: 0, counters: false };
+    this.procName = procName;
+    this.gen++;
+    this.haveBase = false;
+    this.ifIndex = 0;
+    this.lastErrorLine = '';
+    this.lastStderrLine = '';
+    const st = Object.assign({}, this.cur);
+    this._log('ember-service: tun.state ' + p.name + ' -> starting (bridge proc ' + procName + ' spawned)');
+    this.publish();
+    return st;
+  }
+
+  /* stop() → tunState. Generation+PID-guarded (tun.go stop):
+   * acts on ANY recorded session (a bridge that reported DOWN
+   * or ERROR may still be alive holding its session on stdin —
+   * 2045 L-1); refuses to touch a session installed after the
+   * capture, at BOTH the pre-stop re-verify (N-3) and the
+   * post-stop reset. */
+  async stop() {
+    const procName = this.procName;
+    const active = procName !== '' && this.cur.state !== 'idle';
+    const name = this.cur.name;
+    const gen = this.gen;
+    this._log('ember-service: tun.stop request name=' + name + ' active=' + active);
+    if (!active || !procName) return this.state();
+    const pid = this.proc.state(procName).pid;
+    if (this.gen !== gen || this.procName !== procName) {
+      this._log('ember-service: tun.stop name=' + name +
+        ': session superseded before the stop — leaving the new session alone');
+      return this.state();
+    }
+    const res = await this.proc.stopPID(procName, pid);
+    if (!res.stopped) {
+      this._log('ember-service: tun.stop name=' + name +
+        ': session superseded (pid changed) — leaving the new session alone');
+      return this.state();
+    }
+    if (this.gen !== gen || this.procName !== procName) {
+      this._log('ember-service: tun.stop name=' + name +
+        ': a new session was installed during the stop — its state is left untouched');
+      return this.state();
+    }
+    this.cur = { name: '', state: 'idle', exitCode: -1, up: 0, down: 0, counters: false };
+    this.procName = '';
+    this._log('ember-service: tun.state ' + name + ' -> idle (stopped)');
+    this.publish();
+    return this.state();
+  }
+
+  /* state() → tunState, reconciled with the bridge's own exit
+   * record first (tun.go state()): a dead bridge never leaves
+   * a stale "up"; byte counters are deltas from the UP
+   * baseline, present only while up with a baseline. */
+  state() {
+    if (this.procName !== '' && this.cur.exitCode === -1 &&
+        (this.cur.state === 'starting' || this.cur.state === 'up' || this.cur.state === 'failed')) {
+      const ps = this.proc.state(this.procName);
+      if (!ps.running && ps.exited) {
+        const old = this.cur.state;
+        this.cur.exitCode = ps.exitCode;
+        if (this.lastErrorLine) this.cur.lastError = this.lastErrorLine;
+        else if (this.lastStderrLine) this.cur.lastError = this.lastStderrLine;
+        else if (ps.lastErrorLine) this.cur.lastError = ps.lastErrorLine;
+        else if (ps.lastError) this.cur.lastError = ps.lastError;
+        if (old === 'failed') {
+          const detail = this.cur.message || this.lastErrorLine || this.lastStderrLine || '';
+          this.cur.message = bridgeFailureMessage(ps, detail);
+          this._log('ember-service: tun.state ' + this.cur.name +
+            ' failed (bridge exit recorded): ' + this.cur.message);
+        } else {
+          this.cur.state = 'down';
+          const prefer = this.lastErrorLine || this.lastStderrLine;
+          this.cur.message = bridgeFailureMessage(ps, prefer);
+          this._log('ember-service: tun.state ' + this.cur.name + ' ' + old +
+            ' -> down: ' + this.cur.message);
+        }
+      }
+    }
+    const st = Object.assign({}, this.cur);
+    if (st.state === 'up' && this.haveBase) {
+      const r = this._readCounters(this.ifIndex);
+      if (r && r.ok) {
+        st.up = r.up - this.baseUp;
+        st.down = r.down - this.baseDown;
+        st.counters = true;
+      }
+    }
+    return st;
+  }
+  _readCounters(idx) {
+    try { return this.adapterBytes(idx); } catch { return null; }
+  }
+
+  /* onLine — the bridge's line protocol (tun.go onLine).
+   * Stderr carries no state: the last stderr line is kept as a
+   * fallback for the failure message and must NOT overwrite
+   * the recorded ERROR line (L3). */
+  onLine(name, stream, line) {
+    if (name !== this.procName) return;
+    if (stream === 'stderr') { this.lastStderrLine = line; return; }
+    if (stream !== 'stdout') return;
+    const oldState = this.cur.state;
+    let changed = false;
+    if (line.startsWith('UP ')) {
+      const fields = line.split(/\s+/).filter(Boolean);
+      if (fields.length >= 2) this.cur.adapter = fields[1];
+      for (const f of fields.slice(2)) {
+        if (f.startsWith('index=')) {
+          const n = Number.parseInt(f.slice('index='.length), 10);
+          if (Number.isFinite(n) && n >= 0) this.ifIndex = n;
+        }
+      }
+      this.cur.state = 'up';
+      this.cur.message = '';
+      this.cur.sinceMs = this.now();
+      const r = this._readCounters(this.ifIndex);
+      if (r && r.ok) { this.baseUp = r.up; this.baseDown = r.down; this.haveBase = true; }
+      changed = true;
+    } else if (line.startsWith('DOWN')) {
+      this.cur.state = 'down';
+      this.cur.message = line.slice('DOWN'.length).trim();
+      if (this.cur.message) {
+        this.lastErrorLine = line;
+        this.cur.lastError = this.cur.message;
+      }
+      changed = true;
+    } else if (line.startsWith('ERROR')) {
+      this.cur.state = 'failed';
+      this.cur.message = line.slice('ERROR'.length).trim();
+      this.lastErrorLine = line;
+      this.cur.lastError = this.cur.message;
+      changed = true;
+    }
+    if (changed) {
+      this._log('ember-service: tun.state ' + this.cur.name + ' ' + oldState + ' -> ' +
+        this.cur.state + ' adapter=' + JSON.stringify(this.cur.adapter || '') +
+        ' message=' + JSON.stringify(this.cur.message || ''));
+      this.publish();
+    }
+  }
+
+  publish() {
+    const st = this.state();
+    try {
+      this.emit({ v: 1, event: 'tun.state', data: {
+        name: st.name || '', state: st.state, adapter: st.adapter || '',
+        message: st.message || '', sinceMs: st.sinceMs || 0,
+        up: st.up || 0, down: st.down || 0, counters: !!st.counters,
+        exitCode: st.exitCode, lastError: st.lastError || '',
+      } });
+    } catch {}
+  }
+}
+
+module.exports = { TunManager, bridgeFailureMessage, win32AdapterBytes, NAME_RE };
