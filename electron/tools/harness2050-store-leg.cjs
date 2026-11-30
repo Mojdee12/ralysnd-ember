@@ -79,4 +79,39 @@ async function main() {
     } catch {}
   }
 }
-main().catch((e) => { console.error('store leg: FAIL — ' + String((e && e.message) || e)); process.exit(1); });
+/* FIX ROUND 1 (B-6) — leg (v-host): the PACKAGED-HOST half.
+ * Launches the shipped host with EMBER2050_TEST_FIXTURE_DIR
+ * pointed at a seeded fixture store (the sanctioned test seam)
+ * and drives warp.profile + wg.state through the test-control
+ * surface: the packaged host must READ the seeded 2047 store
+ * through its own wiring. The module-level leg above stays for
+ * the real-ProgramData-path DACL + fake-Cloudflare PATCH heal,
+ * whose apiBase network seam exists only at module level —
+ * reason recorded in harness2050-tierb.ps1 + the fix record. */
+async function hostMain(installRoot) {
+  const os = require('os');
+  const { launchPackagedHost } = require('./harness2050-host-leg.cjs');
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2050-store-host-'));
+  fs.writeFileSync(path.join(fixture, 'warp.json'), JSON.stringify({
+    privateKey: 'seedPriv', peerPublicKey: 'peerPK', endpoint: '162.159.192.1:2408',
+    addressV4: '172.16.0.2', deviceId: 'seed-device', token: 'seed-token', warpEnabled: true }));
+  const host = await launchPackagedHost(installRoot, { EMBER2050_TEST_FIXTURE_DIR: fixture });
+  try {
+    const profile = await host.client.callOk('warp.profile', {});
+    const text = JSON.stringify(profile || {});
+    if (!text.includes('seed-device') && !text.includes('172.16.0.2')) {
+      throw new Error('the packaged host did not read the seeded store via warp.profile: ' + text.slice(0, 200));
+    }
+    const wgState = await host.client.callOk('wg.state', { name: 'harness2050-nonexistent' });
+    console.log('store leg(v-host): wg.state through the packaged host answered ' + JSON.stringify(wgState).slice(0, 120));
+    console.log('store leg(v-host): PASS — the packaged host reads its (fixture) stores through the test-control surface');
+  } finally {
+    await host.kill();
+    try { fs.rmSync(fixture, { recursive: true, force: true }); } catch {}
+  }
+}
+if (process.argv[2] === 'host') {
+  hostMain(process.argv[3]).catch((e) => { console.error('store leg(v-host): FAIL — ' + String((e && e.message) || e)); process.exit(1); });
+} else {
+  main().catch((e) => { console.error('store leg: FAIL — ' + String((e && e.message) || e)); process.exit(1); });
+}

@@ -99,6 +99,8 @@ $stubSuites = @(
     # The repair2050 successor suite (WS-F): harness2050,
     # enumerated directly below — the R-36 gate's tier (a).
     'harness2050-stub-test.cjs',
+    # FIX ROUND 1: the adversarial-blocker behavioural locks.
+    'fix2050-stub-test.cjs',
     'rowclick-stub-test.cjs',
     'singbox-stub-test.cjs',
     'updater-stub-test.cjs',
@@ -438,12 +440,77 @@ if (-not $elevated2050) {
         if (Test-Path "$smokeNew\core\ember-service.exe") { throw 'SMOKE: ember-service.exe shipped in the 2050 tree' }
         if (-not (Get-Service FirefoxVPNTun -ErrorAction SilentlyContinue)) { throw 'SMOKE: FirefoxVPNTun is not registered after the install (S2.8 step 7)' }
         Write-Host 'SMOKE: install-over-2049 OK (S2.8: discovery, service stop-proved + registration deleted, user-data migrated + verified, old tree + HKCU entry gone, one HKLM registration, TUN registered)'
+        # FIX ROUND 1 (B-6d): first-launch-reads-migrated-data —
+        # launch the packaged host from the NEW tree over the
+        # migrated store and prove it reads it (leg ownership:
+        # the fix round, closing the WS-D/WS-F gap). BLOCKING.
+        & node "$root\electron\tools\harness2050-firstlaunch-leg.cjs" $smokeNew
+        if ($LASTEXITCODE -ne 0) { throw 'SMOKE: first-launch leg FAILED — the first 2050 launch did not read the migrated store' }
+        Write-Host 'SMOKE: first-launch leg OK (packaged host read the migrated store)'
         # Silent uninstall, keep semantics (R-42 exit-code gate).
         $smokeUnins = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
         if ($smokeUnins.ExitCode -ne 0) { throw "SMOKE: silent uninstall FAILED (exit $($smokeUnins.ExitCode)) — the --uninstall-cleanup gate or the TUN removal refused" }
         if (Test-Path "$smokeNew\Ralysnd Ember.exe") { throw 'SMOKE: the app exe survived the uninstall' }
         if (-not (Test-Path "$smokeNew\user-data\ember-state.json")) { throw 'SMOKE: a keep uninstall removed user-data (L-6 keep semantics)' }
         Write-Host 'SMOKE: silent uninstall OK (cleanup gate passed; keep semantics held)'
+        # FIX ROUND 1 (B-6c): RUNNING-service variant (F-2's
+        # premise). Phase 1 seeded the service STOPPED; this
+        # phase seeds it RUNNING and holding a LIVE engine
+        # child: a tiny framework-csc-compiled service whose
+        # OnStart spawns a sleeper child (pid written to a
+        # file) and whose OnStop kills it. The upgrade's step-3
+        # stop-prove must trigger that stop path — after the
+        # upgrade the registration is gone AND the child is
+        # dead. BLOCKING, like every smoke assertion.
+        $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+        if (-not (Test-Path $csc)) { throw 'SMOKE: framework csc.exe not found — cannot seed the RUNNING-service variant' }
+        $svcDir = Join-Path $env:TEMP 'ember2050-smoke-svc'
+        Remove-Item -Recurse -Force $svcDir -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force $svcDir | Out-Null
+        $svcPidFile = Join-Path $svcDir 'child.pid'
+        $svcSrc = @"
+using System; using System.Diagnostics; using System.IO; using System.ServiceProcess;
+public class SeedSvc : ServiceBase {
+  private Process child;
+  protected override void OnStart(string[] args) {
+    child = Process.Start(new ProcessStartInfo("ping.exe", "-t 127.0.0.1") { WindowStyle = ProcessWindowStyle.Hidden });
+    File.WriteAllText(@"$svcPidFile", child.Id.ToString());
+  }
+  protected override void OnStop() { try { if (child != null && !child.HasExited) child.Kill(); } catch {} }
+  public static void Main() { Run(new SeedSvc()); }
+}
+"@
+        $svcSrcPath = Join-Path $svcDir 'SeedSvc.cs'
+        Set-Content $svcSrcPath $svcSrc -Encoding utf8
+        $svcExe = Join-Path $svcDir 'SeedSvc.exe'
+        & $csc /nologo /target:exe /out:$svcExe /reference:System.ServiceProcess.dll $svcSrcPath | Out-Null
+        if (-not (Test-Path $svcExe)) { throw 'SMOKE: the seed service did not compile' }
+        Remove-Item -Recurse -Force $smokeOld -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force "$smokeOld\user-data" | Out-Null
+        '{"seed":"ember-state-2050-smoke"}' | Set-Content "$smokeOld\user-data\ember-state.json" -Encoding utf8
+        New-Item -Path $smokeHkcu -Force | Out-Null
+        Set-ItemProperty -Path $smokeHkcu -Name InstallLocation -Value "$smokeOld\"
+        Set-ItemProperty -Path $smokeHkcu -Name DisplayName -Value 'Ralysnd Ember'
+        & sc.exe create RalysndEmberService "binPath= `"$svcExe`"" start= demand | Out-Null
+        & sc.exe start RalysndEmberService | Out-Null
+        $seedChildPid = 0
+        for ($i = 0; $i -lt 40 -and $seedChildPid -eq 0; $i++) {
+            Start-Sleep -Milliseconds 500
+            if (Test-Path $svcPidFile) { $seedChildPid = [int](Get-Content $svcPidFile -Raw) }
+        }
+        if ($seedChildPid -eq 0) { throw 'SMOKE: the seeded RUNNING service never spawned its live child — variant premise broken' }
+        if (-not (Get-Process -Id $seedChildPid -ErrorAction SilentlyContinue)) { throw 'SMOKE: the seeded live child is not alive before the upgrade' }
+        Write-Host "SMOKE: seeded RUNNING RalysndEmberService holding live child pid $seedChildPid"
+        $smokeSetup2 = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
+        if ($smokeSetup2.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the RUNNING-service install FAILED (exit $($smokeSetup2.ExitCode))" }
+        & sc.exe query RalysndEmberService 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 1060) { throw 'SMOKE: RalysndEmberService is still registered after the RUNNING-service upgrade (S2.8 step 4)' }
+        Start-Sleep -Seconds 2
+        if (Get-Process -Id $seedChildPid -ErrorAction SilentlyContinue) { throw 'SMOKE: the live engine child of the old service SURVIVED the upgrade — step 3 stop-prove did not run the service stop path (F-2 premise)' }
+        Write-Host 'SMOKE: RUNNING-service variant OK (service stop-proved with its live child killed by its own stop path, registration deleted)'
+        $smokeUnins2 = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
+        if ($smokeUnins2.ExitCode -ne 0) { throw "SMOKE: silent uninstall after the RUNNING-service variant FAILED (exit $($smokeUnins2.ExitCode))" }
+        Remove-Item -Recurse -Force $svcDir -ErrorAction SilentlyContinue
     } finally {
         # Leave the runner clean, best-effort.
         if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {

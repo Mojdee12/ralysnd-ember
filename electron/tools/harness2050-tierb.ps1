@@ -21,6 +21,11 @@ function Invoke-LegNode([string]$Script, [string[]]$LegArgs) {
 # (i) Job Object proof against the real kernel32 path: a host
 # spawns a sleeper child through proc-manager + the real job
 # backend; the host is killed; the child must die.
+# FIX ROUND 1 (B-6): this leg STAYS module-level, by reason:
+# its subject is the kernel32 Job Object primitive itself
+# (foundation §D's shape), and the packaged-host version of
+# the same claim is leg (viii)'s parent-death proof plus the
+# startup probe (W-1). Recorded in 2050-fix-round-1.md.
 function Leg-JobObject {
     Write-Host 'tier-(b) leg (i): Job Object (real kernel32)'
     Invoke-LegNode 'harness2050-jobobject-leg.cjs' @()
@@ -79,7 +84,15 @@ function Leg-TunSession {
 # re-pointed at warp-manager: a seeded 2047 store heals by
 # one PATCH probe and the healed identity is reused.
 function Leg-WgWarpStores {
-    Write-Host 'tier-(b) leg (v): wg/warp stores + 2047 migration (warp-manager)'
+    Write-Host 'tier-(b) leg (v): wg/warp stores + 2047 migration'
+    # FIX ROUND 1 (B-6): the packaged-host half FIRST — the
+    # shipped host reads its stores through the test-control
+    # surface (fixture store via the sanctioned seam).
+    Invoke-LegNode 'harness2050-store-leg.cjs' @('host', $InstallRoot)
+    # The module-level half stays, by reason: the real-
+    # ProgramData-path DACL proof and the fake-Cloudflare PATCH
+    # heal need warp-manager's apiBase seam, which exists only
+    # at module level. Recorded in 2050-fix-round-1.md.
     Invoke-LegNode 'harness2050-store-leg.cjs' @()
 }
 
@@ -99,10 +112,36 @@ function Leg-GetIfEntry2 {
     Write-Host 'tier-(b) leg (vi): carried by the TUN session leg (single capture slot — one session, both proofs)'
 }
 
+# (vii) OpenVPN REAL-daemon management attach (S2.5 item 11),
+# driven through the packaged host (fix round 1, B-6).
+function Leg-OpenVpnDaemon {
+    Write-Host 'tier-(b) leg (vii): OpenVPN real-daemon mgmt attach (packaged host)'
+    Invoke-LegNode 'harness2050-openvpn-leg.cjs' @($InstallRoot)
+}
+
+# (viii) Mozilla parent-death on the packaged build (S2.2
+# checklist item 2): kill the host, the core exits via its
+# parent-death watch (fix round 1, B-6).
+function Leg-MozillaParentDeath {
+    Write-Host 'tier-(b) leg (viii): Mozilla parent-death (packaged host)'
+    Invoke-LegNode 'harness2050-mozilla-leg.cjs' @($InstallRoot)
+}
+
+# (ix) R-35 successor: a >=6 s deliberate main-thread block on
+# the packaged host; manager calls issued during it resolve
+# only after it clears (fix round 1, B-4).
+function Leg-R35BlockedMain {
+    Write-Host 'tier-(b) leg (ix): R-35 blocked-main-thread proof (packaged host)'
+    Invoke-LegNode 'harness2050-r35-leg.cjs' @($InstallRoot)
+}
+
 Leg-JobObject
 Leg-LanternRepair
 Leg-LanternH2C
 Leg-TunSession
 Leg-WgWarpStores
 Leg-GetIfEntry2
+Leg-OpenVpnDaemon
+Leg-MozillaParentDeath
+Leg-R35BlockedMain
 Write-Host 'tier-(b): all real-machine legs PASS'
