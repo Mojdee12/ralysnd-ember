@@ -17,6 +17,9 @@
  *      + scan-2050 F-02: key-required refusal, NO_SYSTEM /
  *      FIXTURE_DIR host-log announcement pins
  *   I. scan-2050 F-09: §2.5 sync-IO caches (Mozilla token, vault)
+ *      + the audit's substance pin (CI fix 4): every sync-IO call
+ *      site in main + host must be in the dispositioned set
+ *      embedded below — layout-independent, runs everywhere
  * Exit code is the gate. */
 const fs = require('fs');
 const os = require('os');
@@ -399,6 +402,107 @@ async function sectionStateValue(tmp) {
 }
 
 /* ---------- I. §2.5 sync-IO hot-path caches (scan F-09) ---------- */
+/* CI FIX 4 — the dispositioned sync-IO set.
+ * Source: windows-parity/2050-sync-io-audit.md (coordinator record,
+ * 2026-11-30), which dispositioned 18 sync-IO sites over
+ * electron/main.js + electron/host/*.js. That artefact is NOT in
+ * this repo (it lives in the coordinator's records tree, which is
+ * a sibling of the checkout only on the coordinator's machine),
+ * so its existence can only be asserted where that layout exists.
+ * Its SUBSTANCE is pinned here, in every layout: the audit's
+ * enforceable residue (DEV-11's invariant) is that no
+ * UNDISPOSITIONED synchronous spawn / fs call survives in the
+ * shipped host/main code. Each entry below is
+ * [file (relative to electron/), call, audit site, reason]:
+ * a found site not in this set FAILS, and a set entry no longer
+ * found in the code also FAILS (stale disposition — update the
+ * audit and this set together, per the audit's rule going
+ * forward). Entries marked "scope" are sites the audit's own
+ * scope (connect-adjacent paths) places outside its 18, with the
+ * analogous audit site named; they are dispositioned here so the
+ * enumeration is complete, not sampled. Sync SPAWNS have no
+ * entries at all: the audit's verdict is zero, so any
+ * spawnSync/execSync/execFileSync found anywhere fails. The scan
+ * anchors on the fs/fsx/fsImpl receiver, so non-IO namesakes
+ * (crypto.generateKeyPairSync, proc.killAllSync) are not IO. */
+const SYNC_IO_DISPOSITIONS = [
+  /* main.js — audit sites #1/#2 (cached reads), #3, #4, #5, #8, #9, #10, #17 */
+  ['main.js', 'readFileSync', '#1/#2/#3/#8/#9/#10/#17', 'cached token+vault reads (mtime+size key), cached loadState fill, per-prepare Mozilla config, per-connect Psiphon staging, Aether identity contents, user-invoked backup import / defaults read'],
+  ['main.js', 'statSync', '#1/#2', 'the mtime+size cache key for the token and vault caches — one stat per call, the read only on change'],
+  ['main.js', 'writeFileSync', '#4/#5/#8/#9/#17', 'saveState + secret writes (tmp+rename, user-action, durability-before-reply), Mozilla config + Psiphon + engine-config staging writes, user-invoked save-text/problem-report/backup export'],
+  ['main.js', 'renameSync', '#4/#5/#8/#9', 'the tmp+rename half of the store/vault/config/staging writes above'],
+  ['main.js', 'mkdirSync', '#4/#8/#9/#17', 'directory creation paired with the dispositioned writes above (store, Mozilla data dir, Psiphon OSL, reports, engine-configs)'],
+  ['main.js', 'copyFileSync', '#8', 'Mozilla prepare: backup of an unparseable config.json before refusing — once per prepare'],
+  ['main.js', 'existsSync', '#10 + scope', 'Aether identity existence bridge (once per connect sequence); tray-icon candidate probe at launch — neither is a per-call leg'],
+  /* host/converge.js — audit site #12 */
+  ['host/converge.js', 'readFileSync', '#12', 'converge journal load — startup-only pass, never a connect path'],
+  ['host/converge.js', 'writeFileSync', '#12', 'converge journal save — the pre-change entry must be on disk before the change'],
+  ['host/converge.js', 'renameSync', '#12', 'journal tmp+rename half'],
+  ['host/converge.js', 'mkdirSync', '#12', 'journal directory creation, startup pass only'],
+  /* host/host-log.js — audit site #13 */
+  ['host/host-log.js', 'openSync', '#13', 'HostLog writer/roll — sync by design: a log line must land before the action it announces'],
+  ['host/host-log.js', 'writeSync', '#13', 'HostLog per-line append (Go-parity tee discipline, R-31/R-32)'],
+  ['host/host-log.js', 'fstatSync', '#13', 'HostLog size tracking on its own open fd'],
+  ['host/host-log.js', 'closeSync', '#13', 'HostLog fd close on roll/shutdown'],
+  ['host/host-log.js', 'unlinkSync', '#13', 'HostLog roll: removing the replaced log file (Windows rename cannot replace)'],
+  ['host/host-log.js', 'renameSync', '#13', 'HostLog roll + startup roll of the previous log'],
+  ['host/host-log.js', 'mkdirSync', '#13', 'startup log directory creation'],
+  ['host/host-log.js', 'statSync', '#13', 'startup roll size check, once at surface start'],
+  /* host/integration.js — converge wiring, audit site #12 scope */
+  ['host/integration.js', 'existsSync', '#12 scope', 'wgStoreState during the startup converge pass — the store-existence half of the DACL check, not a connect leg'],
+  /* host/job-object.js — scope exclusion */
+  ['host/job-object.js', 'existsSync', 'scope', 'one-time Linux setpriv probe at backend selection (dev/test analogue); win32 path uses koffi, not fs'],
+  /* host/lantern-manager.js — audit site #15 */
+  ['host/lantern-manager.js', 'lstatSync', '#15', 'Lantern prepare directory inspection — the inspection/repair IS R-24\'s duty, per connect'],
+  ['host/lantern-manager.js', 'mkdirSync', '#15', 'Lantern prepare directory creation/repair, per connect'],
+  /* host/mozilla-tailer.js — audit site #14 */
+  ['host/mozilla-tailer.js', 'statSync', '#14', 'Mozilla log tailer — timer-driven, ranged reads on already-open fds, off the connect decision path'],
+  ['host/mozilla-tailer.js', 'openSync', '#14', 'Mozilla log tailer fd open'],
+  ['host/mozilla-tailer.js', 'fstatSync', '#14', 'Mozilla log tailer size tracking on its open fd'],
+  ['host/mozilla-tailer.js', 'closeSync', '#14', 'Mozilla log tailer fd close'],
+  ['host/mozilla-tailer.js', 'readSync', '#14', 'Mozilla log tailer ranged read on its open fd'],
+  /* host/openvpn-manager.js — audit sites #11 (staging) + #14 (log tailer) */
+  ['host/openvpn-manager.js', 'readFileSync', '#11', 'per-start config scan (blocked-directive / verb checks) — reading the config the session will consume is part of staging'],
+  ['host/openvpn-manager.js', 'writeFileSync', '#11', 'stage write — writing the staged config is the duty itself, per session start'],
+  ['host/openvpn-manager.js', 'renameSync', '#11', 'staged config rename into place, per session start'],
+  ['host/openvpn-manager.js', 'unlinkSync', '#11', 'stage / mgmt pw / log sweeps on start and stop — the sweep is the duty'],
+  ['host/openvpn-manager.js', 'existsSync', '#11', 'tapctl existence check per session start on win32'],
+  ['host/openvpn-manager.js', 'readdirSync', '#11', 'staging-directory sweep listing on stop'],
+  ['host/openvpn-manager.js', 'openSync', '#14', 'OpenVPN log tailer fd open — timer-driven tail machinery'],
+  ['host/openvpn-manager.js', 'fstatSync', '#14', 'OpenVPN log tailer size tracking on its open fd'],
+  ['host/openvpn-manager.js', 'readSync', '#14', 'OpenVPN log tailer ranged read on its open fd'],
+  ['host/openvpn-manager.js', 'closeSync', '#14', 'OpenVPN log tailer fd close'],
+  /* host/proc-manager.js — staging analogue of audit site #11 */
+  ['host/proc-manager.js', 'mkdirSync', '#11 analogue', 'ensureSpawnDirs: creating an engine\'s data/log dirs is part of spawning it — per start, the staging is the operation'],
+  /* host/protected-store.js — audit site #16 */
+  ['host/protected-store.js', 'statSync', '#16', 'DACL/mode verification per store operation — the check is the point, per-operation not per-poll'],
+  ['host/protected-store.js', 'chmodSync', '#16', 'the POSIX half of the same secure/verify discipline (0600 file / 0700 dir)'],
+  /* host/reap.js — scope exclusion, #12 analogue */
+  ['host/reap.js', 'readdirSync', 'scope (#12 analogue)', 'orphan-reap /proc scan — startup/reap pass, never a connect decision'],
+  ['host/reap.js', 'readlinkSync', 'scope (#12 analogue)', 'orphan-reap /proc/<pid>/exe resolution during the same scan'],
+  /* host/test-control.js — audit site #18 */
+  ['host/test-control.js', 'writeFileSync', '#18', 'test-control token file write — test mode only (EMBER2050_TEST=1), once at surface start'],
+  ['host/test-control.js', 'mkdirSync', '#18', 'token file directory creation, test mode only'],
+  ['host/test-control.js', 'unlinkSync', '#18', 'token file removal at surface stop, test mode only'],
+  /* host/uninstall-cleanup.js — scope exclusion, #17/#18 analogue */
+  ['host/uninstall-cleanup.js', 'statSync', 'scope (#17 analogue)', 'uninstall cleanup only: tapctl existence probe on the explicit uninstall path, never a connect path'],
+  ['host/uninstall-cleanup.js', 'rmSync', 'scope (#17 analogue)', 'uninstall cleanup only: data-folder deletion when --delete-data was explicitly requested'],
+  /* host/warp-manager.js — audit sites #6 (read) + #4/#5 analogue (persist) */
+  ['host/warp-manager.js', 'readFileSync', '#6', 'WarpManager.stored() — one small read per warp.profile/warp.register decision; the 2049 heal contract requires the CURRENT on-disk store'],
+  ['host/warp-manager.js', 'writeFileSync', '#4/#5 analogue', 'WARP persist: staged tmp write (0600) in the one write path, per register/heal — user-action frequency, tmp+rename discipline'],
+  ['host/warp-manager.js', 'renameSync', '#4/#5 analogue', 'WARP persist tmp+rename half'],
+  ['host/warp-manager.js', 'mkdirSync', '#4/#5 analogue', 'WARP persist store directory creation'],
+  ['host/warp-manager.js', 'unlinkSync', '#4/#5 analogue', 'WARP persist/converge: staged-tmp cleanup on failure + warp.json.tmp* residue sweep'],
+  ['host/warp-manager.js', 'readdirSync', '#4/#5 analogue', 'WARP converge sweep listing for warp.json.tmp* residue — startup converge pass'],
+  ['host/warp-manager.js', 'existsSync', '#6', 'WARP converge: store existence before re-applying its DACL — startup pass'],
+  /* host/wg-manager.js — audit sites #7 (read) + #11 analogue (conf staging) */
+  ['host/wg-manager.js', 'readFileSync', '#7', 'WG stored-conf read — once per wg.start, only on the already-running branch'],
+  ['host/wg-manager.js', 'writeFileSync', '#11 analogue', 'writeConf staged tmp write (0600) into the protected store, per start — staging is the operation'],
+  ['host/wg-manager.js', 'renameSync', '#11 analogue', 'writeConf tmp+rename half'],
+  ['host/wg-manager.js', 'mkdirSync', '#11 analogue', 'writeConf protected store directory creation, per start'],
+  ['host/wg-manager.js', 'unlinkSync', '#11 analogue', 'conf removal on stop/delete — the removal is the duty'],
+  ['host/wg-manager.js', 'existsSync', '#11 analogue', 'amneziawg sidecar resolution (findExe) per start/stop'],
+];
 function sectionSyncIo() {
   console.log('I. sync-IO caches on the Mozilla-token + vault paths (scan F-09)');
   const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
@@ -408,8 +512,53 @@ function sectionSyncIo() {
     'I: the old read-fresh-per-call token body is gone');
   ok(main.includes('secretsCache') && main.includes('secretsCache.mtimeMs === st.mtimeMs'),
     'I: readSecrets is cached on the vault file\'s mtime+size — secret:get/has no longer re-parse the vault per call');
-  ok(fs.existsSync(path.join(electronDir, '..', '..', 'windows-parity', '2050-sync-io-audit.md')),
-    'I: the §2.5 sync-IO audit artefact exists (windows-parity/2050-sync-io-audit.md)');
+  /* CI FIX 4: the audit artefact is a coordinator record, not a
+   * repo file — assert its existence ONLY where the coordinator
+   * layout (windows-parity as a sibling of the checkout's parent)
+   * actually exists. On a clean checkout the directory is absent
+   * and the layout itself must not fail the suite; the substance
+   * pin below runs in EVERY layout and carries the gate there. */
+  const artefact = path.join(electronDir, '..', '..', 'windows-parity', '2050-sync-io-audit.md');
+  if (fs.existsSync(path.dirname(artefact))) {
+    ok(fs.existsSync(artefact),
+      'I: the §2.5 sync-IO audit artefact exists (windows-parity/2050-sync-io-audit.md)');
+  } else {
+    ok(SYNC_IO_DISPOSITIONS.length > 0,
+      'I: coordinator layout absent (no windows-parity sibling) — artefact existence not asserted; the substance pin below carries §I here');
+  }
+  /* Substance pin: enumerate EVERY sync-IO call in the shipped
+   * host/main code and require each to be dispositioned above. */
+  const scanFiles = [path.join(electronDir, 'main.js')];
+  for (const e of fs.readdirSync(hostDir).sort()) {
+    if (e.endsWith('.js')) scanFiles.push(path.join(hostDir, e));
+  }
+  const dispositioned = new Map(SYNC_IO_DISPOSITIONS.map(([f, c, site, why]) => [f + ':' + c, { site, why }]));
+  const found = new Map(); /* pair -> first file:line, for failure messages */
+  const spawnOffenders = [];
+  for (const file of scanFiles) {
+    const rel = path.relative(electronDir, file).split(path.sep).join('/');
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      for (const m of line.matchAll(/\b(?:fs|fsx|fsImpl)\.([A-Za-z]+Sync)\s*\(/g)) {
+        const pair = rel + ':' + m[1];
+        if (!found.has(pair)) found.set(pair, rel + ':' + (i + 1));
+      }
+      for (const m of line.matchAll(/\b(spawnSync|execSync|execFileSync)\s*\(/g)) {
+        spawnOffenders.push(rel + ':' + (i + 1) + ' ' + m[1]);
+      }
+    });
+  }
+  ok(spawnOffenders.length === 0,
+    'I: sync spawns are ZERO in main + host (audit verdict — no disposition exists for any of them)', spawnOffenders.join(', '));
+  for (const [pair, where] of [...found.entries()].sort()) {
+    const d = dispositioned.get(pair);
+    ok(!!d, 'I: sync-IO site dispositioned — ' + pair + ' (first at ' + where + ')',
+      d ? undefined : 'NOT in the dispositioned set from windows-parity/2050-sync-io-audit.md (2026-11-30) — land it async, mtime/size-cached, or disposition it in the audit + this set');
+    if (d) dispositioned.delete(pair);
+  }
+  ok(dispositioned.size === 0,
+    'I: no stale dispositions — every embedded site still exists in the code (audit and code move together)',
+    [...dispositioned.keys()].join(', '));
 }
 
 (async () => {
