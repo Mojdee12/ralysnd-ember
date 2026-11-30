@@ -1,6 +1,6 @@
 # Builds the TUN service (core\cmd\firefox-vpn-tun) into -Out as
 # firefox-vpn-tun.exe, beside the core, from where the app installs it.
-# scripts\build-windows.ps1 and scripts\update-installed-windows.ps1 run it.
+# scripts\build-windows.ps1 runs it (update-installed-windows.ps1 retired in 2050).
 #
 # Updates of an installed service must be signed (Ed25519): with a signing
 # key (scripts\signing-key.ps1; -PublicKey when the caller read it already),

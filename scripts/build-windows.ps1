@@ -1,26 +1,27 @@
-# Builds the Windows app (Electron shell + Go service + engine
+# Builds the Windows app (Electron shell + Go cores + engine
 # sidecars) into dist\:
 # - Ralysnd-Ember-<version>\: "Ralysnd Ember.exe" (the Electron
 #   shell, electron-builder's win-unpacked output), core\
 #   (firefox-vpn-core.exe — the Mozilla engine's core;
 #   firefox-vpn-tun.exe — the TUN service the bridge holds
 #   sessions with; ember-tun-bridge.exe — the proxy-mode TUN
-#   helper; ember-service.exe — the Ember service: supervisor
-#   of the engines and owner of the TUN/OpenVPN/Lantern/WARP
-#   drivers, serving the shell over its named pipe), and one
-#   folder per engine sidecar beside the app;
+#   helper), and one folder per engine sidecar beside the app;
 # - Ralysnd-Ember-<version>-Windows-x64.zip: the portable app;
 # - Ralysnd-Ember-<version>-Windows-Setup-x64.exe: the installer
-#   (app\windows\installer\firefox-vpn.iss, Inno Setup 6), which
-#   also registers the Ember service (core\ember-service.exe
-#   install, self-elevating).
+#   (app\windows\installer\firefox-vpn.iss, Inno Setup 6),
+#   per-machine; it registers ONLY the TUN service
+#   (core\firefox-vpn-tun.exe install).
+# BUILD 2050: there is no ember-service.exe anymore — the Go
+# service is retired (delta2050-architecture.md): the elevated
+# Electron host owns the engines in-process, and the installer
+# removes the old service during the S2.8 upgrade sequence.
 # The version is "major.minor.patch" from electron\package.json,
 # or -AppVersion; a dist folder that already exists is refused.
 # The cores get the public half of the update signing key
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2049)
+param([string]$AppVersion, [int]$BuildNumber = 2050)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -84,6 +85,12 @@ $stubSuites = @(
     'repair2049c-stub-test.cjs',
     'repair2049d-stub-test.cjs',
     'repair2049e-stub-test.cjs',
+    'foundation2050-stub-test.cjs',
+    'installer2050-stub-test.cjs',
+    # <<< BUILD 2050: repair2050* suites land here — every
+    # repair2050*-stub-test.cjs the other Phase 2 workstreams
+    # add MUST be enumerated in this list before 2050 ships
+    # (an unlisted suite does not run; see the A-1 note above).
     'rowclick-stub-test.cjs',
     'singbox-stub-test.cjs',
     'updater-stub-test.cjs',
@@ -107,8 +114,11 @@ Write-Host "Electron stub regression locks OK ($stubSuitesRun/$($stubSuites.Coun
 # greeting, WARP register-once, Lantern dir repair, the
 # adversarial-review locks) executed only when a human ran
 # go test by hand. This step is that missing gate: the
-# service package's tests under the exact tag combo the CI
-# service binary is built with, throw on any failure.
+# gated packages' tests under the exact tag combo the CI
+# binaries are built with, throw on any failure. BUILD 2050:
+# ./cmd/ember-service/ leaves this gate with the retired
+# service binary (R-36) — its successor locks are the host
+# stub suites above (foundation2050, installer2050, ...).
 # AUDIT 2048 A-2: the gate used to cover ./cmd/ember-service/
 # only, while the Mozilla contract's other half — the core
 # the service spawns (cmd/firefox-vpn-core) and the
@@ -126,33 +136,22 @@ Write-Host "Electron stub regression locks OK ($stubSuitesRun/$($stubSuites.Coun
 # internal/tunstack and internal/wfp carry no test files.
 Push-Location "$root\core"
 try {
-    go test -count=1 -tags "ci ur_sdk" ./cmd/ember-service/ ./cmd/firefox-vpn-core/ ./internal/accounts/ ./internal/controlplane/ ./internal/egress/ ./internal/fxa/ ./internal/guardian/ ./internal/logx/ ./internal/netcheck/ ./internal/netstate/ ./internal/routing/ ./internal/securefile/ ./internal/serverlist/ ./internal/signing/ ./internal/tun/ ./internal/tunapi/ ./internal/update/ ./internal/version/ ./mobile/
-    if ($LASTEXITCODE -ne 0) { throw 'Go regression locks FAILED (ember-service + firefox-vpn-core + gated internal packages, -tags "ci ur_sdk")' }
+    go test -count=1 -tags "ci ur_sdk" ./cmd/firefox-vpn-core/ ./internal/accounts/ ./internal/controlplane/ ./internal/egress/ ./internal/fxa/ ./internal/guardian/ ./internal/logx/ ./internal/netcheck/ ./internal/netstate/ ./internal/routing/ ./internal/securefile/ ./internal/serverlist/ ./internal/signing/ ./internal/tun/ ./internal/tunapi/ ./internal/update/ ./internal/version/ ./mobile/
+    if ($LASTEXITCODE -ne 0) { throw 'Go regression locks FAILED (firefox-vpn-core + gated internal packages, -tags "ci ur_sdk")' }
 } finally { Pop-Location }
-Write-Host 'Go regression locks OK (ember-service + firefox-vpn-core + gated internal packages, -tags "ci ur_sdk")'
+Write-Host 'Go regression locks OK (firefox-vpn-core + gated internal packages, -tags "ci ur_sdk")'
 
-# --- Contract suite (SCAN 2048 F-1, BLOCKING) ---
+# --- Contract suite: RETIRED in BUILD 2050 (R-36) ---
 # The real-payload shell<->service contract gate
-# (electron\tools\run-contract-suite.sh + contract-suite.cjs)
-# also runs HERE, on the runner, through Git Bash: the
-# runner logs show Git Bash in use, and setup-go + node are
-# on PATH there. The script is portable by contract — go and
-# node from PATH, the fake sidecars compiled from Go sources
-# it generates (a Windows service cannot spawn the old node
-# scripts named *.exe), fixture paths cygpath-converted for
-# the Windows binaries. A red suite throws; no header-only
-# gate, no warn-only path.
-$gitBash = @(
-    (Get-Command bash.exe -ErrorAction SilentlyContinue).Source,
-    "$env:ProgramFiles\Git\bin\bash.exe",
-    "$env:ProgramFiles\Git\usr\bin\bash.exe",
-    "${env:ProgramFiles(x86)}\Git\bin\bash.exe"
-) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-if (-not $gitBash) { throw 'Contract suite could not start: Git Bash (bash.exe) not found — the shell<->service contract gate is BLOCKING and must run in the shipping pipeline (install Git for Windows or put bash.exe on PATH)' }
-$contractScript = ("$root\electron\tools\run-contract-suite.sh" -replace '\\', '/')
-& $gitBash $contractScript
-if ($LASTEXITCODE -ne 0) { throw 'Contract suite FAILED (shell<->service real-payload gate)' }
-Write-Host 'Contract suite OK (shell<->service real-payload gate)'
+# (run-contract-suite.sh + contract-suite.cjs) proved the
+# named-pipe transport; the pipe dies with the service (R-01),
+# so the suite retires with it — adapted, not weakened, per
+# the 2050 gate: its successor is the R-36 host matrix harness
+# driving the packaged elevated host through the test-control
+# surface (study S2.9, tiers a/b).
+# <<< 2050 HARNESS GATE PLACEHOLDER: the harness workstream's
+# blocking gate invocation lands here when its legs exist;
+# no engine may be declared migrated until its leg runs. >>>
 
 # --- The Electron shell ---
 Push-Location "$root\electron"
@@ -226,7 +225,7 @@ if ($env:EMBER_REGIONHOP_DEFAULTS_B64) {
     Write-Warning 'EMBER_REGIONHOP_DEFAULTS_B64 is not set: this package ships WITHOUT RegionHop defaults and the RegionHop page will report the panel as not configured. Release builds run in CI, where this is a hard failure.'
 }
 
-# --- The Go cores + the Ember service ---
+# --- The Go cores (BUILD 2050: no Ember service binary) ---
 $public = & "$PSScriptRoot\signing-key.ps1"
 Push-Location "$root\core"
 try {
@@ -240,13 +239,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'go build (core) failed' }
     go build -trimpath -ldflags $ldflags -o "$out\core\ember-tun-bridge.exe" ./cmd/ember-tun-bridge
     if ($LASTEXITCODE -ne 0) { throw 'go build (tun bridge) failed' }
-    # The service ships with the URnetwork SDK compiled in
-    # (-tags ur_sdk, SVC-UR2): core\go.mod requires the SDK and
-    # pins go 1.27.4 for it. The contract suite builds the
-    # service WITHOUT the tag (the honest available=false
-    # path); this tagged build is the one that ships.
-    go build -trimpath -tags ur_sdk -ldflags $ldflags -o "$out\core\ember-service.exe" ./cmd/ember-service
-    if ($LASTEXITCODE -ne 0) { throw 'go build (ember service) failed' }
+    # BUILD 2050: ember-service.exe is NOT built or staged —
+    # the service is retired (R-38); the elevated host owns the
+    # engines, and URnetwork rides the vendor CLI via the host
+    # (R-28), not an SDK linked into a service.
     & "$PSScriptRoot\build-windows-tun.ps1" -Version $version -Out "$out\core" -PublicKey $public
 } finally { Pop-Location }
 
@@ -290,8 +286,8 @@ foreach ($sc in @(
     @('lantern', 'lanternd.exe', 'the Lantern engine will report unavailable', 'required'),
     # 'core' is not an engine folder: it merges INTO the app's
     # core\ folder (created above), landing wintun.dll beside
-    # ember-service.exe, whose URnetwork packet pump loads it
-    # by name (SVC-UR2; staged by the fetch script).
+    # the cores that load it by name (the TUN bridge/service;
+    # staged by the fetch script).
     @('core', 'wintun.dll', 'the URnetwork engine will connect but its packet pump will have no Wintun DLL to load', 'required')
 )) {
     $scDir = "$root\tools\sidecars\$($sc[0])"
@@ -319,344 +315,15 @@ foreach ($sc in @(
     }
 }
 
-# --- Service smoke (BLOCKING since 2042, audit F1) ---
-# The service in console mode + its probe/selftest verbs prove
-# the IPC round-trip and a harmless process lifecycle on the
-# build machine. A failed probe or selftest FAILS THE BUILD —
-# warn-only smoke is how 2041 shipped green with a broken shell↔
-# service contract. The SCM install/start cycle runs only when
-# this step already runs elevated (environment capability);
-# when it runs, its failures are build failures too.
-#
-# 2043 addition — the UPGRADE smoke, the owner's exact 2042
-# failure scenario: the previous shipped service is placed
-# registered + running first (via the SCM), THIS build's
-# service is installed OVER it and probed again, including the
-# delayprobe — a hello whose first write is deliberately
-# delayed, which the 2042 pipe owner gate (impersonation at
-# Accept time) refused deterministically.
-#
-# Fixture identity (SCAN 2048 F-7 — the pre-fix prose labelled
-# this one fixture 2043, 2044 and 2046 in different sentences):
-# the fixture is build 2046, commit ea708f2, the build the
-# owner was delivered. Its pipe gate is the PID-based gate
-# (the 2043 fix, carried unchanged into 2046). The positive
-# control below runs the delayprobe as the recorded owner
-# against the 2046 fixture and it must PASS; the non-owner
-# control runs against THIS build's installed service (the
-# gate reads service.json per connection) and must REFUSE.
-# Every label below names the 2046 fixture as such.
-# service.json records the runner's SID as owner, so the gate
-# is genuinely active for these probes.
-try {
-    $svc = Start-Process "$out\core\ember-service.exe" -ArgumentList 'console' -PassThru -WindowStyle Hidden
-    try {
-        Start-Sleep -Seconds 2
-        & "$out\core\ember-service.exe" probe
-        if ($LASTEXITCODE -eq 0) { Write-Host 'SMOKE: service probe OK' } else { throw 'SMOKE: service probe FAILED' }
-        & "$out\core\ember-service.exe" selftest
-        if ($LASTEXITCODE -eq 0) { Write-Host 'SMOKE: service selftest OK' } else { throw 'SMOKE: service selftest FAILED' }
-        # Console mode has no recorded owner, so the gate is
-        # disabled here: this proves the verb and the round-trip
-        # only. The gate-active proofs are the elevated legs
-        # below (negative control + post-upgrade delayprobe).
-        & "$out\core\ember-service.exe" delayprobe
-        if ($LASTEXITCODE -eq 0) { Write-Host 'SMOKE: service delayprobe OK' } else { throw 'SMOKE: service delayprobe FAILED' }
-    } finally {
-        Stop-Process -Id $svc.Id -Force -ErrorAction SilentlyContinue
-    }
-    $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator)
-    if ($elevated) {
-        $prevSha = 'ea708f2a5f2b466e6e4ea9c06a81957f42ed67bd'
-        $prevDir = Join-Path ([System.IO.Path]::GetTempPath()) "ember-prev-$BuildNumber"
-        $prevZip = Join-Path ([System.IO.Path]::GetTempPath()) "ember-prev-$BuildNumber.zip"
-        try {
-            # The previous tree comes from the commit's archive,
-            # NOT from git: the CI checkout is shallow with a
-            # narrowed refspec, and a bare `git fetch` there
-            # exited 0 while never delivering the commit (run
-            # 46177628320: worktree add died with "invalid
-            # reference"). The archive is state-independent.
-            Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
-            Remove-Item -Force $prevZip -ErrorAction SilentlyContinue
-            Invoke-WebRequest -Uri "https://codeload.github.com/Mojdee12/ralysnd-ember/zip/$prevSha" -OutFile $prevZip
-            Expand-Archive $prevZip -DestinationPath $prevDir -Force
-            $prevTree = Join-Path $prevDir "ralysnd-ember-$prevSha"
-            if (-not (Test-Path "$prevTree\core\cmd\ember-service")) { throw 'SMOKE: the previous build tree is incomplete after archive extraction' }
-            $prevExe = Join-Path $prevDir 'ember-service-prev.exe'
-            Push-Location "$prevTree\core"
-            try {
-                go build -trimpath -tags ur_sdk -ldflags $ldflags -o $prevExe ./cmd/ember-service
-                if ($LASTEXITCODE -ne 0) { throw 'SMOKE: the previous service did not build for the upgrade smoke' }
-            } finally { Pop-Location }
-            # The fixture pre-state is placed via the SCM, NOT
-            # via the fixture's own install verb, so the scenario
-            # models exactly what the owner's machine has: a
-            # previous RalysndEmberService registered at the
-            # installed path, running, with a service.json
-            # recording roots + the owner's SID. (In 2043 this
-            # placement was forced — 2042's install verb could
-            # not complete; 2043's verb works, but SCM placement
-            # stays: it is state-exact and installer-independent.)
-            $pfDir = Join-Path $env:ProgramFiles 'Ralysnd Ember'
-            New-Item -ItemType Directory -Force $pfDir | Out-Null
-            $installedExe = Join-Path $pfDir 'ember-service.exe'
-            Copy-Item $prevExe $installedExe -Force
-            $pdDir = Join-Path $env:ProgramData 'Ralysnd Ember'
-            New-Item -ItemType Directory -Force $pdDir | Out-Null
-            $ownerSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-            @{ appRoots = @("$prevTree"); ownerSid = $ownerSid } | ConvertTo-Json |
-                Set-Content (Join-Path $pdDir 'service.json') -Encoding utf8
-            # Idempotent placement via the SCM cmdlets, NOT
-            # sc.exe: sc's hand-rolled command-line parser
-            # mangles the escaped quotes PowerShell puts around
-            # a binPath with spaces (run 46185085444: "ERROR:
-            # Invalid start= field"), while New-Service talks
-            # to the SCM API directly — the same reason the
-            # product registers through Go's mgr package and
-            # never through sc create.
-            try {
-                if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
-                    Stop-Service RalysndEmberService -ErrorAction SilentlyContinue
-                    Remove-Service RalysndEmberService -ErrorAction SilentlyContinue
-                    Start-Sleep -Seconds 2
-                }
-                $fixtureSvc = New-Service -Name RalysndEmberService -BinaryPathName "`"$installedExe`"" `
-                    -DisplayName 'Ralysnd Ember Service' -StartupType Automatic -ErrorAction Stop
-                Write-Host "SMOKE: fixture service registered: $($fixtureSvc.Name) ($($fixtureSvc.Status))"
-                Start-Service RalysndEmberService -ErrorAction Stop
-            } catch {
-                # Re-throw with the SMOKE: prefix — the smoke's
-                # own catch only treats SMOKE: failures as build
-                # failures; an unprefixed cmdlet error would be
-                # downgraded to a warning and ship blind.
-                throw "SMOKE: fixture placement failed: $($_.Exception.Message)"
-            }
-            $prevRunning = $false
-            foreach ($attempt in 1..40) {
-                if ((Get-Service RalysndEmberService).Status -eq 'Running') { $prevRunning = $true; break }
-                Start-Sleep -Milliseconds 500
-            }
-            if (-not $prevRunning) { throw 'SMOKE: the previous (2046, commit ea708f2) service did not reach RUNNING' }
-            Write-Host 'SMOKE: previous (2046, commit ea708f2) service registered + RUNNING; upgrading over it'
-            # Positive control: the delayprobe MUST pass
-            # against the 2046 fixture — its PID-based gate
-            # (the 2043 fix, carried into 2046) accepts a
-            # delayed first write from the owner, and the
-            # fixture is the owner's exact installed build.
-            # The 2043-era negative control (delayprobe refused
-            # by 2042's impersonation gate) is history: it ran
-            # green in 2043's CI and its regression lock lives
-            # in the service's host tests. If the probe fails
-            # here, the fixture is not the owner's real state.
-            & "$out\core\ember-service.exe" delayprobe
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: positive control FAILED — delayprobe refused by the 2046 fixture gate' }
-            Write-Host 'SMOKE: positive control OK (delayprobe accepted by the 2046 fixture gate, as the PID-based fix predicts)'
-            & "$out\core\ember-service.exe" install
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service install OVER the previous version FAILED (the 2042 owner scenario)' }
-            & "$out\core\ember-service.exe" probe
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service probe after upgrade FAILED' }
-            & "$out\core\ember-service.exe" delayprobe
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: service delayprobe after upgrade FAILED (the owner gate refused a slow first write)' }
-            $svcLog = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
-            if (-not (Test-Path $svcLog)) { throw 'SMOKE: service.log was not created under ProgramData (the 2043 diagnosability pillar)' }
-            Write-Host 'SMOKE: upgrade-over-2046 install + probe + delayprobe + service.log OK'
-            # Non-owner control (fix round 1, H2) — DISCRIMINATING:
-            # the pipe gate reads service.json per connection
-            # (serve_windows.go admits via admitPipeClient(loadOwnerSID(), ...)
-            # at accept), so rewriting the recorded owner needs no
-            # restart. With a foreign ownerSid recorded, the
-            # delayprobe MUST be refused; with the real one
-            # restored it MUST pass again. A gate regression that
-            # admits everyone fails the first leg; a gate that
-            # refuses everyone fails the second. (The positive
-            # control alone proved nothing: a disabled gate also
-            # accepts an owner hello.)
-            $svcJson2044 = Join-Path $pdDir 'service.json'
-            $svcCfg = Get-Content $svcJson2044 -Raw | ConvertFrom-Json
-            $svcCfg.ownerSid = 'S-1-5-21-1111111111-2222222222-3333333333-4444'
-            $svcCfg | ConvertTo-Json | Set-Content $svcJson2044 -Encoding utf8
-            & "$out\core\ember-service.exe" delayprobe
-            if ($LASTEXITCODE -eq 0) { throw 'SMOKE: non-owner control FAILED — gate admitted a hello with a foreign recorded owner' }
-            Write-Host 'SMOKE: non-owner control OK (delayprobe refused with a foreign recorded owner)'
-            $svcCfg.ownerSid = $ownerSid
-            $svcCfg | ConvertTo-Json | Set-Content $svcJson2044 -Encoding utf8
-            & "$out\core\ember-service.exe" delayprobe
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: non-owner control restore FAILED - delayprobe refused after the real owner SID was restored' }
-            Write-Host 'SMOKE: owner control OK (delayprobe accepted again with the real owner SID)'
-        } finally {
-            & "$out\core\ember-service.exe" uninstall | Out-Null
-            # Belt-and-braces: if the uninstall above did not
-            # take (e.g. an earlier leg threw before this
-            # build's install replaced the 2046 fixture),
-            # remove any leftover fixture registration so the
-            # runner is left clean.
-            if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
-                Stop-Service RalysndEmberService -ErrorAction SilentlyContinue
-                Remove-Service RalysndEmberService -ErrorAction SilentlyContinue
-            }
-            Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
-            Remove-Item -Force $prevZip -ErrorAction SilentlyContinue
-        }
-    } else {
-        # On CI the upgrade smoke IS the regression gate for
-        # the 2043 pipe-gate fix (exercised against the 2046
-        # fixture): skipping it silently would ship green with
-        # the gate unproven — the warn-only failure mode the
-        # F1 audit banned. A non-elevated CI run fails the
-        # build.
-        if ($env:CI) { throw 'SMOKE: CI runs must be elevated — the upgrade smoke is the regression gate for the 2043 pipe-gate fix and must not skip silently' }
-        Write-Host 'SMOKE: not elevated; the SCM install/upgrade cycle is left to the installer on the owner''s PC.'
-    }
-} catch {
-    # A probe/selftest failure is a build failure (see above); only
-    # environment problems (the console could not start at all) warn.
-    if ($_.Exception.Message -like 'SMOKE:*') { throw }
-    Write-Warning "SMOKE: service smoke could not run: $_"
-}
-
-# --- TUN + engine-matrix legs (2044, BLOCKING) ---
-# The owner's first real use of 2043 showed NO engine works on
-# his PC while the service logged nothing. These legs prove the
-# two things that were unproven, on the runner, against the
-# package tree just built ($out), through the service's own
-# pipe (the ciprobe verbs in core\cmd\ember-service):
-#   (a) TUN leg: BOTH services placed as Setup places them
-#       (firefox-vpn-tun install; the Ember service in console
-#       mode from the package tree, whose auto root is $out),
-#       a local SOCKS5 endpoint (socks5serve — no external
-#       network), then tunprobe drives tun.start with the REAL
-#       ember-tun-bridge.exe and asserts tun.state == up,
-#       adapter counters readable, tun.stop -> idle. Exit 3
-#       from tunprobe means "blocked WITH evidence" (the state
-#       carries the bridge's exit code + last error line): the
-#       leg then runs bridgeprobe (direct spawn + TUN-service
-#       hello/open attempt with its real error surfaced) and
-#       dumps service.log as evidence — and THROWS (fix round 1,
-#       B1a): ANY non-zero tunprobe exit fails the build. Exit 3
-#       never ships as a green "blocked" outcome again.
-#   (b) Engine matrix: matrixprobe starts every engine exe in
-#       the package under the service with a minimal local
-#       config where one exists (xray + sing-box get a real
-#       SOCKS fetch to a local HTTP target — those two proofs
-#       are BLOCKING), and records spawn+state+exit verdicts
-#       with precisely named blockers for the rest. The matrix
-#       is written to dist\engine-matrix-<BuildNumber>.md and
-#       printed, then copied into the package tree ($out) so
-#       it rides inside the dist zip the workflow uploads —
-#       the build's acceptance evidence must survive as an
-#       artifact, not only as runner log text (SCAN 2048 F-7).
-try {
-    $elevated2044 = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $elevated2044) {
-        if ($env:CI) { throw 'SMOKE: CI runs must be elevated — the 2044 TUN/matrix legs must not skip silently' }
-        Write-Host 'SMOKE: not elevated; the 2044 TUN/matrix legs are left to CI.'
-    } else {
-        $svcExe2044 = "$out\core\ember-service.exe"
-        $tunSvcExe2044 = "$out\core\firefox-vpn-tun.exe"
-        # L6 (fix round 1): the CI probe verbs live ONLY in a
-        # CI-tagged binary built OUTSIDE the package tree
-        # (dist-smoke\ — never copied into $out or the artifact).
-        # The packaged ember-service.exe carries stubs that exit
-        # 2 for these verbs; the smoke asserts exactly that below.
-        # probe/selftest/delayprobe/install/uninstall and the
-        # console service under test stay on the PACKAGED exe.
-        $ciSvc2044 = "$root\dist-smoke\ember-service-ci.exe"
-        New-Item -ItemType Directory -Force "$root\dist-smoke" | Out-Null
-        Push-Location "$root\core"
-        try {
-            go build -trimpath -tags "ur_sdk ci" -ldflags $ldflags -o $ciSvc2044 ./cmd/ember-service
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: the CI service binary (tags ur_sdk ci) did not build' }
-        } finally { Pop-Location }
-        $socksProc2044 = $null; $consoleSvc2044 = $null; $tunPlaced2044 = $false
-        try {
-            # SCAN 2048 F-7: ALL FOUR stubbed CI verbs are
-            # asserted at exit 2 on the packaged service, not
-            # matrixprobe alone — socks5serve is the
-            # security-relevant one (an unauthenticated SOCKS
-            # relay must never ship live in the package). The
-            # stubs ignore their arguments and exit 2 before
-            # doing anything, so invoking each bare is safe.
-            foreach ($ciVerb2048 in @('matrixprobe', 'socks5serve', 'tunprobe', 'bridgeprobe')) {
-                & $svcExe2044 $ciVerb2048
-                if ($LASTEXITCODE -ne 2) { throw "SMOKE: packaged service must not carry the CI verbs ($ciVerb2048 exited $LASTEXITCODE, want the stub's 2)" }
-            }
-            Write-Host 'SMOKE: packaged service carries no CI verbs (matrixprobe, socks5serve, tunprobe, bridgeprobe all exited 2, as the stubs require)'
-            $socksProc2044 = Start-Process $ciSvc2044 -ArgumentList 'socks5serve', '19090', '19091' -PassThru -WindowStyle Hidden
-            Start-Sleep -Seconds 1
-            # firefox-vpn-tun.exe is built -H windowsgui: a bare
-            # `&` call does NOT wait for it and does NOT set
-            # $LASTEXITCODE — the check below then reads whatever
-            # code the previous command left behind (run
-            # 46205078432 read the stub assertion's 2 and failed a
-            # healthy install; run 46202139567 read a stale 0 and
-            # "passed" without verifying anything). Start-Process
-            # -Wait -PassThru returns the real exit code for both
-            # subsystem kinds.
-            $tunInstall2044 = Start-Process $tunSvcExe2044 -ArgumentList 'install' -Wait -PassThru -WindowStyle Hidden
-            if ($tunInstall2044.ExitCode -ne 0) { throw "SMOKE: firefox-vpn-tun install FAILED (exit $($tunInstall2044.ExitCode))" }
-            $tunPlaced2044 = $true
-            Write-Host 'SMOKE: TUN service installed (as Setup does)'
-            $consoleSvc2044 = Start-Process $svcExe2044 -ArgumentList 'console' -PassThru -WindowStyle Hidden
-            Start-Sleep -Seconds 2
-            & $svcExe2044 probe
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: 2044 legs: service probe FAILED' }
-            & $ciSvc2044 tunprobe "$out\core\ember-tun-bridge.exe" 19090 19091
-            $tunRc2044 = $LASTEXITCODE
-            if ($tunRc2044 -eq 3) {
-                # B1a (fix round 1): exit 3 FAILS THE BUILD. The
-                # diagnostics (bridgeprobe + service.log tail) run
-                # FIRST so the failure is evidenced in the log;
-                # then the leg throws. The pre-fix shape printed
-                # BLOCKED-WITH-EVIDENCE and fell through to
-                # packaging — a green build on a runner whose TUN
-                # could not even start (the owner's 2043 complaint).
-                Write-Host 'SMOKE: TUN leg BLOCKED on this runner — bridgeprobe for the strongest alternative evidence:'
-                & $ciSvc2044 bridgeprobe "$out\core\ember-tun-bridge.exe" 19090
-                if ($LASTEXITCODE -ne 0) { throw 'SMOKE: bridgeprobe produced no evidence — the TUN leg would be blind' }
-                $svcLog2044 = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
-                if (Test-Path $svcLog2044) { Get-Content $svcLog2044 -Tail 100 | Write-Host }
-                throw 'SMOKE: TUN leg FAILED (tunprobe exit 3 — blocked WITH evidence above: bridgeprobe lines + service.log tail; no up was faked and none will ship)'
-            } elseif ($tunRc2044 -ne 0) {
-                throw "SMOKE: TUN leg FAILED (tunprobe exit $tunRc2044)"
-            } else {
-                Write-Host 'SMOKE: TUN leg OK (up + counters readable + stop -> idle proven)'
-            }
-            # SCAN 2048 F-7: the filename derives from
-            # -BuildNumber — the pre-fix script hard-coded
-            # engine-matrix-2048.md for every build.
-            $matrixFile2044 = "$root\dist\engine-matrix-$BuildNumber.md"
-            & $ciSvc2044 matrixprobe $out $matrixFile2044 "$root\electron\assets\psiphon-server-entries.txt"
-            if ($LASTEXITCODE -ne 0) { throw 'SMOKE: engine matrix FAILED (the xray/sing-box local proofs are blocking)' }
-            if (-not (Test-Path $matrixFile2044)) { throw 'SMOKE: engine matrix file was not written' }
-            Get-Content $matrixFile2044 | Write-Host
-            # F-7 (owner hardening): the matrix .md must
-            # survive as an artifact. The workflow's
-            # upload-artifact paths cover dist\*.zip and the
-            # setup exe only, so the matrix is bundled INTO
-            # the package tree here — the zip staging below
-            # copies $out wholesale, which puts
-            # engine-matrix-<BuildNumber>.md inside the
-            # uploaded zip.
-            Copy-Item $matrixFile2044 "$out\engine-matrix-$BuildNumber.md" -Force
-            Write-Host "SMOKE: engine matrix OK (also bundled into the package as engine-matrix-$BuildNumber.md, inside the dist zip)"
-        } finally {
-            if ($consoleSvc2044) { Stop-Process -Id $consoleSvc2044.Id -Force -ErrorAction SilentlyContinue }
-            if ($socksProc2044) { Stop-Process -Id $socksProc2044.Id -Force -ErrorAction SilentlyContinue }
-            if ($tunPlaced2044) { Start-Process $tunSvcExe2044 -ArgumentList 'uninstall' -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null }
-        }
-    }
-} catch {
-    # M5 (fix round 1): rethrow UNCONDITIONALLY. The pre-fix
-    # catch degraded any non-SMOKE exception (a failed
-    # Start-Process, a file IO error in the harness) to a
-    # Write-Warning and shipped anyway — warn-only with extra
-    # steps. A blocking leg's harness failures are build
-    # failures too.
-    throw
-}
+# --- Service smoke + ciprobe TUN/matrix legs: RETIRED (S-1) ---
+# Every leg that lived here drove a retired verb (console /
+# probe / selftest / delayprobe / install / uninstall) or the
+# ciprobe harness against the retired service binary (R-35 /
+# R-36). Their successors: the delayprobe regression intent is
+# carried by Part 2.11's blocked-main-thread proof; the engine
+# matrix by the R-36 host harness (gate placeholder above);
+# and the install/upgrade leg by the install-over-2049 smoke
+# below, which exercises the S2.8 sequence end-to-end.
 
 # --- Zip + installer from a clean copy ---
 $stage = "$root\dist\.stage-$version"
@@ -672,6 +339,93 @@ try {
     & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$app" "/DOutputDir=$root\dist" "/DOutputName=$setupName" "$root\app\windows\installer\firefox-vpn.iss"
     if ($LASTEXITCODE -ne 0) { throw 'the installer did not build' }
 } finally { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
+
+
+# --- Install-over-2049 smoke (BUILD 2050, S-1 REWRITE, BLOCKING) ---
+# Exercises the study S2.8 sequence as far as the CI runner
+# allows: a seeded 2049 PER-USER install (HKCU uninstall entry
+# + tree under %LOCALAPPDATA%\Programs with a populated
+# user-data, and a registered RalysndEmberService) is upgraded
+# by THIS build's SILENT per-machine Setup; the assertions then
+# prove, in S2.8 order: the old service registration is gone
+# (steps 3-4), user-data was migrated by copy and verifies —
+# the seeded store parses and every seeded file is present in
+# the new tree (step 5), the old tree + HKCU entry are gone
+# (step 6), exactly one HKLM registration remains, no
+# ember-service.exe ships in the new tree, and FirefoxVPNTun
+# is registered (step 7). A silent UNINSTALL then proves the
+# R-42 path end-to-end (the --uninstall-cleanup exit code gates
+# it) with keep semantics. First-launch reading of the migrated
+# store is Part 2.11's tier-(b) harness leg, not this smoke's
+# claim. Any failure throws: a smoke that cannot run in CI is
+# a build failure, never a warning (the F1 discipline).
+$elevated2050 = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $elevated2050) {
+    if ($env:CI) { throw 'SMOKE: CI runs must be elevated — the install-over-2049 smoke is the S2.8 regression gate and must not skip silently' }
+    Write-Host 'SMOKE: not elevated; the install-over-2049 smoke is left to CI.'
+} else {
+    $smokeOld = Join-Path $env:LOCALAPPDATA 'Programs\Ralysnd Ember'
+    $smokeNew = Join-Path $env:ProgramFiles 'Ralysnd Ember'
+    $smokeAppId = '{6F3A2C1E-9B4D-4E7A-8C21-5D0F7B9E4A63}_is1'
+    $smokeHkcu = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$smokeAppId"
+    $smokeHklm = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$smokeAppId"
+    try {
+        # Seed the 2049 per-user install.
+        if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
+            Stop-Service RalysndEmberService -ErrorAction SilentlyContinue
+            Remove-Service RalysndEmberService -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+        }
+        Remove-Item -Recurse -Force $smokeOld -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force "$smokeOld\user-data" | Out-Null
+        '{"seed":"ember-state-2050-smoke"}' | Set-Content "$smokeOld\user-data\ember-state.json" -Encoding utf8
+        '{"seed":"ember-secrets-2050-smoke"}' | Set-Content "$smokeOld\user-data\ember-secrets.json" -Encoding utf8
+        'marker' | Set-Content "$smokeOld\user-data\smoke-marker.txt" -Encoding utf8
+        New-Item -Path $smokeHkcu -Force | Out-Null
+        Set-ItemProperty -Path $smokeHkcu -Name InstallLocation -Value "$smokeOld\"
+        Set-ItemProperty -Path $smokeHkcu -Name DisplayName -Value 'Ralysnd Ember'
+        # The seeded service is registered STOPPED: step 3's
+        # stop-prove accepts STOPPED-or-absent, step 4 deletes.
+        New-Service -Name RalysndEmberService -BinaryPathName "`"$env:SystemRoot\System32\svchost.exe`"" `
+            -DisplayName 'Ralysnd Ember Service' -StartupType Manual | Out-Null
+        Write-Host 'SMOKE: seeded 2049 per-user install + RalysndEmberService registration'
+        # The silent per-machine upgrade (S2.8 steps 1-7).
+        $smokeSetup = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
+        if ($smokeSetup.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the seeded 2049 install FAILED (exit $($smokeSetup.ExitCode))" }
+        & sc.exe query RalysndEmberService 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 1060) { throw 'SMOKE: RalysndEmberService is still registered after the upgrade (S2.8 step 4)' }
+        $smokeState = Get-Content "$smokeNew\user-data\ember-state.json" -Raw | ConvertFrom-Json
+        if ($smokeState.seed -ne 'ember-state-2050-smoke') { throw 'SMOKE: the migrated ember-state.json is not the seeded store (S2.8 step 5)' }
+        if (-not (Test-Path "$smokeNew\user-data\ember-secrets.json")) { throw 'SMOKE: ember-secrets.json did not migrate (S2.8 step 5)' }
+        if (-not (Test-Path "$smokeNew\user-data\smoke-marker.txt")) { throw 'SMOKE: a seeded user-data file did not migrate (S2.8 step 5)' }
+        if (Test-Path $smokeOld) { throw 'SMOKE: the old per-user tree survived the upgrade (S2.8 step 6)' }
+        if (Test-Path $smokeHkcu) { throw 'SMOKE: the HKCU uninstall entry survived the upgrade (S2.8 step 6)' }
+        if (-not (Test-Path $smokeHklm)) { throw 'SMOKE: no HKLM uninstall registration after the per-machine install' }
+        if (Test-Path "$smokeNew\core\ember-service.exe") { throw 'SMOKE: ember-service.exe shipped in the 2050 tree' }
+        if (-not (Get-Service FirefoxVPNTun -ErrorAction SilentlyContinue)) { throw 'SMOKE: FirefoxVPNTun is not registered after the install (S2.8 step 7)' }
+        Write-Host 'SMOKE: install-over-2049 OK (S2.8: discovery, service stop-proved + registration deleted, user-data migrated + verified, old tree + HKCU entry gone, one HKLM registration, TUN registered)'
+        # Silent uninstall, keep semantics (R-42 exit-code gate).
+        $smokeUnins = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
+        if ($smokeUnins.ExitCode -ne 0) { throw "SMOKE: silent uninstall FAILED (exit $($smokeUnins.ExitCode)) — the --uninstall-cleanup gate or the TUN removal refused" }
+        if (Test-Path "$smokeNew\Ralysnd Ember.exe") { throw 'SMOKE: the app exe survived the uninstall' }
+        if (-not (Test-Path "$smokeNew\user-data\ember-state.json")) { throw 'SMOKE: a keep uninstall removed user-data (L-6 keep semantics)' }
+        Write-Host 'SMOKE: silent uninstall OK (cleanup gate passed; keep semantics held)'
+    } finally {
+        # Leave the runner clean, best-effort.
+        if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
+            Stop-Service RalysndEmberService -ErrorAction SilentlyContinue
+            Remove-Service RalysndEmberService -ErrorAction SilentlyContinue
+        }
+        if (Get-Service FirefoxVPNTun -ErrorAction SilentlyContinue) {
+            & "$smokeNew\core\firefox-vpn-tun.exe" uninstall 2>$null | Out-Null
+        }
+        Remove-Item -Recurse -Force $smokeOld -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force $smokeNew -ErrorAction SilentlyContinue
+        Remove-Item $smokeHkcu -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $smokeHklm -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
 Write-Host "Built $out"
 foreach ($f in $zip, "$root\dist\$setupName.exe") {

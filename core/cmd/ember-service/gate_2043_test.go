@@ -207,8 +207,8 @@ func TestPinBuildSmoke2043(t *testing.T) {
 	if !strings.Contains(src, "ea708f2a5f2b466e6e4ea9c06a81957f42ed67bd") {
 		t.Fatal("build-windows.ps1 smoke must install the previous shipped service (ea708f2, build 2046 — the build the owner was delivered) before upgrading over it")
 	}
-	if !strings.Contains(src, "BuildNumber = 2049") {
-		t.Fatal("build-windows.ps1 must stamp build 2049")
+	if !strings.Contains(src, "BuildNumber = 2050") {
+		t.Fatal("build-windows.ps1 must stamp build 2050")
 	}
 	// Adversarial fix-round pins: the gate must not be able to
 	// skip itself silently on CI, the delayprobe must carry
