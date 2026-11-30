@@ -68,6 +68,13 @@ func realDialManager(t *testing.T, port int) *ovpnManager {
 		"openvpn.exe": newFakeChild(999, nil, 0),
 	}}, events, roots)
 	o := newOvpnManager(mgr, events)
+	// Same adapter-seam pin as ovpnTestManager: the
+	// non-Windows production default, so start() never runs
+	// real Windows tapctl provisioning against the fake exe
+	// (2048 CI run-4 wall).
+	o.ensureAdapter = func(string) (ovpnAdapter, error) {
+		return ovpnAdapter{Driver: "wintun"}, nil
+	}
 	o.portPicker = func() (int, error) { return port, nil }
 	o.pwGen = func() (string, error) { return "test-mgmt-pw", nil }
 	return o

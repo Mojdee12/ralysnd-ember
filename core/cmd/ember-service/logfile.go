@@ -158,6 +158,28 @@ func (w *rotatingLogWriter) rotateLocked() {
 	w.written = 0
 }
 
+// Close releases the writer's current handle and drops it
+// to nil — the same state rotateLocked leaves after a total
+// reopen failure — so a later Write reopens the file on
+// demand rather than erroring. Production never calls it
+// (the writer is a process-lifetime singleton behind
+// serviceLogOnce), but a file-owning writer must offer the
+// release: on Windows an open handle blocks deletion of the
+// file, and before this method existed a test (or any other
+// embedder) holding a writer over a temp file could not
+// let the file go at all (2048 CI run 4: TempDir cleanup
+// failed on both rotating-writer tests).
+func (w *rotatingLogWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		return nil
+	}
+	err := w.f.Close()
+	w.f = nil
+	return err
+}
+
 // logTee writes every record to BOTH writers, independently.
 // io.MultiWriter returns on the first writer's error without
 // writing to the remaining writers — and a service launched

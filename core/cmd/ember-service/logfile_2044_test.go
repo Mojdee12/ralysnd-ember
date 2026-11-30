@@ -20,6 +20,9 @@ func TestRotatingLogWriterRotatesMidLife(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Release the handle before TempDir cleanup: on Windows
+	// an open file cannot be deleted (2048 CI run 4).
+	t.Cleanup(func() { _ = w.Close() })
 	chunk := strings.Repeat("x", 300) + "\n"
 	for i := 0; i < 12; i++ { // 3612 bytes total, well past the cap
 		if _, err := w.Write([]byte(chunk)); err != nil {
@@ -64,6 +67,10 @@ func TestRotatingLogWriterReopenFailureDropsHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Release the (reopened) handle before TempDir cleanup:
+	// on Windows an open file cannot be deleted (2048 CI
+	// run 4).
+	t.Cleanup(func() { _ = w.Close() })
 	chunk := strings.Repeat("x", 300) + "\n"
 	if _, err := w.Write([]byte(chunk)); err != nil {
 		t.Fatal(err)

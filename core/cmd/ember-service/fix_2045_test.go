@@ -34,6 +34,17 @@ func ovpnTestManager(t *testing.T, daemon func(net.Conn)) (*ovpnManager, *captur
 	events := newBroadcaster()
 	mgr := newManager(launcher, events, roots)
 	o := newOvpnManager(mgr, events)
+	// Pin the adapter seam to the non-Windows production
+	// default (ensureOvpnAdapter off Windows: unpinned
+	// wintun). Without this, start() runs the REAL Windows
+	// provisioning on a Windows host and honestly refuses
+	// when tapctl.exe is not staged beside the fake exe —
+	// the 2048 CI run-4 wall that failed every start-driving
+	// test built on this helper. Tests that exercise
+	// provisioning itself override this after construction.
+	o.ensureAdapter = func(string) (ovpnAdapter, error) {
+		return ovpnAdapter{Driver: "wintun"}, nil
+	}
 	o.portPicker = func() (int, error) { return 19877, nil }
 	o.pwGen = func() (string, error) { return "test-mgmt-pw", nil }
 	daemonDone := make(chan struct{})

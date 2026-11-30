@@ -4,9 +4,28 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// pinTempDir points os.TempDir() at dir on BOTH
+// platforms. TMPDIR is a Unix-only knob: Go's Windows
+// TempDir goes through GetTempPath, which consults TMP,
+// then TEMP, and never TMPDIR — the 2048 CI run-4 failure
+// where the residue sweep globbed the real %TEMP% while
+// the test's files sat in its own dir. (The sweep itself
+// is consistent with production: CreateTemp stages into
+// os.TempDir() and the sweep globs os.TempDir().)
+func pinTempDir(t *testing.T, dir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Setenv("TMP", dir)
+		t.Setenv("TEMP", dir)
+		return
+	}
+	t.Setenv("TMPDIR", dir)
+}
 
 // BUILD 2046 regression lock (scan-2045 finding S45-1):
 // the OpenVPN management password file was created under
@@ -60,10 +79,11 @@ func TestPinOvpnPwFileStagedPublish(t *testing.T) {
 // on the STAGING file; the final path does not exist at
 // any point before the step has run; afterwards the
 // staging name is gone (renamed, not copied) and the final
-// file carries the password at 0600.
+// file carries the password with the staging protection
+// intact (0600 on Unix, the pinned DACL on Windows).
 func TestStageMgmtPwFileOrderAndResidue(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("TMPDIR", dir)
+	pinTempDir(t, dir)
 	var securedPath string
 	var atSecureTime []string
 	secure := func(path string) error {
@@ -111,9 +131,16 @@ func TestStageMgmtPwFileOrderAndResidue(t *testing.T) {
 	if string(b) != "s45-1-test-pw\n" {
 		t.Fatalf("final file content = %q", string(b))
 	}
-	if info, err := os.Stat(final); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("final file mode = %v (err %v), want 0600 carried through the rename", info.Mode().Perm(), err)
-	}
+	// The protection applied to the STAGING file must be
+	// the protection on the FINAL file — carried through
+	// the rename, never re-applied after it. What that
+	// protection IS is platform-shaped (0600 mode bits on
+	// Unix; the pinned protected DACL on Windows, where Go
+	// reports 0666 for every regular file and mode bits
+	// protect nothing), so the assertion itself is
+	// platform-split without weakening either side:
+	// checkFinalPwProtection (fix_2046_protection_*_test.go).
+	checkFinalPwProtection(t, final)
 }
 
 // TestStageMgmtPwFileSecureFailureIsClosed: when the DACL
@@ -121,7 +148,7 @@ func TestStageMgmtPwFileOrderAndResidue(t *testing.T) {
 // behind — no staging file, no final file (fail-closed).
 func TestStageMgmtPwFileSecureFailureIsClosed(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("TMPDIR", dir)
+	pinTempDir(t, dir)
 	boom := errors.New("dacl refused")
 	if _, err := stageMgmtPwFile("pw", func(string) error { return boom }); !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want the DACL failure wrapped", err)
@@ -145,7 +172,7 @@ func TestStageMgmtPwFileSecureFailureIsClosed(t *testing.T) {
 // final-name files.
 func TestSweepOvpnPwResidueCoversStaging(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("TMPDIR", dir)
+	pinTempDir(t, dir)
 	final := filepath.Join(dir, "ember-ovpn-mgmt-deadbeef.pw")
 	stage := filepath.Join(dir, "ember-ovpn-mgmt-deadbeef.stage")
 	for _, p := range []string{final, stage} {
