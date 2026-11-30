@@ -11,8 +11,13 @@
  * and §2.4 (mvEvery telemetry timers; proof loops untouched).
  *
  * The proc-manager legs run REAL child processes: a stub
- * "xray.exe" (a node script) under a temp install root, spawned
- * through the real manager, real job backend and real reaper.
+ * "xray.exe" — a byte copy of the running Node binary, so it is
+ * a REAL executable on every platform (CI fix 1: a JS text file
+ * named .exe spawns only via the POSIX shell fallback and is
+ * rejected by Windows CreateProcess) — under a temp install
+ * root, running a stub script passed as its first argument,
+ * spawned through the real manager, real job backend and real
+ * reaper. One fixture shape on both platforms.
  * Exit code is the gate: 0 = all green. A leg that cannot run
  * on this platform prints SKIP with its reason — never a pass. */
 const fs = require('fs');
@@ -145,8 +150,7 @@ function sectionHostLog(tmp) {
 }
 
 /* ================= C. proc-manager semantics (R-05…R-11) ================= */
-const STUB_SRC = `#!/usr/bin/env node
-'use strict';
+const STUB_SRC = `'use strict';
 const mode = process.env.STUB_MODE || 'sleep';
 if (mode === 'echo-env') {
   console.log('MERGED=' + (process.env.STUB_MERGED || ''));
@@ -174,7 +178,10 @@ async function sectionProcManager(tmp) {
   const root = path.join(tmp, 'install');
   const stubExe = path.join(root, 'xray', 'xray.exe');
   fs.mkdirSync(path.dirname(stubExe), { recursive: true });
-  fs.writeFileSync(stubExe, STUB_SRC, { mode: 0o755 });
+  fs.copyFileSync(process.execPath, stubExe);
+  try { fs.chmodSync(stubExe, 0o755); } catch {}
+  const stubScript = path.join(tmp, 'xray-stub.cjs');
+  fs.writeFileSync(stubScript, STUB_SRC);
   process.env.STUB_HOSTVAR = 'from-host';
   const log = captureLog();
   const events = [];
@@ -188,7 +195,7 @@ async function sectionProcManager(tmp) {
     .map((e) => e.data.line);
 
   // R-05 env merge-over + exit record + proc.exit payload.
-  const st = await pm.start({ name: 'xray', exe: 'xray', env: { STUB_MODE: 'echo-env', STUB_MERGED: 'spec-wins' } });
+  const st = await pm.start({ name: 'xray', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'echo-env', STUB_MERGED: 'spec-wins' } });
   ok(st.running && st.pid > 0, 'C: start returns a running state with a pid');
   await sleep(400);
   ok(outLines('xray').includes('MERGED=spec-wins'), 'C: spec env reaches the child (merge-over)');
@@ -198,24 +205,24 @@ async function sectionProcManager(tmp) {
   ok(pm.state('xray').exitCode === 3 && pm.state('xray').exited, 'C: exit is recorded on the state');
 
   // Line cap: a 9000-char line arrives truncated to 8192 + '…'.
-  await pm.start({ name: 'xray', exe: 'xray', env: { STUB_MODE: 'longline' } });
+  await pm.start({ name: 'xray', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'longline' } });
   await sleep(400);
   const ll = outLines('xray').find((l) => l.startsWith('LLL'));
   ok(ll && ll.length === MAX_LINE + 1 && ll.endsWith('…'),
     'C: the 8 KiB line cap truncates with … (exec_launcher.go)', ll ? 'len=' + ll.length : 'no line');
 
   // R-06 name-claim: duplicate start refused, never a second orphan.
-  await pm.start({ name: 'xray', exe: 'xray', env: { STUB_MODE: 'sleep' } });
+  await pm.start({ name: 'xray', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'sleep' } });
   let dupErr = '';
-  try { await pm.start({ name: 'xray', exe: 'xray', env: { STUB_MODE: 'sleep' } }); } catch (e) { dupErr = e.message; }
+  try { await pm.start({ name: 'xray', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'sleep' } }); } catch (e) { dupErr = e.message; }
   ok(/already running/.test(dupErr), 'C: a duplicate start for a running name is refused', dupErr);
   pm.starting.add('psiphon');
   let progErr = '';
-  try { await pm.start({ name: 'psiphon', exe: 'xray', env: { STUB_MODE: 'sleep' } }); } catch (e) { progErr = e.message; }
+  try { await pm.start({ name: 'psiphon', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'sleep' } }); } catch (e) { progErr = e.message; }
   ok(/start already in progress/.test(progErr), 'C: a start already in progress is refused (claim branch)', progErr);
   pm.starting.delete('psiphon');
   let badErr = '';
-  try { await pm.start({ name: 'Bad Name!', exe: 'xray' }); } catch (e) { badErr = e.message; }
+  try { await pm.start({ name: 'Bad Name!', exe: 'xray', args: [stubScript] }); } catch (e) { badErr = e.message; }
   ok(/bad process name/.test(badErr), 'C: a bad proc name is refused (nameRe)');
   let exeErr = '';
   try { await pm.start({ name: 'xray2', exe: '/tmp/evil.exe' }); } catch (e) { exeErr = e.message; }
@@ -237,7 +244,7 @@ async function sectionProcManager(tmp) {
   ok(right.stopped === true && !pm.state('xray').running, 'C: stopPID with the recorded pid stops it');
 
   // R-05 stdin flow + polite stop: stdin-echo ends on EOF.
-  await pm.start({ name: 'xray', exe: 'xray', stdin: true, env: { STUB_MODE: 'stdin-echo' } });
+  await pm.start({ name: 'xray', exe: 'xray', args: [stubScript], stdin: true, env: { STUB_MODE: 'stdin-echo' } });
   await pm.write('xray', 'line-one');
   await pm.write('xray', 'line-two');
   await pm.closeStdin('xray');
@@ -254,16 +261,16 @@ async function sectionProcManager(tmp) {
     'C: ensureSpawnDirs set = workDir + --data-path v + --log-path=v (both forms)', JSON.stringify(dirs));
   const wd = path.join(tmp, 'wd'), dd = path.join(tmp, 'data');
   await pm.start({ name: 'tun-test', exe: 'xray', workDir: wd,
-    args: ['--data-path', dd], env: { STUB_MODE: 'sleep' } });
+    args: [stubScript, '--data-path', dd], env: { STUB_MODE: 'sleep' } });
   ok(fs.existsSync(wd) && fs.existsSync(dd), 'C: spawn dirs are created before launch');
   await pm.stop('tun-test');
 
   // R-10 lifecycle discipline: TUN logs every line; a plain proc
   // logs stderr only; mozilla logs both; LastErrorLine recorded.
   log.lines.length = 0;
-  await pm.start({ name: 'tun-x', exe: 'xray', env: { STUB_MODE: 'lines' } });
-  await pm.start({ name: 'plain', exe: 'xray', env: { STUB_MODE: 'lines' } });
-  await pm.start({ name: 'mozilla', exe: 'xray', env: { STUB_MODE: 'lines' } });
+  await pm.start({ name: 'tun-x', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'lines' } });
+  await pm.start({ name: 'plain', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'lines' } });
+  await pm.start({ name: 'mozilla', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'lines' } });
   await sleep(600);
   const lt = log.text();
   ok(lt.includes('tun-x stdout: a stdout line') && lt.includes('tun-x stderr: a stderr line'),
@@ -278,7 +285,7 @@ async function sectionProcManager(tmp) {
   // R-01 layer 2 at the pump: a throwing line hook is contained.
   log.lines.length = 0;
   pm.addLineHook(() => { throw new Error('hook boom'); });
-  await pm.start({ name: 'xray', exe: 'xray', env: { STUB_MODE: 'echo-env', STUB_MERGED: 'x' } });
+  await pm.start({ name: 'xray', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'echo-env', STUB_MERGED: 'x' } });
   await sleep(400);
   ok(log.text().includes('PANIC contained'), 'C: a throwing line hook is contained + logged, pump survives');
   ok(events.some((e) => e.event === 'proc.exit' && e.data.name === 'xray'),
@@ -287,13 +294,13 @@ async function sectionProcManager(tmp) {
   // R-11 stop semantics: polite (stdin EOF) stop is fast and
   // never reaches the kill; a stubborn child is killed after
   // exactly the 1.5 s grace.
-  await pm.start({ name: 'xray', exe: 'xray', stdin: true, env: { STUB_MODE: 'stdin-echo' } });
+  await pm.start({ name: 'xray', exe: 'xray', args: [stubScript], stdin: true, env: { STUB_MODE: 'stdin-echo' } });
   const t0 = Date.now();
   await pm.stop('xray');
   ok(Date.now() - t0 < STOP_GRACE_MS, 'C: a stdin-polite child stops inside the grace, unkilled');
   ok(!log.text().includes('proc.stop name=xray: grace period elapsed'),
     'C: no kill line for the polite stop');
-  await pm.start({ name: 'xray', exe: 'xray', stdin: true, env: { STUB_MODE: 'stubborn' } });
+  await pm.start({ name: 'xray', exe: 'xray', args: [stubScript], stdin: true, env: { STUB_MODE: 'stubborn' } });
   const stubbornPid = pm.state('xray').pid;
   const t1 = Date.now();
   await pm.stop('xray');
@@ -306,8 +313,8 @@ async function sectionProcManager(tmp) {
   ok(!alive, 'C: the killed child is really gone');
 
   // stopAll: serial, everything ends.
-  await pm.start({ name: 'one', exe: 'xray', env: { STUB_MODE: 'sleep' } });
-  await pm.start({ name: 'two', exe: 'xray', env: { STUB_MODE: 'sleep' } });
+  await pm.start({ name: 'one', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'sleep' } });
+  await pm.start({ name: 'two', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'sleep' } });
   await pm.stopAll();
   ok(!pm.state('one').running && !pm.state('two').running, 'C: stopAll ends every running child');
 }
@@ -341,7 +348,10 @@ async function sectionJobObject(tmp) {
   const root = path.join(tmp, 'death-install');
   const stubExe = path.join(root, 'xray', 'xray.exe');
   fs.mkdirSync(path.dirname(stubExe), { recursive: true });
-  fs.writeFileSync(stubExe, '#!/bin/sh\nexec sleep 120\n', { mode: 0o755 });
+  fs.copyFileSync(process.execPath, stubExe);
+  try { fs.chmodSync(stubExe, 0o755); } catch {}
+  const stubScript = path.join(tmp, 'death-sleeper.cjs');
+  fs.writeFileSync(stubScript, 'setInterval(() => {}, 1000);\n');
   const hostScript = path.join(tmp, 'death-host.cjs');
   fs.writeFileSync(hostScript, `'use strict';
 const path = require('path');
@@ -353,7 +363,7 @@ const log = { log: () => {} };
 (async () => {
   const pm = new ProcManager({ corePaths: createCorePaths(${JSON.stringify(root)}),
     log, job: createJobBackend({ log }), reaper: createReaper({ log }), emit: () => {} });
-  const st = await pm.start({ name: 'xray', exe: 'xray' });
+  const st = await pm.start({ name: 'xray', exe: 'xray', args: [${JSON.stringify(stubScript)}] });
   console.log('CHILD_PID=' + st.pid);
   setInterval(() => {}, 1000);
 })().catch((e) => { console.error(e); process.exit(2); });

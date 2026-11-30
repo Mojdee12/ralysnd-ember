@@ -82,8 +82,7 @@ async function sectionInert() {
 }
 
 /* ---------- B–E. the enabled surface over real managers ---------- */
-const STUB_SRC = `#!/usr/bin/env node
-'use strict';
+const STUB_SRC = `'use strict';
 process.stdin.on('end', () => process.exit(0));
 console.log('stub-ready');
 setInterval(() => {}, 1000);
@@ -99,7 +98,14 @@ async function sectionSurface() {
   const root = path.join(dir, 'install');
   const stubExe = path.join(root, 'xray', 'xray.exe');
   fs.mkdirSync(path.dirname(stubExe), { recursive: true });
-  fs.writeFileSync(stubExe, STUB_SRC, { mode: 0o755 });
+  /* CI fix 1: a REAL executable on every platform — a byte copy
+   * of the running Node binary; the stub program is a script
+   * file passed as the first spawn argument (a JS text file
+   * named .exe is rejected by Windows CreateProcess). */
+  fs.copyFileSync(process.execPath, stubExe);
+  try { fs.chmodSync(stubExe, 0o755); } catch {}
+  const stubScript = path.join(dir, 'xray-stub.cjs');
+  fs.writeFileSync(stubScript, STUB_SRC);
   const corePaths = createCorePaths(root);
   const pm = new ProcManager({ corePaths, log, job: createJobBackend({ log }),
     reaper: createReaper({ log }), emit: () => {} });
@@ -140,7 +146,7 @@ async function sectionSurface() {
     const p = params || {};
     if (method.startsWith('proc.')) {
       switch (method) {
-        case 'proc.start': return pm.start(p);
+        case 'proc.start': return pm.start(p); // p.args forwarded verbatim (the stub script rides here)
         case 'proc.stop': return pm.stop(p.name);
         case 'proc.state': return pm.state(p.name);
         case 'proc.states': return pm.states();
@@ -186,11 +192,11 @@ async function sectionSurface() {
   ok(noTok2 === 401, 'B: a request with NO token is refused 401');
 
   console.log('C. spawn lifecycle through the surface');
-  const started = await client.callOk('proc.start', { name: 'xray', exe: 'xray' });
+  const started = await client.callOk('proc.start', { name: 'xray', exe: 'xray', args: [stubScript] });
   ok(started.running && started.pid > 0, 'C: proc.start through the surface spawns the stub engine (running + pid)');
   const st = await client.callOk('proc.state', { name: 'xray' });
   ok(st.running === true && st.pid === started.pid, 'C: proc.state reports the same live child');
-  const dup = await client.call('proc.start', { name: 'xray', exe: 'xray' });
+  const dup = await client.call('proc.start', { name: 'xray', exe: 'xray', args: [stubScript] });
   ok(dup.ok === false && /already running/.test(dup.error), 'C: a duplicate start is refused through the surface (name-claim holds)');
   const stopped = await client.callOk('proc.stop', { name: 'xray' });
   ok(stopped.running === false, 'C: proc.stop ends the child through the surface');
