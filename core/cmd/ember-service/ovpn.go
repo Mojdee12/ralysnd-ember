@@ -983,26 +983,78 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 	}
 	s.conn = conn
 	// The connection's ONE buffered reader for its whole
-	// life (CI fix round 3, 2048): a single Scanner, pumped
+	// life (CI fix round 3, 2048): a single Reader, pumped
 	// into a line channel that BOTH the handshake and the
 	// notification loop below consume — no second reader
 	// is ever created over the socket, so greeting bytes
 	// buffered during the handshake can never be stranded
 	// in a discarded reader. The pump (not a read deadline)
 	// is also what lets the handshake bound its waits with
-	// timers: a deadline-expired Scanner never scans again,
+	// timers: a deadline-expired reader never reads again,
 	// which is exactly the poisoned-scanner trap the B-2
 	// teardown comment below records.
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 4096), 64*1024)
+	//
+	// CI fix round 4 (2048): the pump is PROMPT-AWARE and
+	// byte-wise (management traffic is tiny). The line
+	// Scanner it replaces splits on '\n', but the real
+	// daemon's password prompt is UNTERMINATED — exactly
+	// "ENTER PASSWORD:", 15 bytes, no CRLF (wire capture,
+	// OpenVPN 2.6.19) — so Scan() never emitted it and the
+	// pump blocked forever while the handshake's greeting
+	// timer expired. The byte pump therefore emits a line
+	// on '\n' (trimmed of a trailing '\r') AND the moment
+	// the accumulated partial buffer equals exactly
+	// "ENTER PASSWORD:": the daemon blocks after the
+	// prompt, so nothing glues onto it and the emit is
+	// exact. A CRLF immediately following an emitted
+	// prompt is that prompt's own terminator in the older
+	// line-shaped fakes, not an empty line, and is
+	// swallowed as such.
+	r := bufio.NewReader(conn)
 	lines := make(chan string, 16)
 	go func() {
 		defer close(lines)
-		for sc.Scan() {
+		var partial []byte
+		promptEOL := false
+		emit := func(line string) bool {
 			select {
-			case lines <- sc.Text():
+			case lines <- line:
+				return true
 			case <-s.done:
+				return false
+			}
+		}
+		for {
+			b, err := r.ReadByte()
+			if err != nil {
 				return
+			}
+			if promptEOL {
+				if b == '\r' {
+					continue // prompt's CR; the LF is still to come
+				}
+				promptEOL = false
+				if b == '\n' {
+					continue // prompt's LF: not an empty line
+				}
+				// Any other byte is real traffic: fall
+				// through and process it normally.
+			}
+			if b == '\n' {
+				line := strings.TrimSuffix(string(partial), "\r")
+				partial = partial[:0]
+				if !emit(line) {
+					return
+				}
+				continue
+			}
+			partial = append(partial, b)
+			if string(partial) == "ENTER PASSWORD:" {
+				partial = partial[:0]
+				promptEOL = true
+				if !emit("ENTER PASSWORD:") {
+					return
+				}
 			}
 		}
 	}()
@@ -1056,32 +1108,35 @@ func (o *ovpnManager) attach(s *ovpnSession, port int) {
 const mgmtPromptGrace = 500 * time.Millisecond
 
 // mgmtHandshake answers the management channel's password
-// prompt (M-2). With a password file configured, the REAL
-// daemon's greeting is TWO lines: a ">INFO:OpenVPN
-// Management Interface Version 5 -- type 'help' for more
-// info" line FIRST and only then "ENTER PASSWORD:" — and
-// it accepts no command until the password arrives on its
-// own line; a correct password is answered with a
-// "SUCCESS:" line, with async ">..." notifications
-// (>STATE:, >HOLD:) free to interleave before it.
+// prompt (M-2). The captured truth (CI fix round 4, 2048 —
+// wire capture of the real OpenVPN 2.6.19 daemon, spawned
+// exactly as the service spawns it, overriding every
+// earlier assumption including round 3's): with a password
+// file configured, on connect the daemon sends the prompt
+// FIRST, ALONE and UNTERMINATED — exactly
+// "ENTER PASSWORD:", 15 bytes, no trailing CRLF and
+// NOTHING before it; there is NO >INFO line before the
+// prompt. The attach pump emits that prompt as a line the
+// moment its partial buffer equals it (see attach). The
+// daemon accepts no command until the password arrives on
+// its own line. After the CORRECT password it answers
+// "SUCCESS: password is correct" FIRST, and only then do
+// ">INFO:OpenVPN Management Interface Version 5 -- type
+// 'help' for more info" and ">HOLD:Waiting for hold
+// release:0" arrive — AFTER the SUCCESS, as ordinary
+// async lines for the notification loop. After a WRONG
+// password there is no FAILURE line: the daemon simply
+// re-sends "ENTER PASSWORD:" (a re-prompt), which the
+// verdict phase's default branch already surfaces as the
+// refusal ("the management channel refused the session
+// password"), exactly as any other non-async,
+// non-SUCCESS verdict line is surfaced.
 //
-// CI fix round 3 (2048): the first version read exactly
-// ONE greeting line and treated any non-"ENTER PASSWORD:"
-// line as a completed no-password greeting, so against
-// the real daemon it consumed the >INFO line, declared
-// the handshake done, and never answered the password
-// prompt — the daemon waited for the password, the driver
-// sent its enable lines INTO that wait (where the daemon
-// reads them as a password attempt) and then waited back,
-// until the greeting deadline killed the channel ("the
-// management channel closed during its password
-// handshake", CI run 46329143149: exactly greetTimeout of
-// silence after connect). The handshake therefore READS
-// LINES UNTIL each protocol landmark: >-prefixed lines
-// are handed to onLine and the wait continues, in both
-// the greeting phase (until "ENTER PASSWORD:") and the
-// verdict phase (until "SUCCESS:"; a FAILURE or any other
-// non-async line is the refusal, surfaced as before).
+// The handshake READS LINES UNTIL each protocol landmark:
+// >-prefixed lines are handed to onLine and the wait
+// continues, in both the greeting phase (until
+// "ENTER PASSWORD:") and the verdict phase (until
+// "SUCCESS:").
 //
 // lines is fed by the connection's ONE buffered reader,
 // created in attach and shared with the notification loop
@@ -1090,22 +1145,22 @@ const mgmtPromptGrace = 500 * time.Millisecond
 // reader had already pulled from the socket would be
 // lost. The waits are bounded by TIMERS selecting on the
 // line channel, never by a read deadline on the socket:
-// a Scanner whose read has timed out never scans again,
+// a reader whose read has timed out never reads again,
 // so a deadline-based wait would poison the reader the
-// notification loop still needs.
+// notification loop still needs. ONE timer bounds the
+// whole greeting + password exchange (greetTimeout).
 //
 // One back-compat shape survives, deliberately: a daemon
 // with NO password prompt (the pre-M-2 shape, pinned by
 // TestOvpnSessionViaManagement) sends its >INFO greeting
-// and then simply awaits commands. A password daemon
-// sends its greeting lines and the prompt in ONE flush,
-// so when async greeting lines have arrived but no
-// prompt follows within mgmtPromptGrace, there is no
-// prompt coming: the greeting lines go to onLine and the
-// handshake is done. A greeting of any other non-async
-// shape is likewise handed to onLine and the handshake
-// is done, as before. On failure the handshake returns
-// the reason and the CALLER tears the session down.
+// and then simply awaits commands. When async greeting
+// lines have arrived but no prompt follows within
+// mgmtPromptGrace, there is no prompt coming: the
+// greeting lines go to onLine and the handshake is done.
+// A greeting of any other non-async shape is likewise
+// handed to onLine and the handshake is done, as before.
+// On failure the handshake returns the reason and the
+// CALLER tears the session down.
 func (o *ovpnManager) mgmtHandshake(s *ovpnSession, lines <-chan string) (bool, string) {
 	if s.mgmtPw == "" {
 		return true, ""

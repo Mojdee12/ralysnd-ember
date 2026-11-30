@@ -92,16 +92,19 @@ func startTestSession(t *testing.T, o *ovpnManager, name string) {
 func TestOvpn2048HandshakeRealDaemonConnected(t *testing.T) {
 	got := make(chan string, 16)
 	port := realMgmtDaemon(t, func(w *bufio.Writer, r *bufio.Reader) {
-		// The REAL daemon's greeting (2048 CI fix round 3):
-		// a >INFO line FIRST, only then the password prompt.
-		fmt.Fprintf(w, ">INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info\r\nENTER PASSWORD:\r\n")
+		// The REAL daemon's greeting (2048 CI fix round 4,
+		// wire capture): exactly "ENTER PASSWORD:" — no
+		// CRLF, nothing before it.
+		fmt.Fprintf(w, "ENTER PASSWORD:")
 		w.Flush()
 		pw, err := r.ReadString('\n')
 		if err != nil {
 			return
 		}
 		got <- "pw:" + strings.TrimSpace(pw)
-		fmt.Fprintf(w, "SUCCESS: password is correct\r\n")
+		// Captured verdict order: SUCCESS first, then
+		// >INFO, then >HOLD.
+		fmt.Fprintf(w, "SUCCESS: password is correct\r\n>INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info\r\n>HOLD:Waiting for hold release:0\r\n")
 		w.Flush()
 		for i := 0; i < 3; i++ {
 			line, err := r.ReadString('\n')
@@ -168,16 +171,19 @@ func TestOvpn2048SilentDaemonFailsWithGreetingReason(t *testing.T) {
 	assertOvpnTornDown(t, o, "hs-silent")
 }
 
-// (c) A daemon that greets but refuses the password: the
-// refusal reason surfaces as the session's failure.
+// (c) A daemon that greets but refuses the password: per
+// the wire capture a wrong password is answered by
+// RE-SENDING "ENTER PASSWORD:" (a re-prompt, no FAILURE
+// line), and the refusal reason surfaces as the session's
+// failure via the verdict phase's default branch.
 func TestOvpn2048RefusedPasswordSurfaces(t *testing.T) {
 	port := realMgmtDaemon(t, func(w *bufio.Writer, r *bufio.Reader) {
-		fmt.Fprintf(w, ">INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info\r\nENTER PASSWORD:\r\n")
+		fmt.Fprintf(w, "ENTER PASSWORD:")
 		w.Flush()
 		if _, err := r.ReadString('\n'); err != nil {
 			return
 		}
-		fmt.Fprintf(w, "FAILURE: password check failed\r\n")
+		fmt.Fprintf(w, "ENTER PASSWORD:")
 		w.Flush()
 	})
 	o := realDialManager(t, port)
@@ -388,11 +394,11 @@ func indexOf(args []string, want string) int {
 func TestOvpn2048DaemonLogTailedToProcOutput(t *testing.T) {
 	o, launcher, _ := ovpnTestManager(t, func(conn net.Conn) {
 		defer conn.Close()
-		_, _ = conn.Write([]byte(">INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info\r\nENTER PASSWORD:\r\n"))
+		_, _ = conn.Write([]byte("ENTER PASSWORD:"))
 		sc := bufio.NewScanner(conn)
 		for sc.Scan() {
 			if sc.Text() == "test-mgmt-pw" {
-				_, _ = conn.Write([]byte("SUCCESS: password is correct\r\n"))
+				_, _ = conn.Write([]byte("SUCCESS: password is correct\r\n>INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info\r\n>HOLD:Waiting for hold release:0\r\n"))
 			}
 		}
 	})
@@ -457,11 +463,11 @@ func TestOvpn2048DaemonLogTailedToProcOutput(t *testing.T) {
 func TestOvpn2048StopIsIdempotent(t *testing.T) {
 	o, _, _ := ovpnTestManager(t, func(conn net.Conn) {
 		defer conn.Close()
-		_, _ = conn.Write([]byte(">INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info\r\nENTER PASSWORD:\r\n"))
+		_, _ = conn.Write([]byte("ENTER PASSWORD:"))
 		sc := bufio.NewScanner(conn)
 		for sc.Scan() {
 			if sc.Text() == "test-mgmt-pw" {
-				_, _ = conn.Write([]byte("SUCCESS: password is correct\r\n"))
+				_, _ = conn.Write([]byte("SUCCESS: password is correct\r\n>INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info\r\n>HOLD:Waiting for hold release:0\r\n"))
 			}
 		}
 	})
