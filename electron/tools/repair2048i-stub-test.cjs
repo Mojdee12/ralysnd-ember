@@ -701,7 +701,7 @@ async function part3() {
       this._h = {}; this._max = false;
       this.minCalls = 0; this.hideCalls = 0; this.showCalls = 0; this.focusCalls = 0;
       const self = this;
-      this.webContents = { send: (...a) => mcalls.wcSend.push(a), once: () => {} };
+      this.webContents = { send: (...a) => mcalls.wcSend.push(a), once: () => {}, on: () => {} };
       FakeBW.last = self;
     }
     on(ev, fn) { this._h[ev] = fn; }

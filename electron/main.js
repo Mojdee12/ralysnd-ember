@@ -1688,10 +1688,18 @@ else {
       })).runConverge();
     }
     if (win) {
-      win.webContents.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
-        if (isMainFrame === false) return;
-        hostLog.log('ember-host: renderer main-frame load FAILED (' + code + ' ' + desc + ') — converge-on-start is not gated on the renderer and runs on the app-ready trigger regardless');
-      });
+      /* Logging-only handler: registration is defensive (a
+       * failure here must never take the launch down with it)
+       * but never silent — a failed registration is itself
+       * host-logged. */
+      try {
+        win.webContents.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
+          if (isMainFrame === false) return;
+          hostLog.log('ember-host: renderer main-frame load FAILED (' + code + ' ' + desc + ') — converge-on-start is not gated on the renderer and runs on the app-ready trigger regardless');
+        });
+      } catch (e) {
+        hostLog.log('ember-host: did-fail-load handler registration FAILED: ' + String((e && e.message) || e));
+      }
     }
     /* R-36: the test-control surface opens only under
      * EMBER2050_TEST=1 — in the shipped configuration
