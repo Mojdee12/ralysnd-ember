@@ -2615,15 +2615,15 @@ function safeJson(s) { try { return JSON.parse(s); } catch { return s; } }
  * The shell's ONLY log source is the host event stream the main
  * process forwards (window.ember.onEvent): the host emits
  * proc.output {name, line} for every child it spawns (proc-manager),
- * proc.exit, ovpn.state and service.state. There is no other log
+ * proc.exit and ovpn.state. There is no other log
  * plumbing — no engine writes a log file the shell can read, and
  * Lantern's daemon logs live under userData\lantern on disk, which
  * the sandboxed renderer cannot read. LogsController is a ring
  * buffer (500 lines per source) fed by wireServiceEvents below;
  * it contains exactly what the shell has actually received since
  * wireServiceEvents() ran — nothing is backfilled or invented.
- * Keys are proc names ('xray', 'ciadpi', …) plus 'service' and
- * 'openvpn'; lines(engineId) also accepts an engine id and maps it
+ * Keys are proc names ('xray', 'ciadpi', …) plus 'openvpn';
+ * lines(engineId) also accepts an engine id and maps it
  * through the controllers' proc names. */
 const LOG_MAX_LINES = 500;
 class LogsController {
@@ -4432,10 +4432,11 @@ function wireServiceEvents() {
       logs.push('openvpn', JSON.stringify(ev.data));
       controllers.openvpn.onStateEvent(ev.data);
     }
-    if (ev.event === 'service.state') {
-      logs.push('service', JSON.stringify(ev.data || {}));
-      if (window.__onServiceState) window.__onServiceState(ev.data);
-    }
+    /* BUILD 2050 SCAN R2-02: no 'service.state' branch — the
+     * host emits no such event in 2050 (in 2049 it fed the
+     * problem report's service snapshot and boot reconciliation;
+     * both now take the host truth directly). A stray event of
+     * that name lands nowhere, by design. */
   });
 }
 window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, parseStage, parseAetherStage, masqueScanDeadlineMs, isConnectedWord, sanitizeWgName, reconcile, captureProxyMode, exePath, dirPath, warpConfigFromProfile, feedConfig, waitProcRunning, waitSocksAnswer, waitWgRunning, waitTunUp, buildPsiphonConfig, parsePsiphonNotice, PSIPHON_MLM,

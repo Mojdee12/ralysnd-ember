@@ -2855,7 +2855,7 @@ function wireSettingsPage() {
       // applyShortcut follow-up) is what row clicks run too.
       t.onclick = async () => { await orig(); if (window.ember.applyShortcut) await window.ember.applyShortcut(settingGet('globalShortcut') === true).catch(() => {}); };
     }
-    else if (/tunnel mtu/.test(l)) dis('No MTU consumer exists: Xray has no MTU knob and the service tun.start contract carries no MTU field.');
+    else if (/tunnel mtu/.test(l)) dis('No MTU consumer exists: Xray has no MTU knob and the host tun.start contract carries no MTU field.');
     else if (/fallback chain/.test(l)) dis('No fallback-chain engine exists on Windows yet.');
     else if (/custom chains/.test(l)) dis('Arbitrary custom chains are not implemented on Windows yet — the only chain that exists is the fixed ByeDPI desync hop (Advanced card).');
     else if (/leak test/.test(l)) dis('The leak test is not implemented on Windows yet — no probe is wired.');
@@ -3040,7 +3040,8 @@ function wireSettingsPage() {
 
 /* ---------- problem report (UI-S-B2 task 6) ----------
  * Secret exclusion is structural: the report carries the app
- * version, a service status snapshot, per-engine state words, the
+ * version, a host snapshot (this app process, plus the live
+ * engine words the renderer itself holds), per-engine state words, the
  * selected profile's NAME + PROTOCOL ONLY (never its link,
  * address credentials, params or keys), settings keys with values
  * EXCLUDING anything secret (vault contents are never read here;
@@ -3053,7 +3054,17 @@ function buildProblemReport() {
   lines.push('Generated: ' + new Date().toISOString());
   lines.push('App version: ' + (meta.version || 'unknown') + ' · platform: ' + (meta.platform || 'unknown'));
   lines.push('');
-  lines.push('Service: ' + (window.__lastSvcState || 'unknown'));
+  /* BUILD 2050 SCAN R2-02: there is no service whose state this
+   * could report — in 2049 a service.state event fed
+   * window.__lastSvcState; the 2050 host emits no such event, so
+   * the old line painted 'Service: unknown' forever. The host
+   * truth, derived from the state surface the renderer actually
+   * holds: the host IS this app process (this report is built
+   * inside it), and the engines not currently idle are named
+   * from engineState's own words (full words listed below). */
+  const notIdle = ENGINES.filter(e => engineState.get(e) !== 'Idle');
+  lines.push('Ember host: this app process; engines not idle: ' +
+    (notIdle.length ? notIdle.join(', ') : 'none'));
   lines.push('');
   lines.push('Engines:');
   for (const e of ENGINES) lines.push('  ' + e + ': ' + engineState.get(e));
@@ -4404,9 +4415,13 @@ async function boot() {
     window.__shootConnected = true;
   }
   wireServiceEvents();
-  // Boot reconciliation (audit W3): the first time the service
-  // reports running, adopt whatever engines it already holds —
-  // with the same proofs as a fresh connect (controllers.reconcile).
+  // Boot reconciliation (audit W3): adopt whatever engines the
+  // host already holds — with the same proofs as a fresh connect
+  // (controllers.reconcile). In 2049 this ran when the service
+  // first reported running via a service.state event; the 2050
+  // host emits no such event (SCAN R2-02: the __onServiceState
+  // chain is retired), so boot calls maybeReconcile directly at
+  // its end — the host IS the app, already running by then.
   let reconciled = false;
   const maybeReconcile = data => {
     if (reconciled || !data || data.state !== 'running') return;
@@ -4422,7 +4437,6 @@ async function boot() {
       }
     }).catch(() => {});
   };
-  window.__onServiceState = data => { maybeReconcile(data); };
   engineState.on((eng, word) => {
     // FIX-ROUND5 adoption: a connect can start from its engine page,
     // hash navigation, a menu, the emergency walk, auto-connect or

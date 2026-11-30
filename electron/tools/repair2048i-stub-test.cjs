@@ -77,7 +77,7 @@ function sliceOf(hay, from, to) {
 }
 
 /* =================================================================
- * PART 1 — LogsController over the REAL service event stream
+ * PART 1 — LogsController over the REAL host event stream
  * ================================================================= */
 function part1() {
   const P1 = { eventCb: null };
@@ -113,16 +113,21 @@ function part1() {
   P1.eventCb({ event: 'proc.output', data: { name: 'xray', line: 'accepted tcp:example' } });
   P1.eventCb({ event: 'proc.output', data: { name: 'singbox', line: 'sing-box inbound up' } });
   P1.eventCb({ event: 'proc.exit', data: { name: 'ciadpi', code: 3 } });
-  P1.eventCb({ event: 'service.state', data: { state: 'running' } });
   ok(L.lines('xray').length === 2 && L.lines('xray')[0].line === 'xray core started',
     'P1 Logs: proc.output events land in the per-source buffer', JSON.stringify(L.keys()));
-  ok(L.lines(null).length === 5, 'P1 Logs: lines(null) aggregates every source', String(L.lines(null).length));
+  ok(L.lines(null).length === 4, 'P1 Logs: lines(null) aggregates every source', String(L.lines(null).length));
   ok(L.lines('v2ray').length === 2 && L.lines('v2ray')[1].line === 'accepted tcp:example',
     'P1 Logs: lines(engineId) maps v2ray -> its proc buffer (xray)');
   ok(L.lines('ciadpi').some(e => /exit code 3/.test(e.line)),
     'P1 Logs: proc.exit events are logged with their exit code');
-  ok(L.keys().includes('service') && L.lines('service').some(e => /running/.test(e.line)),
-    'P1 Logs: service.state events land under the service source');
+  /* BUILD 2050 SCAN R2-02 re-pin (the 2048f F-10 precedent):
+   * the original pin asserted service.state events land under a
+   * 'service' source. The 2050 host emits no service.state event
+   * and the branch is retired — the pin now proves the negative:
+   * a stray service.state event lands NOWHERE. */
+  P1.eventCb({ event: 'service.state', data: { state: 'running' } });
+  ok(!L.keys().includes('service') && L.lines(null).length === 4,
+    'P1 Logs→2050 R2-02: service.state is retired — a stray event creates no source and lands nothing');
   L.clear('xray');
   ok(L.lines('xray').length === 0 && L.lines('singbox').length === 1,
     'P1 Logs: clear(source) empties only that source');
