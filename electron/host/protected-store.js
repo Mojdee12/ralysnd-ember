@@ -60,11 +60,28 @@ function createProtector(opts) {
       const adv = koffi.load('advapi32.dll');
       lib = {
         koffi,
-        ConvertSD: adv.func('bool __stdcall ConvertStringSecurityDescriptorToSecurityDescriptorW(const char16 *StringSecurityDescriptor, uint32 StringSDRevision, void **SecurityDescriptor, uint32 *SecurityDescriptorSize)'),
+        /* FIX ROUND 3 (Defect B): every out-parameter below is
+         * declared _Out_. Without the qualifier koffi 3.3.8
+         * treats a pointer argument as INPUT-ONLY: the native
+         * call writes into a koffi-owned transient cell and the
+         * value is never copied back into the caller's [x]
+         * array (proven against the installed koffi). The old
+         * prototypes therefore never returned the converted
+         * descriptor — `sd` stayed null and the chain called
+         * GetSecurityDescriptorDacl on a NULL descriptor,
+         * killing the process natively (CI run 4, harness2050
+         * §B). The LPBOOL parameters of GetSecurityDescriptorDacl
+         * are int32, not koffi `bool`: Windows BOOL is 4 bytes,
+         * koffi bool is 1 byte, and the native 4-byte write
+         * through a 1-byte cell is a heap overflow.
+         * pObjectName stays `char16 *` (MSDN's LPWSTR is
+         * non-const) — a JS string is koffi's input-string
+         * path and is sound there. */
+        ConvertSD: adv.func('bool __stdcall ConvertStringSecurityDescriptorToSecurityDescriptorW(const char16 *StringSecurityDescriptor, uint32 StringSDRevision, _Out_ void **SecurityDescriptor, _Out_ uint32 *SecurityDescriptorSize)'),
         SetNamed: adv.func('uint32 __stdcall SetNamedSecurityInfoW(char16 *pObjectName, int ObjectType, uint32 SecurityInfo, void *psidOwner, void *psidGroup, void *pDacl, void *pSacl)'),
-        GetNamed: adv.func('uint32 __stdcall GetNamedSecurityInfoW(char16 *pObjectName, int ObjectType, uint32 SecurityInfo, void **ppsidOwner, void **ppsidGroup, void **ppDacl, void **ppSacl, void **ppSecurityDescriptor)'),
-        GetControl: adv.func('bool __stdcall GetSecurityDescriptorControl(void *pSecurityDescriptor, uint16 *pControl, uint32 *lpdwRevision)'),
-        GetDacl: adv.func('bool __stdcall GetSecurityDescriptorDacl(void *pSecurityDescriptor, bool *lpbDaclPresent, void **pDacl, bool *lpbDaclDefaulted)'),
+        GetNamed: adv.func('uint32 __stdcall GetNamedSecurityInfoW(char16 *pObjectName, int ObjectType, uint32 SecurityInfo, _Out_ void **ppsidOwner, _Out_ void **ppsidGroup, _Out_ void **ppDacl, _Out_ void **ppSacl, _Out_ void **ppSecurityDescriptor)'),
+        GetControl: adv.func('bool __stdcall GetSecurityDescriptorControl(void *pSecurityDescriptor, _Out_ uint16 *pControl, _Out_ uint32 *lpdwRevision)'),
+        GetDacl: adv.func('bool __stdcall GetSecurityDescriptorDacl(void *pSecurityDescriptor, _Out_ int32 *lpbDaclPresent, _Out_ void **pDacl, _Out_ int32 *lpbDaclDefaulted)'),
         LocalFree: koffi.load('kernel32.dll').func('void* __stdcall LocalFree(void *hMem)'),
       };
     } catch (e) { loadError = e; }
@@ -73,12 +90,18 @@ function createProtector(opts) {
   function apply(p, sddl) {
     const L = load();
     if (!L) return new Error('protected-store: advapi32 unavailable: ' + String((loadError && loadError.message) || loadError));
-    const out = [null];
-    if (!L.ConvertSD(sddl, 1, out, null)) return new Error('protected-store: ConvertStringSecurityDescriptor failed for ' + p);
+    const out = [null]; const sdSize = [0];
+    if (!L.ConvertSD(sddl, 1, out, sdSize)) return new Error('protected-store: ConvertStringSecurityDescriptor failed for ' + p);
     const sd = out[0];
+    /* Fail closed BEFORE any descriptor consumer runs: a null
+     * descriptor here is what dereferenced natively in CI
+     * run 4, and a null DACL reaching SetNamedSecurityInfoW
+     * with DACL_SECURITY_INFORMATION would pin a NULL DACL —
+     * full access to everyone, the opposite of this module. */
+    if (!sd) return new Error('protected-store: ConvertStringSecurityDescriptor returned no descriptor for ' + p);
     try {
-      const daclOut = [null]; const present = [false]; const defaulted = [false];
-      if (!L.GetDacl(sd, present, daclOut, defaulted) || !present[0]) {
+      const daclOut = [null]; const present = [0]; const defaulted = [0];
+      if (!L.GetDacl(sd, present, daclOut, defaulted) || !present[0] || !daclOut[0]) {
         return new Error('protected-store: converted descriptor carries no DACL for ' + p);
       }
       const rc = L.SetNamed(p, 1 /* SE_FILE_OBJECT */, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,

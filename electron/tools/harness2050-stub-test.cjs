@@ -172,10 +172,33 @@ async function sectionSurface() {
   };
   const mozillaTokenPresent = () => { try { return !!fs.readFileSync(path.join(mozDir, 'local-api.token'), 'utf8').trim(); } catch { return false; } };
 
+  /* FIX ROUND 3: staged progress logging around start(). CI
+   * run 4's process died NATIVELY inside start() — in the
+   * win32 protected-store secureFile on the token file
+   * (koffi/advapi32, Defect B) — after the ok below and before
+   * any further output, leaving no JS error and no summary.
+   * These stage lines bracket listen → secureFile → return so
+   * a future native death is located exactly. The protector
+   * is the REAL default one, wrapped only with logging. */
+  const { createProtector } = require(path.join(hostDir, 'protected-store'));
+  const realProtector = createProtector({});
+  const stagedProtector = {
+    secureFile: (p) => {
+      console.log('B: [stage] listener bound + token file written; secureFile via protected-store begins');
+      const e = realProtector.secureFile(p);
+      console.log('B: [stage] secureFile returned ' + (e ? 'an Error: ' + e.message : 'success'));
+      return e;
+    },
+    secureDir: (p) => realProtector.secureDir(p),
+    verifyProtected: (p, k) => realProtector.verifyProtected(p, k),
+  };
   const ctl = createTestControl({ env: { EMBER2050_TEST: '1' }, hostLogPath: logPath, log,
-    call, mozillaCall, mozillaTokenPresent, randomBytes: (n) => Buffer.alloc(n, 3) });
+    call, mozillaCall, mozillaTokenPresent, randomBytes: (n) => Buffer.alloc(n, 3),
+    protector: stagedProtector });
   ok(ctl.enabled === true, 'B: with EMBER2050_TEST=1 the handle is enabled');
+  console.log('B: [stage] before handle.start() (listen, token write, secureFile)');
   const { port, tokenFile } = await ctl.start();
+  console.log('B: [stage] handle.start() returned — the surface is live on 127.0.0.1:' + port);
   ok(port > 0 && tokenFile === path.join(dir, TOKEN_FILE_NAME),
     'B: the listener is on an ephemeral port; the token file sits beside the host log');
   const info = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));

@@ -335,7 +335,25 @@ async function sectionJobObject(tmp) {
   const aerr = wb.assign({ pid: 1234 });
   ok(aerr instanceof Error, 'D: win32 assign returns an Error (does not throw) when FFI is unavailable');
   const backend = createJobBackend({ log: captureLog() });
-  if (!backend.available) {
+  if (process.platform === 'win32') {
+    /* FIX ROUND 3 (LOCK HOLE): on win32 an UNAVAILABLE job
+     * backend must FAIL this suite, never skip it. The win32
+     * backend reports available:false until probe() runs, so
+     * the old `if (!backend.available) skip(...)` passed CI
+     * run 4 while the backend was broken on the runner
+     * (Defect A: koffi.encode arity) — the shipped platform's
+     * host-death guarantee went entirely unproven. Here the
+     * probe MUST run against a real sleeper (the CI-fix-1
+     * fixture shape: the running Node binary + a script), and
+     * the host-death proof below MUST execute. */
+    const probeSleeper = path.join(tmp, 'probe-sleeper.cjs');
+    fs.writeFileSync(probeSleeper, 'setInterval(() => {}, 1000);\n');
+    const proven = backend.probe(() => spawn(process.execPath, [probeSleeper], { stdio: 'ignore' }));
+    ok(proven && backend.available,
+      'D: win32 job backend PROVEN by a real probe (load + create + configure + test assignment)',
+      backend.detail);
+    if (!(proven && backend.available)) return; // the FAIL above is the gate — the proof cannot run without a working backend
+  } else if (!backend.available) {
     skip('D: host-death proof', 'no kill-on-host-death mechanism on this platform (' + backend.detail + ')');
     return;
   }

@@ -68,13 +68,23 @@ function win32Backend(opts, log) {
       });
       const EXT = koffi.struct('JOBOBJECT_EXTENDED_LIMIT_INFORMATION', {
         BasicLimitInformation: BASIC, IoInfo: IOINFO,
+        /* FIX ROUND 3: ProcessMemoryLimit + JobMemoryLimit sit
+         * between IoInfo and the Peak fields in the real
+         * JOBOBJECT_EXTENDED_LIMIT_INFORMATION (MSDN). Without
+         * them the struct was 128 bytes instead of the true
+         * x64 144, and SetInformationJobObject rejects a short
+         * buffer (ERROR_BAD_LENGTH) — the job could never be
+         * configured even once the encode below was fixed. */
+        ProcessMemoryLimit: 'size_t', JobMemoryLimit: 'size_t',
         PeakProcessMemoryUsed: 'size_t', PeakJobMemoryUsed: 'size_t',
       });
       lib = {
         koffi, EXT,
         CreateJobObjectW: k32.func('void* __stdcall CreateJobObjectW(void *lpJobAttributes, const char16 *lpName)'),
         SetInformationJobObject: k32.func('bool __stdcall SetInformationJobObject(void *hJob, int JobObjectInformationClass, void *lpJobObjectInformation, uint32 cbJobObjectInformationLength)'),
-        OpenProcess: k32.func('void* __stdcall OpenProcess(uint32 dwDesiredAccess, bool bInheritHandle, uint32 dwProcessId)'),
+        /* bInheritHandle is a Windows BOOL (4-byte int), not
+         * koffi's 1-byte C99 bool — declared int32 (FIX ROUND 3). */
+        OpenProcess: k32.func('void* __stdcall OpenProcess(uint32 dwDesiredAccess, int32 bInheritHandle, uint32 dwProcessId)'),
         AssignProcessToJobObject: k32.func('bool __stdcall AssignProcessToJobObject(void *hJob, void *hProcess)'),
         CloseHandle: k32.func('bool __stdcall CloseHandle(void *hObject)'),
       };
@@ -88,7 +98,16 @@ function win32Backend(opts, log) {
     const h = L.CreateJobObjectW(null, null);
     if (!h) throw new Error('create the child job object');
     const info = { BasicLimitInformation: { LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE } };
-    const buf = L.koffi.encode(info, L.EXT);
+    /* FIX ROUND 3 (Defect A): koffi.encode is
+     * encode(destination, [offset], type, value) — it WRITES
+     * into caller-provided memory and returns undefined. The
+     * old call, encode(info, EXT) with 2 arguments, threw
+     * "Expected 3 to 5 arguments, got 2" on every Windows
+     * start (CI run 4), so the backend was UNAVAILABLE on
+     * every real host. Allocate the buffer, then encode into
+     * it — the documented koffi 3.3.8 idiom. */
+    const buf = Buffer.alloc(L.koffi.sizeof(L.EXT));
+    L.koffi.encode(buf, L.EXT, info);
     if (!L.SetInformationJobObject(h, JobObjectExtendedLimitInformation, buf, L.koffi.sizeof(L.EXT))) {
       try { L.CloseHandle(h); } catch {}
       throw new Error('configure the child job object');
@@ -135,7 +154,7 @@ function win32Backend(opts, log) {
         const L = load();
         if (!L) throw new Error('load kernel32 via koffi: ' + String((loadError && loadError.message) || loadError));
         const j = ensureJob();
-        const h = L.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, child.pid);
+        const h = L.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0 /* BOOL FALSE */, child.pid);
         if (!h) return new Error('open child ' + child.pid + ' for job assignment');
         try {
           if (!L.AssignProcessToJobObject(j, h)) {

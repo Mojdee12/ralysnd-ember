@@ -121,6 +121,9 @@ $stubSuites = @(
     'harness2050-stub-test.cjs',
     # FIX ROUND 1: the adversarial-blocker behavioural locks.
     'fix2050-stub-test.cjs',
+    # FIX ROUND 3: the koffi FFI regression lock (validating
+    # fake-koffi drives every win32 FFI path of the host).
+    'ffi2050-stub-test.cjs',
     'rowclick-stub-test.cjs',
     'singbox-stub-test.cjs',
     'updater-stub-test.cjs',

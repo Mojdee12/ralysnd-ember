@@ -184,15 +184,32 @@ function createWin32DirAdapter(deps) {
       const k32 = koffi.load('kernel32.dll');
       lib = {
         koffi, k32,
-        GetNamed: adv.func('uint32 __stdcall GetNamedSecurityInfoW(char16 *pObjectName, int ObjectType, uint32 SecurityInfo, void **ppsidOwner, void **ppsidGroup, void **ppDacl, void **ppSacl, void **ppSecurityDescriptor)'),
+        /* FIX ROUND 3 (same class as protected-store Defect B):
+         * every out-parameter is _Out_/_Inout_ — without the
+         * qualifier koffi 3.3.8 never copies the value back, so
+         * this adapter could never read an owner, convert a
+         * descriptor or open a token on Windows. The LPBOOL
+         * parameters are int32 (Windows BOOL is 4 bytes; koffi
+         * bool is 1 byte — a native write through the 1-byte
+         * cell overflows the heap). DisableAllPrivileges is a
+         * by-value BOOL — int32 for the same reason. */
+        GetNamed: adv.func('uint32 __stdcall GetNamedSecurityInfoW(char16 *pObjectName, int ObjectType, uint32 SecurityInfo, _Out_ void **ppsidOwner, _Out_ void **ppsidGroup, _Out_ void **ppDacl, _Out_ void **ppSacl, _Out_ void **ppSecurityDescriptor)'),
         SetNamed: adv.func('uint32 __stdcall SetNamedSecurityInfoW(char16 *pObjectName, int ObjectType, uint32 SecurityInfo, void *psidOwner, void *psidGroup, void *pDacl, void *pSacl)'),
-        ConvertSid: adv.func('bool __stdcall ConvertSidToStringSidW(void *Sid, char16 **StringSid)'),
-        ConvertSD: adv.func('bool __stdcall ConvertStringSecurityDescriptorToSecurityDescriptorW(const char16 *StringSecurityDescriptor, uint32 StringSDRevision, void **SecurityDescriptor, uint32 *SecurityDescriptorSize)'),
-        GetOwner: adv.func('bool __stdcall GetSecurityDescriptorOwner(void *pSecurityDescriptor, void **pOwner, bool *lpbOwnerDefaulted)'),
-        GetDacl: adv.func('bool __stdcall GetSecurityDescriptorDacl(void *pSecurityDescriptor, bool *lpbDaclPresent, void **pDacl, bool *lpbDaclDefaulted)'),
-        OpenProcessToken: adv.func('bool __stdcall OpenProcessToken(void *ProcessHandle, uint32 DesiredAccess, void **TokenHandle)'),
+        /* ConvertSid's out is void **, not char16 **: with a
+         * char16 ** declaration koffi copies the value back as
+         * a JS STRING and the raw pointer is lost — the
+         * caller's LocalFree then receives a string, throws
+         * (silently caught) and the native string leaks on
+         * every call. void ** returns the pointer itself;
+         * decode it as a bounded char16 array and LocalFree
+         * the pointer (FIX ROUND 3). */
+        ConvertSid: adv.func('bool __stdcall ConvertSidToStringSidW(void *Sid, _Out_ void **StringSid)'),
+        ConvertSD: adv.func('bool __stdcall ConvertStringSecurityDescriptorToSecurityDescriptorW(const char16 *StringSecurityDescriptor, uint32 StringSDRevision, _Out_ void **SecurityDescriptor, _Out_ uint32 *SecurityDescriptorSize)'),
+        GetOwner: adv.func('bool __stdcall GetSecurityDescriptorOwner(void *pSecurityDescriptor, _Out_ void **pOwner, _Out_ int32 *lpbOwnerDefaulted)'),
+        GetDacl: adv.func('bool __stdcall GetSecurityDescriptorDacl(void *pSecurityDescriptor, _Out_ int32 *lpbDaclPresent, _Out_ void **pDacl, _Out_ int32 *lpbDaclDefaulted)'),
+        OpenProcessToken: adv.func('bool __stdcall OpenProcessToken(void *ProcessHandle, uint32 DesiredAccess, _Out_ void **TokenHandle)'),
         LookupPrivilegeValue: adv.func('bool __stdcall LookupPrivilegeValueW(const char16 *lpSystemName, const char16 *lpName, void *lpLuid)'),
-        AdjustTokenPrivileges: adv.func('bool __stdcall AdjustTokenPrivileges(void *TokenHandle, bool DisableAllPrivileges, void *NewState, uint32 BufferLength, void *PreviousState, uint32 *ReturnLength)'),
+        AdjustTokenPrivileges: adv.func('bool __stdcall AdjustTokenPrivileges(void *TokenHandle, int32 DisableAllPrivileges, void *NewState, uint32 BufferLength, void *PreviousState, uint32 *ReturnLength)'),
         GetCurrentProcess: k32.func('void* __stdcall GetCurrentProcess()'),
         CreateDirectory: k32.func('bool __stdcall CreateDirectoryW(const char16 *lpPathName, void *lpSecurityAttributes)'),
         GetFileAttributes: k32.func('uint32 __stdcall GetFileAttributesW(const char16 *lpFileName)'),
@@ -213,21 +230,22 @@ function createWin32DirAdapter(deps) {
     const rc = L.GetNamed(dir, 1, 0x00000001 /* OWNER_SECURITY_INFORMATION */, null, null, null, null, sdOut);
     if (rc !== 0 || !sdOut[0]) throw new Error('read the owner of the Lantern data directory ' + dir + ': GetNamedSecurityInfo failed (' + rc + ')');
     try {
-      const ownerOut = [null]; const def = [false];
+      const ownerOut = [null]; const def = [0];
       if (!L.GetOwner(sdOut[0], ownerOut, def) || !ownerOut[0]) throw new Error('object has no owner');
       const strOut = [null];
-      if (!L.ConvertSid(ownerOut[0], strOut)) throw new Error('owner SID is unreadable');
-      try { return String(strOut[0]); } finally { try { L.LocalFree(strOut[0]); } catch {} }
+      if (!L.ConvertSid(ownerOut[0], strOut) || !strOut[0]) throw new Error('owner SID is unreadable');
+      try { return L.koffi.decode(strOut[0], L.koffi.array('char16', 256)); } finally { try { L.LocalFree(strOut[0]); } catch {} }
     } finally { try { L.LocalFree(sdOut[0]); } catch {} }
   }
   function sdParts(L, sddl) {
     const out = [null];
     if (!L.ConvertSD(sddl, 1, out, null)) throw new Error('ConvertStringSecurityDescriptor failed');
     const sd = out[0];
-    const ownerOut = [null]; const od = [false];
-    const daclOut = [null]; const dd = [false]; const present = [false];
-    L.GetOwner(sd, ownerOut, od);
-    L.GetDacl(sd, present, daclOut, dd);
+    if (!sd) throw new Error('ConvertStringSecurityDescriptor returned no descriptor');
+    const ownerOut = [null]; const od = [0];
+    const daclOut = [null]; const dd = [0]; const present = [0];
+    if (!L.GetOwner(sd, ownerOut, od) || !ownerOut[0]) throw new Error('the converted descriptor carries no owner');
+    if (!L.GetDacl(sd, present, daclOut, dd) || !present[0] || !daclOut[0]) throw new Error('the converted descriptor carries no DACL');
     return { sd, owner: ownerOut[0], dacl: daclOut[0] };
   }
   return {
@@ -247,7 +265,7 @@ function createWin32DirAdapter(deps) {
           privs.writeUInt32LE(1, 0);
           luid.copy(privs, 4);
           privs.writeUInt32LE(0x00000002, 12);
-          if (!L.AdjustTokenPrivileges(token, false, privs, 0, null, null)) throw new Error('enable ' + name);
+          if (!L.AdjustTokenPrivileges(token, 0 /* BOOL FALSE */, privs, 0, null, null)) throw new Error('enable ' + name);
           if (L.GetLastError() === 1300 /* ERROR_NOT_ALL_ASSIGNED */) {
             throw new Error('enable ' + name + ': the privilege is not held by the service token');
           }
@@ -271,19 +289,19 @@ function createWin32DirAdapter(deps) {
       fs.mkdirSync(path.dirname(dir), { recursive: true });
       const { sd } = sdParts(L, sddl);
       try {
-        // SECURITY_ATTRIBUTES marshalled by hand into a
-        // koffi allocation: nLength, the descriptor pointer,
-        // bInheritHandle=FALSE (x64 layout, 24 bytes used).
-        const saBuf = L.koffi.alloc('uint8', 40);
-        // nLength (x64 SECURITY_ATTRIBUTES = 24 bytes)
-        const view = Buffer.from(saBuf);
+        // SECURITY_ATTRIBUTES marshalled by hand into a real
+        // Buffer: nLength, the descriptor pointer,
+        // bInheritHandle=FALSE (x64 layout, 24 bytes).
+        // FIX ROUND 3: koffi.alloc returns a BigInt pointer,
+        // NOT a Buffer — Buffer.from(alloc(...)) threw on
+        // first Windows execution. A caller-owned Buffer is
+        // the sound transient-pointer idiom here.
+        const view = Buffer.alloc(24);
         view.writeUInt32LE(24, 0);
-        // lpSecurityDescriptor at offset 8 (x64): store the
-        // pointer as two uint32s.
-        const ptrBytes = L.koffi.address(sd);
-        view.writeUInt32LE(Number(ptrBytes & 0xffffffffn), 8);
-        view.writeUInt32LE(Number((ptrBytes >> 32n) & 0xffffffffn), 12);
+        // lpSecurityDescriptor at offset 8 (x64).
+        view.writeBigUInt64LE(BigInt(L.koffi.address(sd)), 8);
         view.writeUInt32LE(0, 16); // bInheritHandle = FALSE
+        const saBuf = view;
         if (L.CreateDirectory(dir, saBuf)) return true;
         const err = L.GetLastError();
         if (err === 183 /* ERROR_ALREADY_EXISTS */) return false;
@@ -320,9 +338,14 @@ function createWin32Authenticator(deps) {
       const k32 = koffi.load('kernel32.dll');
       lib = {
         CreateFile: k32.func('void* __stdcall CreateFileW(const char16 *lpFileName, uint32 dwDesiredAccess, uint32 dwShareMode, void *lpSecurityAttributes, uint32 dwCreationDisposition, uint32 dwFlagsAndAttributes, void *hTemplateFile)'),
-        GetPipePid: k32.func('bool __stdcall GetNamedPipeServerProcessId(void *Pipe, uint32 *ServerProcessId)'),
-        OpenProcess: k32.func('void* __stdcall OpenProcess(uint32 dwDesiredAccess, bool bInheritHandle, uint32 dwProcessId)'),
-        QueryImage: k32.func('bool __stdcall QueryFullProcessImageNameW(void *hProcess, uint32 dwFlags, char16 *lpExeName, uint32 *lpdwSize)'),
+        /* FIX ROUND 3 (same class): ServerProcessId is _Out_
+         * (without it the pid never came back and every pipe
+         * authentication failed with "pid 0"); lpdwSize is
+         * _Inout_ (the image length never came back);
+         * bInheritHandle is a BOOL — int32. */
+        GetPipePid: k32.func('bool __stdcall GetNamedPipeServerProcessId(void *Pipe, _Out_ uint32 *ServerProcessId)'),
+        OpenProcess: k32.func('void* __stdcall OpenProcess(uint32 dwDesiredAccess, int32 bInheritHandle, uint32 dwProcessId)'),
+        QueryImage: k32.func('bool __stdcall QueryFullProcessImageNameW(void *hProcess, uint32 dwFlags, _Out_ char16 *lpExeName, _Inout_ uint32 *lpdwSize)'),
         CloseHandle: k32.func('bool __stdcall CloseHandle(void *hObject)'),
         GetLastError: k32.func('uint32 __stdcall GetLastError()'),
       };
@@ -348,7 +371,7 @@ function createWin32Authenticator(deps) {
         if (serverPID !== pid) {
           throw new Error('the Lantern pipe is answered by an unexpected process (pid ' + serverPID + ')');
         }
-        const proc = L.OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, serverPID);
+        const proc = L.OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, 0 /* BOOL FALSE */, serverPID);
         if (INVALID(proc)) throw new Error('the Lantern pipe server is not the daemon this service started');
         try {
           const buf = Buffer.alloc(1024 * 2);
@@ -420,11 +443,18 @@ function createWin32PrincipalProbe(deps) {
       const adv = koffi.load('advapi32.dll');
       const k32 = koffi.load('kernel32.dll');
       lib = {
-        OpenProcessToken: adv.func('bool __stdcall OpenProcessToken(void *ProcessHandle, uint32 DesiredAccess, void **TokenHandle)'),
-        GetTokenInformation: adv.func('bool __stdcall GetTokenInformation(void *TokenHandle, int TokenInformationClass, void *TokenInformation, uint32 TokenInformationLength, uint32 *ReturnLength)'),
-        ConvertSid: adv.func('bool __stdcall ConvertSidToStringSidW(void *Sid, char16 **StringSid)'),
-        CreateWellKnownSid: adv.func('bool __stdcall CreateWellKnownSid(int WellKnownSidType, void *DomainSid, void *pSid, uint32 *cbSid)'),
-        CheckTokenMembership: adv.func('bool __stdcall CheckTokenMembership(void *TokenHandle, void *SidToCheck, bool *IsMember)'),
+        /* FIX ROUND 3 (same class): TokenHandle, ReturnLength
+         * and StringSid are _Out_, cbSid is _Inout_, and
+         * IsMember is an LPBOOL — _Out_ int32, not a 1-byte
+         * koffi bool cell. Without these the probe could never
+         * read a SID or a membership answer on Windows. */
+        OpenProcessToken: adv.func('bool __stdcall OpenProcessToken(void *ProcessHandle, uint32 DesiredAccess, _Out_ void **TokenHandle)'),
+        GetTokenInformation: adv.func('bool __stdcall GetTokenInformation(void *TokenHandle, int TokenInformationClass, void *TokenInformation, uint32 TokenInformationLength, _Out_ uint32 *ReturnLength)'),
+        /* void ** for StringSid — see the dir adapter's note:
+         * the raw pointer must survive for LocalFree. */
+        ConvertSid: adv.func('bool __stdcall ConvertSidToStringSidW(void *Sid, _Out_ void **StringSid)'),
+        CreateWellKnownSid: adv.func('bool __stdcall CreateWellKnownSid(int WellKnownSidType, void *DomainSid, void *pSid, _Inout_ uint32 *cbSid)'),
+        CheckTokenMembership: adv.func('bool __stdcall CheckTokenMembership(void *TokenHandle, void *SidToCheck, _Out_ int32 *IsMember)'),
         GetCurrentProcess: k32.func('void* __stdcall GetCurrentProcess()'),
         CloseHandle: k32.func('bool __stdcall CloseHandle(void *hObject)'),
         LocalFree: k32.func('void* __stdcall LocalFree(void *hMem)'),
@@ -451,15 +481,15 @@ function createWin32PrincipalProbe(deps) {
       // back out of the buffer through koffi.
       const strOut = [null];
       const ptr = (deps.koffi || require('koffi')).decode(buf, 0, 'void *');
-      if (!L.ConvertSid(ptr, strOut)) throw new Error('read the service process principal: the token user SID is unreadable');
+      if (!L.ConvertSid(ptr, strOut) || !strOut[0]) throw new Error('read the service process principal: the token user SID is unreadable');
       let sid;
-      try { sid = String(strOut[0]); } finally { try { L.LocalFree(strOut[0]); } catch {} }
+      try { const kf = deps.koffi || require('koffi'); sid = kf.decode(strOut[0], kf.array('char16', 256)); } finally { try { L.LocalFree(strOut[0]); } catch {} }
       const adminSid = Buffer.alloc(68);
       const cb = [68];
       let elevated = false;
       if (L.CreateWellKnownSid(26 /* WinBuiltinAdministratorsSid */, null, adminSid, cb)) {
-        const member = [false];
-        if (L.CheckTokenMembership(null, adminSid, member)) elevated = !!member[0];
+        const member = [0];
+        if (L.CheckTokenMembership(null, adminSid, member)) elevated = member[0] !== 0;
       }
       return { sid, elevatedAdmin: elevated };
     } finally { try { L.CloseHandle(token); } catch {} }

@@ -89,7 +89,9 @@ function win32Images(opts, log) {
         CreateToolhelp32Snapshot: k32.func('void* __stdcall CreateToolhelp32Snapshot(uint32 dwFlags, uint32 th32ProcessID)'),
         Process32FirstW: k32.func('bool __stdcall Process32FirstW(void *hSnapshot, _Inout_ PROCESSENTRY32W *lppe)'),
         Process32NextW: k32.func('bool __stdcall Process32NextW(void *hSnapshot, _Inout_ PROCESSENTRY32W *lppe)'),
-        OpenProcess: k32.func('void* __stdcall OpenProcess(uint32 dwDesiredAccess, bool bInheritHandle, uint32 dwProcessId)'),
+        /* bInheritHandle is a Windows BOOL (4-byte int), not
+         * koffi's 1-byte C99 bool — int32 (FIX ROUND 3). */
+        OpenProcess: k32.func('void* __stdcall OpenProcess(uint32 dwDesiredAccess, int32 bInheritHandle, uint32 dwProcessId)'),
         QueryFullProcessImageNameW: k32.func('bool __stdcall QueryFullProcessImageNameW(void *hProcess, uint32 dwFlags, _Out_ char16 *lpExeName, _Inout_ uint32 *lpdwSize)'),
         TerminateProcess: k32.func('bool __stdcall TerminateProcess(void *hProcess, uint32 uExitCode)'),
         CloseHandle: k32.func('bool __stdcall CloseHandle(void *hObject)'),
@@ -105,11 +107,18 @@ function win32Images(opts, log) {
     if (!snap) return out;
     try {
       const entry = { dwSize: L.koffi.sizeof(L.ENTRY) };
-      const buf = L.koffi.alloc(L.ENTRY, entry);
+      /* FIX ROUND 3: koffi.alloc(type, length) takes a NUMERIC
+       * element count and returns a raw pointer — passing the
+       * entry OBJECT as the length threw "Unexpected Object
+       * value for length, expected number" on first Windows
+       * execution. Allocate one element, then encode into it
+       * (the documented koffi 3.3.8 idiom). */
+      const buf = L.koffi.alloc(L.ENTRY, 1);
+      L.koffi.encode(buf, L.ENTRY, entry);
       if (!L.Process32FirstW(snap, buf)) return out;
       for (;;) {
         const e = L.koffi.decode(buf, L.ENTRY);
-        const h = L.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID);
+        const h = L.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0 /* BOOL FALSE */, e.th32ProcessID);
         if (h) {
           try {
             const nameBuf = Buffer.alloc(260 * 2);
@@ -128,7 +137,7 @@ function win32Images(opts, log) {
   function kill(pid) {
     const L = load();
     if (!L) return false;
-    const h = L.OpenProcess(PROCESS_TERMINATE_W, false, pid);
+    const h = L.OpenProcess(PROCESS_TERMINATE_W, 0 /* BOOL FALSE */, pid);
     if (!h) return false;
     try { return !!L.TerminateProcess(h, 1); } finally { try { L.CloseHandle(h); } catch {} }
   }
@@ -203,9 +212,15 @@ function win32EnableDebugPrivilege(opts) {
     const koffi = (opts && opts.koffi) || require('koffi');
     const adv = koffi.load('advapi32.dll');
     const k32 = koffi.load('kernel32.dll');
-    const OpenProcessToken = adv.func('bool __stdcall OpenProcessToken(void *ProcessHandle, uint32 DesiredAccess, void **TokenHandle)');
+    /* FIX ROUND 3: TokenHandle is _Out_ — without the qualifier
+     * koffi never copies the handle back, tokOut[0] stayed null
+     * and AdjustTokenPrivileges ran on a NULL token (the
+     * privilege could never be enabled on Windows).
+     * DisableAllPrivileges is a Windows BOOL — int32, not
+     * koffi's 1-byte bool. */
+    const OpenProcessToken = adv.func('bool __stdcall OpenProcessToken(void *ProcessHandle, uint32 DesiredAccess, _Out_ void **TokenHandle)');
     const LookupPrivilegeValue = adv.func('bool __stdcall LookupPrivilegeValueW(const char16 *lpSystemName, const char16 *lpName, void *lpLuid)');
-    const AdjustTokenPrivileges = adv.func('bool __stdcall AdjustTokenPrivileges(void *TokenHandle, bool DisableAllPrivileges, void *NewState, uint32 BufferLength, void *PreviousState, uint32 *ReturnLength)');
+    const AdjustTokenPrivileges = adv.func('bool __stdcall AdjustTokenPrivileges(void *TokenHandle, int32 DisableAllPrivileges, void *NewState, uint32 BufferLength, void *PreviousState, uint32 *ReturnLength)');
     const GetCurrentProcess = k32.func('void* __stdcall GetCurrentProcess()');
     const CloseHandle = k32.func('bool __stdcall CloseHandle(void *hObject)');
     const GetLastError = k32.func('uint32 __stdcall GetLastError()');
@@ -220,7 +235,7 @@ function win32EnableDebugPrivilege(opts) {
       privs.writeUInt32LE(1, 0);
       luid.copy(privs, 4);
       privs.writeUInt32LE(0x00000002 /* SE_PRIVILEGE_ENABLED */, 12);
-      if (!AdjustTokenPrivileges(token, false, privs, 0, null, null)) return false;
+      if (!AdjustTokenPrivileges(token, 0 /* BOOL FALSE */, privs, 0, null, null)) return false;
       if (GetLastError() === 1300 /* ERROR_NOT_ALL_ASSIGNED */) return false;
       return true;
     } finally { try { CloseHandle(token); } catch {} }
