@@ -41,6 +41,26 @@ if (-not $iscc) { throw 'Inno Setup 6 is needed for the installer (winget instal
 
 New-Item -ItemType Directory -Force "$root\dist" | Out-Null
 
+# --- Electron dependency install (CI FIX 3, BUILD 2050) ---
+# This block used to live in "The Electron shell" section
+# below, AFTER the stub regression lock — on a fresh CI
+# checkout there are no node_modules when the suites run,
+# and harness2050 §B crashed loading the real koffi native
+# dependency (protected-store.js <- warp-manager.js <-
+# harness2050-stub-test.cjs): "Cannot find module 'koffi'".
+# Locally electron\node_modules exists from development,
+# which masked it. The install therefore runs FIRST; every
+# step's content is unchanged, only the order. Nothing above
+# this point (version read, ISCC lookup, dist mkdir) or in
+# the lock steps depends on node_modules being absent, and
+# electron\node_modules is gitignored, so installing here
+# disturbs no clean-tree or placeholder assertion.
+Push-Location "$root\electron"
+try {
+    if (Test-Path 'package-lock.json') { npm ci } else { npm install }
+    if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
+} finally { Pop-Location }
+
 # --- Regression locks (2045 adversarial fix round) ---
 # The locks for this build's fixes run HERE, in the blocking
 # build path — a lock that only runs when a human remembers
@@ -171,10 +191,10 @@ Write-Host 'Go regression locks OK (firefox-vpn-core + gated internal packages, 
 # be declared migrated until its leg runs.
 
 # --- The Electron shell ---
+# (Dependencies were installed before the regression locks
+# above — CI FIX 3; this step only runs the build.)
 Push-Location "$root\electron"
 try {
-    if (Test-Path 'package-lock.json') { npm ci } else { npm install }
-    if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
     npm run build
     if ($LASTEXITCODE -ne 0) { throw 'the Electron build failed' }
 } finally { Pop-Location }
