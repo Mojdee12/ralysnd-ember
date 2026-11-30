@@ -208,6 +208,97 @@ func TestPrepareLanternDataDirRepairsForeignOwner2048(t *testing.T) {
 	assertRadianceShape2048(t, path, p)
 }
 
+// setUsersOnlyDACL2048 hands path the CI run 46326438269
+// poison shape: owner BUILTIN\Users and a protected DACL
+// granting ONLY BUILTIN\Users — the preparing process is
+// neither the owner nor in the DACL, so a plain inspect open
+// is denied ("inspect the Lantern data directory
+// C:\ProgramData\Lantern: Access is denied") unless
+// SeBackupPrivilege is enabled BEFORE that open and the open
+// rides FILE_FLAG_BACKUP_SEMANTICS. The security is applied
+// through a handle opened BEFORE the change (the ciprobe
+// fabrication discipline), so the precondition read-back
+// below is not itself locked out by the DACL just applied.
+func setUsersOnlyDACL2048(t *testing.T, path string) {
+	t.Helper()
+	enablePrivilege2048(t, "SeRestorePrivilege")
+	owner, err := windows.StringToSid(usersSID2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString(`D:P(A;OICI;FA;;;` + usersSID2048 + `)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, _, err := openLanternDirAccess(path,
+		windows.READ_CONTROL|windows.WRITE_OWNER|windows.WRITE_DAC,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	if err := windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		owner, nil, dacl, nil); err != nil {
+		t.Skipf("cannot assign the Users-only owner/DACL: %v", err)
+	}
+	got, err := lanternDirOwner(handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != usersSID2048 {
+		t.Fatalf("precondition: owner = %s, want the foreign %s", got, usersSID2048)
+	}
+	hsd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdacl, _, err := hsd.DACL()
+	if err != nil || hdacl == nil {
+		t.Fatalf("precondition: dacl: %v", err)
+	}
+	if hdacl.AceCount != 1 {
+		t.Fatalf("precondition: DACL ACE count = %d, want exactly 1 (BUILTIN\\Users only)", hdacl.AceCount)
+	}
+	var ace *windows.ACCESS_ALLOWED_ACE
+	if err := windows.GetAce(hdacl, 0, &ace); err != nil {
+		t.Fatal(err)
+	}
+	if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); sid.String() != usersSID2048 {
+		t.Fatalf("precondition: sole DACL ACE SID = %s, want only %s", sid, usersSID2048)
+	}
+}
+
+// The hard case of the privilege-order fix: with the DACL
+// above, prepareLanternDataDir's FIRST inspect was denied
+// before the repair's privilege enable could run (CI run
+// 46326438269, lanternd-poison leg, prepare stage). Prepare
+// must still inspect the dir (SeBackupPrivilege enabled up
+// front + the backup-semantics open) and repair it to the
+// principal shape.
+func TestPrepareLanternDataDirRepairsExcludedDACL2048(t *testing.T) {
+	p := currentPrincipals2048(t)
+	path := filepath.Join(t.TempDir(), "Lantern")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setUsersOnlyDACL2048(t, path)
+	if err := prepareLanternDataDir(path); err != nil {
+		t.Fatalf("prepareLanternDataDir(DACL excludes this process): %v", err)
+	}
+	assertRadianceShape2048(t, path, p)
+	// Idempotent: a second prepare over the now-trusted dir
+	// is a no-op success.
+	if err := prepareLanternDataDir(path); err != nil {
+		t.Fatalf("prepareLanternDataDir(trusted): %v", err)
+	}
+	assertRadianceShape2048(t, path, p)
+}
+
 func TestPrepareLanternDataDirCreatesMissing2048(t *testing.T) {
 	p := currentPrincipals2048(t)
 	path := filepath.Join(t.TempDir(), "a", "Lantern")

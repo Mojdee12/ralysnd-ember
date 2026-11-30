@@ -35,6 +35,22 @@ import (
 // reinvented. A non-directory or reparse point at the path
 // is an honest error; nothing is ever deleted.
 func prepareLanternDataDir(path string) error {
+	// The token privileges go on BEFORE the first inspect of
+	// an existing dir, not only inside the repair path: a
+	// poisoned dir's DACL may grant ONLY a foreign owner SID,
+	// so a process that is neither the owner nor in the DACL
+	// (the CI console admin; any non-SYSTEM context) is denied
+	// the inspect itself — before the repair could ever seize
+	// the dir — unless SeBackupPrivilege is already enabled
+	// for the openLanternDir open, which rides
+	// FILE_FLAG_BACKUP_SEMANTICS (radiance's openPath shape).
+	// The enable is idempotent, so the repair path's own
+	// enable below is unaffected, and its NOT_ALL_ASSIGNED
+	// discipline is unchanged: a token that does not HOLD one
+	// of the privileges fails here, up front.
+	if err := enableLanternDirPrivileges(); err != nil {
+		return err
+	}
 	p, err := lanternCurrentPrincipals()
 	if err != nil {
 		return fmt.Errorf("read the service process principal: %w", err)
@@ -145,7 +161,7 @@ func createLanternDataDir(path string, p lanternPrincipals) (bool, error) {
 // with the owner (the principal's owner — SYSTEM in
 // production, the Administrators group for an elevated admin,
 // the process user otherwise; never a hardcoded SYSTEM) and
-// protected DACL from the same SDDL. The two privileges are
+// protected DACL from the same SDDL. The privileges are
 // what let the service do this to a dir it does not yet own;
 // radiance itself refuses such dirs, and this repair is the
 // service-side answer the 2048 scope orders.
@@ -182,13 +198,22 @@ func repairLanternDataDir(path string, info windows.ByHandleFileInformation, p l
 	return nil
 }
 
+// enableLanternDirPrivileges enables the three privileges
+// the inspect + repair sequence rides on: SeBackupPrivilege
+// lets the FILE_FLAG_BACKUP_SEMANTICS inspect open and its
+// owner read succeed regardless of the dir's DACL,
+// SeTakeOwnershipPrivilege + SeRestorePrivilege let the
+// repair seize and re-own a foreign-owned dir. Enabling an
+// already-enabled privilege is a no-op, so callers may (and
+// prepareLanternDataDir + repairLanternDataDir both do) call
+// this more than once.
 func enableLanternDirPrivileges() error {
 	var token windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token); err != nil {
 		return fmt.Errorf("open the service process token: %w", err)
 	}
 	defer token.Close()
-	for _, name := range []string{"SeTakeOwnershipPrivilege", "SeRestorePrivilege"} {
+	for _, name := range []string{"SeTakeOwnershipPrivilege", "SeRestorePrivilege", "SeBackupPrivilege"} {
 		if err := enableTokenPrivilege(token, name); err != nil {
 			return err
 		}
