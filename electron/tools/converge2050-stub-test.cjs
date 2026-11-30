@@ -302,6 +302,31 @@ async function main() {
     ok(f.order.includes('8:lantern'), 'CONV later steps still run after a step failure');
   }
 
+  /* ---- SCAN 2050 F-06: every skip writes its OWN host-log line ---- */
+  {
+    /* No seams at all: all 8 steps skip, each with its own line
+     * at skip time — not only the summary's '=skipped' token. */
+    const dir = tmpRoot();
+    const logs = [];
+    const c = new Converge({ log: { log: (l) => logs.push(l) }, journalPath: path.join(dir, 'j.json'), now: () => 1700000000000 });
+    const sum = await c.runConverge();
+    const skipped = sum.steps.filter((s) => s.skipped);
+    ok(skipped.length === 8, 'CONV F-06: a seam-less pass skips all 8 steps in the summary');
+    ok(skipped.every((s) => logs.some((l) => l.includes('converge ' + s.step + ': SKIPPED'))),
+      'CONV F-06: every skipped step wrote its OWN host-log line naming the step (not only the summary token)');
+    ok(logs.some((l) => l.includes('aether-guard: SKIPPED') && l.includes('nothing to restore')),
+      'CONV F-06: step 1 with no pending journal says "nothing to restore" — distinct from a missing seam');
+    /* A pending journal entry but NO seam: the other step-1 cause. */
+    const dir2 = tmpRoot();
+    const jp2 = path.join(dir2, 'j.json');
+    new Journal(jp2, () => 1700000000000).record('aether-guard', 'restore', { firewall: 'block' });
+    const logs2 = [];
+    const c2 = new Converge({ log: { log: (l) => logs2.push(l) }, journalPath: jp2, now: () => 1700000000000 });
+    await c2.runConverge();
+    ok(logs2.some((l) => l.includes('aether-guard: SKIPPED') && l.includes('no restoreAetherGuard seam')),
+      'CONV F-06: step 1 with a pending entry but no seam names the absent seam — the two causes are distinguishable in the log');
+  }
+
   console.log('--- converge2050: ' + count + ' checks, ' + fails + ' failures');
   process.exit(fails ? 1 : 0);
 }

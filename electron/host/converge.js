@@ -170,6 +170,16 @@ class Converge {
   }
   _log(line) { try { this.log.log(line); } catch {} }
 
+  /* SCAN 2050 F-06: a skip is a host-log EVENT, not only a
+   * summary token — every step that skips writes its OWN line
+   * at the moment it skips, naming the step and the cause, so
+   * "nothing to do" and "no seam exists" are distinguishable
+   * in the log the owner reads. */
+  _skip(rec, why) {
+    rec.skipped = true;
+    this._log('ember-host: converge ' + rec.step + ': SKIPPED — ' + why);
+  }
+
   /* runConverge() → summary. Ordered, sequential, never
    * throws. The integrator calls it after first paint and
    * does not await it. */
@@ -211,8 +221,8 @@ class Converge {
   async _stepAetherGuard(rec) {
     const d = this.deps;
     const pending = this.journal.pending('aether-guard');
-    if (!pending.length) { rec.skipped = true; return; }
-    if (!d.restoreAetherGuard) { rec.skipped = true; return; }
+    if (!pending.length) { this._skip(rec, 'no pending aether-guard journal entry — nothing to restore'); return; }
+    if (!d.restoreAetherGuard) { this._skip(rec, 'no restoreAetherGuard seam exists in this build (skip-and-log)'); return; }
     for (const entry of pending) {
       if (this.now() - entry.ts > this.aetherFreshMs) {
         this._log('ember-host: converge aether-guard: journal entry from ' +
@@ -243,7 +253,7 @@ class Converge {
    * does not parse fails the test closed. */
   async _stepSystemProxy(rec) {
     const d = this.deps;
-    if (!d.readSystemProxy || !d.releaseSystemProxy) { rec.skipped = true; return; }
+    if (!d.readSystemProxy || !d.releaseSystemProxy) { this._skip(rec, 'no system-proxy seam is wired in this build (skip-and-log)'); return; }
     const proxy = await d.readSystemProxy();
     if (!proxy || !proxy.enabled) return;
     const endpoints = parseProxyEndpoints(proxy.server);
@@ -305,7 +315,7 @@ class Converge {
    * ports/state are never treated as free or adoptable. */
   async _stepOrphans(rec, summary) {
     const d = this.deps;
-    if (!d.listProcesses || !d.killProcess) { rec.skipped = true; return; }
+    if (!d.listProcesses || !d.killProcess) { this._skip(rec, 'no process seam (listProcesses/killProcess) is wired in this build (skip-and-log)'); return; }
     const images = await d.listProcesses();
     const list = images instanceof Map
       ? [...images.entries()].map(([pid, image]) => ({ pid, image }))
@@ -346,7 +356,7 @@ class Converge {
   /* Step 4 — stranded TUN sessions / orphan capture state. */
   async _stepTunResidue(rec) {
     const d = this.deps;
-    if (!d.tunResidue || !d.clearTunResidue) { rec.skipped = true; return; }
+    if (!d.tunResidue || !d.clearTunResidue) { this._skip(rec, 'no stranded-TUN observation seam exists in this build (skip-and-log)'); return; }
     for (const item of (await d.tunResidue()) || []) {
       const entry = this.journal.record('tun-residue', 'clear-stranded-tun', item);
       await d.clearTunResidue(item);
@@ -383,13 +393,13 @@ class Converge {
           (item.id || item.detail || ''));
       }
     }
-    if (!any) rec.skipped = true;
+    if (!any) this._skip(rec, 'no AWG/OpenVPN residue enumeration seam exists in this build (skip-and-log)');
   }
 
   /* Step 6 — OpenVPN mgmt pw/log residue sweep (R-18 hook). */
   async _stepOvpnSweep(rec) {
     const d = this.deps;
-    if (!d.sweepOvpnResidue) { rec.skipped = true; return; }
+    if (!d.sweepOvpnResidue) { this._skip(rec, 'no OpenVPN residue sweep is wired in this build (skip-and-log)'); return; }
     const n = await d.sweepOvpnResidue();
     rec.changed = n || 0;
     if (n) this._log('ember-host: converge ovpn-sweep: swept ' + n + ' mgmt pw/log residue file(s) from %TEMP%');
@@ -429,7 +439,7 @@ class Converge {
         }
       }
     }
-    if (!any) rec.skipped = true;
+    if (!any) this._skip(rec, 'neither store seam (warpConverge / wgStoreState) is wired in this build (skip-and-log)');
   }
 
   /* Step 8 — Lantern residue: naming only. A live daemon is
@@ -440,7 +450,7 @@ class Converge {
    * data dir. */
   async _stepLantern(rec, summary) {
     const d = this.deps;
-    if (!d.lanternState) { rec.skipped = true; return; }
+    if (!d.lanternState) { this._skip(rec, 'no Lantern state seam is wired in this build (skip-and-log)'); return; }
     const st = await d.lanternState();
     if (st && st.running) {
       summary.adoptedLantern = true;
