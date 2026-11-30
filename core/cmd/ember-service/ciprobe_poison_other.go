@@ -15,6 +15,14 @@ func fabricatePoisonedLanternDir(dir, sid string) (string, error) {
 	return "", fmt.Errorf("unavailable on this platform: the poisoned Lantern data dir (dir %s, fabricated owner %s) can only be fabricated on Windows — Windows SIDs, token privileges and SetSecurityInfo do not exist here", dir, sid)
 }
 
+// cleanupPoisonedLanternDir mirrors the Windows helper's
+// contract: there is no Windows security descriptor to reset
+// on this platform, so cleanup is a no-op (the leg's plain
+// os.RemoveAll suffices where no poison can be fabricated).
+func cleanupPoisonedLanternDir(dir string) error {
+	return nil
+}
+
 // poisonTokenPrivilegeSummary mirrors the Windows helper's
 // contract for failure details: there is no Windows process
 // token to summarise on this platform.

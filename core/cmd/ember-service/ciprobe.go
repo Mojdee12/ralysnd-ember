@@ -6,10 +6,15 @@ import (
 	"bufio"
 	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -635,6 +640,80 @@ func wgPrivKey() string {
 		return ""
 	}
 	return base64.StdEncoding.EncodeToString(k.Bytes())
+}
+
+// mintOvpnLegCerts mints the openvpn leg's throwaway PKI in
+// memory (BUILD 2048 CI fix round 2): a self-signed CA plus a
+// client certificate + key signed by that CA. The leg's first
+// profile carried a CA but NO client authentication, and the
+// daemon said so itself in CI run 46326438269: "Options error:
+// No client-side authentication method is specified. You must
+// use either --cert/--key, --pkcs12, or --auth-user-pass" — it
+// died at options parse, before the management socket existed,
+// so the leg asserted nothing about attach/hold-release. With
+// <cert>/<key> inlined alongside <ca> the daemon passes options
+// parse, opens management, takes the hold release, and fails
+// only at the leg's unreachable loopback remote — the
+// deterministic failure the leg asserts. All key material is
+// minted per run, used only against 127.0.0.1:9, and discarded
+// with the leg; it proves nothing and protects nothing.
+func mintOvpnLegCerts() (caPEM, certPEM, keyPEM string, err error) {
+	serial := func() (*big.Int, error) {
+		return rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	}
+	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", "", "", fmt.Errorf("generate the throwaway CA key: %w", err)
+	}
+	caSerial, err := serial()
+	if err != nil {
+		return "", "", "", fmt.Errorf("mint the throwaway CA serial: %w", err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          caSerial,
+		Subject:               pkix.Name{CommonName: "ember-ci-throwaway-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		return "", "", "", fmt.Errorf("self-sign the throwaway CA: %w", err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return "", "", "", fmt.Errorf("parse the throwaway CA: %w", err)
+	}
+	clientKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", "", "", fmt.Errorf("generate the throwaway client key: %w", err)
+	}
+	clientSerial, err := serial()
+	if err != nil {
+		return "", "", "", fmt.Errorf("mint the throwaway client serial: %w", err)
+	}
+	clientTmpl := &x509.Certificate{
+		SerialNumber: clientSerial,
+		Subject:      pkix.Name{CommonName: "ember-ci-throwaway-client"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(10 * 365 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	clientDER, err := x509.CreateCertificate(rand.Reader, clientTmpl, caCert, &clientKey.PublicKey, caKey)
+	if err != nil {
+		return "", "", "", fmt.Errorf("sign the throwaway client certificate with the leg CA: %w", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(clientKey)
+	if err != nil {
+		return "", "", "", fmt.Errorf("encode the throwaway client key: %w", err)
+	}
+	caPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+	certPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: clientDER}))
+	keyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+	return caPEM, certPEM, keyPEM, nil
 }
 
 // psiphonConfigJSON mirrors electron buildPsiphonConfig's BASE
@@ -1437,8 +1516,11 @@ func runMatrixProbe(args []string) int {
 	// 0xC0000135 lesson), but the verdict now comes from
 	// driving the service's REAL ovpn.* driver with a
 	// deterministic-failure config: a syntactically valid
-	// client profile (inline throwaway CA — parseable, never
-	// handshaken with) pointing at an unreachable loopback
+	// client profile (inline throwaway CA + a client
+	// certificate/key signed by it — parseable, never
+	// handshaken with; the client authentication must exist
+	// or the daemon refuses the profile at options parse)
+	// pointing at an unreachable loopback
 	// endpoint (127.0.0.1:9, the discard port; nothing
 	// listens). The daemon CANNOT connect; what the leg
 	// asserts is that its failure is VISIBLE end to end:
@@ -1495,33 +1577,25 @@ func runMatrixProbe(args []string) int {
 			return
 		}
 		defer os.RemoveAll(cfgDir)
-		// The throwaway CA is a real self-signed cert minted
-		// for this leg only: the daemon parses it at config
+		// The throwaway PKI is minted for this leg only
+		// (mintOvpnLegCerts): a self-signed CA plus a client
+		// certificate + key signed by it, inlined as
+		// <ca>/<cert>/<key>. The daemon parses them at config
 		// load and never gets to handshake (the endpoint is
-		// dead), so its key material proves nothing and
-		// protects nothing.
-		const caPEM = `-----BEGIN CERTIFICATE-----
-MIIDITCCAgmgAwIBAgIUD7mwaXLhuq4xG4dOeWajOmNhdgUwDQYJKoZIhvcNAQEL
-BQAwIDEeMBwGA1UEAwwVZW1iZXItY2ktdGhyb3dhd2F5LWNhMB4XDTI2MTEyOTIy
-NTIzN1oXDTM2MTEyNjIyNTIzN1owIDEeMBwGA1UEAwwVZW1iZXItY2ktdGhyb3dh
-d2F5LWNhMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApTdF9ZqT+xzi
-QzrHDGoegNPrJ3ktk+OP/eCaYP1Jcg3QrqL3Ch/hQemg+jVjTRYs/iW/hXd5vkgI
-WwgWDJIYF2SQYkbo0Rk0mrKKmJN6QTRykmPoDY+xv2oUQO2NdmEfD1nemeYv/26B
-RsAJyVUk5LqBs3SST9o11B2izk+vJHxBG5I+zSv/pTSfSQri8UVMX76BLJW/ofVB
-6eh6UPtuQryOxI0I17Xc62lkUtr84awF0GP+X5P8aNfLWITWcjp9ag2o0CfBqBDw
-5FdOvff2Xi7Zknw6sy7iuSJLaqwy1sMhP6tmrZMrlfu0JoI4Tmom2VOBc8hfcCuz
-lfPDvCM1gQIDAQABo1MwUTAdBgNVHQ4EFgQUOgwuys+JqGMYSQglAtj0j/gO+GEw
-HwYDVR0jBBgwFoAUOgwuys+JqGMYSQglAtj0j/gO+GEwDwYDVR0TAQH/BAUwAwEB
-/zANBgkqhkiG9w0BAQsFAAOCAQEAcrDpH5EgIn/l8ege2wB2m836NqH6zfow0r07
-j7+OFdTnOWJa0amOe4GSxOH7WxdA2bA23m4EQ6tpjGfIE89JfdV6EZ77nxPz5nCA
-+lTEav8l4a7vddYuRW4AheUidSkK1Oswd4bUv1yXKbRoqBuuS5J5Y/BJAEUi0o9b
-gPZ9XT/1dQlp5Wcyo9RL+6wRJfTyuQbnkZ9Ddgx4Yw9gt8dQ03NvgrlxRW60dL6d
-qvtng7Z17MjK2GZz3JRTwJlYCOZsO04BWMCB4+IwIs4W3aY8NIwf3QHGSb6uUh+I
-tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
------END CERTIFICATE-----
-`
+		// dead), so the key material proves nothing and
+		// protects nothing — but the client cert is REQUIRED:
+		// without any client authentication the daemon dies at
+		// options parse ("No client-side authentication method
+		// is specified", CI run 46326438269) before management
+		// ever opens, and the leg asserts nothing.
+		caPEM, clientCertPEM, clientKeyPEM, merr := mintOvpnLegCerts()
+		if merr != nil {
+			row.Verdict, row.Detail = "FAIL", versionNote+" mint the leg's throwaway CA + client certificate: "+merr.Error()
+			add(row)
+			return
+		}
 		cfgPath := filepath.Join(cfgDir, "ciprobe.ovpn")
-		cfg := "client\ndev tun\nproto udp\nremote 127.0.0.1 9\nnobind\nauth-nocache\n<ca>\n" + caPEM + "</ca>\n"
+		cfg := "client\ndev tun\nproto udp\nremote 127.0.0.1 9\nnobind\nauth-nocache\n<ca>\n" + caPEM + "</ca>\n<cert>\n" + clientCertPEM + "</cert>\n<key>\n" + clientKeyPEM + "</key>\n"
 		if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
 			row.Verdict, row.Detail = "FAIL", versionNote+" write config: "+err.Error()
 			add(row)
@@ -1544,6 +1618,26 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 		var adapterNames []string // nil until the final tapctl list is read
 		fatalReason := ""
 		lastState, terminalState, terminalMsg := "", "", ""
+		// tapctl diagnostics (BUILD 2048 CI fix round 2): run
+		// 46326438269's detail ended "final tapctl adapters:
+		// (tapctl lists no adapters)" even though provisioning
+		// had pinned --windows-driver wintun, i.e. an adapter
+		// WAS returned — the bare parenthetical could not tell
+		// a missing tapctl.exe from an empty listing from an
+		// invocation error. So: tapctl.exe's presence beside
+		// openvpn.exe is statted NOW (before ovpn.start, so
+		// every diag() carries it), and the RAW `tapctl list`
+		// output (or the invocation error) from step (iii) is
+		// quoted whenever the parsed list comes back empty.
+		tapctlPath := filepath.Join(filepath.Dir(exe), "tapctl.exe")
+		tapctlStat := ""
+		if st, serr := os.Stat(tapctlPath); serr == nil {
+			tapctlStat = fmt.Sprintf("present beside openvpn.exe (%d bytes)", st.Size())
+		} else {
+			tapctlStat = fmt.Sprintf("ABSENT beside openvpn.exe (stat: %v)", serr)
+		}
+		tapctlRaw := ""     // raw `tapctl list` output from step (iii)
+		tapctlListErr := "" // the `tapctl list` invocation error, if any
 		diag := func(reason string) string {
 			tailText := "(no daemon lines tailed)"
 			if len(daemonTail) > 0 {
@@ -1555,17 +1649,20 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 			}
 			adText := "(tapctl list not read)"
 			if adapterNames != nil {
-				adText = "(tapctl lists no adapters)"
 				if len(adapterNames) > 0 {
 					adText = strings.Join(adapterNames, ", ")
+				} else if tapctlListErr != "" {
+					adText = fmt.Sprintf("(tapctl lists no adapters; tapctl list invocation error: %s; raw tapctl list output: %q)", tapctlListErr, tapctlRaw)
+				} else {
+					adText = fmt.Sprintf("(tapctl lists no adapters; raw tapctl list output: %q)", tapctlRaw)
 				}
 			}
 			fatalText := "(none in the tailed lines)"
 			if fatalReason != "" {
 				fatalText = fmt.Sprintf("%q", fatalReason)
 			}
-			return fmt.Sprintf("%s %s | daemon-log tail (last %d of %d tailed lines): %s | daemon-stated-reason: %s | ovpn.state sequence: %s | final tapctl adapters: %s | last-state=%q terminal=%q msg=%q",
-				versionNote, reason, len(daemonTail), daemonLineCount, tailText, fatalText, seqText, adText, lastState, terminalState, terminalMsg)
+			return fmt.Sprintf("%s %s | daemon-log tail (last %d of %d tailed lines): %s | daemon-stated-reason: %s | ovpn.state sequence: %s | final tapctl adapters: %s | tapctl.exe: %s | last-state=%q terminal=%q msg=%q",
+				versionNote, reason, len(daemonTail), daemonLineCount, tailText, fatalText, seqText, adText, tapctlStat, lastState, terminalState, terminalMsg)
 		}
 		if _, err := probeCall(c, "ovpn.start", map[string]interface{}{
 			"name": "ciprobe", "exe": exe, "configPath": cfgPath, "workDir": cfgDir,
@@ -1695,10 +1792,12 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 		// adapter by name.
 		adapterOK := false
 		adapterNote := ""
-		tapctl := filepath.Join(filepath.Dir(exe), "tapctl.exe")
-		if out, terr := tapctlRunner(tapctl, "list"); terr != nil {
+		if out, terr := tapctlRunner(tapctlPath, "list"); terr != nil {
+			tapctlRaw, tapctlListErr = out, terr.Error()
+			adapterNames = []string{} // read, but unusable: diag() quotes the error + raw output
 			adapterNote = fmt.Sprintf("tapctl list beside openvpn.exe failed: %v", terr)
 		} else {
+			tapctlRaw = out
 			var names []string
 			adapterNames = []string{}
 			for _, a := range parseTapctlList(out) {
@@ -1761,7 +1860,12 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 		// earlier run is removed first: the fresh-install
 		// condition (dir does NOT exist at lantern.start)
 		// is preserved, and the leg cleans up after itself.
+		// CI fix round 2: a stale dir left by an earlier
+		// POISON cycle can wear the fabricated owner + an
+		// excluding DACL, which RemoveAll alone cannot
+		// remove — the poison cleanup resets it first.
 		dataDir := filepath.Join(os.Getenv("ProgramData"), "Lantern")
+		_ = cleanupPoisonedLanternDir(dataDir)
 		_ = os.RemoveAll(dataDir)
 		defer os.RemoveAll(dataDir)
 		_, err := probeCall(c, "lantern.start", map[string]interface{}{
@@ -1850,13 +1954,26 @@ tLtcx0+R1aX0yArH3SAknyqp7Hu13hiDjv4bPsFr7yv4cUoFhg==
 			return
 		}
 		dataDir := filepath.Join(os.Getenv("ProgramData"), "Lantern")
+		// CI fix round 2: a PREVIOUS run's poison cycle can
+		// leave this dir owned by the fabricated SID with an
+		// excluding DACL, which a plain RemoveAll cannot
+		// remove — reset any such leftover to this process's
+		// own SID + a permissive DACL (and remove it) first.
+		_ = cleanupPoisonedLanternDir(dataDir)
 		_ = os.RemoveAll(dataDir)
-		// Cleanup discipline matches the fresh leg: after a
-		// successful start the dir is SYSTEM-owned with
-		// Administrators full control (the service's repair),
-		// so this RemoveAll works; it is deferred first so it
-		// also runs when fabrication itself fails midway.
+		// Cleanup discipline: after a successful start the
+		// dir is SYSTEM-owned with Administrators full control
+		// (the service's repair), so this RemoveAll works; it
+		// is deferred first so it also runs when fabrication
+		// itself fails midway. The poison cleanup is deferred
+		// AFTER it (round 2): defers run LIFO, so the cleanup
+		// — reset the owner/DACL, then remove — executes
+		// BEFORE this RemoveAll, and a dir still wearing the
+		// fabricated owner + excluding DACL (failed/repaired
+		// cycle) is removable instead of leaking into the
+		// next run.
 		defer os.RemoveAll(dataDir)
+		defer func() { _ = cleanupPoisonedLanternDir(dataDir) }()
 		// The helper creates the dir itself and hands it the
 		// fabricated owner + DACL, returning the owner it read
 		// back. A fabrication failure names the probe token's

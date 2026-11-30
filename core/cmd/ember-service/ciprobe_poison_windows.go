@@ -76,6 +76,73 @@ func fabricatePoisonedLanternDir(dir, sid string) (string, error) {
 	return got, nil
 }
 
+// cleanupPoisonedLanternDir undoes the poison fabrication so
+// the dir can actually be removed (BUILD 2048 CI fix round 2).
+// After a failed or repaired poison cycle the dir can remain
+// owned by the fabricated SID with a DACL granting ONLY that
+// SID: the probe process is not in that DACL, so the leg's
+// deferred os.RemoveAll — and the NEXT run's RemoveAll of the
+// same shipped path — fail with access denied and the poison
+// leaks across runs. This helper re-enables the same
+// privileges the fabrication used (SeTakeOwnershipPrivilege /
+// SeRestorePrivilege, via the service's own
+// enableLanternDirPrivileges), opens the dir under backup
+// semantics (openLanternDirAccess passes
+// FILE_FLAG_BACKUP_SEMANTICS, so those privileges carry the
+// open past the excluding DACL), resets the owner to the probe
+// process's OWN user SID with a permissive DACL (own SID +
+// SYSTEM + Administrators, full control), and then removes the
+// dir outright. A dir that does not exist is already clean.
+// Best-effort by contract: the leg ignores the result (a later
+// RemoveAll remains as belt-and-braces), but every step that
+// fails is reported in the returned error for the caller that
+// wants it.
+func cleanupPoisonedLanternDir(dir string) error {
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		// A stat failure on an existing poisoned dir must not
+		// stop the reset attempt below — fall through.
+	}
+	if err := enableLanternDirPrivileges(); err != nil {
+		return fmt.Errorf("enable SeRestorePrivilege/SeTakeOwnershipPrivilege for poison cleanup: %w", err)
+	}
+	ownSID, err := currentUserSID()
+	if err != nil {
+		return fmt.Errorf("read the probe process's own user SID for poison cleanup: %w", err)
+	}
+	ownerSID, err := windows.StringToSid(ownSID)
+	if err != nil {
+		return fmt.Errorf("parse the probe process's own user SID %q: %w", ownSID, err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:(A;OICI;FA;;;" + ownSID + ")(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		return fmt.Errorf("build the permissive cleanup DACL: %w", err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return fmt.Errorf("build the permissive cleanup DACL: %v", err)
+	}
+	handle, _, err := openLanternDirAccess(dir,
+		windows.READ_CONTROL|windows.WRITE_OWNER|windows.WRITE_DAC,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+	if err != nil {
+		return fmt.Errorf("open the poisoned Lantern data dir %s for cleanup: %w", dir, err)
+	}
+	serr := windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION,
+		ownerSID, nil, dacl, nil)
+	_ = windows.CloseHandle(handle)
+	if serr != nil {
+		return fmt.Errorf("reset the poisoned Lantern data dir %s to owner %s with a permissive DACL: %w", dir, ownSID, serr)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove the reset Lantern data dir %s: %w", dir, err)
+	}
+	return nil
+}
+
 // poisonTokenPrivilegeSummary reports the probe process
 // token's reality for the two privileges the poison
 // fabrication needs — held or not, enabled or not — via
