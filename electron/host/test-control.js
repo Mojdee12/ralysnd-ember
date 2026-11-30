@@ -10,6 +10,11 @@
  * isTestMode(env) is the single gate, and main.js calls
  * startTestControl ONLY behind it (suite-pinned both halves:
  * a launch without the flag opens no listener — Part 2.11).
+ * The inherited-environment risk of this and the two sibling
+ * test variables (EMBER2050_NO_SYSTEM, EMBER2050_TEST_FIXTURE_DIR)
+ * is documented by name in delta2050-architecture.md §2.9
+ * (scan 2050 F-02): a parent process CAN carry the flag into a
+ * normal launch; the trade is accepted knowingly, MLM-shaped.
  *
  * When enabled: a loopback-only (127.0.0.1, ephemeral port)
  * HTTP listener whose address + a per-run random token are
@@ -80,10 +85,15 @@ function createTestControl(deps) {
      * loadState() the store:get IPC reads). The first-launch
      * tier-(b) leg asserts a value that exists ONLY in the
      * seeded migrated store, proving the launch READ it —
-     * not merely that the file survived unclobbered. */
+     * not merely that the file survived unclobbered.
+     * SCAN 2050 F-02: a key is REQUIRED — the keyless form
+     * returned the WHOLE loaded store to whoever held the
+     * token; that whole-store return is retired. A keyless
+     * (or empty-key) call refuses, naming the requirement. */
     if (method === 'test.stateValue') {
       if (typeof deps.stateValue !== 'function') throw new Error('test.stateValue is not wired in this host');
-      const key = params && params.key != null ? String(params.key) : null;
+      const key = params && params.key != null ? String(params.key) : '';
+      if (!key) throw new Error('test.stateValue requires a key — the whole-store read is retired (scan 2050 F-02)');
       const value = deps.stateValue(key);
       return { key, value: value === undefined ? null : value };
     }

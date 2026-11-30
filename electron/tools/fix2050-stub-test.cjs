@@ -14,6 +14,8 @@
  *   F. Job Object honest availability (W-1)
  *   G. test-control token file DACL + listener-close wart (W-2)
  *   H. test.stateValue observable store read (fix round 2, W-e)
+ *      + scan-2050 F-02: key-required refusal, NO_SYSTEM /
+ *      FIXTURE_DIR host-log announcement pins
  * Exit code is the gate. */
 const fs = require('fs');
 const os = require('os');
@@ -327,7 +329,7 @@ async function sectionStateValue(tmp) {
   const store = { seed: 'ember-state-2050-smoke' };
   const tc = createTestControl({ log: { log: () => {} }, hostLogPath: logPath,
     env: { EMBER2050_TEST: '1' }, call: async () => null,
-    stateValue: (key) => (key ? store[key] : store) });
+    stateValue: (key) => store[key] });
   await tc.start();
   try {
     const client = await connect(tc.tokenFile);
@@ -336,7 +338,26 @@ async function sectionStateValue(tmp) {
       'H: test.stateValue surfaces a value that exists only in the host\'s loaded store (observable read, W-e)');
     const absent = await client.callOk('test.stateValue', { key: 'no-such-key' });
     ok(absent && absent.value === null, 'H: an absent key reports null honestly — no fabricated state');
+    /* SCAN 2050 F-02: a key is REQUIRED — the whole-store return
+     * is retired at the dispatch layer, before stateValue runs. */
+    const keyless = await client.call('test.stateValue', {});
+    ok(keyless && keyless.ok === false && /requires a key/.test(String(keyless.error || '')),
+      'H: test.stateValue WITHOUT a key refuses, naming the requirement (scan F-02 — no whole-store read)');
+    const emptyKey = await client.call('test.stateValue', { key: '' });
+    ok(emptyKey && emptyKey.ok === false, 'H: test.stateValue with an empty key refuses the same way');
   } finally { await tc.stop(); }
+  /* Even a stateValue wiring that WOULD hand back the whole
+   * store cannot be reached keylessly: dispatch refuses first. */
+  const tcW = createTestControl({ log: { log: () => {} }, hostLogPath: logPath,
+    env: { EMBER2050_TEST: '1' }, call: async () => null,
+    stateValue: () => store });
+  await tcW.start();
+  try {
+    const clientW = await connect(tcW.tokenFile);
+    const leak = await clientW.call('test.stateValue', {});
+    ok(leak && leak.ok === false && !(leak.result && leak.result.value && leak.result.value.seed),
+      'H: a whole-store-returning wiring is unreachable keylessly — dispatch refuses before it runs (scan F-02)');
+  } finally { await tcW.stop(); }
   /* unwired host: the method refuses honestly instead of faking */
   const tc2 = createTestControl({ log: { log: () => {} }, hostLogPath: logPath,
     env: { EMBER2050_TEST: '1' }, call: async () => null });
@@ -349,6 +370,15 @@ async function sectionStateValue(tmp) {
   const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
   ok(main.includes('stateValue: (key) =>') && main.includes('loadState()'),
     'H: main.js wires test.stateValue to its own loadState() — the store store:get serves');
+  /* SCAN 2050 F-02 (b)+(d): the silent test flags announce
+   * themselves in the host log at the moment they take effect. */
+  ok(main.includes("logNoSystem('converge-on-start')") &&
+     main.includes("logNoSystem('the quit settle (before-quit held settle)')") &&
+     main.includes("logNoSystem('the quit settle (session-end sync settle)')") &&
+     main.includes('EMBER2050_NO_SYSTEM=1 — '),
+    'H: EMBER2050_NO_SYSTEM=1 writes a host-log line naming what it disabled at EACH point it takes effect (converge + both quit-settle paths)');
+  ok(main.includes('EMBER2050_TEST_FIXTURE_DIR=') && main.includes('RE-POINTED at this fixture directory'),
+    'H: EMBER2050_TEST_FIXTURE_DIR writes a startup host-log line naming the re-point when it takes effect');
 }
 
 (async () => {

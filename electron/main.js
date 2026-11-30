@@ -53,6 +53,18 @@ const { createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
 const NO_SYSTEM = process.env.EMBER2050_NO_SYSTEM === '1';
 
 const hostLog = new HostLog({});
+/* SCAN 2050 F-02: whenever EMBER2050_NO_SYSTEM=1 takes effect,
+ * the host log SAYS SO, naming the duty it disabled — a launch
+ * whose converge/settle silently never ran is indistinguishable
+ * from a healthy one in the log the owner reads. Called at each
+ * point the flag actually bites (converge gate, before-quit,
+ * session-end). */
+function logNoSystem(effect) {
+  try {
+    hostLog.log('ember-host: EMBER2050_NO_SYSTEM=1 — ' + effect +
+      ' DISABLED by the test-mode flag (R-36 tier a); this launch performs no such system work');
+  } catch {}
+}
 const hostBoundary = createBoundary(hostLog);
 const corePaths = createCorePaths(appRoot());
 const jobBackend = createJobBackend({ log: hostLog });
@@ -117,6 +129,17 @@ const processSeam = createProcessSeam({ log: hostLog });
  * managers keep their real ProgramData stores, unchanged. */
 const TEST_FIXTURE_DIR = isTestMode(process.env) && process.env.EMBER2050_TEST_FIXTURE_DIR
   ? process.env.EMBER2050_TEST_FIXTURE_DIR : null;
+/* SCAN 2050 F-02: the re-point is never silent — when the
+ * fixture dir takes effect, the host log names it and what it
+ * moved, so a launch against fixture stores is visible in the
+ * one artefact the owner reads. */
+if (TEST_FIXTURE_DIR) {
+  try {
+    hostLog.log('ember-host: EMBER2050_TEST_FIXTURE_DIR=' + TEST_FIXTURE_DIR +
+      ' — the WG store dir and the WARP store path are RE-POINTED at this fixture directory' +
+      ' (EMBER2050_TEST=1 only; the real ProgramData stores are untouched by this launch)');
+  } catch {}
+}
 const tunManager = new TunManager({ proc: procManager, log: hostLog, emit: emitSvcEvent });
 const openvpnManager = new OpenvpnManager({ corePaths, log: hostLog, emit: emitSvcEvent, procManager });
 const wgManager = new WgManager({ corePaths, log: hostLog,
@@ -262,8 +285,10 @@ const testControl = createTestControl({
   /* FIX ROUND 2 (W-e): the observable state read behind
    * test.stateValue — the host's own loadState() (the same
    * store the store:get IPC serves), so a harness leg can
-   * prove a launch READ its persisted store. */
-  stateValue: (key) => { const s = loadState(); return key ? s[key] : s; },
+   * prove a launch READ its persisted store. SCAN 2050 F-02:
+   * test-control REQUIRES a key before dispatch reaches this
+   * wiring — there is no whole-store return anymore. */
+  stateValue: (key) => loadState()[key],
 });
 
 /* ---------- paths ----------
@@ -1592,7 +1617,8 @@ else {
   app.on('before-quit', async (e) => {
     quitting = true;
     try { globalShortcut.unregisterAll(); } catch {}
-    if (quitSettled || NO_SYSTEM) return;
+    if (quitSettled) return;
+    if (NO_SYSTEM) { logNoSystem('the quit settle (before-quit held settle)'); return; }
     e.preventDefault();
     await quitSettle.settleForQuit();
     quitSettled = true;
@@ -1600,7 +1626,10 @@ else {
   });
   /* Session-end (Windows shutdown / logoff): before-quit
    * never fires, so the synchronous settle runs here. */
-  app.on('session-end', () => { if (!NO_SYSTEM) quitSettle.syncSettle(); });
+  app.on('session-end', () => {
+    if (NO_SYSTEM) { logNoSystem('the quit settle (session-end sync settle)'); return; }
+    quitSettle.syncSettle();
+  });
   app.whenReady().then(() => {
     loadState(); applySettingsSideEffects();
     try { screen.on('display-metrics-changed', clampWindowToItsDisplay); } catch {}
@@ -1610,6 +1639,7 @@ else {
      * repairs what a previous run left behind while the user
      * is already looking at the app. Skipped entirely under
      * EMBER2050_NO_SYSTEM=1 (R-36 tier a). */
+    if (NO_SYSTEM) logNoSystem('converge-on-start');
     if (win && !NO_SYSTEM) {
       win.webContents.once('did-finish-load', () => {
         logAbsentConvergeSeams(hostLog);
