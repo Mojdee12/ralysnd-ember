@@ -175,6 +175,107 @@ function sectionTun() {
   noFaults(fake, 'E');
 }
 
+/* ============ F. FIX ROUND 3b — the process-global type registry ============
+ * CI run 5 (46527807958): foundation2050 §D's new win32 probe
+ * hard-failed with "Job Object UNAVAILABLE: load kernel32 via
+ * koffi: Duplicate type name 'JOBOBJECT_BASIC_LIMIT_INFORMATION'".
+ * koffi's named-type registry is process-global (ffi.cc
+ * InsertOrGet, verified live against the installed 3.3.8): a
+ * NAMED struct may be registered ONCE per process. job-object's
+ * load() registered its three JOBOBJECT_* structs per backend
+ * INSTANCE, and reap's win32Images did the same for
+ * PROCESSENTRY32W — main.js alone creates a reaper AND a
+ * process seam (which itself builds a second win32Images), so
+ * the second load in the one host process threw. This section
+ * constructs TWO instances of every koffi backend/protector
+ * against ONE fake (one registry) and drives both. */
+async function sectionDuplicates() {
+  console.log('F. round 3b: two instances per backend in ONE process (one koffi registry)');
+  // F0: the fake models the real registry semantics.
+  {
+    const fake = createFakeKoffi();
+    fake.struct('REGISTRY_PROBE_T', { x: 'int32' });
+    let dupMsg = '';
+    try { fake.struct('REGISTRY_PROBE_T', { x: 'int32' }); } catch (e) { dupMsg = e.message; }
+    ok(dupMsg === "Duplicate type name 'REGISTRY_PROBE_T'",
+      'F0: the fake throws the real koffi message on a second NAMED registration', dupMsg);
+    ok(fake.sizeof(fake.type('REGISTRY_PROBE_T')) === 4,
+      'F0: fake koffi.type(name) returns the already-registered type (the reuse idiom)');
+  }
+  // F1: job-object ×2 — foundation §D's win32 probe path, twice.
+  {
+    const fake = createFakeKoffi();
+    const b1 = createJobBackend({ platform: 'win32', koffi: fake, log });
+    const b2 = createJobBackend({ platform: 'win32', koffi: fake, log });
+    const sleeper = () => ({ pid: fake.__fake.state.pipePid, kill: () => {} });
+    const p1 = b1.probe(sleeper);
+    ok(p1 === true && b1.available === true, 'F1: first job backend probe PROVEN', b1.detail);
+    const p2 = b2.probe(sleeper);
+    ok(p2 === true && b2.available === true,
+      'F1: SECOND job backend probe PROVEN in the same process (no Duplicate type name)', b2.detail);
+    ok(b1.assign({ pid: 777 }) === null && b2.assign({ pid: 888 }) === null,
+      'F1: both job backends assign real children through the shared registry types');
+    ok(fake.__fake.state.setInfoJob.length === 2 &&
+       fake.__fake.state.setInfoJob.every((r) => r.cb === 144),
+      'F1: both instances configured their job with the true 144-byte EXT struct');
+    noFaults(fake, 'F1');
+  }
+  // F2: protected-store ×2 (no named types — clearance, driven).
+  {
+    const fake = createFakeKoffi();
+    const p1 = createProtector({ platform: 'win32', koffi: fake });
+    const p2 = createProtector({ platform: 'win32', koffi: fake });
+    const f = 'C:\\ProgramData\\Ralysnd Ember\\dup.json';
+    ok(p1.secureFile(f) === null && p2.secureFile(f) === null,
+      'F2: two protectors in one process both complete the DACL chain');
+    noFaults(fake, 'F2');
+    noLeaks(fake, 'F2');
+  }
+  // F3: reap ×2 — two process seams (each internally builds TWO
+  // win32Images instances, exactly main.js's shape).
+  {
+    const fake = createFakeKoffi();
+    const s1 = createProcessSeam({ platform: 'win32', koffi: fake, log: () => {} });
+    const s2 = createProcessSeam({ platform: 'win32', koffi: fake, log: () => {} });
+    const l1 = await s1.listProcesses();
+    const l2 = await s2.listProcesses();
+    ok(l1.length === 2 && l2.length === 2,
+      'F3: two process seams in one process both enumerate the snapshot (PROCESSENTRY32W registered once)',
+      JSON.stringify(l1) + ' / ' + JSON.stringify(l2));
+    ok((await s1.enableDebugPrivilege()) === true && (await s2.enableDebugPrivilege()) === true,
+      'F3: both seams enable the debug privilege');
+    s2.reapExePath('C:\\ember\\xray.exe', new Set());
+    ok(fake.__fake.state.terminated.includes(111) && !fake.__fake.state.terminated.includes(222),
+      'F3: the second seam\'s reaper kills exactly the same-image process');
+    noFaults(fake, 'F3');
+  }
+  // F4: lantern-manager ×2 (no named types — clearance, driven).
+  {
+    const fake = createFakeKoffi();
+    const m1 = new LanternManager({ platform: 'win32', koffi: fake, log });
+    const m2 = new LanternManager({ platform: 'win32', koffi: fake, log });
+    const w1 = m1.currentPrincipal();
+    const w2 = m2.currentPrincipal();
+    ok(w1.sid === PRINCIPAL_SID && w2.sid === PRINCIPAL_SID,
+      'F4: two Lantern managers in one process both run the principal probe');
+    ok((await m1.authenticate(4242, 'C:\\ember\\lanternd.exe')) === null &&
+       (await m2.authenticate(4242, 'C:\\ember\\lanternd.exe')) === null,
+      'F4: both managers authenticate the pipe server');
+    noFaults(fake, 'F4');
+    noLeaks(fake, 'F4');
+  }
+  // F5: tun-manager ×2 (no named types — clearance, driven).
+  {
+    const fake = createFakeKoffi();
+    const a1 = win32AdapterBytes({ koffi: fake });
+    const a2 = win32AdapterBytes({ koffi: fake });
+    const r1 = a1(7); const r2 = a2(7);
+    ok(r1.ok === true && r2.ok === true && r1.down === 123456 && r2.down === 123456,
+      'F5: two tun adapters in one process both read the row counters');
+    noFaults(fake, 'F5');
+  }
+}
+
 (async () => {
   try {
     sectionJob();
@@ -182,6 +283,7 @@ function sectionTun() {
     await sectionReap();
     await sectionLantern();
     sectionTun();
+    await sectionDuplicates();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));

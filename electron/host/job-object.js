@@ -29,6 +29,7 @@
  * stub suite's host-death proof SKIPS with the reason instead
  * of passing. */
 const fs = require('fs');
+const { namedStruct } = require('./koffi-types');
 
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
 const JobObjectExtendedLimitInformation = 9;
@@ -55,18 +56,25 @@ function win32Backend(opts, log) {
     try {
       const koffi = opts.koffi || require('koffi');
       const k32 = koffi.load('kernel32.dll');
-      const BASIC = koffi.struct('JOBOBJECT_BASIC_LIMIT_INFORMATION', {
+      /* FIX ROUND 3b: register through namedStruct — koffi's
+       * named-type registry is process-global and a second
+       * koffi.struct('JOBOBJECT_…') in this process throws
+       * "Duplicate type name" (CI run 5: the SECOND backend
+       * instance's probe failed UNAVAILABLE). namedStruct
+       * reuses the already-registered type via koffi.type()
+       * and registers only on the first instance. */
+      const BASIC = namedStruct(koffi, 'JOBOBJECT_BASIC_LIMIT_INFORMATION', {
         PerProcessUserTimeLimit: 'int64', PerJobUserTimeLimit: 'int64',
         LimitFlags: 'uint32', MinimumWorkingSetSize: 'size_t',
         MaximumWorkingSetSize: 'size_t', ActiveProcessLimit: 'uint32',
         Affinity: 'uintptr', PriorityClass: 'uint32', SchedulingClass: 'uint32',
       });
-      const IOINFO = koffi.struct('JOBOBJECT_IO_RATE_CONTROL_INFORMATION', {
+      const IOINFO = namedStruct(koffi, 'JOBOBJECT_IO_RATE_CONTROL_INFORMATION', {
         ReadOperationCount: 'uint64', WriteOperationCount: 'uint64',
         OtherOperationCount: 'uint64', ReadTransferCount: 'uint64',
         WriteTransferCount: 'uint64', OtherTransferCount: 'uint64',
       });
-      const EXT = koffi.struct('JOBOBJECT_EXTENDED_LIMIT_INFORMATION', {
+      const EXT = namedStruct(koffi, 'JOBOBJECT_EXTENDED_LIMIT_INFORMATION', {
         BasicLimitInformation: BASIC, IoInfo: IOINFO,
         /* FIX ROUND 3: ProcessMemoryLimit + JobMemoryLimit sit
          * between IoInfo and the Peak fields in the real

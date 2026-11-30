@@ -35,6 +35,13 @@
  *   - Buffer arguments are transient pointers: native writes
  *     land directly in the buffer (the sound idiom reap and
  *     tun-manager rely on), no copy-back involved.
+ *   - (FIX ROUND 3b) The NAMED-type registry is process-global:
+ *     struct(name, …) throws "Duplicate type name '<name>'" on
+ *     a second registration (ffi.cc, verified live), and
+ *     type(name) is the lookup that returns the already-
+ *     registered type. Anonymous structs and lib.func()
+ *     signature prototypes never register a name (verified
+ *     live: redefining the same func signature does not throw).
  *
  * The native side emulates the Win32 APIs the host modules
  * call, with plausible handles/descriptors in a fake address
@@ -112,6 +119,18 @@ function createFakeKoffi() {
   }
 
   function struct(name, fields) {
+    /* FIX ROUND 3b: koffi's type registry is PROCESS-GLOBAL and
+     * a second registration of the same name throws — verified
+     * against the installed koffi 3.3.8 (ffi.cc InsertOrGet:
+     * "Duplicate type name '%1'", reproduced live for both
+     * koffi.struct and koffi.proto). The fake models it so a
+     * per-instance load() that re-registers NAMED types fails
+     * here exactly as it failed on the runner (CI run 5:
+     * foundation §D's win32 probe — "Duplicate type name
+     * 'JOBOBJECT_BASIC_LIMIT_INFORMATION'"). */
+    if (name && structs.has(name)) {
+      throw new Error("Duplicate type name '" + name + "'");
+    }
     let offset = 0, maxAlign = 1;
     const out = [];
     for (const [fname, fspec] of Object.entries(fields)) {
@@ -128,6 +147,17 @@ function createFakeKoffi() {
   }
 
   function array(type, count) { return { __fakeArray: { type, count } }; }
+
+  /* koffi.type(name) — the registry LOOKUP idiom koffi 3.3.8
+   * provides (verified live: returns the identical type object
+   * a previous struct() registered; throws "Unknown or invalid
+   * type name '<name>'" when nothing is registered under it).
+   * The product fix (host/koffi-types.js namedStruct) registers
+   * once and reuses through this lookup. */
+  function type(name) {
+    if (typeof name === 'string' && structs.has(name)) return { __fakeStruct: name };
+    throw new Error("Unknown or invalid type name '" + String(name) + "'");
+  }
 
   function sizeof(spec) { return sizeAlignOf(spec).size; }
 
@@ -719,7 +749,7 @@ function createFakeKoffi() {
   }
 
   return {
-    load, struct, array, sizeof, encode, decode, alloc, address, as, free,
+    load, struct, type, array, sizeof, encode, decode, alloc, address, as, free,
     // Surface the audit trail to the suite.
     __fake: { calls, faults, notes, protos, state, leaks, mem },
   };

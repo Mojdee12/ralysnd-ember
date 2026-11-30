@@ -16,6 +16,7 @@
  * guess (Go parity: processImages returns an empty map). */
 const fs = require('fs');
 const { canonical } = require('./core-paths');
+const { namedStruct } = require('./koffi-types');
 
 function createReaper(opts) {
   opts = opts || {};
@@ -78,7 +79,13 @@ function win32Images(opts, log) {
     try {
       const koffi = opts.koffi || require('koffi');
       const k32 = koffi.load('kernel32.dll');
-      const ENTRY = koffi.struct('PROCESSENTRY32W', {
+      /* FIX ROUND 3b: register through namedStruct — the
+       * named-type registry is process-global, and main.js
+       * builds a reaper AND a process seam (which builds a
+       * second win32Images internally), so a per-instance
+       * koffi.struct('PROCESSENTRY32W') threw "Duplicate type
+       * name" on the second instance's load. */
+      const ENTRY = namedStruct(koffi, 'PROCESSENTRY32W', {
         dwSize: 'uint32', cntUsage: 'uint32', th32ProcessID: 'uint32',
         th32DefaultHeapID: 'uintptr', th32ModuleID: 'uint32',
         cntThreads: 'uint32', th32ParentProcessID: 'uint32',
