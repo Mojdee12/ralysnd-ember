@@ -327,14 +327,14 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
    corners; the engine dock owns the bottom centre. */
 .homestage{position:absolute;left:0;top:56px;width:1440px;height:844px;z-index:4;}
 .centre{position:absolute;left:0;top:62px;width:1440px;text-align:center;}
-.ringwrap{position:absolute;left:0;top:148px;width:1440px;display:flex;justify-content:center;}
+.ringwrap{position:absolute;left:0;top:238px;width:1440px;display:flex;justify-content:center;}
 .ringwrap .ring{width:228px;height:228px;margin:0;}
 /* Round-1 F3: the approved hero state word under the ring
    (win-cs-home .state: huge, light, letterspaced, centred).
    .heroword carries the live state word — refreshConnectBar
    writes it from the same engineState word as the bar. */
 .herowrap{position:absolute;left:0;top:404px;width:1440px;text-align:center;}
-.heroword{font-size:56px;font-weight:200;letter-spacing:13px;text-indent:13px;
+.heroword{font-size:64px;font-weight:200;letter-spacing:14px;text-indent:14px;
     line-height:1.15;color:var(--text);text-transform:uppercase;}
 .herosub{margin-top:12px;}
 /* Emergency connect: a small tracked link under the home
