@@ -1,0 +1,410 @@
+'use strict';
+/* BUILD 2050 (R-40, study §2.6) — converge-on-start: the
+ * ordered, journal-backed startup pass that succeeds the
+ * dropped boot orphan reap (R-12) and SCM residency (R-39).
+ * MLM P5 discipline, verbatim:
+ *   - every machine change writes its PRE-CHANGE state to a
+ *     journal file BEFORE the change is made (a killed host
+ *     cannot run code; the next launch observes and repairs);
+ *   - every launch OBSERVES the machine and repairs what a
+ *     journal says we changed — it never trusts a "clean exit"
+ *     flag;
+ *   - the chain is ONE ordered chain (no two steps change the
+ *     same thing at once), run NOT awaited before first paint:
+ *     the integrator calls runConverge() after first paint and
+ *     does not await it.
+ *
+ * The 8 steps (the single enumeration, identical in study
+ * §2.6 and migration R-40):
+ *   1. aether-guard journal restore (firewall/DNS snapshots
+ *      this run's predecessor wrote, freshness-checked);
+ *   2. stranded system-proxy release — released ONLY if it is
+ *      ours (the setter's note names our port) and the port
+ *      serves nobody; a foreign proxy is left exactly as found;
+ *   3. surviving engine children of a previous run, NAMED by
+ *      image + PID in the host log — attempt-with-
+ *      SeDebugPrivilege first (the normative orphan behaviour,
+ *      study §2.6/§2.8 + R-40), then the kill; a child that
+ *      still cannot be killed is occupied evidence, never an
+ *      adoptable session;
+ *   4. stranded TUN sessions / orphan capture-adapter state;
+ *   5. AWG/OpenVPN residue (leftover tunnel state whose conf
+ *      is gone, adapter leftovers — a RUNNING vendor tunnel
+ *      with its conf intact is DEV-10 survival, not residue);
+ *   6. OpenVPN mgmt password/log residue sweep in %TEMP%
+ *      (sweepOvpnResidue, R-18);
+ *   7. warp.json.tmp* sweep + DACL re-apply on the two
+ *      ProgramData stores (WarpManager.converge, R-23; WG
+ *      store DACL verify + re-apply, R-21);
+ *   8. Lantern residue — lanternd proc state re-read; a live
+ *      daemon is adopted per the ensure-spawn discipline
+ *      (named, left running for lantern-manager to reuse), a
+ *      dead one leaves its data dir untouched (R-24
+ *      never-delete) and the divergence is logged, never
+ *      silently "cleaned".
+ *
+ * Every machine-touching operation is an injected seam
+ * (deps.*) so the stub suite drives fixtures; the integrator
+ * wires the real seams (registry/PowerShell reads, the
+ * process snapshot, the managers' hooks). A step whose seam
+ * is absent is skipped and logged — never faked. A step that
+ * throws is logged and the chain continues: one bad step must
+ * not strand the repairs behind it.
+ *
+ * Journal: <stateDir>/converge-journal.json —
+ * { version:1, entries:[{ id, ts, step, kind, preState,
+ * status:'pending'|'applied'|'restored' }] }. A clean run
+ * (nothing to change) does not create or modify the file, so
+ * a second run over a clean journal is a no-op. */
+const fs = require('fs');
+const path = require('path');
+
+/* How old an aether-guard journal entry may be and still be
+ * honoured (MLM's FRESH_MS discipline: only a snapshot this
+ * run's predecessor actually wrote, never an ancient backup). */
+const AETHER_JOURNAL_FRESH_MS = 24 * 60 * 60 * 1000;
+const JOURNAL_FILE = 'converge-journal.json';
+
+function defaultStateDir(env) {
+  const e = env || process.env;
+  if (e.ProgramData) return path.join(e.ProgramData, 'Ralysnd Ember');
+  if (process.platform === 'win32') return 'C:\\ProgramData\\Ralysnd Ember';
+  return path.join(require('os').tmpdir(), 'Ralysnd Ember');
+}
+
+/* Journal — the on-disk pre-change record. All writes are
+ * synchronous on purpose: the write must be durable BEFORE
+ * the change it describes, and converge runs off the paint
+ * path (the §2.5 nothing-sync rule governs connect paths and
+ * the render loop, not this not-awaited startup pass; MLM's
+ * journal writes are likewise direct). */
+class Journal {
+  constructor(filePath, now) {
+    this.path = filePath;
+    this.now = now || Date.now;
+    this.data = null;      // loaded lazily
+    this.dirty = false;
+    this.seq = 0;
+  }
+  load() {
+    if (this.data) return this.data;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.path, 'utf8'));
+      if (parsed && Array.isArray(parsed.entries)) { this.data = parsed; return this.data; }
+    } catch {}
+    this.data = { version: 1, entries: [] };
+    return this.data;
+  }
+  /* pending(step) → the unrestored entries for a step. */
+  pending(step) {
+    return this.load().entries.filter((e) => e.step === step && e.status === 'pending');
+  }
+  /* record(step, kind, preState) → entry — THE journal-before-
+   * change write: the entry is persisted (status 'pending')
+   * BEFORE the caller makes the change it describes. */
+  record(step, kind, preState) {
+    const data = this.load();
+    const entry = { id: (++this.seq) + '-' + this.now(), ts: this.now(),
+      step, kind, preState: preState === undefined ? null : preState, status: 'pending' };
+    data.entries.push(entry);
+    this._save();
+    return entry;
+  }
+  settle(entry, status) {
+    entry.status = status;
+    this._save();
+  }
+  _save() {
+    try {
+      fs.mkdirSync(path.dirname(this.path), { recursive: true });
+      const tmp = this.path + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(this.data, null, 1));
+      fs.renameSync(tmp, this.path);
+      this.dirty = true;
+    } catch { /* a journal that cannot be written must not crash startup */ }
+  }
+}
+
+class Converge {
+  /* deps (all seams injectable; absent seam = step skipped):
+   * { log, journalPath, stateDir, now,
+   *   // step 1
+   *   restoreAetherGuard(preState) → Promise|any,
+   *   aetherFreshMs,
+   *   // step 2
+   *   readSystemProxy() → {enabled, server, port} | null,
+   *   proxyNotePort() → int | null   (our setter's note),
+   *   isListening(port) → Promise<bool>|bool,
+   *   releaseSystemProxy() → Promise|any,
+   *   // step 3
+   *   listProcesses() → [{pid, image}] | Map<pid, image>,
+   *   engineImages: [basename, ...]  (default: core-paths exe names),
+   *   ownedPids() → Set<int>         (this host's live children),
+   *   enableDebugPrivilege() → Promise<bool>|bool,
+   *   killProcess(pid) → Promise<bool>|bool,
+   *   // step 4
+   *   tunResidue() → [{id, detail}], clearTunResidue(item),
+   *   // step 5
+   *   awgResidue() → [{id, detail}], clearAwgResidue(item),
+   *   ovpnAdapterResidue() → [{id, detail}], clearOvpnAdapterResidue(item),
+   *   // step 6
+   *   sweepOvpnResidue() → int,
+   *   // step 7
+   *   warpConverge() → {swept, daclReapplied},
+   *   wgStoreState() → {exists, protected} ,
+   *   wgStoreSecure() → err|null,
+   *   // step 8
+   *   lanternState() → procState {running, pid},
+   * } */
+  constructor(deps) {
+    deps = deps || {};
+    this.deps = deps;
+    this.log = deps.log || { log: () => {} };
+    this.now = deps.now || Date.now;
+    const jp = deps.journalPath || path.join(deps.stateDir || defaultStateDir(), JOURNAL_FILE);
+    this.journal = new Journal(jp, this.now);
+    this.aetherFreshMs = deps.aetherFreshMs != null ? deps.aetherFreshMs : AETHER_JOURNAL_FRESH_MS;
+    this._ran = false;
+  }
+  _log(line) { try { this.log.log(line); } catch {} }
+
+  /* runConverge() → summary. Ordered, sequential, never
+   * throws. The integrator calls it after first paint and
+   * does not await it. */
+  async runConverge() {
+    const summary = { steps: [], occupied: [], adoptedLantern: false };
+    const steps = [
+      ['aether-guard', (rec) => this._stepAetherGuard(rec)],
+      ['system-proxy', (rec) => this._stepSystemProxy(rec)],
+      ['orphans', (rec) => this._stepOrphans(rec, summary)],
+      ['tun-residue', (rec) => this._stepTunResidue(rec)],
+      ['engine-residue', (rec) => this._stepEngineResidue(rec)],
+      ['ovpn-sweep', (rec) => this._stepOvpnSweep(rec)],
+      ['stores', (rec) => this._stepStores(rec)],
+      ['lantern', (rec) => this._stepLantern(rec, summary)],
+    ];
+    this._log('ember-host: converge-on-start: beginning the 8-step pass');
+    for (const [name, fn] of steps) {
+      const rec = { step: name, changed: 0, skipped: false };
+      summary.steps.push(rec);
+      try { await fn(rec); }
+      catch (e) {
+        this._log('ember-host: converge step ' + name + ' FAILED: ' + String((e && e.message) || e) +
+          ' — continuing the chain');
+        rec.error = String((e && e.message) || e);
+      }
+    }
+    this._ran = true;
+    this._log('ember-host: converge-on-start: done (' +
+      summary.steps.map((s) => s.step + (s.skipped ? '=skipped' : '=' + s.changed)).join(' ') + ')' +
+      (summary.occupied.length
+        ? ' occupied: ' + summary.occupied.map((o) => o.image + '/' + o.pid).join(', ') : ''));
+    return summary;
+  }
+
+  /* Step 1 — aether-guard journal restore: honour only a
+   * PENDING entry this run's predecessor wrote, and only
+   * while fresh. A stale entry is settled as expired and
+   * never replayed (MLM's shipped-bug lesson). */
+  async _stepAetherGuard(rec) {
+    const d = this.deps;
+    const pending = this.journal.pending('aether-guard');
+    if (!pending.length) { rec.skipped = true; return; }
+    if (!d.restoreAetherGuard) { rec.skipped = true; return; }
+    for (const entry of pending) {
+      if (this.now() - entry.ts > this.aetherFreshMs) {
+        this._log('ember-host: converge aether-guard: journal entry from ' +
+          new Date(entry.ts).toISOString() + ' is stale — NOT restored');
+        this.journal.settle(entry, 'expired');
+        continue;
+      }
+      await d.restoreAetherGuard(entry.preState);
+      this.journal.settle(entry, 'restored');
+      rec.changed++;
+      this._log('ember-host: converge aether-guard: restored the pre-change state journalled at ' +
+        new Date(entry.ts).toISOString());
+    }
+  }
+
+  /* Step 2 — stranded system proxy: release only if ours
+   * (the setter's note names the port the proxy points at)
+   * AND the port serves nobody now. Journal-before-change:
+   * the proxy's current state is recorded before release. */
+  async _stepSystemProxy(rec) {
+    const d = this.deps;
+    if (!d.readSystemProxy || !d.proxyNotePort || !d.releaseSystemProxy) { rec.skipped = true; return; }
+    const proxy = await d.readSystemProxy();
+    if (!proxy || !proxy.enabled || !proxy.port) return;
+    const notePort = await d.proxyNotePort();
+    if (notePort == null || Number(notePort) !== Number(proxy.port)) {
+      this._log('ember-host: converge system-proxy: a system proxy points at port ' + proxy.port +
+        ' but it is not ours (no setter note for that port) — left exactly as found');
+      return;
+    }
+    if (d.isListening && await d.isListening(proxy.port)) return;   // still served: not stranded
+    const entry = this.journal.record('system-proxy', 'release-stranded-proxy',
+      { enabled: proxy.enabled, server: proxy.server || '', port: proxy.port });
+    await d.releaseSystemProxy();
+    this.journal.settle(entry, 'applied');
+    rec.changed++;
+    this._log('ember-host: converge system-proxy: released our stranded proxy (' +
+      (proxy.server || proxy.port) + ') — nothing serves that port');
+  }
+
+  /* Step 3 — surviving engine children. NORMATIVE orphan
+   * behaviour: enable SeDebugPrivilege on our own token
+   * FIRST, only then attempt the kill; name every survivor by
+   * image + PID whether or not the kill succeeds; a child
+   * that still cannot be killed is occupied evidence — its
+   * ports/state are never treated as free or adoptable. */
+  async _stepOrphans(rec, summary) {
+    const d = this.deps;
+    if (!d.listProcesses || !d.killProcess) { rec.skipped = true; return; }
+    const images = await d.listProcesses();
+    const list = images instanceof Map
+      ? [...images.entries()].map(([pid, image]) => ({ pid, image }))
+      : (images || []);
+    const wanted = new Set((d.engineImages || []).map((s) => String(s).toLowerCase()));
+    const owned = d.ownedPids ? await d.ownedPids() : new Set();
+    const survivors = list.filter((p) => {
+      if (!p || p.pid === process.pid || (owned && owned.has(p.pid))) return false;
+      const base = String(p.image || '').replace(/\\/g, '/').split('/').pop().toLowerCase();
+      return wanted.size === 0 || wanted.has(base);
+    });
+    if (!survivors.length) return;
+    for (const s of survivors) {
+      this._log('ember-host: converge orphans: surviving engine child ' + s.image +
+        ' pid ' + s.pid + ' from a previous run');
+    }
+    let priv = false;
+    if (d.enableDebugPrivilege) {
+      try { priv = !!(await d.enableDebugPrivilege()); } catch { priv = false; }
+    }
+    this._log('ember-host: converge orphans: SeDebugPrivilege ' + (priv ? 'enabled' : 'NOT enabled') +
+      ' on this token before the kill attempts');
+    for (const s of survivors) {
+      let killed = false;
+      try { killed = !!(await d.killProcess(s.pid)); } catch { killed = false; }
+      if (killed) {
+        rec.changed++;
+        this._log('ember-host: converge orphans: killed ' + s.image + ' pid ' + s.pid);
+      } else {
+        rec.occupied = true;
+        summary.occupied.push({ image: s.image, pid: s.pid });
+        this._log('ember-host: converge orphans: ' + s.image + ' pid ' + s.pid +
+          ' could NOT be killed — treated as occupied evidence, never adopted');
+      }
+    }
+  }
+
+  /* Step 4 — stranded TUN sessions / orphan capture state. */
+  async _stepTunResidue(rec) {
+    const d = this.deps;
+    if (!d.tunResidue || !d.clearTunResidue) { rec.skipped = true; return; }
+    for (const item of (await d.tunResidue()) || []) {
+      const entry = this.journal.record('tun-residue', 'clear-stranded-tun', item);
+      await d.clearTunResidue(item);
+      this.journal.settle(entry, 'applied');
+      rec.changed++;
+      this._log('ember-host: converge tun-residue: cleared stranded TUN session ' +
+        (item.id || item.detail || ''));
+    }
+  }
+
+  /* Step 5 — AWG/OpenVPN residue (never a live vendor tunnel
+   * with its conf intact — that is DEV-10 survival). */
+  async _stepEngineResidue(rec) {
+    const d = this.deps;
+    let any = false;
+    if (d.awgResidue && d.clearAwgResidue) {
+      any = true;
+      for (const item of (await d.awgResidue()) || []) {
+        const entry = this.journal.record('engine-residue', 'clear-awg-residue', item);
+        await d.clearAwgResidue(item);
+        this.journal.settle(entry, 'applied');
+        rec.changed++;
+        this._log('ember-host: converge engine-residue: cleared AWG residue ' + (item.id || item.detail || ''));
+      }
+    }
+    if (d.ovpnAdapterResidue && d.clearOvpnAdapterResidue) {
+      any = true;
+      for (const item of (await d.ovpnAdapterResidue()) || []) {
+        const entry = this.journal.record('engine-residue', 'clear-ovpn-adapter-residue', item);
+        await d.clearOvpnAdapterResidue(item);
+        this.journal.settle(entry, 'applied');
+        rec.changed++;
+        this._log('ember-host: converge engine-residue: cleared OpenVPN adapter residue ' +
+          (item.id || item.detail || ''));
+      }
+    }
+    if (!any) rec.skipped = true;
+  }
+
+  /* Step 6 — OpenVPN mgmt pw/log residue sweep (R-18 hook). */
+  async _stepOvpnSweep(rec) {
+    const d = this.deps;
+    if (!d.sweepOvpnResidue) { rec.skipped = true; return; }
+    const n = await d.sweepOvpnResidue();
+    rec.changed = n || 0;
+    if (n) this._log('ember-host: converge ovpn-sweep: swept ' + n + ' mgmt pw/log residue file(s) from %TEMP%');
+  }
+
+  /* Step 7 — the two ProgramData stores: warp tmp sweep +
+   * DACL re-apply (WarpManager.converge, R-23); WG store DACL
+   * verify, re-applying when a write left it unprotected
+   * (R-21's verify-after-write discipline, at startup). The
+   * WG re-apply is journal-before-change: the observed
+   * pre-change protection state is recorded first. */
+  async _stepStores(rec) {
+    const d = this.deps;
+    let any = false;
+    if (d.warpConverge) {
+      any = true;
+      const r = await d.warpConverge();
+      if (r && (r.swept || r.daclReapplied)) {
+        rec.changed++;
+        this._log('ember-host: converge stores: warp store converged (swept ' + (r.swept || 0) +
+          ' tmp, DACL re-applied: ' + !!r.daclReapplied + ')');
+      }
+    }
+    if (d.wgStoreState) {
+      any = true;
+      const st = await d.wgStoreState();
+      if (st && st.exists && st.known && !st.protected && d.wgStoreSecure) {
+        const entry = this.journal.record('stores', 'wg-store-dacl-reapply', { protected: false });
+        const err = await d.wgStoreSecure();
+        this.journal.settle(entry, err ? 'pending' : 'applied');
+        if (err) {
+          this._log('ember-host: converge stores: WG store DACL re-apply FAILED: ' +
+            String((err && err.message) || err));
+        } else {
+          rec.changed++;
+          this._log('ember-host: converge stores: WG store DACL re-applied (it was not protected)');
+        }
+      }
+    }
+    if (!any) rec.skipped = true;
+  }
+
+  /* Step 8 — Lantern residue: naming only. A live daemon is
+   * adopted per the ensure-spawn discipline (left running;
+   * lantern-manager's start reuses it); a dead one leaves the
+   * data dir exactly as found (R-24 never-delete) and the
+   * divergence is logged. This step NEVER touches the Lantern
+   * data dir. */
+  async _stepLantern(rec, summary) {
+    const d = this.deps;
+    if (!d.lanternState) { rec.skipped = true; return; }
+    const st = await d.lanternState();
+    if (st && st.running) {
+      summary.adoptedLantern = true;
+      this._log('ember-host: converge lantern: lanternd is already running (pid ' + st.pid +
+        ') — adopted per the ensure-spawn discipline, left running for lantern-manager');
+    } else {
+      this._log('ember-host: converge lantern: no live lanternd — its data dir is left untouched ' +
+        '(R-24 never-delete); any routes/DNS divergence inside the daemon is its own black box (U-4)');
+    }
+  }
+}
+
+module.exports = { Converge, Journal, AETHER_JOURNAL_FRESH_MS, JOURNAL_FILE, defaultStateDir };

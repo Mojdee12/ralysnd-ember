@@ -1,0 +1,116 @@
+'use strict';
+/* BUILD 2050 (R-39 + study §2.6) — the quit settle: the host's
+ * shutdown discipline, MLM P6's shape. SCM supervision is
+ * dropped (R-39); what replaces it at quit is this module:
+ *
+ *   - settleForQuit() — the ASYNC settle for the held
+ *     before-quit path: (1) disconnect-then-stop Lantern via
+ *     LanternManager.settleForQuit() (R-27 — a plain disconnect
+ *     never stops the daemon; the quit settle does, after the
+ *     disconnect), then (2) proc-manager's SERIAL stopAll for
+ *     the proc-family children (R-11 — stdin-close → 1.5 s
+ *     grace → kill → 2 s wait each). BOUNDED: a hard deadline
+ *     (SETTLE_DEADLINE_MS) caps the whole settle; if it fires,
+ *     the sync settle finishes the job immediately and
+ *     settleForQuit resolves — quit is never held hostage by a
+ *     wedged child.
+ *   - syncSettle() — the SESSION-END path (Windows shutdown /
+ *     logoff, where before-quit does not fire) and the R-01
+ *     layer-3 last resort (uncaughtException): synchronous,
+ *     minimal, no awaits, safe to run when settleForQuit never
+ *     fired, safe to run twice. It ends every running
+ *     proc-family child via proc-manager's killAllSync
+ *     (stdin-close + kill); the Job Object (R-09) is the hard
+ *     guarantee behind it. lanternd is a proc-family child, so
+ *     it is ended here too — without the disconnect courtesy,
+ *     which is exactly the session-end trade §2.6 records.
+ *
+ * DEV-10 (binding): WG/WARP vendor tunnels are NEVER stopped
+ * by either path. They are not proc-family children — they are
+ * AmneziaWG vendor services the user did not disconnect — and
+ * this module holds no reference to the wg/warp managers at
+ * all. Their survival across quit (and crash) is 2049's frozen
+ * semantics; converge-on-start + the renderer's state read
+ * own the next launch's truth about them. */
+const SETTLE_DEADLINE_MS = 10000;   // the P6 bound on the whole async settle
+
+class QuitSettle {
+  /* deps: { proc, lantern, log, deadlineMs, setTimeoutImpl,
+   *         clearTimeoutImpl } — proc is the host proc-manager;
+   * lantern (optional) is anything with settleForQuit(). */
+  constructor(deps) {
+    deps = deps || {};
+    this.proc = deps.proc || null;
+    this.lantern = deps.lantern || null;
+    this.log = deps.log || { log: () => {} };
+    this.deadlineMs = deps.deadlineMs != null ? deps.deadlineMs : SETTLE_DEADLINE_MS;
+    this._setTimeout = deps.setTimeoutImpl || setTimeout;
+    this._clearTimeout = deps.clearTimeoutImpl || clearTimeout;
+    this._settled = false;       // the async settle completed (or the sync one ran)
+    this._inFlight = null;        // a settleForQuit already running
+  }
+  _log(line) { try { this.log.log(line); } catch {} }
+
+  /* settleForQuit() → { lanternStopped, timedOut, syncFinished }.
+   * Never rejects, never runs past the deadline (+ the sync
+   * finish, which is itself immediate). A second call joins
+   * the in-flight settle; a call after a completed settle is
+   * a no-op. */
+  settleForQuit() {
+    if (this._settled) return Promise.resolve({ alreadySettled: true });
+    if (this._inFlight) return this._inFlight;
+    this._inFlight = this._run();
+    return this._inFlight;
+  }
+
+  async _run() {
+    const result = { lanternStopped: false, timedOut: false, syncFinished: false };
+    let timer = null;
+    const deadline = new Promise((resolve) => {
+      timer = this._setTimeout(() => resolve('deadline'), this.deadlineMs);
+    });
+    const work = (async () => {
+      // (1) Lantern: disconnect-then-stop (R-27).
+      if (this.lantern && typeof this.lantern.settleForQuit === 'function') {
+        try {
+          const r = await this.lantern.settleForQuit();
+          result.lanternStopped = !!(r && r.stopped);
+        } catch (e) {
+          this._log('ember-host: quit settle: Lantern settle FAILED: ' +
+            String((e && e.message) || e) + ' — proc stopAll still runs');
+        }
+      }
+      // (2) proc-family children, serially (R-11).
+      if (this.proc && typeof this.proc.stopAll === 'function') {
+        try { await this.proc.stopAll(); } catch {}
+      }
+      return 'done';
+    })();
+    const which = await Promise.race([work, deadline]);
+    if (timer !== null) { try { this._clearTimeout(timer); } catch {} }
+    if (which === 'deadline') {
+      result.timedOut = true;
+      this._log('ember-host: quit settle: the ' + this.deadlineMs +
+        ' ms deadline fired — the sync settle finishes the job');
+      this.syncSettle();
+      result.syncFinished = true;
+    }
+    this._settled = true;
+    return result;
+  }
+
+  /* syncSettle() — the session-end / last-resort path.
+   * Synchronous and total: every running proc-family child
+   * gets stdin-close + kill NOW. Safe when before-quit never
+   * fired; safe to call again after settleForQuit (the
+   * children are already gone — killAllSync skips non-running
+   * records). */
+  syncSettle() {
+    this._settled = true;
+    if (this.proc && typeof this.proc.killAllSync === 'function') {
+      try { this.proc.killAllSync(); } catch {}
+    }
+  }
+}
+
+module.exports = { QuitSettle, SETTLE_DEADLINE_MS };
