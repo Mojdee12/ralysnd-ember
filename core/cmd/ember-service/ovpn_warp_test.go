@@ -67,6 +67,14 @@ func TestOvpnSessionViaManagement(t *testing.T) {
 		"openvpn.exe": newFakeChild(999, nil, 0),
 	}}, events, roots)
 	ov := newOvpnManager(mgr, events)
+	// Windows CI exposure (2048 final CI run 3): inject the
+	// adapter seam like every 2048-era ovpn test — the
+	// production provisioning would honestly refuse on Windows
+	// (no tapctl.exe beside the fake exe) before any spawn.
+	// Setup only: the pinned management fake below is untouched.
+	ov.ensureAdapter = func(string) (ovpnAdapter, error) {
+		return ovpnAdapter{Driver: "wintun"}, nil
+	}
 	ov.portPicker = func() (int, error) { return port, nil }
 
 	st, err := ov.start(ovpnStartParams{

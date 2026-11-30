@@ -62,12 +62,18 @@ func TestWGFindExeResolvesInRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := newWGManager(newRootSet([]string{root}))
-	// No param: resolved from the root set.
+	// No param: resolved from the root set. Roots are stored in
+	// canonical form (cleanPath lower-cases — see wg.go's
+	// findExe), so on a case-insensitive filesystem the resolved
+	// path is the same FILE under a different spelling; compare
+	// canonically, the same comparison findExe itself applies.
+	// (Windows CI exposure, 2048 final CI run 3: the string-exact
+	// compare could never pass there.)
 	got, err := w.findExe(wgStartParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != exe {
+	if canonicalPath(got) != canonicalPath(exe) {
 		t.Fatalf("resolved exe = %q, want %q", got, exe)
 	}
 	// Param naming exactly that file: accepted.
@@ -201,6 +207,17 @@ func TestOvpnConcurrentStartRefused(t *testing.T) {
 	events := newBroadcaster()
 	mgr := newManager(l, events, newRootSet([]string{"/apps/ember"}))
 	ov := newOvpnManager(mgr, events)
+	// Windows CI exposure (2048 final CI run 3): without this
+	// injection, adapterFor runs the production provisioning on
+	// Windows, which honestly refuses (no tapctl.exe beside the
+	// fake exe) BEFORE the spawn — the first start then never
+	// reaches the launcher and this test waits on entered
+	// forever. Every 2048-era ovpn test injects the seam; this
+	// 2042-era test predates the adapter contract and only ever
+	// ran where the GOOS shortcut made it unnecessary.
+	ov.ensureAdapter = func(string) (ovpnAdapter, error) {
+		return ovpnAdapter{Driver: "wintun"}, nil
+	}
 	ov.portPicker = func() (int, error) { return 49999, nil }
 	p := ovpnStartParams{Name: "ovpn-main", Exe: "/apps/ember/openvpn/openvpn.exe", ConfigPath: "/nonexistent/a.ovpn"}
 	errCh := make(chan error, 1)
