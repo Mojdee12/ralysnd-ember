@@ -16,6 +16,66 @@ if (process.env.EMBER_NO_SANDBOX === '1') app.commandLine.appendSwitch('no-sandb
 const PIPE = '\\\\.\\pipe\\RalysndEmberService.v1';
 const SHOOT = process.argv.includes('--shoot') || process.env.EMBER_SHOOT === '1';
 
+/* ---------- BUILD 2050 host foundation (Workstream A) ----------
+ * The elevated host: main-process manager modules own engine
+ * state and every engine child (delta2050-architecture §2.1).
+ * The host log opens FIRST (diary-first, R-31) at the old
+ * service.log path; core-paths (R-03) is the only source of
+ * engine binary paths; proc-manager (R-05…R-11) is the single
+ * spawn owner; every manager entry point and child-event
+ * callback runs inside a per-manager exception boundary and
+ * the last-resort policy is log → sync settle → exit (R-01). */
+const { HostLog } = require('./host/host-log');
+const { createCorePaths } = require('./host/core-paths');
+const { createJobBackend } = require('./host/job-object');
+const { createReaper } = require('./host/reap');
+const { createBoundary, installUncaughtPolicy } = require('./host/manager-boundary');
+const { ProcManager } = require('./host/proc-manager');
+
+const hostLog = new HostLog({});
+const hostBoundary = createBoundary(hostLog);
+const corePaths = createCorePaths(appRoot());
+const jobBackend = createJobBackend({ log: hostLog });
+hostLog.log('ember-host: kill-on-host-death backend: ' + jobBackend.name + ' (' + jobBackend.detail + ')');
+const procManager = new ProcManager({
+  corePaths, log: hostLog, boundary: hostBoundary,
+  job: jobBackend, reaper: createReaper({ log: hostLog }),
+  emit: (ev) => { if (win && !win.isDestroyed()) win.webContents.send('svc:event', ev); },
+  /* R-07 exception: Lantern paths are NEVER created by the
+   * generic ensureSpawnDirs — lantern-manager's R-24
+   * prepare/repair owns %ProgramData%\Lantern and its logs
+   * subdir and runs instead of the generic duty there. */
+  skipSpawnDir: (dir) => {
+    const lanRoot = path.join(process.env.ProgramData || 'C:\\ProgramData', 'Lantern');
+    const c = String(dir).replace(/\\/g, '/').toLowerCase();
+    const l = lanRoot.replace(/\\/g, '/').toLowerCase();
+    return c === l || c.startsWith(l + '/');
+  },
+});
+installUncaughtPolicy({ log: hostLog, settle: () => { try { procManager.killAllSync(); } catch {} } });
+
+/* The proc.* transport edge (R-33): the renderer's existing
+ * svc:call shapes for the proc family are answered by DIRECT
+ * in-process calls to proc-manager — same method names, same
+ * params, same result shapes as the pipe verbs (server.go) —
+ * and proc.output / proc.exit reach the renderer over the same
+ * svc:event forwarding, minus the pipe. shell.log (R-32) is a
+ * direct host-log write with the service verb's sanitisation.
+ * Every other method keeps the pipe path until its manager
+ * lands (other 2050 workstreams). */
+const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, params) => {
+  const p = params || {};
+  switch (method) {
+    case 'proc.start': return procManager.start(p);
+    case 'proc.stop': return procManager.stop(p.name);
+    case 'proc.state': return procManager.state(p.name);
+    case 'proc.states': return procManager.states();
+    case 'proc.write': await procManager.write(p.name, p.line); return null;
+    case 'proc.close-stdin': await procManager.closeStdin(p.name); return null;
+    default: throw new Error('unknown proc method ' + String(method));
+  }
+});
+
 /* ---------- paths ----------
  * Packaged layout (Inno installer): the app exe ("Ralysnd Ember.exe") sits
  * in the install folder and the engine folders live BESIDE it, exactly as
@@ -519,7 +579,11 @@ function refreshTray() {
 }
 
 /* ---------- IPC ---------- */
-ipcMain.handle('svc:call', (_e, method, params) => service.call(method, params));
+ipcMain.handle('svc:call', (_e, method, params) => {
+  if (typeof method === 'string' && method.startsWith('proc.')) return procCall(method, params);
+  if (method === 'shell.log') { hostLog.shell(params && params.line); return { logged: true }; }
+  return service.call(method, params);
+});
 /* Tri-state status (audit H-1/M-4) — exact return shapes:
  *   { state: 'running', detail: <service.status payload> }
  *   { state: 'error',   error: <actual message> }   pipe up / status call failed
@@ -1614,6 +1678,20 @@ ipcMain.handle('app:meta', () => ({ version: app.getVersion(), shoot: SHOOT, pla
 ipcMain.on('app:protection', (_e, word) => { protectionWord = String(word || 'Not protected'); refreshTray(); });
 
 /* ---------- lifecycle ---------- */
+/* BUILD 2050 (R-42, spec §2.2 edge iv): --uninstall-cleanup is
+ * evaluated BEFORE the single-instance lock is taken and before
+ * any window exists — a cleanup run works while the app is
+ * running, opens no window, creates no second host, and exits
+ * with its own code for Inno to read. The cleanup BODY (AWG
+ * tunnel enumeration, OpenVPN adapter removal, keep/delete-data)
+ * belongs to the installer workstream; this gate is only the
+ * early-arg evaluation + lock ordering. Until the body lands,
+ * the mode fails loudly (exit 1) rather than pretending a
+ * cleanup it did not perform. */
+if (process.argv.includes('--uninstall-cleanup')) {
+  hostLog.log('ember-host: --uninstall-cleanup invoked before the single-instance lock (foundation gate only — cleanup body not yet landed)');
+  process.exit(1);
+}
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 else {
   app.on('second-instance', () => { if (win) { win.show(); win.focus(); } });

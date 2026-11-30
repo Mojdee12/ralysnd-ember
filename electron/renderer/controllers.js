@@ -30,6 +30,18 @@
  *  - W5: WireGuard tunnels carry the selected profile's sanitised
  *    name; wg.stop errors surface instead of being swallowed. */
 
+/* BUILD 2050 (spec §2.4, D2): telemetry timers run through
+ * mvEvery (renderer/mv-every.js — visibility-paused, with a
+ * catch-up tick on return). The fallback keeps the plain
+ * cadence when the helper was not loaded (stub harnesses load
+ * this file standalone). Proof loops never use this — they are
+ * deadline-bounded proof machinery, not telemetry. */
+function telemetryEvery(fn, ms) {
+  if (typeof window !== 'undefined' && typeof window.mvEvery === 'function') return window.mvEvery(fn, ms);
+  const id = setInterval(fn, ms);
+  return { stop() { clearInterval(id); } };
+}
+
 // Engine folder layout (packaging contract): in the packaged build the
 // engine folders sit BESIDE the app exe under appRoot (core\, xray\, …);
 // in dev appRoot is the win-work repo root. window.__appRoot is set from
@@ -4039,10 +4051,10 @@ const trafficPoller = {
     const live = isConnectedWord(engineState.get('v2ray')) || isConnectedWord(engineState.get('urnetwork'));
     if (live && !this.timer) {
       this.last = null;
-      this.timer = setInterval(() => { this.tick().catch(() => {}); }, 5000);
+      this.timer = telemetryEvery(() => { this.tick().catch(() => {}); }, 5000);
       this.tick().catch(() => {});
     } else if (!live && this.timer) {
-      clearInterval(this.timer); this.timer = null; this.last = null;
+      this.timer.stop(); this.timer = null; this.last = null;
     }
   },
 };

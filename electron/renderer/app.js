@@ -513,11 +513,11 @@ function accountHTML() {
  * every render (stopMozillaStatusPolling above). */
 let mozillaStatusTimer = null;
 function stopMozillaStatusPolling() {
-  if (mozillaStatusTimer) { clearInterval(mozillaStatusTimer); mozillaStatusTimer = null; }
+  if (mozillaStatusTimer) { mozillaStatusTimer.stop(); mozillaStatusTimer = null; }
 }
 function startMozillaStatusPolling() {
   stopMozillaStatusPolling();
-  mozillaStatusTimer = setInterval(() => {
+  mozillaStatusTimer = telemetryEvery(() => {
     if (currentScreen !== 'mozilla') { stopMozillaStatusPolling(); return; }
     paintMozillaAccount().catch(() => {});
   }, 2000);
@@ -3462,7 +3462,7 @@ let urPollTimer = null;
 let urLastState = '';
 function stopUrPolling(force) {
   if (!force && (urLastState === 'connecting' || urLastState === 'connected')) return;
-  if (urPollTimer) { clearInterval(urPollTimer); urPollTimer = null; }
+  if (urPollTimer) { urPollTimer.stop(); urPollTimer = null; }
 }
 async function wireUrEngineSection() {
   const rows = document.querySelector('.rows');
@@ -3571,7 +3571,7 @@ async function wireUrEngineSection() {
     // the page while connecting/connected (render's
     // stopUrPolling spares it) and stops once settled.
     stopUrPolling(true);
-    urPollTimer = setInterval(async () => {
+    urPollTimer = telemetryEvery(async () => {
       if (currentScreen !== 'urnetwork' && urLastState !== 'connecting' && urLastState !== 'connected') {
         stopUrPolling(true); return;
       }
@@ -4007,6 +4007,17 @@ function showEmergencyAlternatives(engine, err) {
  * disturb a connect. Purpose: the next PC log distinguishes
  * "never attempted" from "attempted and died in the shell"
  * (the 2046 log's WARP/OpenVPN silence was undiagnosable). */
+/* BUILD 2050 (spec §2.4, D2): telemetry timers run through
+ * mvEvery (renderer/mv-every.js — visibility-paused, with a
+ * catch-up tick on return). The fallback keeps the plain
+ * cadence when the helper was not loaded (stub harnesses load
+ * this file standalone). Proof loops never use this. */
+function telemetryEvery(fn, ms) {
+  if (typeof window !== 'undefined' && typeof window.mvEvery === 'function') return window.mvEvery(fn, ms);
+  const id = setInterval(fn, ms);
+  return { stop() { clearInterval(id); } };
+}
+
 function shellLog(line) {
   try {
     const p = window.ember && window.ember.call && window.ember.call('shell.log', { line: String(line) });
@@ -4510,7 +4521,7 @@ async function boot() {
   blockedWatcher.sync();
   // Home corner SESSION clock tick (1 s): repaints only the time
   // span when Home is on screen with a live session.
-  setInterval(() => {
+  telemetryEvery(() => {
     const t = document.querySelector('.cs-sess-time');
     if (!t) return;
     const eng = engineOf(currentScreen);
