@@ -15,11 +15,48 @@
  * (_attach sets 'connecting' only on that path). A handshake
  * failure paints 'failed' and an early daemon death paints
  * 'exited'; both are REAL FINDINGS here, never a pass.
+ *
+ * TIER-(B) FIX 8 (CI run 14, 46577456286) — TWO convictions:
+ *
+ * (1) THE FIXTURE KILLED THE DAEMON BEFORE MANAGEMENT
+ * EXISTED. The old fixture carried `client` with NO TLS
+ * material at all (no <ca>, no cert/key, no auth method).
+ * `client` sets tls_client + pull, and options_postprocess
+ * (openvpn.c: options_postprocess runs BEFORE
+ * open_management) fatals on exactly that shape, twice over:
+ * check_ca_required (options.c) — "You must define CA file
+ * (--ca) or CA path (--capath) and/or peer fingerprint
+ * verification (--peer-fingerprint)" — and, behind it, the
+ * pull-branch "No client-side authentication method is
+ * specified. You must use either --cert/--key, --pkcs12, or
+ * --auth-user-pass". M_USAGE is fatal: the daemon exited
+ * during option postprocessing, so the management listener
+ * was never created, the manager dialled a corpse for its
+ * full 30 s attach budget, and the leg reported the generic
+ * sentence. The fixture below is the minimal REAL config
+ * that reaches mgmt-open (the leg proves ATTACH, not a
+ * tunnel): no `client` (no TLS mode, so neither fatal can
+ * fire), and `ifconfig` present because Windows
+ * postprocess refuses `dev tun` with neither pull nor
+ * ifconfig ("On Windows, --ifconfig is required when --dev
+ * tun is used", options.c). persist-key/persist-tun are
+ * gone with the TLS mode they served.
+ *
+ * (2) THE LEG COULD NOT SEE THE DAEMON. Its failure output
+ * contained none of the daemon's own log lines: the words
+ * existed (the manager's tailer streams the daemon log
+ * into the host log) but the leg never read them, and the
+ * daemon log file itself is deleted by the manager's
+ * teardown before the failure state publishes. Every leg
+ * failure now appends the daemon voice (host log scoped to
+ * this leg, via daemonVoiceSection) plus the host stderr
+ * capture — a future daemon fatal names itself here.
  * Runner-only (win32, elevated). Exit 0 = proof, 1 = finding. */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { launchPackagedHost, waitFor } = require('./harness2050-host-leg.cjs');
+const { launchPackagedHost, waitFor, hostLogPath, daemonVoiceSection, formatCaptureSection } =
+  require('./harness2050-host-leg.cjs');
 
 /* States that prove the full handshake + hold-release path,
  * not any post-dial state. */
@@ -31,26 +68,42 @@ async function main() {
   if (process.platform !== 'win32') { console.error('openvpn leg: Windows-only — runner proof, not run here'); process.exit(1); }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2050-ovpn-leg-'));
   const cfg = path.join(dir, 'leg.ovpn');
-  fs.writeFileSync(cfg, ['client', 'dev tun', 'proto udp', 'remote 127.0.0.1 9',
-    'nobind', 'persist-key', 'persist-tun', 'verb 3', ''].join('\r\n'));
+  /* FIX 8 fixture (see header): minimal real config that
+   * reaches mgmt-open — no `client`/TLS mode (the CA +
+   * auth-method postprocess fatals), `ifconfig` for the
+   * Windows dev-tun rule, dead loopback remote (attach is
+   * the claim, not egress). */
+  fs.writeFileSync(cfg, ['dev tun', 'proto udp', 'remote 127.0.0.1 9',
+    'nobind', 'ifconfig 10.8.0.2 10.8.0.1', 'verb 3', ''].join('\r\n'));
+  /* FIX 8: scope the host log to this leg (character offset,
+   * the lantern W-f discipline) BEFORE the host launches, so
+   * a failure dump carries only this leg's daemon voice. */
+  let logOffset = 0;
+  try { logOffset = fs.readFileSync(hostLogPath(), 'utf8').length; } catch {}
   const host = await launchPackagedHost(installRoot);
+  const dump = () => '\n' + daemonVoiceSection({ logPath: hostLogPath(), offset: logOffset, needle: 'ovpn-leg' }) +
+    '\n' + formatCaptureSection(host.capturePath, 40);
   try {
     const started = await host.client.callOk('ovpn.start',
       { name: 'leg', exe: 'openvpn', configPath: cfg, workDir: dir });
     console.log('openvpn leg(vii): ovpn.start → ' + JSON.stringify(started));
-    const attached = await waitFor(async () => {
-      const st = await host.client.callOk('ovpn.state', { name: 'leg' });
-      if (st && st.state === 'failed' && /management channel never opened/.test(st.message || '')) {
-        throw new Error('REAL FINDING: the management channel never opened against the real daemon');
-      }
-      if (st && st.state === 'failed') {
-        throw new Error('REAL FINDING: the management handshake FAILED against the real daemon: ' + (st.message || ''));
-      }
-      if (st && st.state === 'exited') {
-        throw new Error('REAL FINDING: the real daemon exited before proving the handshake: ' + (st.message || ''));
-      }
-      return st && PROOF_STATES.has(st.state) ? st : null;
-    }, 45000, 'a post-handshake management state (connecting/connected/auth)');
+    let attached = null, proofErr = null;
+    try {
+      attached = await waitFor(async () => {
+        const st = await host.client.callOk('ovpn.state', { name: 'leg' });
+        if (st && st.state === 'failed' && /management channel never opened/.test(st.message || '')) {
+          throw new Error('REAL FINDING: the management channel never opened against the real daemon — ovpn state: ' + (st.message || ''));
+        }
+        if (st && st.state === 'failed') {
+          throw new Error('REAL FINDING: the management handshake FAILED against the real daemon: ' + (st.message || ''));
+        }
+        if (st && st.state === 'exited') {
+          throw new Error('REAL FINDING: the real daemon exited before proving the handshake: ' + (st.message || ''));
+        }
+        return st && PROOF_STATES.has(st.state) ? st : null;
+      }, 45000, 'a post-handshake management state (connecting/connected/auth)');
+    } catch (e) { proofErr = e; }
+    if (proofErr) throw new Error(String((proofErr && proofErr.message) || proofErr) + dump());
     console.log('openvpn leg(vii): PASS — management handshake + hold release proven against the real bundled ' +
       'openvpn.exe; state=' + attached.state + ' (a non-error state beyond mere attach; no egress asserted)');
   } finally {

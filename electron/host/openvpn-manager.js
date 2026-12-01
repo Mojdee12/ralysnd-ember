@@ -30,7 +30,14 @@
  *     password/log files are deleted;
  *   - stop is idempotent and ordered: signal SIGTERM →
  *     daemon stop → mgmt close → tailer final drain → file
- *     deletion.
+ *     deletion;
+ *   - TIER-(B) FIX 8: the attach loop bails the moment the
+ *     daemon process is seen exited, and the never-opened
+ *     failure message carries the daemon's exit code plus
+ *     its drained log tail (kept on the session, since the
+ *     log file itself is deleted by teardown) — a daemon
+ *     fatal surfaces in ovpn state, never just the generic
+ *     sentence.
  *
  * R-19: there is NO auth method — the `ovpn.auth` verb is
  * dropped. The `auth` STATE detection (>PASSWORD:Need
@@ -371,7 +378,7 @@ class OpenvpnManager {
       throw e;
     }
     const s = {
-      name, procName, conn: null, mgmtPw, pwFile, logFile,
+      name, procName, conn: null, mgmtPw, pwFile, logFile, logTail: [],
       state: { name, state: 'starting', up: 0, down: 0, sinceMs: Date.now(), connected: false },
       done: false, _doneResolve: null, donePromise: null,
       tailDone: null, _stopped: false, _daemonStopped: false,
@@ -434,6 +441,13 @@ class OpenvpnManager {
       partial = lines[lines.length - 1];
       for (const raw of lines.slice(0, -1)) {
         const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+        /* TIER-(B) FIX 8: keep the daemon's last lines on the
+         * session itself. The log FILE is deleted by the
+         * session teardown (S-5), so a failure state built
+         * after teardown can only quote the daemon from a
+         * copy the manager kept — this ring is that copy. */
+        s.logTail.push(line);
+        if (s.logTail.length > 10) s.logTail.shift();
         this._log('ember-service: ' + s.procName + ' stdout: ' + line);
         this._emit({ v: 1, event: 'proc.output', data: { name: s.procName, stream: 'stdout', line } });
       }
@@ -476,11 +490,41 @@ class OpenvpnManager {
   /* _attach — dial the management channel (200 ms retry over
    * the attach budget), run the prompt-aware handshake, then
    * consume notifications until the channel closes. */
+  /* _neverOpenedMessage — the Go wording stays the PREFIX
+   * (frozen), but TIER-(B) FIX 8 (CI run 14, 46577456286):
+   * a daemon that died on a config fatal (its log said why)
+   * surfaced here as the bare generic sentence, and the
+   * daemon's own words — drained into the host log by the
+   * tailer, with the log file itself deleted by teardown —
+   * reached nobody. When the daemon exited during start
+   * and/or its drained log tail is non-empty, both now ride
+   * in the state message. A silent, still-running daemon
+   * keeps the exact Go sentence (the stub lock pins it). */
+  _neverOpenedMessage(s, daemonExit) {
+    let msg = 'the management channel never opened';
+    if (daemonExit) msg += ' — the daemon exited during start (exit code ' + daemonExit.exitCode + ')';
+    const tail = (s.logTail || []).slice(-5).filter(Boolean);
+    if (tail.length) msg += ' — daemon log tail: ' + tail.join(' | ');
+    return msg;
+  }
+
   async _attach(s, port) {
     const deadline = Date.now() + this.attachBudgetMs;
-    let conn = null, lastErr = null;
+    let conn = null, lastErr = null, daemonExit = null;
     for (;;) {
       if (s.done) return;
+      /* TIER-(B) FIX 8: a daemon that has already exited
+       * will never open its channel — stop dialling a corpse
+       * and fail with its words (below) instead of burning
+       * the whole 30 s budget first. The snapshot is taken
+       * BEFORE teardown, whose own stop would otherwise be
+       * the exit this reports. */
+      if (this.proc) {
+        try {
+          const ps = this.proc.state(s.procName);
+          if (ps && ps.exited) { daemonExit = ps; break; }
+        } catch {}
+      }
       try {
         conn = await this._dialOnce(port);
         if (conn) break;
@@ -490,7 +534,7 @@ class OpenvpnManager {
     }
     if (!conn) {
       await this._teardown(s, null, '');
-      this._setState(s, 'failed', 'the management channel never opened');
+      this._setState(s, 'failed', this._neverOpenedMessage(s, daemonExit));
       return;
     }
     s.conn = conn;

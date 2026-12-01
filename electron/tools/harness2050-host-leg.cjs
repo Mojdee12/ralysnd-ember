@@ -228,6 +228,44 @@ async function waitForSurface(opts) {
   }
 }
 
+/* ================= TIER-(B) FIX 8 — daemon voice dump ====
+ * CI run 14 (46577456286): leg (vii) failed with the bare
+ * sentence 'the management channel never opened' and NONE of
+ * the real openvpn daemon's own log lines — the daemon had
+ * died on a config fatal (see the leg's fixture comment:
+ * check_ca_required, options.c) whose words the manager's
+ * tailer HAD streamed into the host log, but the leg never
+ * read the host log, and the daemon log file itself is
+ * deleted by the manager's teardown before the failure state
+ * publishes. daemonVoiceSection is the leg-side capture:
+ * the host log scoped to content written since the leg
+ * started (the lantern W-f offset discipline), filtered to
+ * the session's needle (the tailer writes daemon lines as
+ * 'ember-service: ovpn-<name> stdout: <line>'; proc-manager
+ * writes the same proc name for start/exit lines). An empty
+ * result is stated explicitly, never a blank section. */
+function daemonVoiceSection(opts) {
+  opts = opts || {};
+  const logPath = opts.logPath || hostLogPath();
+  const needle = opts.needle || '';
+  let body = '';
+  try {
+    const text = fs.readFileSync(logPath, 'utf8');
+    const since = (opts.offset && text.length >= opts.offset) ? text.slice(opts.offset) : text;
+    const lines = since.split(/\r?\n/).filter((l) => !needle || l.includes(needle));
+    body = lines.join('\n');
+    if (!body) {
+      body = '(no lines matching ' + JSON.stringify(needle) + ' in the host log since this leg started — ' +
+        'the manager tailer streamed nothing for this session; the daemon log file itself is deleted ' +
+        'by the manager teardown before the failure state publishes, so this log is the only surviving copy)';
+    }
+  } catch (e) {
+    body = '(host log unreadable: ' + String((e && e.message) || e) + ')';
+  }
+  return '--- daemon voice (host log ' + logPath + ', lines matching ' + JSON.stringify(needle) +
+    ' since this leg started) ---\n' + body + '\n--- end daemon voice ---';
+}
+
 /* launchPackagedHost(installRoot, extraEnv) →
  * { client, hostPid, kill(), tokenFile } */
 async function launchPackagedHost(installRoot, extraEnv) {
@@ -269,4 +307,4 @@ async function launchPackagedHost(installRoot, extraEnv) {
   };
 }
 module.exports = { launchPackagedHost, tokenFilePath, hostLogPath, pidAlive, waitFor, waitForSurface, logTail,
-  captureFilePath, captureTail, formatCaptureSection, spawnCaptured, HOST_LAUNCH_ARGS };
+  captureFilePath, captureTail, formatCaptureSection, spawnCaptured, HOST_LAUNCH_ARGS, daemonVoiceSection };

@@ -347,6 +347,54 @@ async function main() {
     ok(proc.rec.stops.length === 1, 'OVPN attach failure stops the daemon (no orphan)');
   }
 
+  /* ---- TIER-(B) FIX 8: a daemon fatal surfaces in state ----
+   * CI run 14 (46577456286): the real daemon died on a config
+   * fatal and the state carried only the generic sentence.
+   * Now: the attach loop bails the moment the daemon process
+   * is seen exited (it never burns the budget on a corpse),
+   * and the failure message carries the exit code plus the
+   * daemon's own drained log lines, verbatim. */
+  {
+    // a proc whose daemon has already exited (exit code 1)
+    const dyingProc = () => {
+      const p = fakeProc();
+      const orig = p.state.bind(p);
+      p.state = (n) => {
+        const st = orig(n);
+        if (p.rec.starts.length) { st.running = false; st.exited = true; st.exitCode = 1; }
+        return st;
+      };
+      return p;
+    };
+    const proc = dyingProc();
+    const mgr = makeMgr({ procManager: proc, dial: () => { throw new Error('ECONNREFUSED'); },
+      budgets: { attach: 30000, greet: 500, retry: 40, promptGrace: 60, tailPoll: 25 } });
+    const t0 = Date.now();
+    await mgr.start({ name: 'fatal', exe: mgr.corePaths.path('openvpn'), configPath: writeConf(GOOD_CONF) });
+    const logFile = proc.rec.starts[0].args[proc.rec.starts[0].args.indexOf('--log-append') + 1];
+    const FATAL_LINE = 'Options error: You must define CA file (--ca) or CA path (--capath) and/or peer fingerprint verification (--peer-fingerprint)';
+    fs.appendFileSync(logFile, FATAL_LINE + '\n');
+    ok(await until(() => mgr.state('fatal').state === 'failed', 5000),
+      'OVPN FIX8 daemon death during attach → failed (no full-budget burn)');
+    ok(Date.now() - t0 < 15000, 'OVPN FIX8 attach bails early on daemon exit (budget was 30000 ms)', String(Date.now() - t0));
+    const msg = mgr.state('fatal').message || '';
+    ok(msg.startsWith('the management channel never opened'), 'OVPN FIX8 failure keeps the Go wording as its prefix', msg);
+    ok(msg.includes('exit code 1'), 'OVPN FIX8 failure message carries the daemon exit code', msg);
+    ok(msg.includes(FATAL_LINE), 'OVPN FIX8 failure message carries the daemon fatal line VERBATIM', msg);
+    // a still-running daemon whose socket never opens: its log
+    // lines ride too, after the budget, wording prefix intact
+    const proc2 = fakeProc();
+    const mgr2 = makeMgr({ procManager: proc2, dial: () => { throw new Error('ECONNREFUSED'); },
+      budgets: { attach: 300, greet: 500, retry: 40, promptGrace: 60, tailPoll: 25 } });
+    await mgr2.start({ name: 'mute', exe: mgr2.corePaths.path('openvpn'), configPath: writeConf(GOOD_CONF) });
+    const logFile2 = proc2.rec.starts[0].args[proc2.rec.starts[0].args.indexOf('--log-append') + 1];
+    fs.appendFileSync(logFile2, 'daemon grumble: still starting\n');
+    ok(await until(() => mgr2.state('mute').state === 'failed', 4000), 'OVPN FIX8 silent-socket daemon → failed after budget');
+    const msg2 = mgr2.state('mute').message || '';
+    ok(msg2.startsWith('the management channel never opened') && msg2.includes('daemon grumble: still starting'),
+      'OVPN FIX8 never-opened message carries the running daemon\'s log tail', msg2);
+  }
+
   /* ---- §2.5 item 10: the startup residue sweep (exposed, not wired) ---- */
   {
     const dir = tmpDir();

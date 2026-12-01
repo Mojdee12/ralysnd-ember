@@ -760,6 +760,54 @@ async function sectionDisableGpu() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+/* §N — TIER-(B) FIX 8: leg (vii)'s daemon-voice capture +
+ * fixture conviction. CI run 14 (46577456286): the real
+ * daemon died on a config fatal — its fixture carried
+ * `client` with no TLS material, and check_ca_required
+ * (options.c, run by options_postprocess BEFORE
+ * open_management) fatals with 'You must define CA file
+ * (--ca)…' — yet the leg's failure output contained NONE of
+ * the daemon's words. The capture half is proven here
+ * against a stand-in: a fixture host log whose tailer-shaped
+ * lines carry a fatal line; daemonVoiceSection (the exact
+ * helper the leg calls) must return that line VERBATIM,
+ * scoped to the leg's start offset, and must state an empty
+ * result explicitly. The leg-source pins keep the fixture
+ * free of the convicted shape. */
+function sectionDaemonVoice() {
+  console.log('N. tier-(b) fix 8 — openvpn leg daemon-voice capture (stand-in proof) + fixture pins');
+  const hostLeg = require('./harness2050-host-leg.cjs');
+  ok(typeof hostLeg.daemonVoiceSection === 'function',
+    'N: the host-leg launcher exports daemonVoiceSection (the leg\'s daemon-voice capture)');
+  const dir = tmpRoot();
+  const logPath = path.join(dir, 'service.log');
+  const FATAL = 'Options error: You must define CA file (--ca) or CA path (--capath) and/or peer fingerprint verification (--peer-fingerprint)';
+  const before = 'ember-service: ovpn-leg stdout: STALE line from an earlier leg run\n';
+  fs.writeFileSync(logPath, before);
+  const offset = before.length;
+  fs.appendFileSync(logPath,
+    'ember-service: proc.started name=ovpn-leg pid=4242 exe=C:\\dist\\core\\openvpn\\openvpn.exe\n' +
+    'ember-service: ovpn-leg stdout: OpenVPN 2.6.12 [SSL (OpenSSL)]\n' +
+    'ember-service: ovpn-leg stdout: ' + FATAL + '\n' +
+    'ember-service: proc.exit name=ovpn-leg code=1 lastError="" lastLine=""\n' +
+    'ember-service: ovpn-other stdout: a different session line that must not leak in\n');
+  const section = hostLeg.daemonVoiceSection({ logPath, offset, needle: 'ovpn-leg' });
+  ok(section.includes(FATAL), 'N: the leg failure dump contains the stand-in daemon\'s fatal line VERBATIM', section);
+  ok(!section.includes('STALE line'), 'N: the dump is scoped to the leg\'s start offset (no stale lines from earlier runs)');
+  ok(!section.includes('ovpn-other'), 'N: the dump is filtered to this session\'s needle (no other session leaks in)');
+  const empty = hostLeg.daemonVoiceSection({ logPath, offset, needle: 'ovpn-absent' });
+  ok(/no lines matching/.test(empty) && /only surviving copy/.test(empty),
+    'N: an empty daemon voice is stated explicitly (the daemon log file is teardown-deleted; the host log is the only surviving copy)');
+  const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-openvpn-leg.cjs'), 'utf8');
+  ok(legSrc.includes('daemonVoiceSection') && legSrc.includes('logOffset'),
+    'N: the openvpn leg wires the daemon-voice dump into its failure path (scoped offset + section)');
+  ok(legSrc.includes("'dev tun', 'proto udp', 'remote 127.0.0.1 9'") && legSrc.includes('ifconfig 10.8.0.2 10.8.0.1'),
+    'N: the leg fixture is the minimal mgmt-open config (no TLS mode; ifconfig for the Windows dev-tun rule)');
+  ok(!legSrc.includes("'client', 'dev tun'") && legSrc.includes('check_ca_required') && legSrc.includes('You must define CA file'),
+    'N: the convicted fixture shape (client with no TLS material) is gone and the conviction is cited at the fixture');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 (async () => {
   try {
     await sectionInert();
@@ -772,6 +820,7 @@ async function sectionDisableGpu() {
     await sectionLanternDeath();
     await sectionStderrCapture();
     await sectionDisableGpu();
+    sectionDaemonVoice();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));
