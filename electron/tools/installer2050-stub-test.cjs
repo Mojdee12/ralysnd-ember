@@ -242,6 +242,18 @@ function sectionPins() {
   ok(!/ember-service\.exe'\), 'Ember service'/.test(flat) && !flat.includes("RunServiceInstall(ExpandConstant('{app}\\core\\ember-service.exe')"),
     'H: ember-service.exe install is gone from the sequence');
   ok(!/EmberServiceInstalled/.test(flat), 'H: the F-16c silent-install Ember-service guard is gone (premise retired)');
+  // FIX 9 (2050 fix round 1) regression lock: CI run 15's ISCC
+  // aborted with 'Unrecognized parameter name "var"' — the
+  // global Pascal var block sat directly after the [Run]
+  // comment with NO [Code] header, so ISCC read `var` as a
+  // [Run] entry parameter. Pin the section structure itself.
+  ok((flat.match(/^\[Code\]$/gm) || []).length === 1, 'H: exactly one [Code] section header (fix 9)');
+  const iCode = flat.indexOf('\n[Code]\n');
+  ok(iCode >= 0 && flat.indexOf('\nvar\n', iCode) > iCode, 'H: the global var block lives under [Code], not [Run] (fix 9)');
+  const runSection = flat.slice(flat.indexOf('\n[Run]\n'), iCode);
+  ok(!/^var$/m.test(runSection) && !/^const$/m.test(runSection), 'H: no Pascal var/const block stranded in [Run] (fix 9)');
+  ok(/Raw: AnsiString/.test(flat) && flat.includes('LoadStringFromFile(FileName, Raw)'),
+    'H: JsonLooksParseable loads via an AnsiString var — the LoadStringFromFile prototype in Unicode Inno 6 (fix 9)');
   ok(flat.includes('--uninstall-cleanup'), 'H: uninstall runs the app exe with --uninstall-cleanup');
   ok(flat.includes('--delete-data'), 'H: --delete-data rides only on the delete choice');
   const iCleanup = flat.indexOf('    RunUninstallCleanup;');

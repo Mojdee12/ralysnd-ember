@@ -191,6 +191,10 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 ; D1/D2): a [Run] entry cannot inspect exit codes, so a failed
 ; or declined service install used to complete "successfully"
 ; with no service at all. It is installed from [Code]
+; (CurStepChanged at ssPostInstall), below. This [Run]
+; section intentionally has NO entries.
+
+[Code]
 var
   // BUILD 2050 (§2.8): the old per-user install's folder,
   // discovered at step 1. '' = no old per-user install found.
@@ -373,12 +377,18 @@ end;
 // empty copy aborts Setup instead of stranding the owner.
 function JsonLooksParseable(FileName: String): Boolean;
 var
+  Raw: AnsiString;
   Content: String;
 begin
   Result := False;
-  if not LoadStringFromFile(FileName, Content) then
+  // LoadStringFromFile's var parameter is AnsiString in
+  // Unicode Inno 6 (its prototype changed from String):
+  // a String variable there is a compile-time type
+  // mismatch, because var parameters admit no implicit
+  // conversion. Load raw, then work in String.
+  if not LoadStringFromFile(FileName, Raw) then
     Exit;
-  Content := Trim(Content);
+  Content := Trim(Raw);
   Result := (Length(Content) >= 2) and (Content[1] = '{') and
     (Content[Length(Content)] = '}');
 end;
