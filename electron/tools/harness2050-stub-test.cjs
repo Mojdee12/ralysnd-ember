@@ -707,28 +707,36 @@ async function sectionStderrCapture() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-/* §M — TIER-(B) FIX 6: --disable-gpu on every packaged-host
- * launch. CI run 12 (46567598102) convicted Chromium's GPU
- * process on the runner (host stderr capture, /tmp/ci12.log
- * ~2240–2284: 'GPU process launch failed: error_code=18' then
- * 'FATAL:…gpu_data_manager_impl_private.cc:389] GPU process
- * isn't usable. Goodbye.' ~1.2 s after start) — not product
- * code. The shared launcher must pass --disable-gpu as the
- * FIRST app argument, forever: this section pins the constant,
- * the launch site, and proves the argv construction against a
- * stand-in exe that records the argv it receives (the flag
- * present, in position 0 of the app args). */
+/* §M — TIER-(B) FIX 6+7: GPU launch args on every packaged-
+ * host launch. CI run 12 (46567598102) convicted Chromium's
+ * GPU process on the runner (host stderr capture,
+ * /tmp/ci12.log ~2240–2284: 'GPU process launch failed:
+ * error_code=18' then 'FATAL:…gpu_data_manager_impl_private.cc:389]
+ * GPU process isn't usable. Goodbye.' ~1.2 s after start) —
+ * not product code. Fix 6 added --disable-gpu; CI run 13
+ * (46572925622, /tmp/ci13.log ~2247–2281) convicted THAT
+ * shape too: with --disable-gpu alone the same error_code=18
+ * repeats and the same FATAL lands at 04:32:56.401, ~85 ms
+ * after the surface opened. Fix 7 therefore requires the
+ * PAIR ['--disable-gpu', '--in-process-gpu'] — in-process GPU
+ * leaves no gpu_process_host child to fail. This section pins
+ * the constant (exact pair, exact order), the launch site,
+ * both runs' FATAL citations, and proves the argv
+ * construction against a stand-in exe that records the argv
+ * it receives (the pair in positions 0 and 1 of the app
+ * args). Never simplify the pair back to one flag. */
 async function sectionDisableGpu() {
-  console.log('M. tier-(b) fix 6 — --disable-gpu launch flag (stand-in argv proof)');
+  console.log('M. tier-(b) fix 6+7 — GPU launch-arg pair (stand-in argv proof)');
   const hostLeg = require('./harness2050-host-leg.cjs');
-  ok(Array.isArray(hostLeg.HOST_LAUNCH_ARGS) && hostLeg.HOST_LAUNCH_ARGS.length === 1 &&
-     hostLeg.HOST_LAUNCH_ARGS[0] === '--disable-gpu',
-    'M: the shared launcher exports HOST_LAUNCH_ARGS === [\'--disable-gpu\'] (single shared constant)');
+  ok(Array.isArray(hostLeg.HOST_LAUNCH_ARGS) && hostLeg.HOST_LAUNCH_ARGS.length === 2 &&
+     hostLeg.HOST_LAUNCH_ARGS[0] === '--disable-gpu' && hostLeg.HOST_LAUNCH_ARGS[1] === '--in-process-gpu',
+    'M: the shared launcher exports HOST_LAUNCH_ARGS === [\'--disable-gpu\', \'--in-process-gpu\'] (single shared constant, exact pair)');
   const hostLegSrc = fs.readFileSync(path.join(__dirname, 'harness2050-host-leg.cjs'), 'utf8');
   ok(hostLegSrc.includes('spawnCaptured(exe, HOST_LAUNCH_ARGS, {') && !hostLegSrc.includes('spawnCaptured(exe, [], {'),
     'M: launchPackagedHost spawns the packaged exe with HOST_LAUNCH_ARGS — no empty-argv launch survives');
-  ok(hostLegSrc.includes('gpu_data_manager_impl_private.cc:389') && hostLegSrc.includes('error_code=18'),
-    'M: the launch site cites the run-12 FATAL (gpu_data_manager_impl_private.cc:389 / error_code=18) so the flag is never cleaned up as noise');
+  ok(hostLegSrc.includes('gpu_data_manager_impl_private.cc:389') && hostLegSrc.includes('error_code=18') &&
+     hostLegSrc.includes('46572925622') && hostLegSrc.includes('--in-process-gpu'),
+    'M: the launch site cites BOTH FATALs (run 12 no-flag and run 13 / 46572925622 --disable-gpu-only; gpu_data_manager_impl_private.cc:389 / error_code=18) so the pair is never cleaned up as noise');
   // Behavioural: a stand-in exe records the argv it receives.
   const dir = tmpRoot();
   const recordPath = path.join(dir, 'argv.json');
@@ -747,8 +755,8 @@ async function sectionDisableGpu() {
   // of reading once.
   for (let i = 0; i < 40 && !fs.existsSync(recordPath); i++) await sleep(100);
   const recorded = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
-  ok(recorded.length === 1 && recorded[0] === '--disable-gpu',
-    'M: the stand-in exe received --disable-gpu in position 0 of its app argv (launcher argv construction proven)', JSON.stringify(recorded));
+  ok(recorded.length === 2 && recorded[0] === '--disable-gpu' && recorded[1] === '--in-process-gpu',
+    'M: the stand-in exe received argv[0..1] === [\'--disable-gpu\', \'--in-process-gpu\'] in its app argv (launcher argv construction proven)', JSON.stringify(recorded));
   fs.rmSync(dir, { recursive: true, force: true });
 }
 

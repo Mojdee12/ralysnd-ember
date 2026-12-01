@@ -35,7 +35,7 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { connect } = require('./harness2050-driver.cjs');
 
-/* ================= TIER-(B) FIX 6 — --disable-gpu ==========
+/* ================= TIER-(B) FIX 6+7 — GPU launch args =====
  * CONVICTED (CI run 12, 46567598102, host stderr capture in
  * /tmp/ci12.log lines ~2240–2284): the packaged host died
  * ~1.2 s after process start, repeatedly, with
@@ -46,20 +46,35 @@ const { connect } = require('./harness2050-driver.cjs');
  * That is Chromium's GPU process on the CI runner (no usable
  * GPU / GPU-process launch refused), NOT product code — the
  * same capture's breadcrumbs acquitted the Lantern path.
- * Every launch of the packaged exe in the test tooling MUST
- * therefore carry --disable-gpu as its FIRST app argument so
- * Chromium never spawns a GPU process on the runner. This is
- * the single shared constant for that flag: do NOT remove it
- * as "noise" — without it every tier-(b) leg dies before its
- * first surface call with the FATAL above. Packaged Electron
- * treats a leading --flag in this position as a Chromium
- * switch (consumed by Chromium before app argv is read); the
- * host's own argv handling is membership-only
+ * Fix 6 therefore added --disable-gpu as the FIRST app
+ * argument — AND IT WAS NOT ENOUGH:
+ * CONVICTED AGAIN (CI run 13, 46572925622, host stderr
+ * capture in /tmp/ci13.log lines ~2247–2281): WITH
+ * HOST_LAUNCH_ARGS=['--disable-gpu'] in place, leg (iii)'s
+ * host opened its surface at 04:32:56.316 and STILL died:
+ * 'GPU process launch failed: error_code=18' repeated, then
+ * the same FATAL gpu_data_manager_impl_private.cc:389
+ * 'GPU process isn't usable. Goodbye.' at 04:32:56.401.
+ * On this Chromium generation --disable-gpu alone does NOT
+ * stop the GPU process from being launched. Fix 7 therefore
+ * adds --in-process-gpu as the SECOND argument: with the GPU
+ * running in-process there is no gpu_process_host child to
+ * fail, so the convicted FATAL mechanism (GpuDataManager
+ * watching a dead GPU process) cannot occur. BOTH flags are
+ * required — do NOT "simplify" this pair back to either flag
+ * alone: run 12 proves the no-flag shape FATALs and run 13
+ * proves the --disable-gpu-only shape FATALs. This is the
+ * single shared constant for these flags: do NOT remove them
+ * as "noise" — without them every tier-(b) leg dies before
+ * its first surface call with the FATAL above. Packaged
+ * Electron treats leading --flags in this position as
+ * Chromium switches (consumed by Chromium before app argv is
+ * read); the host's own argv handling is membership-only
  * (argv.includes('--uninstall-cleanup' / '--delete-data' /
  * '--shoot') in host/main-entry.js + main.js) and tolerates
  * unknown switches — verified for fix 6, see
  * 2050-fix-round-1.md. */
-const HOST_LAUNCH_ARGS = ['--disable-gpu'];
+const HOST_LAUNCH_ARGS = ['--disable-gpu', '--in-process-gpu'];
 
 function tokenFilePath() {
   return path.join(process.env.ProgramData, 'Ralysnd Ember', 'ember2050-test.json');
