@@ -92,6 +92,8 @@ function createFakeKoffi() {
     setInfoJob: [],                 // recorded SetInformationJobObject payloads
     terminated: [],                 // pids passed to TerminateProcess
     setNamed: [],                   // recorded SetNamedSecurityInfoW payloads
+    queryImage: [],                 // recorded QueryFullProcessImageNameW drives {offered, imageLength, bufBytes}
+    tokenInfo: null,                // last GetTokenInformation shape {required, sidOffset}
     lastError: 0,
   };
 
@@ -538,15 +540,43 @@ function createFakeKoffi() {
     Process32FirstW(api, a) { return fillEntry(a, true); },
     Process32NextW(api, a) { return fillEntry(a, false); },
     QueryFullProcessImageNameW(api, a) {
+      /* FIX ROUND 1 / TIER-(B) FIX 4 — REAL _Inout_ semantics.
+       * lpdwSize is _Inout_ in CHARACTERS: on entry it carries
+       * the buffer's capacity in UTF-16 code units; on success
+       * it returns the characters copied; when the image does
+       * not fit, the call FAILS with ERROR_INSUFFICIENT_BUFFER
+       * (122), copies nothing, and writes the REQUIRED size
+       * back. The old emulation ignored the in-value entirely
+       * and always "succeeded" — it could not express the
+       * byte/character-confusion defect (offering the BYTE
+       * count as the CHARACTER count), under which the real
+       * API would happily write up to twice the caller's
+       * buffer natively: heap corruption, the STATUS_
+       * BREAKPOINT class. That shape is now a recorded FAULT. */
       const h = memOf(a[0]);
       const pid = h && h.entry ? h.entry.pid : null;
       const snap = state.snapshot.find((s) => s.pid === pid);
       const image = snap ? snap.image : state.pipeImage;
       const bufT = memOf(a[2]);
       if (!bufT) return false;
+      const sizeCell = memOf(a[3]);
+      const offered = sizeCell ? sizeCell.buf.readUInt32LE(0) : 0;
+      state.queryImage.push({ offered, imageLength: image.length, bufBytes: bufT.buf.length });
+      if (image.length > offered) {
+        state.lastError = 122; // ERROR_INSUFFICIENT_BUFFER
+        writeU32(a[3], image.length, 'QueryFullProcessImageNameW');
+        return false;
+      }
+      if (image.length * 2 > bufT.buf.length) {
+        faults.push('QueryFullProcessImageNameW: the image needs ' + image.length * 2 +
+          ' bytes but the caller buffer is ' + bufT.buf.length + ' bytes while lpdwSize offered ' +
+          offered + ' characters — a byte/character confusion in the _Inout_ size would write past the buffer natively (heap corruption)');
+        return false;
+      }
       bufT.buf.fill(0);
       bufT.buf.write(image, 0, 'utf16le');
       writeU32(a[3], image.length, 'QueryFullProcessImageNameW');
+      state.lastError = 0;
       return true;
     },
     TerminateProcess(api, a) {
@@ -667,15 +697,32 @@ function createFakeKoffi() {
       return true;
     },
     GetTokenInformation(api, a) {
+      /* TIER-(B) FIX 4 — the REAL variable-length shape. A
+       * TokenUser result is a TOKEN_USER header (SID_AND_
+       * ATTRIBUTES: pointer + DWORD + padding = 16 bytes on
+       * x64) followed IN THE SAME BUFFER by the SID itself,
+       * and the header's Sid pointer addresses that interior
+       * offset — the required length therefore depends on the
+       * SID (8 + 4 × subauthority count). The old emulation
+       * returned a fixed 16 and pointed the header at a
+       * SEPARATE allocation: a caller that trusted the size
+       * or the pointer provenance differently than the
+       * product happens to could not be convicted by it. */
       const tok = ptrValueOf(a[0]);
       const e = mem.get(tok);
-      const required = 16;
+      const subAuths = Math.max(0, state.principalSid.split('-').length - 3);
+      const sidBytes = 8 + 4 * subAuths;
+      const required = 16 + sidBytes;
+      state.tokenInfo = { required, sidOffset: 16, sidBytes };
       writeU32(a[4], required, 'GetTokenInformation');
       if (!e || e.label !== 'token') { state.lastError = 6; return false; }
       const t = memOf(a[2]);
       if (!t || a[3].value < required) { state.lastError = 122; return false; }
-      const sidAddr = memAlloc(64, 'sid', { label: 'token user sid', sidStr: state.principalSid });
+      const base = addrOfBuffer(t.buf);
+      const sidAddr = base + 16n;
+      mem.set(sidAddr, { buf: t.buf.subarray(16, 16 + sidBytes), kind: 'sid-interior', freed: false, sidStr: state.principalSid });
       t.buf.writeBigUInt64LE(sidAddr, 0);
+      t.buf.writeUInt32LE(0, 8); // SE_GROUP_ENABLED etc. — attributes word, unused by callers
       return true;
     },
     CreateWellKnownSid(api, a) {

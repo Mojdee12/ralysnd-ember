@@ -342,7 +342,27 @@ function createWin32DirAdapter(deps) {
  * process's image (QueryFullProcessImageNameW) to be the exe
  * we launched. Busy answers retry inside the caller's
  * retryOnPipeBusy budget. */
+/* TIER-(B) FIX 4 breadcrumb channel (CI run 10, 46555971850:
+ * the packaged host hard-aborted 0x80000003 STATUS_BREAKPOINT
+ * inside leg (iii)'s first real exercise of this path, and the
+ * host log simply STOPPED — no JS error, no shutdown lines —
+ * so the death step was unknowable). A breadcrumb is written
+ * BEFORE and AFTER each discrete native step, step name +
+ * outcome + Win32 error code only (no SIDs, no image paths).
+ * Flush discipline is the point: the host log's file leg is
+ * fs.writeSync per record (host-log.js RotatingLogWriter), so
+ * a pre-step line is durable in service.log before the step
+ * runs — a native abort mid-step leaves the last begun step
+ * named in the file. These stay in the product at the log's
+ * normal lifecycle verbosity: authenticate runs once per
+ * daemon run, and the transport breadcrumbs fire on the
+ * transport's FIRST send only (creation/first use). */
+function makeBreadcrumb(log) {
+  return (line) => { try { if (log && typeof log.log === 'function') log.log(line); } catch {} };
+}
+
 function createWin32Authenticator(deps) {
+  const bc = makeBreadcrumb(deps.log);
   let lib = null, loadError = null;
   function load() {
     if (lib || loadError) return lib;
@@ -371,32 +391,51 @@ function createWin32Authenticator(deps) {
     return retryOnPipeBusy(async () => {
       const L = load();
       if (!L) throw new Error('lantern pipe authentication: kernel32 unavailable: ' + String((loadError && loadError.message) || loadError));
+      bc('ember-service: lantern-auth: create-file begin');
       const h = L.CreateFile(PIPE_PATH, 0x80000000 | 0x40000000, 0, null, 3 /* OPEN_EXISTING */, 0, null);
       if (INVALID(h)) {
         const err = L.GetLastError();
+        bc('ember-service: lantern-auth: create-file FAILED win32=' + err);
         if (err === 231 /* ERROR_PIPE_BUSY */) throw errPipeBusy;
         throw new Error('open the Lantern pipe: CreateFile failed (' + err + ')');
       }
+      bc('ember-service: lantern-auth: create-file ok');
       try {
+        bc('ember-service: lantern-auth: server-pid begin');
         const pidOut = [0];
-        if (!L.GetPipePid(h, pidOut)) throw new Error('identify the Lantern pipe server: GetNamedPipeServerProcessId failed');
+        if (!L.GetPipePid(h, pidOut)) {
+          bc('ember-service: lantern-auth: server-pid FAILED win32=' + L.GetLastError());
+          throw new Error('identify the Lantern pipe server: GetNamedPipeServerProcessId failed');
+        }
         const serverPID = pidOut[0];
         if (serverPID !== pid) {
+          bc('ember-service: lantern-auth: server-pid MISMATCH server=' + serverPID + ' spawned=' + pid);
           throw new Error('the Lantern pipe is answered by an unexpected process (pid ' + serverPID + ')');
         }
+        bc('ember-service: lantern-auth: server-pid ok');
+        bc('ember-service: lantern-auth: open-process begin');
         const proc = L.OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, 0 /* BOOL FALSE */, serverPID);
-        if (INVALID(proc)) throw new Error('the Lantern pipe server is not the daemon this service started');
+        if (INVALID(proc)) {
+          bc('ember-service: lantern-auth: open-process FAILED win32=' + L.GetLastError());
+          throw new Error('the Lantern pipe server is not the daemon this service started');
+        }
+        bc('ember-service: lantern-auth: open-process ok');
         try {
+          bc('ember-service: lantern-auth: query-image begin');
           const buf = Buffer.alloc(1024 * 2);
           const sizeOut = [1024];
           if (!L.QueryImage(proc, 0, buf, sizeOut)) {
+            bc('ember-service: lantern-auth: query-image FAILED win32=' + L.GetLastError());
             throw new Error('the Lantern pipe server is not the daemon this service started');
           }
           const image = buf.toString('utf16le', 0, sizeOut[0] * 2);
-          if (canonical(image) !== canonical(exePath)) {
+          const match = canonical(image) === canonical(exePath);
+          bc('ember-service: lantern-auth: query-image ok match=' + match);
+          if (!match) {
             throw new Error('the Lantern pipe server is not the daemon this service started');
           }
         } finally { try { L.CloseHandle(proc); } catch {} }
+        bc('ember-service: lantern-auth: authenticated');
         return null;
       } finally { try { L.CloseHandle(h); } catch {} }
     }, PIPE_BUSY_BUDGET_MS, (ms) => new Promise((r) => setTimeout(r, ms)));
@@ -411,16 +450,32 @@ function createWin32Authenticator(deps) {
  * ipc client uses), and the session speaks h2c to the
  * "pipe" authority, mirroring the Go transport. */
 function defaultTransportFactory(deps) {
+  const bc = makeBreadcrumb(deps.log);
   const dialPipe = deps.dialPipe || (() => new Promise((resolve, reject) => {
     const sock = net.connect(PIPE_PATH);
     sock.once('connect', () => resolve(sock));
     sock.once('error', reject);
   }));
+  /* TIER-(B) FIX 4: breadcrumbs cover transport CREATION and
+   * FIRST USE only — the run-10 death window. Later sends are
+   * silent: the renderer polls /vpn/status every 1.5 s and a
+   * per-call breadcrumb set would flood the rotating log. */
+  let firstSend = true;
   return {
     async send(req) {
+      const bcFirst = firstSend;
+      firstSend = false;
       const http2 = require('http2');
-      const sock = await dialPipe();
+      if (bcFirst) bc('ember-service: lantern-transport: dial begin');
+      let sock;
+      try { sock = await dialPipe(); }
+      catch (e) {
+        if (bcFirst) bc('ember-service: lantern-transport: dial FAILED ' + String((e && e.message) || e));
+        throw e;
+      }
+      if (bcFirst) bc('ember-service: lantern-transport: dial ok; h2c session begin');
       const session = http2.connect('http://pipe', { createConnection: () => sock });
+      if (bcFirst) bc('ember-service: lantern-transport: session created; first request begin ' + req.method + ' ' + req.path);
       try {
         return await new Promise((resolve, reject) => {
           const headers = { ':method': req.method, ':path': req.path };
@@ -439,7 +494,10 @@ function defaultTransportFactory(deps) {
           stream.on('error', (e) => { clearTimeout(timer); reject(e); });
           if (req.body != null) stream.end(req.body);
           else stream.end();
-        });
+        }).then(
+          (r) => { if (bcFirst) bc('ember-service: lantern-transport: first response status=' + r.status); return r; },
+          (e) => { if (bcFirst) bc('ember-service: lantern-transport: first request FAILED ' + String((e && e.message) || e)); throw e; },
+        );
       } finally { try { session.close(); } catch {} }
     },
   };
@@ -698,7 +756,7 @@ class LanternManager {
     if (!st.running) throw new Error('the Lantern daemon is not running');
     if (this._transport && this.authedPID === st.pid) return this._transport;
     await this.authenticate(st.pid, this.exePath);
-    const factory = this.transportFactory || defaultTransportFactory({ dialPipe: this.dialPipe || undefined });
+    const factory = this.transportFactory || defaultTransportFactory({ dialPipe: this.dialPipe || undefined, log: this.log });
     this._transport = factory;
     this.client = factory;
     this.authedPID = st.pid;

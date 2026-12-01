@@ -551,8 +551,90 @@ async function sectionLanternPoll() {
   // (4) source pin: leg (iii) failure path builds the dump
   const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-lantern-leg.cjs'), 'utf8');
   ok(legSrc.includes('collectLanternDump') && legSrc.includes("inFlight = 'lantern.call GET /vpn/status'") &&
-     legSrc.includes('pollLanternStatus(host.client'),
+     legSrc.includes('pollLanternStatus(client'),
     'J: leg (iii) polls through the shipped host and every failure path builds the dump (no bare transport error can surface)');
+}
+
+/* §K — TIER-(B) FIX 4: leg (iii) step isolation. A stand-in
+ * host that DIES right after a named call (the run-10 shape:
+ * exit 2147483651 = 0x80000003, surface then refuses) must be
+ * attributed at once: the poll does NOT ride its budget, the
+ * error names the call in flight, and the dump names the
+ * last call begun, the last host breadcrumb (the step the
+ * host died inside — a `begin` with no matching `ok`), the
+ * host's exit code and the window's WER evidence. */
+async function sectionLanternDeath() {
+  const leg = require('./harness2050-lantern-leg.cjs');
+  // Stand-in: alive through lantern.start, dies DURING the
+  // first lantern.call (state flips, channel refuses).
+  const hostState = { exited: false, exitCode: null, exitSignal: null, spawnError: null };
+  const fakeHost = { hostState, client: {
+    async callOk(method) { return { name: 'lanternd', running: true, pid: 9428 }; },
+    async call(method) {
+      hostState.exited = true; hostState.exitCode = 2147483651;
+      throw new Error('harness driver: lantern.call transport failure on the test-control /call channel: connect ECONNREFUSED 127.0.0.1:56867');
+    },
+  } };
+  const guarded = leg.guardingClient(fakeHost);
+  const started = await guarded.callOk('lantern.start', { exe: 'lanternd', args: [] });
+  ok(!!started && started.running === true,
+    'K: the guarding client passes a live host\'s lantern.start through untouched');
+  const attempts = [];
+  const t0 = Date.now();
+  let death = null;
+  try {
+    await leg.pollLanternStatus(guarded, { attempts, budgetMs: 30000, pauseMs: 10 });
+  } catch (e) { death = e; }
+  ok(!!death && death.code === 'ERR_HOST_DIED' && death.callName === 'lantern.call' &&
+     /2147483651/.test(death.message) && attempts.length === 0 && (Date.now() - t0) < 5000,
+    'K: a host dying at lantern.call is attributed AT ONCE (no 120 s ride, no ridden attempts) and the error names the call + the 0x80000003 exit code',
+    death && death.message);
+  // Death during lantern.start itself is attributed to start.
+  const hostState2 = { exited: false, exitCode: null, exitSignal: null, spawnError: null };
+  const fakeHost2 = { hostState: hostState2, client: {
+    async callOk(method) { hostState2.exited = true; hostState2.exitCode = 2147483651; throw new Error('connect ECONNREFUSED'); },
+    async call(method) { throw new Error('unreachable'); },
+  } };
+  let death2 = null;
+  try { await leg.guardingClient(fakeHost2).callOk('lantern.start', {}); } catch (e) { death2 = e; }
+  ok(!!death2 && death2.code === 'ERR_HOST_DIED' && death2.callName === 'lantern.start',
+    'K: a host dying at lantern.start is attributed to lantern.start');
+  // The dump names the call, the dying step's breadcrumb, the
+  // exit code and the WER evidence.
+  const hostLogTail = [
+    '2026-12-01T02:19:16.505Z ember-host: converge-on-start: done',
+    '2026-12-01T02:19:17.100Z ember-service: lantern-auth: create-file ok',
+    '2026-12-01T02:19:17.101Z ember-service: lantern-auth: server-pid ok',
+    '2026-12-01T02:19:17.102Z ember-service: lantern-auth: query-image begin',
+  ].join('\n');
+  const dump = await leg.collectLanternDump({
+    inFlight: 'lantern.call GET /vpn/status', lastCall: death.callName, attempts,
+    host: fakeHost, daemonState: { name: 'lanternd', running: false, exitCode: -1, exited: true },
+    daemonLogTail: 'lanternd: fake daemon log line', hostLogTail,
+    windowsEvents: '2026-12-01T02:19:17Z [Application Error #1000] Faulting application name: Ralysnd Ember.exe, Faulting module name: koffi.node, Exception code: 0x80000003',
+  });
+  ok(dump.includes('last surface call begun: lantern.call') &&
+     dump.includes('last host breadcrumb:') && dump.includes('lantern-auth: query-image begin') &&
+     dump.includes('EXITED (code 2147483651') && dump.includes('Faulting module name: koffi.node') &&
+     dump.includes('windows application events'),
+    'K: the dump names the last call begun, the last breadcrumb (query-image begin — the step died inside), the exit code and the WER faulting module');
+  ok(leg.lastBreadcrumbOf(hostLogTail).includes('query-image begin') &&
+     leg.lastBreadcrumbOf('no breadcrumbs here') === null,
+    'K: lastBreadcrumbOf returns the final breadcrumb line and null when there is none');
+  // Source pins: the leg captures WER + guards every call;
+  // the product carries the breadcrumb steps; the host log's
+  // file leg is the synchronous writeSync the flush
+  // discipline relies on.
+  const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-lantern-leg.cjs'), 'utf8');
+  const mgrSrc = fs.readFileSync(path.join(hostDir, 'lantern-manager.js'), 'utf8');
+  const hostLogSrc = fs.readFileSync(path.join(hostDir, 'host-log.js'), 'utf8');
+  ok(legSrc.includes('Get-WinEvent') && legSrc.includes('guardingClient(host)') && legSrc.includes('ERR_HOST_DIED'),
+    'K: leg (iii) guards every surface call and captures Application Error / WER events for the leg window');
+  ok(mgrSrc.includes('lantern-auth: server-pid begin') && mgrSrc.includes('lantern-auth: query-image begin') &&
+     mgrSrc.includes('lantern-transport: dial begin') && mgrSrc.includes('lantern-auth: authenticated'),
+    'K: the product breadcrumbs bracket every authenticate step and the transport\'s first use');
+  ok(hostLogSrc.includes('fs.writeSync'),
+    'K: the host log file leg is fs.writeSync per record — the breadcrumb flush discipline\'s foundation');
 }
 
 (async () => {
@@ -564,6 +646,7 @@ async function sectionLanternPoll() {
     await sectionSurfaceWait();
     sectionLanternFence();
     await sectionLanternPoll();
+    await sectionLanternDeath();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));

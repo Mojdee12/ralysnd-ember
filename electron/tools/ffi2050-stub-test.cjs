@@ -276,6 +276,112 @@ async function sectionDuplicates() {
   }
 }
 
+/* ============ G. TIER-(B) FIX 4 — adversarial realism on the
+ * authenticate path (CI run 10, 46555971850: the packaged host
+ * hard-aborted 0x80000003 inside leg (iii)'s first real Lantern
+ * exercise — the first real-Windows execution of this path).
+ * The round-3 drive proved the _Out_/_Inout_ copy-backs land;
+ * this section attacks the SIZES behind them, with the fake's
+ * new real semantics (QueryFullProcessImageNameW _Inout_ in
+ * CHARACTERS with ERROR_INSUFFICIENT_BUFFER; GetTokenInformation
+ * variable-length with the SID inside the caller's buffer):
+ *   G1  the fake CONVICTS the byte/character-confusion shape
+ *       (offering the byte count as the character count lets
+ *       the real API write past the buffer natively);
+ *   G2  the product's offer is exactly the character capacity
+ *       of its buffer, and an over-long image fails CLEANLY
+ *       (insufficient-buffer → the not-the-daemon verdict),
+ *       never a native write past the buffer;
+ *   G3  the principal probe reads the token SID out of the
+ *       real variable-length shape (required = header + SID,
+ *       Sid pointer interior to the caller's buffer);
+ *   G4  breadcrumb flush discipline: the authenticate steps
+ *       land IN THE HOST LOG FILE synchronously (HostLog's
+ *       fs.writeSync path) — read back immediately after the
+ *       call, in order, so a native abort mid-path leaves the
+ *       last begun step named in the file. ============ */
+async function sectionAdversarial() {
+  console.log('G. tier-(b) fix 4: adversarial sizes on the authenticate path + breadcrumb flush');
+  // G1: the fake convicts the byte/character confusion directly.
+  {
+    const fake = createFakeKoffi();
+    const k32 = fake.load('kernel32.dll');
+    const CreateFile = k32.func('void* __stdcall CreateFileW(const char16 *lpFileName, uint32 dwDesiredAccess, uint32 dwShareMode, void *lpSecurityAttributes, uint32 dwCreationDisposition, uint32 dwFlagsAndAttributes, void *hTemplateFile)');
+    const GetPipePid = k32.func('bool __stdcall GetNamedPipeServerProcessId(void *Pipe, _Out_ uint32 *ServerProcessId)');
+    const OpenProcess = k32.func('void* __stdcall OpenProcess(uint32 dwDesiredAccess, int32 bInheritHandle, uint32 dwProcessId)');
+    const QueryImage = k32.func('bool __stdcall QueryFullProcessImageNameW(void *hProcess, uint32 dwFlags, _Out_ char16 *lpExeName, _Inout_ uint32 *lpdwSize)');
+    fake.__fake.state.pipeImage = 'C:\\' + 'x'.repeat(1497); // 1500 characters
+    const h = CreateFile('\\\\.\\pipe\\Lantern\\lantern', 0xC0000000, 0, null, 3, 0, null);
+    const pidOut = [0];
+    GetPipePid(h, pidOut);
+    const proc = OpenProcess(0x1000, 0, pidOut[0]);
+    const buf = Buffer.alloc(1024 * 2);            // 1024 characters of room
+    const confused = [2048];                       // the BYTE count offered as CHARACTERS
+    const rc = QueryImage(proc, 0, buf, confused);
+    ok(rc === false && fake.__fake.faults.some((f) => /byte\/character confusion/.test(f)),
+      'G1: the fake records a FAULT for the byte/character-confused _Inout_ offer (2048 chars offered for a 1024-char buffer, 1500-char image)',
+      fake.__fake.faults.join(' | '));
+    const honest = [1024];                         // the product's shape
+    const rc2 = QueryImage(proc, 0, buf, honest);
+    ok(rc2 === false && fake.__fake.state.lastError === 122 && honest[0] === 1500 &&
+       fake.__fake.faults.filter((f) => /byte\/character/.test(f)).length === 1,
+      'G1: the honest offer against the same over-long image fails cleanly — ERROR_INSUFFICIENT_BUFFER, required size written back, no fault');
+  }
+  // G2: the product's own drive — offer size + over-long image.
+  {
+    const fake = createFakeKoffi();
+    const mgr = new LanternManager({ platform: 'win32', koffi: fake, log });
+    const good = await mgr.authenticate(4242, 'C:\\ember\\lanternd.exe');
+    const drive = fake.__fake.state.queryImage[0];
+    ok(good === null && !!drive && drive.offered === 1024 && drive.bufBytes === 2048,
+      'G2: the product offers exactly 1024 characters for its 2048-byte (1024-char) image buffer — no byte/character confusion',
+      JSON.stringify(drive));
+    fake.__fake.state.pipeImage = 'C:\\' + 'y'.repeat(1497);
+    let verdict = null;
+    try { await mgr.authenticate(4242, 'C:\\ember\\lanternd.exe'); } catch (e) { verdict = e; }
+    ok(!!verdict && /not the daemon this service started/.test(verdict.message),
+      'G2: an over-long server image fails CLEANLY through the product (insufficient-buffer → not-the-daemon verdict, a JS error — not a native abort)',
+      verdict && verdict.message);
+    noFaults(fake, 'G2');
+  }
+  // G3: token information, real variable-length shape.
+  {
+    const fake = createFakeKoffi();
+    const mgr = new LanternManager({ platform: 'win32', koffi: fake, log });
+    const who = mgr.currentPrincipal();
+    const ti = fake.__fake.state.tokenInfo;
+    ok(who.sid === PRINCIPAL_SID && !!ti && ti.required === 16 + ti.sidBytes && ti.sidBytes > 0,
+      'G3: the principal probe reads the token user SID from the variable-length TokenUser shape (required = 16-byte header + ' +
+      (ti ? ti.sidBytes : '?') + '-byte SID living inside the caller buffer, Sid pointer interior)',
+      JSON.stringify(ti));
+    noFaults(fake, 'G3');
+  }
+  // G4: breadcrumbs reach the host log FILE synchronously.
+  {
+    const { HostLog } = require(path.join(hostDir, 'host-log'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ffi2050-g4-'));
+    const filePath = path.join(dir, 'service.log');
+    const hostLog = new HostLog({ filePath, stderr: { write: () => {} } });
+    const fake = createFakeKoffi();
+    const mgr = new LanternManager({ platform: 'win32', koffi: fake, log: hostLog });
+    const auth = await mgr.authenticate(4242, 'C:\\ember\\lanternd.exe');
+    // NO await/flush between the call and the read: HostLog's
+    // file leg is fs.writeSync per record, so every begun
+    // step must already be in the file — the property a
+    // native abort relies on (the pre-step line survives it).
+    const text = fs.readFileSync(filePath, 'utf8');
+    const steps = ['create-file begin', 'create-file ok', 'server-pid begin', 'server-pid ok',
+      'open-process begin', 'open-process ok', 'query-image begin', 'query-image ok', 'authenticated'];
+    const idx = steps.map((s) => text.indexOf('lantern-auth: ' + s));
+    ok(auth === null && idx.every((i) => i >= 0) && idx.every((v, i) => i === 0 || v > idx[i - 1]),
+      'G4: every authenticate breadcrumb is in the host log FILE, in step order, with no flush step (synchronous writeSync discipline)',
+      JSON.stringify(idx));
+    hostLog.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    noFaults(fake, 'G4');
+  }
+}
+
 (async () => {
   try {
     sectionJob();
@@ -284,6 +390,7 @@ async function sectionDuplicates() {
     await sectionLantern();
     sectionTun();
     await sectionDuplicates();
+    await sectionAdversarial();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));

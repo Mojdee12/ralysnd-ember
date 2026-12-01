@@ -55,6 +55,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { execFile } = require('child_process');
 
 /* Fixture files are the leg's own fabricated material (the
  * tier-b .ps1's seed marker today): byte-for-byte asserted by
@@ -165,6 +166,87 @@ const STATUS_POLL_PAUSE_MS = 1500;    // the renderer's poll cadence (controller
  * { at, error } for every ridden-through failure, for the
  * dump. Throws a budget-expiry error listing the attempts
  * when no definitive answer arrives in the budget. */
+/* ================= TIER-(B) FIX 4 (CI run 10, 46555971850) ====
+ * Run 10's leg (iii) rode 81 ECONNREFUSED attempts over the
+ * full 120 s while the host had in fact HARD-ABORTED
+ * (0x80000003) at the very first call — the poll could not
+ * tell a dead host from a slow daemon, so the run burned two
+ * minutes and named nothing. Step isolation: EVERY surface
+ * call the leg makes goes through guardingClient, which
+ * checks the launcher's hostState after the call settles
+ * (resolve OR reject). A dead host converts the outcome into
+ * a HostDeathError naming the call that was in flight when
+ * the death was observed; pollLanternStatus treats that
+ * error as FATAL (never a ridden-through transient), so the
+ * leg fails at once and the dump attributes the death to the
+ * last call begun. The dump also names the last host-log
+ * breadcrumb (fix 4's product instrumentation in
+ * lantern-manager) and any Windows Application Error / WER
+ * event for the window (faulting module + exception code). */
+class HostDeathError extends Error {
+  constructor(callName, st) {
+    super('host EXITED (code ' + (st && st.exitCode) + ', signal ' + (st && st.exitSignal) +
+      ') — death observed at surface call: ' + callName);
+    this.name = 'HostDeathError';
+    this.code = 'ERR_HOST_DIED';
+    this.callName = callName;
+  }
+}
+function hostDiedError(host, callName) {
+  const st = host && host.hostState;
+  if (!st) return null;
+  if (st.spawnError) {
+    const e = new HostDeathError(callName, st);
+    e.message = 'host failed to spawn (' + String((st.spawnError && st.spawnError.message) || st.spawnError) +
+      ') — observed at surface call: ' + callName;
+    return e;
+  }
+  return st.exited ? new HostDeathError(callName, st) : null;
+}
+/* guardingClient(host) — wraps the driver's client: call and
+ * callOk delegate, then the host's liveness is checked; a
+ * dead host replaces ANY outcome (a refusal, a transport
+ * error, even a late success) with the attribution error. */
+function guardingClient(host) {
+  const inner = host.client;
+  const guard = async (callName, fn) => {
+    let out, err;
+    try { out = await fn(); } catch (e) { err = e; }
+    const died = hostDiedError(host, callName);
+    if (died) throw died;
+    if (err) throw err;
+    return out;
+  };
+  return {
+    call: (method, params) => guard(method, () => inner.call(method, params)),
+    callOk: (method, params) => guard(method, () => inner.callOk(method, params)),
+  };
+}
+
+/* queryWindowsEvents(sinceMs) → the Application log's
+ * Application Error / Windows Error Reporting entries since
+ * the leg window opened (their message text carries the
+ * faulting application, module and exception code — the
+ * evidence that names WHICH native side aborted). Absence,
+ * a non-Windows host, or a failed query all resolve to an
+ * honest note; this probe never throws. */
+function queryWindowsEvents(sinceMs) {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') return resolve('(windows event log exists only on the runner)');
+    const since = new Date(sinceMs).toISOString();
+    const cmd = "$ErrorActionPreference='SilentlyContinue'; " +
+      "$ev = Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=[datetime]::Parse('" + since + "')} -MaxEvents 300 | " +
+      "Where-Object { $_.ProviderName -match 'Application Error|Windows Error Reporting' }; " +
+      "if ($ev) { $ev | Select-Object -First 5 | ForEach-Object { $_.TimeCreated.ToString('o') + ' [' + $_.ProviderName + ' #' + $_.Id + '] ' + ((($_.Message -replace '\\s+',' ') -replace '^(.{600}).*','$1')) } } " +
+      "else { '(no Application Error / WER events in the leg window)' }";
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd],
+      { windowsHide: true, timeout: 20000 }, (err, stdout) => {
+        const out = String(stdout || '').trim();
+        resolve(out || '(no Application Error / WER events captured' + (err ? '; the query failed: ' + String((err && err.message) || err) : '') + ')');
+      });
+  });
+}
+
 async function pollLanternStatus(client, opts) {
   opts = opts || {};
   const budgetMs = opts.budgetMs != null ? opts.budgetMs : STATUS_POLL_BUDGET_MS;
@@ -179,6 +261,9 @@ async function pollLanternStatus(client, opts) {
       if (r && r.ok) return r.result;
       attempts.push({ at: now() - t0, error: 'lantern.call refused: ' + String((r && r.error) || '(no error text)') });
     } catch (e) {
+      /* TIER-(B) FIX 4: host death is not a transient — the
+       * attribution error escapes the poll at once. */
+      if (e && e.code === 'ERR_HOST_DIED') throw e;
       attempts.push({ at: now() - t0, error: String((e && e.message) || e) });
     }
     if (now() - t0 >= budgetMs) {
@@ -225,6 +310,8 @@ function formatLanternDump(d) {
   const lines = [];
   lines.push('=== lantern leg(iii) failure dump ===');
   lines.push('in-flight request: ' + (d.inFlight || '(none recorded)'));
+  if (d.lastCall) lines.push('last surface call begun: ' + d.lastCall);
+  if (d.lastBreadcrumb) lines.push('last host breadcrumb: ' + d.lastBreadcrumb);
   lines.push('host: ' + (d.hostExit || (d.hostAlive ? 'still running' : 'liveness unknown')));
   lines.push('lanternd: ' + (d.daemonState != null ? 'host-reported state ' + JSON.stringify(d.daemonState)
     : d.daemonAlive != null ? (d.daemonAlive ? 'process present (tasklist)' : 'process NOT present (tasklist)')
@@ -237,8 +324,27 @@ function formatLanternDump(d) {
   lines.push(d.daemonLogTail || '(unavailable)');
   lines.push('--- host log tail (service.log, since this leg started) ---');
   lines.push(d.hostLogTail || '(unavailable)');
+  if (d.windowsEvents) {
+    lines.push('--- windows application events (Application Error / WER, leg window) ---');
+    lines.push(d.windowsEvents);
+  }
   lines.push('=== end dump ===');
   return lines.join('\n');
+}
+
+/* lastBreadcrumbOf(hostLogText) — the last fix-4 breadcrumb
+ * line (lantern-auth: / lantern-transport:) in the host log
+ * text, or null. The breadcrumbs are written synchronously
+ * BEFORE each native step, so the last one in the file names
+ * the step the host died inside (or the last one it
+ * completed, when its *-ok line is the final entry). */
+function lastBreadcrumbOf(hostLogText) {
+  if (!hostLogText) return null;
+  let last = null;
+  for (const line of String(hostLogText).split(/\r?\n/)) {
+    if (line.includes('lantern-auth:') || line.includes('lantern-transport:')) last = line.trim();
+  }
+  return last;
 }
 
 /* collectLanternDump(deps) — gathers the dump fields from
@@ -250,9 +356,11 @@ async function collectLanternDump(deps) {
   const host = deps.host || null;
   const d = {
     inFlight: deps.inFlight || null,
+    lastCall: deps.lastCall || null,
     attempts: deps.attempts || [],
     hostAlive: null, hostExit: null, daemonState: null, daemonAlive: null,
     hostLogTail: '(unavailable)', daemonLogTail: '(unavailable)',
+    lastBreadcrumb: null, windowsEvents: null,
   };
   try {
     if (host && host.hostState) {
@@ -285,6 +393,22 @@ async function collectLanternDump(deps) {
       d.hostLogTail = text.split(/\r?\n/).slice(-40).join('\n') || '(host log empty since this leg started)';
     }
   } catch (e) { d.hostLogTail = '(host log tail failed: ' + String((e && e.message) || e) + ')'; }
+  /* TIER-(B) FIX 4: the last breadcrumb is scanned over the
+   * leg's FULL host-log window when the file is the source
+   * (the 40-line tail could in principle scroll it out); with
+   * an injected tail, the tail is what there is. */
+  try {
+    if (deps.logPath && deps.hostLogTail === undefined && fs.existsSync(deps.logPath)) {
+      const raw = fs.readFileSync(deps.logPath);
+      d.lastBreadcrumb = lastBreadcrumbOf(raw.subarray(deps.logOffset || 0).toString('utf8'));
+    } else {
+      d.lastBreadcrumb = lastBreadcrumbOf(d.hostLogTail);
+    }
+  } catch {}
+  try {
+    d.windowsEvents = deps.windowsEvents !== undefined ? deps.windowsEvents
+      : deps.werSince ? await queryWindowsEvents(deps.werSince) : null;
+  } catch (e) { d.windowsEvents = '(windows event query failed: ' + String((e && e.message) || e) + ')'; }
   return formatLanternDump(d);
 }
 
@@ -327,16 +451,25 @@ async function main() {
     }
     if (mode === 'call') {
       /* TIER-(B) FIX 3: in-flight tracking + the poll
-       * discipline + the mandatory failure dump. */
-      const { execFile } = require('child_process');
+       * discipline + the mandatory failure dump.
+       * TIER-(B) FIX 4: step isolation — every surface call
+       * goes through the guarding client (host liveness
+       * checked after EACH call; a dead host fails the leg
+       * at once with the call named), and the dump carries
+       * the last call begun, the last host breadcrumb and
+       * the window's Application Error / WER events. */
+      const legStart = Date.now();
       const attempts = [];
       let inFlight = 'lantern.start';
+      let lastCall = 'lantern.start';
+      const client = guardingClient(host);
       try {
-        await host.client.callOk('lantern.start', { exe: 'lanternd', args });
+        await client.callOk('lantern.start', { exe: 'lanternd', args });
         inFlight = 'lantern.call GET /vpn/status';
+        lastCall = 'lantern.call';
         let resp;
         try {
-          resp = await pollLanternStatus(host.client, { attempts });
+          resp = await pollLanternStatus(client, { attempts });
         } finally {
           try { await host.client.call('lantern.stop', {}); } catch {}
         }
@@ -347,8 +480,9 @@ async function main() {
         console.log('lantern leg(iii): authenticated /vpn/status via the packaged host answered ' + JSON.stringify(resp).slice(0, 200));
         console.log('lantern leg(iii): PASS — h2c transport completed an authenticated call against the real lanternd through the shipped host');
       } catch (e) {
+        if (e && e.code === 'ERR_HOST_DIED' && e.callName) lastCall = e.callName;
         const dump = await collectLanternDump({
-          host, inFlight, attempts, dataDir, logPath, logOffset,
+          host, inFlight, lastCall, attempts, dataDir, logPath, logOffset, werSince: legStart,
           daemonAliveProbe: () => new Promise((resolve) => {
             execFile('tasklist.exe', ['/FI', 'IMAGENAME eq lanternd.exe', '/NH'], { windowsHide: true },
               (err, stdout) => resolve(!err && /lanternd\.exe/i.test(String(stdout))));
@@ -367,4 +501,5 @@ if (require.main === module) {
 }
 module.exports = { snapshotDir, diffSnapshots, formatDiff, fenceViolation, FIXTURE_RE,
   pollLanternStatus, daemonLogTail, formatLanternDump, collectLanternDump,
+  HostDeathError, hostDiedError, guardingClient, queryWindowsEvents, lastBreadcrumbOf,
   STATUS_POLL_BUDGET_MS, STATUS_POLL_PAUSE_MS };
