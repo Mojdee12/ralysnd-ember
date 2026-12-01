@@ -119,6 +119,15 @@ async function main() {
     ok(isLanternDataPath('C:\\ProgramData\\Lantern', { ProgramData: pd }) === true &&
        isLanternDataPath('C:\\ProgramData\\Other', { ProgramData: pd }) === false,
       'LAN isLanternDataPath serves the ensureSpawnDirs skip (R-07 exception)');
+    /* TIER-(B) FIX 2: the skip must cover Lantern SUBPATHS —
+     * the generic duty creating <Lantern>\logs during
+     * lantern.start was one of the writers that tripped the
+     * tier-(b) contents fence (CI run 8). */
+    ok(isLanternDataPath('C:\\ProgramData\\Lantern\\logs', { ProgramData: pd }) === true &&
+       isLanternDataPath('c:\\programdata\\lantern\\logs\\deep', { ProgramData: pd }) === true &&
+       isLanternDataPath('C:\\ProgramData\\Lantern2\\logs', { ProgramData: pd }) === false &&
+       isLanternDataPath('C:\\ProgramData\\Other\\Lantern\\logs', { ProgramData: pd }) === false,
+      'LAN isLanternDataPath covers Lantern subpaths (logs) but not lookalike siblings (tier-b fix 2)');
     ok(dataPathFromArgs(['run', '--data-path', 'X', '--log-path', 'Y']) === 'X' &&
        dataPathFromArgs(['run', '--data-path=X']) === 'X' &&
        dataPathFromArgs(['run']) === '',

@@ -115,9 +115,22 @@ function dataPathFromArgs(args) {
   return '';
 }
 /* isLanternDataPath — for the host's ensureSpawnDirs skip
- * (R-07 exception): true when dir IS the Lantern data dir. */
+ * (R-07 exception): true when dir IS the Lantern data dir
+ * OR a path INSIDE it (its logs subdir above all). FIX
+ * ROUND (tier-b fix 2): the exact-match-only form let the
+ * generic duty create <Lantern>\logs during lantern.start
+ * — a Lantern path created by the generic duty, against
+ * the R-07 exception's wording ("every Lantern path") and
+ * main.js's own wiring comment. The daemon creates its
+ * logs dir itself (radiance setupDirectories MkdirAll);
+ * the generic duty must create NO Lantern path. */
 function isLanternDataPath(dir, env) {
-  try { validateLanternDataPath(dir, env); return true; } catch { return false; }
+  try { validateLanternDataPath(dir, env); return true; } catch {}
+  try {
+    const root = canonical(programDataRoot(env)) + '/lantern';
+    const clean = canonical(String(dir || ''));
+    return clean.startsWith(root + '/');
+  } catch { return false; }
 }
 
 const errPipeBusy = new Error('all pipe instances are busy');

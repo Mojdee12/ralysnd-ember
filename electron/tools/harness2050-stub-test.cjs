@@ -404,6 +404,58 @@ async function sectionSurfaceWait() {
     'H: the packaged-host launch verifies the stale-file unlink, waits on the surface, and attaches the host log tail to failures');
 }
 
+/* §I — TIER-(B) FIX 2: the lantern leg's contents-fence logic
+ * against a local stand-in (a fake prepare driven over a real
+ * temp dir): (a) touches nothing → pass; (b) adds a file →
+ * NOT a violation (daemon first-run effect) but the printed
+ * diff names it as added; (c) alters a fixture's bytes → fail
+ * naming it; (d) removes a pre-existing entry → fail naming
+ * it. The fence binds PRE-EXISTING contents (R-24), and any
+ * violation prints added/removed/changed with size deltas. */
+function sectionLanternFence() {
+  const { snapshotDir, diffSnapshots, formatDiff, fenceViolation } =
+    require('./harness2050-lantern-leg.cjs');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2050-fence-'));
+  const seed = () => {
+    fs.mkdirSync(path.join(base, 'config'), { recursive: true });
+    fs.writeFileSync(path.join(base, 'harness2050-seed.txt'), 'private-server-shaped seed');
+    fs.writeFileSync(path.join(base, 'config', 'real-state.json'), '{"k":1}');
+  };
+  // (a) fake prepare touches nothing → pass, empty diff
+  seed();
+  let d = diffSnapshots(snapshotDir(base), snapshotDir(base));
+  ok(!fenceViolation(d) && d.added.length === 0 && formatDiff(d).includes('no differences'),
+    'I: a contents-neutral fake prepare passes the fence with an empty diff');
+  // (b) fake prepare adds a file (the daemon first-run shape)
+  const beforeB = snapshotDir(base);
+  fs.mkdirSync(path.join(base, 'logs'), { recursive: true });
+  fs.writeFileSync(path.join(base, 'logs', 'lantern.log'), 'first run');
+  d = diffSnapshots(beforeB, snapshotDir(base));
+  ok(!fenceViolation(d) && d.added.some((e) => e.path === 'logs') &&
+     formatDiff(d).includes('added:') && formatDiff(d).includes('logs/lantern.log'),
+    'I: an added first-run entry is NOT a fence violation and the diff names it as added');
+  // (c) fake prepare alters a fixture's bytes → fail naming it
+  const beforeC = snapshotDir(base);
+  fs.writeFileSync(path.join(base, 'harness2050-seed.txt'), 'tampered!');
+  d = diffSnapshots(beforeC, snapshotDir(base));
+  ok(fenceViolation(d) && d.changed.some((e) => e.path === 'harness2050-seed.txt' && e.shaBefore && e.shaAfter) &&
+     formatDiff(d).includes('harness2050-seed.txt') && formatDiff(d).includes('sha256'),
+    'I: altered fixture bytes violate the fence and the diff names the fixture with its hashes');
+  // (d) fake prepare removes a pre-existing entry → fail naming it
+  const beforeD = snapshotDir(base);
+  fs.rmSync(path.join(base, 'config', 'real-state.json'));
+  d = diffSnapshots(beforeD, snapshotDir(base));
+  ok(fenceViolation(d) && d.removed.some((e) => e.path === 'config/real-state.json') &&
+     formatDiff(d).includes('removed:') && formatDiff(d).includes('config/real-state.json'),
+    'I: a removed pre-existing entry violates the fence and the diff names it');
+  fs.rmSync(base, { recursive: true, force: true });
+  /* Source pin: the leg's failure message carries the diff. */
+  const leg = fs.readFileSync(path.join(__dirname, 'harness2050-lantern-leg.cjs'), 'utf8');
+  ok(leg.includes('contents fence violated: pre-existing dir contents changed across prepare — diff:') &&
+     leg.includes('formatDiff(diff)'),
+    'I: the lantern leg prints the full diff on a fence failure (no bare trip)');
+}
+
 (async () => {
   try {
     await sectionInert();
@@ -411,6 +463,7 @@ async function sectionSurfaceWait() {
     await sectionSeam();
     sectionTierB();
     await sectionSurfaceWait();
+    sectionLanternFence();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));
