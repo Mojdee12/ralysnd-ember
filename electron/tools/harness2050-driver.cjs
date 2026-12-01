@@ -45,7 +45,21 @@ async function connect(tokenFile, opts) {
     async health() { return request(info.port, info.token, '/health', null); },
     async raw(port, token) { return request(port, token, '/health', null); },
     async call(method, params) {
-      const r = await request(info.port, info.token, '/call', { method, params: params || {} });
+      /* TIER-(B) FIX 3 (CI run 9): a transport rejection here
+       * (ECONNRESET / ECONNREFUSED / socket hang up on the
+       * /call channel) used to propagate BARE — the lantern
+       * leg died with exactly `read ECONNRESET` and no way to
+       * tell which call was in flight or which channel reset.
+       * A transport failure now names the method in flight
+       * and the channel it died on. HTTP-status and ok:false
+       * outcomes keep their existing shapes. */
+      let r;
+      try {
+        r = await request(info.port, info.token, '/call', { method, params: params || {} });
+      } catch (e) {
+        throw new Error('harness driver: ' + method + ' transport failure on the test-control /call channel: ' +
+          String((e && e.message) || e));
+      }
       if (r.status !== 200) throw new Error('harness driver: test-control HTTP ' + r.status + ': ' + JSON.stringify(r.body));
       return r.body;   // {ok:true, result} | {ok:false, error}
     },

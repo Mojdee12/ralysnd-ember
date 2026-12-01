@@ -149,7 +149,11 @@ async function launchPackagedHost(installRoot, extraEnv) {
   child.on('exit', (code, signal) => { hostState.exited = true; hostState.exitCode = code; hostState.exitSignal = signal; });
   const client = await waitForSurface({ tokenFile: tf, hostPid, hostState, logPath: hostLogPath(), timeoutMs: 60000 });
   return {
-    client, hostPid, tokenFile: tf,
+    /* hostState is exposed (TIER-(B) FIX 3) so a leg's
+     * failure dump can state the host's exit state at
+     * failure time instead of guessing from a bare
+     * transport error. */
+    client, hostPid, tokenFile: tf, hostState,
     async kill() {
       await new Promise((resolve) => execFile('taskkill.exe', ['/F', '/PID', String(hostPid)],
         { windowsHide: true }, () => resolve()));

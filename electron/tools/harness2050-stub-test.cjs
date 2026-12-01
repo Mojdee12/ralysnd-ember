@@ -456,6 +456,105 @@ function sectionLanternFence() {
     'I: the lantern leg prints the full diff on a fence failure (no bare trip)');
 }
 
+/* §J — TIER-(B) FIX 3: leg (iii)'s poll discipline + driver
+ * transport wrap + failure dump, against local stand-ins:
+ *  (1) a fake client whose first 2 calls reject with a bare
+ *      ECONNRESET → the poll rides through and returns the
+ *      definitive answer, attempts recorded;
+ *  (2) a REAL stand-in surface (raw http) that DESTROYS the
+ *      socket on its first 2 /call requests, then answers —
+ *      driven through the REAL driver: the poll rides
+ *      through, and every rejection the driver surfaces
+ *      names the method in flight (never a bare ECONNRESET);
+ *  (3) a stand-in that dies MID-RESPONSE on every /call →
+ *      the poll exhausts its budget and the failure dump
+ *      names the in-flight request, the lanternd log tail,
+ *      the host log tail and the daemon's dead state;
+ *  (4) source pins: budget/cadence mirror the renderer's
+ *      shape; leg (iii)'s failure path builds the dump. */
+async function sectionLanternPoll() {
+  const leg = require('./harness2050-lantern-leg.cjs');
+  ok(leg.STATUS_POLL_PAUSE_MS === 1500 && leg.STATUS_POLL_BUDGET_MS >= 60000,
+    'J: the leg poll mirrors the renderer discipline shape (1.5 s cadence, bounded budget >= 60 s)');
+
+  // (1) fake client, bare resets then a definitive answer
+  let n1 = 0;
+  const attempts1 = [];
+  const fakeClient = {
+    async call(method, params) {
+      n1++;
+      if (n1 <= 2) { const e = new Error('read ECONNRESET'); e.code = 'ECONNRESET'; throw e; }
+      return { ok: true, result: { status: 200, body: 'disconnected' } };
+    },
+  };
+  const resp = await leg.pollLanternStatus(fakeClient, { attempts: attempts1, budgetMs: 5000, pauseMs: 10 });
+  ok(resp && resp.status === 200 && attempts1.length === 2 && /ECONNRESET/.test(attempts1[0].error),
+    'J: the poll rides through bare transport resets and returns the first definitive answer');
+
+  // (2)+(3) real stand-in surfaces through the real driver
+  const dir = tmpRoot();
+  const tokenFile = path.join(dir, 'ember2050-test.json');
+  const writeToken = (port) => fs.writeFileSync(tokenFile, JSON.stringify({ port, token: 'tok', pid: process.pid, host: '127.0.0.1' }));
+  const mkServer = (onCall) => http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      if (req.url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
+      onCall(req, res);
+    });
+  });
+  // (2) destroys the first 2 /call sockets, then answers
+  let n2 = 0;
+  const srv2 = mkServer((req, res) => {
+    n2++;
+    if (n2 <= 2) { req.socket.destroy(); return; }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, result: { status: 200, body: 'disconnected' } }));
+  });
+  await new Promise((r) => srv2.listen(0, '127.0.0.1', r));
+  writeToken(srv2.address().port);
+  const client2 = await connect(tokenFile);
+  const attempts2 = [];
+  const resp2 = await leg.pollLanternStatus(client2, { attempts: attempts2, budgetMs: 8000, pauseMs: 10 });
+  ok(resp2 && resp2.status === 200 && attempts2.length === 2 &&
+     attempts2.every((a) => /lantern\.call transport failure/.test(a.error)),
+    'J: a stand-in resetting its first connections is ridden through via the real driver, and every surface rejection names the in-flight method (no bare ECONNRESET)');
+  await new Promise((r) => srv2.close(r));
+  // (3) dies mid-response on every /call
+  const srv3 = mkServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write('{"ok":tr');
+    req.socket.destroy();
+  });
+  await new Promise((r) => srv3.listen(0, '127.0.0.1', r));
+  writeToken(srv3.address().port);
+  const client3 = await connect(tokenFile);
+  const attempts3 = [];
+  let pollErr = null;
+  try {
+    await leg.pollLanternStatus(client3, { attempts: attempts3, budgetMs: 300, pauseMs: 10 });
+  } catch (e) { pollErr = e; }
+  ok(!!pollErr && /no definitive \/vpn\/status answer/.test(pollErr.message) && attempts3.length >= 2,
+    'J: a stand-in dying mid-response exhausts the budget honestly (attempts recorded, no fake pass)');
+  const dump = await leg.collectLanternDump({
+    inFlight: 'lantern.call GET /vpn/status', attempts: attempts3,
+    host: { hostState: { exited: true, exitCode: 1, exitSignal: null }, client: client3 },
+    daemonState: { name: 'lanternd', running: false, exitCode: -1, exited: true },
+    daemonLogTail: 'lanternd: fake daemon log line', hostLogTail: 'ember-host: fake host log line',
+  });
+  ok(dump.includes('in-flight request: lantern.call GET /vpn/status') &&
+     dump.includes('lanternd: fake daemon log line') && dump.includes('ember-host: fake host log line') &&
+     dump.includes('EXITED (code 1') && dump.includes('"running":false'),
+    'J: the failure dump names the in-flight request, both log tails, the host exit state and the daemon state');
+  await new Promise((r) => srv3.close(r));
+  fs.rmSync(dir, { recursive: true, force: true });
+  // (4) source pin: leg (iii) failure path builds the dump
+  const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-lantern-leg.cjs'), 'utf8');
+  ok(legSrc.includes('collectLanternDump') && legSrc.includes("inFlight = 'lantern.call GET /vpn/status'") &&
+     legSrc.includes('pollLanternStatus(host.client'),
+    'J: leg (iii) polls through the shipped host and every failure path builds the dump (no bare transport error can surface)');
+}
+
 (async () => {
   try {
     await sectionInert();
@@ -464,6 +563,7 @@ function sectionLanternFence() {
     sectionTierB();
     await sectionSurfaceWait();
     sectionLanternFence();
+    await sectionLanternPoll();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));

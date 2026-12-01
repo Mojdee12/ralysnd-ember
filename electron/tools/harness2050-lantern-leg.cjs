@@ -121,6 +121,173 @@ function formatDiff(diff) {
  * it; additions are first-run effects, reported separately. */
 function fenceViolation(diff) { return diff.removed.length > 0 || diff.changed.length > 0; }
 
+/* ================= TIER-(B) FIX 3 (CI run 9, 46550904823) ====
+ * Leg (iii) died with a BARE `read ECONNRESET` ~0.4 s after
+ * the leg started, no daemon state captured. Classification
+ * from the code (full per-candidate verdicts in
+ * windows-parity/2050-fix-round-1.md):
+ *  - The leg has NO h2c client of its own — it drives the
+ *    shipped host through the test-control surface, and the
+ *    host's lantern-manager WRAPS every h2c transport error
+ *    ("the Lantern daemon did not answer: …"), which the
+ *    driver wraps again ("lantern.call refused: …"). A bare
+ *    `read ECONNRESET` therefore never passed through the
+ *    h2c transport at all: it is an UNWRAPPED rejection from
+ *    the harness driver's /call request — the leg↔host
+ *    test-control channel was reset mid-call. The driver now
+ *    wraps transport rejections naming the method in flight
+ *    (harness2050-driver.cjs).
+ *  - The leg also diverged from the shipped discipline: the
+ *    renderer proves Lantern by POLLING /vpn/status every
+ *    1.5 s under a 240 s budget, riding through transient
+ *    failures while the daemon finishes starting (its
+ *    rule-set fetch alone stalled ~10 s in the 2048 verdict);
+ *    the leg made exactly ONE call immediately after start
+ *    and treated any transient as the verdict.
+ * Fix (leg layer; no assertion softened — PASS still
+ * requires a real authenticated /vpn/status answer through
+ * the shipped host): poll lantern.call GET /vpn/status at
+ * the renderer's 1.5 s cadence under a bounded budget,
+ * riding through transport-level failures (surface resets,
+ * host-side "did not answer" transients); the first
+ * DEFINITIVE daemon answer (an ok:true result) ends the
+ * poll. ANY leg-(iii) failure — start or poll — dumps the
+ * in-flight request, the per-attempt log, lanternd's log
+ * tail, the host log tail since this leg started, lanternd
+ * liveness and the host's exit state. Bare transport errors
+ * are not acceptable leg output anymore. */
+const STATUS_POLL_BUDGET_MS = 120000; // leg-scale: host pipe wait (15 s) + daemon rule-set stall (~10 s, 2048) + generous margin
+const STATUS_POLL_PAUSE_MS = 1500;    // the renderer's poll cadence (controllers.js LANTERN poll, 2049 D-4)
+
+/* pollLanternStatus(client, opts) → the lantern.call result
+ * of the first definitive answer. opts: { budgetMs, pauseMs,
+ * sleep, now, attempts } — attempts (optional array) records
+ * { at, error } for every ridden-through failure, for the
+ * dump. Throws a budget-expiry error listing the attempts
+ * when no definitive answer arrives in the budget. */
+async function pollLanternStatus(client, opts) {
+  opts = opts || {};
+  const budgetMs = opts.budgetMs != null ? opts.budgetMs : STATUS_POLL_BUDGET_MS;
+  const pauseMs = opts.pauseMs != null ? opts.pauseMs : STATUS_POLL_PAUSE_MS;
+  const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const now = opts.now || Date.now;
+  const attempts = opts.attempts || [];
+  const t0 = now();
+  for (;;) {
+    try {
+      const r = await client.call('lantern.call', { method: 'GET', path: '/vpn/status' });
+      if (r && r.ok) return r.result;
+      attempts.push({ at: now() - t0, error: 'lantern.call refused: ' + String((r && r.error) || '(no error text)') });
+    } catch (e) {
+      attempts.push({ at: now() - t0, error: String((e && e.message) || e) });
+    }
+    if (now() - t0 >= budgetMs) {
+      throw new Error('no definitive /vpn/status answer within ' + Math.round(budgetMs / 1000) + ' s — ' +
+        attempts.length + ' attempt(s) ridden through, last: ' +
+        (attempts.length ? attempts[attempts.length - 1].error : '(none)'));
+    }
+    await sleep(Math.min(pauseMs, Math.max(0, budgetMs - (now() - t0))));
+  }
+}
+
+/* daemonLogTail(dataDir, linesEach) — the tails of the
+ * daemon's own log files: radiance writes under
+ * <dataDir>\logs (its --log-path) and the data dir itself.
+ * Newest files first, at most 3; an honest note when there
+ * is nothing to show. */
+function daemonLogTail(dataDir, linesEach) {
+  const n = linesEach || 40;
+  const found = [];
+  for (const dir of [path.join(dataDir, 'logs'), dataDir]) {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const name of names) {
+      if (!/\.log$/i.test(name)) continue;
+      const full = path.join(dir, name);
+      try { const st = fs.statSync(full); if (st.isFile()) found.push({ full, mtime: st.mtimeMs }); } catch {}
+    }
+  }
+  if (!found.length) return '(no lanternd log files under ' + dataDir + ' or its logs subdir)';
+  found.sort((a, b) => b.mtime - a.mtime);
+  return found.slice(0, 3).map(({ full }) => {
+    try {
+      const all = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+      return '--- ' + full + ' (last ' + n + ' lines) ---\n' + all.slice(-n).join('\n');
+    } catch (e) { return '--- ' + full + ' (unreadable: ' + String((e && e.message) || e) + ') ---'; }
+  }).join('\n');
+}
+
+/* formatLanternDump(d) — the leg-(iii) failure dump. d:
+ * { inFlight, attempts, hostAlive, hostExit, daemonState,
+ *   daemonAlive, hostLogTail, daemonLogTail }. Every field
+ * is stated plainly; unknowns say so instead of vanishing. */
+function formatLanternDump(d) {
+  const lines = [];
+  lines.push('=== lantern leg(iii) failure dump ===');
+  lines.push('in-flight request: ' + (d.inFlight || '(none recorded)'));
+  lines.push('host: ' + (d.hostExit || (d.hostAlive ? 'still running' : 'liveness unknown')));
+  lines.push('lanternd: ' + (d.daemonState != null ? 'host-reported state ' + JSON.stringify(d.daemonState)
+    : d.daemonAlive != null ? (d.daemonAlive ? 'process present (tasklist)' : 'process NOT present (tasklist)')
+    : 'liveness unknown'));
+  if (d.attempts && d.attempts.length) {
+    lines.push('status poll attempts (' + d.attempts.length + '):');
+    for (const a of d.attempts.slice(-10)) lines.push('  +' + a.at + ' ms: ' + a.error);
+  }
+  lines.push('--- lanternd log tail ---');
+  lines.push(d.daemonLogTail || '(unavailable)');
+  lines.push('--- host log tail (service.log, since this leg started) ---');
+  lines.push(d.hostLogTail || '(unavailable)');
+  lines.push('=== end dump ===');
+  return lines.join('\n');
+}
+
+/* collectLanternDump(deps) — gathers the dump fields from
+ * live sources, every probe individually guarded so the
+ * dump itself can never throw the original failure away.
+ * deps may override any probe (the stub suite does). */
+async function collectLanternDump(deps) {
+  deps = deps || {};
+  const host = deps.host || null;
+  const d = {
+    inFlight: deps.inFlight || null,
+    attempts: deps.attempts || [],
+    hostAlive: null, hostExit: null, daemonState: null, daemonAlive: null,
+    hostLogTail: '(unavailable)', daemonLogTail: '(unavailable)',
+  };
+  try {
+    if (host && host.hostState) {
+      const st = host.hostState;
+      if (st.spawnError) { d.hostExit = 'spawn failed: ' + String((st.spawnError && st.spawnError.message) || st.spawnError); d.hostAlive = false; }
+      else if (st.exited) { d.hostExit = 'EXITED (code ' + st.exitCode + ', signal ' + st.exitSignal + ')'; d.hostAlive = false; }
+      else d.hostAlive = true;
+    }
+  } catch {}
+  try {
+    d.daemonState = deps.daemonState !== undefined ? deps.daemonState
+      : host && host.client ? await Promise.race([
+          host.client.call('lantern.state', {}).then((r) => (r && r.ok ? r.result : null)),
+          new Promise((r) => setTimeout(() => r(null), 3000)),
+        ]) : null;
+    if (d.daemonState && typeof d.daemonState.running === 'boolean') d.daemonAlive = d.daemonState.running;
+  } catch {}
+  if (d.daemonAlive === null && deps.daemonAliveProbe) {
+    try { d.daemonAlive = await deps.daemonAliveProbe(); } catch {}
+  }
+  try {
+    d.daemonLogTail = deps.daemonLogTail !== undefined ? deps.daemonLogTail
+      : daemonLogTail(deps.dataDir || path.join(process.env.ProgramData || '', 'Lantern'), 40);
+  } catch (e) { d.daemonLogTail = '(daemon log tail failed: ' + String((e && e.message) || e) + ')'; }
+  try {
+    if (deps.hostLogTail !== undefined) d.hostLogTail = deps.hostLogTail;
+    else if (deps.logPath) {
+      const raw = fs.existsSync(deps.logPath) ? fs.readFileSync(deps.logPath) : Buffer.alloc(0);
+      const text = raw.subarray(deps.logOffset || 0).toString('utf8');
+      d.hostLogTail = text.split(/\r?\n/).slice(-40).join('\n') || '(host log empty since this leg started)';
+    }
+  } catch (e) { d.hostLogTail = '(host log tail failed: ' + String((e && e.message) || e) + ')'; }
+  return formatLanternDump(d);
+}
+
 async function main() {
   const { launchPackagedHost } = require('./harness2050-host-leg.cjs');
   const [mode, installRoot] = process.argv.slice(2);
@@ -159,13 +326,35 @@ async function main() {
       return;
     }
     if (mode === 'call') {
-      await host.client.callOk('lantern.start', { exe: 'lanternd', args });
+      /* TIER-(B) FIX 3: in-flight tracking + the poll
+       * discipline + the mandatory failure dump. */
+      const { execFile } = require('child_process');
+      const attempts = [];
+      let inFlight = 'lantern.start';
       try {
-        const resp = await host.client.callOk('lantern.call', { method: 'GET', path: '/vpn/status' });
+        await host.client.callOk('lantern.start', { exe: 'lanternd', args });
+        inFlight = 'lantern.call GET /vpn/status';
+        let resp;
+        try {
+          resp = await pollLanternStatus(host.client, { attempts });
+        } finally {
+          try { await host.client.call('lantern.stop', {}); } catch {}
+        }
+        if (attempts.length) {
+          console.log('lantern leg(iii): status poll rode through ' + attempts.length + ' transient failure(s) before the definitive answer:');
+          for (const a of attempts) console.log('  +' + a.at + ' ms: ' + a.error);
+        }
         console.log('lantern leg(iii): authenticated /vpn/status via the packaged host answered ' + JSON.stringify(resp).slice(0, 200));
         console.log('lantern leg(iii): PASS — h2c transport completed an authenticated call against the real lanternd through the shipped host');
-      } finally {
-        try { await host.client.call('lantern.stop', {}); } catch {}
+      } catch (e) {
+        const dump = await collectLanternDump({
+          host, inFlight, attempts, dataDir, logPath, logOffset,
+          daemonAliveProbe: () => new Promise((resolve) => {
+            execFile('tasklist.exe', ['/FI', 'IMAGENAME eq lanternd.exe', '/NH'], { windowsHide: true },
+              (err, stdout) => resolve(!err && /lanternd\.exe/i.test(String(stdout))));
+          }),
+        });
+        throw new Error(String((e && e.message) || e) + '\n' + dump);
       }
       return;
     }
@@ -176,4 +365,6 @@ async function main() {
 if (require.main === module) {
   main().catch((e) => { console.error('lantern leg: FAIL — ' + String((e && e.message) || e)); process.exit(1); });
 }
-module.exports = { snapshotDir, diffSnapshots, formatDiff, fenceViolation, FIXTURE_RE };
+module.exports = { snapshotDir, diffSnapshots, formatDiff, fenceViolation, FIXTURE_RE,
+  pollLanternStatus, daemonLogTail, formatLanternDump, collectLanternDump,
+  STATUS_POLL_BUDGET_MS, STATUS_POLL_PAUSE_MS };
