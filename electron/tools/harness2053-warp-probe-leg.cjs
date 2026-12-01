@@ -1,0 +1,211 @@
+'use strict';
+/* BUILD 2053 (WARP W1) tier-(b) leg: the real handshake
+ * probe against REAL Cloudflare WARP endpoints, with a
+ * REAL registered identity.
+ *
+ * What this closes: until 2053 the Windows WARP face had
+ * NO handshake scanner — connect rotated blind over a
+ * fixed list and each dead endpoint cost a full ~28 s
+ * tunnel+proof burn (diagnosis-warp-aether-endpoints-2052
+ * §a/§d). The probe (electron/host/wg-probe.js, the port of
+ * src2's wg_probe.dart) is only proven when it verifies a
+ * live handshake. This leg:
+ *
+ *   stage 0 (loopback, runner-local): a spec responder
+ *     built from the probe module's own primitives (the
+ *     build2098 responder composition) answers on
+ *     127.0.0.1; probeOne with the minted profile's junk
+ *     shape (5/40/70) must verify it with an RTT, and a
+ *     probe aimed at the wrong peer key must verify
+ *     nothing. This stage proves the probe end-to-end even
+ *     on a runner whose Cloudflare UDP egress is filtered.
+ *   stage 1 (registration): a REAL WARP identity is
+ *     registered through the host's own WarpManager — the
+ *     exact request shape the shell uses (official-client
+ *     body to https://api.cloudflareclient.com/v0a2158/reg,
+ *     fail-closed enabling PATCH, junk 5/40/70 stamped).
+ *     The store is a temp file; the identity never leaves
+ *     this process.
+ *   stage 2 (real probe): the REAL wg-probe module scans a
+ *     bounded candidate subset built by the shared
+ *     electron/wg-scan-candidates.cjs — KNOWN_ENDPOINTS +
+ *     the registered endpoint + the first samples — which
+ *     MUST include 162.159.198.1:443 and
+ *     engage.cloudflareclient.com:2408. Assert ≥1
+ *     cryptographically verified handshake with an RTT.
+ *   stage 3 (wrong keys): the stage-2 winner is re-probed
+ *     with a fresh UNREGISTERED keypair (and the real peer
+ *     key): nothing may verify.
+ *
+ * Runner-only in practice: it needs HTTPS egress to
+ * api.cloudflareclient.com and UDP egress to Cloudflare's
+ * WARP edges. On a host where UDP is blocked (e.g. the
+ * Muse VM sandbox, where sends fail EPERM) stage 0/2
+ * report the finding and the leg exits 1 — it never claims
+ * a proof it did not observe.
+ * Exit 0 = proof, 1 = finding. */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const dgram = require('dgram');
+const crypto = require('crypto');
+
+const electronDir = path.join(__dirname, '..');
+const probe = require(path.join(electronDir, 'host', 'wg-probe.js'));
+const cand = require(path.join(electronDir, 'wg-scan-candidates.cjs'));
+const { WarpManager } = require(path.join(electronDir, 'host', 'warp-manager.js'));
+
+let fails = 0;
+const ok = (cond, name, extra) => {
+  console.log((cond ? 'ok   ' : 'FAIL ') + name + (!cond && extra !== undefined ? ' :: ' + extra : ''));
+  if (!cond) fails++;
+};
+
+/* The spec responder (build2098 composition), built ONLY
+ * from the probe module's exported primitives. */
+function buildResponse(P, packet, respPriv) {
+  const H = (d) => P.blake2s256(d);
+  const CONSTRUCTION = Buffer.from('Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s', 'utf8');
+  const WG_ID = Buffer.from('WireGuard v1 zx2c4 Jason@zx2c4.com', 'utf8');
+  const respPub = P.x25519Public(respPriv);
+  let hash = H(Buffer.concat([H(CONSTRUCTION), WG_ID]));
+  hash = H(Buffer.concat([hash, respPub]));
+  let chain = H(CONSTRUCTION);
+  const ephPub = packet.subarray(8, 40);
+  hash = H(Buffer.concat([hash, ephPub]));
+  chain = P.kdfStep(chain, ephPub, 1);
+  let kdf = P.kdfStep(chain, P.x25519(respPriv, ephPub), 2);
+  chain = kdf.subarray(0, 32);
+  const staticOpened = P.aeadOpen(kdf.subarray(32, 64), Buffer.alloc(12), packet.subarray(40, 88), hash);
+  if (!staticOpened) return null;
+  const initiatorPub = Buffer.from(staticOpened);
+  hash = H(Buffer.concat([hash, packet.subarray(40, 88)]));
+  kdf = P.kdfStep(chain, P.x25519(respPriv, initiatorPub), 2);
+  chain = kdf.subarray(0, 32);
+  const tsOpened = P.aeadOpen(kdf.subarray(32, 64), Buffer.alloc(12), packet.subarray(88, 116), hash);
+  if (!tsOpened || tsOpened.length !== 12) return null;
+  hash = H(Buffer.concat([hash, packet.subarray(88, 116)]));
+  const respEphPriv = Buffer.from(Array.from({ length: 32 }, (_, i) => 77 + i));
+  const respEphPub = P.x25519Public(respEphPriv);
+  const receiverIndex = 424242;
+  const senderIndex = packet.readUInt32LE(4);
+  hash = H(Buffer.concat([hash, respEphPub]));
+  chain = P.kdfStep(chain, respEphPub, 1);
+  chain = P.kdfStep(chain, P.x25519(respEphPriv, ephPub), 1);
+  chain = P.kdfStep(chain, P.x25519(respEphPriv, initiatorPub), 1);
+  const kdf3 = P.kdfStep(chain, Buffer.alloc(32), 3);
+  hash = H(Buffer.concat([hash, kdf3.subarray(32, 64)]));
+  const encEmpty = P.aeadSeal(kdf3.subarray(64, 96), Buffer.alloc(12), Buffer.alloc(0), hash);
+  const response = Buffer.alloc(92);
+  response.writeUInt32LE(2, 0);
+  response.writeUInt32LE(receiverIndex, 4);
+  response.writeUInt32LE(senderIndex, 8);
+  respEphPub.copy(response, 12);
+  encEmpty.copy(response, 44);
+  const mac1 = P.blake2s(response.subarray(0, 60), {
+    key: H(Buffer.concat([Buffer.from('mac1----', 'utf8'), initiatorPub])), outLen: 16,
+  });
+  mac1.copy(response, 60);
+  return response;
+}
+
+async function stage0() {
+  console.log('--- stage 0: loopback responder (probe end-to-end on this host)');
+  const respPriv = Buffer.from(Array.from({ length: 32 }, (_, i) => 200 + i));
+  const respPub = probe.x25519Public(respPriv);
+  const server = dgram.createSocket('udp4');
+  server.on('message', (msg, rinfo) => {
+    if (msg.length !== 148 || msg.readUInt32LE(0) !== 1) return;
+    const resp = buildResponse(probe, msg, respPriv);
+    if (resp) server.send(resp, rinfo.port, rinfo.address);
+  });
+  await new Promise((res, rej) => { server.once('error', rej); server.bind(0, '127.0.0.1', res); });
+  const endpoint = '127.0.0.1:' + server.address().port;
+  try {
+    const priv = crypto.randomBytes(32);
+    const prof = {
+      privateKey: priv.toString('base64'), peerPublicKey: respPub.toString('base64'),
+      junk: { jc: 5, jmin: 40, jmax: 70 },
+    };
+    const r = await probe.probeOne(prof, endpoint, { timeoutMs: 3000 });
+    ok(!!r && typeof r.handshakeMs === 'number',
+      'stage 0: probeOne verifies the loopback handshake (junk pre-packets first) with an RTT',
+      JSON.stringify(r));
+    const wrong = await probe.probeOne(
+      { privateKey: priv.toString('base64'), peerPublicKey: Buffer.alloc(32, 9).toString('base64'), junk: null },
+      endpoint, { timeoutMs: 600 });
+    ok(wrong === null, 'stage 0: a probe aimed at the wrong peer key verifies nothing');
+  } finally { try { server.close(); } catch {} }
+}
+
+async function main() {
+  await stage0();
+
+  console.log('--- stage 1: REAL WARP registration via the host WarpManager');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2053-warp-leg-'));
+  const store = path.join(tmpDir, 'warp.json');
+  const mgr = new WarpManager({
+    store,
+    log: { log: (l) => console.log('  [host] ' + l) },
+    protector: { secureFile: () => null, secureDir: () => null, verifyProtected: () => ({ known: false, protected: false }) },
+  });
+  let profile = null;
+  try {
+    profile = await mgr.register(false);
+  } catch (e) {
+    ok(false, 'stage 1: registration completed', String((e && e.message) || e));
+  }
+  if (profile) {
+    ok(!!profile.privateKey && !!profile.peerPublicKey && !!profile.endpoint,
+      'stage 1: registered identity carries private key, peer key and endpoint (endpoint=' + profile.endpoint + ')');
+    ok(Number(profile.awgJc) === 5 && Number(profile.awgJmin) === 40 && Number(profile.awgJmax) === 70,
+      'stage 1: the minted junk shape is 5/40/70');
+  }
+
+  if (profile) {
+    console.log('--- stage 2: REAL wg-probe over a bounded candidate subset');
+    const all = cand.buildWarpScanCandidates(profile.endpoint);
+    const subset = [...new Set([
+      profile.endpoint,
+      ...cand.KNOWN_ENDPOINTS,
+      ...all.slice(0, 24),
+    ])];
+    ok(subset.includes('162.159.198.1:443') && subset.includes('engage.cloudflareclient.com:2408'),
+      'stage 2: the subset includes 162.159.198.1:443 and engage.cloudflareclient.com:2408');
+    const params = {
+      privateKey: profile.privateKey, peerPublicKey: profile.peerPublicKey,
+      junk: { jc: profile.awgJc, jmin: profile.awgJmin, jmax: profile.awgJmax },
+    };
+    let results = [];
+    try {
+      results = await probe.scanEndpoints(params, subset, {});
+    } catch (e) {
+      ok(false, 'stage 2: scan ran', String((e && e.message) || e));
+    }
+    for (const r of results) console.log('  verified ' + r.endpoint + ' ' + r.handshakeMs + ' ms');
+    ok(results.length >= 1 && results.every((r) => typeof r.handshakeMs === 'number'),
+      'stage 2: ≥1 cryptographically verified handshake with an RTT over ' + subset.length + ' candidates',
+      'verified=' + results.length);
+
+    if (results.length) {
+      console.log('--- stage 3: wrong keys verify nothing');
+      const winner = results[0].endpoint;
+      const fakePriv = crypto.randomBytes(32);
+      const wrong = await probe.scanEndpoints({
+        privateKey: fakePriv.toString('base64'), peerPublicKey: profile.peerPublicKey, junk: params.junk,
+      }, [winner], { timeoutMs: 1500 }).catch(() => null);
+      ok(Array.isArray(wrong) && wrong.length === 0,
+        'stage 3: an unregistered keypair verifies nothing against ' + winner,
+        JSON.stringify(wrong));
+    } else {
+      ok(false, 'stage 3: skipped — stage 2 produced no winner to re-probe');
+    }
+  }
+
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  console.log('---');
+  console.log(fails ? 'LEG RESULT: FINDING (' + fails + ' failure(s))' : 'LEG RESULT: PROOF — all stages passed');
+  process.exit(fails ? 1 : 0);
+}
+
+main().catch((e) => { console.error('leg crashed: ' + (e && e.stack || e)); process.exit(1); });

@@ -109,6 +109,7 @@ function createSvcRouter(deps) {
       case 'wg.start': return m.wg.start(p);
       case 'wg.stop': return m.wg.stop(p);
       case 'wg.state': return m.wg.state(p.name);
+      case 'wg.probe': return m.wg.probe(p);   // BUILD 2053 (WARP W1): real handshake-probe scan
       default: throw new Error('unknown wg method ' + String(method));
     }
   });

@@ -7,6 +7,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "wg-scan-candidates.cjs",
       "host/**",
       "renderer/**",
       "node_modules/jsqr/dist/jsQR.js",

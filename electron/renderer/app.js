@@ -1460,7 +1460,25 @@ async function refreshWarpDisplay() {
   });
   if (currentScreen === 'warp') paintEnginePage();
 }
-const WARP_ENDPOINTS = ['engage.cloudflareclient.com:2408', '162.159.192.1:2408', '162.159.193.1:2408'];
+/* BUILD 2053 (WARP W1): the endpoint picker no longer
+ * cycles the stale hardcoded trio (which omitted
+ * 162.159.198.1:443 — the one endpoint the owner's network
+ * provably reaches). The list is drawn from the shared
+ * module (electron/wg-scan-candidates.cjs, loaded before
+ * controllers.js): probe-verified reachable endpoints first
+ * (from the persisted warpProbeResults), then
+ * KNOWN_ENDPOINTS. The literal fallback below only stands
+ * in when the shared script did not load. */
+const WARP_KNOWN_ENDPOINTS = (window.WarpScanCandidates && window.WarpScanCandidates.KNOWN_ENDPOINTS) ||
+  ['162.159.198.1:443', 'engage.cloudflareclient.com:2408', '162.159.192.1:2408', '162.159.193.1:2408', '162.159.198.1:2408'];
+async function warpEndpointCycleList(p) {
+  let verified = [];
+  try {
+    const rec = await window.ember.store.get('warpProbeResults');
+    if (rec && Array.isArray(rec.results)) verified = rec.results.map(r => r && r.endpoint).filter(Boolean);
+  } catch { /* no probe record yet */ }
+  return [...new Set([p.endpoint, ...verified, ...WARP_KNOWN_ENDPOINTS].filter(Boolean))];
+}
 async function cycleWarpEndpoint() {
   /* BUILD 2049 (Item 2, D3): the endpoint pick is a persisted
    * DIAL PREFERENCE (warpEndpointPref), applied by
@@ -1474,7 +1492,7 @@ async function cycleWarpEndpoint() {
   const p = CTRLS.warp.profile || store.warpProfile;
   if (!p) throw new Error('No WARP profile yet — register first.');
   const current = (await window.ember.store.get('warpEndpointPref').catch(() => null)) || p.endpoint;
-  const list = [...new Set([p.endpoint, ...WARP_ENDPOINTS].filter(Boolean))];
+  const list = await warpEndpointCycleList(p);
   const next = list[(list.indexOf(current) + 1) % list.length];
   await window.ember.store.set('warpEndpointPref', next);
   await refreshWarpDisplay();

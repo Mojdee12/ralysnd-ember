@@ -32,6 +32,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const { createProtector } = require('./protected-store');
+const wgProbe = require('./wg-probe');
 
 const START_BUDGET_MS = 75000;    // the wg.start slowness budget, internalised
 const RUNNER_TIMEOUT_MS = 30000;  // execWGRunner's default per-call bound
@@ -112,6 +113,7 @@ class WgManager {
     this.pollAttempts = deps.pollAttempts || POLL_ATTEMPTS;
     this.pollDelayMs = deps.pollDelayMs != null ? deps.pollDelayMs : POLL_DELAY_MS;
     this.sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.depsProbe = deps.probe || null;   // BUILD 2053: wg.probe test seam
     this.exeByTunnel = new Map();
     this._chain = Promise.resolve();   // wg.go's wg.mu, as a promise chain
   }
@@ -183,6 +185,36 @@ class WgManager {
       throw new Error('secure the WireGuard config store: the directory DACL is not protected after the write');
     }
     return confPath;
+  }
+
+  /* probe(params) → { results: [{endpoint, handshakeMs}] }
+   * — BUILD 2053 (WARP W1): the wg.probe verb. Delegates to
+   * wg-probe.js (the port of src2's wg_probe.dart): a REAL
+   * WireGuard handshake initiation from the profile's keys
+   * (+ its AmneziaWG junk pre-packets) per candidate, the
+   * response cryptographically verified, 1500 ms per probe,
+   * 24-way bounded parallel, winners sorted by RTT. Params:
+   * { privateKey, peerPublicKey, preSharedKey?, junk |
+   * null, candidates: ['host:port', …] } — the renderer
+   * builds the candidate list with the shared
+   * electron/wg-scan-candidates.cjs module. Hostname
+   * candidates resolve inside the probe. A bad key throws
+   * before any packet is sent (the scanner validates with
+   * one up-front initiation build). deps.probe is the test
+   * seam. */
+  async probe(params) {
+    params = params || {};
+    if (!params.privateKey || !params.peerPublicKey) {
+      throw new Error('wg.probe needs the profile private key and peer public key');
+    }
+    const candidates = Array.isArray(params.candidates) ? params.candidates : [];
+    if (!candidates.length) throw new Error('wg.probe needs at least one candidate endpoint');
+    const scan = (this.depsProbe || wgProbe.scanEndpoints);
+    const results = await scan(params, candidates, {});
+    this._log('ember-service: wg.probe: ' + results.length + ' verified handshake(s) of ' +
+      candidates.length + ' candidates' +
+      (results.length ? ' — fastest ' + results[0].endpoint + ' ' + results[0].handshakeMs + ' ms' : ''));
+    return { results };
   }
 
   /* start({ name, confText, exe? }) → wgState. Validation

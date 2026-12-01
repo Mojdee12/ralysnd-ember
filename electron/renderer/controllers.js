@@ -1603,7 +1603,14 @@ class WarpEngine extends ProcEngine {
       // The honesty gate (BUILD 2048): the tunnel itself must be
       // proven BEFORE the bridge rises and before 'Connected'.
       await this.waitUsqueTunnelProof();
-      if (this._gen.stale(gen)) throw connectCancelledError(this.engine);
+      /* BUILD 2053 (W2): the tunnel proof PASSED — a cancel
+       * that arrived during it is overtaken and the connect
+       * completes, exactly as on the WG face (the 2052 WARP
+       * conviction). A cancel from BEFORE the proof is
+       * honoured by the generation checks earlier in start. */
+      if (this._gen.stale(gen)) {
+        shellLogSvc('shell warp cancel overtaken by a passing proof (usque face) — connect completes (BUILD 2053 W2)');
+      }
       if (!proxyMode) {
         this.tunRaised = true;
         await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
@@ -2294,6 +2301,60 @@ function warpEndpointCandidates(profile, pref) {
   }
   return out.slice(0, 5);
 }
+/* BUILD 2053 (WARP W1): the real handshake-probe scan. The
+ * candidate construction is SHARED with the host tests in
+ * electron/wg-scan-candidates.cjs — loaded as a classic
+ * script before this file (index.html) and published as
+ * window.WarpScanCandidates; the host runs the probe itself
+ * (electron/host/wg-probe.js, the wg.probe verb), a faithful
+ * port of src2's wg_probe.dart. When the shared script did
+ * not load, the scan candidate set degrades to the old
+ * rotation list and the KNOWN list to the fallbacks above —
+ * degraded, never empty. */
+const WARP_SCAN = (typeof window !== 'undefined' && window.WarpScanCandidates) || null;
+const WARP_KNOWN_ENDPOINTS = (WARP_SCAN && WARP_SCAN.KNOWN_ENDPOINTS) || WARP_ENDPOINT_FALLBACKS.slice();
+/* Probe-result freshness window: 10 minutes. A full sweep
+ * is 208 candidates at 24-way × 1.5 s worst case (~15 s of
+ * wall time); endpoint reachability on the owner's network
+ * class changes more slowly than that, and re-probing on
+ * every tap would tax the connect path for nothing. A
+ * FRESH identity (minted/reminted during this connect)
+ * always re-probes regardless of the window — its keys
+ * never earned the stored results. */
+const WARP_PROBE_FRESH_MS = 10 * 60 * 1000;
+function warpScanCandidatesFor(profile) {
+  if (WARP_SCAN) return WARP_SCAN.buildWarpScanCandidates(profile && profile.endpoint);
+  return warpEndpointCandidates(profile, null);
+}
+/* The W1 dial order: [persisted warpEndpointPref IF it
+ * answered the latest probe (or no probe ran), …probe
+ * winners by RTT ascending, the registered endpoint,
+ * …KNOWN_ENDPOINTS not already listed]. When a probe ran,
+ * engage.cloudflareclient.com:2408 — dead on the owner's
+ * network (2052 log) — is dialled ONLY if it answered the
+ * probe, or when nothing else is available (it is the sole
+ * remaining candidate). Callers cap the tunnel+fetch
+ * attempts at the first 5 of this order: each attempt is
+ * still expensive, but the first dials are now
+ * handshake-verified. */
+function warpDialOrder(profile, pref, probeResults) {
+  const probed = Array.isArray(probeResults) ? probeResults : null;
+  const winners = probed
+    ? probed.map(r => String((r && r.endpoint) || '')).filter(Boolean) : [];
+  const seen = new Set(); const out = [];
+  const push = (ep) => {
+    const s = String(ep || '').trim();
+    if (s && !seen.has(s)) { seen.add(s); out.push(s); }
+  };
+  if (pref && (!probed || winners.includes(pref))) push(pref);
+  for (const w of winners) push(w);
+  push(profile && profile.endpoint);
+  for (const ep of WARP_KNOWN_ENDPOINTS) push(ep);
+  if (probed && !winners.includes('engage.cloudflareclient.com:2408') && out.length > 1) {
+    return out.filter(ep => ep !== 'engage.cloudflareclient.com:2408');
+  }
+  return out;
+}
 class WarpProfileEngine {
   constructor() { this.engine = 'warp'; this.wg = new WgEngine('warp', 'warp'); this.profile = null;
     this.lastIdentitySource = null;   // provenance of the profile connect() last obtained
@@ -2370,6 +2431,46 @@ class WarpProfileEngine {
     if (!pref || pref === profile.endpoint) return warpConfigFromProfile(profile);
     return warpConfigFromProfile({ ...profile, endpoint: pref });
   }
+  /* BUILD 2053 (WARP W1): the persisted probe record
+   * (store key warpProbeResults: {at, results}) when it is
+   * still inside the freshness window; null otherwise. */
+  async _storedProbeResults() {
+    try {
+      if (window.ember && window.ember.store && typeof window.ember.store.get === 'function') {
+        const rec = await window.ember.store.get('warpProbeResults');
+        if (rec && Array.isArray(rec.results) && rec.at &&
+            (Date.now() - rec.at) <= WARP_PROBE_FRESH_MS) return rec.results;
+      }
+    } catch { /* no usable record */ }
+    return null;
+  }
+  /* Runs the REAL handshake probe (host wg.probe over the
+   * shared-module candidate set) for this identity and
+   * persists the verified winners. A probe failure NEVER
+   * blocks the connect: it logs and returns null, and the
+   * dial order falls back to the unprobed shape. */
+  async _runWarpProbe(profile) {
+    try {
+      const candidates = warpScanCandidatesFor(profile);
+      const junk = (profile.awgJc !== undefined && profile.awgJc !== null)
+        ? { jc: profile.awgJc, jmin: profile.awgJmin, jmax: profile.awgJmax } : null;
+      shellLogSvc('shell warp probe scan candidates=' + candidates.length +
+        ' junk=' + (junk ? 'jc' + junk.jc + '/' + junk.jmin + '/' + junk.jmax : 'no'));
+      const r = await svc('wg.probe', {
+        privateKey: profile.privateKey, peerPublicKey: profile.peerPublicKey,
+        junk, candidates,
+      });
+      const results = (r && Array.isArray(r.results)) ? r.results : [];
+      try { await window.ember.store.set('warpProbeResults', { at: Date.now(), results }); } catch { /* cache only */ }
+      shellLogSvc('shell warp probe verified=' + results.length +
+        (results.length ? ' fastest=' + results[0].endpoint + ' ' + results[0].handshakeMs + 'ms' : ''));
+      return results;
+    } catch (e) {
+      shellLogSvc('shell warp probe failed (connect continues on the unprobed order): ' +
+        String((e && e.message) || e));
+      return null;
+    }
+  }
   /* D-8: single-flight connect entry. */
   connect() {
     if (this._connectFlight) return this._connectFlight;
@@ -2396,8 +2497,16 @@ class WarpProfileEngine {
        * the connect settles cancelled and the word stays Idle. */
       if (this._gen.stale(gen)) throw connectCancelledError('warp');
       engineState.set('warp', 'Connecting');
+      /* BUILD 2053 (WARP W1): earn the dial order with a real
+       * handshake probe when there are no fresh results (or
+       * the identity is fresh — minted/reminted during THIS
+       * connect — and never earned any). */
+      let probeResults = await this._storedProbeResults();
+      if (!probeResults || source === 'minted' || source === 'reminted') {
+        probeResults = await this._runWarpProbe(profile);
+      }
       try {
-        await this._startWithEndpointRotation(profile, gen);
+        await this._startWithEndpointRotation(profile, gen, probeResults);
       } catch (e) {
         /* BUILD 2049 (Item 2, D2/§4b): a TAGGED proof failure on
          * an identity that was NOT minted during this connect
@@ -2428,15 +2537,26 @@ class WarpProfileEngine {
          * before the re-proof's wg.start. */
         if (this._gen.stale(gen)) throw connectCancelledError('warp');
         engineState.set('warp', 'Connecting');
-        await this._startWithEndpointRotation(again.profile, gen);
+        /* The re-minted identity never earned the first
+         * probe's results — re-probe for ITS keys (W1). */
+        const probeResults2 = await this._runWarpProbe(again.profile);
+        await this._startWithEndpointRotation(again.profile, gen, probeResults2);
       }
-      /* WS-C (H-1): wg.start's result is believed only if no
-       * cancel superseded this connect while it ran — a late
-       * cancel tears the just-started tunnel back down and the
-       * connect settles cancelled, never Connected. */
+      /* BUILD 2053 (W2 — a passing proof WINS): the rotation
+       * returns only after a candidate's data-plane proof
+       * PASSED, so a cancel that arrived during that proof
+       * is overtaken and the connect COMPLETES. The 2049
+       * WS-C (H-1) believe-check that stood here stopped the
+       * just-proven tunnel and settled the connect cancelled
+       * — convicted by the owner's 2052 log: the proof
+       * passed at 21:23:55.527 and the connect settled
+       * FAILED-cancelled 0.095 s later. A cancel that
+       * arrived BEFORE the proof still applies: those checks
+       * live at the register gates above and at the
+       * rotation's candidate boundaries, before each
+       * candidate's proof begins. */
       if (this._gen.stale(gen)) {
-        try { await this.wg.stop(); } catch { /* the word is settled below either way */ }
-        throw connectCancelledError('warp');
+        shellLogSvc('shell warp cancel overtaken by a passing proof — connect completes (BUILD 2053 W2)');
       }
     } catch (e) {
       if (e && e.cancelled) engineState.set('warp', 'Idle');
@@ -2453,16 +2573,33 @@ class WarpProfileEngine {
    * directly. Throws the LAST proof failure (still tagged) when
    * every candidate fails, which is what the caller's single
    * re-mint keys on. */
-  async _startWithEndpointRotation(profile, gen) {
+  async _startWithEndpointRotation(profile, gen, probeResults) {
     const pref = await this._endpointPref();
-    const candidates = warpEndpointCandidates(profile, pref);
+    /* BUILD 2053 (W1): the dial order is probe-earned (see
+     * warpDialOrder); tunnel+fetch attempts are capped at
+     * the first 5 — each attempt is still expensive, but the
+     * first dials are handshake-verified now. */
+    const candidates = warpDialOrder(profile, pref, probeResults).slice(0, 5);
     let lastErr = null;
     for (const ep of candidates) {
       if (gen !== undefined && this._gen.stale(gen)) throw connectCancelledError('warp');
       shellLogSvc('shell warp endpoint attempt endpoint=' + ep +
         ' identity=' + (profile && profile.deviceId ? String(profile.deviceId).slice(0, 8) : 'stored'));
+      /* BUILD 2053 (W2): this candidate's proof epoch,
+       * captured as its proof begins (wg.start runs the
+       * data-plane fetch proof inside). A cancel arriving
+       * DURING the proof is judged by the proof's outcome:
+       * pass → the proof wins (below); fail → the cancel
+       * applies (the catch). A cancel that arrived BEFORE
+       * this point was already honoured by the boundary
+       * check above. */
+      const proofGen = this._gen.capture();
       try {
         await this.wg.start(warpConfigFromProfile({ ...profile, endpoint: ep }));
+        if (this._gen.stale(proofGen)) {
+          shellLogSvc('shell warp cancel overtaken by a passing proof endpoint=' + ep +
+            ' (BUILD 2053 W2)');
+        }
         shellLogSvc('shell warp endpoint proven endpoint=' + ep);
         try { await window.ember.store.set('warpEndpointPref', ep); } catch { /* preference cache only */ }
         return;
@@ -2471,6 +2608,11 @@ class WarpProfileEngine {
         shellLogSvc('shell warp endpoint attempt failed endpoint=' + ep +
           ' proof=' + (e && e.proofFailed ? 'yes' : 'no') + ' error=' + String((e && e.message) || e));
         if (!e || !e.proofFailed) throw e;
+        /* The proof FAILED — a cancel that arrived before
+         * or during it applies (W2): settle cancelled
+         * instead of burning the next candidate on a
+         * connect the owner already abandoned. */
+        if (gen !== undefined && this._gen.stale(gen)) throw connectCancelledError('warp');
       }
     }
     throw lastErr || new Error('WARP connect failed on every endpoint candidate.');
@@ -4858,6 +5000,8 @@ window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_
   /* BUILD 2052: W1 cannot-start class, W3 WARP endpoint rotation. */
   CANNOT_START_EXITS, cannotStartVerdict, cannotStartError, cannotStartFromMessage,
   WARP_ENDPOINT_FALLBACKS, warpEndpointCandidates,
+  /* BUILD 2053: W1 probe scan surface + W2 dial order. */
+  WARP_KNOWN_ENDPOINTS, WARP_PROBE_FRESH_MS, warpDialOrder, warpScanCandidatesFor,
   MASQUE_RUNGS, masqueLadder, AETHER_REGISTER_RUNGS, aetherRegisterLadder, aetherIdentityValid,
   AETHER_SCAN_MODES, aetherCandidateFromLine, aetherProbeFailureReason,
   isAetherDataPlaneRetry, isAetherDataPlaneProof, isAetherIdentityRefusal, aetherDataProbe, aetherTraceVerdict,
