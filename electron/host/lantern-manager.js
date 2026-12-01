@@ -389,8 +389,19 @@ function createWin32Authenticator(deps) {
     (typeof p === 'bigint' && (p === -1n || p === 0xffffffffffffffffn));
   return async function authenticate(pid, exePath) {
     return retryOnPipeBusy(async () => {
+      /* TIER-(B) FIX 5: the load itself is breadcrumb'd FIRST.
+       * Fix 4's first line sat AFTER load() — run 11's host
+       * died with zero auth lines in the file, so a native
+       * death inside koffi.load / func registration (or in
+       * the readiness dial upstream of authenticate) was
+       * indistinguishable from a wiring failure. This line
+       * is the authenticate path's true entry. */
+      bc('ember-service: lantern-auth: load begin');
       const L = load();
-      if (!L) throw new Error('lantern pipe authentication: kernel32 unavailable: ' + String((loadError && loadError.message) || loadError));
+      if (!L) {
+        bc('ember-service: lantern-auth: load FAILED ' + String((loadError && loadError.message) || loadError));
+        throw new Error('lantern pipe authentication: kernel32 unavailable: ' + String((loadError && loadError.message) || loadError));
+      }
       bc('ember-service: lantern-auth: create-file begin');
       const h = L.CreateFile(PIPE_PATH, 0x80000000 | 0x40000000, 0, null, 3 /* OPEN_EXISTING */, 0, null);
       if (INVALID(h)) {
@@ -451,10 +462,26 @@ function createWin32Authenticator(deps) {
  * "pipe" authority, mirroring the Go transport. */
 function defaultTransportFactory(deps) {
   const bc = makeBreadcrumb(deps.log);
+  /* TIER-(B) FIX 5: the transport's pipe-connect (net.connect
+   * to \\.\pipe\Lantern\lantern — libuv, no koffi handle is
+   * involved) is breadcrumb'd at FIRST use: connect, error
+   * and close of the first dialed socket. Later dials are
+   * silent (one socket per send; the renderer polls). */
+  let dialLogged = false;
   const dialPipe = deps.dialPipe || (() => new Promise((resolve, reject) => {
+    const first = !dialLogged;
+    dialLogged = true;
+    if (first) bc('ember-service: lantern-transport: pipe-connect begin (transport dial, net.connect)');
     const sock = net.connect(PIPE_PATH);
-    sock.once('connect', () => resolve(sock));
-    sock.once('error', reject);
+    sock.once('connect', () => {
+      if (first) bc('ember-service: lantern-transport: pipe-connect ok (transport dial)');
+      resolve(sock);
+    });
+    sock.once('error', (e) => {
+      if (first) bc('ember-service: lantern-transport: pipe-connect FAILED (transport dial) ' + String((e && e.message) || e));
+      reject(e);
+    });
+    if (first) sock.once('close', () => bc('ember-service: lantern-transport: pipe-connect socket closed (first transport dial)'));
   }));
   /* TIER-(B) FIX 4: breadcrumbs cover transport CREATION and
    * FIRST USE only — the run-10 death window. Later sends are
@@ -719,13 +746,26 @@ class LanternManager {
       sock.once('connect', () => { clearTimeout(timer); resolve(sock); });
       sock.once('error', (e) => { clearTimeout(timer); reject(e); });
     }));
+    /* TIER-(B) FIX 5: the readiness dial is the FIRST pipe
+     * connect of a call — upstream of every fix-4 breadcrumb
+     * (authenticate runs only after the pipe appears). Run 11
+     * died inside this un-breadcrumb'd span. First attempt
+     * only: the poll cadence would flood the log. */
+    let firstDial = true;
     for (;;) {
+      const isFirst = firstDial;
+      firstDial = false;
+      if (isFirst) this._log('ember-service: lantern-transport: pipe-connect begin (readiness dial)');
       try {
         const conn = await dial();
+        if (isFirst) this._log('ember-service: lantern-transport: pipe-connect ok (readiness dial)');
         if (conn && typeof conn.destroy === 'function') conn.destroy();
         else if (conn && typeof conn.end === 'function') conn.end();
         return null;
-      } catch (e) { lastErr = e; }
+      } catch (e) {
+        lastErr = e;
+        if (isFirst) this._log('ember-service: lantern-transport: pipe-connect FAILED (readiness dial) ' + String((e && e.message) || e));
+      }
       if (!this.state().running) throw new Error('the Lantern daemon exited before its pipe appeared');
       if (Date.now() > until) {
         throw new Error('the Lantern pipe did not appear within ' + Math.round(this.pipeWaitMs / 1000) +
@@ -740,6 +780,10 @@ class LanternManager {
    * (PID + image). The readiness wait does NOT block stop /
    * state (they never take this path). */
   async _getTransport() {
+    /* TIER-(B) FIX 5: entry breadcrumb — the span between
+     * call() and authenticate (state check, readiness dial,
+     * koffi load) carried no lines at all before this fix. */
+    this._log('ember-service: lantern-transport: get-transport begin');
     const st0 = this.state();
     if (!st0.running) throw new Error('the Lantern daemon is not running');
     if (this._transport && this.authedPID === st0.pid) return this._transport;
@@ -755,7 +799,9 @@ class LanternManager {
     const st = this.state();
     if (!st.running) throw new Error('the Lantern daemon is not running');
     if (this._transport && this.authedPID === st.pid) return this._transport;
+    this._log('ember-service: lantern-auth: invoke begin');
     await this.authenticate(st.pid, this.exePath);
+    this._log('ember-service: lantern-auth: invoke ok');
     const factory = this.transportFactory || defaultTransportFactory({ dialPipe: this.dialPipe || undefined, log: this.log });
     this._transport = factory;
     this.client = factory;
@@ -773,6 +819,11 @@ class LanternManager {
     params = params || {};
     const method = String(params.method || '');
     const p = String(params.path || '');
+    /* TIER-(B) FIX 5: call-entry breadcrumb — the very first
+     * line of the path run 11 died on. Written through the
+     * same writeSync host log as every breadcrumb, so it is
+     * durable in service.log before any native step runs. */
+    this._log('ember-service: lantern-call: begin ' + method + ' ' + p);
     if (!ALLOWLIST.has(method + ' ' + p)) {
       throw new Error(method + ' ' + p + ' is not an allowed Lantern call');
     }
@@ -808,6 +859,7 @@ class LanternManager {
 }
 
 module.exports = { LanternManager, ALLOWLIST, PIPE_PATH, PROC_NAME,
+  defaultTransportFactory,
   lanternPrincipalsFor, principalsTrust, directorySecurity,
   validateLanternDataPath, dataPathFromArgs, isLanternDataPath,
   retryOnPipeBusy, errPipeBusy,

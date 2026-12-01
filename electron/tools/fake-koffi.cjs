@@ -93,6 +93,9 @@ function createFakeKoffi() {
     terminated: [],                 // pids passed to TerminateProcess
     setNamed: [],                   // recorded SetNamedSecurityInfoW payloads
     queryImage: [],                 // recorded QueryFullProcessImageNameW drives {offered, imageLength, bufBytes}
+    pipeHandles: [],                // TIER-(B) FIX 5 §H: BigInt addrs returned by CreateFileW (the pipe handle's provenance chain)
+    closedHandles: [],              // TIER-(B) FIX 5 §H: ptr values passed to CloseHandle, in order
+    pipePidHandle: null,            // TIER-(B) FIX 5 §H: the handle value GetNamedPipeServerProcessId consumed
     tokenInfo: null,                // last GetTokenInformation shape {required, sidOffset}
     lastError: 0,
   };
@@ -519,6 +522,7 @@ function createFakeKoffi() {
     },
     CloseHandle(api, a) {
       const p = ptrValueOf(a[0]);
+      state.closedHandles.push(p);
       const e = mem.get(p);
       if (e) e.freed = true;
       return true;
@@ -584,8 +588,8 @@ function createFakeKoffi() {
       if (h && h.entry && h.entry.pid !== undefined) state.terminated.push(h.entry.pid);
       return true;
     },
-    CreateFileW() { return memAlloc(8, 'handle', { label: 'pipe', pid: state.pipePid }); },
-    GetNamedPipeServerProcessId(api, a) { writeU32(a[1], state.pipePid, 'GetNamedPipeServerProcessId'); return true; },
+    CreateFileW() { const h = memAlloc(8, 'handle', { label: 'pipe', pid: state.pipePid }); state.pipeHandles.push(h); return h; },
+    GetNamedPipeServerProcessId(api, a) { state.pipePidHandle = ptrValueOf(a[0]); writeU32(a[1], state.pipePid, 'GetNamedPipeServerProcessId'); return true; },
     GetFileAttributesW() { return state.dirExists ? 0x10 : 0xFFFFFFFF; },
     CreateDirectoryW(api, a) {
       const sa = memOf(a[1]);

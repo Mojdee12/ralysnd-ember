@@ -316,6 +316,82 @@ function sectionScanRound2() {
     'F: R2-02 — the problem report paints the host truth derived from the renderer\'s own engineState surface, never an unconditional or permanently-unknown service label');
 }
 
+/* ---------- G. TIER-(B) FIX 5: construction-faithful breadcrumb wiring ----------
+ * Run 11 (leg iii): the packaged host died at the first
+ * lantern.call (+88 ms, 0x80000003) and fix 4's breadcrumbs
+ * NEVER reached service.log. Prime suspect: production wiring
+ * passes the manager a different logger than the suite's.
+ * This section constructs the router EXACTLY as main.js does —
+ *   hostLog = new HostLog({})            (here: a real file)
+ *   hostBoundary = createBoundary(hostLog)
+ *   lanternManager = new LanternManager({ corePaths, log: hostLog, procManager })
+ *   svcRouter = createSvcRouter({ corePaths, boundary: hostBoundary,
+ *     managers: { tun, ovpn, wg, warp, lantern: lanternManager } })
+ * — with only the ENVIRONMENT seams substituted (platform/koffi:
+ * the fake-koffi win32 surface instead of the runner's real
+ * koffi; dialPipe/transportFactory: fake pipe/transport seams,
+ * as the task specifies) and drives lantern.start + lantern.call
+ * through the router. The authenticate path is the PRODUCT
+ * default (createWin32Authenticator over the fake). Every
+ * breadcrumb must land in the real HostLog FILE, read back
+ * synchronously — the writeSync discipline a native abort
+ * relies on. */
+async function sectionProductionWiring() {
+  console.log('G. tier-(b) fix 5 — the packaged host\'s exact construction, breadcrumbs to the HostLog file');
+  const { HostLog } = require(path.join(electronDir, 'host', 'host-log'));
+  const { createBoundary } = require(path.join(electronDir, 'host', 'manager-boundary'));
+  const { LanternManager } = require(path.join(electronDir, 'host', 'lantern-manager'));
+  const { createFakeKoffi } = require(path.join(__dirname, 'fake-koffi.cjs'));
+  const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
+  ok(main.includes('const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager });'),
+    'G: main.js constructs the manager with log: hostLog verbatim (the construction mirrored below)');
+  const root = fakeRoot();
+  const corePaths = createCorePaths(root);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ember-int2050-g-'));
+  const filePath = path.join(dir, 'service.log');
+  const hostLog = new HostLog({ filePath, stderr: { write: () => {} } });
+  const hostBoundary = createBoundary(hostLog);
+  const procState = { name: 'lanternd', running: false, pid: 0, exitCode: -1, exited: true };
+  const procManager = {
+    async start(spec) { procState.running = true; procState.pid = 4242; procState.exited = false; return { ...procState }; },
+    async stop() { procState.running = false; procState.exited = true; return { ...procState }; },
+    state() { return { ...procState }; },
+  };
+  const fake = createFakeKoffi();
+  fake.__fake.state.pipeImage = corePaths.path('lanternd');
+  const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager,
+    platform: 'win32', koffi: fake,
+    dialPipe: async () => ({ destroy() {} }),
+    transportFactory: { async send() { return { status: 200, body: Buffer.from('"connected"') }; } } });
+  ok(lanternManager.log === hostLog,
+    'G: the manager holds the very HostLog instance main.js passes (no renderer-bound, namespaced or no-op logger)');
+  const stub = { start: async () => ({}), stop: async () => ({}), state: () => ({}),
+    register: async () => ({}), profile: () => ({}) };
+  const call = createSvcRouter({ corePaths, boundary: hostBoundary,
+    managers: { tun: stub, ovpn: stub, wg: stub, warp: stub, lantern: lanternManager } });
+  await call('lantern.start', { exe: corePaths.path('lanternd'), args: ['run'] });
+  const r = await call('lantern.call', { method: 'GET', path: '/vpn/status' });
+  ok(r && r.status === 200 && r.body === 'connected',
+    'G: lantern.call through the main-shaped router returns the daemon answer', JSON.stringify(r));
+  const text = fs.readFileSync(filePath, 'utf8');
+  const authSteps = ['lantern-auth: create-file begin', 'lantern-auth: server-pid ok',
+    'lantern-auth: query-image ok', 'lantern-auth: authenticated'];
+  const authIdx = authSteps.map((s) => text.indexOf(s));
+  ok(authIdx.every((i) => i >= 0),
+    'G: fix-4 authenticate breadcrumbs LAND in the HostLog file under the production construction (wiring is sound)',
+    JSON.stringify(authIdx));
+  const earlySteps = ['lantern-call: begin GET /vpn/status', 'lantern-transport: get-transport begin',
+    'lantern-transport: pipe-connect begin', 'lantern-transport: pipe-connect ok',
+    'lantern-auth: load begin', 'lantern-auth: create-file begin'];
+  const earlyIdx = earlySteps.map((s) => text.indexOf(s));
+  ok(earlyIdx.every((i) => i >= 0) && earlyIdx.every((v, i) => i === 0 || v > earlyIdx[i - 1]),
+    'G: fix-5 EARLY breadcrumbs (call entry → get-transport → readiness pipe-connect → koffi load) land in the HostLog file, in order, before the authenticate steps',
+    JSON.stringify(earlyIdx));
+  hostLog.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+  ok(fake.__fake.faults.length === 0, 'G: zero native faults recorded by the fake', fake.__fake.faults.join(' | '));
+}
+
 (async () => {
   await sectionRouting();
   await sectionUr();
@@ -323,6 +399,7 @@ function sectionScanRound2() {
   sectionMainPins();
   await sectionUrPaint();
   sectionScanRound2();
+  await sectionProductionWiring();
   console.log('integration2050: ' + checks + ' checks, ' + failures + ' failures');
   process.exit(failures ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

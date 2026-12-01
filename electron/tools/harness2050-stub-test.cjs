@@ -637,6 +637,76 @@ async function sectionLanternDeath() {
     'K: the host log file leg is fs.writeSync per record — the breadcrumb flush discipline\'s foundation');
 }
 
+/* §L — TIER-(B) FIX 5: host stderr capture. The shared leg
+ * launcher spawns the packaged host through spawnCaptured
+ * (stdout+stderr piped to a per-leg capture file) instead of
+ * stdio:'ignore'. Proof against a stand-in: a script that
+ * writes a fatal-looking line to stderr and dies — the dump
+ * must contain the line. (On POSIX a child exit code is
+ * truncated to 8 bits, so the stand-in dies with code 3 and
+ * the 0x80000003 rendering is asserted through the lantern
+ * dump's hostExit line, as in §K; on the Windows runner the
+ * real code flows through the same fields.) An empty capture
+ * must be stated explicitly — GUI-subsystem evidence. */
+async function sectionStderrCapture() {
+  console.log('L. tier-(b) fix 5 — host stderr/stdout capture (stand-in proof)');
+  const hostLeg = require('./harness2050-host-leg.cjs');
+  ok(typeof hostLeg.spawnCaptured === 'function' && typeof hostLeg.captureTail === 'function' &&
+     typeof hostLeg.formatCaptureSection === 'function',
+    'L: the host-leg launcher exports the capture machinery (spawnCaptured / captureTail / formatCaptureSection)');
+  const dir = tmpRoot();
+  const capturePath = path.join(dir, 'ember2050-host-capture.log');
+  const script = path.join(dir, 'stand-in.cjs');
+  fs.writeFileSync(script,
+    "console.log('stand-in stdout line');\n" +
+    "console.error('FATAL stand-in: napi_fatal_error (simulated native fatal)');\n" +
+    "process.exit(3);\n");
+  const { child, hostState } = hostLeg.spawnCaptured(process.execPath, [script], { capturePath, env: process.env });
+  await new Promise((r) => child.on('exit', r));
+  await sleep(300); // the capture stream's flush races the exit event
+  ok(hostState.exited === true && hostState.exitCode === 3,
+    'L: the stand-in\'s death is recorded in hostState (exit code observed, not guessed)');
+  const tail = hostLeg.captureTail(capturePath, 40);
+  ok(tail.includes('FATAL stand-in: napi_fatal_error (simulated native fatal)') && tail.includes('stand-in stdout line'),
+    'L: the capture file contains the stand-in\'s stderr fatal line AND its stdout (both pipes captured)', tail);
+  const section = hostLeg.formatCaptureSection(capturePath, 40);
+  ok(section.includes('host stderr/stdout capture') && section.includes('FATAL stand-in'),
+    'L: the formatted capture section carries the fatal line for a leg failure dump');
+  // Empty capture: stated explicitly, never a blank section.
+  const emptyPath = path.join(dir, 'empty-capture.log');
+  const silent = path.join(dir, 'silent.cjs');
+  fs.writeFileSync(silent, 'process.exit(0);\n');
+  const s2 = hostLeg.spawnCaptured(process.execPath, [silent], { capturePath: emptyPath, env: process.env });
+  await new Promise((r) => s2.child.on('exit', r));
+  await sleep(200);
+  const emptyTail = hostLeg.captureTail(emptyPath, 40);
+  ok(/EMPTY/.test(emptyTail) && /GUI-subsystem/.test(emptyTail),
+    'L: an empty capture is stated explicitly (GUI-subsystem exe producing no stderr is itself evidence, not a missing section)');
+  // The lantern dump carries the capture alongside its
+  // existing sections, with the breakpoint exit code.
+  const leg = require('./harness2050-lantern-leg.cjs');
+  const dump = await leg.collectLanternDump({
+    inFlight: 'lantern.call GET /vpn/status', attempts: [],
+    host: { hostState: { exited: true, exitCode: 2147483651, exitSignal: null }, client: null },
+    daemonState: { name: 'lanternd', running: false, exitCode: -1, exited: true },
+    daemonLogTail: 'lanternd: fake daemon log line', hostLogTail: 'ember-host: fake host log line',
+    hostCapture: 'FATAL stand-in: napi_fatal_error (simulated native fatal)',
+  });
+  ok(dump.includes('host stderr/stdout capture') && dump.includes('FATAL stand-in: napi_fatal_error') &&
+     dump.includes('EXITED (code 2147483651'),
+    'L: the lantern failure dump prints the stderr capture tail alongside the existing sections (host death at 0x80000003 with its fatal line named)');
+  // Source pins: the launcher really pipes; the lantern leg
+  // really passes its host's capture into the dump.
+  const hostLegSrc = fs.readFileSync(path.join(__dirname, 'harness2050-host-leg.cjs'), 'utf8');
+  const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-lantern-leg.cjs'), 'utf8');
+  ok(hostLegSrc.includes("stdio: ['ignore', 'pipe', 'pipe']") && hostLegSrc.includes('spawnCaptured(exe, [], {') &&
+     !hostLegSrc.includes("stdio: 'ignore', detached: false"),
+    'L: launchPackagedHost spawns through spawnCaptured with piped stdout/stderr — stdio ignore is gone');
+  ok(legSrc.includes('host.captureTail') || legSrc.includes('captureTail'),
+    'L: the lantern leg reads the launcher\'s capture for its failure dump');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 (async () => {
   try {
     await sectionInert();
@@ -647,6 +717,7 @@ async function sectionLanternDeath() {
     sectionLanternFence();
     await sectionLanternPoll();
     await sectionLanternDeath();
+    await sectionStderrCapture();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));

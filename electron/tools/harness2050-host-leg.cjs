@@ -41,6 +41,70 @@ function tokenFilePath() {
 function hostLogPath() {
   return path.join(process.env.ProgramData, 'Ralysnd Ember', 'service.log');
 }
+/* ================= TIER-(B) FIX 5 — host stderr capture ====
+ * Run 11's death shape (0x80000003, no WER, instant) fits a
+ * native fatal (napi_fatal_error / libuv abort) whose message
+ * goes to the process's STDERR. The launcher spawned the host
+ * with stdio:'ignore' — that stderr was captured by NOBODY.
+ * Now the host's stdout+stderr are piped to a per-leg capture
+ * file beside the host log, and every failure dump in this
+ * module (and the lantern leg's dump, via the returned
+ * handle) prints its tail alongside the existing sections.
+ * An EMPTY capture is stated explicitly: a GUI-subsystem exe
+ * may produce no stderr even when redirected, and that
+ * emptiness is itself evidence, not a missing section. */
+function captureFilePath() {
+  if (process.env.ProgramData) return path.join(process.env.ProgramData, 'Ralysnd Ember', 'ember2050-host-capture.log');
+  return path.join(require('os').tmpdir(), 'Ralysnd Ember', 'ember2050-host-capture.log');
+}
+function captureTail(capturePath, lines) {
+  const n = lines || 40;
+  try {
+    if (!capturePath || !fs.existsSync(capturePath)) {
+      return '(no host stderr/stdout capture at ' + capturePath + ')';
+    }
+    const text = fs.readFileSync(capturePath, 'utf8');
+    if (!text.trim()) {
+      return '(host stderr/stdout capture is EMPTY — the packaged host produced no stderr/stdout ' +
+        'even when redirected; for a GUI-subsystem exe this is itself evidence: a native fatal ' +
+        'message, if any was emitted, did not reach the redirected stderr)';
+    }
+    return text.split(/\r?\n/).slice(-n).join('\n');
+  } catch (e) {
+    return '(host stderr/stdout capture unreadable: ' + String((e && e.message) || e) + ')';
+  }
+}
+function formatCaptureSection(capturePath, lines) {
+  return '--- host stderr/stdout capture (' + capturePath + ', tail) ---\n' +
+    captureTail(capturePath, lines) + '\n--- end host stderr/stdout capture ---';
+}
+/* spawnCaptured(exe, args, { env, capturePath }) → { child,
+ * hostState, capturePath } — spawns with stdout+stderr piped
+ * into the capture file (truncated per launch) and maintains
+ * the same live hostState record launchPackagedHost exposes.
+ * Exported for the stub suite's stand-in proof. */
+function spawnCaptured(exe, args, opts) {
+  opts = opts || {};
+  const capturePath = opts.capturePath || captureFilePath();
+  let stream = null;
+  try {
+    fs.mkdirSync(path.dirname(capturePath), { recursive: true });
+    stream = fs.createWriteStream(capturePath, { flags: 'w' });
+  } catch { stream = null; }
+  const child = spawn(exe, args || [], {
+    env: opts.env || process.env,
+    windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: false,
+  });
+  if (stream) {
+    if (child.stdout) child.stdout.pipe(stream, { end: false });
+    if (child.stderr) child.stderr.pipe(stream, { end: false });
+    child.on('exit', () => { try { stream.end(); } catch {} });
+  }
+  const hostState = { exited: false, exitCode: null, exitSignal: null, spawnError: null };
+  child.on('error', (e) => { hostState.spawnError = e; });
+  child.on('exit', (code, signal) => { hostState.exited = true; hostState.exitCode = code; hostState.exitSignal = signal; });
+  return { child, hostState, capturePath };
+}
 /* The last `lines` lines of the host log, or an honest note
  * that there is none to show. */
 function logTail(logPath, lines) {
@@ -100,7 +164,8 @@ async function waitForSurface(opts) {
       '  host: ' + exitState + '\n' +
       '  token file: ' + tf + (staleNote ? ' (' + staleNote + ')' : '') + '\n' +
       '  last surface error: ' + (lastErr ? String((lastErr && lastErr.message) || lastErr) : '(none — no token file for this host yet)') + '\n' +
-      '  --- host log tail (' + logPath + ') ---\n' + logTail(logPath, 40) + '\n  --- end host log tail ---');
+      '  --- host log tail (' + logPath + ') ---\n' + logTail(logPath, 40) + '\n  --- end host log tail ---\n' +
+      '  ' + formatCaptureSection(opts.capturePath || captureFilePath(), 40).replace(/\n/g, '\n  '));
   };
   for (;;) {
     const st = opts.hostState || {};
@@ -139,25 +204,28 @@ async function launchPackagedHost(installRoot, extraEnv) {
       ' — an earlier host may still hold it; refusing to dial a port this launch did not publish\n' +
       '  --- host log tail (' + hostLogPath() + ') ---\n' + logTail(hostLogPath(), 40) + '\n  --- end host log tail ---');
   }
-  const child = spawn(exe, [], {
+  /* TIER-(B) FIX 5: the host is spawned through
+   * spawnCaptured — stdout+stderr land in the per-leg
+   * capture file instead of stdio:'ignore' (nobody's). */
+  const { child, hostState, capturePath } = spawnCaptured(exe, [], {
     env: { ...process.env, EMBER2050_TEST: '1', ...(extraEnv || {}) },
-    windowsHide: true, stdio: 'ignore', detached: false,
+    capturePath: captureFilePath(),
   });
   const hostPid = child.pid;
-  const hostState = { exited: false, exitCode: null, exitSignal: null, spawnError: null };
-  child.on('error', (e) => { hostState.spawnError = e; });
-  child.on('exit', (code, signal) => { hostState.exited = true; hostState.exitCode = code; hostState.exitSignal = signal; });
-  const client = await waitForSurface({ tokenFile: tf, hostPid, hostState, logPath: hostLogPath(), timeoutMs: 60000 });
+  const client = await waitForSurface({ tokenFile: tf, hostPid, hostState, logPath: hostLogPath(), capturePath, timeoutMs: 60000 });
   return {
     /* hostState is exposed (TIER-(B) FIX 3) so a leg's
      * failure dump can state the host's exit state at
      * failure time instead of guessing from a bare
-     * transport error. */
-    client, hostPid, tokenFile: tf, hostState,
+     * transport error. capturePath/captureTail (FIX 5) give
+     * every leg the host's stderr/stdout tail for its dumps. */
+    client, hostPid, tokenFile: tf, hostState, capturePath,
+    captureTail: (lines) => captureTail(capturePath, lines),
     async kill() {
       await new Promise((resolve) => execFile('taskkill.exe', ['/F', '/PID', String(hostPid)],
         { windowsHide: true }, () => resolve()));
     },
   };
 }
-module.exports = { launchPackagedHost, tokenFilePath, hostLogPath, pidAlive, waitFor, waitForSurface, logTail };
+module.exports = { launchPackagedHost, tokenFilePath, hostLogPath, pidAlive, waitFor, waitForSurface, logTail,
+  captureFilePath, captureTail, formatCaptureSection, spawnCaptured };

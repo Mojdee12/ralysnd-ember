@@ -324,6 +324,10 @@ function formatLanternDump(d) {
   lines.push(d.daemonLogTail || '(unavailable)');
   lines.push('--- host log tail (service.log, since this leg started) ---');
   lines.push(d.hostLogTail || '(unavailable)');
+  if (d.hostCapture != null) {
+    lines.push('--- host stderr/stdout capture (tier-b fix 5, tail) ---');
+    lines.push(d.hostCapture);
+  }
   if (d.windowsEvents) {
     lines.push('--- windows application events (Application Error / WER, leg window) ---');
     lines.push(d.windowsEvents);
@@ -342,7 +346,10 @@ function lastBreadcrumbOf(hostLogText) {
   if (!hostLogText) return null;
   let last = null;
   for (const line of String(hostLogText).split(/\r?\n/)) {
-    if (line.includes('lantern-auth:') || line.includes('lantern-transport:')) last = line.trim();
+    /* TIER-(B) FIX 5: lantern-call: (call entry) joins the
+     * fix-4 prefixes — the last breadcrumb now names the
+     * dying step from the call's very entry onward. */
+    if (line.includes('lantern-auth:') || line.includes('lantern-transport:') || line.includes('lantern-call:')) last = line.trim();
   }
   return last;
 }
@@ -360,8 +367,15 @@ async function collectLanternDump(deps) {
     attempts: deps.attempts || [],
     hostAlive: null, hostExit: null, daemonState: null, daemonAlive: null,
     hostLogTail: '(unavailable)', daemonLogTail: '(unavailable)',
-    lastBreadcrumb: null, windowsEvents: null,
+    lastBreadcrumb: null, windowsEvents: null, hostCapture: null,
   };
+  /* TIER-(B) FIX 5: the host's stderr/stdout capture tail —
+   * injected by the stub suite, or read from the launcher's
+   * per-leg capture file attached to the host handle. */
+  try {
+    if (deps.hostCapture !== undefined) d.hostCapture = deps.hostCapture;
+    else if (host && typeof host.captureTail === 'function') d.hostCapture = host.captureTail(40);
+  } catch {}
   try {
     if (host && host.hostState) {
       const st = host.hostState;
@@ -481,6 +495,10 @@ async function main() {
         console.log('lantern leg(iii): PASS — h2c transport completed an authenticated call against the real lanternd through the shipped host');
       } catch (e) {
         if (e && e.code === 'ERR_HOST_DIED' && e.callName) lastCall = e.callName;
+        /* TIER-(B) FIX 5: let the dead host's redirected
+         * stderr flush into the capture file before the dump
+         * reads it — a native fatal's message races the pipe. */
+        await new Promise((r) => setTimeout(r, 250));
         const dump = await collectLanternDump({
           host, inFlight, lastCall, attempts, dataDir, logPath, logOffset, werSince: legStart,
           daemonAliveProbe: () => new Promise((resolve) => {

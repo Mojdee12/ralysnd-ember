@@ -382,6 +382,92 @@ async function sectionAdversarial() {
   }
 }
 
+/* ============ H. TIER-(B) FIX 5 — FFI shape audit of the
+ * pipe-connect call specifically. The pipe is connected by
+ * TWO mechanisms, audited separately:
+ *   (1) authenticate: koffi CreateFileW → HANDLE. Consumers:
+ *       GetNamedPipeServerProcessId(h), CloseHandle(h) — and
+ *       OpenProcess's handle → QueryFullProcessImageNameW /
+ *       CloseHandle. Every consumer is a koffi function of
+ *       the SAME loaded kernel32; the handle never crosses
+ *       into Node's net/fs APIs.
+ *   (2) readiness + transport dials: net.connect(PIPE_PATH)
+ *       → a Node Socket. Consumers: destroy() (readiness) and
+ *       http2.connect's createConnection (transport). Pure
+ *       Node/libuv; no koffi value is involved.
+ * The assert-class hazard would be a koffi BigInt handle fed
+ * into a Node API (or vice versa). H1 drives shape (1)
+ * through the fake and pins the handle's provenance chain;
+ * H2 proves the hazard shape is EXPRESSIBLE and loudly
+ * rejected by Node (so it could never silently pass), and
+ * pins the product source against it; H3/H4 drive shape (2)
+ * including the real net.connect dial's fix-5 breadcrumbs. */
+async function sectionPipeShape() {
+  console.log('H. tier-(b) fix 5: pipe-connect FFI shape audit (koffi handle vs Node socket)');
+  const lmSrc = fs.readFileSync(path.join(hostDir, 'lantern-manager.js'), 'utf8');
+  // H1: the koffi handle's provenance chain, driven.
+  {
+    const fake = createFakeKoffi();
+    const mgr = new LanternManager({ platform: 'win32', koffi: fake, log });
+    const auth = await mgr.authenticate(4242, 'C:\\ember\\lanternd.exe');
+    const st = fake.__fake.state;
+    ok(auth === null && st.pipeHandles.length === 1 && typeof st.pipeHandles[0] === 'bigint',
+      'H1: CreateFileW returns exactly one koffi handle, represented as a BigInt pointer', JSON.stringify(st.pipeHandles.map(String)));
+    ok(st.pipePidHandle === st.pipeHandles[0],
+      'H1: GetNamedPipeServerProcessId consumed THE SAME handle value CreateFileW returned (no re-encoding, no truncation)');
+    ok(st.closedHandles.filter((h) => h === st.pipeHandles[0]).length === 1,
+      'H1: the pipe handle is closed exactly once, by CloseHandle, with the identical value');
+    noFaults(fake, 'H1');
+    noLeaks(fake, 'H1');
+  }
+  // H2: the hazard shape is expressible — and Node rejects it
+  // loudly; the product source never performs it.
+  {
+    const net = require('net');
+    let threw = null;
+    try { net.connect(0x200000n); } catch (e) { threw = e; }
+    ok(!!threw, 'H2: feeding a koffi-style BigInt handle into net.connect is rejected by Node with a JS TypeError (an assert-class shape could never silently pass — it would surface as a JS error, not a native abort)', threw && threw.message);
+    ok(!/net\.connect\(\s*h\b/.test(lmSrc) && !/fs\.\w+\(\s*h\b/.test(lmSrc) &&
+       lmSrc.includes('L.GetPipePid(h, pidOut)') && lmSrc.includes('L.CloseHandle(h)'),
+      'H2: product source pins — the CreateFile handle\'s only consumers are the koffi GetNamedPipeServerProcessId and CloseHandle; it never enters net/fs');
+    ok(lmSrc.includes("net.connect(PIPE_PATH)") && lmSrc.includes('createConnection: () => sock'),
+      'H2: the Node-socket shape is kept in its own world — net.connect(PIPE_PATH) dials by PATH and its socket feeds only http2\'s createConnection');
+  }
+  // H3: the default transport over an injected Node socket.
+  {
+    const { defaultTransportFactory } = require(path.join(hostDir, 'lantern-manager'));
+    const { PassThrough } = require('stream');
+    const lines = [];
+    const factory = defaultTransportFactory({ log: { log: (l) => lines.push(l) },
+      dialPipe: async () => new PassThrough() });
+    let err = null;
+    try { await factory.send({ method: 'GET', path: '/vpn/status', body: null, timeoutMs: 200 }); }
+    catch (e) { err = e; }
+    const text = lines.join('\n');
+    ok(!!err && text.includes('lantern-transport: dial begin') && text.includes('dial ok; h2c session begin') &&
+       text.includes('first request begin GET /vpn/status'),
+      'H3: the transport drives a Node Duplex socket through http2 createConnection and its first-use breadcrumbs land (a silent peer fails the send honestly at its budget)',
+      text + ' :: ' + (err && err.message));
+  }
+  // H4: the REAL default dial (net.connect) + its fix-5
+  // pipe-connect breadcrumbs, against a pipe that does not
+  // exist on this host — the dial must fail as a JS error
+  // with the FAILED breadcrumb, never a native abort.
+  {
+    const { defaultTransportFactory } = require(path.join(hostDir, 'lantern-manager'));
+    const lines = [];
+    const factory = defaultTransportFactory({ log: { log: (l) => lines.push(l) } });
+    let err = null;
+    try { await factory.send({ method: 'GET', path: '/vpn/status', body: null, timeoutMs: 2000 }); }
+    catch (e) { err = e; }
+    const text = lines.join('\n');
+    ok(!!err && text.includes('pipe-connect begin (transport dial, net.connect)') &&
+       text.includes('pipe-connect FAILED (transport dial)'),
+      'H4: the real net.connect pipe dial is breadcrumb\'d begin → FAILED and surfaces a JS error (libuv dial, no koffi handle involved)',
+      text + ' :: ' + (err && err.message));
+  }
+}
+
 (async () => {
   try {
     sectionJob();
@@ -391,6 +477,7 @@ async function sectionAdversarial() {
     sectionTun();
     await sectionDuplicates();
     await sectionAdversarial();
+    await sectionPipeShape();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));
