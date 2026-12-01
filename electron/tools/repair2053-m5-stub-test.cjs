@@ -23,6 +23,20 @@
  * RemoveOldInstall), and no candidate tree ever deleted by
  * the rescue.
  *
+ * The W5/W6 pins lock the 2053 adversarial-review fix round:
+ * W5 — candidate order is user-specific first (HKCU
+ * KeptDataIn, then the {localappdata} default-folder probe)
+ * with the machine-wide HKLM InstallLocation LAST, and
+ * SameDir's junction blindness is documented as a known
+ * limitation; W6 — stage-then-swap: the copy lands in
+ * accounts.staging-2053, verification runs against the
+ * staging copy and compares every account.json's byte SIZE
+ * (FindFirst/FindNext TFindRec.Size) as well as its shape,
+ * only the final rename writes the live accounts path, a
+ * failed candidate's staging tree is deleted before the
+ * next candidate, and a failed rescue leaves no staging
+ * debris in the destination.
+ *
  * EMBER_ISS_PATH overrides the .iss under test (the RED
  * demonstration points it at the 2052 .iss from 47bfe0b).
  * Exit code is the gate: 0 = all green. */
@@ -102,6 +116,45 @@ ok(iRemove > iRescue,
 const hasBody = bodyOf('function DirHasAccountStore', '// VerifyAccountStoreCopied');
 ok(hasBody.includes("'accounts'") && hasBody.includes("'\\account.json'"),
   'M5: DirHasAccountStore tests accounts\\<id>\\account.json — the core store layout (src2/core/internal/accounts/store.go)');
+
+/* ---------- W5: user-specific candidates win, HKLM last ---------- */
+const iKept = rescueBody.indexOf('RegQueryStringValue(HKCU, KeptKey, KeptValue, Loc)');
+const iLocal = rescueBody.indexOf("{localappdata}\\Programs\\{#AppDir}");
+const iHklm = rescueBody.indexOf("RegQueryStringValue(HKLM, OldUninstallKey, 'InstallLocation', Loc)");
+ok(iKept >= 0 && iLocal > iKept && iHklm > iLocal,
+  'W5: candidate order in RescueAccountStore is HKCU KeptDataIn, then the {localappdata} probe, then HKLM InstallLocation LAST (user-specific sources beat the machine-wide one)');
+const sameDirComment = bodyOf('// SameDir tells', 'function SameDir(A, B: String): Boolean;');
+ok(sameDirComment.includes('KNOWN LIMITATION') && sameDirComment.includes('junction'),
+  'W5: SameDir junction blindness is documented in its comment as a known limitation (Inno Pascal cannot resolve junctions portably)');
+
+/* ---------- W6: stage-then-swap ---------- */
+ok(flat.includes('function AccountStoreStagingDir(DstDataDir: String): String') &&
+   flat.includes("AddBackslash(DstDataDir) + 'accounts.staging-2053'"),
+  'W6: the staging tree is {app}\\user-data\\accounts.staging-2053 (AccountStoreStagingDir)');
+ok(fromBody.includes('Staging := AddBackslash(StagingDataDir)') &&
+   fromBody.includes('+ Staging +') && !fromBody.includes('+ Dst +'),
+  'W6: robocopy targets the STAGING tree, never the live accounts folder');
+ok(fromBody.includes('VerifyAccountStoreCopied(SrcDataDir, StagingDataDir)'),
+  'W6: verification runs against the staging copy, not the live destination');
+ok(flat.includes('function FileSizeOf(FileName: String): Int64') && flat.includes('FindRec.Size'),
+  'W6: FileSizeOf reads byte counts via FindFirst/FindNext (TFindRec.Size)');
+const vjBody = bodyOf('function VerifyAccountJsonCopied', '// VerifyAccountStoreCopied: step 5');
+ok(vjBody.includes('VerifyCopiedFile(Rel, SrcDataDir, DstDataDir)') &&
+   vjBody.includes('FileSizeOf(AddBackslash(SrcDataDir) + Rel)') &&
+   vjBody.includes('FileSizeOf(AddBackslash(DstDataDir) + Rel)'),
+  'W6: every account.json must exist at its mirror, parse AND match the source byte size');
+ok(fromBody.includes('RenameFile(Staging, Dst)') && !fromBody.includes('ForceDirectories(Dst)'),
+  'W6: the live accounts path is written ONLY by the final rename of the verified staging tree');
+const iVerifyStage = fromBody.indexOf('VerifyAccountStoreCopied(SrcDataDir, StagingDataDir)');
+const iReplace = fromBody.indexOf('RemoveTreeRecursive(Dst)');
+const iRename = fromBody.indexOf('RenameFile(Staging, Dst)');
+ok(iVerifyStage >= 0 && iReplace > iVerifyStage && iRename > iReplace,
+  'W6: a store-less partial accounts folder at the destination is replaced by the verified staging tree (removed after staging verifies, before the rename)');
+const stagingCleanups = (fromBody.match(/RemoveTreeRecursive\(StagingDataDir\)/g) || []).length;
+ok(stagingCleanups >= 4,
+  'W6: every failure path in RescueAccountStoreFrom deletes its staging tree (found ' + stagingCleanups + ' cleanup sites: start-clean, mkdir/copy/verify/rename failures, post-swap shell)');
+ok(rescueBody.includes('RemoveTreeRecursive(AccountStoreStagingDir(DstDataDir))'),
+  'W6: a failed rescue sweeps the staging tree before failing, so no accounts debris survives for the destination-store guard to mistake for a store on a later install');
 
 console.log('repair2053-m5: ' + count + ' checks, ' + fails + ' failures');
 process.exit(fails ? 1 : 0);

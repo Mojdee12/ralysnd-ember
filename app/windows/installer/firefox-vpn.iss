@@ -239,6 +239,18 @@ const
   TunServiceName = 'FirefoxVPNTun';
 
 // SameDir tells whether two folder spellings name one folder.
+// KNOWN LIMITATION (2053 adversarial review W5, documented,
+// not fixed): this is a lowercase string compare, and Inno
+// Pascal offers no portable way to canonicalise a path
+// through junctions/reparse points, 8.3 short names or UNC
+// spellings — so a spelling of {app} reached through a
+// junction is NOT recognised as the destination, and a
+// candidate behind such a spelling would be treated as a
+// different folder. The consequence is bounded by the
+// guards around it: the destination-store guard still
+// prevents any overwrite of a store already in place, and
+// the worst case is a redundant rescue attempt, never a
+// clobbered store.
 function SameDir(A, B: String): Boolean;
 begin
   Result := Lowercase(AddBackslash(A)) = Lowercase(AddBackslash(B));
@@ -407,6 +419,25 @@ begin
     Result := JsonLooksParseable(AddBackslash(DstDir) + Name);
 end;
 
+// FileSizeOf returns one file's byte size, read from the
+// FindFirst/FindNext record (TFindRec.Size) — the only size
+// source Inno Pascal exposes. -1 when the file is not found,
+// so a missing mirror never equals a real source size.
+function FileSizeOf(FileName: String): Int64;
+var
+  FindRec: TFindRec;
+begin
+  Result := -1;
+  if FindFirst(FileName, FindRec) then
+  begin
+    try
+      Result := FindRec.Size;
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
 // VerifyAllFilesCopied (FIX 14): every file under SrcDir
 // must exist at the mirror path under DstDir, recursively.
 // This — not an absolute file-count equality — is step 5's
@@ -488,6 +519,19 @@ begin
     VerifyCopiedFile('ember-secrets.json', Src, Dst);
 end;
 
+// RemoveTreeRecursive deletes a folder tree SETUP ITSELF
+// created: the step-5b staging area below, or a store-less
+// partial accounts folder at the destination that the
+// verified staging tree replaces. It is only ever pointed
+// at those two Setup-owned trees — never at a candidate or
+// source tree (candidate trees are never deleted by the
+// rescue; step 6 removes only the step-1 tree).
+procedure RemoveTreeRecursive(Dir: String);
+begin
+  if DirExists(Dir) then
+    DelTree(Dir, True, True, True);
+end;
+
 // --- §2.8 step 5b (BUILD 2053, M5): account-store rescue -----
 // Step 1 discovers ONLY the pre-2050 per-user install (its
 // HKCU uninstall registration + the KeptDataIn note). Two
@@ -518,6 +562,28 @@ end;
 // never deleted here; step 6 removes only the step-1 tree,
 // as before. A found store whose copy does not verify
 // aborts Setup with everything intact, like step 5.
+// CANDIDATE ORDER (2053 fix round, W5): USER-SPECIFIC
+// sources win — (1) the HKCU KeptDataIn note, (2) the
+// {localappdata} default-folder probe, (3) the HKLM
+// InstallLocation LAST. The HKLM registration is
+// machine-wide: under exactly the elevated-under-a-
+// different-admin scenario case (b) names, or on any shared
+// machine, the store behind it may belong to ANOTHER user,
+// and a machine-wide source must never beat the installing
+// user's own sources to the destination.
+// STAGE-THEN-SWAP (2053 fix round, W6): a candidate's
+// accounts subtree is copied into a STAGING tree under the
+// destination data dir and verified THERE (per-file mirror,
+// plus every account.json present, parseable AND byte-size
+// equal to its source); only a fully verified staging tree
+// is renamed into place as the live accounts folder. A
+// failed candidate's staging tree is deleted before the
+// next candidate is tried, so no partial copy ever merges
+// into a later candidate's, and a failed rescue leaves NO
+// accounts debris in the destination — a debris account.json
+// would otherwise make the destination-store guard above
+// mistake Setup's own wreckage for the owner's store and
+// skip the rescue on every later install.
 
 // DirHasAccountStore tells whether DataDir holds a Mozilla
 // account store: an accounts\<id>\account.json for some id.
@@ -548,9 +614,38 @@ begin
   end;
 end;
 
+// AccountStoreStagingDir is the stage-then-swap area (W6):
+// a folder beside the live accounts folder, inside the
+// destination data dir, shaped like a data dir (its own
+// accounts subtree is the staged copy). It exists only for
+// the duration of one candidate attempt.
+function AccountStoreStagingDir(DstDataDir: String): String;
+begin
+  Result := AddBackslash(DstDataDir) + 'accounts.staging-2053';
+end;
+
+// VerifyAccountJsonCopied: one account's account.json must
+// be present at its mirror, parseable (the brace-shape
+// check), AND byte-size EQUAL to the source (W6: existence
+// + shape alone passed a truncated or foreign copy left by
+// an earlier failed attempt; the size comparison is what
+// distinguishes the source's file from debris).
+function VerifyAccountJsonCopied(AccountId, SrcDataDir, DstDataDir: String): Boolean;
+var
+  Rel: String;
+begin
+  Rel := 'accounts\' + AccountId + '\account.json';
+  Result := VerifyCopiedFile(Rel, SrcDataDir, DstDataDir) and
+    (FileSizeOf(AddBackslash(SrcDataDir) + Rel) =
+     FileSizeOf(AddBackslash(DstDataDir) + Rel));
+end;
+
 // VerifyAccountStoreCopied: step 5's per-file mirror check
 // over the accounts subtree, plus every source account.json
-// present AND parseable at its mirror path.
+// present, parseable AND size-equal at its mirror path.
+// DstDataDir names wherever the copy under test lives —
+// during the rescue that is the STAGING tree, never the
+// live destination (W6).
 function VerifyAccountStoreCopied(SrcDataDir, DstDataDir: String): Boolean;
 var
   FindRec: TFindRec;
@@ -567,8 +662,8 @@ begin
       repeat
         if (FindRec.Name <> '.') and (FindRec.Name <> '..') and
            ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) then
-          Result := Result and VerifyCopiedFile(
-            'accounts\' + FindRec.Name + '\account.json', SrcDataDir, DstDataDir);
+          Result := Result and VerifyAccountJsonCopied(
+            FindRec.Name, SrcDataDir, DstDataDir);
       until not FindNext(FindRec) or not Result;
     finally
       FindClose(FindRec);
@@ -576,28 +671,68 @@ begin
   end;
 end;
 
-// RescueAccountStoreFrom copies (robocopy /E, never moves)
-// ONE candidate's accounts subtree into the destination data
-// dir and verifies the copy. False = copy or verify failed.
+// RescueAccountStoreFrom rescues ONE candidate's accounts
+// subtree by stage-then-swap (W6): robocopy /E (copy, never
+// move) into the STAGING tree, verify the staging copy,
+// and only then rename the verified staging tree into
+// place as the live accounts folder — the live accounts
+// path is written by that rename alone, never by a copy.
+// Every failure path deletes the staging tree before
+// returning, so a failed candidate leaves nothing behind
+// for the next candidate (or a later install) to merge
+// over or mistake for a store. False = copy, verify or
+// swap failed.
 function RescueAccountStoreFrom(SrcDataDir, DstDataDir: String): Boolean;
 var
-  Src, Dst: String;
+  Src, Dst, StagingDataDir, Staging: String;
   ResultCode: Integer;
 begin
+  Result := False;
   Src := AddBackslash(SrcDataDir) + 'accounts';
   Dst := AddBackslash(DstDataDir) + 'accounts';
-  if not ForceDirectories(Dst) then
+  StagingDataDir := AccountStoreStagingDir(DstDataDir);
+  Staging := AddBackslash(StagingDataDir) + 'accounts';
+  // A staging tree left by an earlier attempt or a crashed
+  // Setup run is Setup's own debris: start from a clean
+  // stage, never merge over it.
+  RemoveTreeRecursive(StagingDataDir);
+  if not ForceDirectories(Staging) then
   begin
-    Result := False;
+    RemoveTreeRecursive(StagingDataDir);
     Exit;
   end;
   if not Exec(ExpandConstant('{sys}\Robocopy.exe'),
-     '"' + Src + '" "' + Dst + '" /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NJH /NJS', '',
+     '"' + Src + '" "' + Staging + '" /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NJH /NJS', '',
      SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode >= 8) then
   begin
-    Result := False;
+    RemoveTreeRecursive(StagingDataDir);
     Exit;
   end;
+  // Verification runs against the STAGING copy (SrcDataDir
+  // vs StagingDataDir), not the live destination.
+  if not VerifyAccountStoreCopied(SrcDataDir, StagingDataDir) then
+  begin
+    RemoveTreeRecursive(StagingDataDir);
+    Exit;
+  end;
+  // The destination-store guard in RescueAccountStore has
+  // already established the destination holds NO store of
+  // its own, so a partial accounts folder still sitting at
+  // Dst is store-less debris: the verified staging tree
+  // replaces it wholesale, never merges into it.
+  if DirExists(Dst) then
+    RemoveTreeRecursive(Dst);
+  if not RenameFile(Staging, Dst) then
+  begin
+    RemoveTreeRecursive(StagingDataDir);
+    Exit;
+  end;
+  // The swap consumed the staging tree; remove its now
+  // empty shell so no staging path survives a success.
+  RemoveTreeRecursive(StagingDataDir);
+  // Re-verify the LIVE tree after the swap: the rename must
+  // have landed the verified staging tree intact, or the
+  // rescue does not count.
   Result := VerifyAccountStoreCopied(SrcDataDir, DstDataDir);
 end;
 
@@ -638,25 +773,41 @@ begin
   if DirHasAccountStore(DstDataDir) then
     Exit;
   Attempted := False;
-  // (a) The previous per-machine install: its uninstall
-  // registration lives under HKLM (step 1 reads only HKCU).
-  if RegQueryStringValue(HKLM, OldUninstallKey, 'InstallLocation', Loc) and
-     TryRescueFrom(Loc, DstDataDir, Attempted) then
-    Exit;
-  // (b1) The KeptDataIn note, read directly (step 1's
-  // fallback reaches it only as a whole-tree source).
+  // Candidate order (W5): USER-SPECIFIC sources first, the
+  // machine-wide source LAST — see the section header.
+  // (a) The KeptDataIn note, read directly (step 1's
+  // fallback reaches it only as a whole-tree source): the
+  // installing user's own note of their own kept data.
   if RegQueryStringValue(HKCU, KeptKey, KeptValue, Loc) and
      TryRescueFrom(Loc, DstDataDir, Attempted) then
     Exit;
-  // (b2) The Flutter-era default per-user folder, probed on
-  // disk whether or not any registration survives.
+  // (b) The Flutter-era default per-user folder, probed on
+  // disk whether or not any registration survives: also the
+  // installing user's own profile tree.
   Loc := ExpandConstant('{localappdata}\Programs\{#AppDir}');
   if TryRescueFrom(Loc, DstDataDir, Attempted) then
     Exit;
+  // (c) The previous per-machine install LAST: its uninstall
+  // registration lives under HKLM (step 1 reads only HKCU)
+  // and is machine-wide — it names A store on this machine,
+  // not necessarily THIS user's, so it is tried only when
+  // no user-specific source held one.
+  if RegQueryStringValue(HKLM, OldUninstallKey, 'InstallLocation', Loc) and
+     TryRescueFrom(Loc, DstDataDir, Attempted) then
+    Exit;
   // A store was found but no copy verified: fail loudly
   // (step 5's discipline) rather than strand it silently.
+  // The abort leaves everything intact — which after W6
+  // includes NO staging debris in the destination: each
+  // failed attempt already deleted its staging tree, and
+  // this final sweep guarantees it, so a later install
+  // retries the rescue honestly instead of mistaking
+  // debris for a destination store.
   if Attempted then
+  begin
+    RemoveTreeRecursive(AccountStoreStagingDir(DstDataDir));
     Result := False;
+  end;
 end;
 
 // --- §2.8 step 6: remove the old tree + HKCU entry -----------
