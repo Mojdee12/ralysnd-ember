@@ -22,7 +22,12 @@
 ; path kills its engine children; (4) delete the service
 ; registration only (the binary stays in the old tree, so an
 ; abort here can re-register it); (5) migrate user-data by
-; COPY from the quiescent old tree, verified; (6) remove the
+; COPY from the quiescent old tree, verified — plus, since
+; BUILD 2053 (M5), step 5b: rescue the Mozilla account store
+; from locations step 1 cannot discover (a previous
+; per-machine install in another folder, registered under
+; HKLM only; the Flutter-era default folder), destination
+; store never overwritten; (6) remove the
 ; old tree + HKCU entry — the point of no return; (7) install
 ; the new tree (this [Files] section + the TUN install).
 ;
@@ -483,6 +488,177 @@ begin
     VerifyCopiedFile('ember-secrets.json', Src, Dst);
 end;
 
+// --- §2.8 step 5b (BUILD 2053, M5): account-store rescue -----
+// Step 1 discovers ONLY the pre-2050 per-user install (its
+// HKCU uninstall registration + the KeptDataIn note). Two
+// store-bearing locations fall outside that discovery, and a
+// store left in either is stranded — the new data dir boots
+// the Mozilla core with accounts=0 and forces a fresh sign-in:
+//   (a) a PREVIOUS PER-MACHINE install (2050+) in a DIFFERENT
+//       folder: per-machine installs register their uninstall
+//       entry under HKLM, which step 1 never reads, and
+//       UsePreviousAppDir=no means a folder change breaks the
+//       chain (the owner's own path: 2050 in
+//       D:\Program Files\Ralysnd Ember, 2051/2052 in
+//       C:\Ralysnd Ember);
+//   (b) the Flutter-era DEFAULT per-user folder
+//       ({localappdata}\Programs\Ralysnd Ember, the pre-2050
+//       DefaultDir) when its HKCU registration is absent or
+//       unreachable (portable-zip use, a lost entry, or Setup
+//       elevated under a different admin account, whose HKCU
+//       is not the owner's).
+// The rescue runs INSIDE step 5 (after the whole-tree copy,
+// before step 6's point of no return) and copies ONLY the
+// Mozilla account store (user-data\accounts\** — plain-JSON
+// account.json/credentials.json/pass.json per account folder,
+// src2/core/internal/accounts/store.go) from the first
+// candidate that holds one — and ONLY when the destination
+// has no store of its own: an existing destination store is
+// never overwritten or merged into. Candidate trees are
+// never deleted here; step 6 removes only the step-1 tree,
+// as before. A found store whose copy does not verify
+// aborts Setup with everything intact, like step 5.
+
+// DirHasAccountStore tells whether DataDir holds a Mozilla
+// account store: an accounts\<id>\account.json for some id.
+function DirHasAccountStore(DataDir: String): Boolean;
+var
+  FindRec: TFindRec;
+  AccountsDir, Sub: String;
+begin
+  Result := False;
+  AccountsDir := AddBackslash(DataDir) + 'accounts';
+  if not DirExists(AccountsDir) then
+    Exit;
+  if FindFirst(AddBackslash(AccountsDir) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') and
+           ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) then
+        begin
+          Sub := AddBackslash(AccountsDir) + FindRec.Name;
+          if FileExists(Sub + '\account.json') then
+            Result := True;
+        end;
+      until Result or not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+// VerifyAccountStoreCopied: step 5's per-file mirror check
+// over the accounts subtree, plus every source account.json
+// present AND parseable at its mirror path.
+function VerifyAccountStoreCopied(SrcDataDir, DstDataDir: String): Boolean;
+var
+  FindRec: TFindRec;
+  AccountsSrc: String;
+begin
+  Result := VerifyAllFilesCopied(AddBackslash(SrcDataDir) + 'accounts',
+    AddBackslash(DstDataDir) + 'accounts');
+  if not Result then
+    Exit;
+  AccountsSrc := AddBackslash(SrcDataDir) + 'accounts';
+  if FindFirst(AddBackslash(AccountsSrc) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') and
+           ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) then
+          Result := Result and VerifyCopiedFile(
+            'accounts\' + FindRec.Name + '\account.json', SrcDataDir, DstDataDir);
+      until not FindNext(FindRec) or not Result;
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+// RescueAccountStoreFrom copies (robocopy /E, never moves)
+// ONE candidate's accounts subtree into the destination data
+// dir and verifies the copy. False = copy or verify failed.
+function RescueAccountStoreFrom(SrcDataDir, DstDataDir: String): Boolean;
+var
+  Src, Dst: String;
+  ResultCode: Integer;
+begin
+  Src := AddBackslash(SrcDataDir) + 'accounts';
+  Dst := AddBackslash(DstDataDir) + 'accounts';
+  if not ForceDirectories(Dst) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if not Exec(ExpandConstant('{sys}\Robocopy.exe'),
+     '"' + Src + '" "' + Dst + '" /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NJH /NJS', '',
+     SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode >= 8) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  Result := VerifyAccountStoreCopied(SrcDataDir, DstDataDir);
+end;
+
+// TryRescueFrom attempts one candidate INSTALL dir (its
+// user-data is the data dir). Attempted is set when the
+// candidate actually holds a store; Result is True only
+// when that store was copied and verified.
+function TryRescueFrom(InstallDir, DstDataDir: String;
+  var Attempted: Boolean): Boolean;
+var
+  SrcDataDir: String;
+begin
+  Result := False;
+  if (InstallDir = '') or SameDir(InstallDir, ExpandConstant('{app}')) then
+    Exit;
+  SrcDataDir := AddBackslash(InstallDir) + 'user-data';
+  if not DirHasAccountStore(SrcDataDir) then
+    Exit;
+  Attempted := True;
+  Result := RescueAccountStoreFrom(SrcDataDir, DstDataDir);
+end;
+
+// RescueAccountStore is step 5b's driver. No destination
+// store + no candidate store = True (nothing to rescue —
+// a genuinely fresh start). A candidate store that cannot
+// be copied/verified = False (Setup aborts, nothing
+// removed). First verified candidate wins.
+function RescueAccountStore: Boolean;
+var
+  DstDataDir, Loc: String;
+  Attempted: Boolean;
+begin
+  Result := True;
+  DstDataDir := ExpandConstant('{app}\user-data');
+  // Never overwrite: a destination that already holds a
+  // store of its own (step 5's whole-tree copy, or the
+  // owner's current sign-in) is left exactly as it is.
+  if DirHasAccountStore(DstDataDir) then
+    Exit;
+  Attempted := False;
+  // (a) The previous per-machine install: its uninstall
+  // registration lives under HKLM (step 1 reads only HKCU).
+  if RegQueryStringValue(HKLM, OldUninstallKey, 'InstallLocation', Loc) and
+     TryRescueFrom(Loc, DstDataDir, Attempted) then
+    Exit;
+  // (b1) The KeptDataIn note, read directly (step 1's
+  // fallback reaches it only as a whole-tree source).
+  if RegQueryStringValue(HKCU, KeptKey, KeptValue, Loc) and
+     TryRescueFrom(Loc, DstDataDir, Attempted) then
+    Exit;
+  // (b2) The Flutter-era default per-user folder, probed on
+  // disk whether or not any registration survives.
+  Loc := ExpandConstant('{localappdata}\Programs\{#AppDir}');
+  if TryRescueFrom(Loc, DstDataDir, Attempted) then
+    Exit;
+  // A store was found but no copy verified: fail loudly
+  // (step 5's discipline) rather than strand it silently.
+  if Attempted then
+    Result := False;
+end;
+
 // --- §2.8 step 6: remove the old tree + HKCU entry -----------
 // The PointOfNoReturn. Only ever called after step 5 verified.
 procedure RemoveOldInstall;
@@ -594,6 +770,17 @@ begin
   if not MigrateUserData then
   begin
     Result := 'Setup could not copy your existing Ralysnd Ember data (accounts, settings, keys) to the new location, or the copy did not verify. Nothing was removed — your current install is untouched. Run Setup again.';
+    Exit;
+  end;
+  // Step 5b (BUILD 2053, M5): rescue the Mozilla account
+  // store from a location step 1 cannot discover (a previous
+  // per-machine install in another folder, registered under
+  // HKLM; the Flutter-era default folder). Still step 5:
+  // after the whole-tree copy, before step 6 removes
+  // anything. A failure leaves every install intact.
+  if not RescueAccountStore then
+  begin
+    Result := 'Setup found your existing Mozilla account in a previous Ralysnd Ember install, but could not copy it to the new location, or the copy did not verify. Nothing was removed — your current install is untouched. Run Setup again.';
     Exit;
   end;
   // Step 6: remove the old tree + HKCU entry (point of no
