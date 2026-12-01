@@ -50,6 +50,14 @@ const procs = new Map(); // name -> {child, running, exitCode}
 let lineSink = null;     // (name, line) => void
 function procStart(params) {
   const { name, exe, args, workDir, env } = params;
+  /* Production fidelity (CI run 46701778733 conviction): the
+   * real transport (host/proc-manager.js) runs ensureSpawnDirs
+   * before EVERY launch — the workDir exists when the binary
+   * starts. The first version of this bridge did not, so every
+   * register spawn died instantly on a nonexistent cwd and the
+   * ladder "exhausted" in ~2.5 s without the binary ever
+   * running. Mirror the guarantee here. */
+  if (workDir) { try { fs.mkdirSync(workDir, { recursive: true }); } catch {} }
   const child = spawn(exe, args || [], {
     cwd: workDir || undefined,
     env: { ...process.env, ...(env || {}) },
@@ -65,7 +73,7 @@ function procStart(params) {
   child.stdout.on('data', feed);
   child.stderr.on('data', feed);
   child.on('exit', (code) => { rec.running = false; rec.exitCode = code; });
-  child.on('error', () => { rec.running = false; rec.exitCode = -1; });
+  child.on('error', (e) => { rec.running = false; rec.exitCode = -1; console.log('  [proc] spawn error (' + name + '): ' + (e && e.message)); });
   return { ok: true };
 }
 async function svcCall(method, params) {
