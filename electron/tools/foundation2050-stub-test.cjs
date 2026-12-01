@@ -61,6 +61,17 @@ function sectionCorePaths() {
   const allowed = new Set([...allowBlock.matchAll(/"([a-z0-9.-]+\.exe)":\s*true/g)].map((m) => m[1]));
   for (const key of cp.keys()) {
     if (cp.kind(key) === 'spawn') {
+      /* NAMED EXCEPTION (R-28, B-UR): urnetwork.exe is the ONE
+       * spawn entry with no Go-allowlist counterpart — the
+       * retired service never spawned it; the owner's B-UR
+       * decision made the HOST its only spawner (MLM's vendor-
+       * CLI shape). Every other spawn entry stays pinned to
+       * the allowlist exactly as before. */
+      if (key === 'urnetwork') {
+        ok(cp.exeName(key) === 'urnetwork.exe' && !allowed.has('urnetwork.exe'),
+          'A: R-28 exception — urnetwork.exe is spawn-kind and (by design) absent from the Go allowlist');
+        continue;
+      }
       ok(allowed.has(cp.exeName(key)), 'A: spawn binary ' + cp.exeName(key) + ' is in the Go allowlist');
     }
   }

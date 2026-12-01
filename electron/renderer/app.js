@@ -3460,8 +3460,9 @@ function wireServersPage() {
  * account key comes from the vault under the SAME key names the
  * account form below has always used ('urnetwork:<id>') — it is
  * handed to ur.connect per call and never logged/stored by the
- * host. BUILD 2050: there is no ur.* backend in this build
- * (B-UR, host/integration.js) — ur.status resolves available:false
+ * host. BUILD 2050 (B-UR decided): the backend is the host's
+ * ur-manager driving bringyour's vendor CLI (host/ur-manager.js);
+ * when the CLI is absent the status resolves available:false
  * with the honest reason, which the paint below surfaces
  * verbatim. Polling is bounded: a 4 s interval that lives only
  * while the URnetwork page is shown (cleared on every render) or
@@ -3533,9 +3534,13 @@ async function wireUrEngineSection() {
     }
     stateEl.textContent = st.connected
       ? 'Connected' + (st.country ? ' — exit ' + st.country : '') +
-        // FIX-ADV H2: tunneled:false on a live session means the
-        // Wintun pump failed or stopped — it IS in this build.
-        (st.tunneled ? ' · system traffic captured' : ' · SDK session up, but the Wintun pump is not running (failed or stopped), so system traffic is not captured')
+        // FIX-ADV H2 / BUILD 2050 (B-UR, migration maps §2.9a):
+        // tunneled means the vendor CLI's SOCKS front answers
+        // AND a through-SOCKS fetch has passed for this session —
+        // the host only reports connected once that proof passed,
+        // so a connected-but-untunneled paint should not occur;
+        // if it ever does, the sentence stays honest about it.
+        (st.tunneled ? ' · traffic proven through the engine' : ' · SDK session up, but traffic through the engine is not proven, so system traffic is not captured')
       : 'Not connected — Best Available picks the exit, or pin a country.';
   };
   let st = null;

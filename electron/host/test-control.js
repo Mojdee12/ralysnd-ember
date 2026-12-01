@@ -75,7 +75,7 @@ function createTestControl(deps) {
       return { blockedMs: ms };
     }
     if (method === 'test.methods') {
-      return { methods: ['proc.*', 'tun.*', 'ovpn.*', 'wg.*', 'warp.*', 'lantern.*',
+      return { methods: ['proc.*', 'tun.*', 'ovpn.*', 'wg.*', 'warp.*', 'lantern.*', 'ur.*',
         'shell.log', 'mozilla.dashboard', 'mozilla.tokenPresent', 'test.ping', 'test.methods',
         'test.stateValue'] };
     }

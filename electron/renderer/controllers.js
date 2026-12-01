@@ -3979,12 +3979,15 @@ class MozillaController extends ProcEngine {
  *   ur.disconnect {} → urStatus (cancels an in-flight attempt
  *     and wins over it)
  *   ur.countries {apiKey?} → [{id, name}]
- * BUILD 2050: no ur.* backend exists in this build (B-UR) — the
- * host's integration router resolves every ur.* verb to the
- * honest available:false shape, whose reason the page surfaces
- * verbatim; managed profiles remain the working path.
- * tunneled:false is reported honestly: the SDK session can be up
- * while the Wintun packet pump is not running. */
+ * BUILD 2050 (B-UR decided): the backend is the host's
+ * ur-manager driving bringyour's vendor CLI; when the CLI is
+ * absent the status resolves available:false with the honest
+ * reason, which the page surfaces verbatim; managed profiles
+ * remain the working path.
+ * tunneled is reported honestly (migration maps §2.9a): it
+ * means the CLI's SOCKS front answers AND a through-SOCKS
+ * fetch has passed for this session — Connected is never
+ * painted on a spawn alone. */
 class UrEngineController {
   constructor() { this.engine = 'urnetwork-sdk'; }
   async status() { return svc('ur.status', {}); }

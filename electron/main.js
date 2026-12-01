@@ -40,6 +40,7 @@ const { OpenvpnManager, sweepOvpnResidue } = require('./host/openvpn-manager');
 const { WgManager } = require('./host/wg-manager');
 const { WarpManager } = require('./host/warp-manager');
 const { LanternManager, isLanternDataPath } = require('./host/lantern-manager');
+const { UrManager } = require('./host/ur-manager');
 const { MozillaTailGate, attachMozillaTailer, captureMozillaOffset,
   mozillaLogDir, mozillaDataDirFromArgs } = require('./host/mozilla-tailer');
 const { Converge } = require('./host/converge');
@@ -136,7 +137,7 @@ const TEST_FIXTURE_DIR = isTestMode(process.env) && process.env.EMBER2050_TEST_F
 if (TEST_FIXTURE_DIR) {
   try {
     hostLog.log('ember-host: EMBER2050_TEST_FIXTURE_DIR=' + TEST_FIXTURE_DIR +
-      ' — the WG store dir and the WARP store path are RE-POINTED at this fixture directory' +
+      ' — the WG store dir, the WARP store path and the URnetwork state root are RE-POINTED at this fixture directory' +
       ' (EMBER2050_TEST=1 only; the real ProgramData stores are untouched by this launch)');
   } catch {}
 }
@@ -147,6 +148,16 @@ const wgManager = new WgManager({ corePaths, log: hostLog,
 const warpManager = new WarpManager({ log: hostLog,
   ...(TEST_FIXTURE_DIR ? { store: path.join(TEST_FIXTURE_DIR, 'warp.json') } : {}) });
 const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager });
+/* BUILD 2050 (B-UR, R-28): the URnetwork vendor-CLI face —
+ * ur-manager drives bringyour's connect-core CLI through
+ * proc-manager; its state root resolves LAZILY (stateRootFn)
+ * because app.setPath('userData', …) runs further below, and
+ * the fixture override points it at the harness dir like the
+ * wg/warp stores above. */
+const urManager = new UrManager({ corePaths, log: hostLog, proc: procManager,
+  stateRootFn: () => TEST_FIXTURE_DIR
+    ? path.join(TEST_FIXTURE_DIR, 'urnetwork')
+    : path.join(app.getPath('userData'), 'urnetwork') });
 /* R-39 quit settle: Lantern disconnect-then-stop, then
  * proc-manager's serial stopAll, bounded; syncSettle is the
  * session-end / last-resort path. DEV-10: it holds no wg/warp
@@ -195,7 +206,7 @@ const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, p
 });
 const svcRouter = createSvcRouter({
   corePaths, boundary: hostBoundary,
-  managers: { tun: tunManager, ovpn: openvpnManager, wg: wgManager, warp: warpManager, lantern: lanternManager },
+  managers: { tun: tunManager, ovpn: openvpnManager, wg: wgManager, warp: warpManager, lantern: lanternManager, ur: urManager },
 });
 
 /* WS-F (R-36): the ONE call surface svc:call and the test

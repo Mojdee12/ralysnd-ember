@@ -7,10 +7,12 @@
  *      with the verbs' exact names/params/result shapes, and
  *      renderer-supplied absolute exe paths arrive at the
  *      managers as core-paths KEYS (R-03, WS-E item 8);
- *   B. ur.* returns the honest B-UR unavailable reason (the
- *      shape the UR page's available:false discipline paints)
- *      while a managed UR profile still connects through the
- *      Xray face (proc.start — it rides proc/tun, not ur.*);
+ *   B. ur.* (B-UR decided — the vendor-CLI face): with a ur
+ *      manager wired, the four verbs route to it (proven in A);
+ *      with NO manager (fixture shape only) ur.* still resolves
+ *      the honest unavailable shape — while a managed UR profile
+ *      still connects through the Xray face (proc.start — it
+ *      rides proc/tun, not ur.*);
  *   C. the converge seams: buildConvergeDeps wires the REAL
  *      hooks that exist (WarpManager.converge, sweepOvpnResidue,
  *      WG DACL verify, LanternManager.state) and leaves the
@@ -19,8 +21,9 @@
  *   E. SCAN 2050 F-01: the UR page's painted sentence, driven
  *      behaviourally — app.js's real wireUrEngineSection +
  *      disableWithReason, eval-sliced over a fake DOM, fed the
- *      router's real ur.status shape: the painted text must be
- *      UR_UNAVAILABLE_REASON verbatim (no renderer prefix, no
+ *      router's real ur.status shape (a stub manager answering
+ *      available:false with its reason): the painted text must
+ *      be that reason verbatim (no renderer prefix, no
  *      duplicated tail, no "service build").
  *   D. main.js source pins: converge fires on the app-ready
  *      trigger, de-gated from the renderer (SCAN R2-03), writes
@@ -51,7 +54,7 @@ function ok(cond, label, extra) {
 
 const electronDir = path.join(__dirname, '..');
 const { createSvcRouter, buildConvergeDeps, withExeKey,
-  urUnavailableStatus, UR_UNAVAILABLE_REASON, CONVERGE_ABSENT_SEAMS } =
+  urUnavailableStatus, UR_NO_BACKEND_REASON, CONVERGE_ABSENT_SEAMS } =
   require(path.join(electronDir, 'host', 'integration'));
 const { createCorePaths } = require(path.join(electronDir, 'host', 'core-paths'));
 const { sweepOvpnResidue } = require(path.join(electronDir, 'host', 'openvpn-manager'));
@@ -77,6 +80,10 @@ async function sectionRouting() {
     warp: { register: rec('warp', 'register'), profile: () => { calls.push(['warp', 'profile']); return { endpoint: '162.159.192.1:2408' }; } },
     lantern: { start: rec('lantern', 'start'), stop: async () => { calls.push(['lantern', 'stop']); return { running: false }; },
       state: () => { calls.push(['lantern', 'state']); return { running: true }; }, call: rec('lantern', 'call') },
+    ur: { status: () => { calls.push(['ur', 'status']); return { available: true, connected: false, tunneled: false, state: 'idle' }; },
+      connect: rec('ur', 'connect'),
+      disconnect: async () => { calls.push(['ur', 'disconnect']); return { available: true, connected: false, tunneled: false, state: 'idle' }; },
+      countries: async (p) => { calls.push(['ur', 'countries', p]); return [{ id: 'de', name: 'Germany' }]; } },
   };
   const call = createSvcRouter({ managers, corePaths });
 
@@ -118,6 +125,23 @@ async function sectionRouting() {
   await call('lantern.stop', {});
   ok(calls.at(-1)[1] === 'stop', 'A: lantern.stop lands on lantern-manager');
 
+  /* B-UR (R-28): the four ur verbs route to ur-manager with
+   * 2049's exact params, and the results pass through. */
+  r = await call('ur.status', {});
+  ok(r.available === true && r.state === 'idle' && calls.at(-1)[0] === 'ur' && calls.at(-1)[1] === 'status',
+    'A: ur.status lands on ur-manager and its shape passes through');
+  r = await call('ur.connect', { apiKey: 'urn_fixture', country: 'de' });
+  ok(r.from === 'ur.connect' && calls.at(-1)[2].apiKey === 'urn_fixture' && calls.at(-1)[2].country === 'de',
+    'A: ur.connect lands on ur-manager with {apiKey, country} verbatim');
+  r = await call('ur.disconnect', {});
+  ok(r.state === 'idle' && calls.at(-1)[1] === 'disconnect', 'A: ur.disconnect lands on ur-manager');
+  r = await call('ur.countries', { apiKey: 'urn_fixture' });
+  ok(Array.isArray(r) && r[0].name === 'Germany' && calls.at(-1)[2].apiKey === 'urn_fixture',
+    'A: ur.countries lands on ur-manager and resolves the list verbatim');
+  let urThrew = null;
+  try { await call('ur.bogus', {}); } catch (e) { urThrew = e; }
+  ok(!!urThrew && /unknown ur method/.test(urThrew.message), 'A: an unknown ur verb rejects honestly');
+
   let threw = null;
   try { await call('proc.start', {}); } catch (e) { threw = e; }
   ok(!!threw && /unknown method/.test(threw.message),
@@ -134,19 +158,25 @@ async function sectionRouting() {
 }
 
 async function sectionUr() {
-  console.log('B. the UR exception (B-UR)');
+  console.log('B. ur.* — the no-manager fallback stays honest (B-UR decided: the real face is ur-manager, §A)');
   const call = createSvcRouter({ managers: {}, corePaths: null });
   const st = await call('ur.status', {});
-  ok(st.available === false && st.reason === UR_UNAVAILABLE_REASON && st.connected === false && st.state === 'idle',
-    'B: ur.status resolves the honest unavailable shape (available:false + the B-UR reason the UR page paints verbatim)');
+  ok(st.available === false && st.reason === UR_NO_BACKEND_REASON && st.connected === false && st.state === 'idle',
+    'B: without a ur manager, ur.status resolves the honest unavailable shape (available:false + the reason the UR page paints verbatim)');
   const c = await call('ur.connect', { apiKey: 'urn_x' });
-  ok(c.available === false && /B-UR/.test(c.reason), 'B: ur.connect returns the same unavailable shape — never a fake success, never a dead dial');
+  ok(c.available === false && /no UR backend is wired/.test(c.reason), 'B: ur.connect returns the same unavailable shape — never a fake success, never a dead dial');
   const d = await call('ur.disconnect', {});
   ok(d.available === false, 'B: ur.disconnect returns the unavailable shape');
   let threw = null;
   try { await call('ur.countries', { apiKey: 'urn_x' }); } catch (e) { threw = e; }
-  ok(!!threw && threw.message === UR_UNAVAILABLE_REASON, 'B: ur.countries rejects with the B-UR reason instead of faking an empty list');
+  ok(!!threw && threw.message === UR_NO_BACKEND_REASON, 'B: ur.countries rejects with the no-backend reason instead of faking an empty list');
   ok(urUnavailableStatus().tunneled === false, 'B: the unavailable shape carries tunneled:false (ur.go\'s field set)');
+  /* And with a manager wired, the fallback never shadows it:
+   * the manager's own status is the answer (§A proves the
+   * routing; this pins the precedence at the same boundary). */
+  const wired = createSvcRouter({ managers: { ur: { status: () => ({ available: false, reason: 'fixture manager reason', connected: false, tunneled: false, state: 'idle' }) } }, corePaths: null });
+  const wst = await wired('ur.status', {});
+  ok(wst.reason === 'fixture manager reason', 'B: with a ur manager wired, ur.status is the MANAGER\'s answer — the fallback never shadows the real face');
 
   /* A managed UR profile rides proc/tun through the Xray face:
    * the router has no proc.* (main's edge owns it), so prove the
@@ -240,8 +270,11 @@ function sectionMainPins() {
   ok(!main.includes('class ServiceClient') && !main.includes("ipcMain.handle('svc:status'")
     && !main.includes("ipcMain.handle('svc:install'") && !main.includes('service.call('),
     'D: the pipe client, svc:status and svc:install are retired (R-01/R-04)');
-  ok(main.includes('createSvcRouter({') && main.includes('tun: tunManager, ovpn: openvpnManager, wg: wgManager, warp: warpManager, lantern: lanternManager'),
-    'D: main constructs the router over the five real managers');
+  ok(main.includes('createSvcRouter({') && main.includes('tun: tunManager, ovpn: openvpnManager, wg: wgManager, warp: warpManager, lantern: lanternManager, ur: urManager'),
+    'D: main constructs the router over the six real managers (B-UR: ur included)');
+  ok(main.includes("require('./host/ur-manager')") && main.includes('new UrManager({ corePaths, log: hostLog, proc: procManager')
+    && main.includes("path.join(app.getPath('userData'), 'urnetwork')") && main.includes("path.join(TEST_FIXTURE_DIR, 'urnetwork')"),
+    'D: B-UR — main constructs UrManager over proc-manager with the lazy userData state root (fixture-overridable)');
   const preload = fs.readFileSync(path.join(electronDir, 'preload.js'), 'utf8');
   ok(!preload.includes('serviceStatus') && !preload.includes('installService'),
     'D: preload no longer exposes the retired svc:status / svc:install bridges');
@@ -253,7 +286,7 @@ function sectionMainPins() {
 }
 
 async function sectionUrPaint() {
-  console.log('E. the UR page paints the B-UR reason verbatim (scan F-01)');
+  console.log('E. the UR page paints the host reason verbatim (scan F-01)');
   const appSrc = fs.readFileSync(path.join(electronDir, 'renderer', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
   const sliceOf = (hay, from, to) => {
     const a = hay.indexOf(from); if (a < 0) return '';
@@ -277,7 +310,13 @@ async function sectionUrPaint() {
     getElementById: () => null,
     createElement: (t) => new FakeEl(t),
   };
-  global.window = { EmberControllers: { ur: { status: async () => urUnavailableStatus() } } };
+  /* The status comes through the REAL router from a stub
+   * manager answering available:false with its own reason —
+   * the shipped honesty path (the CLI absent) in miniature. */
+  const FIXTURE_REASON = 'the URnetwork core (urnetwork.exe) is not installed in this build — managed UR profiles below remain the working path';
+  const paintRouter = createSvcRouter({ managers: { ur: {
+    status: () => ({ available: false, reason: FIXTURE_REASON, connected: false, tunneled: false, state: 'idle' }) } }, corePaths: null });
+  global.window = { EmberControllers: { ur: { status: async () => paintRouter('ur.status', {}) } } };
   global.store = { urnetworkAccounts: [] };
   const code =
     sliceOf(appSrc, 'function disableWithReason', '/* ---------- profiles ----------') + '\n' +
@@ -290,7 +329,7 @@ async function sectionUrPaint() {
   /* Direct eval: the driver reads this scope's `rows` (the same
    * FakeEl the fake document hands wireUrEngineSection). */
   const painted = await eval(code);
-  ok(painted === UR_UNAVAILABLE_REASON,
+  ok(painted === FIXTURE_REASON,
     'E: the painted UR sentence is the host reason VERBATIM — no prefix, no duplicated tail', JSON.stringify(painted));
   ok(!/service build/.test(String(painted)), 'E: the painted sentence never claims a "service build" (there is no service)');
   delete global.document; delete global.window; delete global.store;

@@ -17,7 +17,7 @@
  *   wg.*      → wg-manager       (R-20/R-21)
  *   warp.*    → warp-manager     (R-22/R-23)
  *   lantern.* → lantern-manager  (R-24…R-27)
- *   ur.*      → NO backend (B-UR exception, see below)
+ *   ur.*      → ur-manager       (R-28, B-UR: vendor CLI)
  *
  * Exe discipline (R-03 + WS-A's note): the 2049 renderer sends
  * ABSOLUTE exe paths in start params. Managers accept
@@ -29,27 +29,26 @@
  * manager's own confinement refuses it honestly.
  */
 
-/* ---------- the UR exception (B-UR) ----------
- * The ur.* SDK face is BLOCKED on the owner's B-UR decision
- * (URnetwork CLI adoption vs a Go sidecar). The 2049 backend
- * was the Go service's ur.go; with the pipe retired (R-01)
- * there is no backend to dial, and inventing one is exactly
- * what B-UR forbids. Every ur.* verb therefore resolves to
- * the honest unavailable shape the UR page already paints
- * from (its available:false discipline, ur.go's own shape):
- * the page surfaces `reason` verbatim and keeps managed UR
- * profiles — which ride proc/tun through the Xray face, NOT
- * ur.* — as the working path. ur.countries is the one verb
- * whose contract is not a status object (it resolves to a
- * list); it rejects with the same reason instead of faking
- * an empty list. */
-const UR_UNAVAILABLE_REASON =
-  'the URnetwork SDK engine is unavailable in this build: its migration is pending the owner\'s decision (B-UR) — managed UR profiles below remain the working path';
+/* ---------- ur.* (R-28, B-UR decided) ----------
+ * The owner's B-UR decision (2026-12-01) adopted MLM's
+ * vendor-CLI shape: ur-manager (electron/host/ur-manager.js)
+ * drives bringyour's connect-core CLI as a host child, and
+ * the four verbs route to it below with 2049's exact names,
+ * params and result shapes. The unavailable shape survives
+ * ONLY as the no-manager fallback (a router constructed
+ * without the ur manager — a fixture shape, never the
+ * shipped wiring): ur.countries rejects rather than faking
+ * an empty list, the status verbs resolve available:false
+ * with the reason the UR page surfaces verbatim. A manager
+ * that exists but finds no binary answers available:false
+ * from its own status — that is the shipped honesty path. */
+const UR_NO_BACKEND_REASON =
+  'the URnetwork SDK engine is unavailable in this build: no UR backend is wired — managed UR profiles below remain the working path';
 
 function urUnavailableStatus() {
   return {
     available: false,
-    reason: UR_UNAVAILABLE_REASON,
+    reason: UR_NO_BACKEND_REASON,
     connected: false,
     tunneled: false,
     state: 'idle',
@@ -71,7 +70,7 @@ function withExeKey(params, corePaths) {
 }
 
 /* createSvcRouter(deps) — deps: { managers: { tun, ovpn, wg,
- * warp, lantern }, corePaths, boundary? }.
+ * warp, lantern, ur }, corePaths, boundary? }.
  * boundary (main.js's per-manager exception boundary, R-01
  * layer 2) wraps every manager entry point when supplied:
  * boundary.entry(managerName, label, fn) → fn'.
@@ -131,19 +130,29 @@ function createSvcRouter(deps) {
       default: throw new Error('unknown lantern method ' + String(method));
     }
   });
-
-  return async function svcRouter(method, params) {
-    if (typeof method !== 'string') throw new Error('unknown method ' + String(method));
-    if (method.startsWith('ur.')) {
-      /* B-UR: no backend exists in this build — answer with
-       * the honest unavailable shape, never a dial, never a
-       * fake success (see the header). */
-      if (method === 'ur.countries') throw new Error(UR_UNAVAILABLE_REASON);
+  const urCall = wrap('ur-manager', async (method, params) => {
+    const p = params || {};
+    if (!m.ur) {
+      /* No-manager fallback (fixture shape only — see the
+       * header): the honest unavailable shape, never a dial,
+       * never a fake success. */
+      if (method === 'ur.countries') throw new Error(UR_NO_BACKEND_REASON);
       if (method === 'ur.status' || method === 'ur.connect' || method === 'ur.disconnect') {
         return urUnavailableStatus();
       }
       throw new Error('unknown ur method ' + String(method));
     }
+    switch (method) {
+      case 'ur.status': return m.ur.status();
+      case 'ur.connect': return m.ur.connect(p);
+      case 'ur.disconnect': return m.ur.disconnect();
+      case 'ur.countries': return m.ur.countries(p);
+      default: throw new Error('unknown ur method ' + String(method));
+    }
+  });
+
+  return async function svcRouter(method, params) {
+    if (typeof method !== 'string') throw new Error('unknown method ' + String(method));
     const family = method.split('.')[0];
     switch (family) {
       case 'tun': return tunCall(method, params);
@@ -151,6 +160,7 @@ function createSvcRouter(deps) {
       case 'wg': return wgCall(method, params);
       case 'warp': return warpCall(method, params);
       case 'lantern': return lanternCall(method, params);
+      case 'ur': return urCall(method, params);
       default: throw new Error('unknown method ' + String(method));
     }
   };
@@ -275,5 +285,5 @@ function logAbsentConvergeSeams(log) {
 
 module.exports = {
   createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
-  withExeKey, urUnavailableStatus, UR_UNAVAILABLE_REASON, CONVERGE_ABSENT_SEAMS,
+  withExeKey, urUnavailableStatus, UR_NO_BACKEND_REASON, CONVERGE_ABSENT_SEAMS,
 };
