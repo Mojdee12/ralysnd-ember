@@ -263,10 +263,14 @@ global.window = {
   ok(rDl.settled && !!rDl.err && S.viewCloseCalls >= 1,
     'N1: the deadline settle closes the sign-in view', 'closes=' + S.viewCloseCalls);
 
+  /* BUILD 2053 fix round (W7) RE-PIN: cancelSignInFlow() is
+   * removed (zero callers); the lifecycle cancel path is
+   * abandonSignInFlow() — it flags the flow and closes the
+   * view WITHOUT a core DELETE. */
   resetCore(); resetMoz(); S.mode = 'stay';
   const flowCancel = moz.mozillaSignInFlow({ openSignInView: viewStub, intervalMs: 10, timeoutMs: 30000 });
   await sleep(120);
-  await moz.cancelSignInFlow();
+  await moz.abandonSignInFlow();
   const rCancel = await raceTimeout(flowCancel, 2500);
   ok(rCancel.settled && !!rCancel.err && /cancel/i.test(rCancel.err.message) && S.viewCloseCalls >= 1,
     'N1: cancel (stop / page-leave path) closes the sign-in view', 'closes=' + S.viewCloseCalls);

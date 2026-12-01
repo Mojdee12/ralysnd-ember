@@ -384,8 +384,243 @@ async function drives() {
   }
 }
 
+/* ============ fix round — W3 / W4 / C2 ============
+ * W3  dead-rung marking precision + TTL.
+ * W4  ladder join keyed by networkKey + own-generation
+ *     stale checks + finally-cleared flights.
+ * C2  settle semantics on the WarpEngine faces (aether +
+ *     usque): a stop signalled during a proof is sequenced
+ *     AFTER the flight — the flight may settle Connected
+ *     (W2/A4 unchanged inside it), then the stop's teardown
+ *     is the last word; a stop completed pre-proof means
+ *     the connect starts nothing further and settles Idle. */
+function freshFace2() {
+  const f = freshFace();
+  f.registerBudgetMs = 0;
+  f._registerFlights = null; f._registerTail = null; f._registerFlight = null;
+  f._connectFlight = null;
+  window.__emberSettings = {};
+  return f;
+}
+const svcIdx = (pred) => S.svcCalls.findIndex(pred);
+
+async function fixRoundDrives() {
+  /* --- W3: total-deadline truncation does NOT mark; a genuine
+   * own-budget timeout DOES --- */
+  {
+    resetS(); const f = freshFace2();
+    f.registerRungBudgetMs = 350;      // per-rung seam
+    f.registerBudgetMs = 800;          // total seam: rung 2 is truncated by it
+    S.registerPlan = () => ({ neverExit: true });
+    const made = await f._aetherRegisterLadder(DIR, SEP, EXE, 'netA');
+    ok(made === false, 'W3: a ladder of never-exiting rungs exhausts and returns false');
+    ok(regStarts() === 2, 'W3: exactly two rungs ran before the total deadline', 'starts=' + regStarts());
+    const dead = S.store.get(EC.AETHER_REGISTER_DEAD_KEY + 'netA') || {};
+    ok(typeof dead['ech-udp'] === 'number',
+      'W3: rung 1 (its OWN 350 ms budget expired, proc still running, polls healthy) IS remembered dead',
+      JSON.stringify(dead));
+    ok(!('ech-doh' in dead),
+      'W3: rung 2 (cut short by the ladder TOTAL deadline, not its own budget) is NOT remembered dead',
+      JSON.stringify(dead));
+  }
+
+  /* --- W3: a proc.state poll failure does NOT mark --- */
+  {
+    resetS(); const f = freshFace2();
+    f.registerRungBudgetMs = 350;
+    const origCall = window.ember.call;
+    let failPolls = 1;
+    window.ember.call = async (m, p) => {
+      if (m === 'proc.state' && p && p.name === 'aether-register' && failPolls > 0) {
+        failPolls--;
+        throw new Error('stub state boom');
+      }
+      return origCall(m, p);
+    };
+    S.registerPlan = (n) => (n === 1 ? { neverExit: true } : { exitAfterMs: 50, exitCode: 0, makeIdentity: true });
+    let made = null;
+    try { made = await f._aetherRegisterLadder(DIR, SEP, EXE, 'netA'); }
+    finally { window.ember.call = origCall; }
+    const dead = S.store.get(EC.AETHER_REGISTER_DEAD_KEY + 'netA') || {};
+    ok(made === true, 'W3: the ladder still succeeds on the next rung after a poll-failed rung');
+    ok(!('ech-udp' in dead),
+      'W3: a rung whose proc.state poll FAILED (state unknown ≠ timeout) is NOT remembered dead',
+      JSON.stringify(dead));
+  }
+
+  /* --- W3: TTL — an entry older than the TTL does not
+   * deprioritise and is cleaned from the store --- */
+  {
+    resetS(); const f = freshFace2();
+    ok(EC.AETHER_REGISTER_DEAD_TTL_MS === 24 * 60 * 60 * 1000,
+      'W3: the dead-rung TTL is 24 h (deprioritisation is never permanent)');
+    S.store.set(EC.AETHER_REGISTER_DEAD_KEY + 'netA',
+      { 'ech-udp': Date.now() - (EC.AETHER_REGISTER_DEAD_TTL_MS + 60000) });
+    S.registerPlan = () => ({ exitAfterMs: 50, exitCode: 0, makeIdentity: true });
+    const made = await f._aetherRegisterLadder(DIR, SEP, EXE, 'netA');
+    const firstStart = S.svcCalls.find((c) => c.method === 'proc.start' && c.params.name === 'aether-register');
+    ok(made === true && !!firstStart && (firstStart.params.args || []).includes('udp://1.1.1.1'),
+      'W3: an entry older than the TTL does NOT deprioritise — ech-udp (canonical first) is tried first',
+      firstStart ? JSON.stringify(firstStart.params.args) : 'no register start');
+    const deadAfter = S.store.get(EC.AETHER_REGISTER_DEAD_KEY + 'netA') || {};
+    ok(!('ech-udp' in deadAfter), 'W3: the stale entry is cleaned from the store on read',
+      JSON.stringify(deadAfter));
+  }
+
+  /* --- W4: different networkKeys do NOT share one ladder run --- */
+  {
+    resetS(); const f = freshFace2();
+    S.registerPlan = () => ({ exitAfterMs: 300, exitCode: 0, makeIdentity: true });
+    let aSettled = false, bStartedAfterA = false;
+    S.onRegisterStart = (n) => { if (n === 2) bStartedAfterA = aSettled; };
+    const pA = f._aetherRegisterLadder(DIR, SEP, EXE, 'netA');
+    const pB = f._aetherRegisterLadder(DIR, SEP, EXE, 'netB');
+    ok(pA !== pB, 'W4: entries with different networkKeys do NOT share one ladder promise');
+    pA.then(() => { aSettled = true; });
+    const [rA, rB] = await Promise.all([pA, pB]);
+    ok(rA === true && rB === true, 'W4: both keyed ladders complete with their own runs');
+    ok(regStarts() === 2, 'W4: total register proc starts = one per ladder (2 keys → 2 starts)',
+      'starts=' + regStarts());
+    ok(bStartedAfterA, 'W4: the second key\'s ladder starts only AFTER the first settles (chained, never concurrent)');
+    ok(S.store.get('aetherRegisterRung:netB') != null,
+      'W4: the second ladder wrote its remembered rung under its OWN networkKey');
+  }
+
+  /* --- W4: a newer caller overwriting the shared _aetherGen
+   * slot does not cancel caller A's joined ladder --- */
+  {
+    resetS(); const f = freshFace2();
+    f._aetherGen = f._gen.capture();   // caller A's connect context
+    S.registerPlan = (n) => (n === 1 ? { exitAfterMs: 50, exitCode: 1 } : { exitAfterMs: 50, exitCode: 0, makeIdentity: true });
+    const lp = f._aetherRegisterLadder(DIR, SEP, EXE, 'netA');
+    lp.catch(() => {});
+    await sleep(200);
+    /* Caller B's arrival overwrites the shared slot with a
+     * foreign generation token (what a newer connect does to
+     * this._aetherGen). A's ladder must judge by the
+     * generation captured at ITS OWN start — still current,
+     * because the engine generation itself never moved. */
+    f._aetherGen = f._gen.capture() + 999;
+    let err = null;
+    const made = await lp.then((v) => v, (e) => { err = e; return null; });
+    ok(!err && made === true,
+      'W4: a supersede writing the shared _aetherGen slot does NOT cancel caller A\'s joined ladder (own captured generation governs)',
+      err && err.message);
+    ok(regStarts() === 2, 'W4: the joined ladder ran both rungs to its own success', 'starts=' + regStarts());
+  }
+
+  /* --- W4: a settled (rejected) flight never wedges the key --- */
+  {
+    resetS(); const f = freshFace2();
+    S.registerPlan = () => ({ exitAfterMs: 50, exitCode: 0, makeIdentity: true });
+    const lp = f._aetherRegisterLadder(DIR, SEP, EXE, 'netA');
+    lp.catch(() => {});
+    f._gen.bump();   // supersede the ladder's own generation → it settles cancelled
+    let err = null;
+    await lp.then(() => {}, (e) => { err = e; });
+    ok(!!err && err.cancelled === true, 'W4: a ladder whose OWN generation was superseded settles cancelled',
+      err && err.message);
+    let again = null, againErr = null;
+    await f._aetherRegisterLadder(DIR, SEP, EXE, 'netA').then((v) => { again = v; }, (e) => { againErr = e; });
+    ok(again === true && regStarts() === 1,
+      'W4: after the rejected flight the entry is cleared (finally) — a fresh same-key ladder runs',
+      'starts=' + regStarts() + (againErr ? ' err=' + againErr.message : ''));
+  }
+
+  /* --- C2(a) Aether face: stop signalled DURING the carrier
+   * proof → flight settles, THEN teardown; final Idle --- */
+  {
+    resetS(); const f = freshFace2();
+    S.identityValid = true;            // registration skipped; the carrier proof is the flight
+    S.tunnelState = 'running';
+    window.ember.fetchText = async () => ({ ok: true, text: 'x' });
+    let stopP = null;
+    S.onFirstProbe = () => { if (!stopP) { stopP = f.stop(); stopP.catch(() => {}); } };
+    const rung = EC.MASQUE_RUNGS[0];
+    void rung;
+    const iv = setInterval(() => {
+      if (S.procs.has('aether')) f.aetherStage = 'connected';
+    }, 25);
+    let startErr = null;
+    try {
+      await f.start([], null, { proxyMode: false }).then(() => {}, (e) => { startErr = e; });
+    } finally { clearInterval(iv); }
+    ok(!startErr, 'C2(a) aether: inside the flight the proven carrier rung still wins (A4) — the connect settles',
+      startErr && startErr.message);
+    ok(!!stopP, 'C2(a) aether: the stop was signalled during the data proof');
+    if (stopP) await stopP;
+    const provenIdx = svcIdx((c) => c.method === 'shell.log' && /gate aether result=proven/.test(String(c.params.line || '')));
+    const tunStartIdx = svcIdx((c) => c.method === 'tun.start');
+    const tunStopIdx = svcIdx((c) => c.method === 'tun.stop');
+    const procStopIdx = svcIdx((c) => c.method === 'proc.stop' && c.params.name === 'aether');
+    ok(provenIdx >= 0 && tunStartIdx >= 0,
+      'C2(a) aether: the flight completed its gate and raised the TUN after its proof (overtake, as before)');
+    ok(tunStopIdx > tunStartIdx && procStopIdx > tunStartIdx,
+      'C2(a) aether: the stop\'s teardown (tun.stop + proc.stop) executed AFTER the flight raised the TUN — the stop is the last word');
+    ok(EC.engineState.get('emberwarp') === 'Idle' && f.running === false,
+      'C2(a) aether: final state Idle, core stopped — never Connected-at-rest',
+      'word=' + EC.engineState.get('emberwarp') + ' running=' + f.running);
+    delete window.ember.fetchText;
+  }
+
+  /* --- C2(a) usque face: same sequencing through the same
+   * WarpEngine.stop --- */
+  {
+    resetS(); const f = freshFace2();
+    window.__emberSettings = { emberwarpEngine: 'usque' };
+    S.store.set('usqueRegistered', true);
+    window.ember.fetchText = async () => ({ ok: true, text: 'x' });
+    let stopP = null;
+    window.ember.speedTest = async () => {
+      if (!stopP) { stopP = f.stop(); stopP.catch(() => {}); }
+      f.usqueTunnelOk = true;
+      return { ok: true };
+    };
+    let startErr = null;
+    await f.start([], null, { proxyMode: false }).then(() => {}, (e) => { startErr = e; });
+    ok(!startErr, 'C2(a) usque: inside the flight the passing tunnel proof still wins (W2) — the connect settles',
+      startErr && startErr.message);
+    ok(!!stopP, 'C2(a) usque: the stop was signalled during the tunnel proof');
+    if (stopP) await stopP;
+    const provenIdx = svcIdx((c) => c.method === 'shell.log' && /gate usque result=proven/.test(String(c.params.line || '')));
+    const tunStopIdx = svcIdx((c) => c.method === 'tun.stop');
+    const procStopIdx = svcIdx((c) => c.method === 'proc.stop' && c.params.name === 'usque');
+    ok(provenIdx >= 0 && tunStopIdx >= 0 && procStopIdx > provenIdx,
+      'C2(a) usque: the stop\'s teardown executed AFTER the proof — the stop is the last word');
+    ok(EC.engineState.get('emberwarp') === 'Idle' && f.running === false,
+      'C2(a) usque: final state Idle — never Connected-at-rest',
+      'word=' + EC.engineState.get('emberwarp') + ' running=' + f.running);
+    delete window.ember.fetchText;
+    delete window.ember.speedTest;
+    window.__emberSettings = {};
+  }
+
+  /* --- C2(b) Aether face: a stop that completes while the
+   * connect is still pre-proof (register phase) → nothing
+   * further is started, the connect settles Idle --- */
+  {
+    resetS(); const f = freshFace2();
+    S.identityValid = false;
+    S.registerPlan = () => ({ exitAfterMs: 50, exitCode: 0, makeIdentity: true });
+    const sp = f.start([], null, { proxyMode: false });
+    sp.catch(() => {});
+    await sleep(150);   // the register ladder is mid-flight; no carrier proof has begun
+    await f.stop();     // completes FIRST (the flight settles from its banked registration)
+    let startErr = null;
+    await sp.then(() => {}, (e) => { startErr = e; });
+    ok(!S.svcCalls.some((c) => c.method === 'proc.start' && c.params.name === 'aether'),
+      'C2(b) aether: after the completed stop the connect starts NOTHING further (no carrier proc.start)');
+    ok(!S.svcCalls.some((c) => c.method === 'tun.start'),
+      'C2(b) aether: no TUN is raised after the completed stop');
+    ok(EC.engineState.get('emberwarp') === 'Idle' && f.running === false,
+      'C2(b) aether: the connect settles Idle (banked registration, no Connected)',
+      'word=' + EC.engineState.get('emberwarp') + (startErr ? ' err=' + startErr.message : ''));
+  }
+}
+
 (async () => {
   await drives();
+  await fixRoundDrives();
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');
   process.exit(fails ? 1 : 0);

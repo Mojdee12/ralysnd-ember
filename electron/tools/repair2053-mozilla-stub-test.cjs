@@ -24,9 +24,11 @@
  *       and any loadURL rejection are logged via hostLog.
  *   M4  cancel semantics: a core sign-in session is DELETE'd
  *       ONLY on a deliberate user act — user closes the view
- *       (!viewResult), explicit user cancel
- *       (cancelSignInFlow), superseding newer sign-in
+ *       (!viewResult), superseding newer sign-in
  *       (viewResult.superseded), answer-prompt dismissal.
+ *       (Fix round W7: the zero-caller cancelSignInFlow()
+ *       method is removed; the deliberate paths are the
+ *       flow-internal ones above.)
  *       Lifecycle teardown (page-leave, engine stop) goes
  *       through abandonSignInFlow: settles locally, NO DELETE.
  *       Deadline and poll errors settle locally, NO DELETE.
@@ -212,6 +214,15 @@ const CTRLS = EC && EC.controllers;
     ok(!!bodies[3].b && bodies[3].b.country === 'US', 'M2: an explicit body passes through untouched');
     ok(isEmptyObj(bodies[4].b) && bodies[4].m === 'DELETE',
       'M2: signInCancel itself is unchanged but now LANDS with a {} body (no more 415)', JSON.stringify(bodies[4]));
+    /* BUILD 2053 fix round (M2 tightening): the {} default
+     * applies only to body-capable methods — HEAD gets none
+     * (undici throws on a HEAD body); PUT keeps the default. */
+    await moz.api('HEAD', '/api/status', undefined);
+    await moz.api('PUT', '/api/status', undefined);
+    ok(bodies[5].b === undefined,
+      'M2 tightening: api() sends NO {} default for HEAD (a HEAD body is a latent undici trap)', JSON.stringify(bodies[5]));
+    ok(isEmptyObj(bodies[6].b),
+      'M2 tightening: api() still defaults {} for a bodiless PUT (body-capable method)', JSON.stringify(bodies[6]));
     ok(/const sendBody = \(opts && opts\.body !== undefined\) \? opts\.body/.test(mainSrc) &&
        /method !== 'GET' \? \{\} : undefined/.test(mainSrc),
       'M2: main\'s net:httpLocal defaults a bodiless non-GET to {} at the transport');
@@ -238,8 +249,15 @@ const CTRLS = EC && EC.controllers;
 
   /* ================= M4 — cancel semantics (stub core) ================= */
   {
-    ok(typeof moz.abandonSignInFlow === 'function' && typeof moz.cancelSignInFlow === 'function',
-      'M4: the two cancel variants exist — cancelSignInFlow (deliberate, DELETE) vs abandonSignInFlow (lifecycle, no DELETE)');
+    /* BUILD 2053 fix round (W7) RE-PIN: the deliberate-cancel
+     * METHOD (cancelSignInFlow) had zero callers and is
+     * REMOVED — the deliberate DELETE acts live INSIDE the
+     * flow (view close, supersede, prompt dismissal, all via
+     * _deleteSignInSession directly; drives (1)/(3) and the
+     * dismissal drive below pin them). abandonSignInFlow —
+     * the lifecycle variant — remains. */
+    ok(typeof moz.cancelSignInFlow === 'undefined' && typeof moz.abandonSignInFlow === 'function',
+      'W7: cancelSignInFlow no longer exists (dead code removed); abandonSignInFlow remains');
     ok(/abandonSignInFlow\(\)\.catch/.test(appSrc) && !/CTRLS\.mozilla\.cancelSignInFlow/.test(appSrc),
       'M4: app.js page-leave wires abandonSignInFlow, NOT the DELETE variant');
     ok(/await this\.abandonSignInFlow\(\)/.test(ctlSrc),
@@ -268,17 +286,39 @@ const CTRLS = EC && EC.controllers;
       'M4: supersede settles the flow with the superseded outcome', err && err.message);
     ok(S.deletes.length === 1, 'M4: supersede issues a DELETE for the old session', JSON.stringify(S.deletes));
 
-    /* (2) explicit user cancel (cancelSignInFlow) → exactly ONE DELETE. */
-    resetStubCore('need_browser');
+    /* (2) BUILD 2053 fix round (W7) RE-PIN: the deliberate
+     * cancel behaviour the removed cancelSignInFlow() locked
+     * is now asserted on a flow-internal deliberate path —
+     * the in-app answer-prompt DISMISSAL. The stub core parks
+     * the session at need_email_code; the user dismisses the
+     * prompt (answerPrompt → null) → exactly ONE DELETE and
+     * the flow settles as cancelled. */
+    resetS();
+    S.httpLocalImpl = async (m, p, b) => {
+      S.httpCalls.push({ m, p, b });
+      if (m === 'POST' && p === '/api/signin') {
+        const id = 'sess-' + (++S.sessionSeq); S.lastId = id;
+        return { status: 202, json: { id, step: 'need_email_code', updated: '1' }, text: '' };
+      }
+      if (m === 'DELETE' && p.startsWith('/api/signin/')) {
+        S.deletes.push(p);
+        return { status: 200, json: { cancelled: true }, text: '' };
+      }
+      if (m === 'GET' && p.startsWith('/api/signin/')) {
+        return { status: 200, json: { id: S.lastId, step: 'need_email_code', updated: '1' }, text: '' };
+      }
+      return { status: 200, json: {}, text: '' };
+    };
     err = null;
-    const p2 = moz.mozillaSignInFlow({ intervalMs: 20, timeoutMs: 5000,
-      openSignInView: () => new Promise(() => {}) });
-    p2.catch(() => {});
-    await sleep(200);
-    await moz.cancelSignInFlow();
-    try { await p2; } catch (e) { err = e; }
-    ok(!!err && /cancelled/.test(err.message), 'M4: explicit user cancel settles the flow as cancelled', err && err.message);
-    ok(S.deletes.length === 1, 'M4: explicit user cancel issues exactly ONE core DELETE', JSON.stringify(S.deletes));
+    try {
+      await moz.mozillaSignInFlow({ intervalMs: 20, timeoutMs: 5000,
+        openExternal: async () => true,
+        answerPrompt: async () => null });
+    } catch (e) { err = e; }
+    ok(!!err && /dismissed/.test(err.message),
+      'W7/M4: answer-prompt dismissal settles the flow as cancelled (flow-internal deliberate act)', err && err.message);
+    ok(S.deletes.length === 1 && S.deletes[0] === '/api/signin/' + S.lastId,
+      'W7/M4: answer-prompt dismissal issues exactly ONE core DELETE (for its own session)', JSON.stringify(S.deletes));
 
     /* Lifecycle teardown (page-leave / engine stop) → NO DELETE. */
     resetStubCore('need_browser');
@@ -313,6 +353,20 @@ const CTRLS = EC && EC.controllers;
     } catch (e) { err = e; }
     ok(!!err, 'M4: persistent poll errors settle the flow at the deadline', err && err.message);
     ok(S.deletes.length === 0, 'M4: poll-error exit issues NO core DELETE', JSON.stringify(S.deletes));
+  }
+
+  /* ============ W7 fix round — literal drift lock ============
+   * parseMozillaSignInRedirect in controllers.js carries the
+   * success prefix as its own literal; M1 single-sourced the
+   * constant in signin-view-gate.cjs. The two must be EQUAL
+   * (not merely similar): a client-id rotation edited in one
+   * place only fails here. */
+  {
+    const m = /const MOZILLA_SIGNIN_SUCCESS_PREFIX = '([^']+)'/.exec(ctlSrc);
+    ok(!!m, 'W7: controllers.js still names its MOZILLA_SIGNIN_SUCCESS_PREFIX literal for the drift lock');
+    ok(!!m && !!gate && m[1] === gate.MOZILLA_SIGNIN_SUCCESS_PREFIX,
+      'W7: the renderer literal EQUALS the gate module\'s MOZILLA_SIGNIN_SUCCESS_PREFIX (no drift)',
+      m ? m[1] + ' vs ' + (gate && gate.MOZILLA_SIGNIN_SUCCESS_PREFIX) : 'no literal found');
   }
 
   console.log('repair2053-mozilla: ' + count + ' checks, ' + fails + ' failures');

@@ -281,12 +281,17 @@ global.window = {
   ok(S.viewCloseArgs.length === 1 && S.viewCloseArgs[0] === 7,
     'A-6: _closeSignInView passes the flow\'s view id through to the bridge verb', JSON.stringify(S.viewCloseArgs));
   S.viewCloseArgs = [];
-  const viewStub = () => new Promise(() => {});
+  /* BUILD 2053 fix round (W7) RE-PIN: cancelSignInFlow() is
+   * removed (zero callers); the flow is settled here by the
+   * user closing the view (the deliberate act) — the settle
+   * close must still name THIS flow's view id. */
+  let closeViewA6 = null;
+  const viewStub = () => new Promise(r => { closeViewA6 = r; });
   const flowA6 = moz.mozillaSignInFlow({ openSignInView: viewStub, intervalMs: 10, timeoutMs: 30000 });
   await sleep(150);
-  await moz.cancelSignInFlow();
+  if (closeViewA6) closeViewA6(null);
   const rA6 = await raceTimeout(flowA6, 2500);
-  ok(rA6.settled && !!rA6.err && /cancel/i.test(rA6.err.message) &&
+  ok(rA6.settled && !!rA6.err && /closed/i.test(rA6.err.message) &&
      S.viewCloseArgs.length >= 1 && S.viewCloseArgs.every(a => a === 42),
     'A-6: the flow learns its view id from main (mozillaSignInViewId) and every settle close names THAT id (42)',
     'args=' + JSON.stringify(S.viewCloseArgs) + ' err=' + (rA6.err && rA6.err.message));

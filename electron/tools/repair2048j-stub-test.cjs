@@ -250,17 +250,25 @@ global.window = {
     'H3: no session id lingers after the flow settles (the paste box cannot cross-answer a dead session)',
     String(typeof moz.activeSignInId === 'function' && moz.activeSignInId()));
 
-  /* ---------- M1/M4: explicit cancel + stop() cancel the flow ---------- */
+  /* ---------- M1/M4: deliberate cancel + stop() cancel the flow ---------- */
+  /* BUILD 2053 fix round (W7) RE-PIN: cancelSignInFlow() had
+   * zero callers and is REMOVED. The deliberate user cancel
+   * surface is the sign-in view's own close — driven here by
+   * resolving the view promise with null (user closed it),
+   * which lands in the flow's !viewResult branch: exactly
+   * one core DELETE and an honest window-closed settle. */
   resetCore(); resetMoz(); S.mode = 'stay';
-  const flowP4 = moz.mozillaSignInFlow({ openSignInView: () => new Promise(() => {}), intervalMs: 10, timeoutMs: 30000 });
+  let closeView4 = null;
+  const flowP4 = moz.mozillaSignInFlow({ openSignInView: () => new Promise(r => { closeView4 = r; }), intervalMs: 10, timeoutMs: 30000 });
   await sleep(120);
-  const hasCancel = typeof moz.cancelSignInFlow === 'function';
-  if (hasCancel) await moz.cancelSignInFlow();
+  ok(typeof moz.cancelSignInFlow === 'undefined',
+    'W7: cancelSignInFlow no longer exists (dead code removed)');
+  if (closeView4) closeView4(null);
   const r4 = await raceTimeout(flowP4, 2500);
-  ok(hasCancel && r4.settled && !!r4.err && /cancel/i.test(r4.err.message),
-    'M1: cancelSignInFlow settles the in-flight flow as cancelled', r4.settled ? (r4.err && r4.err.message) : 'never settled');
+  ok(r4.settled && !!r4.err && /closed/i.test(r4.err.message),
+    'M1: user view-close (the deliberate cancel) settles the in-flight flow', r4.settled ? (r4.err && r4.err.message) : 'never settled');
   ok(S.deletes.length === 1 && S.deletes[0] === '/api/signin/sess1',
-    'M1: cancel sends DELETE /api/signin/{id} exactly once', JSON.stringify(S.deletes));
+    'M1: view-close cancel sends DELETE /api/signin/{id} exactly once', JSON.stringify(S.deletes));
   const pollsAtCancel = S.polls;
   await sleep(150);
   ok(S.polls === pollsAtCancel, 'M4: the poll ceases after cancellation', 'polls ' + pollsAtCancel + ' -> ' + S.polls);

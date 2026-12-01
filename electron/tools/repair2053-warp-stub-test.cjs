@@ -660,9 +660,22 @@ async function w2Drives() {
       settled && settled.message ? settled.message : String(settled));
     ok(S.shellLogs.some((l) => /cancel overtaken by a passing proof/.test(l)),
       'W2: the overtake is logged (\'cancel overtaken by a passing proof\')');
+    /* BUILD 2053 fix round (C2) RE-PIN: the pre-fix check
+     * asserted no wg.stop after the proof — but the cancel
+     * that landed during this proof was a DISCONNECT, and a
+     * disconnect must be the LAST word. The disconnect is now
+     * sequenced AFTER the flight: the connect still completes
+     * (W2, asserted above), and THEN the disconnect's wg.stop
+     * executes — so a wg.stop after the proof is now REQUIRED,
+     * and the resting state must be Idle, never
+     * Connected-over-a-stopped-tunnel. */
+    await S.disconnectPromise;
     const stopsAfterProof = S.svcCalls.filter((c) => c.method === 'wg.stop' && c.seq > S.proofPassedSeq);
-    ok(S.proofPassedSeq > 0 && stopsAfterProof.length === 0,
-      'W2: no wg.stop lands after the passing proof (the just-proven tunnel is not torn down)');
+    ok(S.proofPassedSeq > 0 && stopsAfterProof.length >= 1,
+      'C2: the disconnect\'s wg.stop executes AFTER the passing proof (teardown sequenced after the flight)');
+    ok(EC.engineState.get('warp') === 'Idle' && warp.wg.running === false,
+      'C2: after the cancel-during-proof + disconnect, the resting state is Idle with the tunnel down (never Connected-at-rest)',
+      'word=' + EC.engineState.get('warp') + ' running=' + warp.wg.running);
     ok(S.store.get('warpEndpointPref') === '162.159.198.1:443',
       'W2/W1: the proven winner is persisted as warpEndpointPref');
     const probeCall = S.svcCalls.find((c) => c.method === 'wg.probe');
@@ -731,10 +744,98 @@ async function w2ManagerCapChecks() {
     'W2 fix round: WgManager.probe accepts a 512-candidate list (cap boundary)', err512 ? String(err512.message || err512) : '');
 }
 
+/* ============ C2 fix round — settle semantics (WG face) ============
+ * (a) cancel-during-passing-proof then disconnect → final
+ *     state Idle, wg.stop executed AFTER the proof, never
+ *     Connected-at-rest.
+ * (b) disconnect fully completed before the proof resolves
+ *     (the connect is still pre-proof) → the connect does
+ *     NOT settle Connected, starts nothing further, and
+ *     settles Idle.
+ * RED: against the pre-fix tree (06e8d67 — the C2-relevant
+ * code is unchanged since, verified by git diff) drive (a)
+ * fails: disconnect's wg.stop lands DURING the proof and the
+ * connect then settles Connected over the stopped tunnel. */
+async function c2Drives() {
+  const warp = CTRLS.warp;
+  ok(!!warp, 'C2 harness: warp face present');
+  if (!warp) return;
+
+  /* --- (a) disconnect signalled DURING a passing proof --- */
+  {
+    resetS();
+    let releaseFetch = null, fetchEntered = null;
+    const gate = new Promise((r) => { releaseFetch = r; });
+    const entered = new Promise((r) => { fetchEntered = r; });
+    window.ember.fetchText = async () => {
+      fetchEntered();
+      await gate;
+      S.proofPassedSeq = ++S.seq;
+      return { ok: true, text: 'x' };
+    };
+    const cp = warp.connect();
+    cp.catch(() => {});
+    await entered;   // the data-plane proof is in flight
+    const dp = warp.disconnect();
+    dp.catch(() => {});
+    await sleep(60);
+    ok(!S.svcCalls.some((c) => c.method === 'wg.stop'),
+      'C2(a): a disconnect signalled during the proof has NOT torn down yet — teardown is sequenced after the flight');
+    releaseFetch();
+    let cErr = null;
+    await cp.then(() => {}, (e) => { cErr = e; });
+    ok(!cErr, 'C2(a): inside the flight the passing proof still wins (W2) — the connect settles without error',
+      cErr && cErr.message);
+    await dp;
+    ok(S.svcCalls.some((c) => c.method === 'wg.stop' && c.seq > S.proofPassedSeq),
+      'C2(a): wg.stop executed AFTER the proof passed (the disconnect is the last word)');
+    ok(EC.engineState.get('warp') === 'Idle' && warp.wg.running === false,
+      'C2(a): final state Idle, tunnel down — never Connected-at-rest',
+      'word=' + EC.engineState.get('warp') + ' running=' + warp.wg.running);
+  }
+
+  /* --- (b) disconnect fully completed while still pre-proof --- */
+  {
+    resetS(); S.registerDelayMs = 120;
+    window.ember.fetchText = async () => ({ ok: true, text: 'x' });
+    const cp = warp.connect();
+    cp.catch(() => {});
+    await sleep(30);   // register in flight; no proof has begun
+    await warp.disconnect();   // completes FIRST: the flight settles cancelled at the register gate
+    let err = null;
+    await cp.then(() => {}, (e) => { err = e; });
+    ok(!!err && err.cancelled === true,
+      'C2(b): a connect whose disconnect completed pre-proof settles cancelled, NOT Connected',
+      err ? String(err.message || err) : 'connect resolved');
+    ok(!S.svcCalls.some((c) => c.method === 'wg.start'),
+      'C2(b): the connect starts nothing further after the completed disconnect (no wg.start)');
+    ok(EC.engineState.get('warp') === 'Idle' && warp.wg.running === false,
+      'C2(b): the connect settles Idle', 'word=' + EC.engineState.get('warp'));
+  }
+
+  /* --- PSK passthrough: a generic profile's preSharedKey
+   * reaches the wg.probe params; a WARP profile's absence
+   * stays undefined (the host's zero-PSK path). --- */
+  {
+    resetS();
+    await warp._runWarpProbe({ privateKey: FIXTURE_PRIV, peerPublicKey: FIXTURE_PEER, preSharedKey: 'cHNrLXBhc3N0aHJvdWdoLWtleS0wMDAwMDAwMDAwMDA=' });
+    const withPsk = S.svcCalls.find((c) => c.method === 'wg.probe');
+    ok(!!withPsk && withPsk.params.preSharedKey === 'cHNrLXBhc3N0aHJvdWdoLWtleS0wMDAwMDAwMDAwMDA=',
+      'PSK: _runWarpProbe passes profile.preSharedKey through to wg.probe',
+      withPsk ? String(withPsk.params.preSharedKey) : 'no wg.probe call');
+    resetS();
+    await warp._runWarpProbe({ privateKey: FIXTURE_PRIV, peerPublicKey: FIXTURE_PEER });
+    const noPsk = S.svcCalls.find((c) => c.method === 'wg.probe');
+    ok(!!noPsk && noPsk.params.preSharedKey === undefined,
+      'PSK: a profile without a PSK probes with preSharedKey undefined (zero-PSK path)');
+  }
+}
+
 (async () => {
   await loopbackProbeChecks();
   await w2ManagerCapChecks();
   await w2Drives();
+  await c2Drives();
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');
   process.exit(fails ? 1 : 0);

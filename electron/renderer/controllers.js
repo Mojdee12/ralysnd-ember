@@ -392,6 +392,12 @@ const AETHER_REGISTER_RUNGS = [
  * excluded: a dead rung is still tried, last, and a later
  * success removes it from the set. */
 const AETHER_REGISTER_DEAD_KEY = 'aetherRegisterDead:';
+/* BUILD 2053 fix round (W3): the dead-rung memory's TTL —
+ * entries older than this are ignored and cleaned on read,
+ * so deprioritisation is never permanent. 24 h: a rung dead
+ * on this network stays deprioritised for the rest of the
+ * day's connects, and is retried at full order tomorrow. */
+const AETHER_REGISTER_DEAD_TTL_MS = 24 * 60 * 60 * 1000;
 function aetherRegisterLadder(rememberedKey, deadKeys) {
   const dead = new Set(Array.isArray(deadKeys) ? deadKeys : []);
   const winner = AETHER_REGISTER_RUNGS.find(r => r.key === rememberedKey) || null;
@@ -1410,9 +1416,19 @@ class WgEngine {
   async stop() {
     // D-7: a stop supersedes any in-flight connect generation.
     this._gen.bump();
+    /* BUILD 2053 fix round (C2): the teardown is sequenced
+     * AFTER the in-flight start settles — the same settle
+     * semantics WarpProfileEngine.disconnect() carries. A
+     * proof passing inside the flight still wins there (W2),
+     * but it can no longer stamp Connected over a tunnel this
+     * stop already stopped: wg.stop executes only once the
+     * flight has settled, so the stop is the last word and
+     * the resting state is Idle with the tunnel down. */
+    const flight = this._connectFlight;
+    if (flight) { try { await flight; } catch { /* the start's own settle stands */ } }
     // WS-C (review Low): clear the single-flight connect entry
     // too — a stop during the flight frees the next tap.
-    this._connectFlight = null;
+    if (this._connectFlight === flight) this._connectFlight = null;
     engineState.set(this.engine, 'Stopping');
     // Errors SURFACE (audit W5): a stop the service refused must not
     // be painted as Idle while the tunnel is still up. On failure
@@ -1467,10 +1483,18 @@ class WarpEngine extends ProcEngine {
     this.traceBudgetMs = 0;                // 0 = 30000 (native trace budget)
     this.tracePauseMs = 0;                 // 0 = 2000
     this.registerRungBudgetMs = 0;         // 0 = AETHER_REGISTER_RUNG_BUDGET_MS
+    this.registerBudgetMs = 0;             // 0 = AETHER_REGISTER_BUDGET_MS (W3 test seam)
     this.exitPortBase = 0;                 // 0 = 21900 (tlshello Xray exit ports)
     this._exitSeq = 0;
     this._connectFlight = null;            // D-8 single-flight (start)
     this._registerFlight = null;           // BUILD 2053 (A1): single-flight register ladder
+    /* BUILD 2053 fix round (W4): the ladder flights are keyed
+     * by networkKey — a join happens only for the SAME key —
+     * and chained through _registerTail so a different key's
+     * ladder runs only after the current one settles (the
+     * host allows ONE 'aether-register' proc at a time). */
+    this._registerFlights = null;          // Map<networkKey, Promise> (lazy)
+    this._registerTail = null;             // last scheduled ladder, any key
     this._netInfoPromise = null;           // WS-C (M-7): per-connect network-info cache
   }
   /* D-8: single-flight connect entry for the WarpEngine faces —
@@ -1502,6 +1526,27 @@ class WarpEngine extends ProcEngine {
     // connect generation (the ladder checks it between rungs
     // and inside its stage wait) before the teardown runs.
     this._gen.bump();
+    /* BUILD 2053 fix round (C2): the teardown is sequenced
+     * AFTER the in-flight connect settles — the stop is the
+     * LAST word on both faces this instance serves. The
+     * pre-fix order bumped + tore down without joining
+     * _connectFlight, so on the usque face a tunnel proof
+     * passing afterwards proceeded to tun.start AFTER stop()
+     * had completed (a tunnel raised over an executed
+     * disconnect), and on the Aether face a proven carrier
+     * rung did the same through startAether's post-winner TUN
+     * gate. Inside the flight nothing changes: a cancel
+     * signalled during a proof still loses to a passing proof
+     * (W2/A4 overtake), and a stop signalled before the proof
+     * still aborts the connect at its generation gates. But
+     * once the flight settles — Connected included — THIS
+     * stop's teardown runs last: super.stop() drops any TUN
+     * the flight raised (this.tunRaised) and stops the core,
+     * and the register/exit stops below clean the rest, so
+     * the resting state is Idle with nothing raised. Proof
+     * budgets are bounded, so the join cannot hang. */
+    const flight = this._connectFlight;
+    if (flight) { try { await flight; } catch { /* the connect's own settle stands */ } }
     try { return await super.stop(); }
     finally {
       /* BUILD 2053 (A1): a stop/cancel must also stop a
@@ -1916,13 +1961,48 @@ class WarpEngine extends ProcEngine {
    * surface from a join. The first caller's (dir, sep, exe,
    * networkKey) govern the shared run — both entry paths
    * (startAether, scanEndpoints) compute the same values for
-   * the same engine instance. */
+   * the same engine instance.
+   * BUILD 2053 fix round (W4): the A1 join was keyed on
+   * NOTHING — any concurrent entry joined whatever ladder
+   * was running, so a caller could be registered under (and
+   * have remembered/dead-rung state written to) a DIFFERENT
+   * network than its own, because the two entry paths
+   * compute networkKey at different moments. The flight is
+   * now keyed BY networkKey: a join happens only for the
+   * SAME key; a different key CHAINS — its ladder starts
+   * only after the current flight settles (the host still
+   * sees exactly one register proc at a time). The ladder
+   * also captures the generation at ITS OWN start and the
+   * impl reads THAT (passed in), never the shared
+   * this._aetherGen slot a newer connect overwrites — a
+   * newer caller's slot write can no longer keep an orphan
+   * ladder reading as current, nor cancel a joined ladder
+   * whose own generation was never superseded. The flight
+   * entry is cleared in a finally, so even a synchronous
+   * throw in the impl cannot wedge registration for the
+   * session. (_registerFlight remains as the latest-flight
+   * mirror for the A1-era readers.) */
   _aetherRegisterLadder(dir, sep, exe, networkKey) {
-    if (this._registerFlight) return this._registerFlight;
-    const p = this._aetherRegisterLadderImpl(dir, sep, exe, networkKey);
+    if (!this._registerFlights) this._registerFlights = new Map();
+    const existing = this._registerFlights.get(networkKey);
+    if (existing) return existing;
+    const gen = this._gen.capture();
+    const prior = this._registerTail;
+    const p = (async () => {
+      try {
+        if (prior) { try { await prior; } catch { /* a failed ladder never blocks the next key's */ } }
+        return await this._aetherRegisterLadderImpl(dir, sep, exe, networkKey, gen);
+      } finally {
+        if (this._registerFlights && this._registerFlights.get(networkKey) === p) {
+          this._registerFlights.delete(networkKey);
+        }
+        if (this._registerFlight === p) this._registerFlight = null;
+        if (this._registerTail === p) this._registerTail = null;
+      }
+    })();
+    this._registerFlights.set(networkKey, p);
     this._registerFlight = p;
-    const clear = () => { if (this._registerFlight === p) this._registerFlight = null; };
-    p.then(clear, clear);
+    this._registerTail = p;
     return p;
   }
   /* D3: the six-rung registration ladder — per-rung and total
@@ -1932,25 +2012,51 @@ class WarpEngine extends ProcEngine {
    * rungs last (A3), the winner remembered per network. A
    * rung counts only when the identity it minted validates
    * STRICTLY (D4). */
-  async _aetherRegisterLadderImpl(dir, sep, exe, networkKey) {
+  async _aetherRegisterLadderImpl(dir, sep, exe, networkKey, gen) {
     this.setWord('Registering');
     let remembered = null;
     try { remembered = await window.ember.store.get('aetherRegisterRung:' + networkKey); } catch { remembered = null; }
     /* BUILD 2053 (A3): this network's dead-rung memory —
      * { rungKey: epochMs } for rungs that exhausted their
      * budget here before. Read once per ladder; written back
-     * when a rung times out (added) or wins (removed). */
+     * when a rung times out (added) or wins (removed).
+     * BUILD 2053 fix round (W3): the stored timestamps are
+     * now actually READ — entries older than
+     * AETHER_REGISTER_DEAD_TTL_MS are ignored AND cleaned
+     * from the store, so a deprioritisation is never
+     * permanent: networks change (the key is coarse — same
+     * SSID, different city), and a rung convicted on one
+     * bad day must earn its way back within a day. 24 h is
+     * long enough to spare every connect on the day a rung
+     * is genuinely dead here, short enough that a healed
+     * network is retried at full order tomorrow. */
     let deadMap = {};
     try {
       const d = await window.ember.store.get(AETHER_REGISTER_DEAD_KEY + networkKey);
       if (d && typeof d === 'object') deadMap = { ...d };
     } catch { deadMap = {}; }
+    {
+      const now = Date.now();
+      let dropped = false;
+      for (const k of Object.keys(deadMap)) {
+        const ts = Number(deadMap[k]) || 0;
+        if (!ts || (now - ts) > AETHER_REGISTER_DEAD_TTL_MS) { delete deadMap[k]; dropped = true; }
+      }
+      if (dropped) {
+        try { await window.ember.store.set(AETHER_REGISTER_DEAD_KEY + networkKey, deadMap); } catch {}
+      }
+    }
     const ladder = aetherRegisterLadder(remembered, Object.keys(deadMap));
-    const deadline = Date.now() + AETHER_REGISTER_BUDGET_MS;
+    const deadline = Date.now() + (this.registerBudgetMs || AETHER_REGISTER_BUDGET_MS);
     const rungBudget = this.registerRungBudgetMs || AETHER_REGISTER_RUNG_BUDGET_MS;
     for (const rung of ladder) {
       if (Date.now() >= deadline) break;
-      if (this._gen.stale(this._aetherGen)) throw connectCancelledError(this.engine);
+      /* BUILD 2053 fix round (W4): the stale check reads the
+       * generation captured at THIS ladder's own start (the
+       * wrapper passed it in) — never the shared
+       * this._aetherGen slot, which a newer connect/scan
+       * overwrites with its own generation. */
+      if (gen !== undefined && gen !== null && this._gen.stale(gen)) throw connectCancelledError(this.engine);
       let upstream = null;
       if (rung.tlsHello) {
         const port = await this._startAetherExit();
@@ -1976,17 +2082,32 @@ class WarpEngine extends ProcEngine {
         await svc('proc.start', { name: 'aether-register', exe, args: regArgs, workDir: dir,
           env: this._aetherRegisterEnv(dir, sep, rung, upstream) });
         let code = null, exited = false;
-        const rungDeadline = Math.min(Date.now() + rungBudget, deadline);
+        /* BUILD 2053 fix round (W3): WHY this rung's wait
+         * ended matters for the dead-rung memory. Track (a)
+         * whether the LADDER's total deadline truncated this
+         * rung (its own budget never expired — the rung is
+         * innocent), and (b) whether any proc.state poll
+         * failed/errored (state unknown ≠ timeout: absence
+         * of evidence is not a conviction). */
+        let stateUnknown = false;
+        const ownDeadline = Date.now() + rungBudget;
+        const rungDeadline = Math.min(ownDeadline, deadline);
+        const truncatedByTotal = ownDeadline > deadline;
         while (Date.now() < rungDeadline) {
           await sleep(500);
-          const s = await svc('proc.state', { name: 'aether-register' }).catch(() => null);
+          const s = await svc('proc.state', { name: 'aether-register' })
+            .catch(() => { stateUnknown = true; return null; });
+          if (s === null || s === undefined) stateUnknown = true;
           if (s && !s.running) { exited = true; code = (s.exitCode === undefined ? null : s.exitCode); break; }
         }
-        /* BUILD 2053 (A3): the timeout class — the rung's
-         * budget ran out with the proc still alive (it is
-         * stopped below). Only this class feeds the dead-rung
-         * memory. */
-        const rungTimedOut = !exited;
+        /* BUILD 2053 (A3) + fix round (W3): the timeout class
+         * — the rung's OWN budget expired with the proc still
+         * running. Only this class feeds the dead-rung memory:
+         * a rung cut short by the ladder's TOTAL deadline, or
+         * one whose state polls failed (unknown), is NOT
+         * marked — it was never proven slow, only unobserved
+         * or out of time. */
+        const rungTimedOut = !exited && !truncatedByTotal && !stateUnknown;
         /* BUILD 2052 (W1): a cannot-start exit aborts the WHOLE
          * ladder on the first rung — the binary cannot run on
          * this machine, so every remaining rung would die the
@@ -2638,6 +2759,13 @@ class WarpProfileEngine {
         ' junk=' + (junk ? 'jc' + junk.jc + '/' + junk.jmin + '/' + junk.jmax : 'no'));
       const r = await svc('wg.probe', {
         privateKey: profile.privateKey, peerPublicKey: profile.peerPublicKey,
+        /* BUILD 2053 fix round (C2/W3/W4/W7, PSK passthrough):
+         * a generic profile's pre-shared key belongs in the
+         * probe's Noise IKpsk2 mix — WARP profiles carry none
+         * (undefined → the host's zero-PSK path), but a profile
+         * that has one must be probed WITH it or the responder
+         * rejects the initiation. */
+        preSharedKey: profile.preSharedKey || undefined,
         junk, candidates,
       });
       const results = (r && Array.isArray(r.results)) ? r.results : [];
@@ -2800,9 +2928,26 @@ class WarpProfileEngine {
   async disconnect() {
     /* WS-C (H-1 + Low): a disconnect supersedes any in-flight
      * connect generation AND clears its single-flight entry, so
-     * the next tap starts fresh instead of joining the corpse. */
+     * the next tap starts fresh instead of joining the corpse.
+     * BUILD 2053 fix round (C2): the supersede is SIGNALLED
+     * first (the generation bump — a connect still short of its
+     * proof aborts at its gates), but the TEARDOWN is sequenced
+     * AFTER the in-flight connect settles. The pre-fix order
+     * bumped + tore down without joining the flight, so a proof
+     * passing afterwards settled Connected over the tunnel this
+     * disconnect had just stopped — the worst state lie a VPN
+     * can tell. Now the disconnect is the LAST word: inside the
+     * flight a passing proof still wins (W2 unchanged — the
+     * connect settles Connected), and only then does wg.stop()
+     * execute, leaving the face Idle with the tunnel down. A
+     * connect that settles cancelled/failed needs no teardown
+     * beyond what its own failure path already ran, and
+     * wg.stop() on a stopped tunnel is the no-op it always was.
+     * Proof budgets are bounded, so the join cannot hang. */
     this._gen.bump();
-    this._connectFlight = null;
+    const flight = this._connectFlight;
+    if (flight) { try { await flight; } catch { /* the connect's own settle stands */ } }
+    if (this._connectFlight === flight) this._connectFlight = null;
     await this.wg.stop();
   }
   async toggle() { return this.wg.running ? this.disconnect() : this.connect(); }
@@ -3781,8 +3926,14 @@ class MozillaController extends ProcEngine {
      * invariant — every non-GET carries a JSON body, {} when
      * the caller has none; the core 415s a bodiless non-GET
      * before any handler runs (the 2052 sign-in DELETE went
-     * out bare and never landed). GET stays bodiless. */
-    const sendBody = body === undefined && String(method).toUpperCase() !== 'GET' ? {} : body;
+     * out bare and never landed). GET stays bodiless.
+     * BUILD 2053 fix round (M2 tightening): the {} default
+     * applies only to methods that may carry a body
+     * (POST/PUT/PATCH/DELETE) — a HEAD with a body is a
+     * latent trap (undici throws on it); no current caller
+     * issues HEAD, and now none can trip over the default. */
+    const BODY_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
+    const sendBody = body === undefined && BODY_METHODS.includes(String(method).toUpperCase()) ? {} : body;
     const r = await window.ember.httpLocal(method, path, sendBody,
       timeoutMs != null ? timeoutMs : MOZILLA_API_TIMEOUT_MS);
     /* BUILD 2052 (W5): the diagnosable trail — the 2043 lesson
@@ -4259,7 +4410,7 @@ class MozillaController extends ProcEngine {
    * synchronous-safe: the bridge verb settles the view's
    * pending invoke as a user-close and closes the window.
    * Called on EVERY flow settle path (the _runSignInFlow
-   * finally) and by cancelSignInFlow, so no outcome — success,
+   * finally) and by abandonSignInFlow, so no outcome — success,
    * deadline, cancel, terminal failure — leaves a live
    * sign-in window behind. */
   /* BUILD 2048 (A-6): the close carries the FLOW's view id —
@@ -4281,29 +4432,24 @@ class MozillaController extends ProcEngine {
    * DELETE'd ONLY on a deliberate user act:
    *   (1) the user closes the sign-in view before completion
    *       (the flow's !viewResult branch),
-   *   (2) an explicit user cancel of the flow — cancelSignInFlow(),
-   *   (3) a superseding newer sign-in (the flow's
+   *   (2) a superseding newer sign-in (the flow's
    *       viewResult.superseded branch),
    *   plus an in-app answer-prompt DISMISSAL by the user.
    * EVERY other exit settles locally via abandonSignInFlow()
    * or by simply throwing out of the flow — no DELETE; the
    * core's own 15-min bound ends abandoned sessions.
    *
-   * cancelSignInFlow() is the DELIBERATE user cancel: flags
-   * the flow (its poll loop / prompt race settles it as
-   * cancelled within a tick), closes the sign-in view (G5, N1)
-   * and DELETEs the core session (exactly once — deleteSent).
-   * No in-app control currently calls it: the page has no
-   * user-facing sign-in cancel control (the view's own close
-   * button is the user cancel surface, landing in branch (1));
-   * this method is the DELETE variant for such a control. */
-  async cancelSignInFlow() {
-    const ctx = this._signInCtx;
-    this._closeSignInView(ctx ? ctx.viewId : undefined);
-    if (!ctx) return;
-    ctx.cancelled = true;
-    await this._deleteSignInSession(ctx);
-  }
+   * BUILD 2053 fix round (W7): the deliberate-cancel METHOD
+   * that stood here (cancelSignInFlow) had zero callers —
+   * the page has no user-facing sign-in cancel control; the
+   * view's own close button IS the user cancel surface and
+   * it lands in branch (1) inside the flow. The dead method
+   * is REMOVED so no future maintainer can wire a control
+   * to the wrong variant: the deliberate DELETE paths live
+   * INSIDE _runSignInFlow (view close, supersede, prompt
+   * dismissal — all via _deleteSignInSession directly), and
+   * lifecycle teardown (engine stop / page-leave) uses
+   * abandonSignInFlow below, which never DELETEs. */
   /* abandonSignInFlow() is LIFECYCLE TEARDOWN (page-leave in
    * app.js render(), engine stop() above): stop following the
    * flow — flag it so its poll loop / prompt race settles
@@ -4478,10 +4624,12 @@ class MozillaController extends ProcEngine {
       if (!(current.step === 'done' || current.step === 'failed' || current.step === 'cancelled')) {
         for (;;) {
           if (ctx.cancelled) {
-            /* BUILD 2053 (M4): the flag is set by BOTH cancel
-             * variants — cancelSignInFlow() has already sent
-             * the DELETE itself (deleteSent), abandonSignInFlow()
-             * must never send one. This branch only settles. */
+            /* BUILD 2053 (M4) + fix round (W7): the flag's
+             * only setter is abandonSignInFlow() (lifecycle
+             * teardown), which never sends a DELETE — the
+             * deliberate DELETE acts are the flow-internal
+             * branches below (view close, supersede, prompt
+             * dismissal). This branch only settles. */
             throw new Error('Mozilla sign-in cancelled.');
           }
           /* BUILD 2048 (A-7) + BUILD 2053 (M4): an unverifiable
@@ -4563,9 +4711,10 @@ class MozillaController extends ProcEngine {
                * deliberate act — settle locally, no DELETE. */
               if (outcome.kind === 'timeout') { throw timeoutError(); }
               if (outcome.kind === 'cancelled') {
-                /* The flag's owner already decided the DELETE:
-                 * cancelSignInFlow() sent it, abandonSignInFlow()
-                 * did not. This branch only settles. */
+                /* The flag's only setter is abandonSignInFlow()
+                 * (W7) — lifecycle teardown, no DELETE was or
+                 * will be sent for this exit. This branch only
+                 * settles. */
                 throw new Error('Mozilla sign-in cancelled.');
               }
               const value = outcome.value;
@@ -5185,6 +5334,7 @@ window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_
   MASQUE_RUNGS, masqueLadder, AETHER_REGISTER_RUNGS, aetherRegisterLadder, aetherIdentityValid,
   /* BUILD 2053: A3 register budgets + dead-rung memory key. */
   AETHER_REGISTER_BUDGET_MS, AETHER_REGISTER_RUNG_BUDGET_MS, AETHER_REGISTER_DEAD_KEY,
+  AETHER_REGISTER_DEAD_TTL_MS,
   AETHER_SCAN_MODES, aetherCandidateFromLine, aetherProbeFailureReason,
   isAetherDataPlaneRetry, isAetherDataPlaneProof, isAetherIdentityRefusal, aetherDataProbe, aetherTraceVerdict,
   AETHER_TLS_SEMI_PYTHON_ENV, LANTERN_CONNECT_BUDGET_MS, LANTERN_DISCONNECT_BUDGET_MS,
