@@ -402,11 +402,56 @@ begin
     Result := JsonLooksParseable(AddBackslash(DstDir) + Name);
 end;
 
+// VerifyAllFilesCopied (FIX 14): every file under SrcDir
+// must exist at the mirror path under DstDir, recursively.
+// This — not an absolute file-count equality — is step 5's
+// verification. The destination may legitimately PRE-CONTAIN
+// files the source does not have: a keep-uninstall preserves
+// {app}\user-data, so a later install over a still-present
+// 2049 per-user install migrates INTO a populated folder.
+// The old equality (Src count = Dst count) aborted exactly
+// that sound migration (CI run 20, 46615042550: the RUNNING
+// smoke variant's 1 seeded source file vs the >= 3 files the
+// STOPPED variant's keep-uninstall had preserved in {app} —
+// PrepareToInstall returned the migration abort string and
+// Setup exited 7 in ~3 s). Per-file presence is also the
+// STRONGER check: a same-count copy holding the WRONG files
+// passed the equality and fails here.
+function VerifyAllFilesCopied(SrcDir, DstDir: String): Boolean;
+var
+  FindRec: TFindRec;
+  SubSrc, SubDst: String;
+begin
+  Result := True;
+  if FindFirst(AddBackslash(SrcDir) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          SubSrc := AddBackslash(SrcDir) + FindRec.Name;
+          SubDst := AddBackslash(DstDir) + FindRec.Name;
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+            Result := Result and DirExists(SubDst) and
+              VerifyAllFilesCopied(SubSrc, SubDst)
+          else
+            Result := Result and FileExists(SubDst);
+        end;
+      until not FindNext(FindRec) or not Result;
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
 // MigrateUserData copies (NEVER moves — robocopy /E) the old
 // tree's user-data into the new per-machine dir and verifies
-// the copy: equal file counts, and ember-state.json +
-// ember-secrets.json present and parseable when the source
-// has them. False aborts Setup with the old install intact.
+// the copy: every source file present at its mirror path in
+// the destination (VerifyAllFilesCopied, FIX 14 — the
+// destination may legitimately pre-contain more, never
+// fewer), and ember-state.json + ember-secrets.json present
+// and parseable when the source has them. False aborts Setup
+// with the old install intact.
 function MigrateUserData: Boolean;
 var
   Src, Dst: String;
@@ -432,7 +477,8 @@ begin
     Result := False;
     Exit;
   end;
-  Result := (CountFilesRecursive(Src) = CountFilesRecursive(Dst)) and
+  Result := (CountFilesRecursive(Dst) >= CountFilesRecursive(Src)) and
+    VerifyAllFilesCopied(Src, Dst) and
     VerifyCopiedFile('ember-state.json', Src, Dst) and
     VerifyCopiedFile('ember-secrets.json', Src, Dst);
 end;

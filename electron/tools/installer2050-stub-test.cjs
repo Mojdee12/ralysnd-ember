@@ -239,6 +239,28 @@ function sectionPins() {
   ok(flat.includes('PointOfNoReturn'), 'H: the point of no return is named in the script');
   ok(flat.includes('ember-state.json') && flat.includes('ember-secrets.json'), 'H: step 5 verification names the store + vault files');
   ok(flat.includes('Robocopy'), 'H: step 5 migrates by COPY (robocopy), never move');
+  // FIX 14 (2050 fix round 1) regression lock: CI run 20
+  // (46615042550) — the RUNNING smoke variant's Setup exited
+  // 7 (Inno: the Preparing to Install stage cannot proceed)
+  // in ~3 s. Convicted by construction: MigrateUserData's
+  // verification was an ABSOLUTE count equality
+  // (CountFilesRecursive(Src) = CountFilesRecursive(Dst)),
+  // but the destination {app}\user-data legitimately
+  // PRE-CONTAINS files after a keep-uninstall (the STOPPED
+  // variant's own preserved store: state+secrets+marker >= 3)
+  // while the RUNNING variant's source seeds exactly 1 file —
+  // 1 = 3 is false, so PrepareToInstall returned the
+  // migration abort string. Pin the replacement shape:
+  // per-file mirror presence (VerifyAllFilesCopied) + a
+  // destination-count FLOOR, and the equality ABSENT from
+  // MigrateUserData's body.
+  const migrateBody = flat.slice(flat.indexOf('function MigrateUserData'), flat.indexOf('// --- §2.8 step 6'));
+  ok(flat.includes('function VerifyAllFilesCopied(SrcDir, DstDir: String): Boolean'),
+    'H: FIX14 — step 5 verification is per-file mirror presence (VerifyAllFilesCopied exists)');
+  ok(migrateBody.includes('VerifyAllFilesCopied(Src, Dst)') && migrateBody.includes('CountFilesRecursive(Dst) >= CountFilesRecursive(Src)'),
+    'H: FIX14 — MigrateUserData verifies per-file presence + a destination count floor (never fewer), not equality');
+  ok(!migrateBody.includes('CountFilesRecursive(Src) = CountFilesRecursive(Dst)'),
+    'H: FIX14 — the absolute Src=Dst count equality that aborted run 20 is gone from MigrateUserData');
   ok(!/ember-service\.exe'\), 'Ember service'/.test(flat) && !flat.includes("RunServiceInstall(ExpandConstant('{app}\\core\\ember-service.exe')"),
     'H: ember-service.exe install is gone from the sequence');
   ok(!/EmberServiceInstalled/.test(flat), 'H: the F-16c silent-install Ember-service guard is gone (premise retired)');
@@ -310,6 +332,32 @@ function sectionPins() {
     'I: FIX12 — the registration diagnostics read back the stored ImagePath (HKLM SYSTEM CurrentControlSet Services RalysndEmberService)');
   ok((build.match(/\(Get-SmokeSvcImagePath\)/g) || []).length >= 2,
     'I: FIX12 — the ImagePath read-back is attached to BOTH registration failure throws (create + start)');
+  // FIX 14 (2050 fix round 1) regression lock, instrument
+  // half: run 20's exit 7 was OPAQUE — the smoke invoked
+  // Setup with no /LOG, so Inno's own log (which names the
+  // failing Preparing-to-Install step) was discarded. Pin:
+  // /LOG=<per-variant path> on ALL FOUR Inno invocations
+  // (Setup + uninstaller, both variants), the log-tail
+  // helper defined, its tail attached to all four failure
+  // throws, and the RUNNING variant's seed-pipe stack
+  // (writer/reader/pipe) disposed AFTER the parentage
+  // verification and BEFORE the Setup launch (statement
+  // order on the actual statements).
+  ok((build.match(/"\/LOG=\$smoke(Setup|Unins)Log[12]"/g) || []).length === 4,
+    'I: FIX14 — all four Inno invocations (Setup + uninstaller x both variants) carry /LOG=<per-variant path>');
+  ok(build.includes('"/LOG=$smokeSetupLog1"') && build.includes('"/LOG=$smokeUninsLog1"') &&
+     build.includes('"/LOG=$smokeSetupLog2"') && build.includes('"/LOG=$smokeUninsLog2"'),
+    'I: FIX14 — each variant has its OWN Setup and uninstaller log path (stopped + running)');
+  ok(build.includes('function Get-SmokeInnoLogTail') && build.includes('Get-Content $logPath -Tail 60'),
+    'I: FIX14 — the Inno log-tail helper exists and reads the last 60 lines');
+  ok((build.match(/\(Get-SmokeInnoLogTail \$smoke/g) || []).length === 4,
+    'I: FIX14 — the log tail is attached to ALL FOUR Setup/uninstaller failure throws');
+  const iParentage = build.indexOf('$seedChildProc.ExecutablePath -ne');
+  const iDisposeWriter = build.indexOf('try { $script:seedWriter.Dispose() } catch {}', iParentage);
+  const iDisposeReader = build.indexOf('try { $script:seedReader.Dispose() } catch {}', iParentage);
+  const iSetup2 = build.indexOf('$smokeSetup2 = Start-Process');
+  ok(iParentage >= 0 && iDisposeWriter > iParentage && iDisposeReader > iParentage && iSetup2 > iDisposeWriter && iSetup2 > iDisposeReader,
+    'I: FIX14 — the seed-pipe writer+reader are disposed after the parentage verification and before the RUNNING Setup launch (order pin)');
 
   const tomb = fs.readFileSync(path.join(winWork, 'scripts/update-installed-windows.ps1'), 'utf8');
   ok(tomb.includes('RETIRED'), 'J: update-installed-windows.ps1 is a tombstone (S-2)');

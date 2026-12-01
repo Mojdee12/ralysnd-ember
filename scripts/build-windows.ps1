@@ -428,6 +428,31 @@ if (-not $elevated2050) {
     $smokeAppId = '{6F3A2C1E-9B4D-4E7A-8C21-5D0F7B9E4A63}_is1'
     $smokeHkcu = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$smokeAppId"
     $smokeHklm = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$smokeAppId"
+    # FIX 14: every Setup / uninstaller invocation below runs
+    # with Inno's own /LOG=<per-variant file> in the smoke's
+    # temp log dir, and every failure throw carries that log's
+    # tail. CI run 20 (46615042550) failed the RUNNING variant
+    # with a bare Inno exit 7 in ~3 s and NO log — exit 7 only
+    # says "the Preparing to Install stage determined Setup
+    # cannot proceed" (Inno's exit-code table), which covers
+    # every PrepareToInstall abort string AND the Restart
+    # Manager check; without the log the failing step is
+    # unknowable. The logs live under $env:TEMP (Inno's own
+    # default log home), NOT in $smokeOld/$smokeNew: S2.8
+    # step 6 DelTrees $smokeOld DURING Setup, and the finally
+    # below removes both trees — a log inside either would be
+    # deleted mid-run or before it could be read.
+    $smokeLogDir = Join-Path $env:TEMP 'ember2050-smoke-logs'
+    New-Item -ItemType Directory -Force $smokeLogDir | Out-Null
+    $smokeSetupLog1 = Join-Path $smokeLogDir 'setup-stopped-variant.log'
+    $smokeUninsLog1 = Join-Path $smokeLogDir 'uninstall-stopped-variant.log'
+    $smokeSetupLog2 = Join-Path $smokeLogDir 'setup-running-variant.log'
+    $smokeUninsLog2 = Join-Path $smokeLogDir 'uninstall-running-variant.log'
+    function Get-SmokeInnoLogTail([string]$logPath) {
+        if (Test-Path $logPath) {
+            "`n--- Inno log tail ($logPath) ---`n" + ((Get-Content $logPath -Tail 60 -ErrorAction SilentlyContinue) -join "`n")
+        } else { "`n--- Inno log absent at $logPath ---" }
+    }
     try {
         # Seed the 2049 per-user install.
         if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
@@ -456,8 +481,8 @@ if (-not $elevated2050) {
         # switches unpredictably). The smoke's only packaged-exe
         # launch is the first-launch leg below, which goes
         # through the shared launcher and carries the flag.
-        $smokeSetup = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
-        if ($smokeSetup.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the seeded 2049 install FAILED (exit $($smokeSetup.ExitCode))" }
+        $smokeSetup = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeSetupLog1" -Wait -PassThru -WindowStyle Hidden
+        if ($smokeSetup.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the seeded 2049 install FAILED (exit $($smokeSetup.ExitCode))" + (Get-SmokeInnoLogTail $smokeSetupLog1) }
         & sc.exe query RalysndEmberService 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 1060) { throw 'SMOKE: RalysndEmberService is still registered after the upgrade (S2.8 step 4)' }
         $smokeState = Get-Content "$smokeNew\user-data\ember-state.json" -Raw | ConvertFrom-Json
@@ -489,8 +514,8 @@ if (-not $elevated2050) {
         # '--uninstall-cleanup' invocation in firefox-vpn.iss,
         # which is PRODUCT code, outside this instrument-only
         # fix — flagged as a residual in 2050-fix-round-1.md.
-        $smokeUnins = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
-        if ($smokeUnins.ExitCode -ne 0) { throw "SMOKE: silent uninstall FAILED (exit $($smokeUnins.ExitCode)) — the --uninstall-cleanup gate or the TUN removal refused" }
+        $smokeUnins = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeUninsLog1" -Wait -PassThru -WindowStyle Hidden
+        if ($smokeUnins.ExitCode -ne 0) { throw "SMOKE: silent uninstall FAILED (exit $($smokeUnins.ExitCode)) — the --uninstall-cleanup gate or the TUN removal refused" + (Get-SmokeInnoLogTail $smokeUninsLog1) }
         if (Test-Path "$smokeNew\Ralysnd Ember.exe") { throw 'SMOKE: the app exe survived the uninstall' }
         if (-not (Test-Path "$smokeNew\user-data\ember-state.json")) { throw 'SMOKE: a keep uninstall removed user-data (L-6 keep semantics)' }
         Write-Host 'SMOKE: silent uninstall OK (cleanup gate passed; keep semantics held)'
@@ -704,6 +729,8 @@ if (-not $elevated2050) {
                 $helloOk = $true
             } catch {
                 $helloErr = $_.Exception.Message
+                if ($script:seedWriter) { try { $script:seedWriter.Dispose() } catch {} ; $script:seedWriter = $null }
+                if ($script:seedReader) { try { $script:seedReader.Dispose() } catch {} ; $script:seedReader = $null }
                 if ($script:seedPipe) { try { $script:seedPipe.Dispose() } catch {} ; $script:seedPipe = $null }
                 Start-Sleep -Seconds 1
             }
@@ -732,26 +759,48 @@ if (-not $elevated2050) {
         if (-not $seedChildProc) { throw "SMOKE: the seeded child pid $seedChildPid is not a live OS process — variant premise broken" + (Get-SmokeSvcLogTail) }
         if ([int]$seedChildProc.ParentProcessId -ne $svcPid) { throw "SMOKE: the seeded child pid $seedChildPid is not the service's child (parent pid $($seedChildProc.ParentProcessId), service pid $svcPid) — variant premise broken" + (Get-SmokeSvcLogTail) }
         if ($seedChildProc.ExecutablePath -ne "$smokeOld\xray\xray.exe") { throw "SMOKE: the seeded child pid $seedChildPid runs the wrong image ($($seedChildProc.ExecutablePath)) — variant premise broken" + (Get-SmokeSvcLogTail) }
+        # FIX 14: dispose the WHOLE seed-pipe stack (writer,
+        # reader, pipe) before Setup launches, so no seed
+        # handle of this instrument survives into the upgrade.
+        # The pipe stream alone was disposed here before; the
+        # StreamWriter/StreamReader wrappers were not. (The
+        # frozen service's shutdown never joins its pipe
+        # handler goroutines — serve_windows.go Execute closes
+        # the listener, then shutdown -> mgr.stopAll() — so a
+        # lingering client could not have blocked the SCM stop
+        # in run 20; this is instrument hygiene that makes the
+        # premise airtight, not the convicted cause. The
+        # convicted cause is MigrateUserData's count equality
+        # in the .iss — see 2050-fix-round-1.md Fix 14.)
+        try { $script:seedWriter.Dispose() } catch {}
+        try { $script:seedReader.Dispose() } catch {}
         try { $script:seedPipe.Dispose() } catch {}
+        $script:seedWriter = $null
+        $script:seedReader = $null
         $script:seedPipe = $null
         Write-Host "SMOKE: seeded RUNNING RalysndEmberService (real 2049 binary, pid $svcPid) holding live child xray.exe pid $seedChildPid (parentage verified: parent == service pid, image == seeded xray.exe)"
         # TIER-(B) FIX 6: Inno Setup binary again — not the packaged exe, no '--disable-gpu' (see first smokeSetup note).
-        $smokeSetup2 = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
-        if ($smokeSetup2.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the RUNNING-service install FAILED (exit $($smokeSetup2.ExitCode))" }
+        $smokeSetup2 = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeSetupLog2" -Wait -PassThru -WindowStyle Hidden
+        if ($smokeSetup2.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the RUNNING-service install FAILED (exit $($smokeSetup2.ExitCode))" + (Get-SmokeInnoLogTail $smokeSetupLog2) }
         & sc.exe query RalysndEmberService 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 1060) { throw 'SMOKE: RalysndEmberService is still registered after the RUNNING-service upgrade (S2.8 step 4)' }
         Start-Sleep -Seconds 2
         if (Get-Process -Id $seedChildPid -ErrorAction SilentlyContinue) { throw 'SMOKE: the live engine child of the old service SURVIVED the upgrade — step 3 stop-prove did not run the service stop path (F-2 premise)' }
         Write-Host 'SMOKE: RUNNING-service variant OK (service stop-proved with its live child killed by its own stop path, registration deleted)'
         # TIER-(B) FIX 6: Inno uninstaller again — no '--disable-gpu' (see first smokeUnins note).
-        $smokeUnins2 = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
-        if ($smokeUnins2.ExitCode -ne 0) { throw "SMOKE: silent uninstall after the RUNNING-service variant FAILED (exit $($smokeUnins2.ExitCode))" }
+        $smokeUnins2 = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeUninsLog2" -Wait -PassThru -WindowStyle Hidden
+        if ($smokeUnins2.ExitCode -ne 0) { throw "SMOKE: silent uninstall after the RUNNING-service variant FAILED (exit $($smokeUnins2.ExitCode))" + (Get-SmokeInnoLogTail $smokeUninsLog2) }
     } finally {
         # Leave the runner clean, best-effort.
         # FIX 11: undo the RUNNING variant's seed state — the
         # pipe client, and the service.json the variant seeded
         # (restore the backed-up bytes, or remove the seeded
         # file when there was none before it).
+        # FIX 14: the finally disposes the whole seed-pipe
+        # stack too (writer/reader/pipe), same as the pre-Setup
+        # disposal and the hello-retry catch.
+        if ($script:seedWriter) { try { $script:seedWriter.Dispose() } catch {} ; $script:seedWriter = $null }
+        if ($script:seedReader) { try { $script:seedReader.Dispose() } catch {} ; $script:seedReader = $null }
         if ($script:seedPipe) { try { $script:seedPipe.Dispose() } catch {} ; $script:seedPipe = $null }
         $svcCfgPathFinally = Join-Path $env:ProgramData 'Ralysnd Ember\service.json'
         if ($script:smokeSvcCfgBackup) {
