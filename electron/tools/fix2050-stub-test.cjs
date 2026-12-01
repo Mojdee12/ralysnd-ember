@@ -495,6 +495,13 @@ const SYNC_IO_DISPOSITIONS = [
   ['host/warp-manager.js', 'unlinkSync', '#4/#5 analogue', 'WARP persist/converge: staged-tmp cleanup on failure + warp.json.tmp* residue sweep'],
   ['host/warp-manager.js', 'readdirSync', '#4/#5 analogue', 'WARP converge sweep listing for warp.json.tmp* residue — startup converge pass'],
   ['host/warp-manager.js', 'existsSync', '#6', 'WARP converge: store existence before re-applying its DACL — startup pass'],
+  /* host/ur-manager.js — audit site #19 (BUILD 2050 B-UR) */
+  ['host/ur-manager.js', 'existsSync', '#19', 'available() binary probe — one stat of one fixed path per ur.status/connect/countries; the same per-call cost the #1/#2 cache key pays, and caching presence would let status lie about a removed core'],
+  ['host/ur-manager.js', 'mkdirSync', '#19', 'ensureDirs state-dir creation — dirsReady-guarded, once per host run; creating the dirs IS the R-07 duty (cf. #15)'],
+  ['host/ur-manager.js', 'readFileSync', '#19', 'writeAccountFile rewrite-skip check (~1 KB JWT, per connect), countries no-key probe, runApi answer read — per-action small files (cf. #6/#7)'],
+  ['host/ur-manager.js', 'writeFileSync', '#19', 'account-file staged tmp write, only when the JWT changes (cf. #4/#5); cross-account throwaway account file per countries, deleted in finally'],
+  ['host/ur-manager.js', 'renameSync', '#19', 'account-file tmp+rename half (cf. #4/#5)'],
+  ['host/ur-manager.js', 'unlinkSync', '#19', 'runApi answer-file sweep before the run + delete after the read — the one-shot lifecycle itself (cf. #11)'],
   /* host/wg-manager.js — audit sites #7 (read) + #11 analogue (conf staging) */
   ['host/wg-manager.js', 'readFileSync', '#7', 'WG stored-conf read — once per wg.start, only on the already-running branch'],
   ['host/wg-manager.js', 'writeFileSync', '#11 analogue', 'writeConf staged tmp write (0600) into the protected store, per start — staging is the operation'],

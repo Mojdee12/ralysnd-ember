@@ -310,10 +310,10 @@ function sectionPins() {
   ok(build.includes("'foundation2050-stub-test.cjs'") && build.includes("'installer2050-stub-test.cjs'"),
     'I: the 2050 suites are in the blocking stub list');
   ok(build.includes("'ur2050-stub-test.cjs'") && build.includes("@('urnetwork', 'urnetwork.exe'")
-    && build.includes("urnetwork\\\\LICENSE"),
+    && build.includes("urnetwork\\LICENSE"),
     'I: B-UR — the UR vendor-CLI lock is in the blocking stub list and urnetwork.exe + its MPL-2.0 LICENSE are REQUIRED sidecars in the package gate');
   ok(fetchScript.includes('b766b281186876896913fa6fa400e5d59f9dde754a6e6db47ab0e86c6a3e87e4')
-    && fetchScript.includes('vendor\\\\urnetwork'),
+    && fetchScript.includes('vendor\\urnetwork'),
     'I: B-UR — the fetch script copies the vendored URnetwork core under its pinned sha256 (a mismatch throws)');
   ok(build.includes('repair2050'), 'I: a marked place exists for repair2050* suites');
   ok(build.includes('EMBER_REGIONHOP_DEFAULTS_B64'), 'I: RegionHop defaults gate unchanged');
