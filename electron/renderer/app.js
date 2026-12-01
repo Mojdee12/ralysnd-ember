@@ -413,11 +413,24 @@ const DOCK_ICONS = {
 function dockHTML() {
   const items = DOCK_ORDER.map(eng =>
     '<div class="dockitem" data-eng="' + eng + '" title="' + esc(ENGINE_LABEL[eng]) + '">' +
-    '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
     DOCK_ICONS[eng] + '</svg><span class="nm">' + esc(ENGINE_LABEL[eng]) + '</span>' +
     '<span class="ddot"></span></div>').join('');
-  return '<div class="dockwrap"><div class="dock">' + items + '</div>' +
-    '<div class="dockcap">Engines — pick one, it takes the full page</div></div>';
+  /* BUILD 2051 (Burning Route): the STRETCHED bottom bar — the
+   * engine strip, a divider, the SESSION / EXIT stats and the
+   * compact round connect button. The button is wired in
+   * wireControls (#route-connect → toggleConnect, the same
+   * path as the pills/rings) and painted in refreshConnectBar
+   * (.lit only on the proof-earned Connected word). */
+  return '<div class="routebar"><div class="dock">' + items + '</div>' +
+    '<div class="vdiv"></div>' +
+    '<div class="barstat sess"><div class="micro-f">Session</div><div class="v" id="route-session">—</div></div>' +
+    '<div class="barstat"><div class="micro-f">Exit</div><div class="v" id="route-exit">—</div></div>' +
+    '<div class="sp"></div>' +
+    '<div class="cwrap"><div class="cl"><div class="a" id="route-connect-word">Connect</div>' +
+    '<div class="b" id="route-connect-sub">—</div></div>' +
+    '<button class="route-cbtn" id="route-connect" title="Connect / disconnect">' +
+    '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.2 6.3a8 8 0 1 0 11.6 0"/></svg></button></div></div>';
 }
 /* Session start per engine, for the Home corner SESSION clock.
  * Written by the engineState listener in boot(); a boot-adopted
@@ -448,7 +461,7 @@ function applyFrame() {
   if (stage.querySelector('.bar')) drift.push('wide-bar');
   if (stage.querySelector('.winbtns')) drift.push('winbtns');
   if (!stage.querySelector('.brand')) drift.push('brand-missing');
-  if (!stage.querySelector('.dockwrap')) drift.push('dock-missing');
+  if (!stage.querySelector('.routebar')) drift.push('routebar-missing');
   if (!stage.querySelector('.botshade')) drift.push('botshade-missing');
   if (drift.length && typeof console !== 'undefined' && typeof console.warn === 'function') {
     console.warn('Ember frame drift on ' + currentScreen + ': ' + drift.join(', '));
@@ -715,24 +728,54 @@ function setHeroSub(suffix) {
  * baked sample place. */
 function paintBarCells(eng, connected) {
   const p = connected ? selectedProfileFor(eng) : null;
+  const sessText = 'UP ' + (p ? fmtBytes(p.upBytes || 0) : '—') +
+    ' · DOWN ' + (p ? fmtBytes(p.downBytes || 0) : '—');
   const sess = document.getElementById('cs-session');
   if (sess) {
     const t = sess.querySelector('.cs-sess-time');
-    sess.innerHTML = 'UP ' + (p ? fmtBytes(p.upBytes || 0) : '—') +
-      ' · DOWN ' + (p ? fmtBytes(p.downBytes || 0) : '—') +
+    sess.innerHTML = sessText +
       ' · <span class="cs-sess-time">' + (t ? t.textContent : '00:00:00') + '</span>';
   }
-  const exit = document.getElementById('cs-exit');
-  if (exit) {
-    exit.textContent = connected
-      ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) + ' · — · ' +
-        (p && p.ping != null ? p.ping + ' ms' : '—')
-      : '— · No tunnel';
+  /* BUILD 2051: the route bar's SESSION / EXIT stats carry the
+   * same real values as the Home chips — one source, two
+   * surfaces, never a second (invented) number. */
+  const rSess = document.getElementById('route-session');
+  if (rSess) {
+    /* The bar's compact form (the sample's "0 MB up · 0 MB down"):
+     * a live session's real counters, zero when there is none. */
+    rSess.textContent = fmtBytes(p ? (p.upBytes || 0) : 0) + ' up · ' + fmtBytes(p ? (p.downBytes || 0) : 0) + ' down';
   }
+  const exitText = connected
+    ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) + ' · — · ' +
+      (p && p.ping != null ? p.ping + ' ms' : '—')
+    : '— · No tunnel';
+  const exit = document.getElementById('cs-exit');
+  if (exit) exit.textContent = exitText;
+  const rExit = document.getElementById('route-exit');
+  if (rExit) {
+    /* The bar's compact form: the exit NAME only (the chip
+     * above carries name · ping in full). */
+    rExit.textContent = connected ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) : '— · No tunnel';
+  }
+  /* BUILD 2051 (Burning Route): the exit marker + arc are drawn
+   * (UNLIT) whenever an exit is selected — the route sample's
+   * idle state — and the arc BURNS (.lit) only on the same
+   * proof-earned Connected word that lights the connect
+   * controls. Nothing paints connected that isn't proven. */
+  const sel = selectedProfileFor(eng);
   document.querySelectorAll('.exit-marker').forEach(el => {
-    el.style.display = connected ? '' : 'none';
+    el.style.display = (connected || sel) ? '' : 'none';
     const lbl = el.querySelector('.label');
-    if (lbl && connected) lbl.textContent = p ? p.name : (ENGINE_LABEL[eng] || '');
+    if (lbl && (connected || sel)) lbl.textContent = p ? p.name : (sel ? sel.name : (ENGINE_LABEL[eng] || ''));
+  });
+  document.querySelectorAll('.route-arc').forEach(el => {
+    el.style.display = (connected || sel) ? '' : 'none';
+    el.classList.toggle('lit', connected);
+  });
+  document.querySelectorAll('.ptlabel-exit').forEach(el => {
+    el.style.display = (connected || sel) ? '' : 'none';
+    const v = el.querySelector('.v');
+    if (v && (connected || sel)) v.textContent = p ? p.name : (sel ? sel.name : '');
   });
 }
 const ROUTING_LABELS = { 'global': 'Global', 'bypass-lan': 'Bypass LAN', 'bypass-iran': 'Bypass Iran', 'direct-all': 'Direct all' };
@@ -1062,7 +1105,7 @@ function paintConnectStatus(eng, word) {
   let el = document.getElementById('connect-status');
   if (!isInFlightWord(word)) { if (el) el.remove(); return; }
   if (!el) {
-    const anchor = document.querySelector('#app .herowrap') || document.querySelector('#app .hero');
+    const anchor = document.querySelector('#app .readout') || document.querySelector('#app .hero');
     if (!anchor || !anchor.parentNode) return;
     el = document.createElement('div');
     el.id = 'connect-status';
@@ -1072,14 +1115,40 @@ function paintConnectStatus(eng, word) {
   el.textContent = (String(word).trim().toLowerCase() === 'stopping' ? 'Stopping… ' : 'Connecting… ') +
     (ENGINE_LABEL[eng] || eng);
 }
+/* BUILD 2051: the route bar's connect cluster, painted from
+ * the SAME engineState word as every other connect surface.
+ * .lit (the burning button) is bound to isConnectedWord — the
+ * proof-earned state — exactly like the ring's .disc rule;
+ * in-flight words get .connecting only. On screens with no
+ * engine of their own (Servers / Settings / Account / Logs)
+ * the bar follows the selected engine, as the samples show it
+ * present on every page. */
+function paintRouteBar(barEng) {
+  if (!barEng) return;
+  const word = engineState.get(barEng);
+  const connected = isConnectedWord(word);
+  const inFlight = isInFlightWord(word);
+  const btn = document.getElementById('route-connect');
+  if (btn) {
+    btn.classList.toggle('lit', connected);
+    btn.classList.toggle('connecting', inFlight);
+  }
+  const w = document.getElementById('route-connect-word');
+  if (w) w.textContent = connected ? 'Disconnect' : (inFlight ? 'Connecting…' : 'Connect');
+  const s = document.getElementById('route-connect-sub');
+  if (s) {
+    const p = selectedProfileFor(barEng);
+    s.textContent = (ENGINE_LABEL[barEng] || barEng) + (p ? ' · ' + p.name : '');
+  }
+}
 function refreshConnectBar() {
   const eng = engineOf(currentScreen);
-  if (!eng) return;
+  if (!eng) { paintRouteBar(store.selectedEngine || 'mozilla'); return; }
   const word = engineState.get(eng);
   // BUILD 2047 (item 2): ring pulse + explicit status line for
   // the whole in-flight window, from tap to Connected/Failed.
   const inFlight = isInFlightWord(word);
-  document.querySelectorAll('.ringwrap .ring, .content .ring').forEach(r =>
+  document.querySelectorAll('.content .ring').forEach(r =>
     r.classList.toggle('connecting', inFlight));
   paintConnectStatus(eng, word);
   // Exact word only (audit C4): 'Disconnected' contains 'connected'
@@ -1098,7 +1167,7 @@ function refreshConnectBar() {
       ? (String(word).trim().toLowerCase() === 'stopping' ? 'Stopping… ' : 'Connecting… ') + (ENGINE_LABEL[eng] || eng)
       : (ENGINE_LABEL[eng] || eng) +
         (p ? ' · ' + p.name : (connected ? '' : ' · auto server')) +
-        (connected ? ' · tap the ring to disconnect' : ' · tap the ring to connect');
+        (connected ? ' · tap the power button to disconnect' : ' · tap the power button to connect');
   });
   paintBarCells(eng, connected);
   document.querySelectorAll('.pill').forEach(p => {
@@ -1113,6 +1182,7 @@ function refreshConnectBar() {
     p.classList.toggle('disc', connected);
     p.classList.toggle('connecting', inFlight);
   });
+  paintRouteBar(eng);
 }
 
 /* BUILD 2044 (F5 fidelity): the frame wiring that replaces the
@@ -3725,6 +3795,15 @@ function wireControls() {
     el.style.cursor = 'pointer';
     el.onclick = () => toggleConnect(engineOf(currentScreen));
   });
+  /* BUILD 2051: the route bar's compact connect button — the
+   * SAME toggleConnect path as the pills/rings, resolving the
+   * engine exactly as the bar paints it (the screen's engine,
+   * else the selected engine on tab pages). */
+  const routeBtn = document.getElementById('route-connect');
+  if (routeBtn) {
+    routeBtn.style.cursor = 'pointer';
+    routeBtn.onclick = () => toggleConnect(engineOf(currentScreen) || store.selectedEngine || 'mozilla');
+  }
   document.querySelectorAll('[data-action="update"]').forEach(b => b.onclick = checkUpdate);
   wireChipbtns();
   wireKrows();

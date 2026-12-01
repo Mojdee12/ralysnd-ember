@@ -21,7 +21,7 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2050)
+param([string]$AppVersion, [int]$BuildNumber = 2051)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -126,6 +126,8 @@ $stubSuites = @(
     # FIX ROUND 3: the koffi FFI regression lock (validating
     # fake-koffi drives every win32 FFI path of the host).
     'ffi2050-stub-test.cjs',
+    # BUILD 2051 (Burning Route): the appearance lock.
+    'route2051-stub-test.cjs',
     'rowclick-stub-test.cjs',
     'singbox-stub-test.cjs',
     'updater-stub-test.cjs',

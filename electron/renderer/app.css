@@ -42,11 +42,15 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     background:radial-gradient(120% 95% at 50% 0%,var(--base-top) 0%,var(--bg) 62%);}
 
 /* ---- backdrop: a single static layer ---- */
-.map{position:absolute;left:-180px;top:-40px;width:1800px;height:980px;}
+/* BUILD 2051 (Burning Route): the dotted map OWNS the window —
+   full-bleed 1440x900, exactly the samples' framing (their
+   backdrop webp is composed for this box). Still ONE static
+   layer: no animated background-position, no will-change. */
+.map{position:absolute;left:0;top:0;width:1440px;height:900px;}
 .map img{width:100%;height:100%;display:block;object-fit:cover;}
 .vig{position:absolute;inset:0;background:
-    radial-gradient(62% 58% at 50% 46%,rgba(5,6,7,0) 0%,rgba(5,6,7,.38) 72%,rgba(5,6,7,.88) 100%),
-    linear-gradient(180deg,rgba(5,6,7,.5),rgba(5,6,7,0) 20%,rgba(5,6,7,0) 78%,rgba(5,6,7,.7));}
+    radial-gradient(90% 80% at 50% 44%,rgba(5,6,7,0) 55%,rgba(5,6,7,.42) 100%),
+    linear-gradient(180deg,rgba(5,6,7,.55),rgba(5,6,7,0) 16%,rgba(5,6,7,0) 70%,rgba(5,6,7,.55));}
 .topshade{position:absolute;inset:0;
     background:linear-gradient(180deg,rgba(0,0,0,.25),rgba(0,0,0,0) 35%);}
 .faint{position:absolute;inset:0;background:
@@ -133,51 +137,81 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 /* Bottom shade: scrolled content fades into the bg before it
    reaches the dock band (the samples' bottom vignette does the
    same job); the dock never sits on readable text. */
-.botshade{position:absolute;left:0;right:0;bottom:0;height:180px;z-index:5;
+.botshade{position:absolute;left:0;right:0;bottom:0;height:170px;z-index:5;
     pointer-events:none;
     background:linear-gradient(180deg,rgba(5,6,7,0) 0%,rgba(5,6,7,.82) 52%,rgba(5,6,7,.96) 100%);}
-/* BUILD 2047 (owner verdict, item 1): the dock is pinned FULLY to
-   the bottom edge (bottom:0 — it used to float 56px up, over page
-   content), and .content is bottom-bounded by the dock band
-   (see .content below) so no page content ever renders under it. */
-.dockwrap{position:absolute;left:0;right:0;bottom:0;z-index:6;
-    display:flex;flex-direction:column;align-items:center;gap:11px;
-    padding-bottom:10px;
-    pointer-events:none;}
-.dock{display:flex;gap:4px;align-items:stretch;pointer-events:auto;
-    background:rgba(10,11,13,.78);border:1px solid var(--line-strong);
-    border-radius:999px;padding:7px 9px;
+/* BUILD 2051 (Burning Route): the bottom bar is STRETCHED —
+   left:34px;right:34px;bottom:30px;height:92px, radius 28, one
+   glass strip carrying the engine strip, a divider, the
+   SESSION / EXIT stats, and the compact round connect button
+   at its right end (the samples' .bar, verbatim geometry).
+   Flat translucent glass, NO backdrop-filter (DEV-BR-1: the
+   2042 F1 rule + the 2051 performance audit — blur over the
+   map is a proven compositing cost; the samples' rgba values
+   carry the look without it). The .dock/.dockitem classes are
+   retained: they are the wiring + lock surface for the engine
+   strip (data-eng, .sel, .ddot live/busy) — only their
+   geometry changed. .content is bottom-bounded above the bar
+   band (see .content) so no page content renders under it. */
+.routebar{position:absolute;left:34px;right:34px;bottom:30px;height:92px;z-index:6;
+    display:flex;align-items:center;gap:6px;padding:0 14px 0 10px;
+    border-radius:28px;background:rgba(10,11,14,.78);
+    border:1px solid var(--line);
     box-shadow:0 18px 50px rgba(0,0,0,.5);}
+.dock{display:flex;gap:2px;align-items:center;}
 .dockitem{display:flex;flex-direction:column;align-items:center;gap:4px;
-    min-width:76px;padding:8px 10px 7px;border-radius:999px;position:relative;
+    min-width:76px;padding:9px 12px 7px;border-radius:16px;position:relative;
     border:1px solid transparent;transition:opacity .15s ease;}
 .dockitem svg{stroke:var(--dim);flex:none;}
-.dockitem .nm{font-size:10px;font-weight:600;letter-spacing:1.8px;
-    color:var(--dim);text-transform:uppercase;white-space:nowrap;}
+.dockitem .nm{font-size:9px;font-weight:600;letter-spacing:1.4px;
+    color:var(--faint);text-transform:uppercase;white-space:nowrap;}
 .dockitem .ddot{position:absolute;top:6px;right:12px;width:6px;height:6px;
     border-radius:50%;background:transparent;}
 .dockitem .ddot.live{background:var(--orange);
     box-shadow:0 0 8px rgba(255,122,41,.95);}
-.dockitem.sel{background:linear-gradient(180deg,rgba(255,122,41,.30),rgba(255,122,41,.16));
-    border-color:rgba(255,122,41,.45);}
+.dockitem.sel{background:rgba(255,122,41,.14);}
 .dockitem.sel svg{stroke:var(--orange);}
 .dockitem.sel .nm{color:var(--text);}
-.dockcap{font-size:10.5px;font-weight:600;letter-spacing:2.6px;
-    color:var(--faint);text-transform:uppercase;}
+.routebar .vdiv{width:1px;height:52px;background:var(--line);margin:0 10px;flex:none;}
+.barstat{min-width:118px;}
+.barstat.sess{min-width:172px;}
+.barstat .v{font-size:15px;font-weight:600;color:var(--text);margin-top:4px;white-space:nowrap;}
+.barstat .v span{color:var(--dim);font-weight:400;font-size:12.5px;}
+.routebar .sp{flex:1;}
+.cwrap{display:flex;align-items:center;gap:13px;padding-right:6px;}
+.cwrap .cl{text-align:left;}
+.cwrap .cl .a{font-size:12px;font-weight:700;letter-spacing:2px;color:var(--text);text-transform:uppercase;}
+.cwrap .cl .b{font-size:11px;color:var(--dim);margin-top:3px;letter-spacing:.4px;white-space:nowrap;}
+.route-cbtn{width:58px;height:58px;border-radius:50%;flex:none;
+    background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.10),rgba(10,11,13,.85) 68%);
+    border:1px solid rgba(255,122,41,.55);
+    box-shadow:0 0 26px rgba(255,122,41,.18),inset 0 0 18px rgba(255,122,41,.08);
+    display:flex;align-items:center;justify-content:center;
+    transition:opacity .15s ease;}
+.route-cbtn svg{stroke:var(--orange);}
+/* The bar button burns ONLY on the proof-earned Connected word
+   (refreshConnectBar toggles .lit from isConnectedWord, the
+   same predicate as the ring's .disc — never on in-flight). */
+.route-cbtn.lit{background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.42),rgba(20,10,4,.88) 68%);
+    box-shadow:0 0 34px rgba(255,122,41,.5),inset 0 0 22px rgba(255,122,41,.3);}
+.route-cbtn.connecting{animation:ember-ring-pulse 1.05s ease-in-out infinite;}
 
 /* ================= CONTENT — centred band =================
    BUILD 2044 (F5 fidelity): content is a centred band over the
    full-bleed map — 1060 stage px for engine/account/logs pages,
    ~1230 for Settings and Servers (their samples span wider).
    Bottom padding reserves the dock band. */
-/* BUILD 2047 (item 1): bottom:112px reserves the dock band
-   (dock ~66px + caption ~13px + gaps/padding ~21px, rounded up
-   with slack) — the scroll viewport ENDS above the dock, at
-   every window size, so content can never slide underneath it.
+/* BUILD 2051 (Burning Route, route2 correction): the content
+   frame is CENTRED — 1096 stage px wide (172px side padding)
+   for engine/account pages, 1328 (56px) for the wide Servers /
+   Settings pages, top at 118px as in every route sample.
+   bottom:146px reserves the stretched bar band (bar top edge
+   at 900-30-92=778, plus slack) — the scroll viewport ENDS
+   above the bar, so content can never slide underneath it.
    The 150px bottom padding stays as end-of-scroll slack. */
-.content{position:absolute;left:0;top:0;width:1440px;bottom:112px;z-index:4;
-    padding:66px 190px 150px;overflow-y:auto;overflow-x:hidden;}
-.content.wideband{padding-left:105px;padding-right:105px;}
+.content{position:absolute;left:0;top:0;width:1440px;bottom:146px;z-index:4;
+    padding:118px 172px 150px;overflow-y:auto;overflow-x:hidden;}
+.content.wideband{padding-left:56px;padding-right:56px;}
 .content::-webkit-scrollbar{width:10px;}
 .content::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;}
 .content::-webkit-scrollbar-track{background:transparent;}
@@ -190,7 +224,7 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .content.engpage::-webkit-scrollbar{width:10px;}
 .content.engpage::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;}
 .content.engpage::-webkit-scrollbar-track{background:transparent;}
-.csline{display:block;text-align:center;}
+.csline{display:block;text-align:left;}
 .phead{display:flex;align-items:flex-start;}
 .phead .right{margin-left:auto;text-align:right;}
 .phead .right .row{display:flex;align-items:center;justify-content:flex-end;gap:6px;}
@@ -199,7 +233,7 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 
 /* the power ring — small beside the hero on engine pages,
    huge and centre-stage on Home (where it IS the connect pill) */
-.ring{position:relative;border-radius:50%;margin:10px auto 0;
+.ring{position:relative;border-radius:50%;margin:10px 0 0;
     background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.16),rgba(10,11,13,.82) 66%);
     border:1px solid rgba(255,122,41,.55);
     box-shadow:0 0 0 16px rgba(255,122,41,.045),0 0 0 44px rgba(255,122,41,.028),0 0 0 86px rgba(255,122,41,.016),0 0 90px rgba(255,122,41,.30),inset 0 0 44px rgba(255,122,41,.13);
@@ -230,11 +264,13 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     color:var(--orange);text-transform:uppercase;
     animation:ember-dot-blink 1.05s ease-in-out infinite;}
 
+/* BUILD 2051 (route2): page heroes are LEFT-aligned inside the
+   centred frame — 42px light, 10px tracking, as in the samples. */
 .hero{margin-top:10px;}
-.hero .word{font-size:46px;font-weight:200;letter-spacing:11px;line-height:1.1;color:var(--text);
+.hero .word{font-size:42px;font-weight:200;letter-spacing:10px;line-height:1.1;color:var(--text);
     text-transform:uppercase;}
-.content > .hero{text-align:center;}
-.content > .hero .word{text-indent:11px;}
+.content > .hero{text-align:left;}
+.content > .hero .word{text-indent:0;}
 /* BUILD 2044 (F5 fidelity): hero sub-lines are tracked-caps
    status lines, as in every win-cs sample. */
 .hero .sub{margin-top:11px;font-size:11.5px;font-weight:600;
@@ -277,9 +313,9 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .ring.pill.disc .word{color:var(--text);}
 
 /* glass panels (flat translucent — no backdrop-filter at this size) */
-.cards{display:flex;gap:22px;margin-top:14px;}
-.gcard{flex:1;background:var(--panel);border:1px solid var(--line);
-    border-radius:24px;padding:18px 22px;}
+.cards{display:flex;gap:20px;margin-top:20px;}
+.gcard{flex:1;background:rgba(11,12,15,.78);border:1px solid var(--line);
+    border-radius:22px;padding:18px 22px;}
 .gcard .head{display:flex;align-items:center;justify-content:space-between;}
 .gcard .head .tag{margin-left:auto;}
 .tag{font-size:10px;font-weight:700;letter-spacing:1.6px;color:var(--orange);
@@ -302,8 +338,8 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     color:var(--faint);text-transform:uppercase;}
 
 /* key rows panel */
-.rows{margin-top:12px;background:var(--panel);border:1px solid var(--line);
-    border-radius:24px;padding:6px 22px;}
+.rows{margin-top:16px;background:rgba(11,12,15,.78);border:1px solid var(--line);
+    border-radius:22px;padding:6px 22px;}
 .krow{display:flex;align-items:center;gap:14px;padding:9px 2px;}
 .krow + .krow{border-top:1px solid var(--line);}
 .krow .t .nm{font-size:14.5px;font-weight:600;color:var(--text);}
@@ -326,32 +362,52 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
    white in every state; SESSION / EXIT live in the bottom
    corners; the engine dock owns the bottom centre. */
 .homestage{position:absolute;left:0;top:56px;width:1440px;height:844px;z-index:4;}
-.centre{position:absolute;left:0;top:62px;width:1440px;text-align:center;}
-.ringwrap{position:absolute;left:0;top:238px;width:1440px;display:flex;justify-content:center;}
-.ringwrap .ring{width:228px;height:228px;margin:0;}
-/* Round-1 F3: the approved hero state word under the ring
-   (win-cs-home .state: huge, light, letterspaced, centred).
-   .heroword carries the live state word — refreshConnectBar
-   writes it from the same engineState word as the bar. */
-.herowrap{position:absolute;left:0;top:404px;width:1440px;text-align:center;}
-.heroword{font-size:64px;font-weight:200;letter-spacing:14px;text-indent:14px;
-    line-height:1.15;color:var(--text);text-transform:uppercase;}
-.herosub{margin-top:12px;}
+/* BUILD 2051 (Burning Route home): the readout — left-aligned
+   at 56/196 over the map, the state word 58px light tracked,
+   honest sub-line, SESSION / EXIT chips under it. .heroword
+   carries the live state word — refreshConnectBar writes it
+   from the same engineState word as the bar. There is NO
+   centre ring on Home any more: the connect control is the
+   route bar's compact round button (DEV-BR-2). */
+.readout{position:absolute;left:56px;top:140px;width:1200px;z-index:4;}
+.heroword{font-size:58px;font-weight:200;letter-spacing:12px;
+    line-height:1.15;color:var(--text);text-transform:uppercase;margin-top:16px;}
+.herosub{margin-top:12px;font-size:14px;color:var(--body);letter-spacing:.3px;
+    font-weight:400;text-transform:none;}
+.chips{display:flex;gap:9px;margin-top:26px;}
+.chip{display:flex;align-items:baseline;gap:8px;padding:9px 15px;border-radius:999px;
+    background:rgba(11,12,15,.66);border:1px solid var(--line);}
+.chip .v{font-size:13.5px;font-weight:600;color:var(--text);}
 /* Emergency connect: a small tracked link under the home
    sub-line (it left the top bar in the F5 frame). */
 .emlink{margin-top:14px;display:inline-flex;align-items:center;gap:7px;
     font-size:11px;font-weight:600;letter-spacing:2.4px;color:var(--orange);
     text-transform:uppercase;cursor:pointer;}
-/* Corner stats (win-cs-home): SESSION bottom-left, EXIT
-   bottom-right — they replace the old bottom info bar. */
-.cornerstats{position:absolute;left:36px;right:36px;bottom:20px;z-index:7;
-    display:flex;justify-content:space-between;align-items:flex-end;
-    pointer-events:none;}
-.cornerstats .cs .l{font-size:10px;font-weight:600;letter-spacing:2.4px;
-    color:var(--faint);text-transform:uppercase;}
-.cornerstats .cs .v{margin-top:5px;font-size:13.5px;font-weight:600;
-    letter-spacing:1.2px;color:var(--text);text-transform:uppercase;}
-.cornerstats .cs.right{text-align:right;}
+/* The route arc + point labels (Burning Route signature): ONE
+   static SVG layer over the map. Unlit (idle / exit selected):
+   the sample's faint dotted arc. .lit — toggled ONLY from the
+   proof-earned Connected word in paintBarCells — raises the
+   arc's opacity and adds the ember glow. No animation, no
+   per-frame work: a class toggle on a static layer. */
+.route-arc{position:absolute;inset:0;z-index:2;pointer-events:none;}
+/* The burning state is an OPACITY change on the arc's own
+   pre-rendered halo path (the sample's 7px under-stroke) —
+   never a filter: GATE E-2 measurement (2026-12-01, Xvfb
+   software rendering) showed a full-layer drop-shadow filter
+   costs a whole extra frame per repaint (33.3ms median under
+   per-frame churn), while opacity on the halo path is a
+   single-path repaint. .lit toggles once per state change in
+   production; this keeps even that change compositor-cheap. */
+.route-arc .arc-halo{opacity:.12;transition:opacity .3s ease;}
+.route-arc.lit .arc-halo{opacity:.55;}
+/* BUILD 2051: the route design labels the exit through the
+   .ptlabel-exit pill only — the marker's legacy beside-dot
+   label (a Center Stage element) is not painted. */
+.exit-marker .label{display:none;}
+.ptlabel{position:absolute;z-index:3;display:flex;align-items:center;gap:8px;
+    padding:7px 13px;border-radius:999px;background:rgba(11,12,15,.66);
+    border:1px solid var(--line);}
+.ptlabel .v{font-size:12.5px;font-weight:600;color:var(--text);}
 .pin-marker{position:absolute;width:0;height:0;z-index:3;}
 .pin-marker .ring{position:absolute;left:-9px;top:-9px;width:18px;height:18px;margin:0;
     border:2px solid var(--orange);border-radius:50%;background:none;box-shadow:none;}
@@ -377,6 +433,15 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     text-transform:uppercase;
     text-shadow:0 0 6px rgba(0,0,0,.9),0 1px 4px rgba(0,0,0,.9);white-space:nowrap;}
 .pin-marker,.home-marker,.arc{display:none;}
+/* BUILD 2051: the Burning Route home marker (the sample's
+   concentric ember rings + core at the home point). */
+.route-home{position:absolute;width:0;height:0;z-index:3;}
+.route-home .r1{position:absolute;left:-27px;top:-27px;width:54px;height:54px;
+    border:1px solid rgba(255,122,41,.16);border-radius:50%;}
+.route-home .r2{position:absolute;left:-15px;top:-15px;width:30px;height:30px;
+    border:1px solid rgba(255,122,41,.3);border-radius:50%;}
+.route-home .core{position:absolute;left:-6px;top:-6px;width:12px;height:12px;
+    border-radius:50%;background:var(--orange);}
 .arc{position:absolute;left:0;top:0;z-index:2;}
 .home-marker{position:absolute;left:1096px;top:118px;width:0;height:0;z-index:3;}
 .home-marker .ring{position:absolute;left:-9px;top:-9px;width:18px;height:18px;margin:0;
@@ -463,7 +528,7 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 
 /* ================= SETTINGS ================= */
 .content.setpage{overflow-y:auto;overflow-x:hidden;padding-bottom:150px;
-    padding-left:105px;padding-right:105px;}
+    padding-top:96px;padding-left:56px;padding-right:56px;}
 .content.setpage::-webkit-scrollbar{width:10px;}
 .content.setpage::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;}
 .content.setpage::-webkit-scrollbar-track{background:transparent;}
@@ -505,8 +570,8 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     font-size:11px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;}
 
 /* ================= ACCOUNT hero (F5 fidelity) ================= */
-.accthero{text-align:center;margin-top:2px;}
-.acctavatar{width:84px;height:84px;border-radius:50%;margin:14px auto 0;
+.accthero{text-align:left;margin-top:2px;}
+.acctavatar{width:84px;height:84px;border-radius:50%;margin:14px 0 0;
     background:linear-gradient(135deg,#FF7A29,#B34700);
     display:flex;align-items:center;justify-content:center;
     font-size:34px;font-weight:700;color:#fff;

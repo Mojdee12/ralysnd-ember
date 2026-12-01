@@ -65,24 +65,23 @@ function sliceOf(hay, from, to) {
   return hay.slice(a, b < 0 ? hay.length : b);
 }
 
-/* ================= A-4 — Home tokens equal the sample ================= */
+/* ================= A-4 — Home tokens equal the sample =================
+ * RE-PINNED at BUILD 2051 (Burning Route): the win-cs home sample
+ * was superseded as design authority by the owner-approved route
+ * set (2026-12-01). The state word is now the route readout's
+ * .state (58px/200/12px, no text-indent — the readout is
+ * left-aligned) and Home carries NO centre ring (the bar button
+ * is its connect control). The sample-equality lock against the
+ * vendored route fixture lives in route2051-stub-test.cjs R-1/R-3;
+ * this block keeps the A-4 slot asserting the CURRENT authority's
+ * values so the slot cannot silently rot. */
 {
-  const state = sampleSrc.match(/\.state\{font-size:(\d+)px;font-weight:(\d+);letter-spacing:(\d+)px;text-indent:(\d+)px;\}/);
-  const sRing = sampleSrc.match(/\.ringwrap\{position:absolute;left:0;top:(\d+)px;/);
-  const hero = cssSrc.match(/\.heroword\{font-size:(\d+)px;font-weight:(\d+);letter-spacing:(\d+)px;text-indent:(\d+)px;/);
-  const aRing = cssSrc.match(/\.ringwrap\{position:absolute;left:0;top:(\d+)px;/);
-  ok(!!state && !!hero, 'A-4: sample .state and app .heroword rules both parse');
-  if (state && hero) {
-    ok(hero[1] === state[1] && hero[3] === state[3],
-      'A-4: .heroword font-size/letter-spacing equal the sample .state (' + state[1] + 'px/' + state[3] + 'px)',
-      'app=' + hero[1] + '/' + hero[3] + ' sample=' + state[1] + '/' + state[3]);
-    ok(hero[2] === state[2] && hero[4] === state[4],
-      'A-4: .heroword font-weight/text-indent also equal the sample .state',
-      'app=' + hero[2] + '/' + hero[4] + ' sample=' + state[2] + '/' + state[4]);
-  }
-  ok(!!sRing && !!aRing && aRing[1] === sRing[1],
-    'A-4: .ringwrap top equals the sample .ringwrap top (' + (sRing && sRing[1]) + 'px)',
-    'app=' + (aRing && aRing[1]) + ' sample=' + (sRing && sRing[1]));
+  const hero = cssSrc.match(/\.heroword\{font-size:(\d+)px;font-weight:(\d+);letter-spacing:(\d+)px;/);
+  ok(!!hero && hero[1] === '58' && hero[2] === '200' && hero[3] === '12',
+    'A-4 (2051 re-pin): .heroword equals the Burning Route readout .state (58px/200/12px)',
+    'app=' + (hero && hero.slice(1).join('/')));
+  ok(!/\.ringwrap\{/.test(cssSrc) && !tpl.home.includes('ringwrap'),
+    'A-4 (2051 re-pin): the centre ringwrap is GONE from CSS and the home template (route readout instead)');
 }
 
 /* ================= A-10 — extractRail deleted ================= */
@@ -94,16 +93,16 @@ ok(!/function extractRail\(/.test(appSrc),
   /* Static truth first: every shipped template already IS the frame. */
   const ENGINES = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'psiphon', 'openvpn', 'emberwarp', 'masque', 'urnetwork'];
   for (const [key, html] of Object.entries(tpl)) {
-    ok(html.includes('class="brand"') && html.includes('dockwrap') && html.includes('botshade'),
-      'A-5: template ' + key + ' ships brand + dock + botshade');
+    ok(html.includes('class="brand"') && html.includes('routebar') && html.includes('botshade'),
+      'A-5: template ' + key + ' ships brand + routebar + botshade');
     ok(!/class="rail"/.test(html) && !html.includes('winbtns') && !/class="bar[ "]/.test(html),
       'A-5: template ' + key + ' carries NONE of the rejected rail / wide-bar / winbtns markers');
     if (ENGINES.includes(key)) {
       ok(html.includes('ring ring-s pill'), 'A-5: engine template ' + key + ' ships its ring in the .pill family');
     }
   }
-  ok(tpl.home.includes('cornerstats') && tpl.home.includes('emlink') && !tpl.home.includes('class="emergency"'),
-    'A-5: home ships corner stats + emergency link, no .emergency block');
+  ok(tpl.home.includes('readout') && tpl.home.includes('route-arc') && tpl.home.includes('emlink') && !tpl.home.includes('class="emergency"'),
+    'A-5: home ships the route readout + arc + emergency link, no .emergency block');
   ok(tpl.servers.includes('srvhead') && tpl.servers.includes('content wideband'),
     'A-5: servers ships the .srvhead inside .srvcols and the wideband content');
 
@@ -173,8 +172,8 @@ ok(!/function extractRail\(/.test(appSrc),
       renderFn.setHash('#/' + scr);
       renderFn.render();
       const finalHtml = stage._html;
-      ok(renderFn.getScreen() === scr && finalHtml.includes('dockwrap') && finalHtml.includes('class="brand"'),
-        'A-5: render(' + scr + ') final DOM carries the Center Stage frame (brand + dock)',
+      ok(renderFn.getScreen() === scr && finalHtml.includes('routebar') && finalHtml.includes('class="brand"'),
+        'A-5: render(' + scr + ') final DOM carries the frame (brand + routebar)',
         'screen=' + renderFn.getScreen());
       ok(!/class="rail"/.test(finalHtml) && !finalHtml.includes('winbtns') && !/class="bar[ "]/.test(finalHtml),
         'A-5: render(' + scr + ') final DOM has NONE of the rejected rail / wide-bar / winbtns markers');

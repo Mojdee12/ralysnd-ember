@@ -49,10 +49,17 @@ function cls() {
     remove: c => s.delete(c), contains: c => s.has(c), _s: s };
 }
 
-/* ================= 1 — dock ================= */
-check('dockwrap is pinned to bottom:0', /\.dockwrap\{[^}]*bottom:0;/.test(cssSrc));
+/* ================= 1 — dock =================
+ * RE-PINNED at BUILD 2051 (Burning Route): the centred pill dock
+ * is replaced by the owner's approved STRETCHED route bar
+ * (routebar, bottom:30px — the sample geometry). The 2047
+ * invariant's substance is preserved and re-pinned here: the bar
+ * is a fixed bottom strip and .content is bottom-bounded ABOVE
+ * its band (bottom:146px = 30 margin + 92 bar + slack), so no
+ * page content ever renders under it. */
+check('routebar is the fixed bottom strip (bottom:30px)', /\.routebar\{[^}]*bottom:30px;/.test(cssSrc));
 check('dockwrap no longer floats at bottom:56px', !cssSrc.includes('bottom:56px'));
-check('content reserves the dock band (bottom:112px)', /\.content\{[^}]*bottom:112px;/.test(cssSrc));
+check('content reserves the routebar band (bottom:146px)', /\.content\{[^}]*bottom:146px;/.test(cssSrc));
 check('dock order unchanged',
   appSrc.includes("const DOCK_ORDER = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'masque', 'psiphon', 'openvpn', 'urnetwork'];"));
 
