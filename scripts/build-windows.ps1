@@ -115,6 +115,8 @@ $stubSuites = @(
     'warp2050-stub-test.cjs',
     'openvpn2050-stub-test.cjs',
     'lantern2050-stub-test.cjs',
+    # BUILD 2050 (B-UR): the UR vendor-CLI manager lock.
+    'ur2050-stub-test.cjs',
     'integration2050-stub-test.cjs',
     # The repair2050 successor suite (WS-F): harness2050,
     # enumerated directly below — the R-36 gate's tier (a).
@@ -324,6 +326,9 @@ foreach ($sc in @(
     # script still builds it into tools\sidecars.
     @('wireguard', 'amneziawg.exe', 'the native WireGuard engine will fall back to the Xray route', 'required'),
     @('lantern', 'lanternd.exe', 'the Lantern engine will report unavailable', 'required'),
+    # BUILD 2050 (B-UR): the URnetwork vendor CLI (MPL-2.0);
+    # its LICENSE must land beside the exe (checked below).
+    @('urnetwork', 'urnetwork.exe', 'the URnetwork SDK engine will be unavailable', 'required'),
     # 'core' is not an engine folder: it merges INTO the app's
     # core\ folder (created above), landing wintun.dll beside
     # the cores that load it by name (the TUN bridge/service;
@@ -347,6 +352,12 @@ foreach ($sc in @(
             if (-not (Test-Path "$out\openvpn\wintun.dll")) { throw 'REQUIRED sidecar incomplete: openvpn\wintun.dll missing after the copy — openvpn --windows-driver wintun cannot load its driver DLL (SCAN 2048 F-11)' }
             $ovpnDlls = @(Get-ChildItem "$out\openvpn" -Filter *.dll)
             if ($ovpnDlls.Count -lt 2) { throw "REQUIRED sidecar incomplete: openvpn folder carries $($ovpnDlls.Count) DLL(s) after the copy — openvpn.exe needs its OpenSSL DLLs beside wintun.dll or it dies at load (SCAN 2048 F-11)" }
+        }
+        if ($sc[0] -eq 'urnetwork') {
+            # B-UR: the MPL-2.0 licence ships beside the
+            # binary, as the reference package ships it; the
+            # exe alone is an incomplete sidecar.
+            if (-not (Test-Path "$out\urnetwork\LICENSE")) { throw 'REQUIRED sidecar incomplete: urnetwork\LICENSE missing after the copy — the MPL-2.0 licence ships beside the URnetwork core (BUILD 2050 B-UR)' }
         }
     } elseif ($sc[3] -eq 'required') {
         throw "REQUIRED sidecar missing: no $($sc[0]) in $scDir (run scripts\fetch-windows-sidecars.ps1 first): $($sc[2]) — refusing to ship a package with a dead engine (SCAN 2048 F-11)"

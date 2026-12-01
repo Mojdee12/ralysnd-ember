@@ -185,6 +185,7 @@ $wstunnelDest = Join-Path $root 'tools\sidecars\wstunnel'
 $olcrtcDest = Join-Path $root 'tools\sidecars\olcrtc'
 $wireguardDest = Join-Path $root 'tools\sidecars\wireguard'
 $lanternDest = Join-Path $root 'tools\sidecars\lantern'
+$urDest = Join-Path $root 'tools\sidecars\urnetwork'
 $coreDest = Join-Path $root 'tools\sidecars\core'
 $radianceSrcDir = Join-Path $root 'tools\radiance-src' # legacy (2040 lantern-bridge); unused by the service build
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "ember-sidecars-$PID"
@@ -749,6 +750,34 @@ try {
     # authenticates and answers status but can never raise
     # its TUN on a clean install.
     Copy-Item (Join-Path $wintunDir 'wintun\bin\amd64\wintun.dll') $lanternDest -Force
+    # urnetwork.exe (the URnetwork SDK engine core, MPL-2.0,
+    # © BringYour, Inc.): the vendor connect-core CLI,
+    # vendored byte-exact at vendor\urnetwork (BUILD 2050,
+    # B-UR — the owner's MLM-shape decision: the host's
+    # ur-manager spawns it with -state/-account; SOCKS 20890
+    # / HTTP 20891). There is no upstream download for this
+    # artefact — it is the exact binary the reference package
+    # ships (MLMVPN 1.2.7's shipped tree, 47,837,184 B) — so
+    # the vendored copy is hash-pinned here exactly like a
+    # Get-Verified download: a missing vendor tree or a hash
+    # mismatch FAILS the fetch. REQUIRED sidecar (SCAN 2048
+    # F-11 discipline): a package without it ships a dead
+    # engine.
+    $urSrc = Join-Path $root 'vendor\urnetwork'
+    $urExe = Join-Path $urSrc 'urnetwork.exe'
+    if (-not (Test-Path $urExe)) {
+        throw 'vendor\urnetwork\urnetwork.exe is missing — urnetwork is a REQUIRED sidecar; refusing to ship a package without it (BUILD 2050 B-UR)'
+    }
+    $urHash = (Get-FileHash $urExe -Algorithm SHA256).Hash.ToLower()
+    if ($urHash -ne 'b766b281186876896913fa6fa400e5d59f9dde754a6e6db47ab0e86c6a3e87e4') {
+        throw "vendor\urnetwork\urnetwork.exe hash mismatch (got $urHash) — the vendored URnetwork core is not the pinned artefact (BUILD 2050 B-UR)"
+    }
+    if (-not (Test-Path (Join-Path $urSrc 'LICENSE'))) {
+        throw 'vendor\urnetwork\LICENSE is missing — the MPL-2.0 licence ships beside the binary (BUILD 2050 B-UR)'
+    }
+    New-Item -ItemType Directory -Force $urDest | Out-Null
+    Copy-Item $urExe $urDest -Force
+    Copy-Item (Join-Path $urSrc 'LICENSE') $urDest -Force
     # usque.exe (the MASQUE core, MIT): built from the
     # pinned vendored fork at vendor\usque (v4.2.1). Its
     # go.mod asks for Go 1.26.3; the ambient toolchain
@@ -872,6 +901,7 @@ foreach ($pair in @(
     @($olcrtcDest, 'olcrtc f3ad8fb'),
     @($wireguardDest, 'AmneziaWG 3.1.0'),
     @($lanternDest, 'radiance lanternd e28b971 (full-VPN)'),
+    @($urDest, 'URnetwork core (bringyour, MPL-2.0)'),
     @($coreDest, 'service core (UR pump wintun.dll)')
 )) {
     Write-Host "Sidecars in $($pair[0]) ($($pair[1])):"

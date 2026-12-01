@@ -41,6 +41,14 @@ const BINARIES = {
   usque:           { folder: 'usque',     exe: 'usque.exe',            kind: 'spawn' },
   aether:          { folder: 'aether',    exe: 'aether.exe',           kind: 'spawn' },
   lanternd:        { folder: 'lantern',   exe: 'lanternd.exe',         kind: 'spawn' },
+  /* BUILD 2050 (B-UR, R-28): the URnetwork vendor CLI — the
+   * ONE spawn entry with no Go-allowlist counterpart: the
+   * retired service never spawned this exe (it linked the
+   * SDK in-process), and the owner's B-UR decision (MLM's
+   * vendor-CLI shape) makes it a host child instead. The
+   * foundation suite carries this as a named exception, not
+   * a silent gap. */
+  urnetwork:       { folder: 'urnetwork', exe: 'urnetwork.exe',        kind: 'spawn' },
   amneziawg:       { folder: 'wireguard', exe: 'amneziawg.exe',        kind: 'spawn' },
   ciadpi:          { folder: 'zapret',    exe: 'ciadpi.exe',           kind: 'spawn' },
 };
