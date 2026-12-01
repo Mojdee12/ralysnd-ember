@@ -574,6 +574,21 @@ if (-not $elevated2050) {
                 "`n--- seeded service.log tail ($svcLogPath) ---`n" + ((Get-Content $svcLogPath -Tail 40 -ErrorAction SilentlyContinue) -join "`n")
             } else { "`n--- seeded service.log absent at $svcLogPath ---" }
         }
+        # FIX 12: read back the ImagePath the SCM actually
+        # stored for the seeded service, verbatim (bracketed,
+        # so a leading space or a stray quote is visible).
+        # This is the proof mechanism for the registration
+        # diagnosis — see the FIX 12 note at the registration
+        # below: run 18 captured no stored value, so any
+        # recurrence must name it in the failure itself.
+        function Get-SmokeSvcImagePath {
+            $svcRegPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\RalysndEmberService'
+            $svcImagePath = $null
+            try { $svcImagePath = (Get-ItemProperty -Path $svcRegPath -Name ImagePath -ErrorAction Stop).ImagePath } catch {}
+            if ($null -ne $svcImagePath) {
+                "`n--- seeded service ImagePath read-back ($svcRegPath) ---`n[$svcImagePath]"
+            } else { "`n--- seeded service ImagePath read-back: ABSENT or unreadable at $svcRegPath ---" }
+        }
         Remove-Item -Recurse -Force $smokeOld -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force "$smokeOld\user-data", "$smokeOld\core", "$smokeOld\xray" | Out-Null
         '{"seed":"ember-state-2050-smoke"}' | Set-Content "$smokeOld\user-data\ember-state.json" -Encoding utf8
@@ -599,12 +614,54 @@ if (-not $elevated2050) {
         New-Item -ItemType Directory -Force (Split-Path $svcCfgPath) | Out-Null
         $smokeOwnerSid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
         @{ appRoots = @($smokeOld); ownerSid = $smokeOwnerSid } | ConvertTo-Json | Set-Content $svcCfgPath -Encoding utf8
-        # Register + really start the real service; both the
-        # sc.exe exit codes and the SCM state are checked.
-        & sc.exe create RalysndEmberService "binPath= `"$seedSvcExe`"" start= demand | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "SMOKE: sc.exe create RalysndEmberService FAILED (exit $LASTEXITCODE) for the RUNNING-service variant" + (Get-SmokeSvcLogTail) }
+        # Register + really start the real service; the SCM
+        # state is checked below, and a registration failure
+        # throws here with diagnostics attached.
+        #
+        # FIX 12 — registration shape. Fix 11 registered via
+        # ONE native argument whose value combined the
+        # binPath assignment, spaces and embedded escaped
+        # quotes: the seeded root is under
+        # %LOCALAPPDATA%\Programs\Ralysnd Ember, so the exe
+        # path itself contains a space. PowerShell 7's
+        # native-argument passing (Standard mode) must
+        # re-quote an argument containing spaces and quotes
+        # for the native process, and the service tool then
+        # applies its own assignment parsing on top — two
+        # quoting layers over one string, so the ImagePath
+        # CreateService actually stored cannot be derived
+        # from the source text alone. CI run 18 (46602092671)
+        # is the evidence the stored value was wrong: the
+        # create returned exit 0, then StartService FAILED
+        # 87 (ERROR_INVALID_PARAMETER) — the SCM refused the
+        # stored ImagePath at start and the seeded binary
+        # never ran (its log carries no lines from it). The
+        # exact stored bytes were NOT captured in run 18 and
+        # cannot be proven from a non-Windows sandbox; the
+        # Get-SmokeSvcImagePath read-back above is the proof
+        # mechanism for any recurrence, and both failure
+        # throws below carry the stored value verbatim.
+        # The fix rests on the PROVEN shapes, not on a
+        # guessed byte-level claim: (1) this same script's
+        # STOPPED variant (above) registers via New-Service
+        # -BinaryPathName with the path quoted inside the
+        # value, and that registration is accepted by the
+        # installer's S2.8 stop/delete path in every run;
+        # (2) the real 2049 installer registers via the Go
+        # svc/mgr CreateService with the exe path as a plain
+        # string. Both hand the path to the SCM API as a
+        # string value — no native argv, no embedded-quote
+        # surface. This variant now uses shape (1), in the
+        # STOPPED variant's exact form (Manual == demand).
+        try {
+            New-Service -Name RalysndEmberService -BinaryPathName "`"$seedSvcExe`"" `
+                -DisplayName 'Ralysnd Ember Service' -StartupType Manual | Out-Null
+        } catch {
+            throw "SMOKE: New-Service RalysndEmberService FAILED for the RUNNING-service variant: $($_.Exception.Message)" + (Get-SmokeSvcImagePath) + (Get-SmokeSvcLogTail)
+        }
+        Write-Host ('SMOKE: seeded service registered' + (Get-SmokeSvcImagePath))
         $svcStartOut = & sc.exe start RalysndEmberService 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "SMOKE: sc.exe start RalysndEmberService FAILED (exit $LASTEXITCODE): $svcStartOut" + (Get-SmokeSvcLogTail) }
+        if ($LASTEXITCODE -ne 0) { throw "SMOKE: sc.exe start RalysndEmberService FAILED (exit $LASTEXITCODE): $svcStartOut" + (Get-SmokeSvcImagePath) + (Get-SmokeSvcLogTail) }
         $svcPid = 0
         for ($i = 0; $i -lt 120 -and $svcPid -eq 0; $i++) {
             Start-Sleep -Milliseconds 500

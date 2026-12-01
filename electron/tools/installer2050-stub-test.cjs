@@ -290,6 +290,26 @@ function sectionPins() {
   ok(build.includes('repair2050'), 'I: a marked place exists for repair2050* suites');
   ok(build.includes('EMBER_REGIONHOP_DEFAULTS_B64'), 'I: RegionHop defaults gate unchanged');
   ok(build.includes('Install-over-2049') || build.includes('install-over-2049'), 'I: the §2.8 install/upgrade smoke exists (S-1)');
+  // FIX 12 (2050 fix round 1) regression lock: CI run 18
+  // (46602092671) — fix 11's RUNNING variant registered the
+  // real 2049 service through a single native argument
+  // carrying the binPath assignment plus embedded escaped
+  // quotes; the create returned exit 0 but StartService
+  // FAILED 87 (the SCM refused the stored ImagePath). Pin
+  // the proven shape: the STOPPED variant's own New-Service
+  // -BinaryPathName form (path quoted inside the value, the
+  // SCM API taking a plain string — no native argv quoting
+  // surface), the old form ABSENT, and the stored-ImagePath
+  // read-back wired into the failure throws so any
+  // recurrence names the stored value verbatim.
+  ok(build.includes('New-Service -Name RalysndEmberService -BinaryPathName "`"$seedSvcExe`""'),
+    'I: FIX12 — the RUNNING variant registers via New-Service -BinaryPathName (the STOPPED variant proven shape), not a native create call');
+  ok(!build.includes('sc.exe create'), 'I: FIX12 — no sc.exe create anywhere in the build script (the single-argument embedded-quote form is gone)');
+  ok(!build.includes('"binPath='), 'I: FIX12 — no single-argument embedded-quote binPath assignment string remains');
+  ok(build.includes('function Get-SmokeSvcImagePath') && build.includes('CurrentControlSet\\Services\\RalysndEmberService') && build.includes('ImagePath'),
+    'I: FIX12 — the registration diagnostics read back the stored ImagePath (HKLM SYSTEM CurrentControlSet Services RalysndEmberService)');
+  ok((build.match(/\(Get-SmokeSvcImagePath\)/g) || []).length >= 2,
+    'I: FIX12 — the ImagePath read-back is attached to BOTH registration failure throws (create + start)');
 
   const tomb = fs.readFileSync(path.join(winWork, 'scripts/update-installed-windows.ps1'), 'utf8');
   ok(tomb.includes('RETIRED'), 'J: update-installed-windows.ps1 is a tombstone (S-2)');
