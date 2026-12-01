@@ -18,12 +18,27 @@
  * host loaded the core's authUrl verbatim, and the core owns
  * the path it issues.
  *
- * The success intercept: MOZILLA_SIGNIN_SUCCESS_PREFIX is the
- * FULL contract prefix, client id included (another client's
- * success address is not our sign-in answer), and
- * mozillaSignInSuccessResult(navUrl) returns the parsed
- * {code, state, error} for a URL under that prefix, else null. */
+ * The success intercept: mozillaSignInSuccessResult(navUrl)
+ * returns the parsed {code, state, error} for OUR success URL,
+ * else null. MOZILLA_SIGNIN_SUCCESS_PREFIX is the full
+ * contract address, client id included (another client's
+ * success address is not our sign-in answer); it is kept for
+ * display/logging and as the renderer's shared literal source.
+ *
+ * BUILD 2053 fix round (C3): the matcher is PARSE-based, never
+ * a raw-string prefix test. The pre-fix startsWith accepted
+ * 'https://accounts.firefox.com/oauth/success/<client-id>' +
+ * '.evil.example/?code=…&state=…' — a URL whose parsed path is
+ * not the success path at all — and M3 removed navigation
+ * confinement, so any page the view reached could hand forged
+ * {code, state} to the flow. Now the URL must parse, protocol
+ * must be https:, hostname must be exactly
+ * accounts.firefox.com, and pathname must be exactly
+ * '/oauth/success/' + the client id — no suffix, no extra
+ * path segments. Any deviation returns null. */
 const MOZILLA_SIGNIN_SUCCESS_PREFIX = 'https://accounts.firefox.com/oauth/success/a2270f727f45f648';
+const MOZILLA_SIGNIN_SUCCESS_HOSTNAME = 'accounts.firefox.com';
+const MOZILLA_SIGNIN_SUCCESS_PATHNAME = '/oauth/success/a2270f727f45f648';
 
 function isMozillaSignInUrl(url) {
   if (typeof url !== 'string' || !url) return false;
@@ -33,13 +48,14 @@ function isMozillaSignInUrl(url) {
 }
 
 function mozillaSignInSuccessResult(navUrl) {
-  if (typeof navUrl !== 'string' || !navUrl.startsWith(MOZILLA_SIGNIN_SUCCESS_PREFIX)) return null;
-  let out = { code: '', state: '', error: '' };
-  try {
-    const q = new URL(navUrl).searchParams;
-    out = { code: q.get('code') || '', state: q.get('state') || '', error: q.get('error') || '' };
-  } catch { /* unparseable success URL — empty result, the poll will say so */ }
-  return out;
+  if (typeof navUrl !== 'string' || !navUrl) return null;
+  let u = null;
+  try { u = new URL(navUrl); } catch { return null; }
+  if (u.protocol !== 'https:') return null;
+  if (u.hostname !== MOZILLA_SIGNIN_SUCCESS_HOSTNAME) return null;
+  if (u.pathname !== MOZILLA_SIGNIN_SUCCESS_PATHNAME) return null;
+  const q = u.searchParams;
+  return { code: q.get('code') || '', state: q.get('state') || '', error: q.get('error') || '' };
 }
 
 module.exports = { isMozillaSignInUrl, MOZILLA_SIGNIN_SUCCESS_PREFIX, mozillaSignInSuccessResult };

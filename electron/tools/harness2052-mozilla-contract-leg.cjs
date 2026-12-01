@@ -278,6 +278,13 @@ async function httpLocal(method, p, body, timeoutMs) {
     ok(gate.mozillaSignInSuccessResult(authUrl) === null &&
        gate.mozillaSignInSuccessResult('https://accounts.firefox.com/oauth/success/deadbeefdeadbeef?code=x') === null,
       'gate: neither the auth_url nor another client\'s success URL is a success hit');
+    /* BUILD 2053 fix round (C3): the success intercept is
+     * parse-based — the spoof URL whose path merely STARTS
+     * with the success prefix (client id + '.evil.example'
+     * suffix segment) must be rejected, not handed to the
+     * flow as a forged {code, state}. */
+    ok(gate.mozillaSignInSuccessResult('https://accounts.firefox.com/oauth/success/a2270f727f45f648.evil.example/?code=spoof&state=spoof') === null,
+      'gate: C3 — the evil-suffix spoof success URL is rejected by mozillaSignInSuccessResult');
 
     /* BUILD 2053 (M1/M4): drive the shell's REAL sign-in flow
      * end-to-end. The bridge's mozillaSignInView behaves

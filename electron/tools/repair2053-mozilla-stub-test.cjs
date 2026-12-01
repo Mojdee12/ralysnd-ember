@@ -161,6 +161,40 @@ const CTRLS = EC && EC.controllers;
       'M1: no /oauth/authorize gate regex remains in main.js');
   }
 
+  /* ============ C3 (BUILD 2053 fix round) — the success intercept is PARSE-based ============
+   * The pre-fix matcher was a raw-string startsWith on the success
+   * prefix, so '…/oauth/success/<client-id>.evil.example/?code=X'
+   * also matched, and M3 removed navigation confinement — any page
+   * the view reached could hand forged {code, state} to the flow.
+   * The matcher must PARSE: https: + hostname exactly
+   * accounts.firefox.com + pathname exactly
+   * '/oauth/success/a2270f727f45f648' — any deviation is null. */
+  {
+    ok(!!gate && typeof gate.mozillaSignInSuccessResult === 'function',
+      'C3: the gate module loads for the parse-based success checks');
+    if (gate) {
+      ok(gate.mozillaSignInSuccessResult(
+           'https://accounts.firefox.com/oauth/success/a2270f727f45f648.evil.example/?code=X&state=Y') === null,
+        'C3: the evil-suffix URL (client id as a mere path prefix) is REJECTED');
+      ok(gate.mozillaSignInSuccessResult(
+           'https://accounts.firefox.com.evil.example/oauth/success/a2270f727f45f648?code=X&state=Y') === null,
+        'C3: a success URL on a look-alike host is REJECTED');
+      const genuine = gate.mozillaSignInSuccessResult(
+        'https://accounts.firefox.com/oauth/success/a2270f727f45f648?code=c3code&state=c3state');
+      ok(!!genuine && genuine.code === 'c3code' && genuine.state === 'c3state' && genuine.error === '',
+        'C3: the genuine success URL (exact path, code+state) still parses');
+      ok(gate.mozillaSignInSuccessResult(
+           'https://accounts.firefox.com/oauth/success/a2270f727f45f648/extra?code=X&state=Y') === null,
+        'C3: a success URL with an extra path segment is REJECTED');
+      ok(gate.mozillaSignInSuccessResult(
+           'http://accounts.firefox.com/oauth/success/a2270f727f45f648?code=X&state=Y') === null,
+        'C3: an http: success URL is REJECTED');
+      const gateFileSrc = fs.readFileSync(path.join(electronDir, 'signin-view-gate.cjs'), 'utf8');
+      ok(!/startsWith\(MOZILLA_SIGNIN_SUCCESS_PREFIX\)/.test(gateFileSrc),
+        'C3: the gate source no longer matches by raw startsWith on the success prefix');
+    }
+  }
+
   /* ================= M2 — JSON body on every non-GET ================= */
   {
     resetS();
