@@ -838,6 +838,51 @@ function sectionTapctlProbe() {
     'O: the leg\'s PASS line carries the branch — a green run states its environment');
 }
 
+/* §P — TIER-(B) FIX 13: the warm-up hands over a STABLE
+ * enumeration state. CI run 19 (46608437974): fix 10's
+ * warm-up probe + create succeeded ('created adapter'
+ * 09:07:59.226) yet ~0.4 s later the manager's FIRST
+ * `tapctl list` exited 1 with NO output — one success was
+ * not a stable state (leading hypothesis: PnP enumeration
+ * still settling after a fresh create). The warm-up now
+ * polls until K consecutive successes after provisioning,
+ * on BOTH branches. The PRODUCT is untouched by design:
+ * the manager's refusal stays single-attempt Go parity
+ * (fix 10) and the leg never retries ovpn.start — both
+ * pinned below so a future "helpful retry" fails here.
+ * The function's streak/budget behaviour itself is proven
+ * locally by driving the AST-extracted function against a
+ * fake tapctl (see 2050-fix-round-1.md, Fix 13). */
+function sectionTapctlStability() {
+  console.log('P. tier-(b) fix 13 — warm-up stability contract (K consecutive successes) + product stays single-attempt');
+  const ps1 = fs.readFileSync(path.join(__dirname, 'harness2050-tierb.ps1'), 'utf8');
+  ok(ps1.includes('function Wait-TapctlEnumerationStable'),
+    'P: the warm-up\'s stability phase is the named harness function Wait-TapctlEnumerationStable');
+  ok(ps1.includes('[int]$Need = 5') && ps1.includes('[int]$BudgetSeconds = 90'),
+    'P: the stability contract defaults are K=5 consecutive successes inside a bounded 90 s budget');
+  const fnStart = ps1.indexOf('function Wait-TapctlEnumerationStable');
+  const fnEnd = ps1.indexOf('function Leg-OpenVpnDaemon');
+  const fnBody = ps1.slice(fnStart, fnEnd);
+  ok(fnBody.includes('$streak++') && (fnBody.match(/\$streak = 0/g) || []).length >= 2,
+    'P: a failed probe RESETS the consecutive-success streak (init + reset assignments both present)');
+  ok(fnBody.includes('Start-Sleep -Seconds 1'),
+    'P: stability probes are spaced >=1 s apart (a real settling window, not a burst)');
+  ok(fnBody.includes('CI LIMITATION (named, fix 10)') && fnBody.includes('never stabilised after provisioning'),
+    'P: budget exhaustion throws the NAMED fix-10 CI limitation, extended to name instability-after-provisioning');
+  const idxCall = ps1.indexOf('Wait-TapctlEnumerationStable -Tapctl $tapctl');
+  ok(idxCall > ps1.indexOf('tapctl list failed on all 5 attempts') && idxCall < ps1.indexOf('$env:EMBER2050_OVPN_BRANCH = $branch'),
+    'P: the stability phase runs AFTER provisioning resolves (both branches converge there) and BEFORE the branch hand-off (EMBER2050_OVPN_BRANCH), which is otherwise unchanged');
+  ok((ps1.match(/CI LIMITATION \(named, fix 10\)/g) || []).length >= 4,
+    'P: every unprovisionable/unstable outcome throws the NAMED CI limitation (missing tapctl / create failure / enumeration failure / instability) — never a silent skip');
+  const mgrSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'openvpn-manager.js'), 'utf8');
+  ok((mgrSrc.match(/this\.tapctlRunner\(/g) || []).length === 3 &&
+     mgrSrc.includes("throw new Error(tapctlFailureText('tapctl list', listed))"),
+    'P: the PRODUCT stays single-attempt — openvpn-manager has exactly 3 tapctl call sites (list/create/relist) and a list failure still throws the refusal immediately (no retry loop added)');
+  const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-openvpn-leg.cjs'), 'utf8');
+  ok((legSrc.match(/callOk\('ovpn\.start'/g) || []).length === 1,
+    'P: the leg still calls ovpn.start exactly once — no leg-side retry of the refusal (the refusal assertion is a tooth)');
+}
+
 (async () => {
   try {
     await sectionInert();
@@ -852,6 +897,7 @@ function sectionTapctlProbe() {
     await sectionDisableGpu();
     sectionDaemonVoice();
     sectionTapctlProbe();
+    sectionTapctlStability();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));

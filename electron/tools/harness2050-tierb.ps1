@@ -184,6 +184,69 @@ function Leg-GetIfEntry2 {
 #      an opaque refusal and not a silent skip: the leg
 #      still proves mgmt attach whenever an adapter can be
 #      provisioned, and fails BY NAME when it cannot.
+#
+# TIER-(B) FIX 13 (CI run 19, 46608437974): fix 10's warm-up
+# handed the leg an UNSTABLE enumeration state. Run 19: the
+# warm-up's probe + create succeeded ('created adapter' at
+# 09:07:59.226), yet ~0.4 s later the manager's FIRST
+# `tapctl list` inside the packaged host exited 1 with NO
+# output at all — the silent-transient shape. Run 16 failed
+# the same way pre-warm-up; runs 15/17/18 passed the leg.
+# Leading hypothesis (stated as such, not proven fact): the
+# PnP enumeration state right after a fresh adapter create
+# is still settling (device install in flight), so the first
+# success is not a stable state. The PRODUCT stays exactly
+# as fix 10 locked it — the manager's refusal on a list
+# failure is 2049 Go parity, single-attempt, no retry, and
+# the leg does NOT retry ovpn.start (its refusal assertion
+# is a tooth). What changes is the WARM-UP's contract: it no
+# longer hands over "one success" — after provisioning
+# resolves, on BOTH branches, it polls the shipped
+# `tapctl list` until the enumeration succeeds on K=5
+# CONSECUTIVE probes, each >=1 s apart (a failure RESETS
+# the streak), inside a bounded 90 s budget. Only then is
+# the branch handed to the leg. Budget exhaustion throws
+# the same named fix-10 CI limitation, extended to name
+# instability-after-provisioning.
+function Wait-TapctlEnumerationStable {
+    param(
+        [Parameter(Mandatory = $true)][string]$Tapctl,
+        [int]$Need = 5,
+        [int]$BudgetSeconds = 90
+    )
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $streak = 0
+    $best = 0
+    $probes = 0
+    $lastCode = $null
+    $lastOut = ''
+    while ($streak -lt $Need) {
+        if ($watch.Elapsed.TotalSeconds -gt $BudgetSeconds) {
+            throw "tier-(b) leg (vii) CI LIMITATION (named, fix 10): tapctl list never stabilised after provisioning (fix 13): $probes stability probes over $([int]$watch.Elapsed.TotalSeconds)s, best streak $best of the $Need consecutive successes required (last exit $lastCode, output: $($lastOut.Trim())) — the PnP enumeration state on this runner stays unstable after adapter provisioning, so the leg cannot be handed a stable enumeration state and mgmt attach is NOT proven this run; this names an environment limitation, it is not a silent skip"
+        }
+        $lastOut = (& $Tapctl list 2>&1 | Out-String)
+        $lastCode = $LASTEXITCODE
+        $probes++
+        if ($lastCode -eq 0) {
+            $streak++
+            if ($streak -gt $best) { $best = $streak }
+        } else {
+            if ($streak -gt 0) {
+                Write-Host "tier-(b) leg (vii): fix-13 stability probe $probes failed (exit $lastCode, output: $($lastOut.Trim())) — consecutive-success streak RESET (was $streak of $Need); the enumeration state is still settling"
+            } else {
+                Write-Host "tier-(b) leg (vii): fix-13 stability probe $probes failed (exit $lastCode, output: $($lastOut.Trim())) — streak stays 0 of $Need"
+            }
+            $streak = 0
+        }
+        if ($streak -lt $Need) { Start-Sleep -Seconds 1 }
+    }
+    return [pscustomobject]@{
+        Streak         = $streak
+        Probes         = $probes
+        ElapsedSeconds = $watch.Elapsed.TotalSeconds
+    }
+}
+
 function Leg-OpenVpnDaemon {
     Write-Host 'tier-(b) leg (vii): OpenVPN real-daemon mgmt attach (packaged host)'
     $tapctl = Join-Path $InstallRoot 'openvpn\tapctl.exe'
@@ -216,6 +279,13 @@ function Leg-OpenVpnDaemon {
     if ($null -eq $branch) {
         throw "tier-(b) leg (vii) CI LIMITATION (named, fix 10): tapctl list failed on all 5 attempts on this runner (last exit $listCode, output: $($listOut.Trim())) — adapter enumeration (SetupAPI) is unavailable in this runner environment, so no adapter can be provisioned and mgmt attach is NOT proven this run; this names an environment limitation, it is not a silent skip"
     }
+    # FIX 13: provisioning has resolved (EITHER branch) —
+    # now prove the enumeration state is STABLE before the
+    # leg (and with it the manager's single-attempt list)
+    # ever sees it. Throws the named limitation on budget
+    # exhaustion; the branch hand-off below is unchanged.
+    $stable = Wait-TapctlEnumerationStable -Tapctl $tapctl
+    Write-Host "tier-(b) leg (vii): enumeration stable after provisioning (fix 13): $($stable.Streak) consecutive tapctl list successes across $($stable.Probes) probes over $([math]::Round($stable.ElapsedSeconds, 1))s — handing the leg a STABLE enumeration state"
     Write-Host "tier-(b) leg (vii): adapter branch: $branch"
     $env:EMBER2050_OVPN_BRANCH = $branch
     try {
