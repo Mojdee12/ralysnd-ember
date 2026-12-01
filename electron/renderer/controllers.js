@@ -2122,6 +2122,16 @@ class WarpEngine extends ProcEngine {
     if (!this.cfg || this.cfg.proc !== 'aether') this.cfg = { ...ENGINE_CFG.aether };
     if (this._scanningEndpoints) throw new Error('an endpoint scan is already running');
     this._scanningEndpoints = true;
+    /* BUILD 2052 (W1b, CI leg xiii conviction): the scan must
+     * own a generation exactly like _startImpl does — the
+     * register ladder and the stage wait check
+     * this._aetherGen, and a scan that never set it read as
+     * "superseded" on its first rung and died cancelled in
+     * milliseconds, persisting nothing. Bump + claim it; a
+     * user stop/connect during the scan then cancels it for
+     * real (stop() bumps). */
+    const gen = this._gen.bump();
+    this._aetherGen = gen;
     const savedPeer = this._aetherPeer;
     try {
       const dir = await userDataJoin('aether-ralysnd');
@@ -2141,7 +2151,7 @@ class WarpEngine extends ProcEngine {
       try { remembered = await window.ember.store.get('aetherCarrierRung:' + (await this._aetherNetworkKey())); } catch { remembered = null; }
       let lastOutcome = null;
       for (const rung of masqueLadder(remembered)) {
-        const outcome = await this._aetherBringUpRung(dir, sep, exe, scan, rung, true, this._gen.capture());
+        const outcome = await this._aetherBringUpRung(dir, sep, exe, scan, rung, true, gen);
         if (!outcome.error) { lastOutcome = outcome; break; }
         lastOutcome = outcome;
         if (outcome.cannotStart) break;
@@ -2154,6 +2164,14 @@ class WarpEngine extends ProcEngine {
           (this.probeTopReason() ? ' — most probes failed with: ' + this.probeTopReason() : ''));
       }
       return await this._persistAetherScan({ scanned: true });
+    } catch (e) {
+      /* A failed scan records its outcome too (leg xiii pin:
+       * never a silent static fallback) — except a cancelled
+       * scan, where a newer start owns the state. */
+      if (!(e && e.cancelled)) {
+        try { await this._persistAetherScan({ scanned: true, failed: e && e.message ? e.message : String(e) }); } catch {}
+      }
+      throw e;
     } finally {
       this._aetherPeer = savedPeer;
       try { await svc('proc.stop', { name: this.cfg.proc }); } catch {}

@@ -253,6 +253,32 @@ const CTRLS = EC.controllers;
     try { await face.scanEndpoints(); } catch (e) { refused = e; }
     ok(!!refused && /disconnect before scanning/.test(refused.message), 'W1b: scanEndpoints refuses while connected (src2\'s rule)');
     face.running = false;
+    /* REGRESSION LOCK (CI leg xiii, run 46696324510): on a
+     * FRESH face (_aetherGen never set by _startImpl) the scan
+     * died "connect cancelled" in milliseconds — the register
+     * ladder's stale(_aetherGen) check read the unset gen as
+     * superseded, and nothing persisted. The scan must claim
+     * its own generation (bump + _aetherGen) before the ladder,
+     * and a failed scan must persist its outcome. */
+    {
+      face._aetherGen = null;
+      const keepValid = face._aetherIdentityValid, keepLadder = face._aetherRegisterLadder,
+        keepRung = face._aetherBringUpRung, keepKey = face._aetherNetworkKey;
+      let ladderSawLiveGen = null;
+      face._aetherIdentityValid = async () => false;
+      face._aetherRegisterLadder = async () => { ladderSawLiveGen = !face._gen.stale(face._aetherGen); return true; };
+      face._aetherBringUpRung = async () => ({ error: 'no route on this stub' });
+      face._aetherNetworkKey = async () => 'stubnet';
+      let scanErr = null;
+      try { await face.scanEndpoints(); } catch (e) { scanErr = e; }
+      face._aetherIdentityValid = keepValid; face._aetherRegisterLadder = keepLadder;
+      face._aetherBringUpRung = keepRung; face._aetherNetworkKey = keepKey;
+      ok(ladderSawLiveGen === true, 'W1b: scanEndpoints claims a LIVE generation before the register ladder (leg xiii regression)');
+      ok(!!scanErr && /endpoint scan found no working endpoint/.test(scanErr.message) && !/cancelled/.test(scanErr.message),
+        'W1b: a failed scan rejects with the scan verdict, never "cancelled"');
+      const rec = S.store.get('aetherLastScan');
+      ok(!!rec && rec.failed, 'W1b: a failed scan persists its outcome (never a silent static fallback)');
+    }
   }
 
   /* ================= W2 — Lantern timing regression ================= */
