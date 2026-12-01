@@ -143,9 +143,86 @@ function Leg-GetIfEntry2 {
 
 # (vii) OpenVPN REAL-daemon management attach (S2.5 item 11),
 # driven through the packaged host (fix round 1, B-6).
+#
+# TIER-(B) FIX 10 (CI run 15, 46584360138 PASS ~256 ms after
+# start; CI run 16, 46588606800 FAIL instantly at
+# `tapctl list`): the leg's environment is NOT install-
+# equivalent by default, and `tapctl list` is environment-
+# sensitive. Driver provenance (fix-10 record, from the
+# trees): NEITHER the 2049 .iss (parity-220 @ f49cdc9) nor
+# the 2050 .iss installs ANY TAP-Windows6 / wintun driver
+# package, and the shipped openvpn bundle carries no
+# .inf/.cat/.sys — openvpn.exe + DLLs + wintun.dll +
+# tapctl.exe only (scripts/fetch-windows-sidecars.ps1: "the
+# Wintun driver travels inside that DLL … TAP-Windows6 /
+# ovpn-dco driver packages are not copied, and the app
+# installer never runs the MSI"). The adapter the product
+# provisions is WINTUN (tapctl create --hwid wintun), whose
+# driver installs on demand with adapter creation. And in
+# tapctl's own source (openvpn release/2.6 src/tapctl/tap.c,
+# tap_list_adapters) `list` hard-fails ONLY when the
+# SetupAPI enumeration itself fails (SetupDiGetClassDevsEx
+# / SetupDiGetDeviceInfoListDetail) — every per-device /
+# per-driver error is skipped — so run 16's failure was a
+# runner PnP-enumeration state, not a missing product
+# driver. The product does NOT retry (Go parity: ovpn.go
+# refused on a list failure), so the environment setup
+# lives HERE, in the harness:
+#   1. Probe the SHIPPED bundle's tapctl.exe `list` (the
+#      exact binary + verb the manager runs first), with a
+#      bounded retry — enumeration can be transiently
+#      unavailable right after earlier legs' driver work.
+#   2. Report the branch the leg will exercise:
+#      'pre-existing adapter' (ours is already listed) or
+#      'created adapter' (the probe creates it with the
+#      manager's own command, tapctl create --hwid wintun
+#      --name "Ralysnd Ember OpenVPN" — the shipped bundle's
+#      only driver-provisioning path).
+#   3. If enumeration never succeeds, or creation fails,
+#      throw the NAMED CI LIMITATION with the exit code +
+#      captured output — a precise environment verdict, not
+#      an opaque refusal and not a silent skip: the leg
+#      still proves mgmt attach whenever an adapter can be
+#      provisioned, and fails BY NAME when it cannot.
 function Leg-OpenVpnDaemon {
     Write-Host 'tier-(b) leg (vii): OpenVPN real-daemon mgmt attach (packaged host)'
-    Invoke-LegNode 'harness2050-openvpn-leg.cjs' @($InstallRoot)
+    $tapctl = Join-Path $InstallRoot 'openvpn\tapctl.exe'
+    if (-not (Test-Path $tapctl)) {
+        throw "tier-(b) leg (vii) CI LIMITATION (named, fix 10): the shipped bundle carries no openvpn\tapctl.exe under $InstallRoot — adapter provisioning cannot be exercised in this environment at all"
+    }
+    $branch = $null
+    $listCode = $null
+    $listOut = ''
+    for ($attempt = 1; $attempt -le 5 -and $null -eq $branch; $attempt++) {
+        $listOut = (& $tapctl list 2>&1 | Out-String)
+        $listCode = $LASTEXITCODE
+        if ($listCode -eq 0) {
+            if ($listOut -match 'Ralysnd Ember OpenVPN') {
+                $branch = 'pre-existing adapter'
+            } else {
+                $createOut = (& $tapctl create --hwid wintun --name 'Ralysnd Ember OpenVPN' 2>&1 | Out-String)
+                $createCode = $LASTEXITCODE
+                if ($createCode -eq 0) {
+                    $branch = 'created adapter'
+                } else {
+                    throw "tier-(b) leg (vii) CI LIMITATION (named, fix 10): tapctl list succeeded but the shipped bundle could not provision the adapter on this runner: tapctl create --hwid wintun exited $createCode (output: $($createOut.Trim())) — mgmt attach NOT proven this run; this names an environment limitation, it is not a silent skip"
+                }
+            }
+        } elseif ($attempt -lt 5) {
+            Write-Host "tier-(b) leg (vii): fix-10 probe: tapctl list attempt $attempt failed (exit $listCode, output: $($listOut.Trim())) — retrying (SetupAPI enumeration is environment-sensitive; the product itself does not retry — Go parity)"
+            Start-Sleep -Seconds 3
+        }
+    }
+    if ($null -eq $branch) {
+        throw "tier-(b) leg (vii) CI LIMITATION (named, fix 10): tapctl list failed on all 5 attempts on this runner (last exit $listCode, output: $($listOut.Trim())) — adapter enumeration (SetupAPI) is unavailable in this runner environment, so no adapter can be provisioned and mgmt attach is NOT proven this run; this names an environment limitation, it is not a silent skip"
+    }
+    Write-Host "tier-(b) leg (vii): adapter branch: $branch"
+    $env:EMBER2050_OVPN_BRANCH = $branch
+    try {
+        Invoke-LegNode 'harness2050-openvpn-leg.cjs' @($InstallRoot)
+    } finally {
+        Remove-Item Env:EMBER2050_OVPN_BRANCH -ErrorAction SilentlyContinue
+    }
 }
 
 # (viii) Mozilla parent-death on the packaged build (S2.2

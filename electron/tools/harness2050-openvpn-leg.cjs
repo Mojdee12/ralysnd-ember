@@ -51,6 +51,24 @@
  * failure now appends the daemon voice (host log scoped to
  * this leg, via daemonVoiceSection) plus the host stderr
  * capture — a future daemon fatal names itself here.
+ *
+ * TIER-(B) FIX 10 (CI run 16, 46588606800): the leg failed
+ * instantly at `tapctl list` on a runner where run 15's
+ * identical leg had passed — tapctl's enumeration is
+ * environment-sensitive (in tap.c, tap_list_adapters hard-
+ * fails only on SetupAPI enumeration failure; per-driver
+ * errors are skipped), and neither installer (2049 or 2050)
+ * ever installed a TAP driver: the product's adapter is
+ * wintun, whose driver travels inside the shipped
+ * wintun.dll. The tier-(b) script now probes/provisions
+ * the adapter from the SHIPPED bundle before this leg runs
+ * and hands the branch over in EMBER2050_OVPN_BRANCH
+ * ('pre-existing adapter' / 'created adapter'); this leg
+ * reports it in its PASS line, so a green run states which
+ * environment it actually proved against. A runner where
+ * no adapter can be provisioned fails in the tier-(b)
+ * script with the named CI limitation (fix 10), never here
+ * as an opaque tapctl refusal.
  * Runner-only (win32, elevated). Exit 0 = proof, 1 = finding. */
 const fs = require('fs');
 const os = require('os');
@@ -84,6 +102,12 @@ async function main() {
   const dump = () => '\n' + daemonVoiceSection({ logPath: hostLogPath(), offset: logOffset, needle: 'ovpn-leg' }) +
     '\n' + formatCaptureSection(host.capturePath, 40);
   try {
+    /* FIX 10: which adapter environment this run proves
+     * against, as probed/provisioned by the tier-(b) script
+     * from the shipped bundle (absent = the leg was invoked
+     * outside the tier-(b) pipeline, which is itself said). */
+    const branch = process.env.EMBER2050_OVPN_BRANCH || 'not probed (tier-(b) fix-10 probe absent)';
+    console.log('openvpn leg(vii): adapter branch: ' + branch);
     const started = await host.client.callOk('ovpn.start',
       { name: 'leg', exe: 'openvpn', configPath: cfg, workDir: dir });
     console.log('openvpn leg(vii): ovpn.start → ' + JSON.stringify(started));
@@ -105,7 +129,8 @@ async function main() {
     } catch (e) { proofErr = e; }
     if (proofErr) throw new Error(String((proofErr && proofErr.message) || proofErr) + dump());
     console.log('openvpn leg(vii): PASS — management handshake + hold release proven against the real bundled ' +
-      'openvpn.exe; state=' + attached.state + ' (a non-error state beyond mere attach; no egress asserted)');
+      'openvpn.exe; state=' + attached.state + ' (a non-error state beyond mere attach; no egress asserted); ' +
+      'adapter branch: ' + branch);
   } finally {
     try { await host.client.call('ovpn.stop', { name: 'leg' }); } catch {}
     await host.kill();

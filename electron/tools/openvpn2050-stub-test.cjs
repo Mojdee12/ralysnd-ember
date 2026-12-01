@@ -16,7 +16,8 @@ const { EventEmitter } = require('events');
 const hostDir = path.join(__dirname, '..', 'host');
 const { createCorePaths } = require(path.join(hostDir, 'core-paths'));
 const { OpenvpnManager, checkOvpnConfigText, checkOvpnConfigFile, configSetsVerb,
-  parseTapctlList, sweepOvpnResidue, ADAPTER_NAME } = require(path.join(hostDir, 'openvpn-manager'));
+  parseTapctlList, sweepOvpnResidue, ADAPTER_NAME, defaultTapctlRunner, decodeTapctlOutput,
+  tapctlFailureText } = require(path.join(hostDir, 'openvpn-manager'));
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -393,6 +394,67 @@ async function main() {
     const msg2 = mgr2.state('mute').message || '';
     ok(msg2.startsWith('the management channel never opened') && msg2.includes('daemon grumble: still starting'),
       'OVPN FIX8 never-opened message carries the running daemon\'s log tail', msg2);
+  }
+
+  /* ---- TIER-(B) FIX 10: tapctl's voice + refusal parity ----
+   * CI run 15 (46584360138): leg (vii) PASSED. CI run 16
+   * (46588606800): the same leg failed instantly —
+   * "tapctl list: Command failed: <path>\tapctl.exe list
+   * (output: )" — no exit code, no stderr, no way to tell a
+   * SetupAPI enumeration failure (tap_list_adapters hard-
+   * fails ONLY on SetupDiGetClassDevsEx /
+   * SetupDiGetDeviceInfoListDetail; per-device and
+   * per-driver errors are skipped in tap.c) from a missing
+   * driver. Go's shape (ovpn.go provisionOvpnAdapter +
+   * tapctlRunner's CombinedOutput) was: REFUSE on a list
+   * failure (no fall-through to create), worded
+   * "tapctl list: exit status N (output: <combined>)".
+   * The port's refusal was already Go's; its WORDING was
+   * Node's err.message, which drops err.code entirely. */
+  {
+    // refusal parity: list failure refuses, create is NEVER attempted
+    const tap = scriptedTapctl([{ out: '', stderr: '', code: 1,
+      err: Object.assign(new Error('Command failed: tapctl.exe list'), { code: 1 }) }]);
+    const mgr = makeMgr({ tapctlRunner: tap.runner });
+    let err = '';
+    try { await mgr.provisionAdapter(); } catch (e) { err = e.message; }
+    ok(tap.calls.length === 1, 'OVPN FIX10 list failure refuses — no fall-through to tapctl create (Go parity)', JSON.stringify(tap.calls));
+    ok(err.startsWith('tapctl list: exit status 1'), 'OVPN FIX10 list refusal leads with the Go shape + exit code', err);
+    ok(err.includes('(output: )') && err.includes('stderr: <empty>'),
+      'OVPN FIX10 a silent tapctl is SAID to be silent (run-16 shape), not left blank', err);
+    // stderr voice: carried verbatim, separately named
+    const tap2 = scriptedTapctl([{ out: '', stderr: 'Enumerating TUN/TAP adapters failed (error 0x4242).', code: 1,
+      err: Object.assign(new Error('Command failed: tapctl.exe list'), { code: 1 }) }]);
+    const mgr2 = makeMgr({ tapctlRunner: tap2.runner });
+    let err2 = '';
+    try { await mgr2.provisionAdapter(); } catch (e) { err2 = e.message; }
+    ok(err2.includes('exit status 1') && err2.includes('Enumerating TUN/TAP adapters failed (error 0x4242).'),
+      'OVPN FIX10 list refusal carries tapctl\'s stderr verbatim', err2);
+    // create refusal: same shape
+    const tap3 = scriptedTapctl([{ out: LIST_FOREIGN_ONELINE, err: null },
+      { out: '', stderr: 'Creating TUN/TAP adapter failed (error 0x9999).', code: 1,
+        err: Object.assign(new Error('Command failed: tapctl.exe create'), { code: 1 }) }]);
+    const mgr3 = makeMgr({ tapctlRunner: tap3.runner });
+    let err3 = '';
+    try { await mgr3.provisionAdapter(); } catch (e) { err3 = e.message; }
+    ok(err3.startsWith('tapctl create --hwid wintun --name "' + ADAPTER_NAME + '": exit status 1') &&
+      err3.includes('Creating TUN/TAP adapter failed (error 0x9999).'),
+      'OVPN FIX10 create refusal carries exit code + stderr in the Go shape', err3);
+    // the real default runner, against a real child process:
+    // exit code + stderr are captured, not dropped
+    const r = await defaultTapctlRunner(process.execPath,
+      ['-e', 'process.stderr.write("tapctl-ish grumble"); process.exit(3)']);
+    ok(r.code === 3 && r.err && r.stderr.includes('tapctl-ish grumble') && r.out.includes('tapctl-ish grumble'),
+      'OVPN FIX10 default runner captures the real exit code + stderr of a failing child', JSON.stringify({ code: r.code, stderr: r.stderr }));
+    ok(tapctlFailureText('tapctl list', r).includes('tapctl list: exit status 3'),
+      'OVPN FIX10 failure text renders the real runner\'s exit status');
+    // wide (UTF-16LE) pipe output is recovered, not trimmed to nothing
+    const r2 = await defaultTapctlRunner(process.execPath,
+      ['-e', 'process.stderr.write(Buffer.from("Enumerating adapters failed (error 0x2).", "utf16le")); process.exit(1)']);
+    ok(r2.stderr.includes('Enumerating adapters failed (error 0x2).'),
+      'OVPN FIX10 wide (UTF-16LE) tapctl output is decoded back to readable text', JSON.stringify(r2.stderr));
+    ok(decodeTapctlOutput(Buffer.from('plain ascii', 'utf8')) === 'plain ascii',
+      'OVPN FIX10 plain UTF-8 output decodes unchanged');
   }
 
   /* ---- §2.5 item 10: the startup residue sweep (exposed, not wired) ---- */

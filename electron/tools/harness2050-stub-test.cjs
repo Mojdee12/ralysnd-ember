@@ -808,6 +808,36 @@ function sectionDaemonVoice() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+/* §O — TIER-(B) FIX 10: leg (vii)'s environment probe.
+ * CI run 15 passed leg (vii); run 16 failed it instantly at
+ * `tapctl list` with "(output: )" — no exit code, no branch,
+ * no way to name the environment. The tier-(b) script now
+ * probes the SHIPPED bundle's tapctl before the leg, reports
+ * the adapter branch, and throws a NAMED CI limitation when
+ * no adapter can be provisioned. These pins keep that shape
+ * (the probe itself runs only on the Windows runner). */
+function sectionTapctlProbe() {
+  console.log('O. tier-(b) fix 10 — openvpn leg environment probe + branch reporting + named CI limitation');
+  const ps1 = fs.readFileSync(path.join(__dirname, 'harness2050-tierb.ps1'), 'utf8');
+  ok(ps1.includes("Join-Path $InstallRoot 'openvpn\\tapctl.exe'"),
+    'O: the probe runs the SHIPPED bundle\'s tapctl.exe (the exact binary the manager runs), not a system copy');
+  ok(ps1.includes('& $tapctl list') && ps1.includes('$attempt -le 5'),
+    'O: the probe retries tapctl list (bounded) — SetupAPI enumeration is environment-sensitive (run 15 pass vs run 16 fail)');
+  ok(ps1.includes("& $tapctl create --hwid wintun --name 'Ralysnd Ember OpenVPN'") || ps1.includes("create --hwid wintun --name 'Ralysnd Ember OpenVPN'"),
+    'O: the probe provisions with the manager\'s own create command (wintun, the exact adapter name)');
+  ok(ps1.includes("'pre-existing adapter'") && ps1.includes("'created adapter'"),
+    'O: the probe names both adapter branches (pre-existing / created)');
+  ok((ps1.match(/CI LIMITATION \(named, fix 10\)/g) || []).length >= 3,
+    'O: every unprovisionable outcome throws the NAMED CI limitation (missing tapctl / create failure / enumeration failure) — never an opaque refusal, never a silent skip');
+  ok(ps1.includes('$env:EMBER2050_OVPN_BRANCH = $branch'),
+    'O: the branch is handed to the leg (EMBER2050_OVPN_BRANCH)');
+  const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-openvpn-leg.cjs'), 'utf8');
+  ok(legSrc.includes('EMBER2050_OVPN_BRANCH') && legSrc.includes('adapter branch: '),
+    'O: the leg reports the adapter branch it exercised (and says so when the probe was absent)');
+  ok(legSrc.includes('adapter branch: \' + branch'),
+    'O: the leg\'s PASS line carries the branch — a green run states its environment');
+}
+
 (async () => {
   try {
     await sectionInert();
@@ -821,6 +851,7 @@ function sectionDaemonVoice() {
     await sectionStderrCapture();
     await sectionDisableGpu();
     sectionDaemonVoice();
+    sectionTapctlProbe();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));

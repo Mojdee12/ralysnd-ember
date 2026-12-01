@@ -263,7 +263,25 @@ function sectionPins() {
   ok(flat.includes('RestartStoppedBundledServices'), 'H: abort before step 4 restarts still-registered services (2049 W7)');
   ok(flat.includes("RunServiceInstall(ExpandConstant('{app}\\core\\firefox-vpn-tun.exe')"), 'H: step 7 still installs FirefoxVPNTun (R-15)');
 
+  // FIX 10 (2050 fix round 1) — TAP/wintun DRIVER PROVENANCE,
+  // pinned so the verdict cannot drift silently: neither this
+  // .iss nor 2049's (parity-220 @ f49cdc9 — same [Files] whole-
+  // tree copy, same absence) installs any TAP-Windows6 or
+  // wintun driver package (no pnputil/devcon/tapinstall, no
+  // .inf), and the shipped openvpn bundle carries no driver
+  // files either. The product's adapter is wintun; its driver
+  // travels inside wintun.dll (fetch script, verbatim) and
+  // installs on demand with adapter creation. Run 16's
+  // `tapctl list` failure was therefore NOT an installer gap.
+  ok(!/pnputil|devcon|tapinstall|\.inf\b|tap-windows/i.test(flat),
+    'H: FIX10 — the .iss installs NO TAP-Windows6/wintun driver package (2049 parity: none existed there either)');
+  const fetchScript = fs.readFileSync(path.join(winWork, 'scripts/fetch-windows-sidecars.ps1'), 'utf8');
+  ok(fetchScript.includes('the Wintun driver travels') && fetchScript.includes('TAP-Windows6 / ovpn-dco driver packages are not'),
+    'H: FIX10 — driver provenance pinned at the fetch script: wintun driver travels inside wintun.dll; TAP-Windows6/dco packages are not copied');
+
   const build = fs.readFileSync(path.join(winWork, 'scripts/build-windows.ps1'), 'utf8');
+  ok(build.includes('openvpn\\tapctl.exe') && build.includes('openvpn\\wintun.dll'),
+    'H: FIX10 — the package gate requires tapctl.exe + wintun.dll in the shipped openvpn folder (the whole adapter-provisioning bundle)');
   ok(/\[int\]\$BuildNumber = 2050/.test(build), 'I: BuildNumber default is 2050');
   ok(!build.includes('ember-service.exe" ./cmd/ember-service'), 'I: the Go service binary is no longer built into the package');
   ok(!build.includes('"$out\\core\\ember-service.exe"'), 'I: no smoke leg drives the retired service binary');

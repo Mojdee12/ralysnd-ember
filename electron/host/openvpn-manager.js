@@ -37,7 +37,18 @@
  *     its drained log tail (kept on the session, since the
  *     log file itself is deleted by teardown) — a daemon
  *     fatal surfaces in ovpn state, never just the generic
- *     sentence.
+ *     sentence;
+ *   - TIER-(B) FIX 10: a tapctl failure carries its EXIT
+ *     CODE and stderr in Go's shape ("tapctl list: exit
+ *     status 1 (output: …)") — CI run 16's refusal carried
+ *     neither (Node's execFile message has no code, and the
+ *     combined output arrived empty), so a SetupAPI
+ *     enumeration failure on the runner was indistinguishable
+ *     from a missing driver. The runner now captures code /
+ *     stderr separately and decodes tapctl's wide (UTF-16LE)
+ *     pipe output when that is what arrives. The REFUSAL
+ *     itself is unchanged: Go refused on a list failure
+ *     (ovpn.go provisionOvpnAdapter), and so does this port.
  *
  * R-19: there is NO auth method — the `ovpn.auth` verb is
  * dropped. The `auth` STATE detection (>PASSWORD:Need
@@ -160,13 +171,78 @@ function parseTapctlList(out) {
   return adapters;
 }
 
-/* The default tapctl runner: one bounded execFile call,
- * combined output (tapctlRunner's shape). */
+/* decodeTapctlOutput — tapctl is a TCHAR (wide) tool: its
+ * diagnostics are written with _ftprintf, and when its
+ * stderr/stdout are PIPEs (not a console) the bytes can
+ * arrive as UTF-16LE. Decoded as UTF-8 that reads as
+ * NUL-interleaved garbage and trims away to nothing — one
+ * way CI run 16's refusal ended up with "(output: )" and
+ * no voice at all. If the buffer looks like UTF-16LE
+ * (NUL in every odd byte of the first stretch), decode it
+ * as such; otherwise UTF-8, as before. */
+function decodeTapctlOutput(buf) {
+  if (!buf || !buf.length) return '';
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), 'utf8');
+  if (b.length >= 4) {
+    let odd = 0, pairs = 0;
+    for (let i = 1; i < Math.min(b.length, 64); i += 2) { pairs++; if (b[i] === 0) odd++; }
+    if (pairs >= 2 && odd === pairs) return b.toString('utf16le');
+  }
+  return b.toString('utf8');
+}
+
+/* The default tapctl runner: one bounded execFile call.
+ * Returns Go's CombinedOutput shape PLUS the parts Go's
+ * error carried implicitly and Node's drops (FIX 10):
+ *   out    — stdout+stderr combined (tapctlRunner's shape,
+ *            ovpn.go's CombinedOutput);
+ *   stderr — stderr alone, decoded;
+ *   code   — the numeric exit code (Go's "exit status N"),
+ *            or null when the process died by signal /
+ *            timeout, in which case `signal` names it. */
 function defaultTapctlRunner(p, args) {
   return new Promise((resolve) => {
-    execFile(p, args, { timeout: TAPCTL_TIMEOUT_MS, windowsHide: true },
-      (err, stdout, stderr) => resolve({ out: String(stdout || '') + String(stderr || ''), err: err || null }));
+    execFile(p, args, { timeout: TAPCTL_TIMEOUT_MS, windowsHide: true, encoding: 'buffer' },
+      (err, stdout, stderr) => {
+        const errText = decodeTapctlOutput(stderr);
+        resolve({
+          out: decodeTapctlOutput(stdout) + errText,
+          stderr: errText,
+          code: err && typeof err.code === 'number' ? err.code : null,
+          signal: err && err.signal ? String(err.signal) : null,
+          err: err || null,
+        });
+      });
   });
+}
+
+/* tapctlFailureText — the refusal wording for a failed
+ * tapctl call, in ovpn.go's shape: Go's runner returned
+ * CombinedOutput and the wrapped exec error, whose text is
+ * "exit status N", giving "tapctl list: exit status 1
+ * (output: <combined trimmed>)". This port previously used
+ * Node's err.message — "Command failed: <full path> list",
+ * which carries NO exit code and (stderr being empty or
+ * wide-encoded) no voice either: CI run 16's refusal could
+ * not distinguish an enumeration failure from a missing
+ * driver. Now: the Go prefix and "exit status N" lead,
+ * the combined output follows, stderr is named separately
+ * when it adds anything, and a wholly silent tapctl is
+ * SAID to be silent instead of reading as a blank. */
+function tapctlFailureText(label, r) {
+  r = r || {};
+  const err = r.err || null;
+  let status;
+  if (typeof r.code === 'number') status = 'exit status ' + r.code;
+  else if (r.signal) status = 'signal ' + r.signal;
+  else if (err) status = String((err && err.message) || err).split('\n')[0];
+  else status = 'unknown error';
+  const out = String(r.out || '').trim();
+  const stderr = String(r.stderr || '').trim();
+  let text = label + ': ' + status + ' (output: ' + out + ')';
+  if (stderr && stderr !== out) text += ' (stderr: ' + stderr + ')';
+  if (!out && !stderr) text += ' (stderr: <empty> — tapctl produced no readable output)';
+  return text;
 }
 
 function freePort() {
@@ -263,8 +339,11 @@ class OpenvpnManager {
     }
     const listed = await this.tapctlRunner(tapctl, ['list']);
     if (listed.err) {
-      throw new Error('tapctl list: ' + String((listed.err && listed.err.message) || listed.err) +
-        ' (output: ' + listed.out.trim() + ')');
+      /* Go parity (ovpn.go provisionOvpnAdapter): a list
+       * failure REFUSES the start — no fall-through to
+       * create. Only the wording is FIX 10's (exit code +
+       * stderr, tapctlFailureText); the refusal is Go's. */
+      throw new Error(tapctlFailureText('tapctl list', listed));
     }
     const adapters = parseTapctlList(listed.out);
     for (const a of adapters) if (a.name === ADAPTER_NAME) return a;
@@ -273,12 +352,11 @@ class OpenvpnManager {
       for (const a of adapters) {
         if (!a.driver) continue;   // unknown-driver adapters are never adopted
         this._log('ember-service: ovpn adapter: tapctl create failed (' +
-          String((created.err && created.err.message) || created.err) + ') — adopting foreign adapter "' +
+          tapctlFailureText('tapctl create', created) + ') — adopting foreign adapter "' +
           a.name + '" (' + a.driver + ') as the fallback');
         return a;
       }
-      throw new Error('tapctl create --hwid wintun --name "' + ADAPTER_NAME + '": ' +
-        String((created.err && created.err.message) || created.err) + ' (output: ' + created.out.trim() + ')');
+      throw new Error(tapctlFailureText('tapctl create --hwid wintun --name "' + ADAPTER_NAME + '"', created));
     }
     const relisted = await this.tapctlRunner(tapctl, ['list']);
     if (!relisted.err) {
@@ -735,4 +813,5 @@ class OpenvpnManager {
 
 module.exports = { OpenvpnManager, BLOCKED_DIRECTIVES, checkOvpnConfigText,
   checkOvpnConfigFile, configSetsVerb, parseTapctlList, sweepOvpnResidue, freePort,
+  defaultTapctlRunner, decodeTapctlOutput, tapctlFailureText,
   ADAPTER_NAME, TAPCTL_TIMEOUT_MS, ATTACH_BUDGET_MS, GREET_TIMEOUT_MS };
