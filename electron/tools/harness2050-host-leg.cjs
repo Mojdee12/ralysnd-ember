@@ -35,6 +35,32 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { connect } = require('./harness2050-driver.cjs');
 
+/* ================= TIER-(B) FIX 6 — --disable-gpu ==========
+ * CONVICTED (CI run 12, 46567598102, host stderr capture in
+ * /tmp/ci12.log lines ~2240–2284): the packaged host died
+ * ~1.2 s after process start, repeatedly, with
+ *   ERROR:content\browser\gpu\gpu_process_host.cc:1038]
+ *     GPU process launch failed: error_code=18
+ *   FATAL:content\browser\gpu\gpu_data_manager_impl_private.cc:389]
+ *     GPU process isn't usable. Goodbye.
+ * That is Chromium's GPU process on the CI runner (no usable
+ * GPU / GPU-process launch refused), NOT product code — the
+ * same capture's breadcrumbs acquitted the Lantern path.
+ * Every launch of the packaged exe in the test tooling MUST
+ * therefore carry --disable-gpu as its FIRST app argument so
+ * Chromium never spawns a GPU process on the runner. This is
+ * the single shared constant for that flag: do NOT remove it
+ * as "noise" — without it every tier-(b) leg dies before its
+ * first surface call with the FATAL above. Packaged Electron
+ * treats a leading --flag in this position as a Chromium
+ * switch (consumed by Chromium before app argv is read); the
+ * host's own argv handling is membership-only
+ * (argv.includes('--uninstall-cleanup' / '--delete-data' /
+ * '--shoot') in host/main-entry.js + main.js) and tolerates
+ * unknown switches — verified for fix 6, see
+ * 2050-fix-round-1.md. */
+const HOST_LAUNCH_ARGS = ['--disable-gpu'];
+
 function tokenFilePath() {
   return path.join(process.env.ProgramData, 'Ralysnd Ember', 'ember2050-test.json');
 }
@@ -207,7 +233,7 @@ async function launchPackagedHost(installRoot, extraEnv) {
   /* TIER-(B) FIX 5: the host is spawned through
    * spawnCaptured — stdout+stderr land in the per-leg
    * capture file instead of stdio:'ignore' (nobody's). */
-  const { child, hostState, capturePath } = spawnCaptured(exe, [], {
+  const { child, hostState, capturePath } = spawnCaptured(exe, HOST_LAUNCH_ARGS, {
     env: { ...process.env, EMBER2050_TEST: '1', ...(extraEnv || {}) },
     capturePath: captureFilePath(),
   });
@@ -228,4 +254,4 @@ async function launchPackagedHost(installRoot, extraEnv) {
   };
 }
 module.exports = { launchPackagedHost, tokenFilePath, hostLogPath, pidAlive, waitFor, waitForSurface, logTail,
-  captureFilePath, captureTail, formatCaptureSection, spawnCaptured };
+  captureFilePath, captureTail, formatCaptureSection, spawnCaptured, HOST_LAUNCH_ARGS };

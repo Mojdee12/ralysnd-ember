@@ -13,6 +13,21 @@ param([Parameter(Mandatory = $true)][string]$InstallRoot)
 $ErrorActionPreference = 'Stop'
 $tools = $PSScriptRoot
 
+# TIER-(B) FIX 6 (CI run 12, 46567598102): every packaged-host
+# launch in these legs goes through the shared launcher
+# (harness2050-host-leg.cjs launchPackagedHost), which passes
+# '--disable-gpu' as the exe's first app argument — without it
+# Chromium's GPU process FATALs on this runner ~1.2 s after
+# start (gpu_data_manager_impl_private.cc:389, error_code=18;
+# see 2050-fix-round-1.md). This script spawns NO packaged exe
+# directly (legs are node invocations; leg (i) is module-level
+# node by recorded reason), so the flag lives in exactly one
+# place — pin it here so a launcher "cleanup" fails this gate
+# before any leg runs.
+if ((Get-Content (Join-Path $tools 'harness2050-host-leg.cjs') -Raw) -notmatch '--disable-gpu') {
+    throw 'tier-(b) fix 6 FAILED: the shared launcher no longer passes --disable-gpu to the packaged host (run-12 GPU FATAL would return)'
+}
+
 function Invoke-LegNode([string]$Script, [string[]]$LegArgs) {
     & node (Join-Path $tools $Script) @LegArgs
     if ($LASTEXITCODE -ne 0) { throw "tier-(b) leg FAILED: $Script (exit $LASTEXITCODE)" }

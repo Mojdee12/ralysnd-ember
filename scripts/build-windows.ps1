@@ -449,6 +449,13 @@ if (-not $elevated2050) {
             -DisplayName 'Ralysnd Ember Service' -StartupType Manual | Out-Null
         Write-Host 'SMOKE: seeded 2049 per-user install + RalysndEmberService registration'
         # The silent per-machine upgrade (S2.8 steps 1-7).
+        # TIER-(B) FIX 6 sweep note: this Start-Process launches
+        # the Inno Setup binary, NOT the packaged Electron exe —
+        # it is not a Chromium process, so '--disable-gpu' does
+        # not apply to it (and Inno would reject/forward unknown
+        # switches unpredictably). The smoke's only packaged-exe
+        # launch is the first-launch leg below, which goes
+        # through the shared launcher and carries the flag.
         $smokeSetup = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
         if ($smokeSetup.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the seeded 2049 install FAILED (exit $($smokeSetup.ExitCode))" }
         & sc.exe query RalysndEmberService 2>&1 | Out-Null
@@ -467,10 +474,21 @@ if (-not $elevated2050) {
         # launch the packaged host from the NEW tree over the
         # migrated store and prove it reads it (leg ownership:
         # the fix round, closing the WS-D/WS-F gap). BLOCKING.
+        # TIER-(B) FIX 6: this leg launches the PACKAGED exe
+        # via harness2050-host-leg.cjs launchPackagedHost,
+        # which passes '--disable-gpu' (shared HOST_LAUNCH_ARGS
+        # constant there) — the run-12 GPU FATAL fix. No flag
+        # is added here: the launcher is the single source.
         & node "$root\electron\tools\harness2050-firstlaunch-leg.cjs" $smokeNew
         if ($LASTEXITCODE -ne 0) { throw 'SMOKE: first-launch leg FAILED — the first 2050 launch did not read the migrated store' }
         Write-Host 'SMOKE: first-launch leg OK (packaged host read the migrated store)'
         # Silent uninstall, keep semantics (R-42 exit-code gate).
+        # TIER-(B) FIX 6 sweep note: unins000.exe is the Inno
+        # uninstaller (not Chromium — no '--disable-gpu'); its
+        # one packaged-exe child is the installer's own
+        # '--uninstall-cleanup' invocation in firefox-vpn.iss,
+        # which is PRODUCT code, outside this instrument-only
+        # fix — flagged as a residual in 2050-fix-round-1.md.
         $smokeUnins = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
         if ($smokeUnins.ExitCode -ne 0) { throw "SMOKE: silent uninstall FAILED (exit $($smokeUnins.ExitCode)) — the --uninstall-cleanup gate or the TUN removal refused" }
         if (Test-Path "$smokeNew\Ralysnd Ember.exe") { throw 'SMOKE: the app exe survived the uninstall' }
@@ -524,6 +542,7 @@ public class SeedSvc : ServiceBase {
         if ($seedChildPid -eq 0) { throw 'SMOKE: the seeded RUNNING service never spawned its live child — variant premise broken' }
         if (-not (Get-Process -Id $seedChildPid -ErrorAction SilentlyContinue)) { throw 'SMOKE: the seeded live child is not alive before the upgrade' }
         Write-Host "SMOKE: seeded RUNNING RalysndEmberService holding live child pid $seedChildPid"
+        # TIER-(B) FIX 6: Inno Setup binary again — not the packaged exe, no '--disable-gpu' (see first smokeSetup note).
         $smokeSetup2 = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
         if ($smokeSetup2.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the RUNNING-service install FAILED (exit $($smokeSetup2.ExitCode))" }
         & sc.exe query RalysndEmberService 2>&1 | Out-Null
@@ -531,6 +550,7 @@ public class SeedSvc : ServiceBase {
         Start-Sleep -Seconds 2
         if (Get-Process -Id $seedChildPid -ErrorAction SilentlyContinue) { throw 'SMOKE: the live engine child of the old service SURVIVED the upgrade — step 3 stop-prove did not run the service stop path (F-2 premise)' }
         Write-Host 'SMOKE: RUNNING-service variant OK (service stop-proved with its live child killed by its own stop path, registration deleted)'
+        # TIER-(B) FIX 6: Inno uninstaller again — no '--disable-gpu' (see first smokeUnins note).
         $smokeUnins2 = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
         if ($smokeUnins2.ExitCode -ne 0) { throw "SMOKE: silent uninstall after the RUNNING-service variant FAILED (exit $($smokeUnins2.ExitCode))" }
         Remove-Item -Recurse -Force $svcDir -ErrorAction SilentlyContinue

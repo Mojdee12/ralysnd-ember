@@ -699,11 +699,56 @@ async function sectionStderrCapture() {
   // really passes its host's capture into the dump.
   const hostLegSrc = fs.readFileSync(path.join(__dirname, 'harness2050-host-leg.cjs'), 'utf8');
   const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-lantern-leg.cjs'), 'utf8');
-  ok(hostLegSrc.includes("stdio: ['ignore', 'pipe', 'pipe']") && hostLegSrc.includes('spawnCaptured(exe, [], {') &&
+  ok(hostLegSrc.includes("stdio: ['ignore', 'pipe', 'pipe']") && hostLegSrc.includes('spawnCaptured(exe, HOST_LAUNCH_ARGS, {') &&
      !hostLegSrc.includes("stdio: 'ignore', detached: false"),
     'L: launchPackagedHost spawns through spawnCaptured with piped stdout/stderr — stdio ignore is gone');
   ok(legSrc.includes('host.captureTail') || legSrc.includes('captureTail'),
     'L: the lantern leg reads the launcher\'s capture for its failure dump');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+/* §M — TIER-(B) FIX 6: --disable-gpu on every packaged-host
+ * launch. CI run 12 (46567598102) convicted Chromium's GPU
+ * process on the runner (host stderr capture, /tmp/ci12.log
+ * ~2240–2284: 'GPU process launch failed: error_code=18' then
+ * 'FATAL:…gpu_data_manager_impl_private.cc:389] GPU process
+ * isn't usable. Goodbye.' ~1.2 s after start) — not product
+ * code. The shared launcher must pass --disable-gpu as the
+ * FIRST app argument, forever: this section pins the constant,
+ * the launch site, and proves the argv construction against a
+ * stand-in exe that records the argv it receives (the flag
+ * present, in position 0 of the app args). */
+async function sectionDisableGpu() {
+  console.log('M. tier-(b) fix 6 — --disable-gpu launch flag (stand-in argv proof)');
+  const hostLeg = require('./harness2050-host-leg.cjs');
+  ok(Array.isArray(hostLeg.HOST_LAUNCH_ARGS) && hostLeg.HOST_LAUNCH_ARGS.length === 1 &&
+     hostLeg.HOST_LAUNCH_ARGS[0] === '--disable-gpu',
+    'M: the shared launcher exports HOST_LAUNCH_ARGS === [\'--disable-gpu\'] (single shared constant)');
+  const hostLegSrc = fs.readFileSync(path.join(__dirname, 'harness2050-host-leg.cjs'), 'utf8');
+  ok(hostLegSrc.includes('spawnCaptured(exe, HOST_LAUNCH_ARGS, {') && !hostLegSrc.includes('spawnCaptured(exe, [], {'),
+    'M: launchPackagedHost spawns the packaged exe with HOST_LAUNCH_ARGS — no empty-argv launch survives');
+  ok(hostLegSrc.includes('gpu_data_manager_impl_private.cc:389') && hostLegSrc.includes('error_code=18'),
+    'M: the launch site cites the run-12 FATAL (gpu_data_manager_impl_private.cc:389 / error_code=18) so the flag is never cleaned up as noise');
+  // Behavioural: a stand-in exe records the argv it receives.
+  const dir = tmpRoot();
+  const recordPath = path.join(dir, 'argv.json');
+  const script = path.join(dir, 'stand-in-argv.cjs');
+  fs.writeFileSync(script, [
+    "require('fs').writeFileSync(" + JSON.stringify(recordPath) + ", JSON.stringify(process.argv.slice(2)));",
+    'process.exit(0);',
+    '',
+  ].join('\n'));
+  const capturePath = path.join(dir, 'capture.log');
+  const { child } = hostLeg.spawnCaptured(process.execPath, [script, ...hostLeg.HOST_LAUNCH_ARGS],
+    { capturePath, env: process.env });
+  await new Promise((r) => child.on('exit', r));
+  // The stand-in's file write can race the exit event (same
+  // settle class as §L): poll briefly for the record instead
+  // of reading once.
+  for (let i = 0; i < 40 && !fs.existsSync(recordPath); i++) await sleep(100);
+  const recorded = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
+  ok(recorded.length === 1 && recorded[0] === '--disable-gpu',
+    'M: the stand-in exe received --disable-gpu in position 0 of its app argv (launcher argv construction proven)', JSON.stringify(recorded));
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -718,6 +763,7 @@ async function sectionStderrCapture() {
     await sectionLanternPoll();
     await sectionLanternDeath();
     await sectionStderrCapture();
+    await sectionDisableGpu();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));
