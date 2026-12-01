@@ -3380,10 +3380,15 @@ class MozillaController extends ProcEngine {
     /* BUILD 2049 (Item 1, D9): a user stop cancels an in-flight
      * bootstrap handoff (its finally tears the donor down). */
     this.cancelPrepare();
-    /* BUILD 2048J (M4): stopping the engine cancels an in-flight
-     * sign-in first (core session DELETE, poll stops) — a sign-in
-     * must never outlive the core it is polling. */
-    await this.cancelSignInFlow().catch(() => {});
+    /* BUILD 2048J (M4) + BUILD 2053 (Mozilla, M4): stopping the
+     * engine abandons an in-flight sign-in first (poll stops,
+     * view closes) — a sign-in must never outlive the core it
+     * is polling. Lifecycle teardown is NOT a deliberate user
+     * cancel, so it settles LOCALLY without the core DELETE
+     * (the reference cancels a session only on a deliberate
+     * user act; the core's own 15-min bound ends abandoned
+     * sessions). */
+    await this.abandonSignInFlow().catch(() => {});
     try { await svc('proc.close-stdin', { name: this.cfg.proc }); } catch { /* not running / no stdin — proc.stop below is the path */ }
     return super.stop();
   }
@@ -3450,7 +3455,13 @@ class MozillaController extends ProcEngine {
     }
     /* L1: an unnamed timeout is the contract's normal class,
      * applied HERE per call — not a bridge-side global clamp. */
-    const r = await window.ember.httpLocal(method, path, body,
+    /* BUILD 2053 (Mozilla, M2): the old host's CoreApi._json
+     * invariant — every non-GET carries a JSON body, {} when
+     * the caller has none; the core 415s a bodiless non-GET
+     * before any handler runs (the 2052 sign-in DELETE went
+     * out bare and never landed). GET stays bodiless. */
+    const sendBody = body === undefined && String(method).toUpperCase() !== 'GET' ? {} : body;
+    const r = await window.ember.httpLocal(method, path, sendBody,
       timeoutMs != null ? timeoutMs : MOZILLA_API_TIMEOUT_MS);
     /* BUILD 2052 (W5): the diagnosable trail — the 2043 lesson
      * is that SILENCE is the defect. Every Mozilla core API
@@ -3943,17 +3954,46 @@ class MozillaController extends ProcEngine {
       }
     } catch { /* best-effort */ }
   }
-  /* Cancels the in-flight sign-in, if any (M1/M4): flags the
-   * flow (its poll loop / prompt race settles it as cancelled
-   * within a tick), closes the sign-in view (G5, N1) and
-   * DELETEs the core session. Called by stop() and by the
-   * page when it navigates away. */
+  /* BUILD 2053 (Mozilla, M4): the cancel semantics are SPLIT,
+   * per the reference contract — a core sign-in session is
+   * DELETE'd ONLY on a deliberate user act:
+   *   (1) the user closes the sign-in view before completion
+   *       (the flow's !viewResult branch),
+   *   (2) an explicit user cancel of the flow — cancelSignInFlow(),
+   *   (3) a superseding newer sign-in (the flow's
+   *       viewResult.superseded branch),
+   *   plus an in-app answer-prompt DISMISSAL by the user.
+   * EVERY other exit settles locally via abandonSignInFlow()
+   * or by simply throwing out of the flow — no DELETE; the
+   * core's own 15-min bound ends abandoned sessions.
+   *
+   * cancelSignInFlow() is the DELIBERATE user cancel: flags
+   * the flow (its poll loop / prompt race settles it as
+   * cancelled within a tick), closes the sign-in view (G5, N1)
+   * and DELETEs the core session (exactly once — deleteSent).
+   * No in-app control currently calls it: the page has no
+   * user-facing sign-in cancel control (the view's own close
+   * button is the user cancel surface, landing in branch (1));
+   * this method is the DELETE variant for such a control. */
   async cancelSignInFlow() {
     const ctx = this._signInCtx;
     this._closeSignInView(ctx ? ctx.viewId : undefined);
     if (!ctx) return;
     ctx.cancelled = true;
     await this._deleteSignInSession(ctx);
+  }
+  /* abandonSignInFlow() is LIFECYCLE TEARDOWN (page-leave in
+   * app.js render(), engine stop() above): stop following the
+   * flow — flag it so its poll loop / prompt race settles
+   * locally within a tick, close the sign-in view — WITHOUT
+   * the core DELETE. The core session is left for the core's
+   * own 15-minute sign-in bound, exactly as the reference
+   * client's dispose() leaves it. */
+  async abandonSignInFlow() {
+    const ctx = this._signInCtx;
+    this._closeSignInView(ctx ? ctx.viewId : undefined);
+    if (!ctx) return;
+    ctx.cancelled = true;
   }
   /* Races an answer prompt against the flow deadline and the
    * cancel flag (M2): an unanswered prompt at the deadline ends
@@ -4031,8 +4071,9 @@ class MozillaController extends ProcEngine {
      * a dead value and the honest-failure protection was
      * silently disabled for that iteration. Now a failed or
      * empty getter read fails the pin check itself with a
-     * listen-unverifiable error; the flow's error paths DELETE
-     * the core session exactly like a proven listen change. */
+     * listen-unverifiable error. (BUILD 2053, M4: that failure
+     * settles the flow locally — no core DELETE; see the pin
+     * check in the poll loop.) */
     const mainBaseGetter = (window.ember && typeof window.ember.mozillaCurrentBase === 'function')
       ? () => window.ember.mozillaCurrentBase() : null;
     const mainBaseNow = async () => {
@@ -4065,9 +4106,11 @@ class MozillaController extends ProcEngine {
       let viewSettled = false, viewResult = null, viewError = null, viewHandled = false;
       if (current.step === 'need_browser') {
         const url = current.auth_url;
-        /* G5 (N4): a hand-off failure deletes the session —
-         * a session the flow abandons must not linger core-side. */
-        if (!url) { await this._deleteSignInSession(ctx); throw new Error(current.message || 'The core returned no sign-in link.'); }
+        /* BUILD 2053 (M4): no auth_url is NOT a deliberate user
+         * act — settle locally, no DELETE (the core's 15-min
+         * bound ends the abandoned session). Supersedes the
+         * pre-2053 G5 (N4) delete-on-hand-off-failure shape. */
+        if (!url) { throw new Error(current.message || 'The core returned no sign-in link.'); }
         const openSignInView = o.openSignInView ||
           (window.ember && typeof window.ember.mozillaSignInView === 'function'
             ? u => window.ember.mozillaSignInView(u) : null);
@@ -4093,12 +4136,11 @@ class MozillaController extends ProcEngine {
           const openExternal = o.openExternal ||
             (window.ember && typeof window.ember.openExternal === 'function'
               ? u => window.ember.openExternal(u) : null);
-          /* G5-1 (confirmation re-review): the external-fallback open
-           * failures DELETE the session before throwing, like every
-           * other exit path — N4's leak class, fallback branch. */
-          if (!openExternal) { await this._deleteSignInSession(ctx); throw new Error('No sign-in view or browser bridge available — cannot open Mozilla\'s sign-in page.'); }
+          /* BUILD 2053 (M4): a bridge/open failure is not a
+           * deliberate user act — settle locally, no DELETE. */
+          if (!openExternal) { throw new Error('No sign-in view or browser bridge available — cannot open Mozilla\'s sign-in page.'); }
           const opened = await openExternal(url);
-          if (opened === false) { await this._deleteSignInSession(ctx); throw new Error('Mozilla\'s sign-in page could not be opened in your browser.'); }
+          if (opened === false) { throw new Error('Mozilla\'s sign-in page could not be opened in your browser.'); }
           viewHandled = true; // external browser: the paste hand-back + poll own the wait
         }
       } else {
@@ -4114,52 +4156,67 @@ class MozillaController extends ProcEngine {
       if (!(current.step === 'done' || current.step === 'failed' || current.step === 'cancelled')) {
         for (;;) {
           if (ctx.cancelled) {
-            await this._deleteSignInSession(ctx);
+            /* BUILD 2053 (M4): the flag is set by BOTH cancel
+             * variants — cancelSignInFlow() has already sent
+             * the DELETE itself (deleteSent), abandonSignInFlow()
+             * must never send one. This branch only settles. */
             throw new Error('Mozilla sign-in cancelled.');
           }
-          /* BUILD 2048 (A-7): an unverifiable pin fails the
-           * flow with the getter's error AND deletes the core
-           * session, exactly like a proven listen change. */
+          /* BUILD 2048 (A-7) + BUILD 2053 (M4): an unverifiable
+           * pin fails the flow with the getter's error, exactly
+           * like a proven listen change — but NEITHER deletes
+           * the core session: a listen-pin failure is not a
+           * deliberate user act, so the flow settles locally
+           * and the core's 15-min bound ends the session. */
           let baseNow;
           try { baseNow = await mainBaseNow(); }
-          catch (e) { await this._deleteSignInSession(ctx); throw e; }
+          catch (e) { throw e; }
           if (baseNow !== pinnedBase) {
-            await this._deleteSignInSession(ctx);
             throw new Error('The Mozilla core dashboard listen changed during sign-in (was ' + pinnedBase +
               ', now ' + baseNow + ') — the sign-in was cancelled rather than polling a dead port.');
           }
           if (!viewHandled && viewSettled) {
             viewHandled = true;
             if (viewResult && typeof viewResult.viewId === 'number') ctx.viewId = viewResult.viewId;
-            if (viewError) { await this._deleteSignInSession(ctx); throw viewError; }
+            /* BUILD 2053 (M4): a view BRIDGE error is not a
+             * deliberate user act — settle locally, no DELETE. */
+            if (viewError) { throw viewError; }
             if (viewResult && viewResult.superseded) {
-              /* G5 (N1): a NEWER sign-in invoke replaced this
-               * flow's window. Neither a success nor a
-               * user-close: hand the core session back (DELETE)
-               * and say exactly what happened — never the false
-               * "window was closed" cancel, never a success. */
+              /* G5 (N1) + BUILD 2053 (M4) rule (3): a NEWER
+               * sign-in invoke replaced this flow's window — a
+               * superseding sign-in IS one of the three
+               * deliberate DELETE acts. Hand the core session
+               * back (DELETE) and say exactly what happened —
+               * never the false "window was closed" cancel,
+               * never a success. */
               await this._deleteSignInSession(ctx);
               throw new Error('This sign-in was replaced by a newer sign-in window — the newer one owns the sign-in now.');
             }
             if (!viewResult) {
-              /* The user closed the view with no success: the
-               * contract's cancel path (M1) — DELETE the core
-               * session and settle honestly. */
+              /* BUILD 2053 (M4) rule (1): the user closed the
+               * view with no success — a deliberate user act:
+               * DELETE the core session and settle honestly. */
               await this._deleteSignInSession(ctx);
               throw new Error('The sign-in window was closed before Mozilla verified the sign-in.');
             }
-            /* G5 (N4): a failed hand-off deletes the session
-             * once before the flow fails. */
+            /* BUILD 2053 (M4): an answer hand-off failure is
+             * not a deliberate user act — settle locally, no
+             * DELETE. */
             try { await this.signInAnswerBrowser(ctx.id, viewResult); }
-            catch (e) { await this._deleteSignInSession(ctx); throw e; }
+            catch (e) { throw e; }
           }
-          if (Date.now() >= deadline) { await this._deleteSignInSession(ctx); throw timeoutError(); }
+          /* BUILD 2053 (M4): the deadline is the core's own
+           * 15-min bound mirrored — timing out is NOT a
+           * deliberate user act: settle locally, no DELETE. */
+          if (Date.now() >= deadline) { throw timeoutError(); }
           try {
             last = await this.signInState(ctx.id);
             emit(last);
             if (last && (last.step === 'done' || last.step === 'failed' || last.step === 'cancelled')) { current = last; break; }
           } catch (e) {
-            if (Date.now() >= deadline) { await this._deleteSignInSession(ctx); throw e; }
+            /* BUILD 2053 (M4): a poll error never deletes; at
+             * the deadline it settles the flow locally. */
+            if (Date.now() >= deadline) { throw e; }
           }
           if (last && ANSWER_STEPS.includes(last.step)) {
             /* M2: prompt ONCE per step instance (step + the
@@ -4180,20 +4237,27 @@ class MozillaController extends ProcEngine {
             const key = last.step + '|' + (last.updated || '');
             const askStep = async () => {
               const outcome = await this._raceSignInPrompt(o.answerPrompt, last, deadline - Date.now(), ctx);
-              if (outcome.kind === 'timeout') { await this._deleteSignInSession(ctx); throw timeoutError(); }
+              /* BUILD 2053 (M4): a prompt TIMEOUT is not a
+               * deliberate act — settle locally, no DELETE. */
+              if (outcome.kind === 'timeout') { throw timeoutError(); }
               if (outcome.kind === 'cancelled') {
-                await this._deleteSignInSession(ctx);
+                /* The flag's owner already decided the DELETE:
+                 * cancelSignInFlow() sent it, abandonSignInFlow()
+                 * did not. This branch only settles. */
                 throw new Error('Mozilla sign-in cancelled.');
               }
               const value = outcome.value;
               if (value == null || String(value).trim() === '') {
+                /* BUILD 2053 (M4): an in-app answer-prompt
+                 * DISMISSAL by the user IS a deliberate act —
+                 * keep the DELETE here. */
                 await this._deleteSignInSession(ctx);
                 throw new Error('Mozilla sign-in cancelled — the code prompt was dismissed.');
               }
-              /* G5 (N4): a failed answer hand-off deletes the
-               * session once before the flow fails. */
+              /* BUILD 2053 (M4): a failed answer hand-off is
+               * not a deliberate act — settle locally, no DELETE. */
               try { await this.signInAnswer(ctx.id, value); }
-              catch (e) { await this._deleteSignInSession(ctx); throw e; }
+              catch (e) { throw e; }
               answeredKey = key;
             };
             if (typeof o.answerPrompt === 'function' && key !== promptedKey) {
@@ -4209,7 +4273,7 @@ class MozillaController extends ProcEngine {
             answeredKey = null;
             repromptUsedKey = null;
           }
-          if (Date.now() >= deadline) { await this._deleteSignInSession(ctx); throw timeoutError(); }
+          if (Date.now() >= deadline) { throw timeoutError(); }
           await sleep(Math.max(0, Math.min(intervalMs, deadline - Date.now())));
         }
       }

@@ -552,12 +552,16 @@ function render() {
   const savedScroll = captureScrollState();
   const prevScreen = currentScreen;
   currentScreen = route();
-  /* BUILD 2048J (M4): navigating AWAY from the Mozilla page
-   * cancels an in-flight sign-in (core session DELETE via the
-   * controller) — the poll is tied to the page's lifecycle. */
+  /* BUILD 2048J (M4) + BUILD 2053 (Mozilla, M4): navigating
+   * AWAY from the Mozilla page ABANDONS an in-flight sign-in —
+   * the poll is tied to the page's lifecycle, so following
+   * stops and the view closes, but page-leave is lifecycle
+   * teardown, NOT a deliberate user cancel: NO core session
+   * DELETE (abandonSignInFlow; the core's own 15-min bound
+   * ends the abandoned session). */
   if (prevScreen === 'mozilla' && currentScreen !== 'mozilla' &&
-      CTRLS.mozilla && typeof CTRLS.mozilla.cancelSignInFlow === 'function') {
-    CTRLS.mozilla.cancelSignInFlow().catch(() => {});
+      CTRLS.mozilla && typeof CTRLS.mozilla.abandonSignInFlow === 'function') {
+    CTRLS.mozilla.abandonSignInFlow().catch(() => {});
   }
   let html;
   if (currentScreen === 'account') html = accountHTML();

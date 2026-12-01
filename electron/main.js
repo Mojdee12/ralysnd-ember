@@ -47,6 +47,10 @@ const { Converge } = require('./host/converge');
 const { QuitSettle } = require('./host/quit-settle');
 const { createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
   withExeKey } = require('./host/integration');
+/* BUILD 2053 (Mozilla, M1): the sign-in view gate + success
+ * intercept live in a pure module (no Electron imports) so the
+ * CI contract leg pins the SAME predicate main enforces. */
+const { isMozillaSignInUrl, mozillaSignInSuccessResult } = require('./signin-view-gate.cjs');
 
 /* R-36 tier (a): under EMBER2050_NO_SYSTEM=1 the host performs
  * no system-touching startup/shutdown work — converge-on-start
@@ -809,14 +813,22 @@ ipcMain.handle('net:httpLocal', async (_e, opts) => {
       ? Math.min(Math.max(askedTimeout, 50), 150000)
       : 10000;
     const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    /* BUILD 2053 (Mozilla, M2): the transport-side half of the
+     * old host's CoreApi._json invariant — a non-GET with no
+     * body goes out as {} with Content-Type: application/json.
+     * The core refuses every non-GET without a JSON body with
+     * 415 before any handler runs; the bodiless sign-in DELETE
+     * 415'd in 2052 and the cancel never landed. */
+    const sendBody = (opts && opts.body !== undefined) ? opts.body
+      : (method !== 'GET' ? {} : undefined);
     const headers = {};
-    if (opts && opts.body !== undefined) headers['content-type'] = 'application/json';
+    if (sendBody !== undefined) headers['content-type'] = 'application/json';
     const token = mozillaLocalToken();
     if (token) headers['x-local-token'] = token;
     const res = await fetch(mozillaApiBase() + p, {
       method, signal: ctl.signal, redirect: 'manual',
       headers,
-      body: opts && opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      body: sendBody !== undefined ? JSON.stringify(sendBody) : undefined,
     });
     clearTimeout(timer);
     const text = await res.text();
@@ -1387,29 +1399,24 @@ ipcMain.handle('ember:stagePsiphon', (_e, opts) => {
  * hosts' WebView intercept (browser_signin_page.dart), in
  * Electron shape. The login itself happens entirely on
  * Mozilla's own pages inside the view; the shell never sees a
- * password. Confined to the exact FxA authorize shape the core
- * issues (accounts.firefox.com /oauth/authorize); the view has
- * no preload, no Node, and cannot navigate the app window.
+ * password. The initial URL is gated by the shared predicate
+ * in signin-view-gate.cjs (BUILD 2053, M1): https on
+ * accounts.firefox.com, NO path condition — the core issues
+ * https://accounts.firefox.com/authorization?… (core/internal/
+ * fxa/oauth.go browserAuthorizeURL) and the old host loaded
+ * that authUrl verbatim. (The pre-2053 gate demanded
+ * /oauth/authorize, a path the core never issues, so no window
+ * ever opened.) The view has no preload, no Node, and cannot
+ * navigate the app window.
  * Resolves null when the user closes the window first, and
  * {superseded:true} when a newer invoke replaces it (G5, N1 —
  * see closeMozillaSignInView below). */
 let mozillaSignInWin = null;
-/* BUILD 2048J (B1/H1): the intercept prefix is the FULL
- * contract prefix, client id included — another client's
- * success address is not our sign-in answer. A navigation is
- * a success hit only under this exact prefix; confinement is
- * decided per navigation below, never initial-URL-only. */
-const MOZILLA_SIGNIN_SUCCESS_PREFIX = 'https://accounts.firefox.com/oauth/success/a2270f727f45f648';
-const MOZILLA_FXA_ORIGIN = 'https://accounts.firefox.com';
-function mozillaSignInSuccessResult(navUrl) {
-  if (typeof navUrl !== 'string' || !navUrl.startsWith(MOZILLA_SIGNIN_SUCCESS_PREFIX)) return null;
-  let out = { code: '', state: '', error: '' };
-  try {
-    const q = new URL(navUrl).searchParams;
-    out = { code: q.get('code') || '', state: q.get('state') || '', error: q.get('error') || '' };
-  } catch { /* unparseable success URL — empty result, the poll will say so */ }
-  return out;
-}
+/* BUILD 2048J (B1/H1) + BUILD 2053 (M1): the success-prefix
+ * test and its {code, state, error} parse live in
+ * signin-view-gate.cjs (mozillaSignInSuccessResult, required
+ * at the top of this file) so the CI contract leg pins the
+ * intercept against the real core alongside the URL gate. */
 /* BUILD 2048 G5 (N1): the sign-in view's lifecycle belongs to
  * the FLOW, not to whichever invoke happens to be pending.
  * mozillaSignInSettle is the pending invoke's resolver for the
@@ -1466,8 +1473,13 @@ ipcMain.handle('ember:mozillaSignInViewClose', (_e, viewId) => {
  * starts its view invoke and stores it as its flow identity. */
 ipcMain.handle('ember:mozillaSignInViewId', () => mozillaSignInViewId);
 ipcMain.handle('ember:mozillaSignInView', async (_e, url) => {
-  if (typeof url !== 'string' ||
-      !/^https:\/\/accounts\.firefox\.com\/oauth\/authorize\?/.test(url)) {
+  /* BUILD 2053 (M1): the gate is the shared predicate —
+   * https + accounts.firefox.com, no path condition (the core
+   * issues /authorization?…; the pre-2053 /oauth/authorize
+   * regex rejected it and no window ever opened). */
+  if (!isMozillaSignInUrl(url)) {
+    hostLog.log('ember-host: mozilla sign-in view refused a non-FxA URL: ' +
+      String(url || '').slice(0, 120));
     return null;
   }
   /* G5 (N1): a second invoke while a window exists SUPERSEDES
@@ -1508,12 +1520,13 @@ ipcMain.handle('ember:mozillaSignInView', async (_e, url) => {
       done(out);
       try { w.close(); } catch { /* already gone */ }
     };
-    /* H1: EVERY main-frame navigation + redirect is confined
-     * to accounts.firefox.com. A success hit is intercepted
-     * and cancelled; an FxA page is allowed; anything else is
-     * denied (preventDefault) and the window STAYS on FxA —
-     * a foreign navigation neither leaves Mozilla's site nor
-     * ends the flow. */
+    /* BUILD 2053 (M3): old-host guard shape — navigation is
+     * ALLOWED; the guard intercepts ONLY the success prefix
+     * (cancel that navigation, hand {code, state, error} to
+     * the flow). The pre-2053 origin-confinement preventDefault
+     * (any non-FxA-origin main-frame navigation denied) was
+     * stricter than the old WebView2 ever was and could kill a
+     * real FxA redirect chain mid-flow; it is removed. */
     const guard = (e, navUrl) => {
       const hit = mozillaSignInSuccessResult(navUrl);
       if (hit) {
@@ -1521,10 +1534,6 @@ ipcMain.handle('ember:mozillaSignInView', async (_e, url) => {
         settleWith(hit);
         return;
       }
-      if (navUrl === 'about:blank') return;
-      let origin = '';
-      try { origin = new URL(String(navUrl || '')).origin; } catch { origin = ''; }
-      if (origin !== MOZILLA_FXA_ORIGIN && e && typeof e.preventDefault === 'function') e.preventDefault();
     };
     w.webContents.on('will-navigate', guard);
     w.webContents.on('will-redirect', guard);
@@ -1535,9 +1544,15 @@ ipcMain.handle('ember:mozillaSignInView', async (_e, url) => {
       const hit = mozillaSignInSuccessResult(navUrl);
       if (hit) settleWith(hit);
     });
-    /* H1: the view opens no new windows, ever. */
+    /* H1: the view opens no new windows, ever. BUILD 2053
+     * (M3): the denial is LOGGED through the host log — a
+     * silent denial is a diagnosability gap. */
     if (typeof w.webContents.setWindowOpenHandler === 'function') {
-      w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      w.webContents.setWindowOpenHandler(({ url: popupUrl }) => {
+        hostLog.log('ember-host: mozilla sign-in view denied a new-window request: ' +
+          String(popupUrl || '').slice(0, 120));
+        return { action: 'deny' };
+      });
     }
     w.on('closed', () => {
       if (mozillaSignInWin === w) mozillaSignInWin = null;
@@ -1545,7 +1560,14 @@ ipcMain.handle('ember:mozillaSignInView', async (_e, url) => {
       if (mozillaSignInViewId === viewId) mozillaSignInViewId = null;
       done(null);
     });
-    w.loadURL(url).catch(() => { settleWith(null); });
+    /* BUILD 2053 (M3): a loadURL rejection still settles the
+     * view as a user-close (null) — but it is LOGGED first;
+     * pre-2053 it was silent, so a failed load was
+     * indistinguishable from a user close in the log. */
+    w.loadURL(url).catch((e) => {
+      hostLog.log('ember-host: mozilla sign-in view loadURL failed: ' + String((e && e.message) || e));
+      settleWith(null);
+    });
   });
 });
 /* FIX ROUND 1 (M3): resolves a BOOLEAN — true = the URL was

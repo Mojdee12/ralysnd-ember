@@ -30,6 +30,18 @@
  *          no-account error — either proves the handler);
  *        step 5 — pingLocations() likewise reaches the real
  *          ping handler with the {codes} body;
+ *   3b. BUILD 2053 (M1/M4): pins the SHIPPED sign-in view gate
+ *      (electron/signin-view-gate.cjs — the same module main.js
+ *      requires) against the real core's issued auth_url, path
+ *      included, and drives the shell's real sign-in flow
+ *      (mozillaSignInFlow with an openSignInView override that
+ *      behaves exactly like main: null at once when the gate
+ *      rejects, null after ~300 ms for a simulated user close)
+ *      — asserting the window-closed settle, exactly one DELETE,
+ *      no 415 anywhere, and the core session actually reaching
+ *      step 'cancelled'. (The 2052 gate — /^…\/oauth\/authorize\?/
+ *      against the core's /authorization URL — lived in the one
+ *      layer no leg drove; this closes that gap.)
  *   4. pins the core-side disciplines the shell depends on:
  *      token discipline as OBSERVED on the shipped core
  *      (CI run 46688991644): a tokenless GET /api/status is
@@ -99,9 +111,18 @@ function rawRequest(method, p, body, opts) {
   });
 }
 /* main.js net:httpLocal, faithfully: same return shape
- * {status, json, text}, token attached, JSON bodies. */
+ * {status, json, text}, token attached, JSON bodies.
+ * BUILD 2053 (M2): synced with main's new body defaulting — a
+ * non-GET with an undefined body goes out as {} with
+ * Content-Type: application/json (the core 415s a bodiless
+ * non-GET). Every exchange is recorded in `exchanges` so the
+ * flow assertions can pin the DELETE traffic + the no-415
+ * invariant. */
+const exchanges = [];
 async function httpLocal(method, p, body, timeoutMs) {
-  const r = await rawRequest(method, p, body, { timeoutMs: timeoutMs || 10000 });
+  const sendBody = body === undefined && String(method).toUpperCase() !== 'GET' ? {} : body;
+  const r = await rawRequest(method, p, sendBody, { timeoutMs: timeoutMs || 10000 });
+  exchanges.push({ method: String(method).toUpperCase(), path: p, body: sendBody, status: r.status });
   return { status: r.status, json: r.json, text: r.text, error: r.error };
 }
 
@@ -235,6 +256,65 @@ async function httpLocal(method, p, body, timeoutMs) {
       pingDetail = 'core answered with its own error: ' + String(e.message || e).slice(0, 160);
     }
     ok(pingAnswered, 'step 5: ping call reaches the real handler', pingDetail);
+
+    /* BUILD 2053 (M1): the SHIPPED view gate, pinned against
+     * the real core's issued auth_url — the exact comparison
+     * nobody made in 2052 (the leg previously parsed the URL
+     * and checked hostname + client_id, never the gate). */
+    const gate = require(path.join(__dirname, '..', 'signin-view-gate.cjs'));
+    ok(gate.isMozillaSignInUrl(authUrl),
+      'gate: the shipped signin-view-gate ACCEPTS the real core auth_url (full URL, path included)', authUrl.slice(0, 120));
+    ok(gate.isMozillaSignInUrl('https://accounts.firefox.com/authorization?client_id=a2270f727f45f648&state=x'),
+      'gate: accepts the core\'s /authorization shape');
+    ok(!gate.isMozillaSignInUrl('https://accounts.firefox.com.evil.example/authorization'),
+      'gate: rejects a lookalike host');
+    ok(!gate.isMozillaSignInUrl('http://accounts.firefox.com/authorization'),
+      'gate: rejects non-https');
+    ok(!gate.isMozillaSignInUrl('https://example.com/authorization') && !gate.isMozillaSignInUrl('not a url') && !gate.isMozillaSignInUrl(null),
+      'gate: rejects other hosts, unparseable and non-string input');
+    const succ = gate.mozillaSignInSuccessResult('https://accounts.firefox.com/oauth/success/a2270f727f45f648?code=leg-code&state=leg-state');
+    ok(!!succ && succ.code === 'leg-code' && succ.state === 'leg-state' && succ.error === '',
+      'gate: the success intercept parses {code, state, error}');
+    ok(gate.mozillaSignInSuccessResult(authUrl) === null &&
+       gate.mozillaSignInSuccessResult('https://accounts.firefox.com/oauth/success/deadbeefdeadbeef?code=x') === null,
+      'gate: neither the auth_url nor another client\'s success URL is a success hit');
+
+    /* BUILD 2053 (M1/M4): drive the shell's REAL sign-in flow
+     * end-to-end. The bridge's mozillaSignInView behaves
+     * exactly like main: it returns null IMMEDIATELY when the
+     * shipped gate rejects the URL, otherwise it resolves null
+     * after ~300 ms (a simulated user closing the window).
+     * With the 2052 gate this flow died in milliseconds AND its
+     * DELETE 415'd; the assertions below pin the fixed shape:
+     * window-closed settle, exactly one DELETE, that DELETE
+     * answered 200, no 415 anywhere, and the core session
+     * actually at step 'cancelled' afterwards. */
+    exchanges.length = 0;
+    let flowErr = null;
+    try {
+      await moz.mozillaSignInFlow({
+        intervalMs: 100,
+        openSignInView: async (u) => {
+          if (!gate.isMozillaSignInUrl(u)) return null; /* main's gate rejection */
+          await sleep(300);                             /* the user looks, then closes */
+          return null;                                  /* user-close outcome */
+        },
+      });
+    } catch (e) { flowErr = e; }
+    ok(!!flowErr && /sign-in window was closed/i.test(flowErr.message),
+      'flow: the driven flow settles with the window-closed outcome', flowErr && flowErr.message);
+    const flowDeletes = exchanges.filter((x) => x.method === 'DELETE');
+    ok(flowDeletes.length === 1, 'flow: exactly ONE DELETE follows the user view-close',
+      JSON.stringify(exchanges.map((x) => x.method + ' ' + x.path + ' -> ' + x.status)));
+    ok(flowDeletes.length === 1 && flowDeletes[0].status === 200,
+      'flow: the cancel DELETE is answered 200 by the real core', flowDeletes.length ? 'status=' + flowDeletes[0].status : 'no DELETE recorded');
+    ok(!exchanges.some((x) => x.status === 415), 'flow: no exchange in the driven flow got a 415',
+      JSON.stringify(exchanges.filter((x) => x.status === 415)));
+    const flowId = flowDeletes.length ? decodeURIComponent(flowDeletes[0].path.split('/').pop()) : '';
+    const afterCancel = flowId ? await moz.signInState(flowId).catch(() => null) : null;
+    ok(!!afterCancel && afterCancel.step === 'cancelled',
+      'flow: the core session is actually cancelled afterwards (signInState step === cancelled)',
+      JSON.stringify(afterCancel).slice(0, 160));
   } catch (e) {
     ok(false, 'mozilla contract leg completed', String(e && e.stack || e).slice(0, 600));
   } finally {
