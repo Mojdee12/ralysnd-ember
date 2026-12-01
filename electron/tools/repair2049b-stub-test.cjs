@@ -50,6 +50,14 @@ async function svcImpl(method, params) {
       return { ...prof, identitySource: S.source };
     }
     case 'warp.profile': return { ...(S.replaced ? P2 : P1) };
+    case 'wg.probe':
+      /* BUILD 2053 (W1): the connect now earns its dial order
+       * with a real handshake probe first. This fixture's probe
+       * verifies NOBODY (empty winners) — the dial order is then
+       * [registered, …known] with the dead engage:2408 filtered
+       * out (it did not answer), i.e. 4 tunnel attempts per
+       * identity below. */
+      return { ok: true, results: [] };
     case 'wg.start':
       if (S.wgStartError) throw new Error(S.wgStartError);
       return { ok: true };
@@ -103,14 +111,18 @@ function newWarp() {
     'T9: exactly one initial register {force:false} + exactly one {replace:true}', JSON.stringify(regs9.map(r => r[1])));
   const starts9 = svcCalls('wg.start');
   /* BUILD 2052 RE-PIN (W3): a connect now rotates across the
-   * endpoint candidates (5) per identity before the proof
-   * failure surfaces — wg.start attempts per identity are the
-   * candidate count, not 1. The 2049 invariants are unchanged
-   * and still asserted: exactly ONE replace (register counts
-   * above), the re-proof runs the REPLACED identity, no loop. */
-  ok(starts9.length === 6 && starts9.slice(0, 5).every(s => /PrivateKey = PK-ONE/.test(s[1].confText)) &&
-     /PrivateKey = PK-TWO/.test(starts9[5][1].confText),
-    'T9: rotation burns the 5 endpoint candidates on PK-ONE, then the re-proof runs the REPLACED identity (BUILD 2052)', JSON.stringify(starts9.map(s => (s[1].confText.match(/PrivateKey = (\S+)/) || [])[1])));
+   * endpoint candidates per identity before the proof failure
+   * surfaces — wg.start attempts per identity are the candidate
+   * count, not 1. The 2049 invariants are unchanged and still
+   * asserted: exactly ONE replace (register counts above), the
+   * re-proof runs the REPLACED identity, no loop.
+   * BUILD 2053 RE-PIN (W1): the candidate set is the probe-
+   * earned dial order. This fixture's probe verifies nobody,
+   * so the order is [registered, …known] minus the unanswering
+   * engage:2408 = 4 attempts per identity (was 5). */
+  ok(starts9.length === 5 && starts9.slice(0, 4).every(s => /PrivateKey = PK-ONE/.test(s[1].confText)) &&
+     /PrivateKey = PK-TWO/.test(starts9[4][1].confText),
+    'T9: rotation burns the dial-order candidates on PK-ONE, then the re-proof runs the REPLACED identity (BUILD 2053)', JSON.stringify(starts9.map(s => (s[1].confText.match(/PrivateKey = (\S+)/) || [])[1])));
   ok(word('warp') === 'Connected' && S.storeData.warpProfile && S.storeData.warpProfile.privateKey === 'PK-TWO',
     'T9: Connected on the re-proof; the display cache was overwritten with the new identity',
     word('warp') + ' / ' + JSON.stringify(S.storeData.warpProfile && S.storeData.warpProfile.privateKey));
@@ -122,16 +134,16 @@ function newWarp() {
   let err10 = null;
   try { await w10.connect(); } catch (e) { err10 = e; }
   ok(!!err10 && err10.proofFailed === true && svcCalls('warp.register').length === 1 &&
-     svcCalls('wg.start').length === 5 && svcCalls('wg.stop').length >= 1 && word('warp') === 'Failed',
-    'T10: minted identity + proof failure = the proof error itself, one register, rotation across the 5 endpoints, tunnel stopped, Failed (BUILD 2052)',
+     svcCalls('wg.start').length === 4 && svcCalls('wg.stop').length >= 1 && word('warp') === 'Failed',
+    'T10: minted identity + proof failure = the proof error itself, one register, rotation across the dial-order endpoints, tunnel stopped, Failed (BUILD 2053)',
     (err10 && err10.message) + ' regs=' + svcCalls('warp.register').length + ' starts=' + svcCalls('wg.start').length);
 
   /* ---------- T10b: probed identity → the replace FIRES (WS-A enum alignment) ---------- */
   reset(); S.source = 'probed'; S.fetchFails = true;
   const w10b = newWarp();
   await w10b.connect();
-  ok(svcCalls('warp.register').length === 2 && svcCalls('wg.start').length === 6 && word('warp') === 'Connected',
-    'T10b: probed identity (enablement proven, data plane not) earns the single replace like verified (starts = 5 rotated + 1 re-proof, BUILD 2052)');
+  ok(svcCalls('warp.register').length === 2 && svcCalls('wg.start').length === 5 && word('warp') === 'Connected',
+    'T10b: probed identity (enablement proven, data plane not) earns the single replace like verified (starts = 4 rotated + 1 re-proof, BUILD 2053)');
   await w10b.disconnect();
 
   /* ---------- T11: replace fires, the re-proof ALSO fails → the second error, honestly ---------- */
@@ -140,8 +152,8 @@ function newWarp() {
   let err11 = null;
   try { await w11.connect(); } catch (e) { err11 = e; }
   ok(!!err11 && err11.proofFailed === true && svcCalls('warp.register').length === 2 &&
-     svcCalls('wg.start').length === 10 && word('warp') === 'Failed',
-    'T11: second proof failure surfaces as the error — totals stay 1 replace / 5+5 rotated wg.starts, word Failed (BUILD 2052)',
+     svcCalls('wg.start').length === 8 && word('warp') === 'Failed',
+    'T11: second proof failure surfaces as the error — totals stay 1 replace / 4+4 rotated wg.starts, word Failed (BUILD 2053)',
     (err11 && err11.message) + ' regs=' + svcCalls('warp.register').length + ' starts=' + svcCalls('wg.start').length);
 
   /* ---------- T12: wg.start itself throws (not a proof failure) → no register ---------- */

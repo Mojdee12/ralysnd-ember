@@ -354,6 +354,25 @@ function Leg-AetherScan2052 {
     Invoke-LegNode 'harness2052-aether-scan-leg.cjs' @($InstallRoot)
 }
 
+# (xiv) BUILD 2053 (M5): the Mozilla account-store rescue —
+# a seeded old-shape store must be SEEN by the real shipped
+# core after the migration copy (accounts>=1 where the fresh
+# dir booted accounts=0), and a destination with its own
+# store is never overwritten.
+function Leg-MozillaStore2053 {
+    Write-Host 'tier-(b) leg (xiv): Mozilla account-store migration (BUILD 2053 M5, real core, seeded store)'
+    Invoke-LegNode 'harness2053-mozilla-store-leg.cjs' @($InstallRoot)
+}
+
+# (xv) BUILD 2053 (W1): the REAL wg-probe module against REAL
+# Cloudflare endpoints with a REAL registered WARP identity —
+# at least one cryptographically verified handshake, and a
+# probe with wrong keys verifies nothing.
+function Leg-WarpProbe2053 {
+    Write-Host 'tier-(b) leg (xv): WARP handshake probe (BUILD 2053 W1, real endpoints + identity)'
+    Invoke-LegNode 'harness2053-warp-probe-leg.cjs' @()
+}
+
 Leg-JobObject
 Leg-LanternRepair
 Leg-LanternH2C
@@ -367,4 +386,6 @@ Leg-UrCli
 Leg-AetherExec2052
 Leg-MozillaContract2052
 Leg-AetherScan2052
+Leg-MozillaStore2053
+Leg-WarpProbe2053
 Write-Host 'tier-(b): all real-machine legs PASS'
