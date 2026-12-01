@@ -17,7 +17,7 @@
  *     profile with NO warp.register call
  *  5  WgEngine honesty gate: wg running + direct HTTPS fetch
  *     fails → stop + Failed, never Connected
- *  6  Ring rule: full-orange (.disc) ONLY for the proven
+ *  6  Burn rule: the bar button lights (.lit) ONLY for the proven
  *     'Connected' word; Connecting stays animated/partial
  *
  * Run: node electron/tools/repair2048-stub-test.cjs */
@@ -347,30 +347,29 @@ function probeAware(opts, base) {
     const isConnChunk = sliceOf(ctrlSrc, 'function isConnectedWord(word) {', '}') + '}';
     const flightChunk = sliceOf(appSrc, 'const IN_FLIGHT_WORDS', 'function disableWithReason');
     const paintChunk = sliceOf(appSrc, 'function paintConnectStatus', 'function refreshConnectBar()');
+    const routeChunk = sliceOf(appSrc, 'function paintRouteBar(barEng)', 'function refreshConnectBar()');
     const barChunk = sliceOf(appSrc, 'function refreshConnectBar()', '/* BUILD 2044 (F5 fidelity): the frame wiring');
-    if (![isConnChunk, flightChunk, paintChunk, barChunk].every(s => s.length > 40)) { R6.missing = true; return; }
+    if (![isConnChunk, flightChunk, paintChunk, routeChunk, barChunk].every(s => s.length > 40)) { R6.missing = true; return; }
     let statusEl = null;
     const anchor = { parentNode: { insertBefore(el) { statusEl = el; } } };
+    // BUILD 2051 scalefix re-pin: the burn rule now binds to
+    // the route bar's button (paintRouteBar) — the ONLY
+    // connect control since the ring's removal (owner order
+    // 2026-12-01). The chunk set includes paintRouteBar so
+    // the harness drives the real paint end to end.
+    const btnEl = { classList: cls() };
+    const btnWordEl = { textContent: '' };
+    const btnSubEl = { textContent: '' };
     const heroWordEl = { textContent: '' };
     const heroSubEl = { textContent: '' };
-    /* BUILD 2052 RE-PIN (owner order 2026-12-01 ~18:49): the
-     * ring/pill connect control is REMOVED; the full-orange
-     * invariant (the 2048 item-8 rule) now lives on the route
-     * bar's button as .lit — bound to the exact proof-earned
-     * 'Connected' word and nothing else. The four checks below
-     * assert the SAME invariant on the surviving surface. */
-    const barBtnEl = { classList: cls() };
-    const barWordEl = { textContent: '' };
-    const barSubEl = { textContent: '' };
     const document = {
       getElementById: id => (id === 'connect-status' ? statusEl
-        : id === 'route-connect' ? barBtnEl
-        : id === 'route-connect-word' ? barWordEl
-        : id === 'route-connect-sub' ? barSubEl : null),
+        : id === 'route-connect' ? btnEl
+        : id === 'route-connect-word' ? btnWordEl
+        : id === 'route-connect-sub' ? btnSubEl : null),
       querySelector: sel => (sel === '#app .hero' ? anchor : null),
       querySelectorAll: sel => sel === '.heroword' ? [heroWordEl]
-        : sel === '.herosub' ? [heroSubEl]
-        : [],
+        : sel === '.herosub' ? [heroSubEl] : [],
       createElement: () => ({ id: '', className: '', textContent: '',
         remove() { if (statusEl === this) statusEl = null; } }),
     };
@@ -383,26 +382,26 @@ function probeAware(opts, base) {
     const paintBarCells = () => {};
     const driver = `
       refreshConnectBar();
-      R6.connectingDisc = barBtnEl.classList.contains('lit');
-      R6.connectingPulse = barBtnEl.classList.contains('connecting');
+      R6.connectingDisc = btnEl.classList.contains('lit');
+      R6.connectingPulse = btnEl.classList.contains('connecting');
       stateMap.v2ray = 'Connected';
       refreshConnectBar();
-      R6.connectedDisc = barBtnEl.classList.contains('lit');
+      R6.connectedDisc = btnEl.classList.contains('lit');
       stateMap.v2ray = 'Failed';
       refreshConnectBar();
-      R6.failedDisc = barBtnEl.classList.contains('lit');
+      R6.failedDisc = btnEl.classList.contains('lit');
       stateMap.v2ray = 'Disconnected';
       refreshConnectBar();
-      R6.disconnectedDisc = barBtnEl.classList.contains('lit');
+      R6.disconnectedDisc = btnEl.classList.contains('lit');
     `;
-    eval(isConnChunk + '\n' + flightChunk + '\n' + paintChunk + '\n' + barChunk + '\n' + driver);
+    eval(isConnChunk + '\n' + flightChunk + '\n' + paintChunk + '\n' + routeChunk + '\n' + barChunk + '\n' + driver);
   })();
-  check('ring harness extracted', !R6.missing);
-  check('bar button: Connecting paints NO full burn (.lit off) but pulses (.connecting on) (re-pinned from the ring, BUILD 2052)',
+  check('bar button harness extracted', !R6.missing);
+  check('bar button: Connecting paints NO burn (.lit off) but pulses (.connecting on)',
     R6.connectingDisc === false && R6.connectingPulse === true);
-  check('bar button: proven Connected paints the full burn (.lit on) (re-pinned, BUILD 2052)', R6.connectedDisc === true);
-  check('bar button: Failed paints NO full burn (re-pinned, BUILD 2052)', R6.failedDisc === false);
-  check('bar button: Disconnected paints NO full burn (exact-word rule) (re-pinned, BUILD 2052)', R6.disconnectedDisc === false);
+  check('bar button: proven Connected paints the burn (.lit on)', R6.connectedDisc === true);
+  check('bar button: Failed paints NO burn', R6.failedDisc === false);
+  check('bar button: Disconnected paints NO burn (exact-word rule)', R6.disconnectedDisc === false);
 
   console.log('---');
   console.log(count + ' checks, ' + failures + ' failures');

@@ -33,8 +33,9 @@
  *   W6  ONE connect button: no .ring.pill in any template, no
  *       ring wiring/paint in app.js, #route-connect bound in
  *       wireControls; fluid bar/row CSS (min-width:0 +
- *       ellipsis); the backdrop asset carries no baked grid
- *       (file changed from the convicted asset); build script
+ *       ellipsis); the backdrop is the APPROVED sample asset,
+ *       byte-pinned (scalefix ruling: the shipped asset IS the
+ *       route2 sample's — no deviation); build script
  *       carries the dep-audit gate + BuildNumber 2052.
  * Run: node electron/tools/repair2052-stub-test.cjs */
 const fs = require('fs');
@@ -322,7 +323,11 @@ const CTRLS = EC.controllers;
   {
     ok(/proofBeforeTun: true/.test(ctlSrc),
       'W4: the Psiphon ladder passes proofBeforeTun (source shape)');
-    ok(/engine === 'psiphon' && !c\.running/.test(appSrc) && /stopOtherConnectedEngines\('psiphon'\)/.test(appSrc),
+    /* Re-pinned at the scalefix integration: the funnel's
+     * connect-side guard is `!wasConnected` in the integrated
+     * app.js (was `!c.running` in the pre-integration draft) —
+     * same invariant: exclusivity runs on a connect only. */
+    ok(/engine === 'psiphon' && !wasConnected/.test(appSrc) && /stopOtherConnectedEngines\('psiphon'\)/.test(appSrc),
       'W4: the funnel stops other engines before a Psiphon connect (exclusivity branch present)');
     ok(/One tunnel at a time/.test(appSrc) && /shell exclusivity: stopping/.test(appSrc),
       'W4: exclusivity stops are logged, never silent');
@@ -382,13 +387,13 @@ const CTRLS = EC.controllers;
     ok(/\.cwrap \.cl \.b\{[^}]*text-overflow:ellipsis/.test(cssSrc), 'W6: the CONNECT value ellipsises inside the bar');
     ok(/\.krow \.t\{[^}]*min-width:0/.test(cssSrc), 'W6: krow labels can shrink inside the frame (min-width:0)');
     ok(/\.krow \.val\{[^}]*text-overflow:ellipsis/.test(cssSrc), 'W6: krow values ellipsis instead of pushing labels off-frame');
-    ok(!/\.ring\.pill\s*\{/.test(cssSrc) && !/\.ring-s\s*\{/.test(cssSrc), 'W6: the ring connect CSS rules are deleted, not hidden');
+    ok(!/\.ring\.pill\s*\{/.test(cssSrc) && !/\.ring-s\s*\{/.test(cssSrc), 'W6: the ring CONNECT CSS rules are deleted, not hidden (the .ring marker halo for map pins is a different, non-control rule and stays)');
     ok(/\$BuildNumber = 2052/.test(buildSrc) || /BuildNumber = 2052/.test(buildSrc), 'W6/build: BuildNumber default is 2052');
     const backdrop = fs.readFileSync(path.join(rendererDir, '..', 'assets', 'map_backdrop_home.webp'));
     const crypto = require('crypto');
     const md5 = crypto.createHash('md5').update(backdrop).digest('hex');
-    ok(md5 !== '31e5cb9d' && backdrop.length > 10000,
-      'W6: the backdrop asset is regenerated (the convicted grid/circuit asset is gone)', 'md5=' + md5.slice(0, 8) + ' bytes=' + backdrop.length);
+    ok(md5.startsWith('31e5cb9d') && backdrop.length > 10000,
+      'W6: the backdrop is the APPROVED sample asset, byte-pinned (scalefix ruling — no deviation from the owner-approved asset)', 'md5=' + md5.slice(0, 8) + ' bytes=' + backdrop.length);
   }
 
   console.log('repair2052: ' + count + ' checks, ' + fails + ' failures');

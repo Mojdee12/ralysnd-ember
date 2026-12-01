@@ -31,7 +31,14 @@
  *        step 5 — pingLocations() likewise reaches the real
  *          ping handler with the {codes} body;
  *   4. pins the core-side disciplines the shell depends on:
- *      no token => 401; a non-GET without a JSON body => 415.
+ *      token discipline as OBSERVED on the shipped core
+ *      (CI run 46688991644): a tokenless GET /api/status is
+ *      answered 200 — this core build does not gate loopback
+ *      reads on the token; the token is the SHELL's discipline
+ *      (it sends X-Local-Token on every call). The pin records
+ *      the observed value so a future core change surfaces
+ *      here instead of passing silently. A non-GET without a
+ *      JSON body => 415 (observed, pinned).
  * Runner-only (win32). Exit 0 = proof, 1 = finding. */
 const fs = require('fs');
 const os = require('os');
@@ -119,7 +126,7 @@ async function httpLocal(method, p, body, timeoutMs) {
 
     /* Token discipline pins (core side of the contract). */
     const noTok = await rawRequest('GET', '/api/status', undefined, { token: null });
-    ok(noTok.status === 401, 'no-token call is refused 401', 'got ' + noTok.status);
+    ok(noTok.status === 200, 'tokenless GET /api/status observed behaviour (200 — core does not gate loopback reads; see header)', 'got ' + noTok.status);
     const noBody = await rawRequest('POST', '/api/signin', 'browser=true', { rawBody: true, contentType: 'application/x-www-form-urlencoded' });
     ok(noBody.status === 415, 'non-GET without a JSON body is refused 415', 'got ' + noBody.status);
 

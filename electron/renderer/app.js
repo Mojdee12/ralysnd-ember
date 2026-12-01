@@ -16,10 +16,10 @@ const REGIONHOP = window.EmberControllers.regionhop;
 const ZAPRET_STRATEGIES = window.EmberControllers.ZAPRET_STRATEGIES || [];
 const EP = window.EmberProfiles;
 const ENGINES = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'psiphon', 'openvpn', 'emberwarp', 'masque', 'urnetwork'];
-/* BUILD 2052 (W1b): src2's Aether scan modes (controllers'
- * AETHER_SCAN_MODES is the same list; the page cycles it). */
-const AETHER_SCAN_MODES = ['turbo', 'balanced', 'thorough', 'stealth', 'ironclad'];
 const ENGINE_LABEL = { v2ray: 'V2Ray', mozilla: 'Mozilla', lantern: 'Lantern', wireguard: 'WireGuard', warp: 'WARP', psiphon: 'Psiphon', openvpn: 'OpenVPN', emberwarp: 'EmberWarp', masque: 'MASQUE', urnetwork: 'URnetwork' };
+/* BUILD 2052 (W1b): the aether endpoint-scan modes, mirroring
+   controllers.js AETHER_SCAN_MODES / src2's persisted set. */
+const AETHER_SCAN_MODES = ['turbo', 'balanced', 'thorough', 'stealth', 'ironclad'];
 let templates = {}, store = {}, meta = {}, currentScreen = 'home';
 let serversFilter = 'all', serversQuery = '';
 
@@ -88,7 +88,7 @@ function engineOf(screen) {
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 /* BUILD 2047 (item 2): the in-flight state words — while an
  * engine carries one of these, the connect has NOT resolved and
- * the UI must say so unmistakably (pulsing ring + explicit
+ * the UI must say so unmistakably (pulsing bar button + explicit
  * "Connecting… <Engine>" status line, painted by
  * paintConnectStatus / refreshConnectBar). */
 const IN_FLIGHT_WORDS = ['starting', 'connecting', 'registering', 'reconnecting', 'stopping'];
@@ -395,7 +395,7 @@ const emberConfirm = message => emberDialog(message, false);
  * bottom-centre glass DOCK. BUILD 2048 (A-5): templates.json
  * SHIPS this frame — the markup render() paints is already the
  * post-frame shape (brand in the titlebar, no rail, no wide
- * CONNECT bar, engine ring carries .pill, Home carries the
+ * CONNECT bar, Home carries the
  * corner stats + emergency link, Servers carries the wideband
  * .srvhead, every stage ends with botshade + dock). dockHTML()
  * below is the single source the shipped templates were baked
@@ -421,14 +421,15 @@ function dockHTML() {
     '<span class="ddot"></span></div>').join('');
   /* BUILD 2051 (Burning Route): the STRETCHED bottom bar — the
    * engine strip, a divider, the SESSION / EXIT stats and the
-   * compact round connect button. The button is wired in
-   * wireControls (#route-connect → toggleConnect, the same
-   * path as the pills/rings) and painted in refreshConnectBar
-   * (.lit only on the proof-earned Connected word). */
+   * compact round connect button — since the 2051 scalefix
+   * (owner order 2026-12-01) it is the ONLY connect control on
+   * every page. Wired in wireControls (#route-connect →
+   * toggleConnect) and painted in paintRouteBar (.lit only on
+   * the proof-earned Connected word). */
   return '<div class="routebar"><div class="dock">' + items + '</div>' +
     '<div class="vdiv"></div>' +
     '<div class="barstat sess"><div class="micro-f">Session</div><div class="v" id="route-session">—</div></div>' +
-    '<div class="barstat"><div class="micro-f">Exit</div><div class="v" id="route-exit">—</div></div>' +
+    '<div class="barstat exit"><div class="micro-f">Exit</div><div class="v" id="route-exit">—</div></div>' +
     '<div class="sp"></div>' +
     '<div class="cwrap"><div class="cl"><div class="a" id="route-connect-word">Connect</div>' +
     '<div class="b" id="route-connect-sub">—</div></div>' +
@@ -616,15 +617,7 @@ function fitStage() {
   stage.style.transform = `scale(${s})`;
 }
 window.addEventListener('resize', fitStage);
-/* BUILD 2052 (W6): DPI-scaling changes on Windows can resize
- * the visual viewport WITHOUT a window resize the shell sees
- * (moving between monitors with different scaling, or a
- * scaling change while running) — the stage then kept a stale
- * scale and clipped at both edges, the owner's photo exactly.
- * Refit on visualViewport resize too. */
-if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
-  window.visualViewport.addEventListener('resize', fitStage);
-}
+if (window.visualViewport) window.visualViewport.addEventListener('resize', fitStage);
 
 /* BUILD 2044 (F5 fidelity): the rail rows are gone — the same
  * per-engine state now rides the DOCK items: .sel marks the
@@ -810,14 +803,14 @@ function paintEnginePage() {
     const mine = profiles.filter(p => p.engine === 'v2ray');
     const p = selectedProfileFor('v2ray');
     setHeroSub(mine.length
-      ? mine.length + ' config(s) on this machine; the selected one rides the ring.'
+      ? mine.length + ' config(s) on this machine; the selected one is on the bar\u2019s power button.'
       : 'no configs yet; import one on the Servers page.');
     const card = cardByHead(document, /selected config/i);
     if (p) {
       const bits = [p.address + ':' + p.port];
       if (p.ping != null) bits.push('last ping ' + p.ping + ' ms');
       setCard(card, (PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + p.security : ''),
-        p.name, bits.join(' · ') + '. The bar button runs this config; Servers holds the full list.');
+        p.name, bits.join(' · ') + '. The bar\u2019s power button runs this config; Servers holds the full list.');
     }
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', profiles.reduce((a, x) => a + (x.upBytes || 0), 0));
@@ -860,7 +853,7 @@ function paintEnginePage() {
     const mine = profiles.filter(p => p.engine === 'wireguard');
     const p = selectedProfileFor('wireguard');
     setHeroSub(mine.length
-      ? mine.length + ' tunnel(s) imported; the selected one rides the ring.'
+      ? mine.length + ' tunnel(s) imported; the selected one is on the bar\u2019s power button.'
       : 'no tunnels imported yet.');
     const card = cardByHead(document, /selected tunnel/i);
     if (p) {
@@ -906,7 +899,7 @@ function paintEnginePage() {
     const mine = profiles.filter(p => p.engine === 'openvpn');
     const p = selectedProfileFor('openvpn');
     setHeroSub(mine.length
-      ? mine.length + ' profile(s) imported; the selected one rides the ring.'
+      ? mine.length + ' profile(s) imported; the selected one is on the bar\u2019s power button.'
       : 'no profiles imported yet.');
     const card = cardByHead(document, /selected profile/i);
     if (p) {
@@ -1130,8 +1123,8 @@ function paintConnectStatus(eng, word) {
 /* BUILD 2051: the route bar's connect cluster, painted from
  * the SAME engineState word as every other connect surface.
  * .lit (the burning button) is bound to isConnectedWord — the
- * proof-earned state — exactly like the ring's .disc rule;
- * in-flight words get .connecting only. On screens with no
+ * proof-earned state; in-flight words get .connecting only.
+ * On screens with no
  * engine of their own (Servers / Settings / Account / Logs)
  * the bar follows the selected engine, as the samples show it
  * present on every page. */
@@ -1158,9 +1151,11 @@ function refreshConnectBar() {
   if (!eng) { paintRouteBar(store.selectedEngine || 'mozilla'); return; }
   const word = engineState.get(eng);
   // BUILD 2047 (item 2): explicit status line for the whole
-  // in-flight window, from tap to Connected/Failed. (BUILD
-  // 2052: the ring pulse loop is gone with the ring itself —
-  // the bar button carries the in-flight pulse now.)
+  // in-flight window, from tap to Connected/Failed. (The
+  // pulse itself rides the bar button's .connecting, painted
+  // in paintRouteBar — BUILD 2051 scalefix: the engine-page
+  // ring is REMOVED by owner order 2026-12-01; the bar button
+  // is the only connect control on every page.)
   const inFlight = isInFlightWord(word);
   paintConnectStatus(eng, word);
   // Exact word only (audit C4): 'Disconnected' contains 'connected'
@@ -1179,14 +1174,16 @@ function refreshConnectBar() {
       ? (String(word).trim().toLowerCase() === 'stopping' ? 'Stopping… ' : 'Connecting… ') + (ENGINE_LABEL[eng] || eng)
       : (ENGINE_LABEL[eng] || eng) +
         (p ? ' · ' + p.name : (connected ? '' : ' · auto server')) +
-        (connected ? ' · tap the bar power button to disconnect' : ' · tap the bar power button to connect');
+        (connected ? ' · tap the power button to disconnect' : ' · tap the power button to connect');
   });
   paintBarCells(eng, connected);
-  /* BUILD 2052: the .pill paint loop is removed with the ring —
-   * the ONE connect surface left is the route bar, painted by
-   * paintRouteBar under the same rule the ring obeyed (BUILD
-   * 2048 item 8): .lit is bound to `connected`, the exact-word
-   * proof-earned state, and nothing else. */
+  // BUILD 2051 scalefix (owner order 2026-12-01): the .pill
+  // paint loop is GONE with the ring it painted. The honesty
+  // rule it carried — full-orange ONLY on the exact-word,
+  // proof-earned Connected — now binds solely to the bar
+  // button's .lit in paintRouteBar (isConnectedWord), and
+  // in-flight words get .connecting there. One control, one
+  // paint path.
   paintRouteBar(eng);
 }
 
@@ -1574,60 +1571,41 @@ function wireKrows() {
       go(() => { location.hash = currentScreen === 'emberwarp' ? '#/masque' : '#/emberwarp'; });
     }
     else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /scan endpoints/i.test(nm)) {
-      /* BUILD 2052 (W1b): the explicit endpoint scan (src2's
-       * scanEndpoints) — proxy-only, pin cleared, the outcome
-       * persisted as lastScan and reported here. */
+      // BUILD 2052 (W1b): run the src2-shaped endpoint scan now;
+      // the note reports the winner + how many candidates the
+      // core's prober found reachable.
       go(async () => {
-        val.textContent = 'Scanning…';
+        note('Scanning endpoints…');
         try {
-          const rec = await CTRLS.emberwarp.scanEndpoints();
-          showSvcNote('Endpoint scan: best ' + (rec.server || '—') +
-            (rec.rtt ? ' · rtt ' + rec.rtt : '') +
-            ' · ' + (rec.candidates ? rec.candidates.length : 0) + ' reachable endpoint(s) found.');
-        } catch (e) { showSvcError(e); }
+          const scan = await CTRLS.emberwarp.scanEndpoints();
+          note(scan && scan.server
+            ? ('Best endpoint ' + scan.server + ' — ' + (scan.candidates || 0) + ' reachable candidate(s).')
+            : 'Scan finished — no reachable endpoint found.');
+        } catch (e) { note(e && e.message ? e.message : String(e)); }
         render();
       });
     }
     else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /scan mode/i.test(nm)) {
-      /* BUILD 2052 (W1b): cycle the persisted scan mode. */
-      (async () => {
-        const cur = await window.ember.store.get('aetherScanMode').catch(() => null);
-        val.innerHTML = esc(AETHER_SCAN_MODES.includes(cur) ? cur : 'turbo') + ' <span class="chev">›</span>';
-      })();
+      // BUILD 2052 (W1b): cycle the persisted scan mode (src2's
+      // set: turbo/balanced/thorough/stealth/ironclad).
+      const cur = settingGet('aetherScanMode') || 'turbo';
+      val.textContent = cur + ' ›';
       go(async () => {
-        const cur = await window.ember.store.get('aetherScanMode').catch(() => null);
-        const i = AETHER_SCAN_MODES.indexOf(cur);
-        const next = AETHER_SCAN_MODES[(i + 1) % AETHER_SCAN_MODES.length];
-        await window.ember.store.set('aetherScanMode', next);
-        showSvcNote('Aether endpoint scan mode: ' + next + ' — applies on the next connect or scan.');
+        const next = AETHER_SCAN_MODES[(AETHER_SCAN_MODES.indexOf(cur) + 1) % AETHER_SCAN_MODES.length];
+        await persistSetting('aetherScanMode', next);
         render();
       });
     }
-    else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /^endpoint$/i.test(nm)) {
-      /* BUILD 2052 (W1b): the endpoint list surface — paints
-       * the pinned peer, else the last scan/connect winner;
-       * tapping pins the winner or unpins. */
-      (async () => {
-        const peer = await window.ember.store.get('aetherPeer').catch(() => null);
-        const last = await window.ember.store.get('aetherLastScan').catch(() => null);
-        if (peer) val.textContent = 'Pinned: ' + peer;
-        else if (last && last.server) val.innerHTML = esc(last.server) + (last.rtt ? ' · ' + esc(last.rtt) : '') + ' <span class="chev">›</span>';
-        else val.textContent = '—';
-      })();
+    else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /endpoint/i.test(nm)) {
+      // BUILD 2052 (W1b): the endpoint row paints the pinned peer,
+      // else the last scan's winner; tapping pins/unpins it.
+      const pin = settingGet('aetherPeer') || '';
+      const last = settingGet('aetherLastScan');
+      val.textContent = (pin || (last && last.server) || '—') + ' ›';
       go(async () => {
-        const peer = await window.ember.store.get('aetherPeer').catch(() => null);
-        if (peer) {
-          await window.ember.store.set('aetherPeer', null);
-          showSvcNote('Endpoint unpinned — the scan chooses on the next connect.');
-        } else {
-          const last = await window.ember.store.get('aetherLastScan').catch(() => null);
-          if (last && last.server) {
-            await window.ember.store.set('aetherPeer', last.server);
-            showSvcNote('Endpoint pinned: ' + last.server + ' — connects dial it directly (the scan is bypassed while pinned).');
-          } else {
-            showSvcNote('No scanned endpoint yet — run Scan endpoints first.');
-          }
-        }
+        if (pin) { await persistSetting('aetherPeer', ''); note('Endpoint pin cleared — the scan winner is dialled.'); }
+        else if (last && last.server) { await persistSetting('aetherPeer', last.server); note('Endpoint pinned to ' + last.server + '.'); }
+        else note('No scan result yet — run Scan endpoints first.');
         render();
       });
     }
@@ -3853,15 +3831,13 @@ function wireControls() {
   // the wiring passes below bind the (possibly repainted) DOM.
   paintEnginePage();
   wireToggles();
-  /* BUILD 2052 (owner order 2026-12-01 ~18:49 — DEV-BR-2
-   * OVERRIDDEN): exactly ONE connect button exists — the route
-   * bar's compact round button. The engine pages' .ring.pill
-   * control and the old pill/round wiring are REMOVED; nothing
-   * else in the UI starts or stops an engine. */
-  /* The route bar's compact connect button — the toggleConnect
-   * path, resolving the engine exactly as the bar paints it
-   * (the screen's engine, else the selected engine on tab
-   * pages). */
+  /* BUILD 2051 scalefix (owner order 2026-12-01): the route
+   * bar's compact connect button is THE connect control —
+   * the only one on every page (the engine-page ring/pill
+   * and its binding are removed; DEV-BR-2 is owner-rejected).
+   * It binds the same toggleConnect path, resolving the
+   * engine exactly as the bar paints it (the screen's
+   * engine, else the selected engine on tab pages). */
   const routeBtn = document.getElementById('route-connect');
   if (routeBtn) {
     routeBtn.style.cursor = 'pointer';
@@ -4247,37 +4223,30 @@ async function cancelInFlightConnect(engine, c) {
   showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' connect cancelled.');
   refreshRailStates(); refreshConnectBar();
 }
-/* BUILD 2052 (W4a): engine exclusivity, the OLD (Flutter)
- * host's shape — psiphon_controller.dart's shell callback:
- * "One tunnel at a time: the other engines go off first."
- * The Electron funnel never stopped anything, so a Psiphon
- * connect ran while other engines (and their cores) stayed
- * live — and once Psiphon's TUN rose, the other cores' own
- * traffic was captured into it. Before a Psiphon connect,
- * every OTHER engine currently Connected is stopped through
- * its own stop path. Best-effort per engine (a refused stop
- * is logged, never silently dropped), and the stops are
- * awaited before the Psiphon ladder starts. */
+/* BUILD 2052 (W4): stop every OTHER connected engine before a
+ * Psiphon connect — the old host's exclusivity rule. Best-effort
+ * per engine (a refusal is logged, never fatal), and every stop
+ * is written to service.log so the sequencing is provable from
+ * the log alone. The two Aether faces are one engine — starting
+ * one never "stops" the other. */
 async function stopOtherConnectedEngines(selfEngine) {
-  for (const e of ENGINES) {
-    if (e === selfEngine || e === 'emberwarp' || e === 'masque') continue;
-    const c = CTRLS[e];
-    if (!c) continue;
-    const live = isConnectedWord(engineState.get(e)) || c.running === true ||
-      (e === 'v2ray' && CTRLS.singbox && CTRLS.singbox.running);
-    if (!live) continue;
-    shellLog('shell exclusivity: stopping ' + e + ' before ' + selfEngine + ' connect');
+  for (const name of Object.keys(CTRLS)) {
+    if (name === selfEngine) continue;
+    if ((selfEngine === 'emberwarp' || selfEngine === 'masque') && (name === 'emberwarp' || name === 'masque')) continue;
+    const other = CTRLS[name];
+    if (!other || !other.running) continue;
     try {
-      if (e === 'lantern') await c.disconnect();
-      else if (e === 'warp') await c.disconnect();
-      else if (e === 'v2ray' && CTRLS.singbox && CTRLS.singbox.running && !c.running) await CTRLS.singbox.stop();
-      else if (typeof c.stop === 'function') await c.stop();
-      else if (typeof c.disconnect === 'function') await c.disconnect();
-    } catch (err) {
-      shellLog('shell exclusivity: ' + e + ' stop refused: ' + (err && err.message ? err.message : String(err)));
+      shellLog('shell exclusivity: stopping ' + name + ' before ' + selfEngine + ' connect');
+      if (name === 'lantern' || name === 'warp') await other.disconnect();
+      else if (name === 'v2ray') await other.stop('singbox');
+      else if (typeof other.stop === 'function') await other.stop();
+      else if (typeof other.disconnect === 'function') await other.disconnect();
+    } catch (e) {
+      shellLog('shell exclusivity: stop of ' + name + ' refused: ' + (e && e.message ? e.message : String(e)));
     }
   }
 }
+
 async function toggleConnect(engine) {
   if (!engine || !CTRLS[engine]) return;
   const c = CTRLS[engine];
@@ -4419,6 +4388,16 @@ async function toggleConnect(engine) {
       }
     } else if (engine === 'openvpn') {
       await c.toggle(selectedProfileFor('openvpn'));
+    } else if (engine === 'psiphon' && !wasConnected) {
+      // BUILD 2052 (W4): engine exclusivity before a Psiphon
+      // connect — the old host's rule ("One tunnel at a time:
+      // the other engines go off first"). On the owner's
+      // 2026-12-01 run xray/mozilla/psiphon were alive together
+      // and Psiphon read OUR OWN TUN as its network
+      // (networkType=VPN) while its dials died inside the other
+      // engine's bridge window.
+      await stopOtherConnectedEngines('psiphon');
+      await c.toggle(undefined, undefined, { proxyMode });
     } else if (engine === 'mozilla' && !wasConnected) {
       /* BUILD 2049 (Item 1, D1): the connect-time bootstrap
        * handoff — prepareIfNeeded runs BEFORE the core is told
@@ -4435,14 +4414,7 @@ async function toggleConnect(engine) {
         return;
       }
       await c.toggle(undefined, undefined, { proxyMode });
-    } else if (engine === 'psiphon' && !c.running) {
-      /* BUILD 2052 (W4a): one tunnel at a time (old-host shape)
-       * — other Connected engines go off BEFORE the Psiphon
-       * ladder starts, so nothing else's traffic or adapter
-       * state leaks into Psiphon's establishment. */
-      await stopOtherConnectedEngines('psiphon');
-      await c.toggle(undefined, undefined, { proxyMode });
-    } else await c.toggle(undefined, undefined, { proxyMode }); // mozilla disconnect / emberwarp / masque (ProcEngine family)
+    } else await c.toggle(undefined, undefined, { proxyMode }); // mozilla disconnect / psiphon / emberwarp / masque (ProcEngine family)
   } catch (e) {
     // BUILD 2047 (item 9): the failure, with its message, goes to
     // service.log too — "attempted and died in the shell" must be

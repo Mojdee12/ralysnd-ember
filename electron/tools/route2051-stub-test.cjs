@@ -216,11 +216,12 @@ function fakeEl() {
     'R-5: dockHTML() emits the routebar shape (account/logs pages)');
   ok(appSrc.includes("if (!stage.querySelector('.routebar')) drift.push('routebar-missing');"),
     'R-5: applyFrame verifies the routebar');
-  /* BUILD 2052 RE-PIN (owner order 2026-12-01 ~18:49 — DEV-BR-2
-   * overridden): the pill/round (ring) connect wiring is
-   * REMOVED; #route-connect above is the ONLY connect binding. */
   ok(!/document\.querySelectorAll\('#app \.pill, #app \.round'\)/.test(appSrc),
-    'R-5: the pill/round connect wiring is REMOVED (owner order, BUILD 2052 — one connect button)');
+    'R-5 (scalefix, owner order 2026-12-01): the pill/round wiring is REMOVED — #route-connect is the only connect binding');
+  ok(!Object.values(tpl).some(h => h.includes('ring ring-s pill')),
+    'R-5 (scalefix): NO template carries the engine ring anymore (single connect control)');
+  ok(!/querySelectorAll\('\.content \.ring'\)|querySelectorAll\('\.pill'\)/.test(extractFn(appSrc, 'refreshConnectBar')),
+    'R-5 (scalefix): refreshConnectBar paints no ring/pill — paintRouteBar is the one paint path');
 }
 
 /* ================= R-6 — performance discipline ================= */
@@ -239,7 +240,10 @@ function fakeEl() {
 /* ================= build gate ================= */
 {
   ok(buildSrc.includes("'route2051-stub-test.cjs'"), 'GATE: build-windows.ps1 runs this suite in the stub lock');
-  ok(/\[int\]\$BuildNumber = 2052/.test(buildSrc), 'GATE: build number is 2052 (re-pinned per build, BUILD 2052)');
+  /* BUILD 2052 integration: this tree ships as build 2052 (the
+   * scalefix layout integrated into repair-2052); the gate now
+   * pins 2052. */
+  ok(/\[int\]\$BuildNumber = 2052/.test(buildSrc), 'GATE: build number is 2052');
 }
 
 console.log('route2051: ' + count + ' checks, ' + fails + ' failures');

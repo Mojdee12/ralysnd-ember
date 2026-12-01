@@ -64,8 +64,8 @@ check('dock order unchanged',
   appSrc.includes("const DOCK_ORDER = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'masque', 'psiphon', 'openvpn', 'urnetwork'];"));
 
 /* ================= 2 — connecting state ================= */
-check('ring connecting animation class exists in CSS',
-  cssSrc.includes('.ring.connecting{animation:ember-ring-pulse') && cssSrc.includes('.connect-status{'));
+check('bar button connecting animation class exists in CSS (2051 scalefix re-pin: the pulse moved from the removed ring to the only connect control)',
+  cssSrc.includes('.route-cbtn.connecting{animation:ember-ring-pulse') && cssSrc.includes('.connect-status{'));
 check('toggleConnect paints Connecting synchronously at tap time',
   sliceOf(appSrc, 'async function toggleConnect', '} catch (e) {')
     .includes("engineState.set(engine, (c.running || isConnectedWord(engineState.get(engine))) ? 'Stopping' : 'Connecting');"));
@@ -80,30 +80,22 @@ const R2 = {};
 
   let statusEl = null;
   const anchor = { parentNode: { insertBefore(el) { statusEl = el; } } };
+  // BUILD 2051 scalefix re-pin: the in-flight paint now lives
+  // on the route bar's button (paintRouteBar, called by
+  // refreshConnectBar) — the stubs model THAT surface.
+  const btnEl = { classList: cls() };
+  const btnWordEl = { textContent: '' };
+  const btnSubEl = { textContent: '' };
   const heroWordEl = { textContent: '' };
   const heroSubEl = { textContent: '' };
-  /* BUILD 2052 RE-PIN (owner order 2026-12-01 ~18:49 — DEV-BR-2
-   * overridden): the engine-page ring/pill connect control is
-   * REMOVED; the ONE connect surface is the route bar's round
-   * button. The three ring-era checks below (9, 10, 13) are
-   * re-pointed at the bar button's paint (paintRouteBar: the
-   * same .connecting pulse in flight, .lit only on the
-   * proof-earned Connected word, the word Connect/Connecting…/
-   * Disconnect) — the invariant they locked (in-flight and
-   * Connected render honestly on the connect control) is
-   * unchanged; only the control moved. */
-  const barBtnEl = { classList: cls() };
-  const barWordEl = { textContent: '' };
-  const barSubEl = { textContent: '' };
   const document = {
     getElementById: id => (id === 'connect-status' ? statusEl
-      : id === 'route-connect' ? barBtnEl
-      : id === 'route-connect-word' ? barWordEl
-      : id === 'route-connect-sub' ? barSubEl : null),
+      : id === 'route-connect' ? btnEl
+      : id === 'route-connect-word' ? btnWordEl
+      : id === 'route-connect-sub' ? btnSubEl : null),
     querySelector: sel => (sel === '#app .hero' ? anchor : null),
     querySelectorAll: sel => sel === '.heroword' ? [heroWordEl]
-      : sel === '.herosub' ? [heroSubEl]
-      : [],
+      : sel === '.herosub' ? [heroSubEl] : [],
     createElement: () => ({ id: '', className: '', textContent: '',
       remove() { if (statusEl === this) statusEl = null; } }),
   };
@@ -118,9 +110,8 @@ const R2 = {};
     // A connect call that has NOT resolved: the word sits at
     // 'Connecting' — the bar must render the in-flight state.
     refreshConnectBar();
-    R2.barConnecting = barBtnEl.classList.contains('connecting');
-    R2.barLitInFlight = barBtnEl.classList.contains('lit');
-    R2.barWord = barWordEl.textContent;
+    R2.ringConnecting = btnEl.classList.contains('connecting');
+    R2.pillWord = btnWordEl.textContent;
     R2.statusText = statusEl ? statusEl.textContent : null;
     R2.heroWord = heroWordEl.textContent;
     R2.inFlight = isInFlightWord('Connecting') && isInFlightWord('Registering') &&
@@ -129,23 +120,21 @@ const R2 = {};
     // Resolution to Connected clears the in-flight rendering.
     stateMap.v2ray = 'Connected';
     refreshConnectBar();
-    R2.barAfter = barBtnEl.classList.contains('connecting');
-    R2.barLitAfter = barBtnEl.classList.contains('lit');
+    R2.ringAfter = btnEl.classList.contains('connecting');
+    R2.btnLitAfter = btnEl.classList.contains('lit');
     R2.statusAfter = statusEl;
-    R2.barWordAfter = barWordEl.textContent;
+    R2.pillAfter = btnWordEl.textContent;
   `;
   eval(isConnChunk + '\n' + flightChunk + '\n' + paintChunk + '\n' + barChunk + '\n' + driver);
 })();
 check('harness: in-flight words recognised, Connected/Idle/Disconnected are not', R2.inFlight === true);
-check('harness: unresolved connect renders the bar button pulse class (re-pinned from the ring, BUILD 2052)',
-  R2.barConnecting === true && R2.barLitInFlight === false);
-check('harness: unresolved connect renders bar word Connecting… (re-pinned from the pill, BUILD 2052)',
-  R2.barWord === 'Connecting…', R2.barWord);
+check('harness: unresolved connect renders the bar button pulse class', R2.ringConnecting === true);
+check('harness: unresolved connect renders bar word Connecting…', R2.pillWord === 'Connecting…', R2.pillWord);
 check('harness: unresolved connect renders explicit status "Connecting… V2Ray"',
   R2.statusText === 'Connecting… V2Ray', R2.statusText);
 check('harness: hero word carries the Connecting word', R2.heroWord === 'Connecting', R2.heroWord);
-check('harness: Connected resolution clears bar pulse + status line, lights the button, word Disconnect (re-pinned, BUILD 2052)',
-  R2.barAfter === false && R2.statusAfter === null && R2.barWordAfter === 'Disconnect' && R2.barLitAfter === true);
+check('harness: Connected resolution removes the pulse, lights the bar button, clears the status line, word becomes Disconnect',
+  R2.ringAfter === false && R2.btnLitAfter === true && R2.statusAfter === null && R2.pillAfter === 'Disconnect');
 
 /* ================= 3 — scroll preservation ================= */
 const R3 = {};

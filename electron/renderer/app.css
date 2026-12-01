@@ -155,12 +155,13 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
    band (see .content) so no page content renders under it. */
 .routebar{position:absolute;left:34px;right:34px;bottom:30px;height:92px;z-index:6;
     display:flex;align-items:center;gap:6px;padding:0 14px 0 10px;
+    overflow:hidden;
     border-radius:28px;background:rgba(10,11,14,.78);
     border:1px solid var(--line);
     box-shadow:0 18px 50px rgba(0,0,0,.5);}
 .dock{display:flex;gap:2px;align-items:center;}
 .dockitem{display:flex;flex-direction:column;align-items:center;gap:4px;
-    min-width:76px;padding:9px 12px 7px;border-radius:16px;position:relative;
+    min-width:76px;padding:9px 10px 7px;border-radius:16px;position:relative;
     border:1px solid transparent;transition:opacity .15s ease;}
 .dockitem svg{stroke:var(--dim);flex:none;}
 .dockitem .nm{font-size:9px;font-weight:600;letter-spacing:1.4px;
@@ -173,23 +174,24 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .dockitem.sel svg{stroke:var(--orange);}
 .dockitem.sel .nm{color:var(--text);}
 .routebar .vdiv{width:1px;height:52px;background:var(--line);margin:0 10px;flex:none;}
-/* BUILD 2052 (W6): the bar can NEVER overflow its own frame —
- * on the owner's PC a long CONNECT value (a full profile name)
- * ran off the bar's right edge because every cell was nowrap
- * with a min-width and nothing could shrink. Stats and the
- * connect cluster now shrink (min-width:0) and ellipsise; the
- * button itself never shrinks. */
+/* BUILD 2051 scalefix (owner photo, 2026-12-01): the bar's
+   cells must SHRINK and ellipsise — with a long config name
+   the old fixed min-widths + nowrap pushed the connect
+   cluster clean out of the stage (the button was clipped
+   away entirely on the owner's PC). SESSION keeps its
+   natural width (its value is bounded); EXIT flexes. */
 .barstat{min-width:0;}
-.barstat.sess{min-width:0;}
+.barstat.sess{flex:none;}
+.barstat.exit{flex:0 1 auto;min-width:0;}
 .barstat .v{font-size:15px;font-weight:600;color:var(--text);margin-top:4px;white-space:nowrap;
     overflow:hidden;text-overflow:ellipsis;}
 .barstat .v span{color:var(--dim);font-weight:400;font-size:12.5px;}
-.routebar .sp{flex:1;min-width:8px;}
+.routebar .sp{flex:1;}
 .cwrap{display:flex;align-items:center;gap:13px;padding-right:6px;min-width:0;}
-.cwrap .cl{text-align:left;min-width:0;}
+.cwrap .cl{text-align:left;min-width:0;max-width:260px;}
 .cwrap .cl .a{font-size:12px;font-weight:700;letter-spacing:2px;color:var(--text);text-transform:uppercase;}
 .cwrap .cl .b{font-size:11px;color:var(--dim);margin-top:3px;letter-spacing:.4px;white-space:nowrap;
-    max-width:330px;overflow:hidden;text-overflow:ellipsis;}
+    overflow:hidden;text-overflow:ellipsis;}
 .route-cbtn{width:58px;height:58px;border-radius:50%;flex:none;
     background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.10),rgba(10,11,13,.85) 68%);
     border:1px solid rgba(255,122,41,.55);
@@ -239,30 +241,25 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .phead .sdot{width:7px;height:7px;border-radius:50%;background:#6E6E73;}
 .phead .sdot.green{background:var(--green);}
 
-/* the power ring — small beside the hero on engine pages,
-   huge and centre-stage on Home (where it IS the connect pill) */
+/* the marker ring — the map pins' halo (.pin-marker /
+   .home-marker size and place it). BUILD 2051 scalefix: it
+   is NOT a connect control anywhere anymore (owner order
+   2026-12-01 — the bar button is the only one). */
 .ring{position:relative;border-radius:50%;margin:10px 0 0;
     background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.16),rgba(10,11,13,.82) 66%);
     border:1px solid rgba(255,122,41,.55);
     box-shadow:0 0 0 16px rgba(255,122,41,.045),0 0 0 44px rgba(255,122,41,.028),0 0 0 86px rgba(255,122,41,.016),0 0 90px rgba(255,122,41,.30),inset 0 0 44px rgba(255,122,41,.13);
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;}
 .ring svg{stroke:var(--orange);flex:none;}
-/* BUILD 2052: .ring-s is DELETED with the engine-page ring
- * connect control (owner order — one connect button, in the
- * bar). The .ring rules that remain serve only the map
- * markers' decorative dots. */
-.ring.lit,.ring.disc{background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.42),rgba(20,10,4,.88) 68%);
-    box-shadow:0 0 0 16px rgba(255,122,41,.07),0 0 0 44px rgba(255,122,41,.045),0 0 0 86px rgba(255,122,41,.025),0 0 130px rgba(255,122,41,.55),inset 0 0 54px rgba(255,122,41,.3);}
-.ring .word{font-size:11px;font-weight:700;letter-spacing:2.6px;color:var(--text);}
-/* BUILD 2047 (item 2): unmistakable in-flight state — the power
-   ring pulses (transform + opacity only, per the A2 rule at the
-   top of this file) while any engine is Connecting / Starting /
-   Registering / Reconnecting / Stopping, the dock item's state
-   dot blinks, and an explicit status line sits under the hero. */
+/* BUILD 2047 (item 2): unmistakable in-flight state — the bar
+   connect button pulses (transform + opacity only, per the
+   A2 rule at the top of this file) while any engine is
+   Connecting / Starting / Registering / Reconnecting /
+   Stopping, the dock item's state dot blinks, and an explicit
+   status line sits under the hero. */
 @keyframes ember-ring-pulse{
     0%,100%{transform:scale(1);opacity:1;}
     50%{transform:scale(1.035);opacity:.82;}}
-.ring.connecting{animation:ember-ring-pulse 1.05s ease-in-out infinite;}
 @keyframes ember-dot-blink{0%,100%{opacity:1;}50%{opacity:.25;}}
 .dockitem .ddot.busy{background:var(--orange);
     box-shadow:0 0 8px rgba(255,122,41,.95);
@@ -304,19 +301,10 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     letter-spacing:.8px;color:var(--micro-grey);}
 .divider{height:1px;background:var(--line);margin:9px 0;}
 .controls{display:flex;align-items:center;gap:10px;}
-.round{width:48px;height:48px;border-radius:50%;border:1px solid var(--line);
-    display:flex;align-items:center;justify-content:center;flex:none;
-    transition:opacity .15s ease;}
-.pill{flex:1;height:48px;border-radius:999px;border:1px solid var(--pill-rim);
-    display:flex;align-items:center;justify-content:center;gap:10px;
-    transition:opacity .15s ease;}
-.pill .word{font-size:13.5px;font-weight:600;letter-spacing:2px;color:var(--text);}
-.pill.disc{background:var(--orange);border-color:var(--orange);}
-.pill.disc .word{color:#17110B;}
-/* BUILD 2052 (owner order 2026-12-01 ~18:49): the .ring.pill
- * connect control is REMOVED from every engine page — the
- * route bar's round button is the ONLY connect control in the
- * app ("فقط یکی پایین"). Its rules are deleted, not hidden. */
+/* BUILD 2051 scalefix (owner order 2026-12-01): the .round /
+   .pill connect family is REMOVED — engine pages carried it
+   as the ring (DEV-BR-2, owner-rejected). The route bar's
+   .route-cbtn is the only connect control on every page. */
 
 /* glass panels (flat translucent — no backdrop-filter at this size) */
 .cards{display:flex;gap:20px;margin-top:20px;}
@@ -348,18 +336,18 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     border-radius:22px;padding:6px 22px;}
 .krow{display:flex;align-items:center;gap:14px;padding:9px 2px;}
 .krow + .krow{border-top:1px solid var(--line);}
-/* BUILD 2052 (W6): the label column shrinks and ellipsises
- * INSIDE the frame — previously it had no min-width:0, so a
- * long value pushed the label off the frame's left edge (the
- * owner's photo: rows showing values only). */
+/* BUILD 2052 (W6): a krow's label block must be able to shrink
+   and its value must ellipsise — a long value (a 45-char config
+   name, an endpoint) can never push the row past the frame.
+   Inert when content fits (the scalefix gate measured labels
+   at full width at every size); it only bites on overflow. */
 .krow .t{flex:1;min-width:0;}
-.krow .t .nm{font-size:14.5px;font-weight:600;color:var(--text);
-    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.krow .t .ds{margin-top:3px;font-size:12.5px;color:var(--dim);line-height:1.45;
-    overflow:hidden;}
+.krow .t .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.krow .val{max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.krow .t .nm{font-size:14.5px;font-weight:600;color:var(--text);}
+.krow .t .ds{margin-top:3px;font-size:12.5px;color:var(--dim);line-height:1.45;}
 .krow .val{margin-left:auto;display:flex;align-items:center;gap:7px;
-    font-size:13px;font-weight:600;color:var(--body);white-space:nowrap;
-    max-width:52%;overflow:hidden;text-overflow:ellipsis;}
+    font-size:13px;font-weight:600;color:var(--body);white-space:nowrap;}
 .krow .val .chev,.chev{color:var(--faint);font-size:15px;font-weight:400;}
 /* toggle: the knob moves by transform only (A2) */
 .tgl{width:44px;height:24px;border-radius:999px;background:rgba(255,255,255,.14);

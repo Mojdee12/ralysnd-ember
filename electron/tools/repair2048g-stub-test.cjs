@@ -442,13 +442,9 @@ global.window = {
     'G-DISABLED-REASONS-TRUE: the remaining engine-page disabled rows state reasons this tree makes true (template residue / no region knob consumed / allow-list)');
   ok(appSrc.includes("[...document.querySelectorAll('.emlink')][0]") && /em\.onclick = \(\) => toggleConnect\(engineOf\(currentScreen\)\)/.test(appSrc),
     'G-HOME-EMERGENCY-LINK: the Home emergency link drives toggleConnect for the selected engine');
-  /* BUILD 2052 RE-PIN (owner order 2026-12-01 ~18:49): the
-   * pill/round wiring is REMOVED with the ring; the ONE
-   * connect control on every page is the route bar button,
-   * bound to the identical toggleConnect path. */
   ok(!/document\.querySelectorAll\('#app \.pill, #app \.round'\)/.test(appSrc) &&
-     /const routeBtn = document\.getElementById\('route-connect'\);[\s\S]{0,300}routeBtn\.onclick = \(\) => toggleConnect\(engineOf\(currentScreen\)/.test(appSrc),
-    'G-PILL-WIRING: pill/round wiring removed; the bar button drives toggleConnect(engineOf(currentScreen)) on every page (BUILD 2052)');
+     /routeBtn\.onclick = \(\) => toggleConnect\(engineOf\(currentScreen\)/.test(appSrc),
+    'G-PILL-WIRING (2051 scalefix re-pin, owner order 2026-12-01): the pill/round wiring is GONE; the bar button (#route-connect) is the only connect control and drives toggleConnect');
 
   ok(/act === 'servers'\) go\(\(\) => \{ location\.hash = '#\/servers'; \}\)/.test(appSrc) &&
      /act === 'urPage'\) go\(\(\) => \{ location\.hash = '#\/urnetwork'; \}\)/.test(appSrc),
