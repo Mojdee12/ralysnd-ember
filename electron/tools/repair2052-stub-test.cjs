@@ -161,7 +161,7 @@ const CTRLS = EC.controllers;
     const synthPe = (dllNames) => {
       const sectionRva = 0x1000, sectionRaw = 0x200;
       const names = dllNames.map(n => Buffer.from(n + '\0', 'ascii'));
-      let nameOff = 0x40 + dllNames.length * 20 + 20;
+      let nameOff = (dllNames.length + 1) * 20; // descriptors first, names after
       const nameRvas = names.map(b => { const r = sectionRva + nameOff; nameOff += b.length; return r; });
       const secSize = nameOff;
       const buf = Buffer.alloc(sectionRaw + secSize);
@@ -181,7 +181,7 @@ const CTRLS = EC.controllers;
       buf.writeUInt32LE(secSize, sec + 16);     // raw size
       buf.writeUInt32LE(sectionRaw, sec + 20);  // raw ptr
       names.forEach((b, i) => {
-        buf.writeUInt32LE(nameRvas[i], sectionRaw + 0x40 + i * 20 + 12); // descriptor name RVA
+        buf.writeUInt32LE(nameRvas[i], sectionRaw + i * 20 + 12); // descriptor name RVA
         b.copy(buf, sectionRaw + (nameRvas[i] - sectionRva));
       });
       return buf;
