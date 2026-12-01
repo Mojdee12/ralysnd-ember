@@ -246,7 +246,10 @@ global.window = {
   ok(rPin.settled && !!rPin.err && /listen|changed/i.test(rPin.err.message) && !/not verified in time/.test(rPin.err.message),
     'M3: when MAIN\'s base changes mid-flow, the flow fails honestly against the real state (not the renderer variable)',
     rPin.settled ? (rPin.err && rPin.err.message) : 'never settled');
-  ok(S.deletes.length >= 1, 'M3: the pin failure deletes the core session', 'deletes=' + S.deletes.length);
+  /* BUILD 2053 RE-PIN (M4): a pin failure is not a deliberate
+   * user act — the flow fails honestly (asserted above) but NO
+   * core DELETE is sent; the core's 15-min bound ends it. */
+  ok(S.deletes.length === 0, 'M3: the pin failure sends NO core session DELETE (BUILD 2053 M4)', 'deletes=' + S.deletes.length);
 
   /* ---------- N1 (renderer side): every settle path closes the view ---------- */
   const viewStub = () => new Promise(() => {}); // a view that stays open until closed by the flow
@@ -273,34 +276,37 @@ global.window = {
   ok(rFail.settled && !!rFail.err && /access_denied/.test(rFail.err.message) && S.viewCloseCalls >= 1,
     'N1: a terminal failed step closes the sign-in view', 'closes=' + S.viewCloseCalls + ' err=' + (rFail.err && rFail.err.message));
 
-  /* ---------- N4: answer hand-off failures DELETE the session ---------- */
+  /* ---------- N4: answer hand-off failures (BUILD 2053 M4: NO session DELETE) ---------- */
   resetCore(); resetMoz(); S.mode = 'answerfail-browser';
   const rB = await raceTimeout(moz.mozillaSignInFlow({
     openSignInView: async () => ({ code: 'C1', state: 'ST8', error: '' }), intervalMs: 10, timeoutMs: 5000 }), 3000);
-  ok(rB.settled && !!rB.err && /handback broke/.test(rB.err.message) && S.deletes.length === 1,
-    'N4: a failed browser hand-back DELETEs the session once before the flow fails',
+  /* BUILD 2053 RE-PIN (M4): hand-off failures no longer DELETE
+   * the session — the flow still fails with the same error;
+   * DELETE is reserved for deliberate user acts only. */
+  ok(rB.settled && !!rB.err && /handback broke/.test(rB.err.message) && S.deletes.length === 0,
+    'N4: a failed browser hand-back sends NO session DELETE before the flow fails (BUILD 2053 M4)',
     (rB.err && rB.err.message) + ' deletes=' + S.deletes.length);
 
   resetCore(); resetMoz(); S.mode = 'answerfail-code';
   const rC = await raceTimeout(moz.mozillaSignInFlow({
     openExternal: async () => true,
     answerPrompt: async () => '123456', intervalMs: 10, timeoutMs: 5000 }), 3000);
-  ok(rC.settled && !!rC.err && /answer route broke/.test(rC.err.message) && S.deletes.length === 1,
-    'N4: a failed step answer DELETEs the session once before the flow fails',
+  ok(rC.settled && !!rC.err && /answer route broke/.test(rC.err.message) && S.deletes.length === 0,
+    'N4: a failed step answer sends NO session DELETE before the flow fails (BUILD 2053 M4)',
     (rC.err && rC.err.message) + ' deletes=' + S.deletes.length);
 
   resetCore(); resetMoz(); S.mode = 'noauthurl';
   const rN = await raceTimeout(moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 10, timeoutMs: 5000 }), 3000);
-  ok(rN.settled && !!rN.err && S.deletes.length === 1,
-    'N4: a missing auth_url DELETEs the session once before the flow fails',
+  ok(rN.settled && !!rN.err && S.deletes.length === 0,
+    'N4: a missing auth_url sends NO session DELETE before the flow fails (BUILD 2053 M4)',
     (rN.err && rN.err.message) + ' deletes=' + S.deletes.length);
 
   /* G5-1 (confirmation re-review): the external-fallback OPEN failures
    * DELETE the session too — N4's class on the no-view branch. */
   resetCore(); resetMoz(); S.mode = 'happy';
   const rO1 = await raceTimeout(moz.mozillaSignInFlow({ openExternal: async () => false, intervalMs: 10, timeoutMs: 5000 }), 3000);
-  ok(rO1.settled && !!rO1.err && /could not be opened/.test(rO1.err.message) && S.deletes.length === 1,
-    'G5-1: a refused external open DELETEs the session once before the flow fails',
+  ok(rO1.settled && !!rO1.err && /could not be opened/.test(rO1.err.message) && S.deletes.length === 0,
+    'G5-1: a refused external open sends NO session DELETE before the flow fails (BUILD 2053 M4)',
     (rO1.err && rO1.err.message) + ' deletes=' + S.deletes.length);
 
   /* The no-bridge throw (openExternal absent) is the same guard shape;
@@ -309,8 +315,11 @@ global.window = {
    * without surgery — and a flow left polling past its race window
    * poisons the next case through the single-flight join. */
   const ctrlSrcG51 = require('fs').readFileSync(require('path').join(__dirname, '..', 'renderer', 'controllers.js'), 'utf8');
-  ok(/if \(!openExternal\) \{ await this\._deleteSignInSession\(ctx\); throw/.test(ctrlSrcG51),
-    'G5-1 (source): the missing-bridge throw is preceded by the session DELETE');
+  /* BUILD 2053 RE-PIN (M4): the missing-bridge throw is a
+   * failure exit, not a deliberate act — it is NOT preceded by
+   * a session DELETE any more. */
+  ok(/if \(!openExternal\) \{ throw new Error\('No sign-in view or browser bridge available/.test(ctrlSrcG51),
+    'G5-1 (source): the missing-bridge throw is NOT preceded by a session DELETE (BUILD 2053 M4)');
 
   /* ---------- M2 variant: wrong-code retry, both stamp sub-cases ---------- */
   for (const mode of ['wrongcode-same', 'wrongcode-bump']) {

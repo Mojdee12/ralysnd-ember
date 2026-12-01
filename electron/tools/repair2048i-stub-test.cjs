@@ -263,7 +263,13 @@ async function part2(EC) {
     sliceOf(appSrc, 'function accountHTML()', 'function render()'),
     sliceOf(appSrc, 'let winMaxGlyph = null;', '/* ---------- settings helpers'),
     sliceOf(appSrc, 'function gotoSettingsCard', '\n}\n') + '\n}',
-    sliceOf(appSrc, 'async function pingProfileInto', 'const WARP_ENDPOINTS'),
+    /* BUILD 2053 RE-PIN (W1): the old end marker
+     * 'const WARP_ENDPOINTS' was deleted from app.js — the
+     * hardcoded trio moved to the shared wg-scan-candidates
+     * module and the picker list is now WARP_KNOWN_ENDPOINTS.
+     * The slice keeps its original extent (pingProfileInto +
+     * refreshWarpDisplay, ending where the endpoint list begins). */
+    sliceOf(appSrc, 'async function pingProfileInto', 'const WARP_KNOWN_ENDPOINTS'),
     sliceOf(appSrc, 'function fillLogs()', '/* ---------- Settings page'),
     sliceOf(appSrc, 'function selectChip', 'function dnsPresetGroup'),
     sliceOf(appSrc, 'function fmtBytes', '/* ---------- Servers page'),

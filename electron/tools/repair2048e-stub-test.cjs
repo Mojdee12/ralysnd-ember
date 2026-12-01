@@ -50,6 +50,11 @@ const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8'
 const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
 const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
+/* BUILD 2053 RE-PIN (M1): the sign-in view gate + success
+ * intercept moved out of main.js into the pure shared module
+ * electron/signin-view-gate.cjs — the source locks below assert
+ * against that module plus main.js's use of it. */
+const gateSrc = fs.readFileSync(path.join(__dirname, '..', 'signin-view-gate.cjs'), 'utf8').replace(/\r\n/g, '\n');
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -328,13 +333,28 @@ global.window = {
    * so the prefix is asserted on mainSrc + the handler's use of
    * the const, not as a literal inside the handler slice. The
    * behavioural lock lives in repair2048j (Part D). */
-  ok(/const MOZILLA_SIGNIN_SUCCESS_PREFIX = 'https:\/\/accounts\.firefox\.com\/oauth\/success\/a2270f727f45f648'/.test(mainSrc) &&
+  /* BUILD 2053 RE-PIN (M1): the prefix const + parse moved to
+   * signin-view-gate.cjs (main.js requires the SAME module, so
+   * the pinned prefix is the one main enforces); the handler
+   * still intercepts via mozillaSignInSuccessResult +
+   * preventDefault on will-navigate / will-redirect. */
+  ok(/const MOZILLA_SIGNIN_SUCCESS_PREFIX = 'https:\/\/accounts\.firefox\.com\/oauth\/success\/a2270f727f45f648'/.test(gateSrc) &&
+     /require\('\.\/signin-view-gate\.cjs'\)/.test(mainSrc) &&
      /mozillaSignInSuccessResult/.test(viewHandler) &&
      /preventDefault/.test(viewHandler) &&
      /will-navigate/.test(viewHandler) && /will-redirect/.test(viewHandler),
     'main: the view intercepts success-prefix navigations/redirects and cancels them');
-  ok(/accounts\\\.firefox\\\.com\\\/oauth\\\/authorize/.test(viewHandler) && !/preload/.test(viewHandler),
-    'main: the view is confined to the FxA authorize URL and carries no preload');
+  /* BUILD 2053 RE-PIN (M1): the initial-URL gate is the shared
+   * isMozillaSignInUrl predicate — https + accounts.firefox.com
+   * hostname, NO path condition (the core issues
+   * /authorization?…; the pre-2053 /oauth/authorize regex
+   * rejected the real auth_url and no window ever opened). The
+   * intent is preserved: only FxA https URLs open in the view,
+   * and the view still carries no preload. */
+  ok(/isMozillaSignInUrl\(url\)/.test(viewHandler) &&
+     /u\.protocol === 'https:'/.test(gateSrc) && /u\.hostname === 'accounts\.firefox\.com'/.test(gateSrc) &&
+     !/preload/.test(viewHandler),
+    'main: the view opens only https accounts.firefox.com URLs (shared M1 gate, no path condition) and carries no preload');
   ok(/mozillaSignInView:\s*\(url\)/.test(preloadSrc),
     'preload: mozillaSignInView bridge forwards the authorize URL');
 

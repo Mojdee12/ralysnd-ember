@@ -324,8 +324,12 @@ function probeAware(opts, base) {
   check('aether fetch-proof failure raises NO bridge and stops the core', R.aetherFailNoBridge === true && R.aetherFailStopped === true);
   check('aether stage-timeout fails honestly (stage/scan named), never Connected',
     /stage|scan|connect/i.test(R.aetherStageErr || '') && R.aetherStageNeverConnected === true, R.aetherStageErr);
-  check('aether register ladder total budget is the Dart 180 s (not 240 s)',
-    sliceOf(ctrlSrc, 'async startAether', '\n  }\n}').includes('180000') || ctrlSrc.includes('AETHER_REGISTER_BUDGET_MS = 180000'));
+  /* BUILD 2053 RE-PIN (A3): the ladder economics changed
+   * deliberately — rung budget 35000→60000 and total
+   * 180000→360000 (the honest 6-rung sum; the core retries the
+   * devices-API call internally at 20 s per attempt). */
+  check('aether register ladder total budget is the BUILD 2053 A3 360 s (6-rung sum, not 180 s)',
+    sliceOf(ctrlSrc, 'async startAether', '\n  }\n}').includes('360000') || ctrlSrc.includes('AETHER_REGISTER_BUDGET_MS = 360000'));
 
   check('usque tunnel failure line surfaces verbatim as the connect error',
     /Failed to connect tunnel/.test(R.usqueFailErr || ''), R.usqueFailErr);

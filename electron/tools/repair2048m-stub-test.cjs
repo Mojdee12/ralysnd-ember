@@ -291,7 +291,7 @@ global.window = {
     'A-6: the flow learns its view id from main (mozillaSignInViewId) and every settle close names THAT id (42)',
     'args=' + JSON.stringify(S.viewCloseArgs) + ' err=' + (rA6.err && rA6.err.message));
 
-  /* ---------- A-7: getter failure fails the flow + DELETEs the session ---------- */
+  /* ---------- A-7: getter failure fails the flow (BUILD 2053 M4: NO session DELETE) ---------- */
   S.deletes = []; S.currentBaseCalls = 0; S.throwBaseAfterFirst = true;
   moz._corePreparedSession = true;
   const flowA7 = moz.mozillaSignInFlow({ openSignInView: viewStub, intervalMs: 10, timeoutMs: 5000 });
@@ -299,7 +299,11 @@ global.window = {
   ok(rA7.settled && !!rA7.err && /could not be verified/.test(rA7.err.message),
     'A-7: a current-base getter failure fails the flow with the listen-unverifiable error (no silent dashboardBase fallback)',
     rA7.settled ? (rA7.err && rA7.err.message) : 'never settled');
-  ok(S.deletes.length === 1, 'A-7: the unverifiable pin DELETEs the core session', 'deletes=' + S.deletes.length);
+  /* BUILD 2053 RE-PIN (M4): an unverifiable pin is a failure
+   * exit, not a deliberate user act — the flow still fails with
+   * the listen-unverifiable error (asserted above) but NO core
+   * DELETE is sent. */
+  ok(S.deletes.length === 0, 'A-7: the unverifiable pin sends NO core session DELETE (BUILD 2053 M4)', 'deletes=' + S.deletes.length);
   S.throwBaseAfterFirst = false;
 
   /* ================= A-6 — the REAL main handlers ================= */

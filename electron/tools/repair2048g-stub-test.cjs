@@ -122,6 +122,14 @@ async function svcImpl(method, params) {
     case 'wg.start': S.wgStarts.push(params); S.wgRunning[params.name] = true; return { ok: true };
     case 'wg.state': return { running: !!S.wgRunning[params.name], state: S.wgRunning[params.name] ? 'running' : 'stopped' };
     case 'wg.stop': S.wgRunning[params.name] = false; return { ok: true };
+    case 'wg.probe':
+      /* BUILD 2053 RE-PIN (W1): connect now earns its dial order
+       * with a real handshake probe first. This fixture's probe
+       * verifies NOBODY (empty winners) — the dial order is then
+       * the KNOWN list with the unanswering engage:2408 filtered
+       * out, so the first dial is 162.159.198.1:443 (the same
+       * fixture shape the coordinator pinned in repair2049b). */
+      return { ok: true, results: [] };
     case 'warp.register': S.warpRegisterCalls++; return { ...WARP_PROFILE };
     case 'warp.profile': return { ...WARP_PROFILE };
     case 'lantern.state': return { running: true };
@@ -333,16 +341,31 @@ global.window = {
   ok(S.warpRegisterCalls === 1 && svcCalls('warp.register').length === 1 &&
      JSON.stringify(svcCalls('warp.register')[0][1]) === JSON.stringify({ force: false }),
     'G-WARP-REUSE→2049-D3: connect re-reads the identity through the service — exactly one warp.register {force:false}, no replace');
+  /* BUILD 2053 RE-PIN (W1): the first dial is no longer the
+   * registered engage:2408 blind — the fixture probe verified
+   * nobody, so the probe-earned dial order drops the
+   * unanswering engage and leads with the KNOWN list's first
+   * endpoint, 162.159.198.1:443. The check's intent is
+   * unchanged: wg.start receives the built profile (a dial-order
+   * endpoint + the identity + AWG junk) and the fetch proof
+   * earns Connected. */
   ok(S.wgStarts.length === 1 && S.wgStarts[0].name === 'warp' &&
-     /Endpoint = engage\.cloudflareclient\.com:2408/.test(S.wgStarts[0].confText) &&
+     /Endpoint = 162\.159\.198\.1:443/.test(S.wgStarts[0].confText) &&
      /PrivateKey = PK=/.test(S.wgStarts[0].confText) && /Jc = 5/.test(S.wgStarts[0].confText) &&
      word('warp') === 'Connected',
-    'G-WARP-CONNECT: wg.start receives the built profile (endpoint + identity + AWG junk) and the fetch proof earns Connected',
+    'G-WARP-CONNECT: wg.start receives the built profile (probe-earned endpoint + identity + AWG junk) and the fetch proof earns Connected',
     JSON.stringify(S.wgStarts[0] && S.wgStarts[0].confText));
   // Endpoint cycle (BUILD 2049 D3): the pick is the persisted
   // warpEndpointPref, applied to the service profile when the
   // tunnel conf is built — it must reach the NEXT connect.
   S.storeData.warpEndpointPref = '162.159.192.1:2408';
+  /* BUILD 2053 RE-PIN (W1): under the probe-earned dial order a
+   * persisted pick leads ONLY when it answered the latest probe
+   * (or no probe ran) — so this leg's probe record is the fresh
+   * one in which the pick IS a verified winner. The assertion
+   * below is unchanged: the picked endpoint reaches the next
+   * connect's profile. */
+  S.storeData.warpProbeResults = { at: Date.now(), results: [{ endpoint: '162.159.192.1:2408', handshakeMs: 5 }] };
   await warp.disconnect();
   ok(word('warp') === 'Idle' && svcCalls('wg.stop').some(c => c[1] && c[1].name === 'warp'),
     'G-WARP-DISCONNECT: disconnect drives wg.stop for the warp tunnel');
@@ -352,8 +375,17 @@ global.window = {
     'G-WARP-ENDPOINT-REACHES-PROFILE: after the cycle, the next connect peers with the picked endpoint', JSON.stringify(S.wgStarts[0] && S.wgStarts[0].confText));
   await warp.disconnect();
   const cycSlice = sliceOf(appSrc, 'async function cycleWarpEndpoint()', 'async function cycleLanternServer');
-  ok(!/p\.endpoint = next/.test(cycSlice) && /window\.ember\.store\.set\('warpEndpointPref', next\)/.test(cycSlice) && /WARP_ENDPOINTS/.test(cycSlice),
-    'G-WARP-ENDPOINT-CYCLE: cycleWarpEndpoint advances within WARP_ENDPOINTS and persists the pick as warpEndpointPref (BUILD 2049 D3 — never mutates the cached profile)');
+  const cycListSlice = sliceOf(appSrc, 'async function warpEndpointCycleList', 'async function cycleWarpEndpoint()');
+  /* BUILD 2053 RE-PIN (W1): the cycle list is no longer the
+   * hardcoded WARP_ENDPOINTS trio in app.js — cycleWarpEndpoint
+   * advances within warpEndpointCycleList(p): probe-verified
+   * endpoints first, then WARP_KNOWN_ENDPOINTS (from the shared
+   * wg-scan-candidates module). The D3 invariants are unchanged
+   * and still asserted: the pick persists as warpEndpointPref
+   * and the cached profile is never mutated. */
+  ok(!/p\.endpoint = next/.test(cycSlice) && /window\.ember\.store\.set\('warpEndpointPref', next\)/.test(cycSlice) && /warpEndpointCycleList\(p\)/.test(cycSlice) &&
+     /WARP_KNOWN_ENDPOINTS/.test(cycListSlice) && /warpProbeResults/.test(cycListSlice),
+    'G-WARP-ENDPOINT-CYCLE: cycleWarpEndpoint advances within the W1 cycle list (probe-verified + WARP_KNOWN_ENDPOINTS) and persists the pick as warpEndpointPref (BUILD 2049 D3 — never mutates the cached profile)');
   ok(/warpConfigFromProfile\(profile\)/.test(ctrlSrc) && /'Endpoint = ' \+ \(p\.endpoint/.test(ctrlSrc),
     'G-WARP-ENDPOINT-BUILDER: warpConfigFromProfile emits the profile endpoint into the tunnel config');
   // No profile anywhere -> register exactly once, then connect.

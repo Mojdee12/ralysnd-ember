@@ -304,7 +304,7 @@ function sectionPins() {
   const build = fs.readFileSync(path.join(winWork, 'scripts/build-windows.ps1'), 'utf8');
   ok(build.includes('openvpn\\tapctl.exe') && build.includes('openvpn\\wintun.dll'),
     'H: FIX10 — the package gate requires tapctl.exe + wintun.dll in the shipped openvpn folder (the whole adapter-provisioning bundle)');
-  ok(/\[int\]\$BuildNumber = 2052/.test(build), 'I: BuildNumber default is 2052 (re-pinned per build, BUILD 2052)');
+  ok(/\[int\]\$BuildNumber = 2053/.test(build), 'I: BuildNumber default is 2053 (re-pinned per build, BUILD 2053)');
   ok(!build.includes('ember-service.exe" ./cmd/ember-service'), 'I: the Go service binary is no longer built into the package');
   ok(!build.includes('"$out\\core\\ember-service.exe"'), 'I: no smoke leg drives the retired service binary');
   ok(build.includes("'foundation2050-stub-test.cjs'") && build.includes("'installer2050-stub-test.cjs'"),

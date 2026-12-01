@@ -217,7 +217,11 @@ global.window = {
   ok(r2.settled && !!r2.err && /not verified in time/.test(r2.err.message),
     'B1: a view that never answers is ended by the ONE flow deadline (core words), not an infinite hang',
     r2.settled ? (r2.err && r2.err.message) : 'never settled');
-  ok(S.deletes.length >= 1, 'B1/M1: the deadline cancels the core session (DELETE /api/signin/{id})', 'deletes=' + S.deletes.length);
+  /* BUILD 2053 RE-PIN (M4): the deadline is NOT a deliberate
+   * user act — the flow still settles on the ONE deadline
+   * (asserted above) but NO core DELETE is sent; the abandoned
+   * session is ended by the core's own 15-min bound. */
+  ok(S.deletes.length === 0, 'B1/M1: the deadline settles the flow WITHOUT a core session DELETE (BUILD 2053 M4)', 'deletes=' + S.deletes.length);
 
   /* ---------- H2: sign-in adopts a core running on a moved port ---------- */
   resetCore(); resetMoz();
@@ -266,8 +270,12 @@ global.window = {
   await sleep(120);
   await moz.stop().catch(() => {});
   const r5 = await raceTimeout(flowP5, 2500);
-  ok(r5.settled && !!r5.err && /cancel/i.test(r5.err.message) && S.deletes.length === 1,
-    'M4: MozillaController.stop() cancels an in-flight sign-in (DELETE sent, flow settles)',
+  /* BUILD 2053 RE-PIN (M4): engine stop is lifecycle teardown,
+   * not a deliberate user cancel — stop() now ABANDONS the
+   * in-flight sign-in (abandonSignInFlow): the flow still
+   * settles as cancelled, but NO core DELETE is sent. */
+  ok(r5.settled && !!r5.err && /cancel/i.test(r5.err.message) && S.deletes.length === 0,
+    'M4: MozillaController.stop() abandons an in-flight sign-in (flow settles cancelled, NO core DELETE — BUILD 2053 M4)',
     (r5.settled ? (r5.err && r5.err.message) : 'never settled') + ' deletes=' + S.deletes.length);
   S.mozRunning = true;
 
@@ -421,8 +429,13 @@ global.window = {
   ok(!/mozillaSignInSessionId/.test(appSrc),
     'H3: app.js keeps NO shared global sign-in session id (per-flow controller state only)');
   const renderFn = sliceOf(appSrc, 'function render()', 'function accountHTML') || sliceOf(appSrc, 'function render()', '\nfunction ');
-  ok(/cancelSignInFlow/.test(appSrc) && /cancelSignInFlow/.test(renderFn + appSrc.slice(appSrc.indexOf('function render()'), appSrc.indexOf('function render()') + 4000)),
-    'M4: leaving the Mozilla page cancels an in-flight sign-in (render hook)');
+  /* BUILD 2053 RE-PIN (M4): page-leave is lifecycle teardown —
+   * the render hook now calls abandonSignInFlow (poll stops,
+   * view closes, NO core DELETE) instead of cancelSignInFlow,
+   * guarded on actually leaving the Mozilla page. */
+  ok(/abandonSignInFlow/.test(appSrc) && /abandonSignInFlow/.test(renderFn + appSrc.slice(appSrc.indexOf('function render()'), appSrc.indexOf('function render()') + 4000)) &&
+     /prevScreen === 'mozilla' && currentScreen !== 'mozilla'/.test(renderFn + appSrc.slice(appSrc.indexOf('function render()'), appSrc.indexOf('function render()') + 4000)),
+    'M4: leaving the Mozilla page abandons an in-flight sign-in WITHOUT a core DELETE (render hook, BUILD 2053 M4)');
   const locPaint = sliceOf(appSrc, 'async function paintMozillaLocations', '/* The core\'s web dashboard');
   ok(/core is unreachable|core unreachable/i.test(locPaint) && /Sign in first/.test(locPaint),
     'L2: the ping gate distinguishes core-unreachable from no-account (two different messages)');
@@ -560,11 +573,17 @@ global.window = {
       ok(typeof wp.partition === 'string' && wp.partition.length > 0,
         'L5: the sign-in window uses a dedicated session partition', String(wp.partition));
       const mkEv = () => ({ prevented: false, preventDefault() { this.prevented = true; } });
-      // Foreign main-frame navigation: denied, window stays, flow unsettled.
+      // Foreign main-frame navigation: BUILD 2053 RE-PIN (M3) —
+      // the guard intercepts ONLY the success prefix now; the
+      // pre-2053 origin-confinement preventDefault was removed
+      // (stricter than the old host's WebView guard, it could
+      // kill a real FxA redirect chain mid-flow). The preserved
+      // intent: a foreign navigation neither settles the flow
+      // nor closes the window.
       let ev = mkEv();
       w1.webContents.handlers['will-navigate'](ev, 'https://evil.example/phish');
-      ok(ev.prevented === true && !settled1 && !w1.closedFlag,
-        'H1: a foreign main-frame navigation is denied and the window stays on FxA');
+      ok(ev.prevented === false && !settled1 && !w1.closedFlag,
+        'H1: a foreign main-frame navigation is NOT intercepted (success-prefix-only guard, BUILD 2053 M3) — the flow stays unsettled and the window stays open');
       // Another client's success URL: NOT intercepted (full client-id prefix).
       ev = mkEv();
       w1.webContents.handlers['will-navigate'](ev, 'https://accounts.firefox.com/oauth/success/ZZZ999?code=x&state=y');

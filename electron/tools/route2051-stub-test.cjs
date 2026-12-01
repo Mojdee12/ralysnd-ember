@@ -243,7 +243,7 @@ function fakeEl() {
   /* BUILD 2052 integration: this tree ships as build 2052 (the
    * scalefix layout integrated into repair-2052); the gate now
    * pins 2052. */
-  ok(/\[int\]\$BuildNumber = 2052/.test(buildSrc), 'GATE: build number is 2052');
+  ok(/\[int\]\$BuildNumber = 2053/.test(buildSrc), 'GATE: build number is 2053 (BUILD 2053 re-pin — standard per-build bump)');
 }
 
 console.log('route2051: ' + count + ' checks, ' + fails + ' failures');
