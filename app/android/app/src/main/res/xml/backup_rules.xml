@@ -35,4 +35,34 @@
     <exclude domain="file" path="singbox/" />
     <exclude domain="file" path="mieru/" />
     <exclude domain="file" path="psiphon/state.json" />
+    <!-- Build 2161 (audit S-H1/S-M1/S-L1): the engines added after
+         2095 get the same treatment — URnetwork SDK device state,
+         the Lantern core data dir, and the crash traces never
+         ride a backup off the phone. -->
+    <exclude domain="file" path="urnetwork/" />
+    <exclude domain="file" path="lantern/" />
+    <exclude domain="file" path="crash.log" />
+    <exclude domain="file" path="crash.log.old" />
+    <exclude domain="file" path="engine_claim" />
+    <exclude domain="file" path="engine_claim.lock" />
+    <!-- Build 2161 (pinning-test sweep): every other engine-state
+         dir the Kotlin services create gets the whole-dir
+         treatment xray//singbox//mieru/ already had, so the list
+         cannot lag a newer engine again — the build2161 test
+         scans the Kotlin sources for filesDir children and
+         fails if one appears without a disposition here.
+         secrets/ holds only Keystore-sealed ciphertext today;
+         it is excluded anyway (a restored phone re-enters the
+         sync token; defence in depth if a future write there
+         is ever plaintext). -->
+    <exclude domain="file" path="psiphonbox/" />
+    <exclude domain="file" path="senpai-work/" />
+    <exclude domain="file" path="sudokubox/" />
+    <exclude domain="file" path="senpai-resume/" />
+    <exclude domain="file" path="olcrtc/" />
+    <exclude domain="file" path="secrets/" />
+    <exclude domain="file" path="dnscrypt/" />
+    <exclude domain="file" path="dnstt/" />
+    <exclude domain="file" path="wstunnel/" />
+    <exclude domain="file" path="zapret/" />
 </full-backup-content>

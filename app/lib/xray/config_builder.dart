@@ -365,6 +365,34 @@ const warpUnderlayTag = 'warp-underlay';
 const warpSecondaryTag = 'secondary-socks';
 const warpExitTag = 'exit-node';
 
+/// The chain overlay's retag for the real proxy outbound
+/// (build 2161): with the WARP overlay on, the overlay SOCKS
+/// outbound takes the 'proxy' tag (see _warpOverlayOutbound)
+/// and the profile's own outbound is retagged to this — the
+/// warp core's egress rule routes here, so the full path is
+/// app → overlay (WARP) → ember-exit (the proxy) → internet,
+/// with the WARP exit as the address the internet sees.
+const chainExitTag = 'ember-exit';
+
+/// The WARP overlay outbound (build 2161): the EmberWarp
+/// core's local SOCKS, started by the service for the
+/// session exactly as for the underlay — but wearing the
+/// 'proxy' tag, so routing rules, the DNS section and the
+/// stats counters keep referring to the session's exit the
+/// one way they always have. The core's own egress returns
+/// through the secondary inbound and routes to
+/// [chainExitTag] (the real proxy outbound), which is what
+/// makes WARP the LAST leg instead of the first.
+Map<String, dynamic> _warpOverlayOutbound() => {
+  'tag': 'proxy',
+  'protocol': 'socks',
+  'settings': {
+    'servers': [
+      {'address': '127.0.0.1', 'port': warpSessionPort},
+    ],
+  },
+};
+
 /// The Warp underlay outbound: the EmberWarp core's local
 /// SOCKS, started by the controller before the tunnel config
 /// is handed to the service (build 2030).
@@ -2164,6 +2192,12 @@ String buildTunnelConfig(
   WarpProfile? warp,
   bool dnsttUnderlay = false,
   bool olcrtcUnderlay = false,
+  // Build 2161: the WARP chain overlay (exit leg) — see
+  // _warpOverlayOutbound. Mutually exclusive with
+  // [warpUnderlay] (one warp core, one session); when both
+  // are somehow passed, the overlay wins and the underlay's
+  // warp block below is skipped.
+  bool warpOverlay = false,
   int wgWstunnelPort = 0,
   int sidecarSocksPort = 0,
   List<Profile> wgPeerProfiles = const [],
@@ -2175,6 +2209,11 @@ String buildTunnelConfig(
   // every existing call site builds zapret-free configs
   // from stored profiles exactly as before.
   final zapretUnderlay = p.zapretStrategy.isNotEmpty;
+  // Build 2161: the overlay never applies to a sidecar-served
+  // profile (its outbound IS the sidecar hop; retagging it
+  // would corrupt the session). The controller already
+  // refuses the combination; this is the builder-side lock.
+  final overlayActive = warpOverlay && sidecarSocksPort == 0;
   final echDialer = p.afEch
       ? (warpUnderlay
             ? warpUnderlayTag
@@ -2282,10 +2321,21 @@ String buildTunnelConfig(
     _chainThroughUnderlay(outbound, extraOutbounds, zapretUnderlayTag);
     extraOutbounds.add(_zapretUnderlayOutbound());
   }
-  if (warpUnderlay) {
+  if (warpUnderlay && !overlayActive) {
     _chainThroughUnderlay(outbound, extraOutbounds, warpUnderlayTag);
     extraOutbounds.add(_warpUnderlayOutbound());
     extraOutbounds.add(_warpExitOutbound(warp ?? WarpProfile()));
+  }
+  // Build 2161: the WARP overlay (exit leg). The profile's
+  // outbound is retagged to ember-exit and the overlay SOCKS
+  // outbound takes the 'proxy' tag + the head of the
+  // outbounds list (the core's default route), so every
+  // rule, DNS entry and counter that means "the session's
+  // exit" lands on the WARP leg, and the warp core's own
+  // egress (secondary inbound, routed below) leaves through
+  // ember-exit — the proxy — making WARP the last hop.
+  if (overlayActive) {
+    outbound['tag'] = chainExitTag;
   }
   // Config mixins (build 2043): the user's own JSON object is
   // merged into the finished config LAST, after every generated
@@ -2324,9 +2374,19 @@ String buildTunnelConfig(
       },
       // The warp chain's return path (build 2030): the core's
       // egress enters here and leaves through the exit-node.
-      if (warpUnderlay) _warpSecondaryInbound(),
+      // Build 2161: the overlay shares the return path — its
+      // rule below sends the egress to ember-exit instead.
+      if (warpUnderlay || overlayActive) _warpSecondaryInbound(),
     ],
-    'outbounds': [outbound, ...extraOutbounds],
+    'outbounds': [
+      // Build 2161: with the overlay on, its outbound leads
+      // (it wears 'proxy'; the core's default route is the
+      // first outbound) and the retagged profile outbound
+      // follows.
+      if (overlayActive) _warpOverlayOutbound(),
+      outbound,
+      ...extraOutbounds,
+    ],
     'routing': {
       'domainStrategy': s.domainStrategy,
       'rules': [
@@ -2341,11 +2401,21 @@ String buildTunnelConfig(
         // (build 2030): the secondary inbound's traffic is the
         // underlay core's own egress and must never fall into
         // the preset rules below.
-        if (warpUnderlay)
+        if (warpUnderlay && !overlayActive)
           {
             'type': 'field',
             'inboundTag': [warpSecondaryTag],
             'outboundTag': warpExitTag,
+          },
+        // Build 2161: the overlay's return rule — the warp
+        // core's egress leaves through the real proxy
+        // outbound (ember-exit), never direct: WARP is the
+        // exit leg, the proxy is how the core gets out.
+        if (overlayActive)
+          {
+            'type': 'field',
+            'inboundTag': [warpSecondaryTag],
+            'outboundTag': chainExitTag,
           },
         ..._routingRules(s),
       ],

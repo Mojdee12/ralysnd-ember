@@ -182,6 +182,12 @@ object XrayTester {
             ?: return mapOf("ms" to -1L, "ip" to "", "countryCode" to "")
         try {
             var best = Long.MAX_VALUE
+            // Build 2161 (warm latency test): the LAST round's
+            // time over this same instance — by then the
+            // connection to the server is already open, so it
+            // is the warm latency beside the cold best. -1 when
+            // the final round did not answer.
+            var lastRoundMs = -1L
             repeat(rounds.coerceIn(1, 2)) {
                 var requestTimeoutMs = timeoutMs
                 if (deadline > 0) {
@@ -190,6 +196,7 @@ object XrayTester {
                     requestTimeoutMs = minOf(timeoutMs.toLong(), left).toInt()
                 }
                 val ms = timeRequest(port, timeoutMs = requestTimeoutMs)
+                lastRoundMs = ms
                 if (ms >= 0 && ms < best) best = ms
             }
             if (best == Long.MAX_VALUE) {
@@ -206,6 +213,8 @@ object XrayTester {
             }
             return mapOf(
                 "ms" to best,
+                // Build 2161: warm latency (see lastRoundMs).
+                "warmMs" to lastRoundMs,
                 "ip" to (exit?.get("ip") ?: ""),
                 "countryCode" to (exit?.get("countryCode") ?: ""),
             )

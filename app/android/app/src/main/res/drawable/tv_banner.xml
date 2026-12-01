@@ -1,0 +1,21 @@
+<!-- Build 2161 (Android TV): the leanback banner (320x180
+     viewport). The ember mark only — a filled dot over a
+     hollow ring on the brand's near-black — no text, so it
+     reads at TV distance and in any locale. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path
+        android:fillColor="#0B0B10"
+        android:pathData="M0,0h320v180h-320z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF7A1A"
+        android:strokeWidth="7"
+        android:pathData="M160,52a38,38 0 1,1 -0.1,0" />
+    <path
+        android:fillColor="#FF7A1A"
+        android:pathData="M160,76a14,14 0 1,1 -0.1,0" />
+</vector>

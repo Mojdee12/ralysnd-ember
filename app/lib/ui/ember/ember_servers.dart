@@ -3573,6 +3573,17 @@ class _ProfileRow extends StatelessWidget {
             ),
             const SizedBox(width: 3),
             Text('ms', style: Ember.caption),
+            // Build 2161 (warm latency test): beside the cold
+            // value, the warm one (last round, connection
+            // already open) in the caption scale — only when
+            // the gate recorded one.
+            if (profile.warmDelayMs >= 0) ...[
+              const SizedBox(width: 6),
+              Text(
+                'warm ${latDigits(profile.warmDelayMs)}ms',
+                style: Ember.caption,
+              ),
+            ],
           ],
         );
       }

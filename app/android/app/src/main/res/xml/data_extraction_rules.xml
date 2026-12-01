@@ -23,6 +23,22 @@
     <exclude domain="file" path="singbox/" />
     <exclude domain="file" path="mieru/" />
     <exclude domain="file" path="psiphon/state.json" />
+    <exclude domain="file" path="urnetwork/" />
+    <exclude domain="file" path="lantern/" />
+    <exclude domain="file" path="crash.log" />
+    <exclude domain="file" path="crash.log.old" />
+    <exclude domain="file" path="engine_claim" />
+    <exclude domain="file" path="engine_claim.lock" />
+    <exclude domain="file" path="psiphonbox/" />
+    <exclude domain="file" path="senpai-work/" />
+    <exclude domain="file" path="sudokubox/" />
+    <exclude domain="file" path="senpai-resume/" />
+    <exclude domain="file" path="olcrtc/" />
+    <exclude domain="file" path="secrets/" />
+    <exclude domain="file" path="dnscrypt/" />
+    <exclude domain="file" path="dnstt/" />
+    <exclude domain="file" path="wstunnel/" />
+    <exclude domain="file" path="zapret/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="core/logs/" />
@@ -39,5 +55,21 @@
     <exclude domain="file" path="singbox/" />
     <exclude domain="file" path="mieru/" />
     <exclude domain="file" path="psiphon/state.json" />
+    <exclude domain="file" path="urnetwork/" />
+    <exclude domain="file" path="lantern/" />
+    <exclude domain="file" path="crash.log" />
+    <exclude domain="file" path="crash.log.old" />
+    <exclude domain="file" path="engine_claim" />
+    <exclude domain="file" path="engine_claim.lock" />
+    <exclude domain="file" path="psiphonbox/" />
+    <exclude domain="file" path="senpai-work/" />
+    <exclude domain="file" path="sudokubox/" />
+    <exclude domain="file" path="senpai-resume/" />
+    <exclude domain="file" path="olcrtc/" />
+    <exclude domain="file" path="secrets/" />
+    <exclude domain="file" path="dnscrypt/" />
+    <exclude domain="file" path="dnstt/" />
+    <exclude domain="file" path="wstunnel/" />
+    <exclude domain="file" path="zapret/" />
     </device-transfer>
 </data-extraction-rules>

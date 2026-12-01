@@ -789,6 +789,12 @@ class MainActivity : FlutterActivity() {
                                 // .tunReuseOnReconnect via the
                                 // xraySetOn 'reuseTun' argument.
                                 call.argument<Boolean>("reuseTun") ?: false,
+                                // Core crash auto-recovery
+                                // (build 2161): XraySettings
+                                // .coreAutoRestart via the
+                                // xraySetOn 'coreAutoRestart'
+                                // argument.
+                                call.argument<Boolean>("coreAutoRestart") ?: false,
                             )
                         }
                         // Build 2067: guarded start handoff
@@ -2276,6 +2282,33 @@ class MainActivity : FlutterActivity() {
                 // claim (EngineClaim) — the shell reads the
                 // owner on foreground to re-arbitrate, and
                 // clears a marker whose engine is not live.
+                // Build 2161 (camouflage icon): flip the
+                // launcher alias pair. Exactly one alias is
+                // enabled at a time; DONT_KILL_APP keeps the
+                // running process alive across the flip (the
+                // launcher redraws the icon on its own).
+                "setLauncherIcon" -> {
+                    val camo = call.argument<Boolean>("camo") ?: false
+                    val pm = packageManager
+                    val defaultAlias = android.content.ComponentName(
+                        this, "com.ralysnd.ember.IconDefault",
+                    )
+                    val camoAlias = android.content.ComponentName(
+                        this, "com.ralysnd.ember.IconCamo",
+                    )
+                    val flags = android.content.pm.PackageManager.DONT_KILL_APP
+                    pm.setComponentEnabledSetting(
+                        if (camo) camoAlias else defaultAlias,
+                        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        flags,
+                    )
+                    pm.setComponentEnabledSetting(
+                        if (camo) defaultAlias else camoAlias,
+                        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        flags,
+                    )
+                    result.success(true)
+                }
                 "engineClaimOwner" -> {
                     result.success(EngineClaim.owner(this))
                 }

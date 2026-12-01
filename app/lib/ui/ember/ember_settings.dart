@@ -522,6 +522,23 @@ class EmberSettings extends StatelessWidget {
                 ),
               ),
             ),
+            // Build 2161 (camouflage icon): the disguise
+            // face — the launcher shows a neutral notepad
+            // icon named "Notes" instead of Ember's own.
+            MapSettingRow(
+              label: 'Camouflage icon',
+              subtitle: settings.camouflageIcon
+                  ? 'On — the launcher shows a plain "Notes" icon'
+                  : 'Off — the launcher shows the Ember icon',
+              trailing: MapToggle(
+                value: settings.camouflageIcon,
+                onChanged: (v) {
+                  settings.camouflageIcon = v;
+                  unawaited(settings.update());
+                  unawaited(LauncherIconChannel.setCamouflage(v));
+                },
+              ),
+            ),
             MapSettingRow(
               label: 'Sync via GitHub',
               subtitle: settings.syncGistId.isNotEmpty
@@ -5666,6 +5683,56 @@ class _IranFeatures2147PanelState
               'update time, not at connect time',
           s.subPreresolve,
           (v) => s.subPreresolve = v,
+        ),
+        // Build 2161 (mobile queue, Top 5): core crash
+        // auto-recovery — a dead V2Ray core is restarted in
+        // place (bounded) instead of ending the session.
+        _toggle(
+          'Core crash auto-recovery',
+          'If the V2Ray core itself crashes mid-session, '
+              'restart it in place (up to the restart budget) '
+              'instead of closing the VPN at once; when it '
+              'cannot be revived the session still closes and '
+              'says why',
+          s.coreAutoRestart,
+          (v) => s.coreAutoRestart = v,
+        ),
+        // Build 2161 (mobile queue, Top 5): sidecar fault
+        // isolation — a dead sidecar is restarted in place
+        // before the session is dropped for recovery.
+        _toggle(
+          'Sidecar fault isolation',
+          'If a sidecar engine (sing-box, Mieru, Sudoku) '
+              'stops mid-session, restart just that engine '
+              'once — the tunnel stays up — before falling '
+              'back to reconnecting the whole session',
+          s.sidecarInPlaceRestart,
+          (v) => s.sidecarInPlaceRestart = v,
+        ),
+        // Build 2161 (mobile queue, Top 5): leak detection
+        // warnings — baseline-vs-exit comparison while a
+        // session runs.
+        _toggle(
+          'Leak detection warnings',
+          'Keep a reading of your direct address while no '
+              'session runs, and warn if a connected '
+              'session\'s exit turns out to be that same '
+              'address — the sign traffic is escaping the '
+              'tunnel',
+          s.leakWarnings,
+          (v) => s.leakWarnings = v,
+        ),
+        // Build 2161 (mobile queue): the warm latency test —
+        // a single delay test also records the second round
+        // over the already-open connection.
+        _toggle(
+          'Warm latency test',
+          'A single delay test also measures a second round '
+              'while the test connection is still open, and '
+              'the server list shows that warm value beside '
+              'the cold one',
+          s.warmDelayTest,
+          (v) => s.warmDelayTest = v,
         ),
         _toggle(
           'Auto MTU discovery',

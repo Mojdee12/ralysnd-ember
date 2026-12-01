@@ -50,6 +50,41 @@ class ExitInfo {
   String get line => displayName.isEmpty ? ip : '$ip • $displayName';
 }
 
+/// Build 2161 (leak warnings): is this host a LAN / loopback
+/// address — a profile whose server lives on the user's own
+/// network, where the tunnel exit legitimately EQUALS the
+/// direct address and an equality check must not cry leak?
+/// Handles IPv4 private/loopback/link-local ranges, IPv6
+/// loopback / link-local / unique-local, 'localhost' and
+/// mDNS '.local' names. A public hostname is never LAN.
+bool isLanOrLoopbackHost(String host) {
+  final h = host.trim().toLowerCase();
+  if (h.isEmpty) return false;
+  if (h == 'localhost' || h.endsWith('.local')) return true;
+  if (h.startsWith('::1') || h.startsWith('fe80:') || h.startsWith('fe9') ||
+      h.startsWith('fea') || h.startsWith('feb')) {
+    return true;
+  }
+  if (h.startsWith('fc') || h.startsWith('fd')) {
+    // IPv6 unique-local fc00::/7 — only when it parses as an
+    // address (colons present), not a hostname starting fc/fd.
+    if (h.contains(':')) return true;
+  }
+  final parts = h.split('.');
+  if (parts.length == 4) {
+    final nums = parts.map(int.tryParse).toList();
+    if (nums.every((n) => n != null)) {
+      final a = nums[0]!, b = nums[1]!;
+      if (a == 10 || a == 127) return true;
+      if (a == 172 && b >= 16 && b <= 31) return true;
+      if (a == 192 && b == 168) return true;
+      if (a == 169 && b == 254) return true;
+      if (a == 0) return true;
+    }
+  }
+  return false;
+}
+
 /// English country names for the codes a VPN exit commonly lands in;
 /// the fallback for lookups that return only a code (Cloudflare
 /// trace). Anything missing falls back to the bare code.

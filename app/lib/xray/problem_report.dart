@@ -42,6 +42,8 @@ abstract final class ProblemTypes {
   static const String importRejection = 'importRejection';
   static const String sidecarFailure = 'sidecarFailure';
   static const String regionHopLockout = 'regionHopLockout';
+  // Build 2161: the leak warning (tunnel exit == direct exit).
+  static const String leakWarning = 'leakWarning';
 
   static const List<String> all = [
     connectFailure,
@@ -53,6 +55,7 @@ abstract final class ProblemTypes {
     importRejection,
     sidecarFailure,
     regionHopLockout,
+    leakWarning,
   ];
 
   /// The plain-language label the report and the share
@@ -67,6 +70,7 @@ abstract final class ProblemTypes {
     importRejection => 'Import rejected',
     sidecarFailure => 'Sidecar start failure',
     regionHopLockout => 'RegionHop panel lockout',
+    leakWarning => 'Possible traffic leak',
     _ => type,
   };
 }

@@ -306,6 +306,14 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _applyCadence();
+    // Build 2161 (camouflage icon): re-assert the remembered
+    // launcher face at every shell start — an OS component
+    // reset (or a restore onto a new phone) must not silently
+    // un-disguise the app, nor leave it disguised after the
+    // owner turned the setting off.
+    unawaited(
+      LauncherIconChannel.setCamouflage(widget.settings.camouflageIcon),
+    );
     // Build 2098 (post-2097 audit §7, item U-A): while an
     // Xray session is up, the updater reaches GitHub through
     // the session's own local HTTP inbound instead of only

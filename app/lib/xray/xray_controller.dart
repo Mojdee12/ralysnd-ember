@@ -1452,6 +1452,43 @@ class XrayController extends ChangeNotifier {
   String _sessionUnderlay = '';
   String get sessionUnderlay => _sessionUnderlay;
 
+  /// Build 2161: the live session's chain overlay (exit
+  /// leg), captured at adoption like [_sessionUnderlay] —
+  /// '' or 'warp'. The home chain card names the session
+  /// from this, never from the live setting.
+  String _sessionChainOverlay = '';
+  String get sessionChainOverlay => _sessionChainOverlay;
+
+  /// Build 2161 (Top 5 — clean teardown reason): why the
+  /// last session ended when the SERVICE ended it on its
+  /// own (a core death, an engine that stopped answering —
+  /// the native coreProblem), captured in refreshState on
+  /// the running→dead transition of an EXPECTED session.
+  /// A user-initiated disconnect never lands here. Shown on
+  /// the Home chain card until the next session is adopted;
+  /// persisted beside the session claim so an app restart
+  /// keeps the answer.
+  String lastTeardownReason = '';
+  int lastTeardownAtMs = 0;
+
+  /// Build 2161 (leak warnings): the DIRECT exit baseline —
+  /// the address the internet sees with NO session running,
+  /// read by the app process itself (it lives outside its
+  /// own TUN). Captured only while the leakWarnings gate is
+  /// on, throttled to one read per 10 minutes, persisted so
+  /// a session started right after an app launch still has
+  /// a baseline to compare against.
+  String _directExitBaselineIp = '';
+  int _directExitBaselineAtMs = 0;
+  bool _leakBaselineFetching = false;
+
+  /// The current leak warning ('' = none): set when a
+  /// running session's exit IS the direct baseline. Shown
+  /// on the Home chain card; cleared when the session ends
+  /// or a later check disagrees.
+  String leakWarning = '';
+  int _leakWarnedSinceMs = 0;
+
   /// The local wstunnel forward port of the live session
   /// (build 2072): 0 unless this session's WireGuard profile
   /// runs over WebSocket. Config rotations must keep pointing
@@ -1503,6 +1540,21 @@ class XrayController extends ChangeNotifier {
   /// but its listener unready — the wedged-listener
   /// debounce (see the supervision block in _pollTick).
   int _sidecarUnreadyTicks = 0;
+
+  /// Build 2161 (sidecar fault isolation): this session's
+  /// one in-place sidecar restart has been spent. Reset
+  /// wherever the session markers reset (_stopSidecars and
+  /// the connect path's sidecar adoption).
+  bool _sidecarInPlaceRestartUsed = false;
+
+  /// Build 2161: an in-place restart is in flight RIGHT NOW
+  /// (it takes seconds — process spawn + readiness). The
+  /// poll has no overlap guard, so a later supervision pass
+  /// landing mid-restart would read the half-started
+  /// sidecar as dead/wedged and drop the session the
+  /// restart is saving; the supervision block skips while
+  /// this is set.
+  bool _sidecarRestartInFlight = false;
   bool _statsBusy = false;
 
   bool isTesting(String id) => _testing.contains(id);
@@ -2149,6 +2201,31 @@ class XrayController extends ChangeNotifier {
               doc['sessionUnderlay'] is String
                   ? doc['sessionUnderlay'] as String
                   : '';
+          // Build 2161: the adopted session's exit leg,
+          // restored with its underlay.
+          _sessionChainOverlay =
+              doc['sessionChainOverlay'] is String
+                  ? doc['sessionChainOverlay'] as String
+                  : '';
+          // Build 2161: the last teardown reason, restored
+          // with the session claim.
+          lastTeardownReason =
+              doc['lastTeardownReason'] is String
+                  ? doc['lastTeardownReason'] as String
+                  : '';
+          lastTeardownAtMs =
+              doc['lastTeardownAtMs'] is int
+                  ? doc['lastTeardownAtMs'] as int
+                  : 0;
+          // Build 2161: the leak baseline, restored with it.
+          _directExitBaselineIp =
+              doc['directExitBaselineIp'] is String
+                  ? doc['directExitBaselineIp'] as String
+                  : '';
+          _directExitBaselineAtMs =
+              doc['directExitBaselineAtMs'] is int
+                  ? doc['directExitBaselineAtMs'] as int
+                  : 0;
           // Build 2107 (verification iteration 2): the
           // Lab-dial candidate persisted beside it, restored
           // into the watchdog stand-down if refreshState
@@ -2601,6 +2678,14 @@ class XrayController extends ChangeNotifier {
     // an adopted session used to lose it and the home
     // card fell back to the generic "an underlay tunnel".
     'sessionUnderlay': _sessionUnderlay,
+    // Build 2161: the live session's exit leg, same claim.
+    'sessionChainOverlay': _sessionChainOverlay,
+    // Build 2161: the last native teardown reason + when.
+    'lastTeardownReason': lastTeardownReason,
+    'lastTeardownAtMs': lastTeardownAtMs,
+    // Build 2161: the leak baseline, same document.
+    'directExitBaselineIp': _directExitBaselineIp,
+    'directExitBaselineAtMs': _directExitBaselineAtMs,
     'cfGoodIps': cfGoodIps,
     'shapeCache': shapeCache.toJson(),
     'dpiLabMemory': dpiLabMemory.toJson(),
@@ -3191,6 +3276,26 @@ class XrayController extends ChangeNotifier {
     } catch (_) {
       // Statistics overlay is best-effort by design.
     }
+  }
+
+  /// Build 2161 (mobile queue — per-group subscription
+  /// export): one subscription group's configs as a single
+  /// shareable text — the group's name as a leading comment
+  /// line, then every member's share link on its own line,
+  /// in store order. The text is a bearer credential set
+  /// (the links carry the configs' secrets), so callers put
+  /// it on the self-clearing clipboard (copySensitive), the
+  /// same treatment the subscription URL gets. '' when the
+  /// group has no members.
+  String subscriptionExportText(Subscription sub) {
+    final members = profilesOf(sub);
+    if (members.isEmpty) return '';
+    final out = StringBuffer()
+      ..writeln('# ${sub.name.isEmpty ? 'Subscription' : sub.name}');
+    for (final p in members) {
+      out.writeln(profileToLink(p));
+    }
+    return out.toString().trimRight();
   }
 
   Future<void> save() => _save();
@@ -4328,6 +4433,32 @@ class XrayController extends ChangeNotifier {
                 !removedKeys.contains(profileIdentityKey(p))))
           p,
     ];
+    // Build 2161 (mobile queue — duplicate detection on
+    // refresh): within-fetch duplicates are KEPT on purpose
+    // (the F-M21 queue-carry below spends one old profile per
+    // fetched copy, so each duplicate owns its totals/star/
+    // label) — but until now their presence was invisible.
+    // Count exact identity repeats in the admitted set and
+    // journal the count once, so a panel serving the same
+    // node twice is a reported fact, not a silent doubling.
+    {
+      final seenIdentities = <String>{};
+      var dupeCount = 0;
+      for (final p in storeFetched) {
+        if (!seenIdentities.add(identityOf(p))) dupeCount++;
+      }
+      if (dupeCount > 0) {
+        diagnostics.add(
+          'subscription',
+          'This refresh of ${sub.name.isEmpty ? (Uri.tryParse(sub.url)?.host ?? 'a subscription') : sub.name} '
+              'carried $dupeCount duplicate ${dupeCount == 1 ? 'config' : 'configs'} '
+              '(the same server and credentials listed more than once). '
+              'Each copy is kept — copies can carry different totals, '
+              'stars and labels.',
+          ok: true,
+        );
+      }
+    }
     // Build 2097 (post-2096 audit C-L6): the candidate ids
     // some fetched profile matches EXACTLY (primary
     // identity). The VMess legacy fallback below must not
@@ -5673,6 +5804,7 @@ class XrayController extends ChangeNotifier {
     // Build 2116 (B13-2): the session's underlay name is
     // part of the same live-session claim.
     _sessionUnderlay = '';
+    _sessionChainOverlay = '';
     // Build 2103 (verification iteration 2): a restore is
     // a store replacement, so the one-time address-name
     // heal runs here too when the restored settings have
@@ -5974,6 +6106,31 @@ class XrayController extends ChangeNotifier {
       _startPolling();
       _fetchExitInfo();
     } else if (!state.paused) {
+      // Build 2161 (clean teardown reason): an EXPECTED
+      // session that is simply gone, with the service's own
+      // reason attached, is a native teardown — record why
+      // it ended before the expectation is cleared. A user
+      // disconnect clears the expectation first (and a
+      // user-stopped service carries no coreProblem), so
+      // neither lands here.
+      if (_expectRunning && state.coreProblem.isNotEmpty) {
+        lastTeardownReason = state.coreProblem;
+        lastTeardownAtMs = DateTime.now().millisecondsSinceEpoch;
+        diagnostics.add(
+          'connect',
+          'The session ended on its own: ${state.coreProblem}',
+          ok: false,
+        );
+        unawaited(_save());
+      }
+      // Build 2161 (leak warnings): no session — the
+      // warning clears and the direct baseline is kept
+      // fresh for the next session's comparison.
+      if (leakWarning.isNotEmpty) {
+        leakWarning = '';
+        notifyListeners();
+      }
+      _maybeCaptureLeakBaseline2161();
       _expectRunning = false;
       _connectedProfileId = '';
       // Build 2107 (verification iteration 3): a session-end
@@ -6325,7 +6482,9 @@ class XrayController extends ChangeNotifier {
       // core down and the auto-reconnect / failover
       // machinery takes it from there, restarting the
       // sidecar with the session).
-      if (_sessionSidecarPort != 0 && ++_sidecarTick % 5 == 0) {
+      if (_sessionSidecarPort != 0 &&
+          !_sidecarRestartInFlight &&
+          ++_sidecarTick % 5 == 0) {
         final st = _sessionSidecarKind == 'mieru'
             ? await MieruPlatform.state()
             : _sessionSidecarKind == 'sudokubox'
@@ -6333,14 +6492,19 @@ class XrayController extends ChangeNotifier {
             : await SingBoxPlatform.state();
         if (!st.running) {
           _sidecarUnreadyTicks = 0;
-          diagnostics.add(
-            'connect',
-            'The $_sidecarLabel '
-                'stopped mid-session; the session is being '
-                'recovered.',
-            ok: false,
-          );
-          unawaited(XrayPlatform.stop());
+          // Build 2161 (fault isolation): one in-place
+          // restart first, when the owner armed it — the
+          // tunnel stays up; the drop below is the fallback.
+          if (!await _trySidecarInPlaceRestart()) {
+            diagnostics.add(
+              'connect',
+              'The $_sidecarLabel '
+                  'stopped mid-session; the session is being '
+                  'recovered.',
+              ok: false,
+            );
+            unawaited(XrayPlatform.stop());
+          }
         } else if (!st.ready) {
           // Build 2125 (audit A25-27 / P-32): the listener
           // health is supervised too — up to 2124 only the
@@ -6352,14 +6516,18 @@ class XrayController extends ChangeNotifier {
           // dead process.
           if (++_sidecarUnreadyTicks >= 2) {
             _sidecarUnreadyTicks = 0;
-            diagnostics.add(
-              'connect',
-              'The $_sidecarLabel '
-                  'is running but its listener stopped '
-                  'answering; the session is being recovered.',
-              ok: false,
-            );
-            unawaited(XrayPlatform.stop());
+            // Build 2161: the wedged listener gets the same
+            // one in-place restart chance as a dead process.
+            if (!await _trySidecarInPlaceRestart()) {
+              diagnostics.add(
+                'connect',
+                'The $_sidecarLabel '
+                    'is running but its listener stopped '
+                    'answering; the session is being recovered.',
+                ok: false,
+              );
+              unawaited(XrayPlatform.stop());
+            }
           }
         } else {
           _sidecarUnreadyTicks = 0;
@@ -6393,6 +6561,8 @@ class XrayController extends ChangeNotifier {
       // the exit monitor re-checks the exit on its cadence.
       _syncFetchDirectives2147(sample);
       _exitMonitorTick2147(sample);
+      // Build 2161: the leak comparison rides the same tick.
+      _leakCheckTick2161(sample);
     }
     if (!sample.running && sample.paused) {
       // Build 2081 (verification V-8): the tunnel is PAUSED
@@ -7130,6 +7300,121 @@ class XrayController extends ChangeNotifier {
     _fetchExitInfo();
   }
 
+  /// Build 2161 (leak warnings): the pure verdict — a
+  /// session leaks when its measured exit IS the direct
+  /// baseline and the profile's server is not on the user's
+  /// own network (where equality is the expected shape).
+  /// Unit-tested in build2161_test.dart.
+  static bool leakVerdict2161({
+    required String tunnelExitIp,
+    required String directBaselineIp,
+    required String profileAddress,
+  }) =>
+      tunnelExitIp.isNotEmpty &&
+      directBaselineIp.isNotEmpty &&
+      tunnelExitIp == directBaselineIp &&
+      !isLanOrLoopbackHost(profileAddress);
+
+  /// The direct exit read: the app process lives outside
+  /// its own TUN, so a plain HTTPS fetch from here samples
+  /// the untunnelled path — Cloudflare's trace, the same
+  /// endpoint family the exit machinery uses. '' on any
+  /// failure (a failed read is no evidence either way).
+  Future<String> _fetchDirectExitIp2161() async {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 6);
+    try {
+      final request = await client.getUrl(
+        Uri.parse('https://www.cloudflare.com/cdn-cgi/trace'),
+      );
+      final response = await request.close().timeout(
+        const Duration(seconds: 8),
+      );
+      final body = await response.transform(utf8.decoder).join();
+      for (final line in body.split('\n')) {
+        if (line.startsWith('ip=')) return line.substring(3).trim();
+      }
+    } catch (_) {
+      // No baseline this time — the check simply stays off
+      // until a read lands.
+    } finally {
+      client.close(force: true);
+    }
+    return '';
+  }
+
+  /// Keeps the direct baseline fresh while NO session runs
+  /// (refreshState's dead branch): at most one read per
+  /// 10 minutes, and only while the gate is on — off, the
+  /// app makes no new network reads at all.
+  void _maybeCaptureLeakBaseline2161() {
+    if (!settings.leakWarnings || _leakBaselineFetching) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_directExitBaselineIp.isNotEmpty &&
+        now - _directExitBaselineAtMs < 10 * 60 * 1000) {
+      return;
+    }
+    _leakBaselineFetching = true;
+    unawaited(
+      _fetchDirectExitIp2161().then((ip) {
+        _leakBaselineFetching = false;
+        if (ip.isNotEmpty && !state.running) {
+          _directExitBaselineIp = ip;
+          _directExitBaselineAtMs = DateTime.now().millisecondsSinceEpoch;
+          unawaited(_save());
+        }
+      }),
+    );
+  }
+
+  /// The per-tick leak comparison (the poll's running
+  /// branch): the session's exit against the baseline.
+  /// Warns once per session (journal + problem report +
+  /// the Home-visible [leakWarning]); clears when a later
+  /// exit read disagrees.
+  void _leakCheckTick2161(XrayState sample) {
+    if (!settings.leakWarnings || !sample.running) return;
+    // Standalone WARP / AWG sessions report through their
+    // own state shapes; the comparison is defined for the
+    // Xray session this controller drives.
+    if (warpSession || awgSession) return;
+    final info = exitInfo;
+    if (info == null || info.ip.isEmpty || _directExitBaselineIp.isEmpty) {
+      return;
+    }
+    final p = _profileById(_connectedProfileId);
+    if (p == null) return;
+    final leaking = leakVerdict2161(
+      tunnelExitIp: info.ip,
+      directBaselineIp: _directExitBaselineIp,
+      profileAddress: p.address,
+    );
+    if (leaking && _leakWarnedSinceMs != sample.sinceMs) {
+      _leakWarnedSinceMs = sample.sinceMs;
+      leakWarning =
+          'The exit address (${info.ip}) is the same as your '
+          'direct connection — traffic may be escaping the tunnel.';
+      diagnostics.add(
+        'exit',
+        'Leak warning: this session\'s exit (${info.ip}) '
+            'equals the direct address read with no VPN '
+            'running. Unless ${p.name} is hosted on your own '
+            'network, the tunnel is not carrying this traffic.',
+        ok: false,
+      );
+      recordProblem(
+        type: ProblemTypes.leakWarning,
+        profile: p,
+        stage: 'leak check',
+        reason: 'the session exit equals the direct address',
+      );
+      notifyListeners();
+    } else if (!leaking && leakWarning.isNotEmpty) {
+      leakWarning = '';
+      notifyListeners();
+    }
+  }
+
   /// Features #17/#21a: the housekeeping tick — scheduled
   /// profile tests (the starred set) and the scheduled ping
   /// sweep, each on its own gate and cadence.
@@ -7343,6 +7628,10 @@ class XrayController extends ChangeNotifier {
           settings,
           psiphonUnderlay: settings.underlay == 'psiphon',
           warpUnderlay: settings.underlay == 'warp',
+          // Build 2161: the overlay rides rotations like the
+          // underlay (the live setting, as above).
+          warpOverlay:
+              settings.chainOverlay == 'warp' && _sessionSidecarPort == 0,
           warp: warpProfile,
           dnsttUnderlay: settings.underlay == 'dnstt',
           olcrtcUnderlay: settings.underlay == 'olcrtc',
@@ -7383,6 +7672,10 @@ class XrayController extends ChangeNotifier {
         settings,
         psiphonUnderlay: settings.underlay == 'psiphon',
         warpUnderlay: settings.underlay == 'warp',
+        // Build 2161: the overlay rides rotations like the
+        // underlay (the live setting, as above).
+        warpOverlay:
+            settings.chainOverlay == 'warp' && _sessionSidecarPort == 0,
         warp: warpProfile,
         dnsttUnderlay: settings.underlay == 'dnstt',
         olcrtcUnderlay: settings.underlay == 'olcrtc',
@@ -7528,6 +7821,19 @@ class XrayController extends ChangeNotifier {
   /// Applies to the NEXT V2Ray session: a running session
   /// keeps the shape it started with.
   Future<void> setUnderlay(String value) async {
+    // Build 2161: symmetric to setChainOverlay — the WARP
+    // underlay cannot be set while WARP is the exit leg.
+    if (value == 'warp' && settings.chainOverlay == 'warp') {
+      diagnostics.add(
+        'chain',
+        'The EmberWarp underlay was not set: EmberWarp is '
+            'already this chain\'s exit leg — one warp core '
+            'cannot be both ends of a session. Turn the WARP '
+            'exit leg off first.',
+        ok: false,
+      );
+      return;
+    }
     settings.underlay = switch (value) {
       'psiphon' => 'psiphon',
       'warp' => 'warp',
@@ -7552,6 +7858,39 @@ class XrayController extends ChangeNotifier {
         'Underlay off: the next V2Ray session connects '
             'directly.',
     });
+    await _save();
+    notifyListeners();
+  }
+
+  /// Sets the chain overlay (build 2161): 'warp' makes
+  /// EmberWarp the session's EXIT leg (traffic leaves
+  /// through WARP after the proxy); anything else reads as
+  /// 'none'. The same engine cannot be both legs — setting
+  /// the WARP overlay while the WARP underlay is on is
+  /// refused with the reason journaled (one warp core, one
+  /// session), and [setUnderlay] refuses symmetrically.
+  /// Applies to the NEXT V2Ray session, like the underlay.
+  Future<void> setChainOverlay(String value) async {
+    if (value == 'warp' && settings.underlay == 'warp') {
+      diagnostics.add(
+        'chain',
+        'The WARP exit leg was not set: EmberWarp is already '
+            'this chain\'s first hop (the underlay) — one warp '
+            'core cannot be both ends of a session. Turn the '
+            'EmberWarp underlay off first.',
+        ok: false,
+      );
+      return;
+    }
+    settings.chainOverlay = value == 'warp' ? 'warp' : 'none';
+    diagnostics.add(
+      'chain',
+      settings.chainOverlay == 'warp'
+          ? 'Exit leg set to EmberWarp: the next V2Ray session '
+                'will leave through WARP after the proxy.'
+          : 'Exit leg off: the next V2Ray session leaves '
+                'through the proxy itself.',
+    );
     await _save();
     notifyListeners();
   }
@@ -10865,6 +11204,65 @@ class XrayController extends ChangeNotifier {
     return singBoxListenPort;
   }
 
+  /// Build 2161 (sidecar fault isolation): ONE in-place
+  /// restart of the session's sidecar, tunnel untouched.
+  /// Returns true when the sidecar is back on the session's
+  /// own port — the core's outbound reconnects to it on its
+  /// next dial, so the session never dropped. Every failure
+  /// (gate off, restart already spent, no live profile, a
+  /// start error, a different port than the session's)
+  /// returns false and the caller takes the recovery drop
+  /// the poll has always used.
+  Future<bool> _trySidecarInPlaceRestart() async {
+    if (!settings.sidecarInPlaceRestart || _sidecarInPlaceRestartUsed) {
+      return false;
+    }
+    final p = _profileById(_connectedProfileId);
+    if (p == null || _sessionSidecarPort == 0) return false;
+    _sidecarInPlaceRestartUsed = true;
+    _sidecarRestartInFlight = true;
+    try {
+      // Stop ONLY this session's kind — the other engines'
+      // processes are not this session's to reap.
+      switch (_sessionSidecarKind) {
+        case 'mieru':
+          await MieruPlatform.stop();
+        case 'sudokubox':
+          await SudokuBoxPlatform.stop();
+        default:
+          await SingBoxPlatform.stop();
+      }
+      final port = await _startSidecarFor(p);
+      if (port != _sessionSidecarPort) {
+        diagnostics.add(
+          'connect',
+          'The $_sidecarLabel restarted on a different port '
+              '($port, the session expects $_sessionSidecarPort); '
+              'the session is being recovered instead.',
+          ok: false,
+        );
+        return false;
+      }
+      diagnostics.add(
+        'connect',
+        'The $_sidecarLabel was restarted in place; the '
+            'tunnel stayed up.',
+        ok: true,
+      );
+      return true;
+    } catch (e) {
+      diagnostics.add(
+        'connect',
+        'The $_sidecarLabel could not be restarted in place '
+            '($e); the session is being recovered.',
+        ok: false,
+      );
+      return false;
+    } finally {
+      _sidecarRestartInFlight = false;
+    }
+  }
+
   /// Stops the sidecar engines (build 2075; the Sudoku
   /// engine joined in build 2127) and the Zapret desync
   /// proxy (build 2127, H1), and clears the session
@@ -10873,6 +11271,7 @@ class XrayController extends ChangeNotifier {
     _sessionSidecarPort = 0;
     _sessionSidecarKind = '';
     _sessionZapretStrategy = '';
+    _sidecarInPlaceRestartUsed = false;
     // Build 2126 (audit A26-16): the unready debounce is
     // per-session evidence — it resets with the session,
     // so a stale count cannot pair with the next
@@ -11444,6 +11843,18 @@ class XrayController extends ChangeNotifier {
       final warpChained = settings.underlay == 'warp' && !sidecarServed;
       final dnsttChained = settings.underlay == 'dnstt' && !sidecarServed;
       final olcrtcChained = settings.underlay == 'olcrtc' && !sidecarServed;
+      // Build 2161: the WARP chain overlay (exit leg) — the
+      // mirror flag. The setters + the store read guarantee
+      // it is never 'warp' together with the warp underlay.
+      final warpOverlayOn = settings.chainOverlay == 'warp' && !sidecarServed;
+      if (settings.chainOverlay == 'warp' && sidecarServed) {
+        diagnostics.add(
+          'connect',
+          'The EmberWarp exit leg is on, but ${p.protocol.label} '
+              'runs on its sidecar engine — this session leaves '
+              'through the sidecar, un-chained.',
+        );
+      }
       // Build 2157 (feature pick 4): the owner's hand-picked
       // ByeDPI desync hop — a chain hop in front of the
       // proxy, distinct from the DPI Lab (no Lab run, no
@@ -11500,7 +11911,7 @@ class XrayController extends ChangeNotifier {
       // readiness — a gateway proven through the exit —
       // completes the connect below.
       var warpArgs = const <String>[];
-      if (warpChained) {
+      if (warpChained || warpOverlayOn) {
         chainNotice = '';
         _lastChainProblem = '';
         warpArgs = buildWarpArgs(
@@ -11509,8 +11920,12 @@ class XrayController extends ChangeNotifier {
         );
         diagnostics.add(
           'chain',
-          'Chaining over EmberWarp: the warp core’s egress '
-              'will ride this session’s exit-node.',
+          warpOverlayOn
+              ? 'Exit leg over EmberWarp: this session leaves '
+                    'through the proxy first, then WARP — the '
+                    'warp core’s egress rides the proxy outbound.'
+              : 'Chaining over EmberWarp: the warp core’s egress '
+                    'will ride this session’s exit-node.',
         );
         // Build 2080: a missing identity is provisioned
         // directly BEFORE the session — a chained core cannot
@@ -11594,6 +12009,9 @@ class XrayController extends ChangeNotifier {
         );
         checkAlive();
         _sessionSidecarPort = sidecarPort;
+        // Build 2161: a fresh session re-arms the one
+        // in-place sidecar restart.
+        _sidecarInPlaceRestartUsed = false;
         diagnostics.add(
           'connect',
           '${p.protocol.label} is served by the '
@@ -11674,6 +12092,7 @@ class XrayController extends ChangeNotifier {
           !sidecarServed &&
           !chained &&
           !warpChained &&
+          !warpOverlayOn &&
           !dnsttChained &&
           !olcrtcChained &&
           dialProfile.zapretStrategy.isEmpty) {
@@ -11726,6 +12145,7 @@ class XrayController extends ChangeNotifier {
             settings,
             psiphonUnderlay: chained,
         warpUnderlay: warpChained,
+        warpOverlay: warpOverlayOn,
         warp: warpProfile,
         dnsttUnderlay: dnsttChained,
         olcrtcUnderlay: olcrtcChained,
@@ -11797,9 +12217,14 @@ class XrayController extends ChangeNotifier {
         socksUser: _lanUser,
         socksPass: _lanPass,
         killSwitch: settings.killSwitch,
+        // Build 2161: the overlay session also passes 'warp'
+        // — the service spawns + supervises the warp core
+        // identically (its egress rides the secondary
+        // inbound in both shapes; only the Xray-side routing
+        // of that egress differs, and that is config-side).
         underlay: chained
             ? 'psiphon'
-            : warpChained
+            : (warpChained || warpOverlayOn)
             ? 'warp'
             : dnsttChained
             ? 'dnstt'
@@ -11821,6 +12246,9 @@ class XrayController extends ChangeNotifier {
         // Settings choice rides to the service, which keeps
         // the interface when the session shape is unchanged.
         reuseTun: settings.tunReuseOnReconnect,
+        // Build 2161: core crash auto-recovery — the
+        // Settings gate rides to the service's supervisor.
+        coreAutoRestart: settings.coreAutoRestart,
       );
       startIssued = true;
       // The service reports itself once the tunnel is really up.
@@ -11848,7 +12276,7 @@ class XrayController extends ChangeNotifier {
         }
         throw StateError('start-failed');
       }
-      if (warpChained &&
+      if ((warpChained || warpOverlayOn) &&
           !await _awaitWarpReady(
             warpArgs,
             wait: const Duration(seconds: 150),
@@ -11936,6 +12364,12 @@ class XrayController extends ChangeNotifier {
           : olcrtcChained
           ? 'olcrtc'
           : '';
+      // Build 2161: the session's exit leg, same capture.
+      _sessionChainOverlay = warpOverlayOn ? 'warp' : '';
+      // Build 2161: a live session supersedes the last
+      // teardown's reason.
+      lastTeardownReason = '';
+      lastTeardownAtMs = 0;
       // Build 2123 (audit C-01): an IPv6 family this
       // session does not capture is journaled at adoption —
       // never silent. The WireGuard path has journaled its
@@ -12159,6 +12593,7 @@ class XrayController extends ChangeNotifier {
     // Build 2098 (post-2097 audit M16): the session's
     // captured underlay ends with the session.
     _sessionUnderlay = '';
+    _sessionChainOverlay = '';
     // Build 2092 (UI audit item 5): the cleared id reaches
     // the store with the stop, so a later adopt never
     // resurrects a dead session's profile.
@@ -12291,6 +12726,14 @@ class XrayController extends ChangeNotifier {
       );
       final ms = (r['ms'] as num?)?.toInt() ?? -1;
       p.delayMs = ms;
+      // Build 2161 (warm latency test): the last round over
+      // the same throwaway core, recorded only when the gate
+      // is on and this was a single (2-round) test — bulk
+      // runs 1 round, where last == cold and a "warm" value
+      // would be a lie.
+      if (settings.warmDelayTest && !bulk && ms >= 0) {
+        p.warmDelayMs = (r['warmMs'] as num?)?.toInt() ?? -1;
+      }
       p.delayFailed = ms < 0;
       p.delayStage = 'core';
       if (ms >= 0) {

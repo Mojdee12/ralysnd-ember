@@ -849,6 +849,11 @@ class _UnderlayCard extends StatelessWidget {
     // running over, and a 'none' setting fell through to
     // "Psiphon".
     final sessionUnderlay = xray.sessionUnderlay;
+    // Build 2161: the exit leg (chain overlay) — the
+    // session's captured value while live, the setting
+    // otherwise, same doctrine as the underlay above.
+    final overlay = xray.settings.chainOverlay;
+    final sessionOverlay = xray.sessionChainOverlay;
     // Build 2144 (reskin, pro5 detail sample): the UNDERLAY
     // panel's right-hand value — the session's underlay while
     // live, the chosen one otherwise, in the chips' own names.
@@ -941,6 +946,56 @@ class _UnderlayCard extends StatelessWidget {
                 : 'V2Ray sessions connect directly.',
             style: Ember.caption,
           ),
+          // Build 2161 (one-tap chain, second direction):
+          // the exit leg — WARP AFTER the proxy. One tap on
+          // the chip arms it for the next session; the same
+          // EmberWarp cannot be both legs (the setter
+          // refuses and journals why).
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              const Icon(Icons.exit_to_app_rounded, size: 16, color: MapUi.dim),
+              const SizedBox(width: 7),
+              Text('Exit leg', style: Ember.microLabel),
+              const Spacer(),
+              Text(
+                (live ? sessionOverlay : overlay) == 'warp'
+                    ? 'EmberWarp'
+                    : 'None',
+                style: Ember.dimStyle,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
+            children: [
+              EmberChip(
+                label: 'None',
+                selected: overlay == 'none',
+                onTap: () => xray.setChainOverlay('none'),
+              ),
+              EmberChip(
+                label: 'EmberWarp',
+                selected: overlay == 'warp',
+                onTap: () => xray.setChainOverlay('warp'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            live && sessionOverlay == 'warp'
+                ? 'This session leaves through EmberWarp after '
+                      'the proxy — sites see a WARP exit.'
+                : overlay == 'warp'
+                ? 'V2Ray sessions will connect through the proxy '
+                      'first, then leave through the EmberWarp '
+                      'core — extra security: the sites see a '
+                      'WARP exit, the proxy only sees WARP traffic.'
+                : 'V2Ray sessions leave through the proxy itself.',
+            style: Ember.caption,
+          ),
           if (underlay == 'dnstt') ...[
             const SizedBox(height: 10),
             MapActionPill(
@@ -955,6 +1010,57 @@ class _UnderlayCard extends StatelessWidget {
               icon: Icons.video_call_rounded,
               label: 'OLCRTC settings',
               onTap: () => openOlcrtcSettings(context, xray),
+            ),
+          ],
+          // Build 2161 (clean teardown reason): why the
+          // last session ended when the service ended it —
+          // visible until the next session is adopted.
+          // Build 2161 (leak warnings): while the warning is
+          // live it leads this card.
+          if (xray.leakWarning.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.warning_amber_rounded,
+                  size: 15,
+                  color: Color(0xFFE5484D),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Leak warning: ${xray.leakWarning}',
+                    style: const TextStyle(
+                      fontSize: Ember.fontSmall,
+                      height: 1.35,
+                      color: Color(0xFFE5484D),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (!live && xray.lastTeardownReason.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.info_outline_rounded,
+                  size: 15,
+                  color: Ember.orange,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Last session ended: ${xray.lastTeardownReason}',
+                    style: Ember.caption,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
             ),
           ],
           if (xray.chainNotice.isNotEmpty) ...[

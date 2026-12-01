@@ -133,6 +133,25 @@ abstract final class EngineClaimChannel {
   }
 }
 
+/// Build 2161 (camouflage icon): the launcher-alias flip.
+/// [camo] true enables the disguise alias (.IconCamo, the
+/// "Notes" notepad) and disables the default; false restores
+/// the shipped face. Best-effort like the claim channel —
+/// a missing channel (desktop, tests) simply leaves the
+/// launcher as it is.
+abstract final class LauncherIconChannel {
+  static const _channel = MethodChannel('app/android');
+
+  static Future<void> setCamouflage(bool camo) async {
+    try {
+      await _channel.invokeMethod<bool>('setLauncherIcon', {'camo': camo});
+    } catch (_) {
+      // Best effort — the setting row reports the choice;
+      // the flip is re-asserted at every shell start.
+    }
+  }
+}
+
 class SecretStore {
   static const _channel = MethodChannel('app/android');
 

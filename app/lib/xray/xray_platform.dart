@@ -328,6 +328,9 @@ class XrayPlatform {
     // XraySettings.tunReuseOnReconnect, plumbed exactly
     // like [bridge] above.
     bool reuseTun = false,
+    // Core crash auto-recovery (build 2161):
+    // XraySettings.coreAutoRestart, plumbed like [reuseTun].
+    bool coreAutoRestart = false,
   }) => _channel.invokeMethod('xraySetOn', {
     'on': true,
     'config': config,
@@ -351,6 +354,8 @@ class XrayPlatform {
     'bridge': bridge,
     // Build 2159 (B15): see the [reuseTun] parameter.
     'reuseTun': reuseTun,
+    // Build 2161: see the [coreAutoRestart] parameter.
+    'coreAutoRestart': coreAutoRestart,
   });
 
   /// Starts the standalone WARP tunnel (build 2030): the

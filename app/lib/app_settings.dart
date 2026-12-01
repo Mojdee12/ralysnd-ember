@@ -185,12 +185,28 @@ class AppSettings extends ChangeNotifier {
   /// throttled to once per 24 h against this stamp.
   int lastEmberUpdateCheckMs = 0;
 
-  /// Build 2075 (feature item 11): the app lock's PIN, stored
-  /// only as its SHA-256 hex (the tree's pure-Dart sha256Hex).
+  /// Build 2075 (feature item 11): the app lock's PIN hash.
   /// '' = no lock. The lock screen gates the app at launch.
+  /// Build 2149 (audit A43-29): the stored form is a salted
+  /// PBKDF2-HMAC-SHA256 (`v2:` record, see app_lock.dart's
+  /// pinHashOf); pre-2149 single-SHA-256 records still verify
+  /// and migrate on first success. (Build 2161: this comment
+  /// previously still described the pre-2149 form — the
+  /// 2026-12-01 audit's S-M3 was raised against the stale
+  /// comment; the verifier itself was already hardened.)
   String appLockPinHash = '';
 
   bool get appLockEnabled => appLockPinHash.isNotEmpty;
+
+  /// Build 2161 (camouflage icon): when true, the launcher
+  /// shows the disguise face (the .IconCamo activity-alias —
+  /// a neutral notepad icon labelled "Notes") instead of
+  /// Ember's own. Default false = the shipped face. The
+  /// alias flip itself is MainActivity's setLauncherIcon
+  /// channel call; this flag is the remembered choice, and
+  /// the shell re-asserts it at startup so an OS component
+  /// reset cannot silently un-disguise (or disguise) the app.
+  bool camouflageIcon = false;
 
   /// Build 2077 (feature queue #7, biometric half): unlock
   /// with the device's fingerprint or face instead of typing
@@ -589,6 +605,7 @@ class AppSettings extends ChangeNotifier {
       if (j['app_lock_pin_hash'] case final String v) {
         appLockPinHash = v;
       }
+      camouflageIcon = j['camouflage_icon'] == true;
       // Build 2077: a wrong-typed stored value reads false
       // (the same tolerance as every other bool here) — a
       // corrupt store can never enable biometrics by itself.
@@ -909,6 +926,7 @@ class AppSettings extends ChangeNotifier {
         'ember_auto_connect': emberAutoConnect,
         'ember_update_checked_ms': lastEmberUpdateCheckMs,
         'app_lock_pin_hash': appLockPinHash,
+        'camouflage_icon': camouflageIcon,
         'app_lock_biometric': appLockBiometric,
         'app_lock_failed_attempts': appLockFailedAttempts,
         'app_lock_cooldown_until_ms': appLockCooldownUntilMs,

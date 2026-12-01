@@ -246,6 +246,14 @@ class XrayVpnService : VpnService() {
     // (their sessions always carry a bridge subprocess).
     private var sessionBridge = "hev"
 
+    // Core crash auto-recovery (build 2161): whether THIS
+    // session's start carried the owner's gate
+    // (EXTRA_CORE_AUTO_RESTART, default off). When on, a
+    // DEAD V2Ray core gets restartCore's counted in-place
+    // restart in the supervisor instead of ending the
+    // session at once.
+    private var sessionCoreAutoRestart = false
+
     // TUN-reuse session state (build 2159, B15): whether
     // THIS session's start carried the Dart-supplied reuse
     // flag (EXTRA_REUSE_TUN, default off — see the start
@@ -538,6 +546,9 @@ class XrayVpnService : VpnService() {
                 // exactly as builds ≤2158.
                 val reuseTun =
                     intent.getBooleanExtra(EXTRA_REUSE_TUN, false)
+                // Core crash auto-recovery (build 2161).
+                val coreAutoRestart =
+                    intent.getBooleanExtra(EXTRA_CORE_AUTO_RESTART, false)
                 // Build 2110 (wg-start diagnosis, defect 3):
                 // the validity check moves BELOW
                 // startInForeground. This intent arrived via
@@ -572,6 +583,7 @@ class XrayVpnService : VpnService() {
                             socksUser, socksPass,
                             dnsttArgs, wgWstunnel, wstunnelArgs,
                             olcrtcArgs, bridge, reuseTun,
+                            coreAutoRestart,
                         )
                     } catch (e: Throwable) {
                         startFailed("XrayVpnService.startTunnel", e)
@@ -724,6 +736,10 @@ class XrayVpnService : VpnService() {
         // restarts — see the reuse branch below. Default
         // false: every start re-establishes, as ≤2158.
         reuseTun: Boolean = false,
+        // Core crash auto-recovery (build 2161): the
+        // owner's gate for this session (see
+        // sessionCoreAutoRestart). Default false.
+        coreAutoRestart: Boolean = false,
     ) {
         // Build 2068 breadcrumb (control trail): the worker
         // reached the tunnel builder.
@@ -754,6 +770,9 @@ class XrayVpnService : VpnService() {
         // so a notification Resume re-runs the start with
         // the same reuse consent the session began with.
         sessionReuseTun = reuseTun
+        // Build 2161: kept like the other session args so a
+        // Resume restarts with the same recovery consent.
+        sessionCoreAutoRestart = coreAutoRestart
         wstunnelFails = 0
         wstunnelRespawns = 0
         sessionWarpMode = false
@@ -1504,8 +1523,24 @@ class XrayVpnService : VpnService() {
                 if (!rotating) {
                     if (x != null && !x.isAlive) {
                         Log.e(TAG, "xray exited (${x.exitValue()})")
-                        onSessionDied("the V2Ray core exited (${x.exitValue()})")
-                        return@execute
+                        // Build 2161 (core crash auto-recovery;
+                        // the owner's gate, default OFF — off,
+                        // this branch is the pre-2161 teardown,
+                        // unchanged): a dead core gets the same
+                        // counted in-place restart a wedged core
+                        // gets below. restartCore's budget and
+                        // its fail() path govern — when it
+                        // returns false the session is already
+                        // ended, so this branch just stops.
+                        var recovered2161 = false
+                        if (sessionCoreAutoRestart) {
+                            recovered2161 = restartCore()
+                            if (!recovered2161) return@execute
+                        }
+                        if (!recovered2161) {
+                            onSessionDied("the V2Ray core exited (${x.exitValue()})")
+                            return@execute
+                        }
                     }
                     if (t != null && !t.isAlive) {
                         Log.e(TAG, "tunlink exited (${t.exitValue()})")
@@ -2758,6 +2793,9 @@ class XrayVpnService : VpnService() {
         // Dart-supplied flag; absent = false = every start
         // re-establishes the TUN, as builds ≤2158.
         private const val EXTRA_REUSE_TUN = "reuseTun"
+        // Build 2161: the xraySetOn 'coreAutoRestart'
+        // argument; default false.
+        private const val EXTRA_CORE_AUTO_RESTART = "coreAutoRestart"
         private const val EXTRA_WG_WSTUNNEL = "wgWstunnel"
         private const val EXTRA_WSTUNNEL_ARGS = "wstunnelArgs"
         private const val EXTRA_ENGINE = "engine"
@@ -2934,6 +2972,10 @@ class XrayVpnService : VpnService() {
             // XraySettings.tunReuseOnReconnect via the
             // xraySetOn 'reuseTun' argument; default false.
             reuseTun: Boolean = false,
+            // Core crash auto-recovery (build 2161):
+            // XraySettings.coreAutoRestart via the xraySetOn
+            // 'coreAutoRestart' argument; default false.
+            coreAutoRestart: Boolean = false,
         ) {
             val intent = Intent(context, XrayVpnService::class.java).apply {
                 action = ACTION_START
@@ -2958,6 +3000,7 @@ class XrayVpnService : VpnService() {
                 putStringArrayListExtra(EXTRA_OLCRTC_ARGS, ArrayList(olcrtcArgs))
                 putExtra(EXTRA_BRIDGE, bridge)
                 putExtra(EXTRA_REUSE_TUN, reuseTun)
+                putExtra(EXTRA_CORE_AUTO_RESTART, coreAutoRestart)
                 putExtra(EXTRA_WG_WSTUNNEL, wgWstunnel)
                 putStringArrayListExtra(
                     EXTRA_WSTUNNEL_ARGS,

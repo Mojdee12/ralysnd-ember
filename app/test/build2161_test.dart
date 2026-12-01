@@ -1,0 +1,681 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:firefox_vpn/app_settings.dart';
+import 'package:firefox_vpn/core/android_core.dart';
+import 'package:firefox_vpn/xray/config_builder.dart';
+import 'package:firefox_vpn/xray/warp_args.dart';
+import 'package:firefox_vpn/xray/xray_controller.dart';
+import 'package:firefox_vpn/xray/exit_info.dart';
+import 'package:firefox_vpn/xray/xray_models.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+// Build 2161 gates — the mobile feature queue build.
+//
+// Part 1 (audit fixes, security-audit-android-2026-12-01):
+// - S-H1/S-M1/S-L1: backup_rules.xml + data_extraction_rules.xml
+//   (both sections) now exclude urnetwork/, lantern/, crash.log
+//   and crash.log.old — the post-2095 engines and the crash
+//   traces no longer ride Google Auto Backup / D2D off the phone.
+// - The pinning sweep: the Kotlin sources are scanned for every
+//   filesDir child they create (File(filesDir, "…") literals,
+//   SubprocessCore dirName arguments, DIR_NAME/FILE_NAME consts).
+//   Every discovered entry must carry a disposition in the table
+//   below — excluded in both rules files, partially excluded
+//   with named members, or allowlisted with a written reason.
+//   A future engine that adds a filesDir child without a
+//   disposition fails this test: the exclusion list can never
+//   silently lag an engine again (the S-H1 failure mode).
+// - S-M3 disposition: already closed by build 2149 (PBKDF2
+//   v2 record in app_lock.dart); pinned here so the record
+//   cannot regress to the single-hash form, and the stale
+//   app_settings.dart comment was corrected in this build.
+
+String _read(String path) => File(path).readAsStringSync();
+
+const _xmlDir = 'android/app/src/main/res/xml';
+const _ktDir = 'android/app/src/main/kotlin/com/ralysnd/ember';
+
+/// Every filesDir top-level entry the Kotlin services create,
+/// and how the backup rules treat it. `dir` = whole-dir
+/// exclusion required in both rules files (and both
+/// data-extraction sections). `members` = the named paths
+/// that must be excluded for a partially-covered dir.
+/// `allow` = may ride a backup, with the reason recorded.
+const _dispositions = <String, (String, List<String>)>{
+  // Whole-dir exclusions (engine state, re-created on demand).
+  'xray': ('dir', []),
+  'singbox': ('dir', []),
+  'mieru': ('dir', []),
+  'urnetwork': ('dir', []), // S-H1
+  'lantern': ('dir', []), // S-M1
+  'psiphonbox': ('dir', []),
+  'sudokubox': ('dir', []),
+  'olcrtc': ('dir', []),
+  'dnscrypt': ('dir', []),
+  'dnstt': ('dir', []),
+  'wstunnel': ('dir', []),
+  'zapret': ('dir', []),
+  'senpai-resume': ('dir', []),
+  'senpai-work': ('dir', []),
+  'secrets': ('dir', []), // Keystore-sealed today; excluded anyway (2161)
+  // Partially covered dirs: the secret members are excluded.
+  'core': (
+    'members',
+    [
+      'core/logs/',
+      'core/routing/',
+      'core/servers.json',
+      'core/status.json',
+      'core/local-api.token',
+      'core/config.json',
+      'core/accounts/',
+      'core/app-settings.json',
+    ],
+  ),
+  'openvpn': (
+    'members',
+    [
+      'openvpn/state.json',
+      // openvpn/vault/ rides a backup only as Android-Keystore
+      // ciphertext (OpenVpnVault, AES under a Keystore key that
+      // never leaves the device) — undecryptable off-device.
+    ],
+  ),
+  'psiphon': ('members', ['psiphon/state.json']),
+  // Files at the filesDir root.
+  'crash.log': ('file', []), // S-L1
+  'crash.log.old': ('file', []), // S-L1 (rotation sibling)
+  // EngineClaim's arbitration state (build 2161 sweep): the
+  // claim file and its lock are live operational state — a
+  // restored copy would be stale arbitration data, so both
+  // are excluded outright. The scan also sees the lock's
+  // name in interpolated form; that spelling is allowlisted
+  // because the literal engine_claim.lock exclusion covers it.
+  'engine_claim': ('file', []),
+  'engine_claim.lock': ('file', []),
+  '\$FILE_NAME.lock': ('allow', []),
+  // UrVpnService's log file name const: the file itself lives
+  // INSIDE the excluded urnetwork/ dir (File(dir, FILE_NAME)),
+  // so the whole-dir exclusion covers it; the scan only sees
+  // the bare const.
+  'service.log': ('allow', []),
+};
+
+Set<String> _discoverFilesDirEntries() {
+  final found = <String>{};
+  final fileLiteral = RegExp(r'File\(\s*(?:context\.)?filesDir\s*,\s*"([^"]+)"');
+  final dirNameArg = RegExp(r'dirName\s*=\s*"([^"]+)"');
+  final dirConst = RegExp(r'const val DIR_NAME\s*=\s*"([^"]+)"');
+  final fileConst = RegExp(r'const val FILE_NAME\s*=\s*"([^"]+)"');
+  for (final entity in Directory(_ktDir).listSync()) {
+    if (entity is! File || !entity.path.endsWith('.kt')) continue;
+    final src = entity.readAsStringSync();
+    for (final re in [fileLiteral, dirNameArg, dirConst, fileConst]) {
+      for (final m in re.allMatches(src)) {
+        final first = m.group(1)!.split('/').first;
+        if (first.isNotEmpty) found.add(first);
+      }
+    }
+  }
+  return found;
+}
+
+void main() {
+  _checkpoint4Tests();
+  group('2161 audit fixes — backup exclusions (S-H1/S-M1/S-L1)', () {
+    test('the audit-named paths are excluded in backup_rules.xml', () {
+      final xml = _read('$_xmlDir/backup_rules.xml');
+      for (final path in ['urnetwork/', 'lantern/', 'crash.log', 'crash.log.old']) {
+        expect(
+          xml.contains('<exclude domain="file" path="$path" />'),
+          isTrue,
+          reason: 'backup_rules.xml must exclude $path',
+        );
+      }
+    });
+
+    test('the audit-named paths are excluded in both data-extraction sections', () {
+      final xml = _read('$_xmlDir/data_extraction_rules.xml');
+      for (final section in ['cloud-backup', 'device-transfer']) {
+        final body = xml.substring(
+          xml.indexOf('<$section>'),
+          xml.indexOf('</$section>'),
+        );
+        for (final path in ['urnetwork/', 'lantern/', 'crash.log', 'crash.log.old']) {
+          expect(
+            body.contains('<exclude domain="file" path="$path" />'),
+            isTrue,
+            reason: '<$section> must exclude $path',
+          );
+        }
+      }
+    });
+
+    test('every filesDir entry the Kotlin services create has a disposition', () {
+      final discovered = _discoverFilesDirEntries();
+      // Sanity: the scan really sees the known engines (a scan
+      // that finds nothing would silently pass the real check).
+      expect(
+        discovered,
+        containsAll(['xray', 'core', 'urnetwork', 'lantern', 'crash.log']),
+        reason: 'Kotlin scan sanity — discovered: $discovered',
+      );
+      for (final entry in discovered) {
+        expect(
+          _dispositions.containsKey(entry),
+          isTrue,
+          reason:
+              'filesDir entry "$entry" is created by the Kotlin services '
+              'but has NO backup disposition in build2161_test.dart — '
+              'give it one (exclude it, name its excluded members, or '
+              'allowlist it with a reason) and update the rules XMLs.',
+        );
+      }
+    });
+
+    test('every disposition is honoured by both rules files', () {
+      final backup = _read('$_xmlDir/backup_rules.xml');
+      final extraction = _read('$_xmlDir/data_extraction_rules.xml');
+      final sections = [
+        for (final section in ['cloud-backup', 'device-transfer'])
+          extraction.substring(
+            extraction.indexOf('<$section>'),
+            extraction.indexOf('</$section>'),
+          ),
+      ];
+      void mustExclude(String xml, String path, String where) {
+        expect(
+          xml.contains('<exclude domain="file" path="$path" />'),
+          isTrue,
+          reason: '$where must exclude $path',
+        );
+      }
+
+      _dispositions.forEach((entry, disp) {
+        final (kind, members) = disp;
+        final paths = switch (kind) {
+          'dir' => ['$entry/'],
+          'file' => [entry],
+          'allow' => const <String>[],
+          _ => members,
+        };
+        for (final path in paths) {
+          mustExclude(backup, path, 'backup_rules.xml');
+          for (var i = 0; i < sections.length; i++) {
+            mustExclude(sections[i], path, 'data_extraction_rules section $i');
+          }
+        }
+      });
+    });
+
+    test('S-M3: the PIN verifier is the salted PBKDF2 v2 form (2149)', () {
+      final lock = _read('lib/ui/ember/app_lock.dart');
+      expect(lock.contains('PBKDF2KeyDerivator'), isTrue);
+      expect(lock.contains('pinHashIterations = 10000'), isTrue);
+      expect(lock.contains("'v2:\$pinHashIterations:"), isTrue);
+      // The settings doc no longer describes the pre-2149 form.
+      final settings = _read('lib/app_settings.dart');
+      expect(settings.contains('only as its SHA-256 hex'), isFalse);
+    });
+  });
+
+  group('2161 cheap cluster', () {
+    test('already-shipped items stay wired (refresh, last-updated, dedupe)', () {
+      final servers = _read('lib/ui/ember/ember_servers.dart');
+      // Per-subscription manual refresh: the group header's
+      // refresh control reaches updateSubscription.
+      expect(servers.contains('onRefresh: () => unawaited(_refreshSub(sub.id))'), isTrue);
+      expect(servers.contains('_updatedAgo(sub.lastUpdatedMs)'), isTrue);
+      final controller = _read('lib/xray/xray_controller.dart');
+      // Duplicate detection on import: dedupe + the reported
+      // count (builds 2032/2101) is still the live path.
+      expect(controller.contains('skippedDupes++'), isTrue);
+      expect(controller.contains('duplicates were skipped (already in the list)'), isTrue);
+      // 2161: refresh journals its within-fetch duplicate count.
+      expect(controller.contains('carried \$dupeCount duplicate'), isTrue);
+    });
+
+    test('warm delay: settings default off + JSON round-trip', () {
+      final s = XraySettings();
+      expect(s.warmDelayTest, isFalse);
+      s.warmDelayTest = true;
+      final restored = XraySettings.fromJson(s.toJson());
+      expect(restored.warmDelayTest, isTrue);
+      // A pre-2161 store (no key) keeps the gate off.
+      expect(XraySettings.fromJson(const {}).warmDelayTest, isFalse);
+    });
+
+    test('warm delay: Profile round-trips warmDelayMs, default -1', () {
+      final p = Profile(id: 'a', protocol: Protocol.vless);
+      expect(p.warmDelayMs, -1);
+      p.warmDelayMs = 84;
+      final restored = Profile.fromJson(p.toJson());
+      expect(restored.warmDelayMs, 84);
+    });
+
+    test('warm delay: Kotlin returns the last round as warmMs', () {
+      final kt = _read(
+        'android/app/src/main/kotlin/com/ralysnd/ember/XrayTester.kt',
+      );
+      expect(kt.contains('var lastRoundMs = -1L'), isTrue);
+      expect(kt.contains('"warmMs" to lastRoundMs'), isTrue);
+      final controller = _read('lib/xray/xray_controller.dart');
+      expect(
+        controller.contains('settings.warmDelayTest && !bulk && ms >= 0'),
+        isTrue,
+      );
+      final servers = _read('lib/ui/ember/ember_servers.dart');
+      expect(servers.contains('warm \${latDigits(profile.warmDelayMs)}ms'), isTrue);
+    });
+
+    test('per-group export: text carries the group name + member links', () {
+      final c = XrayController();
+      final sub = Subscription(id: 's1', name: 'Panel A', url: 'https://x');
+      c.subscriptions.add(sub);
+      final p1 = Profile(
+        id: 'p1',
+        protocol: Protocol.vless,
+        address: 'a.example.com',
+        port: 443,
+        uuidOrPassword: 'u-1',
+      )..subscriptionId = 's1';
+      final p2 = Profile(
+        id: 'p2',
+        protocol: Protocol.vless,
+        address: 'b.example.com',
+        port: 8443,
+        uuidOrPassword: 'u-2',
+      )..subscriptionId = 's1';
+      final loose = Profile(
+        id: 'p3',
+        protocol: Protocol.vless,
+        address: 'c.example.com',
+        uuidOrPassword: 'u-3',
+      );
+      c.profiles.addAll([p1, p2, loose]);
+      final text = c.subscriptionExportText(sub);
+      expect(text.startsWith('# Panel A'), isTrue);
+      expect(text.split('\n').length, 3, reason: text);
+      expect(text.contains('a.example.com'), isTrue);
+      expect(text.contains('b.example.com'), isTrue);
+      expect(text.contains('c.example.com'), isFalse);
+      // An empty group exports nothing (the UI says so instead).
+      final empty = Subscription(id: 's2', name: 'Empty');
+      expect(c.subscriptionExportText(empty), '');
+      // The accounts-page menu item is wired to it.
+      final accounts = _read('lib/ui/ember/ember_accounts.dart');
+      expect(accounts.contains("value: 'export'"), isTrue);
+      expect(accounts.contains('xray.subscriptionExportText(sub)'), isTrue);
+    });
+
+    test('camouflage icon: manifest aliases + channel + settings wiring', () {
+      final manifest = _read('android/app/src/main/AndroidManifest.xml');
+      expect(manifest.contains('android:name=".IconDefault"'), isTrue);
+      expect(manifest.contains('android:name=".IconCamo"'), isTrue);
+      // Default face enabled, disguise disabled until chosen.
+      final defIdx = manifest.indexOf('android:name=".IconDefault"');
+      final camoIdx = manifest.indexOf('android:name=".IconCamo"');
+      expect(
+        manifest.substring(defIdx, defIdx + 400).contains('android:enabled="true"'),
+        isTrue,
+      );
+      expect(
+        manifest.substring(camoIdx, camoIdx + 400).contains('android:enabled="false"'),
+        isTrue,
+      );
+      expect(manifest.contains('@mipmap/ic_launcher_camo'), isTrue);
+      expect(manifest.contains('android:label="Notes"'), isTrue);
+      // MainActivity no longer carries the LAUNCHER filter
+      // itself (exactly the two alias filters remain).
+      expect('android.intent.category.LAUNCHER'.allMatches(manifest).length, 3,
+          reason: 'two alias filters + the queries intent');
+      final kt = _read(
+        'android/app/src/main/kotlin/com/ralysnd/ember/MainActivity.kt',
+      );
+      expect(kt.contains('"setLauncherIcon"'), isTrue);
+      expect(kt.contains('DONT_KILL_APP'), isTrue);
+      final settings = _read('lib/ui/ember/ember_settings.dart');
+      expect(settings.contains('LauncherIconChannel.setCamouflage(v)'), isTrue);
+      final shell = _read('lib/ui/ember/ember_shell.dart');
+      expect(
+        shell.contains('LauncherIconChannel.setCamouflage(widget.settings.camouflageIcon)'),
+        isTrue,
+      );
+    });
+
+    test('camouflage icon: AppSettings default off + stored', () {
+      final s = AppSettings();
+      expect(s.camouflageIcon, isFalse);
+      s.camouflageIcon = true;
+      expect(s.toJson()['camouflage_icon'], isTrue);
+      // The decode side (AppSettings._decode is private; the
+      // read is pinned so the key cannot drift from the write).
+      final src = _read('lib/app_settings.dart');
+      expect(src.contains("camouflageIcon = j['camouflage_icon'] == true;"), isTrue);
+    });
+
+    testWidgets('camouflage icon: the channel call carries the choice', (
+      tester,
+    ) async {
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('app/android'), (
+            call,
+          ) async {
+            calls.add(call);
+            return true;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(const MethodChannel('app/android'), null),
+      );
+      await LauncherIconChannel.setCamouflage(true);
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'setLauncherIcon');
+      expect(calls.single.arguments['camo'], isTrue);
+    });
+  });
+
+  group('2161 WARP chain overlay (exit leg)', () {
+    Profile tlsProfile() => Profile(
+      id: 'p1',
+      name: 't',
+      protocol: Protocol.vless,
+      address: 'example.com',
+      port: 443,
+      uuidOrPassword: 'b831381d-6324-4d53-ad4f-8cda48b30811',
+      security: 'tls',
+      sni: 'example.com',
+      fingerprint: 'chrome',
+    );
+    Map<String, dynamic> decode(String config) =>
+        (jsonDecode(config) as Map).cast<String, dynamic>();
+    List<Map<String, dynamic>> outbounds(Map<String, dynamic> c) =>
+        (c['outbounds'] as List)
+            .cast<Map>()
+            .map((e) => e.cast<String, dynamic>())
+            .toList();
+    Map<String, dynamic> byTag(Map<String, dynamic> c, String tag) =>
+        outbounds(c).firstWhere((o) => o['tag'] == tag);
+
+    test('settings: chainOverlay defaults off, round-trips, both-legs store resolves to the underlay', () {
+      final s = XraySettings();
+      expect(s.chainOverlay, 'none');
+      s.chainOverlay = 'warp';
+      expect(XraySettings.fromJson(s.toJson()).chainOverlay, 'warp');
+      // A store naming WARP on both legs: the overlay loses.
+      final both = s.toJson();
+      both['underlay'] = 'warp';
+      both['chainOverlay'] = 'warp';
+      final restored = XraySettings.fromJson(both);
+      expect(restored.underlay, 'warp');
+      expect(restored.chainOverlay, 'none');
+      // Garbage reads as off.
+      expect(
+        XraySettings.fromJson(const {'chainOverlay': 'psiphon'}).chainOverlay,
+        'none',
+      );
+    });
+
+    test('builder: overlay config puts WARP at the exit, proxy beneath it', () {
+      final c = decode(
+        buildTunnelConfig(tlsProfile(), XraySettings(), warpOverlay: true),
+      );
+      final outs = outbounds(c);
+      // The overlay SOCKS outbound leads, wearing 'proxy'.
+      expect(outs.first['tag'], 'proxy');
+      expect(outs.first['protocol'], 'socks');
+      final servers = ((outs.first['settings'] as Map)['servers'] as List)
+          .cast<Map>();
+      expect(servers.single['address'], '127.0.0.1');
+      expect(servers.single['port'], warpSessionPort);
+      // The real proxy outbound is retagged ember-exit.
+      final exit = byTag(c, chainExitTag);
+      expect(exit['protocol'], 'vless');
+      // No underlay artefacts: no exit-node, no warp-underlay.
+      expect(outs.any((o) => o['tag'] == warpExitTag), isFalse);
+      expect(outs.any((o) => o['tag'] == warpUnderlayTag), isFalse);
+      // The secondary inbound exists and its rule routes to
+      // ember-exit (the warp core egresses through the proxy).
+      final inbounds = (c['inbounds'] as List).cast<Map>();
+      expect(
+        inbounds.any((i) => i['tag'] == warpSecondaryTag),
+        isTrue,
+      );
+      final rules = ((c['routing'] as Map)['rules'] as List).cast<Map>();
+      final secondaryRule = rules.firstWhere(
+        (r) => (r['inboundTag'] as List?)?.contains(warpSecondaryTag) ?? false,
+      );
+      expect(secondaryRule['outboundTag'], chainExitTag);
+    });
+
+    test('builder: without the overlay the config is the plain shape', () {
+      final c = decode(buildTunnelConfig(tlsProfile(), XraySettings()));
+      final outs = outbounds(c);
+      expect(outs.first['tag'], 'proxy');
+      expect(outs.first['protocol'], 'vless');
+      expect(outs.any((o) => o['tag'] == chainExitTag), isFalse);
+      final inbounds = (c['inbounds'] as List).cast<Map>();
+      expect(inbounds.any((i) => i['tag'] == warpSecondaryTag), isFalse);
+    });
+
+    test('builder: overlay wins over a simultaneously-passed warp underlay', () {
+      final c = decode(
+        buildTunnelConfig(
+          tlsProfile(),
+          XraySettings(),
+          warpUnderlay: true,
+          warpOverlay: true,
+        ),
+      );
+      final outs = outbounds(c);
+      expect(outs.first['tag'], 'proxy');
+      expect(outs.first['protocol'], 'socks');
+      expect(outs.any((o) => o['tag'] == chainExitTag), isTrue);
+      expect(outs.any((o) => o['tag'] == warpExitTag), isFalse);
+      expect(outs.any((o) => o['tag'] == warpUnderlayTag), isFalse);
+    });
+
+    test('setters: the same engine cannot be both legs', () async {
+      final c = XrayController();
+      await c.setUnderlay('warp');
+      expect(c.settings.underlay, 'warp');
+      await c.setChainOverlay('warp');
+      expect(c.settings.chainOverlay, 'none');
+      await c.setUnderlay('none');
+      await c.setChainOverlay('warp');
+      expect(c.settings.chainOverlay, 'warp');
+      await c.setUnderlay('warp');
+      expect(c.settings.underlay, 'none');
+      await c.setChainOverlay('psiphon');
+      expect(c.settings.chainOverlay, 'none');
+    });
+
+    test('connect path + home chips are wired to the overlay', () {
+      final controller = _read('lib/xray/xray_controller.dart');
+      expect(controller.contains('warpOverlay: warpOverlayOn'), isTrue);
+      expect(controller.contains('(warpChained || warpOverlayOn)'), isTrue);
+      final home = _read('lib/ui/ember/ember_home.dart');
+      expect(home.contains("xray.setChainOverlay('warp')"), isTrue);
+      expect(home.contains("xray.setChainOverlay('none')"), isTrue);
+      expect(home.contains('Exit leg'), isTrue);
+    });
+  });
+}
+
+void _checkpoint4Tests() {
+  group('2161 checkpoint 4: core crash auto-recovery + teardown reason', () {
+    test('the gate defaults OFF and round-trips', () {
+      expect(XraySettings().coreAutoRestart, isFalse);
+      final s = XraySettings()..coreAutoRestart = true;
+      expect(
+        XraySettings.fromJson(s.toJson()).coreAutoRestart,
+        isTrue,
+      );
+    });
+
+    test('the consent rides setOn end to end (Dart + Kotlin)', () {
+      final platform = _read('lib/xray/xray_platform.dart');
+      expect(platform, contains("'coreAutoRestart': coreAutoRestart"));
+      final main = _read(
+        'android/app/src/main/kotlin/com/ralysnd/ember/MainActivity.kt',
+      );
+      expect(main, contains('call.argument<Boolean>("coreAutoRestart")'));
+      final svc = _read(
+        'android/app/src/main/kotlin/com/ralysnd/ember/XrayVpnService.kt',
+      );
+      expect(svc, contains('EXTRA_CORE_AUTO_RESTART'));
+      expect(svc, contains('putExtra(EXTRA_CORE_AUTO_RESTART, coreAutoRestart)'));
+      expect(svc, contains('sessionCoreAutoRestart = coreAutoRestart'));
+      // The supervisor's dead-core branch: gate on → the
+      // counted in-place restart; a failed restart ends the
+      // session there (fail() already ran); gate off → the
+      // pre-2161 clean teardown, unchanged.
+      expect(svc, contains('recovered2161 = restartCore()'));
+      expect(svc, contains('if (!recovered2161) return@execute'));
+      expect(
+        svc,
+        contains('onSessionDied("the V2Ray core exited'),
+      );
+    });
+
+    test('the teardown reason is captured, persisted and shown', () {
+      final c = _read('lib/xray/xray_controller.dart');
+      expect(c, contains('lastTeardownReason = state.coreProblem'));
+      expect(c, contains("'lastTeardownReason': lastTeardownReason"));
+      expect(c, contains("doc['lastTeardownReason']"));
+      expect(c, contains('lastTeardownReason = \'\';'));
+      final home = _read('lib/ui/ember/ember_home.dart');
+      expect(home, contains('Last session ended:'));
+      expect(home, contains('xray.lastTeardownReason'));
+    });
+  });
+
+  group('2161 checkpoint 4: sidecar fault isolation', () {
+    test('the gate defaults OFF and round-trips', () {
+      expect(XraySettings().sidecarInPlaceRestart, isFalse);
+      final s = XraySettings()..sidecarInPlaceRestart = true;
+      expect(
+        XraySettings.fromJson(s.toJson()).sidecarInPlaceRestart,
+        isTrue,
+      );
+    });
+
+    test('the poll tries ONE in-place restart before the drop', () {
+      final c = _read('lib/xray/xray_controller.dart');
+      expect(c, contains('_trySidecarInPlaceRestart()'));
+      expect(c, contains('if (!settings.sidecarInPlaceRestart'));
+      expect(c, contains('_sidecarInPlaceRestartUsed = true'));
+      // Both supervision triggers route through it.
+      expect(
+        'if (!await _trySidecarInPlaceRestart())'
+            .allMatches(c)
+            .length,
+        2,
+      );
+      // The restart reuses the session's own start path and
+      // demands the session's own port back.
+      expect(c, contains('final port = await _startSidecarFor(p);'));
+      expect(c, contains('if (port != _sessionSidecarPort)'));
+      // A fresh session re-arms the one restart.
+      expect(c, contains('_sidecarInPlaceRestartUsed = false;'));
+    });
+
+    test('a restart in flight shields the session from later ticks', () {
+      // Regression lock (2161 adversarial review): the poll
+      // has no overlap guard and a restart takes seconds —
+      // without the shield, the next supervision pass would
+      // read the half-started sidecar as dead and drop the
+      // session the restart is saving.
+      final c = _read('lib/xray/xray_controller.dart');
+      expect(c, contains('!_sidecarRestartInFlight &&'));
+      expect(c, contains('_sidecarRestartInFlight = true;'));
+      expect(c, contains('_sidecarRestartInFlight = false;'));
+    });
+  });
+
+  group('2161 checkpoint 4: leak detection warnings', () {
+    test('the gate defaults OFF and round-trips', () {
+      expect(XraySettings().leakWarnings, isFalse);
+      final s = XraySettings()..leakWarnings = true;
+      expect(XraySettings.fromJson(s.toJson()).leakWarnings, isTrue);
+    });
+
+    test('the verdict: equality leaks, LAN servers are exempt', () {
+      bool v(String exit, String base, String addr) =>
+          XrayController.leakVerdict2161(
+            tunnelExitIp: exit,
+            directBaselineIp: base,
+            profileAddress: addr,
+          );
+      expect(v('1.2.3.4', '1.2.3.4', 'de.example.com'), isTrue);
+      expect(v('5.6.7.8', '1.2.3.4', 'de.example.com'), isFalse);
+      expect(v('', '1.2.3.4', 'de.example.com'), isFalse);
+      expect(v('1.2.3.4', '', 'de.example.com'), isFalse);
+      expect(v('192.168.1.9', '192.168.1.9', '192.168.1.2'), isFalse);
+    });
+
+    test('isLanOrLoopbackHost covers the private shapes', () {
+      for (final h in [
+        'localhost',
+        '10.0.0.5',
+        '172.16.0.1',
+        '172.31.255.255',
+        '192.168.0.1',
+        '127.0.0.1',
+        '169.254.1.1',
+        '::1',
+        'fe80::1',
+        'fd00::1',
+        'nas.local',
+      ]) {
+        expect(isLanOrLoopbackHost(h), isTrue, reason: h);
+      }
+      for (final h in [
+        'de.example.com',
+        '172.32.0.1',
+        '8.8.8.8',
+        'fc.example.com',
+        '',
+      ]) {
+        expect(isLanOrLoopbackHost(h), isFalse, reason: h);
+      }
+    });
+
+    test('the warning is wired: problem type, journal, Home row', () {
+      final problems = _read('lib/xray/problem_report.dart');
+      expect(problems, contains("leakWarning = 'leakWarning'"));
+      expect(problems, contains('Possible traffic leak'));
+      final c = _read('lib/xray/xray_controller.dart');
+      expect(c, contains('_leakCheckTick2161(sample);'));
+      expect(c, contains('_maybeCaptureLeakBaseline2161();'));
+      expect(c, contains("'directExitBaselineIp': _directExitBaselineIp"));
+      expect(c, contains('ProblemTypes.leakWarning'));
+      final home = _read('lib/ui/ember/ember_home.dart');
+      expect(home, contains('Leak warning:'));
+      expect(home, contains('xray.leakWarning'));
+    });
+  });
+
+  group('2161 checkpoint 4: Android TV interface', () {
+    test('the manifest declares leanback without requiring it', () {
+      final m = _read('android/app/src/main/AndroidManifest.xml');
+      expect(m, contains('android.software.leanback'));
+      expect(m, contains('android.hardware.touchscreen'));
+      expect(
+        'android.intent.category.LEANBACK_LAUNCHER'.allMatches(m).length,
+        2,
+        reason: 'both launcher aliases (default + camouflage) '
+            'must stay TV-launchable',
+      );
+      expect(m, contains('android:banner="@drawable/tv_banner"'));
+      final banner = _read(
+        'android/app/src/main/res/drawable/tv_banner.xml',
+      );
+      expect(banner, contains('android:viewportWidth="320"'));
+      expect(banner, contains('android:viewportHeight="180"'));
+    });
+  });
+}

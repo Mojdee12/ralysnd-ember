@@ -1122,6 +1122,13 @@ class Profile {
   /// The last real delay test result (milliseconds), -1 unknown.
   int delayMs;
 
+  /// Build 2161 (warm latency test): the LAST delay round's
+  /// time over the same throwaway core — the connection is
+  /// already open by then, so this is the warm latency beside
+  /// the cold best-of-rounds [delayMs]. -1 = never recorded
+  /// (the warmDelayTest gate is off, or the test was bulk).
+  int warmDelayMs;
+
   /// True when the last delay test ran and failed (delayMs stayed
   /// -1): the row then shows "Failed" instead of a blank ping slot.
   /// False when never tested or when the last test succeeded.
@@ -1308,6 +1315,7 @@ class Profile {
     this.afTcpNoise = false,
     this.subscriptionId = '',
     this.delayMs = -1,
+    this.warmDelayMs = -1,
     this.delayFailed = false,
     this.delayStage = '',
     this.totalDownBytes = 0,
@@ -1440,6 +1448,7 @@ class Profile {
     'afTcpNoise': afTcpNoise,
     'subscriptionId': subscriptionId,
     'delayMs': delayMs,
+    'warmDelayMs': warmDelayMs,
     'delayFailed': delayFailed,
     'delayStage': delayStage,
     'totalDown': totalDownBytes,
@@ -1584,6 +1593,7 @@ class Profile {
     afTcpNoise: _storedBool(j, 'afTcpNoise', false),
     subscriptionId: _storedStr(j, 'subscriptionId', ''),
     delayMs: _storedInt(j, 'delayMs', -1),
+    warmDelayMs: _storedInt(j, 'warmDelayMs', -1),
     delayFailed: _storedBool(j, 'delayFailed', false),
     delayStage: _storedStr(j, 'delayStage', ''),
     totalDownBytes: _storedInt(j, 'totalDown', 0),
@@ -2538,6 +2548,26 @@ class XraySettings {
   /// DNSTT DNS tunnel. Global, not per-profile.
   String underlay = 'none';
 
+  /// The chain OVERLAY (build 2161, mobile queue — the
+  /// one-tap chain's second direction): 'none' or 'warp'.
+  /// The mirror of [underlay]: the session's traffic exits
+  /// THROUGH the EmberWarp core AFTER the proxy — the proxy
+  /// carries the connection to the internet first, then
+  /// WARP is the exit leg the sites see (Hiddify's "Extra
+  /// security" direction; [underlay] is its "Proxy
+  /// unblocker"). In the built config the overlay SOCKS
+  /// outbound takes the 'proxy' tag (routing, DNS and the
+  /// stats counters keep their one meaning) and the real
+  /// proxy outbound is retagged 'ember-exit'; the warp
+  /// core's own egress enters through the secondary inbound
+  /// and routes to 'ember-exit'. WARP only: a Psiphon exit
+  /// leg cannot carry the session's UDP (the build-2123
+  /// doctrine — shapes that connect then silently drop
+  /// traffic are refused, not shipped). Default 'none';
+  /// the same engine cannot be both legs at once (the
+  /// setters refuse the combination).
+  String chainOverlay = 'none';
+
   /// The ByeDPI desync hop (build 2157, feature pick 4):
   /// '' = OFF (the default, the features law). Otherwise a
   /// zapret candidate id (zapret_args.dart): every V2Ray
@@ -2917,6 +2947,49 @@ class XraySettings {
   /// SNI/host/authority per the builder's conventions).
   bool subPreresolve = false;
 
+  /// Build 2161 (mobile queue, cheap cluster): the warm
+  /// latency test (OneXray) — with the gate on, a single
+  /// (non-bulk) delay test also records the LAST round's
+  /// time over the same throwaway core (the connection is
+  /// already open by then) as the profile's warm delay,
+  /// shown beside the cold best-of-rounds value. Default off.
+  bool warmDelayTest = false;
+
+  /// Build 2161 (mobile queue, Top 5): core crash
+  /// auto-recovery — with the gate on, when the V2Ray core
+  /// process DIES mid-session (not a user stop, not a
+  /// rotation), the service gives it the same counted
+  /// in-place restart a wedged core already gets
+  /// (restartCore's budget of 5, then a clean teardown with
+  /// the reason kept). Default off: a dead core ends the
+  /// session at once, exactly as before this build.
+  bool coreAutoRestart = false;
+
+  /// Build 2161 (mobile queue, Top 5): sidecar fault
+  /// isolation — with the gate on, when a sidecar engine
+  /// (sing-box / Mieru / Sudoku) dies or wedges mid-session,
+  /// the poll first tries ONE in-place restart of just the
+  /// sidecar: the tunnel, the core and the session stay up
+  /// (the core's outbound reconnects to the sidecar's fixed
+  /// port when it returns). Only when the restart fails —
+  /// or the sidecar dies a second time — does the session
+  /// take the recovery drop the poll has always used.
+  /// Default off: the first failure drops the session for
+  /// recovery, exactly as before this build.
+  bool sidecarInPlaceRestart = false;
+
+  /// Build 2161 (mobile queue, Top 5): leak detection
+  /// warnings — with the gate on, the app keeps a DIRECT
+  /// exit baseline (its own untunnelled address, read while
+  /// no session runs — the app process is outside its own
+  /// TUN) and warns when a running session's exit turns out
+  /// to BE that address: the tunnel is not carrying the
+  /// traffic it claims to. Distinct from the kill switch
+  /// (which blocks on drop) and from the 2095 leak test
+  /// page (manual; it holds no baseline). Default off —
+  /// off, no baseline is ever read and nothing is compared.
+  bool leakWarnings = false;
+
   /// B4: the paste importer recognises remote/inline routing
   /// rule-sets and imports them into the custom rule lists.
   bool rulesetImportEnabled = false;
@@ -3221,6 +3294,11 @@ class XraySettings {
     // Build 2159 gates + payloads (see the field block).
     'subResilientDownload': subResilientDownload,
     'subPreresolve': subPreresolve,
+    // Build 2161 (mobile queue, cheap cluster).
+    'warmDelayTest': warmDelayTest,
+    'coreAutoRestart': coreAutoRestart,
+    'sidecarInPlaceRestart': sidecarInPlaceRestart,
+    'leakWarnings': leakWarnings,
     'rulesetImportEnabled': rulesetImportEnabled,
     'warpPerNetworkLearning': warpPerNetworkLearning,
     'warpDeepSearchEnabled': warpDeepSearchEnabled,
@@ -3288,6 +3366,7 @@ class XraySettings {
     'fragmentEnabled': fragmentEnabled,
     'adaptiveFailover': adaptiveFailover,
     'underlay': underlay,
+    'chainOverlay': chainOverlay,
     'byedpiHop': byedpiHop,
     'dnsttResolverType': dnsttResolverType,
     'dnsttResolver': dnsttResolver,
@@ -3557,6 +3636,15 @@ class XraySettings {
       'olcrtc' => 'olcrtc',
       _ => 'none',
     };
+    // Build 2161: the chain overlay — WARP is the only exit
+    // leg this build serves; anything else reads as 'none'.
+    // A store naming WARP on BOTH legs (hand-edited or from
+    // a future build) resolves to the underlay: one warp
+    // core cannot be both hops of one session.
+    s.chainOverlay = switch (j['chainOverlay']) {
+      'warp' when s.underlay != 'warp' => 'warp',
+      _ => 'none',
+    };
     // Build 2157 (feature pick 4): only a real zapret
     // candidate survives a store read — anything else
     // reads as OFF rather than stamping a phantom desync
@@ -3657,6 +3745,10 @@ class XraySettings {
     // 2158 behaviour exactly.
     s.subResilientDownload = _storedBool(j, 'subResilientDownload', false);
     s.subPreresolve = _storedBool(j, 'subPreresolve', false);
+    s.warmDelayTest = _storedBool(j, 'warmDelayTest', false);
+    s.coreAutoRestart = _storedBool(j, 'coreAutoRestart', false);
+    s.sidecarInPlaceRestart = _storedBool(j, 'sidecarInPlaceRestart', false);
+    s.leakWarnings = _storedBool(j, 'leakWarnings', false);
     s.rulesetImportEnabled = _storedBool(j, 'rulesetImportEnabled', false);
     s.warpPerNetworkLearning = _storedBool(
       j,

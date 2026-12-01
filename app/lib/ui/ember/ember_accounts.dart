@@ -1104,6 +1104,30 @@ class _SubCard extends StatelessWidget {
                         ),
                       );
                     }
+                    // Build 2161 (per-group export): the
+                    // group's configs as share links on the
+                    // self-clearing clipboard — the links are
+                    // bearer credentials, same as the URL.
+                    if (v == 'export') {
+                      final text = xray.subscriptionExportText(sub);
+                      if (text.isEmpty) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('This group has no configs to export'),
+                          ),
+                        );
+                      } else {
+                        unawaited(copySensitive(text));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Exported ${latDigits(count)} '
+                              '${count == 1 ? 'config' : 'configs'} to the clipboard',
+                            ),
+                          ),
+                        );
+                      }
+                    }
                     if (v == 'delete') {
                       unawaited(_confirmDelete(context));
                     }
@@ -1124,6 +1148,10 @@ class _SubCard extends StatelessWidget {
                     const PopupMenuItem(
                       value: 'copyurl',
                       child: Text('Copy subscription URL'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'export',
+                      child: Text('Export this group…'),
                     ),
                     PopupMenuItem(
                       value: 'delete',
