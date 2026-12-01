@@ -153,31 +153,59 @@ const CTRLS = EC.controllers;
     ok(S.shellLogs.some(l => /could not start/.test(l)), 'W1: the abort is logged as a cannot-start, not a network failure');
   }
   {
-    /* The dep audit on fixtures: the real 2051-class aether.exe
-     * (from the scan2047 package) without/with its runtime. */
-    const pkgAether = path.join(os.homedir(), 'workspace', 'ember-app', 'windows-parity', 'scan2047', 'pkg', 'Ralysnd Ember', 'aether', 'aether.exe');
-    if (fs.existsSync(pkgAether)) {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dep2052-'));
-      const sub = path.join(dir, 'aether');
-      fs.mkdirSync(sub);
-      fs.copyFileSync(pkgAether, path.join(sub, 'aether.exe'));
-      const before = auditTree(dir);
-      ok(before.violations.some(v => /libstdc\+\+-6\.dll/.test(v.dll || '')),
-        'W1: dep audit convicts a tree whose aether.exe lacks libstdc++-6.dll', JSON.stringify(before.violations).slice(0, 200));
-      for (const dll of ['libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll']) {
-        fs.writeFileSync(path.join(sub, dll), 'fixture');
-      }
-      const after = auditTree(dir);
-      ok(!after.violations.some(v => /libstdc/.test(v.dll || '')),
-        'W1: dep audit passes the aether folder once the runtime ships beside the exe');
-      fs.writeFileSync(path.join(sub, 'broken.exe'), 'not a PE');
-      const broken = auditTree(dir);
-      ok(broken.violations.some(v => /unparseable PE/.test(v.error || '')),
-        'W1: dep audit flags an unparseable shipped binary instead of passing it silently');
-      fs.rmSync(dir, { recursive: true, force: true });
-    } else {
-      ok(false, 'W1: dep-audit fixture binary present (scan2047 package)', pkgAether);
+    /* The dep audit on fixtures: a SYNTHETIC minimal PE32+
+     * whose import table names libstdc++-6.dll — the exact
+     * 2051 conviction shape, built byte-by-byte so the fixture
+     * is identical on every machine (the first CI run failed
+     * on a fixture that pointed at a local scan-tree path). */
+    const synthPe = (dllNames) => {
+      const sectionRva = 0x1000, sectionRaw = 0x200;
+      const names = dllNames.map(n => Buffer.from(n + '\0', 'ascii'));
+      let nameOff = 0x40 + dllNames.length * 20 + 20;
+      const nameRvas = names.map(b => { const r = sectionRva + nameOff; nameOff += b.length; return r; });
+      const secSize = nameOff;
+      const buf = Buffer.alloc(sectionRaw + secSize);
+      buf.write('MZ', 0, 'ascii');
+      buf.writeUInt32LE(0x80, 0x3C);
+      buf.write('PE\0\0', 0x80, 'ascii');
+      buf.writeUInt16LE(0x8664, 0x84);          // machine x86-64
+      buf.writeUInt16LE(1, 0x86);               // one section
+      buf.writeUInt16LE(0xF0, 0x94);            // sizeof optional header (PE32+)
+      const opt = 0x98;
+      buf.writeUInt16LE(0x20B, opt);            // PE32+
+      buf.writeUInt32LE(sectionRva, opt + 120); // import dir RVA (dd[1] at opt+112+8)
+      buf.writeUInt32LE(dllNames.length * 20 + 20, opt + 124);
+      const sec = opt + 0xF0;
+      buf.writeUInt32LE(secSize, sec + 8);      // virtual size
+      buf.writeUInt32LE(sectionRva, sec + 12);  // virtual address
+      buf.writeUInt32LE(secSize, sec + 16);     // raw size
+      buf.writeUInt32LE(sectionRaw, sec + 20);  // raw ptr
+      names.forEach((b, i) => {
+        buf.writeUInt32LE(nameRvas[i], sectionRaw + 0x40 + i * 20 + 12); // descriptor name RVA
+        b.copy(buf, sectionRaw + (nameRvas[i] - sectionRva));
+      });
+      return buf;
+    };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dep2052-'));
+    const sub = path.join(dir, 'aether');
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, 'aether.exe'), synthPe(['KERNEL32.dll', 'libstdc++-6.dll']));
+    const before = auditTree(dir);
+    ok(before.violations.some(v => /libstdc\+\+-6\.dll/.test(v.dll || '')),
+      'W1: dep audit convicts a tree whose aether.exe lacks libstdc++-6.dll', JSON.stringify(before.violations).slice(0, 200));
+    ok(!before.violations.some(v => /KERNEL32/.test(v.dll || '')),
+      'W1: dep audit never convicts a Windows system DLL import');
+    for (const dll of ['libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll']) {
+      fs.writeFileSync(path.join(sub, dll), synthPe(['KERNEL32.dll']));
     }
+    const after = auditTree(dir);
+    ok(!after.violations.some(v => /libstdc/.test(v.dll || '')),
+      'W1: dep audit passes the aether folder once the runtime ships beside the exe');
+    fs.writeFileSync(path.join(sub, 'broken.exe'), 'not a PE');
+    const broken = auditTree(dir);
+    ok(broken.violations.some(v => /unparseable PE/.test(v.error || '')),
+      'W1: dep audit flags an unparseable shipped binary instead of passing it silently');
+    fs.rmSync(dir, { recursive: true, force: true });
     ok(/depaudit2052\.cjs/.test(buildSrc) && /dep-audit FAILED/.test(buildSrc),
       'W1: the build script runs the dep audit BLOCKING against the staged tree');
     ok(/libstdc\+\+-6\.dll/.test(fetchSrc) && /vcruntime140\.dll/.test(fetchSrc),
