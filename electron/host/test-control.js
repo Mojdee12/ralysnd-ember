@@ -162,6 +162,18 @@ function createTestControl(deps) {
          * close the server before propagating. */
         const s = server; server = null; port = 0;
         try { await new Promise((r) => s.close(r)); } catch {}
+        /* TIER-(B) FIX 1 (CI run 7): the symmetric wart — a
+         * SECURE failure (secureFile above) left the token
+         * FILE in place pointing at the now-closed listener,
+         * so the harness read a well-formed token file for a
+         * port nothing would ever accept on again and got a
+         * bare ECONNREFUSED with no host state attached. A
+         * published token file must never outlive its
+         * listener: remove it before propagating, so a
+         * harness waiting on the file keeps waiting (and its
+         * liveness check can name the dead host) instead of
+         * connecting to a corpse port. */
+        try { fs.unlinkSync(tokenFile); } catch {}
         try { log.log('ember-host: test-control token file write FAILED: ' + String((e && e.message) || e)); } catch {}
         throw e;
       }

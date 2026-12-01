@@ -333,12 +333,84 @@ function sectionTierB() {
   ok(!main.includes("const { spawn } = require('child_process')"), 'G: main.js cleanup — the unused child_process spawn import is gone');
 }
 
+/* ---------- H. tier-(b) fix 1: surface publication + wait ---------- */
+async function sectionSurfaceWait() {
+  console.log('H. tier-(b) fix 1 — a token file never outlives its listener; the leg waits on the SURFACE, with diagnostics');
+  /* Product half: a secureFile failure during start() must
+   * reject AND remove the token file — pre-fix the file stayed
+   * behind pointing at the closed listener and the lantern
+   * leg dialled the corpse port (CI run 7, bare ECONNREFUSED). */
+  const dir = tmpRoot();
+  const logPath = path.join(dir, 'service.log');
+  const failingProtector = {
+    secureFile: () => new Error('simulated secureFile failure'),
+    secureDir: () => null,
+    verifyProtected: () => ({ known: false, protected: false }),
+  };
+  const ctl = createTestControl({ env: { EMBER2050_TEST: '1' }, hostLogPath: logPath, log: captureLog(),
+    call: async () => ({}), protector: failingProtector });
+  let startErr = null;
+  try { await ctl.start(); } catch (e) { startErr = e; }
+  ok(!!startErr, 'H: start() rejects when secureFile fails');
+  ok(!fs.existsSync(path.join(dir, TOKEN_FILE_NAME)),
+    'H: the token file is REMOVED when start() fails after publication — it never outlives its listener');
+
+  /* Instrument half: waitForSurface (the host-leg's bounded
+   * wait) against stand-ins. */
+  const { waitForSurface } = require('./harness2050-host-leg.cjs');
+  const legDir = tmpRoot();
+  const legLog = path.join(legDir, 'service.log');
+  fs.writeFileSync(legLog, 'stand-in host log line — MARKER-TAIL\n');
+  const tf = path.join(legDir, TOKEN_FILE_NAME);
+
+  /* (1) A token file naming ANOTHER pid is stale: never
+   * dialled, and the eventual failure names it + dumps the
+   * host log tail. */
+  fs.writeFileSync(tf, JSON.stringify({ port: 1, token: 'deadbeef', pid: 999999, host: '127.0.0.1' }));
+  let staleErr = null;
+  try {
+    await waitForSurface({ tokenFile: tf, hostPid: 4242, hostState: { exited: false }, logPath: legLog, timeoutMs: 900 });
+  } catch (e) { staleErr = e; }
+  ok(!!staleErr && /stale file from a dead host/.test(staleErr.message) && staleErr.message.includes('MARKER-TAIL'),
+    'H: a stale token file (foreign pid) is never dialled; the failure names it and dumps the host log tail');
+
+  /* (2) Host death mid-wait is reported at once, with the
+   * exit state and the log tail — never a bare ECONNREFUSED. */
+  fs.rmSync(tf, { force: true });
+  let deathErr = null;
+  try {
+    await waitForSurface({ tokenFile: tf, hostPid: 4242, hostState: { exited: true, exitCode: 3, exitSignal: null }, logPath: legLog, timeoutMs: 5000 });
+  } catch (e) { deathErr = e; }
+  ok(!!deathErr && /EXITED \(code 3/.test(deathErr.message) && deathErr.message.includes('MARKER-TAIL'),
+    'H: a host that exits before its surface answers is reported with exit state + host log tail');
+
+  /* (3) Happy path: a real surface that publishes late is
+   * awaited and connected. */
+  const live = createTestControl({ env: { EMBER2050_TEST: '1' }, hostLogPath: legLog, log: captureLog(),
+    call: async () => ({}) });
+  const state = { exited: false };
+  const waitP = waitForSurface({ tokenFile: tf, hostPid: process.pid, hostState: state, logPath: legLog, timeoutMs: 10000 });
+  await sleep(600);
+  await live.start();
+  const client = await waitP;
+  const health = await client.health();
+  ok(health.status === 200 && health.body && health.body.ok === true,
+    'H: a late-publishing live surface is awaited and answers health through the waited-for client');
+  await live.stop();
+
+  /* Source pins: the launch path carries the diagnostics. */
+  const hostLeg = fs.readFileSync(path.join(__dirname, 'harness2050-host-leg.cjs'), 'utf8');
+  ok(hostLeg.includes('waitForSurface') && hostLeg.includes('logTail') && hostLeg.includes('could not be removed'),
+    'H: the packaged-host launch verifies the stale-file unlink, waits on the surface, and attaches the host log tail to failures');
+}
+
 (async () => {
   try {
     await sectionInert();
     await sectionSurface();
     await sectionSeam();
     sectionTierB();
+    await sectionSurfaceWait();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));
