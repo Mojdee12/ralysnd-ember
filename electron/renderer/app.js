@@ -1603,7 +1603,7 @@ function wireKrows() {
           note(scan && scan.server
             ? ('Best endpoint ' + scan.server + ' — ' + (scan.candidates || 0) + ' reachable candidate(s).')
             : 'Scan finished — no reachable endpoint found.');
-        } catch (e) { note(e && e.message ? e.message : String(e)); }
+        } catch (e) { note(stripTransportText(e && e.message ? e.message : String(e))); }
         render();
       });
     }
@@ -4068,17 +4068,52 @@ const blockedWatcher = {
  * After a connect failure's sticky error, offer the alternatives
  * panel: every button performs a REAL action, dismiss is always
  * available. No dead buttons. */
+/* BUILD 2053 (A2): THE transport stripper — the one shared
+ * helper every user surface uses. IPC wrappers ("Error
+ * invoking remote method 'svc:call': Error: …"), 'svc:call'
+ * strings and internal verb plumbing are peeled off ANY
+ * error text before it is shown; the RAW text still goes to
+ * service.log (the toggleConnect FAILED line logs e.message
+ * untouched — logs keep raw, user surfaces never). The
+ * owner's 2052 session showed the unpeeled shape verbatim in
+ * the UI: "Error invoking remote method 'svc:call': Error:
+ * aether-register is already running". */
+function stripTransportText(raw) {
+  let text = String(raw == null ? '' : raw).trim();
+  // Unwrap the IPC wrapper wherever it sits (Electron's own
+  // shape leads with it; a re-thrown host error can carry it
+  // mid-string).
+  text = text.replace(/Error invoking remote method '[^']*':\s*(?:Error:\s*)?/gi, '');
+  // Peel a leading "Error:" the wrapper or the Error object
+  // itself contributed, repeatedly — wrappers nest when a
+  // host error is re-thrown across the bridge.
+  let prev = null;
+  while (prev !== text) {
+    prev = text;
+    text = text
+      .replace(/^Error invoking remote method '[^']*':\s*/i, '')
+      .replace(/^Error:\s*/i, '')
+      .trim();
+  }
+  // Any 'svc:call' plumbing that survived mid-string.
+  text = text.replace(/\bsvc:call\b\s*:?\s*/g, '').trim();
+  return text;
+}
 /* BUILD 2049 (Item 4, D-10): transport plumbing never reaches
  * the user — strings carrying IPC wrapping or internal verb
  * names are replaced by the engine's own plain sentence; the
- * raw text still goes to service.log via shellLog. */
+ * raw text still goes to service.log via shellLog.
+ * BUILD 2053 (A2): the non-transport fallthrough now also
+ * passes through stripTransportText, so a message that
+ * merely CONTAINS plumbing (without matching the timeout
+ * shape above) is still shown peeled. */
 function userFacingFailureText(engine, err, realState) {
   const raw = String((err && err.message) || err || '');
   if (/svc:call|invoking remote method|service call timed out/i.test(raw)) {
     return (ENGINE_LABEL[engine] || 'Engine') + ' did not answer in time' +
       (realState && realState.detail ? ' — ' + realState.detail : '') + '.';
   }
-  return raw;
+  return stripTransportText(raw);
 }
 function showEmergencyAlternatives(engine, err) {
   // BUILD 2044 (F4): never stack a second alternatives dialog —
@@ -4522,7 +4557,11 @@ function refreshServiceBar() {
   bar.classList.remove('show');
 }
 function showSvcError(e) {
-  const text = 'Ember: ' + (e && e.message ? e.message : String(e));
+  /* BUILD 2053 (A2): EVERY error shown here is normalised
+   * centrally through stripTransportText — no caller needs
+   * an individual edit for IPC wrappers / 'svc:call' /
+   * verb plumbing to stay off the user surface. */
+  const text = 'Ember: ' + stripTransportText(e && e.message ? e.message : String(e == null ? '' : e));
   // BUILD 2044 (F4 dedupe): the SAME error text is one notice,
   // however many paths re-report it (connect catch, per-poll
   // re-reporting, service events) — re-presenting it changes

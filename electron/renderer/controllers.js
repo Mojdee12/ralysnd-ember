@@ -282,13 +282,26 @@ function aetherCandidateFromLine(line) {
   const m = /candidate ok (\S+):(\d+)/i.exec(String(line || ''));
   return m ? m[1] + ':' + m[2] : null;
 }
-/* The Dart registration ladder's TOTAL budget (aether_platform
- * _windows.dart ensureIdentity: 180 s across all ECH rungs). */
-const AETHER_REGISTER_BUDGET_MS = 180000;
-/* BUILD 2049 (Item 3, delta2049-aether D3): Android's register
- * ladder bound PER RUNG (AetherCore.kt runRegisterAttempt:
- * 35 s) — the 180 s total above is shared across all six rungs. */
-const AETHER_REGISTER_RUNG_BUDGET_MS = 35000;
+/* BUILD 2053 (A3): the registration ladder's budgets, rebuilt
+ * from the CORE's own retry envelope. One rung performs an ECH
+ * fetch (when the rung has one) plus a devices-API
+ * registration that the aether core retries INTERNALLY: each
+ * core-side attempt waits up to 20 s for
+ * api.devices.cloudflare.com and the core retries up to 4
+ * times (the owner's 2052 log, service__6.log 21:24:52Z:
+ * "registration retry 1/4 … did not answer within 20s"). The
+ * old 35 s rung budget (Android's shell number, AetherCore.kt
+ * runRegisterAttempt) could not contain even TWO core
+ * attempts — on the owner's PC the ech-tcp rung was killed
+ * mid-retry and the ladder advanced past a rung that was
+ * still working. A rung must therefore hold ≥ 2 full API
+ * attempts (2 × 20 s = 40 s) PLUS the ECH fetch (the owner's
+ * ech-udp fetch took ~12 s to fail) plus spawn/poll slack:
+ * 40 s + 20 s headroom = 60 s per rung. The TOTAL is the
+ * honest sum of the ladder: 6 rungs × 60 s = 360 s — the old
+ * 180 s total could never have held six honest rungs. */
+const AETHER_REGISTER_RUNG_BUDGET_MS = 60000;
+const AETHER_REGISTER_BUDGET_MS = 360000;
 /* BUILD 2052 (W1): the cannot-start exit class. A child that
  * dies with one of these NTSTATUS codes never executed user
  * code — the loader refused it (a missing DLL, a bad image, a
@@ -373,9 +386,38 @@ const AETHER_REGISTER_RUNGS = [
   { key: 'semipy', ech: null, tls: 'semi-python', fragment: true },
   { key: 'tlshello', ech: null, tls: 'semi-python', tlsHello: true },
 ];
-function aetherRegisterLadder(rememberedKey) {
-  const first = AETHER_REGISTER_RUNGS.find(r => r.key === rememberedKey) || null;
-  return [first, ...AETHER_REGISTER_RUNGS].filter((r, i, a) => r && a.indexOf(r) === i);
+/* BUILD 2053 (A3): the per-network DEAD-rung memory's store
+ * key — rungs that exhausted their budget (timeout class) on
+ * this network, as { rungKey: epochMs }. Deprioritised, never
+ * excluded: a dead rung is still tried, last, and a later
+ * success removes it from the set. */
+const AETHER_REGISTER_DEAD_KEY = 'aetherRegisterDead:';
+function aetherRegisterLadder(rememberedKey, deadKeys) {
+  const dead = new Set(Array.isArray(deadKeys) ? deadKeys : []);
+  const winner = AETHER_REGISTER_RUNGS.find(r => r.key === rememberedKey) || null;
+  /* No dead memory on this network: the canonical order,
+   * exactly as before (remembered winner first, then
+   * AETHER_REGISTER_RUNGS order) — first-run behaviour on an
+   * unknown network is unchanged. */
+  if (!dead.size) {
+    return [winner, ...AETHER_REGISTER_RUNGS].filter((r, i, a) => r && a.indexOf(r) === i);
+  }
+  /* BUILD 2053 (A3): with dead rungs remembered, the order is
+   * [remembered winner, plain, …remaining live rungs in
+   * canonical order, …dead rungs last in canonical order].
+   * 'plain' rides second because it is the rung class that
+   * needs no ECH fetch at all — on a network whose ECH paths
+   * are being killed it is the most likely survivor, and it
+   * is the rung that actually registered on the owner's PC.
+   * A rung that is itself dead (plain included) goes to the
+   * tail with the other dead rungs. */
+  const head = [];
+  if (winner) head.push(winner);
+  const plain = AETHER_REGISTER_RUNGS.find(r => r.key === 'plain') || null;
+  if (plain && plain !== winner && !dead.has(plain.key)) head.push(plain);
+  const live = AETHER_REGISTER_RUNGS.filter(r => !head.includes(r) && !dead.has(r.key));
+  const tail = AETHER_REGISTER_RUNGS.filter(r => !head.includes(r) && dead.has(r.key));
+  return [...head, ...live, ...tail];
 }
 /* BUILD 2049 (Item 3, D4): Android's strict identity validation
  * (AetherCore.kt identityValid, build 2116 B5-3) as a PURE
@@ -1428,6 +1470,7 @@ class WarpEngine extends ProcEngine {
     this.exitPortBase = 0;                 // 0 = 21900 (tlshello Xray exit ports)
     this._exitSeq = 0;
     this._connectFlight = null;            // D-8 single-flight (start)
+    this._registerFlight = null;           // BUILD 2053 (A1): single-flight register ladder
     this._netInfoPromise = null;           // WS-C (M-7): per-connect network-info cache
   }
   /* D-8: single-flight connect entry for the WarpEngine faces —
@@ -1461,6 +1504,16 @@ class WarpEngine extends ProcEngine {
     this._gen.bump();
     try { return await super.stop(); }
     finally {
+      /* BUILD 2053 (A1): a stop/cancel must also stop a
+       * running REGISTER proc. super.stop() stops only the
+       * tunnel proc (this.cfg.proc — 'aether'); the register
+       * ladder's proc is named 'aether-register', and in the
+       * owner's 2052 session an orphaned register proc held
+       * that name while the next connect's ladder collided
+       * with it (host REFUSED: already running). Stopping a
+       * proc that is not running is a no-op the helper
+       * already swallows, so the usque face pays nothing. */
+      await this._stopAetherRegister();
       /* BUILD 2049 WS-C (review H-3): the tlshello Xray exit
        * (aether-exit) is stopped on EVERY normal disconnect —
        * unconditionally, not only in the ladder's finally
@@ -1823,6 +1876,11 @@ class WarpEngine extends ProcEngine {
   async _stopAetherExit() {
     try { await svc('proc.stop', { name: 'aether-exit' }); } catch {}
   }
+  /* BUILD 2053 (A1): stop the register ladder's proc by its
+   * own name — see WarpEngine.stop(). */
+  async _stopAetherRegister() {
+    try { await svc('proc.stop', { name: 'aether-register' }); } catch {}
+  }
   /* D4: read + strictly validate the MASQUE identity file's
    * CONTENTS through main's fixed-path bridge. Without the
    * bridge (older main), fall back to the pre-2049 existence
@@ -1839,15 +1897,55 @@ class WarpEngine extends ProcEngine {
     }
     return false;
   }
-  /* D3: the six-rung registration ladder — 35 s per rung,
-   * 180 s total, the remembered rung first (forgotten when it
-   * fails), the winner remembered per network. A rung counts
-   * only when the identity it minted validates STRICTLY (D4). */
-  async _aetherRegisterLadder(dir, sep, exe, networkKey) {
+  /* BUILD 2053 (A1): the register ladder is SINGLE-FLIGHT
+   * per engine instance. The owner's 2052 session (service__6
+   * .log 21:24:44Z + 21:24:55Z) shows why: the EngineBase
+   * _connectFlight joins connect() calls, but it is CLEARED
+   * by stop() (ProcEngine.stop, WS-C Low) — so tap → cancel
+   * (stop) → tap produced a SECOND connect whose ladder
+   * spawned 'aether-register' while the first ladder's proc
+   * (pid 3000, mid ech-tcp rung) still held the name, and the
+   * host refused it: "aether-register is already running".
+   * The first ladder survived its rung boundaries because
+   * _aetherGen is a shared slot the newer connect overwrote
+   * with its own generation, so the orphan read as current.
+   * The flight therefore lives HERE, at the ladder level: a
+   * concurrent entry JOINS the in-flight ladder promise (the
+   * same result for every caller) and never spawns a second
+   * register proc, so the host's REFUSED error can never
+   * surface from a join. The first caller's (dir, sep, exe,
+   * networkKey) govern the shared run — both entry paths
+   * (startAether, scanEndpoints) compute the same values for
+   * the same engine instance. */
+  _aetherRegisterLadder(dir, sep, exe, networkKey) {
+    if (this._registerFlight) return this._registerFlight;
+    const p = this._aetherRegisterLadderImpl(dir, sep, exe, networkKey);
+    this._registerFlight = p;
+    const clear = () => { if (this._registerFlight === p) this._registerFlight = null; };
+    p.then(clear, clear);
+    return p;
+  }
+  /* D3: the six-rung registration ladder — per-rung and total
+   * budgets per AETHER_REGISTER_RUNG_BUDGET_MS /
+   * AETHER_REGISTER_BUDGET_MS (BUILD 2053 A3), the remembered
+   * rung first (forgotten when it fails), remembered DEAD
+   * rungs last (A3), the winner remembered per network. A
+   * rung counts only when the identity it minted validates
+   * STRICTLY (D4). */
+  async _aetherRegisterLadderImpl(dir, sep, exe, networkKey) {
     this.setWord('Registering');
     let remembered = null;
     try { remembered = await window.ember.store.get('aetherRegisterRung:' + networkKey); } catch { remembered = null; }
-    const ladder = aetherRegisterLadder(remembered);
+    /* BUILD 2053 (A3): this network's dead-rung memory —
+     * { rungKey: epochMs } for rungs that exhausted their
+     * budget here before. Read once per ladder; written back
+     * when a rung times out (added) or wins (removed). */
+    let deadMap = {};
+    try {
+      const d = await window.ember.store.get(AETHER_REGISTER_DEAD_KEY + networkKey);
+      if (d && typeof d === 'object') deadMap = { ...d };
+    } catch { deadMap = {}; }
+    const ladder = aetherRegisterLadder(remembered, Object.keys(deadMap));
     const deadline = Date.now() + AETHER_REGISTER_BUDGET_MS;
     const rungBudget = this.registerRungBudgetMs || AETHER_REGISTER_RUNG_BUDGET_MS;
     for (const rung of ladder) {
@@ -1877,13 +1975,18 @@ class WarpEngine extends ProcEngine {
           '--log-level', 'info'];
         await svc('proc.start', { name: 'aether-register', exe, args: regArgs, workDir: dir,
           env: this._aetherRegisterEnv(dir, sep, rung, upstream) });
-        let code = null;
+        let code = null, exited = false;
         const rungDeadline = Math.min(Date.now() + rungBudget, deadline);
         while (Date.now() < rungDeadline) {
           await sleep(500);
           const s = await svc('proc.state', { name: 'aether-register' }).catch(() => null);
-          if (s && !s.running) { code = (s.exitCode === undefined ? null : s.exitCode); break; }
+          if (s && !s.running) { exited = true; code = (s.exitCode === undefined ? null : s.exitCode); break; }
         }
+        /* BUILD 2053 (A3): the timeout class — the rung's
+         * budget ran out with the proc still alive (it is
+         * stopped below). Only this class feeds the dead-rung
+         * memory. */
+        const rungTimedOut = !exited;
         /* BUILD 2052 (W1): a cannot-start exit aborts the WHOLE
          * ladder on the first rung — the binary cannot run on
          * this machine, so every remaining rung would die the
@@ -1901,7 +2004,28 @@ class WarpEngine extends ProcEngine {
           // stop it so the next rung starts from a clean slate.
           try { await svc('proc.stop', { name: 'aether-register' }); } catch {}
         }
+        /* BUILD 2053 (A3): a budget-exhausted rung is
+         * remembered DEAD on this network (timestamped) and
+         * deprioritised on later connects here. Fast failures
+         * — an ECH fetch the network kills in seconds, a
+         * nonzero exit — are NOT marked: they cost little and
+         * may be transient. The cannot-start abort throws
+         * above and never reaches here; a strict-validation
+         * failure (exit 0, identity invalid) is not a timeout
+         * either. */
+        if (rungTimedOut) {
+          deadMap[rung.key] = Date.now();
+          try { await window.ember.store.set(AETHER_REGISTER_DEAD_KEY + networkKey, deadMap); } catch {}
+          shellLogSvc('shell aether register rung ' + rung.key +
+            ' exhausted its budget on this network — remembered dead (deprioritised, not excluded)');
+        }
         if (code === 0 && await this._aetherIdentityValid()) {
+          /* A rung that WINS is by definition not dead on
+           * this network — clear any stale dead entry. */
+          if (deadMap[rung.key]) {
+            delete deadMap[rung.key];
+            try { await window.ember.store.set(AETHER_REGISTER_DEAD_KEY + networkKey, deadMap); } catch {}
+          }
           try { await window.ember.store.set('aetherRegisterRung:' + networkKey, rung.key); } catch {}
           try { await window.ember.store.set('aetherRegistered', true); } catch {}
           shellLogSvc('shell aether register rung ' + rung.key + ' made a valid identity');
@@ -1951,7 +2075,18 @@ class WarpEngine extends ProcEngine {
       let verdict = await aetherDataProbe(this.cfg.socksPort);
       if (!verdict.ok) {
         await sleep(this.probeRetryDelayMs || 3000);
-        if (!this._gen.stale(gen) && this.aetherStage === 'connected') {
+        /* BUILD 2053 (A4): the settle retry keys on the
+         * REACHED stage alone. The old guard also required a
+         * current generation, so a cancel landing during the
+         * settle pause silently withheld the retry from a
+         * core that HAD reached 'connected' — the rung then
+         * failed on the first probe's word and the reached
+         * success was discarded. A stage that reached
+         * 'connected' earns its settle retry regardless of a
+         * mid-wait cancel; if the retry passes, the rung's
+         * success flows to startAether, whose proof-wins
+         * handling decides the connect's settle. */
+        if (this.aetherStage === 'connected') {
           verdict = await aetherDataProbe(this.cfg.socksPort);
         }
       }
@@ -2002,12 +2137,24 @@ class WarpEngine extends ProcEngine {
     // connect — a truncated/corrupt/deregistered identity goes
     // back through the registration ladder instead of being
     // trusted forever on an existence flag.
+    /* BUILD 2053 (A4): whether THIS connect banked a fresh
+     * registration — the ladder made a valid identity and
+     * persisted it ('aetherRegistered' + the identity file).
+     * A banked registration is a REACHED success: if this
+     * connect's generation was superseded while the ladder
+     * ran, the success must not be reported as a failure
+     * (the owner's 2052 session: rung 'plain' made a valid
+     * identity at 21:25:13Z and the connect settled FAILED
+     * 'cancelled' at 21:25:14Z). */
+    let bankedRegistration = false;
     if (!(await this._aetherIdentityValid())) {
       const made = await this._aetherRegisterLadder(dir, sep, exe, networkKey);
       if (!made) {
         this.setWord('Failed');
-        throw new Error('Aether identity could not be made on this network (registration ladder exhausted within the 180 s budget).');
+        throw new Error('Aether identity could not be made on this network (registration ladder exhausted within the ' +
+          Math.round(AETHER_REGISTER_BUDGET_MS / 1000) + ' s budget).');
       }
+      bankedRegistration = true;
     }
     // D1: the carrier ladder — the remembered rung first, the
     // winner remembered per network, a remembered rung that
@@ -2024,6 +2171,20 @@ class WarpEngine extends ProcEngine {
     for (const rung of ladder) {
       if (this._gen.stale(gen)) {
         this.running = false; this.setWord('Idle');
+        /* BUILD 2053 (A4): the convicted discard, fixed. If
+         * this connect BANKED a registration, a supersede
+         * settles the connect from real state — word Idle,
+         * NO error thrown — and the banked identity stands:
+         * the newest connect intent proceeds and finds the
+         * identity valid (registration is skipped for it).
+         * Without a banked success this remains a plain
+         * cancel: nothing was achieved, so nothing is
+         * discarded by throwing. */
+        if (bankedRegistration) {
+          shellLogSvc('shell aether register: identity banked by a superseded connect — ' +
+            'settling Idle, the registration stands (BUILD 2053 A4)');
+          return;
+        }
         throw connectCancelledError(this.engine);
       }
       if (Date.now() - startedAll > totalBudget) { lastDetail = "the ladder's time budget ran out"; break; }
@@ -2054,7 +2215,16 @@ class WarpEngine extends ProcEngine {
     // fetch (KEPT from 2048, S-4 — an addition Android lacks).
     this.tunRaised = false;
     try {
-      if (this._gen.stale(gen)) throw connectCancelledError(this.engine);
+      /* BUILD 2053 (A4): the winning carrier rung is PROVEN
+       * (stage connected + data probe + trace verdict, the
+       * core left running on purpose) — a cancel that arrived
+       * during that proof is overtaken and the connect
+       * completes, exactly as W2 ruled on the usque face
+       * above. The old check stopped the just-proven core
+       * and threw 'cancelled', discarding a reached success. */
+      if (this._gen.stale(gen)) {
+        shellLogSvc('shell aether cancel overtaken by a proven carrier rung — connect completes (BUILD 2053 A4)');
+      }
       if (!proxyMode) {
         this.tunRaised = true;
         await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
@@ -2147,7 +2317,8 @@ class WarpEngine extends ProcEngine {
       const scan = await this.aetherScanMode();
       if (!(await this._aetherIdentityValid())) {
         const made = await this._aetherRegisterLadder(dir, sep, exe, await this._aetherNetworkKey());
-        if (!made) throw new Error('Aether identity could not be made on this network (registration ladder exhausted within the 180 s budget).');
+        if (!made) throw new Error('Aether identity could not be made on this network (registration ladder exhausted within the ' +
+          Math.round(AETHER_REGISTER_BUDGET_MS / 1000) + ' s budget).');
       }
       this._aetherPeer = null; // clearPeer: the scan must choose fresh
       /* The scan walks the SAME carrier ladder a connect walks
@@ -2209,8 +2380,17 @@ class WarpEngine extends ProcEngine {
       (masqueScanDeadlineMs(scan) + MASQUE_RUNG_HEADROOM_MS);
     const deadline = Date.now() + budget;
     while (Date.now() < deadline) {
-      if (gen !== undefined && gen !== null && this._gen.stale(gen)) throw connectCancelledError(this.engine);
+      /* BUILD 2053 (A4): a stage that REACHED 'connected'
+       * wins over a mid-wait cancel — the connected check
+       * runs BEFORE the stale check. The old order threw
+       * connectCancelledError at the loop top even when the
+       * core had already connected, discarding a reached
+       * success (the same discard family as the banked
+       * registration in startAether). The stale check below
+       * remains the guard for every stage short of connected:
+       * a cancel before any success still aborts the wait. */
       if (this.aetherStage === 'connected') return;
+      if (gen !== undefined && gen !== null && this._gen.stale(gen)) throw connectCancelledError(this.engine);
       if (this.aetherStage === 'failed' || this.aetherStage === 'crashed') {
         throw new Error('Aether core failed during its scan/connect stages (stage: ' +
           this.aetherStage + ') — see the engine log for its own words.');
@@ -5003,6 +5183,8 @@ window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_
   /* BUILD 2053: W1 probe scan surface + W2 dial order. */
   WARP_KNOWN_ENDPOINTS, WARP_PROBE_FRESH_MS, warpDialOrder, warpScanCandidatesFor,
   MASQUE_RUNGS, masqueLadder, AETHER_REGISTER_RUNGS, aetherRegisterLadder, aetherIdentityValid,
+  /* BUILD 2053: A3 register budgets + dead-rung memory key. */
+  AETHER_REGISTER_BUDGET_MS, AETHER_REGISTER_RUNG_BUDGET_MS, AETHER_REGISTER_DEAD_KEY,
   AETHER_SCAN_MODES, aetherCandidateFromLine, aetherProbeFailureReason,
   isAetherDataPlaneRetry, isAetherDataPlaneProof, isAetherIdentityRefusal, aetherDataProbe, aetherTraceVerdict,
   AETHER_TLS_SEMI_PYTHON_ENV, LANTERN_CONNECT_BUDGET_MS, LANTERN_DISCONNECT_BUDGET_MS,
