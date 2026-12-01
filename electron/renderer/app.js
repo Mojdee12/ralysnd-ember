@@ -85,7 +85,7 @@ function engineOf(screen) {
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 /* BUILD 2047 (item 2): the in-flight state words — while an
  * engine carries one of these, the connect has NOT resolved and
- * the UI must say so unmistakably (pulsing ring + explicit
+ * the UI must say so unmistakably (pulsing bar button + explicit
  * "Connecting… <Engine>" status line, painted by
  * paintConnectStatus / refreshConnectBar). */
 const IN_FLIGHT_WORDS = ['starting', 'connecting', 'registering', 'reconnecting', 'stopping'];
@@ -392,7 +392,7 @@ const emberConfirm = message => emberDialog(message, false);
  * bottom-centre glass DOCK. BUILD 2048 (A-5): templates.json
  * SHIPS this frame — the markup render() paints is already the
  * post-frame shape (brand in the titlebar, no rail, no wide
- * CONNECT bar, engine ring carries .pill, Home carries the
+ * CONNECT bar, Home carries the
  * corner stats + emergency link, Servers carries the wideband
  * .srvhead, every stage ends with botshade + dock). dockHTML()
  * below is the single source the shipped templates were baked
@@ -418,14 +418,15 @@ function dockHTML() {
     '<span class="ddot"></span></div>').join('');
   /* BUILD 2051 (Burning Route): the STRETCHED bottom bar — the
    * engine strip, a divider, the SESSION / EXIT stats and the
-   * compact round connect button. The button is wired in
-   * wireControls (#route-connect → toggleConnect, the same
-   * path as the pills/rings) and painted in refreshConnectBar
-   * (.lit only on the proof-earned Connected word). */
+   * compact round connect button — since the 2051 scalefix
+   * (owner order 2026-12-01) it is the ONLY connect control on
+   * every page. Wired in wireControls (#route-connect →
+   * toggleConnect) and painted in paintRouteBar (.lit only on
+   * the proof-earned Connected word). */
   return '<div class="routebar"><div class="dock">' + items + '</div>' +
     '<div class="vdiv"></div>' +
     '<div class="barstat sess"><div class="micro-f">Session</div><div class="v" id="route-session">—</div></div>' +
-    '<div class="barstat"><div class="micro-f">Exit</div><div class="v" id="route-exit">—</div></div>' +
+    '<div class="barstat exit"><div class="micro-f">Exit</div><div class="v" id="route-exit">—</div></div>' +
     '<div class="sp"></div>' +
     '<div class="cwrap"><div class="cl"><div class="a" id="route-connect-word">Connect</div>' +
     '<div class="b" id="route-connect-sub">—</div></div>' +
@@ -798,14 +799,14 @@ function paintEnginePage() {
     const mine = profiles.filter(p => p.engine === 'v2ray');
     const p = selectedProfileFor('v2ray');
     setHeroSub(mine.length
-      ? mine.length + ' config(s) on this machine; the selected one rides the ring.'
+      ? mine.length + ' config(s) on this machine; the selected one is on the bar\u2019s power button.'
       : 'no configs yet; import one on the Servers page.');
     const card = cardByHead(document, /selected config/i);
     if (p) {
       const bits = [p.address + ':' + p.port];
       if (p.ping != null) bits.push('last ping ' + p.ping + ' ms');
       setCard(card, (PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + p.security : ''),
-        p.name, bits.join(' · ') + '. The ring runs this config; Servers holds the full list.');
+        p.name, bits.join(' · ') + '. The bar\u2019s power button runs this config; Servers holds the full list.');
     }
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', profiles.reduce((a, x) => a + (x.upBytes || 0), 0));
@@ -848,7 +849,7 @@ function paintEnginePage() {
     const mine = profiles.filter(p => p.engine === 'wireguard');
     const p = selectedProfileFor('wireguard');
     setHeroSub(mine.length
-      ? mine.length + ' tunnel(s) imported; the selected one rides the ring.'
+      ? mine.length + ' tunnel(s) imported; the selected one is on the bar\u2019s power button.'
       : 'no tunnels imported yet.');
     const card = cardByHead(document, /selected tunnel/i);
     if (p) {
@@ -894,7 +895,7 @@ function paintEnginePage() {
     const mine = profiles.filter(p => p.engine === 'openvpn');
     const p = selectedProfileFor('openvpn');
     setHeroSub(mine.length
-      ? mine.length + ' profile(s) imported; the selected one rides the ring.'
+      ? mine.length + ' profile(s) imported; the selected one is on the bar\u2019s power button.'
       : 'no profiles imported yet.');
     const card = cardByHead(document, /selected profile/i);
     if (p) {
@@ -1118,8 +1119,8 @@ function paintConnectStatus(eng, word) {
 /* BUILD 2051: the route bar's connect cluster, painted from
  * the SAME engineState word as every other connect surface.
  * .lit (the burning button) is bound to isConnectedWord — the
- * proof-earned state — exactly like the ring's .disc rule;
- * in-flight words get .connecting only. On screens with no
+ * proof-earned state; in-flight words get .connecting only.
+ * On screens with no
  * engine of their own (Servers / Settings / Account / Logs)
  * the bar follows the selected engine, as the samples show it
  * present on every page. */
@@ -1145,11 +1146,13 @@ function refreshConnectBar() {
   const eng = engineOf(currentScreen);
   if (!eng) { paintRouteBar(store.selectedEngine || 'mozilla'); return; }
   const word = engineState.get(eng);
-  // BUILD 2047 (item 2): ring pulse + explicit status line for
-  // the whole in-flight window, from tap to Connected/Failed.
+  // BUILD 2047 (item 2): explicit status line for the whole
+  // in-flight window, from tap to Connected/Failed. (The
+  // pulse itself rides the bar button's .connecting, painted
+  // in paintRouteBar — BUILD 2051 scalefix: the engine-page
+  // ring is REMOVED by owner order 2026-12-01; the bar button
+  // is the only connect control on every page.)
   const inFlight = isInFlightWord(word);
-  document.querySelectorAll('.content .ring').forEach(r =>
-    r.classList.toggle('connecting', inFlight));
   paintConnectStatus(eng, word);
   // Exact word only (audit C4): 'Disconnected' contains 'connected'
   // and must keep the pill on CONNECT, never flip it to DISCONNECT.
@@ -1170,18 +1173,13 @@ function refreshConnectBar() {
         (connected ? ' · tap the power button to disconnect' : ' · tap the power button to connect');
   });
   paintBarCells(eng, connected);
-  document.querySelectorAll('.pill').forEach(p => {
-    const w = p.querySelector('.word');
-    if (w) w.textContent = connected ? 'DISCONNECT' : (inFlight ? 'CONNECTING…' : 'CONNECT');
-    // BUILD 2048 (item 8, ring rule): .disc is the FULL-ORANGE
-    // paint, and it is bound to `connected` — the exact-word,
-    // proof-earned state (isConnectedWord) — and nothing else.
-    // In-flight words get .connecting (animated/partial) only;
-    // Failed / Idle / Disconnected get neither. The controllers'
-    // honesty gates are what make 'Connected' mean proven.
-    p.classList.toggle('disc', connected);
-    p.classList.toggle('connecting', inFlight);
-  });
+  // BUILD 2051 scalefix (owner order 2026-12-01): the .pill
+  // paint loop is GONE with the ring it painted. The honesty
+  // rule it carried — full-orange ONLY on the exact-word,
+  // proof-earned Connected — now binds solely to the bar
+  // button's .lit in paintRouteBar (isConnectedWord), and
+  // in-flight words get .connecting there. One control, one
+  // paint path.
   paintRouteBar(eng);
 }
 
@@ -3790,15 +3788,13 @@ function wireControls() {
   // the wiring passes below bind the (possibly repainted) DOM.
   paintEnginePage();
   wireToggles();
-  // Connect / disconnect: pills AND the round buttons beside them.
-  document.querySelectorAll('#app .pill, #app .round').forEach(el => {
-    el.style.cursor = 'pointer';
-    el.onclick = () => toggleConnect(engineOf(currentScreen));
-  });
-  /* BUILD 2051: the route bar's compact connect button — the
-   * SAME toggleConnect path as the pills/rings, resolving the
-   * engine exactly as the bar paints it (the screen's engine,
-   * else the selected engine on tab pages). */
+  /* BUILD 2051 scalefix (owner order 2026-12-01): the route
+   * bar's compact connect button is THE connect control —
+   * the only one on every page (the engine-page ring/pill
+   * and its binding are removed; DEV-BR-2 is owner-rejected).
+   * It binds the same toggleConnect path, resolving the
+   * engine exactly as the bar paints it (the screen's
+   * engine, else the selected engine on tab pages). */
   const routeBtn = document.getElementById('route-connect');
   if (routeBtn) {
     routeBtn.style.cursor = 'pointer';

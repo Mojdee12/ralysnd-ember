@@ -216,8 +216,12 @@ function fakeEl() {
     'R-5: dockHTML() emits the routebar shape (account/logs pages)');
   ok(appSrc.includes("if (!stage.querySelector('.routebar')) drift.push('routebar-missing');"),
     'R-5: applyFrame verifies the routebar');
-  ok(/document\.querySelectorAll\('#app \.pill, #app \.round'\)/.test(appSrc),
-    'R-5: the pill/round connect wiring is untouched (engine rings keep their path)');
+  ok(!/document\.querySelectorAll\('#app \.pill, #app \.round'\)/.test(appSrc),
+    'R-5 (scalefix, owner order 2026-12-01): the pill/round wiring is REMOVED — #route-connect is the only connect binding');
+  ok(!Object.values(tpl).some(h => h.includes('ring ring-s pill')),
+    'R-5 (scalefix): NO template carries the engine ring anymore (single connect control)');
+  ok(!/querySelectorAll\('\.content \.ring'\)|querySelectorAll\('\.pill'\)/.test(extractFn(appSrc, 'refreshConnectBar')),
+    'R-5 (scalefix): refreshConnectBar paints no ring/pill — paintRouteBar is the one paint path');
 }
 
 /* ================= R-6 — performance discipline ================= */

@@ -98,7 +98,7 @@ ok(!/function extractRail\(/.test(appSrc),
     ok(!/class="rail"/.test(html) && !html.includes('winbtns') && !/class="bar[ "]/.test(html),
       'A-5: template ' + key + ' carries NONE of the rejected rail / wide-bar / winbtns markers');
     if (ENGINES.includes(key)) {
-      ok(html.includes('ring ring-s pill'), 'A-5: engine template ' + key + ' ships its ring in the .pill family');
+      ok(!html.includes('ring ring-s pill'), 'A-5 (2051 scalefix re-pin, owner order 2026-12-01): engine template ' + key + ' carries NO ring — the bar button is the only connect control');
     }
   }
   ok(tpl.home.includes('readout') && tpl.home.includes('route-arc') && tpl.home.includes('emlink') && !tpl.home.includes('class="emergency"'),
