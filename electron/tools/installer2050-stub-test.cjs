@@ -359,6 +359,30 @@ function sectionPins() {
   ok(iParentage >= 0 && iDisposeWriter > iParentage && iDisposeReader > iParentage && iSetup2 > iDisposeWriter && iSetup2 > iDisposeReader,
     'I: FIX14 — the seed-pipe writer+reader are disposed after the parentage verification and before the RUNNING Setup launch (order pin)');
 
+  // FIX 15 (2050 fix round 1) regression lock: CI run 21
+  // (46623009831) was GREEN IN SUBSTANCE — every gate passed
+  // and the final Built lines printed — yet the Build step
+  // exited 1 with no error text and no throw. The script had
+  // NO terminal exit statement, so the GitHub Actions pwsh
+  // step wrapper propagated the trailing $LASTEXITCODE,
+  // which the success path leaves NON-ZERO BY DESIGN: the
+  // smoke's sc.exe query absence assertions EXPECT 1060
+  // (registration gone), and the smoke finally's best-effort
+  // firefox-vpn-tun.exe uninstall is deliberately unchecked.
+  // Every failure path in the script throws, so reaching the
+  // end IS success — pin that the script says so, in its
+  // exact terminal shape: the last statement is `exit 0`,
+  // it is the ONLY exit statement in the script, and it
+  // stands after the final Built lines with nothing after.
+  const buildLines = build.replace(/\r\n/g, '\n').split('\n');
+  const lastStmt = buildLines.filter((l) => l.trim() !== '' && !l.trim().startsWith('#')).pop();
+  ok(lastStmt === 'exit 0',
+    'I: FIX15 — build-windows.ps1 terminates with an explicit `exit 0` as its LAST statement (nothing after it)');
+  ok((build.match(/^\s*exit\s/gm) || []).length === 1,
+    'I: FIX15 — exactly one exit statement in build-windows.ps1 (the terminal exit 0; no earlier exit can mask a failure)');
+  ok(build.indexOf('\nexit 0') > build.indexOf('Built {0}'),
+    'I: FIX15 — the terminal exit 0 stands AFTER the final Built lines (success declared only once the artefacts exist)');
+
   const tomb = fs.readFileSync(path.join(winWork, 'scripts/update-installed-windows.ps1'), 'utf8');
   ok(tomb.includes('RETIRED'), 'J: update-installed-windows.ps1 is a tombstone (S-2)');
   ok(!tomb.includes('robocopy') && !tomb.includes('Robocopy'), 'J: the tombstone carries no alternate upgrade path');

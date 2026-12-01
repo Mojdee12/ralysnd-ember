@@ -830,3 +830,30 @@ Write-Host "Built $out"
 foreach ($f in $zip, "$root\dist\$setupName.exe") {
     Write-Host ("Built {0} ({1:N1} MB)" -f $f, ((Get-Item $f).Length / 1MB))
 }
+
+# FIX 15 (BUILD 2050): terminate with an unambiguous success
+# code. CI run 21 (46623009831) was GREEN IN SUBSTANCE —
+# every gate passed and the Built lines above printed — yet
+# the Build step exited 1 with no error text and no throw:
+# this script had no terminal exit statement, so the
+# trailing $LASTEXITCODE became the step's result (the
+# GitHub Actions pwsh handler propagates it). The success
+# path leaves that variable NON-ZERO BY DESIGN: the smoke's
+# sc.exe query absence assertions EXPECT 1060 (registration
+# gone — the last native call in the smoke's try body), and
+# the smoke finally's best-effort firefox-vpn-tun.exe
+# uninstall is deliberately unchecked. The statements after
+# the smoke are cmdlets only (Write-Host / Get-Item), which
+# never reset the variable. Every failure path in this
+# script THROWS (there is no Write-Error or return-style
+# soft failure on the build path), so reaching this line is
+# success by construction and saying so cannot mask a real
+# failure. The explicit exit statement is safe in the one
+# place this script is invoked from: the workflow's Build
+# step (.github/workflows/windows.yml, shell pwsh) runs
+# ./scripts/build-windows.ps1 as the step's sole statement,
+# so terminating the pwsh host here ends only that step,
+# with the success code it has earned. The by-design 1060
+# assertions above are untouched — they are assertions, not
+# errors. Shape pinned by installer2050 §I (FIX15).
+exit 0
