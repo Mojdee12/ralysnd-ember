@@ -494,54 +494,190 @@ if (-not $elevated2050) {
         if (Test-Path "$smokeNew\Ralysnd Ember.exe") { throw 'SMOKE: the app exe survived the uninstall' }
         if (-not (Test-Path "$smokeNew\user-data\ember-state.json")) { throw 'SMOKE: a keep uninstall removed user-data (L-6 keep semantics)' }
         Write-Host 'SMOKE: silent uninstall OK (cleanup gate passed; keep semantics held)'
-        # FIX ROUND 1 (B-6c): RUNNING-service variant (F-2's
-        # premise). Phase 1 seeded the service STOPPED; this
-        # phase seeds it RUNNING and holding a LIVE engine
-        # child: a tiny framework-csc-compiled service whose
-        # OnStart spawns a sleeper child (pid written to a
-        # file) and whose OnStop kills it. The upgrade's step-3
-        # stop-prove must trigger that stop path — after the
-        # upgrade the registration is gone AND the child is
-        # dead. BLOCKING, like every smoke assertion.
-        $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-        if (-not (Test-Path $csc)) { throw 'SMOKE: framework csc.exe not found — cannot seed the RUNNING-service variant' }
-        $svcDir = Join-Path $env:TEMP 'ember2050-smoke-svc'
-        Remove-Item -Recurse -Force $svcDir -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force $svcDir | Out-Null
-        $svcPidFile = Join-Path $svcDir 'child.pid'
-        $svcSrc = @"
-using System; using System.Diagnostics; using System.IO; using System.ServiceProcess;
-public class SeedSvc : ServiceBase {
-  private Process child;
-  protected override void OnStart(string[] args) {
-    child = Process.Start(new ProcessStartInfo("ping.exe", "-t 127.0.0.1") { WindowStyle = ProcessWindowStyle.Hidden });
-    File.WriteAllText(@"$svcPidFile", child.Id.ToString());
-  }
-  protected override void OnStop() { try { if (child != null && !child.HasExited) child.Kill(); } catch {} }
-  public static void Main() { Run(new SeedSvc()); }
-}
-"@
-        $svcSrcPath = Join-Path $svcDir 'SeedSvc.cs'
-        Set-Content $svcSrcPath $svcSrc -Encoding utf8
-        $svcExe = Join-Path $svcDir 'SeedSvc.exe'
-        & $csc /nologo /target:exe /out:$svcExe /reference:System.ServiceProcess.dll $svcSrcPath | Out-Null
-        if (-not (Test-Path $svcExe)) { throw 'SMOKE: the seed service did not compile' }
+        # FIX ROUND 1 (B-6c) / FIX 11: RUNNING-service variant
+        # (F-2's premise). Phase 1 seeded the service STOPPED;
+        # this phase seeds it RUNNING and holding a LIVE engine
+        # child. The upgrade's step-3 stop-prove must trigger
+        # the service's own stop path — after the upgrade the
+        # registration is gone AND the child is dead. BLOCKING,
+        # like every smoke assertion.
+        #
+        # FIX 11 — why the original seed could never establish
+        # this premise (CI run 17, 46594179758: the premise
+        # poll expired after ~21 s): the original seed was a
+        # tiny framework-csc-compiled C# STUB service, broken
+        # by construction in ways the old code itself shows.
+        # (1) SeedSvc never set ServiceBase.ServiceName, so
+        # the process the SCM started under the registration
+        # name "RalysndEmberService" could not register itself
+        # with the SCM under that name and died on start — its
+        # OnStart (the only code that spawned the sleeper and
+        # wrote the pid file) never ran. (2) The stub's
+        # `sc.exe start` output and exit code were piped to
+        # Out-Null and never checked, so that death was
+        # invisible. (3) The premise poll looked ONLY for the
+        # pid file OnStart would have written — no SCM state,
+        # no service log was ever consulted — so the failure
+        # could only surface as the 20 s poll expiring. And a
+        # stub could not have proven §2.8's hardest case even
+        # if it had started: step 3 must run the REAL 2049
+        # service's stop path (serve_windows.go: SCM Stop ->
+        # server.shutdown() -> mgr.stopAll(), server.go)
+        # against a child the REAL service spawned through
+        # its REAL pipe surface.
+        #
+        # The seed below is therefore the genuine article:
+        # - the frozen 2049 service source in this tree
+        #   (core/cmd/ember-service) built by the Go leg in
+        #   the shape that shipped in 2049 (-tags "ur_sdk",
+        #   no "ci" tag — ur_sdk.go's build note), laid out
+        #   at the 2049 per-user layout <old tree>\core\;
+        # - registered with the SCM as RalysndEmberService
+        #   (the binary's own serviceName const, main.go) and
+        #   really started — the start's exit code AND the
+        #   SCM RUNNING state are both checked this time;
+        # - its roots + owner record seeded in service.json
+        #   exactly as its own installer writes them
+        #   (install_windows.go saveRoots + saveOwnerSID:
+        #   appRoots=[the old tree], ownerSid=<this user>);
+        #   any pre-existing service.json is backed up and
+        #   restored in the finally below;
+        # - induced to spawn a REAL engine child through its
+        #   own named pipe (\\.\pipe\RalysndEmberService.v1,
+        #   protocol.go: v1 JSON lines) with the EXACT verb
+        #   sequence the 2049 shell sends for V2Ray
+        #   (electron/renderer/controllers.js ENGINE_CFG.
+        #   v2ray + feedConfig): proc.start {name:"xray",
+        #   exe:<old tree>\xray\xray.exe, args:["run",
+        #   "-config","stdin:"], stdin:true}, then proc.write
+        #   per config line, then proc.close-stdin. The child
+        #   exe is this build's packaged xray.exe copied into
+        #   the seeded tree — xray.exe is on the service's
+        #   allowlist and sits under the recorded root, the
+        #   two checks manager.go's checkExe enforces;
+        # - the premise is verified BY PARENTAGE: proc.state
+        #   reports the child's pid from the service's own
+        #   record, and Win32_Process must show that pid's
+        #   ParentProcessId == the service's SCM pid and its
+        #   ExecutablePath == the seeded xray.exe. A stray
+        #   xray.exe anywhere else on the runner proves
+        #   nothing.
+        # After the premise holds, the SAME §2.8 assertions
+        # run below. Any premise failure throws with the
+        # service's own log tail attached (%ProgramData%\
+        # Ralysnd Ember\service.log — logfile.go's
+        # initServiceLog path): a broken premise stays a loud
+        # build failure, never a catch-and-continue.
+        $svcLogPath = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
+        function Get-SmokeSvcLogTail {
+            if (Test-Path $svcLogPath) {
+                "`n--- seeded service.log tail ($svcLogPath) ---`n" + ((Get-Content $svcLogPath -Tail 40 -ErrorAction SilentlyContinue) -join "`n")
+            } else { "`n--- seeded service.log absent at $svcLogPath ---" }
+        }
         Remove-Item -Recurse -Force $smokeOld -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force "$smokeOld\user-data" | Out-Null
+        New-Item -ItemType Directory -Force "$smokeOld\user-data", "$smokeOld\core", "$smokeOld\xray" | Out-Null
         '{"seed":"ember-state-2050-smoke"}' | Set-Content "$smokeOld\user-data\ember-state.json" -Encoding utf8
         New-Item -Path $smokeHkcu -Force | Out-Null
         Set-ItemProperty -Path $smokeHkcu -Name InstallLocation -Value "$smokeOld\"
         Set-ItemProperty -Path $smokeHkcu -Name DisplayName -Value 'Ralysnd Ember'
-        & sc.exe create RalysndEmberService "binPath= `"$svcExe`"" start= demand | Out-Null
-        & sc.exe start RalysndEmberService | Out-Null
-        $seedChildPid = 0
-        for ($i = 0; $i -lt 40 -and $seedChildPid -eq 0; $i++) {
+        # Build the real 2049 service from the frozen source.
+        $seedSvcExe = Join-Path $smokeOld 'core\ember-service.exe'
+        Push-Location "$root\core"
+        try {
+            $env:APP_VERSION = $version
+            go build -trimpath -tags "ur_sdk" -ldflags $ldflags -o $seedSvcExe ./cmd/ember-service
+            if ($LASTEXITCODE -ne 0) { throw "SMOKE: the frozen 2049 service source did not build for the RUNNING-service variant (go build exit $LASTEXITCODE)" }
+        } finally { Pop-Location }
+        if (-not (Test-Path $seedSvcExe)) { throw 'SMOKE: the 2049 service build produced no binary for the RUNNING-service variant' }
+        Copy-Item "$out\xray\xray.exe" "$smokeOld\xray\xray.exe"
+        # service.json seed (roots + owner), the installer's
+        # own two writes; a pre-existing file is backed up
+        # here and restored in the smoke's finally.
+        $svcCfgPath = Join-Path $env:ProgramData 'Ralysnd Ember\service.json'
+        $script:smokeSvcCfgBackup = $null
+        if (Test-Path $svcCfgPath) { $script:smokeSvcCfgBackup = [System.IO.File]::ReadAllBytes($svcCfgPath) }
+        New-Item -ItemType Directory -Force (Split-Path $svcCfgPath) | Out-Null
+        $smokeOwnerSid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+        @{ appRoots = @($smokeOld); ownerSid = $smokeOwnerSid } | ConvertTo-Json | Set-Content $svcCfgPath -Encoding utf8
+        # Register + really start the real service; both the
+        # sc.exe exit codes and the SCM state are checked.
+        & sc.exe create RalysndEmberService "binPath= `"$seedSvcExe`"" start= demand | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "SMOKE: sc.exe create RalysndEmberService FAILED (exit $LASTEXITCODE) for the RUNNING-service variant" + (Get-SmokeSvcLogTail) }
+        $svcStartOut = & sc.exe start RalysndEmberService 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "SMOKE: sc.exe start RalysndEmberService FAILED (exit $LASTEXITCODE): $svcStartOut" + (Get-SmokeSvcLogTail) }
+        $svcPid = 0
+        for ($i = 0; $i -lt 120 -and $svcPid -eq 0; $i++) {
             Start-Sleep -Milliseconds 500
-            if (Test-Path $svcPidFile) { $seedChildPid = [int](Get-Content $svcPidFile -Raw) }
+            $svcSvc = Get-CimInstance Win32_Service -Filter "Name='RalysndEmberService'" -ErrorAction SilentlyContinue
+            if ($svcSvc -and $svcSvc.State -eq 'Running' -and $svcSvc.ProcessId -gt 0) { $svcPid = [int]$svcSvc.ProcessId }
         }
-        if ($seedChildPid -eq 0) { throw 'SMOKE: the seeded RUNNING service never spawned its live child — variant premise broken' }
-        if (-not (Get-Process -Id $seedChildPid -ErrorAction SilentlyContinue)) { throw 'SMOKE: the seeded live child is not alive before the upgrade' }
-        Write-Host "SMOKE: seeded RUNNING RalysndEmberService holding live child pid $seedChildPid"
+        if ($svcPid -eq 0) { throw 'SMOKE: the seeded 2049 service never reached RUNNING — variant premise broken' + (Get-SmokeSvcLogTail) }
+        # Drive the service's own pipe surface, the way the
+        # 2049 shell does: hello, then the config-fed
+        # proc.start / proc.write / proc.close-stdin flow.
+        $script:seedPipe = $null
+        $script:seedPipeId = 0
+        function Invoke-SeedPipe([string]$method, $params) {
+            $script:seedPipeId++
+            $id = $script:seedPipeId
+            $frame = @{ v = 1; id = $id; method = $method; params = $params } | ConvertTo-Json -Compress
+            $script:seedWriter.WriteLine($frame)
+            while ($true) {
+                $line = $script:seedReader.ReadLine()
+                if ($null -eq $line) { throw "the seeded service closed the pipe during $method" }
+                $msg = $line | ConvertFrom-Json
+                if ($msg.event) { continue }
+                if ($msg.id -ne $id) { continue }
+                if (-not $msg.ok) { throw "$method refused by the seeded service: $($msg.error)" }
+                return $msg.result
+            }
+        }
+        $helloOk = $false
+        $helloErr = ''
+        for ($i = 0; $i -lt 60 -and -not $helloOk; $i++) {
+            try {
+                $script:seedPipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'RalysndEmberService.v1', [System.IO.Pipes.PipeDirection]::InOut)
+                $script:seedPipe.Connect(2000)
+                try { $script:seedPipe.ReadTimeout = 30000 } catch {}
+                $script:seedReader = New-Object System.IO.StreamReader($script:seedPipe)
+                $script:seedWriter = New-Object System.IO.StreamWriter($script:seedPipe)
+                $script:seedWriter.AutoFlush = $true
+                $script:seedPipeId = 0
+                $null = Invoke-SeedPipe 'hello' @{ appRoot = $smokeOld }
+                $helloOk = $true
+            } catch {
+                $helloErr = $_.Exception.Message
+                if ($script:seedPipe) { try { $script:seedPipe.Dispose() } catch {} ; $script:seedPipe = $null }
+                Start-Sleep -Seconds 1
+            }
+        }
+        if (-not $helloOk) { throw "SMOKE: the seeded 2049 service never answered a pipe hello ($helloErr) — variant premise broken" + (Get-SmokeSvcLogTail) }
+        $seedCfg = '{"log":{"loglevel":"warning"},"inbounds":[],"outbounds":[{"protocol":"freedom","tag":"direct"}]}'
+        try {
+            $null = Invoke-SeedPipe 'proc.start' @{ name = 'xray'; exe = "$smokeOld\xray\xray.exe"; args = @('run', '-config', 'stdin:'); stdin = $true }
+            foreach ($cfgLine in ($seedCfg -split "`n")) { $null = Invoke-SeedPipe 'proc.write' @{ name = 'xray'; line = $cfgLine } }
+            $null = Invoke-SeedPipe 'proc.close-stdin' @{ name = 'xray' }
+        } catch { throw "SMOKE: the seeded service refused the shell's proc.start flow ($($_.Exception.Message)) — variant premise broken" + (Get-SmokeSvcLogTail) }
+        $seedChildPid = 0
+        for ($i = 0; $i -lt 120 -and $seedChildPid -eq 0; $i++) {
+            Start-Sleep -Milliseconds 500
+            try {
+                $seedState = Invoke-SeedPipe 'proc.state' @{ name = 'xray' }
+                if ($seedState.running -and $seedState.pid -gt 0) { $seedChildPid = [int]$seedState.pid }
+            } catch {}
+        }
+        if ($seedChildPid -eq 0) { throw 'SMOKE: the seeded RUNNING service never spawned its live child — variant premise broken' + (Get-SmokeSvcLogTail) }
+        # Premise verified BY PARENTAGE, not by image name:
+        # the pid the service's own record names must be a
+        # live OS process whose parent IS the service process
+        # and whose image IS the seeded xray.exe.
+        $seedChildProc = Get-CimInstance Win32_Process -Filter "ProcessId=$seedChildPid" -ErrorAction SilentlyContinue
+        if (-not $seedChildProc) { throw "SMOKE: the seeded child pid $seedChildPid is not a live OS process — variant premise broken" + (Get-SmokeSvcLogTail) }
+        if ([int]$seedChildProc.ParentProcessId -ne $svcPid) { throw "SMOKE: the seeded child pid $seedChildPid is not the service's child (parent pid $($seedChildProc.ParentProcessId), service pid $svcPid) — variant premise broken" + (Get-SmokeSvcLogTail) }
+        if ($seedChildProc.ExecutablePath -ne "$smokeOld\xray\xray.exe") { throw "SMOKE: the seeded child pid $seedChildPid runs the wrong image ($($seedChildProc.ExecutablePath)) — variant premise broken" + (Get-SmokeSvcLogTail) }
+        try { $script:seedPipe.Dispose() } catch {}
+        $script:seedPipe = $null
+        Write-Host "SMOKE: seeded RUNNING RalysndEmberService (real 2049 binary, pid $svcPid) holding live child xray.exe pid $seedChildPid (parentage verified: parent == service pid, image == seeded xray.exe)"
         # TIER-(B) FIX 6: Inno Setup binary again — not the packaged exe, no '--disable-gpu' (see first smokeSetup note).
         $smokeSetup2 = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
         if ($smokeSetup2.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the RUNNING-service install FAILED (exit $($smokeSetup2.ExitCode))" }
@@ -553,9 +689,23 @@ public class SeedSvc : ServiceBase {
         # TIER-(B) FIX 6: Inno uninstaller again — no '--disable-gpu' (see first smokeUnins note).
         $smokeUnins2 = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
         if ($smokeUnins2.ExitCode -ne 0) { throw "SMOKE: silent uninstall after the RUNNING-service variant FAILED (exit $($smokeUnins2.ExitCode))" }
-        Remove-Item -Recurse -Force $svcDir -ErrorAction SilentlyContinue
     } finally {
         # Leave the runner clean, best-effort.
+        # FIX 11: undo the RUNNING variant's seed state — the
+        # pipe client, and the service.json the variant seeded
+        # (restore the backed-up bytes, or remove the seeded
+        # file when there was none before it).
+        if ($script:seedPipe) { try { $script:seedPipe.Dispose() } catch {} ; $script:seedPipe = $null }
+        $svcCfgPathFinally = Join-Path $env:ProgramData 'Ralysnd Ember\service.json'
+        if ($script:smokeSvcCfgBackup) {
+            try { [System.IO.File]::WriteAllBytes($svcCfgPathFinally, $script:smokeSvcCfgBackup) } catch {}
+            $script:smokeSvcCfgBackup = $null
+        } elseif (Test-Path $svcCfgPathFinally) {
+            try {
+                $seededCfg = Get-Content $svcCfgPathFinally -Raw | ConvertFrom-Json
+                if ($seededCfg.appRoots -and $seededCfg.appRoots[0] -eq $smokeOld) { Remove-Item $svcCfgPathFinally -Force }
+            } catch {}
+        }
         if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
             Stop-Service RalysndEmberService -ErrorAction SilentlyContinue
             Remove-Service RalysndEmberService -ErrorAction SilentlyContinue
