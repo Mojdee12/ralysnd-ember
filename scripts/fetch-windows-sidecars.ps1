@@ -375,6 +375,24 @@ try {
                 throw 'aether build failed — aether is a REQUIRED sidecar; refusing to ship a package without it (SCAN 2048 F-11)'
             } else {
                 Copy-Item (Join-Path $crate 'target\x86_64-pc-windows-gnu\release\aether.exe') $aetherDest -Force
+                # BUILD 2052 (W1): the gnu-target binary imports
+                # the mingw runtime DLLs (libstdc++-6.dll, which
+                # itself needs libgcc_s_seh-1.dll +
+                # libwinpthread-1.dll). Until now ONLY aether.exe
+                # was copied, so the binary died with
+                # 0xC0000135 STATUS_DLL_NOT_FOUND on every clean
+                # machine (the CI runner's own mingw install
+                # masked it). The toolchain that BUILT the binary
+                # is the version-locked source of its runtime:
+                # copy the runtime DLLs beside the exe, and FAIL
+                # the fetch if any is missing — a required
+                # sidecar that cannot start is not a sidecar.
+                foreach ($dll in @('libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll')) {
+                    $src = Join-Path $mingwBin $dll
+                    if (-not (Test-Path $src)) { throw "aether runtime DLL $dll not found in the mingw toolchain ($mingwBin) — aether.exe would die with STATUS_DLL_NOT_FOUND on a clean machine (BUILD 2052 W1)" }
+                    Copy-Item $src $aetherDest -Force
+                    Write-Host "aether runtime bundled: $dll"
+                }
             }
         } finally {
             Pop-Location
@@ -651,6 +669,21 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'wstunnel archive extraction failed' }
     New-Item -ItemType Directory -Force $wstunnelDest | Out-Null
     Copy-Item (Join-Path $wstunnelDir 'wstunnel.exe') $wstunnelDest -Force
+    # BUILD 2052 (W1, second conviction from the new dep audit):
+    # the official wstunnel.exe is an MSVC-built binary that
+    # imports VCRUNTIME140.dll, which was never bundled — the
+    # same cannot-start class as aether's libstdc++ (masked on
+    # machines that happen to have the VC++ redistributable).
+    # Bundle the redistributable runtime beside the exe; the
+    # build machine's System32 copy IS the redistributable file.
+    # Fail the fetch if it is absent — never ship a sidecar
+    # that cannot start on a clean machine.
+    $vcrt = Join-Path $env:SystemRoot 'System32\vcruntime140.dll'
+    if (-not (Test-Path $vcrt)) { throw 'wstunnel runtime DLL vcruntime140.dll not found in System32 — wstunnel.exe would die with STATUS_DLL_NOT_FOUND on a clean machine (BUILD 2052 W1)' }
+    Copy-Item $vcrt $wstunnelDest -Force
+    Write-Host 'wstunnel runtime bundled: vcruntime140.dll'
+    $vcrt1 = Join-Path $env:SystemRoot 'System32\vcruntime140_1.dll'
+    if (Test-Path $vcrt1) { Copy-Item $vcrt1 $wstunnelDest -Force; Write-Host 'wstunnel runtime bundled: vcruntime140_1.dll' }
 
     # dnstt-client.exe: built from the pinned source with
     # the ambient Go (pure Go client, CGO off).

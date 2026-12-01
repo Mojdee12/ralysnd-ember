@@ -268,6 +268,20 @@ function masqueScanDeadlineMs(scan) {
   }
 }
 const MASQUE_RUNG_HEADROOM_MS = 45000;
+/* BUILD 2052 (W1b): the scan modes src2 offers (AetherOptions
+ * scan: turbo|balanced|thorough|stealth|ironclad, default
+ * turbo) — the mode is the SHELL's choice to make and persist;
+ * until now Windows hard-coded 'turbo' at connect and the
+ * owner's standing input ("EmberWarp ground truth = src2
+ * INCLUDING its endpoint scan") was unmet. */
+const AETHER_SCAN_MODES = ['turbo', 'balanced', 'thorough', 'stealth', 'ironclad'];
+/* One probed candidate from the core's own output
+ * (AetherStageParser's "candidate ok" rule, with its capture):
+ * the reachable set the scan actually found, as host:port. */
+function aetherCandidateFromLine(line) {
+  const m = /candidate ok (\S+):(\d+)/i.exec(String(line || ''));
+  return m ? m[1] + ':' + m[2] : null;
+}
 /* The Dart registration ladder's TOTAL budget (aether_platform
  * _windows.dart ensureIdentity: 180 s across all ECH rungs). */
 const AETHER_REGISTER_BUDGET_MS = 180000;
@@ -275,6 +289,44 @@ const AETHER_REGISTER_BUDGET_MS = 180000;
  * ladder bound PER RUNG (AetherCore.kt runRegisterAttempt:
  * 35 s) — the 180 s total above is shared across all six rungs. */
 const AETHER_REGISTER_RUNG_BUDGET_MS = 35000;
+/* BUILD 2052 (W1): the cannot-start exit class. A child that
+ * dies with one of these NTSTATUS codes never executed user
+ * code — the loader refused it (a missing DLL, a bad image, a
+ * missing entry point). On the owner's PC aether.exe exited
+ * 0xC0000135 (STATUS_DLL_NOT_FOUND) in ~25 ms on EVERY ladder
+ * rung because the packaged binary imports libstdc++-6.dll,
+ * which was not shipped beside it; the shell then blamed the
+ * network ("registration ladder exhausted"). The class is
+ * detected ONCE, here: any ladder that sees it aborts
+ * immediately and the error names the real cause. */
+const CANNOT_START_EXITS = {
+  0xC0000135: 'STATUS_DLL_NOT_FOUND — a DLL the binary needs is missing on this machine',
+  0xC0000139: 'STATUS_ENTRYPOINT_NOT_FOUND — a DLL the binary needs is missing or too old on this machine',
+  0xC0000142: 'STATUS_DLL_INIT_FAILED — a DLL the binary needs failed to initialise on this machine',
+  0xC000007B: 'STATUS_INVALID_IMAGE_FORMAT — the binary or a DLL it needs does not match this machine',
+};
+function cannotStartVerdict(exitCode) {
+  if (exitCode === null || exitCode === undefined) return null;
+  const u = Number(exitCode) >>> 0;
+  const why = CANNOT_START_EXITS[u];
+  if (!why) return null;
+  return { code: u, hex: '0x' + u.toString(16).toUpperCase().padStart(8, '0'), why };
+}
+function cannotStartError(label, exitCode) {
+  const v = cannotStartVerdict(exitCode);
+  const e = new Error(label + ' could not start on this machine (' + (v ? v.why : 'exit ' + exitCode) + '). ' +
+    'This is an installation problem, not a network problem — reinstalling the app restores the missing file.');
+  e.cannotStart = true;
+  if (v) e.exitHex = v.hex;
+  return e;
+}
+/* A cannot-start code buried in another wait's error message
+ * ("process exited during start (code 3221225781)"). */
+function cannotStartFromMessage(err) {
+  const m = /code (\d{6,})/.exec(String((err && err.message) || err || ''));
+  if (!m) return null;
+  return cannotStartVerdict(Number(m[1]));
+}
 /* BUILD 2049 (Item 3, D8): the semi-python ClientHello env set
  * (AetherCore.kt AetherTls.SEMI_PYTHON, verbatim) — PattNG's
  * handshake for filters that pass Python's ClientHello and drop
@@ -701,6 +753,24 @@ class ProcEngine {
     try {
       await waitProcRunning(this.cfg.proc, 8000);
       if (this.cfg.socksPort) {
+        /* BUILD 2052 (W4): proof-before-TUN. The OLD (Flutter)
+         * host raised Psiphon's TUN bridge ONLY after the tunnel
+         * was proven ("only now is it CONNECTED" —
+         * psiphon_platform_windows.dart _activateRouting). The
+         * Electron order (bridge up, then proof) routed the whole
+         * machine into a SOCKS with zero tunnels AND made the
+         * core restart its own establishment under
+         * networkType=VPN when the adapter appeared mid-dial
+         * (owner's 2051 log, 15:09:03–15:09:06Z). An engine that
+         * passes opts.proofBeforeTun runs its SOCKS + extra
+         * proofs FIRST; the bridge rises only on a proven
+         * tunnel. Every other engine keeps the original order. */
+        const proofFirst = !!(opts && opts.proofBeforeTun && typeof opts.extraProof === 'function');
+        if (proofFirst) {
+          if (this.cfg.verifySocks) await waitSocksAnswer(this.cfg.socksPort, VERIFY_TIMEOUT_MS);
+          await opts.extraProof();
+          if (this._gen.stale(gen)) throw connectCancelledError(this.engine);
+        }
         if (!proxyMode) {
           this.tunRaised = true;
           await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
@@ -710,13 +780,15 @@ class ProcEngine {
           // included (its only other proof is proc.state).
           await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
         }
-        if (this.cfg.verifySocks) await waitSocksAnswer(this.cfg.socksPort, VERIFY_TIMEOUT_MS);
-        // BUILD 2047 (item 8): an engine-specific extra proof,
-        // run INSIDE the same try (its failure tears down exactly
-        // like any other proof failure). Psiphon uses it for its
-        // tunnel-count + real-fetch honesty gate: TUN-up + SOCKS
-        // answers were never sufficient proof for Psiphon.
-        if (opts && typeof opts.extraProof === 'function') await opts.extraProof();
+        if (!proofFirst) {
+          if (this.cfg.verifySocks) await waitSocksAnswer(this.cfg.socksPort, VERIFY_TIMEOUT_MS);
+          // BUILD 2047 (item 8): an engine-specific extra proof,
+          // run INSIDE the same try (its failure tears down exactly
+          // like any other proof failure). Psiphon uses it for its
+          // tunnel-count + real-fetch honesty gate: TUN-up + SOCKS
+          // answers were never sufficient proof for Psiphon.
+          if (opts && typeof opts.extraProof === 'function') await opts.extraProof();
+        }
       }
       if (this._gen.stale(gen)) throw connectCancelledError(this.engine);
     } catch (e) {
@@ -1157,7 +1229,7 @@ class PsiphonEngine extends ProcEngine {
         ' budget=' + Math.round(rungBudgetMs / 1000) + 's');
       try {
         const r = await super.start(['-config', staged.configPath, '-serverList', staged.serverListPath],
-          null, { ...(opts || {}), workDir: staged.dataDir, extraProof: () => this.waitTunnelProof(rungBudgetMs, gen) });
+          null, { ...(opts || {}), workDir: staged.dataDir, proofBeforeTun: true, extraProof: () => this.waitTunnelProof(rungBudgetMs, gen) });
         if (gen !== this.connectGen) { this.running = false; engineState.set(this.engine, 'Idle'); return; } // stop won the race at the gate's edge — clear running too: super.start may already have set it
         return r;
       } catch (e) {
@@ -1420,6 +1492,13 @@ class WarpEngine extends ProcEngine {
     if (this.cfg && this.cfg.proc === 'aether') {
       const sel = /selected (?:MASQUE gateway|WireGuard endpoint) (\S+?):(\d+)(?:.*rtt ([^)]+))?/i.exec(text);
       if (sel) { this.aetherServer = sel[1] + ':' + sel[2]; if (sel[3]) this.aetherRtt = sel[3]; }
+      /* BUILD 2052 (W1b): the scan's reachable set — every
+       * candidate the core's prober verified, collected for
+       * the persisted lastScan and the page's endpoint list.
+       * Until now these lines fed only the stage machine and
+       * the scan's results were invisible. */
+      const cand = aetherCandidateFromLine(text);
+      if (cand) { if (!this.aetherCandidates) this.aetherCandidates = new Set(); this.aetherCandidates.add(cand); }
       const edge = /using cloudflare edge (\S+)/i.exec(text);
       if (edge) this.aetherServer = edge[1];
       /* BUILD 2049 (Item 3, D7 — AetherCore.kt handleLine): the
@@ -1675,7 +1754,11 @@ class WarpEngine extends ProcEngine {
       AETHER_PROTOCOL: 'masque',
       AETHER_SCAN: scan,
       AETHER_IP: await this._aetherFamily(),
-      AETHER_QUICK_RECONNECT: '1',
+      /* BUILD 2052 (W1b): src2's buildEnv rule — a pinned peer
+       * disables the quick-reconnect cached-endpoint path and
+       * is named to the core (below); unpinned, quick reconnect
+       * stays on and the core's scan chooses. */
+      AETHER_QUICK_RECONNECT: this._aetherPeer ? '0' : '1',
       AETHER_CONFIG: dir + sep + 'aether.toml',
       AETHER_NOIZE: 'firewall',
       AETHER_MASQUE_HTTP2: rung.transport === 'h2' ? '1' : '0',
@@ -1685,6 +1768,13 @@ class WarpEngine extends ProcEngine {
     };
     if (rung.tls === 'semi-python') Object.assign(env, AETHER_TLS_SEMI_PYTHON_ENV);
     if (upstream) env.AETHER_UPSTREAM = upstream;
+    /* BUILD 2052 (W1b): the pin, src2's buildEnv verbatim —
+     * AETHER_PEER + AETHER_WG_PEER carry the pinned endpoint;
+     * the core answers with its "using forced peer" line. */
+    if (this._aetherPeer) {
+      env.AETHER_PEER = this._aetherPeer;
+      env.AETHER_WG_PEER = this._aetherPeer;
+    }
     return env;
   }
   /* The tlshello exit (AetherXrayExit): a throwaway Xray with a
@@ -1787,6 +1877,18 @@ class WarpEngine extends ProcEngine {
           const s = await svc('proc.state', { name: 'aether-register' }).catch(() => null);
           if (s && !s.running) { code = (s.exitCode === undefined ? null : s.exitCode); break; }
         }
+        /* BUILD 2052 (W1): a cannot-start exit aborts the WHOLE
+         * ladder on the first rung — the binary cannot run on
+         * this machine, so every remaining rung would die the
+         * same 25 ms death, and the old code then blamed the
+         * network for it. The error names the loader cause. */
+        if (code !== null && cannotStartVerdict(code)) {
+          try { await svc('proc.stop', { name: 'aether-register' }); } catch {}
+          shellLogSvc('shell aether register: the aether binary could not start (exit ' +
+            (cannotStartVerdict(code) || {}).hex + ') — ladder aborted, this is not a network failure');
+          this.setWord('Failed');
+          throw cannotStartError('The Aether engine binary', code);
+        }
         if (code !== 0) {
           // Hung past its rung budget (or died without a code):
           // stop it so the next rung starts from a clean slate.
@@ -1823,6 +1925,7 @@ class WarpEngine extends ProcEngine {
     }
     const env = await this._aetherRungEnv(dir, sep, scan, rung, upstream);
     this.aetherStage = 'starting'; this.aetherServer = ''; this.aetherRtt = '';
+    this.aetherCandidates = new Set();
     this.scanCycleFailed = false; this.dataPlaneStale = false;
     this.identityRefused = false; this.probeReasons = {};
     this.engineValidatedAtMs = 0; this.reachedConnected = false;
@@ -1862,6 +1965,11 @@ class WarpEngine extends ProcEngine {
       if (this.identityRefused) {
         return { error: 'the engine refused the stored identity (certificate/private-key mismatch) — Reset the Aether identity and connect again to register a fresh one', identityRefused: true };
       }
+      /* BUILD 2052 (W1): a cannot-start exit on the carrier rung
+       * is the same loader verdict as the register ladder's —
+       * name it, never let it read as a scan/network failure. */
+      const cs = cannotStartFromMessage(e);
+      if (cs) return { error: cannotStartError('The Aether engine binary', cs.code).message, cannotStart: true };
       const why = this.scanCycleFailed ? 'no gateway found in one scan' : (e && e.message ? e.message : String(e));
       return { error: why };
     }
@@ -1875,7 +1983,13 @@ class WarpEngine extends ProcEngine {
     const dir = await userDataJoin('aether-ralysnd');
     const sep = dir.includes('\\') ? '\\' : '/';
     const exe = exePath('aether', 'aether.exe');
-    const scan = 'turbo'; // AetherOptions default (aether_platform.dart)
+    /* BUILD 2052 (W1b): the scan mode + pin are the user's
+     * persisted choices (src2's options), not a hard-coded
+     * 'turbo' — the endpoint scan is now in effect on Windows
+     * exactly as on Android. */
+    const scan = await this.aetherScanMode();
+    this._aetherPeer = await this.aetherPinnedPeer();
+    if (this._scanningEndpoints) throw new Error('an endpoint scan is already running');
     const networkKey = await this._aetherNetworkKey();
     // D4: identity validation on CONTENTS, re-checked on EVERY
     // connect — a truncated/corrupt/deregistered identity goes
@@ -1917,6 +2031,7 @@ class WarpEngine extends ProcEngine {
         try { await window.ember.store.set('aetherCarrierRung:' + networkKey, null); } catch {}
       }
       if (outcome.identityRefused) break; // a refused identity fails every rung identically
+      if (outcome.cannotStart) break; // BUILD 2052 (W1): the binary cannot run on this machine — every rung dies identically
     }
     if (!winner) {
       this.running = false; this.setWord('Failed');
@@ -1953,7 +2068,98 @@ class WarpEngine extends ProcEngine {
       ' server=' + (this.aetherServer || 'unknown') +
       (this.aetherRtt ? ' rtt=' + this.aetherRtt : '') + ' scan=' + scan +
       (outcome.exitUnverified ? ' exitUnverified=1' : ''));
+    /* BUILD 2052 (W1b): the scan's outcome persists (src2's
+     * lastScan) — the page's endpoint list and the pin action
+     * read it; a connect IS a scan, so its winner + reachable
+     * set are recorded the same way. */
+    await this._persistAetherScan({ scanned: false });
     this.running = true; this.setWord('Connected');
+  }
+  /* BUILD 2052 (W1b): the persisted scan mode (src2's
+   * options.scan), default turbo, validated against the five
+   * modes the core understands. */
+  async aetherScanMode() {
+    try {
+      const v = await window.ember.store.get('aetherScanMode');
+      return AETHER_SCAN_MODES.includes(v) ? v : 'turbo';
+    } catch { return 'turbo'; }
+  }
+  /* The persisted endpoint pin (src2's options.peer), or null. */
+  async aetherPinnedPeer() {
+    try {
+      const v = await window.ember.store.get('aetherPeer');
+      return (typeof v === 'string' && v.trim()) ? v.trim() : null;
+    } catch { return null; }
+  }
+  /* src2's lastScan record: the winner, its RTT, when, and the
+   * reachable candidate set the prober verified this run. */
+  async _persistAetherScan(extra) {
+    const rec = {
+      server: this.aetherServer || '',
+      rtt: this.aetherRtt || '',
+      at: Date.now(),
+      candidates: this.aetherCandidates ? [...this.aetherCandidates] : [],
+      probeTopReason: this.probeTopReason(),
+      ...(extra || {}),
+    };
+    try { await window.ember.store.set('aetherLastScan', rec); } catch {}
+    shellLogSvc('shell aether scan record: server=' + (rec.server || 'none') +
+      ' candidates=' + rec.candidates.length +
+      (rec.probeTopReason ? ' probeTopReason=' + rec.probeTopReason : ''));
+    return rec;
+  }
+  /* BUILD 2052 (W1b): src2's scanEndpoints() — run the engine
+   * proxy-only (no TUN) with the pin CLEARED (clearPeer) until
+   * it has scanned, chosen and validated an endpoint, then
+   * stop it; the outcome persists as lastScan for the page to
+   * show and the user to pin. Refused while connected. */
+  async scanEndpoints() {
+    if (this.running) throw new Error('disconnect before scanning endpoints');
+    /* The scan is definitionally the aether core's (the usque
+     * face has no endpoint prober) — pin the cfg to the aether
+     * face for the run; a later connect re-picks its own face
+     * in start() as always. */
+    if (!this.cfg || this.cfg.proc !== 'aether') this.cfg = { ...ENGINE_CFG.aether };
+    if (this._scanningEndpoints) throw new Error('an endpoint scan is already running');
+    this._scanningEndpoints = true;
+    const savedPeer = this._aetherPeer;
+    try {
+      const dir = await userDataJoin('aether-ralysnd');
+      const sep = dir.includes('\\') ? '\\' : '/';
+      const exe = exePath('aether', 'aether.exe');
+      const scan = await this.aetherScanMode();
+      if (!(await this._aetherIdentityValid())) {
+        const made = await this._aetherRegisterLadder(dir, sep, exe, await this._aetherNetworkKey());
+        if (!made) throw new Error('Aether identity could not be made on this network (registration ladder exhausted within the 180 s budget).');
+      }
+      this._aetherPeer = null; // clearPeer: the scan must choose fresh
+      /* The scan walks the SAME carrier ladder a connect walks
+       * (remembered rung first) — a scan that tried only H3
+       * would report "no endpoint" on networks where H2 works,
+       * which is the connect path's whole reason for laddering. */
+      let remembered = null;
+      try { remembered = await window.ember.store.get('aetherCarrierRung:' + (await this._aetherNetworkKey())); } catch { remembered = null; }
+      let lastOutcome = null;
+      for (const rung of masqueLadder(remembered)) {
+        const outcome = await this._aetherBringUpRung(dir, sep, exe, scan, rung, true, this._gen.capture());
+        if (!outcome.error) { lastOutcome = outcome; break; }
+        lastOutcome = outcome;
+        if (outcome.cannotStart) break;
+        try { await svc('proc.stop', { name: this.cfg.proc }); } catch {}
+      }
+      if (!lastOutcome || lastOutcome.error) {
+        const why = lastOutcome ? lastOutcome.error : 'no carrier rung ran';
+        await this._persistAetherScan({ scanned: true, failed: why });
+        throw new Error('endpoint scan found no working endpoint (' + why + ')' +
+          (this.probeTopReason() ? ' — most probes failed with: ' + this.probeTopReason() : ''));
+      }
+      return await this._persistAetherScan({ scanned: true });
+    } finally {
+      this._aetherPeer = savedPeer;
+      try { await svc('proc.stop', { name: this.cfg.proc }); } catch {}
+      this.aetherStage = 'idle';
+      this._scanningEndpoints = false;
+    }
   }
   /* The most common probe-failure reason this run, with its
    * count (AetherCore.kt topProbeReason). */
@@ -2037,6 +2243,38 @@ function warpConfigFromProfile(p) {
   lines.push('', '[Peer]', 'PublicKey = ' + (p.peerPublicKey || ''),
     'Endpoint = ' + (p.endpoint || ''), 'AllowedIPs = 0.0.0.0/0, ::/0', '');
   return lines.join('\n');
+}
+/* BUILD 2052 (W3): the WARP endpoint candidates, in dial
+ * order after the registered endpoint. Diagnosis (progress
+ * file W3): two identities failed the data-plane proof
+ * identically while registration (TCP 443) succeeded — the
+ * registered endpoint is dialled BLIND today, and on the
+ * owner's network class the MLM study measured the registered
+ * anycast edge (162.159.198.2) dead while 162.159.198.1:443
+ * was the one reachable edge. Endpoints are perishable
+ * (MLM): a proof failure rotates the ENDPOINT on the same
+ * identity before any re-mint is spent. The list after the
+ * registered endpoint: the MLM-evidenced :443 edge, then the
+ * shell's existing cycle list (engage + the .192/.193 edges). */
+const WARP_ENDPOINT_FALLBACKS = [
+  '162.159.198.1:443',
+  'engage.cloudflareclient.com:2408',
+  '162.159.192.1:2408',
+  '162.159.193.1:2408',
+  '162.159.198.1:2408',
+];
+function warpEndpointCandidates(profile, pref) {
+  const seen = new Set(); const out = [];
+  /* Order: a persisted preference FIRST (it is either the
+   * user's explicit pick or the recorded winner on this
+   * network — both outrank a blind re-dial of the endpoint
+   * that already failed), then the registered endpoint, then
+   * the fallbacks. */
+  for (const ep of [pref, profile && profile.endpoint, ...WARP_ENDPOINT_FALLBACKS]) {
+    const s = String(ep || '').trim();
+    if (s && !seen.has(s)) { seen.add(s); out.push(s); }
+  }
+  return out.slice(0, 5);
 }
 class WarpProfileEngine {
   constructor() { this.engine = 'warp'; this.wg = new WgEngine('warp', 'warp'); this.profile = null;
@@ -2141,7 +2379,7 @@ class WarpProfileEngine {
       if (this._gen.stale(gen)) throw connectCancelledError('warp');
       engineState.set('warp', 'Connecting');
       try {
-        await this.wg.start(await this._confFor(profile));
+        await this._startWithEndpointRotation(profile, gen);
       } catch (e) {
         /* BUILD 2049 (Item 2, D2/§4b): a TAGGED proof failure on
          * an identity that was NOT minted during this connect
@@ -2172,7 +2410,7 @@ class WarpProfileEngine {
          * before the re-proof's wg.start. */
         if (this._gen.stale(gen)) throw connectCancelledError('warp');
         engineState.set('warp', 'Connecting');
-        await this.wg.start(await this._confFor(again.profile));
+        await this._startWithEndpointRotation(again.profile, gen);
       }
       /* WS-C (H-1): wg.start's result is believed only if no
        * cancel superseded this connect while it ran — a late
@@ -2186,6 +2424,38 @@ class WarpProfileEngine {
       if (e && e.cancelled) engineState.set('warp', 'Idle');
       throw e;
     }
+  }
+  /* BUILD 2052 (W3): dial + prove across the endpoint
+   * candidates on ONE identity. A tagged proof failure moves
+   * to the NEXT endpoint (WgEngine.start tears its own tunnel
+   * down on proof failure, so each attempt starts clean); a
+   * non-proof failure is terminal immediately — it is not an
+   * endpoint verdict. Every attempt is logged with its
+   * endpoint + outcome, so a PC run convicts endpoint-vs-other
+   * directly. Throws the LAST proof failure (still tagged) when
+   * every candidate fails, which is what the caller's single
+   * re-mint keys on. */
+  async _startWithEndpointRotation(profile, gen) {
+    const pref = await this._endpointPref();
+    const candidates = warpEndpointCandidates(profile, pref);
+    let lastErr = null;
+    for (const ep of candidates) {
+      if (gen !== undefined && this._gen.stale(gen)) throw connectCancelledError('warp');
+      shellLogSvc('shell warp endpoint attempt endpoint=' + ep +
+        ' identity=' + (profile && profile.deviceId ? String(profile.deviceId).slice(0, 8) : 'stored'));
+      try {
+        await this.wg.start(warpConfigFromProfile({ ...profile, endpoint: ep }));
+        shellLogSvc('shell warp endpoint proven endpoint=' + ep);
+        try { await window.ember.store.set('warpEndpointPref', ep); } catch { /* preference cache only */ }
+        return;
+      } catch (e) {
+        lastErr = e;
+        shellLogSvc('shell warp endpoint attempt failed endpoint=' + ep +
+          ' proof=' + (e && e.proofFailed ? 'yes' : 'no') + ' error=' + String((e && e.message) || e));
+        if (!e || !e.proofFailed) throw e;
+      }
+    }
+    throw lastErr || new Error('WARP connect failed on every endpoint candidate.');
   }
   async disconnect() {
     /* WS-C (H-1 + Low): a disconnect supersedes any in-flight
@@ -2508,9 +2778,21 @@ class LanternEngine {
        * never gating the poll. Its rejection is caught on the
        * floating promise, so nothing escapes unhandled. */
       const connectCall = this.call('POST', '/vpn/connect', {});
+      /* BUILD 2052 (W2): the verdict gate the 2049 shape missed.
+       * While the connect POST is IN FLIGHT, a status read of
+       * "disconnected" (or "error") is the daemon's PRE-connect
+       * state, not a verdict — on the owner's PC the first poll
+       * answered "disconnected" at +0.27 s while the POST was
+       * still running, the loop resolved FAILED at +0.37 s, and
+       * the call then settled ok at +14 s behind a "failed"
+       * label. Terminal words are honoured ONLY after the call
+       * settles; before that they paint Connecting and the poll
+       * continues for the full budget. */
+      let connectSettled = false;
       connectCall.then(
-        () => { shellLogSvc('shell lantern connect call settled ok (the status poll owns the verdict)'); },
+        () => { connectSettled = true; shellLogSvc('shell lantern connect call settled ok (the status poll owns the verdict)'); },
         e => {
+          connectSettled = true;
           shellLogSvc('shell lantern connect call settled with an error (polling decides): ' +
             String((e && e.message) || e));
         });
@@ -2525,9 +2807,17 @@ class LanternEngine {
             engineState.set('lantern', 'Connected');
             return { ok: true, word };
           }
-          if (word === 'disconnected' || word === 'error') {
+          if ((word === 'disconnected' || word === 'error') && connectSettled) {
             engineState.set('lantern', 'Failed');
             throw new Error('Lantern daemon reported "' + word + '" — the connect did not come up.');
+          }
+          if (word === 'disconnected' || word === 'error') {
+            // The connect call is still in flight: this word is
+            // the pre-connect state — keep waiting (W2).
+            engineState.set('lantern', 'Connecting');
+            if (Date.now() >= deadline) break;
+            await sleep(Math.min(pause, Math.max(0, deadline - Date.now())));
+            continue;
           }
           const paint = lanternPaintWord(word);
           if (paint) engineState.set('lantern', paint);
@@ -3144,6 +3434,14 @@ class MozillaController extends ProcEngine {
      * applied HERE per call — not a bridge-side global clamp. */
     const r = await window.ember.httpLocal(method, path, body,
       timeoutMs != null ? timeoutMs : MOZILLA_API_TIMEOUT_MS);
+    /* BUILD 2052 (W5): the diagnosable trail — the 2043 lesson
+     * is that SILENCE is the defect. Every Mozilla core API
+     * call lands in service.log with method + path + status
+     * (never the token, never bodies), so a sign-in attempt, a
+     * locations fetch and a ping are provable from the log
+     * alone — in the owner's 2051 log Mozilla vanished after
+     * core start and nothing could be proven either way. */
+    shellLogSvc('shell mozilla api ' + method + ' ' + path + ' -> ' + (r ? r.status : 'no-answer'));
     if (!r || r.status === 0) throw new Error('Mozilla core dashboard unreachable (the core may not be running).');
     if (r.status === 401) {
       /* L3: the wording is per-call and the core's own words
@@ -3991,13 +4289,41 @@ class MozillaController extends ProcEngine {
 class UrEngineController {
   constructor() { this.engine = 'urnetwork-sdk'; }
   async status() { return svc('ur.status', {}); }
+  /* BUILD 2052 (W5 observability): the renderer-side UR trail.
+   * The host's ur-manager logs its own attempt lines, but the
+   * SHELL's calls were silent — in the owner's 2051 log UR is
+   * absent entirely, so "never attempted" and "attempted and
+   * swallowed" were indistinguishable. Every ur.* call from
+   * the shell now logs its verb + outcome state (never the
+   * key), mirroring the Mozilla api() trail. */
   async connect(apiKey, country) {
     const params = { apiKey };
     if (country) params.country = country;
-    return svc('ur.connect', params);
+    shellLogSvc('shell ur connect requested (country: ' + (country || 'best available') + ')');
+    try {
+      const r = await svc('ur.connect', params);
+      shellLogSvc('shell ur connect accepted state=' + (r && r.state ? r.state : 'unknown') +
+        (r && r.lastError ? ' error=' + r.lastError : ''));
+      return r;
+    } catch (e) {
+      shellLogSvc('shell ur connect refused: ' + String((e && e.message) || e));
+      throw e;
+    }
   }
-  async disconnect() { return svc('ur.disconnect', {}); }
-  async countries(apiKey) { return svc('ur.countries', apiKey ? { apiKey } : {}); }
+  async disconnect() {
+    shellLogSvc('shell ur disconnect requested');
+    return svc('ur.disconnect', {});
+  }
+  async countries(apiKey) {
+    try {
+      const r = await svc('ur.countries', apiKey ? { apiKey } : {});
+      shellLogSvc('shell ur countries -> ' + (Array.isArray(r) ? r.length + ' countr(ies)' : 'no list'));
+      return r;
+    } catch (e) {
+      shellLogSvc('shell ur countries failed: ' + String((e && e.message) || e));
+      throw e;
+    }
+  }
 }
 
 /* ---------- V2Ray traffic accounting poller (UI-S-B2 task 2) ----
@@ -4442,12 +4768,16 @@ function wireServiceEvents() {
      * that name lands nowhere, by design. */
   });
 }
-window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, parseStage, parseAetherStage, masqueScanDeadlineMs, isConnectedWord, sanitizeWgName, reconcile, captureProxyMode, exePath, dirPath, warpConfigFromProfile, feedConfig, waitProcRunning, waitSocksAnswer, waitWgRunning, waitTunUp, buildPsiphonConfig, parsePsiphonNotice, PSIPHON_MLM,
+window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, parseStage, parseAetherStage, masqueScanDeadlineMs, isConnectedWord, sanitizeWgName, reconcile, captureProxyMode, exePath, dirPath, warpConfigFromProfile, feedConfig, waitProcRunning, waitSocksAnswer, waitWgRunning, waitTunUp, buildPsiphonConfig, parsePsiphonNotice, PSIPHON_MLM, ProcEngine,
   /* BUILD 2049: Item 1 (Mozilla bootstrap predicate), Item 3
    * (Aether ladder/parser/probe surface), Item 4 (the real-state
    * re-read + the Lantern wire-shape parser). */
   MOZILLA_FRESH_PASS_MARGIN_MS, mozillaPassFreshEnough, lanternStatusWord, lanternPaintWord, readRealState,
+  /* BUILD 2052: W1 cannot-start class, W3 WARP endpoint rotation. */
+  CANNOT_START_EXITS, cannotStartVerdict, cannotStartError, cannotStartFromMessage,
+  WARP_ENDPOINT_FALLBACKS, warpEndpointCandidates,
   MASQUE_RUNGS, masqueLadder, AETHER_REGISTER_RUNGS, aetherRegisterLadder, aetherIdentityValid,
+  AETHER_SCAN_MODES, aetherCandidateFromLine, aetherProbeFailureReason,
   isAetherDataPlaneRetry, isAetherDataPlaneProof, isAetherIdentityRefusal, aetherDataProbe, aetherTraceVerdict,
   AETHER_TLS_SEMI_PYTHON_ENV, LANTERN_CONNECT_BUDGET_MS, LANTERN_DISCONNECT_BUDGET_MS,
   /* BUILD 2048E: the in-app Mozilla flow's pure helpers +

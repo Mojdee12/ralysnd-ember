@@ -21,7 +21,7 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2051)
+param([string]$AppVersion, [int]$BuildNumber = 2052)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -128,6 +128,8 @@ $stubSuites = @(
     'ffi2050-stub-test.cjs',
     # BUILD 2051 (Burning Route): the appearance lock.
     'route2051-stub-test.cjs',
+    # BUILD 2052: the repair locks (W1–W6).
+    'repair2052-stub-test.cjs',
     'rowclick-stub-test.cjs',
     'singbox-stub-test.cjs',
     'updater-stub-test.cjs',
@@ -367,6 +369,19 @@ foreach ($sc in @(
         Write-Warning "No $($sc[0]) sidecar in $scDir (run scripts\fetch-windows-sidecars.ps1 first): $($sc[2])"
     }
 }
+
+# --- BUILD 2052 (W1) PERMANENT GATE: exe dependency audit (BLOCKING) ---
+# Every binary in the staged package has its PE import table
+# read by electron\tools\depaudit2052.cjs: each imported DLL
+# must be a Windows system DLL or a file shipped beside the
+# importing binary. This is the gate that would have caught
+# aether.exe's missing libstdc++-6.dll (0xC0000135 on the
+# owner's clean PC while the mingw-carrying CI runner masked
+# it) and wstunnel.exe's missing VCRUNTIME140.dll. It runs
+# against the STAGED tree — what actually ships — and blocks.
+& node "$root\electron\tools\depaudit2052.cjs" $out
+if ($LASTEXITCODE -ne 0) { throw 'BUILD 2052 dep-audit FAILED: a shipped binary imports a DLL that is neither a Windows system DLL nor shipped beside it (see violations above)' }
+Write-Host 'BUILD 2052 dep-audit OK (every shipped binary starts on a clean machine)'
 
 # --- R-36 harness tier-(b): real-machine legs (BUILD 2050, WS-F, BLOCKING) ---
 # The packaged elevated host's machine-touching proofs, on

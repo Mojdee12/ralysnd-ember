@@ -351,18 +351,26 @@ function probeAware(opts, base) {
     if (![isConnChunk, flightChunk, paintChunk, barChunk].every(s => s.length > 40)) { R6.missing = true; return; }
     let statusEl = null;
     const anchor = { parentNode: { insertBefore(el) { statusEl = el; } } };
-    const ringEl = { classList: cls() };
     const heroWordEl = { textContent: '' };
     const heroSubEl = { textContent: '' };
-    const pillWordEl = { textContent: '' };
-    const pillEl = { classList: cls(), querySelector: () => pillWordEl };
+    /* BUILD 2052 RE-PIN (owner order 2026-12-01 ~18:49): the
+     * ring/pill connect control is REMOVED; the full-orange
+     * invariant (the 2048 item-8 rule) now lives on the route
+     * bar's button as .lit — bound to the exact proof-earned
+     * 'Connected' word and nothing else. The four checks below
+     * assert the SAME invariant on the surviving surface. */
+    const barBtnEl = { classList: cls() };
+    const barWordEl = { textContent: '' };
+    const barSubEl = { textContent: '' };
     const document = {
-      getElementById: id => (id === 'connect-status' ? statusEl : null),
+      getElementById: id => (id === 'connect-status' ? statusEl
+        : id === 'route-connect' ? barBtnEl
+        : id === 'route-connect-word' ? barWordEl
+        : id === 'route-connect-sub' ? barSubEl : null),
       querySelector: sel => (sel === '#app .hero' ? anchor : null),
       querySelectorAll: sel => sel === '.heroword' ? [heroWordEl]
         : sel === '.herosub' ? [heroSubEl]
-        : sel === '.pill' ? [pillEl]
-        : sel.includes('.ring') ? [ringEl] : [],
+        : [],
       createElement: () => ({ id: '', className: '', textContent: '',
         remove() { if (statusEl === this) statusEl = null; } }),
     };
@@ -375,26 +383,26 @@ function probeAware(opts, base) {
     const paintBarCells = () => {};
     const driver = `
       refreshConnectBar();
-      R6.connectingDisc = pillEl.classList.contains('disc');
-      R6.connectingPulse = ringEl.classList.contains('connecting');
+      R6.connectingDisc = barBtnEl.classList.contains('lit');
+      R6.connectingPulse = barBtnEl.classList.contains('connecting');
       stateMap.v2ray = 'Connected';
       refreshConnectBar();
-      R6.connectedDisc = pillEl.classList.contains('disc');
+      R6.connectedDisc = barBtnEl.classList.contains('lit');
       stateMap.v2ray = 'Failed';
       refreshConnectBar();
-      R6.failedDisc = pillEl.classList.contains('disc');
+      R6.failedDisc = barBtnEl.classList.contains('lit');
       stateMap.v2ray = 'Disconnected';
       refreshConnectBar();
-      R6.disconnectedDisc = pillEl.classList.contains('disc');
+      R6.disconnectedDisc = barBtnEl.classList.contains('lit');
     `;
     eval(isConnChunk + '\n' + flightChunk + '\n' + paintChunk + '\n' + barChunk + '\n' + driver);
   })();
   check('ring harness extracted', !R6.missing);
-  check('ring: Connecting paints NO full orange (.disc off) but pulses (.connecting on)',
+  check('bar button: Connecting paints NO full burn (.lit off) but pulses (.connecting on) (re-pinned from the ring, BUILD 2052)',
     R6.connectingDisc === false && R6.connectingPulse === true);
-  check('ring: proven Connected paints full orange (.disc on)', R6.connectedDisc === true);
-  check('ring: Failed paints NO full orange', R6.failedDisc === false);
-  check('ring: Disconnected paints NO full orange (exact-word rule)', R6.disconnectedDisc === false);
+  check('bar button: proven Connected paints the full burn (.lit on) (re-pinned, BUILD 2052)', R6.connectedDisc === true);
+  check('bar button: Failed paints NO full burn (re-pinned, BUILD 2052)', R6.failedDisc === false);
+  check('bar button: Disconnected paints NO full burn (exact-word rule) (re-pinned, BUILD 2052)', R6.disconnectedDisc === false);
 
   console.log('---');
   console.log(count + ' checks, ' + failures + ' failures');

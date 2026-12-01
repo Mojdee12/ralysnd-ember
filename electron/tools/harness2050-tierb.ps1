@@ -323,6 +323,37 @@ function Leg-UrCli {
     Invoke-LegNode 'harness2050-ur-leg.cjs' @($InstallRoot)
 }
 
+# (xi) BUILD 2052 (W1): aether.exe EXECUTES — the shipped
+# binary runs the shell's register-shaped argv with a
+# System32-only PATH (clean-machine loader conditions); a
+# cannot-start exit fails the leg. Spawn-alone on the
+# mingw-carrying runner is NOT proof (the 2051 lesson).
+function Leg-AetherExec2052 {
+    Write-Host 'tier-(b) leg (xi): aether.exe executes (BUILD 2052 W1, clean-PATH load proof)'
+    Invoke-LegNode 'harness2052-aether-exec-leg.cjs' @($InstallRoot)
+}
+
+# (xii) BUILD 2052 (W5): the shell<->core Mozilla sign-in
+# contract against the REAL shipped firefox-vpn-core.exe —
+# the shell's own MozillaController drives sign-in start /
+# poll / code-answer / cancel / locations / ping as far as a
+# live account is not required; token + JSON-body disciplines
+# pinned against the core.
+function Leg-MozillaContract2052 {
+    Write-Host 'tier-(b) leg (xii): Mozilla shell<->core contract (BUILD 2052 W5, real core)'
+    Invoke-LegNode 'harness2052-mozilla-contract-leg.cjs' @($InstallRoot)
+}
+
+# (xiii) BUILD 2052 (W1b): the Aether endpoint SCAN exercised
+# end-to-end — the shipped face's scanEndpoints() drives the
+# shipped binary's prober (register ladder included if no
+# identity); the leg reports the scanned pool, the reachable
+# set and the endpoint the face would dial.
+function Leg-AetherScan2052 {
+    Write-Host 'tier-(b) leg (xiii): Aether endpoint scan (BUILD 2052 W1b, shipped face + binary)'
+    Invoke-LegNode 'harness2052-aether-scan-leg.cjs' @($InstallRoot)
+}
+
 Leg-JobObject
 Leg-LanternRepair
 Leg-LanternH2C
@@ -333,4 +364,7 @@ Leg-OpenVpnDaemon
 Leg-MozillaParentDeath
 Leg-R35BlockedMain
 Leg-UrCli
+Leg-AetherExec2052
+Leg-MozillaContract2052
+Leg-AetherScan2052
 Write-Host 'tier-(b): all real-machine legs PASS'
