@@ -355,6 +355,51 @@ const CTRLS = EC && EC.controllers;
     ok(S.deletes.length === 0, 'M4: poll-error exit issues NO core DELETE', JSON.stringify(S.deletes));
   }
 
+  /* ============ NC-2 / NC-3 (BUILD 2053 fix round 2) ============
+   * NC-2: the RENDERER paste parser (parseMozillaSignInRedirect,
+   * driven here as the real exported function) is parse-based
+   * like the gate — the evil-suffix URL returns null, the
+   * genuine pasted URL parses to {code, state}.
+   * NC-3: the gate rejects non-default ports and returns null
+   * when the URL carries neither a code nor an error.
+   * RED on a0a3d65: NC-2's parser matched by raw startsWith
+   * (evil suffix accepted); NC-3's gate accepted :8443 and
+   * returned a non-null empty result for a fragment-only URL
+   * (both probed firsthand against the pre-fix gate). */
+  {
+    const P = gate ? gate.MOZILLA_SIGNIN_SUCCESS_PREFIX : '';
+    ok(typeof EC.parseMozillaSignInRedirect === 'function',
+      'NC-2: controllers export parseMozillaSignInRedirect for the lock');
+    if (typeof EC.parseMozillaSignInRedirect === 'function') {
+      ok(EC.parseMozillaSignInRedirect(P + '.evil.example/?code=ATTACKER&state=ATTACKER') === null,
+        'NC-2: the evil-suffix pasted URL returns null (no forged {code, state})');
+      ok(EC.parseMozillaSignInRedirect(
+           'https://accounts.firefox.com.evil.example/oauth/success/a2270f727f45f648?code=X&state=Y') === null,
+        'NC-2: a pasted success URL on a look-alike host returns null');
+      const genuine = EC.parseMozillaSignInRedirect(P + '?code=nc2code&state=nc2state');
+      ok(!!genuine && genuine.code === 'nc2code' && genuine.state === 'nc2state' && genuine.error === '',
+        'NC-2: the genuine pasted URL parses to {code, state}');
+      ok(EC.parseMozillaSignInRedirect(P + '?error=access_denied&state=nc2state') !== null,
+        'NC-2: a genuine error answer still parses (error carries the result)');
+    }
+    if (gate) {
+      ok(gate.mozillaSignInSuccessResult(
+           'https://accounts.firefox.com:8443/oauth/success/a2270f727f45f648?code=c&state=s') === null,
+        'NC-3: a non-default port (:8443) is REJECTED');
+      const defPort = gate.mozillaSignInSuccessResult(
+        'https://accounts.firefox.com:443/oauth/success/a2270f727f45f648?code=c&state=s');
+      ok(!!defPort && defPort.code === 'c' && defPort.state === 's',
+        'NC-3: an explicit :443 parses to port \'\' and is still accepted');
+      ok(gate.mozillaSignInSuccessResult(P + '#code=c&state=s') === null,
+        'NC-3: a fragment-only success URL (no code/error in the query) returns null');
+      ok(gate.mozillaSignInSuccessResult(P) === null,
+        'NC-3: a bare success URL carrying neither code nor error returns null');
+      const errOnly = gate.mozillaSignInSuccessResult(P + '?error=access_denied&state=s');
+      ok(!!errOnly && errOnly.error === 'access_denied',
+        'NC-3: an error-only success URL still returns its result (error is a genuine answer)');
+    }
+  }
+
   /* ============ W7 fix round — literal drift lock ============
    * parseMozillaSignInRedirect in controllers.js carries the
    * success prefix as its own literal; M1 single-sourced the

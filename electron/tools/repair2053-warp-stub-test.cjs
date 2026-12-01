@@ -831,11 +831,112 @@ async function c2Drives() {
   }
 }
 
+/* ============ NC-1 fix round 2 — the stopping fence ============
+ * A start/connect issued DURING a stop's teardown window must
+ * not begin its first svc call until the stop has fully
+ * settled, the final state must be the start's (Connected),
+ * and no stop call may land after the start.
+ * RED on a0a3d65 (verified in a worktree at that HEAD): the WG
+ * drive fails — the start issued during the gated wg.stop
+ * begins its wg.start immediately (starts=2 while the stop is
+ * still gated) and the released wg.stop then lands AFTER it. */
+async function nc1Drives() {
+  /* --- WG face (WgEngine direct, controllers.wireguard) --- */
+  {
+    resetS();
+    window.ember.fetchText = async () => ({ ok: true, text: 'x' });
+    const wg = CTRLS.wireguard;
+    ok(!!wg, 'NC-1 harness: wireguard face present');
+    if (wg) {
+      wg.proofRetryMs = 400; wg.proofRetryPauseMs = 40;
+      await wg.start('nc1-conf', 'nc1prof');
+      ok(wg.running === true, 'NC-1 WG: the initial start connects');
+      let releaseStop = null, stopGateArmed = true;
+      const gateP = new Promise((r) => { releaseStop = r; });
+      const origCall = window.ember.call;
+      window.ember.call = async (m, p) => {
+        if (m === 'wg.stop' && stopGateArmed) await gateP;
+        return origCall(m, p);
+      };
+      let stopSettled = false;
+      const stopP = wg.stop();
+      stopP.then(() => { stopSettled = true; }, () => { stopSettled = true; });
+      await sleep(40);   // the stop is inside its teardown window (wg.stop gated)
+      const startP = wg.start('nc1-conf', 'nc1prof');
+      startP.catch(() => {});
+      await sleep(60);
+      const startsDuringWindow = S.svcCalls.filter((c) => c.method === 'wg.start').length;
+      ok(startsDuringWindow === 1 && !stopSettled,
+        'NC-1 WG: a start issued DURING the stop window does not begin (no wg.start) until the stop settles',
+        'wg.starts during window=' + startsDuringWindow + ' stopSettled=' + stopSettled);
+      releaseStop();
+      await stopP;
+      let startErr = null;
+      await startP.then(() => {}, (e) => { startErr = e; });
+      window.ember.call = origCall; stopGateArmed = false;
+      ok(!startErr, 'NC-1 WG: the chained start completes without error', startErr && startErr.message);
+      const lastStart = S.svcCalls.filter((c) => c.method === 'wg.start').pop();
+      const stopsAfterStart = lastStart
+        ? S.svcCalls.filter((c) => c.method === 'wg.stop' && c.seq > lastStart.seq) : [1];
+      ok(!!lastStart && stopsAfterStart.length === 0,
+        'NC-1 WG: no wg.stop lands after the chained start\'s wg.start');
+      ok(wg.running === true && EC.engineState.get('wireguard') === 'Connected',
+        'NC-1 WG: the final state is the start\'s (Connected)',
+        'word=' + EC.engineState.get('wireguard') + ' running=' + wg.running);
+      await wg.stop().catch(() => {});
+    }
+  }
+
+  /* --- WarpProfile face (WarpProfileEngine.disconnect/connect) --- */
+  {
+    resetS();
+    window.ember.fetchText = async () => ({ ok: true, text: 'x' });
+    const warp = CTRLS.warp;
+    warp.wg.proofRetryMs = 400; warp.wg.proofRetryPauseMs = 40;
+    await warp.connect();
+    ok(warp.wg.running === true, 'NC-1 WarpProfile: the initial connect connects');
+    let releaseStop = null, stopGateArmed = true;
+    const gateP = new Promise((r) => { releaseStop = r; });
+    const origCall = window.ember.call;
+    window.ember.call = async (m, p) => {
+      if (m === 'wg.stop' && stopGateArmed) await gateP;
+      return origCall(m, p);
+    };
+    let discSettled = false;
+    const discP = warp.disconnect();
+    discP.then(() => { discSettled = true; }, () => { discSettled = true; });
+    await sleep(40);   // the disconnect is inside its teardown window (wg.stop gated)
+    const connP = warp.connect();
+    connP.catch(() => {});
+    await sleep(60);
+    const startsDuringWindow = S.svcCalls.filter((c) => c.method === 'wg.start').length;
+    ok(startsDuringWindow === 1 && !discSettled,
+      'NC-1 WarpProfile: a connect issued DURING the disconnect window does not begin (no wg.start) until the disconnect settles',
+      'wg.starts during window=' + startsDuringWindow + ' discSettled=' + discSettled);
+    releaseStop();
+    await discP;
+    let connErr = null;
+    await connP.then(() => {}, (e) => { connErr = e; });
+    window.ember.call = origCall; stopGateArmed = false;
+    ok(!connErr, 'NC-1 WarpProfile: the chained connect completes without error', connErr && connErr.message);
+    const lastStart = S.svcCalls.filter((c) => c.method === 'wg.start').pop();
+    const stopsAfterStart = lastStart
+      ? S.svcCalls.filter((c) => c.method === 'wg.stop' && c.seq > lastStart.seq) : [1];
+    ok(!!lastStart && stopsAfterStart.length === 0,
+      'NC-1 WarpProfile: no wg.stop lands after the chained connect\'s wg.start');
+    ok(warp.wg.running === true && EC.engineState.get('warp') === 'Connected',
+      'NC-1 WarpProfile: the final state is the connect\'s (Connected)',
+      'word=' + EC.engineState.get('warp') + ' running=' + warp.wg.running);
+    await warp.disconnect().catch(() => {});
+  }
+}
+
 (async () => {
   await loopbackProbeChecks();
   await w2ManagerCapChecks();
   await w2Drives();
   await c2Drives();
+  await nc1Drives();
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');
   process.exit(fails ? 1 : 0);

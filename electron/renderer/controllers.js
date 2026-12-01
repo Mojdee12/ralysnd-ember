@@ -1344,15 +1344,26 @@ class WgEngine {
      * test seams (0 = the D-9b defaults). */
     this._gen = new ConnectGeneration();
     this._connectFlight = null;
+    this._stopFlight = null;          // BUILD 2053 fix round 2 (NC-1): stopping fence
     this.proofRetryMs = 0; this.proofRetryPauseMs = 0;
   }
   nameFor(profileName) { return this.fixedName || sanitizeWgName(profileName); }
   currentName() { return this.activeName || this.fixedName || 'ember'; }
   /* D-8: single-flight connect entry — concurrent callers join
-   * the one in-flight start instead of competing wg.starts. */
+   * the one in-flight start instead of competing wg.starts.
+   * BUILD 2053 fix round 2 (NC-1): a start issued while a stop
+   * teardown is in its window CHAINS after the stop settles —
+   * its first wg.start cannot race the teardown's wg.stop.
+   * The chained promise is registered as the connect flight,
+   * so further callers join it and a stop signalled meanwhile
+   * joins it in turn. Zero cost when no stop is in flight. */
   start(confText, profileName) {
     if (this._connectFlight) return this._connectFlight;
-    const p = this._startImpl(confText, profileName);
+    const stopFlight = this._stopFlight;
+    const p = stopFlight
+      ? (async () => { try { await stopFlight; } catch { /* the stop's own settle stands */ }
+          return this._startImpl(confText, profileName); })()
+      : this._startImpl(confText, profileName);
     this._connectFlight = p;
     const clear = () => { if (this._connectFlight === p) this._connectFlight = null; };
     p.then(clear, clear);
@@ -1413,7 +1424,20 @@ class WgEngine {
       }
     }
   }
-  async stop() {
+  /* BUILD 2053 fix round 2 (NC-1): the stopping fence — the
+   * in-flight stop promise is recorded at entry and cleared
+   * in a finally-equivalent guard when it settles; start()
+   * chains after it (see start). A second stop joins the
+   * same teardown instead of issuing a competing one. */
+  stop() {
+    if (this._stopFlight) return this._stopFlight;
+    const p = this._stopImpl();
+    this._stopFlight = p;
+    const clear = () => { if (this._stopFlight === p) this._stopFlight = null; };
+    p.then(clear, clear);
+    return p;
+  }
+  async _stopImpl() {
     // D-7: a stop supersedes any in-flight connect generation.
     this._gen.bump();
     /* BUILD 2053 fix round (C2): the teardown is sequenced
@@ -1487,6 +1511,7 @@ class WarpEngine extends ProcEngine {
     this.exitPortBase = 0;                 // 0 = 21900 (tlshello Xray exit ports)
     this._exitSeq = 0;
     this._connectFlight = null;            // D-8 single-flight (start)
+    this._stopFlight = null;               // BUILD 2053 fix round 2 (NC-1): stopping fence
     this._registerFlight = null;           // BUILD 2053 (A1): single-flight register ladder
     /* BUILD 2053 fix round (W4): the ladder flights are keyed
      * by networkKey — a join happens only for the SAME key —
@@ -1499,10 +1524,20 @@ class WarpEngine extends ProcEngine {
   }
   /* D-8: single-flight connect entry for the WarpEngine faces —
    * a second caller joins the in-flight start; the Psiphon /
-   * ProcEngine generation machinery underneath is untouched. */
+   * ProcEngine generation machinery underneath is untouched.
+   * BUILD 2053 fix round 2 (NC-1): a start issued while a stop
+   * teardown is in its window CHAINS after the stop settles —
+   * its first proc.start cannot race the teardown, and the
+   * stop's finally (register/exit proc stops) can therefore
+   * never land on a NEW flight's procs: no new flight has
+   * begun while the window is open. Zero cost otherwise. */
   start(extraArgs, configText, opts) {
     if (this._connectFlight) return this._connectFlight;
-    const p = this._startImpl(extraArgs, configText, opts);
+    const stopFlight = this._stopFlight;
+    const p = stopFlight
+      ? (async () => { try { await stopFlight; } catch { /* the stop's own settle stands */ }
+          return this._startImpl(extraArgs, configText, opts); })()
+      : this._startImpl(extraArgs, configText, opts);
     this._connectFlight = p;
     const clear = () => { if (this._connectFlight === p) this._connectFlight = null; };
     p.then(clear, clear);
@@ -1521,7 +1556,19 @@ class WarpEngine extends ProcEngine {
   /* Stop mirrors too: ProcEngine.stop paints only this.engine's
    * word, so the sibling face is re-painted from it afterwards —
    * on success ('Idle') and on a refused stop ('Failed') alike. */
-  async stop() {
+  /* BUILD 2053 fix round 2 (NC-1): the stopping fence — the
+   * in-flight stop promise is recorded at entry and cleared
+   * when it settles; start() chains after it (see start). A
+   * second stop joins the same teardown. */
+  stop() {
+    if (this._stopFlight) return this._stopFlight;
+    const p = this._stopImpl();
+    this._stopFlight = p;
+    const clear = () => { if (this._stopFlight === p) this._stopFlight = null; };
+    p.then(clear, clear);
+    return p;
+  }
+  async _stopImpl() {
     // BUILD 2049 (Item 4, D-7): a stop supersedes the in-flight
     // connect generation (the ladder checks it between rungs
     // and inside its stage wait) before the teardown runs.
@@ -1543,12 +1590,25 @@ class WarpEngine extends ProcEngine {
      * stop's teardown runs last: super.stop() drops any TUN
      * the flight raised (this.tunRaised) and stops the core,
      * and the register/exit stops below clean the rest, so
-     * the resting state is Idle with nothing raised. Proof
-     * budgets are bounded, so the join cannot hang. */
+     * the resting state is Idle with nothing raised. The
+     * join is bounded only by the in-flight proof/ladder
+     * budgets: a disconnect signalled during a long proof or
+     * registration ladder waits out that budget BY DESIGN
+     * (the W2/A4 trade — the proof must be allowed to win or
+     * fail before teardown can be the last word), so a
+     * disconnect can take tens of seconds to land while a
+     * ladder is mid-flight; the budgets are the bound. */
     const flight = this._connectFlight;
     if (flight) { try { await flight; } catch { /* the connect's own settle stands */ } }
+    /* NC-1: a start chained on this stop (registered as the
+     * connect flight while the flight above was being joined)
+     * must survive super.stop()'s unconditional flight clear —
+     * restore its registration in the finally; its impl still
+     * cannot begin until this stop's promise settles. */
+    const pending = (this._connectFlight && this._connectFlight !== flight) ? this._connectFlight : null;
     try { return await super.stop(); }
     finally {
+      if (pending && !this._connectFlight) this._connectFlight = pending;
       /* BUILD 2053 (A1): a stop/cancel must also stop a
        * running REGISTER proc. super.stop() stops only the
        * tunnel proc (this.cfg.proc — 'aether'); the register
@@ -2660,6 +2720,7 @@ class WarpProfileEngine {
   constructor() { this.engine = 'warp'; this.wg = new WgEngine('warp', 'warp'); this.profile = null;
     this.lastIdentitySource = null;   // provenance of the profile connect() last obtained
     this._connectFlight = null;       // D-8 single-flight
+    this._stopFlight = null;          // BUILD 2053 fix round 2 (NC-1): stopping fence
     /* BUILD 2049 WS-C (review H-1): the shared connect
      * generation — this face was the ONLY connect controller
      * without one, so a deliberate cancel during Registering
@@ -2779,10 +2840,20 @@ class WarpProfileEngine {
       return null;
     }
   }
-  /* D-8: single-flight connect entry. */
+  /* D-8: single-flight connect entry.
+   * BUILD 2053 fix round 2 (NC-1): a connect issued while a
+   * disconnect teardown is in its window CHAINS after the
+   * disconnect settles — its first wg.start cannot race the
+   * teardown's wg.stop. The chained promise is registered as
+   * the connect flight, so further callers join it. Zero
+   * cost when no disconnect is in flight. */
   connect() {
     if (this._connectFlight) return this._connectFlight;
-    const p = this._connectImpl();
+    const stopFlight = this._stopFlight;
+    const p = stopFlight
+      ? (async () => { try { await stopFlight; } catch { /* the disconnect's own settle stands */ }
+          return this._connectImpl(); })()
+      : this._connectImpl();
     this._connectFlight = p;
     const clear = () => { if (this._connectFlight === p) this._connectFlight = null; };
     p.then(clear, clear);
@@ -2925,7 +2996,19 @@ class WarpProfileEngine {
     }
     throw lastErr || new Error('WARP connect failed on every endpoint candidate.');
   }
-  async disconnect() {
+  /* BUILD 2053 fix round 2 (NC-1): the stopping fence — the
+   * in-flight disconnect promise is recorded at entry and
+   * cleared when it settles; connect() chains after it (see
+   * connect). A second disconnect joins the same teardown. */
+  disconnect() {
+    if (this._stopFlight) return this._stopFlight;
+    const p = this._disconnectImpl();
+    this._stopFlight = p;
+    const clear = () => { if (this._stopFlight === p) this._stopFlight = null; };
+    p.then(clear, clear);
+    return p;
+  }
+  async _disconnectImpl() {
     /* WS-C (H-1 + Low): a disconnect supersedes any in-flight
      * connect generation AND clears its single-flight entry, so
      * the next tap starts fresh instead of joining the corpse.
@@ -2943,7 +3026,12 @@ class WarpProfileEngine {
      * connect that settles cancelled/failed needs no teardown
      * beyond what its own failure path already ran, and
      * wg.stop() on a stopped tunnel is the no-op it always was.
-     * Proof budgets are bounded, so the join cannot hang. */
+     * The join is bounded only by the in-flight proof budget:
+     * a disconnect signalled during a long proof waits out
+     * that budget BY DESIGN (the W2 trade — the proof must be
+     * allowed to win or fail before teardown can be the last
+     * word), so a disconnect can take tens of seconds to land
+     * while a proof is mid-flight; the budget is the bound. */
     this._gen.bump();
     const flight = this._connectFlight;
     if (flight) { try { await flight; } catch { /* the connect's own settle stands */ } }
@@ -3688,9 +3776,22 @@ const MOZILLA_SIGNIN_SUCCESS_PREFIX = 'https://accounts.firefox.com/oauth/succes
  * nor an error, is null (refused). */
 function parseMozillaSignInRedirect(text) {
   const s = String(text || '').trim();
-  if (!s.startsWith(MOZILLA_SIGNIN_SUCCESS_PREFIX)) return null;
-  let q;
-  try { q = new URL(s).searchParams; } catch { return null; }
+  /* BUILD 2053 fix round 2 (NC-2): PARSE-based, mirroring the
+   * sign-in view gate (signin-view-gate.cjs
+   * mozillaSignInSuccessResult) exactly — the raw startsWith
+   * test accepted PREFIX + '.evil.example/?code=…&state=…',
+   * the C3 spoof surviving in this sibling parser. The URL
+   * must parse, protocol https:, hostname exactly
+   * accounts.firefox.com, pathname exactly the success path
+   * (derived from the shared prefix literal, so the W7 drift
+   * lock still governs it), and no non-default port. */
+  let u;
+  try { u = new URL(s); } catch { return null; }
+  if (u.protocol !== 'https:') return null;
+  if (u.hostname !== 'accounts.firefox.com') return null;
+  if (u.pathname !== new URL(MOZILLA_SIGNIN_SUCCESS_PREFIX).pathname) return null;
+  if (u.port !== '') return null;
+  const q = u.searchParams;
   const code = q.get('code') || '';
   const state = q.get('state') || '';
   const error = q.get('error') || '';

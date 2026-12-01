@@ -54,8 +54,20 @@ function mozillaSignInSuccessResult(navUrl) {
   if (u.protocol !== 'https:') return null;
   if (u.hostname !== MOZILLA_SIGNIN_SUCCESS_HOSTNAME) return null;
   if (u.pathname !== MOZILLA_SIGNIN_SUCCESS_PATHNAME) return null;
+  /* BUILD 2053 fix round 2 (NC-3): only the DEFAULT port is
+   * the contract address — a parsed https URL with an
+   * explicit :443 yields port '' (accepted); any other port
+   * is a different origin and is rejected. And a URL that
+   * carries NEITHER a code NOR an error (e.g. the parameters
+   * stranded in the fragment, which searchParams never sees)
+   * is not a success answer at all: a genuine success always
+   * carries one of the two, so the empty result is null
+   * instead of settling the view as a contentless "success". */
+  if (u.port !== '') return null;
   const q = u.searchParams;
-  return { code: q.get('code') || '', state: q.get('state') || '', error: q.get('error') || '' };
+  const result = { code: q.get('code') || '', state: q.get('state') || '', error: q.get('error') || '' };
+  if (!result.code && !result.error) return null;
+  return result;
 }
 
 module.exports = { isMozillaSignInUrl, MOZILLA_SIGNIN_SUCCESS_PREFIX, mozillaSignInSuccessResult };

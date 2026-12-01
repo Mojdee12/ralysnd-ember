@@ -156,5 +156,17 @@ ok(stagingCleanups >= 4,
 ok(rescueBody.includes('RemoveTreeRecursive(AccountStoreStagingDir(DstDataDir))'),
   'W6: a failed rescue sweeps the staging tree before failing, so no accounts debris survives for the destination-store guard to mistake for a store on a later install');
 
+/* ---------- NC-5 (fix round 2): orphan sweep + honest re-verify comment ---------- */
+const iSweepStart = rescueBody.indexOf('RemoveTreeRecursive(AccountStoreStagingDir(DstDataDir))');
+ok(iSweepStart >= 0 && iGuard >= 0 && iSweepStart < iGuard,
+  'NC-5a: RescueAccountStore sweeps a crash-orphaned accounts.staging-2053 tree at its START, BEFORE the destination-store guard (debris never accumulates even when the rescue is skipped)');
+ok(/NC-5a/.test(rescueBody.slice(Math.max(0, iSweepStart - 400), iSweepStart)),
+  'NC-5a: the start-of-rescue sweep is commented as the NC-5a orphan sweep');
+ok(fromBody.includes('ALREADY LIVE') && fromBody.includes('does') && /NOT roll the swap back/.test(fromBody),
+  'NC-5b: the post-swap re-verify comment states the truth — the store is already live, the abort does not roll back, it prevents a half-configured install from proceeding');
+ok(fromBody.includes('half-configured') &&
+   fromBody.indexOf('half-configured') > fromBody.indexOf('RenameFile(Staging, Dst)'),
+  'NC-5b: the honest re-verify wording sits on the post-swap path (after the rename), not on a pre-swap path');
+
 console.log('repair2053-m5: ' + count + ' checks, ' + fails + ' failures');
 process.exit(fails ? 1 : 0);

@@ -732,7 +732,14 @@ begin
   RemoveTreeRecursive(StagingDataDir);
   // Re-verify the LIVE tree after the swap: the rename must
   // have landed the verified staging tree intact, or the
-  // rescue does not count.
+  // rescue does not count. BUILD 2053 fix round 2 (NC-5b):
+  // state the consequence honestly — on THIS path the store
+  // is ALREADY LIVE at the destination (the rename landed
+  // it). A False here makes Setup abort, but the abort does
+  // NOT roll the swap back: it prevents a half-configured
+  // install from proceeding with a store that failed its
+  // final verification, and the next install's destination
+  // guard will see the live store and skip the rescue.
   Result := VerifyAccountStoreCopied(SrcDataDir, DstDataDir);
 end;
 
@@ -767,6 +774,12 @@ var
 begin
   Result := True;
   DstDataDir := ExpandConstant('{app}\user-data');
+  // BUILD 2053 fix round 2 (NC-5a): sweep a crash-orphaned
+  // staging tree FIRST — before the destination-store guard
+  // below — so debris from a Setup killed mid-copy never
+  // accumulates in user-data even on the runs where the
+  // rescue itself is skipped because a store already exists.
+  RemoveTreeRecursive(AccountStoreStagingDir(DstDataDir));
   // Never overwrite: a destination that already holds a
   // store of its own (step 5's whole-tree copy, or the
   // owner's current sign-in) is left exactly as it is.
@@ -797,8 +810,8 @@ begin
     Exit;
   // A store was found but no copy verified: fail loudly
   // (step 5's discipline) rather than strand it silently.
-  // The abort leaves everything intact — which after W6
-  // includes NO staging debris in the destination: each
+  // The abort leaves the CANDIDATE trees intact and — after
+  // W6 — NO staging debris in the destination: each
   // failed attempt already deleted its staging tree, and
   // this final sweep guarantees it, so a later install
   // retries the rescue honestly instead of mistaking

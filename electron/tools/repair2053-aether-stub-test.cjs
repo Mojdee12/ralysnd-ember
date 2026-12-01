@@ -618,9 +618,77 @@ async function fixRoundDrives() {
   }
 }
 
+/* ============ NC-1 fix round 2 — the stopping fence (WarpEngine faces) ============
+ * A start issued DURING WarpEngine.stop's teardown window must
+ * not begin its first proc.start until the stop has fully
+ * settled (including the finally's register/exit stops, which
+ * therefore can never land on the new flight's procs), the
+ * final state must be the start's (Connected), and no
+ * proc.stop for the tunnel proc may land after the start. */
+async function nc1Drives() {
+  resetS(); const f = freshFace2();
+  f._stopFlight = null;
+  S.identityValid = true;            // registration skipped; the carrier start is the flight
+  S.tunnelState = 'running';
+  window.ember.fetchText = async () => ({ ok: true, text: 'x' });
+  const aetherStarts = () => S.svcCalls.filter((c) => c.method === 'proc.start' && c.params.name === 'aether').length;
+  /* The carrier stage reaches 'connected' as its proc starts
+   * (the C2(a) aether drive's discipline). */
+  const iv = setInterval(() => {
+    if (S.procs.has('aether')) f.aetherStage = 'connected';
+  }, 25);
+  let startErr = null;
+  try {
+    await f.start([], null, { proxyMode: true }).then(() => {}, (e) => { startErr = e; });
+  } finally { clearInterval(iv); }
+  ok(!startErr && f.running === true,
+    'NC-1 aether: the initial start connects', startErr && startErr.message);
+  ok(aetherStarts() === 1, 'NC-1 aether: exactly one carrier proc.start so far', 'starts=' + aetherStarts());
+  let releaseStop = null, stopGateArmed = true;
+  const gateP = new Promise((r) => { releaseStop = r; });
+  const origCall = window.ember.call;
+  window.ember.call = async (m, p) => {
+    if (m === 'proc.stop' && p && p.name === 'aether' && stopGateArmed) await gateP;
+    return origCall(m, p);
+  };
+  let stopSettled = false;
+  const stopP = f.stop();
+  stopP.then(() => { stopSettled = true; }, () => { stopSettled = true; });
+  await sleep(40);   // the stop is inside its teardown window (proc.stop 'aether' gated)
+  const startP = f.start([], null, { proxyMode: true });
+  startP.catch(() => {});
+  await sleep(80);
+  ok(aetherStarts() === 1 && !stopSettled,
+    'NC-1 aether: a start issued DURING the stop window does not begin (no proc.start) until the stop settles',
+    'starts during window=' + aetherStarts() + ' stopSettled=' + stopSettled);
+  const iv2 = setInterval(() => {
+    if (S.procs.has('aether')) f.aetherStage = 'connected';
+  }, 25);
+  releaseStop();
+  await stopP;
+  startErr = null;
+  try {
+    await startP.then(() => {}, (e) => { startErr = e; });
+  } finally { clearInterval(iv2); }
+  window.ember.call = origCall; stopGateArmed = false;
+  ok(!startErr, 'NC-1 aether: the chained start completes without error', startErr && startErr.message);
+  const idx = S.svcCalls.map((c, i) => [c, i]);
+  const lastStartIdx = idx.filter(([c]) => c.method === 'proc.start' && c.params.name === 'aether').pop();
+  const stopsAfter = lastStartIdx
+    ? idx.filter(([c, i]) => i > lastStartIdx[1] && c.method === 'proc.stop' && c.params.name === 'aether') : [1];
+  ok(!!lastStartIdx && stopsAfter.length === 0,
+    'NC-1 aether: no proc.stop for the tunnel proc lands after the chained start\'s proc.start');
+  ok(f.running === true && EC.engineState.get('emberwarp') === 'Connected',
+    'NC-1 aether: the final state is the start\'s (Connected)',
+    'word=' + EC.engineState.get('emberwarp') + ' running=' + f.running);
+  await f.stop().catch(() => {});
+  delete window.ember.fetchText;
+}
+
 (async () => {
   await drives();
   await fixRoundDrives();
+  await nc1Drives();
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');
   process.exit(fails ? 1 : 0);
