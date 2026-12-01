@@ -315,9 +315,10 @@ async function sectionSeam() {
 function sectionTierB() {
   console.log('G. tier-(b) runner legs — source pins (legs run on the CI runner)');
   const ps1 = fs.readFileSync(path.join(__dirname, 'harness2050-tierb.ps1'), 'utf8');
-  for (const leg of ['Leg-JobObject', 'Leg-LanternRepair', 'Leg-LanternH2C', 'Leg-TunSession', 'Leg-WgWarpStores', 'Leg-GetIfEntry2', 'Leg-OpenVpnDaemon', 'Leg-MozillaParentDeath', 'Leg-R35BlockedMain']) {
+  for (const leg of ['Leg-JobObject', 'Leg-LanternRepair', 'Leg-LanternH2C', 'Leg-TunSession', 'Leg-WgWarpStores', 'Leg-GetIfEntry2', 'Leg-OpenVpnDaemon', 'Leg-MozillaParentDeath', 'Leg-R35BlockedMain', 'Leg-UrCli']) {
     ok(ps1.includes('function ' + leg), 'G: tier-b script defines ' + leg);
   }
+  ok(ps1.includes('harness2050-ur-leg.cjs'), 'G: leg (x) runs the URnetwork vendor-CLI artefact (B-UR, R-28)');
   ok(ps1.includes('fabricated') && ps1.includes('S-1-5-21-'), 'G: the Lantern leg fabricates an untrusted owner SID (lanternd-poison precedent)');
   ok(ps1.includes("Join-Path $env:ProgramData 'Lantern'"),
     'G: the Lantern leg runs at the REAL leaf-pinned %ProgramData%\\Lantern — never a fixture path');

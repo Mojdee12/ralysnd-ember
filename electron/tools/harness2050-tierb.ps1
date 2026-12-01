@@ -313,6 +313,16 @@ function Leg-R35BlockedMain {
     Invoke-LegNode 'harness2050-r35-leg.cjs' @($InstallRoot)
 }
 
+# (x) B-UR (R-28): the URnetwork vendor-CLI face — the shipped
+# urnetwork.exe classifies an empty account with a documented
+# exit class, and the packaged host's ur.* answers honestly
+# (available at idle; a fixture key connects-then-fails, never
+# Connected; the key never lands on disk). No live account.
+function Leg-UrCli {
+    Write-Host 'tier-(b) leg (x): URnetwork vendor CLI (shipped binary + packaged host)'
+    Invoke-LegNode 'harness2050-ur-leg.cjs' @($InstallRoot)
+}
+
 Leg-JobObject
 Leg-LanternRepair
 Leg-LanternH2C
@@ -322,4 +332,5 @@ Leg-GetIfEntry2
 Leg-OpenVpnDaemon
 Leg-MozillaParentDeath
 Leg-R35BlockedMain
+Leg-UrCli
 Write-Host 'tier-(b): all real-machine legs PASS'
