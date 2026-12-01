@@ -12,9 +12,10 @@
  * live handshake. This leg:
  *
  *   stage 0 (loopback, runner-local): a spec responder
- *     built from the probe module's own primitives (the
- *     build2098 responder composition) answers on
- *     127.0.0.1; probeOne with the minted profile's junk
+ *     built INDEPENDENTLY from the WireGuard protocol
+ *     construction (C1 fix round — the pre-fix build2098
+ *     composition mirrored the module's KDF3-PSK omission)
+ *     answers on 127.0.0.1; probeOne with the minted profile's junk
  *     shape (5/40/70) must verify it with an RTT, and a
  *     probe aimed at the wrong peer key must verify
  *     nothing. This stage proves the probe end-to-end even
@@ -61,41 +62,97 @@ const ok = (cond, name, extra) => {
   if (!cond) fails++;
 };
 
-/* The spec responder (build2098 composition), built ONLY
- * from the probe module's exported primitives. */
+/* ==== C1 fix round — INDEPENDENT spec responder ====
+ * Written directly from the WireGuard protocol construction
+ * (Noise IKpsk2, wireguard-go's ConsumeMessageInitiation +
+ * CreateMessageResponse). The pre-fix leg fixture mirrored
+ * the module's C1 omission (timestamp opened with the
+ * static-DH KDF2 key); this one shares NOTHING with the
+ * module's builder/consume — only its RFC-vector-pinned
+ * Blake2s hash primitive and Node's own X25519/ChaCha20-
+ * Poly1305. The IKpsk2 PSK step (KDF3 with the profile PSK
+ * or 32 zero bytes, tau into the hash) runs BEFORE the
+ * timestamp is opened, exactly as a real responder does.
+ * WARP profiles carry no preshared key, so psk = zeros. */
+const SPEC_CONSTRUCTION = Buffer.from('Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s', 'utf8');
+const SPEC_WG_ID = Buffer.from('WireGuard v1 zx2c4 Jason@zx2c4.com', 'utf8');
+const specH = (d) => probe.blake2s256(d);
+function specHmac(key, data) {
+  let k = Buffer.from(key);
+  if (k.length > 64) k = specH(k);
+  const inner = Buffer.alloc(64, 0x36), outer = Buffer.alloc(64, 0x5C);
+  for (let i = 0; i < k.length; i++) { inner[i] ^= k[i]; outer[i] ^= k[i]; }
+  return specH(Buffer.concat([outer, specH(Buffer.concat([inner, Buffer.from(data)]))]));
+}
+function specKdf(chainKey, input, n) {
+  const t0 = specHmac(chainKey, input);
+  const parts = [specHmac(t0, Buffer.from([1]))];
+  if (n >= 2) parts.push(specHmac(t0, Buffer.concat([parts[0], Buffer.from([2])])));
+  if (n >= 3) parts.push(specHmac(t0, Buffer.concat([parts[1], Buffer.from([3])])));
+  return Buffer.concat(parts);
+}
+const SPEC_PKCS8 = Buffer.from('302e020100300506032b656e04220420', 'hex');
+const SPEC_SPKI = Buffer.from('302a300506032b656e032100', 'hex');
+function specDH(priv, pub) {
+  return crypto.diffieHellman({
+    privateKey: crypto.createPrivateKey({ key: Buffer.concat([SPEC_PKCS8, Buffer.from(priv)]), format: 'der', type: 'pkcs8' }),
+    publicKey: crypto.createPublicKey({ key: Buffer.concat([SPEC_SPKI, Buffer.from(pub)]), format: 'der', type: 'spki' }),
+  });
+}
+function specPub(priv) {
+  const jwk = crypto.createPublicKey(
+    crypto.createPrivateKey({ key: Buffer.concat([SPEC_PKCS8, Buffer.from(priv)]), format: 'der', type: 'pkcs8' })
+  ).export({ format: 'jwk' });
+  return Buffer.from(jwk.x, 'base64url');
+}
+function specSeal(key, plaintext, aad) {
+  const c = crypto.createCipheriv('chacha20-poly1305', Buffer.from(key), Buffer.alloc(12), { authTagLength: 16 });
+  c.setAAD(Buffer.from(aad));
+  return Buffer.concat([c.update(Buffer.from(plaintext)), c.final(), c.getAuthTag()]);
+}
+function specOpen(key, ciphertext, aad) {
+  const buf = Buffer.from(ciphertext);
+  if (buf.length < 16) return null;
+  try {
+    const d = crypto.createDecipheriv('chacha20-poly1305', Buffer.from(key), Buffer.alloc(12), { authTagLength: 16 });
+    d.setAAD(Buffer.from(aad));
+    d.setAuthTag(buf.subarray(buf.length - 16));
+    return Buffer.concat([d.update(buf.subarray(0, buf.length - 16)), d.final()]);
+  } catch { return null; }
+}
 function buildResponse(P, packet, respPriv) {
-  const H = (d) => P.blake2s256(d);
-  const CONSTRUCTION = Buffer.from('Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s', 'utf8');
-  const WG_ID = Buffer.from('WireGuard v1 zx2c4 Jason@zx2c4.com', 'utf8');
-  const respPub = P.x25519Public(respPriv);
-  let hash = H(Buffer.concat([H(CONSTRUCTION), WG_ID]));
-  hash = H(Buffer.concat([hash, respPub]));
-  let chain = H(CONSTRUCTION);
+  const psk = Buffer.alloc(32);   // WARP profiles carry no preshared key
+  const respPub = specPub(respPriv);
+  let chain = specH(SPEC_CONSTRUCTION);
+  let hash = specH(Buffer.concat([chain, SPEC_WG_ID]));
+  hash = specH(Buffer.concat([hash, respPub]));
   const ephPub = packet.subarray(8, 40);
-  hash = H(Buffer.concat([hash, ephPub]));
-  chain = P.kdfStep(chain, ephPub, 1);
-  let kdf = P.kdfStep(chain, P.x25519(respPriv, ephPub), 2);
+  hash = specH(Buffer.concat([hash, ephPub]));
+  chain = specKdf(chain, ephPub, 1);
+  let kdf = specKdf(chain, specDH(respPriv, ephPub), 2);
   chain = kdf.subarray(0, 32);
-  const staticOpened = P.aeadOpen(kdf.subarray(32, 64), Buffer.alloc(12), packet.subarray(40, 88), hash);
-  if (!staticOpened) return null;
-  const initiatorPub = Buffer.from(staticOpened);
-  hash = H(Buffer.concat([hash, packet.subarray(40, 88)]));
-  kdf = P.kdfStep(chain, P.x25519(respPriv, initiatorPub), 2);
+  const initiatorPub = specOpen(kdf.subarray(32, 64), packet.subarray(40, 88), hash);
+  if (!initiatorPub) return null;
+  hash = specH(Buffer.concat([hash, packet.subarray(40, 88)]));
+  kdf = specKdf(chain, specDH(respPriv, initiatorPub), 2);
   chain = kdf.subarray(0, 32);
-  const tsOpened = P.aeadOpen(kdf.subarray(32, 64), Buffer.alloc(12), packet.subarray(88, 116), hash);
+  const kdf3 = specKdf(chain, psk, 3);                 // IKpsk2 PSK mix
+  chain = kdf3.subarray(0, 32);
+  hash = specH(Buffer.concat([hash, kdf3.subarray(32, 64)]));   // tau into hash
+  const tsOpened = specOpen(kdf3.subarray(64, 96), packet.subarray(88, 116), hash);
   if (!tsOpened || tsOpened.length !== 12) return null;
-  hash = H(Buffer.concat([hash, packet.subarray(88, 116)]));
+  hash = specH(Buffer.concat([hash, packet.subarray(88, 116)]));
   const respEphPriv = Buffer.from(Array.from({ length: 32 }, (_, i) => 77 + i));
-  const respEphPub = P.x25519Public(respEphPriv);
+  const respEphPub = specPub(respEphPriv);
   const receiverIndex = 424242;
   const senderIndex = packet.readUInt32LE(4);
-  hash = H(Buffer.concat([hash, respEphPub]));
-  chain = P.kdfStep(chain, respEphPub, 1);
-  chain = P.kdfStep(chain, P.x25519(respEphPriv, ephPub), 1);
-  chain = P.kdfStep(chain, P.x25519(respEphPriv, initiatorPub), 1);
-  const kdf3 = P.kdfStep(chain, Buffer.alloc(32), 3);
-  hash = H(Buffer.concat([hash, kdf3.subarray(32, 64)]));
-  const encEmpty = P.aeadSeal(kdf3.subarray(64, 96), Buffer.alloc(12), Buffer.alloc(0), hash);
+  hash = specH(Buffer.concat([hash, respEphPub]));
+  chain = specKdf(chain, respEphPub, 1);
+  chain = specKdf(chain, specDH(respEphPriv, ephPub), 1);
+  chain = specKdf(chain, specDH(respEphPriv, initiatorPub), 1);
+  const rkdf3 = specKdf(chain, psk, 3);
+  hash = specH(Buffer.concat([hash, rkdf3.subarray(32, 64)]));
+  const encEmpty = specSeal(rkdf3.subarray(64, 96), Buffer.alloc(0), hash);
   const response = Buffer.alloc(92);
   response.writeUInt32LE(2, 0);
   response.writeUInt32LE(receiverIndex, 4);
@@ -103,7 +160,7 @@ function buildResponse(P, packet, respPriv) {
   respEphPub.copy(response, 12);
   encEmpty.copy(response, 44);
   const mac1 = P.blake2s(response.subarray(0, 60), {
-    key: H(Buffer.concat([Buffer.from('mac1----', 'utf8'), initiatorPub])), outLen: 16,
+    key: specH(Buffer.concat([Buffer.from('mac1----', 'utf8'), initiatorPub])), outLen: 16,
   });
   mac1.copy(response, 60);
   return response;

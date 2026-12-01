@@ -29,6 +29,22 @@
  * Dart test pins (Blake2s RFC 7693 + keyed forms, X25519
  * RFC 7748).
  *
+ * C1/W1/W2 FIX ROUND (adversarial review of 2053): the
+ * fixture responder above was REPLACED — the build2098
+ * composition mirrored the module's C1 omission (it opened
+ * the timestamp with the static-DH KDF2 key, no KDF3 PSK
+ * mix), so green proved self-consistency, not conformance.
+ * The responder is now an INDEPENDENT spec implementation
+ * written from the WireGuard protocol construction (see
+ * "INDEPENDENT spec implementation" below), and a dedicated
+ * fix-round section pins: spec interop BOTH ways (zero PSK
+ * and profile PSK), the +10 s TAI64N offset, PSK-mismatch
+ * rejection, the pure decideProbeDatagram stray-datagram
+ * rules (W1), and the junk/candidate caps (W2). RED/GREEN:
+ * WG_PROBE_JS=<pre-fix module> makes the C1 checks fail
+ * against 06e8d67's wg-probe.js (recorded in the fix-round
+ * report).
+ *
  * RED/GREEN: this suite is tree-relative — copy it into a
  * 47bfe0b (2052) worktree's electron/tools/ and it runs
  * against the 2052 sources: the W1 module checks fail by
@@ -51,7 +67,7 @@ const integrationSrc = fs.readFileSync(path.join(electronDir, 'host', 'integrati
 const wgMgrSrc = fs.readFileSync(path.join(electronDir, 'host', 'wg-manager.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let probe = null, cand = null;
-try { probe = require(path.join(electronDir, 'host', 'wg-probe.js')); } catch { probe = null; }
+try { probe = require(process.env.WG_PROBE_JS || path.join(electronDir, 'host', 'wg-probe.js')); } catch { probe = null; }
 try { cand = require(path.join(electronDir, 'wg-scan-candidates.cjs')); } catch { cand = null; }
 
 let fails = 0, count = 0;
@@ -118,58 +134,181 @@ const unhex = (s) => Buffer.from(s, 'hex');
 const FIXTURE_PRIV = 'YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=';
 const FIXTURE_PEER = 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=';
 
-/* The responder, ported from build2098_test.dart: consumes
- * an initiation and builds the response from the Noise
- * transcript, using ONLY the module's exported primitives. */
-function buildResponse(P, params, packet, respPriv) {
-  const H = (d) => P.blake2s256(d);
-  const CONSTRUCTION = Buffer.from('Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s', 'utf8');
-  const WG_ID = Buffer.from('WireGuard v1 zx2c4 Jason@zx2c4.com', 'utf8');
-  const respPub = P.x25519Public(respPriv);
-  let hash = H(Buffer.concat([H(CONSTRUCTION), WG_ID]));
-  hash = H(Buffer.concat([hash, respPub]));
-  let chain = H(CONSTRUCTION);
+/* ==== C1/W1/W2 fix round — INDEPENDENT spec implementation ====
+ * The responder below is written directly from the WireGuard
+ * protocol construction (Noise IKpsk2, wireguard-go's
+ * noise-protocol.go: ConsumeMessageInitiation /
+ * CreateMessageResponse / CreateMessageInitiation). The
+ * pre-fix fixture MIRRORED the module (it opened the
+ * timestamp with the static-DH KDF2 key, sharing the C1
+ * omission); this one shares NOTHING with the module's
+ * builder/consume — only the RFC-7693-vector-pinned Blake2s
+ * hash primitive and Node's own X25519/ChaCha20-Poly1305,
+ * driven by transcript code written here from the spec:
+ * after the static DH, chainKey/tau/temp = KDF3(chainKey,
+ * psk) runs BEFORE the timestamp is sealed/opened (psk =
+ * the profile PSK or 32 zero bytes), hash absorbs tau, and
+ * the timestamp is a TAI64N with the +10 s TAI offset. */
+const nodeCrypto = require('crypto');
+const SPEC_CONSTRUCTION = Buffer.from('Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s', 'utf8');
+const SPEC_WG_ID = Buffer.from('WireGuard v1 zx2c4 Jason@zx2c4.com', 'utf8');
+const specH = (d) => probe.blake2s256(d);
+function specHmac(key, data) {
+  let k = Buffer.from(key);
+  if (k.length > 64) k = specH(k);
+  const inner = Buffer.alloc(64, 0x36), outer = Buffer.alloc(64, 0x5C);
+  for (let i = 0; i < k.length; i++) { inner[i] ^= k[i]; outer[i] ^= k[i]; }
+  return specH(Buffer.concat([outer, specH(Buffer.concat([inner, Buffer.from(data)]))]));
+}
+function specKdf(chainKey, input, n) {
+  const t0 = specHmac(chainKey, input);
+  const parts = [specHmac(t0, Buffer.from([1]))];
+  if (n >= 2) parts.push(specHmac(t0, Buffer.concat([parts[0], Buffer.from([2])])));
+  if (n >= 3) parts.push(specHmac(t0, Buffer.concat([parts[1], Buffer.from([3])])));
+  return Buffer.concat(parts);
+}
+const SPEC_PKCS8 = Buffer.from('302e020100300506032b656e04220420', 'hex');
+const SPEC_SPKI = Buffer.from('302a300506032b656e032100', 'hex');
+function specDH(priv, pub) {
+  return nodeCrypto.diffieHellman({
+    privateKey: nodeCrypto.createPrivateKey({ key: Buffer.concat([SPEC_PKCS8, Buffer.from(priv)]), format: 'der', type: 'pkcs8' }),
+    publicKey: nodeCrypto.createPublicKey({ key: Buffer.concat([SPEC_SPKI, Buffer.from(pub)]), format: 'der', type: 'spki' }),
+  });
+}
+function specPub(priv) {
+  const jwk = nodeCrypto.createPublicKey(
+    nodeCrypto.createPrivateKey({ key: Buffer.concat([SPEC_PKCS8, Buffer.from(priv)]), format: 'der', type: 'pkcs8' })
+  ).export({ format: 'jwk' });
+  return Buffer.from(jwk.x, 'base64url');
+}
+function specSeal(key, plaintext, aad) {
+  const c = nodeCrypto.createCipheriv('chacha20-poly1305', Buffer.from(key), Buffer.alloc(12), { authTagLength: 16 });
+  c.setAAD(Buffer.from(aad));
+  return Buffer.concat([c.update(Buffer.from(plaintext)), c.final(), c.getAuthTag()]);
+}
+function specOpen(key, ciphertext, aad) {
+  const buf = Buffer.from(ciphertext);
+  if (buf.length < 16) return null;
+  try {
+    const d = nodeCrypto.createDecipheriv('chacha20-poly1305', Buffer.from(key), Buffer.alloc(12), { authTagLength: 16 });
+    d.setAAD(Buffer.from(aad));
+    d.setAuthTag(buf.subarray(buf.length - 16));
+    return Buffer.concat([d.update(buf.subarray(0, buf.length - 16)), d.final()]);
+  } catch { return null; }
+}
+function specTai64n(nowMs) {
+  const out = Buffer.alloc(12);
+  out.writeBigUInt64BE(BigInt(Math.floor(nowMs / 1000)) + (1n << 62n) + 10n, 0);   // TAI64 base + 10 s TAI offset
+  out.writeUInt32BE(((nowMs % 1000) * 1000000) >>> 0, 8);
+  return out;
+}
+const specPskOf = (params) => (params && params.preSharedKey)
+  ? Buffer.from(String(params.preSharedKey), 'base64') : Buffer.alloc(32);
+
+/* Spec ConsumeMessageInitiation: opens static + timestamp
+ * exactly as a real responder does. Null on any failure. */
+function specConsumeInitiation(packet, respPriv, psk) {
+  if (!packet || packet.length !== 148 || packet.readUInt32LE(0) !== 1) return null;
+  const respPub = specPub(respPriv);
+  let chain = specH(SPEC_CONSTRUCTION);
+  let hash = specH(Buffer.concat([chain, SPEC_WG_ID]));
+  hash = specH(Buffer.concat([hash, respPub]));
   const ephPub = packet.subarray(8, 40);
-  hash = H(Buffer.concat([hash, ephPub]));
-  chain = P.kdfStep(chain, ephPub, 1);
-  let kdf = P.kdfStep(chain, P.x25519(respPriv, ephPub), 2);
+  hash = specH(Buffer.concat([hash, ephPub]));
+  chain = specKdf(chain, ephPub, 1);
+  let kdf = specKdf(chain, specDH(respPriv, ephPub), 2);
   chain = kdf.subarray(0, 32);
-  const staticOpened = P.aeadOpen(kdf.subarray(32, 64), Buffer.alloc(12), packet.subarray(40, 88), hash);
-  if (!staticOpened) return null;
-  const initiatorPub = Buffer.from(staticOpened);
-  // hash = H(… || ephPub || encStatic), recomputed straight-line:
-  hash = H(Buffer.concat([H(CONSTRUCTION), WG_ID]));
-  hash = H(Buffer.concat([hash, respPub]));
-  hash = H(Buffer.concat([hash, ephPub]));
-  hash = H(Buffer.concat([hash, packet.subarray(40, 88)]));
-  const tsOpened = P.aeadOpen(
-    P.kdfStep(chain, P.x25519(respPriv, initiatorPub), 2).subarray(32, 64),
-    Buffer.alloc(12), packet.subarray(88, 116), hash);
-  if (!tsOpened || tsOpened.length !== 12) return null;
-  chain = P.kdfStep(chain, P.x25519(respPriv, initiatorPub), 2).subarray(0, 32);
-  hash = H(Buffer.concat([hash, packet.subarray(88, 116)]));
+  const initiatorPub = specOpen(kdf.subarray(32, 64), packet.subarray(40, 88), hash);
+  if (!initiatorPub) return null;
+  hash = specH(Buffer.concat([hash, packet.subarray(40, 88)]));
+  kdf = specKdf(chain, specDH(respPriv, initiatorPub), 2);
+  chain = kdf.subarray(0, 32);
+  const kdf3 = specKdf(chain, psk, 3);                 // IKpsk2 PSK mix
+  chain = kdf3.subarray(0, 32);
+  hash = specH(Buffer.concat([hash, kdf3.subarray(32, 64)]));   // tau into hash
+  const timestamp = specOpen(kdf3.subarray(64, 96), packet.subarray(88, 116), hash);
+  if (!timestamp || timestamp.length !== 12) return null;
+  hash = specH(Buffer.concat([hash, packet.subarray(88, 116)]));
+  return { initiatorPub: Buffer.from(initiatorPub), timestamp: Buffer.from(timestamp), chainKey: chain, hash, ephPub: Buffer.from(ephPub) };
+}
+
+/* Spec CreateMessageResponse over a consumed initiation. */
+function specBuildResponse(consumed, packet, respPriv, psk) {
+  let { chainKey: chain, hash } = consumed;
   const respEphPriv = Buffer.from(Array.from({ length: 32 }, (_, i) => 77 + i));
-  const respEphPub = P.x25519Public(respEphPriv);
+  const respEphPub = specPub(respEphPriv);
   const receiverIndex = 424242;
   const senderIndex = packet.readUInt32LE(4);
-  hash = H(Buffer.concat([hash, respEphPub]));
-  chain = P.kdfStep(chain, respEphPub, 1);
-  chain = P.kdfStep(chain, P.x25519(respEphPriv, ephPub), 1);
-  chain = P.kdfStep(chain, P.x25519(respEphPriv, initiatorPub), 1);
-  const kdf3 = P.kdfStep(chain, Buffer.alloc(32), 3);
-  hash = H(Buffer.concat([hash, kdf3.subarray(32, 64)]));
-  const encEmpty = P.aeadSeal(kdf3.subarray(64, 96), Buffer.alloc(12), Buffer.alloc(0), hash);
+  hash = specH(Buffer.concat([hash, respEphPub]));
+  chain = specKdf(chain, respEphPub, 1);
+  chain = specKdf(chain, specDH(respEphPriv, consumed.ephPub), 1);
+  chain = specKdf(chain, specDH(respEphPriv, consumed.initiatorPub), 1);
+  const kdf3 = specKdf(chain, psk, 3);
+  hash = specH(Buffer.concat([hash, kdf3.subarray(32, 64)]));
+  const encEmpty = specSeal(kdf3.subarray(64, 96), Buffer.alloc(0), hash);
   const response = Buffer.alloc(92);
   response.writeUInt32LE(2, 0);
   response.writeUInt32LE(receiverIndex, 4);
   response.writeUInt32LE(senderIndex, 8);
   respEphPub.copy(response, 12);
   encEmpty.copy(response, 44);
-  const mac1 = P.blake2s(response.subarray(0, 60), {
-    key: H(Buffer.concat([Buffer.from('mac1----', 'utf8'), initiatorPub])), outLen: 16,
+  const mac1 = probe.blake2s(response.subarray(0, 60), {
+    key: specH(Buffer.concat([Buffer.from('mac1----', 'utf8'), consumed.initiatorPub])), outLen: 16,
   });
   mac1.copy(response, 60);
   return { response, receiverIndex };
+}
+
+/* Spec CreateMessageInitiation, for the reverse direction:
+ * an initiation built HERE that the module's verifyResponse
+ * must accept a response to. Returns the initiation-state
+ * shape the module's verifyResponse consumes. */
+function specBuildInitiation(o) {
+  const priv = Buffer.from(o.privateKey, 'base64');
+  const peerPub = Buffer.from(o.peerPublicKey, 'base64');
+  const staticPub = specPub(priv);
+  let chain = specH(SPEC_CONSTRUCTION);
+  let hash = specH(Buffer.concat([chain, SPEC_WG_ID]));
+  hash = specH(Buffer.concat([hash, peerPub]));
+  const ephPriv = Buffer.from(o.ephemeralPrivate);
+  const ephPub = specPub(ephPriv);
+  hash = specH(Buffer.concat([hash, ephPub]));
+  chain = specKdf(chain, ephPub, 1);
+  let kdf = specKdf(chain, specDH(ephPriv, peerPub), 2);
+  chain = kdf.subarray(0, 32);
+  const encStatic = specSeal(kdf.subarray(32, 64), staticPub, hash);
+  hash = specH(Buffer.concat([hash, encStatic]));
+  kdf = specKdf(chain, specDH(priv, peerPub), 2);
+  chain = kdf.subarray(0, 32);
+  const kdf3 = specKdf(chain, o.psk || Buffer.alloc(32), 3);   // IKpsk2 PSK mix before the timestamp
+  chain = kdf3.subarray(0, 32);
+  hash = specH(Buffer.concat([hash, kdf3.subarray(32, 64)]));
+  const encTs = specSeal(kdf3.subarray(64, 96), specTai64n(o.nowMs), hash);
+  hash = specH(Buffer.concat([hash, encTs]));
+  const packet = Buffer.alloc(148);
+  packet.writeUInt32LE(1, 0);
+  packet.writeUInt32LE(o.senderIndex >>> 0, 4);
+  ephPub.copy(packet, 8);
+  encStatic.copy(packet, 40);
+  encTs.copy(packet, 88);
+  const mac1 = probe.blake2s(packet.subarray(0, 116), {
+    key: specH(Buffer.concat([Buffer.from('mac1----', 'utf8'), peerPub])), outLen: 16,
+  });
+  mac1.copy(packet, 116);
+  return {
+    datagram: packet, senderIndex: o.senderIndex,
+    chainKey: Buffer.from(chain), hash: Buffer.from(hash),
+    ephemeralPrivate: Buffer.from(ephPriv),
+  };
+}
+
+/* The responder entry the pre-existing checks call: consume
+ * per spec, then build the response per spec. */
+function buildResponse(P, params, packet, respPriv) {
+  const psk = specPskOf(params);
+  const consumed = specConsumeInitiation(packet, respPriv, psk);
+  if (!consumed) return null;
+  return specBuildResponse(consumed, packet, respPriv, psk);
 }
 
 {
@@ -206,6 +345,114 @@ function buildResponse(P, params, packet, respPriv) {
       const misaimed = probe.buildInitiation({ ...prof, peerPublicKey: FIXTURE_PEER });
       ok(buildResponse(probe, prof, misaimed.datagram, respPriv) === null,
         'W1: an initiation aimed at the wrong peer key cannot be consumed by the responder');
+    }
+  }
+}
+
+/* ===== C1/W1/W2 fix round — spec interop BOTH ways, stray
+ * datagrams, junk caps (all UDP-free: the pure decision
+ * function and the spec oracle carry the pins) ===== */
+const FIX_PSK_B64 = Buffer.alloc(32, 7).toString('base64');
+{
+  if (probe) {
+    const respPriv = Buffer.from(Array.from({ length: 32 }, (_, i) => 200 + i));
+    const respPubB64 = specPub(respPriv).toString('base64');
+    const nowMs = 1700000000000;
+
+    /* C1 direction 1: module initiation → SPEC responder
+     * consumes + replies → module verifyResponse accepts.
+     * Zero PSK and a real PSK profile, both. */
+    for (const [label, extra] of [['zero PSK', {}], ['profile PSK', { preSharedKey: FIX_PSK_B64 }]]) {
+      const prof = { privateKey: FIXTURE_PRIV, peerPublicKey: respPubB64, junk: null, ...extra };
+      const init = probe.buildInitiation(prof, { nowMs });
+      const consumed = specConsumeInitiation(init.datagram, respPriv, specPskOf(prof));
+      ok(!!consumed, 'C1 fix round: SPEC responder consumes the module initiation (' + label + ')');
+      if (consumed) {
+        const tsSec = consumed.timestamp.readBigUInt64BE(0) - (1n << 62n) - BigInt(Math.floor(nowMs / 1000));
+        ok(tsSec === 10n, 'C1 fix round: the sealed timestamp is TAI64N with the +10 s TAI offset (' + label + ')',
+          'offset=' + tsSec);
+        const built = specBuildResponse(consumed, init.datagram, respPriv, specPskOf(prof));
+        ok(probe.verifyResponse(prof, init, built.response) === built.receiverIndex,
+          'C1 fix round: module verifyResponse accepts the SPEC responder reply (' + label + ')');
+      }
+    }
+    /* C1: a responder holding a DIFFERENT PSK must reject. */
+    {
+      const prof = { privateKey: FIXTURE_PRIV, peerPublicKey: respPubB64, junk: null, preSharedKey: FIX_PSK_B64 };
+      const init = probe.buildInitiation(prof, { nowMs });
+      ok(specConsumeInitiation(init.datagram, respPriv, Buffer.alloc(32, 9)) === null,
+        'C1 fix round: SPEC responder rejects the module initiation when its PSK differs');
+    }
+    /* C1 direction 2: SPEC initiation → SPEC responder
+     * replies → module verifyResponse accepts (the module
+     * never built this initiation; its chain state comes
+     * from the spec builder). */
+    for (const [label, psk] of [['zero PSK', Buffer.alloc(32)], ['profile PSK', Buffer.alloc(32, 7)]]) {
+      const prof = {
+        privateKey: FIXTURE_PRIV, peerPublicKey: respPubB64, junk: null,
+        ...(label === 'profile PSK' ? { preSharedKey: FIX_PSK_B64 } : {}),
+      };
+      const specInit = specBuildInitiation({
+        privateKey: FIXTURE_PRIV, peerPublicKey: respPubB64, psk,
+        ephemeralPrivate: Buffer.from(Array.from({ length: 32 }, (_, i) => 33 + i)),
+        senderIndex: 987654, nowMs,
+      });
+      const consumed = specConsumeInitiation(specInit.datagram, respPriv, psk);
+      ok(!!consumed, 'C1 fix round: SPEC responder consumes the SPEC initiation (' + label + ')');
+      if (consumed) {
+        const built = specBuildResponse(consumed, specInit.datagram, respPriv, psk);
+        ok(probe.verifyResponse(prof, specInit, built.response) === built.receiverIndex,
+          'C1 fix round: module verifyResponse accepts a reply to a SPEC-built initiation (' + label + ')');
+      }
+    }
+
+    /* W1 fix round: the pure datagram decision. */
+    ok(typeof probe.decideProbeDatagram === 'function',
+      'W1 fix round: wg-probe exports the pure decideProbeDatagram');
+    if (typeof probe.decideProbeDatagram === 'function') {
+      const prof = { privateKey: FIXTURE_PRIV, peerPublicKey: respPubB64, junk: null };
+      const init = probe.buildInitiation(prof);
+      const built = buildResponse(probe, prof, init.datagram, respPriv);
+      const target = { address: '10.0.0.9', port: 51820 };
+      ok(!!built && probe.decideProbeDatagram(prof, init, built.response, { address: '10.0.0.9', port: 51820 }, target) === built.receiverIndex,
+        'W1 fix round: a verified response FROM the probed target settles the probe');
+      ok(probe.decideProbeDatagram(prof, init, built.response, { address: '10.0.0.10', port: 51820 }, target) === null,
+        'W1 fix round: the same response from a DIFFERENT address is ignored');
+      ok(probe.decideProbeDatagram(prof, init, built.response, { address: '10.0.0.9', port: 9999 }, target) === null,
+        'W1 fix round: the same response from a DIFFERENT port is ignored');
+      const cookie = Buffer.alloc(64); cookie.writeUInt32LE(3, 0);
+      ok(probe.decideProbeDatagram(prof, init, cookie, { address: '10.0.0.9', port: 51820 }, target) === null,
+        'W1 fix round: a cookie reply (type 3) from the target is ignored, not a settle');
+      ok(probe.decideProbeDatagram(prof, init, Buffer.from([1, 2, 3]), { address: '10.0.0.9', port: 51820 }, target) === null,
+        'W1 fix round: a short stray datagram from the target is ignored');
+      const wrongShape = Buffer.alloc(92); wrongShape.writeUInt32LE(2, 0);
+      ok(probe.decideProbeDatagram(prof, init, wrongShape, { address: '10.0.0.9', port: 51820 }, target) === null,
+        'W1 fix round: a response-shaped but unverifiable datagram is ignored');
+    }
+
+    /* W2 fix round: junk caps on the probe module. */
+    ok(probe.MAX_JUNK_COUNT === 1000 && probe.MAX_JUNK_BYTES === 1000,
+      'W2 fix round: wg-probe exports the junk caps (count 1000, per-packet bytes 1000 — the DSL <r> bound class)');
+    {
+      const prof = { privateKey: FIXTURE_PRIV, peerPublicKey: FIXTURE_PEER, junk: null };
+      /* Crafted magnitudes are 5000, not millions: still
+       * above every cap (so an uncapped module fails these
+       * assertions), but small enough that running the
+       * suite against the PRE-FIX module for RED does not
+       * OOM the test process — the pre-fix module actually
+       * attempting jc=1000000 × up-to-1 GB packets got the
+       * RED process OOM-killed during the fix round, which
+       * is the vulnerability demonstrating itself. */
+      const evil = probe.buildInitiation({ ...prof, junk: { jc: 5000, jmin: 0, jmax: 5000 }, s1: 5000 });
+      ok(evil.prePackets.length === 1000,
+        'W2 fix round: a crafted jc=5000 is clamped to 1000 pre-packets', 'got ' + evil.prePackets.length);
+      ok(evil.prePackets.every((p) => p.bytes.length <= 1000),
+        'W2 fix round: every junk packet size is clamped to <=1000 bytes');
+      ok(evil.datagram.length === 148 + 1000,
+        'W2 fix round: a crafted s1=5000 is clamped to a 1000-byte prefix', 'len=' + evil.datagram.length);
+      const neg = probe.buildInitiation({ ...prof, junk: { jc: -5, jmin: -1, jmax: -1 }, s1: -20 });
+      ok(neg.prePackets.length === 0 && neg.datagram.length === 148,
+        'W2 fix round: negative junk values clamp to none (no throw, no allocation)');
     }
   }
 }
@@ -460,8 +707,33 @@ async function w2Drives() {
   }
 }
 
+/* W2 fix round (async): WgManager.probe candidate cap. */
+async function w2ManagerCapChecks() {
+  let WgMgr = null;
+  try { WgMgr = require(path.join(electronDir, 'host', 'wg-manager.js')); } catch { WgMgr = null; }
+  ok(!!WgMgr && WgMgr.MAX_PROBE_CANDIDATES === 512,
+    'W2 fix round: wg-manager exports the probe candidate cap (512; the real set is 209)');
+  if (!WgMgr) return;
+  const mgr = new WgMgr.WgManager({
+    corePaths: null, log: { log: () => {} }, storeDir: '/tmp/ember2053-w2cap',
+    protector: { secureDir: () => null, verifyProtected: () => ({ known: false, protected: false }) },
+    probe: async () => [],
+  });
+  const params = { privateKey: FIXTURE_PRIV, peerPublicKey: FIXTURE_PEER };
+  const mk = (n) => Array.from({ length: n }, (_, i) => '10.0.0.1:' + (1000 + i));
+  let threw = null;
+  try { await mgr.probe({ ...params, candidates: mk(513) }); } catch (e) { threw = e; }
+  ok(!!threw && /too large/.test(String(threw.message || threw)),
+    'W2 fix round: WgManager.probe REJECTS a 513-candidate list', threw ? '' : 'no throw');
+  let at512 = null, err512 = null;
+  try { at512 = await mgr.probe({ ...params, candidates: mk(512) }); } catch (e) { err512 = e; }
+  ok(!err512 && !!at512 && Array.isArray(at512.results),
+    'W2 fix round: WgManager.probe accepts a 512-candidate list (cap boundary)', err512 ? String(err512.message || err512) : '');
+}
+
 (async () => {
   await loopbackProbeChecks();
+  await w2ManagerCapChecks();
   await w2Drives();
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');

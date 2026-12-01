@@ -35,6 +35,7 @@ const { createProtector } = require('./protected-store');
 const wgProbe = require('./wg-probe');
 
 const START_BUDGET_MS = 75000;    // the wg.start slowness budget, internalised
+const MAX_PROBE_CANDIDATES = 512; // 2053 fix round (W2): wg.probe candidate cap (real set: 209)
 const RUNNER_TIMEOUT_MS = 30000;  // execWGRunner's default per-call bound
 const POLL_ATTEMPTS = 50;         // 50 × 200 ms to reach RUNNING (wg.go)
 const POLL_DELAY_MS = 200;
@@ -209,6 +210,14 @@ class WgManager {
     }
     const candidates = Array.isArray(params.candidates) ? params.candidates : [];
     if (!candidates.length) throw new Error('wg.probe needs at least one candidate endpoint');
+    /* 2053 fix round (W2): cap the renderer-supplied
+     * candidate list — the real scan set is 209; 512 is the
+     * sane bound. Above it the verb refuses, so a crafted
+     * list cannot fan out unbounded probe sockets. */
+    if (candidates.length > MAX_PROBE_CANDIDATES) {
+      throw new Error('wg.probe candidate list too large (' + candidates.length +
+        ' > ' + MAX_PROBE_CANDIDATES + ')');
+    }
     const scan = (this.depsProbe || wgProbe.scanEndpoints);
     const results = await scan(params, candidates, {});
     this._log('ember-service: wg.probe: ' + results.length + ' verified handshake(s) of ' +
@@ -308,4 +317,5 @@ class WgManager {
 }
 
 module.exports = { WgManager, awgTunnelNameFor, wgServiceName, parseSCQueryState,
-  lastLine, defaultStoreDir, START_BUDGET_MS, POLL_ATTEMPTS, POLL_DELAY_MS };
+  lastLine, defaultStoreDir, START_BUDGET_MS, POLL_ATTEMPTS, POLL_DELAY_MS,
+  MAX_PROBE_CANDIDATES };

@@ -255,6 +255,24 @@ function buildAwgDslPacket(dsl, opts) {
   return { bytes: Buffer.concat(parts), waitBefore };
 }
 
+/* 2053 fix round (W2): junk-parameter caps. A crafted
+ * imported AWG profile must not be able to make the host
+ * allocate unbounded memory: jc (packet COUNT) and every
+ * per-packet size (jmin/jmax, S1, S2) are clamped to the
+ * same bound class this file's DSL path already applies —
+ * <r> caps a random-byte run at 1000 (and <wt> at 5000 ms);
+ * the junk path now applies MAX_JUNK_BYTES = 1000 to each
+ * packet size and MAX_JUNK_COUNT = 1000 to the count.
+ * Legit profiles are far inside (the minted WARP shape is
+ * jc 5, sizes 40–70). */
+const MAX_JUNK_COUNT = 1000;
+const MAX_JUNK_BYTES = 1000;
+function clampBoundedInt(v, max) {
+  const n = parseInt(v, 10);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(n, max);
+}
+
 /* awgPrePackets(params, rnd) — the junk/signature
  * datagrams that precede an initiation, in the bundled
  * engine's send order (the Dart awgPrePackets): the I1–I5
@@ -275,9 +293,9 @@ function awgPrePackets(params, rnd) {
     out.push(buildAwgDslPacket(dsl, { randomBytes: rnd.bytes, counter: counter++, nowMs }));
   }
   const junk = params.junk || null;
-  const jc = junk ? (parseInt(junk.jc, 10) || 0) : 0;
-  const jmin = junk ? (parseInt(junk.jmin, 10) || 0) : 0;
-  let jmax = junk ? (parseInt(junk.jmax, 10) || 0) : 0;
+  const jc = junk ? clampBoundedInt(junk.jc, MAX_JUNK_COUNT) : 0;
+  const jmin = junk ? clampBoundedInt(junk.jmin, MAX_JUNK_BYTES) : 0;
+  let jmax = junk ? clampBoundedInt(junk.jmax, MAX_JUNK_BYTES) : 0;
   if (jc > 0) {
     if (jmax <= jmin) jmax = jmin + 1;   // the engine's own guard
     for (let i = 0; i < jc; i++) {
@@ -306,7 +324,11 @@ function decodeKey(stored, label) {
 }
 function tai64n(nowMs) {
   const out = Buffer.alloc(12);
-  const seconds = BigInt(Math.floor(nowMs / 1000)) + (1n << 62n);
+  /* TAI64N per the WireGuard spec (wireguard-go tai64n):
+   * seconds carry the +10 s TAI offset on top of the 2^62
+   * TAI64 base — 2053 fix round (review note N2): the Dart
+   * original omitted the +10 and the port inherited it. */
+  const seconds = BigInt(Math.floor(nowMs / 1000)) + (1n << 62n) + 10n;
   out.writeBigUInt64BE(seconds, 0);
   out.writeUInt32BE(((nowMs % 1000) * 1000000) >>> 0, 8);
   return out;
@@ -345,8 +367,21 @@ function buildInitiation(params, opts) {
   hash = wgHash(Buffer.concat([hash, encStatic]));
   kdf = kdfStep(chainKey, x25519(privateKey, peerPublic), 2);
   chainKey = Buffer.from(kdf.subarray(0, 32));
+  /* Noise IKpsk2 PSK step — 2053 fix round (C1). The spec
+   * (wireguard-go ConsumeMessageInitiation) mixes the
+   * preshared key into the chain BEFORE the timestamp is
+   * sealed: chainKey, tau, temp = KDF3(chainKey, psk);
+   * hash = HASH(hash, tau); the timestamp is sealed with
+   * temp. psk is the profile's preshared key, or 32 zero
+   * bytes when it has none — KDF3 runs either way (a zero
+   * PSK still transforms the chain). The pre-fix module
+   * sealed the timestamp with the static-DH KDF2 key, so
+   * no spec-conformant responder could ever open it. */
+  const pskKdf = kdfStep(chainKey, pskOf(params), 3);
+  chainKey = Buffer.from(pskKdf.subarray(0, 32));
+  hash = wgHash(Buffer.concat([hash, pskKdf.subarray(32, 64)]));
   const timestamp = tai64n(opts.nowMs != null ? opts.nowMs : Date.now());
-  const encTimestamp = aeadSeal(kdf.subarray(32, 64), zeroNonce(), timestamp, hash);
+  const encTimestamp = aeadSeal(pskKdf.subarray(64, 96), zeroNonce(), timestamp, hash);
   hash = wgHash(Buffer.concat([hash, encTimestamp]));
 
   const senderIndex = opts.senderIndex != null ? opts.senderIndex : (rnd.int(0xFFFFFFFE) + 1);
@@ -368,8 +403,8 @@ function buildInitiation(params, opts) {
   mac1.copy(packet, 116);
   // mac2 stays zero (no cookie).
 
-  // S1 junk bytes precede the packet on the wire.
-  const s1 = parseInt(params.s1, 10) || 0;
+  // S1 junk bytes precede the packet on the wire (W2-capped).
+  const s1 = clampBoundedInt(params.s1, MAX_JUNK_BYTES);
   const datagram = s1 > 0 ? Buffer.concat([rnd.bytes(s1), packet]) : packet;
   return {
     prePackets: awgPrePackets(params, rnd),
@@ -388,8 +423,17 @@ function buildInitiation(params, opts) {
  * receiver index, mac1, and — decisively — decrypts the
  * response's encrypted empty payload under the completed
  * Noise chain. */
+/* pskOf(params) — the profile's preshared key decoded, or
+ * 32 zero bytes when the profile carries none. Noise
+ * IKpsk2 mixes it via KDF3 either way. */
+function pskOf(params) {
+  return params && params.preSharedKey
+    ? decodeKey(params.preSharedKey, 'preSharedKey')
+    : Buffer.alloc(32);
+}
+
 function verifyResponse(params, initiation, datagram) {
-  const s2 = parseInt(params.s2, 10) || 0;
+  const s2 = clampBoundedInt(params && params.s2, MAX_JUNK_BYTES);
   const buf = Buffer.from(datagram || []);
   if (buf.length !== s2 + 92) return null;
   const packet = buf.subarray(s2, s2 + 92);
@@ -414,8 +458,7 @@ function verifyResponse(params, initiation, datagram) {
   let chainKey = kdf.subarray(0, 32);
   kdf = kdfStep(chainKey, x25519(privateKey, respEphemeral), 2);
   chainKey = kdf.subarray(0, 32);
-  const psk = params.preSharedKey ? decodeKey(params.preSharedKey, 'preSharedKey') : Buffer.alloc(32);
-  kdf = kdfStep(chainKey, psk, 3);
+  kdf = kdfStep(chainKey, pskOf(params), 3);
   hash = wgHash(Buffer.concat([hash, kdf.subarray(32, 64)]));
   const opened = aeadOpen(kdf.subarray(64, 96), zeroNonce(), encEmpty, hash);
   if (opened === null || opened.length !== 0) return null;
@@ -472,12 +515,20 @@ async function probeOne(params, endpoint, opts) {
       resolve(v);
     };
     socket.on('error', () => done(null));
-    socket.on('message', (msg) => {
-      const elapsed = Date.now() - startedAt;
+    socket.on('message', (msg, rinfo) => {
+      /* 2053 fix round (W1): only a datagram FROM the probed
+       * target with the response shape that also verifies
+       * may settle the probe. Anything else — stray noise, a
+       * spoofed junk packet, a cookie reply (type 3), another
+       * candidate's response — is IGNORED and the wait
+       * continues to the timeout budget. The pre-fix handler
+       * settled null on the first datagram of any kind. */
       let verified = null;
-      try { verified = verifyResponse(params, initiation, msg); } catch { verified = null; }
-      if (verified === null) { done(null); return; }
-      done({ endpoint: String(endpoint), handshakeMs: elapsed });
+      try {
+        verified = decideProbeDatagram(params, initiation, msg, rinfo, { address: ip, port: parsed.port });
+      } catch { verified = null; }
+      if (verified === null) return;
+      done({ endpoint: String(endpoint), handshakeMs: Date.now() - startedAt });
     });
     let startedAt = Date.now();
     (async () => {
@@ -492,6 +543,29 @@ async function probeOne(params, endpoint, opts) {
       } catch { done(null); }
     })();
   });
+}
+
+/* decideProbeDatagram(params, initiation, msg, rinfo,
+ * target) → the responder's sender index when this datagram
+ * may settle the probe, else null (ignore it and keep
+ * waiting). PURE (no sockets) so the suite can pin it
+ * without UDP — 2053 fix round (W1). Accept requires ALL
+ * of: the datagram came from the probed target (rinfo
+ * address+port match the resolved target), it has the
+ * handshake-response shape (exact length s2+92, type 2 or
+ * the profile's H2 magic), and verifyResponse's full
+ * cryptographic check passes. */
+function decideProbeDatagram(params, initiation, msg, rinfo, target) {
+  if (!rinfo || !target) return null;
+  if (String(rinfo.address) !== String(target.address)) return null;
+  if (Number(rinfo.port) !== Number(target.port)) return null;
+  const buf = Buffer.from(msg || []);
+  const s2 = clampBoundedInt(params && params.s2, MAX_JUNK_BYTES);
+  if (buf.length !== s2 + 92) return null;
+  const type = buf.readUInt32LE(s2);
+  const h2 = parseInt(params && params.h2, 10) || 0;
+  if (type !== 2 && !(h2 > 4 && type === (h2 >>> 0))) return null;
+  return verifyResponse(params, initiation, buf);
 }
 
 /* sortScanResults — by handshake time, deduped by endpoint
@@ -540,6 +614,8 @@ module.exports = {
   buildAwgDslPacket, awgPrePackets,
   buildInitiation, verifyResponse,
   probeOne, scanEndpoints, sortScanResults,
+  decideProbeDatagram,
   parseEndpoint, decodeKey,
   PROBE_TIMEOUT_MS, SCAN_CONCURRENCY,
+  MAX_JUNK_COUNT, MAX_JUNK_BYTES,
 };
