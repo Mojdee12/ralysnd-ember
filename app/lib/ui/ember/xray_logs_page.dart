@@ -218,6 +218,10 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
       MaterialPageRoute(
         builder: (pageContext) => RuleBuilderPage(
           initial: draft,
+          // Build 2162 (item 7): same gate as the Settings
+          // entry — the bypass target exists only under the
+          // WARP chain overlay.
+          warpOverlay: widget.xray.settings.chainOverlay == 'warp',
           onSave: (rule) async {
             await _saveBuilderRule(rule);
             if (pageContext.mounted) Navigator.of(pageContext).pop();

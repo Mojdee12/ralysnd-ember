@@ -193,6 +193,12 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
   // Build 2147 (feature #8): the XICMP dropdown states.
   String _xicmpMode = 'off';
   String _xicmpDgramMode = 'off';
+  // Build 2162 (item 8): the SOCKS address mode —
+  // 'fixed' (the stored address, the default) or 'gateway'
+  // (the current network's default gateway at connect).
+  // Seeded from the profile in _bind, read back in
+  // _readBack, exactly like the XICMP states above.
+  String _addressMode = 'fixed';
   String _sudokuMask = '';
   String _sudokuMaskMode = '';
 
@@ -400,6 +406,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
     _field('xdnsDomain', _p.xdnsDomain);
     _field('xdnsResolver', _p.xdnsResolver);
     _field('wgFallbackEndpoints', _p.wgFallbackEndpoints);
+    _addressMode = _p.addressMode;
     _xicmpMode = _p.xicmpEnabled ? 'on' : 'off';
     _xicmpDgramMode = _p.xicmpDgram ? 'on' : 'off';
     _field('snellVersion', '${_p.snellVersion}');
@@ -475,6 +482,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
     _p
       ..name = _v('name')
       ..address = _v('address')
+      ..addressMode = _addressMode
       ..port = _int('port', 443)
       ..uuidOrPassword = _v('cred')
       ..method = _v('method')
@@ -673,9 +681,13 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
     _readBack();
     // Build 2075: Tailscale joins WireGuard here — it has
     // no server address at all (the auth key is the config).
+    // Build 2162 (item 8): a gateway-mode SOCKS profile joins
+    // them — its address comes from the network at connect
+    // time, so an empty stored address is the normal shape.
     if (_p.address.isEmpty &&
         _p.protocol != Protocol.wireguard &&
-        _p.protocol != Protocol.tailscale) {
+        _p.protocol != Protocol.tailscale &&
+        !(_p.protocol == Protocol.socks && _p.addressMode == 'gateway')) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(l.addressRequired)));
       return;
@@ -1670,7 +1682,36 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 // server to point at — the auth key in its
                 // own section below is the whole config.
                 if (proto != Protocol.tailscale) ...[
-                  _text('address', l.fieldAddress),
+                  // Build 2162 (item 8): in gateway mode a
+                  // SOCKS profile has no address to type —
+                  // the note replaces the field and says what
+                  // is dialed instead (the stored address is
+                  // kept untouched underneath, unused).
+                  if (proto == Protocol.socks && _addressMode == 'gateway')
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 11),
+                      child: Text(
+                        // Fix round (W-6): the credential
+                        // warning rides the same note — in
+                        // gateway mode the profile's SOCKS
+                        // username/password are sent to
+                        // whatever host the network claims is
+                        // its gateway, so a rogue access point
+                        // could harvest them.
+                        'Address: the current network\'s gateway '
+                        'is used, with this profile\'s port below. '
+                        'Warning: if this profile has a SOCKS '
+                        'username and password, they will be sent '
+                        'to that gateway host — only use this mode '
+                        'on networks you trust.',
+                        style: TextStyle(
+                          fontSize: Ember.fontSmall,
+                          color: Ember.dim,
+                        ),
+                      ),
+                    )
+                  else
+                    _text('address', l.fieldAddress),
                   _text('port', l.fieldPort, numeric: true),
                 ],
               ],
@@ -1752,6 +1793,22 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
               // and unfixable in-app. Empty username and password
               // still means no authentication, as before.
               if (proto == Protocol.socks || proto == Protocol.http) ...[
+                // Build 2162 (item 8): the address mode —
+                // SOCKS only (ThroneForAndroid's "Use network
+                // gateway"). 'fixed' is the default and the
+                // pre-2162 behaviour exactly; 'gateway' swaps
+                // the address field above for the gateway note
+                // and resolves the gateway at connect time.
+                if (proto == Protocol.socks)
+                  _chipPicker<String>(
+                    'Address mode',
+                    const [
+                      ('fixed', 'Fixed address'),
+                      ('gateway', 'Network gateway'),
+                    ],
+                    _addressMode,
+                    (v) => setState(() => _addressMode = v),
+                  ),
                 _text('username', 'Username'),
                 _text('cred', l.fieldPassword, multiline: true, mono: true),
                 Padding(

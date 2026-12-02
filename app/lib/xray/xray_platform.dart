@@ -561,6 +561,23 @@ class XrayPlatform {
     }
   }
 
+  /// Build 2162 (item 8): the current network's default
+  /// gateway host address (e.g. '192.168.1.1'), or null when
+  /// the platform reports none. Called ONLY when a
+  /// gateway-mode SOCKS profile connects — never on any
+  /// other path. A channel failure reads as null (no
+  /// gateway), so the caller fails the connect instead of
+  /// dialing a stale address.
+  static Future<String?> getDefaultGateway() async {
+    try {
+      final v = await _channel.invokeMethod<String>('getDefaultGateway');
+      final gw = v?.trim() ?? '';
+      return gw.isEmpty ? null : gw;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Validates [config] with the bundled core itself
   /// (`xray run -test`): null when the core accepts it, the
   /// core's rejection text otherwise. Used by the profile
@@ -792,6 +809,39 @@ class XrayPlatform {
       return _dnsPingResults(m, servers);
     } catch (_) {
       return {for (final s in servers) s: -1};
+    }
+  }
+
+  /// Build 2162 (item 2): STUN test through a throwaway
+  /// instance of [testConfig] (built by buildStunTestConfig,
+  /// whose SOCKS inbound accepts UDP). Returns each STUN
+  /// server's XOR-MAPPED-ADDRESS as "ip:port", or '' for a
+  /// server that gave no UDP answer. Never throws.
+  /// Fix round (N-5): a channel failure (throw or null
+  /// reply) returns NULL — "the test could not run" — which
+  /// the checker classifies as unknown. It must NOT map to
+  /// all-'', which the classifier reads as "every server
+  /// stayed silent" (UDP blocked): silence is a verdict
+  /// only when the test actually ran. Called ONLY when the
+  /// stunNatTest gate is on.
+  static Future<Map<String, String>?> stunTest(
+    String testConfig,
+    List<String> servers, {
+    int timeoutMs = 5000,
+  }) async {
+    try {
+      final m = await _channel.invokeMapMethod<String, dynamic>(
+        'xrayStunTest',
+        {'config': testConfig, 'servers': servers, 'timeoutMs': timeoutMs},
+      );
+      if (m == null) return null;
+      final raw = m['results'];
+      return {
+        for (final s in servers)
+          s: raw is Map && raw[s] is String ? raw[s] as String : '',
+      };
+    } catch (_) {
+      return null;
     }
   }
 

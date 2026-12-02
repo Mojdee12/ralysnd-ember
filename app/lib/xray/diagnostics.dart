@@ -221,6 +221,84 @@ class StreamQueue<T> {
   }
 }
 
+/// Build 2162 (item 2): the public STUN servers the NAT
+/// diagnostic asks (two independent operators, so one dead
+/// server cannot fake a verdict).
+const stunServers2162 = <String>[
+  'stun.l.google.com:19302',
+  'stun.cloudflare.com:3478',
+];
+
+/// Build 2162 (item 2): the honest NAT classification —
+/// cone vs symmetric vs UDP-blocked only. Full RFC 3489
+/// labels (full-cone / restricted / port-restricted) are
+/// NOT promised: modern public STUN servers do not offer
+/// the change-address behaviour they would need.
+enum NatKind2162 { cone, symmetric, udpBlocked, unknown }
+
+/// Classifies from each STUN server's mapped "ip:port"
+/// ('' = that server gave no UDP answer): no answers at
+/// all → UDP-blocked; one answer → unknown (a single
+/// mapping cannot distinguish cone from symmetric); the
+/// same mapped PORT from two or more servers → cone (the
+/// mapping is endpoint-independent); differing ports →
+/// symmetric (a fresh mapping per destination).
+NatKind2162 classifyNat2162(Map<String, String> mappedByServer) {
+  final ports = <int>{};
+  var answered = 0;
+  for (final mapped in mappedByServer.values) {
+    final v = mapped.trim();
+    if (v.isEmpty) continue;
+    final colon = v.lastIndexOf(':');
+    if (colon < 0) continue;
+    final port = int.tryParse(v.substring(colon + 1));
+    if (port == null || port <= 0) continue;
+    answered++;
+    ports.add(port);
+  }
+  if (answered == 0) return NatKind2162.udpBlocked;
+  if (answered < 2) return NatKind2162.unknown;
+  return ports.length == 1 ? NatKind2162.cone : NatKind2162.symmetric;
+}
+
+/// Fix round (N-5): the verdict when the STUN test itself
+/// could not run (the platform channel failed or never
+/// answered). That is an UNKNOWN, never "UDP blocked": a
+/// broken tester is not evidence about the network, and a
+/// diagnostic whose only job is honest verdicts must not
+/// report one. Distinct from [NatKind2162.udpBlocked],
+/// which requires the test to have RUN and every server to
+/// have stayed silent.
+String stunChannelFailureText2162() =>
+    'The STUN test itself could not run, so the NAT type '
+    'is unknown — this says nothing about whether UDP is '
+    'blocked on this path.';
+
+/// The one-line verdict for a STUN result map, as the
+/// check stage renders it.
+String natVerdictText2162(Map<String, String> mappedByServer) {
+  final kind = classifyNat2162(mappedByServer);
+  final seen = mappedByServer.entries
+      .where((e) => e.value.trim().isNotEmpty)
+      .map((e) => '${e.key} → ${e.value}')
+      .join('; ');
+  return switch (kind) {
+    NatKind2162.cone =>
+      'Cone NAT — every STUN server saw the same mapped '
+          'port, so inbound mappings are reusable ($seen).',
+    NatKind2162.symmetric =>
+      'Symmetric NAT — each STUN server saw a different '
+          'mapped port, so a new mapping is made per '
+          'destination ($seen).',
+    NatKind2162.udpBlocked =>
+      'No STUN server answered over UDP — UDP appears '
+          'blocked or filtered on this path.',
+    NatKind2162.unknown =>
+      'Only one STUN server answered ($seen) — not enough '
+          'to tell cone from symmetric NAT.',
+  };
+}
+
 /// The staged checker. Every probe is injectable so the
 /// staging and the wording are unit-testable without sockets
 /// or a core.
@@ -232,6 +310,14 @@ class ConnectionChecker {
     Future<bool> Function(int port)? socksOpen,
     Future<int> Function(int port)? socksDomain,
     Future<Map<String, String>?> Function(int port)? exit,
+    // Build 2162 (item 2): the STUN stage — injectable like
+    // every other probe, and present ONLY when the caller
+    // passes it (the controller passes it only while the
+    // stunNatTest gate is on; off, no STUN code runs).
+    // Fix round (N-5): a null result means the test itself
+    // could not run (channel failure) — classified unknown,
+    // never UDP-blocked.
+    Future<Map<String, String>?> Function(Profile p)? stun,
     // LAN sharing (build 2062): the SOCKS credentials for the
     // default domain probe only — injected lambdas keep their
     // (int) signature and are untouched by these.
@@ -244,7 +330,8 @@ class ConnectionChecker {
        _socksDomain =
            socksDomain ??
            ((p) => socksDomainRequestMs(p, user: socksUser, pass: socksPass)),
-       _exit = exit;
+       _exit = exit,
+       _stun = stun;
 
   final Future<int> Function(String, int) _tcp;
   final Future<bool> Function(String, int, String) _tls;
@@ -252,6 +339,7 @@ class ConnectionChecker {
   final Future<bool> Function(int) _socksOpen;
   final Future<int> Function(int) _socksDomain;
   final Future<Map<String, String>?> Function(int)? _exit;
+  final Future<Map<String, String>?> Function(Profile p)? _stun;
 
   /// Checks a stored profile without a tunnel: entry
   /// reachability, the SNI handshake, and a real request
@@ -304,6 +392,33 @@ class ConnectionChecker {
                     'after the handshake.',
         ),
       );
+    }
+    // Build 2162 (item 2): the STUN / NAT stage — only when
+    // a probe was injected (the stunNatTest gate). The stage
+    // is "ok" when at least one server answered over UDP;
+    // the classification itself rides the detail text.
+    if (_stun != null) {
+      final mapped = await _stun(p);
+      if (mapped == null) {
+        // Fix round (N-5): the test never ran — unknown,
+        // not a network verdict.
+        stages.add(
+          CheckStage(
+            title: 'NAT type (STUN)',
+            ok: false,
+            detail: stunChannelFailureText2162(),
+          ),
+        );
+      } else {
+        final answered = mapped.values.any((v) => v.trim().isNotEmpty);
+        stages.add(
+          CheckStage(
+            title: 'NAT type (STUN)',
+            ok: answered,
+            detail: natVerdictText2162(mapped),
+          ),
+        );
+      }
     }
     return stages;
   }

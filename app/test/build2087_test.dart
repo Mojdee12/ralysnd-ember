@@ -535,9 +535,26 @@ void main() {
     test('only the reconnect path opts into the walk', () {
       final ctl = _dart('xray/xray_controller.dart');
       expect(ctl, contains('Future<void> connect({bool groupWalk = false})'));
+      // PIN UPDATED by build 2162 (item 1, reason named):
+      // priority failover is a second explicit opt-in for
+      // the walk — a per-group gate, DEFAULT OFF — so the
+      // guard is no longer adaptiveFailover alone. The
+      // 2087 invariant stands in substance: a plain user
+      // tap is never silently walked; walking requires
+      // allowGroupWalk AND an explicit opt-in, now either
+      // settings.adaptiveFailover OR priority mode active
+      // for the tapped profile's group (priorityOn).
+      expect(ctl, contains('final walkAuthorised ='));
       expect(
         ctl,
-        contains('if (!allowGroupWalk || !settings.adaptiveFailover) rethrow;'),
+        contains(
+          'allowGroupWalk && (settings.adaptiveFailover || priorityOn);',
+        ),
+      );
+      expect(ctl, contains('if (!walkAuthorised) rethrow;'));
+      expect(
+        ctl,
+        contains('final priorityOn = priorityFailoverOnFor(first);'),
       );
       final reconnect = _region(
         ctl,
@@ -545,6 +562,42 @@ void main() {
         'void _noteRetryFailed()',
       );
       expect(reconnect, contains('await connect(groupWalk: true);'));
+    });
+
+    test('with adaptive failover off AND priority mode off, '
+        'the walk is not authorised (build 2162 negative pin)', () async {
+      // The negative half of the 2162 re-pin above: the
+      // walkAuthorised guard is a conjunction, so with
+      // adaptiveFailover off and no priority mode for the
+      // group, walkAuthorised is false and the guard
+      // rethrows — even when the caller passed
+      // groupWalk: true. Structure first, then behaviour.
+      final ctl = _dart('xray/xray_controller.dart');
+      expect(
+        ctl,
+        contains(
+          'allowGroupWalk && (settings.adaptiveFailover || priorityOn);',
+        ),
+      );
+      expect(ctl, contains('if (!walkAuthorised) rethrow;'));
+      final c = XrayController();
+      c.settings.adaptiveFailover = false;
+      expect(c.settings.priorityFailoverGroupIds, isEmpty);
+      final a = member('a', 'Picked');
+      final b = member('b', 'Measured', delay: 40);
+      c.profiles = [a, b];
+      c.select(a);
+      expect(c.priorityFailoverOnFor(a), isFalse);
+      try {
+        await c
+            .connect(groupWalk: true)
+            .timeout(const Duration(seconds: 30));
+      } catch (_) {
+        // The picked member's own attempt fails on the
+        // missing platform — and must NOT walk from there.
+      }
+      expect(c.selectedProfileId, 'a');
+      expect(c.settings.fallbackFailedAtMs, isEmpty);
     });
   });
 

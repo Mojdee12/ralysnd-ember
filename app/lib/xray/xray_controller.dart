@@ -29,7 +29,9 @@ import 'olcrtc_args.dart';
 import 'olcrtc_platform.dart';
 import 'exit_info.dart';
 import 'fallback_groups.dart';
+import 'gateway_profile.dart';
 import 'lantern_import.dart';
+import 'method_race.dart';
 import 'clash_import.dart';
 import 'dpi_lab.dart';
 import 'dpi_remote.dart';
@@ -963,6 +965,22 @@ class XrayController extends ChangeNotifier {
   int _adaptiveSwitches = 0;
   bool _adaptiveBusy = false;
 
+  /// Build 2162 (item 1): priority-failover recovery state —
+  /// ticks since the last recovery probe round (the probe
+  /// rides the existing 2 s state poll at the adaptive
+  /// watcher's base cadence, ~16 s; NO new timer exists) and
+  /// the overlap guard for a probe round in flight. Both stay
+  /// untouched while no group is in priority mode.
+  int _priorityProbeTicks = 0;
+  bool _priorityRecoveryBusy = false;
+
+  /// Build 2162 fix round (W-1): recovery switches this
+  /// session — capped at 3 per session, in line with the
+  /// adaptive watcher's own switch cap (_adaptiveSwitches).
+  /// Reset where _adaptiveSwitches resets (a new connect
+  /// episode, a manual disconnect).
+  int _priorityRecoverySwitches2162 = 0;
+
   /// The failover probe's stretch state (build 2057, audit
   /// B-M2): consecutive successful probes on an idle tunnel,
   /// the current interval in ticks, and ticks since the last
@@ -1142,6 +1160,23 @@ class XrayController extends ChangeNotifier {
         excludedCountryCodes: settings.excludedCountries.toSet(),
       ).where((c) => !c.quarantined).toList();
 
+  /// Build 2162 (item 1): whether [p]'s group is in priority
+  /// failover mode (the per-group gate in XraySettings).
+  bool priorityFailoverOnFor(Profile p) =>
+      settings.priorityFailoverGroupIds.contains(p.subscriptionId);
+
+  /// Build 2162 (item 1): priority failover candidates for
+  /// [p] — [fallbackCandidates]' eligibility, but in STORE
+  /// LIST ORDER (see priorityFallbackOrder). Only the
+  /// priority paths read this; every other caller keeps the
+  /// delay-ordered [fallbackCandidates].
+  List<Profile> priorityCandidates(Profile p) => priorityFallbackOrder(
+    all: profiles,
+    current: p,
+    coolingDownIds: _coolingDownIds,
+    excludedCountryCodes: settings.excludedCountries.toSet(),
+  ).where((c) => !c.quarantined).toList();
+
   /// Cloudflare edge IPs the in-app scanner found answering on
   /// this network; they are probed first on the next scan.
   List<String> cfGoodIps = [];
@@ -1307,7 +1342,16 @@ class XrayController extends ChangeNotifier {
   /// (delayMs / delayFailed / delayStage) into the ring
   /// buffer for the current network.
   void _recordDelayOutcome2159(Profile p) {
-    if (p.delayStage == 'sidecar-busy') return;
+    // Build 2162 (item 9): 'no-network' joins 'sidecar-busy'
+    // as an inconclusive stage — no test ran, so no outcome
+    // is recorded for it either. Fix round (W-4):
+    // 'gateway-unresolved' joins them — a gateway profile's
+    // test never dialed a real target (see testDelay).
+    if (p.delayStage == 'sidecar-busy' ||
+        p.delayStage == 'no-network' ||
+        p.delayStage == 'gateway-unresolved') {
+      return;
+    }
     final key = _lastNetworkKey2159.isNotEmpty ? _lastNetworkKey2159 : 'any';
     final list =
         ((_delayHistory2159[key] ??= {})[p.id] ??= <DelayOutcome>[]);
@@ -6640,6 +6684,9 @@ class XrayController extends ChangeNotifier {
       }
     }
     unawaited(_adaptiveTick());
+    // Build 2162 (item 1): the priority-failover recovery
+    // probe rides this same existing poll — no new timer.
+    unawaited(_priorityRecoveryTick2162());
     notifyListeners();
   }
 
@@ -7235,6 +7282,126 @@ class XrayController extends ChangeNotifier {
     }
   }
 
+  /// Build 2162 (item 1): priority-failover recovery. While a
+  /// session runs on a group in priority mode, every ~16 s of
+  /// poll ticks (the adaptive watcher's base cadence, on the
+  /// SAME 2 s state poll — no new timer) the members EARLIER
+  /// in store list order than the connected one are probed
+  /// with testDelay, in list order; the first that answers
+  /// again wins the session back via switchServer (the
+  /// adaptive tick's own move), at most one switch per probe
+  /// round. Flap control is the existing machinery: a member
+  /// in its 10-minute failover cooldown is never probed
+  /// (priorityEarlierMembers excludes it), and once the
+  /// session moves up the list the probe set only shrinks.
+  ///
+  /// Stated caveat (the recon's sidecar limit): testDelay
+  /// reports 'sidecar-busy' while a live session owns the
+  /// sidecar slot, so mid-session recovery probing honestly
+  /// covers CORE-served profiles only — a sidecar-served
+  /// earlier member reads as not-recovered (its test never
+  /// ran) and is simply probed again on a later round; a
+  /// sidecar session itself never enters here at all.
+  Future<void> _priorityRecoveryTick2162() async {
+    // Fix round (W-1): the tick now respects the same
+    // stand-down conditions the adaptive tick respects —
+    // the adaptiveFailover master switch (recovery is a
+    // watcher moving a LIVE session; with the watcher off
+    // no watcher moves it), a pending auto-reconnect
+    // handover (that episode owns recovery), and the
+    // per-session switch cap below. The per-group priority
+    // gate still decides WHICH groups recover and in what
+    // order; these conditions decide whether any watcher
+    // may act at all.
+    if (!settings.adaptiveFailover ||
+        !state.running ||
+        connecting ||
+        _switchBusy ||
+        _wdBusy ||
+        _adaptiveBusy ||
+        _priorityRecoveryBusy ||
+        _reconnectTimer != null ||
+        _priorityRecoverySwitches2162 >= 3 ||
+        awgSession) {
+      return;
+    }
+    final current = sessionProfile;
+    if (current == null || !priorityFailoverOnFor(current)) return;
+    if (servedViaSidecar(current) || _sessionSidecarPort != 0) return;
+    if (++_priorityProbeTicks < 8) return;
+    _priorityProbeTicks = 0;
+    final earlier = priorityEarlierMembers(
+      profiles,
+      current,
+      coolingDownIds: _coolingDownIds,
+      excludedCountryCodes: settings.excludedCountries.toSet(),
+    ).where((m) => !m.quarantined).toList();
+    if (earlier.isEmpty) return;
+    _priorityRecoveryBusy = true;
+    try {
+      for (final member in earlier) {
+        // The session may have ended or moved while a probe
+        // was in flight; a stale round must not switch it.
+        if (!state.running || _connectedProfileId != current.id) return;
+        final ms = await testDelay(member);
+        if (ms < 0) continue;
+        if (!state.running || _connectedProfileId != current.id) return;
+        diagnostics.add(
+          'failover',
+          'Priority failover: ${member.name} is answering '
+              'again ($ms ms) and stands earlier in the '
+              'group list — moving the session back to it.',
+          ok: true,
+        );
+        selectedProfileId = member.id;
+        final gen = _tunnelGen;
+        var switched = false;
+        try {
+          if (await switchServer(member)) {
+            switched = true;
+          } else if (_tunnelGen == gen) {
+            // W-1: the switchServer-refusal fallback (a full
+            // teardown-and-rebuild) is GUARDED — it used to
+            // throw unhandled out of this unawaited tick,
+            // leaving the selection pointing at the failed
+            // member with the working session already gone.
+            await _connectSelected();
+            switched = true;
+          }
+        } catch (_) {
+          // The recovery attempt failed: restore the
+          // selection to the profile that was carrying the
+          // session, journal it, and stand down this round.
+          // Nothing propagates out of the tick.
+          selectedProfileId = current.id;
+          diagnostics.add(
+            'failover',
+            'Priority failover: moving the session back to '
+                '${member.name} failed — the selection is '
+                'restored to ${current.name}.',
+            ok: false,
+          );
+          notifyListeners();
+          return;
+        }
+        if (!switched) return;
+        _priorityRecoverySwitches2162++;
+        adaptiveNotice =
+            'Priority failover: recovered to ${member.name}, '
+            'earlier in the group list.';
+        notifyListeners();
+        return; // One switch per recovery round.
+      }
+    } catch (_) {
+      // W-1: this tick is fired unawaited from the state
+      // poll — NOTHING may throw out of it (a probe failure
+      // or any other surprise simply ends the round; the
+      // next round re-probes).
+    } finally {
+      _priorityRecoveryBusy = false;
+    }
+  }
+
   /// Feature #1: keep the fetch proxy directives in step
   /// with the session — set while a session runs and the
   /// gate is on, cleared otherwise.
@@ -7769,6 +7936,15 @@ class XrayController extends ChangeNotifier {
           socksUser: _lanUser,
           socksPass: _lanPass,
         ),
+        // Build 2162 (item 2): the STUN probe is injected
+        // ONLY while its gate is on — off, the checker never
+        // sees it and no STUN code runs.
+        stun: settings.stunNatTest
+            ? (p) => XrayPlatform.stunTest(
+                buildStunTestConfig(p, settings),
+                stunServers2162,
+              )
+            : null,
         socksUser: _lanUser,
         socksPass: _lanPass,
       );
@@ -9809,6 +9985,36 @@ class XrayController extends ChangeNotifier {
         dialProfile = dialProfile.copy()
           ..zapretStrategy = settings.byedpiHop;
       }
+      // Build 2162 (item 8): the gateway substitution rides
+      // a seamless switch too — the rotated config must dial
+      // the current gateway, never the stored address. No
+      // gateway here refuses the switch (returns false);
+      // the caller's full connect then fails in plain words
+      // (gateway-unavailable) instead of rotating onto a
+      // stale address.
+      if (profileUsesGateway(dialProfile)) {
+        final resolved = gatewayDialProfile(
+          dialProfile,
+          await XrayPlatform.getDefaultGateway(),
+        );
+        if (resolved == null) return false;
+        dialProfile = resolved;
+        // Fix round (W-3): this resolution happens while
+        // Ember's own VPN is UP — journal it plainly. The
+        // platform prefers a non-VPN network's gateway when
+        // it can report one (MainActivity.defaultGatewayAddress);
+        // when it cannot, the value came from the active
+        // (VPN) network or the Wi-Fi DHCP fallback, and this
+        // line is the record that the switch dialed it.
+        diagnostics.add(
+          'connect',
+          'Network gateway: this switch was resolved while '
+              'the tunnel is up, so the gateway '
+              '(${resolved.address}) is the underlying '
+              'network\'s where the platform can report one.',
+          ok: true,
+        );
+      }
       // Build 2105: the switched-to profile's provider-DNS
       // pins — computed now for the config, but only ADOPTED
       // as the session's once the rotation is live (below): a
@@ -10048,6 +10254,21 @@ class XrayController extends ChangeNotifier {
   /// walking its fallback group is the failover the owner
   /// ordered in build 2035 — as is the mid-session watchdog's
   /// switch, which never came through here.
+  ///
+  /// Build 2162 fix round (C-2): the priority-failover HEAD
+  /// substitution (item 1) honours this same contract. It
+  /// applies ONLY on the auto-reconnect walk path
+  /// ([groupWalk] true), where head-first list ordering is
+  /// the failover policy the user opted into per group. A
+  /// manual connect — which this entry point cannot
+  /// distinguish from a group connect that tapped no specific
+  /// member, every manual caller arriving with
+  /// [groupWalk] false — NEVER has its tapped profile
+  /// substituted: the tapped profile is tried, and on a
+  /// manual connect it is the only one tried. (Build 2162
+  /// originally substituted the head on EVERY connect,
+  /// contradicting the 2087 contract above and leaving the
+  /// tapped profile untried when the head failed.)
   Future<void> connect({bool groupWalk = false}) async {
     // Build 2095 (third-pass audit 2.2): re-entry guard —
     // a second connect while one is in flight interleaved
@@ -10103,6 +10324,37 @@ class XrayController extends ChangeNotifier {
           );
           select(best);
         }
+      }
+    }
+    // Build 2162 (item 1), fix round (C-2): priority
+    // failover head — on the AUTO-RECONNECT walk path only
+    // (groupWalk), with the selected profile's group in
+    // priority mode, the connect starts from the group's
+    // priority head (priorityHead2162: first member in store
+    // list order honouring cooldown, quarantine AND the
+    // user's excluded countries — the original pick skipped
+    // the country exclusion); the walk in
+    // _connectWithFallbackGroup then tries the rest in list
+    // order. A MANUAL connect never reaches this block: the
+    // tapped profile is tried as itself (the 2087 contract
+    // in this method's doc). Off for the group, the
+    // selection is exactly 2161's.
+    if (groupWalk && p != null && priorityFailoverOnFor(p)) {
+      final head = priorityHead2162(
+        all: profiles,
+        current: p,
+        coolingDownIds: _coolingDownIds,
+        excludedCountryCodes: settings.excludedCountries.toSet(),
+      );
+      if (head != null && head.id != p.id) {
+        diagnostics.add(
+          'group',
+          'Priority failover: ${head.name} heads the group '
+              'list, so it starts this reconnect ahead of '
+              '${p.name}.',
+          ok: true,
+        );
+        select(head);
       }
     }
     await _connectWithFallbackGroup(allowGroupWalk: groupWalk);
@@ -10569,7 +10821,10 @@ class XrayController extends ChangeNotifier {
       for (final id in reserveIds) {
         if (memberIds.contains(id)) continue;
         for (final p in profiles) {
-          if (p.id == id && !p.quarantined) {
+          // Fix round (W-4): a gateway-mode reserve is
+          // excluded for the same reason as a gateway member
+          // — its stored address must never be emitted.
+          if (p.id == id && !p.quarantined && !profileUsesGateway(p)) {
             reserves.add(p);
             break;
           }
@@ -10789,6 +11044,7 @@ class XrayController extends ChangeNotifier {
   Future<void> _connectWithFallbackGroup({bool allowGroupWalk = true}) async {
     _adaptiveFails = 0;
     _adaptiveSwitches = 0;
+    _priorityRecoverySwitches2162 = 0; // W-1: new session, new cap budget.
     // Build 2057 (audit F-M3): every profile this call tries
     // counts against the auto-reconnect episode budget (see
     // [_noteRetryFailed]) — the first try plus each group
@@ -10820,12 +11076,22 @@ class XrayController extends ChangeNotifier {
       // fresh generations, so a member could connect AFTER
       // the user disconnected.
       if (e is _ConnectCancelled) rethrow;
-      if (!allowGroupWalk || !settings.adaptiveFailover) rethrow;
       if (first == null) rethrow;
+      // Build 2162 (item 1): priority failover is its own
+      // gate for the walk — a group in priority mode walks
+      // (in store list order) even when the delay-ordered
+      // adaptive failover is off; with the gate off for the
+      // group, the walk's condition and order are 2161's.
+      final priorityOn = priorityFailoverOnFor(first);
+      final walkAuthorised =
+          allowGroupWalk && (settings.adaptiveFailover || priorityOn);
+      if (!walkAuthorised) rethrow;
       markFallbackFailed(first.id);
       Object? lastError = e;
       var attempts = 0;
-      var candidates = fallbackCandidates(first);
+      var candidates = priorityOn
+          ? priorityCandidates(first)
+          : fallbackCandidates(first);
       // Smart dial racing (build 2075, feature item 5): the
       // serial walk costs one full connect timeout per dead
       // member. With racing on, the first three candidates'
@@ -10835,7 +11101,9 @@ class XrayController extends ChangeNotifier {
       // selected profile's own failed attempt above is never
       // raced — a healthy first choice connects exactly as
       // before.
-      if (settings.smartDialRacing && candidates.length > 1) {
+      // Build 2162 (item 1): in priority mode the list order
+      // IS the policy — dial racing must not reorder it.
+      if (settings.smartDialRacing && !priorityOn && candidates.length > 1) {
         final raced = candidates.take(3).toList();
         // Build 2098 (post-2097 audit M2): the race is a long
         // await OUTSIDE any attempt's checkAlive discipline —
@@ -11557,6 +11825,102 @@ class XrayController extends ChangeNotifier {
     return recheckMs >= 0;
   }
 
+  /// Build 2162 (item 6): one parallel method race for [p] —
+  /// the connect fast path calls this ONLY when the methodRacing
+  /// gate is on and no proven win exists for this network (no
+  /// shape-cache win, no Lab win). Up to four config-only
+  /// candidates (see method_race.dart — Zapret/sidecar
+  /// candidates are excluded by construction) are measured in
+  /// parallel through throwaway cores; the first that answers
+  /// AND holds (the endurance qualification) wins, its win is
+  /// recorded in the memory that owns its id namespace (the
+  /// shape cache for a watchdog shape, the Lab memory for a
+  /// Lab candidate), and the winning candidate is returned
+  /// for the ONE normal connect that follows. Null when no
+  /// candidate held — the caller dials the stored profile
+  /// exactly as 2161 did. One race per connect attempt; no
+  /// retry loop.
+  Future<MethodRaceCandidate?> _raceMethodCandidates2162(Profile p) async {
+    // Fix round (N-1): Lab candidates race only while the
+    // DPI Lab is enabled for this profile's settings.
+    final candidates = methodRaceCandidates(
+      p,
+      includeLabCandidates: settings.dpiLabEnabled,
+    );
+    if (candidates.isEmpty) return null;
+    final pins = await _serverNamePins(p);
+    final winner = await raceMethodCandidates(
+      candidates,
+      configOf: (c) =>
+          buildTestConfig(c.profile, settings, serverHostPins: pins),
+      measure: (config) async {
+        try {
+          return await XrayPlatform.measureDelayEx(
+            config,
+            rounds: 2,
+            timeoutMs: settings.delayTestTimeoutMs,
+          );
+        } catch (_) {
+          return const {'ms': -1, 'ip': '', 'countryCode': ''};
+        }
+      },
+      endure: (config) async {
+        try {
+          return await XrayPlatform.endurance(config);
+        } catch (_) {
+          return null;
+        }
+      },
+    );
+    if (winner == null) {
+      diagnostics.add(
+        'connect',
+        'Method racing: none of the ${candidates.length} '
+            'candidate methods held for ${p.name} — dialing '
+            'the stored config.',
+        ok: false,
+      );
+      return null;
+    }
+    diagnostics.add(
+      'connect',
+      'Method racing: ${winner.id} answered in ${winner.ms} ms '
+          'and held — dialing ${p.name} with it.',
+      ok: true,
+    );
+    // Fix round (W-2): the win is NOT recorded here. It used
+    // to be written into shapeCache/dpiLabMemory BEFORE the
+    // real connect was attempted, so a connect that then
+    // failed still poisoned both memories with a "win" no
+    // session ever carried. The caller records it at
+    // ADOPTION (see _recordMethodRaceWin2162, called from
+    // _connectSelected once the session is actually up).
+    return winner;
+  }
+
+  /// Build 2162 fix round (W-2): records a method-race win
+  /// in the memory that owns its id namespace — called ONLY
+  /// at adoption, when the session the winner shaped is
+  /// actually up, so a failed connect records nothing.
+  void _recordMethodRaceWin2162(Profile p, MethodRaceCandidate winner) {
+    if (winner.isShape) {
+      shapeCache.record(p.id, networkFp, winner.id, winner.ms);
+    } else {
+      dpiLabMemory.record(
+        networkFp,
+        DpiLabWin(
+          candidateId: winner.id,
+          profileId: p.id,
+          profileName: p.name,
+          ms: winner.ms,
+          exitCountry: '',
+          verifiedMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    }
+    unawaited(_save());
+  }
+
   Future<void> _connectSelected() async {
     final p = selected;
     if (p == null) throw StateError('no-profile');
@@ -11809,6 +12173,36 @@ class XrayController extends ChangeNotifier {
           }
         }
       }
+      // Build 2162 (item 6): parallel method racing — with
+      // its gate on and NO proven win for this network (the
+      // shape cache missed above and no Lab strategy was
+      // dialed), race the config-only candidates once and
+      // dial the winner. A sidecar-served profile never
+      // races: its dialer is a sidecar process, not a config,
+      // and the candidates are config-only by construction.
+      // Gate off, this block does not exist in behaviour —
+      // the dial above is exactly 2161's.
+      // Fix round (W-2): the race winner, held for the
+      // adoption-time recording below (never recorded
+      // before the session is up).
+      MethodRaceCandidate? racedWin2162;
+      if (win == null &&
+          !_labDialActive &&
+          settings.methodRacing &&
+          !servedViaSidecar(p)) {
+        final raced = await _raceMethodCandidates2162(p);
+        checkAlive();
+        if (raced != null) {
+          racedWin2162 = raced;
+          dialProfile = raced.profile;
+          // A shape winner also sets the watchdog's shape
+          // bookkeeping for the session it is about to run
+          // (a Lab winner leaves it at stock: the escalation
+          // stand-down for Lab dials is the Lab path's own
+          // concern, and this session was not Lab-dialed).
+          if (raced.isShape) _wdShape = raced.id;
+        }
+      }
       // The chain (build 2029A): the Psiphon underlay comes up
       // FIRST and must prove its handshake before Xray starts;
       // the native ChainSupervisor then owns its health for
@@ -12046,6 +12440,39 @@ class XrayController extends ChangeNotifier {
       // failures, exactly as when load awaited it).
       await _ensureGeoInstalled();
       checkAlive();
+      // Build 2162 (item 8): a gateway-mode SOCKS profile
+      // dials the CURRENT network's default gateway at its
+      // own port — resolved here, once, and substituted on
+      // the dial copy (the stored profile is never mutated;
+      // gateway_profile.dart). No gateway on this network
+      // fails the connect in plain words rather than
+      // dialing the stored (stale or empty) address. A
+      // fixed-address profile never reaches this block: no
+      // channel call, no copy, zero cost.
+      if (profileUsesGateway(dialProfile)) {
+        final gateway = await XrayPlatform.getDefaultGateway();
+        checkAlive();
+        final resolved = gatewayDialProfile(dialProfile, gateway);
+        if (resolved == null) {
+          diagnostics.add(
+            'connect',
+            'This config uses the network gateway as its '
+                'server address, but this network reports no '
+                'default gateway — the connect was stopped '
+                'rather than dialing a stale address.',
+            ok: false,
+          );
+          throw StateError('gateway-unavailable');
+        }
+        dialProfile = resolved;
+        diagnostics.add(
+          'connect',
+          'Network gateway: this session dials its SOCKS '
+              'server at ${resolved.address}:${resolved.port} '
+              '(the current network\'s default gateway).',
+          ok: true,
+        );
+      }
       // Build 2147 (feature #2): Auto MTU discovery — the
       // PMTU black-hole walk against the dial endpoint,
       // before the core starts. The winner becomes this
@@ -12088,6 +12515,12 @@ class XrayController extends ChangeNotifier {
       // back to the plain single-profile config below.
       String? balancerConfig;
       if (p.subscriptionId.isNotEmpty &&
+          // Build 2162 (item 8): a gateway-mode profile's
+          // members would dial their stored addresses inside
+          // a balancer config — the gateway substitution
+          // above is per-dial-profile, so gateway mode takes
+          // the plain single-profile path instead.
+          !profileUsesGateway(p) &&
           settings.balancerGroupIds.contains(p.subscriptionId) &&
           !sidecarServed &&
           !chained &&
@@ -12096,9 +12529,22 @@ class XrayController extends ChangeNotifier {
           !dnsttChained &&
           !olcrtcChained &&
           dialProfile.zapretStrategy.isEmpty) {
+        // Fix round (W-4): gateway-mode MEMBERS are excluded
+        // from the balancer emission, not just a gateway
+        // selected profile (the check above). A gateway
+        // member's stored address is legitimately empty —
+        // emitted verbatim it would put an empty-address
+        // SOCKS outbound inside the balancer config, which
+        // the core can reject wholesale, failing a connect
+        // whose selected profile was fine. Exclusion is the
+        // honest minimum (their gateway is per-connect, not
+        // per-member resolvable here).
         final members = profiles
             .where(
-              (m) => m.subscriptionId == p.subscriptionId && !m.quarantined,
+              (m) =>
+                  m.subscriptionId == p.subscriptionId &&
+                  !m.quarantined &&
+                  !profileUsesGateway(m),
             )
             .toList();
         if (members.length > 1) {
@@ -12351,6 +12797,13 @@ class XrayController extends ChangeNotifier {
         // line stay.
       }
       _connectedProfileId = p.id;
+      // Build 2162 fix round (W-2): the method-race win is
+      // recorded NOW — at adoption, with the session up —
+      // never before the connect (a failed attempt reaches
+      // the catch below and records nothing).
+      if (racedWin2162 != null) {
+        _recordMethodRaceWin2162(p, racedWin2162);
+      }
       // Build 2098 (post-2097 audit M16): the session's
       // underlay, captured from THIS attempt's chain shape —
       // the underlay card names the session from this, never
@@ -12511,6 +12964,7 @@ class XrayController extends ChangeNotifier {
     _cancelReconnect();
     _adaptiveFails = 0;
     _adaptiveSwitches = 0;
+    _priorityRecoverySwitches2162 = 0; // W-1 cap budget reset.
     adaptiveNotice = '';
     awgFallbackNotice = '';
     // Build 2107: a manual disconnect also ends any pending
@@ -12708,6 +13162,44 @@ class XrayController extends ChangeNotifier {
       p.delayStage = 'not-testable';
       return -1;
     }
+    // Build 2162 fix round (W-4): a gateway-mode profile's
+    // stored address is never the dial target (the gateway
+    // is resolved at connect time), so a delay test against
+    // it can only produce evidence about an address that was
+    // never meant to be dialed. The test is INCONCLUSIVE —
+    // stamped 'gateway-unresolved' like 'sidecar-busy', not
+    // failed, and the outcome recorder skips it, so no
+    // failure/quarantine evidence accrues against the stored
+    // address.
+    if (profileUsesGateway(p)) {
+      p.delayMs = -1;
+      p.delayFailed = false;
+      p.delayStage = 'gateway-unresolved';
+      notifyListeners();
+      return -1;
+    }
+    // Build 2162 (item 9): no network transport at all → the
+    // test is not failed, it is UNKNOWN. The check runs
+    // before anything is measured: no throwaway core starts,
+    // the outcome is not recorded (see _recordDelayOutcome2159's
+    // skip), and the row renders "Unknown". Stated limit: a
+    // network whose transport is present but whose upstream
+    // is dead (or captive) is NOT distinguishable from a dead
+    // server this way — that case still measures below and
+    // fails honestly; only transport == 'none' is claimed.
+    // Fix round (C-1): the check FAILS OPEN — only an
+    // AFFIRMATIVE platform answer of transport 'none' stamps
+    // 'no-network' (see NetworkInfoService.noNetworkAffirmed2162);
+    // a channel error, null reply, missing key or wedged
+    // platform side means "proceed with the normal test",
+    // which is every earlier build's behaviour for everyone.
+    if (await NetworkInfoService.noNetworkAffirmed2162()) {
+      p.delayMs = -1;
+      p.delayFailed = false;
+      p.delayStage = 'no-network';
+      notifyListeners();
+      return -1;
+    }
     _testing.add(p.id);
     notifyListeners();
     p.delayMs = -1;
@@ -12851,6 +13343,25 @@ class XrayController extends ChangeNotifier {
     scanTotal = all.length;
     scanDone = 0;
     scanAlive = 0;
+    // Build 2162 (item 9): the funnel's head makes the same
+    // no-network call as testDelay — with no transport, every
+    // profile this run would test is stamped 'no-network'
+    // ("Unknown") at once and the run ends before any stage
+    // starts a core or records an outcome.
+    // Fix round (C-1): same fail-open rule as testDelay —
+    // only an affirmative 'none' answer stamps the run.
+    if (await NetworkInfoService.noNetworkAffirmed2162()) {
+      for (final p in all) {
+        p.delayMs = -1;
+        p.delayFailed = false;
+        p.delayStage = 'no-network';
+      }
+      await _save();
+      scanRunning = false;
+      scanPhase = '';
+      notifyListeners();
+      return false;
+    }
     // Build 2101 (owner spec 2026-11-18): clear-first — every
     // profile this run will test goes back to pending before
     // anything is measured, so the list never shows a previous

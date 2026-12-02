@@ -383,6 +383,80 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    /** Build 2162 (item 8): the active network's default
+     *  gateway host address, or null when none is known.
+     *  Primary source: the first default route (0.0.0.0/0 or
+     *  ::/0) in the active network's LinkProperties that
+     *  names a gateway. Fallback: the Wi-Fi DHCP info's
+     *  gateway int, rendered as a dotted quad (little-endian
+     *  — the same byte order DhcpInfo has always used).
+     *
+     *  Fix round (W-3): while Ember's own VPN is up (a
+     *  seamless switch resolves the gateway mid-session) the
+     *  ACTIVE network is the VPN itself, whose routes name
+     *  no gateway — or worse, the tunnel's own. So non-VPN
+     *  networks are scanned FIRST and the active network is
+     *  only the fallback: the gateway reported is the
+     *  underlying network's whenever the platform can see
+     *  one. */
+    private fun defaultGatewayAddress(): String? {
+        try {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            if (cm != null) {
+                fun gatewayOf(network: android.net.Network): String? {
+                    val props = cm.getLinkProperties(network) ?: return null
+                    for (route in props.routes) {
+                        if (!route.isDefaultRoute) continue
+                        val gateway = route.gateway ?: continue
+                        val host = gateway.hostAddress
+                        if (!host.isNullOrEmpty()) return host
+                    }
+                    return null
+                }
+                // Underlying (non-VPN) networks first.
+                for (network in cm.allNetworks) {
+                    val caps = cm.getNetworkCapabilities(network)
+                    if (caps != null &&
+                        caps.hasTransport(
+                            android.net.NetworkCapabilities.TRANSPORT_VPN,
+                        )
+                    ) {
+                        continue
+                    }
+                    val host = gatewayOf(network)
+                    if (host != null) return host
+                }
+                // Fallback: the active network, VPN included
+                // (pre-fix behaviour when nothing else answers).
+                val active = cm.activeNetwork
+                if (active != null) {
+                    val host = gatewayOf(active)
+                    if (host != null) return host
+                }
+            }
+        } catch (e: Exception) {
+            // Falls through to the DHCP fallback below.
+        }
+        try {
+            @Suppress("DEPRECATION")
+            val dhcp = getSystemService(
+                android.net.wifi.WifiManager::class.java,
+            )?.dhcpInfo
+            val raw = dhcp?.gateway ?: 0
+            if (raw != 0) {
+                return listOf(
+                    raw and 0xff,
+                    (raw shr 8) and 0xff,
+                    (raw shr 16) and 0xff,
+                    (raw shr 24) and 0xff,
+                ).joinToString(".")
+            }
+        } catch (e: Exception) {
+            // No gateway to report — null is the honest answer.
+        }
+        return null
+    }
+
     /** Build 2159 (B13): the conflict facts the Dart-side
      *  detector judges (lib/xray/conflict_check.dart):
      *  which of the four known rival/filter packages are
@@ -1629,6 +1703,23 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                "xrayStunTest" -> {
+                    // Build 2162 (item 2): STUN / NAT test
+                    // through a throwaway instance of the
+                    // STUN test config (UDP inbound). Reached
+                    // only while the stunNatTest gate is on.
+                    val config = call.argument<String>("config") ?: ""
+                    @Suppress("UNCHECKED_CAST")
+                    val servers =
+                        (call.argument<List<Any>>("servers") ?: emptyList())
+                            .mapNotNull { it as? String }
+                    val timeoutMs = call.argument<Int>("timeoutMs") ?: 5000
+                    inBackground(result) {
+                        XrayTester.stunTestViaConfig(
+                            this, config, servers, timeoutMs,
+                        )
+                    }
+                }
                 "xrayExitInfo" -> {
                     // Best-effort: the exit IP/country of the running
                     // V2Ray tunnel, asked through the tunnel itself.
@@ -1745,6 +1836,16 @@ class MainActivity : FlutterActivity() {
                 // winner memory + auto-connect triggers.
                 "networkInfo" -> {
                     result.success(networkInfoMap())
+                }
+                // Build 2162 (item 8): the current network's
+                // default gateway for a gateway-mode SOCKS
+                // profile — the first default route's gateway
+                // from the active network's link properties,
+                // with the Wi-Fi DHCP gateway as fallback.
+                // Null when neither names one (the Dart side
+                // then fails the connect, never dials stale).
+                "getDefaultGateway" -> {
+                    result.success(defaultGatewayAddress())
                 }
                 // Build 2159 (B13): conflict facts for the
                 // Dart-side detector (lib/net/conflict_facts.dart).

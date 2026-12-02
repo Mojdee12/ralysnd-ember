@@ -64,6 +64,9 @@ String presetFailureText(Object error) {
         return 'No config is selected.';
       case 'unsupported':
         return 'That config cannot run on this build.';
+      case 'gateway-unavailable':
+        return 'That config needs the network gateway, and this '
+            'network has none.';
     }
   }
   return 'That config could not start — trying another is safe.';

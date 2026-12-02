@@ -76,6 +76,27 @@ class OvpnIntentFile {
       );
 }
 
+/// Build 2162 (item 9): whether [identity] reports NO network
+/// transport at all. Only the literal 'none' transport counts:
+/// a present-but-dead upstream (or a captive portal) still has
+/// a transport and is deliberately NOT claimed as down here —
+/// it measures as an ordinary failure downstream. Pure, so the
+/// rule is unit-testable without a platform channel.
+bool networkIsDown2162(NetworkIdentity identity) =>
+    identity.transport == 'none';
+
+/// Build 2162 fix round (C-1): whether a RAW platform reply
+/// AFFIRMATIVELY reports no network. Only a non-null reply
+/// whose 'transport' key is present and exactly 'none' counts.
+/// A null reply, a missing key, or any other value is NOT a
+/// no-network answer — it is "the platform did not say", and
+/// callers must fail OPEN (measure normally, exactly as every
+/// build before item 9 did). Pure, so the rule is testable
+/// without a channel. This is the ONLY shape that may stamp a
+/// profile 'no-network'.
+bool affirmativeNoNetwork2162(Map<dynamic, dynamic>? reply) =>
+    reply != null && reply['transport'] == 'none';
+
 class NetworkInfoService {
   static const _channel = MethodChannel('app/android');
 
@@ -177,6 +198,28 @@ class NetworkInfoService {
       return NetworkIdentity.fromMap(m);
     } catch (_) {
       return NetworkIdentity.none;
+    }
+  }
+
+  /// Build 2162 fix round (C-1): the item-9 no-network check,
+  /// FAILING OPEN. Returns true ONLY when the platform
+  /// affirmatively answers transport 'none' (see
+  /// [affirmativeNoNetwork2162]). A channel error, a null
+  /// reply, a missing 'transport' key, or a wedged platform
+  /// side (bounded by a 3 s timeout) all return false — the
+  /// caller proceeds with the normal test, which is today's
+  /// behaviour for everyone and the pre-2162 behaviour for
+  /// all. The check therefore changes nothing for any user
+  /// unless the platform positively reports no transport:
+  /// that fail-open shape is item 9's opt-out.
+  static Future<bool> noNetworkAffirmed2162() async {
+    try {
+      final m = await _channel
+          .invokeMapMethod<String, dynamic>('networkInfo')
+          .timeout(const Duration(seconds: 3), onTimeout: () => null);
+      return affirmativeNoNetwork2162(m);
+    } catch (_) {
+      return false;
     }
   }
 

@@ -1856,6 +1856,9 @@ class _XraySection extends StatelessWidget {
       MaterialPageRoute(
         builder: (pageContext) => RuleBuilderPage(
           initial: initial,
+          // Build 2162 (item 7): "Bypass WARP" is offered
+          // only while the WARP chain overlay is selected.
+          warpOverlay: s.chainOverlay == 'warp',
           onSave: (rule) async {
             final idx = set.rules.indexWhere((r) => r.id == rule.id);
             if (idx >= 0) {
@@ -5722,6 +5725,39 @@ class _IranFeatures2147PanelState
           s.leakWarnings,
           (v) => s.leakWarnings = v,
         ),
+        // Build 2162 (item 2): STUN / NAT-type diagnostic —
+        // the guided check gains a STUN stage (cone /
+        // symmetric / UDP-blocked only).
+        _toggle(
+          'STUN / NAT test',
+          'The guided connection check also asks two public '
+              'STUN servers for the mapped address through a '
+              'throwaway core and classifies the NAT (cone, '
+              'symmetric, or UDP-blocked)',
+          s.stunNatTest,
+          (v) => s.stunNatTest = v,
+        ),
+        // Build 2162 (item 3): WARP quick start — the gated
+        // button on the WARP page.
+        _toggle(
+          'WARP quick start',
+          'The WARP page offers a Quick start button that '
+              'registers both WARP slots, scans their '
+              'endpoints and pins the winners in one go',
+          s.warpQuickStart,
+          (v) => s.warpQuickStart = v,
+        ),
+        // Build 2162 (item 10): diagnostics pull by QR —
+        // the gated row on the Logs page.
+        _toggle(
+          'Diagnostics pull by QR',
+          'The Logs page offers a row that serves the '
+              'problem report (never raw logs) on this '
+              'network behind a one-time QR code, only while '
+              'its dialog is open',
+          s.diagnosticsQrPull,
+          (v) => s.diagnosticsQrPull = v,
+        ),
         // Build 2161 (mobile queue): the warm latency test —
         // a single delay test also records the second round
         // over the already-open connection.
@@ -5734,6 +5770,43 @@ class _IranFeatures2147PanelState
           s.warmDelayTest,
           (v) => s.warmDelayTest = v,
         ),
+        // Build 2162 (item 6): parallel method racing — a
+        // connect with no proven win for this network races
+        // up to four config-only methods first.
+        _toggle(
+          'Parallel method racing',
+          'When nothing has proven itself on this network '
+              'yet, a connect first races up to four '
+              'connection methods (shapes and Lab candidates) '
+              'through test cores and dials the first that '
+              'answers and holds; Zapret and sidecar methods '
+              'never race',
+          s.methodRacing,
+          (v) => s.methodRacing = v,
+        ),
+        // Build 2162 (item 1): priority failover, per group —
+        // one toggle per subscription, in the same style.
+        // The group is tried in list order (not by measured
+        // delay) and the session moves back to an earlier
+        // member when it answers again.
+        for (final sub in xray.subscriptions)
+          _toggle(
+            'Priority failover: ${sub.name}',
+            'This group connects in list order — the first '
+                'listed member that connects is used — and a '
+                'running session moves back to an earlier '
+                'member when it recovers',
+            s.priorityFailoverGroupIds.contains(sub.id),
+            (v) {
+              if (v) {
+                if (!s.priorityFailoverGroupIds.contains(sub.id)) {
+                  s.priorityFailoverGroupIds.add(sub.id);
+                }
+              } else {
+                s.priorityFailoverGroupIds.remove(sub.id);
+              }
+            },
+          ),
         _toggle(
           'Auto MTU discovery',
           s.autoMtuFound > 0

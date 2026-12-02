@@ -990,6 +990,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // off — the same plain-words refusal.
         'ssh-off' =>
           'SSH is off — enable it in Settings to connect this profile.',
+        // Build 2162 (item 8): a gateway-mode SOCKS profile
+        // on a network that reports no default gateway.
+        'gateway-unavailable' =>
+          'This config uses the network gateway as its server '
+              'address, but this network has no default gateway.',
         // Build 2127 (H1): the session dials through the
         // Zapret desync proxy (a DPI Lab win) and the proxy
         // would not start — the connect failed loudly

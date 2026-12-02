@@ -337,6 +337,18 @@ class Profile {
   String address;
   int port;
 
+  /// Build 2162 (item 8, ThroneForAndroid "Use network
+  /// gateway"): how [address] is resolved for a SOCKS
+  /// profile. 'fixed' (the default — every profile stored
+  /// by an earlier build) dials [address] verbatim, exactly
+  /// as before. 'gateway' ignores the stored address at
+  /// connect time: the controller substitutes the current
+  /// network's default gateway (same port) on the
+  /// connect-time copy only — the stored profile is never
+  /// rewritten (see gateway_profile.dart). Any other stored
+  /// value reads back as 'fixed'.
+  String addressMode;
+
   /// Protocol credentials: uuid (vless/vmess/tuic), password
   /// (trojan/hysteria2) or method+password (shadowsocks). For SOCKS
   /// profiles this holds the password and [username] the user.
@@ -1140,7 +1152,14 @@ class Profile {
   /// success or failure is in [delayMs]/[delayFailed]),
   /// 'sidecar-busy' = the test could not run because a live
   /// session owns the sidecar slot — a distinct outcome, NOT a
-  /// failure (delayFailed stays false). Before 2101 every stage's
+  /// failure (delayFailed stays false), 'no-network' = the
+  /// device reported no network transport at all when the test
+  /// was asked for (build 2162, item 9) — no core was started
+  /// and the row reads "Unknown"; NOT a failure either
+  /// (delayFailed stays false), and the outcome is not recorded
+  /// in the delay history. It says nothing about a network
+  /// whose transport is present but whose upstream is dead —
+  /// that still measures as an ordinary failure. Before 2101 every stage's
   /// failure collapsed into the same bare -1 and the funnel's
   /// cheap stages could kill a profile without recording where.
   String delayStage;
@@ -1201,6 +1220,7 @@ class Profile {
     required this.protocol,
     this.address = '',
     this.port = 443,
+    this.addressMode = 'fixed',
     this.uuidOrPassword = '',
     this.method = '',
     this.username = '',
@@ -1335,6 +1355,7 @@ class Profile {
     'protocol': protocol.name,
     'address': address,
     'port': port,
+    'addressMode': addressMode,
     'uuidOrPassword': uuidOrPassword,
     'method': method,
     'username': username,
@@ -1470,6 +1491,12 @@ class Profile {
     ),
     address: _storedStr(j, 'address', ''),
     port: _storedInt(j, 'port', 443),
+    // Build 2162 (item 8): absent key (every pre-2162 store)
+    // and any garbage value read as 'fixed' — the feature
+    // is off unless a profile explicitly carries 'gateway'.
+    addressMode: _storedStr(j, 'addressMode', 'fixed') == 'gateway'
+        ? 'gateway'
+        : 'fixed',
     uuidOrPassword: _storedStr(j, 'uuidOrPassword', ''),
     method: _storedStr(j, 'method', ''),
     username: _storedStr(j, 'username', ''),
@@ -2990,6 +3017,52 @@ class XraySettings {
   /// off, no baseline is ever read and nothing is compared.
   bool leakWarnings = false;
 
+  /// Build 2162 (item 2): STUN / NAT-type diagnostic — with
+  /// the gate on, the guided connection check adds a STUN
+  /// stage: a throwaway test core asks two public STUN
+  /// servers for the mapped address and the verdict is
+  /// classified cone / symmetric / UDP-blocked (the honest
+  /// subset of RFC 5389 — full RFC 3489 labels are NOT
+  /// promised). Default off: no STUN code runs anywhere.
+  bool stunNatTest = false;
+
+  /// Build 2162 (item 3): WARP quick start — with the gate
+  /// on, the WARP page offers a Quick start button that
+  /// registers both Aether slots, scans endpoints for each
+  /// and pins the winners. Default off: the button is not
+  /// shown and nothing runs.
+  bool warpQuickStart = false;
+
+  /// Build 2162 (item 10): diagnostics pull by QR — with
+  /// the gate on, the Logs page offers a row that serves
+  /// the one-tap problem report (never raw logs) on the LAN
+  /// behind a 256-bit token path, only while its dialog is
+  /// open. Default off: no server code is reachable.
+  bool diagnosticsQrPull = false;
+
+  /// Build 2162 (item 1): priority failover — subscription
+  /// group ids whose failover candidates are ordered by the
+  /// STORE LIST order (the order the servers are listed in)
+  /// instead of by measured delay, and whose earlier-in-list
+  /// members are probed for recovery while a later member
+  /// carries the session (the session moves back up the list
+  /// when an earlier member answers again). Per-group opt-in,
+  /// following [balancerGroupIds]; empty (the default) = no
+  /// group is in priority mode and every ordering is exactly
+  /// the pre-2162 delay order.
+  List<String> priorityFailoverGroupIds = [];
+
+  /// Build 2162 (item 6): parallel method racing — with the
+  /// gate on, a connect that has NO proven win for this
+  /// network (no shape-cache win, no DPI Lab win) first races
+  /// up to four config-only candidates (watchdog shapes and
+  /// DPI Lab candidates for the profile; Zapret/sidecar
+  /// candidates are excluded) through throwaway cores, keeps
+  /// the first that answers AND holds, and then runs the one
+  /// normal connect with the winner. Default off: the connect
+  /// path is byte-identical in behaviour to 2161.
+  bool methodRacing = false;
+
   /// B4: the paste importer recognises remote/inline routing
   /// rule-sets and imports them into the custom rule lists.
   bool rulesetImportEnabled = false;
@@ -3299,6 +3372,13 @@ class XraySettings {
     'coreAutoRestart': coreAutoRestart,
     'sidecarInPlaceRestart': sidecarInPlaceRestart,
     'leakWarnings': leakWarnings,
+    // Build 2162 gates (items 2, 3, 10), all default off.
+    'stunNatTest': stunNatTest,
+    'warpQuickStart': warpQuickStart,
+    'diagnosticsQrPull': diagnosticsQrPull,
+    // Build 2162 gates (items 1, 6), all default off.
+    'priorityFailoverGroupIds': priorityFailoverGroupIds,
+    'methodRacing': methodRacing,
     'rulesetImportEnabled': rulesetImportEnabled,
     'warpPerNetworkLearning': warpPerNetworkLearning,
     'warpDeepSearchEnabled': warpDeepSearchEnabled,
@@ -3749,6 +3829,10 @@ class XraySettings {
     s.coreAutoRestart = _storedBool(j, 'coreAutoRestart', false);
     s.sidecarInPlaceRestart = _storedBool(j, 'sidecarInPlaceRestart', false);
     s.leakWarnings = _storedBool(j, 'leakWarnings', false);
+    s.stunNatTest = _storedBool(j, 'stunNatTest', false);
+    s.warpQuickStart = _storedBool(j, 'warpQuickStart', false);
+    s.diagnosticsQrPull = _storedBool(j, 'diagnosticsQrPull', false);
+    s.methodRacing = _storedBool(j, 'methodRacing', false);
     s.rulesetImportEnabled = _storedBool(j, 'rulesetImportEnabled', false);
     s.warpPerNetworkLearning = _storedBool(
       j,
@@ -4017,6 +4101,7 @@ class XraySettings {
     }
 
     s.balancerGroupIds = strings('balancerGroupIds', []);
+    s.priorityFailoverGroupIds = strings('priorityFailoverGroupIds', []);
     s.sweepMissByProfile = _intMap(j['sweepMissByProfile']);
     s.sweepMissNetworkByProfile = _stringMap(
       j['sweepMissNetworkByProfile'],

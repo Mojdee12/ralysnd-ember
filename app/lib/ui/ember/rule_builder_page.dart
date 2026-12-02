@@ -30,6 +30,7 @@ class RuleBuilderPage extends StatefulWidget {
     super.key,
     required this.initial,
     required this.onSave,
+    this.warpOverlay = false,
   });
 
   /// The rule to edit (its root is the initial tree). The
@@ -38,6 +39,14 @@ class RuleBuilderPage extends StatefulWidget {
 
   /// Called with the edited rule when the user taps Save.
   final ValueChanged<BuilderRule> onSave;
+
+  /// Build 2162 (item 7): the controller's WARP chain
+  /// overlay is on (settings.chainOverlay == 'warp'). Only
+  /// then does the "Bypass WARP" target exist — the
+  /// 'ember-exit' outbound it names is emitted only while
+  /// the overlay is active, so offering it otherwise would
+  /// sell a target the core config does not carry.
+  final bool warpOverlay;
 
   @override
   State<RuleBuilderPage> createState() => _RuleBuilderPageState();
@@ -119,11 +128,18 @@ class _RuleBuilderPageState extends State<RuleBuilderPage> {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      for (final tag in const ['proxy', 'direct', 'block'])
+                      // Build 2162 (item 7): the target list
+                      // gains "Bypass WARP" (outboundTag
+                      // 'ember-exit') only under the WARP
+                      // chain overlay — see
+                      // builderRuleOutboundTargets.
+                      for (final (tag, label) in builderRuleOutboundTargets(
+                        warpOverlay: widget.warpOverlay,
+                      ))
                         Padding(
                           padding: const EdgeInsets.only(left: 6),
                           child: EmberChip(
-                            label: tag[0].toUpperCase() + tag.substring(1),
+                            label: label,
                             compact: true,
                             selected: _rule.outboundTag == tag,
                             onTap: () {
@@ -135,6 +151,25 @@ class _RuleBuilderPageState extends State<RuleBuilderPage> {
                     ],
                   ),
                 ),
+                // Fix round (N-2): a stored Bypass WARP rule
+                // whose overlay is now off is dropped at
+                // emission (the safe behaviour) — but without
+                // this hint the page showed it with no target
+                // chip selected and nothing said it was inert.
+                if (_rule.outboundTag == bypassWarpOutboundTag &&
+                    !widget.warpOverlay)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 11),
+                    child: Text(
+                      'This rule targets Bypass WARP, but the '
+                      'WARP overlay is off, so the rule is '
+                      'inactive and is not sent to the core.',
+                      style: TextStyle(
+                        fontSize: Ember.fontSmall,
+                        color: Ember.warn,
+                      ),
+                    ),
+                  ),
                 // Build 2159 (B9): the per-rule HTTPS/SVCB
                 // flag is DISABLED-WITH-REASON: the Xray core
                 // cannot filter HTTPS/SVCB queries per rule,

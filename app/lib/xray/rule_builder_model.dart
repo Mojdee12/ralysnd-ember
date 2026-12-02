@@ -206,6 +206,34 @@ class ConditionGroup {
   );
 }
 
+/// Build 2162 (item 7, ThroneForAndroid v2.1.0 "Bypass
+/// WARP"): the outbound tag a rule targets to leave through
+/// the profile's OWN outbound, skipping the WARP exit leg.
+/// The tag exists in a tunnel config ONLY while the WARP
+/// chain overlay is active — config_builder retags the
+/// profile outbound to exactly this value then
+/// (config_builder's chainExitTag is this constant). The
+/// rule builder offers it only under chainOverlay=='warp',
+/// and buildTunnelConfig drops rules naming it whenever
+/// the overlay is off, so a stored bypass rule can never
+/// send the core a rule for a nonexistent outbound.
+const bypassWarpOutboundTag = 'ember-exit';
+
+/// Build 2162 (item 7): the rule builder's outbound
+/// targets as (tag, label) pairs — the three standing tags
+/// always, plus "Bypass WARP" ([bypassWarpOutboundTag])
+/// only when [warpOverlay] (the controller's
+/// chainOverlay=='warp'). No new setting: the existing
+/// chainOverlay gate is the feature's on/off.
+List<(String, String)> builderRuleOutboundTargets({
+  required bool warpOverlay,
+}) => [
+  ('proxy', 'Proxy'),
+  ('direct', 'Direct'),
+  ('block', 'Block'),
+  if (warpOverlay) (bypassWarpOutboundTag, 'Bypass WARP'),
+];
+
 /// Build 2159 (B6+B9): one builder rule — a name, the
 /// outbound it sends matches to ('proxy', 'direct' or
 /// 'block', the tags _routingRules already emits), its

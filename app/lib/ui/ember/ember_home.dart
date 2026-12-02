@@ -120,7 +120,7 @@ class EmberHome extends StatelessWidget {
         3 => LanternHomePage(lantern: lantern),
         4 => OpenVpnHomePage(openvpn: openvpn, onOpenServers: onOpenServers),
         5 => WireGuardHomePage(xray: xray, onOpenServers: onOpenServers),
-        6 => WarpHomePage(warp: warp),
+        6 => WarpHomePage(warp: warp, masque: masque, xray: xray),
         7 => MasqueHomePage(masque: masque),
         8 =>
           ur == null

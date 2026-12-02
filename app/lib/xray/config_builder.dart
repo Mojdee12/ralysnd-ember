@@ -372,7 +372,10 @@ const warpExitTag = 'exit-node';
 /// warp core's egress rule routes here, so the full path is
 /// app → overlay (WARP) → ember-exit (the proxy) → internet,
 /// with the WARP exit as the address the internet sees.
-const chainExitTag = 'ember-exit';
+/// Build 2162 (item 7): the one definition lives in
+/// rule_builder_model.dart (bypassWarpOutboundTag) — a
+/// builder rule's "Bypass WARP" target IS this tag.
+const chainExitTag = bypassWarpOutboundTag;
 
 /// The WARP overlay outbound (build 2161): the EmberWarp
 /// core's local SOCKS, started by the service for the
@@ -1783,7 +1786,19 @@ List<ServiceExceptionPick> decodeServiceExceptionPicks(String text) {
 }
 
 /// Rules from the preset + the user's custom lists.
-List<Map<String, dynamic>> _routingRules(XraySettings s) {
+List<Map<String, dynamic>> _routingRules(
+  XraySettings s, {
+  // Build 2162 (item 7): whether the 'ember-exit' outbound
+  // exists in the config being built (the WARP chain
+  // overlay is active). When it does not, every rule naming
+  // it — a stored "Bypass WARP" builder rule whose overlay
+  // has since been turned off — is DROPPED at the return
+  // below: a rule naming a nonexistent outbound must never
+  // reach the core. Callers that build configs without an
+  // overlay (the balancer, the test shapes) get the safe
+  // default.
+  bool emberExitAvailable = false,
+}) {
   final rules = <Map<String, dynamic>>[
     // Build 2113 (owner order 2026-11-19 — the generated DNS
     // posture is v2rayNG's own; v2rayng-config-diff-2112.md):
@@ -1961,7 +1976,16 @@ List<Map<String, dynamic>> _routingRules(XraySettings s) {
     'inboundTag': ['dns-module'],
     'outboundTag': 'proxy',
   });
-  return rules;
+  // Build 2162 (item 7): the emission-safety drop — see the
+  // [emberExitAvailable] parameter. With the overlay active
+  // the bypass rules pass through verbatim and route their
+  // matches out the profile's own (retagged) outbound,
+  // skipping the WARP leg.
+  if (emberExitAvailable) return rules;
+  return [
+    for (final r in rules)
+      if (r['outboundTag'] != chainExitTag) r,
+  ];
 }
 
 /// The loopback port of the core's local stats API inbound in the
@@ -2417,7 +2441,9 @@ String buildTunnelConfig(
             'inboundTag': [warpSecondaryTag],
             'outboundTag': chainExitTag,
           },
-        ..._routingRules(s),
+        // Build 2162 (item 7): 'ember-exit' rules survive
+        // only when the overlay made that outbound exist.
+        ..._routingRules(s, emberExitAvailable: overlayActive),
       ],
     },
     'policy': {
@@ -2471,6 +2497,11 @@ String buildTestConfig(
   XraySettings s, {
   int sidecarSocksPort = 0,
   Map<String, List<String>> serverHostPins = const {},
+  // Build 2162 (item 2): the STUN variant only — the SOCKS
+  // inbound must accept UDP associations or no STUN binding
+  // request can ride it. Default false keeps every existing
+  // caller (the DNS ping above all) byte-identical.
+  bool udpInbound = false,
 }) {
   final outbound = sidecarSocksPort > 0
       ? sidecarProxyOutbound(sidecarSocksPort)
@@ -2522,12 +2553,25 @@ String buildTestConfig(
         'listen': '127.0.0.1',
         'port': 0,
         'protocol': 'socks',
-        'settings': {'auth': 'noauth', 'udp': false},
+        'settings': {'auth': 'noauth', 'udp': udpInbound},
       },
     ],
     'outbounds': zapretTestOutbounds,
   });
 }
+
+/// Build 2162 (item 2): the STUN test config — the same
+/// throwaway test config as [buildTestConfig], except its
+/// SOCKS inbound accepts UDP ('udp': true) so the native
+/// tester can run a SOCKS5 UDP ASSOCIATE and send RFC 5389
+/// binding requests through it. Built ONLY when the
+/// stunNatTest gate is on; the DNS variant above is
+/// untouched.
+String buildStunTestConfig(
+  Profile p,
+  XraySettings s, {
+  Map<String, List<String>> serverHostPins = const {},
+}) => buildTestConfig(p, s, serverHostPins: serverHostPins, udpInbound: true);
 
 /// Build 2147 (feature #5): the Balancer connect mode — one
 /// Xray instance whose routing carries a core balancer

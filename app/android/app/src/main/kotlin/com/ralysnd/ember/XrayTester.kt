@@ -649,6 +649,281 @@ object XrayTester {
     }
 
     /**
+     * Build 2162 (item 2): STUN test through a throwaway
+     * instance of [configJson] — the dnsPingViaConfig sandbox
+     * discipline exactly (free port, temp config deleted,
+     * instance killed on every path, the live tunnel never
+     * touched). The config's SOCKS inbound accepts UDP (the
+     * Dart buildStunTestConfig variant), so each server gets
+     * an RFC 5389 binding request over a SOCKS5 UDP
+     * ASSOCIATE and its XOR-MAPPED-ADDRESS comes back as
+     * "ip:port" ("" when no UDP answer arrived). The map is
+     * `{"ok": 1/0, "error": "", "results": {server: mapped}}`.
+     */
+    fun stunTestViaConfig(
+        context: Context,
+        configJson: String,
+        servers: List<String>,
+        timeoutMs: Int = 5000,
+    ): Map<String, Any> {
+        val clean = servers.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (clean.isEmpty()) {
+            return mapOf("ok" to 0, "error" to "no STUN server to ask", "results" to emptyMap<String, Any>())
+        }
+        val port = takeFreePort()
+        if (port < 0) {
+            return mapOf(
+                "ok" to 0,
+                "error" to "no free port for the STUN test",
+                "results" to clean.associateWith { "" },
+            )
+        }
+        val config = configJson.replace("\"port\": 0", "\"port\": $port")
+            .replace("\"port\":0", "\"port\":$port")
+        val configFile = File(
+            File(XrayVpnService.workDir(context), "test"),
+            "config-$port.json",
+        )
+        val proc = startInstance(context, config, port)
+            ?: run {
+                try {
+                    configFile.delete()
+                } catch (e: Exception) {
+                    // Overwritten by the next test on this port.
+                }
+                return mapOf(
+                    "ok" to 0,
+                    "error" to "the STUN-test core did not start — the config may be rejected",
+                    "results" to clean.associateWith { "" },
+                )
+            }
+        try {
+            setSocksAuth("", "", port)
+            val results = mutableMapOf<String, String>()
+            for (server in clean) {
+                val (host, hostPort) = splitHostPort(server, 3478)
+                results[server] = stunViaSocks(port, host, hostPort, timeoutMs)
+            }
+            return mapOf("ok" to 1, "error" to "", "results" to results)
+        } finally {
+            kill(proc)
+            try {
+                configFile.delete()
+            } catch (e: Exception) {
+                // Overwritten by the next test on this port.
+            }
+        }
+    }
+
+    /**
+     * One RFC 5389 binding request through the SOCKS port on
+     * [port]: a UDP ASSOCIATE (the dnsOverUdpViaSocks
+     * handshake, command 0x03), the framed binding request,
+     * and the XOR-MAPPED-ADDRESS (0x0020) out of the success
+     * response — "ip:port", or "" when anything fails. A
+     * plain MAPPED-ADDRESS (0x0001) is accepted as a fallback.
+     */
+    private fun stunViaSocks(
+        port: Int,
+        serverHost: String,
+        serverPort: Int,
+        timeoutMs: Int,
+    ): String {
+        val control = Socket()
+        var udp: java.net.DatagramSocket? = null
+        try {
+            control.connect(InetSocketAddress("127.0.0.1", port), timeoutMs)
+            control.soTimeout = timeoutMs
+            val out = control.getOutputStream()
+            val input = control.getInputStream()
+            out.write(byteArrayOf(0x05, 0x01, 0x00))
+            out.flush()
+            val greeting = readExactly(input, 2) ?: return ""
+            if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+                return ""
+            }
+            // UDP ASSOCIATE, bound 0.0.0.0:0.
+            out.write(
+                byteArrayOf(
+                    0x05, 0x03, 0x00, 0x01,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                ),
+            )
+            out.flush()
+            val head = readExactly(input, 4) ?: return ""
+            if (head[0] != 0x05.toByte() || head[1] != 0x00.toByte()) return ""
+            val relayAddress: java.net.InetAddress
+            val relayPort: Int
+            when (head[3]) {
+                0x01.toByte() -> {
+                    val addr = readExactly(input, 4) ?: return ""
+                    val portBytes = readExactly(input, 2) ?: return ""
+                    relayAddress = java.net.InetAddress.getByAddress(addr)
+                    relayPort = ((portBytes[0].toInt() and 0xFF) shl 8) or
+                        (portBytes[1].toInt() and 0xFF)
+                }
+                0x03.toByte() -> {
+                    val lenByte = readExactly(input, 1) ?: return ""
+                    val hostBytes = readExactly(
+                        input,
+                        lenByte[0].toInt() and 0xFF,
+                    ) ?: return ""
+                    val portBytes = readExactly(input, 2) ?: return ""
+                    relayAddress = java.net.InetAddress.getByName(
+                        String(hostBytes, Charsets.US_ASCII),
+                    )
+                    relayPort = ((portBytes[0].toInt() and 0xFF) shl 8) or
+                        (portBytes[1].toInt() and 0xFF)
+                }
+                else -> return ""
+            }
+            val target = if (relayAddress.hostAddress == "0.0.0.0") {
+                java.net.InetAddress.getByName("127.0.0.1")
+            } else {
+                relayAddress
+            }
+            // RFC 5389 binding request: type 0x0001, length 0,
+            // magic cookie 0x2112A442, 12-byte transaction id.
+            val txn = ByteArray(12)
+            java.security.SecureRandom().nextBytes(txn)
+            val request = java.io.ByteArrayOutputStream()
+            request.write(0x00)
+            request.write(0x01)
+            request.write(0x00)
+            request.write(0x00)
+            request.write(0x21)
+            request.write(0x12)
+            request.write(0xA4)
+            request.write(0x42)
+            request.write(txn)
+            val serverAddr = java.net.InetAddress.getByName(serverHost)
+            if (serverAddr.address.size != 4) return ""
+            val frame = java.io.ByteArrayOutputStream()
+            frame.write(0x00)
+            frame.write(0x00)
+            frame.write(0x00)
+            frame.write(0x01) // IPv4
+            frame.write(serverAddr.address)
+            frame.write(serverPort shr 8)
+            frame.write(serverPort and 0xFF)
+            frame.write(request.toByteArray())
+            val packet = java.net.DatagramPacket(
+                frame.toByteArray(),
+                frame.size(),
+                target,
+                relayPort,
+            )
+            udp = java.net.DatagramSocket()
+            udp.soTimeout = timeoutMs
+            udp.send(packet)
+            val buffer = ByteArray(2048)
+            val reply = java.net.DatagramPacket(buffer, buffer.size)
+            udp.receive(reply)
+            // Strip the SOCKS UDP header, then parse STUN.
+            // Fix round (W-7): the header's first three bytes
+            // are RSV(2) + FRAG(1) and must all be zero — a
+            // fragmented or malformed frame is not a STUN
+            // answer (the FRAG byte was never checked before).
+            if (reply.length < 4) return ""
+            if (buffer[0] != 0.toByte() ||
+                buffer[1] != 0.toByte() ||
+                buffer[2] != 0.toByte()
+            ) {
+                return ""
+            }
+            var offset = 4
+            if (reply.length < offset + 1) return ""
+            offset += when (buffer[3]) {
+                0x01.toByte() -> 4 + 2
+                0x03.toByte() -> 1 + (buffer[4].toInt() and 0xFF) + 2
+                0x04.toByte() -> 16 + 2
+                else -> return ""
+            }
+            if (reply.length <= offset) return ""
+            val payload = buffer.copyOfRange(offset, reply.length)
+            return parseStunMappedAddress(payload, txn)
+        } catch (e: Exception) {
+            return ""
+        } finally {
+            try {
+                udp?.close()
+            } catch (e: Exception) {
+                // Already gone.
+            }
+            try {
+                control.close()
+            } catch (e: Exception) {
+                // Already gone.
+            }
+        }
+    }
+
+    /** The mapped address out of a STUN binding success
+     * response whose transaction id matches [txn].
+     *
+     * Fix round (W-7) hardening, minimal and in this file's
+     * style: the message-length field (bytes 2–3) is now
+     * HONOURED — the attribute walk is bounded by
+     * 20 + length, never by the datagram size, so trailing
+     * garbage cannot be walked as attributes; an attribute
+     * whose declared length overruns the message ends the
+     * walk instead of aborting the whole parse; and a
+     * mapped-address attribute with a non-IPv4 family is
+     * SKIPPED by length (a later IPv4 one may still follow)
+     * instead of failing the parse. Short or partial packets
+     * return "" — every read is bounds-checked first, so a
+     * truncated datagram cannot crash the walk. The cookie
+     * and transaction-id checks are unchanged. */
+    private fun parseStunMappedAddress(payload: ByteArray, txn: ByteArray): String {
+        fun u16(at: Int): Int =
+            ((payload[at].toInt() and 0xFF) shl 8) or (payload[at + 1].toInt() and 0xFF)
+        if (payload.size < 20) return ""
+        if (u16(0) != 0x0101) return "" // binding success response
+        val magic = byteArrayOf(0x21, 0x12, 0xA4.toByte(), 0x42)
+        for (i in 0 until 4) {
+            if (payload[4 + i] != magic[i]) return ""
+        }
+        for (i in 0 until 12) {
+            if (payload[8 + i] != txn[i]) return ""
+        }
+        // The declared message length bounds the walk; a
+        // packet shorter than it declares is partial — walk
+        // only what actually arrived.
+        val declaredEnd = 20 + u16(2)
+        val end = minOf(declaredEnd, payload.size)
+        var offset = 20
+        while (offset + 4 <= end) {
+            val type = u16(offset)
+            val len = u16(offset + 2)
+            if (offset + 4 + len > end) break // truncated attribute
+            if (type == 0x0020 || type == 0x0001) {
+                val v = offset + 4
+                // IPv4 only: any other family (or a value too
+                // short to hold one) is skipped by length,
+                // never fatal to the parse.
+                if (len >= 8 && payload[v + 1] == 0x01.toByte()) {
+                    val rawPort = u16(v + 2)
+                    val ipBytes = ByteArray(4)
+                    for (i in 0 until 4) {
+                        val b = payload[v + 4 + i].toInt() and 0xFF
+                        ipBytes[i] = if (type == 0x0020) {
+                            (b xor (magic[i].toInt() and 0xFF)).toByte()
+                        } else {
+                            b.toByte()
+                        }
+                    }
+                    val mappedPort = if (type == 0x0020) rawPort xor 0x2112 else rawPort
+                    val ip = java.net.InetAddress.getByAddress(ipBytes).hostAddress
+                        ?: return ""
+                    return "$ip:$mappedPort"
+                }
+            }
+            offset += 4 + ((len + 3) / 4) * 4
+        }
+        return ""
+    }
+
+    /**
      * Per-server DNS ping through an ALREADY RUNNING tunnel's
      * SOCKS port (the config detail's live path: the profile
      * being viewed is the connected one). [user]/[pass] are

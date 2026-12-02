@@ -70,6 +70,96 @@ List<Profile> fallbackOrder({
   return [...group, ...rest];
 }
 
+/// Build 2162 (item 1): priority failover candidates for
+/// [current] — the same eligibility as [fallbackOrder] (group
+/// first, then the rest; current itself, unconnectable,
+/// cooling-down and excluded-country members out) but ordered
+/// by STORE LIST ORDER (the order of [all]) in both sections,
+/// never by measured delay. [_memberOrder] is deliberately
+/// untouched: every pre-2162 path keeps its delay order, and
+/// this ordering applies only where the priority-failover
+/// gate names [current]'s group.
+List<Profile> priorityFallbackOrder({
+  required List<Profile> all,
+  required Profile current,
+  Set<String> coolingDownIds = const {},
+  Set<String> excludedCountryCodes = const {},
+}) {
+  bool eligible(Profile p) =>
+      p.id != current.id &&
+      p.protocol.connectable &&
+      !coolingDownIds.contains(p.id) &&
+      !(p.exitCountryCode.isNotEmpty &&
+          excludedCountryCodes.contains(p.exitCountryCode.toUpperCase()));
+  // `where` preserves the store order of [all]; no sort runs.
+  final group = all
+      .where((p) => p.subscriptionId == current.subscriptionId && eligible(p))
+      .toList();
+  final rest = all
+      .where((p) => p.subscriptionId != current.subscriptionId && eligible(p))
+      .toList();
+  return [...group, ...rest];
+}
+
+/// Build 2162 (item 1), fix round (C-2): the priority HEAD
+/// for [current]'s group — the first member in store list
+/// order that may be connected to automatically. Eligibility
+/// is EXACTLY [priorityFallbackOrder]'s (connectable, not
+/// quarantined, not cooling down, and — the fix — NOT in
+/// [excludedCountryCodes]: the original head pick skipped the
+/// country exclusion its sibling functions honour, so a
+/// member whose exit country the user excluded could be made
+/// the head and connected to). [current] itself is eligible
+/// (it may BE the head); null when no member qualifies.
+Profile? priorityHead2162({
+  required List<Profile> all,
+  required Profile current,
+  Set<String> coolingDownIds = const {},
+  Set<String> excludedCountryCodes = const {},
+}) {
+  for (final p in all) {
+    if (p.subscriptionId != current.subscriptionId) continue;
+    if (!p.protocol.connectable) continue;
+    if (p.quarantined) continue;
+    if (coolingDownIds.contains(p.id)) continue;
+    if (p.exitCountryCode.isNotEmpty &&
+        excludedCountryCodes.contains(p.exitCountryCode.toUpperCase())) {
+      continue;
+    }
+    return p;
+  }
+  return null;
+}
+
+/// Build 2162 (item 1): the members of [current]'s own group
+/// that stand EARLIER than [current] in store list order, in
+/// that order — the recovery probe set for priority failover:
+/// while a later member carries the session, only these can
+/// win the session back. Eligibility mirrors
+/// [priorityFallbackOrder]'s group section (connectable, not
+/// cooling down, not country-excluded); [current] itself is
+/// never in the result.
+List<Profile> priorityEarlierMembers(
+  List<Profile> all,
+  Profile current, {
+  Set<String> coolingDownIds = const {},
+  Set<String> excludedCountryCodes = const {},
+}) {
+  final currentIndex = all.indexWhere((p) => p.id == current.id);
+  if (currentIndex < 0) return const [];
+  return all
+      .take(currentIndex)
+      .where(
+        (p) =>
+            p.subscriptionId == current.subscriptionId &&
+            p.protocol.connectable &&
+            !coolingDownIds.contains(p.id) &&
+            !(p.exitCountryCode.isNotEmpty &&
+                excludedCountryCodes.contains(p.exitCountryCode.toUpperCase())),
+      )
+      .toList();
+}
+
 /// The WireGuard peer group of [current]: every WireGuard
 /// profile sharing its group key (the peers of one imported
 /// .conf — see wgGroupKey), in list order, [current]

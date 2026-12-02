@@ -2706,6 +2706,11 @@ class _FallbackMemberRow extends StatelessWidget {
         // the main server rows — not a failure.
         : profile.delayStage == 'sidecar-busy'
         ? 'Sidecar busy'
+        // Build 2162 (item 9): the test never ran — there was
+        // no network at all — so the member is Unknown, not
+        // Failed.
+        : profile.delayStage == 'no-network'
+        ? 'Unknown'
         : profile.delayFailed
         ? 'Failed'
         : 'Untested';
@@ -3592,6 +3597,12 @@ class _ProfileRow extends StatelessWidget {
       // must not claim the profile failed.
       if (profile.delayStage == 'sidecar-busy') {
         return const _PingPill(text: 'Sidecar busy', color: Ember.orange);
+      }
+      // Build 2162 (item 9): no network transport when the
+      // test was asked for — the test never ran, so the row
+      // reads Unknown, not Failed.
+      if (profile.delayStage == 'no-network') {
+        return const _PingPill(text: 'Unknown', color: MapUi.dim);
       }
       if (profile.delayFailed) {
         // Build 2147 (owner defect report 2026-11-24): the

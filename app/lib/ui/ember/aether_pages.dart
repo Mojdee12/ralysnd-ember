@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 
 import '../../aether/aether_controller.dart';
 import '../../aether/aether_platform.dart';
+import '../../xray/warp_quick_start.dart';
 import '../../xray/xray_controller.dart';
 import 'cf_scanner_page.dart';
 import 'ember_dialogs.dart';
@@ -558,10 +559,96 @@ Widget _chipRow({
 /// and the engine's own controls (scan profile, address
 /// family, endpoint scan + pin, identity). (s23's radar was
 /// decoration only and left in batch 4.)
-class WarpHomePage extends StatelessWidget {
-  const WarpHomePage({super.key, required this.warp});
+/// Build 2162 (item 3): the WARP quick-start button —
+/// shown ONLY while the warpQuickStart gate is on (and the
+/// shell wired both slots + the Xray controller). One tap
+/// runs runWarpQuickStart2162: identities for both Aether
+/// slots, each slot's endpoint scan, winners pinned.
+class _WarpQuickStartButton extends StatefulWidget {
+  const _WarpQuickStartButton({
+    required this.warp,
+    required this.masque,
+    required this.xray,
+  });
 
   final AetherController warp;
+  final AetherController masque;
+  final XrayController xray;
+
+  @override
+  State<_WarpQuickStartButton> createState() => _WarpQuickStartButtonState();
+}
+
+class _WarpQuickStartButtonState extends State<_WarpQuickStartButton> {
+  bool _running = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return _HairlinePanel(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Register both WARP slots, scan their endpoints '
+            'and pin the winners in one go.',
+            style: Ember.caption,
+          ),
+          const SizedBox(height: 10),
+          MapActionPill(
+            icon: Icons.rocket_launch_rounded,
+            label: _running ? 'Quick start running…' : 'Quick start',
+            onTap: _running
+                ? null
+                : () async {
+                    setState(() => _running = true);
+                    try {
+                      final notes = await runWarpQuickStart2162(
+                        warp: widget.warp,
+                        masque: widget.masque,
+                        xray: widget.xray,
+                      );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              notes.isEmpty
+                                  ? 'Quick start finished'
+                                  : notes.join(' · '),
+                            ),
+                          ),
+                        );
+                      }
+                    } catch (_) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Quick start could not run'),
+                          ),
+                        );
+                      }
+                    } finally {
+                      if (mounted) setState(() => _running = false);
+                    }
+                  },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class WarpHomePage extends StatelessWidget {
+  const WarpHomePage({super.key, required this.warp, this.masque, this.xray});
+
+  final AetherController warp;
+
+  /// Build 2162 (item 3): the other Aether slot + the Xray
+  /// controller, for the quick-start composition. Optional:
+  /// direct constructions (tests) without them simply never
+  /// show the gated button.
+  final AetherController? masque;
+  final XrayController? xray;
 
   @override
   Widget build(BuildContext context) {
@@ -595,6 +682,19 @@ class WarpHomePage extends StatelessWidget {
               // leaves the page — the sample's composition has
               // no radar, and the widget was decoration only.
               _AetherStatusCard(controller: warp, title: 'Cloudflare WARP'),
+              // Build 2162 (item 3): the quick-start button —
+              // DEFAULT OFF gate; off (or unwired), nothing
+              // renders and no quick-start code runs.
+              if (xray != null &&
+                  masque != null &&
+                  xray!.settings.warpQuickStart) ...[
+                const SizedBox(height: 12),
+                _WarpQuickStartButton(
+                  warp: warp,
+                  masque: masque!,
+                  xray: xray!,
+                ),
+              ],
               if (_hasExit(warp)) ...[
                 const SizedBox(height: 12),
                 _AetherExitCard(controller: warp),

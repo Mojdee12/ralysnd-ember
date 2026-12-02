@@ -19,6 +19,7 @@ import '../../openvpn/openvpn_controller.dart';
 import '../../psiphon/psiphon_controller.dart';
 import '../../xray/xray_controller.dart';
 import '../logs_page.dart';
+import 'diagnostics_qr_dialog.dart';
 import 'ember_theme.dart';
 import 'lantern_pages.dart';
 import 'map_widgets.dart';
@@ -135,6 +136,30 @@ class EmberLogsPage extends StatelessWidget {
                 ),
               ],
             ),
+            // Build 2162 (item 10): diagnostics pull by QR —
+            // rendered ONLY while its gate is on; off, the row
+            // (and the server code behind it) is unreachable.
+            if (xray.settings.diagnosticsQrPull) ...[
+              const SizedBox(height: 12),
+              MapSettingsPanel(
+                title: 'Diagnostics pull',
+                children: [
+                  MapSettingRow(
+                    label: 'Pull diagnostics by QR code',
+                    subtitle:
+                        'Serve the problem report on this network '
+                        'behind a one-time code — no raw logs',
+                    divider: false,
+                    trailing: const Icon(
+                      Icons.qr_code_rounded,
+                      color: Ember.dim,
+                      size: 20,
+                    ),
+                    onTap: () => showDiagnosticsQrPullDialog(context, xray),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
