@@ -46,6 +46,28 @@ async function main() {
         JSON.stringify(reported) + ', expected the seeded value ' + JSON.stringify(before.seed));
     }
     await new Promise((r) => setTimeout(r, 3000));
+    /* BUILD 2053 (checkpoint 8c optimisation gate): the idle
+     * working set of the whole host process tree (Electron main
+     * + renderer + children) after converge, printed as a
+     * MEASURE line. A failed measurement prints UNAVAILABLE —
+     * it never fails the leg and never invents a number. */
+    try {
+      const { execFile } = require('child_process');
+      const ps = '$root=' + host.hostPid + '; $all=Get-CimInstance Win32_Process; ' +
+        '$ids=@($root); $grow=$true; while($grow){ $grow=$false; foreach($p in $all){ ' +
+        'if($ids -contains $p.ParentProcessId -and -not ($ids -contains $p.ProcessId)){ $ids+=$p.ProcessId; $grow=$true } } }; ' +
+        '$sum=0; $n=0; foreach($id in $ids){ $pr=Get-Process -Id $id -ErrorAction SilentlyContinue; ' +
+        'if($pr){ $sum+=$pr.WorkingSet64; $n++ } }; Write-Output "$n $sum"';
+      const out = await new Promise((resolve, reject) => execFile('powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', ps],
+        { windowsHide: true, timeout: 30000 }, (e, so) => (e ? reject(e) : resolve(so))));
+      const parts = String(out).trim().split(/\s+/);
+      const mb = (Number(parts[1]) / 1048576).toFixed(1);
+      console.log('MEASURE host idle working set after converge: ' + mb + ' MB across ' + parts[0] +
+        ' processes (tree of pid ' + host.hostPid + '); cold-start was ' + host.coldStartMs + ' ms');
+    } catch (e) {
+      console.log('MEASURE host idle working set: UNAVAILABLE (' + String((e && e.message) || e) + ')');
+    }
     const after = JSON.parse(fs.readFileSync(storePath, 'utf8'));
     if (after.seed !== before.seed) throw new Error('the first launch clobbered the migrated store seed');
     const logNow = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';

@@ -286,13 +286,21 @@ async function launchPackagedHost(installRoot, extraEnv) {
   /* TIER-(B) FIX 5: the host is spawned through
    * spawnCaptured — stdout+stderr land in the per-leg
    * capture file instead of stdio:'ignore' (nobody's). */
+  const t0 = Date.now();
   const { child, hostState, capturePath } = spawnCaptured(exe, HOST_LAUNCH_ARGS, {
     env: { ...process.env, EMBER2050_TEST: '1', ...(extraEnv || {}) },
     capturePath: captureFilePath(),
   });
   const hostPid = child.pid;
   const client = await waitForSurface({ tokenFile: tf, hostPid, hostState, logPath: hostLogPath(), capturePath, timeoutMs: 60000 });
+  /* BUILD 2053 (checkpoint 8c optimisation gate): the packaged
+   * cold start, spawn → the host's control surface answering
+   * (boot + converge + first state are all behind that surface),
+   * printed as a MEASURE line for the gate's record. */
+  const coldStartMs = Date.now() - t0;
+  console.log('MEASURE host cold-start spawn→surface: ' + coldStartMs + ' ms (pid ' + hostPid + ')');
   return {
+    coldStartMs,
     /* hostState is exposed (TIER-(B) FIX 3) so a leg's
      * failure dump can state the host's exit state at
      * failure time instead of guessing from a bare
