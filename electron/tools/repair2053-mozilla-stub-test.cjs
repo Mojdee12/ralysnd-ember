@@ -161,6 +161,18 @@ const CTRLS = EC && EC.controllers;
       'M1: main.js requires the shared gate module and gates the sign-in view with it');
     ok(!/oauth\\\/authorize/.test(mainSrc) && !/accounts\\\.firefox\\\.com\\\/oauth/.test(mainSrc),
       'M1: no /oauth/authorize gate regex remains in main.js');
+    /* BUILD 2053 CI conviction (runs 46768123206 + 46773546341):
+     * the gate module existed in the source tree but was missing
+     * from package.json's packaged files — main.js's require threw
+     * in the PACKAGED app, the host never answered, and the first
+     * packaged-host tier-(b) leg timed out while every source-tree
+     * suite stayed green. Lock the whole class: every root-level
+     * relative require of main.js must be in the packaged files. */
+    const pkgFiles = (JSON.parse(fs.readFileSync(path.join(electronDir, 'package.json'), 'utf8')).build || {}).files || [];
+    const rootRequires = [...mainSrc.matchAll(/require\('\.\/([A-Za-z0-9._-]+)'\)/g)].map(m => m[1]);
+    ok(rootRequires.length > 0 && rootRequires.every(f => pkgFiles.includes(f)),
+      'M1: every root-level module main.js requires is in the packaged files list',
+      'requires=' + JSON.stringify(rootRequires) + ' files=' + JSON.stringify(pkgFiles));
   }
 
   /* ============ C3 (BUILD 2053 fix round) — the success intercept is PARSE-based ============
