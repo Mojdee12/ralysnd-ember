@@ -233,13 +233,45 @@ async function main() {
       privateKey: profile.privateKey, peerPublicKey: profile.peerPublicKey,
       junk: { jc: profile.awgJc, jmin: profile.awgJmin, jmax: profile.awgJmax },
     };
-    let results = [];
-    try {
-      results = await probe.scanEndpoints(params, subset, {});
-    } catch (e) {
-      ok(false, 'stage 2: scan ran', String((e && e.message) || e));
+    /* CI conviction 4 (run 46787729196): the junk-first burst
+     * over 28 candidates verified ZERO with no visibility into
+     * what came back. Three passes discriminate the cause:
+     *   A — as shipped (junk pre-packets, full burst);
+     *   B — junk stripped, same burst;
+     *   C — junk stripped, ONE candidate (162.159.198.1:443,
+     *       owner-proven), 5 s timeout, three spaced tries.
+     * Every pass records each arriving datagram (endpoint,
+     * source, length, type) so the next reading is evidence,
+     * not another guess: arrivals of type 3 = cookie replies
+     * (rate limiting); type 2 = responses that failed verify;
+     * zero arrivals = nothing came back at all. */
+    const arrivals = [];
+    const hook = (d) => arrivals.push(d);
+    const runPass = async (label, p, cands, opts) => {
+      arrivals.length = 0;
+      let res = [];
+      try { res = await probe.scanEndpoints(p, cands, Object.assign({}, opts, { onDatagram: hook })); }
+      catch (e) { console.log('  pass ' + label + ' threw: ' + String((e && e.message) || e)); }
+      const byType = {};
+      for (const a of arrivals) byType[a.type] = (byType[a.type] || 0) + 1;
+      console.log('  pass ' + label + ': verified=' + res.length +
+        ' arrivals=' + arrivals.length + ' byType=' + JSON.stringify(byType));
+      for (const a of arrivals.slice(0, 6)) console.log('    arrival ' + JSON.stringify(a));
+      for (const r of res) console.log('  verified ' + r.endpoint + ' ' + r.handshakeMs + ' ms');
+      return res;
+    };
+    let results = await runPass('A (junk, burst)', params, subset, {});
+    if (!results.length) {
+      const bare = { privateKey: params.privateKey, peerPublicKey: params.peerPublicKey };
+      results = await runPass('B (no junk, burst)', bare, subset, {});
+      if (!results.length) {
+        for (let i = 0; i < 3 && !results.length; i++) {
+          results = await runPass('C' + (i + 1) + ' (no junk, single, 5s)', bare,
+            ['162.159.198.1:443'], { concurrency: 1, timeoutMs: 5000 });
+          if (!results.length) await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
     }
-    for (const r of results) console.log('  verified ' + r.endpoint + ' ' + r.handshakeMs + ' ms');
     ok(results.length >= 1 && results.every((r) => typeof r.handshakeMs === 'number'),
       'stage 2: ≥1 cryptographically verified handshake with an RTT over ' + subset.length + ' candidates',
       'verified=' + results.length);

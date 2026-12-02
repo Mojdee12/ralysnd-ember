@@ -523,6 +523,16 @@ async function probeOne(params, endpoint, opts) {
        * candidate's response — is IGNORED and the wait
        * continues to the timeout budget. The pre-fix handler
        * settled null on the first datagram of any kind. */
+      if (typeof opts.onDatagram === 'function') {
+        try {
+          opts.onDatagram({
+            endpoint: String(endpoint),
+            from: String(rinfo.address) + ':' + rinfo.port,
+            length: msg.length,
+            type: msg.length >= 4 ? msg.readUInt32LE(0) : -1,
+          });
+        } catch { /* diagnostics never break the probe */ }
+      }
       let verified = null;
       try {
         verified = decideProbeDatagram(params, initiation, msg, rinfo, { address: ip, port: parsed.port });
