@@ -347,10 +347,30 @@ async function httpLocal(method, p, body, timeoutMs) {
     ok(!exchanges.some((x) => x.status === 415), 'flow: no exchange in the driven flow got a 415',
       JSON.stringify(exchanges.filter((x) => x.status === 415)));
     const flowId = flowDeletes.length ? decodeURIComponent(flowDeletes[0].path.split('/').pop()) : '';
-    const afterCancel = flowId ? await moz.signInState(flowId).catch(() => null) : null;
+    /* BUILD 2053 (CI conviction 3, run 46782773604): the core's
+     * cancel lands ASYNCHRONOUSLY — DELETE invokes the session's
+     * context cancel, and the step flips to 'cancelled' when the
+     * session goroutine processes it (signin_flow.go runBrowser).
+     * A single immediate read races that transition (and the
+     * pre-fix leg swallowed the read's error, so the failure
+     * printed a bare 'null'). Poll like the production flow
+     * does (1 s cadence there; 500 ms here, 10 s bound) and
+     * report the last observed step/error verbatim. */
+    let afterCancel = null; let afterDetail = 'no read attempted';
+    for (let i = 0; i < 20 && flowId; i++) {
+      try {
+        afterCancel = await moz.signInState(flowId);
+        afterDetail = 'step=' + (afterCancel && afterCancel.step);
+        if (afterCancel && afterCancel.step === 'cancelled') break;
+      } catch (e) {
+        afterDetail = 'signInState error: ' + String(e && e.message || e).slice(0, 200);
+        afterCancel = null;
+      }
+      await sleep(500);
+    }
     ok(!!afterCancel && afterCancel.step === 'cancelled',
       'flow: the core session is actually cancelled afterwards (signInState step === cancelled)',
-      JSON.stringify(afterCancel).slice(0, 160));
+      afterDetail + ' | last=' + JSON.stringify(afterCancel).slice(0, 160));
   } catch (e) {
     ok(false, 'mozilla contract leg completed', String(e && e.stack || e).slice(0, 600));
   } finally {
