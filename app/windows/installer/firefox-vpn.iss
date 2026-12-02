@@ -430,9 +430,13 @@ end;
 // A file that cannot be loaded never equals anything.
 function FileContentsEqual(FileA: String; FileB: String): Boolean;
 var
-  A: String;
-  B: String;
+  A: AnsiString;
+  B: AnsiString;
 begin
+  { LoadStringFromFile's var parameter is AnsiString in this
+    Inno's Pascal Script (the shape the JSON readers above
+    already compile with); String buffers are a type mismatch
+    — CI compile-convicted, run 46809201476. }
   Result := False;
   if LoadStringFromFile(FileA, A) and LoadStringFromFile(FileB, B) then
     Result := (A = B);
