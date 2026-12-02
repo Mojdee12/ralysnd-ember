@@ -128,7 +128,7 @@ async function httpLocal(method, p, body, timeoutMs) {
 
 (async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2052-moz-'));
-  const core = spawn(coreExe, ['-app', '-data-dir', dataDir], { windowsHide: true });
+  let core = spawn(coreExe, ['-app', '-data-dir', dataDir], { windowsHide: true });
   let coreOut = '';
   core.stdout.on('data', (d) => { coreOut += d; });
   core.stderr.on('data', (d) => { coreOut += d; });
@@ -152,11 +152,40 @@ async function httpLocal(method, p, body, timeoutMs) {
     ok(noBody.status === 415, 'non-GET without a JSON body is refused 415', 'got ' + noBody.status);
 
     /* Load the SHELL's real controllers and drive its client. */
+    /* BUILD 2053 (CI conviction, run 46778696957): the bridge's
+     * svc surface must answer the proc verbs TRUTHFULLY — the
+     * sign-in flow's ensureCoreRunning() reads proc.state to
+     * decide adoption vs start. The pre-fix bridge answered
+     * {ok:true} to everything, so proc.state never reported
+     * the leg's own running core and the flow burned 15 s in
+     * waitProcRunning against a process that was never going
+     * to report running. proc.state now reflects the leg's
+     * real core; proc.start respawns it for real if it died;
+     * proc.stop kills it. Nothing is faked: the flow adopts
+     * (or starts) the same shipped binary on the same data
+     * dir the rest of the leg drives. */
+    const svcCall = async (method, params) => {
+      if (method === 'proc.state') {
+        return { running: core.exitCode === null && !core.killed, exitCode: core.exitCode, pid: core.pid };
+      }
+      if (method === 'proc.start') {
+        if (core.exitCode === null && !core.killed) return { ok: true, pid: core.pid };
+        core = spawn(coreExe, ['-app', '-data-dir', dataDir], { windowsHide: true });
+        core.stdout.on('data', (d) => { coreOut += d; });
+        core.stderr.on('data', (d) => { coreOut += d; });
+        return { ok: true, pid: core.pid };
+      }
+      if (method === 'proc.stop') {
+        try { core.kill(); } catch { /* already gone */ }
+        return { ok: true };
+      }
+      return { ok: true };
+    };
     global.window = {
       __appRoot: installRoot,
       __emberSettings: { mozillaBootstrap: 'off' },
       ember: {
-        call: async () => ({ ok: true }),
+        call: svcCall,
         meta: async () => ({ userData: dataDir }),
         store: { get: async () => null, set: async () => {} },
         tcpPing: async () => ({ ok: false }),
