@@ -30,8 +30,11 @@
  * SameDir's junction blindness is documented as a known
  * limitation; W6 — stage-then-swap: the copy lands in
  * accounts.staging-2053, verification runs against the
- * staging copy and compares every account.json's byte SIZE
- * (FindFirst/FindNext TFindRec.Size) as well as its shape,
+ * staging copy and compares every account.json's CONTENT
+ * (FileContentsEqual via LoadStringFromFile — the byte-size
+ * form was CI compile-convicted, run 46804668188: the CI
+ * Inno's Pascal Script predates TFindRec.Size) as well as
+ * its shape,
  * only the final rename writes the live accounts path, a
  * failed candidate's staging tree is deleted before the
  * next candidate, and a failed rescue leaves no staging
@@ -136,13 +139,13 @@ ok(fromBody.includes('Staging := AddBackslash(StagingDataDir)') &&
   'W6: robocopy targets the STAGING tree, never the live accounts folder');
 ok(fromBody.includes('VerifyAccountStoreCopied(SrcDataDir, StagingDataDir)'),
   'W6: verification runs against the staging copy, not the live destination');
-ok(flat.includes('function FileSizeOf(FileName: String): Int64') && flat.includes('FindRec.Size'),
-  'W6: FileSizeOf reads byte counts via FindFirst/FindNext (TFindRec.Size)');
+ok(flat.includes('function FileContentsEqual(FileA: String; FileB: String): Boolean') && flat.includes('LoadStringFromFile'),
+  'W6: FileContentsEqual compares file contents via LoadStringFromFile (TFindRec.Size is unavailable in the CI Inno — compile-convicted run 46804668188)');
 const vjBody = bodyOf('function VerifyAccountJsonCopied', '// VerifyAccountStoreCopied: step 5');
 ok(vjBody.includes('VerifyCopiedFile(Rel, SrcDataDir, DstDataDir)') &&
-   vjBody.includes('FileSizeOf(AddBackslash(SrcDataDir) + Rel)') &&
-   vjBody.includes('FileSizeOf(AddBackslash(DstDataDir) + Rel)'),
-  'W6: every account.json must exist at its mirror, parse AND match the source byte size');
+   vjBody.includes('FileContentsEqual(AddBackslash(SrcDataDir) + Rel,') &&
+   vjBody.includes('AddBackslash(DstDataDir) + Rel)'),
+  'W6: every account.json must exist at its mirror, parse AND match the source content exactly');
 ok(fromBody.includes('RenameFile(Staging, Dst)') && !fromBody.includes('ForceDirectories(Dst)'),
   'W6: the live accounts path is written ONLY by the final rename of the verified staging tree');
 const iVerifyStage = fromBody.indexOf('VerifyAccountStoreCopied(SrcDataDir, StagingDataDir)');

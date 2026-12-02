@@ -419,23 +419,23 @@ begin
     Result := JsonLooksParseable(AddBackslash(DstDir) + Name);
 end;
 
-// FileSizeOf returns one file's byte size, read from the
-// FindFirst/FindNext record (TFindRec.Size) — the only size
-// source Inno Pascal exposes. -1 when the file is not found,
-// so a missing mirror never equals a real source size.
-function FileSizeOf(FileName: String): Int64;
+// FileContentsEqual reports whether two files hold identical
+// text. It replaces the byte-size comparison this verification
+// first shipped with: CI compile-convicted it (run
+// 46804668188 — the CI Inno's Pascal Script predates
+// TFindRec.Size: "Unknown identifier 'SIZE'"). Content equality
+// via LoadStringFromFile is version-proof and strictly
+// stronger for these JSON store files: a truncated or partial
+// mirror can share neither content nor length with its source.
+// A file that cannot be loaded never equals anything.
+function FileContentsEqual(FileA: String; FileB: String): Boolean;
 var
-  FindRec: TFindRec;
+  A: String;
+  B: String;
 begin
-  Result := -1;
-  if FindFirst(FileName, FindRec) then
-  begin
-    try
-      Result := FindRec.Size;
-    finally
-      FindClose(FindRec);
-    end;
-  end;
+  Result := False;
+  if LoadStringFromFile(FileA, A) and LoadStringFromFile(FileB, B) then
+    Result := (A = B);
 end;
 
 // VerifyAllFilesCopied (FIX 14): every file under SrcDir
@@ -574,7 +574,7 @@ end;
 // STAGE-THEN-SWAP (2053 fix round, W6): a candidate's
 // accounts subtree is copied into a STAGING tree under the
 // destination data dir and verified THERE (per-file mirror,
-// plus every account.json present, parseable AND byte-size
+// plus every account.json present, parseable AND content-equal
 // equal to its source); only a fully verified staging tree
 // is renamed into place as the live accounts folder. A
 // failed candidate's staging tree is deleted before the
@@ -626,7 +626,7 @@ end;
 
 // VerifyAccountJsonCopied: one account's account.json must
 // be present at its mirror, parseable (the brace-shape
-// check), AND byte-size EQUAL to the source (W6: existence
+// check), AND content EQUAL to the source (W6: existence
 // + shape alone passed a truncated or foreign copy left by
 // an earlier failed attempt; the size comparison is what
 // distinguishes the source's file from debris).
@@ -636,13 +636,13 @@ var
 begin
   Rel := 'accounts\' + AccountId + '\account.json';
   Result := VerifyCopiedFile(Rel, SrcDataDir, DstDataDir) and
-    (FileSizeOf(AddBackslash(SrcDataDir) + Rel) =
-     FileSizeOf(AddBackslash(DstDataDir) + Rel));
+    FileContentsEqual(AddBackslash(SrcDataDir) + Rel,
+     AddBackslash(DstDataDir) + Rel);
 end;
 
 // VerifyAccountStoreCopied: step 5's per-file mirror check
 // over the accounts subtree, plus every source account.json
-// present, parseable AND size-equal at its mirror path.
+// present, parseable AND content-equal at its mirror path.
 // DstDataDir names wherever the copy under test lives —
 // during the rescue that is the STAGING tree, never the
 // live destination (W6).
