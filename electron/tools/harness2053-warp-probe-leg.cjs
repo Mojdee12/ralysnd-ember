@@ -255,8 +255,19 @@ async function main() {
      * zero arrivals = nothing came back at all. */
     const arrivals = [];
     let totalArrivals = 0;
+    /* Arrivals that would convict the PROBE (as opposed to the
+     * environment): a response-shaped datagram (92 B, type 2)
+     * that failed verification, or a cookie reply (64 B,
+     * type 3) the probe does not answer. Anything else — e.g.
+     * the 16-byte type-207 noise datagram a WARP edge returned
+     * in run 46801014823 — is network noise the probe correctly
+     * ignores while it waits. */
+    let convictingArrivals = 0;
     let stage2EnvSkipped = false;
-    const hook = (d) => arrivals.push(d);
+    const hook = (d) => {
+      arrivals.push(d);
+      if ((d.type === 2 && d.length === 92) || d.type === 3) convictingArrivals++;
+    };
     const runPass = async (label, p, cands, opts) => {
       totalArrivals += arrivals.length;
       arrivals.length = 0;
@@ -296,9 +307,12 @@ async function main() {
      *       zero-version Initial with a Version Negotiation
      *       packet; proves the exact host:port UDP path.
      * Verdicts:
-     *   - a type-2 arrival that FAILED verification in any pass
-     *     would already have failed above (arrivals recorded);
-     *     cookie replies (type 3) likewise — neither occurred.
+     *   - a response-shaped arrival (92 B, type 2) that FAILED
+     *     verification, or a cookie reply (type 3), convicts the
+     *     probe and FAILS the leg (tracked as convictingArrivals);
+     *     other datagrams are noise the probe rightly ignores
+     *     (run 46801014823 produced exactly one: 16 B, type 207,
+     *     from a WARP edge — not a WireGuard message at all).
      *   - WG silent but (a) and (b) answer → the WARP service
      *     refuses this source class (datacenter runner range):
      *     NAMED LIMITATION L-2053-WARP-ENV, stages 2/3 report
@@ -335,9 +349,9 @@ async function main() {
       envClass = 'dns53=' + (dnsAns ? 'answered(' + dnsAns.length + 'B)' : 'silent') +
         ' quic443=' + (vnAns ? 'answered(' + vnAns.length + 'B)' : 'silent');
       console.log('  environment probes: ' + envClass);
-      const badArrival = (totalArrivals + arrivals.length) > 0;
-      if (badArrival) {
-        ok(false, 'stage 2: arrivals occurred but none verified (see pass log)', envClass);
+      if (convictingArrivals > 0) {
+        ok(false, 'stage 2: response-shaped or cookie arrivals occurred but none verified (see pass log)',
+          'convicting=' + convictingArrivals + ' ' + envClass);
       } else {
         console.log('  stage 2/3: ENV-SKIPPED — NAMED LIMITATION L-2053-WARP-ENV: ' +
           'no UDP replies from WARP edges on this runner (' + envClass + '); ' +
