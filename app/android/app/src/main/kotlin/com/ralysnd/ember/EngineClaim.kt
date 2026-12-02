@@ -33,12 +33,72 @@ import java.io.File
  * that host is torn down by the host's own start path; the
  * claim still moves to the incoming kind.
  *
+ * A second exception (build 2163,
+ * diagnosis-psiphon-chain-2162 §7.1): a claimant may name a
+ * SUBORDINATE — the chain underlay its own session hosts.
+ * A marker naming the subordinate is hosted, not displaced:
+ * the underlay owns no claim of its own (build 2123), so a
+ * marker naming it is either the live underlay this session
+ * just started or a ghost of one — and in neither case may
+ * the host's claim kill what its session is about to ride.
+ *
  * The marker is evidence, not proof of life: a killed
  * process leaves it behind. Readers that act on it (the
  * Dart shell's foreground re-arbitration) verify liveness
  * against the engines' own state before believing it, and
  * clear it when nothing it names is live.
  */
+/** What a claim does with the previous owner (build 2163). */
+internal enum class ClaimAction {
+    /** The slot was free, or already the claimant's. */
+    TAKE_CLEAN,
+
+    /** Both kinds are XrayVpnService-hosted (build 2119):
+     *  the marker moves, nothing is stopped. */
+    TAKE_XRAY_HOSTED,
+
+    /** The previous owner is the claimant's own subordinate
+     *  (a chain underlay): the marker moves to the host,
+     *  nothing is stopped. */
+    HOST_SUBORDINATE,
+
+    /** A different, unrelated owner: stop it, then take. */
+    DISPLACE,
+}
+
+/**
+ * Build 2163 (diagnosis-psiphon-chain-2162 §7.1): the
+ * claim's decision, extracted pure so the regression lock
+ * executes the real rule. Up to 2162 the only
+ * non-displacement relation was 2119's Xray-hosted one;
+ * a chain host claiming over a marker naming its own
+ * underlay displaced — killed — the underlay it had just
+ * started (the 2026-12-02 chained-session failure: the
+ * underlay-side exemption of build 2123 was one-sided,
+ * and the host-side half was never written).
+ */
+internal object EngineClaimDecision {
+    /** The session kinds XrayVpnService hosts (build 2119). */
+    fun isXrayHosted(engine: String): Boolean =
+        engine == EngineClaim.XRAY ||
+            engine == EngineClaim.WARP ||
+            engine == EngineClaim.AETHER
+
+    fun decide(
+        previous: String?,
+        engine: String,
+        subordinate: String?,
+    ): ClaimAction = when {
+        previous == null || previous == engine ->
+            ClaimAction.TAKE_CLEAN
+        subordinate != null && previous == subordinate ->
+            ClaimAction.HOST_SUBORDINATE
+        isXrayHosted(previous) && isXrayHosted(engine) ->
+            ClaimAction.TAKE_XRAY_HOSTED
+        else -> ClaimAction.DISPLACE
+    }
+}
+
 object EngineClaim {
     const val MOZILLA = "mozilla"
     const val XRAY = "xray"
@@ -149,7 +209,11 @@ object EngineClaim {
      * start it rides on; the start proceeds and the Dart
      * re-arbitration remains as the backstop.
      */
-    fun claim(context: Context, engine: String): String? {
+    fun claim(
+        context: Context,
+        engine: String,
+        subordinate: String? = null,
+    ): String? {
         // Build 2126 (audit A26-29): a claim is a natural,
         // infrequent housekeeping moment — reap any
         // AtomicFile temp orphans in filesDir while here.
@@ -164,7 +228,10 @@ object EngineClaim {
                 prev = owner(context)
                 val previous = prev
                 if (previous != null && previous != engine) {
-                    if (isXrayHosted(previous) && isXrayHosted(engine)) {
+                    when (EngineClaimDecision.decide(
+                        previous, engine, subordinate,
+                    )) {
+                        ClaimAction.TAKE_XRAY_HOSTED -> {
                     // Build 2119 (audit F-04): both kinds are
                     // hosted by XrayVpnService itself. Stopping
                     // the "previous owner" would send that same
@@ -179,17 +246,35 @@ object EngineClaim {
                     // claim still moves to the incoming kind, so
                     // every other engine now displaces — and
                     // reads — the true owner by name.
-                        CrashLog.breadcrumb(
-                            context,
-                            "engine-claim: $engine takes the xray-hosted " +
-                                "slot from $previous",
-                        )
-                    } else {
-                        stopEngine(context, previous)
-                        CrashLog.breadcrumb(
-                            context,
-                            "engine-claim: $engine displaced $previous",
-                        )
+                            CrashLog.breadcrumb(
+                                context,
+                                "engine-claim: $engine takes the xray-hosted " +
+                                    "slot from $previous",
+                            )
+                        }
+                        ClaimAction.HOST_SUBORDINATE -> {
+                    // Build 2163 (diagnosis-psiphon-chain-2162
+                    // §7.1): the previous owner is this
+                    // session's own chain underlay — the
+                    // claimant HOSTS it; stopping it would
+                    // kill the session's exit before the
+                    // session begins (the 2026-12-02 failure:
+                    // a stale `psiphon` marker over the live
+                    // underlay, displaced by its own host).
+                    // The claim still moves to the host.
+                            CrashLog.breadcrumb(
+                                context,
+                                "engine-claim: $engine hosts " +
+                                    "$previous underlay",
+                            )
+                        }
+                        else -> {
+                            stopEngine(context, previous)
+                            CrashLog.breadcrumb(
+                                context,
+                                "engine-claim: $engine displaced $previous",
+                            )
+                        }
                     }
                 }
                 AtomicFile.writeText(file(context), engine)
@@ -199,10 +284,6 @@ object EngineClaim {
         }
         return prev
     }
-
-    /** The session kinds XrayVpnService hosts (build 2119). */
-    private fun isXrayHosted(engine: String): Boolean =
-        engine == XRAY || engine == WARP || engine == AETHER
 
     /** Releases the claim when [engine] still owns it. */
     fun release(context: Context, engine: String) {
@@ -281,7 +362,19 @@ object EngineClaim {
             PSIPHON -> stopByIntent(
                 context,
                 Intent(context, PsiphonVpnService::class.java)
-                    .setAction(PsiphonVpnService.ACTION_STOP),
+                    .setAction(PsiphonVpnService.ACTION_STOP)
+                    // Build 2163 (diagnosis-psiphon-chain-2162
+                    // §7.2): a claim-originated stop is a
+                    // DISPLACEMENT, and carries the origin so
+                    // a proxy-only (underlay) instance can
+                    // refuse it — defence in depth behind the
+                    // chain-aware claim. The user's stop and
+                    // the chain host's reap carry no origin
+                    // and always land.
+                    .putExtra(
+                        PsiphonStopGuard.EXTRA_ORIGIN,
+                        PsiphonStopGuard.ORIGIN_DISPLACEMENT,
+                    ),
             )
             URNETWORK -> stopByIntent(
                 context,

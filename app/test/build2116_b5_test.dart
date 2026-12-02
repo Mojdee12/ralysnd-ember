@@ -127,20 +127,31 @@ void main() {
       expect(src, contains('"exitUnverified" to outcome.exitUnverified'));
     });
 
-    test('B5-8: the engine validation is recorded and outranks '
-        'a cold re-probe', () {
+    test('B5-8 (2163 shape): the override is a disciplined '
+        'decision, reported to Dart — never a clock-only '
+        'stamp of trust', () {
       final src = _kotlin();
       expect(src, contains('wireguard tunnel validated'));
-      expect(src, contains('engineValidatedAtMs'));
-      expect(src, contains('fun engineValidationFresh()'));
-      // dataProbe routes its failures through the verdict.
+      // The verdict decision is the extracted pure
+      // function over {stampFresh, slotConnected,
+      // stampGeneration, currentGeneration, failureKind}
+      // (build 2163 interface contract) — dataProbe
+      // delegates to it instead of asking the clock alone.
       final probe = src.substring(
         src.indexOf('fun dataProbe()'),
         src.indexOf('private fun probeRequest('),
       );
-      expect(probe, contains('fun verdict('));
-      expect(probe, contains('engineValidationFresh()'));
+      expect(probe, contains('AetherProofDecision.overrideApplies'));
+      // The result map reports whether a pass came from
+      // the override, so the Dart side can refuse to
+      // compound it with the 2115 trace leniency.
+      expect(probe, contains('"viaEngineValidation" to'));
       expect(probe, contains('engine-validated (re-check said:'));
+      // The Dart controller consumes the flag.
+      final dart = File('lib/aether/aether_controller.dart')
+          .readAsStringSync();
+      expect(dart, contains("verdict['viaEngineValidation'] == true"));
+      expect(dart, contains('dataProofViaOverride'));
     });
 
     test('B5-9: the probe budget scales with the measured RTT', () {

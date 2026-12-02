@@ -5,6 +5,8 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.Socket
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import kotlin.concurrent.thread
 
 /**
@@ -30,14 +32,19 @@ import kotlin.concurrent.thread
  *   re-register (dossier risk: a silent renewal burns the
  *   account's registration budget and hides the refusal). The
  *   only renewal path is the explicit Renew action below.
- * - Readiness is a SINGLE-socket SOCKS greeting wait (up to
- *   45 s direct; a chained run, whose scan must validate
- *   through the session's exit-node, gets 150 s — build
- *   2080): the listener binds early but only answers once a
- *   gateway has passed a real data-plane check, and a 500 ms
- *   poll loop would queue dead greetings ahead of the real
- *   connection. A sibling thread watches the process and
- *   closes the socket if the core dies mid-wait. Build 2087
+ * - Readiness (build 2163) is a SINGLE-socket SOCKS greeting
+ *   wait (up to 45 s direct; a chained run, whose scan must
+ *   validate through the session's exit-node, gets 150 s —
+ *   build 2080) AND the app's own validated transfer through
+ *   the tunnel: the greeting alone no longer stamps ready.
+ *   After the greeting is answered, one generate_204-class
+ *   transfer must pass through the core's SOCKS (see
+ *   [dataProofThroughSocks]) before ready=true. The listener
+ *   binds early but only answers once a gateway has passed a
+ *   real data-plane check, and a 500 ms poll loop would queue
+ *   dead greetings ahead of the real connection. A sibling
+ *   thread watches the process and closes the socket if the
+ *   core dies mid-wait. Build 2087
  *   (analysis A1): the greeting CONNECT is retried until the
  *   deadline while the process lives — a loopback connect to
  *   a not-yet-bound port is refused instantly, and the old
@@ -89,9 +96,12 @@ object EmberWarpCore {
     var running: Boolean = false
         private set
 
-    /** The data-plane gate passed: the SOCKS greeting was
-     *  answered, which the core only does after a gateway
-     *  carried a real check. */
+    /** The data-plane gate passed (build 2163): the SOCKS
+     *  greeting was answered AND the app's own validated
+     *  transfer passed through the tunnel. The core's
+     *  greeting contract alone no longer stamps ready — a
+     *  core that answers but does not carry real data never
+     *  sets this. */
     @Volatile
     var ready: Boolean = false
         private set
@@ -408,6 +418,8 @@ object EmberWarpCore {
                     // SOCKS5 greeting: VER=5, one method, no-auth.
                     s.getOutputStream().write(byteArrayOf(5, 1, 0))
                     s.getOutputStream().flush()
+                    var greetingAnswered = false
+                    var greetingSuccessMs = 0L
                     while (System.currentTimeMillis() < deadline) {
                         // Build 2080: the read may block for the
                         // whole remaining wait — the liveness
@@ -427,13 +439,62 @@ object EmberWarpCore {
                             read += n
                         }
                         if (read == 2 && reply[0].toInt() == 5) {
-                            ready = true
-                            stage = "ready"
+                            greetingAnswered = true
+                            greetingSuccessMs =
+                                System.currentTimeMillis()
                             break
                         }
                         if (read < 2) break
                     }
-                    if (!ready && process === p) {
+                    if (greetingAnswered) {
+                        // Build 2163 (diagnosis §7, the legacy
+                        // core's adjacent absence): the greeting
+                        // is necessary but no longer sufficient.
+                        // Readiness additionally requires ONE
+                        // validated application transfer through
+                        // this port before ready=true /
+                        // stage="ready". The proof runs on its
+                        // OWN fresh sockets, AFTER the greeting
+                        // above — that does not violate the
+                        // single-greeting rule, which governs
+                        // greetings written before the core is
+                        // up (a poll loop queueing dead
+                        // greetings ahead of the real
+                        // connection); by now the core has
+                        // answered and is up. Attempts stop at
+                        // the proof deadline: for a direct run,
+                        // the later of the greeting deadline and
+                        // 8 s after the greeting succeeded (no
+                        // caller waits tighter than that); for
+                        // a CHAINED run, the greeting deadline
+                        // itself — the chained caller's wait IS
+                        // that deadline, and a proof finishing
+                        // after it would be declared "not ready
+                        // in time" by a caller that has already
+                        // given up (adversarial W-3).
+                        val proofDeadline =
+                            if (chainedRun) {
+                                deadline
+                            } else {
+                                maxOf(
+                                    deadline,
+                                    greetingSuccessMs + 8_000L,
+                                )
+                            }
+                        if (dataProofThroughSocks(port, proofDeadline) &&
+                            process === p
+                        ) {
+                            ready = true
+                            stage = "ready"
+                        } else if (!ready && process === p) {
+                            stage = if (renewNeeded) "refused" else "error"
+                            if (lastError.isEmpty()) {
+                                lastError =
+                                    "the EmberWarp core answered, but " +
+                                        "real data did not pass through it"
+                            }
+                        }
+                    } else if (!ready && process === p) {
                         stage = if (renewNeeded) "refused" else "error"
                         if (lastError.isEmpty()) {
                             lastError =
@@ -457,6 +518,182 @@ object EmberWarpCore {
                 watcher.interrupt()
             }
         }
+    }
+
+    /**
+     * Build 2163: the readiness data proof — ONE validated
+     * application transfer through the core's SOCKS port at
+     * [port], trying the generate_204 endpoints in order and
+     * stopping at [proofDeadlineMs]. The first success wins.
+     * Every attempt runs on its own fresh socket (see
+     * [attemptGenerate204]).
+     */
+    private fun dataProofThroughSocks(
+        port: Int,
+        proofDeadlineMs: Long,
+    ): Boolean {
+        if (attemptGenerate204(
+                port, "www.gstatic.com", 80, false, proofDeadlineMs,
+            )
+        ) {
+            return true
+        }
+        if (attemptGenerate204(
+                port, "connectivitycheck.gstatic.com", 80, false,
+                proofDeadlineMs,
+            )
+        ) {
+            return true
+        }
+        if (attemptGenerate204(
+                port, "www.gstatic.com", 443, true, proofDeadlineMs,
+            )
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * One proof attempt (build 2163): a fresh socket to the
+     * core's SOCKS port, a SOCKS5 no-auth greeting and a
+     * domain-form CONNECT to [host]:[targetPort], then an
+     * HTTP GET /generate_204 over that connection (TLS-wrapped
+     * when [useTls]). Success is exactly an HTTP 204 status
+     * line. Bounds: connect timeout 5 s, IO timeout 8 s, each
+     * additionally clamped to the time left before
+     * [proofDeadlineMs] — no attempt starts once the deadline
+     * has passed.
+     */
+    private fun attemptGenerate204(
+        socksPort: Int,
+        host: String,
+        targetPort: Int,
+        useTls: Boolean,
+        proofDeadlineMs: Long,
+    ): Boolean {
+        fun remainingMs(): Long =
+            proofDeadlineMs - System.currentTimeMillis()
+        if (remainingMs() <= 0) return false
+        var raw: Socket? = null
+        var transport: Socket? = null
+        try {
+            val connectTimeout =
+                minOf(5_000L, remainingMs()).toInt().coerceAtLeast(1)
+            val ioTimeout =
+                minOf(8_000L, remainingMs()).toInt().coerceAtLeast(1)
+            val socket = Socket()
+            raw = socket
+            transport = socket
+            socket.connect(
+                InetSocketAddress("127.0.0.1", socksPort),
+                connectTimeout,
+            )
+            socket.soTimeout = ioTimeout
+            val out = socket.getOutputStream()
+            val input = socket.getInputStream()
+            // SOCKS5 greeting: VER=5, one method, no-auth.
+            out.write(byteArrayOf(5, 1, 0))
+            out.flush()
+            val greeting = readExactly(input, 2) ?: return false
+            if (greeting[0].toInt() != 5 || greeting[1].toInt() != 0) {
+                return false
+            }
+            // CONNECT, domain form: VER CMD RSV ATYP=3, the
+            // host length + bytes, then the port big-endian.
+            val hostBytes = host.toByteArray(Charsets.US_ASCII)
+            val connect = ByteArray(5 + hostBytes.size + 2)
+            connect[0] = 5
+            connect[1] = 1
+            connect[2] = 0
+            connect[3] = 3
+            connect[4] = hostBytes.size.toByte()
+            hostBytes.copyInto(connect, 5)
+            connect[5 + hostBytes.size] =
+                ((targetPort shr 8) and 0xFF).toByte()
+            connect[6 + hostBytes.size] =
+                (targetPort and 0xFF).toByte()
+            out.write(connect)
+            out.flush()
+            val head = readExactly(input, 4) ?: return false
+            if (head[0].toInt() != 5 || head[1].toInt() != 0) {
+                return false
+            }
+            // Skip the bound address the reply carries, by type.
+            val skip = when (head[3].toInt()) {
+                1 -> 4 + 2
+                3 -> {
+                    val len = input.read()
+                    if (len < 0) return false
+                    len + 2
+                }
+                4 -> 16 + 2
+                else -> return false
+            }
+            if (readExactly(input, skip) == null) return false
+            val conn: Socket = if (useTls) {
+                // getDefault()'s static type is the plain
+                // SocketFactory; the layering overload is
+                // SSLSocketFactory's own.
+                val tls = (SSLSocketFactory.getDefault()
+                    as SSLSocketFactory)
+                    .createSocket(socket, host, targetPort, false)
+                    as SSLSocket
+                tls.soTimeout = ioTimeout
+                tls.startHandshake()
+                transport = tls
+                tls
+            } else {
+                socket
+            }
+            conn.getOutputStream().write(
+                (
+                    "GET /generate_204 HTTP/1.1\r\n" +
+                        "Host: $host\r\n" +
+                        "Connection: close\r\n\r\n"
+                    ).toByteArray(Charsets.US_ASCII),
+            )
+            conn.getOutputStream().flush()
+            // The status line only: read byte-wise to '\n',
+            // capped, under the socket's IO timeout.
+            val line = StringBuilder()
+            var b = conn.getInputStream().read()
+            while (b >= 0 && b != '\n'.code && line.length < 256) {
+                if (b != '\r'.code) line.append(b.toChar())
+                b = conn.getInputStream().read()
+            }
+            if (line.isEmpty()) return false
+            val parts = line.toString().split(" ")
+            return parts.size >= 2 && parts[1] == "204"
+        } catch (e: Exception) {
+            return false
+        } finally {
+            try {
+                transport?.close()
+            } catch (_: Exception) {
+            }
+            if (raw !== transport) {
+                try {
+                    raw?.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    /** Reads exactly [count] bytes or returns null at EOF. */
+    private fun readExactly(
+        input: java.io.InputStream,
+        count: Int,
+    ): ByteArray? {
+        val bytes = ByteArray(count)
+        var read = 0
+        while (read < count) {
+            val n = input.read(bytes, read, count - read)
+            if (n < 0) return null
+            read += n
+        }
+        return bytes
     }
 
     /** Tails the core log for the refusal line (the Renew

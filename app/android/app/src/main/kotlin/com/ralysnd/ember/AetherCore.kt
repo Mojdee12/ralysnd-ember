@@ -11,6 +11,7 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
@@ -178,6 +179,22 @@ object AetherStageParser {
     fun isDataPlaneRetry(line: String): Boolean =
         DATA_PLANE_RETRY_RES.any { it.containsMatchIn(line) }
 
+    private val TUNNEL_DEATH_RE =
+        Regex("""tunnel (closed|ended|exited)""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Build 2163: the core's tunnel-death vocabulary — the
+     * stage machine already classifies these lines
+     * RECONNECTING, but before 2163 the validation stamp did
+     * not listen to them: the death line of the 2026-12-02
+     * device session ("WireGuard tunnel ended: … dataplane
+     * timeout; reconnecting") matched none of the three
+     * retry patterns, so a dead tunnel's stamp stayed fresh
+     * evidence for up to 180 s (diagnosis-emberwarp-2162 §3.3).
+     */
+    fun isTunnelDeath(line: String): Boolean =
+        TUNNEL_DEATH_RE.containsMatchIn(line)
+
     private val DATA_PLANE_PROOF_RES: List<Regex> = listOf(
         Regex("""masque tunnel validated""", RegexOption.IGNORE_CASE),
         // Build 2116 (B5-8): the WireGuard engine's own
@@ -193,11 +210,21 @@ object AetherStageParser {
     private val RTT_MS_RE =
         Regex("""rtt\s+(\d+)\s*ms""", RegexOption.IGNORE_CASE)
 
+    // Build 2163: the WG prober reports its RTT in SECONDS
+    // ("rtt=1.111725846s" — the 2026-12-02 device session),
+    // a form the millisecond pattern above cannot match, so
+    // B5-9's adaptive budget silently never engaged on the
+    // WG face (diagnosis-emberwarp-2162 §5).
+    private val RTT_SECONDS_RE =
+        Regex("""rtt=(\d+(?:\.\d+)?)s\b""", RegexOption.IGNORE_CASE)
+
     /** The endpoint RTT a line reports, in ms (build 2116,
      *  B5-9 — the data probe scales its read budget to the
      *  measured path). */
     fun rttMs(line: String): Int? =
         RTT_MS_RE.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            ?: RTT_SECONDS_RE.find(line)?.groupValues?.get(1)
+                ?.toDoubleOrNull()?.let { (it * 1000).toInt() }
 
     private val IDENTITY_REFUSAL_RES: List<Regex> = listOf(
         Regex("""CERTIFICATE_AND_PRIVATE_KEY_MISMATCH"""),
@@ -755,6 +782,128 @@ data class AetherRunOptions(
     val tlsHelloExit: Boolean = false,
 )
 
+/** How one data-probe failure died (build 2163). Only a
+ *  TIMEOUT may ever be overridden by the engine's validation
+ *  stamp: a REFUSAL is the SOCKS server stating, now, that
+ *  the tunnel is not there — fresher and stronger evidence
+ *  than any stamp — and any other failure shape (a wrong
+ *  status, a short body) is the probe's own verdict, which
+ *  the stamp was never built to outrank. */
+internal enum class AetherProbeFailureKind { TIMEOUT, REFUSAL, OTHER }
+
+/**
+ * One dataProbe run's failure-kind scratch (build 2163,
+ * adversarial W-1): created by the run, passed to its
+ * helpers, never shared — concurrent probes on one slot
+ * (a connect probe and the supervision watch) cannot
+ * cross-set each other's classification. Inside a run it
+ * holds the LAST failure's nature: a timeout followed by
+ * a non-timeout failure classifies as the failure, not
+ * the timeout.
+ */
+internal class AetherProbeKindBox {
+    var lastFailureWasTimeout: Boolean = false
+}
+
+/**
+ * Build 2163: the engine-validation override decision,
+ * extracted pure so the regression lock executes the real
+ * rule (diagnosis-emberwarp-2162 §9.2). Before 2163,
+ * dataProbe's verdict asked ONLY whether the stamp was
+ * fresh (build 2116, B5-8) — a stamp from a tunnel that had
+ * since died overrode the app's own failed proof and the
+ * session presented CONNECTED over no traffic. The stamp
+ * may now outrank a re-probe failure only while ALL of:
+ * the stamp is fresh, the slot is currently connected
+ * (stage CONNECTED, no data-plane demotion), the stamp
+ * belongs to the current tunnel generation, and the
+ * failure was a timeout.
+ */
+internal object AetherProofDecision {
+    fun overrideApplies(
+        stampFresh: Boolean,
+        slotConnected: Boolean,
+        stampGeneration: Long,
+        currentGeneration: Long,
+        failureKind: AetherProbeFailureKind,
+    ): Boolean =
+        stampFresh && slotConnected &&
+            stampGeneration == currentGeneration &&
+            failureKind == AetherProbeFailureKind.TIMEOUT
+}
+
+/**
+ * Build 2163: the validation stamp's state — when the
+ * engine last validated, and WHICH tunnel generation that
+ * validation belonged to — extracted pure behind one seam
+ * so handleLine's reactions and the regression lock drive
+ * the same transitions. A tunnel generation ends when the
+ * core reports the tunnel's death (or a new run starts);
+ * a stamp from an ended generation is void however fresh.
+ * [onLine] performs exactly the stamp-relevant reactions
+ * AetherSlot.handleLine wires, in handleLine's order.
+ */
+internal class AetherValidationLedger(private val freshMs: Long) {
+    @Volatile var generation: Long = 0
+        private set
+    @Volatile var stampAtMs: Long = 0
+        private set
+    @Volatile var stampGeneration: Long = -1
+        private set
+
+    /** A new engine run: a new generation, no stamp. */
+    fun onRunStart() {
+        generation++
+        stampAtMs = 0
+        stampGeneration = -1
+    }
+
+    /** The engine validated the current tunnel end-to-end. */
+    fun onProof(nowMs: Long) {
+        stampAtMs = nowMs
+        stampGeneration = generation
+    }
+
+    /** The tunnel died: its generation ends and any stamp
+     *  it carried is void from this line on. */
+    fun onTunnelDeath() {
+        generation++
+        stampAtMs = 0
+        stampGeneration = -1
+    }
+
+    /** A data-plane retry after CONNECTED withdraws the
+     *  stamp (the build-2116 withdrawal, kept). */
+    fun onStampWithdrawn() {
+        stampAtMs = 0
+        stampGeneration = -1
+    }
+
+    fun fresh(nowMs: Long): Boolean =
+        stampAtMs > 0 && nowMs - stampAtMs <= freshMs
+
+    fun stampBelongsToCurrentGeneration(): Boolean =
+        stampAtMs > 0 && stampGeneration == generation
+
+    /**
+     * The stamp-relevant reactions to one core output line,
+     * in handleLine's order: a death line ends the
+     * generation BEFORE any proof on a later line can stamp
+     * the new one; a retry after CONNECTED withdraws the
+     * stamp; a validation line stamps the current
+     * generation. [stageConnected] is the slot's stage
+     * BEFORE this line is classified (handleLine's own
+     * vantage for its retry demotion).
+     */
+    fun onLine(line: String, nowMs: Long, stageConnected: Boolean) {
+        if (AetherStageParser.isTunnelDeath(line)) onTunnelDeath()
+        if (stageConnected && AetherStageParser.isDataPlaneRetry(line)) {
+            onStampWithdrawn()
+        }
+        if (AetherStageParser.isDataPlaneProof(line)) onProof(nowMs)
+    }
+}
+
 class AetherSlot(
     val id: String,
     val socksPort: Int,
@@ -800,15 +949,39 @@ class AetherSlot(
     // working tunnel). A data-plane retry line after the
     // stamp withdraws it (handleLine), exactly like the
     // demotion above.
-    @Volatile var engineValidatedAtMs: Long = 0
-        private set
+    // Build 2163: the stamp's state lives in the ledger —
+    // it also records WHICH tunnel generation validated,
+    // and a tunnel-death line voids the stamp (before
+    // 2163 the death line matched no withdrawal pattern,
+    // so a dead tunnel's stamp stayed fresh for 180 s and
+    // dataProbe's verdict trusted it over the app's own
+    // failed proof — diagnosis-emberwarp-2162 §3.3).
+    internal val validationLedger =
+        AetherValidationLedger(ENGINE_VALIDATION_FRESH_MS)
+
+    /** When the current generation's validation landed
+     *  (the ledger's stamp), 0 = never. */
+    val engineValidatedAtMs: Long
+        get() = validationLedger.stampAtMs
 
     /** The engine's validation still counts as fresh
-     *  evidence for a proof decision. */
+     *  evidence for a proof decision: fresh AND belonging
+     *  to the tunnel generation that is still current. */
     fun engineValidationFresh(): Boolean =
-        engineValidatedAtMs > 0 &&
-            SystemClock.elapsedRealtime() - engineValidatedAtMs <=
-                ENGINE_VALIDATION_FRESH_MS
+        validationLedger.fresh(SystemClock.elapsedRealtime()) &&
+            validationLedger.stampBelongsToCurrentGeneration()
+
+    // Build 2163: how many SOCKS CONNECTs the server has
+    // refused (REP != 0) through this slot, ever — dataProbe
+    // snapshots it at entry; any refusal during a probe run
+    // is that run's strongest evidence (see verdict()).
+    internal val socksRefusalCount =
+        java.util.concurrent.atomic.AtomicInteger(0)
+
+    // Build 2163: the probe helpers record each failure's
+    // kind in the run's own AetherProbeKindBox (created in
+    // dataProbe) — deliberately NOT a slot field, so
+    // concurrent probes never share classification state.
 
     // Build 2116 (B5-9): the last endpoint RTT the engine
     // reported this run, in ms — the data probe scales its
@@ -1134,8 +1307,10 @@ class AetherSlot(
         scanCycleFailed = false
         // Build 2116 (B5-8/B5-9/B5-3): a fresh run carries
         // no validation stamp, no measured RTT and no
-        // identity verdict from the last one.
-        engineValidatedAtMs = 0
+        // identity verdict from the last one. (Build 2163:
+        // a fresh run is also a fresh tunnel generation in
+        // the stamp ledger.)
+        validationLedger.onRunStart()
         lastRttMs = 0
         identityRefused = false
         // Build 2083: a tlshello run dials out through the
@@ -1359,7 +1534,25 @@ class AetherSlot(
         }
         return when (warpProofOutcome()) {
             WarpProof.VERIFIED -> RungOutcome(null)
-            WarpProof.SILENT -> RungOutcome(null, exitUnverified = true)
+            WarpProof.SILENT ->
+                // Build 2163 (diagnosis-emberwarp-2162 §8.4):
+                // the silent-trace leniency may not compound
+                // an OVERRIDDEN data proof. When the rung's
+                // data "pass" rested on the engine's
+                // validation stamp rather than on transfers
+                // that actually moved, a trace that never
+                // lands leaves NO first-hand evidence at
+                // all — the rung has not carried, exactly as
+                // in the Dart flow.
+                if (verdict["viaEngineValidation"] == true) {
+                    stopLocked()
+                    RungOutcome(
+                        "the data check rested on the engine's " +
+                            "validation and the exit never answered",
+                    )
+                } else {
+                    RungOutcome(null, exitUnverified = true)
+                }
             WarpProof.OFF -> {
                 stopLocked()
                 RungOutcome("the exit answered, but not through WARP (warp=off)")
@@ -1600,8 +1793,9 @@ class AetherSlot(
             // Build 2116 (B5-8): a tunnel that re-broke
             // after validating withdraws the validation
             // stamp too — it is no longer fresh evidence
-            // for the data probe.
-            engineValidatedAtMs = 0
+            // for the data probe. (The withdrawal itself is
+            // the ledger's, in the onLine call below; this
+            // block owns the readiness demotion.)
             if (!dataPlaneStale) {
                 dataPlaneStale = true
                 log(
@@ -1621,11 +1815,21 @@ class AetherSlot(
         ) {
             dataPlaneStale = false
         }
-        // Build 2116 (B5-8): the validation stamp the data
-        // probe trusts over a cold re-probe.
-        if (AetherStageParser.isDataPlaneProof(line)) {
-            engineValidatedAtMs = SystemClock.elapsedRealtime()
-        }
+        // Builds 2116 (B5-8) + 2163: the validation stamp's
+        // reactions to this line — a validation stamps the
+        // current tunnel generation, a data-plane retry
+        // after CONNECTED withdraws the stamp, and (2163) a
+        // tunnel-death line ends the generation and voids
+        // the stamp with it. One seam (the ledger) so the
+        // regression lock drives the same transitions.
+        // `stage` here is still this line's PRE-classify
+        // value — the vantage the retry demotion above
+        // already used.
+        validationLedger.onLine(
+            line,
+            SystemClock.elapsedRealtime(),
+            stage == AetherStage.CONNECTED,
+        )
         val cur = stage
         if (next.isRegression || next.progressRank >= cur.progressRank ||
             cur.progressRank < 0
@@ -1743,6 +1947,12 @@ class AetherSlot(
                 throw IOException("the SOCKS proxy answered out of protocol")
             }
             if (head[1] != 0x00.toByte()) {
+                // Build 2163: a refusal is recorded as it
+                // happens — dataProbe's verdict treats any
+                // refusal during its run as decisive (the
+                // server stating the tunnel is not there
+                // outranks the validation stamp).
+                socksRefusalCount.incrementAndGet()
                 throw IOException(
                     "the SOCKS proxy refused the tunnel connection " +
                         "(code ${head[1].toInt() and 0xFF})",
@@ -2101,7 +2311,12 @@ class AetherSlot(
         val deadline = started + DATA_PROBE_TOTAL_MS
         fun ms() = System.currentTimeMillis() - started
         fun fail(reason: String): Map<String, Any> =
-            mapOf("ok" to false, "detail" to reason, "ms" to ms())
+            mapOf(
+                "ok" to false,
+                "detail" to reason,
+                "ms" to ms(),
+                "viaEngineValidation" to false,
+            )
         // Build 2116 (B5-8, device-proven on build 2115):
         // when the engine validated THIS run's tunnel
         // end-to-end moments ago, its in-protocol
@@ -2109,10 +2324,42 @@ class AetherSlot(
         // third-party endpoints — a re-probe failure (the
         // device case was a read timeout on a 699 ms path
         // the engine had just proven) is recorded in the
-        // detail, never a veto. Without a fresh stamp the
-        // probe's word stands exactly as before.
-        fun verdict(reason: String): Map<String, Any> =
-            if (engineValidationFresh()) {
+        // detail, never a veto.
+        // Build 2163 (diagnosis-emberwarp-2162 §8): the
+        // trust is BOUNDED — the 2026-12-02 device session
+        // showed the unbounded form stamping CONNECTED over
+        // a tunnel that had validated once and then carried
+        // nothing. The decision (AetherProofDecision) now
+        // asks the slot, not just the clock: the stamp must
+        // be fresh, of the CURRENT tunnel generation, with
+        // the slot still connected — and the failure must
+        // be a timeout. A SOCKS refusal during this run is
+        // never overridden: the server stating the tunnel
+        // is not there is stronger evidence than the stamp.
+        // The result says which way it passed
+        // (viaEngineValidation) so the connect's trace
+        // leniency never compounds an overridden proof.
+        val refusalsAtEntry = socksRefusalCount.get()
+        val kindBox = AetherProbeKindBox()
+        fun failureKind(e: Exception?): AetherProbeFailureKind = when {
+            socksRefusalCount.get() != refusalsAtEntry ->
+                AetherProbeFailureKind.REFUSAL
+            e is SocketTimeoutException || kindBox.lastFailureWasTimeout ->
+                AetherProbeFailureKind.TIMEOUT
+            else -> AetherProbeFailureKind.OTHER
+        }
+        fun verdict(
+            reason: String,
+            kind: AetherProbeFailureKind,
+        ): Map<String, Any> =
+            if (AetherProofDecision.overrideApplies(
+                    stampFresh = engineValidationFresh(),
+                    slotConnected = isConnected(),
+                    stampGeneration = validationLedger.stampGeneration,
+                    currentGeneration = validationLedger.generation,
+                    failureKind = kind,
+                )
+            ) {
                 dataPlaneStale = false
                 log(
                     "data probe failed ($reason) but the engine " +
@@ -2123,23 +2370,36 @@ class AetherSlot(
                     "ok" to true,
                     "detail" to "engine-validated (re-check said: $reason)",
                     "ms" to ms(),
+                    "viaEngineValidation" to true,
                 )
             } else {
                 fail(reason)
             }
         try {
-            if (!probe204(http204Urls, deadline)) {
-                return verdict(probeFailDetail("http204=no", lastProbeError))
+            if (!probe204(http204Urls, deadline, kindBox)) {
+                return verdict(
+                    probeFailDetail("http204=no", lastProbeError),
+                    failureKind(null),
+                )
             }
-            if (!probe204(https204Urls, deadline)) {
-                return verdict(probeFailDetail("https204=no", lastProbeError))
+            if (!probe204(https204Urls, deadline, kindBox)) {
+                return verdict(
+                    probeFailDetail("https204=no", lastProbeError),
+                    failureKind(null),
+                )
             }
-            val down = probeDownload(deadline)
+            val down = probeDownload(deadline, kindBox)
             if (down != DATA_PROBE_DOWN_BYTES.toLong()) {
-                return verdict(probeFailDetail("down=$down", lastProbeError))
+                return verdict(
+                    probeFailDetail("down=$down", lastProbeError),
+                    failureKind(null),
+                )
             }
-            if (!probeUploadEcho(deadline)) {
-                return verdict(probeFailDetail("up=0", lastProbeError))
+            if (!probeUploadEcho(deadline, kindBox)) {
+                return verdict(
+                    probeFailDetail("up=0", lastProbeError),
+                    failureKind(null),
+                )
             }
             // Real data just moved through the tunnel: that is
             // stronger evidence than any log line, so a pending
@@ -2150,9 +2410,10 @@ class AetherSlot(
                 "detail" to "http=204 https=204 down=$down " +
                     "up=$DATA_PROBE_UP_BYTES",
                 "ms" to ms(),
+                "viaEngineValidation" to false,
             )
         } catch (e: Exception) {
-            return verdict("error=${e.javaClass.simpleName}")
+            return verdict("error=${e.javaClass.simpleName}", failureKind(e))
         }
     }
 
@@ -2188,8 +2449,13 @@ class AetherSlot(
     /** generate_204 through the SOCKS: exactly 204 or failure.
      *  For the HTTPS list a 204 answer means the TLS handshake
      *  completed inside the tunnel on the way there. */
-    private fun probe204(urls: List<String>, deadline: Long): Boolean {
+    private fun probe204(
+        urls: List<String>,
+        deadline: Long,
+        kind: AetherProbeKindBox,
+    ): Boolean {
         lastProbeError = null
+        kind.lastFailureWasTimeout = false
         for (url in urls) {
             if (System.currentTimeMillis() > deadline) break
             try {
@@ -2199,6 +2465,7 @@ class AetherSlot(
                 // The next endpoint gets its chance — but the
                 // failure is recorded (build 2084), not swallowed.
                 lastProbeError = probeErrorText(e)
+                kind.lastFailureWasTimeout = e is SocketTimeoutException
             }
         }
         return false
@@ -2206,8 +2473,12 @@ class AetherSlot(
 
     /** Exactly [DATA_PROBE_DOWN_BYTES] bytes or failure — a
      *  block page's body is the wrong length by construction. */
-    private fun probeDownload(deadline: Long): Long {
+    private fun probeDownload(
+        deadline: Long,
+        kind: AetherProbeKindBox,
+    ): Long {
         lastProbeError = null
+        kind.lastFailureWasTimeout = false
         for (url in downloadUrls) {
             if (System.currentTimeMillis() > deadline) break
             try {
@@ -2231,6 +2502,7 @@ class AetherSlot(
                 // The next endpoint gets its chance — but the
                 // failure is recorded (build 2084), not swallowed.
                 lastProbeError = probeErrorText(e)
+                kind.lastFailureWasTimeout = e is SocketTimeoutException
             }
         }
         return 0L
@@ -2239,8 +2511,12 @@ class AetherSlot(
     /** A [DATA_PROBE_UP_BYTES] upload the far end echoes back
      *  in its JSON answer: the payload appearing in the
      *  response body is the acknowledgement. */
-    private fun probeUploadEcho(deadline: Long): Boolean {
+    private fun probeUploadEcho(
+        deadline: Long,
+        kind: AetherProbeKindBox,
+    ): Boolean {
         lastProbeError = null
+        kind.lastFailureWasTimeout = false
         val payload = "ember-transfer-check:" +
             "x".repeat(DATA_PROBE_UP_BYTES - 21)
         val bytes = payload.toByteArray(Charsets.UTF_8)
@@ -2263,6 +2539,7 @@ class AetherSlot(
                 // The next endpoint gets its chance — but the
                 // failure is recorded (build 2084), not swallowed.
                 lastProbeError = probeErrorText(e)
+                kind.lastFailureWasTimeout = e is SocketTimeoutException
             }
         }
         return false

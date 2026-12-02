@@ -97,6 +97,55 @@ import org.json.JSONObject
  * are invisible to the main process; the snapshot is the
  * contract, in the shape it has had since build 2073.
  */
+/**
+ * Build 2163 (diagnosis-psiphon-chain-2162 §7.2/§7.4): the
+ * Psiphon stop guards, extracted pure so the regression
+ * lock executes the real rules. The ACTION_STOP teardown
+ * used to be mode-blind and generation-blind: any stop
+ * intent tore down whatever session was live — including a
+ * chain's proxy-only underlay killed by a claim
+ * displacement addressed to a ghost, and a new session's
+ * underlay killed by the previous session's late reap.
+ */
+internal object PsiphonStopGuard {
+    /** Intent extra naming WHY a stop was sent. Only
+     *  claim-originated stops carry it (EngineClaim). */
+    const val EXTRA_ORIGIN = "stopOrigin"
+
+    /** The origin value a claim displacement carries. */
+    const val ORIGIN_DISPLACEMENT = "displacement"
+
+    /** Intent extra naming the underlay generation a
+     *  scoped reap addresses (the session's published
+     *  start stamp, sinceMs). */
+    const val EXTRA_SINCE = "stopSinceMs"
+
+    /**
+     * A displacement stop never lands on a proxy-only
+     * instance: the displacement is addressed to the
+     * marker's named session (a TUN-mode claimant of the
+     * VPN slot), and a proxy-only underlay owns no claim
+     * and is some host session's subordinate — killing it
+     * for a marker it never wrote is the 2026-12-02 chain
+     * failure. A TUN-mode instance is what displacement
+     * means; it obeys as always.
+     */
+    fun ignoresDisplacementStop(origin: String?, vpnMode: Boolean): Boolean =
+        origin == ORIGIN_DISPLACEMENT && !vpnMode
+
+    /**
+     * A generation-scoped reap lands only on the
+     * generation it addresses (or, defensively, an older
+     * one — generations only grow). A live instance that
+     * started AFTER the addressed stamp belongs to a
+     * later session: the reap is stale and must not land.
+     * An unscoped stop (expected <= 0 — the user's, the
+     * Dart reaps) always lands.
+     */
+    fun reapApplies(expectedSinceMs: Long, liveSinceMs: Long): Boolean =
+        expectedSinceMs <= 0 || liveSinceMs <= expectedSinceMs
+}
+
 class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -361,6 +410,45 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
         // ordinary way.
         try {
             if (intent?.action == ACTION_STOP) {
+                // Build 2163 (diagnosis-psiphon-chain-2162
+                // §7.2/§7.4): two stops must not land. A claim
+                // DISPLACEMENT addressed to a TUN-mode
+                // claimant, received by a proxy-only instance
+                // (a chain's underlay — it owns no claim and
+                // must not die for a marker it never wrote).
+                // And a generation-scoped reap from a chain
+                // host whose session already ended, arriving
+                // after a later session's underlay started
+                // (the late-reap race). The user's stop and
+                // every unscoped reap carry neither mark and
+                // land exactly as before.
+                if (PsiphonStopGuard.ignoresDisplacementStop(
+                        intent.getStringExtra(PsiphonStopGuard.EXTRA_ORIGIN),
+                        // The LIVE session's mode (the
+                        // companion state startTunnel set),
+                        // never the input field: a refused
+                        // cross-mode ACTION_START rewrites
+                        // inVpnMode before its refusal, and
+                        // the guard must judge the session
+                        // that is actually running
+                        // (adversarial W-2).
+                        isVpnMode,
+                    )
+                ) {
+                    CrashLog.breadcrumb(
+                        this,
+                        "psiphon:displacement-stop-ignored-proxy-only",
+                    )
+                    return START_NOT_STICKY
+                }
+                if (!PsiphonStopGuard.reapApplies(
+                        intent.getLongExtra(PsiphonStopGuard.EXTRA_SINCE, 0L),
+                        startedAtMs,
+                    )
+                ) {
+                    CrashLog.breadcrumb(this, "psiphon:stale-reap-ignored")
+                    return START_NOT_STICKY
+                }
                 stopTunnel()
                 // Build 2116 (B7-1): the claim is released.
                 // Build 2123 (plan §5): only when this instance
@@ -2912,6 +3000,17 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
         fun publishedConnected(context: Context): Boolean =
             publishedState(context)["connected"] == true
 
+        /** The published snapshot's session-start stamp
+         *  (build 2163): the underlay generation token — a
+         *  chain host captures it when its session starts
+         *  and scopes its end-of-session reap to it, so a
+         *  reap that lands late cannot kill a later
+         *  session's underlay (diagnosis-psiphon-chain-2162
+         *  §7.4). 0 when no snapshot names one. */
+        fun publishedSinceMs(context: Context): Long =
+            (publishedState(context)["sinceMs"] as? Number)
+                ?.toLong() ?: 0L
+
         private fun JSONArray?.toStringList(): List<String> {
             val array = this ?: return emptyList()
             return List(array.length()) { index -> array.optString(index, "") }
@@ -2980,8 +3079,16 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
             }
         }
 
-        fun stop(context: Context) {
+        fun stop(context: Context, expectedSinceMs: Long = 0L) {
             val intent = Intent(context, PsiphonVpnService::class.java).setAction(ACTION_STOP)
+            // Build 2163: a scoped stop names the underlay
+            // generation it reaps; the live instance refuses
+            // it when it belongs to a later generation (see
+            // PsiphonStopGuard.reapApplies). Unscoped (0) is
+            // the historical stop, unchanged.
+            if (expectedSinceMs > 0) {
+                intent.putExtra(PsiphonStopGuard.EXTRA_SINCE, expectedSinceMs)
+            }
             try {
                 context.startService(intent)
             } catch (e: Exception) {

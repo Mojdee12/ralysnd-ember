@@ -199,4 +199,10 @@ dependencies {
     // here because Ember code now names them directly.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("co.touchlab:kermit:2.2.0")
+    // Build 2163: the first JVM unit-test source set in this
+    // tree (src/test) — the EmberWarp honesty regression
+    // lock (diagnosis-emberwarp-2162 §9.2). JUnit only; the
+    // lock drives the pure parser/ledger/decision seams, no
+    // Android runtime is exercised.
+    testImplementation("junit:junit:4.13.2")
 }

@@ -7026,6 +7026,20 @@ class XrayController extends ChangeNotifier {
           if (p == null) throw StateError('no-profile');
           await connectWireGuardWithFallback(p);
         default:
+          // Build 2163 (diagnosis-psiphon-chain-2162 §7.4):
+          // the retry rides the previous session's stop
+          // completion before it re-runs the chain sequence.
+          // The drop was a poll sample; the native stop can
+          // still be queued behind it (the serial action
+          // executor backs up behind long core holds), and
+          // its underlay reap must not land on the retry's
+          // fresh underlay. When the dropped session still
+          // reads running, funnel through [_stopTunnel] —
+          // which waits for the stop to be observable —
+          // first. (The native reap is generation-scoped
+          // besides, so even a reap that lands late cannot
+          // kill the new underlay.)
+          if (state.running) await _stopTunnel();
           // Build 2087: the retry restores a session that was
           // established and died — the one entry allowed to
           // walk the dead profile's fallback group (manual
@@ -12293,6 +12307,22 @@ class XrayController extends ChangeNotifier {
         chainNotice = '';
         _lastChainProblem = '';
         chainParams = await _startUnderlay();
+        // Build 2163 (diagnosis-psiphon-chain-2162 §7.3):
+        // marker hygiene. The underlay this session will
+        // host is now verifiably live and is the session's
+        // own (the start above either brought it up or
+        // adopted the live proxy-only instance). If the
+        // engine-claim marker still names it — the stale
+        // claim a killed standalone session leaves behind —
+        // correct the marker to the host this connect is
+        // about to start, so no claimant can "displace" the
+        // session's own underlay out from under it. The
+        // native claim is chain-aware besides (the host
+        // names the underlay as its subordinate); this is
+        // the belt-and-braces for any caller that is not.
+        if (await EngineClaimChannel.owner() == 'psiphon') {
+          await EngineClaimChannel.setOwner('xray');
+        }
         checkAlive();
       }
       // The Warp chain (build 2030) starts in the opposite

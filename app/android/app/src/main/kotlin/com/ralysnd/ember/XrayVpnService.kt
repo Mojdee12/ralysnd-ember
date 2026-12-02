@@ -191,6 +191,16 @@ class XrayVpnService : VpnService() {
     // would leave its SOCKS port bound and its core running
     // with nothing above it.
     private var sessionUnderlay = "none"
+
+    // Build 2163 (diagnosis-psiphon-chain-2162 §7.4): the
+    // Psiphon underlay generation this session owns — the
+    // underlay's published start stamp (sinceMs), captured
+    // at session start and adopted from the supervisor's
+    // healthy observations (a mid-session respawn is a new
+    // generation). stopUnderlay scopes its reap to it, so a
+    // reap that lands late — queued behind a long stop —
+    // cannot kill a later session's underlay.
+    private var sessionUnderlaySinceMs = 0L
     private var sessionDns = "1.1.1.1"
     // The session's tunnel MTU (build 2038, queue 2f), kept so a
     // respawned underlay restarts with the same value.
@@ -323,6 +333,15 @@ class XrayVpnService : VpnService() {
     private var socksFails = 0
     private var warpFails = 0
 
+    // Build 2163 (diagnosis §8 item 5): the sequence of the
+    // current SOCKS-mode (Aether) session, bumped by every
+    // startSocksTunnel. The per-session transfer-watch
+    // thread captures its session's value and exits the
+    // moment it no longer matches, so a superseded watch
+    // can never act on a successor session.
+    @Volatile
+    private var socksSessionSeq = 0
+
     // Build 2119 (audit F-04): the EngineClaim identity of
     // the session this service instance is hosting — plain
     // Xray, standalone WARP, or the Aether SOCKS tunnel.
@@ -430,7 +449,23 @@ class XrayVpnService : VpnService() {
         }
         if (startClaim != null) {
             claimName = startClaim
-            EngineClaim.claim(this, startClaim)
+            // Build 2163 (diagnosis-psiphon-chain-2162 §7.1):
+            // a chained start HOSTS its Psiphon underlay —
+            // the claim must not displace the session's own
+            // subordinate. (Up to 2162 the claim was
+            // chain-blind: a stale `psiphon` marker — left
+            // by a killed standalone session — made the
+            // host's own claim kill the underlay it had just
+            // started, ~0.5 s after it came up.)
+            val subordinate =
+                if (intent?.action == ACTION_START &&
+                    intent.getStringExtra(EXTRA_UNDERLAY) == "psiphon"
+                ) {
+                    EngineClaim.PSIPHON
+                } else {
+                    null
+                }
+            EngineClaim.claim(this, startClaim, subordinate)
         }
         when (intent?.action) {
             ACTION_STOP -> {
@@ -757,6 +792,18 @@ class XrayVpnService : VpnService() {
         sessionSocksUser = socksUser
         sessionSocksPass = socksPass
         sessionUnderlay = underlay
+        // Build 2163: capture the underlay generation this
+        // session owns (its published start stamp). The
+        // Dart side brought the underlay up before this
+        // start, so the live snapshot names the generation
+        // the session will ride; the supervisor adopts any
+        // later (respawned) generation as it observes it.
+        sessionUnderlaySinceMs =
+            if (underlay == "psiphon") {
+                PsiphonVpnService.publishedSinceMs(this)
+            } else {
+                0L
+            }
         sessionUnderlayRegion = underlayRegion
         sessionUnderlayUpstream = underlayUpstream
         sessionUnderlayProtocols = underlayProtocols
@@ -1441,6 +1488,86 @@ class XrayVpnService : VpnService() {
             baseRx = TrafficStats.getUidRxBytes(uid)
             updateNotification(name)
             watchProcesses()
+            // Build 2163 (diagnosis §8 item 5): post-connect
+            // data supervision for SOCKS-mode (Aether)
+            // sessions. The watch loop's greeting check can
+            // pass over a tunnel that validated and then
+            // stopped carrying data, so this thread re-runs
+            // the slot's REAL data proof (AetherCore
+            // .dataProbe) on a slow cadence and closes the
+            // session after consecutive failures.
+            //
+            // Bound: the first check runs 30 s after TUN-up,
+            // then every 30 s (sequentially on this thread);
+            // dataProbe's own 45 s ceiling bounds each check;
+            // 2 consecutive failures close the session. The
+            // check rides its OWN thread, never the watch
+            // loop's single-thread `worker` — submitting or
+            // blocking there would stall all supervision for
+            // up to a proof's length. No cost for non-SOCKS
+            // sessions: this thread exists only for a
+            // SOCKS-mode session and exits with it (the
+            // session-sequence guard below).
+            val watchSeq = ++socksSessionSeq
+            val watchedEngine = engine
+            Thread {
+                var transferFails = 0
+                var alive = true
+                while (alive) {
+                    try {
+                        Thread.sleep(30_000)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
+                    if (watchSeq != socksSessionSeq ||
+                        stopping.get() || !running ||
+                        !sessionSocksMode ||
+                        sessionSocksEngine != watchedEngine
+                    ) {
+                        break
+                    }
+                    val watchedSlot = AetherCore.slot(watchedEngine)
+                    // Not connected: the watch loop's existing
+                    // greeting branch owns that state — skip
+                    // the check and do not double-count it.
+                    if (!watchedSlot.isConnected()) continue
+                    val probeOk = try {
+                        watchedSlot.dataProbe()["ok"] as? Boolean
+                            ?: false
+                    } catch (e: Throwable) {
+                        false
+                    }
+                    if (probeOk) {
+                        transferFails = 0
+                        continue
+                    }
+                    transferFails++
+                    if (transferFails >= 2) {
+                        // Re-check the guards before acting:
+                        // the proof may have run for up to
+                        // 45 s, and a superseded watch must
+                        // never close its successor's session.
+                        if (watchSeq != socksSessionSeq ||
+                            stopping.get() || !running ||
+                            !sessionSocksMode ||
+                            sessionSocksEngine != watchedEngine
+                        ) {
+                            break
+                        }
+                        coreProblem =
+                            "the engine's tunnel stopped carrying " +
+                                "data; the session was closed"
+                        Log.e(TAG, coreProblem)
+                        onSessionDied(coreProblem)
+                        alive = false
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                // Explicit receiver: the enclosing scope's
+                // `name` (the profile) would otherwise bind.
+                this.name = "aether-transfer-watch"
+            }.start()
         } catch (e: Throwable) {
             // Build 2070 (review §5.1): as in startTunnel above.
             CrashLog.append(this, "XrayVpnService.startSocksTunnel", e)
@@ -1629,6 +1756,22 @@ class XrayVpnService : VpnService() {
                         }
                         if (healthy) {
                             chainFails = 0
+                            // Build 2163: adopt the live
+                            // underlay generation — a
+                            // mid-session respawn starts a NEW
+                            // generation, and the session's
+                            // end-of-life reap must address
+                            // the generation actually serving,
+                            // not the one that died.
+                            if (sessionUnderlay == "psiphon") {
+                                val liveSince =
+                                    PsiphonVpnService.publishedSinceMs(
+                                        this@XrayVpnService,
+                                    )
+                                if (liveSince > 0) {
+                                    sessionUnderlaySinceMs = liveSince
+                                }
+                            }
                         } else if (++chainFails >= 3) {
                             chainFails = 0
                             if (!respawnUnderlay()) return@execute
@@ -1911,10 +2054,18 @@ class XrayVpnService : VpnService() {
         }
         if (!wasChain || sessionUnderlay != "psiphon") return
         try {
-            PsiphonVpnService.stop(this)
+            // Build 2163 (diagnosis-psiphon-chain-2162 §7.4):
+            // the reap is scoped to the underlay generation
+            // this session owned — a reap queued behind a
+            // long stop (the serial action executor can back
+            // up ~20 s) that lands after a retry started the
+            // NEXT session's underlay is refused by that
+            // underlay, which belongs to a newer generation.
+            PsiphonVpnService.stop(this, sessionUnderlaySinceMs)
         } catch (e: Exception) {
             // Already gone.
         }
+        sessionUnderlaySinceMs = 0L
     }
 
     /**

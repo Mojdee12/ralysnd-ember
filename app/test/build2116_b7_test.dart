@@ -27,7 +27,12 @@ void main() {
       expect(claim, contains('object EngineClaim'));
       expect(claim, contains('AtomicFile.writeText'));
       expect(claim, contains('fun owner(context: Context): String?'));
-      expect(claim, contains('fun claim(context: Context, engine: String)'));
+      // Build 2163 re-point: claim() gained the optional
+      // subordinate (the chain-aware claim,
+      // diagnosis-psiphon-chain-2162 §7.1) and its
+      // signature is multi-line now.
+      expect(claim, contains('fun claim('));
+      expect(claim, contains('subordinate: String? = null'));
       expect(claim, contains('fun release(context: Context, engine: String)'));
     });
 
@@ -84,7 +89,9 @@ void main() {
       // unlocked paused session.)
       expect(s, contains('ACTION_RESUME ->'));
       expect(s, contains('claimName'));
-      expect(s, contains('EngineClaim.claim(this, startClaim)'));
+      // Build 2163 re-point: the claim call passes the
+      // chain subordinate (null for non-chained starts).
+      expect(s, contains('EngineClaim.claim(this, startClaim, subordinate)'));
       expect(
         'EngineClaim.release(this, claimName)'.allMatches(s).length,
         2,

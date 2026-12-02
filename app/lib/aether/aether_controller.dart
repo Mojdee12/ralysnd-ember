@@ -42,7 +42,12 @@ import 'aether_platform.dart';
 ///     end-to-end, and tearing the engine down over an
 ///     unanswered check showed a working WARP as "not
 ///     connected". That session connects with its exit
-///     unverified (see [exitUnverified]).
+///     unverified (see [exitUnverified]). Build 2163
+///     bounds that leniency: it stands only when the data
+///     proof passed on its own transfers — when the data
+///     proof passed via the engine-validation override, a
+///     trace that never lands FAILS the connect, so the
+///     two leniencies never compound (diagnosis §8.4).
 ///  5. Only then does the device TUN come up against the slot's
 ///     SOCKS, supervised by the VPN service.
 ///
@@ -749,7 +754,7 @@ class AetherController extends ChangeNotifier {
         // AFTER the trace gate, so a trace fetch that never
         // landed kept the stronger proof from ever running and
         // the connect died on the weaker evidence.
-        await _awaitDataProof(gen);
+        final dataProofViaOverride = await _awaitDataProof(gen);
         // 4. The WARP proof: the trace through the tunnel
         // verifies the exit — warp=on for BOTH slots (build
         // 2080). MASQUE used to fetch the trace here for the
@@ -760,7 +765,23 @@ class AetherController extends ChangeNotifier {
         // lands is not (build 2115) — the data proof above
         // has already proven the tunnel, so the session
         // connects with its exit unverified.
-        exitUnverified = !await _awaitWarpProof(gen);
+        // Build 2163 (diagnosis §8 item 4): the 2115
+        // leniency may NOT compound an overridden data
+        // proof. When the data proof passed only via the
+        // engine-validation override, a trace that never
+        // lands leaves NOTHING proven by this app's own
+        // transfers — the connect fails instead of raising
+        // a hollow session (the 2162 screenshot session).
+        final warpVerified = await _awaitWarpProof(gen);
+        if (!warpVerified && dataProofViaOverride) {
+          throw StateError(
+            'the engine said this tunnel was validated, but '
+            'no data passed this app\'s own check and the '
+            'exit check never answered — the connection was '
+            'not started',
+          );
+        }
+        exitUnverified = !warpVerified;
       }
       // 5. The TUN.
       if (gen != _connectGen) {
@@ -941,14 +962,24 @@ class AetherController extends ChangeNotifier {
   /// hollow session can never present as connected. Since
   /// build 2115 this is the connect's FIRST proof and the
   /// only one whose failure tears the engine down.
-  Future<void> _awaitDataProof(int gen) async {
+  ///
+  /// Build 2163 (diagnosis §8 item 4): returns whether the
+  /// PASSING verdict came from the native engine-validation
+  /// override ('viaEngineValidation' on the dataProbe
+  /// result map) rather than from this app's own transfers.
+  /// The caller needs the distinction: the trace leniency
+  /// (build 2115) may stand on a genuine data pass, but it
+  /// must never compound an overridden one.
+  Future<bool> _awaitDataProof(int gen) async {
     final deadline = DateTime.now().add(dataProofBudget);
     var detail = '';
     while (DateTime.now().isBefore(deadline)) {
       if (gen != _connectGen) throw const _AetherSuperseded();
       final verdict = await AetherPlatform.dataProbe(slot);
       if (verdict != null) {
-        if (verdict['ok'] == true) return;
+        if (verdict['ok'] == true) {
+          return verdict['viaEngineValidation'] == true;
+        }
         detail = (verdict['detail'] as String?) ?? '';
       }
       await refresh();

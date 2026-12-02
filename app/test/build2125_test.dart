@@ -341,7 +341,14 @@ void main() {
         'private fun startInForeground',
       );
       expect(guarded, contains('EXTRA_CONFIG'));
-      expect(guarded, contains('EngineClaim.claim(this, startClaim)'));
+      // Build 2163 re-point: the claim call passes the
+      // chain subordinate; the validation still precedes it
+      // (the subordinate is computed inside the
+      // startClaim != null block, after validation).
+      expect(
+        guarded,
+        contains('EngineClaim.claim(this, startClaim, subordinate)'),
+      );
     });
 
     test('the WG engine claims after validation, releases after teardown',

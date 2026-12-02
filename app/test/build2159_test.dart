@@ -24,7 +24,7 @@ void main() {
   group('Build 2159: version', () {
     test('pubspec is build 2159', () {
       final pubspec = _src('pubspec.yaml');
-      expect(pubspec, contains('version: 2.2.0+2162'));
+      expect(pubspec, contains('version: 2.2.0+2163'));
     });
   });
 
