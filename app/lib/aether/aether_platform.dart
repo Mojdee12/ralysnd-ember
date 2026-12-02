@@ -103,6 +103,7 @@ class AetherOptions {
   const AetherOptions({
     this.protocol = 'masque',
     this.scan = 'turbo',
+    this.scanExplicit = false,
     this.ip = 'v4',
     this.transport = 'auto',
     this.transportExplicit = false,
@@ -118,6 +119,15 @@ class AetherOptions {
 
   /// turbo | balanced | thorough | stealth | ironclad
   final String scan;
+
+  /// Whether [scan] was picked by the user on the page,
+  /// as opposed to shipped as a default (build 2164,
+  /// WS-2(a)). The distinction is what the one-time
+  /// migration below reads: through build 2163 the shipped
+  /// WG-face default was 'turbo', so a stored 'turbo'
+  /// without this marker cannot be told apart from the old
+  /// default.
+  final bool scanExplicit;
 
   /// v4 | v6 | both
   final String ip;
@@ -171,6 +181,7 @@ class AetherOptions {
   Map<String, dynamic> toJson() => {
     'protocol': protocol,
     'scan': scan,
+    'scanExplicit': scanExplicit,
     'ip': ip,
     'transport': transport,
     'transportExplicit': transportExplicit,
@@ -184,6 +195,7 @@ class AetherOptions {
   factory AetherOptions.fromJson(Map<String, dynamic> j) => AetherOptions(
     protocol: (j['protocol'] as String?) ?? 'masque',
     scan: (j['scan'] as String?) ?? 'turbo',
+    scanExplicit: j['scanExplicit'] == true,
     ip: (j['ip'] as String?) ?? 'v4',
     transport: (j['transport'] as String?) ?? 'auto',
     transportExplicit: j['transportExplicit'] == true,
@@ -197,6 +209,7 @@ class AetherOptions {
   AetherOptions copyWith({
     String? protocol,
     String? scan,
+    bool? scanExplicit,
     String? ip,
     String? transport,
     bool? transportExplicit,
@@ -209,6 +222,7 @@ class AetherOptions {
   }) => AetherOptions(
     protocol: protocol ?? this.protocol,
     scan: scan ?? this.scan,
+    scanExplicit: scanExplicit ?? this.scanExplicit,
     ip: ip ?? this.ip,
     transport: transport ?? this.transport,
     transportExplicit: transportExplicit ?? this.transportExplicit,
@@ -236,6 +250,29 @@ AetherOptions migrateMasqueTransport(AetherOptions o) {
   if (o.transportExplicit) return o;
   if (o.transport == 'h3') return o.copyWith(transport: 'auto');
   if (o.transport == 'h2') return o.copyWith(transportExplicit: true);
+  return o;
+}
+
+/// Build 2164 (WS-2(a)): the one-time WG scan-mode
+/// migration for stored options (applied by
+/// AetherController.load and setOptions, like
+/// [migrateMasqueTransport]). Through build 2163 the
+/// shipped WG-face scan default was 'turbo' — a
+/// first-handshake-responder race that crowns the fastest
+/// handshaker with no ranking and no data check
+/// (diagnosis-round2-2163 §B.3). 'ironclad' is the only
+/// mode whose crown gate is a per-candidate real
+/// through-tunnel transfer, so an UNMARKED stored 'turbo'
+/// on a WireGuard-protocol run — indistinguishable from
+/// the old shipped default — lands on 'ironclad'. An
+/// explicit 'turbo' pick (the pages mark picks with
+/// [AetherOptions.scanExplicit]) stands, as does any
+/// other mode and any non-WG protocol. Returns the same
+/// instance when nothing changes.
+AetherOptions migrateWgScanMode(AetherOptions o) {
+  if (o.protocol == 'wg' && !o.scanExplicit && o.scan == 'turbo') {
+    return o.copyWith(scan: 'ironclad');
+  }
   return o;
 }
 
@@ -276,6 +313,21 @@ Duration masqueAutoConnectTimeout(String scan) => Duration(
               masqueRungHeadroomMs +
               masqueProofAllowanceMs) +
       60000,
+);
+
+/// Build 2164 (adversarial review M-1): the WG face's
+/// engine-connected wait — ONE scan's real bound (the
+/// scan deadline + handshake headroom + the same 60 s
+/// channel slack the ladder total carries), NOT
+/// [masqueAutoConnectTimeout]'s 5-rung ladder total. A WG
+/// run walks no rungs: it has exactly one scan (ironclad's
+/// core deadline is 180 s), and its proof allowance lives
+/// in the 240 s hunt window, not here. For ironclad this
+/// is 285 s; the 5-rung formula gave ~31 min for the same
+/// wait, which the review rejected.
+Duration wgEngineConnectedTimeout(String scan) => Duration(
+  milliseconds:
+      masqueScanDeadlineMs(scan) + masqueRungHeadroomMs + 60000,
 );
 
 /// The platform-channel surface of the Aether engines

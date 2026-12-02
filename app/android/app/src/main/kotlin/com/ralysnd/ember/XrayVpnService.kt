@@ -254,7 +254,10 @@ class XrayVpnService : VpnService() {
     // knows which liveness proof applies. Written only by
     // startTunnel; the WARP / SOCKS starts never touch it
     // (their sessions always carry a bridge subprocess).
-    private var sessionBridge = "hev"
+    // Build 2164: the initializer matches the restored
+    // 'tunlink' default (see EXTRA_BRIDGE); startTunnel
+    // overwrites it on every real start.
+    private var sessionBridge = "tunlink"
 
     // Core crash auto-recovery (build 2161): whether THIS
     // session's start carried the owner's gate
@@ -569,10 +572,14 @@ class XrayVpnService : VpnService() {
                 // Kill switch (build 2063, feature queue #3).
                 killSwitch = intent.getBooleanExtra(EXTRA_KILL_SWITCH, false)
                 // Tunnel bridge (build 2155, the 2153 swap):
-                // 'hev' or 'tunlink'; an intent from before
-                // the swap carries no extra and reads 'hev',
-                // the new default.
-                val bridge = intent.getStringExtra(EXTRA_BRIDGE) ?: "hev"
+                // 'hev' or 'tunlink'. Build 2164: an intent
+                // that carries no extra reads 'tunlink' — the
+                // owner's 2026-12-02 device A/B convicted hev
+                // in the chained/Aether-hosted start path
+                // (diagnosis-round2-2163 §A) while tunlink
+                // carried both, so tunlink is the default
+                // again; an explicit 'hev' choice stands.
+                val bridge = intent.getStringExtra(EXTRA_BRIDGE) ?: "tunlink"
                 // TUN reuse on reconnect (build 2159, B15):
                 // the Dart-supplied flag, default OFF — an
                 // intent that carries no extra (every caller
@@ -763,7 +770,12 @@ class XrayVpnService : VpnService() {
         // (hev-socks5-tunnel, in-process) or 'tunlink' (the
         // legacy subprocess). Applies to this path only —
         // the WARP / SOCKS starts keep their subprocess.
-        bridge: String = "hev",
+        // Build 2164: the default is 'tunlink' again — the
+        // owner's 2026-12-02 device A/B (tunlink ⇒ the
+        // Psiphon chain AND EmberWarp both work; hev ⇒ the
+        // chained starts die, diagnosis-round2-2163 §A)
+        // convicted hev as a default; it remains selectable.
+        bridge: String = "tunlink",
         // TUN reuse on reconnect (build 2159, B15): when
         // true AND this start's shape equals the live TUN's
         // recorded shape, the existing TUN fd/interface is
@@ -962,9 +974,82 @@ class XrayVpnService : VpnService() {
                     hevConfig,
                     hevConfigYaml(mtu, ipv6, socksPort, socksUser, socksPass),
                 )
+                // Build 2164, WS-1(c) — the source hunt for
+                // why this start returns false in chained /
+                // Aether-hosted starts while plain starts
+                // work (diagnosis-round2-2163 §A.4): OPEN —
+                // no cause convicts from source, so hev's
+                // logic is deliberately UNCHANGED here.
+                // What the hunt exonerated, firsthand:
+                // (1) The native contract (vendored
+                // hev-jni.c): TProxyStartService returns
+                // false ONLY when its is_running atomic is
+                // already set, on malloc/strdup failure, or
+                // when pthread_create fails — it returns
+                // true the moment the pthread exists, BEFORE
+                // hev_socks5_tunnel_main validates the
+                // config or touches the fd, so no config /
+                // fd / in-thread failure can reach this
+                // branch at all. Kotlin-side, start() also
+                // returns false on a tun-fd dup IOException
+                // or a JNI throw — and the dup target, the
+                // config file and its contents are built by
+                // the identical code for plain and chained
+                // starts alike.
+                // (2) The already-running refusal is closed
+                // for any start that follows a completed
+                // teardown: HevTunManager.start pre-stops a
+                // live instance under its @Synchronized
+                // monitor, stopProcessesLocked stops hev on
+                // every fail/stop path, the native stop
+                // joins the thread, and the native start
+                // joins a finished-but-unjoined thread.
+                // This manager has exactly ONE start call
+                // site (this one) and starts run on the
+                // single-thread worker.
+                // (3) The chained-vs-plain deltas in the
+                // spawn→running window write no hev state:
+                // the warp underlay spawn inside
+                // spawnCoreLocked is a separate subprocess
+                // on a different SOCKS port; the Psiphon
+                // underlay is started/stopped around this
+                // start by Dart, is proxy-only, and never
+                // touches HevTunManager; the rapid
+                // fail→reap→retry cadence passes the same
+                // stopProcesses + pre-stop sequence on every
+                // attempt; the kill-switch order flip swaps
+                // establish/spawn order only, and plain
+                // starts share both orders.
+                // What remains open: whether the device
+                // failures were this branch at all (a hev
+                // thread dying AFTER a true return is
+                // invisible here — its trace would be the
+                // watch loop's later "hev bridge stopped"),
+                // and a native already-running state whose
+                // teardown never ran (no source path leaves
+                // one). The evidence that closes it is now
+                // collectable: ONE chained attempt on hev
+                // under this build — crash.log's
+                // xray:start-failed:<tag> names the step,
+                // and logcat's HevTunManager lines ("hev:
+                // could not dup tun fd" / "hev: start
+                // failed: …" / "hev: the native start was
+                // refused" / "hev: bridge started")
+                // discriminate dup vs throw vs refusal vs
+                // in-thread death.
                 if (!HevTunManager.start(hevConfig, pfd)) {
                     Log.e(TAG, "the hev bridge did not start")
-                    fail()
+                    // Build 2164 (diagnosis-round2-2163
+                    // §A.4): reason + breadcrumb — this site
+                    // was one of the two silent deaths the
+                    // diagnosis convicted.
+                    CrashLog.breadcrumb(
+                        this,
+                        StartFailureReason.breadcrumb(
+                            StartFailureReason.HEV_BRIDGE,
+                        ),
+                    )
+                    fail(StartFailureReason.HEV_BRIDGE.reason)
                     return
                 }
             } else {
@@ -1010,7 +1095,16 @@ class XrayVpnService : VpnService() {
                 val accepted = acceptWithTimeout(server, 15000)
                 if (accepted == null) {
                     Log.e(TAG, "the helper did not connect for the TUN fd")
-                    fail()
+                    // Build 2164: reason + breadcrumb
+                    // (StartFailureReason), as at the hev
+                    // site above.
+                    CrashLog.breadcrumb(
+                        this,
+                        StartFailureReason.breadcrumb(
+                            StartFailureReason.TUNLINK_HANDOFF,
+                        ),
+                    )
+                    fail(StartFailureReason.TUNLINK_HANDOFF.reason)
                     return
                 }
                 accepted.use { socket ->
@@ -1044,7 +1138,18 @@ class XrayVpnService : VpnService() {
             // fail() the Exception path always ran.
             CrashLog.append(this, "XrayVpnService.startTunnel", e)
             Log.e(TAG, "the V2Ray tunnel did not start", e)
-            fail()
+            // Build 2164: the catch's fail carries the
+            // START_EXCEPTION reason + breadcrumb too — the
+            // throwable is recorded above; the published
+            // problem must still name the start, not silence
+            // (StartFailureReason).
+            CrashLog.breadcrumb(
+                this,
+                StartFailureReason.breadcrumb(
+                    StartFailureReason.START_EXCEPTION,
+                ),
+            )
+            fail(StartFailureReason.START_EXCEPTION.reason)
         }
     }
 
@@ -1113,7 +1218,20 @@ class XrayVpnService : VpnService() {
     private fun establishTun(dns: String, ipv6: Boolean, mtu: Int): Boolean {
         if (prepare(this) != null) {
             Log.w(TAG, "the VPN has no permission")
-            fail()
+            // Build 2164 (diagnosis-round2-2163 §A.4): no
+            // silent start deaths — every start-path fail
+            // carries its step's reason + breadcrumb (the
+            // StartFailureReason seam). establishTun fails
+            // here itself so both its call orders (kill
+            // switch: before the spawn; classic: after) are
+            // covered by this one site.
+            CrashLog.breadcrumb(
+                this,
+                StartFailureReason.breadcrumb(
+                    StartFailureReason.ESTABLISH_PERMISSION,
+                ),
+            )
+            fail(StartFailureReason.ESTABLISH_PERMISSION.reason)
             return false
         }
         val builder = Builder()
@@ -1134,7 +1252,15 @@ class XrayVpnService : VpnService() {
         val pfd = builder.establish()
         if (pfd == null) {
             Log.e(TAG, "establish() returned null")
-            fail()
+            // Build 2164: reason + breadcrumb, as at the
+            // permission site above (StartFailureReason).
+            CrashLog.breadcrumb(
+                this,
+                StartFailureReason.breadcrumb(
+                    StartFailureReason.ESTABLISH_NULL,
+                ),
+            )
+            fail(StartFailureReason.ESTABLISH_NULL.reason)
             return false
         }
         tunPfd = pfd
@@ -1270,12 +1396,31 @@ class XrayVpnService : VpnService() {
             sweepOrphans()
             if (!EmberWarpCore.running || !EmberWarpCore.ready) {
                 Log.e(TAG, "the EmberWarp core is not ready for the tunnel")
-                fail()
+                // Build 2164 (diagnosis-round2-2163 §A.4):
+                // no silent start deaths — this start inlines
+                // its own prepare/establish code instead of
+                // calling establishTun, so its sites carry
+                // their own StartFailureReason reasons +
+                // breadcrumbs (readiness here; the shared
+                // establish steps below).
+                CrashLog.breadcrumb(
+                    this,
+                    StartFailureReason.breadcrumb(
+                        StartFailureReason.WARP_CORE_NOT_READY,
+                    ),
+                )
+                fail(StartFailureReason.WARP_CORE_NOT_READY.reason)
                 return
             }
             if (prepare(this) != null) {
                 Log.w(TAG, "the VPN has no permission")
-                fail()
+                CrashLog.breadcrumb(
+                    this,
+                    StartFailureReason.breadcrumb(
+                        StartFailureReason.ESTABLISH_PERMISSION,
+                    ),
+                )
+                fail(StartFailureReason.ESTABLISH_PERMISSION.reason)
                 return
             }
             val builder = Builder()
@@ -1299,7 +1444,15 @@ class XrayVpnService : VpnService() {
             val pfd = builder.establish()
             if (pfd == null) {
                 Log.e(TAG, "establish() returned null (warp)")
-                fail()
+                // Build 2164: reason + breadcrumb, as at
+                // this start's readiness site above.
+                CrashLog.breadcrumb(
+                    this,
+                    StartFailureReason.breadcrumb(
+                        StartFailureReason.ESTABLISH_NULL,
+                    ),
+                )
+                fail(StartFailureReason.ESTABLISH_NULL.reason)
                 return
             }
             tunPfd = pfd
@@ -1331,7 +1484,15 @@ class XrayVpnService : VpnService() {
             val accepted = acceptWithTimeout(server, 15000)
             if (accepted == null) {
                 Log.e(TAG, "the helper did not connect for the TUN fd (warp)")
-                fail()
+                // Build 2164: reason + breadcrumb, as at
+                // this start's readiness site above.
+                CrashLog.breadcrumb(
+                    this,
+                    StartFailureReason.breadcrumb(
+                        StartFailureReason.TUNLINK_HANDOFF,
+                    ),
+                )
+                fail(StartFailureReason.TUNLINK_HANDOFF.reason)
                 return
             }
             accepted.use { socket ->
@@ -1353,7 +1514,15 @@ class XrayVpnService : VpnService() {
             // Build 2070 (review §5.1): as in startTunnel above.
             CrashLog.append(this, "XrayVpnService.startWarpTunnel", e)
             Log.e(TAG, "the WARP tunnel did not start", e)
-            fail()
+            // Build 2164: START_EXCEPTION reason +
+            // breadcrumb, as in startTunnel's catch.
+            CrashLog.breadcrumb(
+                this,
+                StartFailureReason.breadcrumb(
+                    StartFailureReason.START_EXCEPTION,
+                ),
+            )
+            fail(StartFailureReason.START_EXCEPTION.reason)
         }
     }
 
@@ -1409,12 +1578,31 @@ class XrayVpnService : VpnService() {
             // hollow session whose data plane is retrying.
             if (!slot.isConnected() || !probeSocks(socksPort)) {
                 Log.e(TAG, "the $engine engine is not ready for the tunnel")
-                fail()
+                // Build 2164 (diagnosis-round2-2163 §A.4):
+                // no silent start deaths — as in
+                // startWarpTunnel, this start inlines its
+                // own prepare/establish code, so its sites
+                // carry their own StartFailureReason reasons
+                // + breadcrumbs (readiness here; the shared
+                // establish steps below).
+                CrashLog.breadcrumb(
+                    this,
+                    StartFailureReason.breadcrumb(
+                        StartFailureReason.SOCKS_ENGINE_NOT_READY,
+                    ),
+                )
+                fail(StartFailureReason.SOCKS_ENGINE_NOT_READY.reason)
                 return
             }
             if (prepare(this) != null) {
                 Log.w(TAG, "the VPN has no permission")
-                fail()
+                CrashLog.breadcrumb(
+                    this,
+                    StartFailureReason.breadcrumb(
+                        StartFailureReason.ESTABLISH_PERMISSION,
+                    ),
+                )
+                fail(StartFailureReason.ESTABLISH_PERMISSION.reason)
                 return
             }
             val builder = Builder()
@@ -1438,7 +1626,15 @@ class XrayVpnService : VpnService() {
             val pfd = builder.establish()
             if (pfd == null) {
                 Log.e(TAG, "establish() returned null (socks)")
-                fail()
+                // Build 2164: reason + breadcrumb, as at
+                // this start's readiness site above.
+                CrashLog.breadcrumb(
+                    this,
+                    StartFailureReason.breadcrumb(
+                        StartFailureReason.ESTABLISH_NULL,
+                    ),
+                )
+                fail(StartFailureReason.ESTABLISH_NULL.reason)
                 return
             }
             tunPfd = pfd
@@ -1470,7 +1666,15 @@ class XrayVpnService : VpnService() {
             val accepted = acceptWithTimeout(server, 15000)
             if (accepted == null) {
                 Log.e(TAG, "the helper did not connect for the TUN fd (socks)")
-                fail()
+                // Build 2164: reason + breadcrumb, as at
+                // this start's readiness site above.
+                CrashLog.breadcrumb(
+                    this,
+                    StartFailureReason.breadcrumb(
+                        StartFailureReason.TUNLINK_HANDOFF,
+                    ),
+                )
+                fail(StartFailureReason.TUNLINK_HANDOFF.reason)
                 return
             }
             accepted.use { socket ->
@@ -1572,7 +1776,15 @@ class XrayVpnService : VpnService() {
             // Build 2070 (review §5.1): as in startTunnel above.
             CrashLog.append(this, "XrayVpnService.startSocksTunnel", e)
             Log.e(TAG, "the SOCKS-engine tunnel did not start", e)
-            fail()
+            // Build 2164: START_EXCEPTION reason +
+            // breadcrumb, as in startTunnel's catch.
+            CrashLog.breadcrumb(
+                this,
+                StartFailureReason.breadcrumb(
+                    StartFailureReason.START_EXCEPTION,
+                ),
+            )
+            fail(StartFailureReason.START_EXCEPTION.reason)
         }
     }
 
@@ -2469,7 +2681,20 @@ class XrayVpnService : VpnService() {
         CrashLog.appendToFile(File(workDir(this), "xray.log"), where, e)
         CrashLog.append(this, where, e)
         try {
-            fail()
+            // Build 2164: the net's fail publishes the
+            // START_EXCEPTION reason (StartFailureReason) —
+            // the throwable itself is recorded by the two
+            // appends above; the session must not die
+            // silently on top of it. (2164 review m-1: the
+            // breadcrumb-before-fail contract applies here
+            // too, as at every start-path site.)
+            CrashLog.breadcrumb(
+                this,
+                StartFailureReason.breadcrumb(
+                    StartFailureReason.START_EXCEPTION,
+                ),
+            )
+            fail(StartFailureReason.START_EXCEPTION.reason)
         } catch (e2: Throwable) {
             CrashLog.append(this, "$where.fail", e2)
         }
@@ -3117,8 +3342,10 @@ class XrayVpnService : VpnService() {
             olcrtcArgs: List<String> = emptyList(),
             // Tunnel bridge (build 2155, the 2153 swap):
             // 'hev' or 'tunlink' — XraySettings.v2rayBridge
-            // via the xraySetOn 'bridge' argument.
-            bridge: String = "hev",
+            // via the xraySetOn 'bridge' argument. Build
+            // 2164: default 'tunlink' (2026-12-02 device
+            // A/B — see EXTRA_BRIDGE).
+            bridge: String = "tunlink",
             // TUN reuse on reconnect (build 2159, B15):
             // XraySettings.tunReuseOnReconnect via the
             // xraySetOn 'reuseTun' argument; default false.

@@ -729,7 +729,9 @@ class WarpHomePage extends StatelessWidget {
                       label: _scanLabel,
                       onPick: locked
                           ? null
-                          : (v) => warp.setOptions(o.copyWith(scan: v)),
+                          : (v) => warp.setOptions(
+                              o.copyWith(scan: v, scanExplicit: true),
+                            ),
                     ),
                     const SizedBox(height: 13),
                     // Build 2095 (whole-app journey audit #36):
@@ -979,7 +981,22 @@ class MasqueHomePage extends StatelessWidget {
                       },
                       onPick: locked
                           ? null
-                          : (v) => masque.setOptions(o.copyWith(protocol: v)),
+                          : (v) => masque.setOptions(
+                              // Build 2164 (review m-2): a scan
+                              // pick was explicit FOR the old
+                              // protocol; changing protocol
+                              // clears the mark so the WG
+                              // migration can apply to a slot
+                              // whose 'turbo' was chosen under
+                              // MASQUE. (Confirmation round
+                              // c-1: clear only on a REAL change
+                              // — re-tapping the current chip
+                              // must not strip the mark.)
+                              o.copyWith(
+                                  protocol: v,
+                                  scanExplicit: v == o.protocol
+                                      ? o.scanExplicit
+                                      : false)),
                     ),
                     const SizedBox(height: 6),
                     Text(switch (o.protocol) {
@@ -1078,7 +1095,9 @@ class MasqueHomePage extends StatelessWidget {
                       label: _scanLabel,
                       onPick: locked
                           ? null
-                          : (v) => masque.setOptions(o.copyWith(scan: v)),
+                          : (v) => masque.setOptions(
+                              o.copyWith(scan: v, scanExplicit: true),
+                            ),
                     ),
                     const SizedBox(height: 9),
                     const Divider(color: MapUi.line, height: 1),
@@ -1336,7 +1355,18 @@ class AetherOptionsPage extends StatelessWidget {
                           onPick: locked
                               ? null
                               : (v) => controller.setOptions(
-                                  o.copyWith(protocol: v),
+                                  // Build 2164 (review m-2): the
+                                  // scan pick's explicit mark
+                                  // belongs to the old protocol —
+                                  // clear it on a protocol change
+                                  // (see the masque page's picker;
+                                  // a re-tap of the current chip
+                                  // keeps the mark — round c-1).
+                                  o.copyWith(
+                                      protocol: v,
+                                      scanExplicit: v == o.protocol
+                                          ? o.scanExplicit
+                                          : false),
                                 ),
                         ),
                         const SizedBox(height: 13),
@@ -1403,7 +1433,8 @@ class AetherOptionsPage extends StatelessWidget {
                         label: _scanLabel,
                         onPick: locked
                             ? null
-                            : (v) => controller.setOptions(o.copyWith(scan: v)),
+                            : (v) => controller.setOptions(
+                                o.copyWith(scan: v, scanExplicit: true)),
                       ),
                       // Build 2098 (post-2097 audit L19): the
                       // address-family row is no longer

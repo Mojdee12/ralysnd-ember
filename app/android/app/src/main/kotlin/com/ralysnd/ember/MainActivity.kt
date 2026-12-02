@@ -857,7 +857,14 @@ class MainActivity : FlutterActivity() {
                                     ?: emptyList(),
                                 // Tunnel bridge (build 2155, the
                                 // 2153 swap): 'hev' or 'tunlink'.
-                                call.argument<String>("bridge") ?: "hev",
+                                // Build 2164 (WS-1a): the missing-
+                                // argument fallback is 'tunlink',
+                                // like every other default in the
+                                // chain — the owner's 2026-12-02
+                                // device A/B convicted hev's
+                                // chained-path start (see
+                                // XrayVpnService's EXTRA_BRIDGE).
+                                call.argument<String>("bridge") ?: "tunlink",
                                 // TUN reuse on reconnect (build
                                 // 2159, B15): XraySettings
                                 // .tunReuseOnReconnect via the

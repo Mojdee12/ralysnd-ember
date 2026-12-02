@@ -432,11 +432,20 @@ void main() {
       // PIN UPDATED by build 2096 (post-2095 audit M22):
       // the proof waits take the connect generation.
       expect(connect, contains('await _awaitWarpProof(gen);'));
-      expect(connect, contains('await _awaitDataProof(gen);'));
+      // PIN RE-POINTED by build 2164 (WS-2d): the proof
+      // call gained the wgFace argument (WG runs get the
+      // 240 s hunt window). The proof is still
+      // unconditional in connect() and still precedes the
+      // TUN — intent preserved.
+      expect(connect, contains('await _awaitDataProof('));
+      expect(
+        connect,
+        contains("wgFace: attemptOptions.protocol == 'wg'"),
+      );
       expect(connect, isNot(contains('if (!isWarp)')));
       // The proof still precedes the TUN.
       expect(
-        connect.indexOf('await _awaitDataProof(gen);'),
+        connect.indexOf('await _awaitDataProof('),
         lessThan(connect.indexOf('AetherPlatform.setTun')),
       );
     });

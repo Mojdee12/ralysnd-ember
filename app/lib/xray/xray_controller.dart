@@ -396,6 +396,84 @@ class _ConnectCancelled implements Exception {
 Map<String, dynamic> _decodeStoreDocument(String raw) =>
     jsonDecode(raw) as Map<String, dynamic>;
 
+/// Build 2164 (WS-1b): the problem-report reason for a
+/// failed core start. Build 2164's native start path
+/// attaches its own first-party, user-safe sentence to the
+/// failure — the error text carries 'start-failed:
+/// <reason>' — and the report records THAT reason instead
+/// of the old constant, which was factually wrong on the
+/// chained starts of 2161–2163 (the core demonstrably
+/// started; a later start step failed — see
+/// diagnosis-round2-2163.md §A.2). A bare 'start-failed'
+/// (no reason attached) and any unrelated text keep the
+/// constant. Pure, so the truth table is unit-locked.
+String startFailureProblemReason(String errorText) {
+  const marker = 'start-failed:';
+  final at = errorText.indexOf(marker);
+  if (at < 0) return 'the core did not start';
+  final reason = errorText.substring(at + marker.length).trim();
+  return reason.isEmpty ? 'the core did not start' : reason;
+}
+
+/// Build 2164 (WS-3b): the adopted-session proof's guard
+/// truth table, pure so it is unit-locked. True only when
+/// a first data-plane proof is DUE for the session: not a
+/// standalone-WARP or AmneziaWG session (their bars are
+/// not the plain-Xray word), a real session start, not
+/// already verified in this process, not already fired
+/// for this session, a profile is found, and the profile
+/// is not the WireGuard protocol leg (its walk runs the
+/// handshake proof itself). Every guard is a veto; the
+/// all-clear case is the only true.
+bool adoptionProofDue({
+  required bool warpSession,
+  required bool awgSession,
+  required int sessionSinceMs,
+  required int proofVerifiedSinceMs,
+  required int adoptionProofFor,
+  required bool profileFound,
+  required bool protocolIsWireguard,
+}) {
+  if (warpSession || awgSession) return false;
+  if (sessionSinceMs == 0) return false;
+  if (proofVerifiedSinceMs == sessionSinceMs) return false;
+  if (adoptionProofFor == sessionSinceMs) return false;
+  if (!profileFound) return false;
+  if (protocolIsWireguard) return false;
+  return true;
+}
+
+/// Build 2164 (WS-3a): the per-session budget for exit-info
+/// lookups. Up to 2163 a failed lookup retried on the
+/// exitRetryDelay schedule FOREVER and silently
+/// (diagnosis-round2-2163.md §C.1: the 'Exit answering'
+/// ladder stage could spin indefinitely with no record
+/// anywhere). The budget caps a session at [maxAttempts]
+/// attempts — the per-attempt delays stay exitRetryDelay's
+/// — after which the controller writes ONE diagnostics
+/// verdict line and stops asking until the session changes
+/// or refreshExitInfo() re-arms. Pure policy over the
+/// controller's existing failure counter (the counter base
+/// is _exitFailures; this class owns no second counter).
+class ExitInfoBudget {
+  const ExitInfoBudget();
+
+  /// Attempts allowed per session before the budget is
+  /// exhausted.
+  static const int maxAttempts = 6;
+
+  /// Whether another attempt may run after [failuresSoFar]
+  /// failed attempts this session: attempts 1..[maxAttempts]
+  /// are allowed, the next one is refused.
+  bool allowsAttempt(int failuresSoFar) => failuresSoFar < maxAttempts;
+
+  /// Whether the failure that brought the session's count
+  /// to [failures] exhausts the budget — true exactly
+  /// once, at the boundary, so the verdict line fires a
+  /// single time.
+  bool verdictDue(int failures) => failures == maxAttempts;
+}
+
 class XrayController extends ChangeNotifier {
   List<Profile> profiles = [];
   List<Subscription> subscriptions = [];
@@ -533,6 +611,18 @@ class XrayController extends ChangeNotifier {
   /// failed lookup, and whenever the tunnel is down.
   ExitInfo? exitInfo;
   bool _exitFetching = false;
+
+  /// Build 2164 (WS-3a): the session's exit-info budget is
+  /// exhausted — every exit source failed [ExitInfoBudget]
+  /// times, the one verdict line was written, and no
+  /// further lookup runs for this session. Cleared by a
+  /// successful fetch, by a new session, and by
+  /// [refreshExitInfo] (the manual re-arm).
+  bool exitInfoExhausted = false;
+
+  /// Build 2164 (WS-3a): the pure budget policy consulted
+  /// by [_fetchExitInfo] over the [_exitFailures] counter.
+  final ExitInfoBudget _exitBudget = const ExitInfoBudget();
 
   /// Build 2116 (audit WGX): the live WireGuard session's
   /// exit could not be verified — the one-shot measurement
@@ -5951,8 +6041,100 @@ class XrayController extends ChangeNotifier {
 
   // ---- tunnel -----------------------------------------------------------
 
+  /// Build 2164 (WS-3b): the adopted-session data-plane
+  /// proof, extracted verbatim from [refreshState] (where
+  /// it lived since build 2119, audit F-02) so the connect
+  /// paths can schedule it too. Up to 2163 this block was
+  /// the ONLY first-proof path and nothing on the connect
+  /// path called refreshState — a session adopted while
+  /// the owner simply watched the home page could sit on
+  /// the ladder's 'Proving traffic' stage forever because
+  /// no proof had ever been SCHEDULED (diagnosis-round2-
+  /// 2163.md §C.1). Both connect adoption tails now call
+  /// this right after _startPolling(); refreshState keeps
+  /// calling it from the same place for restart-adopted
+  /// sessions. The guard truth table is the pure
+  /// [adoptionProofDue]; every latch and arm below is the
+  /// 2119/2126/2149/2151 behaviour, unchanged.
+  void _scheduleAdoptionProof() {
+    final adopted = _profileById(_connectedProfileId);
+    if (!adoptionProofDue(
+      warpSession: warpSession,
+      awgSession: awgSession,
+      sessionSinceMs: state.sinceMs,
+      proofVerifiedSinceMs: _proofVerifiedSinceMs,
+      adoptionProofFor: _adoptionProofFor,
+      profileFound: adopted != null,
+      protocolIsWireguard: adopted?.protocol == Protocol.wireguard,
+    )) {
+      return;
+    }
+    final profile = adopted!;
+    // Latched BEFORE the proof starts, like the adopted
+    // pin recomputes, so concurrent callers cannot spawn
+    // duplicates and a failed proof is not retried on
+    // every refresh.
+    _adoptionProofFor = state.sinceMs;
+    final sinceMs = state.sinceMs;
+    unawaited(
+      awaitXrayCarries(() {}).then((carried) {
+        // Build 2164 tail: this completion is
+        // fire-and-forget and can land after disposal —
+        // the codebase's _disposed convention applies.
+        if (_disposed) return;
+        if (carried &&
+            state.running &&
+            state.sinceMs == sinceMs &&
+            _connectedProfileId == profile.id) {
+          _proofVerifiedSinceMs = sinceMs;
+          // Build 2125 (A25-11): the re-proof
+          // cadence starts from this proof.
+          _proofVerifiedAtMs = DateTime.now().millisecondsSinceEpoch;
+          state = state.withVerified(true);
+          notifyListeners();
+        } else if (state.running &&
+            state.sinceMs == sinceMs &&
+            _connectedProfileId == profile.id) {
+          // Build 2126 (audit A26-07): a failed
+          // adoption proof arms the re-proof retry.
+          // Up to 2125 nothing set the retry time
+          // for an adopted session, so one that
+          // started unlatched stayed unlatched —
+          // and unstamped — for its whole life even
+          // when the data plane was fine. The
+          // poll's re-proof now retries it on the
+          // normal cadence.
+          _reproofNextAtMs =
+              DateTime.now().millisecondsSinceEpoch + _reproofCadenceMs;
+          // Build 2149 (expansion 4): the day's
+          // report counts it — an adopted session
+          // whose proof has not landed.
+          recordProblem(
+            type: ProblemTypes.proofUnverified,
+            profile: profile,
+            stage: 'session proof',
+            reason: 'the session has not answered a proof yet',
+          );
+          // Build 2151 (item D): the proof window
+          // closed with nothing carried — say so
+          // plainly in the journal (once per
+          // session; the toggle gates it).
+          journalBlockedAlert(sinceMs);
+        }
+      }),
+    );
+  }
+
   Future<void> refreshState() async {
+    // Build 2164 tail (WS-3b fallout): the adoption proof
+    // now also fires from the connect tails, so this can
+    // be entered from a fire-and-forget chain that
+    // outlives disposal — the codebase's _disposed
+    // convention applies: a disposed controller is never
+    // mutated or notified.
+    if (_disposed) return;
     state = _stampVerified(await XrayPlatform.state());
+    if (_disposed) return;
     // A standalone WARP session reports under its own name
     // (build 2030): the card's state follows the service, not
     // a local flag, so an app restart mid-session reads true.
@@ -6073,80 +6255,16 @@ class XrayController extends ChangeNotifier {
           );
         }
       }
-      // Build 2119 (audit F-02): the same adopted-session
-      // gap for the data-plane proof. _proofVerifiedSinceMs
-      // is process state: a session adopted after an app
+      // Build 2119 (audit F-02): the adopted-session
+      // data-plane proof — a session adopted after an app
       // restart was never proven in THIS process, yet the
-      // shell bar read bare "Connected" — the verified
-      // flag existed and no UI consumed it. The proof now
-      // runs once per adopted session (latched by sinceMs,
-      // set BEFORE the proof starts, like the pin
-      // recomputes above); on success the session is
-      // stamped verified and the bar upgrades. A failed
-      // proof tears nothing down — the adopted-session
-      // posture is not to re-judge the session, only to
-      // stop claiming a proof ran: the bar shows the
-      // honest "Connected — not answering" until a proof
-      // passes in this process. The WireGuard protocol
-      // leg is exempt, exactly as at connect (its walk
-      // runs the handshake proof itself), as are AWG and
-      // standalone-WARP sessions, whose bars are not the
-      // plain-Xray word.
-      if (!warpSession &&
-          !awgSession &&
-          state.sinceMs != 0 &&
-          _proofVerifiedSinceMs != state.sinceMs &&
-          _adoptionProofFor != state.sinceMs) {
-        final adopted = _profileById(_connectedProfileId);
-        if (adopted != null && adopted.protocol != Protocol.wireguard) {
-          _adoptionProofFor = state.sinceMs;
-          final sinceMs = state.sinceMs;
-          unawaited(
-            awaitXrayCarries(() {}).then((carried) {
-              if (carried &&
-                  state.running &&
-                  state.sinceMs == sinceMs &&
-                  _connectedProfileId == adopted.id) {
-                _proofVerifiedSinceMs = sinceMs;
-                // Build 2125 (A25-11): the re-proof
-                // cadence starts from this proof.
-                _proofVerifiedAtMs = DateTime.now().millisecondsSinceEpoch;
-                state = state.withVerified(true);
-                notifyListeners();
-              } else if (state.running &&
-                  state.sinceMs == sinceMs &&
-                  _connectedProfileId == adopted.id) {
-                // Build 2126 (audit A26-07): a failed
-                // adoption proof arms the re-proof retry.
-                // Up to 2125 nothing set the retry time
-                // for an adopted session, so one that
-                // started unlatched stayed unlatched —
-                // and unstamped — for its whole life even
-                // when the data plane was fine. The
-                // poll's re-proof now retries it on the
-                // normal cadence.
-                _reproofNextAtMs =
-                    DateTime.now().millisecondsSinceEpoch +
-                    _reproofCadenceMs;
-                // Build 2149 (expansion 4): the day's
-                // report counts it — an adopted session
-                // whose proof has not landed.
-                recordProblem(
-                  type: ProblemTypes.proofUnverified,
-                  profile: adopted,
-                  stage: 'session proof',
-                  reason: 'the session has not answered a proof yet',
-                );
-                // Build 2151 (item D): the proof window
-                // closed with nothing carried — say so
-                // plainly in the journal (once per
-                // session; the toggle gates it).
-                journalBlockedAlert(sinceMs);
-              }
-            }),
-          );
-        }
-      }
+      // shell bar read bare "Connected". Build 2164
+      // (WS-3b): the block now lives in
+      // _scheduleAdoptionProof (guards/latches unchanged),
+      // which the connect paths also call, so a connect-
+      // adopted session no longer waits for an app-return
+      // refresh to have its first proof scheduled.
+      _scheduleAdoptionProof();
       _startPolling();
       _fetchExitInfo();
     } else if (!state.paused) {
@@ -6407,6 +6525,9 @@ class XrayController extends ChangeNotifier {
     exitInfo = null;
     _exitFailures = 0;
     _exitNextTryAt = null;
+    // Build 2164 (WS-3a): a manual refresh re-arms the
+    // exit-info budget as it clears the backoff.
+    exitInfoExhausted = false;
     _fetchExitInfo();
     notifyListeners();
   }
@@ -6418,7 +6539,16 @@ class XrayController extends ChangeNotifier {
       _exitSessionStart = state.sinceMs;
       _exitFailures = 0;
       _exitNextTryAt = null;
+      // Build 2164 (WS-3a): a new session also re-arms
+      // the exit-info budget.
+      exitInfoExhausted = false;
     }
+    // Build 2164 (WS-3a): the budget is spent for this
+    // session — the verdict line was written when it ran
+    // out; further calls return at once until a new
+    // session or refreshExitInfo() re-arms.
+    if (exitInfoExhausted) return;
+    if (!_exitBudget.allowsAttempt(_exitFailures)) return;
     // Build 2050 (audit B-H3): a failed lookup backs off
     // (5 s → 15 s → 45 s → 2 min) instead of retrying at the
     // full poll cadence forever.
@@ -6447,10 +6577,32 @@ class XrayController extends ChangeNotifier {
           exitInfo = await exitInfoWithOfflineCountry(ExitInfo.fromMap(m));
           _exitFailures = 0;
           _exitNextTryAt = null;
+          // Build 2164 (WS-3a): a success clears the
+          // budget state with the backoff.
+          exitInfoExhausted = false;
           notifyListeners();
         } else if (m == null && state.running && gen == _exitGen) {
           _exitFailures++;
-          _exitNextTryAt = DateTime.now().add(exitRetryDelay(_exitFailures));
+          // Build 2164 (WS-3a): the per-attempt delays
+          // stay exitRetryDelay's schedule, but the
+          // session's attempts are now BOUNDED
+          // (ExitInfoBudget): when this failure spends
+          // the budget, write the ONE verdict line and
+          // stop asking — up to 2163 this retried forever
+          // and silently.
+          if (_exitBudget.verdictDue(_exitFailures)) {
+            exitInfoExhausted = true;
+            _exitNextTryAt = null;
+            diagnostics.add(
+              'connect',
+              'No exit source answered after '
+                  '${ExitInfoBudget.maxAttempts} tries — the '
+                  'exit of this session stays unverified.',
+              ok: false,
+            );
+          } else {
+            _exitNextTryAt = DateTime.now().add(exitRetryDelay(_exitFailures));
+          }
         }
       } finally {
         _exitFetching = false;
@@ -8526,6 +8678,13 @@ class XrayController extends ChangeNotifier {
       _lastSample = state;
       _lastSampleAt = DateTime.now();
       _startPolling();
+      // Build 2164 (WS-3b): the same adoption-proof
+      // scheduling as the Xray path — the guards inside
+      // _scheduleAdoptionProof decide (a standalone-WARP
+      // session is exempt by its warpSession guard, so
+      // this is a no-op here today, kept so both adoption
+      // tails share the one contract).
+      _scheduleAdoptionProof();
       _fetchExitInfo();
     } catch (e) {
       // Build 2095 (audit 2.1): a superseded attempt
@@ -8549,6 +8708,20 @@ class XrayController extends ChangeNotifier {
       }
       if (!state.running) unawaited(WarpPlatform.stop());
       lastError = e.toString();
+      // Build 2164 (WS-1b): the same truthful problem
+      // report as _connectSelected's catch — a start
+      // failure here records the reason the native start
+      // path attached (startFailureProblemReason), not
+      // the old constant. (Up to 2163 this catch recorded
+      // no problem entry at all.)
+      final warpProblemText = e.toString();
+      if (problemCodeOf(warpProblemText) == 'start-failed') {
+        recordProblem(
+          type: ProblemTypes.coreStartFailure,
+          stage: 'core start',
+          reason: startFailureProblemReason(warpProblemText),
+        );
+      }
       rethrow;
     } finally {
       connecting = false;
@@ -12876,6 +13049,12 @@ class XrayController extends ChangeNotifier {
       _lastSample = state;
       _lastSampleAt = DateTime.now();
       _startPolling();
+      // Build 2164 (WS-3b): schedule this session's first
+      // data-plane proof NOW, at adoption — up to 2163 only
+      // refreshState (the app-return path) ever fired it,
+      // so a session adopted while the owner watched the
+      // home page might never be proof-scheduled at all.
+      _scheduleAdoptionProof();
       _fetchExitInfo();
     } catch (e) {
       // A chained start that failed must not leave the
@@ -12930,9 +13109,13 @@ class XrayController extends ChangeNotifier {
       // Build 2149 (expansion 4): the day's report counts
       // the failed attempt, classified by its error code —
       // the recorded reason is a constant per class, never
-      // the raw error text. The sidecar sentences are
-      // skipped here: _awaitSidecarReady already recorded
-      // them as sidecar failures.
+      // the raw error text. Build 2164 (WS-1b) exception:
+      // the coreStartFailure reason may be the native
+      // start path's own first-party sentence carried by
+      // the error (see startFailureProblemReason) — still
+      // never a host, a link, or a credential. The sidecar
+      // sentences are skipped here: _awaitSidecarReady
+      // already recorded them as sidecar failures.
       final problemText = e.toString();
       if (!problemText.contains('did not open its listener') &&
           !problemText.contains('stopped while starting')) {
@@ -12942,7 +13125,13 @@ class XrayController extends ChangeNotifier {
             type: ProblemTypes.coreStartFailure,
             profile: p,
             stage: 'core start',
-            reason: 'the core did not start',
+            // Build 2164 (WS-1b): the reason the native
+            // start path attached, when it attached one —
+            // the old constant claimed the core did not
+            // start even when it demonstrably had (the
+            // chained starts of 2161–2163). A bare
+            // 'start-failed' keeps the constant.
+            reason: startFailureProblemReason(problemText),
           );
         } else if (code == 'underlay-failed') {
           recordProblem(

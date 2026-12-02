@@ -171,11 +171,20 @@ void main() {
         reason: 'the unchecked display-only trace fetch is gone',
       );
       // The data proof runs for MASQUE…
-      expect(connect, contains('await _awaitDataProof(gen);'));
+      // PIN RE-POINTED by build 2164 (WS-2d): the proof
+      // call gained the wgFace argument (WG runs get the
+      // 240 s hunt window). The proof is still
+      // unconditional in connect() and still precedes the
+      // TUN — intent preserved.
+      expect(connect, contains('await _awaitDataProof('));
+      expect(
+        connect,
+        contains("wgFace: attemptOptions.protocol == 'wg'"),
+      );
       // …and both proofs complete BEFORE the TUN is raised.
       final tunAt = connect.indexOf('AetherPlatform.setTun');
       expect(connect.indexOf('await _awaitWarpProof(gen);'), lessThan(tunAt));
-      expect(connect.indexOf('await _awaitDataProof(gen);'), lessThan(tunAt));
+      expect(connect.indexOf('await _awaitDataProof('), lessThan(tunAt));
       // The failure is plain language, and it throws (the
       // caller tears down; no TUN, no CONNECTED).
       expect(dart, contains('real data did not pass through it'));

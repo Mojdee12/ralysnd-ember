@@ -3173,15 +3173,25 @@ class XraySettings {
   /// shipped under the 2155 number): which TUN → SOCKS
   /// bridge the V2Ray path runs. 'hev' is
   /// hev-socks5-tunnel (C + lwIP, in-process, no gVisor —
-  /// TCP is not terminated in a userspace stack), the new
-  /// default; 'tunlink' is the legacy gVisor subprocess,
-  /// kept in the APK as the on-device A/B fallback. The
-  /// choice rides xraySetOn's 'bridge' argument into
-  /// XrayVpnService and applies at the next connect, like
-  /// every session argument. Any other stored value reads
-  /// as 'hev' at the service; the field itself round-trips
-  /// verbatim.
-  String v2rayBridge = 'hev';
+  /// TCP is not terminated in a userspace stack);
+  /// 'tunlink' is the legacy gVisor subprocess, kept in
+  /// the APK. The choice rides xraySetOn's 'bridge'
+  /// argument into XrayVpnService and applies at the
+  /// next connect, like every session argument.
+  ///
+  /// Build 2164 (WS-1a): the DEFAULT is 'tunlink' again.
+  /// The owner's on-device A/B (2026-12-02) convicted the
+  /// hev start in the chained / Aether-hosted start paths:
+  /// with the bridge on LEGACY (tunlink) BOTH the Psiphon
+  /// chain AND EmberWarp worked; on hev (the default
+  /// since 2155) those starts died silently inside
+  /// startTunnel (diagnosis-round2-2163.md §A). 'hev'
+  /// remains a selectable option, and a stored explicit
+  /// 'hev' choice round-trips untouched — only the
+  /// default changed. Any other stored value reads as
+  /// 'tunlink' at the service; the field itself
+  /// round-trips verbatim.
+  String v2rayBridge = 'tunlink';
 
   /// Feature #5: subscription group ids whose connect mode is
   /// the core Balancer (observatory + leastPing) instead of a
@@ -3915,7 +3925,10 @@ class XraySettings {
     // exception); a stored value is honoured verbatim.
     s.blockedAlert = _storedBool(j, 'blockedAlert', s.blockedAlert);
     // Build 2155 (the 2153 swap): an absent or wrong-typed
-    // key keeps the 'hev' default.
+    // key keeps the field default. Build 2164 (WS-1a):
+    // that default is 'tunlink' (see the field doc — the
+    // 2026-12-02 device A/B); a stored explicit 'hev' is
+    // honoured verbatim.
     s.v2rayBridge = _storedStr(j, 'v2rayBridge', s.v2rayBridge);
     s.sidecarSshEnabled =
         _storedBool(j, 'sidecarSshEnabled', s.sidecarSshEnabled);

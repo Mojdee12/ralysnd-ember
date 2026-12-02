@@ -1720,8 +1720,11 @@ object XrayTester {
      * The exit identity of the tunnel ALREADY running on [port] (the
      * live service's SOCKS inbound, not a test instance): asks
      * Cloudflare's trace endpoint through the tunnel for the exit IP
-     * and country code. Best-effort only — returns null on any
-     * failure and never affects the connection.
+     * and country code, then — build 2164 (WS-3a) — a short ordered
+     * list of plain-IP HTTPS hosts when the trace does not answer
+     * (see the fallback block in the body). Best-effort only —
+     * returns null when no host answers and never affects the
+     * connection.
      * LAN sharing (build 2062): [user]/[pass] authenticate to a
      * password-protected inbound; ''/'' is noauth.
      *
@@ -1737,6 +1740,8 @@ object XrayTester {
      */
     fun exitInfo(port: Int, user: String = "", pass: String = ""): Map<String, String>? {
         setSocksAuth(user, pass, port)
+        // (1) Cloudflare's trace — the only source that also
+        // gives a country code, so it stays first.
         try {
             val conn = openViaSocks(URL("https://www.cloudflare.com/cdn-cgi/trace"), port)
             conn.connectTimeout = 6000
@@ -1753,6 +1758,36 @@ object XrayTester {
             if (ip.isNotEmpty()) return mapOf("ip" to ip, "countryCode" to loc)
         } catch (e: Exception) {
             Log.w(TAG, "exit info (trace) failed", e)
+        }
+        // Build 2164 (WS-3a): plain-IP HTTPS fallbacks, in
+        // order, first success wins. A single trace host was
+        // the whole ladder up to 2163 — through a BPB worker
+        // exit that one host can fail while browsing works,
+        // so the Dart 'Exit answering' stage spun forever
+        // (diagnosis-round2-2163.md §C.1). These hosts are
+        // HTTPS (the 2087 cleartext ban above still stands)
+        // and answer with a bare IP literal as the whole
+        // body; anything else (a block page, an error page)
+        // is rejected by isIpLiteral and the next host is
+        // tried. No country from these — the Dart side's
+        // offline range tables fill that field.
+        for (host in listOf(
+            "https://icanhazip.com",
+            "https://api.ipify.org",
+            "https://ifconfig.me/ip",
+        )) {
+            try {
+                val conn = openViaSocks(URL(host), port)
+                conn.connectTimeout = 6000
+                conn.readTimeout = 6000
+                val body = conn.inputStream.bufferedReader().readText().trim()
+                if (isIpLiteral(body)) {
+                    return mapOf("ip" to body, "countryCode" to "")
+                }
+                Log.w(TAG, "exit info ($host) answered a non-IP body")
+            } catch (e: Exception) {
+                Log.w(TAG, "exit info ($host) failed", e)
+            }
         }
         return null
     }

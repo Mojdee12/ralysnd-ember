@@ -6,11 +6,12 @@ import java.io.File
 import java.io.IOException
 
 /**
- * The V2Ray path's TUN → SOCKS5 bridge since build 2155 (the
- * 2153 bridge swap): hev-socks5-tunnel (heiher, C + lwIP, no
- * gVisor), in-process via its own JNI — the shape
- * [Tun2SocksManager] established for the Psiphon path's
- * badvpn bridge, adapted to hev's different native contract:
+ * The V2Ray path's hev TUN → SOCKS5 bridge (build 2155, the
+ * 2153 bridge swap; the DEFAULT bridge in 2155–2163):
+ * hev-socks5-tunnel (heiher, C + lwIP, no gVisor), in-process
+ * via its own JNI — the shape [Tun2SocksManager] established
+ * for the Psiphon path's badvpn bridge, adapted to hev's
+ * different native contract:
  *
  *  - hev's start spawns its own pthread and returns at once
  *    (badvpn's run() blocks the calling thread instead), so
@@ -26,9 +27,13 @@ import java.io.IOException
  *    the badvpn path.
  *
  * The bridge feeds the Xray core's SOCKS inbound (TCP + UDP
- * ASSOCIATE) — the same inbound the tunlink subprocess fed;
- * the legacy tunlink path remains selectable in Settings
- * (XraySettings.v2rayBridge) and is untouched.
+ * ASSOCIATE) — the same inbound the tunlink subprocess fed.
+ * Build 2164: tunlink is the default bridge again (the
+ * owner's 2026-12-02 device A/B: on tunlink the Psiphon
+ * chain AND EmberWarp both work; on hev the chained starts
+ * died — diagnosis-round2-2163 §A); hev remains the
+ * selectable option in Settings (XraySettings.v2rayBridge),
+ * and this manager's logic is unchanged by the flip.
  */
 object HevTunManager {
 

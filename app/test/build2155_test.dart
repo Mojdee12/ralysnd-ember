@@ -13,12 +13,21 @@
 /// choice for on-device A/B.
 ///
 /// These tests pin the wiring: the settings field and its
-/// 'hev' default, the Dart → platform → MainActivity →
-/// service plumbing, the service's hev branch + stop/watch
-/// wiring, the legacy path's survival, and the shipped
-/// .so's presence. The behavioural proof is the owner's
-/// device acceptance; nothing here claims the bridge
-/// carries traffic.
+/// default, the Dart → platform → MainActivity → service
+/// plumbing, the service's hev branch + stop/watch wiring,
+/// the legacy path's survival, and the shipped .so's
+/// presence. The behavioural proof is the owner's device
+/// acceptance; nothing here claims the bridge carries
+/// traffic.
+///
+/// RE-POINTED by build 2164 (WS-1a): the bridge DEFAULT
+/// returned to 'tunlink' on the owner's 2026-12-02 device
+/// A/B — with the bridge on LEGACY both the Psiphon chain
+/// and EmberWarp worked; on hev the chained/Aether-hosted
+/// starts died silently (diagnosis-round2-2163.md §A).
+/// Only default literals moved; hev remains a fully wired
+/// explicit choice and every hev-branch pin below stands
+/// unchanged.
 library;
 
 import 'dart:io';
@@ -38,8 +47,10 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('build 2155 — the bridge setting', () {
-    test('defaults to hev', () {
-      expect(XraySettings().v2rayBridge, 'hev');
+    test('defaults to tunlink', () {
+      // Build 2164 (WS-1a): the default returned to the
+      // legacy bridge — see the file header.
+      expect(XraySettings().v2rayBridge, 'tunlink');
     });
 
     test('round-trips through toJson/fromJson', () {
@@ -49,20 +60,22 @@ void main() {
         XraySettings.fromJson(legacy.toJson()).v2rayBridge,
         'tunlink',
       );
-      final hev = XraySettings();
+      // An explicit 'hev' choice still round-trips and
+      // stands (build 2164 flips defaults only).
+      final hev = XraySettings()..v2rayBridge = 'hev';
       expect(hev.toJson()['v2rayBridge'], 'hev');
       expect(XraySettings.fromJson(hev.toJson()).v2rayBridge, 'hev');
     });
 
-    test('an absent key keeps the hev default', () {
+    test('an absent key keeps the tunlink default', () {
       final j = XraySettings().toJson()..remove('v2rayBridge');
-      expect(XraySettings.fromJson(j).v2rayBridge, 'hev');
+      expect(XraySettings.fromJson(j).v2rayBridge, 'tunlink');
     });
 
-    test('a wrong-typed stored value keeps the hev default', () {
+    test('a wrong-typed stored value keeps the tunlink default', () {
       final j = XraySettings().toJson();
       j['v2rayBridge'] = 42;
-      expect(XraySettings.fromJson(j).v2rayBridge, 'hev');
+      expect(XraySettings.fromJson(j).v2rayBridge, 'tunlink');
     });
   });
 
@@ -74,13 +87,13 @@ void main() {
 
     test('the platform channel carries the bridge argument', () {
       final platform = dartSrc('xray/xray_platform.dart');
-      expect(platform, contains("String bridge = 'hev'"));
+      expect(platform, contains("String bridge = 'tunlink'"));
       expect(platform, contains("'bridge': bridge"));
     });
 
     test('MainActivity forwards the bridge argument', () {
       final main = kotlinSrc('MainActivity.kt');
-      expect(main, contains('call.argument<String>("bridge") ?: "hev"'));
+      expect(main, contains('call.argument<String>("bridge") ?: "tunlink"'));
     });
 
     test('the Settings page offers the Tunnel bridge chips', () {
@@ -101,12 +114,12 @@ void main() {
       expect(service, contains('putExtra(EXTRA_BRIDGE, bridge)'));
       expect(
         service,
-        contains('intent.getStringExtra(EXTRA_BRIDGE) ?: "hev"'),
+        contains('intent.getStringExtra(EXTRA_BRIDGE) ?: "tunlink"'),
       );
     });
 
     test('startTunnel retains the bridge as a session arg', () {
-      expect(service, contains('bridge: String = "hev"'));
+      expect(service, contains('bridge: String = "tunlink"'));
       expect(service, contains('sessionBridge = bridge'));
       // Resume restarts on the retained bridge.
       expect(service, contains('sessionOlcrtcArgs, sessionBridge'));
@@ -199,7 +212,7 @@ void main() {
     test('pubspec carries 2155', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2163'),
+        contains('version: 2.2.0+2164'),
       );
     });
   });

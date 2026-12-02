@@ -323,7 +323,12 @@ class XrayPlatform {
     // Tunnel bridge (build 2155, the 2153 swap):
     // XraySettings.v2rayBridge — 'hev' (hev-socks5-tunnel,
     // in-process) or 'tunlink' (the legacy subprocess).
-    String bridge = 'hev',
+    // Build 2164 (WS-1a): the default is 'tunlink' — the
+    // owner's 2026-12-02 device A/B showed the chained /
+    // Aether-hosted starts working on tunlink and dying
+    // silently on hev (diagnosis-round2-2163.md §A); 'hev'
+    // stays selectable and a stored 'hev' passes through.
+    String bridge = 'tunlink',
     // TUN reuse on reconnect (build 2159, B15):
     // XraySettings.tunReuseOnReconnect, plumbed exactly
     // like [bridge] above.

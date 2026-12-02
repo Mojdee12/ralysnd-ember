@@ -230,6 +230,74 @@ class AetherProofReplayTest {
         assertTrue(early.fresh(t0 + 5_000))
     }
 
+    // ---------------------------------------------------------------
+    // Build 2164 (WS-3(c)): the counter-corroboration truth
+    // table, driving the REAL decision function dataProbe's
+    // verdict calls (AetherProofDecision
+    // .counterCorroborationApplies). The corroboration may
+    // pass a failed probe ONLY when a leg already passed
+    // through the tunnel AND the session counters moved by
+    // a real transfer's worth — and never on a REFUSAL,
+    // even with legs passed and counters flying (a refusal
+    // during leg k means legs before k passed; the veto is
+    // what keeps that case a failure).
+    // RED on 2163 semantics: the decision did not exist —
+    // the one-line flip is counterCorroborationApplies
+    // returning false unconditionally, which fails the two
+    // `true` rows below.
+    // ---------------------------------------------------------------
+
+    @Test
+    fun counterCorroborationTruthTable() {
+        // Timeout, one leg through, counters moved past a
+        // handshake's worth → corroborated.
+        assertTrue(
+            AetherProofDecision.counterCorroborationApplies(
+                AetherProbeFailureKind.TIMEOUT,
+                legsPassed = 1,
+                counterDeltaBytes = 2000,
+            ),
+        )
+        // REFUSAL vetoes everything, however much moved.
+        assertFalse(
+            AetherProofDecision.counterCorroborationApplies(
+                AetherProbeFailureKind.REFUSAL,
+                legsPassed = 3,
+                counterDeltaBytes = 999999,
+            ),
+        )
+        // No leg through the tunnel: counters alone are
+        // never sole evidence.
+        assertFalse(
+            AetherProofDecision.counterCorroborationApplies(
+                AetherProbeFailureKind.TIMEOUT,
+                legsPassed = 0,
+                counterDeltaBytes = 5000,
+            ),
+        )
+        // Keepalive-scale movement (~100 B) does not count.
+        assertFalse(
+            AetherProofDecision.counterCorroborationApplies(
+                AetherProbeFailureKind.TIMEOUT,
+                legsPassed = 2,
+                counterDeltaBytes = 100,
+            ),
+        )
+        // The threshold itself is inclusive: exactly one
+        // handshake's worth, one leg, a non-refusal kind.
+        assertTrue(
+            AetherProofDecision.counterCorroborationApplies(
+                AetherProbeFailureKind.OTHER,
+                legsPassed = 1,
+                counterDeltaBytes = 1500,
+            ),
+        )
+        assertEquals(
+            1500L,
+            AetherProofDecision.PROBE_COUNTER_MOVE_MIN_BYTES,
+        )
+    }
+
     @Test
     fun newRunVoidsPreviousStamp() {
         val ledger = AetherValidationLedger(freshMs)

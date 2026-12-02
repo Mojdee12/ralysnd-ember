@@ -209,6 +209,14 @@ void main() {
             <String, dynamic>{'ok': false, 'detail': 'http204=no'};
         final c = warpController();
         c.dataProofBudget = const Duration(milliseconds: 700);
+        // Build 2164 (WS-2d): a WG run's proof wait is
+        // the hunt window, not dataProofBudget — shrink
+        // the window through its own seam, the same
+        // convention. The behaviour pinned below is
+        // unchanged: the failed proof still tears down
+        // with the same StateError and the trace never
+        // runs; it just no longer takes 240 s to say so.
+        c.wgHuntWindow = const Duration(milliseconds: 700);
 
         Object? error;
         try {
@@ -286,7 +294,7 @@ void main() {
 
     test('pubspec is 2.2.0+2119', () {
       final pubspec = File('pubspec.yaml').readAsStringSync();
-      expect(pubspec, contains('version: 2.2.0+2163'));
+      expect(pubspec, contains('version: 2.2.0+2164'));
     });
   });
 }

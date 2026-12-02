@@ -10,6 +10,58 @@ import '../warp/warp_learning.dart';
 import '../warp/warp_learning_runtime.dart';
 import '../xray/wg_conf.dart';
 import 'aether_platform.dart';
+import 'wg_endpoint_memory.dart';
+
+/// Build 2164 (WS-2(d)): the WG face's data-proof hunt
+/// window, in seconds. The arithmetic: the core's own
+/// stale detection (AETHER_WG_STALE_SECS, 120 s) plus one
+/// full ironclad rescan inside a single connect — the
+/// core's run loop resumes hunting past a failed endpoint
+/// (retry last-good → cooldown-exclude → rescan → next
+/// noize profile, diagnosis-round2-2163 §B.6(4)), and the
+/// app must not pre-empt that loop by failing the connect
+/// on the first endpoint's refusal.
+const int wgHuntWindowSeconds = 240;
+
+/// Build 2164 (WS-2(d)): the data-proof budget for one
+/// connect — [wgHuntWindowSeconds] for WireGuard-protocol
+/// runs, the standing budget ([nonWgBudget], the
+/// controller's dataProofBudget field) for every other
+/// run. Pure, so the lock executes the real rule.
+/// [wgWindow] is the WG window's override seam — the
+/// controller passes its wgHuntWindow field, whose
+/// production value is always [wgHuntWindowSeconds];
+/// tests shrink it exactly like the dataProofBudget
+/// field shrinks the non-WG budget (the build-2115
+/// failed-proof test drives a WG connect).
+Duration aetherDataProofBudget({
+  required bool wgFace,
+  Duration nonWgBudget = const Duration(seconds: 90),
+  Duration wgWindow = const Duration(seconds: wgHuntWindowSeconds),
+}) => wgFace ? wgWindow : nonWgBudget;
+
+/// Build 2164 (adversarial review B-1): whether a dataProbe
+/// verdict's pass rested on evidence OTHER than this app's
+/// own completed transfers — the engine-validation override
+/// OR the counter corroboration. Both classes are barred
+/// from compounding: the connect's trace leniency (the
+/// 2163 anti-compounding gate) treats them identically.
+/// The corroboration's guards are not independent of the
+/// legs they corroborate (a passed leg's own TLS bytes can
+/// satisfy the counter threshold), so it is not first-hand
+/// evidence even though the stamp may land on it.
+bool aetherVerdictViaOverride(Map<String, dynamic> verdict) =>
+    verdict['viaEngineValidation'] == true ||
+    verdict['viaCounterCorroboration'] == true;
+
+/// Build 2164 (adversarial review B-1): whether a dataProbe
+/// verdict may write an endpoint-memory winner (WS-2(b)'s
+/// "genuine pass only" contract) — the app's own transfers
+/// completed, with neither the override nor the
+/// corroboration involved.
+bool wgWinnerRecordable(Map<String, dynamic> verdict) =>
+    verdict['viaEngineValidation'] != true &&
+    verdict['viaCounterCorroboration'] != true;
 
 /// Owns one Aether slot's state for the UI (build 2032):
 /// 'cfwarp' (the standalone WARP page) or 'masque' (the MASQUE /
@@ -124,6 +176,13 @@ class AetherController extends ChangeNotifier {
   Duration dataProofBudget = const Duration(seconds: 90);
   Duration warpProofBudget = const Duration(seconds: 45);
 
+  /// Build 2164 (WS-2(d)): the WG face's data-proof hunt
+  /// window — the same field-not-constant convention as
+  /// the budgets above, so a behavioural test can shrink
+  /// it; the shipped value is [wgHuntWindowSeconds] and
+  /// the shell never touches it.
+  Duration wgHuntWindow = const Duration(seconds: wgHuntWindowSeconds);
+
   /// The last endpoint scan's outcome, when one ran this session.
   ({String server, String rtt, DateTime at})? lastScan;
 
@@ -237,6 +296,87 @@ class AetherController extends ChangeNotifier {
     return _store ??= AtomicJsonStore(await _optionsFile());
   }
 
+  /// Build 2164 (WS-2(b/c)): the WG endpoint memory for
+  /// this controller, loaded at connect time for
+  /// WireGuard-protocol runs and persisted beside the
+  /// options file (wg_endpoint_memory.json) through the
+  /// same AtomicJsonStore pattern. Best-effort throughout:
+  /// a memory failure never reaches a connect's verdict.
+  WgEndpointMemory _wgMemory = WgEndpointMemory();
+  bool _wgMemoryLoaded = false;
+
+  /// The network key the current WG attempt's endpoint
+  /// memory is filed under ('' when no WG attempt is in
+  /// flight). Computed at connect() start for wg runs via
+  /// warpLearning.networkKey() — NOT gated by the B2
+  /// learning opt-in: this is a repair mechanism, not the
+  /// learning feature.
+  String _wgNetworkKey = '';
+
+  AtomicJsonStore? _wgMemoryStore;
+
+  Future<AtomicJsonStore> _wgMemoryAtomicStore() async {
+    if (_wgMemoryStore != null) return _wgMemoryStore!;
+    final optionsFile = await _optionsFile();
+    return _wgMemoryStore = AtomicJsonStore(
+      File('${optionsFile.parent.path}/wg_endpoint_memory.json'),
+    );
+  }
+
+  Future<void> _loadWgMemory() async {
+    if (_wgMemoryLoaded) return;
+    _wgMemoryLoaded = true;
+    try {
+      final doc = await (await _wgMemoryAtomicStore()).read();
+      if (doc != null) _wgMemory = WgEndpointMemory.fromJson(doc);
+    } catch (_) {
+      // Best-effort: an unreadable memory is an empty one.
+    }
+  }
+
+  Future<void> _saveWgMemory() async {
+    try {
+      await (await _wgMemoryAtomicStore()).write(_wgMemory.toJson());
+    } catch (_) {
+      // Best-effort, like every Aether store write.
+    }
+  }
+
+  /// Build 2164 (WS-2(b)): the endpoint a data probe just
+  /// proved (a GENUINE pass — the app's own transfers, not
+  /// the engine-validation override, not the counter
+  /// corroboration) is remembered as this network's
+  /// winner. The endpoint is the verdict's own
+  /// 'probedEndpoint' (2164 review M-2): the core can
+  /// switch its selection mid-probe, and the write must
+  /// be keyed to the endpoint the verdict is about, never
+  /// to whatever happens to be selected at record time.
+  Future<void> _recordWgProof(String endpoint) async {
+    if (endpoint.isEmpty || _wgNetworkKey.isEmpty) return;
+    await _loadWgMemory();
+    _wgMemory.recordProof(
+      endpoint,
+      _wgNetworkKey,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    await _saveWgMemory();
+  }
+
+  /// Build 2164 (WS-2(c)): the probed endpoint's verdict
+  /// carried a data REFUSAL — demote it for the persistent
+  /// cooldown and clear it as winner. Keyed to the
+  /// verdict's 'probedEndpoint' (review M-2, as above).
+  Future<void> _recordWgRefusal(String endpoint) async {
+    if (endpoint.isEmpty || _wgNetworkKey.isEmpty) return;
+    await _loadWgMemory();
+    _wgMemory.recordRefusal(
+      endpoint,
+      _wgNetworkKey,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    await _saveWgMemory();
+  }
+
   /// The options document as persisted: the options plus
   /// the last scan (build 2095, whole-app journey audit
   /// #57 — the scan result used to live only in memory, so
@@ -327,6 +467,7 @@ class AetherController extends ChangeNotifier {
           const knownKeys = {
             'protocol',
             'scan',
+            'scanExplicit',
             'ip',
             'transport',
             'transportExplicit',
@@ -390,7 +531,12 @@ class AetherController extends ChangeNotifier {
           // it changes anything, so the stored file carries
           // the marker from now on; a failed write surfaces
           // like any other store failure (build 2071).
-          final migrated = migrateMasqueTransport(options);
+          // Build 2164 (WS-2(a)): the WG scan migration
+          // (migrateWgScanMode) chains after the transport
+          // one, with the same discipline: a stored
+          // unmarked 'turbo' on a WireGuard-protocol run
+          // lands on 'ironclad'.
+          final migrated = migrateWgScanMode(migrateMasqueTransport(options));
           if (!identical(migrated, options)) {
             options = migrated;
             try {
@@ -412,6 +558,16 @@ class AetherController extends ChangeNotifier {
       if (isWarp) {
         // The cfwarp slot's protocol is WireGuard by construction.
         options = options.copyWith(protocol: 'wg');
+        // Build 2164 (WS-2(a)): the WG scan migration also
+        // lands on the no-file/default path — with no
+        // stored document the migration block above never
+        // ran, and this slot's in-memory default (scan
+        // 'turbo', unmarked) is exactly the old shipped
+        // default the migration exists to move. (With a
+        // stored document this is a no-op: the document
+        // path already migrated, and an explicit pick
+        // stands.)
+        options = migrateWgScanMode(options);
       }
     }
     await refresh();
@@ -428,7 +584,9 @@ class AetherController extends ChangeNotifier {
     // runs here exactly as in load(), and an unloaded
     // controller loads first so the restore lands.
     if (!_optionsLoaded) await load();
-    options = migrateMasqueTransport(next);
+    // Build 2164 (WS-2(a)): the WG scan migration runs
+    // here with the same discipline as the transport one.
+    options = migrateWgScanMode(migrateMasqueTransport(next));
     notifyListeners();
     // Build 2054 (audit F-H8): never persist before load, and
     // write atomically through the shared store — the old
@@ -634,6 +792,23 @@ class AetherController extends ChangeNotifier {
       await stopOtherEngine?.call();
       if (gen != _connectGen) return;
       await refresh();
+      // Build 2164 (WS-2(b/c)): for a WireGuard-protocol
+      // run, file this attempt under its network key and
+      // load the endpoint memory up front — the pin below
+      // and the proof/refusal records in _awaitDataProof
+      // both read them. Best-effort: an unidentifiable
+      // network files under 'unknown', and the B2
+      // learning opt-in does NOT gate any of this.
+      _wgNetworkKey = '';
+      if (options.protocol == 'wg') {
+        try {
+          _wgNetworkKey = await warpLearning.networkKey();
+        } catch (_) {
+          _wgNetworkKey = 'unknown';
+        }
+        await _loadWgMemory();
+        if (gen != _connectGen) return;
+      }
       // 1. Identity.
       if (!_engine.identity) {
         final outcome = await AetherPlatform.ensureIdentity(
@@ -692,6 +867,24 @@ class AetherController extends ChangeNotifier {
         }
         if (gen != _connectGen) return;
       }
+      // Build 2164 (WS-2(b)): pin the remembered winner.
+      // attemptOptions is final now (post-learning); on a
+      // WireGuard-protocol run with no user-pinned peer,
+      // the endpoint this network last PROVED (and has not
+      // since demoted) goes in through the existing peer
+      // pin — the core verifies it and falls back to its
+      // scan if the pin fails.
+      if (attemptOptions.protocol == 'wg' &&
+          (attemptOptions.peer == null || attemptOptions.peer!.isEmpty) &&
+          _wgNetworkKey.isNotEmpty) {
+        final winner = _wgMemory.winnerFor(
+          _wgNetworkKey,
+          DateTime.now().millisecondsSinceEpoch,
+        );
+        if (winner != null) {
+          attemptOptions = attemptOptions.copyWith(peer: winner);
+        }
+      }
       // 2–4. The engine, proven. For MASQUE on 'auto' this
       // is the native carrier ladder (build 2083); every
       // other case runs the Dart-side flow.
@@ -745,7 +938,7 @@ class AetherController extends ChangeNotifier {
               ? _engine.error
               : 'the engine could not start');
         }
-        await _awaitEngineConnected(gen);
+        await _awaitEngineConnected(gen, runOptions: attemptOptions);
         // 3. The data proof FIRST (build 2115; both slots —
         // MASQUE since build 2080, the WARP page since build
         // 2087, analysis B3): real transfers through the slot's
@@ -754,7 +947,10 @@ class AetherController extends ChangeNotifier {
         // AFTER the trace gate, so a trace fetch that never
         // landed kept the stronger proof from ever running and
         // the connect died on the weaker evidence.
-        final dataProofViaOverride = await _awaitDataProof(gen);
+        final dataProofViaOverride = await _awaitDataProof(
+          gen,
+          wgFace: attemptOptions.protocol == 'wg',
+        );
         // 4. The WARP proof: the trace through the tunnel
         // verifies the exit — warp=on for BOTH slots (build
         // 2080). MASQUE used to fetch the trace here for the
@@ -886,8 +1082,26 @@ class AetherController extends ChangeNotifier {
     }
   }
 
-  Future<void> _awaitEngineConnected(int gen) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 120));
+  /// Waits for the engine's CONNECTED stage. The fixed
+  /// 120 s wait stands for MASQUE-family runs; a
+  /// WireGuard-protocol run's wait scales with its scan
+  /// mode (build 2164, WS-2(a)): max(120 s,
+  /// wgEngineConnectedTimeout(scan)) — an ironclad hunt
+  /// (180 s core deadline) must not be killed by the
+  /// Dart wait that was sized for turbo. (2164 review
+  /// M-1: the bound is ONE scan's, not the 5-rung MASQUE
+  /// ladder total masqueAutoConnectTimeout computes —
+  /// that formula gave ~31 min here.)
+  Future<void> _awaitEngineConnected(
+    int gen, {
+    required AetherOptions runOptions,
+  }) async {
+    var wait = const Duration(seconds: 120);
+    if (runOptions.protocol == 'wg') {
+      final scaled = wgEngineConnectedTimeout(runOptions.scan);
+      if (scaled > wait) wait = scaled;
+    }
+    final deadline = DateTime.now().add(wait);
     while (DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 600));
       // Build 2096 (audit M22): notice a superseding
@@ -970,19 +1184,71 @@ class AetherController extends ChangeNotifier {
   /// The caller needs the distinction: the trace leniency
   /// (build 2115) may stand on a genuine data pass, but it
   /// must never compound an overridden one.
-  Future<bool> _awaitDataProof(int gen) async {
-    final deadline = DateTime.now().add(dataProofBudget);
+  /// Build 2164 (WS-2(b/c/d)): for a WireGuard-protocol
+  /// run ([wgFace]) the budget is the hunt window
+  /// (aetherDataProofBudget — the core's stale detection
+  /// plus one rescan, so its own recovery loop gets its
+  /// chance before the connect is declared failed), the
+  /// core's selected endpoint is tracked across the loop
+  /// (a mid-window endpoint change resets the remembered
+  /// failure detail — the stale endpoint's detail must
+  /// not be the thrown text for a new endpoint), and the
+  /// endpoint memory is written: a genuine pass records
+  /// the winner, a REFUSAL verdict demotes the refuser.
+  /// Expiry throws the identical StateError as before.
+  Future<bool> _awaitDataProof(int gen, {required bool wgFace}) async {
+    final deadline = DateTime.now().add(
+      aetherDataProofBudget(
+        wgFace: wgFace,
+        nonWgBudget: dataProofBudget,
+        wgWindow: wgHuntWindow,
+      ),
+    );
     var detail = '';
+    var trackedServer = _engine.server;
+    // Build 2164 (review M-2): a refusal is recorded at
+    // most once per endpoint per connect — repeated probe
+    // iterations must not keep extending the demotion or
+    // rewriting the store.
+    final refusalsRecorded = <String>{};
     while (DateTime.now().isBefore(deadline)) {
       if (gen != _connectGen) throw const _AetherSuperseded();
       final verdict = await AetherPlatform.dataProbe(slot);
       if (verdict != null) {
+        // The endpoint THIS verdict is about (review M-2):
+        // the native probe captures it at entry; the live
+        // selection is only the fallback for a verdict
+        // that predates the field.
+        final probed = verdict['probedEndpoint'] as String?;
+        final endpoint = (probed != null && probed.isNotEmpty)
+            ? probed
+            : _engine.server;
         if (verdict['ok'] == true) {
-          return verdict['viaEngineValidation'] == true;
+          // Build 2164 (WS-2(b) + review B-1): a genuine
+          // pass — the app's own transfers, neither the
+          // engine-validation override nor the counter
+          // corroboration — is the ONLY write of a winner.
+          if (wgFace && wgWinnerRecordable(verdict)) {
+            await _recordWgProof(endpoint);
+          }
+          // The anti-compounding return (2163 item 4)
+          // counts BOTH non-genuine classes (review B-1).
+          return aetherVerdictViaOverride(verdict);
+        }
+        // Build 2164 (WS-2(c)): a refusal verdict demotes
+        // the endpoint that refused, once per connect.
+        if (wgFace &&
+            verdict['failureKind'] == 'REFUSAL' &&
+            refusalsRecorded.add(endpoint)) {
+          await _recordWgRefusal(endpoint);
         }
         detail = (verdict['detail'] as String?) ?? '';
       }
       await refresh();
+      if (wgFace && _engine.server != trackedServer) {
+        trackedServer = _engine.server;
+        detail = '';
+      }
       if (_engine.failed) {
         throw StateError(
           _engine.error.isNotEmpty
@@ -1164,7 +1430,7 @@ class AetherController extends ChangeNotifier {
       // generation — a disconnect during the scan ends it
       // via the on-clause below instead of waiting out
       // the budget against a dead engine.
-      await _awaitEngineConnected(gen);
+      await _awaitEngineConnected(gen, runOptions: options);
       lastScan = (
         server: _engine.server,
         rtt: _engine.rtt,

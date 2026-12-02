@@ -1,6 +1,7 @@
 package com.ralysnd.ember
 
 import android.content.Context
+import android.net.TrafficStats
 import android.os.SystemClock
 import android.util.Log
 import java.io.BufferedReader
@@ -830,6 +831,45 @@ internal object AetherProofDecision {
         stampFresh && slotConnected &&
             stampGeneration == currentGeneration &&
             failureKind == AetherProbeFailureKind.TIMEOUT
+
+    /**
+     * Build 2164 (WS-3(c), diagnosis-round2-2163 §C.3):
+     * the counter-corroboration threshold — the session's
+     * own UID byte counters (AetherCore and the VPN
+     * service share this process + UID) must have moved
+     * by at least one TLS handshake's worth of traffic
+     * during the probe window. WireGuard keepalive noise
+     * is ~100 B per exchange, so 1500 B cannot be
+     * keepalives alone; it is real payload movement.
+     */
+    const val PROBE_COUNTER_MOVE_MIN_BYTES: Long = 1500L
+
+    /**
+     * Build 2164 (WS-3(c)): the counter-corroboration
+     * decision, pure like [overrideApplies] so the
+     * regression lock executes the real rule. A failed
+     * probe may still pass when the tunnel demonstrably
+     * carried traffic during the probe itself — but ONLY
+     * as corroboration, never as sole evidence: at least
+     * one probe leg must have passed THROUGH the tunnel
+     * (a leg passing is the tunnel's own testimony), the
+     * session counters must have moved by
+     * [PROBE_COUNTER_MOVE_MIN_BYTES] or more, and the
+     * failure must not be a REFUSAL — the core's SOCKS
+     * stating the tunnel is not there vetoes everything,
+     * exactly as it vetoes the engine-validation
+     * override (a refusal DURING leg k means legs before
+     * k passed; this veto is what keeps that case a
+     * failure).
+     */
+    fun counterCorroborationApplies(
+        failureKind: AetherProbeFailureKind,
+        legsPassed: Int,
+        counterDeltaBytes: Long,
+    ): Boolean =
+        failureKind != AetherProbeFailureKind.REFUSAL &&
+            legsPassed >= 1 &&
+            counterDeltaBytes >= PROBE_COUNTER_MOVE_MIN_BYTES
 }
 
 /**
@@ -1544,7 +1584,14 @@ class AetherSlot(
                 // lands leaves NO first-hand evidence at
                 // all — the rung has not carried, exactly as
                 // in the Dart flow.
-                if (verdict["viaEngineValidation"] == true) {
+                // Build 2164 (adversarial review B-1): a
+                // COUNTER-CORROBORATED pass (WS-3(c)) is the
+                // same evidence class — its guards are not
+                // independent of the legs they corroborate —
+                // so it may not compound the leniency either.
+                if (verdict["viaEngineValidation"] == true ||
+                    verdict["viaCounterCorroboration"] == true
+                ) {
                     stopLocked()
                     RungOutcome(
                         "the data check rested on the engine's " +
@@ -2306,17 +2353,69 @@ class AetherSlot(
         )
     }
 
+    /** Build 2164 (WS-3(c)): this process+UID's total
+     *  transmitted + received bytes (TrafficStats), or -1
+     *  when the platform does not support UID counters.
+     *  AetherCore and the VPN service share the main
+     *  process + UID, so the session's tunnel traffic is
+     *  inside these totals (diagnosis-round2-2163 §C.3:
+     *  the session counters the 2163 verdict paths never
+     *  consulted). */
+    private fun uidCounterBytes(): Long {
+        // Fully qualified: this file's unqualified Process is
+        // java.lang.Process (the engine subprocess handles).
+        val uid = android.os.Process.myUid()
+        val tx = TrafficStats.getUidTxBytes(uid)
+        val rx = TrafficStats.getUidRxBytes(uid)
+        if (tx < 0 || rx < 0) return -1L
+        return tx + rx
+    }
+
     fun dataProbe(): Map<String, Any> {
         val started = System.currentTimeMillis()
         val deadline = started + DATA_PROBE_TOTAL_MS
         fun ms() = System.currentTimeMillis() - started
-        fun fail(reason: String): Map<String, Any> =
+        // Build 2164 (adversarial review M-2): the endpoint
+        // this probe runs against, captured at entry. The
+        // core can switch its selection mid-probe (stale
+        // detection + rescan inside the hunt window), and
+        // the Dart side's endpoint-memory writes must be
+        // keyed to the endpoint the verdict is ABOUT, not
+        // to whatever is selected when the verdict lands.
+        val probedEndpoint = server
+        // Build 2164 (WS-3(c)): EVERY result map carries
+        // "failureKind" (the run's failure classification;
+        // "NONE" on a genuine pass) and
+        // "viaCounterCorroboration" (false except the
+        // corroborated pass below) — the fixed 2164
+        // contract the Dart side reads.
+        fun fail(
+            reason: String,
+            kind: AetherProbeFailureKind,
+        ): Map<String, Any> =
             mapOf(
                 "ok" to false,
                 "detail" to reason,
                 "ms" to ms(),
                 "viaEngineValidation" to false,
+                "viaCounterCorroboration" to false,
+                "failureKind" to kind.name,
+                "probedEndpoint" to probedEndpoint,
             )
+        // Build 2164 (WS-3(c)): the counter sample at
+        // entry and the count of legs that have passed
+        // THROUGH the tunnel so far — the two inputs of
+        // AetherProofDecision.counterCorroborationApplies.
+        val countersAtEntry = uidCounterBytes()
+        var legsPassed = 0
+        // The single counter sample a corroborated verdict
+        // rests on (review m-3 — see the verdict() branch).
+        var corroboratedDelta = 0L
+        fun counterDeltaBytes(): Long {
+            val now = uidCounterBytes()
+            if (countersAtEntry < 0 || now < 0) return 0L
+            return now - countersAtEntry
+        }
         // Build 2116 (B5-8, device-proven on build 2115):
         // when the engine validated THIS run's tunnel
         // end-to-end moments ago, its in-protocol
@@ -2371,9 +2470,67 @@ class AetherSlot(
                     "detail" to "engine-validated (re-check said: $reason)",
                     "ms" to ms(),
                     "viaEngineValidation" to true,
+                    "viaCounterCorroboration" to false,
+                    "failureKind" to kind.name,
+                    "probedEndpoint" to probedEndpoint,
+                )
+            } else if (
+                // Build 2164 (adversarial review m-3): the
+                // delta is sampled ONCE into a local — the
+                // decision, the log and the detail string
+                // must all speak about the same sample.
+                counterDeltaBytes().let { delta ->
+                    AetherProofDecision.counterCorroborationApplies(
+                        failureKind = kind,
+                        legsPassed = legsPassed,
+                        counterDeltaBytes = delta,
+                    ).also { applies ->
+                        if (applies) corroboratedDelta = delta
+                    }
+                }
+            ) {
+                // Build 2164 (WS-3(c)): the probe's later
+                // legs failed (the httpbin-class targets of
+                // legs 3–4 are the usual dead end), but a
+                // leg already passed through this tunnel AND
+                // the session's own counters moved by a real
+                // transfer's worth during this probe — the
+                // tunnel carries; the probe path is what
+                // died. This is corroboration, never sole
+                // evidence (see the decision's doc).
+                // Build 2164 (adversarial review B-1): the
+                // corroborated pass is NOT a genuine pass
+                // for evidence-compounding purposes — its
+                // guards are not independent of the legs
+                // they corroborate (a passed leg's own TLS
+                // bytes can satisfy the counter threshold).
+                // viaCounterCorroboration marks the class:
+                // the connect's trace leniency may NOT stand
+                // on it, the MASQUE ladder's silent branch
+                // rejects it, and no endpoint-memory winner
+                // is written from it. The stamp itself still
+                // lands — that is WS-3(c) as commissioned.
+                dataPlaneStale = false
+                log(
+                    "data probe failed ($reason) but $legsPassed " +
+                        "leg(s) passed and the session counters " +
+                        "moved $corroboratedDelta B during the " +
+                        "probe — counter-corroborated",
+                )
+                mapOf(
+                    "ok" to true,
+                    "detail" to "counter-corroborated " +
+                        "(legs passed: $legsPassed, counters moved " +
+                        "$corroboratedDelta B; re-check said: " +
+                        "$reason)",
+                    "ms" to ms(),
+                    "viaEngineValidation" to false,
+                    "viaCounterCorroboration" to true,
+                    "failureKind" to kind.name,
+                    "probedEndpoint" to probedEndpoint,
                 )
             } else {
-                fail(reason)
+                fail(reason, kind)
             }
         try {
             if (!probe204(http204Urls, deadline, kindBox)) {
@@ -2382,12 +2539,14 @@ class AetherSlot(
                     failureKind(null),
                 )
             }
+            legsPassed++
             if (!probe204(https204Urls, deadline, kindBox)) {
                 return verdict(
                     probeFailDetail("https204=no", lastProbeError),
                     failureKind(null),
                 )
             }
+            legsPassed++
             val down = probeDownload(deadline, kindBox)
             if (down != DATA_PROBE_DOWN_BYTES.toLong()) {
                 return verdict(
@@ -2395,12 +2554,16 @@ class AetherSlot(
                     failureKind(null),
                 )
             }
+            legsPassed++
             if (!probeUploadEcho(deadline, kindBox)) {
                 return verdict(
                     probeFailDetail("up=0", lastProbeError),
                     failureKind(null),
                 )
             }
+            // (Build 2164 review m-4: no legsPassed++ here —
+            // the count is only read by verdict(), which a
+            // genuine pass never reaches.)
             // Real data just moved through the tunnel: that is
             // stronger evidence than any log line, so a pending
             // data-plane demotion clears here too.
@@ -2411,6 +2574,9 @@ class AetherSlot(
                     "up=$DATA_PROBE_UP_BYTES",
                 "ms" to ms(),
                 "viaEngineValidation" to false,
+                "viaCounterCorroboration" to false,
+                "failureKind" to "NONE",
+                "probedEndpoint" to probedEndpoint,
             )
         } catch (e: Exception) {
             return verdict("error=${e.javaClass.simpleName}", failureKind(e))
