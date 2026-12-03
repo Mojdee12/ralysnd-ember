@@ -201,16 +201,40 @@ function writeSeedStore(dir) {
     for (let i = 0; i < 30; i++) {
       const st = await rawRequest('GET', '/api/status', undefined, {});
       j = st.json || {};
-      if (j.traffic && j.pass && j.proxy) break;
+      if (j.traffic && j.proxy) break;
       await sleep(1000);
     }
     ok(!!j.traffic && typeof j.traffic.up === 'number' && typeof j.traffic.down === 'number' &&
        typeof j.traffic.direct_up === 'number' && typeof j.traffic.direct_down === 'number',
       'A1: real /api/status traffic carries up/down + direct_up/direct_down (the routed-byte counters)',
       JSON.stringify(j.traffic || null));
-    ok(!!j.pass && typeof j.pass.accepting === 'boolean' && !!j.proxy && 'upstream' in j.proxy,
-      'A1: real /api/status carries pass.accepting + proxy.upstream (the session evidence)',
-      'pass=' + JSON.stringify(j.pass || null).slice(0, 120) + ' proxy=' + JSON.stringify(j.proxy || null).slice(0, 120));
+    ok(!!j.proxy && 'upstream' in j.proxy,
+      'A1: real /api/status proxy carries upstream (the session evidence)',
+      'proxy=' + JSON.stringify(j.proxy || null).slice(0, 160));
+    /* pass is served only once a controller exists, and a
+     * controller is installed only by a SUCCESSFUL establish
+     * (engine.go runController) — a fabricated account can
+     * never establish, so on this core pass stays absent BY
+     * DESIGN and the failure evidence must instead be NAMED
+     * on proxy.wake_error after a wake attempt. Drive a real
+     * wake (a fetch through the real proxy listener), then
+     * require the status to name the session state one way or
+     * the other: pass.accepting typed, or wake_error set.
+     * (CI run 47028284626: traffic + proxy present, pass=null —
+     * this exact shape.) */
+    try { await fetchThroughCoreProxy(); } catch { /* the wake attempt itself is the stimulus */ }
+    let named = null;
+    for (let i = 0; i < 45 && !named; i++) {
+      const st2 = await rawRequest('GET', '/api/status', undefined, {});
+      const j2 = st2.json || {};
+      if (j2.pass && typeof j2.pass.accepting === 'boolean') named = 'pass.accepting=' + j2.pass.accepting;
+      else if (j2.proxy && typeof j2.proxy.wake_error === 'string' && j2.proxy.wake_error) named = 'proxy.wake_error=' + j2.proxy.wake_error.slice(0, 120);
+      else await sleep(1000);
+    }
+    ok(!!named,
+      'A1: after a real wake attempt the status NAMES the session state (pass.accepting or proxy.wake_error — the F2 verdict fields)',
+      'last proxy=' + JSON.stringify(j.proxy || null).slice(0, 200));
+    if (named) console.log('  [A1] session evidence observed: ' + named);
 
     /* ---- load the shell's real controllers over the real bridge ---- */
     const svcCall = async (method, params) => {
