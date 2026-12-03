@@ -468,10 +468,16 @@ global.window = {
      /else if \(currentScreen === 'urnetwork'\) info\(\)/.test(krowSlice) &&
      /else if \(currentScreen === 'wireguard' && \/dns\/i\.test\(nm\)\) info\(\)/.test(krowSlice),
     'G-INFO-ROWS: info-only krows (Psiphon, UR Source, WireGuard DNS, V2Ray residue) have their chevron stripped — presentation, not controls');
-  ok(/currentScreen === 'mozilla'\) disableWithReason\(val, 'Not wired in this build/.test(krowSlice) &&
+  /* BUILD 2054 update: the Mozilla krow stub this assertion
+   * once locked in ('Not wired in this build…') was the F1
+   * convicted defect — the owner's dead locations panel. It is
+   * DELETED in 2054 (the panel's controls are wired and carry
+   * data-ember-wired; repair2054-mozilla-stub-test locks the
+   * new truth). The psiphon + lantern honest disables remain. */
+  ok(!/currentScreen === 'mozilla'\) disableWithReason\(val, 'Not wired in this build/.test(krowSlice) &&
      /currentScreen === 'psiphon'\) \{\s*disableWithReason\(btn, 'Psiphon region \/ server-entry controls are not wired to the core in this build\.'\)/.test(chipSlice) &&
      /currentScreen === 'lantern'\) \{\s*disableWithReason\(btn, 'Private servers are not in the host Lantern API allow-list yet\.'\)/.test(chipSlice),
-    'G-DISABLED-REASONS-TRUE: the remaining engine-page disabled rows state reasons this tree makes true (template residue / no region knob consumed / allow-list)');
+    'G-DISABLED-REASONS-TRUE: the remaining engine-page disabled rows state reasons this tree makes true (template residue / no region knob consumed / allow-list); the Mozilla stub disable is gone (BUILD 2054 F1)');
   ok(appSrc.includes("[...document.querySelectorAll('.emlink')][0]") && /em\.onclick = \(\) => toggleConnect\(engineOf\(currentScreen\)\)/.test(appSrc),
     'G-HOME-EMERGENCY-LINK: the Home emergency link drives toggleConnect for the selected engine');
   ok(!/document\.querySelectorAll\('#app \.pill, #app \.round'\)/.test(appSrc) &&

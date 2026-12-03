@@ -140,6 +140,7 @@ const MH = {};
       const calls = [];
       const stagedTexts = [];
       let mozRunning = false;
+      let mozTraffic = 0;
       let psiRunning = false;
       let psiEng = null;
       const svcImpl = async (method, params) => {
@@ -186,7 +187,28 @@ const MH = {};
             return { ok: true, dataDir: 'C:\\ud\\psiphon', configPath: 'C:\\ud\\psiphon\\psiphon.config',
               serverListPath: 'C:\\ud\\psiphon\\server_entries.txt' };
           },
-          httpLocal: async () => ({ status: 200, json: { path: '/app/login/abc123' } }),
+          /* BUILD 2054 fixture update: /api/status answers the
+           * REAL StatusView shape (the fields the shipped core
+           * carries — traffic routed counters, pass.accepting,
+           * proxy.upstream; harness2054 leg A1 pins them on the
+           * binary). The 2054 traffic proof reads them on every
+           * Mozilla start; the pre-2054 universal {path} answer
+           * modelled a core holding no session, which the proof
+           * now honestly refuses. Counters grow per read — a
+           * healthy core's session carries bytes. */
+          httpLocal: async (method, p) => {
+            if (p === '/api/status') {
+              mozTraffic += 500;
+              return { status: 200, json: {
+                accounts: { total: 1 }, active_account: { id: 'a1' },
+                pass_expires_at: Math.floor(Date.now() / 1000) + 3600,
+                proxy: { upstream: 'muc139.phi.network.mozilla.com' },
+                pass: { accepting: true, reason: '', last_error: '' },
+                traffic: { up: mozTraffic, down: mozTraffic * 2, direct_up: 0, direct_down: 0 },
+              } };
+            }
+            return { status: 200, json: { path: '/app/login/abc123' } };
+          },
           onEvent: () => {},
         },
       };

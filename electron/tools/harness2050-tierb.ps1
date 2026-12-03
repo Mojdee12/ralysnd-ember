@@ -373,6 +373,16 @@ function Leg-WarpProbe2053 {
     Invoke-LegNode 'harness2053-warp-probe-leg.cjs' @()
 }
 
+# (xvi) BUILD 2054: the Mozilla acceptance legs against the
+# REAL shipped core + REAL TUN — the StatusView proof fields,
+# the shell's ping against the real handler, the traffic-proof
+# verdict failing honestly with no account, and the F3 routing
+# discriminator (app-exe exemption direct vs captured).
+function Leg-Mozilla2054 {
+    Write-Host 'tier-(b) leg (xvi): Mozilla acceptance (BUILD 2054, real core + real TUN routing)'
+    Invoke-LegNode 'harness2054-mozilla-leg.cjs' @($InstallRoot)
+}
+
 Leg-JobObject
 Leg-LanternRepair
 Leg-LanternH2C
@@ -388,4 +398,5 @@ Leg-MozillaContract2052
 Leg-AetherScan2052
 Leg-MozillaStore2053
 Leg-WarpProbe2053
+Leg-Mozilla2054
 Write-Host 'tier-(b): all real-machine legs PASS'

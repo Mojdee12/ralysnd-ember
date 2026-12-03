@@ -145,7 +145,13 @@ if (TEST_FIXTURE_DIR) {
       ' (EMBER2050_TEST=1 only; the real ProgramData stores are untouched by this launch)');
   } catch {}
 }
-const tunManager = new TunManager({ proc: procManager, log: hostLog, emit: emitSvcEvent });
+/* BUILD 2054 (F3): the TUN manager exempts the app's own
+ * executable from the Mozilla session's tunnel (the sign-in
+ * view must load while that tunnel is up) — the name is the
+ * packaged exe's basename, resolved here where the process
+ * identity is known. */
+const tunManager = new TunManager({ proc: procManager, log: hostLog, emit: emitSvcEvent,
+  appExeName: path.basename(process.execPath) });
 const openvpnManager = new OpenvpnManager({ corePaths, log: hostLog, emit: emitSvcEvent, procManager });
 const wgManager = new WgManager({ corePaths, log: hostLog,
   ...(TEST_FIXTURE_DIR ? { storeDir: path.join(TEST_FIXTURE_DIR, 'wireguard') } : {}) });
@@ -1559,6 +1565,19 @@ ipcMain.handle('ember:mozillaSignInView', async (_e, url) => {
       if (mozillaSignInSettle === done) mozillaSignInSettle = null;
       if (mozillaSignInViewId === viewId) mozillaSignInViewId = null;
       done(null);
+    });
+    /* BUILD 2054 (F3): a main-frame load failure is logged
+     * with its Chromium error code the moment it happens —
+     * code + description only, never the URL (the URL
+     * carries OAuth state; the gate already proved its host
+     * is accounts.firefox.com). The loadURL catch below
+     * remains the settle path; this line is the evidence
+     * that distinguishes a routing failure (ERR_FAILED
+     * while the tunnel is up) from a user close. */
+    w.webContents.on('did-fail-load', (_e, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+      if (!isMainFrame) return;
+      hostLog.log('ember-host: mozilla sign-in view did-fail-load: ' +
+        String(errorDescription || '') + ' (' + String(errorCode) + ')');
     });
     /* BUILD 2053 (M3): a loadURL rejection still settles the
      * view as a user-close (null) — but it is LOGGED first;

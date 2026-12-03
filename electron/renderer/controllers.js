@@ -3762,6 +3762,52 @@ function mozillaPassFreshEnough(passExpiresAt, nowMs) {
   if (!exp) return false;
   return exp * 1000 >= (nowMs || Date.now()) + MOZILLA_FRESH_PASS_MARGIN_MS;
 }
+/* BUILD 2054 (F2): the traffic-proof window. After the TUN
+ * rises, the core wakes on the first client connection and
+ * establishes its session; the shell drives one real fetch
+ * through the core's own proxy (the wake demand) and then
+ * watches the core's OWN status counters for the session to
+ * appear and carry bytes. 45 s is the bound — after it, the
+ * failure is named from the core's status, never stamped
+ * over (the owner's 2053 session sat at Connected with 0 B
+ * up / 0 B down because nothing ever looked). */
+const MOZILLA_TRAFFIC_PROOF_MS = 45000;
+const MOZILLA_TRAFFIC_PROOF_POLL_MS = 1500;
+/* The core's Mozilla-routed byte counters (StatusView
+ * traffic: core/internal/proxy/traffic.go — `up`/`down` are
+ * the Mozilla-routed bytes; direct_* are the client's own
+ * direct routes and prove nothing about the session).
+ * Returns null when the status carries no traffic block. */
+function mozillaRoutedBytes(st) {
+  if (!st || !st.traffic) return null;
+  const up = Number(st.traffic.up) || 0;
+  const down = Number(st.traffic.down) || 0;
+  return up + down;
+}
+/* The core's affirmative session evidence in one status
+ * read: a named upstream server AND a pass the core is
+ * accepting tunnels on. A sleeping proxy (sleeping_since
+ * set) is a live session at rest — it is NOT evidence of
+ * absence, and callers must not demote on it. */
+function mozillaSessionEvidence(st) {
+  if (!st) return { upstream: '', accepting: false, sleeping: false };
+  const proxy = st.proxy || {};
+  const pass = st.pass || {};
+  return {
+    upstream: String(proxy.upstream || ''),
+    accepting: pass.accepting !== false,
+    sleeping: !!proxy.sleeping_since,
+  };
+}
+/* The core's own failure words in one status read
+ * (connect_failure / proxy.wake_error / pass.last_error —
+ * all omitempty in the core's StatusView, so a non-empty
+ * value is the core naming its last failed attempt). */
+function mozillaStatusFailure(st) {
+  if (!st) return '';
+  return String(st.connect_failure || (st.proxy && st.proxy.wake_error) ||
+    (st.pass && st.pass.last_error) || '');
+}
 /* The registered success page of the Firefox for Android OAuth
  * client (core/internal/fxa/oauth.go browserRedirectURI;
  * app/lib/ui/browser_signin_page.dart _successPrefix): a
@@ -3942,9 +3988,24 @@ class MozillaController extends ProcEngine {
    * stdin FIRST (the core exits politely and restores the
    * system proxy), then the service's grace/kill path runs. */
   mozillaSpawnOpts(opts) {
-    return { ...(opts || {}), stdin: true, workDir: dirPath(this.cfg.folder) };
+    const o = { ...(opts || {}), stdin: true, workDir: dirPath(this.cfg.folder) };
+    /* BUILD 2054 (F2): the traffic proof rides ProcEngine's
+     * extraProof seam — a fresh start earns Connected only
+     * when the core's session demonstrably carries traffic.
+     * A caller-supplied extraProof (none today) is chained
+     * ahead of it, never replaced. */
+    const prior = o.extraProof;
+    o.extraProof = async () => {
+      if (typeof prior === 'function') await prior();
+      await this.mozillaTrafficProof();
+    };
+    return o;
   }
   async stop() {
+    /* BUILD 2054 (F2): a stop supersedes an in-flight traffic
+     * proof (D-7: it settles as a cancellation, not a proof
+     * failure). */
+    this._trafficProofFlight = (this._trafficProofFlight || 0) + 1;
     /* BUILD 2049 (Item 1, D9): a user stop cancels an in-flight
      * bootstrap handoff (its finally tears the donor down). */
     this.cancelPrepare();
@@ -3997,10 +4058,15 @@ class MozillaController extends ProcEngine {
             socksPort: ENGINE_CFG.mozilla.socksPort, skip: [ENGINE_CFG.mozilla.exe] });
           await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
         }
+        /* BUILD 2054 (F2): adoption earns Connected with the
+         * same traffic proof as a fresh start, in both capture
+         * modes — in 2053 TUN-up alone stamped the owner's
+         * session Connected while the core carried 0 bytes. */
+        await this.mozillaTrafficProof();
       } catch (e) {
         try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
         this.tunRaised = false;
-        this.running = false; engineState.set(this.engine, 'Failed');
+        this.running = false; engineState.set(this.engine, (e && e.cancelled) ? 'Idle' : 'Failed');
         throw e;
       }
       this.running = true; engineState.set(this.engine, 'Connected');
@@ -4127,6 +4193,81 @@ class MozillaController extends ProcEngine {
       return mozillaPassFreshEnough(st && st.pass_expires_at, Date.now());
     } catch { return false; }
   }
+  /* BUILD 2054 (F2): the traffic proof — the ONLY road to
+   * the Connected word for Mozilla. The pre-2054 bar was
+   * proc-alive + TUN-up (ENGINE_CFG verifySocks:false), so
+   * the owner's 2053 session stamped Connected over a core
+   * that never established a session (0 B up / 0 B down).
+   * The proof: (1) drive ONE real HTTPS fetch through the
+   * core's own proxy (127.0.0.1:10810) — the fetch is the
+   * wake demand the lazy core establishes its session for,
+   * and its success is itself traffic through the session;
+   * (2) confirm on the core's OWN status: a named upstream,
+   * a pass accepting tunnels, and the Mozilla-routed byte
+   * counters past their baseline. A core failure word
+   * (connect_failure / wake_error / pass.last_error) ends
+   * the proof immediately, NAMED. The window is bounded
+   * (MOZILLA_TRAFFIC_PROOF_MS); expiry throws a sentence
+   * naming the last observed state. A user stop bumps
+   * _trafficProofFlight (stop() below) and the proof exits
+   * as a D-7 cancellation, never a failure. */
+  async mozillaTrafficProof(opts) {
+    const o = opts || {};
+    const windowMs = o.windowMs || MOZILLA_TRAFFIC_PROOF_MS;
+    const pollMs = o.pollMs || MOZILLA_TRAFFIC_PROOF_POLL_MS;
+    const fetchProof = o.fetchProof || fetchThroughSocksProof;
+    const flight = (this._trafficProofFlight || 0);
+    const superseded = () => (this._trafficProofFlight || 0) !== flight;
+    const cancelled = () => {
+      const e = new Error('Mozilla traffic proof superseded by a stop.');
+      e.cancelled = true;
+      return e;
+    };
+    const t0 = Date.now();
+    let base = null;
+    try { base = mozillaRoutedBytes(await this.guardianStatus()); } catch { base = null; }
+    let fetchOk = false, fetchErr = null;
+    try { await fetchProof(ENGINE_CFG.mozilla.socksPort, 'Mozilla'); fetchOk = true; }
+    catch (e) { fetchErr = e; }
+    let lastStatus = null;
+    for (;;) {
+      if (superseded()) throw cancelled();
+      let st = null;
+      try { st = await this.guardianStatus(); } catch { st = null; }
+      if (st) {
+        lastStatus = st;
+        const failure = mozillaStatusFailure(st);
+        if (failure) {
+          throw new Error('The Mozilla core reports its session is not carrying traffic: ' + failure);
+        }
+        const ev = mozillaSessionEvidence(st);
+        const bytes = mozillaRoutedBytes(st);
+        const moved = bytes !== null && (base === null ? bytes > 0 : bytes > base);
+        if (ev.upstream && ev.accepting && (fetchOk || moved)) return st;
+      } else if (fetchOk) {
+        /* The fetch through the proxy passed — traffic is
+         * proven even while the status API is unreachable. */
+        return lastStatus;
+      }
+      if (Date.now() - t0 >= windowMs) break;
+      await sleep(pollMs);
+    }
+    if (superseded()) throw cancelled();
+    /* The fetch alone is a passed through-session proof
+     * (the EmberWarp standard); the status confirmation may
+     * simply lag the wake. */
+    if (fetchOk) return lastStatus;
+    const ev = mozillaSessionEvidence(lastStatus);
+    let why;
+    if (!lastStatus) why = 'the core did not answer its status API';
+    else if (!ev.upstream) why = 'the core established no session (it names no upstream server)';
+    else if (!ev.accepting) {
+      why = 'the core is not accepting tunnels on its pass' +
+        ((lastStatus.pass && lastStatus.pass.reason) ? ': ' + lastStatus.pass.reason : '');
+    } else why = 'the core session carried no traffic';
+    if (fetchErr) why += '; the proof fetch through the core proxy failed: ' + String((fetchErr && fetchErr.message) || fetchErr);
+    throw new Error('Mozilla did not prove traffic within ' + Math.round(windowMs / 1000) + ' s — ' + why + '.');
+  }
   /* Cancellation (D9): a direct user stop bumps the generation;
    * every await point in the handoff re-checks it. */
   cancelPrepare() { this._bootstrapGen++; }
@@ -4170,6 +4311,22 @@ class MozillaController extends ProcEngine {
     if (!c) return 'Bootstrap via ' + donor + ' could not start.';
     this._startingDonor = true;
     this._activeDonorFace = null;
+    /* BUILD 2054 (F2): OWNERSHIP, recorded before the start.
+     * A donor face that is ALREADY RUNNING is the user's own
+     * live session (startV2rayDonorFace returns it unchanged;
+     * the other donors' start() is a no-op adoption) — the
+     * handoff BORROWS it and _stopDonor must never stop it.
+     * The pre-2054 finally killed the user's own V2Ray
+     * connection after a Mozilla prepare (his 2053 session:
+     * tun.stop + proc.stop on the xray he was using). Only a
+     * face this handoff started itself is owned, and only an
+     * owned face is ever stopped. */
+    if (donor === 'v2ray') {
+      const sb = controllers.singbox;
+      this._donorBorrowed = !!((c && c.running) || (sb && sb.running));
+    } else {
+      this._donorBorrowed = !!(c && c.running);
+    }
     try {
       if (donor === 'v2ray') {
         // The Xray donor needs a selected config — app.js hands
@@ -4201,6 +4358,16 @@ class MozillaController extends ProcEngine {
     return null;
   }
   async _stopDonor(donor) {
+    /* BUILD 2054 (F2): a borrowed donor (the user's own live
+     * session, see _startDonor) is left exactly as found —
+     * the handoff never stops what it did not start. */
+    if (this._donorBorrowed) {
+      this._donorBorrowed = false;
+      this._activeDonorFace = null;
+      shellLogSvc('shell mozilla prepare: donor ' + donor +
+        ' was already running before the handoff — borrowed, left running.');
+      return;
+    }
     const face = this._donorFace(donor);
     try {
       /* WS-C (H-6): the v2ray donor stops through app.js's
@@ -4296,6 +4463,12 @@ class MozillaController extends ProcEngine {
       if (donor === 'relay') {
         await this.prepareRelay();
         if (gen !== this._bootstrapGen) return { verdict: 'cancelled' };
+        /* BUILD 2054 (F2): prepare CONFIRMS (see the donor
+         * path below) — a relay prepare that landed no fresh
+         * pass fails here, not at the owner's next connect. */
+        if (!(await this.passReady())) {
+          return { verdict: 'failed', message: 'Bootstrap via the relay finished, but the core still reports no fresh pass — the connect stops here instead of stamping a session that cannot exist.' };
+        }
         return { verdict: 'proceed' };
       }
       try {
@@ -4309,6 +4482,17 @@ class MozillaController extends ProcEngine {
         }
         await this.prepare(this.donorSocksAddress(donor));
         if (gen !== this._bootstrapGen) return { verdict: 'cancelled' };
+        /* BUILD 2054 (F2): prepare CONFIRMS. A 200 from the
+         * core's prepare is a claim, not a fact — the connect
+         * proceeds only when the core's own status reports
+         * the fresh pass (the ONE freshness predicate,
+         * passReady). Without it, Mozilla would wake to no
+         * usable pass and the session could never exist;
+         * failing HERE names the real step instead of
+         * stamping a dead connect downstream. */
+        if (!(await this.passReady())) {
+          return { verdict: 'failed', message: 'Bootstrap via ' + donor + ' finished, but the core still reports no fresh pass — the connect stops here instead of stamping a session that cannot exist.' };
+        }
         return { verdict: 'proceed' };
       } finally {
         await this._stopDonor(donor);
@@ -4377,7 +4561,17 @@ class MozillaController extends ProcEngine {
       const cf = (status && status.connect_failure) || '';
       const we = (status && status.proxy && status.proxy.wake_error) || '';
       if (cf || we) throw new Error('The Mozilla core reports the new location is not carrying traffic: ' + (cf || we));
+      /* BUILD 2054 (F2): the re-proof is the traffic proof —
+       * the restarted proxy must demonstrably carry traffic
+       * on the new location before Connected stands again
+       * (the pre-2054 re-proof accepted a merely-answering
+       * dashboard). */
+      await this.mozillaTrafficProof();
     } catch (e) {
+      if (e && e.cancelled) {
+        if (!this.running) engineState.set(this.engine, 'Idle');
+        throw e;
+      }
       engineState.set(this.engine, 'Failed');
       throw e;
     }
@@ -5254,6 +5448,23 @@ async function readMozillaRealState(opts) {
     const st = await moz.guardianStatus();
     if (st && (st.connect_failure || (st.proxy && st.proxy.wake_error))) {
       return { word: 'Failed', running: false, detail: String(st.connect_failure || st.proxy.wake_error) };
+    }
+    /* BUILD 2054 (F2): a Connected re-read must be backed
+     * by the core's own session evidence. The pre-2054 read
+     * consulted the status only for failure fields, so a
+     * core that answered while holding NO session (no
+     * upstream named) still re-stamped Connected over the
+     * owner's dead tunnel. An answered status naming no
+     * upstream — and not merely asleep (a sleeping proxy is
+     * a live session at rest; it wakes on the next
+     * connection and its wake failure, if any, arrives as
+     * wake_error above) — means there is no session,
+     * whatever the proc/TUN proofs say. */
+    if (base && isConnectedWord(base.word) && st) {
+      const ev = mozillaSessionEvidence(st);
+      if (!ev.upstream && !ev.sleeping) {
+        return { word: 'Failed', running: false, detail: 'the Mozilla core reports no live session (it names no upstream server) — the tunnel was up but no session was established' };
+      }
     }
     if (base && st) base.detail = ((base.detail || '') + ' core status answered').trim();
   } catch { /* dashboard silent — the proc reading stands */ }

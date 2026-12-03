@@ -135,6 +135,9 @@ $stubSuites = @(
     'repair2053-m5-stub-test.cjs',
     'repair2053-warp-stub-test.cjs',
     'repair2053-aether-stub-test.cjs',
+    # BUILD 2054: the Mozilla acceptance locks (F1 panel/sweep,
+    # F2 donor ownership + traffic-proven verdict, F3 view bypass).
+    'repair2054-mozilla-stub-test.cjs',
     'rowclick-stub-test.cjs',
     'singbox-stub-test.cjs',
     'updater-stub-test.cjs',

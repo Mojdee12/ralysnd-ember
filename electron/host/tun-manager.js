@@ -88,14 +88,17 @@ function defaultAdapterBytes() {
 }
 
 class TunManager {
-  /* deps: { proc, log, emit, adapterBytes, now } — proc is the
-   * host proc-manager (R-05); emit is the R-33 event sink with
-   * payloads {v:1, event, data}; now() → epoch ms. */
+  /* deps: { proc, log, emit, adapterBytes, now, appExeName } —
+   * proc is the host proc-manager (R-05); emit is the R-33
+   * event sink with payloads {v:1, event, data}; now() →
+   * epoch ms; appExeName is the client app's own executable
+   * file name (BUILD 2054, F3 — see start()). */
   constructor(deps) {
     deps = deps || {};
     this.proc = deps.proc || null;
     this.log = deps.log || { log: () => {} };
     this.emit = deps.emit || (() => {});
+    this.appExeName = typeof deps.appExeName === 'string' ? deps.appExeName : '';
     this.adapterBytes = deps.adapterBytes || defaultAdapterBytes();
     this.now = deps.now || Date.now;
     this.cur = { name: '', state: 'idle', exitCode: -1, up: 0, down: 0, counters: false };
@@ -120,7 +123,25 @@ class TunManager {
   async start(params) {
     const p = params || {};
     const exe = p.exe || 'tunBridge';
-    const skip = Array.isArray(p.skip) ? p.skip : [];
+    const skip = Array.isArray(p.skip) ? p.skip.slice() : [];
+    /* BUILD 2054 (F3): the client app's OWN executable is
+     * exempt from the Mozilla session's tunnel. The TUN
+     * captures the whole system's traffic and the skip list
+     * is the only bypass (matched by socket-owning-process
+     * name in the TUN service); the pre-2054 Mozilla skip
+     * named only firefox-vpn-core.exe, so the Electron
+     * process's own traffic — the sign-in view's FxA load —
+     * was routed INTO the core's proxy and died with the
+     * tunnel it was trying to sign into (ERR_FAILED in the
+     * owner's 2053 session, 2026-12-03T00:59:56Z). A VPN
+     * client never routes its own process through the
+     * tunnel it manages; the exemption is scoped to the
+     * mozilla session, whose sign-in view is the load that
+     * must survive the tunnel being up. */
+    if (p.name === 'mozilla' && this.appExeName &&
+        !skip.some(s => String(s).toLowerCase() === this.appExeName.toLowerCase())) {
+      skip.push(this.appExeName);
+    }
     this._log('ember-service: tun.start request name=' + p.name + ' socksPort=' + p.socksPort +
       ' exe=' + exe + ' skip=' + JSON.stringify(skip));
     if (!NAME_RE.test(String(p.name || ''))) {

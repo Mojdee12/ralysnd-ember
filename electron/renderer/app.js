@@ -1512,6 +1512,16 @@ async function cycleLanternServer(valEl) {
 function wireChipbtns() {
   document.querySelectorAll('#app .chipbtn').forEach(btn => {
     if (btn.dataset.action) return; // update handled elsewhere
+    /* BUILD 2054 (F1): a chip its painter already bound carries
+     * data-ember-wired — the sweep must NEVER claim it. The
+     * pre-2054 sweep re-ran from the 2 s Mozilla status poll
+     * and its Mozilla catch-all stubbed the locations panel's
+     * Ping all (and the sign-in Verify chip) within one tick
+     * of their paint: live for ≤2 s, then dead with a "not
+     * wired" tooltip, and zero ping calls ever reached the
+     * core (the owner's 2053 session). Painter-owned chips are
+     * skipped here, unconditionally. */
+    if (btn.dataset.emberWired) return;
     const label = btn.textContent.trim();
     const go = fn => { btn.style.cursor = 'pointer'; btn.onclick = () => { Promise.resolve().then(fn).catch(e => showSvcError(e)); }; };
     if (currentScreen === 'warp' && /^register$/i.test(label)) {
@@ -1548,7 +1558,11 @@ function wireChipbtns() {
     } else if (currentScreen === 'mozilla' && /sign out/i.test(label)) {
       go(mozillaAction(mozillaSignOut));
     } else if (currentScreen === 'mozilla') {
-      disableWithReason(btn, 'This Mozilla control is not wired in this build — sign-in and locations live on the Mozilla page, in the app.');
+      /* BUILD 2054 (F1): NO catch-all disable on the Mozilla
+       * page. Every Mozilla chip is either label-matched above
+       * or painter-bound (data-ember-wired, skipped at the top);
+       * an unmatched chip is left exactly as its painter left
+       * it — the pre-2054 catch-all is what killed Ping all. */
     } else if (currentScreen === 'lantern') {
       disableWithReason(btn, 'Private servers are not in the host Lantern API allow-list yet.');
     } else if (currentScreen === 'psiphon') {
@@ -1565,9 +1579,14 @@ function wireChipbtns() {
 function wireKrows() {
   if (currentScreen === 'settings' || currentScreen === 'servers' || currentScreen === 'account' || currentScreen === 'logs') return;
   document.querySelectorAll('#app .krow').forEach(row => {
+    /* BUILD 2054 (F1): the Mozilla locations panel's rows are
+     * painter-bound (row click = pick, per-row Ping chip) —
+     * the generic row wiring must never claim or stub them. */
+    if (row.closest && row.closest('#mozilla-locations')) return;
     const nm = ((row.querySelector('.nm') || {}).textContent || '').trim();
     const val = row.querySelector('.val');
     if (!val || val.querySelector('.tgl')) return; // toggle rows handled by wireToggles
+    if (val.dataset && val.dataset.emberWired) return; // painter-owned value
     const go = fn => { val.style.cursor = 'pointer'; row.style.cursor = 'pointer'; row.onclick = () => { Promise.resolve().then(fn).catch(e => showSvcError(e)); }; };
     // BUILD 2044 (owner acceptance bar): a row whose value is
     // pure INFORMATION (a bundled core, a config-owned DNS) is
@@ -1646,7 +1665,12 @@ function wireKrows() {
     else if (currentScreen === 'mozilla' && /sign-in/i.test(nm)) {
       go(mozillaAction(mozillaSignIn));
     }
-    else if (currentScreen === 'mozilla') disableWithReason(val, 'Not wired in this build — sign-in and locations live on the Mozilla page, in the app.');
+    else if (currentScreen === 'mozilla') {
+      /* BUILD 2054 (F1): no catch-all disable on the Mozilla
+       * page (see wireChipbtns) — an unmatched Mozilla row is
+       * left as painted; the pre-2054 stub here was the krow
+       * half of the dead-control mechanism. */
+    }
     else if (currentScreen === 'warp' && /mode/i.test(nm)) info();
     else if (currentScreen === 'psiphon') info();
     else if (currentScreen === 'openvpn' && /auth/i.test(nm)) info();
@@ -1789,7 +1813,7 @@ const ENGINE_SECTION_ROWS = {
     { t: 'Tunnel bridge', d: 'Hev (default) or legacy tunlink — the 2155 A/B switch', type: 'val', val: 'Hev ›', act: 'dis', reason: 'The Windows TUN is owned by the Ember host (ember-tun-bridge); the Android Hev/tunlink A/B switch does not exist on Windows.' },
   ],
   mozilla: [
-    { t: 'Core', d: 'Bundled Mozilla core (firefox-vpn-core)', type: 'val', val: 'Bundled ›', act: 'dis', reason: 'Bundled core — nothing to configure.' },
+    { t: 'Core', d: 'Bundled Mozilla core (firefox-vpn-core)', type: 'val', val: 'Bundled', act: 'info' },
     { t: 'Guardian pass', d: 'Guardian pass status from the running core (dashboard API)', type: 'val', val: 'Check ›', act: 'guardianStatus' },
     { t: 'Prepare / pass refresh', d: 'Fetch a fresh Guardian pass before it expires (core dashboard API)', type: 'val', val: 'Prepare ›', act: 'mozillaPrepare' },
     { t: 'Sign-in & account', d: 'Sign in on Mozilla\u2019s own page; the app verifies it and loads locations in-app (no dashboard)', type: 'val', val: 'Sign in ›', act: 'mozillaSignIn' },
@@ -2018,7 +2042,7 @@ function paintMozillaSignInVerify() {
   box.innerHTML = 'Sign in on Mozilla\u2019s page in your browser — this app is checking with the core until it verifies. ' +
     'If Mozilla\u2019s page finishes at an address starting with accounts.firefox.com/oauth/success, paste that address here: ' +
     '<input class="mozilla-verify-input" type="text" placeholder="https://accounts.firefox.com/oauth/success/\u2026" style="width:100%">' +
-    '<span class="chipbtn o mozilla-verify-btn">Verify</span>';
+    '<span class="chipbtn o mozilla-verify-btn" data-ember-wired="1">Verify</span>';
   card.appendChild(box);
   const btn = box.querySelector('.mozilla-verify-btn');
   const input = box.querySelector('.mozilla-verify-input');
@@ -2066,51 +2090,74 @@ async function paintMozillaLocations() {
   let panel = document.getElementById('mozilla-locations');
   if (!panel) {
     panel = document.createElement('div');
-    panel.className = 'krow';
+    /* BUILD 2054 (F1): NOT a .krow any more. As a .krow the
+     * panel was one flex row whose third child was the whole
+     * location list at width:100% — the note was squeezed to
+     * a one-word-per-line column and the Ping chip clipped
+     * (the owner's 2053 photo). The panel is a block with its
+     * own head row; the list takes its own full-width line
+     * (app.css .mozilla-locations-panel). */
+    panel.className = 'mozilla-locations-panel';
     panel.id = 'mozilla-locations';
     rowsHost.appendChild(panel);
   }
   const paintRows = locations => {
     const sorted = window.EmberControllers.sortMozillaLocationsByPing(locations);
-    panel.innerHTML = '<div class="t"><div class="nm">Mozilla Locations</div>' +
+    panel.innerHTML = '<div class="mozilla-locations-head"><div class="t"><div class="nm">Mozilla Locations</div>' +
       '<div class="ds mozilla-locations-note">Loaded in the app from the Mozilla core. Tap a location to choose it; Ping all measures real delay through the core.</div></div>' +
-      '<div class="val"><span class="chipbtn o mozilla-ping-all">Ping all</span></div>' +
-      '<div class="mozilla-location-rows" style="width:100%">' +
+      '<div class="val"><span class="chipbtn o mozilla-ping-all" data-ember-wired="1">Ping all</span></div></div>' +
+      '<div class="mozilla-location-rows">' +
       sorted.map(loc => {
         const p = window.EmberControllers.mozillaLocationPing(loc);
         const right = p.ms > 0 ? p.ms + ' ms' : (p.error ? 'Failed' : '—');
         return '<div class="krow mozilla-location-row" data-code="' + esc(loc.code || '') + '">' +
           '<div class="t"><div class="nm">' + esc(loc.city || loc.name || loc.code || '') + '</div>' +
           '<div class="ds">' + esc(loc.name || '') + (loc.server ? ' · ' + esc(loc.server) : '') + (loc.recommended ? ' · Recommended' : '') + '</div></div>' +
-          '<div class="val">' + esc(right) + '</div></div>';
+          '<div class="val">' + esc(right) + ' <span class="mozilla-ping-one" data-ember-wired="1" data-code="' + esc(loc.code || '') + '">Ping</span></div></div>';
       }).join('') + '</div>';
+    /* BUILD 2054 (F1): the sign-in gate, shared by Ping all
+     * and the per-row Ping chips. Ping is gated behind
+     * sign-in (contract §7): the core measures through a
+     * Guardian pass and fails with no accounts at all — say
+     * so in-app before calling. BUILD 2048J (L2):
+     * core-UNREACHABLE and NO-ACCOUNT are two different
+     * failures with two different messages — the pre-fix gate
+     * swallowed the status error and misreported an
+     * unreachable core as "sign in first". */
+    const pingGate = async () => {
+      let st = null, coreErr = null;
+      try { st = await CTRLS.mozilla.guardianStatus(); } catch (e) { coreErr = e; }
+      if (coreErr) {
+        throw new Error('The Mozilla core is unreachable — ping cannot run until the core answers: ' + (coreErr.message || coreErr));
+      }
+      const counts = (st && st.accounts) || {};
+      if (!st || (!st.active_account && !(Number(counts.total) > 0))) {
+        throw new Error('Sign in first — the Mozilla core cannot ping locations without an account (it measures through a Guardian pass).');
+      }
+    };
+    const runPing = async codes => {
+      await pingGate();
+      await CTRLS.mozilla.pingLocations(codes);
+      // Display comes from a fresh GET /api/locations (the
+      // core merges the measurement into the list it serves).
+      const fresh = await CTRLS.mozilla.locations();
+      paintRows((fresh && fresh.locations) || []);
+    };
     const pingBtn = panel.querySelector('.mozilla-ping-all');
     if (pingBtn) pingBtn.onclick = async () => {
-      try {
-        // Ping is gated behind sign-in (contract §7): the core
-        // measures through a Guardian pass and fails with no
-        // accounts at all — say so in-app before calling.
-        // BUILD 2048J (L2): core-UNREACHABLE and NO-ACCOUNT are
-        // two different failures with two different messages —
-        // the pre-fix gate swallowed the status error and
-        // misreported an unreachable core as "sign in first".
-        let st = null, coreErr = null;
-        try { st = await CTRLS.mozilla.guardianStatus(); } catch (e) { coreErr = e; }
-        if (coreErr) {
-          throw new Error('The Mozilla core is unreachable — ping cannot run until the core answers: ' + (coreErr.message || coreErr));
-        }
-        const counts = (st && st.accounts) || {};
-        if (!st || (!st.active_account && !(Number(counts.total) > 0))) {
-          throw new Error('Sign in first — the Mozilla core cannot ping locations without an account (it measures through a Guardian pass).');
-        }
-        const codes = sorted.map(l => l.code).filter(Boolean);
-        await CTRLS.mozilla.pingLocations(codes);
-        // Display comes from a fresh GET /api/locations (the
-        // core merges the measurement into the list it serves).
-        const fresh = await CTRLS.mozilla.locations();
-        paintRows((fresh && fresh.locations) || []);
-      } catch (e) { paintMozillaError(e); showSvcError(e); }
+      try { await runPing(sorted.map(l => l.code).filter(Boolean)); }
+      catch (e) { paintMozillaError(e); showSvcError(e); }
     };
+    /* BUILD 2054 (F1): per-location ping — the same gate and
+     * the same core call with ONE code; the row's own click
+     * stays the location pick, so the chip stops propagation. */
+    panel.querySelectorAll('.mozilla-ping-one').forEach(chip => {
+      chip.onclick = async ev => {
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        try { await runPing([chip.dataset.code].filter(Boolean)); }
+        catch (e) { paintMozillaError(e); showSvcError(e); }
+      };
+    });
     panel.querySelectorAll('.mozilla-location-row').forEach(row => {
       row.style.cursor = 'pointer';
       row.onclick = async () => {
@@ -2233,12 +2280,12 @@ function paintMozillaBootstrapCard(st) {
   host.innerHTML = '<div class="mozilla-bootstrap-status">' + esc(statusLine) + '</div>' +
     '<div class="mozilla-bootstrap-pills">' +
     MOZILLA_DONORS.map(([key, label]) =>
-      '<span class="chipbtn mozilla-donor-pill' + (key === donor ? ' o' : '') + '" data-donor="' + key + '">' + label + '</span>').join('') +
+      '<span class="chipbtn mozilla-donor-pill' + (key === donor ? ' o' : '') + '" data-donor="' + key + '" data-ember-wired="1">' + label + '</span>').join('') +
     '</div>' +
     (donor === 'relay'
       ? '<input class="mozilla-relay-url" type="text" placeholder="Worker relay URL" style="width:100%">' +
         '<input class="mozilla-relay-key" type="password" placeholder="Relay key" style="width:100%">' +
-        '<span class="chipbtn o mozilla-relay-save">Save relay</span>'
+        '<span class="chipbtn o mozilla-relay-save" data-ember-wired="1">Save relay</span>'
       : '');
   /* WS-C (H-4): restore the relay inputs' values + focus onto
    * the rebuilt nodes (see the capture above). */
@@ -2276,7 +2323,15 @@ function wireEngineSection() {
     if (!val || val.querySelector('.tgl')) return;
     const act = val.dataset.act || '';
     const go = fn => { val.style.cursor = 'pointer'; val.onclick = () => { Promise.resolve().then(fn).catch(e => showSvcError(e)); }; };
-    if (act === 'dis') disableWithReason(val, val.dataset.reason || 'Nothing to configure here in this build.');
+    if (act === 'info') {
+      /* BUILD 2054 (dead-control sweep): a pure-information
+       * row is not a control — plain text, no chevron, no
+       * not-allowed cursor (the BUILD 2044 rule the Mozilla
+       * page's own Core krow already follows). */
+      const c = val.querySelector('.chev'); if (c) c.remove();
+      val.style.cursor = 'default'; row.style.cursor = 'default';
+    }
+    else if (act === 'dis') disableWithReason(val, val.dataset.reason || 'Nothing to configure here in this build.');
     else if (act === 'servers') go(() => { location.hash = '#/servers'; });
     else if (act === 'urPage') go(() => { location.hash = '#/urnetwork'; });
     else if (act === 'lanternServer') go(() => cycleLanternServer(val));
