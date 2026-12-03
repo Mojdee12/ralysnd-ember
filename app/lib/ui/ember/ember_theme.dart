@@ -124,6 +124,16 @@ abstract final class Ember {
   static const double fontCode = 68;
   static const double fontHeroPing = 76;
   static const double fontRegion = 27;
+  // Build 2165 (the owner's approved dense-list renders):
+  // fontPageTitle the compact page titles of the
+  // restructured V2Ray / Subscriptions pages (below
+  // fontHero — the compact header replaced the big hero
+  // lead), fontRowName the dense single-line row's name
+  // and fontRowMeta its faint protocol segment — the
+  // renders' measured steps, named so the V-06 pin holds.
+  static const double fontPageTitle = 40;
+  static const double fontRowName = 14.5;
+  static const double fontRowMeta = 10;
 
   /// The samples' hero word (Connected / Disconnected / page
   /// titles): very large, light, tight.

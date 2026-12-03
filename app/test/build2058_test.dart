@@ -116,13 +116,22 @@ void main() {
     // Build 2092 (UI audit item 57): the member row's floor
     // rose 44 → 48 dp — this pin follows the audit fix.
     test('fallback member row: bordered, chevron, 48 dp tall', () {
-      final body = _classBody(
-        _dart('ui/ember/ember_servers.dart'),
-        'class _FallbackMemberRow',
-      );
-      expect(body, contains('BoxConstraints(minHeight: 48)'));
-      expect(body, contains('chevron_right_rounded'));
-      expect(body, contains('Border.all(color: MapUi.line)'));
+      // PIN UPDATED by build 2165 (the owner's approved
+      // dense-list redesign): the fallback card and its
+      // member rows left the servers page — the failover
+      // group itself is untouched in the controller, its
+      // members are ordinary dense rows now (tapping one
+      // selects it, as the card's rows did), and the
+      // card's on/off is the Settings adaptiveFailover
+      // switch. What remains pinnable: the removal is
+      // real, and the failover derivation stands.
+      final servers = _dart('ui/ember/ember_servers.dart');
+      expect(servers, isNot(contains('_FallbackMemberRow')));
+      expect(servers, isNot(contains('_FallbackCardShell')));
+      final controller = _dart('xray/xray_controller.dart');
+      expect(controller, contains('fallbackGroupMembers('));
+      final row = _dart('ui/ember/profile_row.dart');
+      expect(row, contains('class DenseProfileRow'));
     });
 
     test('power switch hit area is padded to 44 dp (source pin)', () {
@@ -268,30 +277,22 @@ void main() {
     });
 
     test('ACTIVE tag sits inside its card, cannot reach the row above', () {
-      final servers = _dart('ui/ember/ember_servers.dart');
-      // Build 2074 (UI audit item 26): the badge no longer
-      // overhangs at all — it sits inside the card at top: 6
-      // (at top: -7 it overlapped the row above and clipped at
-      // scroll edges). The 8/9 px gap paddings below stay
-      // pinned as belt-and-braces.
-      expect(servers, contains('top: 6,'));
-      expect(servers, isNot(contains('top: -7,')));
-      // PIN UPDATED by batch 4 (fidelity rollout): the
-      // belt-and-braces 'bottom: 9' gap padding this pin held
-      // was retired by batch 2 — the profile rows became
-      // contiguous hairlines and the row's own padding
-      // carries the rhythm, so the 9 dp inter-row gap no
-      // longer exists to pin. The placement rule itself
-      // (the tag inside its row) is unchanged and stays
-      // pinned by the top: 6 / bottom: 10 expects around
-      // this note.
-      // PIN UPDATED by build 2145 (composition rebuild):
-      // the row's left tick (build 2144's active treatment,
-      // kept) insets at top: 10 / bottom: 10 — the pre-2144
-      // badge's bottom: 8 is gone with that badge. The
-      // placement rule is unchanged: both marks sit inside
-      // the row (label top: 6 above, tick insets here).
-      expect(servers, contains('bottom: 10,'));
+      // PIN UPDATED by build 2165 (the owner's approved
+      // dense-list redesign): the row is the shared
+      // DenseProfileRow now — the ACTIVE mark is an
+      // in-flow text tag on the row's single line (it
+      // cannot overhang anything), and the selected bar
+      // is a Positioned strip at the row's own edges
+      // (left: 0 / top: 0 / bottom: 0). The placement
+      // rule of the original pin — the marks sit inside
+      // the row, never reaching the row above — is
+      // pinned on the new anatomy: no negative offset
+      // exists in the row file.
+      final row = _dart('ui/ember/profile_row.dart');
+      expect(row, contains("'ACTIVE'"));
+      expect(row, contains('top: 0,'));
+      expect(row, contains('bottom: 0,'));
+      expect(row, isNot(contains('top: -')));
     });
 
     test('_SortPill no longer exists; _SubCard is a glass card', () {

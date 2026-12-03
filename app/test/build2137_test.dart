@@ -149,30 +149,36 @@ void main() {
     });
 
     test('#7: the row meta combines TCP + speed on one line', () {
-      expect(servers, contains("].join(' · '),"));
-      expect(servers, contains('else if (profile.lastSpeedBps >= 0 ||'));
+      // PIN UPDATED by build 2165: the row's meta line
+      // moved to the shared row file; the combination
+      // rule is unchanged.
+      final row = _src('ui/ember/profile_row.dart');
+      expect(row, contains("].join(' · '),"));
+      expect(row, contains('else if (profile.lastSpeedBps >= 0 ||'));
     });
 
     test('#9: the fallback card is a list item, not header content', () {
-      expect(servers, contains('class _ServersFallbackItem'));
-      expect(servers, contains('class _FallbackCardShell'));
-      expect(
-        servers.split('items.add(const _ServersFallbackItem());').length - 1,
-        2, // both list builders (grouped + by-country)
-      );
-      expect(
-        servers.split('_FallbackGroupCard(xray: xray)').length - 1,
-        1, // instantiated only inside the shell
-      );
+      // PIN UPDATED by build 2165 (the owner's approved
+      // dense-list redesign): the fallback card is not a
+      // list item any more — it is gone from the page
+      // entirely (its toggle is the Settings
+      // adaptiveFailover switch; its members are ordinary
+      // dense rows). The pin now holds the removal.
+      expect(servers, isNot(contains('class _ServersFallbackItem')));
+      expect(servers, isNot(contains('class _FallbackCardShell')));
+      expect(servers, isNot(contains('_FallbackGroupCard')));
     });
 
     test('#10: a fully-hidden subscription keeps its card head', () {
-      expect(servers, contains('members.isEmpty && storeMembers.isEmpty'));
-      expect(servers.split("'No configs match'").length - 1, 2);
-      expect(
-        servers,
-        contains('pingEnabled: members.isNotEmpty && !xray.scanRunning'),
-      );
+      // PIN UPDATED by build 2165: there are no card
+      // heads — the rule's shape now is that a
+      // subscription whose members are all filtered out
+      // still appears in the group chip strip (the strip
+      // iterates every subscription unconditionally) and
+      // selecting it lands on the filter empty state, so
+      // the group is never stranded by a filter.
+      expect(servers, contains('for (final sub in xray.subscriptions)'));
+      expect(servers, contains("'No configs match the search.'"));
     });
   });
 
@@ -219,7 +225,7 @@ void main() {
   test('pubspec is 2.2.0+2148', () {
     expect(
       File('pubspec.yaml').readAsStringSync(),
-      contains('version: 2.2.0+2164'),
+      contains('version: 2.2.0+2165'),
     );
   });
 }

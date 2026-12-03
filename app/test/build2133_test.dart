@@ -104,12 +104,14 @@ void main() {
       // header's QR Scan / Add text actions and wore the
       // solid orange fill reserved for connect. The header
       // text action is the one QR Scan route now.
-      expect(
-        servers,
-        contains(
-          "Text('QR Scan', style: _V2rayServersState._headerActionStyle)",
-        ),
-      );
+      // PIN UPDATED by build 2165: the header is the
+      // compact 40sp title row of the approved redesign;
+      // the two text actions keep their labels, style and
+      // handlers (QR Scan → scanAndImport, Add → the
+      // add-subscription sheet).
+      expect(servers, contains("'QR Scan',"));
+      expect(servers, contains('scanAndImport(context, xray)'));
+      expect(servers, contains('style: _headerActionStyle'));
       expect(servers, contains("Text('Add', style: _headerActionStyle)"));
       expect(servers, contains('showAddSubscriptionSheet(context, xray)'));
     });
@@ -151,68 +153,60 @@ void main() {
     test(
       'the subscription card pings its own members and records on the sub',
       () {
-        final base = servers.indexOf('List<_ServersItem> _defaultItems(');
-        final at = servers.indexOf(
-          'for (final sub in xray.subscriptions)',
-          base,
-        );
+        // PIN UPDATED by build 2165 (the owner's approved
+        // dense-list redesign): there is no card — the
+        // selected subscription chip's ping (the Sort
+        // menu's 'Ping this group') records on the sub
+        // through the same _pingGroup record closure, the
+        // refresh + prune live on the Subscriptions
+        // summary band, and the rows are lazy sliver
+        // slices of the shared dense row (build 2055's
+        // A-H4 guarantee survives in the flat list).
+        final at = servers.indexOf('pingRecord = (name, ms) {');
         expect(at, greaterThanOrEqualTo(0));
-        // Window widened by build 2144 (reskin): the
-        // block grew by the subscription traffic hero;
-        // every pin below is unchanged.
-        // Widened again by build 2147: the card head grew
-        // the balancer opt-in (feature #5) and the F4
-        // warning-state fields.
-        final body = servers.substring(at, at + 4300);
-        expect(body, contains('_ServersCardHeadItem('));
-        expect(body, contains('_subCardSubtitle(sub, members.length)'));
-        expect(body, contains('members: members,'));
+        final body = servers.substring(at, at + 1600);
         expect(body, contains('sub.lastPingMs ='));
         expect(body, contains('sub.bestPingName = name;'));
         expect(body, contains('sub.bestPingMs = ms;'));
-        // The card keeps the old group's refresh + prune.
+        final accounts = read('lib/ui/ember/ember_accounts.dart');
+        expect(accounts, contains('onUpdate: () => _updateSub(sel)'));
         expect(
-          body,
-          contains('onRefresh: () => unawaited(_refreshSub(sub.id))'),
+          accounts,
+          contains('onPrune: () => unawaited(_keepFastestFlow(sel))'),
         );
-        expect(
-          body,
-          contains('onPrune: () => unawaited(_pruneSub(sub.id, sub.name))'),
-        );
-        // Expanded rows are lazy sliver slices, not an eager
-        // column (build 2055's A-H4 guarantee survives).
-        expect(
-          body,
-          contains('_ServersCardProfileItem(members[i], first: i == 0)'),
-        );
-        expect(body, contains('_ServersCardFootItem()'));
+        expect(servers, contains('SliverList('));
+        expect(servers, contains('DenseProfileRow('));
       },
     );
 
     test(
       'the Manual configs card pings the loose profiles, summary on settings',
       () {
-        final base = servers.indexOf('List<_ServersItem> _defaultItems(');
-        final at = servers.indexOf('if (loose.isNotEmpty) {', base);
+        // PIN UPDATED by build 2165: the Manual chip's
+        // ping (the Sort menu's 'Ping this group' with the
+        // Manual chip selected) runs over the loose
+        // profiles and records on settings, through the
+        // same build()-computed record closure.
+        final at = servers.indexOf('pingMembers = _shown(xray.looseProfiles)');
         expect(at, greaterThanOrEqualTo(0));
-        final body = servers.substring(at, at + 2200);
-        expect(body, contains('members: loose,'));
+        final body = servers.substring(at, at + 700);
         expect(body, contains('settings.looseLastPingMs ='));
         expect(body, contains('settings.looseBestPingName = name;'));
         expect(body, contains('settings.looseBestPingMs = ms;'));
-        expect(body, contains('title: l.manualConfigsGroup,'));
       },
     );
 
     test('the Manual configs card renders after the subscription cards', () {
-      final at = servers.indexOf('List<_ServersItem> _defaultItems(');
+      // PIN UPDATED by build 2165: in the group chip
+      // strip the Manual chip renders after every
+      // subscription chip — the card order's successor.
+      final at = servers.indexOf('for (final sub in xray.subscriptions)');
       expect(at, greaterThanOrEqualTo(0));
-      final body = servers.substring(at, at + 6500);
+      final body = servers.substring(at, at + 2600);
       expect(
         body.indexOf('for (final sub in xray.subscriptions)'),
-        lessThan(body.indexOf('title: l.manualConfigsGroup,')),
+        lessThan(body.indexOf('l.manualConfigsGroup')),
       );
-      expect(body, contains('title: l.subscriptionsTitle,'));
     });
 
     test('there is no Test All affordance on the tab', () {
@@ -232,24 +226,39 @@ void main() {
 
   group('card summary rendering', () {
     test('the summary line renders Best / Last ping / Not tested yet', () {
-      // PIN UPDATED by the build 2145 fix round (A10):
-      // anchor on the _PingSummaryLine widget class; the
-      // ago formatter is now its agoText field — the three
-      // rendered strings are unchanged.
-      final at = servers.indexOf('class _PingSummaryLine extends StatelessWidget');
+      // PIN UPDATED by build 2165 (the owner's approved
+      // dense-list redesign): the card's Best/Last-ping
+      // summary LINE is consolidated away — the band
+      // shows updated-ago + health instead, per the
+      // approved render. What must not regress is the
+      // RECORDING the line displayed: both ping paths
+      // still write the three fields on the sub (the
+      // band's own ping here; the servers chip ping is
+      // pinned in the group above), and the models
+      // persistence is pinned by the next test but one.
+      final accounts = read('lib/ui/ember/ember_accounts.dart');
+      final at = accounts.indexOf('Future<void> _pingSub(Subscription sub)');
       expect(at, greaterThanOrEqualTo(0));
-      final body = servers.substring(at, at + 1100);
-      expect(body, contains('l.notTestedYet'));
-      expect(body, contains('l.bestPingResult(bestName, bestMs)'));
-      expect(body, contains('l.lastPingLabel(agoText(lastPingMs))'));
+      final body = accounts.substring(at, at + 1200);
+      expect(
+        body,
+        contains('sub.lastPingMs = DateTime.now().millisecondsSinceEpoch;'),
+      );
+      expect(body, contains("sub.bestPingName = best?.displayName ?? '';"));
+      expect(body, contains('sub.bestPingMs = best?.delayMs ?? -1;'));
+      expect(body, contains('await xray.save();'));
     });
 
     test(
       'traffic and days-left render only when the metadata carries them',
       () {
-        final at = servers.indexOf('String _subCardSubtitle(');
+        // PIN UPDATED by build 2165: the conditional
+        // rendering lives on the Subscriptions summary
+        // band now — same three conditions.
+        final accounts = read('lib/ui/ember/ember_accounts.dart');
+        final at = accounts.indexOf('class _SubBandState');
         expect(at, greaterThanOrEqualTo(0));
-        final body = servers.substring(at, at + 1100);
+        final body = accounts.substring(at, at + 6500);
         expect(body, contains('if (sub.totalBytes > 0)'));
         expect(body, contains('if (sub.expireEpochSec > 0)'));
         expect(body, contains('sub.remainingDays > 0'));
@@ -276,6 +285,6 @@ void main() {
   });
 
   test('pubspec is build 2133', () {
-    expect(pubspec, contains('version: 2.2.0+2164'));
+    expect(pubspec, contains('version: 2.2.0+2165'));
   });
 }

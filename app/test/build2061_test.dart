@@ -207,7 +207,10 @@ void main() {
     });
 
     test('the servers menu offers the sandbox test first', () {
-      final src = dartSrc('ui/ember/ember_servers.dart');
+      // PIN UPDATED by build 2165: the profile-row menu
+      // moved to the shared row file (profile_row.dart);
+      // its items, order and handlers are unchanged.
+      final src = dartSrc('ui/ember/profile_row.dart');
       expect(src, contains("value: 'sandbox'"));
       expect(src, contains("child: Text('Sandbox test')"));
       expect(src, contains('case \'sandbox\':'));

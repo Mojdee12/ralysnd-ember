@@ -25,6 +25,7 @@ import 'ember_theme.dart';
 import 'fastest_prune_sheet.dart';
 import 'map_widgets.dart';
 import 'mozilla_bootstrap.dart';
+import 'profile_row.dart';
 import 'qr_pages.dart' show showSubscriptionQr;
 
 class EmberAccounts extends StatelessWidget {
@@ -734,209 +735,36 @@ class _AccountCard extends StatelessWidget {
 
 // ------------------------------------------------------------------ V2Ray
 
-class _V2raySubs extends StatelessWidget {
+class _V2raySubs extends StatefulWidget {
   const _V2raySubs({required this.xray});
   final XrayController xray;
 
   @override
-  Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    return ListenableBuilder(
-      listenable: xray,
-      builder: (context, _) => MapListFrost(
-        // Build 2096 (post-2095 audit L22): frost region,
-        // as the config lists got in build 2095.
-        // Build 2150 (audit E49-14): settled, as above.
-        settle: true,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          children: [
-            // Build 2144 (reskin): the MapPanelHeader gives
-            // way to the same open typography the V2Ray tab
-            // header got — the title as the huge light hero
-            // word, the existing actions bare at the right.
-            // Title text, actions and callbacks unchanged.
-            // (Build 2150, audit E49-03: the close control
-            // the 2144 header carried is retired — the shell
-            // BACK is the tab's one way out.)
-            // Build 2145 (UI-review fix A9): the hero word gets
-            // its OWN full-width line — at phone widths the
-            // actions row squeezed it into a FittedBox shrink
-            // (which also fought the user's text scale). The
-            // actions keep their order and targets on the row
-            // beneath, right-aligned as before.
-            Text(
-              l.subscriptionsTitle,
-              style: Ember.hero,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                if (xray.subscriptions.isNotEmpty)
-                  // Build 2092 (item 28): Update all shows its
-                  // busy state and cannot stack runs.
-                  _UpdateAllButton(
-                    label: l.updateAll,
-                    onRun: () async {
-                      // Build 2095 (V2Ray journey audit #7):
-                      // the counts reach the user — a partial
-                      // failure used to look identical to a
-                      // clean run.
-                      final r = await xray.updateAllSubscriptions();
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              r.failed == 0
-                                  ? 'All ${latDigits(r.updated)} subscriptions updated'
-                                  : '${latDigits(r.updated)} updated, '
-                                        '${latDigits(r.failed)} failed',
-                            ),
-                          ),
-                        );
-                      }
-                    },
-                  ),
-                if (xray.subscriptions.isNotEmpty) const SizedBox(width: 10),
-                // Sample D (build 2050) carried a round ember
-                // add button here. Batch 2 (fidelity rollout,
-                // owner order 2026-11-23): the header speaks
-                // the samples' language like the Servers
-                // header — the add action is a bare tracked
-                // orange text action, same sheet behind it.
-                TextButton(
-                  onPressed: () => showAddSubscriptionSheet(context, xray),
-                  child: const Text(
-                    'Add',
-                    style: TextStyle(
-                      fontSize: Ember.fontSmall,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.2,
-                      color: Ember.orange,
-                    ),
-                  ),
-                ),
-                // Build 2150 (audit E49-03): no ✕ here — the
-                // shell header's BACK is this tab's one way
-                // out, as on the Mozilla side above.
-              ],
-            ),
-            const SizedBox(height: 14),
-            // Sample D's add panel: an Add-from-URL button and an Add pill —
-            // both open the add sheet, which carries the real
-            // form (name, HWID, fallback URL, certificate trust).
-            // Build 2145 (UI-review fix A2): the add panel joins
-            // the page's open editorial language — no glass box;
-            // the block closes with the same bottom hairline the
-            // subscription blocks wear.
-            DecoratedBox(
-              decoration: const BoxDecoration(
-                border: Border(bottom: BorderSide(color: MapUi.line)),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 14),
-                child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    l.addSubscription,
-                    style: Ember.heading.copyWith(fontSize: Ember.fontTitle),
-                  ),
-                  const SizedBox(height: 10),
-                  // Build 2074 (audit item 7) made the old fake
-                  // input an unmistakable button (tinted box);
-                  // a gradient Add pill stood beside it, both
-                  // opening the sheet. Batch 2 (fidelity
-                  // rollout): the tint box and the gradient
-                  // pill retire — the panel is ONE bare action
-                  // row in the samples' language (an orange
-                  // link glyph + the label over the block's
-                  // hairline), still opening the same sheet,
-                  // which carries the real form.
-                  InkWell(
-                    onTap: () => showAddSubscriptionSheet(context, xray),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 13),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.add_link_rounded,
-                            size: 17,
-                            color: Ember.orange,
-                          ),
-                          SizedBox(width: 8),
-                          // Build 2145 (UI-review fix A4): the
-                          // label flexes — at large text scales
-                          // it ellipsizes inside the row instead
-                          // of overflowing it.
-                          Flexible(
-                            child: Text(
-                              'Add from URL',
-                              style: TextStyle(
-                                color: Ember.orange,
-                                fontSize: Ember.fontBody,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.6,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            if (xray.subscriptions.isEmpty)
-              EmberEmpty(
-                icon: Icons.subscriptions_outlined,
-                text: l.noSubscriptionsYet,
-              )
-            else
-              for (final sub in xray.subscriptions) ...[
-                _SubCard(xray: xray, sub: sub),
-                const SizedBox(height: 11),
-              ],
-          ],
-        ),
-      ),
-    );
-  }
+  State<_V2raySubs> createState() => _V2raySubsState();
 }
 
-/// "Updated 12 min ago" for a subscription card (build 2050,
-/// sample D); '' when it never refreshed.
-String _subUpdatedAgo(int lastUpdatedMs) {
-  if (lastUpdatedMs <= 0) return '';
-  final d = DateTime.now().millisecondsSinceEpoch - lastUpdatedMs;
-  if (d < 60 * 1000) return 'Updated just now';
-  if (d < 3600 * 1000) return 'Updated ${latDigits(d ~/ 60000)} min ago';
-  if (d < 86400 * 1000) return 'Updated ${latDigits(d ~/ 3600000)} h ago';
-  return 'Updated ${latDigits(d ~/ 86400000)} d ago';
-}
+class _V2raySubsState extends State<_V2raySubs> {
+  /// Build 2165: the chip strip's selected subscription —
+  /// null until the first build seeds it with the first
+  /// subscription; self-heals in build when the selected
+  /// subscription disappears.
+  String? _selectedSubId;
 
-class _SubCard extends StatelessWidget {
-  const _SubCard({required this.xray, required this.sub});
-  final XrayController xray;
-  final Subscription sub;
+  /// The band Ping's run state (the delay funnel is global;
+  /// while it runs the band's Ping reads Stop).
+  bool _bandPinging = false;
+
+  /// Subscription ids with a refresh in flight — one guard
+  /// for the band's refresh button and its Update action.
+  final Set<String> _updatingSubs = {};
+
+  XrayController get xray => widget.xray;
 
   /// "Keep only the fastest" (build 2033, sheet replaced in
-  /// build 2076 — feature queue #6): the bare Material dialogs
-  /// are gone; the shared Map Control sheet states the exact
-  /// counts, the N picker and the warning, and Cancel deletes
-  /// nothing. The 2076 plan ranks by stored delay with
-  /// untested last, so untested configs now go when a real
-  /// ranking exists — the old "never-tested stays" rule is
-  /// superseded, named in BUILD-LOG-2.md's 2076 entry.
-  Future<void> _keepFastestFlow(BuildContext context) async {
+  /// build 2076 — feature queue #6): the shared Map Control
+  /// sheet states the exact counts, the N picker and the
+  /// warning, and Cancel deletes nothing.
+  Future<void> _keepFastestFlow(Subscription sub) async {
     final removed = await showFastestPruneSheet(
       context,
       xray: xray,
@@ -949,7 +777,7 @@ class _SubCard extends StatelessWidget {
         if (!cancelled) xray.sortProfilesByDelay();
       },
     );
-    if (removed != null && removed > 0 && context.mounted) {
+    if (removed != null && removed > 0 && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -961,10 +789,8 @@ class _SubCard extends StatelessWidget {
   }
 
   /// Deletes this subscription — after a confirmation that
-  /// names it (build 2074, audit item 18), matching the
-  /// keep-fastest confirmation above. The delete used to fire
-  /// on the first tap of the trash icon.
-  Future<void> _confirmDelete(BuildContext context) async {
+  /// names it (build 2074, audit item 18).
+  Future<void> _confirmDelete(Subscription sub) async {
     final l = AppLocalizations.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
@@ -990,18 +816,20 @@ class _SubCard extends StatelessWidget {
         ],
       ),
     );
-    if (confirmed != true || !context.mounted) return;
+    if (confirmed != true || !mounted) return;
     await xray.deleteSubscription(sub);
   }
 
   /// Refreshes this subscription, surfacing the fetcher's
   /// specific words on failure (build 2050, audit C-2).
-  Future<void> _updateSub(BuildContext context) async {
+  Future<void> _updateSub(Subscription sub) async {
+    if (_updatingSubs.contains(sub.id)) return;
+    setState(() => _updatingSubs.add(sub.id));
     final l = AppLocalizations.of(context);
     try {
       await xray.updateSubscription(sub);
     } catch (e) {
-      if (context.mounted) {
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -1016,341 +844,657 @@ class _SubCard extends StatelessWidget {
           ),
         );
       }
+    } finally {
+      if (mounted) setState(() => _updatingSubs.remove(sub.id));
+    }
+  }
+
+  /// Build 2165: the band's Ping — the per-sub scoped test
+  /// (build2165-progress.md reconciliation): testAllDelays
+  /// over only this subscription's profiles, and the
+  /// Best/Last-ping summary recorded into the
+  /// subscription's fields + saved (the build 2133
+  /// _pingGroup record semantics — no re-sort). While the
+  /// funnel runs, Ping is Stop.
+  Future<void> _pingSub(Subscription sub) async {
+    if (xray.scanRunning) {
+      xray.stopTestAll();
+      return;
+    }
+    final members = xray.profilesOf(sub);
+    if (members.isEmpty) return;
+    setState(() => _bandPinging = true);
+    try {
+      final cancelled = await xray.testAllDelays(only: members);
+      if (!cancelled) {
+        Profile? best;
+        for (final p in members) {
+          if (p.delayMs >= 0 && (best == null || p.delayMs < best.delayMs)) {
+            best = p;
+          }
+        }
+        sub.lastPingMs = DateTime.now().millisecondsSinceEpoch;
+        sub.bestPingName = best?.displayName ?? '';
+        sub.bestPingMs = best?.delayMs ?? -1;
+        await xray.save();
+      }
+    } finally {
+      if (mounted) setState(() => _bandPinging = false);
+    }
+  }
+
+  /// Build 2147 (feature #5): the per-group balancer opt-in
+  /// — the Servers group header's semantics, on this band.
+  Future<void> _toggleBalancer(Subscription sub) async {
+    final ids = xray.settings.balancerGroupIds;
+    if (ids.contains(sub.id)) {
+      ids.remove(sub.id);
+    } else {
+      ids.add(sub.id);
+    }
+    await xray.save();
+    xray.notifySettingsChanged();
+    if (mounted) setState(() {});
+  }
+
+  /// The selected subscription's ⋮ menu — _SubCard's items
+  /// (build 2165), plus the checked Auto-update item the
+  /// card's footer toggle becomes (build2165-progress.md).
+  void _subMenu(Subscription sub, String v) {
+    final count = xray.profilesOf(sub).length;
+    if (v == 'fastest') {
+      unawaited(_keepFastestFlow(sub));
+    }
+    if (v == 'qr') {
+      unawaited(showSubscriptionQr(context, sub));
+    }
+    // Build 2095 (V2Ray journey audit #4): edit in place.
+    if (v == 'edit') {
+      unawaited(showAddSubscriptionSheet(context, xray, existing: sub));
+    }
+    // Build 2095 (V2Ray journey audit #24): the stored URL
+    // was reachable nowhere.
+    if (v == 'copyurl') {
+      // Build 2095 (audit 5-4): self-clearing copy.
+      unawaited(copySensitive(sub.url));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Subscription URL copied')));
+    }
+    // Build 2161 (per-group export): the group's configs as
+    // share links on the self-clearing clipboard.
+    if (v == 'export') {
+      final text = xray.subscriptionExportText(sub);
+      if (text.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('This group has no configs to export')),
+        );
+      } else {
+        unawaited(copySensitive(text));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Exported ${latDigits(count)} '
+              '${count == 1 ? 'config' : 'configs'} to the clipboard',
+            ),
+          ),
+        );
+      }
+    }
+    if (v == 'autoupdate') {
+      unawaited(() async {
+        sub.autoUpdate = !sub.autoUpdate;
+        await xray.save();
+        if (mounted) setState(() {});
+      }());
+    }
+    if (v == 'delete') {
+      unawaited(_confirmDelete(sub));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
-    // Batch 2: the percent figure retired with the old
-    // traffic row (see the numeral block in build below).
+    return ListenableBuilder(
+      listenable: xray,
+      builder: (context, _) {
+        final subs = xray.subscriptions;
+        // The selection self-heals: the first subscription
+        // until a chip is tapped; back to the first when the
+        // selected one disappears.
+        Subscription? selected;
+        for (final s in subs) {
+          if (s.id == _selectedSubId) {
+            selected = s;
+            break;
+          }
+        }
+        selected ??= subs.isEmpty ? null : subs.first;
+        if (selected != null) _selectedSubId = selected.id;
+        final sel = selected;
+        return MapListFrost(
+          // Build 2096 (post-2095 audit L22): frost region,
+          // as the config lists got in build 2095.
+          // Build 2150 (audit E49-14): settled, as above.
+          settle: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Build 2165: the compact hero — the
+                    // title at 40sp with the Add text action
+                    // at its right (the same sheet as ever).
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            l.subscriptionsTitle,
+                            // Build 2165: the compact page
+                            // title (fontPageTitle) — the
+                            // render's 54sp word is drawn in
+                            // a narrower face; in Roboto the
+                            // full 'Subscriptions' ellipsizes
+                            // at 54 beside the Add action, so
+                            // the compact step carries it
+                            // whole, as on the V2Ray page.
+                            style: Ember.hero.copyWith(
+                              fontSize: Ember.fontPageTitle,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () =>
+                              showAddSubscriptionSheet(context, xray),
+                          child: const Text(
+                            'Add',
+                            style: TextStyle(
+                              fontSize: Ember.fontSmall,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.2,
+                              color: Ember.orange,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    // The summary row: the caption at the
+                    // left, Update-all at the right (the
+                    // V2Ray page's summary-row pattern).
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            l.tabSummary(subs.length, xray.profiles.length),
+                            style: const TextStyle(
+                              fontSize: Ember.fontMicro,
+                              color: MapUi.faint,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (subs.isNotEmpty)
+                          // Build 2092 (item 28): Update all
+                          // shows its busy state and cannot
+                          // stack runs.
+                          _UpdateAllButton(
+                            label: l.updateAll,
+                            onRun: () async {
+                              // Build 2095 (V2Ray journey
+                              // audit #7): the counts reach
+                              // the user — a partial failure
+                              // used to look identical to a
+                              // clean run.
+                              final r = await xray.updateAllSubscriptions();
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      r.failed == 0
+                                          ? 'All ${latDigits(r.updated)} subscriptions updated'
+                                          : '${latDigits(r.updated)} updated, '
+                                                '${latDigits(r.failed)} failed',
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (subs.isEmpty)
+                      EmberEmpty(
+                        icon: Icons.subscriptions_outlined,
+                        text: l.noSubscriptionsYet,
+                      )
+                    else ...[
+                      // Build 2165: the subscription chip
+                      // strip (name · live count) + the
+                      // '+ Add' chip — the render's selector.
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (final sub in subs) ...[
+                              EmberChip(
+                                label:
+                                    '${sub.name} · ${latDigits(xray.profilesOf(sub).length)}',
+                                selected: sel != null && sub.id == sel.id,
+                                onTap: () =>
+                                    setState(() => _selectedSubId = sub.id),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            EmberChip(
+                              label: '+ Add',
+                              onTap: () =>
+                                  showAddSubscriptionSheet(context, xray),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (sel != null)
+                        _SubBand(
+                          xray: xray,
+                          sub: sel,
+                          pinging: _bandPinging,
+                          onUpdate: () => _updateSub(sel),
+                          onPing: () => unawaited(_pingSub(sel)),
+                          onPrune: () => unawaited(_keepFastestFlow(sel)),
+                          onToggleBalancer: () =>
+                              unawaited(_toggleBalancer(sel)),
+                          onMenu: (v) => _subMenu(sel, v),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+              if (sel != null)
+                Expanded(
+                  child: xray.profilesOf(sel).isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: Text(l.noProfilesYet, style: Ember.caption),
+                          ),
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                          itemCount: xray.profilesOf(sel).length,
+                          itemBuilder: (context, i) => DenseProfileRow(
+                            xray: xray,
+                            profile: xray.profilesOf(sel)[i],
+                          ),
+                        ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// "Updated 12 min ago" for a subscription card (build 2050,
+/// sample D); '' when it never refreshed.
+String _subUpdatedAgo(int lastUpdatedMs) {
+  if (lastUpdatedMs <= 0) return '';
+  final d = DateTime.now().millisecondsSinceEpoch - lastUpdatedMs;
+  if (d < 60 * 1000) return 'Updated just now';
+  if (d < 3600 * 1000) return 'Updated ${latDigits(d ~/ 60000)} min ago';
+  if (d < 86400 * 1000) return 'Updated ${latDigits(d ~/ 3600000)} h ago';
+  return 'Updated ${latDigits(d ~/ 86400000)} d ago';
+}
+
+/// Build 2165: the selected subscription's compact summary
+/// band (render3.py subs_c) — the _SubCard's facts and
+/// actions, recomposed: name row (name · nodes · refresh ·
+/// ⋮), the updated/health line with days-left at its right,
+/// the 2dp remaining-fraction traffic bar + its one line
+/// (or the expiry-only variant, or noUsageInfo), the
+/// quotaLow warning, and the actions row (Update / Ping /
+/// Prune … Balancer toggle). The card's auto-update footer
+/// toggle rides the ⋮ menu as a checked item
+/// (build2165-progress.md).
+class _SubBand extends StatefulWidget {
+  const _SubBand({
+    required this.xray,
+    required this.sub,
+    required this.pinging,
+    required this.onUpdate,
+    required this.onPing,
+    required this.onPrune,
+    required this.onToggleBalancer,
+    required this.onMenu,
+  });
+
+  final XrayController xray;
+  final Subscription sub;
+  final bool pinging;
+  final Future<void> Function() onUpdate;
+  final VoidCallback onPing;
+  final VoidCallback onPrune;
+  final VoidCallback onToggleBalancer;
+  final void Function(String value) onMenu;
+
+  @override
+  State<_SubBand> createState() => _SubBandState();
+}
+
+class _SubBandState extends State<_SubBand> {
+  /// The actions row's Update busy state (the name row's
+  /// _BusyRefreshButton owns its own; the page-level guard
+  /// keeps the two from stacking a second fetch).
+  bool _updateBusy = false;
+
+  Future<void> _runUpdate() async {
+    if (_updateBusy) return;
+    setState(() => _updateBusy = true);
+    try {
+      await widget.onUpdate();
+    } finally {
+      if (mounted) setState(() => _updateBusy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final xray = widget.xray;
+    final sub = widget.sub;
     final count = xray.profilesOf(sub).length;
     final ago = _subUpdatedAgo(sub.lastUpdatedMs);
-    // Sample D anatomy (build 2050): the name with direct icon
-    // actions (refresh / share QR / more / delete), a
-    // nodes-and-freshness line, then the traffic row with its
-    // bar and percent — the usage ring gives way to the bar.
-    // Nothing from the old card is lost: keep-fastest rides
-    // the ⋮ menu, the auto-update toggle stays at the foot.
-    // Build 2145 (UI-review fix A2): the bordered glass card
-    // is retired — the subscription now renders as the SAME
-    // open editorial block the Servers page uses for the same
-    // object (hairline group head over flat rows): no fill, no
-    // rim, the content over a bottom hairline. One design
-    // language for one object, on both pages.
+    final profiles = xray.profilesOf(sub);
+    final health = sub.healthOf(profiles);
+    final balancerOn = xray.settings.balancerGroupIds.contains(sub.id);
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final expired = sub.expireEpochSec > 0 && sub.expireEpochSec <= nowSec;
+    const actionStyle = TextStyle(
+      fontSize: Ember.fontSmall,
+      fontWeight: FontWeight.w700,
+      color: MapUi.body,
+    );
     return DecoratedBox(
       decoration: const BoxDecoration(
         border: Border(bottom: BorderSide(color: MapUi.line)),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(2, 2, 2, 16),
+        padding: const EdgeInsets.only(bottom: 12),
         child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  sub.name,
-                  style: Ember.heading.copyWith(fontSize: Ember.fontTitle),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              _BusyRefreshButton(
-                tooltip: l.updateNow,
-                onRun: () => _updateSub(context),
-              ),
-              // Build 2092 (item 24): the header carried
-              // four 48 dp actions beside the name — at
-              // phone widths the name was squeezed to a
-              // sliver. Share-QR and Delete move into the
-              // menu (Delete keeps its confirmation); the
-              // refresh stays direct; the menu button gets
-              // the full 48 dp target.
-              SizedBox(
-                width: 48,
-                height: 48,
-                child: PopupMenuButton<String>(
-                  padding: EdgeInsets.zero,
-                  icon: const Icon(
-                    Icons.more_vert_rounded,
-                    color: Ember.faint,
-                    size: 20,
-                  ),
-                  color: Ember.card,
-                  onSelected: (v) {
-                    if (v == 'fastest') {
-                      unawaited(_keepFastestFlow(context));
-                    }
-                    if (v == 'qr') {
-                      unawaited(showSubscriptionQr(context, sub));
-                    }
-                    // Build 2095 (V2Ray journey audit #4):
-                    // edit in place — before this, changing
-                    // anything meant delete + re-add.
-                    if (v == 'edit') {
-                      unawaited(
-                        showAddSubscriptionSheet(context, xray, existing: sub),
-                      );
-                    }
-                    // Build 2095 (V2Ray journey audit #24):
-                    // the stored URL was reachable nowhere.
-                    if (v == 'copyurl') {
-                      // Build 2095 (audit 5-4): self-clearing copy.
-                      unawaited(copySensitive(sub.url));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Subscription URL copied'),
-                        ),
-                      );
-                    }
-                    // Build 2161 (per-group export): the
-                    // group's configs as share links on the
-                    // self-clearing clipboard — the links are
-                    // bearer credentials, same as the URL.
-                    if (v == 'export') {
-                      final text = xray.subscriptionExportText(sub);
-                      if (text.isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('This group has no configs to export'),
-                          ),
-                        );
-                      } else {
-                        unawaited(copySensitive(text));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Exported ${latDigits(count)} '
-                              '${count == 1 ? 'config' : 'configs'} to the clipboard',
-                            ),
-                          ),
-                        );
-                      }
-                    }
-                    if (v == 'delete') {
-                      unawaited(_confirmDelete(context));
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(
-                      value: 'fastest',
-                      child: Text('Keep only the fastest\u2026'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'qr',
-                      child: Text('Share as QR code'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'edit',
-                      child: Text('Edit subscription\u2026'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'copyurl',
-                      child: Text('Copy subscription URL'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'export',
-                      child: Text('Export this group…'),
-                    ),
-                    PopupMenuItem(
-                      value: 'delete',
-                      child: Text(
-                        l.deleteSubscription,
-                        style: const TextStyle(color: Ember.red),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 3),
-          Text(
-            '${latDigits(count)} nodes${ago.isEmpty ? '' : ' \u00b7 $ago'}',
-            style: Ember.caption,
-          ),
-          // Build 2095 (feature 10 — subscription health):
-          // alive/total from the latest test data, and a
-          // plain dead flag when every tested node failed.
-          Builder(
-            builder: (context) {
-              final profiles = xray.profilesOf(sub);
-              final health = sub.healthOf(profiles);
-              final alive = health.alive;
-              final tested = health.tested;
-              if (tested == 0) return const SizedBox.shrink();
-              final dead = health.dead;
-              return Padding(
-                padding: const EdgeInsets.only(top: 3),
-                child: Text(
-                  dead
-                      ? 'No working nodes — every tested config failed'
-                      // Build 2096 (post-2095 audit L9):
-                      // the denominator is the TESTED
-                      // count — "3 of 40 working" for 3
-                      // tested-and-alive read as breakage.
-                      : '${latDigits(alive)} of ${latDigits(tested)} tested nodes working',
-                  style: Ember.caption.copyWith(
-                    // Build 2118 (appearance fix round): the
-                    // working-nodes line wore the neon Ember.green
-                    // (#41D97E) — a second, saturated green outside
-                    // the palette. The owner's frozen ping green
-                    // is the app's one green; status text uses it.
-                    color: dead ? Ember.red : MapUi.pingGreen,
-                  ),
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 10),
-          if (sub.totalBytes > 0) ...[
-            // Batch 2 (fidelity rollout): the traffic block
-            // takes the Servers group head's composition for
-            // the same object — one design language on both
-            // pages. The REMAINING figure stands at the
-            // numeral scale over the 2 px progress line of
-            // what is left; the used-of pair and the expiry
-            // facts follow as tracked micro lines. The old
-            // 'Traffic X / Y' body row, the 5 px used-fraction
-            // bar and the percent text retire — every fact
-            // they carried survives in the new lines (the
-            // low-quota red and its warning stand).
-            Builder(
-              builder: (context) {
-                final parts = fmtBytes(
-                  (sub.totalBytes - sub.usedBytes).clamp(0, sub.totalBytes),
-                ).split(' ');
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        parts.first,
-                        // Build 2150 (engine appearance audit
-                        // E49-01): the B3 step-down the Servers
-                        // group head took in 2149 lands here
-                        // too — this figure repeats once per
-                        // subscription on a list page, and the
-                        // pro6 sample shows the 100 pt quota
-                        // figure ONCE, as a single head. One
-                        // figure, one size (the compact hero
-                        // step, 44) on every list surface; the
-                        // low-quota red matches the group
-                        // head's. The single-instance Mozilla
-                        // account hero above keeps the numeral
-                        // scale (the audit's B3 reasoning).
-                        style: Ember.numeral.copyWith(
-                          fontSize: Ember.fontStat,
-                          color: sub.quotaLow ? Ember.red : null,
-                        ),
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (parts.length > 1) ...[
-                      const SizedBox(width: 8),
-                      Text(
-                        parts.sublist(1).join(' '),
-                        style: const TextStyle(
-                          fontSize: Ember.fontDisplay,
-                          fontWeight: FontWeight.w300,
-                          color: MapUi.text,
-                        ),
-                      ),
-                    ],
-                  ],
-                );
-              },
-            ),
-            const SizedBox(height: 8),
-            LinearProgressIndicator(
-              value: (1 - sub.usedFraction).clamp(0.0, 1.0),
-              minHeight: 2,
-              backgroundColor: MapUi.line,
-              // Build 2095 (feature 3): the bar turns red in
-              // the low-quota state.
-              color: sub.quotaLow ? Ember.red : Ember.orange,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '${fmtBytes(sub.usedBytes)} of ${fmtBytes(sub.totalBytes)}',
-              style: Ember.microLabel,
-            ),
-            if (sub.expireEpochSec > 0) ...[
-              const SizedBox(height: 4),
-              Text(
-                'Expires '
-                '${DateTime.fromMillisecondsSinceEpoch(sub.expireEpochSec * 1000).toIso8601String().substring(0, 10)}'
-                '${sub.remainingDays >= 0 ? ' \u00b7 ${l.daysLeft(latDigits(sub.remainingDays))}' : ''}',
-                style: Ember.microLabel,
-              ),
-            ],
-            if (sub.quotaLow)
-              Padding(
-                padding: const EdgeInsets.only(top: 3),
-                child: Text(
-                  'Running low — renew or switch before it runs out.',
-                  style: Ember.caption.copyWith(color: Ember.red),
-                ),
-              ),
-          ] else if (sub.expireEpochSec > 0) ...[
-            // Build 2096 (post-2095 audit M17): an
-            // expiry-only panel (expire but no total) —
-            // the days left, the date and the low warning
-            // used to be swallowed by the no-usage branch
-            // even though quotaLow computed them.
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Name row: name + nodes count + refresh + ⋮.
             Row(
               children: [
                 Expanded(
                   child: Text(
-                    'Expires ${DateTime.fromMillisecondsSinceEpoch(sub.expireEpochSec * 1000).toIso8601String().substring(0, 10)}',
-                    style: Ember.body,
+                    sub.name,
+                    style: const TextStyle(
+                      fontSize: Ember.fontHeadline,
+                      color: MapUi.text,
+                    ),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                if (sub.remainingDays >= 0)
+                Text('${latDigits(count)} nodes', style: Ember.caption),
+                const SizedBox(width: 4),
+                _BusyRefreshButton(
+                  tooltip: l.updateNow,
+                  onRun: widget.onUpdate,
+                ),
+                SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: PopupMenuButton<String>(
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(
+                      Icons.more_vert_rounded,
+                      color: Ember.faint,
+                      size: 20,
+                    ),
+                    color: Ember.card,
+                    onSelected: widget.onMenu,
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'fastest',
+                        child: Text('Keep only the fastest\u2026'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'qr',
+                        child: Text('Share as QR code'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'edit',
+                        child: Text('Edit subscription\u2026'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'copyurl',
+                        child: Text('Copy subscription URL'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'export',
+                        child: Text('Export this group…'),
+                      ),
+                      PopupMenuItem(
+                        value: 'autoupdate',
+                        child: Row(
+                          children: [
+                            Expanded(child: Text(l.subAutoUpdate)),
+                            if (sub.autoUpdate)
+                              const Icon(
+                                Icons.check_rounded,
+                                size: 17,
+                                color: Ember.orange,
+                              ),
+                          ],
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'delete',
+                        child: Text(
+                          l.deleteSubscription,
+                          style: const TextStyle(color: Ember.red),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            // Updated/health line, days-left at the right
+            // when the subscription carries an expiry.
+            Row(
+              children: [
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        if (ago.isNotEmpty)
+                          TextSpan(text: ago, style: Ember.caption),
+                        if (health.tested > 0) ...[
+                          if (ago.isNotEmpty)
+                            TextSpan(text: ' · ', style: Ember.caption),
+                          TextSpan(
+                            text: health.dead
+                                ? 'No working nodes — every tested config failed'
+                                // Build 2096 (post-2095 audit
+                                // L9): the denominator is the
+                                // TESTED count.
+                                : '${latDigits(health.alive)} of ${latDigits(health.tested)} tested nodes working',
+                            style: Ember.caption.copyWith(
+                              color: health.dead ? Ember.red : MapUi.pingGreen,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (sub.expireEpochSec > 0)
                   Text(
-                    l.daysLeft(latDigits(sub.remainingDays)),
+                    expired
+                        ? 'Expired'
+                        : sub.remainingDays > 0
+                        ? l.daysLeft(latDigits(sub.remainingDays))
+                        : 'Expires today',
                     style: Ember.caption.copyWith(
-                      // Build 2145 (UI-review fix A6): neutral
-                      // unless quotaLow, as in the traffic branch
-                      // above — green is reserved for status.
                       color: sub.quotaLow ? Ember.red : null,
                     ),
                   ),
               ],
             ),
-            if (sub.quotaLow)
-              Padding(
-                padding: const EdgeInsets.only(top: 3),
-                child: Text(
-                  'Running low — renew or switch before it runs out.',
-                  style: Ember.caption.copyWith(color: Ember.red),
+            const SizedBox(height: 8),
+            if (sub.totalBytes > 0) ...[
+              // The 2dp bar of what is LEFT (remaining
+              // fraction), then the one line carrying
+              // used/total/left/expires.
+              LinearProgressIndicator(
+                value: (1 - sub.usedFraction).clamp(0.0, 1.0),
+                minHeight: 2,
+                backgroundColor: MapUi.line,
+                // Build 2095 (feature 3): the bar turns red
+                // in the low-quota state.
+                color: sub.quotaLow ? Ember.red : Ember.orange,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '${fmtBytes(sub.usedBytes)} of ${fmtBytes(sub.totalBytes)} used'
+                ' · ${fmtBytes((sub.totalBytes - sub.usedBytes).clamp(0, sub.totalBytes))} left'
+                '${sub.expireEpochSec > 0 ? ' · expires ${DateTime.fromMillisecondsSinceEpoch(sub.expireEpochSec * 1000).toIso8601String().substring(0, 10)}' : ''}',
+                style: Ember.caption,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (sub.quotaLow)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Text(
+                    'Running low — renew or switch before it runs out.',
+                    style: Ember.caption.copyWith(color: Ember.red),
+                  ),
                 ),
+            ] else if (sub.expireEpochSec > 0) ...[
+              // Build 2096 (post-2095 audit M17): an
+              // expiry-only panel (expire but no total).
+              Text(
+                'Expires ${DateTime.fromMillisecondsSinceEpoch(sub.expireEpochSec * 1000).toIso8601String().substring(0, 10)}',
+                style: Ember.body,
+                overflow: TextOverflow.ellipsis,
               ),
-          ] else
-            Text(l.noUsageInfo, style: Ember.dimStyle),
-          const SizedBox(height: 12),
-          const Divider(color: Ember.line, height: 1),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              const Icon(Icons.autorenew_rounded, size: 17, color: Ember.dim),
-              const SizedBox(width: 8),
-              Expanded(child: Text(l.subAutoUpdate, style: Ember.body)),
-              EmberToggle(
-                value: sub.autoUpdate,
-                onChanged: (v) async {
-                  sub.autoUpdate = v;
-                  await xray.save();
-                },
-              ),
-            ],
-          ),
-        ],
+              if (sub.quotaLow)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Text(
+                    'Running low — renew or switch before it runs out.',
+                    style: Ember.caption.copyWith(color: Ember.red),
+                  ),
+                ),
+            ] else
+              Text(l.noUsageInfo, style: Ember.dimStyle),
+            const SizedBox(height: 10),
+            // Actions row: Update / Ping / Prune text
+            // actions at the left; the Balancer label +
+            // toggle pinned at the right edge. The button
+            // cluster rides in an Expanded FittedBox
+            // (scaleDown): a no-op at full width, and at
+            // 360dp with text scale 2.0 the cluster scales
+            // down instead of overflowing (the
+            // build2145/2150 scale matrices caught the
+            // plain Row overflowing by 77px there; a Wrap
+            // shrink-wrapped and pulled Balancer off the
+            // right edge — the fidelity captures caught
+            // that in turn).
+            Row(
+              children: [
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextButton(
+                          onPressed: _updateBusy
+                              ? null
+                              : () => unawaited(_runUpdate()),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            minimumSize: const Size(0, 40),
+                          ),
+                          child: _updateBusy
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Ember.orange,
+                                  ),
+                                )
+                              : const Text(
+                                  'Update',
+                                  style: TextStyle(
+                                    fontSize: Ember.fontSmall,
+                                    fontWeight: FontWeight.w700,
+                                    color: Ember.orange,
+                                  ),
+                                ),
+                        ),
+                        const SizedBox(width: 12),
+                        TextButton(
+                          onPressed: widget.onPing,
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            minimumSize: const Size(0, 40),
+                          ),
+                          child: Text(
+                            widget.pinging ? 'Stop' : 'Ping',
+                            style: actionStyle,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        TextButton(
+                          onPressed: widget.onPrune,
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            minimumSize: const Size(0, 40),
+                          ),
+                          child: const Text('Prune', style: actionStyle),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Balancer',
+                      style: TextStyle(
+                        fontSize: Ember.fontSmall,
+                        color: MapUi.body,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    EmberToggle(
+                      value: balancerOn,
+                      onChanged: (_) => widget.onToggleBalancer(),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -1766,12 +1910,10 @@ Future<void> showAddSubscriptionSheet(
                                 // sheet — never a generic failure.
                                 errorText = subFailureText2159(
                                   e,
-                                  resilient:
-                                      xray.settings.subResilientDownload,
+                                  resilient: xray.settings.subResilientDownload,
                                   fallback: l.subUpdateFailed,
                                   host:
-                                      Uri.tryParse(url.text.trim())?.host ??
-                                      '',
+                                      Uri.tryParse(url.text.trim())?.host ?? '',
                                 );
                                 offeredPin =
                                     e is SubFetchException &&

@@ -739,7 +739,10 @@ PersistentKeepalive = 25
         contains("_field('name', "
             '_p.localName.isNotEmpty ? _p.localName : _p.name)'),
       );
-      final servers = dartSrc('ui/ember/ember_servers.dart');
+      // PIN UPDATED by build 2165: the rename dialog moved
+      // with the row menu to the shared row file; the seed
+      // rule is unchanged.
+      final servers = dartSrc('ui/ember/profile_row.dart');
       expect(
         servers,
         contains('text: profile.localName.isNotEmpty'),

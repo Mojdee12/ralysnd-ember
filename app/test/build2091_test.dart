@@ -412,7 +412,11 @@ void main() {
 
   group('the UI surface (source pins + widget)', () {
     test('the row menu offers Check services beside Sandbox test', () {
-      final servers = _dart('ui/ember/ember_servers.dart');
+      // PIN UPDATED by build 2165: the row menu moved to
+      // the shared row file (profile_row.dart); the
+      // connect-from-test helper is the file-level
+      // connectFromTest there now.
+      final servers = _dart('ui/ember/profile_row.dart');
       expect(servers, contains("value: 'services'"));
       expect(servers, contains("child: Text('Check services')"));
       final act = _region(
@@ -422,7 +426,7 @@ void main() {
       );
       expect(act, contains('xray.serviceCheck(profile)'));
       expect(act, contains('showServiceCheckSheet('));
-      expect(act, contains('_connectFromTest(context)'));
+      expect(act, contains('connectFromTest(context, xray, profile)'));
     });
 
     Future<void> pumpSheet(

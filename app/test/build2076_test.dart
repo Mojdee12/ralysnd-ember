@@ -464,13 +464,19 @@ void main() {
     });
 
     test('the group-header prune uses the sheet, not a dialog', () {
-      final segment = fnSegment(
-        src('ui/ember/ember_servers.dart'),
-        'Future<void> _pruneSub',
+      // PIN UPDATED by build 2165: the group headers left
+      // the servers page with the approved dense-list
+      // redesign — the prune now hangs off the
+      // Subscriptions summary band, wired to the same
+      // sheet flow (pinned directly below) for the
+      // selected subscription.
+      final accounts = src('ui/ember/ember_accounts.dart');
+      expect(
+        accounts,
+        contains('onPrune: () => unawaited(_keepFastestFlow(sel))'),
       );
-      expect(segment, contains('showFastestPruneSheet('));
-      expect(segment, isNot(contains('AlertDialog')));
-      expect(segment, contains('profilesOf(sub)'));
+      expect(accounts, contains('showFastestPruneSheet('));
+      expect(accounts, contains('profilesOf(sub)'));
     });
 
     test('the accounts keep-fastest flow uses the sheet', () {

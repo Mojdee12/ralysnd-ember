@@ -140,7 +140,13 @@ void main() {
         'lib/ui/ember/map_widgets.dart': ["'Close'"],
         'lib/ui/ember/dnstt_settings_page.dart': ["'Save'", "'Refresh'"],
         'lib/ui/ember/warp_settings_page.dart': ["'Save'"],
-        'lib/ui/ember/ember_servers.dart': ["'Refresh subscriptions'"],
+        // PIN UPDATED by build 2165 (the owner's approved
+        // dense-list redesign): the servers page lead and
+        // its 'Refresh subscriptions' icon button are
+        // retired — refreshing subscriptions lives on the
+        // Subscriptions page now (per-sub refresh + Update
+        // all). The ember_servers.dart census entry leaves
+        // with the button, as the 2149/2150 removals did.
         'lib/ui/settings_page.dart': ["'Hide password'"],
       };
       expectations.forEach((path, needles) {

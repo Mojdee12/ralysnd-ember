@@ -134,7 +134,7 @@ void main() {
           // Build 2162: re-pointed 2161 → 2162 per the same
           // standing doctrine (all 33 version pins moved
           // together).
-          'version: 2.2.0+2164',
+          'version: 2.2.0+2165',
         ),
         isTrue,
         reason: 'pubspec carries the real build this ships as',

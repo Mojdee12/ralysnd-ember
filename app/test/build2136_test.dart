@@ -299,54 +299,49 @@ void main() {
     });
     test('V-12/V-13/V-14/V-15/V-16/V-17/V-30 in ember_servers', () {
       final sv = _src('ui/ember/ember_servers.dart');
-      // V-12: PIN UPDATED by build 2144 (reskin): the
-      // card radius 20 + specular line are retired — the
-      // subscription block is typographic, its slices
-      // carry no fill or borders and the foot is the
-      // block's plain closing gap.
+      // PIN UPDATED by build 2165 (the owner's approved
+      // dense-list redesign): the subscription cards this
+      // bundle pinned are gone — the page is one flat
+      // dense list, the row is the shared DenseProfileRow,
+      // and the per-subscription furniture lives on the
+      // Subscriptions page's summary band. Each V-rule is
+      // re-pinned on its new home below; the rules
+      // themselves (no card chrome, flat hairline rows,
+      // prune behind the overflow, micro dim summaries,
+      // no rust tag chip, system-green strip dot) stand.
+      final row = _src('ui/ember/profile_row.dart');
+      final accounts = _src('ui/ember/ember_accounts.dart');
+      // V-12: no card radius anywhere on the page; the
+      // list's rows are the dense row.
       expect(sv, isNot(contains('top: const Radius.circular(20)')));
       expect(sv, isNot(contains('bottom: Radius.circular(20)')));
+      expect(sv, contains('DenseProfileRow('));
+      // V-13: the flat hairline row form.
+      expect(row, contains('Border(bottom: BorderSide(color: MapUi.line))'));
+      // V-14: prune behind the overflow menu — the band's
+      // ⋮ carries 'fastest', and its Prune action wires
+      // the same flow.
+      expect(accounts, contains("value: 'fastest'"));
       expect(
-        sv,
-        contains('const SizedBox(height: 12, width: double.infinity)'),
+        accounts,
+        contains('onPrune: () => unawaited(_keepFastestFlow(sel))'),
       );
-      // V-13: the flat row form + in-card plumbing.
-      // PIN UPDATED by the build 2145 fix round (A10 widget
-      // composition): the _rowFor method became the _RowFor
-      // widget class; the in-card call keeps its shape.
-      expect(sv, contains('this.flat = false'));
-      // PIN UPDATED by batch 2 (fidelity rollout): the
-      // inCard plumbing is RETIRED — every profile row wears
-      // the flat hairline form now (the pro6-servers rows
-      // carry no fill and no rim anywhere), so the call
-      // carries no inCard argument; the flat form itself is
-      // pinned at the row's construction ('flat: true').
-      expect(sv, contains('profile: profile,\n    multiSelect: multiSelect,'));
-      expect(sv, contains('flat: true,'));
-      // V-14: prune behind the overflow menu on the card head.
-      expect(sv, contains("if (v == 'prune') onPrune!();"));
-      // V-15: the per-card summary line in dim.
-      // PIN UPDATED by build 2138 (V-06): the 11 sp floor is
-      // the scale's micro step — the literal became the
-      // named constant; the size stands.
-      expect(sv,
-          contains('TextStyle(fontSize: Ember.fontMicro, color: MapUi.dim)'));
-      // V-16: PIN UPDATED by build 2144 (reskin): the
-      // rust protocol tag chip is retired — the protocol
-      // rides the row's one grey monospace micro-line
-      // with the host, per the pro6 servers sample.
-      expect(sv, isNot(contains('Color(0xFF2E1610)')));
-      expect(sv, isNot(contains('Color(0xFF7A321A)')));
-      expect(sv, isNot(contains('Color(0xFFFFB59A)')));
-      expect(sv, contains(r"'${profile.protocol.label} · '"));
+      // V-15: the per-subscription summary lines ride the
+      // micro caption token (the 2138 re-point's rule).
+      expect(accounts, contains('style: Ember.caption'));
+      // V-16: the rust protocol tag chip stays retired —
+      // the protocol rides the row's one line.
+      expect(row, isNot(contains('Color(0xFF2E1610)')));
+      expect(row, isNot(contains('Color(0xFF7A321A)')));
+      expect(row, isNot(contains('Color(0xFFFFB59A)')));
+      expect(row, contains('profile.protocol.label'));
+      expect(row, contains("join(' · ')"));
       // V-17: the strip dot in the system green.
       expect(sv, contains('? Ember.green'));
       expect(sv, isNot(contains('0xFF4ADE80')));
-      // V-30: group subtitle at the 11sp floor in dim.
-      // PIN UPDATED by build 2138 (V-06): same re-point as
-      // V-15 above — Ember.fontMicro is the 11 sp floor.
-      expect(sv,
-          contains('TextStyle(fontSize: Ember.fontMicro, color: MapUi.dim)'));
+      // V-30: the band's summary lines at the micro floor
+      // in dim — same re-point as V-15.
+      expect(accounts, contains('style: Ember.caption'));
     });
   });
 }

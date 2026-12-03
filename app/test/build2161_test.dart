@@ -223,11 +223,14 @@ void main() {
 
   group('2161 cheap cluster', () {
     test('already-shipped items stay wired (refresh, last-updated, dedupe)', () {
-      final servers = _read('lib/ui/ember/ember_servers.dart');
-      // Per-subscription manual refresh: the group header's
-      // refresh control reaches updateSubscription.
-      expect(servers.contains('onRefresh: () => unawaited(_refreshSub(sub.id))'), isTrue);
-      expect(servers.contains('_updatedAgo(sub.lastUpdatedMs)'), isTrue);
+      // PIN UPDATED by build 2165: per-subscription manual
+      // refresh + the last-updated line moved with the
+      // subscriptions to their own page's summary band —
+      // the band's refresh reaches updateSubscription and
+      // the band renders the updated-ago line.
+      final servers = _read('lib/ui/ember/ember_accounts.dart');
+      expect(servers.contains('onUpdate: () => _updateSub(sel)'), isTrue);
+      expect(servers.contains('_subUpdatedAgo(sub.lastUpdatedMs)'), isTrue);
       final controller = _read('lib/xray/xray_controller.dart');
       // Duplicate detection on import: dedupe + the reported
       // count (builds 2032/2101) is still the live path.
@@ -266,7 +269,9 @@ void main() {
         controller.contains('settings.warmDelayTest && !bulk && ms >= 0'),
         isTrue,
       );
-      final servers = _read('lib/ui/ember/ember_servers.dart');
+      // PIN UPDATED by build 2165: the warm caption rides
+      // the shared row's meta line now.
+      final servers = _read('lib/ui/ember/profile_row.dart');
       expect(servers.contains('warm \${latDigits(profile.warmDelayMs)}ms'), isTrue);
     });
 

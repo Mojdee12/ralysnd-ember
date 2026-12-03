@@ -610,13 +610,18 @@ void main() {
     test('the fallback card starts collapsed; the action bar is segmented',
         () {
       final servers = read('lib/ui/ember/ember_servers.dart');
-      expect(servers, contains('bool _open = false'));
-      // Build 2133 supersedes the action-bar half of this
-      // pin: the owner ordered the Test All action bar off
-      // the V2Ray tab (per-subscription ping instead), so
-      // the cell class is gone by design.
+      // PIN UPDATED by build 2165 (the owner's approved
+      // dense-list redesign): the fallback card and the
+      // profile-row _PingPill left the servers page — the
+      // card's toggle is the same adaptiveFailover switch
+      // in Settings, its members are ordinary dense rows,
+      // and the row's status pills are _DensePill in the
+      // shared row file. The 2133 half of this pin (no
+      // _ActionCell) stands.
+      expect(servers, isNot(contains('_FallbackCardShell')));
       expect(servers, isNot(contains('_ActionCell')));
-      expect(servers, contains('_PingPill'));
+      final row = read('lib/ui/ember/profile_row.dart');
+      expect(row, contains('_DensePill'));
     });
 
     test('the AWG fallback is surfaced, never silent (audit C-1)', () {

@@ -40,7 +40,7 @@ String _between(String text, String from, String to) {
 
 void main() {
   test('pubspec is 2.2.0+2119', () {
-    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2164'));
+    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2165'));
   });
 
   test('backdrop asset is a 3200px WebP over 600 KB', () {
@@ -122,8 +122,16 @@ void main() {
   });
 
   test('server latency is bare text, not a bordered pill', () {
-    final servers = _read('lib/ui/ember/ember_servers.dart');
-    final pill = _between(servers, 'class _PingPill', 'class _ProfileRow');
+    // PIN UPDATED by build 2165: the row moved to the
+    // shared row file; the delay numeral there is still
+    // bare bold text (the only pills are the Sidecar-busy
+    // / Unknown state pills, not the latency itself).
+    final servers = _read('lib/ui/ember/profile_row.dart');
+    final pill = _between(
+      servers,
+      'Widget? statusTrailing()',
+      'final status = statusTrailing();',
+    );
     expect(pill, isNot(contains('BoxDecoration')));
     expect(pill, contains('FontWeight.w800'));
   });

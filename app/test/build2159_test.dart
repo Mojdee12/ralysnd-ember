@@ -24,7 +24,7 @@ void main() {
   group('Build 2159: version', () {
     test('pubspec is build 2159', () {
       final pubspec = _src('pubspec.yaml');
-      expect(pubspec, contains('version: 2.2.0+2164'));
+      expect(pubspec, contains('version: 2.2.0+2165'));
     });
   });
 
@@ -152,10 +152,14 @@ void main() {
     test('B3: UI failure sites use the gated headline helper', () {
       expect(_src('lib/xray/sub_fetch.dart'),
           contains('String subFailureText2159'));
+      // PIN UPDATED by build 2165: the servers page's only
+      // call site was its per-subscription refresh, which
+      // moved to the Subscriptions summary band — the
+      // helper's UI sites are the accounts page (the band)
+      // and the QR pages now.
       for (final f in [
         'lib/ui/ember/qr_pages.dart',
         'lib/ui/ember/ember_accounts.dart',
-        'lib/ui/ember/ember_servers.dart',
       ]) {
         expect(_src(f), contains('subFailureText2159('), reason: f);
       }

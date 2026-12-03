@@ -245,7 +245,20 @@ void main() {
               const MethodChannel('app/android'),
               null,
             );
-        await tempDir.delete(recursive: true);
+        // Build 2165 (deflake, test harness only): under
+        // parallel suite load a late async write from the
+        // migration can land mid-delete and fail the
+        // teardown with 'Directory not empty' — the test
+        // itself had already passed. Retry briefly, then
+        // leave the temp dir to the OS.
+        for (var attempt = 0; attempt < 5; attempt++) {
+          try {
+            await tempDir.delete(recursive: true);
+            break;
+          } on FileSystemException {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+        }
       });
 
       Future<void> seedPlaintextStore() async {

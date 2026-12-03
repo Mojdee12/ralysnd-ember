@@ -583,11 +583,13 @@ void main() {
     });
 
     test('the row UI renders Unknown beside Failed (source pins)', () {
-      final servers = _read('lib/ui/ember/ember_servers.dart');
+      // PIN UPDATED by build 2165: the row moved to the
+      // shared row file; its state pill is _DensePill.
+      final servers = _read('lib/ui/ember/profile_row.dart');
       expect(servers.contains("profile.delayStage == 'no-network'"), isTrue);
       expect(servers.contains("'Unknown'"), isTrue);
       expect(
-        servers.contains("_PingPill(text: 'Unknown', color: MapUi.dim)"),
+        servers.contains("_DensePill(text: 'Unknown', color: MapUi.dim)"),
         isTrue,
       );
       final models = _read('lib/xray/xray_models.dart');

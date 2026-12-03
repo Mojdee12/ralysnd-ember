@@ -76,7 +76,7 @@ void main() {
     test('pubspec is 2.2.0+2158', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2164'),
+        contains('version: 2.2.0+2165'),
       );
     });
   });
@@ -153,7 +153,9 @@ void main() {
     });
 
     test('the config row renders the badge from the rule', () {
-      final src = dartSrc('ui/ember/ember_servers.dart');
+      // PIN UPDATED by build 2165: the row moved to the
+      // shared row file; the badge rule renders there.
+      final src = dartSrc('ui/ember/profile_row.dart');
       expect(src, contains('profile.isInsecureProxy'));
       expect(src, contains("'Not secure'"));
       expect(src, contains('Icons.lock_open_rounded'));

@@ -252,9 +252,12 @@ void main() {
     });
 
     test('the servers UI has the distinct sidecar-busy state', () {
-      final ui = dartSrc('ui/ember/ember_servers.dart');
+      // PIN UPDATED by build 2165: the row moved to the
+      // shared row file; the sidecar-busy outcome is its
+      // own pill there, gated on the delayStage.
+      final ui = dartSrc('ui/ember/profile_row.dart');
       expect(ui, contains("text: 'Sidecar busy'"));
-      expect(ui, contains("? 'Sidecar busy'"));
+      expect(ui, contains("delayStage == 'sidecar-busy'"));
     });
   });
 
@@ -350,7 +353,7 @@ void main() {
       final pubspec = File('pubspec.yaml').readAsStringSync();
       // Updated by build 2110 (the standing per-build pin:
       // it names the build the tree currently ships as).
-      expect(pubspec, contains('version: 2.2.0+2164'));
+      expect(pubspec, contains('version: 2.2.0+2165'));
     });
   });
 }

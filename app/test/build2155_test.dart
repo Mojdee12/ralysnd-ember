@@ -212,7 +212,7 @@ void main() {
     test('pubspec carries 2155', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2164'),
+        contains('version: 2.2.0+2165'),
       );
     });
   });
