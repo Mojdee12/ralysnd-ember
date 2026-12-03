@@ -56,6 +56,10 @@ const ok = (cond, name, extra) => {
   if (!cond) fails++;
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* TunManager.state() is SYNCHRONOUS (returns the current state
+ * object); start()/stop() are async. (First CI run 47015483761
+ * died on tm.state(...).catch — a leg bug, not a product bug.) */
+const tunStateOf = (m) => { try { return m.state(); } catch { return null; } };
 
 let dataDir = '';
 const apiBase = 'http://127.0.0.1:10820';
@@ -68,7 +72,7 @@ function rawRequest(method, p, body, opts) {
   return new Promise((resolve) => {
     const url = new URL(apiBase + p);
     const headers = {};
-    const t = localToken(); if (t) headers['x-local-token'] = t;
+    const t = o.omitToken ? null : localToken(); if (t) headers['x-local-token'] = t;
     let payload = null;
     if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
     const req = http.request({
@@ -150,8 +154,24 @@ function tcpConnect(host, port, timeoutMs) {
     if (!up) throw new Error('core API never came up');
 
     /* ---- A1: the real StatusView carries the proof fields ---- */
-    const st = await rawRequest('GET', '/api/status', undefined, {});
-    const j = st.json || {};
+    /* The traffic/pass/proxy fields are engine-gated omitempty
+     * pointers (dashboard_api.go StatusView): they exist only
+     * while the proxy engine runs, and a fresh core is OFF until
+     * powered (daemon.go superviseEngine/isOff). Power it on the
+     * dashboard way — POST /api/power WITHOUT the local token
+     * takes the SetOn path ("on for good", handlePower) — then
+     * poll until the engine is up and the fields are served.
+     * (First CI run 47015483761 failed A1 on exactly this: the
+     * leg asserted the fields on a still-off core.) */
+    const pw = await rawRequest('POST', '/api/power', { on: true }, { omitToken: true });
+    ok(pw.status === 200, 'A1: POST /api/power (dashboard SetOn path) accepted', 'status=' + pw.status);
+    let j = {};
+    for (let i = 0; i < 30; i++) {
+      const st = await rawRequest('GET', '/api/status', undefined, {});
+      j = st.json || {};
+      if (j.traffic && j.pass && j.proxy) break;
+      await sleep(1000);
+    }
     ok(!!j.traffic && typeof j.traffic.up === 'number' && typeof j.traffic.down === 'number' &&
        typeof j.traffic.direct_up === 'number' && typeof j.traffic.direct_down === 'number',
       'A1: real /api/status traffic carries up/down + direct_up/direct_down (the routed-byte counters)',
@@ -216,7 +236,7 @@ function tcpConnect(host, port, timeoutMs) {
     tm = new TunManager({ proc, log: hostLog, emit: () => {}, appExeName: path.basename(process.execPath) });
     await tm.start({ name: 'mozilla', socksPort: 10810, skip: ['firefox-vpn-core.exe'] });
     let tunUp = false;
-    for (let i = 0; i < 60 && !tunUp; i++) { await sleep(1000); const s = await tm.state().catch(() => null); tunUp = !!(s && String(s.state).toLowerCase() === 'up'); }
+    for (let i = 0; i < 60 && !tunUp; i++) { await sleep(1000); const s = tunStateOf(tm); tunUp = !!(s && String(s.state).toLowerCase() === 'up'); }
     ok(tunUp, 'B0: mozilla TUN session UP via the real bridge + FirefoxVPNTun service');
     if (tunUp) {
       const direct = (await tcpConnect('1.1.1.1', 443, 8000)) || (await tcpConnect('8.8.8.8', 443, 8000));
@@ -237,7 +257,7 @@ function tcpConnect(host, port, timeoutMs) {
     tm2 = new TunManager({ proc, log: hostLog, emit: () => {} });
     await tm2.start({ name: 'xray', socksPort: 10810, skip: ['firefox-vpn-core.exe'] });
     let tunUp2 = false;
-    for (let i = 0; i < 60 && !tunUp2; i++) { await sleep(1000); const s = await tm2.state().catch(() => null); tunUp2 = !!(s && String(s.state).toLowerCase() === 'up'); }
+    for (let i = 0; i < 60 && !tunUp2; i++) { await sleep(1000); const s = tunStateOf(tm2); tunUp2 = !!(s && String(s.state).toLowerCase() === 'up'); }
     ok(tunUp2, 'B0: control TUN session (no app exemption) UP');
     if (tunUp2) {
       const captured1 = await tcpConnect('1.1.1.1', 443, 8000);
