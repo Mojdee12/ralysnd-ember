@@ -228,6 +228,17 @@ function writeSeedStore(dir) {
     stimuli.push(fetchThroughCoreProxy().then(() => 'fetch resolved').catch((e) => 'fetch: ' + (e && e.message)));
     stimuli.push(rawRequest('POST', '/api/locations/ping', { codes: ['DE'] }, { timeoutMs: 170000 })
       .then((r) => 'ping HTTP ' + r.status).catch((e) => 'ping: ' + (e && e.message)));
+    /* The naming may land on ANY of the core's verdict fields.
+     * Run 47041139348 showed the real sequence end-to-end: the
+     * wake's pass fetch used the fabricated refresh token
+     * against the real FxA, the account was marked
+     * reauth_required, the supervisor stopped the engine
+     * (wake's ErrNoUsableAccount path) — and the status then
+     * named it in state: code "no_usable_account", message
+     * "No usable account: 1 reauth_required". The fetch itself
+     * was answered HTTP 502 by the proxy. So accept the first
+     * of: pass.accepting, proxy.wake_error, connect_failure,
+     * or a state code/message naming the failure. */
     let named = null, lastPayload = null;
     for (let i = 0; i < 150 && !named; i++) {
       const st2 = await rawRequest('GET', '/api/status', undefined, {});
@@ -235,12 +246,14 @@ function writeSeedStore(dir) {
       lastPayload = j2;
       if (j2.pass && typeof j2.pass.accepting === 'boolean') named = 'pass.accepting=' + j2.pass.accepting;
       else if (j2.proxy && typeof j2.proxy.wake_error === 'string' && j2.proxy.wake_error) named = 'proxy.wake_error=' + j2.proxy.wake_error.slice(0, 120);
+      else if (typeof j2.connect_failure === 'string' && j2.connect_failure) named = 'connect_failure=' + j2.connect_failure.slice(0, 120);
+      else if (j2.state && (j2.state.code === 'no_usable_account' || j2.state.code === 'no_accounts') && j2.state.message) named = 'state: ' + j2.state.code + ' — ' + j2.state.message.slice(0, 120);
       else await sleep(1000);
     }
     const stim = await Promise.race([Promise.all(stimuli), sleep(5000).then(() => ['(still in flight)'])]);
     console.log('  [A1] wake stimuli: ' + stim.join(' | '));
     ok(!!named,
-      'A1: after real wake attempts the status NAMES the session state (pass.accepting or proxy.wake_error — the F2 verdict fields)',
+      'A1: after real wake attempts the status NAMES the session state (pass.accepting / proxy.wake_error / connect_failure / state code — the F2 verdict fields)',
       'last status=' + JSON.stringify(lastPayload).slice(0, 400));
     if (named) console.log('  [A1] session evidence observed: ' + named);
 
