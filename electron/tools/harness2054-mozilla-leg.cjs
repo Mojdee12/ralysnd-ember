@@ -2,7 +2,14 @@
 /* BUILD 2054 tier-(b) leg (xvi): the Mozilla acceptance flow
  * against the REAL shipped core + the REAL TUN machinery.
  *
- * Part A (real core, no account — the CI-provable surface):
+ * Part A (real core, fabricated account — the CI-provable
+ * surface). The leg seeds the (xiv)-style fabricated store
+ * before booting the core: startEngine REFUSES to run with
+ * no account (engine.go errNoAccounts — "Add an account in
+ * the dashboard to start the proxy"), so a sessionless core
+ * never serves the proof fields at all. The fabricated
+ * credentials are fixtures, not a login: no Guardian session
+ * can result, which is exactly what A3 relies on.
  *   A1 GET /api/status on the shipped firefox-vpn-core.exe
  *      carries the F2 proof fields (traffic up/down +
  *      direct_*, pass.accepting, proxy.upstream) — the shell's
@@ -15,9 +22,10 @@
  *      no account the core's own refusal is the proof.
  *   A3 the shell's real mozillaTrafficProof driven against the
  *      real core's /api/status + a real fetch through the real
- *      core proxy (127.0.0.1:10810) must FAIL honestly (no
- *      account ⇒ no session ⇒ no proof) — a resolve here would
- *      be Connected-without-a-session, the 2053 defect class.
+ *      core proxy (127.0.0.1:10810) must FAIL honestly (the
+ *      fabricated account yields no Guardian session ⇒ no
+ *      proof) — a resolve here would be
+ *      Connected-without-a-session, the 2053 defect class.
  *      (The positive verdict needs a live Guardian pass and is
  *      provable only on the owner's PC — UNTESTED here by
  *      design; the positive path is locked at tier-a against
@@ -131,8 +139,30 @@ function tcpConnect(host, port, timeoutMs) {
   });
 }
 
+/* The fabricated minimal account store, in the core's own
+ * shapes — the same fabrication leg (xiv) proved the shipped
+ * core accepts (account.json status 'ready' is usable per
+ * accounts.Manager.usableLocked, so startEngine's Candidate
+ * check passes and the engine starts). */
+function writeSeedStore(dir) {
+  const id = 'a1b2c3d4e5f6';
+  const accDir = path.join(dir, 'accounts', id);
+  fs.mkdirSync(accDir, { recursive: true });
+  fs.writeFileSync(path.join(accDir, 'account.json'), JSON.stringify({
+    id, email: 'leg-seed@example.com', added_at: '2026-11-15T10:00:00Z', status: 'ready',
+  }, null, 2) + '\n');
+  fs.writeFileSync(path.join(accDir, 'credentials.json'), JSON.stringify({
+    access_token: 'leg-fixture-access-token',
+    refresh_token: 'leg-fixture-refresh-token',
+    scope: 'https://identity.mozilla.com/apps/vpn',
+    obtained_at: '2026-11-15T10:00:00Z',
+    expires_in: 86400,
+    }, null, 2) + '\n');
+}
+
 (async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2054-moz-'));
+  writeSeedStore(dataDir);
   let core = spawn(coreExe, ['-app', '-data-dir', dataDir], { windowsHide: true });
   let coreOut = '';
   core.stdout.on('data', (d) => { coreOut += d; });
@@ -156,13 +186,15 @@ function tcpConnect(host, port, timeoutMs) {
     /* ---- A1: the real StatusView carries the proof fields ---- */
     /* The traffic/pass/proxy fields are engine-gated omitempty
      * pointers (dashboard_api.go StatusView): they exist only
-     * while the proxy engine runs, and a fresh core is OFF until
-     * powered (daemon.go superviseEngine/isOff). Power it on the
-     * dashboard way — POST /api/power WITHOUT the local token
-     * takes the SetOn path ("on for good", handlePower) — then
-     * poll until the engine is up and the fields are served.
-     * (First CI run 47015483761 failed A1 on exactly this: the
-     * leg asserted the fields on a still-off core.) */
+     * while the proxy engine runs. A fresh core is OFF until
+     * powered (daemon.go superviseEngine/isOff), and the engine
+     * itself refuses to start with no account (errNoAccounts —
+     * hence the seeded store above). Power it on the dashboard
+     * way — POST /api/power WITHOUT the local token takes the
+     * SetOn path ("on for good", handlePower) — then poll until
+     * the engine is up and the fields are served. (CI runs
+     * 47015483761 + 47019922586 failed A1 on the two halves of
+     * this: first a still-off core, then a coreless account.) */
     const pw = await rawRequest('POST', '/api/power', { on: true }, { omitToken: true });
     ok(pw.status === 200, 'A1: POST /api/power (dashboard SetOn path) accepted', 'status=' + pw.status);
     let j = {};
@@ -218,7 +250,7 @@ function tcpConnect(host, port, timeoutMs) {
       'A2: shell pingLocations reaches the REAL ping handler (POST {codes:[DE]}, handler-answered)',
       JSON.stringify(pingEx || null) + ' err=' + (pingErr && pingErr.message));
     ok(!!pingRes || (!!pingErr && typeof pingErr.status === 'number' && pingErr.status >= 400),
-      'A2: with no account the ping outcome is the core\'s own answer/refusal — never silence or a fake result',
+      'A2: with only a fabricated account the ping outcome is the core\'s own answer/refusal — never silence or a fake result',
       'res=' + JSON.stringify(pingRes) + ' err=' + (pingErr && (pingErr.status + ' ' + pingErr.message)));
 
     /* ---- A3: the verdict against the real core ---- */
@@ -227,7 +259,7 @@ function tcpConnect(host, port, timeoutMs) {
       proofRes = await moz.mozillaTrafficProof({ windowMs: 10000, pollMs: 500, fetchProof: fetchThroughCoreProxy });
     } catch (e) { proofErr = e; }
     ok(!proofRes && !!proofErr && /Mozilla (core reports|did not prove)/.test(proofErr.message),
-      'A3: no account on the real core ⇒ the traffic proof FAILS honestly (no session can be stamped)',
+      'A3: fabricated account on the real core ⇒ no Guardian session ⇒ the traffic proof FAILS honestly (no session can be stamped)',
       'res=' + JSON.stringify(proofRes) + ' err=' + (proofErr && proofErr.message));
 
     /* ---- Part B: the F3 routing discriminator on the real TUN ---- */
