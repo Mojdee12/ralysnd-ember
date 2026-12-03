@@ -216,24 +216,32 @@ function writeSeedStore(dir) {
      * (engine.go runController) — a fabricated account can
      * never establish, so on this core pass stays absent BY
      * DESIGN and the failure evidence must instead be NAMED
-     * on proxy.wake_error after a wake attempt. Drive a real
-     * wake (a fetch through the real proxy listener), then
-     * require the status to name the session state one way or
-     * the other: pass.accepting typed, or wake_error set.
-     * (CI run 47028284626: traffic + proxy present, pass=null —
-     * this exact shape.) */
-    try { await fetchThroughCoreProxy(); } catch { /* the wake attempt itself is the stimulus */ }
-    let named = null;
-    for (let i = 0; i < 45 && !named; i++) {
+     * on proxy.wake_error after a wake attempt (sleep.go wake
+     * records idle.wakeErr; dashboard_api.go serves it). Drive
+     * real wakes — a fetch through the real proxy listener AND
+     * the ping handler (the documented wake path, ping.go) —
+     * without awaiting them, then poll for the naming. The
+     * poll must outlast a slow pass fetch: AcquirePass runs
+     * under PassRenewTimeout = 2 min (renewal.go), so 45 s was
+     * too short (CI runs 47028284626 + 47037123754). */
+    const stimuli = [];
+    stimuli.push(fetchThroughCoreProxy().then(() => 'fetch resolved').catch((e) => 'fetch: ' + (e && e.message)));
+    stimuli.push(rawRequest('POST', '/api/locations/ping', { codes: ['DE'] }, { timeoutMs: 170000 })
+      .then((r) => 'ping HTTP ' + r.status).catch((e) => 'ping: ' + (e && e.message)));
+    let named = null, lastPayload = null;
+    for (let i = 0; i < 150 && !named; i++) {
       const st2 = await rawRequest('GET', '/api/status', undefined, {});
       const j2 = st2.json || {};
+      lastPayload = j2;
       if (j2.pass && typeof j2.pass.accepting === 'boolean') named = 'pass.accepting=' + j2.pass.accepting;
       else if (j2.proxy && typeof j2.proxy.wake_error === 'string' && j2.proxy.wake_error) named = 'proxy.wake_error=' + j2.proxy.wake_error.slice(0, 120);
       else await sleep(1000);
     }
+    const stim = await Promise.race([Promise.all(stimuli), sleep(5000).then(() => ['(still in flight)'])]);
+    console.log('  [A1] wake stimuli: ' + stim.join(' | '));
     ok(!!named,
-      'A1: after a real wake attempt the status NAMES the session state (pass.accepting or proxy.wake_error — the F2 verdict fields)',
-      'last proxy=' + JSON.stringify(j.proxy || null).slice(0, 200));
+      'A1: after real wake attempts the status NAMES the session state (pass.accepting or proxy.wake_error — the F2 verdict fields)',
+      'last status=' + JSON.stringify(lastPayload).slice(0, 400));
     if (named) console.log('  [A1] session evidence observed: ' + named);
 
     /* ---- load the shell's real controllers over the real bridge ---- */
