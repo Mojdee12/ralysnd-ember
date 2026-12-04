@@ -170,7 +170,10 @@ void main() {
       expect(pages.contains("'Beast Mode'"), isFalse);
       expect(pages.contains('settings.beastMode'), isFalse);
       expect(pages.contains('CDN fronting (fork core)'), isFalse);
-      expect(pages.contains("'CDN fronting'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the row label is
+      // localized — ARB key emberPsiphonPagesCdnFronting
+      // (en text preserved in app_en.arb: 'CDN fronting').
+      expect(pages.contains('emberPsiphonPagesCdnFronting'), isTrue);
     });
 
     test('the setting, its persistence, and the channel key '

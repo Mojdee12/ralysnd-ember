@@ -141,7 +141,10 @@ void main() {
           'p?.protocol == Protocol.wireguard;',
         ),
       );
-      expect(servers, contains("'Connected — not answering'"));
+      // PIN UPDATED by build 2167 (WS4): 'Connected — not
+      // answering' is localized now — ARB key
+      // emberShellConnectedNotAnswering (en preserved).
+      expect(servers, contains('emberShellConnectedNotAnswering'));
       expect(
         servers,
         contains('border: Border(bottom: BorderSide(color: MapUi.line))'),
@@ -178,7 +181,10 @@ void main() {
       // selecting it lands on the filter empty state, so
       // the group is never stranded by a filter.
       expect(servers, contains('for (final sub in xray.subscriptions)'));
-      expect(servers, contains("'No configs match the search.'"));
+      // PIN UPDATED by build 2167 (WS4): 'No configs match
+      // the search.' is localized now — ARB key
+      // emberServersNoConfigsMatchThe (en preserved).
+      expect(servers, contains('emberServersNoConfigsMatchThe'));
     });
   });
 
@@ -225,7 +231,7 @@ void main() {
   test('pubspec is 2.2.0+2148', () {
     expect(
       File('pubspec.yaml').readAsStringSync(),
-      contains('version: 2.2.0+2166'),
+      contains('version: 2.2.0+2167'),
     );
   });
 }

@@ -41,12 +41,20 @@ void main() {
   group('Settings invisibility (build 2060)', () {
     test('mux / fragment / subscription-refresh rows exist in Settings', () {
       final settings = dartSrc('ui/ember/ember_settings.dart');
+      // PIN UPDATED by build 2167 (WS4): the row labels are
+      // localized — ARB keys emberSettingsMuxConcurrency
+      // ('Mux concurrency'), emberSettingsFragmentPackets
+      // ('Fragment packets'), emberSettingsFragmentLength
+      // ('Fragment length'), emberSettingsFragmentInterval
+      // ('Fragment interval') and
+      // emberSettingsSubscriptionRefresh ('Subscription
+      // refresh'), en text preserved in app_en.arb.
       for (final label in const [
-        'Mux concurrency',
-        'Fragment packets',
-        'Fragment length',
-        'Fragment interval',
-        'Subscription refresh',
+        'emberSettingsMuxConcurrency',
+        'emberSettingsFragmentPackets',
+        'emberSettingsFragmentLength',
+        'emberSettingsFragmentInterval',
+        'emberSettingsSubscriptionRefresh',
       ]) {
         expect(settings, contains(label), reason: 'missing row: $label');
       }

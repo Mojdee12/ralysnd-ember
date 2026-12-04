@@ -19,6 +19,7 @@
 library;
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -120,7 +121,7 @@ class EmberRelease {
 /// "no update information", never as an update. A pure semver
 /// tag parses with a null [EmberRelease.build] (build 2127,
 /// A26-21): visible, uncomparable, never newer.
-EmberRelease? parseLatestRelease(Object? json) {
+EmberRelease? parseLatestRelease(Object? json, {AppLocalizations? l10n}) {
   if (json is! Map) return null;
   final tag = json['tag_name'];
   if (tag is! String) return null;
@@ -159,8 +160,8 @@ EmberRelease? parseLatestRelease(Object? json) {
     name: name is String && name.isNotEmpty
         ? name
         : build != null
-        ? 'Build $build'
-        : 'Release $tag',
+        ? (l10n?.emberUpdaterBuild((build).toString()) ?? "Build ${(build).toString()}")
+        : (l10n?.emberUpdaterRelease((tag).toString()) ?? "Release ${(tag).toString()}"),
     notes: body is String ? body : '',
     apkUrl: apkUrl,
     apkSize: apkSize,
@@ -173,12 +174,12 @@ EmberRelease? parseLatestRelease(Object? json) {
 /// returns the newest entry that carries the APK asset.
 /// Drafts are invisible to an unauthenticated reader, so
 /// Beta sees published releases and pre-releases only.
-EmberRelease? parseNewestRelease(Object? json) {
+EmberRelease? parseNewestRelease(Object? json, {AppLocalizations? l10n}) {
   if (json is! List) return null;
   EmberRelease? best;
   EmberRelease? firstUncomparable;
   for (final entry in json) {
-    final r = parseLatestRelease(entry);
+    final r = parseLatestRelease(entry, l10n: l10n);
     if (r == null) continue;
     // Build 2127 (A26-21): an uncomparable (semver-tagged)
     // release never outranks a numbered one — it is kept
@@ -295,6 +296,11 @@ enum EmberUpdateState {
 /// The updater's observable state machine. One instance per
 /// app run, created by [EmberUpdater.start] from runAndroid.
 class EmberUpdater extends ChangeNotifier {
+  /// Set by the pages that render this updater's state, so
+  /// its status/error copy follows the app locale. Null =
+  /// English (headless checks, tests).
+  AppLocalizations? l10n;
+
   EmberUpdater({
     required this.settings,
     required this.dataDir,
@@ -523,8 +529,8 @@ class EmberUpdater extends ChangeNotifier {
       // release object.
       final decoded = jsonDecode(text);
       final parsed = startChannel == 'beta'
-          ? parseNewestRelease(decoded)
-          : parseLatestRelease(decoded);
+          ? parseNewestRelease(decoded, l10n: l10n)
+          : parseLatestRelease(decoded, l10n: l10n);
       if (parsed == null) {
         release = null;
         // Build 2092 (item 58): no release, no downloaded
@@ -559,8 +565,7 @@ class EmberUpdater extends ChangeNotifier {
           // every auto-check for a day — even after a
           // tunnel came up. The error still surfaces.
           errorText =
-              'No update information came back from GitHub. '
-              'Try again later.';
+              (l10n?.emberUpdaterNoUpdateInformationCame ?? 'No update information came back from GitHub. Try again later.');
           _set(EmberUpdateState.error);
         }
         return;
@@ -617,8 +622,7 @@ class EmberUpdater extends ChangeNotifier {
       final current = currentBuild;
       if (current == null) {
         errorText =
-            'This app\'s own build number could not be read, '
-            'so the check cannot say whether an update exists.';
+            (l10n?.emberUpdaterThisAppSOwn ?? 'This app\'s own build number could not be read, so the check cannot say whether an update exists.');
         _set(EmberUpdateState.unknownBuild);
       } else if (parsed.uncomparable) {
         // Build 2127 (A26-21): a semver-tagged release is
@@ -651,19 +655,17 @@ class EmberUpdater extends ChangeNotifier {
       }
     } on SocketException {
       errorText =
-          'Could not reach GitHub. Check your connection '
-          'and try again.';
+          (l10n?.emberUpdaterCouldNotReachGithub ?? 'Could not reach GitHub. Check your connection and try again.');
       _set(EmberUpdateState.error);
     } on HttpException {
       errorText =
-          'Could not reach GitHub. Check your connection '
-          'and try again.';
+          (l10n?.emberUpdaterCouldNotReachGithub ?? 'Could not reach GitHub. Check your connection and try again.');
       _set(EmberUpdateState.error);
     } on TimeoutException {
-      errorText = 'GitHub took too long to answer. Try again.';
+      errorText = (l10n?.emberUpdaterGithubTookTooLong ?? 'GitHub took too long to answer. Try again.');
       _set(EmberUpdateState.error);
     } catch (_) {
-      errorText = 'The update check failed. Try again.';
+      errorText = (l10n?.emberUpdaterTheUpdateCheckFailed ?? 'The update check failed. Try again.');
       _set(EmberUpdateState.error);
     }
   }
@@ -712,7 +714,7 @@ class EmberUpdater extends ChangeNotifier {
         lastError = e;
       }
     }
-    throw lastError ?? const HttpException('feed answered with an error');
+    throw lastError ??  HttpException((l10n?.emberUpdaterFeedAnsweredWithAn ?? 'feed answered with an error'));
   }
 
   Future<String> _fetchFeedOnce(String channel, {String? proxy}) async {
@@ -738,7 +740,7 @@ class EmberUpdater extends ChangeNotifier {
       // returned at the busy guard.
       final response = await request.close().timeout(stallTimeout);
       if (response.statusCode != 200) {
-        throw const HttpException('feed answered with an error');
+        throw  HttpException((l10n?.emberUpdaterFeedAnsweredWithAn ?? 'feed answered with an error'));
       }
       // Build 2125 (audit A25-50 / P-54): accumulate under
       // the byte cap instead of joining unbounded.
@@ -746,7 +748,7 @@ class EmberUpdater extends ChangeNotifier {
       await for (final chunk in response.timeout(stallTimeout)) {
         builder.add(chunk);
         if (builder.length > emberUpdateFeedMaxBytes) {
-          throw const HttpException('feed response too large');
+          throw  HttpException((l10n?.emberUpdaterFeedResponseTooLarge ?? 'feed response too large'));
         }
       }
       return utf8.decode(builder.takeBytes());
@@ -819,8 +821,8 @@ class EmberUpdater extends ChangeNotifier {
           urlPolicyOverride?.call(current) ??
           emberUpdateUrlAllowed(current);
       if (!allowed) {
-        throw const HttpException(
-          'the download address was refused',
+        throw  HttpException(
+          (l10n?.emberUpdaterTheDownloadAddressWas ?? 'the download address was refused'),
         );
       }
       final request = await client.getUrl(Uri.parse(current));
@@ -849,8 +851,8 @@ class EmberUpdater extends ChangeNotifier {
           await resp.drain<void>();
         } catch (_) {}
         if (location == null || hop == 5) {
-          throw const HttpException(
-            'download answered with an error',
+          throw  HttpException(
+            (l10n?.emberUpdaterDownloadAnsweredWithAn ?? 'download answered with an error'),
           );
         }
         current = Uri.parse(current).resolve(location).toString();
@@ -858,7 +860,7 @@ class EmberUpdater extends ChangeNotifier {
       }
       return resp;
     }
-    throw const HttpException('download answered with an error');
+    throw  HttpException((l10n?.emberUpdaterDownloadAnsweredWithAn ?? 'download answered with an error'));
   }
 
   /// Build 2126 (audit A26-24): true when [resp]'s
@@ -982,8 +984,7 @@ class EmberUpdater extends ChangeNotifier {
         emberUpdateInitialUrlAllowed(r.apkUrl);
     if (!urlAllowed) {
       errorText =
-          'The update\'s download address was not a GitHub '
-          'address, so it was refused.';
+          (l10n?.emberUpdaterTheUpdateSDownload ?? 'The update\'s download address was not a GitHub address, so it was refused.');
       _set(EmberUpdateState.error);
       return;
     }
@@ -1090,8 +1091,8 @@ class EmberUpdater extends ChangeNotifier {
                 );
                 if (resp.statusCode == 200) return resp;
               }
-              throw const HttpException(
-                'download answered with an error',
+              throw  HttpException(
+                (l10n?.emberUpdaterDownloadAnsweredWithAn ?? 'download answered with an error'),
               );
             }
 
@@ -1107,7 +1108,7 @@ class EmberUpdater extends ChangeNotifier {
         }
         if (opened == null) {
           throw openError ??
-              const HttpException('download answered with an error');
+               HttpException((l10n?.emberUpdaterDownloadAnsweredWithAn ?? 'download answered with an error'));
         }
       }
       final response = opened;
@@ -1174,8 +1175,7 @@ class EmberUpdater extends ChangeNotifier {
         // the post-stream size check gives it).
         await part.delete().catchError((_) => part);
         errorText =
-            'The download grew past the release\'s size and '
-            'was discarded.';
+            (l10n?.emberUpdaterTheDownloadGrewPast ?? 'The download grew past the release\'s size and was discarded.');
         _set(EmberUpdateState.error);
         return;
       }
@@ -1198,8 +1198,7 @@ class EmberUpdater extends ChangeNotifier {
           await part.delete().catchError((_) => part);
         }
         errorText =
-            'The download was incomplete — the part already '
-            'fetched is kept, and Download will resume it.';
+            (l10n?.emberUpdaterTheDownloadWasIncomplete ?? 'The download was incomplete — the part already fetched is kept, and Download will resume it.');
         _set(EmberUpdateState.error);
         return;
       }
@@ -1209,9 +1208,7 @@ class EmberUpdater extends ChangeNotifier {
       if (r.apkDigest.isNotEmpty && hasher.hex() != r.apkDigest) {
         await part.delete().catchError((_) => part);
         errorText =
-            'The downloaded update did not match the '
-            'checksum the feed published for it, so it was '
-            'discarded. Try again.';
+            (l10n?.emberUpdaterTheDownloadedUpdateDid ?? 'The downloaded update did not match the checksum the feed published for it, so it was discarded. Try again.');
         _set(EmberUpdateState.error);
         return;
       }
@@ -1226,9 +1223,7 @@ class EmberUpdater extends ChangeNotifier {
       if (!await _signingCertMatches(part.path)) {
         await part.delete().catchError((_) => part);
         errorText =
-            'The downloaded update was not signed with '
-            'this app\'s release key, so it was discarded. '
-            'It did not come from this app\'s releases.';
+            (l10n?.emberUpdaterTheDownloadedUpdateWas ?? 'The downloaded update was not signed with this app\'s release key, so it was discarded. It did not come from this app\'s releases.');
         _set(EmberUpdateState.error);
         return;
       }
@@ -1293,9 +1288,7 @@ class EmberUpdater extends ChangeNotifier {
         return;
       }
       errorText =
-          'The download was interrupted. Check your '
-          'connection and try again — the part already '
-          'fetched is kept, and Download will resume it.';
+          (l10n?.emberUpdaterTheDownloadWasInterrupted ?? 'The download was interrupted. Check your connection and try again — the part already fetched is kept, and Download will resume it.');
       _set(EmberUpdateState.error);
     } on TimeoutException {
       if (_downloadCancelled) {
@@ -1305,9 +1298,7 @@ class EmberUpdater extends ChangeNotifier {
       // Build 2098 (L30): a stalled download is a named
       // failure, not an endless 'downloading'.
       errorText =
-          'The download stalled and was stopped. The part '
-          'already fetched is kept, and Download will '
-          'resume it.';
+          (l10n?.emberUpdaterTheDownloadStalledAnd ?? 'The download stalled and was stopped. The part already fetched is kept, and Download will resume it.');
       _set(EmberUpdateState.error);
     } catch (_) {
       if (_downloadCancelled) {
@@ -1316,8 +1307,7 @@ class EmberUpdater extends ChangeNotifier {
       }
       if (state == EmberUpdateState.downloading) {
         errorText =
-            'The download failed. The part already fetched '
-            'is kept, and Download will resume it.';
+            (l10n?.emberUpdaterTheDownloadFailedThe ?? 'The download failed. The part already fetched is kept, and Download will resume it.');
         _set(EmberUpdateState.error);
       }
     } finally {
@@ -1368,10 +1358,7 @@ class EmberUpdater extends ChangeNotifier {
         downloadedPath = null;
         downloadedVerified = false;
         errorText =
-            'The downloaded file no longer matches the '
-            'checksum the feed published for it, so it was '
-            'discarded instead of installed. Download it '
-            'again.';
+            (l10n?.emberUpdaterTheDownloadedFileNo ?? 'The downloaded file no longer matches the checksum the feed published for it, so it was discarded instead of installed. Download it again.');
         _set(EmberUpdateState.available);
         return;
       }
@@ -1383,14 +1370,12 @@ class EmberUpdater extends ChangeNotifier {
       final opened = await AndroidCore.installApk(path);
       if (!opened) {
         errorText =
-            'Android could not open the installer. The '
-            'downloaded file is kept — try again.';
+            (l10n?.emberUpdaterAndroidCouldNotOpen ?? 'Android could not open the installer. The downloaded file is kept — try again.');
         _set(EmberUpdateState.error);
       }
     } catch (_) {
       errorText =
-          'Android could not open the installer. The '
-          'downloaded file is kept — try again.';
+          (l10n?.emberUpdaterAndroidCouldNotOpen ?? 'Android could not open the installer. The downloaded file is kept — try again.');
       _set(EmberUpdateState.error);
     }
   }

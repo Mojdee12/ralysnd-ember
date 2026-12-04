@@ -894,12 +894,12 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // without giving MozillaBootstrap journal access.
         final floorRefresh =
             _bootstrap.donor != 'off' && !_bootstrap.passReady;
-        final verdict = await _bootstrap.prepareIfNeeded();
+        final verdict = await _bootstrap.prepareIfNeeded(l: AppLocalizations.of(context));
         if (verdict.cancelled) return;
         if (!verdict.proceed) {
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(verdict.message ?? 'Bootstrap failed')),
+              SnackBar(content: Text(verdict.message ?? AppLocalizations.of(context).emberShellBootstrapFailed)),
             );
           }
           return;
@@ -909,8 +909,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           // lines use: core.journalLine, wired above to the
           // diagnostics journal as source 'mozilla'.
           core.journalLine?.call(
-            'Mozilla pass refreshed before connecting — '
-            'the stored pass was close to expiry.',
+            AppLocalizations.of(context).emberShellMozillaPassRefreshedBefore,
           );
         }
         await stopXray();
@@ -943,12 +942,12 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Possible interference'),
+        title:  Text(AppLocalizations.of(context).emberShellPossibleInterference),
         content: Text(warnings.map((w) => w.text).join('\n\n')),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('OK'),
+            child:  Text(AppLocalizations.of(context).emberShellOk),
           ),
         ],
       ),
@@ -982,27 +981,23 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // literal English, the l10n precedent for the
         // engine-specific refusals).
         'quarantined' =>
-          'This config is quarantined — restore it from the '
-              'quarantine list in Settings to connect it again.',
+          AppLocalizations.of(context).emberShellThisConfigIsQuarantined,
         'sudoku-off' =>
-          'Sudoku is off — enable it in Settings to connect this profile.',
+          AppLocalizations.of(context).emberShellSudokuIsOffEnable,
         // Build 2147 (feature #6): the SSH engine switch is
         // off — the same plain-words refusal.
         'ssh-off' =>
-          'SSH is off — enable it in Settings to connect this profile.',
+          AppLocalizations.of(context).emberShellSshIsOffEnable,
         // Build 2162 (item 8): a gateway-mode SOCKS profile
         // on a network that reports no default gateway.
         'gateway-unavailable' =>
-          'This config uses the network gateway as its server '
-              'address, but this network has no default gateway.',
+          AppLocalizations.of(context).emberShellThisConfigUsesThe,
         // Build 2127 (H1): the session dials through the
         // Zapret desync proxy (a DPI Lab win) and the proxy
         // would not start — the connect failed loudly
         // rather than blackholing through a dead port.
         'zapret-start' =>
-          'The Zapret desync proxy could not start — this '
-              'connection needs it (a DPI Lab strategy won '
-              'on this network).',
+          AppLocalizations.of(context).emberShellTheZapretDesyncProxy,
         _ => l.startFailed,
       };
       ScaffoldMessenger.of(context)
@@ -1147,7 +1142,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // and light the V2Ray section from here.
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Select a WireGuard config first')),
+             SnackBar(content: Text(AppLocalizations.of(context).emberShellSelectAWireguardConfig)),
           );
         }
       }
@@ -1163,7 +1158,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           SnackBar(
             content: Text(
               e.message == 'wg-all-peers-failed'
-                  ? 'No peer of this config carried traffic'
+                  ? AppLocalizations.of(context).emberShellNoPeerOfThis
                   : l.startFailed,
             ),
           ),
@@ -1515,7 +1510,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     // keeps its own name (build 2071's doctrine): folding it
     // into the Aether WARP row would misattribute its drain.
     if (label == null && _xray.state.running && _xray.warpSession) {
-      label = 'EmberWarp';
+      label = AppLocalizations.of(context).emberHomeEmberwarp;
     }
     final reading = await readBatteryStatus();
     if (!mounted) return;
@@ -1567,9 +1562,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'The data budget cannot be measured on '
-              '${emergencyModeNames[mode] ?? 'this engine'} — '
-              'the cap will not apply to this session.',
+              AppLocalizations.of(context).emberShellTheDataBudgetCannot((emergencyModeNames[mode] ?? AppLocalizations.of(context).emberShellThisEngine).toString()),
             ),
           ),
         );
@@ -1586,8 +1579,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                'Data budget: ${fmtBytes(used)} of '
-                '${latDigits(capMb)} MB used this session',
+                AppLocalizations.of(context).emberShellDataBudgetOfMb((fmtBytes(used)).toString(), (latDigits(capMb)).toString()),
               ),
             ),
           );
@@ -1602,8 +1594,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         _budgetDisconnecting = true;
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Data budget reached — disconnecting.'),
+             SnackBar(
+              content: Text(AppLocalizations.of(context).emberShellDataBudgetReachedDisconnecting),
             ),
           );
         }
@@ -1631,13 +1623,13 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     int failedMode,
     String errorText,
   ) {
-    final alt = alternativeForFailure(failedMode, errorText);
+    final alt = alternativeForFailure(failedMode, errorText, AppLocalizations.of(context));
     if (alt == null || !context.mounted) return;
     final (altMode, label) = alt;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: const Text(
-          'This failure looks like blocking — another engine may pass.',
+        content:  Text(
+          AppLocalizations.of(context).emberShellThisFailureLooksLike,
         ),
         duration: const Duration(seconds: 8),
         action: SnackBarAction(
@@ -1684,10 +1676,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     if (_runningMode != null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+           SnackBar(
             content: Text(
-              'Emergency connect needs every engine off — '
-              'disconnect the running one first.',
+              AppLocalizations.of(context).emberShellEmergencyConnectNeedsEvery,
             ),
           ),
         );
@@ -1704,7 +1695,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         context: context,
         barrierDismissible: false,
         builder: (dialogContext) => AlertDialog(
-          title: Text('Emergency connect', style: Ember.heading),
+          title: Text(AppLocalizations.of(context).emberShellEmergencyConnect, style: Ember.heading),
           content: ValueListenableBuilder<String>(
             valueListenable: progress,
             builder: (_, v, _) => Text(v, style: Ember.body),
@@ -1724,7 +1715,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                 _emergencyCancel = true;
                 progress.value = 'Stopping…';
               },
-              child: const Text('Cancel'),
+              child:  Text(AppLocalizations.of(context).emberShellCancel),
             ),
           ],
         ),
@@ -1734,8 +1725,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       order: emergencyModeOrder,
       cancelled: () => _emergencyCancel,
       onTry: (m) => progress.value =
-          'Trying ${emergencyModeNames[m]}…\n'
-          'Psiphon is skipped — its connection work is parked.',
+          AppLocalizations.of(context).emberShellTryingPsiphonIsSkipped((emergencyModeNames[m]).toString()),
       attempt: (m) => _emergencyAttempt(context, m),
       // Build 2098 (post-2097 audit L5): a winner cancelled
       // in its final moment is disconnected, not declared.
@@ -1756,14 +1746,14 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       _chipTap(winnerMode);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Connected via ${emergencyModeNames[winnerMode]}'),
+          content: Text(AppLocalizations.of(context).emberShellConnectedVia((emergencyModeNames[winnerMode]).toString())),
         ),
       );
     } else if (!_emergencyCancel) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'No engine connected — check your configs and the network.',
+            AppLocalizations.of(context).emberShellNoEngineConnectedCheck,
           ),
         ),
       );
@@ -2261,9 +2251,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           // Build 2074 (audit item 27): the counts route
           // through latDigits like every displayed number.
           _chainStatus =
-              'Fallback chain: trying ${_engineLabel(m)} '
-              '(${latDigits(i + 1)} of ${latDigits(order.length)}) — '
-              '${order.map(_engineLabel).join(' → ')}';
+              AppLocalizations.of(context).emberShellFallbackChainTryingOf((_engineLabel(m)).toString(), (latDigits(i + 1)).toString(), (latDigits(order.length)).toString(), (order.map(_engineLabel).join(' → ')).toString());
         });
         _applyCadence();
         final ok = await _tryConnectMode(m);
@@ -2271,7 +2259,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           if (mounted) {
             setState(
               () => _chainStatus =
-                  'Fallback chain: connected via ${_engineLabel(m)}',
+                  AppLocalizations.of(context).emberShellFallbackChainConnectedVia((_engineLabel(m)).toString()),
             );
           }
           if (m == 1 || m == 5) unawaited(_recordXrayWinnerDelayed());
@@ -2282,7 +2270,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       if (mounted) {
         setState(
           () => _chainStatus =
-              'Fallback chain: every engine failed on this network',
+              AppLocalizations.of(context).emberShellFallbackChainEveryEngine,
         );
       }
     } finally {
@@ -2468,9 +2456,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       // connect.
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+           SnackBar(
             content: Text(
-              'Server switching is not available for this session',
+              AppLocalizations.of(context).emberShellServerSwitchingIsNot,
             ),
           ),
         );
@@ -2490,7 +2478,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       if (nextWg == null) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('No other server in this group')),
+             SnackBar(content: Text(AppLocalizations.of(context).emberShellNoOtherServerIn)),
           );
         }
         return;
@@ -2507,7 +2495,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       // for a profile with no fallback group — say so.
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No other server in this group')),
+           SnackBar(content: Text(AppLocalizations.of(context).emberShellNoOtherServerIn)),
         );
       }
       return;
@@ -2556,15 +2544,15 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     final payload = parseOvpnLink(link);
     if (payload == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('That link is not an OpenVPN profile link'),
+         SnackBar(
+          content: Text(AppLocalizations.of(context).emberShellThatLinkIsNot),
         ),
       );
       return;
     }
     if (_pausedMode != null) _cancelPause();
     _bootstrap.cancel();
-    final name = payload.name.isEmpty ? 'Imported profile' : payload.name;
+    final name = payload.name.isEmpty ? AppLocalizations.of(context).emberShellImportedProfile : payload.name;
     switch (payload) {
       case OvpnLinkText(:final text):
         setState(() {
@@ -2577,8 +2565,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         if (!mounted) return;
         if (text == null || !isOvpnProfileText(text)) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Could not download that OpenVPN profile'),
+             SnackBar(
+              content: Text(AppLocalizations.of(context).emberShellCouldNotDownloadThat),
             ),
           );
           return;
@@ -2602,7 +2590,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     }
     if (file.isError) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(ovpnIntakeErrorText(file.error!))),
+        SnackBar(content: Text(ovpnIntakeErrorText(file.error!, AppLocalizations.of(context)))),
       );
       return;
     }
@@ -2819,10 +2807,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       if (resumeMode != null || autoConnect) skippedQueued = true;
       if (skippedQueued && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+           SnackBar(
             content: Text(
-              'An action queued behind the lock was skipped — '
-              'the config you opened comes first.',
+              AppLocalizations.of(context).emberShellAnActionQueuedBehind,
             ),
           ),
         );
@@ -2999,7 +2986,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
               child: ValueListenableBuilder<int>(
                 valueListenable: _pauseTick,
                 builder: (context, _, _) => Text(
-                  'Paused · resumes in $_pauseCountdown',
+                  AppLocalizations.of(context).emberShellPausedResumesIn((_pauseCountdown).toString()),
                   style: Ember.caption.copyWith(color: Ember.text),
                   overflow: TextOverflow.ellipsis,
                   maxLines: 1,
@@ -3009,9 +2996,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             const SizedBox(width: 10),
             TextButton(
               onPressed: () => _resumePause(context),
-              child: const Text('Resume now'),
+              child:  Text(AppLocalizations.of(context).emberShellResumeNow),
             ),
-            TextButton(onPressed: _cancelPause, child: const Text('Cancel')),
+            TextButton(onPressed: _cancelPause, child:  Text(AppLocalizations.of(context).emberShellCancel)),
           ],
         ),
       );
@@ -3024,7 +3011,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         child: TextButton.icon(
           onPressed: () => unawaited(_pickPauseDuration(context)),
           icon: const Icon(Icons.pause_rounded, size: 16),
-          label: const Text('Pause'),
+          label:  Text(AppLocalizations.of(context).emberShellPause),
         ),
       ),
     );
@@ -3051,15 +3038,15 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                     color: Ember.orange,
                   ),
                   const SizedBox(width: 8),
-                  Text('Pause connection', style: Ember.heading),
+                  Text(AppLocalizations.of(context).emberShellPauseConnection, style: Ember.heading),
                 ],
               ),
             ),
             for (final (label, dur) in [
-              ('Pause for 5 minutes', const Duration(minutes: 5)),
-              ('Pause for 15 minutes', const Duration(minutes: 15)),
-              ('Pause for 30 minutes', const Duration(minutes: 30)),
-              ('Pause for 1 hour', const Duration(hours: 1)),
+              (AppLocalizations.of(context).emberShellPauseFor5Minutes, const Duration(minutes: 5)),
+              (AppLocalizations.of(context).emberShellPauseFor15Minutes, const Duration(minutes: 15)),
+              (AppLocalizations.of(context).emberShellPauseFor30Minutes, const Duration(minutes: 30)),
+              (AppLocalizations.of(context).emberShellPauseFor1Hour, const Duration(hours: 1)),
             ])
               ListTile(
                 leading: const Icon(
@@ -3141,7 +3128,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           connected: state.connected,
           badge: code == null
               ? null
-              : 'EXIT • ${regionName(code).toUpperCase()}',
+              : AppLocalizations.of(context).emberShellExit((regionName(code).toUpperCase()).toString()),
         );
       case 3:
         final state = _lantern.state;
@@ -3150,7 +3137,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             : null;
         final badge = !state.connected || state.exitLine.isEmpty
             ? null
-            : 'EXIT • ${state.exitLine.toUpperCase()}';
+            : AppLocalizations.of(context).emberShellExit2((state.exitLine.toUpperCase()).toString());
         return (
           pins: <String>{},
           selected: code,
@@ -3168,7 +3155,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             : null;
         final badge = !state.connected || state.exitCountry.isEmpty
             ? null
-            : 'EXIT • ${state.exitCountry.toUpperCase()}';
+            : AppLocalizations.of(context).emberShellExit2((state.exitCountry.toUpperCase()).toString());
         return (
           pins: <String>{},
           selected: code,
@@ -3206,7 +3193,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         final code = c.connected && loc.length == 2 ? loc : null;
         final badge = code == null
             ? null
-            : 'EXIT • ${(t?['ip'] ?? '').isEmpty ? code : '${t!['ip']} • $code'}';
+            : AppLocalizations.of(context).emberShellExit2(((t?['ip'] ?? '').isEmpty ? code : '${t!['ip']} • $code').toString());
         return (
           pins: <String>{},
           selected: code,
@@ -3222,7 +3209,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             : null;
         final badge = !state.connected || state.exitLine.isEmpty
             ? null
-            : 'EXIT • ${state.exitLine.toUpperCase()}';
+            : AppLocalizations.of(context).emberShellExit2((state.exitLine.toUpperCase()).toString());
         return (
           pins: <String>{},
           selected: code,
@@ -3303,16 +3290,16 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           on: on,
           busy: busy,
           stateWord: noNet
-              ? 'No internet connection'
+              ? AppLocalizations.of(context).emberShellNoInternetConnection
               : on && !confirmed && core.runningUnconfirmed
-              ? 'Connected — not answering'
+              ? AppLocalizations.of(context).emberShellConnectedNotAnswering
               : on && !confirmed
               ? 'Connecting…'
               : on
-              ? 'Connected'
+              ? AppLocalizations.of(context).emberHomeConnected
               : busy
               ? 'Connecting…'
-              : 'Not connected',
+              : AppLocalizations.of(context).emberShellNotConnected,
           cells: [
             // Build 2095 (whole-app journey audit #10):
             // LOCATION and EXIT IP are gated on `on` like
@@ -3324,7 +3311,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
               value: on && cityCountry.isNotEmpty ? cityCountry : '—',
             ),
             (
-              label: 'EXIT IP',
+              label: AppLocalizations.of(context).emberShellExitIp,
               value: on && showIp && exitIp.isNotEmpty ? exitIp : '—',
             ),
             (
@@ -3337,7 +3324,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             ),
           ],
           microLine: on && test != null && test.ok && test.responseMs > 0
-              ? 'LATENCY ${latDigits(test.responseMs)}ms • MOZILLA'
+              ? AppLocalizations.of(context).emberShellLatencyMsMozilla((latDigits(test.responseMs)).toString())
               : 'MOZILLA',
           onToggle: () => unawaited(_powerToggle(context, mode)),
         );
@@ -3365,24 +3352,24 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           busy: _xray.connecting,
           stateWord: on
               ? (proven
-                    ? 'Connected'
+                    ? AppLocalizations.of(context).emberHomeConnected
                     : _xray.connecting
                     ? 'Connecting…'
-                    : 'Connected — not answering')
+                    : AppLocalizations.of(context).emberShellConnectedNotAnswering)
               : _xray.connecting
               ? 'Connecting…'
-              : 'Not connected',
+              : AppLocalizations.of(context).emberShellNotConnected,
           cells: [
             // Build 2027: a running core whose config is no
             // longer in the list (see the V2Ray home card)
             // reads "Running", never a contradictory "—"
             // beside a connected engine.
             (
-              label: 'ACTIVE CONFIG',
-              value: p?.displayName ?? (on ? 'Running' : '—'),
+              label: AppLocalizations.of(context).emberShellActiveConfig,
+              value: p?.displayName ?? (on ? AppLocalizations.of(context).emberLabelRunning : '—'),
             ),
             (
-              label: 'EXIT IP',
+              label: AppLocalizations.of(context).emberShellExitIp,
               value: on && showIp && exit != null && exit.ip.isNotEmpty ? exit.ip : '—',
             ),
             (label: 'UP', value: on ? fmtRate(_xray.upRate) : '—'),
@@ -3393,7 +3380,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           // possibly hours old — it is labelled as what it
           // is, not as the live session's latency.
           microLine: on && p != null && p.delayMs >= 0
-              ? 'LAST TEST ${latDigits(p.delayMs)}ms • ${proto!.toUpperCase()}'
+              ? AppLocalizations.of(context).emberShellLastTestMs((latDigits(p.delayMs)).toString(), (proto!.toUpperCase()).toString())
               : (proto?.toUpperCase() ?? 'V2RAY'),
           onToggle: () => unawaited(_powerToggle(context, mode)),
         );
@@ -3405,10 +3392,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           on: on,
           busy: busy,
           stateWord: on
-              ? 'Connected via Psiphon'
+              ? AppLocalizations.of(context).emberShellConnectedViaPsiphon
               : busy
               ? 'Connecting…'
-              : 'Not connected',
+              : AppLocalizations.of(context).emberShellNotConnected,
           cells: [
             // Build 2095 (whole-app journey audit #12): EXIT
             // REGION is where the core actually landed
@@ -3417,13 +3404,13 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             // "Automatic") as fact even while disconnected.
             // UP/DOWN gate on `connected`, not `running`.
             (
-              label: 'EXIT REGION',
+              label: AppLocalizations.of(context).emberShellExitRegion,
               value: on && state.region.isNotEmpty
                   ? regionName(state.region)
                   : '—',
             ),
             (
-              label: 'SESSION',
+              label: AppLocalizations.of(context).emberHomeSession,
               value: state.running && state.sinceMs > 0
                   ? fmtDuration(
                       DateTime.now().difference(
@@ -3449,10 +3436,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           on: on,
           busy: busy,
           stateWord: on
-              ? 'Connected via Lantern'
+              ? AppLocalizations.of(context).emberShellConnectedViaLantern
               : busy
               ? 'Connecting…'
-              : 'Not connected',
+              : AppLocalizations.of(context).emberShellNotConnected,
           cells: [
             (
               label: 'EXIT',
@@ -3483,14 +3470,14 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           on: on,
           busy: busy,
           stateWord: on
-              ? 'Connected via OpenVPN'
+              ? AppLocalizations.of(context).emberShellConnectedViaOpenvpn
               : busy
               ? 'Connecting…'
-              : 'Not connected',
+              : AppLocalizations.of(context).emberShellNotConnected,
           cells: [
             (label: 'PROFILE', value: p?.name ?? '—'),
             (
-              label: 'EXIT IP',
+              label: AppLocalizations.of(context).emberShellExitIp,
               value: on && showIp && state.exitIp.isNotEmpty ? state.exitIp : '—',
             ),
             (
@@ -3524,17 +3511,17 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           busy: _xray.connecting,
           stateWord: on
               ? (proven
-                    ? 'Connected'
+                    ? AppLocalizations.of(context).emberHomeConnected
                     : _xray.connecting
                     ? 'Connecting…'
-                    : 'Connected — not answering')
+                    : AppLocalizations.of(context).emberShellConnectedNotAnswering)
               : _xray.connecting
               ? 'Connecting…'
-              : 'Not connected',
+              : AppLocalizations.of(context).emberShellNotConnected,
           cells: [
-            (label: 'CONFIG', value: wg?.displayName ?? (on ? 'Running' : '—')),
+            (label: AppLocalizations.of(context).emberLabelConfig, value: wg?.displayName ?? (on ? AppLocalizations.of(context).emberLabelRunning : '—')),
             (
-              label: 'EXIT IP',
+              label: AppLocalizations.of(context).emberShellExitIp,
               value: on && showIp && exit != null && exit.ip.isNotEmpty ? exit.ip : '—',
             ),
             (label: 'UP', value: on ? fmtRate(_xray.upRate) : '—'),
@@ -3554,17 +3541,17 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           on: on,
           busy: busy,
           stateWord: on
-              ? 'Connected via ${mode == 6 ? 'WARP' : 'MASQUE'}'
+              ? AppLocalizations.of(context).emberShellConnectedVia((mode == 6 ? 'WARP' : 'MASQUE').toString())
               : busy
               ? (state.stageLabel.isNotEmpty ? state.stageLabel : 'Connecting…')
-              : 'Not connected',
+              : AppLocalizations.of(context).emberShellNotConnected,
           cells: [
             (
               label: 'ENDPOINT',
               value: state.server.isEmpty ? '—' : state.server,
             ),
             (
-              label: 'EXIT IP',
+              label: AppLocalizations.of(context).emberShellExitIp,
               // Build 2115: a session the data proof carried
               // but no trace ever verified says so, instead of
               // the bare dash that used to mean "not connected"
@@ -3572,7 +3559,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
               value: on && showIp && t != null && (t['ip'] ?? '').isNotEmpty
                   ? t['ip']!
                   : on && c.exitUnverified
-                  ? 'Unverified'
+                  ? AppLocalizations.of(context).emberLabelUnverified
                   : '—',
             ),
             (label: 'UP', value: c.tunRunning ? fmtRate(c.upRate) : '—'),
@@ -3580,7 +3567,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           ],
           microLine: mode == 6
               ? 'WARP'
-              : 'MASQUE • ${c.options.protocol.toUpperCase()}',
+              : AppLocalizations.of(context).emberShellMasque((c.options.protocol.toUpperCase()).toString()),
           onToggle: () => unawaited(_powerToggle(context, mode)),
         );
       case 8:
@@ -3594,10 +3581,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           on: on,
           busy: busy,
           stateWord: on
-              ? 'Connected via URnetwork'
+              ? AppLocalizations.of(context).emberShellConnectedViaUrnetwork
               : busy
               ? 'Connecting…'
-              : 'Not connected',
+              : AppLocalizations.of(context).emberShellNotConnected,
           cells: [
             (
               label: 'EXIT',
@@ -3607,7 +3594,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
               label: 'LOCATION',
               value: state.reqName.isNotEmpty
                   ? state.reqName
-                  : 'Best Available',
+                  : AppLocalizations.of(context).emberShellBestAvailable,
             ),
             (
               label: 'UP',
@@ -3622,7 +3609,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           onToggle: () => unawaited(_powerToggle(context, mode)),
         );
     }
-    throw StateError('unknown mode $mode');
+    throw StateError(AppLocalizations.of(context).emberShellUnknownMode((mode).toString()));
   }
 
   // --------------------------------------------------------------- build
@@ -3693,7 +3680,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                         color: Ember.orange,
                       ),
                       const SizedBox(width: 6),
-                      Text('BACK', style: Ember.microLabelOrange),
+                      Text(AppLocalizations.of(context).emberShellBack, style: Ember.microLabelOrange),
                     ],
                   ),
                 ),
@@ -3701,8 +3688,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             ),
             const SizedBox(width: 10),
           ],
-          const Text(
-            'EMBER',
+           Text(
+            AppLocalizations.of(context).emberShellEmber,
             style: TextStyle(
               fontSize: Ember.fontDisplay,
               fontWeight: FontWeight.w300,
@@ -3736,7 +3723,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                protectedNow ? 'PROTECTED' : 'NOT PROTECTED',
+                protectedNow ? 'PROTECTED' : AppLocalizations.of(context).emberShellNotProtected,
                 style: Ember.microLabel,
               ),
               // Fidelity repair (post-batch-3, widget_test):
@@ -3758,7 +3745,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                   onTap: () => setState(() => _tab = 2),
                   child: Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: Text('Account', style: Ember.microLabelOrange),
+                    child: Text(AppLocalizations.of(context).emberShellAccount, style: Ember.microLabelOrange),
                   ),
                 ),
             ],
@@ -4235,7 +4222,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                                             ),
                                             const SizedBox(width: 6),
                                             Text(
-                                              'Emergency connect',
+                                              AppLocalizations.of(context).emberShellEmergencyConnect,
                                               style: Ember.microLabelOrange,
                                             ),
                                           ],
@@ -4382,7 +4369,8 @@ class _ShellControlBar extends StatelessWidget {
   /// light text, orange glyph). Busy keeps the dark pill
   /// with its spinner — transitional, confusable with
   /// neither settled state.
-  bool get _pillConnected => stateWord.startsWith('Connected');
+  bool _pillConnected(BuildContext context) =>
+      stateWord.startsWith(AppLocalizations.of(context).emberHomeConnected);
 
   Widget _roundButton({
     required IconData icon,
@@ -4428,11 +4416,13 @@ class _ShellControlBar extends StatelessWidget {
   /// bar's tracked line, the full bar's telemetry) — only
   /// the ACTION word is unified. ('Connecting…' is safe:
   /// it does not share the 'Connected' prefix.)
-  String get _actionWord {
+  String _actionWord(BuildContext context) {
     if (!busy) {
-      if (stateWord == 'Not connected') return 'CONNECT';
-      if (stateWord.startsWith('Connected')) {
-        return 'DISCONNECT';
+      if (stateWord == AppLocalizations.of(context).emberShellNotConnected) {
+        return AppLocalizations.of(context).emberHomeConnect;
+      }
+      if (stateWord.startsWith(AppLocalizations.of(context).emberHomeConnected)) {
+        return AppLocalizations.of(context).emberShellDisconnect;
       }
     }
     return stateWord.toUpperCase();
@@ -4445,7 +4435,7 @@ class _ShellControlBar extends StatelessWidget {
   /// action text with the small power glyph (orange, the
   /// page's one accent). Same callbacks, same busy contract
   /// as the full bar: no fire mid-toggle, spinner while busy.
-  Widget _slimBar() => Container(
+  Widget _slimBar(BuildContext context) => Container(
     decoration: BoxDecoration(
       color: MapUi.card,
       borderRadius: BorderRadius.circular(24),
@@ -4505,7 +4495,7 @@ class _ShellControlBar extends StatelessWidget {
           children: [
         _roundButton(
           icon: Icons.settings_rounded,
-          tooltip: 'Settings',
+          tooltip: AppLocalizations.of(context).navSettings,
           onTap: onSettings,
         ),
         const SizedBox(width: 10),
@@ -4524,10 +4514,10 @@ class _ShellControlBar extends StatelessWidget {
                 height: 48,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: _pillConnected ? Ember.orange : null,
+                  color: _pillConnected(context) ? Ember.orange : null,
                   borderRadius: BorderRadius.circular(999),
                   border: Border.all(
-                    color: _pillConnected
+                    color: _pillConnected(context)
                         ? Ember.orange
                         : const Color(0x40FFFFFF),
                   ),
@@ -4541,7 +4531,7 @@ class _ShellControlBar extends StatelessWidget {
                         height: 16,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: _pillConnected
+                          color: _pillConnected(context)
                               ? const Color(0xFF1A1206)
                               : Ember.orange,
                         ),
@@ -4551,7 +4541,7 @@ class _ShellControlBar extends StatelessWidget {
                       Icon(
                         Icons.power_settings_new_rounded,
                         size: 16,
-                        color: _pillConnected
+                        color: _pillConnected(context)
                             ? const Color(0xFF1A1206)
                             : Ember.orange,
                       ),
@@ -4559,12 +4549,12 @@ class _ShellControlBar extends StatelessWidget {
                     ],
                     Flexible(
                       child: Text(
-                        _actionWord,
+                        _actionWord(context),
                         style: TextStyle(
                           fontSize: Ember.fontBody,
                           fontWeight: FontWeight.w600,
                           letterSpacing: 2,
-                          color: _pillConnected
+                          color: _pillConnected(context)
                               ? const Color(0xFF1A1206)
                               : MapUi.text,
                         ),
@@ -4581,7 +4571,7 @@ class _ShellControlBar extends StatelessWidget {
         const SizedBox(width: 10),
         _roundButton(
           icon: Icons.shield_rounded,
-          tooltip: 'Locations',
+          tooltip: AppLocalizations.of(context).locationsSection,
           onTap: onServers,
         ),
           ],
@@ -4594,7 +4584,7 @@ class _ShellControlBar extends StatelessWidget {
   Widget build(BuildContext context) {
     // R2: the Home tab renders the slim bar; the full bar
     // below is every other tab's, unchanged.
-    if (quiet) return _slimBar();
+    if (quiet) return _slimBar(context);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -4628,7 +4618,7 @@ class _ShellControlBar extends StatelessWidget {
         children: [
           _roundButton(
             icon: Icons.settings_rounded,
-            tooltip: 'Settings',
+            tooltip: AppLocalizations.of(context).navSettings,
             onTap: onSettings,
           ),
           const SizedBox(width: 10),
@@ -4650,9 +4640,9 @@ class _ShellControlBar extends StatelessWidget {
                     // and busy wear the neutral dark pill
                     // (near-black fill, hairline rim), the
                     // same treatment as the slim bar's.
-                    color: _pillConnected ? Ember.orange : MapUi.card,
+                    color: _pillConnected(context) ? Ember.orange : MapUi.card,
                     borderRadius: BorderRadius.circular(999),
-                    border: _pillConnected
+                    border: _pillConnected(context)
                         ? null
                         : Border.all(color: const Color(0x40FFFFFF)),
                   ),
@@ -4665,7 +4655,7 @@ class _ShellControlBar extends StatelessWidget {
                           height: 16,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: _pillConnected
+                            color: _pillConnected(context)
                                 ? const Color(0xFF1A1206)
                                 : Ember.orange,
                           ),
@@ -4682,7 +4672,7 @@ class _ShellControlBar extends StatelessWidget {
                         Icon(
                           Icons.power_settings_new_rounded,
                           size: 18,
-                          color: _pillConnected
+                          color: _pillConnected(context)
                               ? const Color(0xFF1A1206)
                               : Ember.orange,
                         ),
@@ -4697,11 +4687,11 @@ class _ShellControlBar extends StatelessWidget {
                           // Caveat words ('Connected — not
                           // answering') still render verbatim
                           // via _actionWord's fall-through.
-                          _actionWord,
+                          _actionWord(context),
                           style: TextStyle(
                             fontSize: Ember.fontTitle,
                             fontWeight: FontWeight.w600,
-                            color: _pillConnected
+                            color: _pillConnected(context)
                                 ? const Color(0xFF1A1206)
                                 : MapUi.text,
                           ),
@@ -4718,7 +4708,7 @@ class _ShellControlBar extends StatelessWidget {
           const SizedBox(width: 10),
           _roundButton(
             icon: Icons.shield_rounded,
-            tooltip: 'Locations',
+            tooltip: AppLocalizations.of(context).locationsSection,
             onTap: onServers,
           ),
         ],
@@ -4732,13 +4722,13 @@ class _ShellControlBar extends StatelessWidget {
 /// (home marker, exit pin and badge, arc). Pointer-transparent:
 /// it is pure decoration over the map.
 class _ActorsLayer extends StatefulWidget {
-  const _ActorsLayer({
+   _ActorsLayer({
     required this.pins,
     required this.selected,
     required this.connected,
     required this.badge,
     this.filament = false,
-    this.homeLabel = 'HOME • IRAN',
+    this.homeLabel,
   });
 
   final Set<String> pins;
@@ -4749,7 +4739,7 @@ class _ActorsLayer extends StatefulWidget {
   /// R1 (pro3 home): the filament arc + hollow-ring origin,
   /// Home tab only.
   final bool filament;
-  final String homeLabel;
+  final String? homeLabel;
 
   @override
   State<_ActorsLayer> createState() => _ActorsLayerState();
@@ -4827,7 +4817,9 @@ class _ActorsLayerState extends State<_ActorsLayer>
         pins: widget.pins,
         selected: widget.selected,
         connected: widget.connected,
-        homeLabel: widget.homeLabel,
+        homeLabel:
+            widget.homeLabel ??
+            AppLocalizations.of(context).emberShellHomeIran,
         exitBadge: widget.badge,
         pulseAnim: _pulse,
         filament: widget.filament,

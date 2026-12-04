@@ -12,12 +12,27 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/net/service_check.dart';
 import 'package:firefox_vpn/ui/ember/service_check_sheet.dart';
 import 'package:firefox_vpn/xray/xray_controller.dart';
 import 'package:firefox_vpn/xray/xray_models.dart';
+
+// HARNESS UPDATED by build 2167 (WS4): the service-check
+// sheet reads AppLocalizations now, so the widget harness
+// below carries the same localization delegates and
+// supported locales the production app wires in
+// lib/ui/app.dart — without them AppLocalizations.of
+// throws and the sheet renders empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 String _dart(String path) => File('lib/$path').readAsStringSync();
 
@@ -418,7 +433,10 @@ void main() {
       // connectFromTest there now.
       final servers = _dart('ui/ember/profile_row.dart');
       expect(servers, contains("value: 'services'"));
-      expect(servers, contains("child: Text('Check services')"));
+      // PIN UPDATED by build 2167 (WS4): the menu label is
+      // localized — ARB key emberProfileRowCheckServices
+      // (en text preserved in app_en.arb: 'Check services').
+      expect(servers, contains('child: Text(AppLocalizations.of(context).emberProfileRowCheckServices)'));
       final act = _region(
         servers,
         "case 'services':",
@@ -436,6 +454,8 @@ void main() {
     }) async {
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: ServiceCheckSheet(
               profile: _member('p', 'Node'),

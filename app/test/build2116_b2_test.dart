@@ -307,6 +307,11 @@ void main() {
       var exitLands = false;
       var checkMs = -1;
       var stateRunning = true;
+      // Build 2167 (WS1, scan finding A-H1): the carries
+      // verdict is the bridge-crossing fetch now — the mock
+      // serves it explicitly; exit/tunnel signals below are
+      // pre-checks only and can no longer prove on their own.
+      var fetchOk = false;
 
       setUp(() {
         controller = XrayController();
@@ -336,6 +341,22 @@ void main() {
                       : null;
                 case 'xrayTunnelCheck':
                   return checkMs;
+                case 'xrayRealPathFetch':
+                  return fetchOk
+                      ? {
+                          'ok': 1,
+                          'ms': 42,
+                          'bytes': 100,
+                          'status': 200,
+                          'error': '',
+                        }
+                      : {
+                          'ok': 0,
+                          'ms': -1,
+                          'bytes': 0,
+                          'status': -1,
+                          'error': 'io',
+                        };
                 default:
                   return null;
               }
@@ -347,17 +368,30 @@ void main() {
             .setMockMethodCallHandler(const MethodChannel('app/android'), null);
       });
 
-      test('an exit lookup inside the window proves the session', () async {
-        exitLands = true;
-        stateRunning = true;
-        expect(await controller.awaitXrayCarries(() {}), isTrue);
-      });
+      test(
+        'an exit lookup inside the window, confirmed across the bridge, '
+        'proves the session',
+        () async {
+          // PIN UPDATED by build 2167 (WS1): the exit lookup
+          // alone rode the loopback SOCKS and proved nothing
+          // about the bridge — the bridge-crossing fetch
+          // (fetchOk) is the verdict now.
+          exitLands = true;
+          fetchOk = true;
+          stateRunning = true;
+          expect(await controller.awaitXrayCarries(() {}), isTrue);
+        },
+      );
 
       test(
-        'a tunnel check carries it when the exit lookup never lands',
+        'the bridge fetch carries it when the exit lookup never lands',
         () async {
+          // PIN UPDATED by build 2167 (WS1): the tunnel check
+          // survives as the pre-check (checkMs); the bridge
+          // fetch carries the verdict.
           exitLands = false;
           checkMs = 42;
+          fetchOk = true;
           stateRunning = true;
           expect(await controller.awaitXrayCarries(() {}), isTrue);
         },

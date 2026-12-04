@@ -6,11 +6,13 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:firefox_vpn/aether/aether_platform.dart';
 import 'package:firefox_vpn/app_settings.dart';
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/assistant/assistant_functions.dart';
 import 'package:firefox_vpn/net/conflict_facts.dart';
 import 'package:firefox_vpn/ui/ember/assistant_page.dart';
@@ -24,6 +26,18 @@ String dartSrc(String rel) => File('lib/$rel').readAsStringSync();
 String ktSrc(String rel) =>
     File('android/app/src/main/kotlin/com/ralysnd/ember/$rel')
         .readAsStringSync();
+
+// HARNESS UPDATED by build 2167 (WS4): AssistantPage reads
+// AppLocalizations now, so the widget harness below carries
+// the same localization delegates and supported locales the
+// production app wires in lib/ui/app.dart — without them
+// AppLocalizations.of throws and the page renders empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -231,6 +245,8 @@ void main() {
       );
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AssistantPage(
             xray: XrayController(),
             settings: AppSettings(),

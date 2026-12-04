@@ -169,7 +169,7 @@ class _MozillaAccounts extends StatelessWidget {
                   icon: Icons.people_outline_rounded,
                   text: allAccounts.isEmpty
                       ? l.noAccountsYet
-                      : 'Accounts are saved, but all are turned off',
+                      : AppLocalizations.of(context).emberAccountsAccountsAreSavedBut,
                 )
               else
                 for (final account in accounts) ...[
@@ -331,10 +331,9 @@ Future<void> _signInAgainMozilla(
   if (api == null) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'The Mozilla core is not ready yet — try again '
-            'in a moment.',
+            AppLocalizations.of(context).emberAccountsTheMozillaCoreIs,
           ),
         ),
       );
@@ -399,7 +398,7 @@ class _AccountCard extends StatelessWidget {
         : !account.enabled
         // Build 2095 (audit #53): the turned-off state is
         // named on the card.
-        ? 'Turned off'
+        ? AppLocalizations.of(context).emberAccountsTurnedOff
         : '—';
     final statusDot = account.active
         ? Ember.green
@@ -449,7 +448,7 @@ class _AccountCard extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Text('ACCOUNT', style: Ember.microLabel),
+                    Text(AppLocalizations.of(context).emberAccountsAccountLabel, style: Ember.microLabel),
                     const SizedBox(width: 14),
                     Expanded(
                       child: Text(
@@ -520,8 +519,7 @@ class _AccountCard extends StatelessWidget {
                               context,
                               title: l.removeAccount,
                               message:
-                                  'Remove ${account.email}? The account '
-                                  'signs out on this device.',
+                                  AppLocalizations.of(context).emberAccountsRemoveTheAccountSigns((account.email).toString()),
                               confirmLabel: l.removeAccount,
                             );
                             if (confirmed && context.mounted) {
@@ -552,7 +550,7 @@ class _AccountCard extends StatelessWidget {
                           PopupMenuItem(
                             value: account.enabled ? 'disable' : 'enable',
                             child: Text(
-                              account.enabled ? 'Turn off' : 'Turn on',
+                              account.enabled ? AppLocalizations.of(context).emberAccountsTurnOff : AppLocalizations.of(context).emberAccountsTurnOn,
                             ),
                           ),
                           PopupMenuItem(
@@ -568,7 +566,7 @@ class _AccountCard extends StatelessWidget {
                             horizontal: 8,
                             vertical: 14,
                           ),
-                          child: Text('MANAGE', style: Ember.microLabelOrange),
+                          child: Text(AppLocalizations.of(context).emberAccountsManageLabel, style: Ember.microLabelOrange),
                         ),
                       ),
                     ),
@@ -582,7 +580,7 @@ class _AccountCard extends StatelessWidget {
                 // sign-in needed, dim otherwise).
                 Row(
                   children: [
-                    Text('STATUS', style: Ember.microLabel),
+                    Text(AppLocalizations.of(context).emberAccountsStatusLabel, style: Ember.microLabel),
                     const SizedBox(width: 14),
                     Container(
                       width: 8,
@@ -651,7 +649,7 @@ class _AccountCard extends StatelessWidget {
                 if (usage == null) ...[
                   const SizedBox(height: 10),
                   Text(
-                    'Quota not read yet — refresh it from the \u22ef menu.',
+                    AppLocalizations.of(context).emberAccountsQuotaNotReadYet,
                     style: Ember.caption,
                   ),
                 ],
@@ -668,7 +666,7 @@ class _AccountCard extends StatelessWidget {
                   // line with its reset date — build 2095
                   // audit #54 facts, verbatim).
                   if (usage.unlimited)
-                    Text('Unlimited plan', style: Ember.heading)
+                    Text(AppLocalizations.of(context).emberAccountsUnlimitedPlan, style: Ember.heading)
                   else ...[
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -687,7 +685,7 @@ class _AccountCard extends StatelessWidget {
                         const Spacer(),
                         Padding(
                           padding: const EdgeInsets.only(bottom: 6),
-                          child: Text('REMAINING', style: Ember.microLabel),
+                          child: Text(AppLocalizations.of(context).emberAccountsRemainingLabel, style: Ember.microLabel),
                         ),
                       ],
                     ),
@@ -715,12 +713,7 @@ class _AccountCard extends StatelessWidget {
                   const SizedBox(height: 3),
                   if (!usage.unlimited)
                     Text(
-                      '${fmtGigabytes(usage.usedBytes)} of '
-                      '${fmtGigabytes(usage.limitBytes)} used'
-                      '${usage.resetAt == null ? '' : ' · resets '
-                                '${usage.resetAt!.year}-'
-                                '${usage.resetAt!.month.toString().padLeft(2, '0')}-'
-                                '${usage.resetAt!.day.toString().padLeft(2, '0')}'}',
+                      AppLocalizations.of(context).emberAccountsOfUsed((fmtGigabytes(usage.usedBytes)).toString(), (fmtGigabytes(usage.limitBytes)).toString(), (usage.resetAt == null ? '' : AppLocalizations.of(context).emberAccountsResetsSuffix(('${usage.resetAt!.year}-${usage.resetAt!.month.toString().padLeft(2, '0')}-${usage.resetAt!.day.toString().padLeft(2, '0')}').toString())).toString()),
                       style: Ember.caption,
                     ),
                 ],
@@ -771,7 +764,7 @@ class _V2raySubsState extends State<_V2raySubs> {
       scope: xray.profilesOf(sub),
       scopeName: sub.name,
       restoreNote:
-          'A refresh of this subscription can bring removed configs back.',
+          AppLocalizations.of(context).emberAccountsARefreshOfThis,
       onRunTestAll: () async {
         final cancelled = await xray.testAllDelays(only: xray.profilesOf(sub));
         if (!cancelled) xray.sortProfilesByDelay();
@@ -781,7 +774,7 @@ class _V2raySubsState extends State<_V2raySubs> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Removed ${latDigits(removed)} config${removed == 1 ? '' : 's'}',
+            AppLocalizations.of(context).emberAccountsRemovedConfig((latDigits(removed)).toString(), (removed == 1 ? '' : 's').toString()),
           ),
         ),
       );
@@ -797,14 +790,13 @@ class _V2raySubsState extends State<_V2raySubs> {
       builder: (dialogContext) => AlertDialog(
         title: Text(l.deleteSubscription, style: Ember.heading),
         content: Text(
-          'Delete "${sub.name}" and remove its configs? '
-          'This cannot be undone.',
+          AppLocalizations.of(context).emberAccountsDeleteAndRemoveIts((sub.name).toString()),
           style: Ember.body,
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
+            child:  Text(AppLocalizations.of(context).emberShellCancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
@@ -919,7 +911,7 @@ class _V2raySubsState extends State<_V2raySubs> {
       unawaited(copySensitive(sub.url));
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('Subscription URL copied')));
+      ).showSnackBar( SnackBar(content: Text(AppLocalizations.of(context).emberAccountsSubscriptionUrlCopied)));
     }
     // Build 2161 (per-group export): the group's configs as
     // share links on the self-clearing clipboard.
@@ -927,15 +919,14 @@ class _V2raySubsState extends State<_V2raySubs> {
       final text = xray.subscriptionExportText(sub);
       if (text.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('This group has no configs to export')),
+           SnackBar(content: Text(AppLocalizations.of(context).emberAccountsThisGroupHasNo)),
         );
       } else {
         unawaited(copySensitive(text));
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Exported ${latDigits(count)} '
-              '${count == 1 ? 'config' : 'configs'} to the clipboard',
+              AppLocalizations.of(context).emberAccountsExportedToTheClipboard((latDigits(count)).toString(), (count == 1 ? 'config' : 'configs').toString()),
             ),
           ),
         );
@@ -1013,8 +1004,8 @@ class _V2raySubsState extends State<_V2raySubs> {
                         TextButton(
                           onPressed: () =>
                               showAddSubscriptionSheet(context, xray),
-                          child: const Text(
-                            'Add',
+                          child:  Text(
+                            AppLocalizations.of(context).emberServersAdd,
                             style: TextStyle(
                               fontSize: Ember.fontSmall,
                               fontWeight: FontWeight.w700,
@@ -1059,9 +1050,8 @@ class _V2raySubsState extends State<_V2raySubs> {
                                   SnackBar(
                                     content: Text(
                                       r.failed == 0
-                                          ? 'All ${latDigits(r.updated)} subscriptions updated'
-                                          : '${latDigits(r.updated)} updated, '
-                                                '${latDigits(r.failed)} failed',
+                                          ? AppLocalizations.of(context).emberAccountsAllSubscriptionsUpdated((latDigits(r.updated)).toString())
+                                          : AppLocalizations.of(context).emberAccountsUpdatedFailed((latDigits(r.updated)).toString(), (latDigits(r.failed)).toString()),
                                     ),
                                   ),
                                 );
@@ -1095,7 +1085,7 @@ class _V2raySubsState extends State<_V2raySubs> {
                               const SizedBox(width: 6),
                             ],
                             EmberChip(
-                              label: '+ Add',
+                              label: AppLocalizations.of(context).emberAccountsAdd,
                               onTap: () =>
                                   showAddSubscriptionSheet(context, xray),
                             ),
@@ -1148,13 +1138,13 @@ class _V2raySubsState extends State<_V2raySubs> {
 
 /// "Updated 12 min ago" for a subscription card (build 2050,
 /// sample D); '' when it never refreshed.
-String _subUpdatedAgo(int lastUpdatedMs) {
+String _subUpdatedAgo(int lastUpdatedMs, AppLocalizations l) {
   if (lastUpdatedMs <= 0) return '';
   final d = DateTime.now().millisecondsSinceEpoch - lastUpdatedMs;
-  if (d < 60 * 1000) return 'Updated just now';
-  if (d < 3600 * 1000) return 'Updated ${latDigits(d ~/ 60000)} min ago';
-  if (d < 86400 * 1000) return 'Updated ${latDigits(d ~/ 3600000)} h ago';
-  return 'Updated ${latDigits(d ~/ 86400000)} d ago';
+  if (d < 60 * 1000) return l.emberAccountsUpdatedJustNow;
+  if (d < 3600 * 1000) return l.emberAccountsUpdatedMinAgo((latDigits(d ~/ 60000)).toString());
+  if (d < 86400 * 1000) return l.emberAccountsUpdatedHAgo((latDigits(d ~/ 3600000)).toString());
+  return l.emberAccountsUpdatedDAgo((latDigits(d ~/ 86400000)).toString());
 }
 
 /// Build 2165: the selected subscription's compact summary
@@ -1214,7 +1204,7 @@ class _SubBandState extends State<_SubBand> {
     final xray = widget.xray;
     final sub = widget.sub;
     final count = xray.profilesOf(sub).length;
-    final ago = _subUpdatedAgo(sub.lastUpdatedMs);
+    final ago = _subUpdatedAgo(sub.lastUpdatedMs, AppLocalizations.of(context));
     final profiles = xray.profilesOf(sub);
     final health = sub.healthOf(profiles);
     final balancerOn = xray.settings.balancerGroupIds.contains(sub.id);
@@ -1247,7 +1237,7 @@ class _SubBandState extends State<_SubBand> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                Text('${latDigits(count)} nodes', style: Ember.caption),
+                Text(AppLocalizations.of(context).emberAccountsNodes((latDigits(count)).toString()), style: Ember.caption),
                 const SizedBox(width: 4),
                 _BusyRefreshButton(
                   tooltip: l.updateNow,
@@ -1266,25 +1256,25 @@ class _SubBandState extends State<_SubBand> {
                     color: Ember.card,
                     onSelected: widget.onMenu,
                     itemBuilder: (_) => [
-                      const PopupMenuItem(
+                       PopupMenuItem(
                         value: 'fastest',
-                        child: Text('Keep only the fastest\u2026'),
+                        child: Text(AppLocalizations.of(context).emberAccountsKeepOnlyTheFastestu2026),
                       ),
-                      const PopupMenuItem(
+                       PopupMenuItem(
                         value: 'qr',
-                        child: Text('Share as QR code'),
+                        child: Text(AppLocalizations.of(context).emberAccountsShareAsQrCode),
                       ),
-                      const PopupMenuItem(
+                       PopupMenuItem(
                         value: 'edit',
-                        child: Text('Edit subscription\u2026'),
+                        child: Text(AppLocalizations.of(context).emberAccountsEditSubscriptionu2026),
                       ),
-                      const PopupMenuItem(
+                       PopupMenuItem(
                         value: 'copyurl',
-                        child: Text('Copy subscription URL'),
+                        child: Text(AppLocalizations.of(context).emberAccountsCopySubscriptionUrl),
                       ),
-                      const PopupMenuItem(
+                       PopupMenuItem(
                         value: 'export',
-                        child: Text('Export this group…'),
+                        child: Text(AppLocalizations.of(context).emberAccountsExportThisGroup),
                       ),
                       PopupMenuItem(
                         value: 'autoupdate',
@@ -1327,11 +1317,11 @@ class _SubBandState extends State<_SubBand> {
                             TextSpan(text: ' · ', style: Ember.caption),
                           TextSpan(
                             text: health.dead
-                                ? 'No working nodes — every tested config failed'
+                                ? AppLocalizations.of(context).emberAccountsNoWorkingNodesEvery
                                 // Build 2096 (post-2095 audit
                                 // L9): the denominator is the
                                 // TESTED count.
-                                : '${latDigits(health.alive)} of ${latDigits(health.tested)} tested nodes working',
+                                : AppLocalizations.of(context).emberAccountsOfTestedNodesWorking((latDigits(health.alive)).toString(), (latDigits(health.tested)).toString()),
                             style: Ember.caption.copyWith(
                               color: health.dead ? Ember.red : MapUi.pingGreen,
                             ),
@@ -1345,10 +1335,10 @@ class _SubBandState extends State<_SubBand> {
                 if (sub.expireEpochSec > 0)
                   Text(
                     expired
-                        ? 'Expired'
+                        ? AppLocalizations.of(context).emberLabelExpired
                         : sub.remainingDays > 0
                         ? l.daysLeft(latDigits(sub.remainingDays))
-                        : 'Expires today',
+                        : AppLocalizations.of(context).emberAccountsExpiresToday,
                     style: Ember.caption.copyWith(
                       color: sub.quotaLow ? Ember.red : null,
                     ),
@@ -1370,9 +1360,7 @@ class _SubBandState extends State<_SubBand> {
               ),
               const SizedBox(height: 6),
               Text(
-                '${fmtBytes(sub.usedBytes)} of ${fmtBytes(sub.totalBytes)} used'
-                ' · ${fmtBytes((sub.totalBytes - sub.usedBytes).clamp(0, sub.totalBytes))} left'
-                '${sub.expireEpochSec > 0 ? ' · expires ${DateTime.fromMillisecondsSinceEpoch(sub.expireEpochSec * 1000).toIso8601String().substring(0, 10)}' : ''}',
+                AppLocalizations.of(context).emberAccountsOfUsedLeft((fmtBytes(sub.usedBytes)).toString(), (fmtBytes(sub.totalBytes)).toString(), (fmtBytes((sub.totalBytes - sub.usedBytes).clamp(0, sub.totalBytes))).toString(), (sub.expireEpochSec > 0 ? AppLocalizations.of(context).emberAccountsExpiresSuffix((DateTime.fromMillisecondsSinceEpoch(sub.expireEpochSec * 1000).toIso8601String().substring(0, 10)).toString()) : '').toString()),
                 style: Ember.caption,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -1380,7 +1368,7 @@ class _SubBandState extends State<_SubBand> {
                 Padding(
                   padding: const EdgeInsets.only(top: 3),
                   child: Text(
-                    'Running low — renew or switch before it runs out.',
+                    AppLocalizations.of(context).emberAccountsRunningLowRenewOr,
                     style: Ember.caption.copyWith(color: Ember.red),
                   ),
                 ),
@@ -1388,7 +1376,7 @@ class _SubBandState extends State<_SubBand> {
               // Build 2096 (post-2095 audit M17): an
               // expiry-only panel (expire but no total).
               Text(
-                'Expires ${DateTime.fromMillisecondsSinceEpoch(sub.expireEpochSec * 1000).toIso8601String().substring(0, 10)}',
+                AppLocalizations.of(context).emberAccountsExpires((DateTime.fromMillisecondsSinceEpoch(sub.expireEpochSec * 1000).toIso8601String().substring(0, 10)).toString()),
                 style: Ember.body,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -1396,7 +1384,7 @@ class _SubBandState extends State<_SubBand> {
                 Padding(
                   padding: const EdgeInsets.only(top: 3),
                   child: Text(
-                    'Running low — renew or switch before it runs out.',
+                    AppLocalizations.of(context).emberAccountsRunningLowRenewOr,
                     style: Ember.caption.copyWith(color: Ember.red),
                   ),
                 ),
@@ -1441,8 +1429,8 @@ class _SubBandState extends State<_SubBand> {
                                     color: Ember.orange,
                                   ),
                                 )
-                              : const Text(
-                                  'Update',
+                              :  Text(
+                                  AppLocalizations.of(context).emberAccountsUpdate,
                                   style: TextStyle(
                                     fontSize: Ember.fontSmall,
                                     fontWeight: FontWeight.w700,
@@ -1458,7 +1446,7 @@ class _SubBandState extends State<_SubBand> {
                             minimumSize: const Size(0, 40),
                           ),
                           child: Text(
-                            widget.pinging ? 'Stop' : 'Ping',
+                            widget.pinging ? AppLocalizations.of(context).emberLabelStop : AppLocalizations.of(context).pingLabel,
                             style: actionStyle,
                           ),
                         ),
@@ -1469,7 +1457,7 @@ class _SubBandState extends State<_SubBand> {
                             padding: const EdgeInsets.symmetric(horizontal: 4),
                             minimumSize: const Size(0, 40),
                           ),
-                          child: const Text('Prune', style: actionStyle),
+                          child:  Text(AppLocalizations.of(context).emberAccountsPrune, style: actionStyle),
                         ),
                       ],
                     ),
@@ -1478,8 +1466,8 @@ class _SubBandState extends State<_SubBand> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text(
-                      'Balancer',
+                     Text(
+                      AppLocalizations.of(context).emberAccountsBalancer,
                       style: TextStyle(
                         fontSize: Ember.fontSmall,
                         color: MapUi.body,
@@ -1517,14 +1505,10 @@ class _SubBandState extends State<_SubBand> {
 Future<bool> confirmCleartextSubscription(BuildContext context) async {
   final ok = await showEmberConfirm(
     context,
-    title: 'Unencrypted subscription',
+    title: AppLocalizations.of(context).emberAccountsUnencryptedSubscription,
     message:
-        'This subscription address uses plain http, not https. '
-        'The address itself is a private key, and anyone on the '
-        'network path — including the carrier — could read it '
-        'and the configs it returns, or replace them. Add it '
-        'only if you trust the network you are on.',
-    confirmLabel: 'Add anyway',
+        AppLocalizations.of(context).emberAccountsThisSubscriptionAddressUses,
+    confirmLabel: AppLocalizations.of(context).emberAccountsAddAnyway,
   );
   return ok == true;
 }
@@ -1596,7 +1580,7 @@ Future<void> showAddSubscriptionSheet(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  editing ? 'Edit subscription' : l.addSubscription,
+                  editing ? AppLocalizations.of(context).emberAccountsEditSubscription : l.addSubscription,
                   style: Ember.heading,
                 ),
                 const SizedBox(height: 13),
@@ -1622,7 +1606,7 @@ Future<void> showAddSubscriptionSheet(
                         : () =>
                               setSheetState(() => showAdvanced = !showAdvanced),
                     child: Text(
-                      showAdvanced ? 'Advanced \u25b4' : 'Advanced \u25be',
+                      showAdvanced ? AppLocalizations.of(context).emberAccountsAdvancedU25b4 : AppLocalizations.of(context).emberAccountsAdvancedU25be,
                       style: Ember.caption.copyWith(color: Ember.orange),
                     ),
                   ),
@@ -1634,7 +1618,7 @@ Future<void> showAddSubscriptionSheet(
                     textDirection: TextDirection.ltr,
                     decoration: emberField(
                       context,
-                      'Device ID (HWID) — only if the panel asks for one',
+                      AppLocalizations.of(context).emberAccountsDeviceIdHwidOnly,
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1645,7 +1629,7 @@ Future<void> showAddSubscriptionSheet(
                     keyboardType: TextInputType.url,
                     decoration: emberField(
                       context,
-                      'Fallback URL — tried when the main one fails',
+                      AppLocalizations.of(context).emberAccountsFallbackUrlTriedWhen,
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1658,7 +1642,7 @@ Future<void> showAddSubscriptionSheet(
                     maxLines: 4,
                     decoration: emberField(
                       context,
-                      'Extra headers — one per line, Name: value',
+                      AppLocalizations.of(context).emberAccountsExtraHeadersOnePer,
                     ),
                   ),
                   TextField(
@@ -1667,7 +1651,7 @@ Future<void> showAddSubscriptionSheet(
                     textDirection: TextDirection.ltr,
                     decoration: emberField(
                       context,
-                      'Certificate pin (SHA-256) \u2014 optional',
+                      AppLocalizations.of(context).emberAccountsCertificatePinSha256,
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1681,8 +1665,7 @@ Future<void> showAddSubscriptionSheet(
                     keyboardType: TextInputType.url,
                     decoration: emberField(
                       context,
-                      'Provider DNS — for this subscription\'s '
-                      'server names (optional)',
+                      AppLocalizations.of(context).emberAccountsProviderDnsForThis,
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -1707,7 +1690,7 @@ Future<void> showAddSubscriptionSheet(
                 if (offeredPin != null) ...[
                   const SizedBox(height: 10),
                   Text(
-                    'Certificate SHA-256: $offeredPin',
+                    AppLocalizations.of(context).emberAccountsCertificateSha256((offeredPin).toString()),
                     style: Ember.caption,
                     textDirection: TextDirection.ltr,
                   ),
@@ -1715,7 +1698,7 @@ Future<void> showAddSubscriptionSheet(
                   EmberButton(
                     label: busy
                         ? l.working
-                        : 'Trust this certificate and retry',
+                        : AppLocalizations.of(context).emberAccountsTrustThisCertificateAnd,
                     icon: Icons.verified_user_rounded,
                     onTap: busy
                         ? null
@@ -1763,7 +1746,7 @@ Future<void> showAddSubscriptionSheet(
                                   SnackBar(
                                     content: Text(
                                       editing
-                                          ? 'Subscription updated'
+                                          ? AppLocalizations.of(context).emberAccountsSubscriptionUpdated
                                           : l.subAdded,
                                     ),
                                   ),
@@ -1796,15 +1779,10 @@ Future<void> showAddSubscriptionSheet(
                 ],
                 if (!editing) ...[
                   const SizedBox(height: 14),
-                  Text('Free verified pools (v2go)', style: Ember.heading),
+                  Text(AppLocalizations.of(context).emberAccountsFreeVerifiedPoolsV2go, style: Ember.heading),
                   const SizedBox(height: 5),
                   Text(
-                    'Public configs the v2go project live-tests every '
-                    'hour and republishes only while they carry traffic. '
-                    'The servers belong to unknown third parties \u2014 fine '
-                    'for getting online, never for anything private. '
-                    'Tap one to fill the form; nothing is added until '
-                    'you confirm.',
+                    AppLocalizations.of(context).emberAccountsPublicConfigsTheV2go,
                     style: Ember.caption,
                   ),
                   const SizedBox(height: 9),
@@ -1814,7 +1792,7 @@ Future<void> showAddSubscriptionSheet(
                     children: [
                       for (final preset in v2goPresets)
                         EmberChip(
-                          label: preset.name.replaceFirst('v2go \u2014 ', ''),
+                          label: preset.name.replaceFirst(AppLocalizations.of(context).emberAccountsV2goU2014, ''),
                           onTap: busy
                               ? null
                               : () => setSheetState(() {
@@ -1830,7 +1808,7 @@ Future<void> showAddSubscriptionSheet(
                   label: busy
                       ? l.working
                       : editing
-                      ? 'Save changes'
+                      ? AppLocalizations.of(context).emberAccountsSaveChanges
                       : l.addSubscription,
                   icon: Icons.add_rounded,
                   onTap: busy
@@ -1842,7 +1820,7 @@ Future<void> showAddSubscriptionSheet(
                           if (url.text.trim().isEmpty) {
                             setSheetState(
                               () => errorText =
-                                  'Enter the subscription URL first.',
+                                  AppLocalizations.of(context).emberAccountsEnterTheSubscriptionUrl,
                             );
                             return;
                           }
@@ -1895,7 +1873,7 @@ Future<void> showAddSubscriptionSheet(
                                 SnackBar(
                                   content: Text(
                                     editing
-                                        ? 'Subscription updated'
+                                        ? AppLocalizations.of(context).emberAccountsSubscriptionUpdated
                                         : l.subAdded,
                                   ),
                                 ),

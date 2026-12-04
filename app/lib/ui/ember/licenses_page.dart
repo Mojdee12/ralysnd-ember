@@ -7,6 +7,7 @@
 /// engine carries Ember's own name everywhere in the app.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
@@ -38,7 +39,7 @@ class LicensesPage extends StatelessWidget {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Open Source Licenses', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberInfoLicenses, style: Ember.heading),
       ),
       body: EmberBackground(
         child: ListView(
@@ -46,19 +47,13 @@ class LicensesPage extends StatelessWidget {
           children: [
             _entry(
               context,
-              title: 'EmberWarp core',
-              license: 'GNU AGPL-3.0',
+              title: AppLocalizations.of(context).emberLicensesPageEmberwarpCore,
+              license: AppLocalizations.of(context).emberLicensesPageGnuAgpl30,
               body:
-                  'The WARP engine is built from the Aether '
-                  'client by patterniha (source at commit '
-                  'd58f9d5), renamed as its trademark policy '
-                  'requires. Under the AGPL, the complete '
-                  'corresponding source is available at the '
-                  'link below, and the full license text ships '
-                  'with the app.',
+                  AppLocalizations.of(context).emberLicensesPageTheWarpEngineIs,
               links: [
                 (
-                  'Read the AGPL-3.0 text',
+                  AppLocalizations.of(context).emberLicensesPageReadTheAgpl3,
                   () {
                     Navigator.of(context).push(
                       MaterialPageRoute(builder: (_) => const _AgplTextPage()),
@@ -66,7 +61,7 @@ class LicensesPage extends StatelessWidget {
                   },
                 ),
                 (
-                  'Source: patterniha/Aether',
+                  AppLocalizations.of(context).emberLicensesPageSourcePatternihaAether,
                   () {
                     unawaited(AndroidCore.openUrl(_aetherSourceUrl));
                   },
@@ -75,16 +70,13 @@ class LicensesPage extends StatelessWidget {
             ),
             _entry(
               context,
-              title: 'Psiphon core',
-              license: 'GNU GPL-3.0',
+              title: AppLocalizations.of(context).emberLicensesPagePsiphonCore,
+              license: AppLocalizations.of(context).emberLicensesPageGnuGpl30,
               body:
-                  'The Psiphon engine\u2019s tunnel core '
-                  '(psiphon-tunnel-core, by Psiphon Inc. and '
-                  'contributors), run through its Android '
-                  'host library.',
+                  AppLocalizations.of(context).emberLicensesPageThePsiphonEngineu2019sTunnel,
               links: [
                 (
-                  'Read the GPL-3.0 text',
+                  AppLocalizations.of(context).emberLicensesPageReadTheGpl3,
                   () {
                     Navigator.of(context).push(
                       MaterialPageRoute(builder: (_) => const _GplTextPage()),
@@ -92,7 +84,7 @@ class LicensesPage extends StatelessWidget {
                   },
                 ),
                 (
-                  'Source: Psiphon-Labs/psiphon-tunnel-core',
+                  AppLocalizations.of(context).emberLicensesPageSourcePsiphonLabsPsiphon,
                   () {
                     unawaited(AndroidCore.openUrl(_psiphonSourceUrl));
                   },
@@ -101,8 +93,8 @@ class LicensesPage extends StatelessWidget {
             ),
             _entry(
               context,
-              title: 'Shirokhorshid bootstrap',
-              license: 'GNU GPL-3.0-or-later',
+              title: AppLocalizations.of(context).emberLicensesPageShirokhorshidBootstrap,
+              license: AppLocalizations.of(context).emberLicensesPageGnuGpl302,
               // Build 2129 (Leg 2): the optional Shiro
               // bootstrap (Psiphon settings, default OFF)
               // adopts the public partner bootstrap
@@ -112,16 +104,10 @@ class LicensesPage extends StatelessWidget {
               // MehrON\u2019s public list) and its fronting
               // overrides.
               body:
-                  'The optional Shiro bootstrap in Psiphon '
-                  'settings: the public partner bootstrap '
-                  'from the Shirokhorshid project '
-                  '(Shirokhorshid/MehrON) — identity set, '
-                  'embedded server list and fronting '
-                  'overrides, used only when the toggle is '
-                  'on.',
+                  AppLocalizations.of(context).emberLicensesPageTheOptionalShiroBootstrap,
               links: [
                 (
-                  'Read the GPL-3.0 text',
+                  AppLocalizations.of(context).emberLicensesPageReadTheGpl3,
                   () {
                     Navigator.of(context).push(
                       MaterialPageRoute(builder: (_) => const _GplTextPage()),
@@ -129,7 +115,7 @@ class LicensesPage extends StatelessWidget {
                   },
                 ),
                 (
-                  'Source: shirokhorshid/shirokhorshid-android',
+                  AppLocalizations.of(context).emberLicensesPageSourceShirokhorshidShirokhorshidAndroid,
                   () {
                     unawaited(AndroidCore.openUrl(_shiroSourceUrl));
                   },
@@ -144,13 +130,10 @@ class LicensesPage extends StatelessWidget {
               // binary in the DPI Lab, with its MIT text
               // bundled (assets/licenses/senpai-mit.txt).
               body:
-                  'The Senpai endpoint scanner in the DPI '
-                  'Lab, by matinsenpai and contributors — '
-                  'the binary ships unmodified from the '
-                  'LML release, under the MIT License.',
+                  AppLocalizations.of(context).emberLicensesPageTheSenpaiEndpointScanner,
               links: [
                 (
-                  'Read the MIT text',
+                  AppLocalizations.of(context).emberLicensesPageReadTheMitText,
                   () {
                     Navigator.of(context).push(
                       MaterialPageRoute(builder: (_) => const _SenpaiMitTextPage()),
@@ -158,7 +141,7 @@ class LicensesPage extends StatelessWidget {
                   },
                 ),
                 (
-                  'Source: matinsenpai/senpaiscanner',
+                  AppLocalizations.of(context).emberLicensesPageSourceMatinsenpaiSenpaiscanner,
                   () {
                     unawaited(AndroidCore.openUrl(_senpaiSourceUrl));
                   },
@@ -167,8 +150,8 @@ class LicensesPage extends StatelessWidget {
             ),
             _entry(
               context,
-              title: 'Offline country data (v2fly/geoip)',
-              license: 'CC BY-SA 4.0',
+              title: AppLocalizations.of(context).emberLicensesPageOfflineCountryDataV2fly,
+              license: AppLocalizations.of(context).emberLicensesPageCcBySa4,
               // Build 2129 (Leg 6): the offline IP→country
               // range tables behind the exit-country
               // fallback, adapted from v2fly/geoip release
@@ -176,18 +159,10 @@ class LicensesPage extends StatelessWidget {
               // CC BY 4.0). The notice and the full
               // CC BY-SA 4.0 text ship as assets.
               body:
-                  'The offline country tables the app '
-                  'consults when an exit lookup cannot name '
-                  'a country: adapted from the v2fly/geoip '
-                  'release 202610050438 — country ranges '
-                  'converted to sorted, merged IP ranges, '
-                  'with private, test and unspecified '
-                  'groups omitted. The v2fly project also '
-                  'credits free IP geolocation data by '
-                  'DB-IP (CC BY 4.0).',
+                  AppLocalizations.of(context).emberLicensesPageTheOfflineCountryTables,
               links: [
                 (
-                  'Read the data notice',
+                  AppLocalizations.of(context).emberLicensesPageReadTheDataNotice,
                   () {
                     Navigator.of(context).push(
                       MaterialPageRoute(
@@ -197,7 +172,7 @@ class LicensesPage extends StatelessWidget {
                   },
                 ),
                 (
-                  'Read the CC BY-SA 4.0 text',
+                  AppLocalizations.of(context).emberLicensesPageReadTheCcBy,
                   () {
                     Navigator.of(context).push(
                       MaterialPageRoute(
@@ -207,7 +182,7 @@ class LicensesPage extends StatelessWidget {
                   },
                 ),
                 (
-                  'Source: v2fly/geoip',
+                  AppLocalizations.of(context).emberLicensesPageSourceV2flyGeoip,
                   () {
                     unawaited(AndroidCore.openUrl(_geoipSourceUrl));
                   },
@@ -216,15 +191,13 @@ class LicensesPage extends StatelessWidget {
             ),
             _entry(
               context,
-              title: 'Xray core (patched)',
-              license: 'Mozilla Public License 2.0',
+              title: AppLocalizations.of(context).emberLicensesPageXrayCorePatched,
+              license: AppLocalizations.of(context).emberLicensesPageMozillaPublicLicense2,
               body:
-                  'The V2Ray engine, with the dialMode / '
-                  'Finalmask / +one patches from the '
-                  'patterniha fork of XTLS/Xray-core.',
+                  AppLocalizations.of(context).emberLicensesPageTheV2rayEngineWith,
               links: [
                 (
-                  'Source: XTLS/Xray-core',
+                  AppLocalizations.of(context).emberLicensesPageSourceXtlsXrayCore,
                   () {
                     unawaited(AndroidCore.openUrl(_xraySourceUrl));
                   },
@@ -233,15 +206,15 @@ class LicensesPage extends StatelessWidget {
             ),
             _entry(
               context,
-              title: 'OpenVPN3 core',
+              title: AppLocalizations.of(context).emberLicensesPageOpenvpn3Core,
               // Build 2095 (whole-app journey audit, §9
               // minor): OpenVPN3 is AGPL-3.0 — it was
               // mislabelled MPL 2.0 here.
-              license: 'GNU Affero General Public License 3.0',
-              body: 'The OpenVPN engine’s protocol core.',
+              license: AppLocalizations.of(context).emberLicensesPageGnuAfferoGeneralPublic,
+              body: AppLocalizations.of(context).emberLicensesPageTheOpenvpnEngineS,
               links: [
                 (
-                  'Source: OpenVPN/openvpn3',
+                  AppLocalizations.of(context).emberLicensesPageSourceOpenvpnOpenvpn3,
                   () {
                     unawaited(AndroidCore.openUrl(_openVpnSourceUrl));
                   },
@@ -250,15 +223,13 @@ class LicensesPage extends StatelessWidget {
             ),
             _entry(
               context,
-              title: 'dnstt client',
-              license: 'Public domain (CC0)',
+              title: AppLocalizations.of(context).emberLicensesPageDnsttClient,
+              license: AppLocalizations.of(context).emberLicensesPagePublicDomainCc0,
               body:
-                  'The DNSTT underlay\u2019s tunnel client, by '
-                  'David Fifield and contributors — DNS tunnel '
-                  'transport for the V2Ray chain.',
+                  AppLocalizations.of(context).emberLicensesPageTheDnsttUnderlayu2019sTunnel,
               links: [
                 (
-                  'Source: Mygod/dnstt',
+                  AppLocalizations.of(context).emberLicensesPageSourceMygodDnstt,
                   () {
                     unawaited(AndroidCore.openUrl(_dnsttSourceUrl));
                   },
@@ -267,14 +238,13 @@ class LicensesPage extends StatelessWidget {
             ),
             _entry(
               context,
-              title: 'wstunnel client',
+              title: AppLocalizations.of(context).emberLicensesPageWstunnelClient,
               license: 'MIT',
               body:
-                  'The WireGuard-over-WebSocket forwarder, by '
-                  'erebe and contributors.',
+                  AppLocalizations.of(context).emberLicensesPageTheWireguardOverWebsocket,
               links: [
                 (
-                  'Source: erebe/wstunnel',
+                  AppLocalizations.of(context).emberLicensesPageSourceErebeWstunnel,
                   () {
                     unawaited(AndroidCore.openUrl(_wstunnelSourceUrl));
                   },
@@ -283,7 +253,7 @@ class LicensesPage extends StatelessWidget {
             ),
             _entry(
               context,
-              title: 'WG Tunnel backend',
+              title: AppLocalizations.of(context).emberLicensesPageWgTunnelBackend,
               license: 'MIT',
               // Build 2104: the AmneziaWG engine IS WG
               // Tunnel's backend (com.wgtunnel:backend,
@@ -305,27 +275,16 @@ class LicensesPage extends StatelessWidget {
               // the Android artifacts do not contain
               // (iteration 3, L5).
               body:
-                  'The AmneziaWG engine: the tunnel backend, '
-                  'its Android JNI bridge and its config '
-                  'parser, from the WG Tunnel project by '
-                  'Zane Schepke and contributors. Its tunnel '
-                  'library is built on amneziawg-go by the '
-                  'Amnezia VPN team (MIT License), its '
-                  'config parser embeds a Curve25519 '
-                  'implementation (Apache License 2.0), and '
-                  'the backend links hev-socks5-tunnel, '
-                  'Copyright (c) hev and contributors '
-                  '(MIT License), per the core\u2019s NOTICE '
-                  'file.',
+                  AppLocalizations.of(context).emberLicensesPageTheAmneziawgEngineThe,
               links: [
                 (
-                  'Source: wgtunnel/android',
+                  AppLocalizations.of(context).emberLicensesPageSourceWgtunnelAndroid,
                   () {
                     unawaited(AndroidCore.openUrl(_wgTunnelSourceUrl));
                   },
                 ),
                 (
-                  'Source: wgtunnel/core',
+                  AppLocalizations.of(context).emberLicensesPageSourceWgtunnelCore,
                   () {
                     unawaited(
                       AndroidCore.openUrl(_wgTunnelCoreSourceUrl),
@@ -415,7 +374,7 @@ class _GeoIpNoticeTextPageState extends State<_GeoIpNoticeTextPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('GeoIP data notice', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberLicensesPageGeoipDataNotice, style: Ember.heading),
       ),
       body: EmberBackground(
         child: FutureBuilder<String>(
@@ -426,7 +385,7 @@ class _GeoIpNoticeTextPageState extends State<_GeoIpNoticeTextPage> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 32),
                   child: Text(
-                    'The notice text could not be loaded.',
+                    AppLocalizations.of(context).emberLicensesPageTheNoticeTextCould,
                     style: Ember.dimStyle,
                     textAlign: TextAlign.center,
                   ),
@@ -477,7 +436,7 @@ class _GeoIpLicenseTextPageState extends State<_GeoIpLicenseTextPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('CC BY-SA 4.0', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberLicensesPageCcBySa4, style: Ember.heading),
       ),
       body: EmberBackground(
         child: FutureBuilder<String>(
@@ -488,7 +447,7 @@ class _GeoIpLicenseTextPageState extends State<_GeoIpLicenseTextPage> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 32),
                   child: Text(
-                    'The license text could not be loaded.',
+                    AppLocalizations.of(context).emberLicensesPageTheLicenseTextCould,
                     style: Ember.dimStyle,
                     textAlign: TextAlign.center,
                   ),
@@ -539,7 +498,7 @@ class _SenpaiMitTextPageState extends State<_SenpaiMitTextPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('MIT License', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberLicensesPageMitLicense, style: Ember.heading),
       ),
       body: EmberBackground(
         child: FutureBuilder<String>(
@@ -550,7 +509,7 @@ class _SenpaiMitTextPageState extends State<_SenpaiMitTextPage> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 32),
                   child: Text(
-                    'The license text could not be loaded.',
+                    AppLocalizations.of(context).emberLicensesPageTheLicenseTextCould,
                     style: Ember.dimStyle,
                     textAlign: TextAlign.center,
                   ),
@@ -601,7 +560,7 @@ class _GplTextPageState extends State<_GplTextPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('GNU GPL-3.0', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberLicensesPageGnuGpl30, style: Ember.heading),
       ),
       body: EmberBackground(
         child: FutureBuilder<String>(
@@ -612,7 +571,7 @@ class _GplTextPageState extends State<_GplTextPage> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 32),
                   child: Text(
-                    'The license text could not be loaded.',
+                    AppLocalizations.of(context).emberLicensesPageTheLicenseTextCould,
                     style: Ember.dimStyle,
                     textAlign: TextAlign.center,
                   ),
@@ -666,7 +625,7 @@ class _AgplTextPageState extends State<_AgplTextPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('GNU AGPL-3.0', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberLicensesPageGnuAgpl30, style: Ember.heading),
       ),
       // Build 2092 (item 55): the page sits on the shared
       // Ember background like the other pushed pages.
@@ -679,7 +638,7 @@ class _AgplTextPageState extends State<_AgplTextPage> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 32),
                   child: Text(
-                    'The license text could not be loaded.',
+                    AppLocalizations.of(context).emberLicensesPageTheLicenseTextCould,
                     style: Ember.dimStyle,
                     textAlign: TextAlign.center,
                   ),

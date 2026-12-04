@@ -7,6 +7,7 @@
 /// feature is on.
 
 import 'package:flutter/material.dart';
+import '../../l10n/app_localizations.dart';
 
 import '../../xray/smart_groups.dart';
 import '../../xray/xray_controller.dart';
@@ -75,27 +76,23 @@ class _SmartGroupsPageState extends State<SmartGroupsPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Smart groups', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberSettingsSmartGroups, style: Ember.heading),
       ),
       body: EmberBackground(child: ListView(
         padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + kToolbarHeight + 8, 16, 24),
         children: [
           Text(
-            'A smart group gathers the configs a rule matches '
-            'into one section of the config list. A config keeps '
-            'its subscription too — the group is a second home, '
-            'not a move.',
+            AppLocalizations.of(context).emberSmartGroupsPageASmartGroupGathers,
             style: Ember.body,
           ),
           const SizedBox(height: 14),
           if (rules.isEmpty)
             // Build 2116 (AP-19): the shared empty state,
             // inside the page's card like before.
-            const GlassCard(
+             GlassCard(
               child: EmberEmpty(
                 icon: Icons.auto_awesome_outlined,
-                text: 'No rules yet. Add one — for example, all '
-                    'VLESS configs, or every config under 150 ms.',
+                text: AppLocalizations.of(context).emberSmartGroupsPageNoRulesYetAdd,
               ),
             )
           else
@@ -116,15 +113,14 @@ class _SmartGroupsPageState extends State<SmartGroupsPage> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '${_memberCount(rules[i])} config'
-                                '${_memberCount(rules[i]) == 1 ? '' : 's'}',
+                                AppLocalizations.of(context).emberSmartGroupsPageConfig((_memberCount(rules[i])).toString(), (_memberCount(rules[i]) == 1 ? '' : 's').toString()),
                                 style: Ember.body,
                               ),
                             ],
                           ),
                         ),
                         IconButton(
-                          tooltip: 'Edit rule',
+                          tooltip: AppLocalizations.of(context).emberSniSpoofPageEditRule,
                           icon: const Icon(
                             Icons.edit_outlined,
                             size: 19,
@@ -133,7 +129,7 @@ class _SmartGroupsPageState extends State<SmartGroupsPage> {
                           onPressed: () => _editRule(rules[i]),
                         ),
                         IconButton(
-                          tooltip: 'Delete rule',
+                          tooltip: AppLocalizations.of(context).emberSniSpoofPageDeleteRule,
                           icon: const Icon(
                             Icons.delete_outline_rounded,
                             size: 19,
@@ -151,7 +147,7 @@ class _SmartGroupsPageState extends State<SmartGroupsPage> {
           OutlinedButton.icon(
             onPressed: () => _editRule(null),
             icon: const Icon(Icons.add_rounded, size: 19),
-            label: const Text('Add a rule'),
+            label:  Text(AppLocalizations.of(context).emberSniSpoofPageAddARule),
             style: OutlinedButton.styleFrom(
               foregroundColor: Ember.orange,
               side: BorderSide(color: Ember.orange.withValues(alpha: 0.7)),
@@ -193,13 +189,17 @@ class _RuleDialogState extends State<_RuleDialog> {
     _value.addListener(() => setState(() {}));
   }
 
-  static const _fieldLabels = {
-    'protocol': 'Protocol is',
-    'name': 'Name contains',
-    'address': 'Server contains',
-    'subscription': 'Subscription name contains',
-    'latency': 'Latency at most (ms)',
-  };
+  String _fieldLabel(String f) {
+    final l = AppLocalizations.of(context);
+    return switch (f) {
+      'protocol' => l.emberSmartGroupsPageProtocolIs,
+      'name' => l.emberSmartGroupsPageNameContains,
+      'address' => l.emberSmartGroupsPageServerContains,
+      'subscription' => l.emberSmartGroupsPageSubscriptionNameContains,
+      'latency' => l.emberSmartGroupsPageLatencyAtMostMs,
+      _ => f,
+    };
+  }
 
   @override
   void dispose() {
@@ -212,7 +212,7 @@ class _RuleDialogState extends State<_RuleDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(
-        widget.existing == null ? 'Add a rule' : 'Edit rule',
+        widget.existing == null ? AppLocalizations.of(context).emberSniSpoofPageAddARule : AppLocalizations.of(context).emberSniSpoofPageEditRule,
         style: Ember.heading,
       ),
       content: Column(
@@ -224,7 +224,7 @@ class _RuleDialogState extends State<_RuleDialog> {
             style: Ember.body.copyWith(color: Ember.text),
             // Build 2116 (AP-08): the shared field, like
             // every other form in the app.
-            decoration: emberField(context, 'Group name (optional)'),
+            decoration: emberField(context, AppLocalizations.of(context).emberSmartGroupsPageGroupNameOptional),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -233,7 +233,7 @@ class _RuleDialogState extends State<_RuleDialog> {
             children: [
               for (final f in SmartGroupRule.fields)
                 EmberChip(
-                  label: _fieldLabels[f]!,
+                  label: _fieldLabel(f),
                   compact: true,
                   selected: _field == f,
                   onTap: () => setState(() => _field = f),
@@ -251,10 +251,10 @@ class _RuleDialogState extends State<_RuleDialog> {
             decoration: emberField(
               context,
               _field == 'protocol'
-                  ? 'Protocol (vless, vmess, trojan, …)'
+                  ? AppLocalizations.of(context).emberSmartGroupsPageProtocolVlessVmessTrojan
                   : _field == 'latency'
-                  ? 'Milliseconds'
-                  : 'Text to match',
+                  ? AppLocalizations.of(context).emberLabelMilliseconds
+                  : AppLocalizations.of(context).emberSmartGroupsPageTextToMatch,
             ),
           ),
         ],
@@ -262,7 +262,7 @@ class _RuleDialogState extends State<_RuleDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child:  Text(AppLocalizations.of(context).emberShellCancel),
         ),
         // Build 2116 (AP-08): the shared dialog action — a
         // TextButton in the token orange, not a stock
@@ -280,8 +280,8 @@ class _RuleDialogState extends State<_RuleDialog> {
                     value: _value.text.trim(),
                   ),
                 ),
-          child: const Text(
-            'Save',
+          child:  Text(
+            AppLocalizations.of(context).emberRuleBuilderPageSave,
             style: TextStyle(color: Ember.orange),
           ),
         ),

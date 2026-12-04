@@ -16,6 +16,7 @@
 library;
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 
@@ -45,7 +46,7 @@ class DailyReportPage extends StatelessWidget {
         // centered, enlarged title was the only one of its
         // kind — the app dialect is the left-aligned plain
         // Ember.heading title (the recycle bin's form).
-        title: Text('Daily problem report', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberSettingsDailyProblemReport, style: Ember.heading),
       ),
       body: EmberBackground(
         child: ListenableBuilder(
@@ -59,12 +60,7 @@ class DailyReportPage extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 110, 16, 24),
               children: [
                 Text(
-                  'Problems recorded today '
-                  '(${now.year}-${now.month.toString().padLeft(2, '0')}'
-                  '-${now.day.toString().padLeft(2, '0')}). The journal '
-                  'keeps a rolling 7 days and never records addresses, '
-                  'links or credentials — only what kind of problem, '
-                  'on which named config, and why.',
+                  AppLocalizations.of(context).emberDailyReportPageProblemsRecordedTodayThe((now.year).toString(), (now.month.toString().padLeft(2, '0')).toString(), (now.day.toString().padLeft(2, '0')).toString()),
                   style: Ember.caption,
                 ),
                 const SizedBox(height: 14),
@@ -76,15 +72,16 @@ class DailyReportPage extends StatelessWidget {
                 // shape as the digest below.
                 MapActionPill(
                   icon: Icons.send_outlined,
-                  label: 'Send problem report',
+                  label: AppLocalizations.of(context).emberDailyReportPageSendProblemReport,
                   primary: true,
                   onTap: () => XrayPlatform.shareText(
                     oneTapReportText(
                       journal,
                       now: now,
                       appLine: 'App $appVersion (build $appBuildNumber)',
+                      l: AppLocalizations.of(context),
                     ),
-                    title: 'Ember problem report',
+                    title: AppLocalizations.of(context).emberDailyReportPageEmberProblemReport,
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -92,7 +89,7 @@ class DailyReportPage extends StatelessWidget {
                 const SizedBox(height: 14),
                 if (events.isEmpty)
                   Text(
-                    'No problems recorded today.',
+                    AppLocalizations.of(context).emberDailyReportPageNoProblemsRecordedToday,
                     style: Ember.body,
                   )
                 else ...[
@@ -109,7 +106,10 @@ class DailyReportPage extends StatelessWidget {
                               children: [
                                 Expanded(
                                   child: Text(
-                                    ProblemTypes.label(entry.key),
+                                    ProblemTypes.label(
+                                      entry.key,
+                                      AppLocalizations.of(context),
+                                    ),
                                     style: Ember.body,
                                   ),
                                 ),
@@ -155,7 +155,7 @@ class DailyReportPage extends StatelessWidget {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              '${ProblemTypes.label(e.type)}'
+                              '${ProblemTypes.label(e.type, AppLocalizations.of(context))}'
                               '${e.stage.isEmpty ? '' : ' · ${e.stage}'}'
                               ' — ${e.reason}',
                               style: Ember.caption,
@@ -171,12 +171,15 @@ class DailyReportPage extends StatelessWidget {
                     Expanded(
                       child: MapActionPill(
                         icon: Icons.share_outlined,
-                        label: 'Share report',
+                        label: AppLocalizations.of(context).emberDailyReportPageShareReport,
                         onTap: events.isEmpty
                             ? null
                             : () => XrayPlatform.shareText(
-                                journal.digestText(now),
-                                title: 'Ember daily problem report',
+                                journal.digestText(
+                                  now,
+                                  l: AppLocalizations.of(context),
+                                ),
+                                title: AppLocalizations.of(context).emberDailyReportPageEmberDailyProblemReport,
                               ),
                       ),
                     ),
@@ -184,7 +187,7 @@ class DailyReportPage extends StatelessWidget {
                     Expanded(
                       child: MapActionPill(
                         icon: Icons.delete_outline,
-                        label: 'Clear',
+                        label: AppLocalizations.of(context).emberSettingsClear,
                         onTap: journal.isEmpty
                             ? null
                             : () => xray.clearProblemJournal(),
@@ -242,16 +245,13 @@ class _DetailedLogSectionState extends State<_DetailedLogSection> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Chasing a problem right now? Collect detailed '
-            'logs for 10 minutes: the core log level goes '
-            'to debug (from the next connect) while the '
-            'journal records, then send the report above.',
+            AppLocalizations.of(context).emberDailyReportPageChasingAProblemRight,
             style: Ember.caption,
           ),
           const SizedBox(height: 10),
           MapActionPill(
             icon: Icons.timer_outlined,
-            label: 'Collect detailed logs for 10 minutes',
+            label: AppLocalizations.of(context).emberDailyReportPageCollectDetailedLogsFor,
             onTap: () => unawaited(xray.startDetailedLogging()),
           ),
         ],
@@ -268,8 +268,7 @@ class _DetailedLogSectionState extends State<_DetailedLogSection> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Detailed logging on — $mmss left. Reproduce '
-            'the problem now; its events land in the report.',
+            AppLocalizations.of(context).emberDailyReportPageDetailedLoggingOnLeft((mmss).toString()),
             style: Ember.body,
           ),
           const SizedBox(height: 10),
@@ -278,15 +277,16 @@ class _DetailedLogSectionState extends State<_DetailedLogSection> {
               Expanded(
                 child: MapActionPill(
                   icon: Icons.send_outlined,
-                  label: 'Send report now',
+                  label: AppLocalizations.of(context).emberDailyReportPageSendReportNow,
                   primary: true,
                   onTap: () => XrayPlatform.shareText(
                     oneTapReportText(
                       xray.problemJournal,
                       now: DateTime.now(),
                       appLine: 'App $appVersion (build $appBuildNumber)',
+                      l: AppLocalizations.of(context),
                     ),
-                    title: 'Ember problem report',
+                    title: AppLocalizations.of(context).emberDailyReportPageEmberProblemReport,
                   ),
                 ),
               ),
@@ -294,7 +294,7 @@ class _DetailedLogSectionState extends State<_DetailedLogSection> {
               Expanded(
                 child: MapActionPill(
                   icon: Icons.stop_circle_outlined,
-                  label: 'Stop',
+                  label: AppLocalizations.of(context).emberLabelStop,
                   onTap: () => unawaited(xray.endDetailedLogging()),
                 ),
               ),

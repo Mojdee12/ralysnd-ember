@@ -316,11 +316,20 @@ void main() {
     final page = dartSrc('ui/ember/licenses_page.dart');
 
     test('the WG Tunnel entry carries MIT + the NOTICE entries', () {
-      expect(page, contains('WG Tunnel backend'));
+      // PIN UPDATED by build 2167 (WS4): the entry title is
+      // localized — ARB key emberLicensesPageWgTunnelBackend
+      // (en 'WG Tunnel backend'), used in licenses_page.dart.
+      expect(page, contains('emberLicensesPageWgTunnelBackend'));
       expect(page, contains('Zane Schepke'));
       expect(page, contains('amneziawg-go'));
       expect(page, contains('Curve25519'));
-      expect(page, contains('Apache License 2.0'));
+      // PIN UPDATED by build 2167 (WS4): the NOTICE copy is
+      // localized — 'Apache License 2.0' now lives in the en
+      // value of ARB key emberLicensesPageTheAmneziawgEngineThe
+      // (the AmneziaWG engine paragraph, which also carries
+      // the Zane Schepke / amneziawg-go / Curve25519 /
+      // hev-socks5-tunnel credits), used in licenses_page.dart.
+      expect(page, contains('emberLicensesPageTheAmneziawgEngineThe'));
       // Iteration 2 (L4): the NOTICE's third entry — the
       // backend links hev-socks5-tunnel (MIT).
       expect(page, contains('hev-socks5-tunnel'));
@@ -333,7 +342,7 @@ void main() {
     test('pubspec is 2.2.0+2119', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
   });

@@ -185,8 +185,18 @@ void main() {
   group('B13-10 Block QUIC label (2108-L2)', () {
     test('the settings row names all of UDP/443', () {
       final settings = read('lib/ui/ember/ember_settings.dart');
-      expect(settings, contains("label: 'Block QUIC (all UDP/443)'"));
-      expect(settings, contains('Drops every UDP packet to port 443'));
+      // PIN UPDATED by build 2167 (WS4): the row label and
+      // subtitle are localized — ARB keys
+      // emberSettingsBlockQuicAllUdp (en 'Block QUIC (all
+      // UDP/443)', at its label call site) and
+      // emberSettingsDropsEveryUdpPacket (en 'Drops every UDP
+      // packet to port 443, QUIC or not…'), used in
+      // ember_settings.dart.
+      expect(
+          settings,
+          contains(
+              'label: AppLocalizations.of(context).emberSettingsBlockQuicAllUdp'));
+      expect(settings, contains('emberSettingsDropsEveryUdpPacket'));
     });
   });
 }

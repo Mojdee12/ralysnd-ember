@@ -4,6 +4,7 @@
 /// in Settings; every feature behind them is DEFAULT OFF.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -55,18 +56,15 @@ class QuarantinePage2147 extends StatelessWidget {
       builder: (context, _) {
         final cut = xray.quarantinedProfiles;
         return _pageShell(
-          title: 'Quarantine',
+          title: AppLocalizations.of(context).emberLabelQuarantine,
           children: [
             Text(
-              'Configs cut by the quarantine rule or the ping '
-              'sweep live here — disabled, never deleted. '
-              'Restoring one clears its strike count; it can '
-              'connect again immediately.',
+              AppLocalizations.of(context).emberIranPages2147ConfigsCutByThe,
               style: Ember.caption,
             ),
             const SizedBox(height: 14),
             if (cut.isEmpty)
-              Text('Nothing is quarantined.', style: Ember.body)
+              Text(AppLocalizations.of(context).emberIranPages2147NothingIsQuarantined, style: Ember.body)
             else
               for (final p in cut)
                 Padding(
@@ -84,7 +82,7 @@ class QuarantinePage2147 extends StatelessWidget {
                               const SizedBox(height: 2),
                               Text(
                                 p.quarantineReason.isEmpty
-                                    ? 'Quarantined'
+                                    ? AppLocalizations.of(context).emberLabelQuarantined
                                     : p.quarantineReason,
                                 style: Ember.caption,
                               ),
@@ -94,7 +92,7 @@ class QuarantinePage2147 extends StatelessWidget {
                         TextButton(
                           onPressed: () =>
                               xray.restoreFromQuarantine(p.id),
-                          child: const Text('RESTORE'),
+                          child:  Text(AppLocalizations.of(context).emberIranPages2147Restore),
                         ),
                       ],
                     ),
@@ -143,7 +141,7 @@ class _SniScanPage2147State extends State<SniScanPage2147> {
         host: host,
         handshakeOk: true,
         firstByteMs: sw.elapsedMilliseconds,
-        note: 'TLS handshake completed',
+        note: AppLocalizations.of(context).emberIranPages2147TlsHandshakeCompleted,
       );
     } catch (e) {
       sw.stop();
@@ -152,8 +150,8 @@ class _SniScanPage2147State extends State<SniScanPage2147> {
         handshakeOk: false,
         firstByteMs: -1,
         note: e is SocketException
-            ? 'No answer (${e.osError?.message ?? 'socket error'})'
-            : 'Handshake failed',
+            ? AppLocalizations.of(context).emberIranPages2147NoAnswer((e.osError?.message ?? 'socket error').toString())
+            : AppLocalizations.of(context).emberIranPages2147HandshakeFailed,
       );
     } finally {
       socket?.destroy();
@@ -165,7 +163,7 @@ class _SniScanPage2147State extends State<SniScanPage2147> {
       _scanning = true;
       _stop = false;
       _results = [];
-      _note = 'Probing ${kSniScanHosts.length} candidate fronts…';
+      _note = AppLocalizations.of(context).emberIranPages2147ProbingCandidateFronts((kSniScanHosts.length).toString());
     });
     final found = <SniScanResult>[];
     for (var i = 0; i < kSniScanHosts.length && !_stop; i += 6) {
@@ -180,10 +178,8 @@ class _SniScanPage2147State extends State<SniScanPage2147> {
       setState(() {
         _scanning = false;
         _note = _stop
-            ? 'Stopped.'
-            : '$pass of ${found.length} fronts answered a TLS '
-                  'handshake on this network. Tap a passer to copy '
-                  'it — paste it as a config\'s SNI in its editor.';
+            ? AppLocalizations.of(context).emberLabelStopped
+            : AppLocalizations.of(context).emberIranPages2147OfFrontsAnsweredA((pass).toString(), (found.length).toString());
       });
     }
   }
@@ -191,13 +187,10 @@ class _SniScanPage2147State extends State<SniScanPage2147> {
   @override
   Widget build(BuildContext context) {
     return _pageShell(
-      title: 'Whitelist SNI scan',
+      title: AppLocalizations.of(context).emberSettingsWhitelistSniScan,
       children: [
         Text(
-          'On whitelist-style filtering, only approved names '
-          'pass. This scan tries a real TLS handshake with '
-          'each candidate front FROM this network and ranks '
-          'the ones that answer.',
+          AppLocalizations.of(context).emberIranPages2147OnWhitelistStyleFiltering,
           style: Ember.caption,
         ),
         const SizedBox(height: 14),
@@ -215,7 +208,7 @@ class _SniScanPage2147State extends State<SniScanPage2147> {
                   onPressed: _scanning
                       ? () => setState(() => _stop = true)
                       : _scan,
-                  child: Text(_scanning ? 'STOP' : 'RUN SCAN'),
+                  child: Text(_scanning ? 'STOP' : AppLocalizations.of(context).emberIranPages2147RunScan),
                 ),
               ),
             ],
@@ -238,8 +231,7 @@ class _SniScanPage2147State extends State<SniScanPage2147> {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                '${r.host} copied — paste it as the '
-                                'SNI in a config\'s editor.',
+                                AppLocalizations.of(context).emberIranPages2147CopiedPasteItAs((r.host).toString()),
                               ),
                             ),
                           );
@@ -266,7 +258,7 @@ class _SniScanPage2147State extends State<SniScanPage2147> {
                       )
                     else
                       Text(
-                        'Blocked',
+                        AppLocalizations.of(context).emberIranPages2147Blocked,
                         style: Ember.body.copyWith(color: Ember.red),
                       ),
                   ],
@@ -298,7 +290,7 @@ class _DiagnosisPage2147State extends State<DiagnosisPage2147> {
     final t = title.toLowerCase();
     if (t.contains('dns') || t.contains('domain')) return 'dns';
     if (t.contains('tls') || t.contains('handshake')) return 'tls';
-    if (t.contains('real request') || t.contains('crosses')) {
+    if (t.contains(AppLocalizations.of(context).emberIranPages2147RealRequest) || t.contains('crosses')) {
       return 'firstByte';
     }
     return 'tcp';
@@ -320,19 +312,18 @@ class _DiagnosisPage2147State extends State<DiagnosisPage2147> {
           selected.address,
         ).timeout(const Duration(seconds: 6));
         rungs.add((
-          step: 'DNS resolves the server name',
+          step: AppLocalizations.of(context).emberIranPages2147DnsResolvesTheServer,
           ok: found.isNotEmpty,
           finding: found.isEmpty
-              ? '${selected.address} did not resolve.'
-              : '${selected.address} resolved to '
-                    '${found.first.address}.',
+              ? AppLocalizations.of(context).emberIranPages2147DidNotResolve((selected.address).toString())
+              : AppLocalizations.of(context).emberIranPages2147ResolvedTo((selected.address).toString(), (found.first.address).toString()),
           remedy: diagnosisRemedyFor('dns'),
         ));
       } catch (_) {
         rungs.add((
-          step: 'DNS resolves the server name',
+          step: AppLocalizations.of(context).emberIranPages2147DnsResolvesTheServer,
           ok: false,
-          finding: '${selected.address} did not resolve.',
+          finding: AppLocalizations.of(context).emberIranPages2147DidNotResolve((selected.address).toString()),
           remedy: diagnosisRemedyFor('dns'),
         ));
       }
@@ -358,16 +349,12 @@ class _DiagnosisPage2147State extends State<DiagnosisPage2147> {
   Widget build(BuildContext context) {
     final xray = widget.xray;
     return _pageShell(
-      title: 'Guided diagnosis',
+      title: AppLocalizations.of(context).emberSettingsGuidedDiagnosis,
       children: [
         Text(
           xray.state.running
-              ? 'Walks the running tunnel rung by rung and '
-                    'names the remedy for the first rung that '
-                    'fails.'
-              : 'Walks the selected config rung by rung — '
-                    'DNS, TCP, TLS, first request — and names '
-                    'the remedy for the first rung that fails.',
+              ? AppLocalizations.of(context).emberIranPages2147WalksTheRunningTunnel
+              : AppLocalizations.of(context).emberIranPages2147WalksTheSelectedConfig,
           style: Ember.caption,
         ),
         const SizedBox(height: 12),
@@ -375,7 +362,7 @@ class _DiagnosisPage2147State extends State<DiagnosisPage2147> {
           alignment: Alignment.centerRight,
           child: TextButton(
             onPressed: _running ? null : _run,
-            child: Text(_running ? 'RUNNING…' : 'RUN DIAGNOSIS'),
+            child: Text(_running ? 'RUNNING…' : AppLocalizations.of(context).emberIranPages2147RunDiagnosis),
           ),
         ),
         const SizedBox(height: 8),
@@ -408,7 +395,7 @@ class _DiagnosisPage2147State extends State<DiagnosisPage2147> {
                   if (!rung.ok) ...[
                     const SizedBox(height: 6),
                     Text(
-                      'Remedy: ${rung.remedy}',
+                      AppLocalizations.of(context).emberIranPages2147Remedy((rung.remedy).toString()),
                       style: Ember.caption.copyWith(color: Ember.orange),
                     ),
                   ],

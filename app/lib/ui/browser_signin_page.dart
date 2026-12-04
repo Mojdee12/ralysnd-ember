@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -147,7 +148,7 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Sign in with Mozilla', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberBrowserSigninPageSignInWithMozilla, style: Ember.heading),
         bottom: _loading
             ? const PreferredSize(
                 preferredSize: Size.fromHeight(2),
@@ -174,14 +175,13 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
                       ),
                       const SizedBox(height: 14),
                       Text(
-                        'The sign-in page could not be loaded. '
-                        'Check the connection and try again.',
+                        AppLocalizations.of(context).emberBrowserSigninPageTheSignInPage,
                         style: Ember.dimStyle,
                         textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: 18),
                       EmberButton(
-                        label: 'Reload',
+                        label: AppLocalizations.of(context).emberLabelReload,
                         icon: Icons.refresh_rounded,
                         onTap: () {
                           setState(() {

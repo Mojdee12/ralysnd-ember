@@ -22,6 +22,7 @@
 /// document changes nothing.
 
 import 'dart:convert';
+import '../../l10n/app_localizations.dart';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -82,6 +83,7 @@ Future<List<String>> applyEngineSections(
   PsiphonController? psiphon,
   AetherController? warp,
   AetherController? masque,
+  AppLocalizations? l,
 }) async {
   final failed = <String>[];
   final ovpn = sections['openVpnProfiles'];
@@ -101,9 +103,9 @@ Future<List<String>> applyEngineSections(
     }
     try {
       await openvpn.restoreProfiles(restored);
-      if (damaged > 0) failed.add('OpenVPN profiles');
+      if (damaged > 0) failed.add((l?.emberOpenvpnPagesOpenvpnProfiles ?? 'OpenVPN profiles'));
     } catch (_) {
-      failed.add('OpenVPN profiles');
+      failed.add((l?.emberOpenvpnPagesOpenvpnProfiles ?? 'OpenVPN profiles'));
     }
   } else if (ovpn != null) {
     // Build 2126 (audit A26-12): a present section that
@@ -111,7 +113,7 @@ Future<List<String>> applyEngineSections(
     // its controller unavailable) is NAMED — up to 2125
     // it fell through silently and the restore reported
     // success over data that never landed.
-    failed.add('OpenVPN profiles');
+    failed.add((l?.emberOpenvpnPagesOpenvpnProfiles ?? 'OpenVPN profiles'));
   }
   final psi = sections['psiphonSettings'];
   if (psiphon != null && psi is Map) {
@@ -120,11 +122,11 @@ Future<List<String>> applyEngineSections(
         PsiphonSettings.fromJson(psi.cast<String, dynamic>()),
       );
     } catch (_) {
-      failed.add('Psiphon settings');
+      failed.add((l?.emberSyncPsiphonSettings ?? 'Psiphon settings'));
     }
   } else if (psi != null) {
     // Build 2126 (A26-12): named, not skipped.
-    failed.add('Psiphon settings');
+    failed.add((l?.emberSyncPsiphonSettings ?? 'Psiphon settings'));
   }
   final aether = sections['aetherOptions'];
   if (aether is Map) {
@@ -133,28 +135,28 @@ Future<List<String>> applyEngineSections(
       try {
         await masque.setOptions(AetherOptions.fromJson(m.cast<String, dynamic>()));
       } catch (_) {
-        failed.add('MASQUE options');
+        failed.add((l?.emberAetherPagesMasqueOptions ?? 'MASQUE options'));
       }
     } else if (m != null) {
       // Build 2126 (A26-12): named, not skipped.
-      failed.add('MASQUE options');
+      failed.add((l?.emberAetherPagesMasqueOptions ?? 'MASQUE options'));
     }
     final w = aether['cfwarp'];
     if (warp != null && w is Map) {
       try {
         await warp.setOptions(AetherOptions.fromJson(w.cast<String, dynamic>()));
       } catch (_) {
-        failed.add('WARP options');
+        failed.add((l?.emberAetherPagesWarpOptions ?? 'WARP options'));
       }
     } else if (w != null) {
       // Build 2126 (A26-12): named, not skipped.
-      failed.add('WARP options');
+      failed.add((l?.emberAetherPagesWarpOptions ?? 'WARP options'));
     }
   } else if (aether != null) {
     // Build 2126 (A26-12): the whole Aether container
     // was present but unusable — name both halves.
-    failed.add('MASQUE options');
-    failed.add('WARP options');
+    failed.add((l?.emberAetherPagesMasqueOptions ?? 'MASQUE options'));
+    failed.add((l?.emberAetherPagesWarpOptions ?? 'WARP options'));
   }
   return failed;
 }
@@ -266,27 +268,27 @@ const syncResponseMaxBytes = 16 * 1024 * 1024;
 /// fetcher). The read is now byte-capped as it arrives and
 /// stall-timed per chunk, mirroring the DPI feed's
 /// discipline in dpi_remote.dart.
-Future<String> _body(HttpClientResponse r) async {
+Future<String> _body(HttpClientResponse r, AppLocalizations? l) async {
   final builder = BytesBuilder(copy: false);
   await for (final chunk in r.timeout(const Duration(seconds: 30))) {
     builder.add(chunk);
     if (builder.length > syncResponseMaxBytes) {
-      throw const SyncException(
-        'The sync response is too large to accept safely.',
+      throw  SyncException(
+        (l?.emberSyncTheSyncResponseIs ?? 'The sync response is too large to accept safely.'),
       );
     }
   }
   return utf8.decode(builder.toBytes());
 }
 
-SyncException _githubError(int status) => switch (status) {
-  401 || 403 => const SyncException(
-    'GitHub rejected the token. Check it is a personal access token with the "gist" scope.',
+SyncException _githubError(int status, AppLocalizations? l) => switch (status) {
+  401 || 403 =>  SyncException(
+    (l?.emberSyncGithubRejectedTheToken ?? 'GitHub rejected the token. Check it is a personal access token with the "gist" scope.'),
   ),
-  404 => const SyncException(
-    'The sync gist was not found. Push from the device that has your configs first.',
+  404 =>  SyncException(
+    (l?.emberSyncTheSyncGistWas ?? 'The sync gist was not found. Push from the device that has your configs first.'),
   ),
-  _ => SyncException('GitHub answered with an error ($status).'),
+  _ => SyncException((l?.emberSyncGithubAnsweredWithAn((status).toString()) ?? "GitHub answered with an error (${(status).toString()}).")),
 };
 
 /// Pushes the sealed backup to the owner's gist (creating
@@ -296,10 +298,11 @@ Future<String> syncPush({
   required String backupJson,
   required String password,
   Uri? apiBase,
+  AppLocalizations? l,
 }) async {
   final token = settings.syncGithubToken.trim();
   if (token.isEmpty) {
-    throw const SyncException('Paste a GitHub token first.');
+    throw  SyncException((l?.emberSyncPasteAGithubToken ?? 'Paste a GitHub token first.'));
   }
   final sealed = sealBackup(backupJson, password);
   final payload = {
@@ -317,7 +320,7 @@ Future<String> syncPush({
         token,
         apiBase: apiBase,
         body: {
-          'description': 'Ralysnd Ember — encrypted config sync',
+          'description': (l?.emberSyncRalysndEmberEncryptedConfig ?? 'Ralysnd Ember — encrypted config sync'),
           'public': false,
           ...payload,
         },
@@ -331,9 +334,9 @@ Future<String> syncPush({
         body: payload,
       );
     }
-    final text = await _body(response);
+    final text = await _body(response, l);
     if (response.statusCode != 200 && response.statusCode != 201) {
-      throw _githubError(response.statusCode);
+      throw _githubError(response.statusCode, l);
     }
     final doc = jsonDecode(text);
     final id = (doc is Map ? doc['id'] : null)?.toString() ?? gistId;
@@ -345,8 +348,8 @@ Future<String> syncPush({
   } on SyncException {
     rethrow;
   } catch (_) {
-    throw const SyncException(
-      'Could not reach GitHub. Check the connection and try again.',
+    throw  SyncException(
+      (l?.emberSyncCouldNotReachGithub ?? 'Could not reach GitHub. Check the connection and try again.'),
     );
   }
 }
@@ -357,15 +360,16 @@ Future<String> syncPull({
   required AppSettings settings,
   required String password,
   Uri? apiBase,
+  AppLocalizations? l,
 }) async {
   final token = settings.syncGithubToken.trim();
   if (token.isEmpty) {
-    throw const SyncException('Paste a GitHub token first.');
+    throw  SyncException((l?.emberSyncPasteAGithubToken ?? 'Paste a GitHub token first.'));
   }
   final gistId = settings.syncGistId.trim();
   if (gistId.isEmpty) {
-    throw const SyncException(
-      'No sync gist is set on this device yet. Push from another device first, or paste its gist id below.',
+    throw  SyncException(
+      (l?.emberSyncNoSyncGistIs ?? 'No sync gist is set on this device yet. Push from another device first, or paste its gist id below.'),
     );
   }
   try {
@@ -375,19 +379,19 @@ Future<String> syncPull({
       token,
       apiBase: apiBase,
     );
-    final text = await _body(response);
-    if (response.statusCode != 200) throw _githubError(response.statusCode);
+    final text = await _body(response, l);
+    if (response.statusCode != 200) throw _githubError(response.statusCode, l);
     final doc = jsonDecode(text);
     final files = (doc as Map)['files'];
     final file = (files as Map)[_gistFileName];
     final content = (file as Map)['content'];
     if (content is! String || content.isEmpty) {
-      throw const SyncException('The gist holds no Ember backup file.');
+      throw  SyncException((l?.emberSyncTheGistHoldsNo ?? 'The gist holds no Ember backup file.'));
     }
     final backup = unsealBackup(content, password);
     if (backup == null) {
-      throw const SyncException(
-        'The backup could not be opened — the sync password is wrong, or the file is damaged.',
+      throw  SyncException(
+        (l?.emberSyncTheBackupCouldNot ?? 'The backup could not be opened — the sync password is wrong, or the file is damaged.'),
       );
     }
     // Build 2095 (whole-app audit §9 note): the last-sync
@@ -398,8 +402,8 @@ Future<String> syncPull({
   } on SyncException {
     rethrow;
   } catch (_) {
-    throw const SyncException(
-      'Could not reach GitHub. Check the connection and try again.',
+    throw  SyncException(
+      (l?.emberSyncCouldNotReachGithub ?? 'Could not reach GitHub. Check the connection and try again.'),
     );
   }
 }
@@ -498,7 +502,7 @@ class _SyncPageState extends State<SyncPage> {
     } catch (_) {
       if (mounted) {
         setState(() {
-          _status = 'Something went wrong. Try again.';
+          _status = AppLocalizations.of(context).emberSyncSomethingWentWrongTry;
           _statusError = true;
         });
       }
@@ -516,7 +520,7 @@ class _SyncPageState extends State<SyncPage> {
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
-        title: Text('Sync via GitHub', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberSettingsSyncViaGithub, style: Ember.heading),
         foregroundColor: Ember.text,
       ),
       body: Stack(
@@ -535,25 +539,12 @@ class _SyncPageState extends State<SyncPage> {
             ),
             children: [
               Text(
-                'Your configs, subscriptions and V2Ray settings, '
-                'encrypted with a password only you know, stored in a '
-                'secret gist in your own GitHub account. Push from one '
-                'device, pull on another. The password is never stored; '
-                'the token is kept in this device\'s secure keystore '
-                'vault (build 2116) and sent only to api.github.com.',
+                AppLocalizations.of(context).emberSyncYourConfigsSubscriptionsAnd,
                 style: Ember.body.copyWith(color: Ember.dim),
               ),
               const SizedBox(height: 8),
               Text(
-                'OpenVPN profiles, Psiphon settings and WARP/MASQUE '
-                'options travel too. What never travels: OpenVPN '
-                'usernames and passwords (they stay in each '
-                'device\'s own vault), your Mozilla account, pass '
-                'and core settings, Aether identity and scan '
-                'results, the Lantern server list, '
-                'the selected OpenVPN '
-                'profile, traffic history, the battery log and '
-                'the GitHub token.',
+                AppLocalizations.of(context).emberSyncOpenvpnProfilesPsiphonSettings,
                 style: Ember.body.copyWith(color: Ember.dim),
               ),
               const SizedBox(height: 16),
@@ -565,7 +556,7 @@ class _SyncPageState extends State<SyncPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('GitHub token (gist scope)', style: Ember.body),
+                    Text(AppLocalizations.of(context).emberSyncGithubTokenGistScope, style: Ember.body),
                     const SizedBox(height: 8),
                     TextField(
                       controller: _token,
@@ -589,26 +580,24 @@ class _SyncPageState extends State<SyncPage> {
                     if (_tokenVaultFailed) ...[
                       const SizedBox(height: 8),
                       Text(
-                        'The secure vault refused this token — it is '
-                        'not saved and will be gone at the next launch. '
-                        'Paste it again.',
+                        AppLocalizations.of(context).emberSyncTheSecureVaultRefused,
                         style: Ember.body.copyWith(color: Ember.red),
                       ),
                     ],
                     const SizedBox(height: 16),
-                    Text('Gist id (set by the first push)', style: Ember.body),
+                    Text(AppLocalizations.of(context).emberSyncGistIdSetBy, style: Ember.body),
                     const SizedBox(height: 8),
                     TextField(
                       controller: _gistId,
                       style: Ember.body,
                       decoration: emberField(
                         context,
-                        'Paste a gist id to pull from it',
+                        AppLocalizations.of(context).emberSyncPasteAGistId,
                       ),
                       onChanged: (v) => settings.update(syncGistId: v.trim()),
                     ),
                     const SizedBox(height: 16),
-                    Text('Sync password', style: Ember.body),
+                    Text(AppLocalizations.of(context).emberSyncSyncPassword, style: Ember.body),
                     const SizedBox(height: 8),
                     TextField(
                       controller: _password,
@@ -616,7 +605,7 @@ class _SyncPageState extends State<SyncPage> {
                       style: Ember.body,
                       decoration: emberField(
                         context,
-                        'The same password on every device',
+                        AppLocalizations.of(context).emberSyncTheSamePasswordOn,
                       ),
                     ),
                     const SizedBox(height: 20),
@@ -624,13 +613,13 @@ class _SyncPageState extends State<SyncPage> {
                       children: [
                         Expanded(
                           child: EmberButton(
-                            label: 'Push to GitHub',
+                            label: AppLocalizations.of(context).emberSyncPushToGithub,
                             onTap: _busy
                                 ? null
                                 : () => _run(() async {
                                     if (_password.text.isEmpty) {
-                                      throw const SyncException(
-                                        'Enter a sync password first.',
+                                      throw  SyncException(
+                                        AppLocalizations.of(context).emberSyncEnterASyncPassword,
                                       );
                                     }
                                     final backup = await widget.xray
@@ -652,12 +641,10 @@ class _SyncPageState extends State<SyncPage> {
                                     if (backup == null) {
                                       throw SyncException(
                                         widget.xray.storeError ??
-                                            'The saved data could '
-                                                'not be read, so '
-                                                'nothing was pushed.',
+                                            AppLocalizations.of(context).emberSyncTheSavedDataCould,
                                       );
                                     }
-                                    await syncPush(
+                                    await syncPush(l: AppLocalizations.of(context), 
                                       settings: settings,
                                       backupJson: backup,
                                       password: _password.text,
@@ -666,8 +653,7 @@ class _SyncPageState extends State<SyncPage> {
                                       setState(() {
                                         _gistId.text = settings.syncGistId;
                                         _status =
-                                            'Pushed. Your other '
-                                            'devices can pull now.';
+                                            AppLocalizations.of(context).emberSyncPushedYourOtherDevices;
                                       });
                                     }
                                   }),
@@ -676,13 +662,13 @@ class _SyncPageState extends State<SyncPage> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: EmberButton(
-                            label: 'Pull from GitHub',
+                            label: AppLocalizations.of(context).emberSyncPullFromGithub,
                             onTap: _busy
                                 ? null
                                 : () => _run(() async {
                                     if (_password.text.isEmpty) {
-                                      throw const SyncException(
-                                        'Enter a sync password first.',
+                                      throw  SyncException(
+                                        AppLocalizations.of(context).emberSyncEnterASyncPassword,
                                       );
                                     }
                                     // Build 2092 (item 49):
@@ -690,16 +676,13 @@ class _SyncPageState extends State<SyncPage> {
                                     // not a stock dialog.
                                     final ok = await showEmberConfirm(
                                       context,
-                                      title: 'Replace this device\'s configs?',
+                                      title: AppLocalizations.of(context).emberSyncReplaceThisDeviceS,
                                       message:
-                                          'Pulling replaces the configs, '
-                                          'subscriptions and V2Ray settings '
-                                          'on this device with the synced '
-                                          'copy.',
-                                      confirmLabel: 'Pull',
+                                          AppLocalizations.of(context).emberSyncPullingReplacesTheConfigs,
+                                      confirmLabel: AppLocalizations.of(context).emberLabelPull,
                                     );
                                     if (ok != true) return;
-                                    final backup = await syncPull(
+                                    final backup = await syncPull(l: AppLocalizations.of(context), 
                                       settings: settings,
                                       password: _password.text,
                                     );
@@ -723,12 +706,12 @@ class _SyncPageState extends State<SyncPage> {
                                     var engineFailures = const <String>[];
                                     if (restored?.engineSections != null) {
                                       engineFailures =
-                                          await applyEngineSections(
-                                            restored!.engineSections!,
+                                          await applyEngineSections(                                            restored!.engineSections!,
                                             openvpn: widget.openvpn,
                                             psiphon: widget.psiphon,
                                             warp: widget.warp,
                                             masque: widget.masque,
+                                            l: AppLocalizations.of(context),
                                           );
                                     }
                                     // Build 2095: the stamp
@@ -744,14 +727,9 @@ class _SyncPageState extends State<SyncPage> {
                                       setState(
                                         () => _status = restored != null
                                             ? engineFailures.isEmpty
-                                                  ? 'Pulled and restored.'
-                                                  : 'Pulled and restored — '
-                                                        'but these sections '
-                                                        'could not be '
-                                                        'applied: '
-                                                        '${engineFailures.join(', ')}.'
-                                            : 'The synced file is not a '
-                                                  'backup this build can read.',
+                                                  ? AppLocalizations.of(context).emberSyncPulledAndRestored
+                                                  : AppLocalizations.of(context).emberSyncPulledAndRestoredBut((engineFailures.join(', ')).toString())
+                                            : AppLocalizations.of(context).emberSyncTheSyncedFileIs,
                                       );
                                     }
                                   }),
@@ -775,7 +753,7 @@ class _SyncPageState extends State<SyncPage> {
                     if (settings.syncLastMs > 0) ...[
                       const SizedBox(height: 14),
                       Text(
-                        'Last sync: ${_syncStamp(settings.syncLastMs)}',
+                        AppLocalizations.of(context).emberSyncLastSync((_syncStamp(settings.syncLastMs)).toString()),
                         style: Ember.caption,
                       ),
                     ],

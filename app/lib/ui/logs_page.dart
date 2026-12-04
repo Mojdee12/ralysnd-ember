@@ -378,7 +378,7 @@ class _LogsPageState extends State<LogsPage> {
       final confirmed = await showEmberConfirm(
         context,
         title: l.clear,
-        message: 'Clear the log lines shown here?',
+        message: AppLocalizations.of(context).emberLogsPageClearTheLogLines,
         confirmLabel: l.clear,
       );
       if (!confirmed || !mounted) return;
@@ -473,9 +473,9 @@ class _LogsPageState extends State<LogsPage> {
                                 )
                               : Text(
                                   _readFailed && _entries.isEmpty
-                                      ? 'The logs could not be loaded.'
+                                      ? AppLocalizations.of(context).emberOpenvpnPagesTheLogsCouldNot
                                       : _entries.isNotEmpty
-                                      ? 'No lines match the filter.'
+                                      ? AppLocalizations.of(context).emberLogsPageNoLinesMatchThe
                                       : l.noLogs,
                                   style: Ember.dimStyle,
                                 ),
@@ -550,11 +550,11 @@ class _LogLine extends StatelessWidget {
             if (t != null)
               TextSpan(
                 text:
-                    '${formatTime(t)}:${t.second.toString().padLeft(2, '0')}  ',
+                    AppLocalizations.of(context).emberLogsPageText((formatTime(t)).toString(), (t.second.toString().padLeft(2, '0')).toString()),
                 style: const TextStyle(color: Ember.faint),
               ),
             TextSpan(
-              text: '${e.level.padRight(5)}  ',
+              text: AppLocalizations.of(context).emberLogsPageText3((e.level.padRight(5)).toString()),
               style: TextStyle(color: color, fontWeight: FontWeight.w700),
             ),
             TextSpan(text: e.message),

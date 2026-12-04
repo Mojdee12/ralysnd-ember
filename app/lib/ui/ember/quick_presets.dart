@@ -7,6 +7,7 @@
 /// the card only wires them to the connect path.
 
 import 'dart:math';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 
@@ -55,21 +56,20 @@ List<Profile> randomCandidates(List<Profile> pool, Random rng) {
 
 /// The plain sentence for a preset failure — the raw
 /// StateError text never reaches the snackbar.
-String presetFailureText(Object error) {
+String presetFailureText(Object error, [AppLocalizations? l]) {
   if (error is StateError) {
     switch (error.message) {
       case 'wg-all-peers-failed':
-        return 'No peer of that config carried traffic.';
+        return l?.emberQuickPresetsNoPeerOfThat ?? 'No peer of that config carried traffic.';
       case 'no-profile':
-        return 'No config is selected.';
+        return l?.emberQuickPresetsNoConfigIsSelected ?? 'No config is selected.';
       case 'unsupported':
-        return 'That config cannot run on this build.';
+        return l?.emberQuickPresetsThatConfigCannotRun ?? 'That config cannot run on this build.';
       case 'gateway-unavailable':
-        return 'That config needs the network gateway, and this '
-            'network has none.';
+        return l?.emberQuickPresetsThatConfigNeedsThe ?? 'That config needs the network gateway, and this network has none.';
     }
   }
-  return 'That config could not start — trying another is safe.';
+  return l?.emberQuickPresetsThatConfigCouldNot ?? 'That config could not start — trying another is safe.';
 }
 
 class QuickPresetsCard extends StatelessWidget {
@@ -102,7 +102,7 @@ class QuickPresetsCard extends StatelessWidget {
   ) async {
     if (candidates.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('No $what config yet — run Test all first')),
+        SnackBar(content: Text(AppLocalizations.of(context).emberQuickPresetsNoConfigYetRun((what).toString()))),
       );
       return;
     }
@@ -116,7 +116,7 @@ class QuickPresetsCard extends StatelessWidget {
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(presetFailureText(e))),
+          SnackBar(content: Text(presetFailureText(e, AppLocalizations.of(context)))),
         );
       }
       return;
@@ -132,7 +132,7 @@ class QuickPresetsCard extends StatelessWidget {
     }
     if (context.mounted && lastError != null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(presetFailureText(lastError))),
+        SnackBar(content: Text(presetFailureText(lastError, AppLocalizations.of(context)))),
       );
     }
   }
@@ -154,10 +154,10 @@ class QuickPresetsCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Quick connect', style: Ember.heading.copyWith(fontSize: Ember.fontTitle)),
+          Text(AppLocalizations.of(context).emberQuickPresetsQuickConnect, style: Ember.heading.copyWith(fontSize: Ember.fontTitle)),
           const SizedBox(height: 4),
           Text(
-            'One tap, no list digging.',
+            AppLocalizations.of(context).emberQuickPresetsOneTapNoList,
             style: Ember.caption,
           ),
           const SizedBox(height: 10),
@@ -166,7 +166,7 @@ class QuickPresetsCard extends StatelessWidget {
             runSpacing: 8,
             children: [
               EmberChip(
-                label: 'Fastest',
+                label: AppLocalizations.of(context).modeFastest,
                 onTap: () => _connect(
                   context,
                   fastestCandidates(_pool),
@@ -174,7 +174,7 @@ class QuickPresetsCard extends StatelessWidget {
                 ),
               ),
               EmberChip(
-                label: 'Random',
+                label: AppLocalizations.of(context).emberLabelRandom,
                 onTap: () => _connect(
                   context,
                   randomCandidates(_pool, Random()),
@@ -182,7 +182,7 @@ class QuickPresetsCard extends StatelessWidget {
                 ),
               ),
               EmberChip(
-                label: 'Auto',
+                label: AppLocalizations.of(context).emberLabelAuto,
                 onTap: () => _connect(
                   context,
                   [if (xray.selected != null) xray.selected!],

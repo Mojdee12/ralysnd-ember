@@ -443,6 +443,30 @@ bool adoptionProofDue({
   return true;
 }
 
+/// Build 2167 (WS1, scan finding A-H1): the Connected
+/// proof's bridge-crossing target — the connect path's own
+/// exit-identity target family (exitInfo already reads this
+/// host through the loopback SOCKS), fetched bound to the
+/// VPN network so its DNS and packets cross the TUN and the
+/// selected bridge exactly like user traffic (see
+/// [XrayPlatform.realPathFetch]).
+const proofBridgeFetchUrl = 'https://www.cloudflare.com/cdn-cgi/trace';
+const proofBridgeFetchMinBytes = 32;
+const proofBridgeFetchTimeoutMs = 12000;
+
+/// Build 2167 (WS1, scan finding A-H1): whether one
+/// bridge-crossing fetch result PROVES the data plane —
+/// pure, so the verdict is unit-locked. Only a fetch that
+/// actually ran and answered ok passes: a null result (the
+/// check could not run — no VPN network to bind, the
+/// platform call threw) is NOT a pass, and neither is a
+/// completed fetch that failed. Up to 2166 the proof was
+/// stamped from tunnelCheck/exitInfo, which ride the
+/// loopback SOCKS and never cross the TUN bridge (the app
+/// is excluded from its own TUN) — a session whose bridge
+/// carried nothing could still be stamped verified.
+bool bridgeFetchProves(RealPathFetchResult? r) => r != null && r.ok;
+
 /// Build 2164 (WS-3a): the per-session budget for exit-info
 /// lookups. Up to 2163 a failed lookup retried on the
 /// exitRetryDelay schedule FOREVER and silently
@@ -6223,9 +6247,33 @@ class XrayController extends ChangeNotifier {
             !state.awg) {
           final adopted = _profileById(_connectedProfileId);
           if (adopted != null && dpiLabCandidateApplies(stored, adopted)) {
-            _labDialActive = true;
-            _labDialCandidateId = stored;
-            _labStandDownJournaled = false;
+            // Build 2167 (WS3): the stored candidate was
+            // filed by a Lab dial — the session's dialed
+            // profile is the adopted one, and the win that
+            // produced the dial must still be on file for
+            // this network AND match the adopted profile's
+            // class. A win filed by an older build (no
+            // class key), a forgotten win, or a win earned
+            // on a different class never restores the
+            // stand-down: the session is treated as a plain
+            // dial, and the refusal is journaled.
+            final win = dpiLabMemory.lookup(networkFp);
+            if (win != null &&
+                win.candidateId == stored &&
+                dpiLabWinAppliesTo(win, adopted)) {
+              _labDialActive = true;
+              _labDialCandidateId = stored;
+              _labStandDownJournaled = false;
+            } else {
+              diagnostics.add(
+                'dpilab',
+                'DPI Lab: the strategy this session was '
+                    'dialed with is not applied to '
+                    '${adopted.name} — it was confirmed on a '
+                    'different kind of profile, so the '
+                    'session is supervised as a plain dial.',
+              );
+            }
           }
         }
       }
@@ -10341,7 +10389,23 @@ class XrayController extends ChangeNotifier {
           socksUser: _lanUser,
           socksPass: _lanPass,
         );
+        // Build 2167 (WS1): the tunnel check is the
+        // pre-check only — the latch below may be stamped
+        // solely on a bridge-crossing pass (see
+        // _bridgeProofPass), so a rotation whose bridge
+        // carries nothing keeps polling until the deadline
+        // and lands in the unverified exit below, exactly
+        // like a rotation whose tunnel check never answers.
+        var bridged = false;
         if (ms >= 0) {
+          bridged = await _bridgeProofPass(() {});
+          // The fetch can take seconds — a disconnect (or a
+          // superseding connect) landing inside it must not
+          // be followed by this rotation stamping a session
+          // it no longer owns.
+          if (_tunnelGen != gen) return false;
+        }
+        if (bridged) {
           _exitGen++;
           exitInfo = null;
           // Build 2050: a fresh exit gets a fresh backoff too.
@@ -10612,6 +10676,26 @@ class XrayController extends ChangeNotifier {
     if (!settings.dpiLabEnabled) return null;
     final win = dpiLabMemory.lookup(networkFp);
     if (win == null) return null;
+    // Build 2167 (WS3, the convicted strategy leak): the
+    // remembered win may shape ONLY a dial of the profile
+    // class it was earned on. Up to 2166 the win was a
+    // property of the network and shaped any profile the
+    // shape check admitted — a win earned against VLESS
+    // servers froze a foreign Trojan profile under load
+    // (owner's A/B, 2026-12-04 05:31). A class mismatch —
+    // including a legacy win with no class key — dials the
+    // stored profile, and says so.
+    if (!dpiLabWinAppliesTo(win, p)) {
+      diagnostics.add(
+        'dpilab',
+        'DPI Lab: ${win.candidateId} is remembered for this '
+            'network but was confirmed on a different kind '
+            'of profile (${win.profileName}) — it is not '
+            'applied to ${p.name}; the stored profile is '
+            'used instead.',
+      );
+      return null;
+    }
     if (!dpiLabCandidateApplies(win.candidateId, p)) {
       // A win exists for this network but cannot shape this
       // profile (its shape changed since the win was proven,
@@ -11101,6 +11185,10 @@ class XrayController extends ChangeNotifier {
         ms: result.realMs >= 0 ? result.realMs : result.ms,
         exitCountry: result.exitCountry,
         verifiedMs: DateTime.now().millisecondsSinceEpoch,
+        // Build 2167 (WS3): file the win under the class of
+        // the profile it was earned on — application is
+        // gated on this key (see dpiLabWinAppliesTo).
+        classKey: dpiLabClassKey(p),
       ),
     );
     if (manual && result.verdict != DpiLabVerdict.works) {
@@ -12200,6 +12288,28 @@ class XrayController extends ChangeNotifier {
     return down > 0;
   }
 
+  /// Build 2167 (WS1, scan finding A-H1): ONE bridge-
+  /// crossing proof fetch — [proofBridgeFetchUrl] bound to
+  /// the VPN network (see [XrayPlatform.realPathFetch]), so
+  /// the fetch's DNS and packets cross the TUN and the
+  /// selected bridge exactly like user traffic. The verdict
+  /// is [bridgeFetchProves]: a fetch that could not run
+  /// (null) never passes. This is the ONLY evidence that
+  /// may stamp the data-plane proof from build 2167 on:
+  /// tunnelCheck and exitInfo ride the loopback SOCKS (the
+  /// app is excluded from its own TUN), so they survive
+  /// below as diagnostics/pre-checks only — they can trigger
+  /// this fetch, never replace its verdict.
+  Future<bool> _bridgeProofPass(void Function() checkAlive) async {
+    final r = await XrayPlatform.realPathFetch(
+      url: proofBridgeFetchUrl,
+      minBytes: proofBridgeFetchMinBytes,
+      timeoutMs: proofBridgeFetchTimeoutMs,
+    );
+    checkAlive();
+    return bridgeFetchProves(r);
+  }
+
   Future<bool> awaitXrayCarries(
     void Function() checkAlive, {
     bool freshProof = false,
@@ -12210,9 +12320,10 @@ class XrayController extends ChangeNotifier {
     // below would pass instantly on stale data (the 2125
     // re-proof's defect: a server dying mid-session kept
     // its "verified" stamp forever). A fresh proof is
-    // decided by the tunnel check alone — a live probe
-    // through the tunnel, the same evidence the connect
-    // path below accepts when no exit lookup ever lands.
+    // decided by a live probe — the tunnel check as the
+    // pre-check, and (build 2167, WS1) the bridge-crossing
+    // fetch as the verdict: the tunnel check alone rides
+    // the loopback SOCKS and never crosses the TUN bridge.
     if (freshProof) {
       checkAlive();
       await refreshState();
@@ -12223,7 +12334,8 @@ class XrayController extends ChangeNotifier {
         socksPass: _lanPass,
       );
       checkAlive();
-      return ms >= 0;
+      if (ms < 0) return false;
+      return _bridgeProofPass(checkAlive);
     }
     _fetchExitInfo();
     final deadline = DateTime.now().add(const Duration(seconds: 12));
@@ -12231,19 +12343,31 @@ class XrayController extends ChangeNotifier {
       checkAlive();
       await refreshState();
       if (!state.running) return false;
-      if (exitInfo != null) return true;
+      // Build 2167 (WS1): exitInfo landing is only the
+      // pre-check signal — it is fetched through the
+      // loopback SOCKS, so the bridge-crossing fetch
+      // decides. A failed fetch keeps the window open: the
+      // loop polls again, exactly as it did while waiting
+      // for the exit lookup itself.
+      if (exitInfo != null && await _bridgeProofPass(checkAlive)) {
+        return true;
+      }
       await Future<void>.delayed(const Duration(milliseconds: 800));
     }
     checkAlive();
     if (!state.running) return false;
-    if (exitInfo != null) return true;
+    if (exitInfo != null && await _bridgeProofPass(checkAlive)) {
+      return true;
+    }
+    checkAlive();
+    if (!state.running) return false;
     final ms = await XrayPlatform.tunnelCheck(
       settings.socksPort,
       socksUser: _lanUser,
       socksPass: _lanPass,
     );
     checkAlive();
-    if (ms >= 0) return true;
+    if (ms >= 0 && await _bridgeProofPass(checkAlive)) return true;
     // Build 2135 (audit A34-05): ONE confirmation re-check
     // after a short grace, only when bytes actually came
     // back during the window — a slow-but-alive server (a
@@ -12251,9 +12375,11 @@ class XrayController extends ChangeNotifier {
     // miss the fixed 12 s budget on its first request
     // while its replies are already moving. Zero downlink
     // keeps the pre-2135 verdict exactly: no grace, no
-    // second check. The honesty rule is untouched — the
-    // re-check is the same live tunnel check, and nothing
-    // is stamped carried without a check passing.
+    // second check. The honesty rule is untouched — and
+    // since build 2167 (WS1) the re-check is the same
+    // bridge-crossing fetch as every other verdict here,
+    // so nothing is stamped carried without traffic
+    // crossing the bridge.
     if (!await _proofSawDownlink()) return false;
     checkAlive();
     diagnostics.add(
@@ -12266,14 +12392,7 @@ class XrayController extends ChangeNotifier {
     checkAlive();
     await refreshState();
     if (!state.running) return false;
-    if (exitInfo != null) return true;
-    final recheckMs = await XrayPlatform.tunnelCheck(
-      settings.socksPort,
-      socksUser: _lanUser,
-      socksPass: _lanPass,
-    );
-    checkAlive();
-    return recheckMs >= 0;
+    return _bridgeProofPass(checkAlive);
   }
 
   /// Build 2162 (item 6): one parallel method race for [p] —
@@ -12366,6 +12485,10 @@ class XrayController extends ChangeNotifier {
           ms: winner.ms,
           exitCountry: '',
           verifiedMs: DateTime.now().millisecondsSinceEpoch,
+          // Build 2167 (WS3): a race win is filed under the
+          // class of the profile it was raced for, like
+          // every remembered win.
+          classKey: dpiLabClassKey(p),
         ),
       );
     }

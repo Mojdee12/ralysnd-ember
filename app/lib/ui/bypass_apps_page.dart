@@ -134,13 +134,13 @@ class _BypassAppsPageState extends State<BypassAppsPage> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            'The installed apps could not be loaded.',
+                            AppLocalizations.of(context).emberBypassAppsPageTheInstalledAppsCould,
                             style: Ember.body,
                             textAlign: TextAlign.center,
                           ),
                           const SizedBox(height: 12),
                           EmberButton(
-                            label: 'Retry',
+                            label: AppLocalizations.of(context).emberSettingsRetry,
                             icon: Icons.refresh_rounded,
                             onTap: () {
                               setState(() => _loadFailed = false);
@@ -239,7 +239,7 @@ class _BypassAppsPageState extends State<BypassAppsPage> {
                             if (q.isNotEmpty && apps.isEmpty) ...[
                               const SizedBox(height: 16),
                               Text(
-                                'No apps match “$q”.',
+                                AppLocalizations.of(context).emberBypassAppsPageNoAppsMatch((q).toString()),
                                 style: Ember.caption,
                                 textAlign: TextAlign.center,
                               ),

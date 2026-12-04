@@ -21,6 +21,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:firefox_vpn/l10n/app_localizations.dart';
@@ -34,6 +35,18 @@ Iterable<File> _libDart() => Directory('lib')
     .listSync(recursive: true)
     .whereType<File>()
     .where((f) => f.path.endsWith('.dart'));
+
+// HARNESS UPDATED by build 2167 (WS4): LicensesPage reads
+// AppLocalizations now, so the widget harness below carries
+// the same localization delegates and supported locales the
+// production app wires in lib/ui/app.dart — without them
+// AppLocalizations.of throws and the page renders empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 void main() {
   group('V-06 type scale', () {
@@ -122,7 +135,11 @@ void main() {
     testWidgets('LicensesPage: transparent bar over the backdrop, '
         'list clears it', (tester) async {
       await tester.pumpWidget(
-        const MaterialApp(home: LicensesPage()),
+        MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const LicensesPage(),
+        ),
       );
       await tester.pump();
       final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
@@ -141,7 +158,7 @@ void main() {
     test('pubspec is 2.2.0+2148', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
 

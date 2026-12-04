@@ -201,7 +201,11 @@ void main() {
       // chain. The pin flips: the fallback segment must NOT
       // come back in either the display or its condition.
       final dart = _dart('ui/ember/ember_settings.dart');
-      expect(dart, contains('Resolution order:'));
+      // PIN UPDATED by build 2167 (WS4): the label is
+      // localized — the page reads it from the ARB key
+      // emberSettingsResolutionOrder (en text preserved:
+      // 'Resolution order: {primaryResolver}{value}').
+      expect(dart, contains('emberSettingsResolutionOrder'));
       expect(dart, isNot(contains('(built-in fallback)')));
       expect(
         dart,
@@ -231,7 +235,9 @@ void main() {
       // the page's list action is Refresh list now.
       expect(
         _dart('ui/ember/lantern_pages.dart'),
-        contains('Refresh list'),
+        // PIN UPDATED by build 2167 (WS4): localized —
+        // ARB key emberLanternPagesRefreshList ('Refresh list').
+        contains('emberLanternPagesRefreshList'),
       );
       expect(
         _dart('ui/ember/lantern_pages.dart'),
@@ -485,15 +491,27 @@ void main() {
 
     test('QR scanner gives guidance: hint text + torch toggle', () {
       final dart = _dart('ui/ember/qr_pages.dart');
-      expect(dart, contains('Point the camera at a QR code'));
+      // PIN UPDATED by build 2167 (WS4): both labels are
+      // localized — ARB keys emberQrPagesPointTheCameraAt
+      // and emberQrPagesTorchOff/TorchOn (en preserved).
+      expect(dart, contains('emberQrPagesPointTheCameraAt'));
       expect(dart, contains('toggleTorch()'));
-      expect(dart, contains("label: _torch ? 'Torch off' : 'Torch on',"));
+      expect(
+        dart,
+        contains(
+          'label: _torch ? AppLocalizations.of(context).emberQrPagesTorchOff'
+          ' : AppLocalizations.of(context).emberQrPagesTorchOn,',
+        ),
+      );
     });
 
     test('WG home name + group header use the new anatomy', () {
       final dart = _dart('ui/ember/wireguard_pages.dart');
       expect(dart, contains('wgSelected.displayName'));
-      expect(dart, contains("peers · fallback on'"));
+      // PIN UPDATED by build 2167 (WS4): the header is
+      // localized — ARB key emberWireguardPagesPeersFallbackOn
+      // ('{latDigits} peers · fallback on').
+      expect(dart, contains('emberWireguardPagesPeersFallbackOn'));
       expect(dart, contains('letterSpacing: 1.6,'));
     });
   });
@@ -501,11 +519,22 @@ void main() {
   group('§5 extras in the same files', () {
     test('bottom bar feeds displayName, not the raw stored name', () {
       final shell = _dart('ui/ember/ember_shell.dart');
+      // PIN UPDATED by build 2167 (WS4): 'Running' is the
+      // shared localized label emberLabelRunning now.
       expect(
         shell,
-        contains("value: p?.displayName ?? (on ? 'Running' : '—')"),
+        contains(
+          'value: p?.displayName ?? '
+          '(on ? AppLocalizations.of(context).emberLabelRunning',
+        ),
       );
-      expect(shell, contains("value: wg?.displayName ?? (on ? 'Running'"));
+      expect(
+        shell,
+        contains(
+          'value: wg?.displayName ?? '
+          '(on ? AppLocalizations.of(context).emberLabelRunning',
+        ),
+      );
     });
 
     test('Info page is Ember-treated', () {
@@ -518,16 +547,23 @@ void main() {
       final dart = _dart('ui/bypass_apps_page.dart');
       expect(dart, contains('EmberBackground('));
       expect(dart, contains('emberField('));
-      expect(dart, contains('No apps match'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB
+      // key emberBypassAppsPageNoAppsMatch ('No apps match
+      // "{q}".').
+      expect(dart, contains('emberBypassAppsPageNoAppsMatch'));
       expect(dart, contains('overflow: TextOverflow.ellipsis,'));
     });
 
     test('OpenVPN instruction wall is two lines', () {
       final dart = _dart('ui/ember/openvpn_pages.dart');
-      // The wall text is split across Dart string literals, so the
-      // pin checks the fragments, not one cross-line substring.
-      expect(dart, contains('Long-press a '));
-      expect(dart, contains('profile to manage its saved credentials.'));
+      // PIN UPDATED by build 2167 (WS4): the wall text is
+      // one localized string now — ARB key
+      // emberOpenvpnPagesYourOwnOvpnProfiles, whose en
+      // value preserves the whole sentence ('Your own .ovpn
+      // profiles — import one, tap to select, connect from
+      // Home. Long-press a profile to manage its saved
+      // credentials.').
+      expect(dart, contains('emberOpenvpnPagesYourOwnOvpnProfiles'));
       expect(
         dart,
         isNot(contains('If a profile asks for a username and password')),

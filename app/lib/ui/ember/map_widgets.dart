@@ -7,6 +7,7 @@
 /// map_widgets.dart, re-proportioned for portrait.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -585,8 +586,8 @@ class MapBrandPanel extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Ralysnd Ember',
+               Text(
+                AppLocalizations.of(context).appTitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -778,8 +779,8 @@ class MapEngineChip extends StatelessWidget {
                             gradient: Ember.gradient,
                             borderRadius: BorderRadius.circular(5),
                           ),
-                          child: const Text(
-                            'ACTIVE',
+                          child:  Text(
+                            AppLocalizations.of(context).emberProfileRowActive,
                             style: TextStyle(
                               // Build 2058 (audit §5 micro-type):
                               // 7.5 px in low-contrast slate carried
@@ -1074,7 +1075,7 @@ class MapPanelHeader extends StatelessWidget {
       ...actions,
       if (onClose != null)
         IconButton(
-          tooltip: 'Close',
+          tooltip: AppLocalizations.of(context).emberDiagnosticsQrDialogClose,
           onPressed: onClose,
           icon: const Icon(Icons.close_rounded, size: 19),
           color: MapUi.dim,

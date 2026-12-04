@@ -986,6 +986,9 @@ func (d *Daemon) updateSettings(next config.Config, newPassword *string) (settin
 			return settingsChange{}, fmt.Errorf("invalid dns.servers: %w", err)
 		}
 	}
+	if next.Proxy.IPVersion != prev.Proxy.IPVersion {
+		configureProxyIPVersion(next.Proxy)
+	}
 	if next.Network.APIRelay != prev.Network.APIRelay {
 		if err := configureAPIRelay(next.Network.APIRelay); err != nil {
 			return settingsChange{}, fmt.Errorf("invalid network.api_relay: %w", err)

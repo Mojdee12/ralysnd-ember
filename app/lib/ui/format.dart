@@ -52,7 +52,7 @@ const _jalaliMonths = [
 String formatDate(AppLocalizations l, DateTime t) {
   if (l.localeName == 'fa') {
     final j = toJalali(t);
-    return '${j.day} ${_jalaliMonths[j.month - 1]}';
+    return l.emberFormatText((j.day).toString(), (_jalaliMonths[j.month - 1]).toString());
   }
   return DateFormat.MMMd(l.localeName).format(t);
 }
@@ -61,9 +61,9 @@ String formatDate(AppLocalizations l, DateTime t) {
 String formatDateTime(AppLocalizations l, DateTime t) {
   if (l.localeName == 'fa') {
     final j = toJalali(t);
-    return '${j.year}/${j.month}/${j.day} ${formatTime(t)}';
+    return l.emberFormatText7((j.year).toString(), (j.month).toString(), (j.day).toString(), (formatTime(t)).toString());
   }
-  return '${DateFormat.yMMMd(l.localeName).format(t)} ${formatTime(t)}';
+  return l.emberFormatText4((DateFormat.yMMMd(l.localeName).format(t)).toString(), (formatTime(t)).toString());
 }
 
 String formatTime(DateTime t) =>

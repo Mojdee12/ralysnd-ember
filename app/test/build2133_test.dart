@@ -88,7 +88,10 @@ void main() {
       // typography — the same 'V2Ray' string in Ember.hero,
       // QR Scan / Add as bare orange text actions in the
       // header row (same labels, same callbacks).
-      expect(servers, contains("'V2Ray',"));
+      // PIN UPDATED by build 2167 (WS4): 'V2Ray' is
+      // localized now — the title reads it from the ARB
+      // key emberServersV2ray (en text preserved: 'V2Ray').
+      expect(servers, contains('emberServersV2ray,'));
       expect(servers, contains('style: Ember.hero'));
       expect(servers.contains("'V2Ray CONFIGURATIONS'"), isFalse);
       // Connected strip + summary caption + buttons row.
@@ -97,7 +100,10 @@ void main() {
       // _StatusStrip widget class in the same header slot.
       expect(servers, contains('_StatusStrip(xray: xray)'));
       expect(servers, contains('l.tabSummary('));
-      expect(servers, contains("label: 'Import'"));
+      // PIN UPDATED by build 2167 (WS4): 'Import' is
+      // localized now — ARB key importAction (en
+      // preserved: 'Import').
+      expect(servers, contains('label: AppLocalizations.of(context).importAction'));
       // PIN UPDATED by build 2150 (engine appearance audit
       // E49-13): the bottom action row's EmberButton
       // ('label: QR Scan') is retired — it duplicated the
@@ -109,10 +115,20 @@ void main() {
       // the two text actions keep their labels, style and
       // handlers (QR Scan → scanAndImport, Add → the
       // add-subscription sheet).
-      expect(servers, contains("'QR Scan',"));
+      // PIN UPDATED by build 2167 (WS4): 'QR Scan' is
+      // localized now — ARB key emberServersQrScan (en
+      // text preserved: 'QR Scan').
+      expect(servers, contains('emberServersQrScan,'));
       expect(servers, contains('scanAndImport(context, xray)'));
       expect(servers, contains('style: _headerActionStyle'));
-      expect(servers, contains("Text('Add', style: _headerActionStyle)"));
+      // PIN UPDATED by build 2167 (WS4): 'Add' is localized
+      // now — ARB key emberServersAdd (en preserved); the
+      // header action keeps its _headerActionStyle.
+      expect(
+        servers,
+        contains(
+            'Text(AppLocalizations.of(context).emberServersAdd, style: _headerActionStyle)'),
+      );
       expect(servers, contains('showAddSubscriptionSheet(context, xray)'));
     });
 
@@ -258,7 +274,12 @@ void main() {
         final accounts = read('lib/ui/ember/ember_accounts.dart');
         final at = accounts.indexOf('class _SubBandState');
         expect(at, greaterThanOrEqualTo(0));
-        final body = accounts.substring(at, at + 6500);
+        // PIN UPDATED by build 2167 (WS4): the window grows
+        // 6500 -> 8000 — localization lengthened the band
+        // body (long AppLocalizations expressions), pushing
+        // the totalBytes condition past the old window; all
+        // three conditions stand in _SubBandState's build.
+        final body = accounts.substring(at, at + 8000);
         expect(body, contains('if (sub.totalBytes > 0)'));
         expect(body, contains('if (sub.expireEpochSec > 0)'));
         expect(body, contains('sub.remainingDays > 0'));
@@ -285,6 +306,6 @@ void main() {
   });
 
   test('pubspec is build 2133', () {
-    expect(pubspec, contains('version: 2.2.0+2166'));
+    expect(pubspec, contains('version: 2.2.0+2167'));
   });
 }

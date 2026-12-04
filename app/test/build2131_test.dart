@@ -71,7 +71,10 @@ void main() {
     test('private rows are marked in the picker caption', () {
       // PIN UPDATED by build 2147 (#24 sweep): the private
       // mark is the sample's micro-label caption now.
-      expect(pages, contains("'PRIVATE SERVER'"));
+      // PIN UPDATED by build 2167 (WS4): 'PRIVATE SERVER'
+      // is localized now — ARB key
+      // emberLanternPagesPrivateServer (en preserved).
+      expect(pages, contains('emberLanternPagesPrivateServer'));
       expect(pages, contains('server.isLantern'));
     });
   });
@@ -133,15 +136,24 @@ void main() {
     });
 
     test('the picker copy says the switch is live', () {
-      expect(pages, contains('the switch happens right away'));
+      // PIN UPDATED by build 2167 (WS4): the picker copy is
+      // localized now — ARB key
+      // emberLanternPagesServersInTheCurrent2 (en
+      // preserved, incl. 'while connected the switch
+      // happens right away').
+      expect(pages, contains('emberLanternPagesServersInTheCurrent2'));
       // PIN REPAIRED by build 2149 (no behaviour change):
       // the copy wraps across two source string literals
       // ('…applies at the ' + 'next connect.'), so the old
       // contiguous pin could never match the raw file —
       // it was already unmatchable in the 2148 tree. The
       // two fragments pin the same sentence.
-      expect(pages, contains('applies at the '));
-      expect(pages, contains('next connect.'));
+      // PIN RE-POINTED by build 2167 (WS4): the sentence
+      // now lives in the ARB value of that key — pin the
+      // fragments where the text actually is.
+      final arb = read('lib/l10n/app_en.arb');
+      expect(arb, contains('applies at the '));
+      expect(arb, contains('next connect.'));
     });
   });
 
@@ -176,6 +188,6 @@ void main() {
   });
 
   test('pubspec is build 2131', () {
-    expect(pubspec, contains('version: 2.2.0+2166'));
+    expect(pubspec, contains('version: 2.2.0+2167'));
   });
 }

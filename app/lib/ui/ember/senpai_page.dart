@@ -28,6 +28,7 @@
 library;
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 
@@ -163,7 +164,7 @@ class _SenpaiPageState extends State<SenpaiPage> {
       String wire;
       if (action == 'resume') {
         if (workDir.isEmpty) {
-          setState(() => _note = 'The scanner is not available.');
+          setState(() => _note = AppLocalizations.of(context).emberSenpaiPageTheScannerIsNot);
           return;
         }
         final last = await SenpaiLastRequest(workDir).load();
@@ -173,7 +174,7 @@ class _SenpaiPageState extends State<SenpaiPage> {
       } else if (action == 'speed') {
         if (_state.rows.isEmpty) {
           setState(
-            () => _note = 'Scan first — there is nothing to speed-test.',
+            () => _note = AppLocalizations.of(context).emberSenpaiPageScanFirstThereIs,
           );
           return;
         }
@@ -190,7 +191,7 @@ class _SenpaiPageState extends State<SenpaiPage> {
       setState(() {
         _note = ok
             ? ''
-            : 'The scanner did not start — see its state below.';
+            : AppLocalizations.of(context).emberSenpaiPageTheScannerDidNot;
       });
       await _refresh();
     } finally {
@@ -246,7 +247,7 @@ class _SenpaiPageState extends State<SenpaiPage> {
         final clone = template.copy()
           ..address = row.ip
           ..port = row.port
-          ..name = 'Senpai ${row.endpoint}';
+          ..name = AppLocalizations.of(context).emberSenpaiPageSenpai((row.endpoint).toString());
         links.writeln(profileToLink(clone));
       }
       final added = xray.importLinks(links.toString());
@@ -257,10 +258,8 @@ class _SenpaiPageState extends State<SenpaiPage> {
       setState(() {
         _imported = fresh;
         _note = added == 0
-            ? 'Nothing was imported — the generated links did '
-                'not parse.'
-            : 'Imported $added profile${added == 1 ? '' : 's'} — '
-                'now running the real check on them\u2026';
+            ? AppLocalizations.of(context).emberSenpaiPageNothingWasImportedThe
+            : AppLocalizations.of(context).emberSenpaiPageImportedProfileNowRunning((added).toString(), (added == 1 ? '' : 's').toString());
       });
       // Build 2166: Ember's verdict is the real-path check,
       // one phase for the whole imported set: only a profile
@@ -289,12 +288,7 @@ class _SenpaiPageState extends State<SenpaiPage> {
               .length;
           final unchecked = outcomes.values.where((o) => o == null).length;
           setState(() {
-            _note = 'Imported ${fresh.length} profile'
-                '${fresh.length == 1 ? '' : 's'}: Ember '
-                'real-checked: $working working'
-                '${failed > 0 ? ', $failed failed the real check' : ''}'
-                '${unchecked > 0 ? ', $unchecked could not be checked' : ''}. '
-                'Checked with real test connections through the tunnel.';
+            _note = AppLocalizations.of(context).emberSenpaiPageImportedProfileEmberReal((fresh.length).toString(), (fresh.length == 1 ? '' : 's').toString(), (working).toString(), (failed > 0 ? AppLocalizations.of(context).emberSenpaiPageFailedRealCheckSuffix((failed).toString()) : '').toString(), (unchecked > 0 ? AppLocalizations.of(context).emberSenpaiPageUncheckedSuffix((unchecked).toString()) : '').toString());
           });
         }
       }
@@ -313,7 +307,7 @@ class _SenpaiPageState extends State<SenpaiPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Senpai scanner', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberSettingsSenpaiScanner, style: Ember.heading),
       ),
       body: EmberBackground(
         child: ListView(
@@ -330,7 +324,7 @@ class _SenpaiPageState extends State<SenpaiPage> {
                     children: [
                       Expanded(
                         child: Text(
-                          'Senpai scanner',
+                          AppLocalizations.of(context).emberSettingsSenpaiScanner,
                           style: Ember.heading,
                         ),
                       ),
@@ -347,14 +341,7 @@ class _SenpaiPageState extends State<SenpaiPage> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Off by default. When on, the SenPaiScanner '
-                    'engine scans this network for answering '
-                    'endpoints (public IP sources, neighbour '
-                    'scan, anti-DPI probes with its own Xray '
-                    'core). A long scan lives with the app: if '
-                    'the app is killed mid-scan, the scan\u2019s '
-                    'saved state makes it resumable here — it '
-                    'never dies silently.',
+                    AppLocalizations.of(context).emberSenpaiPageOffByDefaultWhen,
                     style: Ember.body,
                   ),
                 ],
@@ -385,34 +372,34 @@ class _SenpaiPageState extends State<SenpaiPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Scan', style: Ember.heading),
+          Text(AppLocalizations.of(context).emberSenpaiPageScan, style: Ember.heading),
           const SizedBox(height: 10),
-          _numField(_count, 'Candidates to try'),
-          _numField(_workers, 'Workers'),
-          _numField(_timeoutSec, 'Timeout (seconds)'),
-          _textField(_ports, 'Ports (comma separated)'),
-          _textField(_targets, 'Targets (optional, one per line)'),
-          _numField(_topN, 'Top results to keep'),
-          _numField(_speedKb, 'Speed-test size (KiB)'),
-          _textField(_minSpeed, 'Minimum speed (Mbit/s)'),
-          _switchRow('Gentle mode', _gentle, (v) => _gentle = v),
+          _numField(_count, AppLocalizations.of(context).emberSenpaiPageCandidatesToTry),
+          _numField(_workers, AppLocalizations.of(context).emberLabelWorkers),
+          _numField(_timeoutSec, AppLocalizations.of(context).emberSenpaiPageTimeoutSeconds),
+          _textField(_ports, AppLocalizations.of(context).emberSenpaiPagePortsCommaSeparated),
+          _textField(_targets, AppLocalizations.of(context).emberSenpaiPageTargetsOptionalOnePer),
+          _numField(_topN, AppLocalizations.of(context).emberSenpaiPageTopResultsToKeep),
+          _numField(_speedKb, AppLocalizations.of(context).emberSenpaiPageSpeedTestSizeKib),
+          _textField(_minSpeed, AppLocalizations.of(context).emberSenpaiPageMinimumSpeedMbitS),
+          _switchRow(AppLocalizations.of(context).emberSenpaiPageGentleMode, _gentle, (v) => _gentle = v),
           _switchRow(
-            'Require WebSocket',
+            AppLocalizations.of(context).emberSenpaiPageRequireWebsocket,
             _requireWS,
             (v) => _requireWS = v,
           ),
           _switchRow(
-            'Neighbour scan',
+            AppLocalizations.of(context).emberSenpaiPageNeighbourScan,
             _neighborScan,
             (v) => _neighborScan = v,
           ),
           _switchRow(
-            'Direct only (targets required)',
+            AppLocalizations.of(context).emberSenpaiPageDirectOnlyTargetsRequired,
             _directOnly,
             (v) => _directOnly = v,
           ),
           _switchRow(
-            'Anti-DPI probes (finalmask + uTLS shaping)',
+            AppLocalizations.of(context).emberSenpaiPageAntiDpiProbesFinalmask,
             _antiDpi,
             (v) => _antiDpi = v,
           ),
@@ -422,25 +409,25 @@ class _SenpaiPageState extends State<SenpaiPage> {
             runSpacing: 10,
             children: [
               _actionButton(
-                'Start scan',
+                AppLocalizations.of(context).emberWgScanPageStartScan,
                 Icons.play_arrow_rounded,
                 running || _starting ? null : () => _start('scan'),
               ),
               if (_state.resumable && !running)
                 _actionButton(
-                  'Resume',
+                  AppLocalizations.of(context).emberLabelResume,
                   Icons.restore_rounded,
                   _starting ? null : () => _start('resume'),
                 ),
               if (!running && _state.rows.isNotEmpty)
                 _actionButton(
-                  'Speed-test results',
+                  AppLocalizations.of(context).emberSenpaiPageSpeedTestResults,
                   Icons.speed_rounded,
                   _starting ? null : () => _start('speed'),
                 ),
               if (running)
                 _actionButton(
-                  'Stop (saves state)',
+                  AppLocalizations.of(context).emberSenpaiPageStopSavesState,
                   Icons.stop_rounded,
                   _stop,
                 ),
@@ -454,9 +441,9 @@ class _SenpaiPageState extends State<SenpaiPage> {
   Widget _statusCard() {
     final s = _state;
     final phaseLabel = s.phase == 2
-        ? 'measuring direct speed'
+        ? AppLocalizations.of(context).emberSenpaiPageMeasuringDirectSpeed
         : s.phase == 1
-        ? 'checking addresses'
+        ? AppLocalizations.of(context).emberSenpaiPageCheckingAddresses
         : '';
     return MapGlass(
         blur: false,
@@ -465,18 +452,12 @@ class _SenpaiPageState extends State<SenpaiPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Status', style: Ember.heading),
+          Text(AppLocalizations.of(context).emberOpenvpnPagesStatus, style: Ember.heading),
           const SizedBox(height: 6),
           Text(
             s.available
-                ? 'Stage: ${s.stage}'
-                      '${phaseLabel.isEmpty ? '' : ' · $phaseLabel'}'
-                      ' · tested ${s.tested}/${s.total}'
-                      ' · healthy ${s.healthy}'
-                      ' · results ${s.rowsTotal}'
-                      '${s.resumable ? ' · resumable' : ''}'
-                      '${s.cancelled ? ' · stopped by you' : ''}'
-                : 'The scanner binary is not available in this build.',
+                ? AppLocalizations.of(context).emberSenpaiPageStageTestedHealthyResults((s.stage).toString(), (phaseLabel.isEmpty ? '' : ' · $phaseLabel').toString(), (s.tested).toString(), (s.total).toString(), (s.healthy).toString(), (s.rowsTotal).toString(), (s.resumable ? AppLocalizations.of(context).emberSenpaiPageResumableSuffix : '').toString(), (s.cancelled ? AppLocalizations.of(context).emberSenpaiPageStoppedByYouSuffix : '').toString())
+                : AppLocalizations.of(context).emberSenpaiPageTheScannerBinaryIs,
             style: Ember.body,
           ),
           if (s.error.isNotEmpty) ...[
@@ -501,12 +482,10 @@ class _SenpaiPageState extends State<SenpaiPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Results', style: Ember.heading),
+          Text(AppLocalizations.of(context).emberSenpaiPageResults, style: Ember.heading),
           const SizedBox(height: 6),
           Text(
-            'Measured by the scanner\u2019s own Xray — '
-            'candidates, not verdicts. Import re-checks them '
-            'with Ember\u2019s real check.',
+            AppLocalizations.of(context).emberSenpaiPageMeasuredByTheScanneru2019s,
             style: Ember.caption,
           ),
           const SizedBox(height: 8),
@@ -522,21 +501,18 @@ class _SenpaiPageState extends State<SenpaiPage> {
                     ),
                   ),
                   Text(
-                    '${row.latencyMs} ms'
-                    '${row.colo.isEmpty ? '' : ' · ${row.colo}'}'
-                    '${row.speedTested ? (row.speedOk ? ' · ${row.mbps.toStringAsFixed(1)} Mbit/s' : ' · speed failed') : ''}',
+                    AppLocalizations.of(context).emberSenpaiPageRowLine((row.latencyMs).toString(), (row.colo.isEmpty ? '' : AppLocalizations.of(context).emberSenpaiPageColoSuffix((row.colo).toString())).toString(), (row.speedTested ? (row.speedOk ? AppLocalizations.of(context).emberSenpaiPageSpeedSuffix((row.mbps.toStringAsFixed(1)).toString()) : AppLocalizations.of(context).emberSenpaiPageSpeedFailedSuffix) : '').toString()),
                     style: Ember.caption,
                   ),
                 ],
               ),
             ),
           const SizedBox(height: 12),
-          Text('Import as profiles of', style: Ember.heading),
+          Text(AppLocalizations.of(context).emberSenpaiPageImportAsProfilesOf, style: Ember.heading),
           const SizedBox(height: 6),
           if (_templates.isEmpty)
             Text(
-              'No TLS VLESS/VMess/Trojan profile to use as a '
-              'template yet — import or create one first.',
+              AppLocalizations.of(context).emberSenpaiPageNoTlsVlessVmess,
               style: Ember.caption,
             )
           else
@@ -555,7 +531,7 @@ class _SenpaiPageState extends State<SenpaiPage> {
             ),
           const SizedBox(height: 10),
           _actionButton(
-            _importing ? 'Importing…' : 'Import top results',
+            _importing ? 'Importing…' : AppLocalizations.of(context).emberSenpaiPageImportTopResults,
             Icons.download_rounded,
             template == null || _importing ? null : _importTop,
           ),
@@ -574,12 +550,12 @@ class _SenpaiPageState extends State<SenpaiPage> {
                     ),
                     Text(
                       !_verdicts.containsKey(p.id)
-                          ? 'Real check: pending'
+                          ? AppLocalizations.of(context).emberSenpaiPageRealCheckPending
                           : _verdicts[p.id] == null
-                          ? 'Real check: could not run'
+                          ? AppLocalizations.of(context).emberSenpaiPageRealCheckCouldNot
                           : _verdicts[p.id]!.passed
-                          ? 'Real check: ${_verdicts[p.id]!.ms} ms'
-                          : 'Real check: failed',
+                          ? AppLocalizations.of(context).emberSenpaiPageRealCheckMs((_verdicts[p.id]!.ms).toString())
+                          : AppLocalizations.of(context).emberSenpaiPageRealCheckFailed,
                       style: Ember.caption,
                     ),
                   ],

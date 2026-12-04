@@ -15,6 +15,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import '../../l10n/app_localizations.dart';
 
 import '../../xray/config_builder.dart' show prettyJson;
 import '../../xray/effective_json.dart';
@@ -63,7 +64,7 @@ class _EffectiveJsonPageState extends State<EffectiveJsonPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Effective JSON', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberProfileEditorEffectiveJson, style: Ember.heading),
       ),
       body: EmberBackground(
         child: ListView(
@@ -82,8 +83,7 @@ class _EffectiveJsonPageState extends State<EffectiveJsonPage> {
             ),
             const SizedBox(height: 4),
             Text(
-              'What the core actually runs for this profile, '
-              'diffed against what is stored.',
+              AppLocalizations.of(context).emberEffectiveJsonPageWhatTheCoreActually,
               style: Ember.caption,
             ),
             const SizedBox(height: 14),
@@ -94,8 +94,8 @@ class _EffectiveJsonPageState extends State<EffectiveJsonPage> {
                   ChoiceChip(
                     label: Text(
                       view == EffectiveJsonView.effective
-                          ? 'Effective'
-                          : 'Original',
+                          ? AppLocalizations.of(context).emberLabelEffective
+                          : AppLocalizations.of(context).emberLabelOriginal,
                     ),
                     selected: _view == view,
                     onSelected: (_) => setState(() => _view = view),
@@ -108,15 +108,14 @@ class _EffectiveJsonPageState extends State<EffectiveJsonPage> {
             // Build 2159 (B8): the change list, above the JSON.
             Text(
               _changes.isEmpty
-                  ? 'Changes: none'
-                  : 'Changes (${_changes.length})',
+                  ? AppLocalizations.of(context).emberEffectiveJsonPageChangesNone
+                  : AppLocalizations.of(context).emberEffectiveJsonPageChanges((_changes.length).toString()),
               style: Ember.heading,
             ),
             const SizedBox(height: 8),
             if (_changes.isEmpty)
               Text(
-                'The effective config matches the stored JSON '
-                'field for field.',
+                AppLocalizations.of(context).emberEffectiveJsonPageTheEffectiveConfigMatches,
                 style: Ember.caption,
               )
             else
@@ -124,8 +123,8 @@ class _EffectiveJsonPageState extends State<EffectiveJsonPage> {
             const SizedBox(height: 16),
             Text(
               _view == EffectiveJsonView.effective
-                  ? 'Effective config'
-                  : 'Stored profile JSON',
+                  ? AppLocalizations.of(context).emberEffectiveJsonPageEffectiveConfig
+                  : AppLocalizations.of(context).emberEffectiveJsonPageStoredProfileJson,
               style: Ember.heading,
             ),
             const SizedBox(height: 8),
@@ -184,15 +183,15 @@ class _EffectiveJsonPageState extends State<EffectiveJsonPage> {
           ),
           if (change.kind != EffectiveChangeKind.added)
             Text(
-              'from: ${summarizeChangeValue(change.from)}',
+              AppLocalizations.of(context).emberEffectiveJsonPageFrom((summarizeChangeValue(change.from)).toString()),
               style: Ember.caption,
             ),
           if (change.kind != EffectiveChangeKind.removed)
             Text(
-              'to: ${summarizeChangeValue(change.to)}',
+              AppLocalizations.of(context).emberEffectiveJsonPageTo((summarizeChangeValue(change.to)).toString()),
               style: Ember.caption,
             ),
-          Text('reason: ${change.reason}', style: Ember.caption),
+          Text(AppLocalizations.of(context).emberEffectiveJsonPageReason((change.reason).toString()), style: Ember.caption),
         ],
       ),
     );

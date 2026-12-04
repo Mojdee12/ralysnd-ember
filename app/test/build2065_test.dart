@@ -21,7 +21,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 
 import 'package:firefox_vpn/app_settings.dart';
 import 'package:firefox_vpn/net/network_info.dart';
@@ -38,6 +41,18 @@ String ktSrc(String rel) =>
         .readAsStringSync();
 
 String dartSrc(String rel) => File('lib/$rel').readAsStringSync();
+
+// PIN UPDATED by build 2167 (WS4): the automation pages are
+// localized now — the widget harnesses carry the same
+// localization delegates and supported locales the
+// production app wires in lib/ui/app.dart, without which
+// AppLocalizations.of throws and the pages render empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 void main() {
   group('item 1/2 — Psiphon ladder order', () {
@@ -531,8 +546,12 @@ void main() {
     test('the CF page offers WARP + Psiphon applies and resolves '
         'neighbours for any host', () {
       final page = dartSrc('ui/ember/cf_scanner_page.dart');
-      expect(page.contains('As the WARP endpoint'), isTrue);
-      expect(page.contains('As a Psiphon CDN edge'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): both apply-as labels
+      // are localized — ARB keys emberCfScannerPageAsTheWarpEndpoint
+      // (en 'As the WARP endpoint') and emberCfScannerPageAsAPsiphonCdn
+      // (en 'As a Psiphon CDN edge'), used in cf_scanner_page.dart.
+      expect(page.contains('emberCfScannerPageAsTheWarpEndpoint'), isTrue);
+      expect(page.contains('emberCfScannerPageAsAPsiphonCdn'), isTrue);
       expect(page.contains('workers.dev\')'), isFalse);
     });
 
@@ -562,7 +581,11 @@ void main() {
         (tester) async {
       final s = AppSettings();
       await tester.pumpWidget(
-        MaterialApp(home: FallbackChainPage(settings: s)),
+        MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: FallbackChainPage(settings: s),
+        ),
       );
       await tester.pump();
       expect(find.text('Psiphon'), findsWidgets);
@@ -575,7 +598,11 @@ void main() {
         (tester) async {
       final s = AppSettings();
       await tester.pumpWidget(
-        MaterialApp(home: AutoConnectPage(settings: s)),
+        MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: AutoConnectPage(settings: s),
+        ),
       );
       await tester.pump();
       expect(find.text('Auto-connect'), findsWidgets);

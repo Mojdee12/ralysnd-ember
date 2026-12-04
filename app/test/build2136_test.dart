@@ -90,8 +90,14 @@ void main() {
     });
     test('the settings row exists with the honest limit in copy', () {
       final ui = _src('ui/ember/ember_settings.dart');
-      expect(ui, contains('Stop VPN when the screen turns off'));
-      expect(ui, contains('while the app'));
+      // PIN UPDATED by build 2167 (WS4): the row copy is
+      // localized — ARB keys emberSettingsStopVpnWhenThe
+      // ('Stop VPN when the screen turns off') and
+      // emberSettingsDisconnectsTheRunningEngine (en text
+      // preserved in app_en.arb, incl. '…Acts while the app
+      // process is alive.…').
+      expect(ui, contains('emberSettingsStopVpnWhenThe'));
+      expect(ui, contains('emberSettingsDisconnectsTheRunningEngine'));
     });
   });
 
@@ -107,9 +113,13 @@ void main() {
     test('setting, builder rule and UI row all present, default OFF', () {
       expect(XraySettings().sidecarTlsFragment, isFalse);
       expect(_src('xray/singbox_config.dart'), contains('tls_fragment'));
+      // PIN UPDATED by build 2167 (WS4): the row label is
+      // localized — ARB key emberSettingsTlsFragmentationSingBox
+      // (en text preserved in app_en.arb: 'TLS fragmentation
+      // (sing-box engine)').
       expect(
         _src('ui/ember/ember_settings.dart'),
-        contains('TLS fragmentation (sing-box engine)'),
+        contains('emberSettingsTlsFragmentationSingBox'),
       );
     });
   });
@@ -145,7 +155,12 @@ void main() {
       expect(cb, contains("'length': _fragmentLengthSpec(s)"));
       expect(cb, contains("'interval': _fragmentDelaySpec(s)"));
       final ui = _src('ui/ember/ember_settings.dart');
-      expect(ui, contains('Randomized fragment geometry'));
+      // PIN UPDATED by build 2167 (WS4): the row label is
+      // localized — ARB key
+      // emberSettingsRandomizedFragmentGeometry (en text
+      // preserved in app_en.arb: 'Randomized fragment
+      // geometry').
+      expect(ui, contains('emberSettingsRandomizedFragmentGeometry'));
     });
   });
 
@@ -207,9 +222,13 @@ void main() {
       final walkAt = c.indexOf('_connectWithFallbackGroup(allowGroupWalk');
       expect(at, lessThan(walkAt));
       expect(c, contains('Auto-fastest:'));
+      // PIN UPDATED by build 2167 (WS4): the settings row
+      // label is localized — ARB key
+      // emberSettingsAutoFastestGroup (en text preserved in
+      // app_en.arb: 'Auto-fastest group').
       expect(
         _src('ui/ember/ember_settings.dart'),
-        contains('Auto-fastest group'),
+        contains('emberSettingsAutoFastestGroup'),
       );
     });
   });
@@ -279,7 +298,11 @@ void main() {
     });
     test('V-08: the ACTIVE pill wears dark text on the gradient', () {
       final mw = _src('ui/ember/map_widgets.dart');
-      final at = mw.indexOf("'ACTIVE',");
+      // PIN UPDATED by build 2167 (WS4): the pill text is
+      // localized — the anchor is the ARB key usage now
+      // (emberProfileRowActive, en 'ACTIVE' preserved in
+      // app_en.arb).
+      final at = mw.indexOf('emberProfileRowActive,');
       expect(
         mw.substring(at, at + 1400),
         contains('color: Color(0xFF1A1206)'),

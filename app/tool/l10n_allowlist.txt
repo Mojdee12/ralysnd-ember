@@ -1,0 +1,564 @@
+lib/ui/ember/ember_home.dart	SOCKS 127.0.0.1:${latDigits(PsiphonPlatform.socksPort)}	network address format — locale-invariant
+lib/ui/ember/ember_home.dart	${email[0]}•••${email.substring(at)}	format glue — interpolation only, no words
+lib/ui/ember/ember_home.dart	${two(h)}:${two(m)}:${two(r)}	format glue — interpolation only, no words
+lib/ui/ember/ember_home.dart	${two(m)}:${two(r)}	format glue — interpolation only, no words
+lib/ui/ember/ember_home.dart	· ${qualityAgeLabel(age)}	separator glue around dynamic values
+lib/ui/ember/ember_info.dart	${u.release!.build}	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	${settings.sessionBudgetMb ~/ 1024} GB	numeric size option/format — Latin digits + SI unit, locale-invariant
+lib/ui/ember/ember_settings.dart	${settings.sessionBudgetMb} MB	numeric size option/format — Latin digits + SI unit, locale-invariant
+lib/ui/ember/ember_settings.dart	500 MB	numeric size option/format — Latin digits + SI unit, locale-invariant
+lib/ui/ember/ember_settings.dart	1 GB	numeric size option/format — Latin digits + SI unit, locale-invariant
+lib/ui/ember/ember_settings.dart	2 GB	numeric size option/format — Latin digits + SI unit, locale-invariant
+lib/ui/ember/ember_settings.dart	5 GB	numeric size option/format — Latin digits + SI unit, locale-invariant
+lib/ui/ember/ember_settings.dart	${text.substring(0, 140)}\u2026	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	v2rayNG/1.9.5 RalysndEmber/2.0	HTTP User-Agent header value — protocol token, never displayed as copy
+lib/ui/ember/ember_settings.dart	• $sk	bullet-list glue around user data
+lib/ui/ember/ember_settings.dart	Google DoH	DNS preset/protocol option name — product token, locale-invariant
+lib/ui/ember/ember_settings.dart	Google DoH +one	DNS preset/protocol option name — product token, locale-invariant
+lib/ui/ember/ember_settings.dart	Cloudflare DoH	DNS preset/protocol option name — product token, locale-invariant
+lib/ui/ember/ember_settings.dart	Cloudflare +one	format/data — no localizable words
+lib/ui/ember/ember_settings.dart	Quad9 DoH	DNS preset/protocol option name — product token, locale-invariant
+lib/ui/ember/ember_settings.dart	DoQ (QUIC, direct)	DNS preset/protocol option name — product token, locale-invariant
+lib/ui/ember/ember_settings.dart	TCP (port 53)	DNS preset/protocol option name — product token, locale-invariant
+lib/ui/ember/ember_settings.dart	→ ${resolverUnderTransport(s.fallbackDns.trim(), s.remoteDnsProto)}	separator glue around dynamic values
+lib/ui/ember/ember_settings.dart	${s.socksPort}	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	${s.httpPort}	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	${s.browserPort}	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	ember-backup.json ·	format/data — no localizable words
+lib/ui/ember/ember_settings.dart	${latDigits('${(utf8.encode(snap.data!).length / 1024).round()}')} KB	numeric size option/format — Latin digits + SI unit, locale-invariant
+lib/ui/ember/ember_settings.dart	${xray.profiles.length}	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	${xray.subscriptions.length}	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	${result.notes.join(' ')}	composition glue around user data
+lib/ui/ember/ember_settings.dart	${AppLocalizations.of(context).emberSettingsSectionsNotApplied(engineFailures.join(', '))}	composition glue (leading space) around a localized getter
+lib/ui/ember/ember_settings.dart	socks5://$address:${latDigits(widget.socksPort)}	network address format — locale-invariant
+lib/ui/ember/ember_settings.dart	${initial.substring(0, 40)}…	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	example.com = 1.2.3.4	input example/placeholder data
+lib/ui/ember/ember_settings.dart	{"log": {"loglevel": "info"}}	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	${u.release!.build}	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	${(u.progress * 100).round()}	format glue — interpolation only, no words
+lib/ui/ember/ember_settings.dart	$current	format glue — interpolation only, no words
+lib/ui/ember/ember_shell.dart	127.0.0.1:${_xray.settings.httpPort}	network address format — locale-invariant
+lib/ui/ember/ember_shell.dart	${message.substring(0, 160)}…	format glue — interpolation only, no words
+lib/ui/ember/ember_shell.dart	$country • $city	format glue — interpolation only, no words
+lib/ui/ember/ember_shell.dart	${t!['ip']} • $code	format glue — interpolation only, no words
+lib/ui/ember/ember_servers.dart	${text.substring(0, 140)}\u2026	format glue — interpolation/units only, no localizable words
+lib/ui/ember/ember_servers.dart	${latDigits(ms)} ${l.msUnit}	format glue — interpolation/units only, no localizable words
+lib/ui/ember/ember_servers.dart	sub:${sub.id}	group key format (sub:<id>) — internal identifier, not copy
+lib/ui/ember/ember_servers.dart	$phase · ${latDigits(xray.scanDone)}/${latDigits(xray.scanTotal)}	format glue — interpolation/units only, no localizable words
+lib/ui/ember/ember_servers.dart	sub:${s.id}	group key format (sub:<id>) — internal identifier, not copy
+lib/ui/ember/ember_servers.dart	${l.filterAll} · ${latDigits(xray.profiles.length)}	format glue — interpolation/units only, no localizable words
+lib/ui/ember/ember_servers.dart	${sub.name} · ${latDigits(xray.profilesOf(sub).length)}	format glue — interpolation/units only, no localizable words
+lib/ui/ember/ember_servers.dart	${l.manualConfigsGroup} · ${latDigits(xray.looseProfiles.length)}	format glue — interpolation/units only, no localizable words
+lib/ui/ember/ember_servers.dart	· ${p.displayName}	format glue — interpolation/units only, no localizable words
+lib/ui/ember/ember_servers.dart	· ${latDigits(p.delayMs)} ms	format glue — interpolation/units only, no localizable words
+lib/ui/ember/profile_editor.dart	${_p.port}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${_p.aid}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${_p.mtu}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${_p.keepAlive}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${_p.upMbps}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${_p.downMbps}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${_p.snellVersion}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${sudokuOpts['paddingMin'] ?? ''}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${sudokuOpts['paddingMax'] ?? ''}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${sudokuOpts['customTable'] ?? ''}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${sudokuOpts['httpMaskHost'] ?? ''}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${sudokuOpts['httpMaskPathRoot'] ?? ''}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${sudokuOpts['aeadMethod'] ?? ''}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${sudokuOpts['tableType'] ?? ''}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${sudokuOpts['httpMaskMode'] ?? ''}	field value interpolation — user data, no words
+lib/ui/ember/profile_editor.dart	${latDigits(saved.delayMs)} ms	format glue — interpolation/units only, no localizable words
+lib/ui/ember/profile_editor.dart	${tested.year}-${two(tested.month)}-${two(tested.day)}	format glue — interpolation/units only, no localizable words
+lib/ui/ember/profile_editor.dart	${two(tested.hour)}:${two(tested.minute)}	format glue — interpolation/units only, no localizable words
+lib/ui/ember/profile_editor.dart	${latDigits(saved.dnsPingMs[server]!)} ms	format glue — interpolation/units only, no localizable words
+lib/ui/ember/profile_row.dart	${latDigits(profile.delayMs)} ms ·	format glue — interpolation/units only, no localizable words
+lib/ui/ember/lantern_pages.dart	$base ($n)	format glue — address/count interpolation, no localizable words
+lib/ui/ember/mozilla_bootstrap.dart	Cloudflare relay	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/mozilla_bootstrap.dart	127.0.0.1:${PsiphonPlatform.socksPort}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/mozilla_bootstrap.dart	127.0.0.1:${xray.settings.socksPort}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/mozilla_bootstrap.dart	127.0.0.1:${AetherPlatform.cfwarpSocksPort}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/mozilla_bootstrap.dart	Pass ready	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/mozilla_bootstrap.dart	Bootstrap via Cloudflare relay on next connect	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/mozilla_bootstrap.dart	Bootstrap via ${donorName(donor)} on next connect	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/mozilla_bootstrap.dart	Bootstrap via ${donorName(donor)}…	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/mozilla_bootstrap.dart	Bootstrap via ${donorName(donor)} timed out — the donor did not come up.	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/mozilla_bootstrap.dart	Bootstrap via ${donorName(donor)} failed.	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/mozilla_bootstrap.dart	No V2Ray config is selected to bootstrap through.	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/mozilla_bootstrap.dart	Bootstrap via ${donorName(donor)} could not start.	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/mozilla_bootstrap.dart	The relay could not be saved — check the URL and key.	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/openvpn_pages.dart	authentication failed	core-message match string — behavior, not display copy
+lib/ui/ember/openvpn_pages.dart	auth failed	core-message match string — behavior, not display copy
+lib/ui/ember/openvpn_pages.dart	that text is not an OpenVPN client profile	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/openvpn_pages.dart	the core rejected it	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/openvpn_pages.dart	that profile could not be imported	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/openvpn_pages.dart	That file is too large to import (256 KB max)	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/openvpn_pages.dart	Could not read that file	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/openvpn_pages.dart	client\ndev tun\nremote \u2026	example .ovpn snippet — code sample
+lib/ui/ember/openvpn_pages.dart	${remote.host}:${latDigits(remote.port)}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/openvpn_pages.dart	· ${p.proto.toUpperCase()}	format glue — no localizable words
+lib/ui/ember/openvpn_pages.dart	${ovpnCipherLabel(p) == null ? '' : ' · ${ovpnCipherLabel(p)!.toUpperCase()}'}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/openvpn_pages.dart	${p.proto.toUpperCase()}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/openvpn_pages.dart	${latDigits(ping!.ms)} ms	format glue — address/count interpolation, no localizable words
+lib/ui/ember/openvpn_pages.dart	— Session trail —\n$trail\n\n— Engine log —\n$logs	log share/export header — log content
+lib/ui/ember/psiphon_pages.dart	${l.psiphonExitRegion}: ${regionName(state.region)}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/psiphon_pages.dart	${latDigits(best.first.lastMs!)} ms	format glue — address/count interpolation, no localizable words
+lib/ui/ember/psiphon_pages.dart	${latDigits(selected.length)} /	format glue — address/count interpolation, no localizable words
+lib/ui/ember/psiphon_pages.dart	${latDigits(psiphonTransports.length)}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/psiphon_pages.dart	${latDigits('${ranked[i].lastMs}')} ms	format glue — address/count interpolation, no localizable words
+lib/ui/ember/regionhop_page.dart	panel login	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	unknown error	fallback error word inside journal/status composition
+lib/ui/ember/regionhop_page.dart	panel login ok	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	panel login failed — ${kind.name}	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	status fetch ok — $rows location${rows == 1 ? '' : 's'}	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	retry:${failure.journalTokens}	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	status fetch attempt failed — unreachable	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	(${failure.journalTokens}) — retrying	format glue — no localizable words
+lib/ui/ember/regionhop_page.dart	(${transport.journalTokens})	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	err:${kind.name}$detail	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	status fetch failed — ${kind.name}$detail	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	status fetch phases — ${phases.journalTokens}	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	probe $name ${passed ? 'passed' : 'did not pass'}	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	probe $name failed — ${kind.name}	RegionHop journal/status feed line — log content (coordinator scoping: journal out of scope)
+lib/ui/ember/regionhop_page.dart	${start ? 'start' : 'stop'} $name ok	format glue — address/count interpolation, no localizable words
+lib/ui/ember/regionhop_page.dart	${start ? 'start' : 'stop'} $name failed — ${kind.name}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/regionhop_page.dart	regionhop-${location.name}	generated profile name format — identifier
+lib/ui/ember/urnetwork_engine_pages.dart	· ${account.planName}	format glue — no localizable words
+lib/ui/ember/urnetwork_engine_pages.dart	· ${state.exitLine}	format glue — no localizable words
+lib/ui/ember/urnetwork_page.dart	of ${urFormatBytes(entry.startBytes)}	format glue — no localizable words
+lib/ui/ember/urnetwork_page.dart	${two(t.hour)}:${two(t.minute)}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/wireguard_pages.dart	Handshake ${latDigits(s.awgHandshakeAgeSec)}s ago	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/wireguard_pages.dart	No handshake yet — the peer has not answered.	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/wireguard_pages.dart	Exit verified through the tunnel	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/wireguard_pages.dart	Traffic is flowing	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/wireguard_pages.dart	Tunnel is up, but the peer has not answered yet — no traffic has flowed and the exit is unverified.	English fallback for the no-AppLocalizations path (unit tests pin these APIs); every production call site passes AppLocalizations
+lib/ui/ember/wireguard_pages.dart	${p.address}:${p.port}	format glue — address/count interpolation, no localizable words
+lib/ui/ember/wireguard_pages.dart	• ${p.exitCountryCode}	format glue — no localizable words
+lib/ui/ember/wireguard_pages.dart	${p.displayName.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')}.conf	format glue — address/count interpolation, no localizable words
+lib/ui/ember/dpi_lab_page.dart	${p.protocol.label} · ${p.address}:${p.port}	format glue: protocol label/address/unit around data values
+lib/ui/ember/dpi_lab_page.dart	${profile.protocol.label} ·	format glue: protocol label/address/unit around data values
+lib/ui/ember/dpi_lab_page.dart	${profile.address}:${profile.port}	format glue: protocol label/address/unit around data values
+lib/ui/ember/dpi_lab_page.dart	· ${dpiLabNetworkLabel(saved.networkFp)}	format glue: protocol label/address/unit around data values
+lib/ui/ember/senpai_page.dart	· $phaseLabel	format glue: protocol label/address/unit around data values
+lib/ui/ember/cf_scanner_page.dart	${p.protocol.label} · ${p.address}:${p.port}	format glue: protocol label/address/unit around data values
+lib/ui/ember/cf_scanner_page.dart	${result.ip}:2408	format glue: protocol label/address/unit around data values
+lib/ui/ember/cf_scanner_page.dart	${latDigits(r.ms)} ms	format glue: protocol label/address/unit around data values
+lib/ui/ember/chain_builder_page.dart	EmberWarp (WARP)	no-locale English fallback in validateChainEntry/chainUnderlayLabel; localized when caller supplies l, tests pin English
+lib/ui/ember/chain_builder_page.dart	DNSTT (DNS tunnel)	no-locale English fallback in validateChainEntry/chainUnderlayLabel; localized when caller supplies l, tests pin English
+lib/ui/ember/chain_builder_page.dart	OLCRTC (video-call tunnel)	no-locale English fallback in validateChainEntry/chainUnderlayLabel; localized when caller supplies l, tests pin English
+lib/ui/ember/chain_builder_page.dart	Give the chain a name.	no-locale English fallback in validateChainEntry/chainUnderlayLabel; localized when caller supplies l, tests pin English
+lib/ui/ember/chain_builder_page.dart	The first hop must be an engine (EmberWarp, Psiphon, DNSTT or OLCRTC) — a config cannot carry another config in this machinery.	no-locale English fallback in validateChainEntry/chainUnderlayLabel; localized when caller supplies l, tests pin English
+lib/ui/ember/chain_builder_page.dart	Pick the exit config.	no-locale English fallback in validateChainEntry/chainUnderlayLabel; localized when caller supplies l, tests pin English
+lib/ui/ember/chain_builder_page.dart	That config is served by the sidecar core — a chain underlay cannot carry it. Pick a config the Xray core serves directly.	no-locale English fallback in validateChainEntry/chainUnderlayLabel; localized when caller supplies l, tests pin English
+lib/ui/ember/chain_builder_page.dart	That config depends on UDP (WireGuard / QUIC / KCP) — the Psiphon hop cannot carry UDP, so the chain would connect and then silently drop its traffic.	no-locale English fallback in validateChainEntry/chainUnderlayLabel; localized when caller supplies l, tests pin English
+lib/ui/ember/chain_builder_page.dart	That WireGuard config already tunnels over a websocket (wstunnel) — stacking the underlay under it is not supported.	no-locale English fallback in validateChainEntry/chainUnderlayLabel; localized when caller supplies l, tests pin English
+lib/ui/ember/chain_builder_page.dart	${chainUnderlayLabel(c.underlay, AppLocalizations.of(context))} →	format glue around localized label and profile name data
+lib/ui/ember/chain_builder_page.dart	${profiles.where((p) => p.id == c.profileId).firstOrNull?.name ?? AppLocalizations.of(context).emberChainBuilderPageConfigGone}	format glue around localized label and profile name data
+lib/ui/ember/rule_builder_page.dart	example.com, geosite:ir	input-format example values (protocol/address tokens)
+lib/ui/ember/rule_builder_page.dart	203.0.113.0/24, geoip:private	input-format example values (protocol/address tokens)
+lib/ui/ember/rule_builder_page.dart	443 or 1000-2000	input-format example values (protocol/address tokens)
+lib/ui/ember/rule_builder_page.dart	tcp, udp	input-format example values (protocol/address tokens)
+lib/ui/ember/rule_builder_page.dart	http, tls, bittorrent	input-format example values (protocol/address tokens)
+lib/ui/ember/rule_builder_page.dart	socks, http	input-format example values (protocol/address tokens)
+lib/ui/ember/dns_presets_page.dart	${latDigits(result)} ms	format glue: protocol label/address/unit around data values
+lib/ui/ember/dnstt_settings_page.dart	e.g. dns.example.com:853 or 1.1.1.1:853	address example hint
+lib/ui/ember/dnstt_settings_page.dart	e.g. t.example.com (delegated to your server)	address example hint
+lib/ui/ember/sni_spoof_page.dart	ss${DateTime.now().microsecondsSinceEpoch}	generated id prefix
+lib/ui/ember/iran_pages_2147.dart	socket error	fallback for OS socket error message data
+lib/ui/ember/iran_pages_2147.dart	${r.firstByteMs} ms	format glue: protocol label/address/unit around data values
+lib/ui/ember/automation_pages.dart	Engine $m	no-locale English fallback in emberEngineLabel; localized when caller supplies l
+lib/ui/ember/automation_pages.dart	${latDigits(i + 1)}. ${emberEngineLabel(s.fallbackChain[i], AppLocalizations.of(context))}	format glue around localized engine label
+lib/ui/ember/app_lock.dart	v2:$pinHashIterations:${_hexOf(saltBytes)}:${_hexOf(derived)}	PIN hash storage format (internal)
+lib/ui/ember/aether_pages.dart	$base · HTTP/3	format glue / protocol tokens around data values
+lib/ui/ember/aether_pages.dart	$base · HTTP/2	format glue / protocol tokens around data values
+lib/ui/ember/aether_pages.dart	CLOUDFLARE · ${title.toUpperCase()}	format glue / protocol tokens around data values
+lib/ui/ember/aether_pages.dart	• ${state.rtt}	format glue / protocol tokens around data values
+lib/ui/ember/aether_pages.dart	$colo · $loc	format glue / protocol tokens around data values
+lib/ui/ember/aether_pages.dart	The engine reported an error — the detail is in the engine log.	no-locale English fallback in aetherErrorText; localized when caller supplies l
+lib/ui/ember/aether_pages.dart	• ${s.rtt}	format glue / protocol tokens around data values
+lib/ui/ember/aether_pages.dart	${o.keepalive}	format glue / protocol tokens around data values
+lib/ui/ember/aether_pages.dart	• ${scan.rtt}	format glue / protocol tokens around data values
+lib/ui/ember/aether_pages.dart	IPv4 + IPv6	format glue / protocol tokens around data values
+lib/ui/ember/aether_pages.dart	• ${t['loc']}	format glue / protocol tokens around data values
+lib/ui/ember/aether_pages.dart	• WARP ${t['warp']}	format glue / protocol tokens around data values
+lib/ui/ember/assistant_page.dart	${e.name}${e.active ? AppLocalizations.of(context).emberAssistantPageActiveSuffix : ''}	format glue around localized suffix and exit name data
+lib/ui/ember/battery_report.dart	$dataDir${Platform.pathSeparator}battery-log.json	file path construction
+lib/ui/ember/battery_report.dart	${f.path}.tmp	file path construction
+lib/ui/ember/daily_report_page.dart	App $appVersion (build $appBuildNumber)	shared report header format (log content)
+lib/ui/ember/daily_report_page.dart	${ProblemTypes.label(e.type)}	label data produced by lib/xray ProblemTypes (outside lib/ui; coordinator boundary item)
+lib/ui/ember/daily_report_page.dart	${e.stage.isEmpty ? '' : ' · ${e.stage}'}	format glue / timer format
+lib/ui/ember/daily_report_page.dart	— ${e.reason}	format glue / timer format
+lib/ui/ember/daily_report_page.dart	${remaining.inMinutes}	format glue / timer format
+lib/ui/ember/daily_report_page.dart	:${(remaining.inSeconds % 60).toString().padLeft(2, '0')}	format glue / timer format
+lib/ui/ember/diagnostics_qr_dialog.dart	App $appVersion (build $appBuildNumber)	shared report header format (log content)
+lib/ui/ember/ember_accounts.dart	${text.substring(0, 160)}\u2026	format glue: date/ellipsis/count around data values
+lib/ui/ember/ember_accounts.dart	${usage.resetAt!.year}-${usage.resetAt!.month.toString().padLeft(2, '0')}-${usage.resetAt!.day.toString().padLeft(2, '0')}	format glue: date/ellipsis/count around data values
+lib/ui/ember/ember_accounts.dart	${sub.name} · ${latDigits(xray.profilesOf(sub).length)}	format glue: date/ellipsis/count around data values
+lib/ui/ember/ember_accounts.dart	${e.key}: ${e.value}	format glue: date/ellipsis/count around data values
+lib/ui/ember/ember_sync.dart	OpenVPN profiles	no-locale English fallback section name in applyEngineSections; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	Psiphon settings	no-locale English fallback section name in applyEngineSections; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	MASQUE options	no-locale English fallback section name in applyEngineSections; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	WARP options	no-locale English fallback section name in applyEngineSections; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	Bearer $token	HTTP Authorization header value
+lib/ui/ember/ember_sync.dart	The sync response is too large to accept safely.	no-locale English fallback in sync helpers; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	GitHub rejected the token. Check it is a personal access token with the "gist" scope.	no-locale English fallback in sync helpers; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	The sync gist was not found. Push from the device that has your configs first.	no-locale English fallback in sync helpers; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	GitHub answered with an error (${(status).toString()}).	no-locale English fallback in sync helpers; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	Paste a GitHub token first.	no-locale English fallback in sync helpers; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	Ralysnd Ember — encrypted config sync	gist description data written to GitHub, not UI copy
+lib/ui/ember/ember_sync.dart	Could not reach GitHub. Check the connection and try again.	no-locale English fallback in sync helpers; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	No sync gist is set on this device yet. Push from another device first, or paste its gist id below.	no-locale English fallback in sync helpers; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	The gist holds no Ember backup file.	no-locale English fallback in sync helpers; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	The backup could not be opened — the sync password is wrong, or the file is damaged.	no-locale English fallback in sync helpers; localized when caller supplies l, tests pin English
+lib/ui/ember/ember_sync.dart	${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}	date format
+lib/ui/ember/ember_sync.dart	ghp_… or github_pat_…	token format example
+lib/ui/ember/ember_updater.dart	Build ${(build).toString()}	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	Release ${(tag).toString()}	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	Not Found	GitHub API message match value
+lib/ui/ember/ember_updater.dart	No update information came back from GitHub. Try again later.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	$dataDir${Platform.pathSeparator}updates	file path construction
+lib/ui/ember/ember_updater.dart	${Platform.pathSeparator}RalysndEmber2-${parsed.tag}.apk.part	file path construction
+lib/ui/ember/ember_updater.dart	This app\'s own build number could not be read, so the check cannot say whether an update exists.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	Could not reach GitHub. Check your connection and try again.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	GitHub took too long to answer. Try again.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	The update check failed. Try again.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	PROXY $proxy	proxy CONNECT protocol line
+lib/ui/ember/ember_updater.dart	feed answered with an error	internal HttpException detail; user-facing errorText is set separately from localized keys
+lib/ui/ember/ember_updater.dart	feed response too large	internal HttpException detail; user-facing errorText is set separately from localized keys
+lib/ui/ember/ember_updater.dart	the download address was refused	internal HttpException detail; user-facing errorText is set separately from localized keys
+lib/ui/ember/ember_updater.dart	download answered with an error	internal HttpException detail; user-facing errorText is set separately from localized keys
+lib/ui/ember/ember_updater.dart	^bytes (\d+)-	regex pattern
+lib/ui/ember/ember_updater.dart	${dir.path}${Platform.pathSeparator}RalysndEmber2-${r.tag}.apk	file path construction
+lib/ui/ember/ember_updater.dart	The update\'s download address was not a GitHub address, so it was refused.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	${dir.path}${Platform.pathSeparator}RalysndEmber2-${r.tag}.apk.part	file path construction
+lib/ui/ember/ember_updater.dart	The download grew past the release\'s size and was discarded.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	The download was incomplete — the part already fetched is kept, and Download will resume it.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	The downloaded update did not match the checksum the feed published for it, so it was discarded. Try again.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	The downloaded update was not signed with this app\'s release key, so it was discarded. It did not come from this app\'s releases.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	The download was interrupted. Check your connection and try again — the part already fetched is kept, and Download will resume it.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	The download stalled and was stopped. The part already fetched is kept, and Download will resume it.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	The download failed. The part already fetched is kept, and Download will resume it.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	The downloaded file no longer matches the checksum the feed published for it, so it was discarded instead of installed. Download it again.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/ember_updater.dart	Android could not open the installer. The downloaded file is kept — try again.	no-locale English fallback in EmberUpdater (headless ChangeNotifier); localized when a page supplies l10n, tests pin English
+lib/ui/ember/emergency.dart	timed out	error-text match keyword (classification), never displayed
+lib/ui/ember/emergency.dart	connection reset	error-text match keyword (classification), never displayed
+lib/ui/ember/emergency.dart	no route	error-text match keyword (classification), never displayed
+lib/ui/ember/emergency.dart	Try WARP	no-locale English fallback in alternativeForFailure; localized when shell supplies l, tests pin English
+lib/ui/ember/emergency.dart	Try a V2Ray config	no-locale English fallback in alternativeForFailure; localized when shell supplies l, tests pin English
+lib/ui/ember/fastest_prune_sheet.dart	${latDigits(plan.testedCount)} /	count format glue
+lib/ui/ember/fastest_prune_sheet.dart	${latDigits(plan.scopeTotal)}	count format glue
+lib/ui/ember/leak_test_page.dart	Nothing is connected — connect first, then run the test.	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	Exit IP	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	Could not be read for this engine yet — give the session a few seconds.	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	${f.exitIp} — the address the internet sees. Ember has no pre-VPN reading of your real address to compare it with, so this row cannot prove the tunnel is carrying you.	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	Exit country	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	Not read yet.	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	This engine manages its own DNS; the app cannot see which resolver answers.	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	${f.dnsEndpoint} — this session is configured to reach its resolver through the tunnel, encrypted. That is the configuration; the app cannot watch the queries themselves.	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	${f.dnsEndpoint} — check whether this resolver is reached through the tunnel.	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	DNS country vs exit country	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	Cannot be measured from the app: only the resolver knows where it answers from. What the app controls is WHICH resolver is used (above).	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	WebRTC lives in browsers and calling apps, not in the tunnel — the app cannot measure it. While connected, a browser leak-test page shows what WebRTC reveals; with the VPN up it should show the exit IP, not your real one.	no-locale English fallback in leakRows; localized when caller supplies l, tests pin English labels/values
+lib/ui/ember/leak_test_page.dart	<html><body><script> const pc = new RTCPeerConnection({iceServers: []}); pc.createDataChannel('probe'); const found = []; pc.onicecandidate = (e) => { if (e.candidate) { found.push(e.candidate.candidate); } else { IceProbe.postMessage(JSON.stringify(found)); } }; pc.createOffer().then(o => pc.setLocalDescription(o)); setTimeout(() => IceProbe.postMessage(JSON.stringify(found)), 6000); </script></body></html>	WebRTC probe HTML/JS payload executed in WebView, not UI copy
+lib/ui/ember/pairing.dart	t${hash.toRadixString(16).padLeft(8, '0')}	pairing code format (wire protocol) / note data join glue
+lib/ui/ember/pairing.dart	EMBERPAIR/$tag/${i + 1}/$total/${sealed.substring( i * pairingChunkSize, (i + 1) * pairingChunkSize > sealed.length ? sealed.length : (i + 1) * pairingChunkSize, )}	pairing code format (wire protocol) / note data join glue
+lib/ui/ember/pairing.dart	${result.notes.join(' ')}	pairing code format (wire protocol) / note data join glue
+lib/ui/ember/qr_pages.dart	${l.importedCount(result.added)}	format glue around localized count and note data
+lib/ui/ember/qr_pages.dart	${subNote.isEmpty ? '' : ' $subNote'}	format glue around localized count and note data
+lib/ui/ember/qr_pages.dart	${errorNote.isEmpty ? '' : ' $errorNote'}	format glue around localized count and note data
+lib/ui/ember/smart_groups_page.dart	sg${DateTime.now().microsecondsSinceEpoch}	generated id prefix
+lib/ui/ember/xray_logs_page.dart	${rule.id}-$n	generated rule id format
+lib/ui/country_names.dart	United Arab Emirates	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Antigua & Barbuda	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	American Samoa	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Åland Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Bosnia & Herzegovina	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Burkina Faso	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	St. Barthélemy	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Bonaire, Sint Eustatius and Saba	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Bouvet Island	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Cocos (Keeling) Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Congo (DRC)	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Central African Republic	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Côte d’Ivoire	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Cook Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Costa Rica	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Cabo Verde	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Christmas Island	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Dominican Republic	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Falkland Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Faroe Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	United Kingdom	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	French Guiana	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Equatorial Guinea	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	South Georgia & South Sandwich Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Hong Kong SAR	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Heard & McDonald Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Isle of Man	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	British Indian Ocean Territory	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	St. Kitts & Nevis	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	North Korea	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Cayman Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	St. Lucia	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Sri Lanka	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	St. Martin	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Marshall Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	North Macedonia	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Macao SAR	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Northern Mariana Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	New Caledonia	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Norfolk Island	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	New Zealand	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	French Polynesia	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Papua New Guinea	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	St. Pierre & Miquelon	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Pitcairn Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Puerto Rico	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Palestinian Authority	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Saudi Arabia	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Solomon Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	St Helena, Ascension, Tristan da Cunha	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Svalbard & Jan Mayen	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Sierra Leone	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	San Marino	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	South Sudan	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	São Tomé & Príncipe	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	El Salvador	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Sint Maarten	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Turks & Caicos Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	French Southern Territories	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Trinidad & Tobago	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	U.S. Outlying Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	United States	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Vatican City	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	St. Vincent & Grenadines	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	British Virgin Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	U.S. Virgin Islands	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	Wallis & Futuna	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/country_names.dart	South Africa	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/format.dart	${value.toStringAsFixed(digits)} ${units[unit]}	LTR-isolated unit/clock format (wrapped in Unicode LTR isolate by design)
+lib/ui/format.dart	${size.substring(1, size.length - 1)}/s	LTR-isolated unit/clock format (wrapped in Unicode LTR isolate by design)
+lib/ui/format.dart	${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}	LTR-isolated unit/clock format (wrapped in Unicode LTR isolate by design)
+lib/ui/local_country_names.dart	Birləşmiş Ərəb Əmirlikləri	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Böyük Britaniya	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Honq Konq	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Cənubi Koreya	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Yeni Zelandiya	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Cənubi Afrika	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Emiratos Árabes Unidos	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Reino Unido	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Hong Kong	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Corea del Sur	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Países Bajos	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Nueva Zelanda	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Estados Unidos	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Émirats arabes unis	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Corée du Sud	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Afrique du Sud	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Egyesült Arab Emírségek	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Egyesült Királyság	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Egyesült Államok	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Dél-afrikai Köztársaság	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Uni Emirat Arab	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Inggris Raya	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Korea Selatan	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Selandia Baru	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Amerika Serikat	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Afrika Selatan	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Emirados Árabes Unidos	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Coreia do Sul	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Países Baixos	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Nova Zelândia	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	África do Sul	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Birleşik Arap Emirlikleri	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Birleşik Krallık	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Güney Kore	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Yeni Zelanda	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Güney Afrika	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Các Tiểu vương quốc Ả Rập Thống nhất	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Thụy Sĩ	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Trung Quốc	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Đan Mạch	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Tây Ban Nha	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Phần Lan	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Vương quốc Anh	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Hồng Kông	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Nhật Bản	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Hàn Quốc	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Hà Lan	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Na Uy	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	New Zealand	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Ba Lan	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Bồ Đào Nha	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Thụy Điển	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Thái Lan	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Thổ Nhĩ Kỳ	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Đài Loan	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Hoa Kỳ	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/local_country_names.dart	Nam Phi	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/logs_page.dart	${formatTime(t)}:${t.second.toString().padLeft(2, '0')}	log line format (log content, out of scope)
+lib/ui/logs_page.dart	$time ${e.level.padRight(5)} ${e.message}	log line format (log content, out of scope)
+lib/ui/logs_page.dart	DejaVu Sans Mono	font family name (data)
+lib/ui/overview_page.dart	127.0.0.1:${portOf(proxy.listen) ?? 10810}	address/number format glue
+lib/ui/overview_page.dart	$ip:${widget.port}	address/number format glue
+lib/ui/settings_page.dart	Cloudflare (DNS over TLS)	DNS preset provider name (same class as cluster-1 preset names)
+lib/ui/settings_page.dart	${v.round()}	number format glue
+lib/ui/signin_dialog.dart	${rune - 0x6F0}	digit conversion arithmetic (Persian/Arabic rune to Latin digit)
+lib/ui/signin_dialog.dart	${rune - 0x660}	digit conversion arithmetic (Persian/Arabic rune to Latin digit)
+lib/ui/widgets.dart	Português (Brasil)	language autonym in the language picker (each language named in itself, by design)
+lib/ui/widgets.dart	Bahasa Indonesia	language autonym in the language picker (each language named in itself, by design)
+lib/ui/widgets.dart	Azərbaycan dili	language autonym in the language picker (each language named in itself, by design)
+lib/ui/widgets.dart	Tiếng Việt	language autonym in the language picker (each language named in itself, by design)
+lib/ui/ember/ember_format.dart	Down ${fmtBytes(p.totalDownBytes)} · Up ${fmtBytes(p.totalUpBytes)}	owner ruling recorded in file doc (build 2006): traffic/size lines stay fully-English LTR with Latin unit letters; Persian unit words were rejected by the owner
+lib/ui/ember/ember_format.dart	$bytes B	owner ruling recorded in file doc (build 2006): traffic/size lines stay fully-English LTR with Latin unit letters; Persian unit words were rejected by the owner
+lib/ui/ember/ember_format.dart	${value.toStringAsFixed(value >= 100 ? 0 : 1)} ${units[i]}	owner ruling recorded in file doc (build 2006): traffic/size lines stay fully-English LTR with Latin unit letters; Persian unit words were rejected by the owner
+lib/ui/ember/ember_format.dart	${fmtBytes(bytesPerSec)}/s	owner ruling recorded in file doc (build 2006): traffic/size lines stay fully-English LTR with Latin unit letters; Persian unit words were rejected by the owner
+lib/ui/ember/ember_format.dart	${two(h)}:${two(m)}:${two(s)}	owner ruling recorded in file doc (build 2006): traffic/size lines stay fully-English LTR with Latin unit letters; Persian unit words were rejected by the owner
+lib/ui/ember/ember_format.dart	${two(m)}:${two(s)}	owner ruling recorded in file doc (build 2006): traffic/size lines stay fully-English LTR with Latin unit letters; Persian unit words were rejected by the owner
+lib/ui/ember/leak_test_page.dart	<html><body><script> const pc = new RTCPeerConnection({iceServers: []}); pc.createDataChannel('probe'); const found = []; pc.onicecandidate = (e) => { if (e.candidate) { found.push(e.candidate.candidate); } else { IceProbe.postMessage(JSON.stringify(found)); } }; pc.createOffer().then(o => pc.setLocalDescription(o)); setTimeout(() => IceProbe.postMessage(JSON.stringify(found)), 6000); </script></body></html>	WebRTC probe HTML/JS payload executed in WebView, not UI copy
+lib/ui/ember/pairing.dart	EMBERPAIR/$tag/${i + 1}/$total/${sealed.substring( i * pairingChunkSize, (i + 1) * pairingChunkSize > sealed.length ? sealed.length : (i + 1) * pairingChunkSize, )}	pairing code wire format
+lib/ui/ember/profile_country.dart	United States	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/ember/profile_country.dart	United Kingdom	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/ember/profile_country.dart	South Korea	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/ember/profile_country.dart	Hong Kong	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/ember/profile_country.dart	Sri Lanka	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/ember/profile_country.dart	South Africa	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/ember/profile_country.dart	New Zealand	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/ember/profile_country.dart	Saudi Arabia	country-name DATA table (ISO code -> name); localization is served by the local_country_names data table keyed by locale, not by ARB copy
+lib/ui/ember/quick_presets.dart	No peer of that config carried traffic.	no-locale English fallback in presetFailureText; localized when caller supplies l
+lib/ui/ember/quick_presets.dart	No config is selected.	no-locale English fallback in presetFailureText; localized when caller supplies l
+lib/ui/ember/quick_presets.dart	That config cannot run on this build.	no-locale English fallback in presetFailureText; localized when caller supplies l
+lib/ui/ember/quick_presets.dart	That config needs the network gateway, and this network has none.	no-locale English fallback in presetFailureText; localized when caller supplies l
+lib/ui/ember/quick_presets.dart	That config could not start — trying another is safe.	no-locale English fallback in presetFailureText; localized when caller supplies l
+lib/ui/ember/world_map.dart	$text|${screenWidth.round()}	painter cache key (internal) 
+
+# Build 2167 finisher — outside-lib/ui scope (problem_report, filtering_probe, wg_conf, regionhop_client)
+lib/net/filtering_probe.dart	UDP traffic	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	A DNS query to 8.8.8.8 over UDP was answered in 	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	${udp.ms} ms.	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	No answer to a UDP DNS query — UDP is filtered or 	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	dropped on this network, so UDP-based tunnels 	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	struggle here.	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	DNS answers	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	One of the two lookups failed, so the answers cannot be 	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	compared on this network.	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	The system resolver and a clean DoH resolver agree 	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	addresses a clean resolver never returns 	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	(${system.join(', ')}) — DNS is being 	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	intercepted or poisoned here.	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	SNI: $host	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	A TLS handshake naming $host completed in ${r.ms} ms.	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	The TLS handshake naming $host failed — the name 	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	itself is likely filtered on this network.	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	This device has a routable IPv6 address on this 	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	No routable IPv6 address on this network — IPv4 	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/net/filtering_probe.dart	only, which is what the tunnels assume.	no-locale English fallback — localized via runFilteringProbe's optional AppLocalizations param (emberFilteringProbe* keys)
+lib/regionhop/regionhop_client.dart	$clazz $type	journal vocabulary — sanitized transport class/type/phase tokens for the diagnostics journal (log content, out of UI-copy scope)
+lib/regionhop/regionhop_client.dart	$clazz $type os $osErrorCode	journal vocabulary — sanitized transport class/type/phase tokens for the diagnostics journal (log content, out of UI-copy scope)
+lib/regionhop/regionhop_client.dart	Mozilla/5.0 (Linux; Android 16; POCO X6 Pro 5G) 	HTTP User-Agent header value — protocol token, never displayed as copy
+lib/regionhop/regionhop_client.dart	AppleWebKit/537.36 (KHTML, like Gecko) 	HTTP User-Agent header value — protocol token, never displayed as copy
+lib/regionhop/regionhop_client.dart	Chrome/131.0.0.0 Mobile Safari/537.36	HTTP User-Agent header value — protocol token, never displayed as copy
+lib/regionhop/regionhop_client.dart	open=${_render(openMs, openFailure)} 	journal vocabulary — sanitized transport class/type/phase tokens for the diagnostics journal (log content, out of UI-copy scope)
+lib/regionhop/regionhop_client.dart	headers=${_render(headersMs, headersFailure)} 	journal vocabulary — sanitized transport class/type/phase tokens for the diagnostics journal (log content, out of UI-copy scope)
+lib/regionhop/regionhop_client.dart	body=${_render(bodyMs, bodyFailure)}	journal vocabulary — sanitized transport class/type/phase tokens for the diagnostics journal (log content, out of UI-copy scope)
+lib/regionhop/regionhop_client.dart	${_shapeOf(openMs, openFailure)}/	journal vocabulary — sanitized transport class/type/phase tokens for the diagnostics journal (log content, out of UI-copy scope)
+lib/regionhop/regionhop_client.dart	${_shapeOf(headersMs, headersFailure)}/	journal vocabulary — sanitized transport class/type/phase tokens for the diagnostics journal (log content, out of UI-copy scope)
+lib/regionhop/regionhop_client.dart	${_shapeOf(bodyMs, bodyFailure)}	journal vocabulary — sanitized transport class/type/phase tokens for the diagnostics journal (log content, out of UI-copy scope)
+lib/regionhop/regionhop_client.dart	Panel unreachable — check the server and the panel URL.	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Panel not found at this address — paste the full panel 	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	URL, including its path.	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Panel login failed — check the password.	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Too many failed logins — the panel locks for 5 minutes. 	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Wait, then try once.	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	The panel answered in an unexpected way.	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Too many attempts, try again later.	panel-response MATCH line — matched against the panel's served login page (regionHopLockoutLines / regionHopWrongPasswordLines), never displayed
+lib/regionhop/regionhop_client.dart	Incorrect password.	panel-response MATCH line — matched against the panel's served login page (regionHopLockoutLines / regionHopWrongPasswordLines), never displayed
+lib/regionhop/regionhop_client.dart	Tunnel up	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	status payload is not a list	internal parse exception — surfaces only as the localized badResponse error line, never rendered verbatim
+lib/regionhop/regionhop_client.dart	status row is not an object	internal parse exception — surfaces only as the localized badResponse error line, never rendered verbatim
+lib/regionhop/regionhop_client.dart	status row name is not a panel name	internal parse exception — surfaces only as the localized badResponse error line, never rendered verbatim
+lib/regionhop/regionhop_client.dart	probe payload is not an object	internal parse exception — surfaces only as the localized badResponse error line, never rendered verbatim
+lib/regionhop/regionhop_client.dart	Line ${i + 1}: expected "name port user password".	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Line ${i + 1}: "${parts[1]}" is not a port.	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Line ${i + 1}: a second entry for "${parts[0]}" — 	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	the first entry wins; delete the duplicate.	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Bridge not set up for this location — paste its 	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	credentials line.	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Bridge credentials don't match the panel's port 	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	for this location — paste the line from the latest 	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Tunnel is still connecting…	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Tunnel failed — Start it to try again.	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	Tunnel is stopped — Start it first.	no-locale English fallback — localized via the optional AppLocalizations param (emberRegionhop*/emberHomeTunnelUp/stateUnknown keys); fallback pinned by build2139 tests
+lib/regionhop/regionhop_client.dart	regionhop-${location.name}	generated profile id/name built from panel DATA (location name/region label) — data-derived, same class as the WS4 generated profile-name allowlist
+lib/regionhop/regionhop_client.dart	RegionHop · ${location.region}	generated profile id/name built from panel DATA (location name/region label) — data-derived, same class as the WS4 generated profile-name allowlist
+lib/xray/problem_report.dart	Connect failure	no-locale English fallback — localized via the optional AppLocalizations param (emberDailyReportProblem* keys); fallback pinned by build2149/build2157 tests
+lib/xray/problem_report.dart	Adopted without proof	no-locale English fallback — localized via the optional AppLocalizations param (emberDailyReportProblem* keys); fallback pinned by build2149/build2157 tests
+lib/xray/problem_report.dart	DNS resolution failure	no-locale English fallback — localized via the optional AppLocalizations param (emberDailyReportProblem* keys); fallback pinned by build2149/build2157 tests
+lib/xray/problem_report.dart	Handshake timeout	no-locale English fallback — localized via the optional AppLocalizations param (emberDailyReportProblem* keys); fallback pinned by build2149/build2157 tests
+lib/xray/problem_report.dart	Core start failure	no-locale English fallback — localized via the optional AppLocalizations param (emberDailyReportProblem* keys); fallback pinned by build2149/build2157 tests
+lib/xray/problem_report.dart	Previous session ended abruptly	no-locale English fallback — localized via the optional AppLocalizations param (emberDailyReportProblem* keys); fallback pinned by build2149/build2157 tests
+lib/xray/problem_report.dart	Import rejected	no-locale English fallback — localized via the optional AppLocalizations param (emberDailyReportProblem* keys); fallback pinned by build2149/build2157 tests
+lib/xray/problem_report.dart	Sidecar start failure	no-locale English fallback — localized via the optional AppLocalizations param (emberDailyReportProblem* keys); fallback pinned by build2149/build2157 tests
+lib/xray/problem_report.dart	RegionHop panel lockout	no-locale English fallback — localized via the optional AppLocalizations param (emberDailyReportProblem* keys); fallback pinned by build2149/build2157 tests
+lib/xray/problem_report.dart	Possible traffic leak	no-locale English fallback — localized via the optional AppLocalizations param (emberDailyReportProblem* keys); fallback pinned by build2149/build2157 tests
+lib/xray/problem_report.dart	${two(t.hour)}:${two(t.minute)}	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	Bad state: 	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	$proto · $net+$sec	shape format — protocol/transport DATA tokens (problemShapeOf), locale-invariant
+lib/xray/problem_report.dart	${d.year}-${two(d.month)}-${two(d.day)}	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	Ember problem report — ${dateOf(now)}	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	No problems recorded in the last 7 days.	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	Problems in the last 7 days: $weekTotal	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	  ${dateOf(d)}: $c	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	— crashes (last 7 days) —	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	${dateOf(d)} ${e.timeLabel} · ${e.engine}	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	${e.reason.isEmpty ? '' : ' · ${e.reason}'}	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	${day.year}-${two(day.month)}-${two(day.day)}	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	Ember daily problem report — $date	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	No problems recorded today.	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	${ProblemTypes.label(entry.key, l)}: ${entry.value}	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	— events —	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	${e.profileName} (${e.shape})	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	 · ${e.stage}	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/problem_report.dart	${e.timeLabel} · $who$stage · ${e.reason}	share-report fixed format — the one-tap/digest report's pinned plain-text format (build2149/build2157 tests); dates/times/counts are data and the type labels inside are localized via ProblemTypes.label(l)
+lib/xray/wg_conf.dart	${p.secretKey}|${p.localAddress}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	${p.secretKey}|${p.peerPublicKey}|${p.preSharedKey}|${p.localAddress}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	${p.method}|${p.uuidOrPassword}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	${p.username}|${p.uuidOrPassword}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	${p.protocol.name}|$cred|${p.address.toLowerCase()}|${p.port}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	${profileIdentityKey(p)}|${p.network}|${p.security}|${p.path}|	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	${p.host}|${p.serviceName}|${p.flow}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	${profileTombstoneKey(p)}|${p.sni}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	IPv6-only profile — IPv4 traffic stays outside 	no-locale English fallback — localized via the optional AppLocalizations param (emberWireguardUncovered* keys); fallback pinned by build2116_b3 tests
+lib/xray/wg_conf.dart	the tunnel and keeps your current IP address.	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	IPv4-only profile — IPv6 traffic stays outside 	no-locale English fallback — localized via the optional AppLocalizations param (emberWireguardUncovered* keys); fallback pinned by build2116_b3 tests
+lib/xray/wg_conf.dart	IPv6-only — IPv4 stays outside	no-locale English fallback — localized via the optional AppLocalizations param (emberWireguardUncovered* keys); fallback pinned by build2116_b3 tests
+lib/xray/wg_conf.dart	IPv4-only — IPv6 stays outside	no-locale English fallback — localized via the optional AppLocalizations param (emberWireguardUncovered* keys); fallback pinned by build2116_b3 tests
+lib/xray/wg_conf.dart	The DNS for ${p.name} (${entries.join(', ')}) does not match 	journal line only — the DNS-guard note's sole consumers are diagnostics journal entries (log content, out of UI-copy scope per the coordinator's WS4 scoping)
+lib/xray/wg_conf.dart	this tunnel\'s address families — the engine would drop 	journal line only — the DNS-guard note's sole consumers are diagnostics journal entries (log content, out of UI-copy scope per the coordinator's WS4 scoping)
+lib/xray/wg_conf.dart	every server and leave the tunnel with no resolver at 	journal line only — the DNS-guard note's sole consumers are diagnostics journal entries (log content, out of UI-copy scope per the coordinator's WS4 scoping)
+lib/xray/wg_conf.dart	all. Using $substitute inside the tunnel instead.	journal line only — the DNS-guard note's sole consumers are diagnostics journal entries (log content, out of UI-copy scope per the coordinator's WS4 scoping)
+lib/xray/wg_conf.dart	The tunnel DNS (${entries.join(', ')}) is IPv6-only, but 	journal line only — the DNS-guard note's sole consumers are diagnostics journal entries (log content, out of UI-copy scope per the coordinator's WS4 scoping)
+lib/xray/wg_conf.dart	this session\'s TUN carries no IPv6 (the IPv6 route 	journal line only — the DNS-guard note's sole consumers are diagnostics journal entries (log content, out of UI-copy scope per the coordinator's WS4 scoping)
+lib/xray/wg_conf.dart	setting is off) — the engine would drop every server 	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	and leave the tunnel with no resolver at all. Using 	journal line only — the DNS-guard note's sole consumers are diagnostics journal entries (log content, out of UI-copy scope per the coordinator's WS4 scoping)
+lib/xray/wg_conf.dart	1.1.1.1 inside the tunnel instead.	journal line only — the DNS-guard note's sole consumers are diagnostics journal entries (log content, out of UI-copy scope per the coordinator's WS4 scoping)
+lib/xray/wg_conf.dart	no [Interface] section	parser reason code — never rendered verbatim; the import surfaces substitute localized generic copy (build 2074 pattern)
+lib/xray/wg_conf.dart	the [Interface] section has no PrivateKey	parser reason code — never rendered verbatim; the import surfaces substitute localized generic copy (build 2074 pattern)
+lib/xray/wg_conf.dart	no [Peer] section	parser reason code — never rendered verbatim; the import surfaces substitute localized generic copy (build 2074 pattern)
+lib/xray/wg_conf.dart	$baseName · ${i + 1}/${peers.length}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	no usable [Peer] (each needs PublicKey and Endpoint)	parser reason code — never rendered verbatim; the import surfaces substitute localized generic copy (build 2074 pattern)
+lib/xray/wg_conf.dart	PublicKey = ${p.peerPublicKey}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	PresharedKey = ${p.preSharedKey}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	[${p.address}]	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	Endpoint = $host:${p.port}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	AllowedIPs = ${p.wgAllowedIPs}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	PersistentKeepalive = ${p.keepAlive}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	${e.key} = ${e.value}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	PrivateKey = ${p.secretKey}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	Address = ${p.localAddress}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	DNS = ${p.wgDns}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	MTU = ${p.mtu}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	PreUp = ${p.wgPreUp}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	PostUp = ${p.wgPostUp}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	PreDown = ${p.wgPreDown}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	PostDown = ${p.wgPostDown}	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/xray/wg_conf.dart	$label = $value	WireGuard .conf file format / internal identity key — file-format and key data, never UI copy
+lib/ui/ember/daily_report_page.dart	${ProblemTypes.label(e.type, AppLocalizations.of(context))}	composition glue — interpolation of the localized ProblemTypes.label getter, no words of its own

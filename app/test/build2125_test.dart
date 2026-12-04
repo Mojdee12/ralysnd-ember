@@ -396,7 +396,16 @@ void main() {
 
     test('the Settings coverage copy names the real coverage', () {
       final settings = _dart('ui/ember/ember_settings.dart');
-      expect(settings, contains('Mozilla and AmneziaWG are not'));
+      // PIN UPDATED by build 2167 (WS4): the coverage copy
+      // is localized now — Settings reads it from the ARB
+      // key emberSettingsBlockAllTrafficWhile; the wording
+      // itself is pinned in app_en.arb, where the en text
+      // is preserved.
+      expect(settings, contains('emberSettingsBlockAllTrafficWhile'));
+      expect(
+        _dart('l10n/app_en.arb'),
+        contains('Mozilla and AmneziaWG are not'),
+      );
       expect(
         settings,
         isNot(contains('Psiphon and Lantern are not covered')),
@@ -562,19 +571,37 @@ void main() {
     test('A25-07: applyEngineSections returns its failures', () {
       final sync = _dart('ui/ember/ember_sync.dart');
       expect(sync, contains('Future<List<String>> applyEngineSections'));
-      expect(sync, contains("failed.add('Psiphon settings')"));
+      // PIN UPDATED by build 2167 (WS4): the failure name
+      // is localized now — the producer reads the ARB key
+      // emberSyncPsiphonSettings, keeping the en text as
+      // the in-file fallback (app_en.arb preserves it too).
+      expect(
+        sync,
+        contains(
+          "failed.add((l?.emberSyncPsiphonSettings ?? 'Psiphon settings'))",
+        ),
+      );
     });
 
     test('A25-39: the never-travels notes are complete', () {
       final sync = _dart('ui/ember/ember_sync.dart');
-      expect(sync, contains('Aether identity and scan'));
-      expect(sync, contains('the battery log and'));
+      // PIN UPDATED by build 2167 (WS4): both never-travels
+      // notes are localized now — the sync page reads the
+      // ARB key emberSyncOpenvpnProfilesPsiphonSettings and
+      // Settings reads emberSettingsWhatNeverTravelsIn; the
+      // notes' completeness is pinned in app_en.arb, where
+      // the en text is preserved.
+      expect(sync, contains('emberSyncOpenvpnProfilesPsiphonSettings'));
+      final en = _dart('l10n/app_en.arb');
+      expect(en, contains('Aether identity and scan'));
+      expect(en, contains('the battery log and'));
       final settings = _dart('ui/ember/ember_settings.dart');
       // Build 2128 (ordered supersession of the A25-39
       // pin): the Lantern smart-routing choice no longer
       // exists, so the never-travels note names the server
       // list alone; the note's completeness is unchanged.
-      expect(settings, contains('the Lantern server list, '));
+      expect(settings, contains('emberSettingsWhatNeverTravelsIn'));
+      expect(en, contains('the Lantern server list, '));
       expect(settings.contains('smart-routing choice'), isFalse);
     });
 
@@ -659,9 +686,15 @@ void main() {
 
     test('the settings page marks unverified installs and offers cancel', () {
       final settings = _dart('ui/ember/ember_settings.dart');
-      expect(settings, contains('Install — UNVERIFIED'));
-      expect(settings, contains('Cancel download'));
-      expect(settings, contains('Resume download'));
+      // PIN UPDATED by build 2167 (WS4): the updater marks
+      // are localized now — Settings reads them from the
+      // ARB keys emberSettingsInstallUnverified,
+      // emberSettingsCancelDownload and
+      // emberSettingsResumeDownload (en text preserved in
+      // app_en.arb).
+      expect(settings, contains('emberSettingsInstallUnverified'));
+      expect(settings, contains('emberSettingsCancelDownload'));
+      expect(settings, contains('emberSettingsResumeDownload'));
     });
   });
 
@@ -679,8 +712,14 @@ void main() {
 
     test('the Block QUIC subtitle states its scope', () {
       final settings = _dart('ui/ember/ember_settings.dart');
+      // PIN UPDATED by build 2167 (WS4): the subtitle is
+      // localized now — Settings reads it from the ARB key
+      // emberSettingsDropsEveryUdpPacket; the scope wording
+      // itself is pinned in app_en.arb, where the en text
+      // is preserved.
+      expect(settings, contains('emberSettingsDropsEveryUdpPacket'));
       expect(
-        settings,
+        _dart('l10n/app_en.arb'),
         contains('DNS-over-QUIC, which resolves on the local'),
       );
     });

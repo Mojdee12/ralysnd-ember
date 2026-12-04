@@ -232,7 +232,11 @@ void main() {
       final shell = _dart('ui/ember/ember_shell.dart');
       expect(shell, contains("Paused · resumes in"));
       expect(shell, contains('Flexible('));
-      expect(shell, contains("Text('Pause connection'"));
+      // PIN UPDATED by build 2167 (WS4): 'Pause connection'
+      // is localized now — the shell reads it from the ARB
+      // key emberShellPauseConnection (en text preserved:
+      // 'Pause connection').
+      expect(shell, contains('emberShellPauseConnection'));
     });
 
     test('all four settings rows round their splash (source pin)', () {
@@ -289,7 +293,10 @@ void main() {
       // pinned on the new anatomy: no negative offset
       // exists in the row file.
       final row = _dart('ui/ember/profile_row.dart');
-      expect(row, contains("'ACTIVE'"));
+      // PIN UPDATED by build 2167 (WS4): 'ACTIVE' is
+      // localized now — the row reads it from the ARB key
+      // emberProfileRowActive (en text preserved: 'ACTIVE').
+      expect(row, contains('emberProfileRowActive'));
       expect(row, contains('top: 0,'));
       expect(row, contains('bottom: 0,'));
       expect(row, isNot(contains('top: -')));

@@ -1015,9 +1015,13 @@ void main() {
 
     test('settings carries the toggle and the page row', () {
       final settings = _src('ui/ember/ember_settings.dart');
+      // PIN UPDATED by build 2167 (WS4): the panel title is
+      // localized — the segment start marker is now the title
+      // call site carrying ARB key emberSettingsDpiStrategyLab
+      // (en 'DPI Strategy Lab') in ember_settings.dart.
       final panel = _segment(
         settings,
-        "title: 'DPI Strategy Lab'",
+        'title: AppLocalizations.of(context).emberSettingsDpiStrategyLab',
         'DpiLabPage',
       );
       expect(panel, contains('s.dpiLabEnabled = v;'));

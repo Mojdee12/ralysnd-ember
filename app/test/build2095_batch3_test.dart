@@ -357,7 +357,11 @@ void main() {
     test('the CF scanner can create a config from a clean IP', () {
       final dart = _read('lib/ui/ember/cf_scanner_page.dart');
       expect(dart, contains("pop('create')"));
-      expect(dart, contains('Create a new config with this address'));
+      // PIN UPDATED by build 2167 (WS4): 'Create a new
+      // config with this address' is localized now — the
+      // scanner reads it from the ARB key
+      // emberCfScannerPageCreateANewConfig (en preserved).
+      expect(dart, contains('emberCfScannerPageCreateANewConfig'));
       final editor = _read('lib/ui/ember/profile_editor.dart');
       expect(editor, contains('widget.draft?.copy()'));
     });
@@ -366,9 +370,16 @@ void main() {
       final dart = _read('lib/ui/ember/ember_accounts.dart');
       expect(dart, contains('existing: sub'));
       expect(dart, contains("'copyurl'"));
-      expect(dart, contains('Copy subscription URL'));
+      // PIN UPDATED by build 2167 (WS4): 'Copy subscription
+      // URL' is localized now — ARB key
+      // emberAccountsCopySubscriptionUrl (en preserved).
+      expect(dart, contains('emberAccountsCopySubscriptionUrl'));
       expect(dart, contains('editSubscription('));
-      expect(dart, contains('Certificate pin (SHA-256)'));
+      // PIN UPDATED by build 2167 (WS4): the certificate-pin
+      // label is localized now — ARB key
+      // emberAccountsCertificatePinSha256 (en preserved:
+      // 'Certificate pin (SHA-256) — optional').
+      expect(dart, contains('emberAccountsCertificatePinSha256'));
       // Update-all shows its counts.
       expect(dart, contains('r.failed == 0'));
     });

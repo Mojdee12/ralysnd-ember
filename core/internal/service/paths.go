@@ -89,6 +89,7 @@ func LoadConfig(paths DataPaths, forceVerbose bool) (config.Config, error) {
 	if err := configureDNS(cfg.DNS); err != nil {
 		return config.Config{}, fmt.Errorf("invalid dns.servers: %w", err)
 	}
+	configureProxyIPVersion(cfg.Proxy)
 	if err := configureAPIRelay(cfg.Network.APIRelay); err != nil {
 		return config.Config{}, fmt.Errorf("invalid network.api_relay: %w", err)
 	}

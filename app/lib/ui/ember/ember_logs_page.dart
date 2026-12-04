@@ -12,6 +12,7 @@
 /// get no row — a row that opens nothing is worse than no
 /// row.
 import 'package:flutter/material.dart';
+import '../../l10n/app_localizations.dart';
 
 import '../../core/core_controller.dart';
 import '../../lantern/lantern_controller.dart';
@@ -52,19 +53,19 @@ class EmberLogsPage extends StatelessWidget {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Logs', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberLogsPageLogs, style: Ember.heading),
       ),
       body: EmberBackground(
         child: ListView(
           padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + kToolbarHeight + 6, 16, 24),
           children: [
             MapSettingsPanel(
-              title: 'Engine logs',
+              title: AppLocalizations.of(context).emberSettingsEngineLogs,
               children: [
                 MapSettingRow(
-                  label: 'V2Ray & WireGuard',
+                  label: AppLocalizations.of(context).emberLogsPageV2rayWireguard,
                   subtitle:
-                      'Core log, tunnel log and the native crash record',
+                      AppLocalizations.of(context).emberLogsPageCoreLogTunnelLog,
                   trailing: const Icon(
                     Icons.chevron_right_rounded,
                     color: Ember.dim,
@@ -77,8 +78,8 @@ class EmberLogsPage extends StatelessWidget {
                   ),
                 ),
                 MapSettingRow(
-                  label: 'OpenVPN',
-                  subtitle: 'Session log and connection trail',
+                  label: AppLocalizations.of(context).emberOpenvpnPagesOpenvpn,
+                  subtitle: AppLocalizations.of(context).emberLogsPageSessionLogAndConnection,
                   trailing: const Icon(
                     Icons.chevron_right_rounded,
                     color: Ember.dim,
@@ -91,8 +92,8 @@ class EmberLogsPage extends StatelessWidget {
                   ),
                 ),
                 MapSettingRow(
-                  label: 'Lantern',
-                  subtitle: 'Engine log',
+                  label: AppLocalizations.of(context).emberLanternPagesLantern,
+                  subtitle: AppLocalizations.of(context).emberOpenvpnPagesEngineLog,
                   trailing: const Icon(
                     Icons.chevron_right_rounded,
                     color: Ember.dim,
@@ -105,8 +106,8 @@ class EmberLogsPage extends StatelessWidget {
                   ),
                 ),
                 MapSettingRow(
-                  label: 'Psiphon',
-                  subtitle: 'Engine log',
+                  label: AppLocalizations.of(context).emberPsiphonPagesPsiphon,
+                  subtitle: AppLocalizations.of(context).emberOpenvpnPagesEngineLog,
                   trailing: const Icon(
                     Icons.chevron_right_rounded,
                     color: Ember.dim,
@@ -120,7 +121,7 @@ class EmberLogsPage extends StatelessWidget {
                 ),
                 MapSettingRow(
                   label: 'Mozilla',
-                  subtitle: 'Core log',
+                  subtitle: AppLocalizations.of(context).emberLogsPageCoreLog,
                   divider: false,
                   trailing: const Icon(
                     Icons.chevron_right_rounded,
@@ -142,13 +143,12 @@ class EmberLogsPage extends StatelessWidget {
             if (xray.settings.diagnosticsQrPull) ...[
               const SizedBox(height: 12),
               MapSettingsPanel(
-                title: 'Diagnostics pull',
+                title: AppLocalizations.of(context).emberLogsPageDiagnosticsPull,
                 children: [
                   MapSettingRow(
-                    label: 'Pull diagnostics by QR code',
+                    label: AppLocalizations.of(context).emberLogsPagePullDiagnosticsByQr,
                     subtitle:
-                        'Serve the problem report on this network '
-                        'behind a one-time code — no raw logs',
+                        AppLocalizations.of(context).emberLogsPageServeTheProblemReport,
                     divider: false,
                     trailing: const Icon(
                       Icons.qr_code_rounded,
@@ -164,10 +164,7 @@ class EmberLogsPage extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
               child: Text(
-                'If the app or an engine misbehaves, the V2Ray & '
-                'WireGuard log is the first place to look — it '
-                'ends with the native crash record whenever one '
-                'was written.',
+                AppLocalizations.of(context).emberLogsPageIfTheAppOr,
                 style: Ember.caption,
               ),
             ),

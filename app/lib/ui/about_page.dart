@@ -79,8 +79,8 @@ class _AboutPageState extends State<AboutPage> {
               Text(l.unofficialNote, style: muted, textAlign: TextAlign.center),
               const SizedBox(height: 8),
               // The maker's credit, asked for by name: Ralysnd Ember build.
-              const Text(
-                'Built by Rayan Vakili · Ralysnd',
+               Text(
+                AppLocalizations.of(context).emberBuiltBy,
                 style: TextStyle(fontWeight: FontWeight.w600),
                 textAlign: TextAlign.center,
               ),
@@ -141,7 +141,7 @@ class _AboutPageState extends State<AboutPage> {
                   OutlinedButton.icon(
                     onPressed: github.isEmpty ? null : () => openUrl(github),
                     icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                    label: const Text('GitHub'),
+                    label:  Text(AppLocalizations.of(context).emberAboutPageGithub),
                   ),
                 ],
               ),
@@ -166,7 +166,7 @@ class _AboutPageState extends State<AboutPage> {
                       onPressed: () => runShowingErrors(
                         context,
                         () async =>
-                            openUrl('${await widget.core.dashboardLink()}'),
+                            openUrl(AppLocalizations.of(context).emberAboutPageText((await widget.core.dashboardLink()).toString())),
                       ),
                       icon: const Icon(Icons.open_in_new_rounded, size: 18),
                       label: Text(l.webDashboardOpen),

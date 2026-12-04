@@ -149,7 +149,7 @@ class PsiphonRegionsPanel extends StatelessWidget {
         // Batch 4 (pro6 fidelity rollout): the sample's
         // tracked engine label over the hero (the WireGuard
         // home's pattern).
-        Text('ENGINE · PSIPHON', style: Ember.microLabelOrange),
+        Text(AppLocalizations.of(context).emberPsiphonPagesEnginePsiphon, style: Ember.microLabelOrange),
         const SizedBox(height: 10),
         // Build 2144 (pro6 reskin): the header takes the
         // samples' hero tier.
@@ -158,7 +158,7 @@ class PsiphonRegionsPanel extends StatelessWidget {
         // duplicated the shell header's BACK on the same
         // screen; the pushed and inline uses never carried
         // one. The shell BACK is the one way out.
-        Text('Exit Region', style: Ember.hero),
+        Text(AppLocalizations.of(context).emberPsiphonPagesExitRegion, style: Ember.hero),
         const SizedBox(height: 12),
         // Build 2074 (audit item 26): no nested scroll —
         // the rows lay out in full and the page scrolls
@@ -272,7 +272,7 @@ class PsiphonAboutView extends StatelessWidget {
             Center(child: Text(l.navAccounts, style: Ember.microLabel)),
             // Build 2144 (pro6 reskin): the engine name takes
             // the samples' hero tier.
-            Center(child: Text('Psiphon', style: Ember.hero)),
+            Center(child: Text(AppLocalizations.of(context).emberPsiphonPagesPsiphon, style: Ember.hero)),
             const SizedBox(height: 16),
             // Build 2145 (pro6 composition rebuild): the
             // about view's cards go flat — hairline panels,
@@ -362,7 +362,7 @@ class PsiphonAboutView extends StatelessWidget {
                       // #30): SOCKS only — the HTTP proxy half
                       // of this line named a port the bundled
                       // core does not serve.
-                      'SOCKS 127.0.0.1:${latDigits(PsiphonPlatform.socksPort)}',
+                      AppLocalizations.of(context).emberPsiphonPagesSocks12700((latDigits(PsiphonPlatform.socksPort)).toString()),
                       style: Ember.caption,
                     ),
                   ],
@@ -373,10 +373,7 @@ class PsiphonAboutView extends StatelessWidget {
                   if (state.killSwitchHeld) ...[
                     const SizedBox(height: 8),
                     Text(
-                      'Kill switch holding: the session dropped, '
-                      'and its tunnel is being held so traffic '
-                      'stays blocked instead of going direct. '
-                      'Reconnect or disconnect to clear it.',
+                      AppLocalizations.of(context).emberOpenvpnPagesKillSwitchHoldingThe,
                       style: Ember.caption,
                     ),
                   ],
@@ -452,7 +449,7 @@ class _PsiphonSettingsPageState extends State<PsiphonSettingsPage> {
     // Build 2074 (audit item 27): displayed numbers route
     // through latDigits().
     if (best.isNotEmpty) return '${latDigits(best.first.lastMs!)} ms';
-    return '${latDigits(settings.cdnEdges.length)} edges';
+    return AppLocalizations.of(context).emberPsiphonPagesEdges((latDigits(settings.cdnEdges.length)).toString());
   }
 
   @override
@@ -466,7 +463,7 @@ class _PsiphonSettingsPageState extends State<PsiphonSettingsPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Psiphon', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberPsiphonPagesPsiphon, style: Ember.heading),
       ),
       // Build 2150 (engine appearance audit E49-05): every
       // pushed Psiphon page takes the banded ground the
@@ -568,7 +565,7 @@ class _PsiphonSettingsPageState extends State<PsiphonSettingsPage> {
             const SizedBox(height: 18),
             // Build 2065: the strategy pack — method ladder, CDN
             // edges, and the fork-core toggles.
-            Text('Connection strategy', style: Ember.heading),
+            Text(AppLocalizations.of(context).emberPsiphonPagesConnectionStrategy, style: Ember.heading),
             const SizedBox(height: 10),
             MapGlass(
         blur: false,
@@ -577,7 +574,7 @@ class _PsiphonSettingsPageState extends State<PsiphonSettingsPage> {
                 children: [
                   _SettingsRow(
                     icon: Icons.route_rounded,
-                    label: 'Connection method',
+                    label: AppLocalizations.of(context).emberPsiphonPagesConnectionMethod,
                     value: psiphonMethodName(settings.method),
                     onTap: () async {
                       await Navigator.of(context).push(
@@ -593,25 +590,25 @@ class _PsiphonSettingsPageState extends State<PsiphonSettingsPage> {
                   // the fronted-rung policy for the Auto ladder.
                   _SettingsRow(
                     icon: Icons.shield_rounded,
-                    label: 'Bridge mode',
+                    label: AppLocalizations.of(context).emberPsiphonPagesBridgeMode,
                     value: switch (settings.bridgeMode) {
-                      'on' => 'Bridges only',
-                      'off' => 'No bridges',
-                      _ => 'Auto',
+                      'on' => AppLocalizations.of(context).emberPsiphonPagesBridgesOnly,
+                      'off' => AppLocalizations.of(context).emberPsiphonPagesNoBridges,
+                      _ => AppLocalizations.of(context).emberLabelAuto,
                     },
                     onTap: () async {
                       const modes = ['auto', 'on', 'off'];
-                      const labels = {
-                        'auto': 'Auto — fronted and plain rungs alternate',
-                        'on': 'Bridges only — no plain direct rung',
-                        'off': 'No bridges — direct and relayed only',
+                      final labels = {
+                        'auto': AppLocalizations.of(context).emberPsiphonPagesAutoFrontedAndPlain,
+                        'on': AppLocalizations.of(context).emberPsiphonPagesBridgesOnlyNoPlain,
+                        'off': AppLocalizations.of(context).emberPsiphonPagesNoBridgesDirectAnd,
                       };
                       // Build 2092 (item 50): the shared
                       // Ember form dialog replaces the stock
                       // SimpleDialog; options are 48 dp rows.
                       final picked = await showEmberFormDialog<String>(
                         context,
-                        title: 'Bridge mode',
+                        title: AppLocalizations.of(context).emberPsiphonPagesBridgeMode,
                         content: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -650,7 +647,7 @@ class _PsiphonSettingsPageState extends State<PsiphonSettingsPage> {
                   const Divider(color: Ember.line, height: 1),
                   _SettingsRow(
                     icon: Icons.cloud_rounded,
-                    label: 'CDN edges',
+                    label: AppLocalizations.of(context).emberPsiphonPagesCdnEdges,
                     value: _edgesSummary(settings),
                     onTap: () async {
                       await Navigator.of(context).push(
@@ -664,16 +661,16 @@ class _PsiphonSettingsPageState extends State<PsiphonSettingsPage> {
                   const Divider(color: Ember.line, height: 1),
                   _SwitchRow(
                     icon: Icons.dns_rounded,
-                    label: 'CDN fronting',
-                    hint: 'Scanned + tested edges carry the fronted rung',
+                    label: AppLocalizations.of(context).emberPsiphonPagesCdnFronting,
+                    hint: AppLocalizations.of(context).emberPsiphonPagesScannedTestedEdgesCarry,
                     value: settings.cdnFronting,
                     onChanged: (v) => _edit(v, (s, v) => s.cdnFronting = v),
                   ),
                   const Divider(color: Ember.line, height: 1),
                   _SwitchRow(
                     icon: Icons.timer_off_rounded,
-                    label: 'Disable timeouts',
-                    hint: 'Slower attempts, fewer early give-ups',
+                    label: AppLocalizations.of(context).emberPsiphonPagesDisableTimeouts,
+                    hint: AppLocalizations.of(context).emberPsiphonPagesSlowerAttemptsFewerEarly,
                     value: settings.disableTimeouts,
                     onChanged: (v) => _edit(v, (s, v) => s.disableTimeouts = v),
                   ),
@@ -684,9 +681,9 @@ class _PsiphonSettingsPageState extends State<PsiphonSettingsPage> {
                   // 2,434-entry list, fronting overrides.
                   _SwitchRow(
                     icon: Icons.public_rounded,
-                    label: 'Shiro bootstrap',
+                    label: AppLocalizations.of(context).emberPsiphonPagesShiroBootstrap,
                     hint:
-                        'Public Shirokhorshid server set instead of the built-in one',
+                        AppLocalizations.of(context).emberPsiphonPagesPublicShirokhorshidServerSet,
                     value: settings.shiroBootstrap,
                     onChanged: (v) => _edit(v, (s, v) => s.shiroBootstrap = v),
                   ),
@@ -696,8 +693,8 @@ class _PsiphonSettingsPageState extends State<PsiphonSettingsPage> {
                   // in either bootstrap.
                   _SwitchRow(
                     icon: Icons.bolt_rounded,
-                    label: 'Strong mode',
-                    hint: 'Aggressive tunnel establishment attempts',
+                    label: AppLocalizations.of(context).emberPsiphonPagesStrongMode,
+                    hint: AppLocalizations.of(context).emberPsiphonPagesAggressiveTunnelEstablishmentAttempts,
                     value: settings.strongMode,
                     onChanged: (v) => _edit(v, (s, v) => s.strongMode = v),
                   ),
@@ -952,13 +949,13 @@ class _PsiphonLogsPageState extends State<PsiphonLogsPage> {
           // Build 2092 (item 51): Clear carries a tooltip
           // and confirms first, like the other log pages.
           IconButton(
-            tooltip: 'Clear logs',
+            tooltip: AppLocalizations.of(context).emberOpenvpnPagesClearLogs,
             onPressed: () async {
               final confirmed = await showEmberConfirm(
                 context,
-                title: 'Clear logs?',
-                message: 'Delete the saved Psiphon logs?',
-                confirmLabel: 'Clear',
+                title: AppLocalizations.of(context).emberOpenvpnPagesClearLogs2,
+                message: AppLocalizations.of(context).emberPsiphonPagesDeleteTheSavedPsiphon,
+                confirmLabel: AppLocalizations.of(context).emberSettingsClear,
               );
               if (!confirmed) return;
               await widget.psiphon.clearLogs();
@@ -990,7 +987,7 @@ class _PsiphonLogsPageState extends State<PsiphonLogsPage> {
         blur: false,
                     padding: const EdgeInsets.all(13),
                     child: Text(
-                      'The logs could not be loaded.',
+                      AppLocalizations.of(context).emberOpenvpnPagesTheLogsCouldNot,
                       style: Ember.body,
                     ),
                   ),
@@ -1062,15 +1059,16 @@ class _PsiphonMethodPageState extends State<PsiphonMethodPage> {
 
   PsiphonController get psiphon => widget.psiphon;
 
-  static const _hints = <String, String>{
-    '': 'Tries each method in order; the winner on this network goes first next time',
-    'A': 'Meek through CDN front domains, with scanned + tested edges',
-    'E': 'Fronted meek aimed at the tested clean edge IPs',
-    'D': 'Every protocol, direct — no fronting, no in-proxy',
-    'C': 'Tunnel through other users\' Conduit stations (WebRTC)',
-    'P': 'Only through your paired personal Conduit station',
-    'X': 'Chain through the upstream proxy set below',
-  };
+  static Map<String, String> _hintsFor(AppLocalizations l) =>
+      <String, String>{
+        '': l.emberPsiphonPagesTriesEachMethodIn,
+        'A': l.emberPsiphonPagesMeekThroughCdnFront,
+        'E': l.emberPsiphonPagesFrontedMeekAimedAt,
+        'D': l.emberPsiphonPagesEveryProtocolDirectNo,
+        'C': l.emberPsiphonPagesTunnelThroughOtherUsers,
+        'P': l.emberPsiphonPagesOnlyThroughYourPaired,
+        'X': l.emberPsiphonPagesChainThroughTheUpstream,
+      };
 
   Future<void> _pick(String method) async {
     final next = PsiphonSettings.fromJson(psiphon.settings.toJson());
@@ -1083,7 +1081,7 @@ class _PsiphonMethodPageState extends State<PsiphonMethodPage> {
     final parsed = parseConduitPairing(_pairing.text);
     if (parsed == null) {
       setState(
-        () => _pairingError = 'This is not a Conduit pairing link — it starts with psiphon://pair/',
+        () => _pairingError = AppLocalizations.of(context).emberPsiphonPagesThisIsNotA,
       );
       return;
     }
@@ -1121,7 +1119,7 @@ class _PsiphonMethodPageState extends State<PsiphonMethodPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Connection method', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberPsiphonPagesConnectionMethod, style: Ember.heading),
       ),
       body: EmberBackground(
         banded: true,
@@ -1132,7 +1130,7 @@ class _PsiphonMethodPageState extends State<PsiphonMethodPage> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Text(
-                  'Last winner on this network: ${psiphonMethodName(winner)}',
+                  AppLocalizations.of(context).emberPsiphonPagesLastWinnerOnThis((psiphonMethodName(winner)).toString()),
                   style: Ember.caption,
                 ),
               ),
@@ -1158,7 +1156,7 @@ class _PsiphonMethodPageState extends State<PsiphonMethodPage> {
                                     style: Ember.body,
                                   ),
                                   Text(
-                                    _hints[psiphonMethods.keys.elementAt(i)] ??
+                                    _hintsFor(AppLocalizations.of(context))[psiphonMethods.keys.elementAt(i)] ??
                                         '',
                                     style: Ember.caption,
                                   ),
@@ -1186,12 +1184,12 @@ class _PsiphonMethodPageState extends State<PsiphonMethodPage> {
               ),
             ),
             const SizedBox(height: 18),
-            Text('Personal Conduit pairing', style: Ember.heading),
+            Text(AppLocalizations.of(context).emberPsiphonPagesPersonalConduitPairing, style: Ember.heading),
             const SizedBox(height: 6),
             Text(
               settings.compartmentId.isEmpty
-                  ? 'Paste a friend\'s psiphon://pair/ link to use their private Conduit station.'
-                  : 'Paired: ${settings.compartmentName.isEmpty ? 'a station' : settings.compartmentName}',
+                  ? AppLocalizations.of(context).emberPsiphonPagesPasteAFriendS
+                  : AppLocalizations.of(context).emberPsiphonPagesPaired((settings.compartmentName.isEmpty ? AppLocalizations.of(context).emberPsiphonPagesAStation : settings.compartmentName).toString()),
               style: Ember.caption,
             ),
             const SizedBox(height: 10),
@@ -1211,13 +1209,13 @@ class _PsiphonMethodPageState extends State<PsiphonMethodPage> {
               ),
               const SizedBox(height: 10),
               EmberButton(
-                label: 'Save pairing',
+                label: AppLocalizations.of(context).emberPsiphonPagesSavePairing,
                 icon: Icons.link_rounded,
                 onTap: _savePairing,
               ),
             ] else
               EmberButton(
-                label: 'Remove pairing',
+                label: AppLocalizations.of(context).emberPsiphonPagesRemovePairing,
                 icon: Icons.link_off_rounded,
                 onTap: _clearPairing,
               ),
@@ -1266,7 +1264,7 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
     // disposed once their text is read.
     final ok = await showEmberFormDialog<bool>(
       context,
-      title: 'Add CDN edge',
+      title: AppLocalizations.of(context).emberPsiphonPagesAddCdnEdge,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1275,7 +1273,7 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
             style: Ember.body,
             autocorrect: false,
             enableSuggestions: false,
-            decoration: emberField(context, 'IP or hostname'),
+            decoration: emberField(context, AppLocalizations.of(context).emberPsiphonPagesIpOrHostname),
           ),
           const SizedBox(height: 10),
           TextField(
@@ -1283,16 +1281,16 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
             style: Ember.body,
             autocorrect: false,
             enableSuggestions: false,
-            decoration: emberField(context, 'SNI hostname'),
+            decoration: emberField(context, AppLocalizations.of(context).emberPsiphonPagesSniHostname),
           ),
         ],
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
+          child:  Text(AppLocalizations.of(context).emberShellCancel),
         ),
-        EmberButton(label: 'Add', onTap: () => Navigator.of(context).pop(true)),
+        EmberButton(label: AppLocalizations.of(context).emberServersAdd, onTap: () => Navigator.of(context).pop(true)),
       ],
     );
     final a = address.text.trim();
@@ -1322,7 +1320,7 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
             backgroundColor: Colors.transparent,
             elevation: 0,
             foregroundColor: Ember.text,
-            title: Text('CDN edges', style: Ember.heading),
+            title: Text(AppLocalizations.of(context).emberPsiphonPagesCdnEdges, style: Ember.heading),
           ),
           body: EmberBackground(
         banded: true,
@@ -1330,13 +1328,12 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
               padding: EdgeInsets.fromLTRB(18, MediaQuery.of(context).padding.top + kToolbarHeight + 8, 18, 18),
               children: [
                 Text(
-                  'Each entry is tested with a real TCP + TLS handshake; the number is that handshake\'s latency. '
-                  'Only built-in Akamai/Fastly edges feed the core — custom edges are a test-only watchlist.',
+                  AppLocalizations.of(context).emberPsiphonPagesEachEntryIsTested,
                   style: Ember.caption,
                 ),
                 const SizedBox(height: 10),
                 EmberButton(
-                  label: psiphon.edgeTesting ? 'Testing…' : 'Test all',
+                  label: psiphon.edgeTesting ? 'Testing…' : AppLocalizations.of(context).emberPsiphonPagesTestAll,
                   icon: Icons.speed_rounded,
                   onTap: psiphon.edgeTesting
                       ? null
@@ -1345,8 +1342,8 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
                 const SizedBox(height: 12),
                 _SwitchRow(
                   icon: Icons.auto_awesome_rounded,
-                  label: 'Use fastest automatically',
-                  hint: 'Feed the fastest reachable edges to the core',
+                  label: AppLocalizations.of(context).emberPsiphonPagesUseFastestAutomatically,
+                  hint: AppLocalizations.of(context).emberPsiphonPagesFeedTheFastestReachable,
                   value: settings.edgeAutoUse,
                   onChanged: (v) => _edit((s) => s.edgeAutoUse = v),
                 ),
@@ -1354,9 +1351,8 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
                 // gate — the probe is a plain TLS handshake.
                 _SwitchRow(
                   icon: Icons.radar_rounded,
-                  label: 'Scan CDN edges before connecting',
-                  hint: 'Probe the edge list with a TLS handshake '
-                      'at connect, so fresh results feed the core',
+                  label: AppLocalizations.of(context).emberPsiphonPagesScanCdnEdgesBefore,
+                  hint: AppLocalizations.of(context).emberPsiphonPagesProbeTheEdgeList,
                   value: settings.psiphonEdgeScanEnabled,
                   onChanged: (v) =>
                       _edit((s) => s.psiphonEdgeScanEnabled = v),
@@ -1376,8 +1372,7 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 12),
                           child: Text(
-                            'No edges yet — the built-in list loads '
-                            'with the engine, or add a custom edge below.',
+                            AppLocalizations.of(context).emberPsiphonPagesNoEdgesYetThe,
                             style: Ember.caption,
                           ),
                         ),
@@ -1398,8 +1393,8 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
                                     ),
                                     Text(
                                       ranked[i].provider == 'custom'
-                                          ? 'custom · test only · SNI ${ranked[i].sni}'
-                                          : '${ranked[i].provider} · SNI ${ranked[i].sni}',
+                                          ? AppLocalizations.of(context).emberPsiphonPagesCustomTestOnlySni((ranked[i].sni).toString())
+                                          : AppLocalizations.of(context).emberPsiphonPagesSni((ranked[i].provider).toString(), (ranked[i].sni).toString()),
                                       style: Ember.caption,
                                       overflow: TextOverflow.ellipsis,
                                     ),
@@ -1408,20 +1403,20 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
                               ),
                               Text(
                                 ranked[i].lastTestAtMs == 0
-                                    ? 'Not tested'
+                                    ? AppLocalizations.of(context).emberProfileEditorNotTested
                                     : ranked[i].lastOk
                                     ? '${latDigits('${ranked[i].lastMs}')} ms'
-                                    : 'Failed',
+                                    : AppLocalizations.of(context).emberServersFailed,
                                 style: ranked[i].lastOk
                                     ? Ember.body
                                     : Ember.caption,
                               ),
                               IconButton(
                                 tooltip: ranked[i].provider == 'custom'
-                                    ? 'Custom edges are test-only'
+                                    ? AppLocalizations.of(context).emberPsiphonPagesCustomEdgesAreTest
                                     : settings.pinnedEdgeId == ranked[i].id
-                                    ? 'Pinned'
-                                    : 'Pin this edge',
+                                    ? AppLocalizations.of(context).emberLabelPinned
+                                    : AppLocalizations.of(context).emberPsiphonPagesPinThisEdge,
                                 icon: Icon(
                                   settings.pinnedEdgeId == ranked[i].id
                                       ? Icons.push_pin_rounded
@@ -1442,7 +1437,7 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
                               ),
                               if (!ranked[i].builtin)
                                 IconButton(
-                                  tooltip: 'Remove',
+                                  tooltip: AppLocalizations.of(context).remove,
                                   icon: const Icon(
                                     Icons.delete_outline_rounded,
                                     size: 18,
@@ -1454,11 +1449,10 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
                                   onPressed: () async {
                                     final confirmed = await showEmberConfirm(
                                       context,
-                                      title: 'Remove edge?',
+                                      title: AppLocalizations.of(context).emberPsiphonPagesRemoveEdge,
                                       message:
-                                          'Remove the custom edge '
-                                          '${ranked[i].address}?',
-                                      confirmLabel: 'Remove',
+                                          AppLocalizations.of(context).emberPsiphonPagesRemoveTheCustomEdge((ranked[i].address).toString()),
+                                      confirmLabel: AppLocalizations.of(context).remove,
                                     );
                                     if (!confirmed) return;
                                     await _edit((s) {
@@ -1480,7 +1474,7 @@ class _PsiphonEdgesPageState extends State<PsiphonEdgesPage> {
                 ),
                 const SizedBox(height: 12),
                 EmberButton(
-                  label: 'Add custom edge',
+                  label: AppLocalizations.of(context).emberPsiphonPagesAddCustomEdge,
                   icon: Icons.add_rounded,
                   onTap: _addCustom,
                 ),

@@ -25,14 +25,29 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/regionhop/regionhop_client.dart';
 import 'package:firefox_vpn/regionhop/regionhop_defaults.dart';
 import 'package:firefox_vpn/ui/ember/regionhop_page.dart';
 import 'package:firefox_vpn/xray/xray_controller.dart';
 
 String _src(String rel) => File('lib/$rel').readAsStringSync();
+
+// HARNESS UPDATED by build 2167 (WS4): the RegionHop page
+// reads AppLocalizations now, so the LEG 2 widget
+// harnesses carry the same localization delegates and
+// supported locales the production app wires in
+// lib/ui/app.dart — without them AppLocalizations.of
+// throws and the form never renders.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 const _statusPayload = '''
 [
@@ -142,7 +157,13 @@ void main() {
         'defaults and the silent connect is attempted with '
         'them', (tester) async {
       final xray = XrayController();
-      await tester.pumpWidget(MaterialApp(home: RegionHopPage(xray: xray)));
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: RegionHopPage(xray: xray),
+        ),
+      );
       await tester.pump();
       final fields = tester
           .widgetList<TextField>(find.byType(TextField))
@@ -191,7 +212,13 @@ void main() {
         ..regionHopPanelUrl = 'http://stored.invalid/prefix'
         ..regionHopPanelPassword = 'stored-pw'
         ..regionHopRelays = 'zz 26999 rh-zz stored-secret';
-      await tester.pumpWidget(MaterialApp(home: RegionHopPage(xray: xray)));
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: RegionHopPage(xray: xray),
+        ),
+      );
       await tester.pump();
       final fields = tester
           .widgetList<TextField>(find.byType(TextField))
@@ -589,7 +616,7 @@ void main() {
     test('pubspec is 2.2.0+2148', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
   });

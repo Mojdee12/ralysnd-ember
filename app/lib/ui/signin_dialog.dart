@@ -233,7 +233,7 @@ class _SignInDialogState extends State<_SignInDialog> {
       // Build 2074 (audit item 19): a generic plain sentence —
       // the core's raw text (e.message) goes to diagnostics
       // only, never into the dialog.
-      debugPrint('Ember sign-in failed: ${e.message}');
+      debugPrint(AppLocalizations.of(context).emberSigninDialogEmberSignInFailed((e.message).toString()));
       if (mounted) {
         setState(() => _error = AppLocalizations.of(context).signInFailed);
       }
@@ -362,7 +362,7 @@ class _SignInDialogState extends State<_SignInDialog> {
                           Icons.open_in_browser_rounded,
                           size: 19,
                         ),
-                        label: const Text('Sign in with browser instead'),
+                        label:  Text(AppLocalizations.of(context).emberSigninDialogSignInWithBrowser2),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: Ember.orange,
                           side: BorderSide(
@@ -428,7 +428,7 @@ class _SignInDialogState extends State<_SignInDialog> {
             OutlinedButton.icon(
               onPressed: _sending ? null : _startBrowser,
               icon: const Icon(Icons.open_in_browser_rounded, size: 19),
-              label: const Text('Sign in with browser'),
+              label:  Text(AppLocalizations.of(context).emberSigninDialogSignInWithBrowser),
               style: OutlinedButton.styleFrom(
                 foregroundColor: Ember.orange,
                 side: BorderSide(color: Ember.orange.withValues(alpha: 0.7)),
@@ -444,8 +444,7 @@ class _SignInDialogState extends State<_SignInDialog> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Mozilla’s page asks for everything, including '
-              'any security code — nothing is typed here.',
+              AppLocalizations.of(context).emberSigninDialogMozillaSPageAsks,
               style: Ember.dimStyle,
             ),
             const SizedBox(height: 16),
@@ -460,7 +459,7 @@ class _SignInDialogState extends State<_SignInDialog> {
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                     child: Text(
-                      'or with your password',
+                      AppLocalizations.of(context).emberSigninDialogOrWithYourPassword,
                       style: Ember.dimStyle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -560,7 +559,7 @@ class _SignInDialogState extends State<_SignInDialog> {
   /// message for steps the app does not know.
   String _instruction(AppLocalizations l, SignInState s) => switch (s.step) {
     SignInStep.needBrowser =>
-      'Finish the sign-in on Mozilla’s page in the browser window.',
+      AppLocalizations.of(context).emberSigninDialogFinishTheSignIn,
     SignInStep.needEmailCode => l.stepEmailCode(s.email),
     SignInStep.needTotp => l.stepTotp,
     SignInStep.needUnblockCode => l.stepUnblockCode(s.email),
@@ -647,7 +646,7 @@ class _SignInDialogState extends State<_SignInDialog> {
         if (s.step == SignInStep.needBrowser) ...[
           const SizedBox(height: 16),
           _EmberFilledButton(
-            label: 'Open the sign-in page',
+            label: AppLocalizations.of(context).emberSigninDialogOpenTheSignIn,
             icon: Icons.open_in_browser_rounded,
             onPressed: () => unawaited(_openBrowser(s)),
           ),

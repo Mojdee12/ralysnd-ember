@@ -317,7 +317,7 @@ class _AccountCard extends StatelessWidget {
                               ),
                         icon: const Icon(Icons.keyboard_arrow_up_rounded),
                       ),
-                      Text('${a.position}', style: theme.textTheme.titleMedium),
+                      Text(AppLocalizations.of(context).emberAccountsPageText((a.position).toString()), style: theme.textTheme.titleMedium),
                       IconButton(
                         visualDensity: VisualDensity.compact,
                         tooltip: l.moveDown,

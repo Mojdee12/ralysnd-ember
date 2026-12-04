@@ -181,9 +181,12 @@ void main() {
       // Lab's profile picker — the sheet whose Ember.surface
       // this pinned — is a pushed full page now (Ember.bg
       // ground, BACK header); the pin follows the page form.
+      // PIN UPDATED by build 2167 (WS4): the picker label is
+      // localized — ARB key emberDpiLabPageChooseAConfig
+      // (en 'Choose a config'), used in dpi_lab_page.dart.
       expect(
           _src('lib/ui/ember/dpi_lab_page.dart')
-              .contains('Choose a config'),
+              .contains('emberDpiLabPageChooseAConfig'),
           isTrue);
       expect(_src('lib/ui/ember/qr_pages.dart').contains('alpha: 0.55'),
           isTrue);

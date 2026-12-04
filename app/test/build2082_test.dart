@@ -2,8 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:firefox_vpn/app_settings.dart';
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/l10n/app_localizations_en.dart';
 import 'package:firefox_vpn/net/exit_quality.dart';
 import 'package:firefox_vpn/ui/ember/ember_sync.dart';
@@ -20,6 +22,18 @@ import 'package:firefox_vpn/xray/xray_models.dart';
 /// case the hosts pin cannot cover.
 
 String _read(String path) => File(path).readAsStringSync();
+
+// HARNESS UPDATED by build 2167 (WS4): SyncPage reads
+// AppLocalizations now, so the widget harness below carries
+// the same localization delegates and supported locales the
+// production app wires in lib/ui/app.dart — without them
+// AppLocalizations.of throws and the page renders empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 Profile _base(Protocol protocol) => Profile(
   id: 't1',
@@ -54,7 +68,11 @@ void main() {
 
     test('source: the credentials sheet removes with a MapActionPill', () {
       final dart = _read('lib/ui/ember/openvpn_pages.dart');
-      expect(dart, contains("label: 'Remove saved'"));
+      // PIN UPDATED by build 2167 (WS4): 'Remove saved' is
+      // localized now — the sheet reads it from the ARB key
+      // emberOpenvpnPagesRemoveSaved (en text preserved:
+      // 'Remove saved').
+      expect(dart, contains('label: AppLocalizations.of(context).emberOpenvpnPagesRemoveSaved'));
       expect(dart, contains('Icons.delete_outline_rounded'));
       expect(dart, contains('deleteCredentials(profile.credKey)'));
     });
@@ -373,6 +391,8 @@ void main() {
     ) async {
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: SyncPage(settings: AppSettings(), xray: XrayController()),
         ),
       );

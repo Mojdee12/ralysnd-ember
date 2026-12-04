@@ -352,14 +352,14 @@ class _Row extends StatelessWidget {
   final Map<String, double> widths;
 
   /// "12s", "2:05", "1:02:05".
-  static String _duration(Duration d) {
+  static String _duration(Duration d, AppLocalizations l) {
     if (d.isNegative) d = Duration.zero;
     String two(int n) => n.toString().padLeft(2, '0');
     if (d.inHours > 0) {
-      return '${d.inHours}:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}';
+      return l.emberConnectionsViewText2((d.inHours).toString(), (two(d.inMinutes % 60)).toString(), (two(d.inSeconds % 60)).toString());
     }
-    if (d.inMinutes > 0) return '${d.inMinutes}:${two(d.inSeconds % 60)}';
-    return '${d.inSeconds}s';
+    if (d.inMinutes > 0) return l.emberConnectionsViewText3((d.inMinutes).toString(), (two(d.inSeconds % 60)).toString());
+    return l.emberConnectionsViewS((d.inSeconds).toString());
   }
 
   @override
@@ -381,7 +381,7 @@ class _Row extends StatelessWidget {
       'time' => _oneLine(
         start == null
             ? ''
-            : '${formatTime(start)}:${start.second.toString().padLeft(2, '0')}',
+            : AppLocalizations.of(context).emberConnectionsViewText((formatTime(start)).toString(), (start.second.toString().padLeft(2, '0')).toString()),
         muted,
       ),
       'route' => Align(
@@ -404,7 +404,7 @@ class _Row extends StatelessWidget {
       'inbound' => _oneLine(c.inbound.toUpperCase(), muted),
       'protocol' => _oneLine(c.network.toUpperCase(), muted),
       'traffic' => _oneLine(
-        'Down ${formatBytes(c.down)} · Up ${formatBytes(c.up)}',
+        AppLocalizations.of(context).emberConnectionsViewDownUp((formatBytes(c.down)).toString(), (formatBytes(c.up)).toString()),
         muted,
       ),
       'duration' => Row(
@@ -421,7 +421,7 @@ class _Row extends StatelessWidget {
             ),
           Flexible(
             child: _oneLine(
-              start == null ? '' : _duration((c.end ?? now).difference(start)),
+              start == null ? '' : _duration((c.end ?? now).difference(start), AppLocalizations.of(context)),
               muted,
             ),
           ),

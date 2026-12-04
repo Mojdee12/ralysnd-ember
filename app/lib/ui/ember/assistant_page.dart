@@ -21,6 +21,7 @@
 library;
 
 import 'dart:convert';
+import '../../l10n/app_localizations.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -189,32 +190,26 @@ class _AssistantPageState extends State<AssistantPage> {
     final reads = widget.settings.assistantReadsAllowed;
     final changes = widget.settings.assistantChangesAllowed;
     return Scaffold(
-      appBar: AppBar(title: const Text('Assistant diagnostics')),
+      appBar: AppBar(title:  Text(AppLocalizations.of(context).emberSettingsAssistantDiagnostics)),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           Text(
             reads
-                ? 'Assistant reads are ON: an assistant may run '
-                      'the checks below.'
-                : 'Assistant reads are OFF: an assistant cannot '
-                      'check anything. Turn on "Assistant can '
-                      'check" in Settings to allow it.',
+                ? AppLocalizations.of(context).emberAssistantPageAssistantReadsAreOn
+                : AppLocalizations.of(context).emberAssistantPageAssistantReadsAreOff,
           ),
           const SizedBox(height: 8),
           Text(
             changes
-                ? 'Assistant changes are ON: an assistant may '
-                      'switch the exit.'
-                : 'Assistant changes are OFF: an assistant cannot '
-                      'switch the exit. Turn on "Assistant can '
-                      'switch exits" in Settings to allow it.',
+                ? AppLocalizations.of(context).emberAssistantPageAssistantChangesAreOn
+                : AppLocalizations.of(context).emberAssistantPageAssistantChangesAreOff,
           ),
           const SizedBox(height: 16),
           TextField(
             controller: _host,
-            decoration: const InputDecoration(
-              labelText: 'Host to check',
+            decoration:  InputDecoration(
+              labelText: AppLocalizations.of(context).emberAssistantPageHostToCheck,
               border: OutlineInputBorder(),
             ),
           ),
@@ -232,7 +227,7 @@ class _AssistantPageState extends State<AssistantPage> {
                         );
                         return check.summary;
                       }),
-                child: const Text('Check address'),
+                child:  Text(AppLocalizations.of(context).emberAssistantPageCheckAddress),
               ),
               OutlinedButton(
                 onPressed: _busy
@@ -243,27 +238,26 @@ class _AssistantPageState extends State<AssistantPage> {
                         final proxy = both.proxy;
                         final direct = both.direct;
                         return [
-                          'Through the tunnel: '
-                              '${proxy?.line ?? 'not measured'}',
-                          'Direct: ${direct?.line ?? 'not measured'}',
+                          AppLocalizations.of(context).emberAssistantPageThroughTheTunnel((proxy?.line ?? AppLocalizations.of(context).emberAssistantPageNotMeasured).toString()),
+                          AppLocalizations.of(context).emberAssistantPageDirect((direct?.line ?? AppLocalizations.of(context).emberAssistantPageNotMeasured).toString()),
                         ].join('\n');
                       }),
-                child: const Text('Exit info'),
+                child:  Text(AppLocalizations.of(context).emberAssistantPageExitInfo),
               ),
               OutlinedButton(
                 onPressed: _busy
                     ? null
                     : () => _run(() async {
                         final exits = await _functions.listExits();
-                        if (exits.isEmpty) return 'No exits.';
+                        if (exits.isEmpty) return AppLocalizations.of(context).emberAssistantPageNoExits;
                         return exits
                             .map(
                               (e) =>
-                                  '${e.name}${e.active ? ' (active)' : ''}',
+                                  '${e.name}${e.active ? AppLocalizations.of(context).emberAssistantPageActiveSuffix : ''}',
                             )
                             .join('\n');
                       }),
-                child: const Text('List exits'),
+                child:  Text(AppLocalizations.of(context).emberAssistantPageListExits),
               ),
             ],
           ),

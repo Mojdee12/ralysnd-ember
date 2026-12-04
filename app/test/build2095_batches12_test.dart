@@ -28,13 +28,27 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:firefox_vpn/app_settings.dart';
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/ui/ember/app_lock.dart';
 import 'package:firefox_vpn/ui/ember/ember_shell.dart';
 
 String _read(String path) => File(path).readAsStringSync();
+
+// HARNESS UPDATED by build 2167 (WS4): AppLockPage reads
+// AppLocalizations now, so the widget harness below carries
+// the same localization delegates and supported locales the
+// production app wires in lib/ui/app.dart — without them
+// AppLocalizations.of throws and the page renders empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 String _dart(String path) => _read('lib/$path');
 String _kt(String path) =>
     _read('android/app/src/main/kotlin/com/ralysnd/ember/$path');
@@ -86,7 +100,10 @@ void main() {
         'Future<void> _toggleWireGuard(BuildContext context)',
       );
       expect(body, isNot(contains('await _toggleXray(context);')));
-      expect(body, contains('Select a WireGuard config first'));
+      // PIN UPDATED by build 2167 (WS4): 'Select a
+      // WireGuard config first' is localized now — ARB key
+      // emberShellSelectAWireguardConfig (en preserved).
+      expect(body, contains('emberShellSelectAWireguardConfig'));
     });
 
     test('bar: Mozilla LOCATION / EXIT IP gated on `on`', () {
@@ -97,8 +114,12 @@ void main() {
     });
 
     test('bar: stale delay is labelled LAST TEST, never LATENCY', () {
-      expect(shell, contains("'LAST TEST \${latDigits(p.delayMs)}ms"));
-      expect(shell, isNot(contains("'LATENCY \${latDigits(p.delayMs)}ms")));
+      // PIN UPDATED by build 2167 (WS4): the LAST TEST label
+      // is localized now — ARB key emberShellLastTestMs (en
+      // preserved: 'LAST TEST {latDigits}ms • {value}'),
+      // still fed latDigits(p.delayMs).
+      expect(shell, contains('emberShellLastTestMs((latDigits(p.delayMs))'));
+      expect(shell, isNot(contains('LATENCY')));
     });
 
     test('bar: Psiphon EXIT REGION is the landed region, '
@@ -244,6 +265,8 @@ void main() {
       s.update(appLockPinHash: pinHashOf('1234'));
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockPage(settings: s, onUnlocked: () => unlocked = true),
         ),
       );

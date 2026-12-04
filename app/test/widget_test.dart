@@ -1488,7 +1488,11 @@ void main() {
     // from Home is the slim bar's gear button, tapped by its
     // tooltip — see the note in 'a phone gets Home and
     // Settings' above.
-    await tester.tap(find.byTooltip('Settings'));
+    // FINDER UPDATED by build 2167 (WS4): the gear's tooltip
+    // is localized now (ARB key navSettings) — in this
+    // Persian journey it renders 'تنظیمات', so the tap finds
+    // it by its Persian tooltip.
+    await tester.tap(find.byTooltip('تنظیمات'));
     await tester.pumpAndSettle();
     // Build 2147 (fix item #23 harness note): explicit
     // Scrollable, as in the English journey above — the slim

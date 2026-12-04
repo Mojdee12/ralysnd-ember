@@ -20,6 +20,7 @@
 
 
 import 'package:flutter/material.dart';
+import '../../l10n/app_localizations.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -224,7 +225,7 @@ class _PairingExportPageState extends State<PairingExportPage> {
   Future<void> _build() async {
     final pw = _password.text;
     if (pw.length < 4) {
-      setState(() => _error = 'Use a password of at least 4 characters.');
+      setState(() => _error = AppLocalizations.of(context).emberPairingUseAPasswordOf);
       return;
     }
     final docText = await widget.xray.exportBackup(
@@ -243,8 +244,7 @@ class _PairingExportPageState extends State<PairingExportPage> {
       setState(
         () => _error =
             widget.xray.storeError ??
-            'The saved data could not be read, so there is '
-                'nothing to send.',
+            AppLocalizations.of(context).emberPairingTheSavedDataCould,
       );
       return;
     }
@@ -265,16 +265,13 @@ class _PairingExportPageState extends State<PairingExportPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Send to another device', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberPairingSendToAnotherDevice, style: Ember.heading),
       ),
       body: EmberBackground(child: ListView(
         padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + kToolbarHeight + 8, 16, 24),
         children: [
           Text(
-            'Your configs and subscriptions are sealed with a '
-            'password only you know — the QR codes alone reveal '
-            'nothing. On the other device: Settings → Restore → '
-            'Receive from another device.',
+            AppLocalizations.of(context).emberPairingYourConfigsAndSubscriptions,
             style: Ember.body,
           ),
           const SizedBox(height: 14),
@@ -284,14 +281,14 @@ class _PairingExportPageState extends State<PairingExportPage> {
               obscureText: true,
               style: Ember.body,
               // Build 2116 (AP-08): the shared field.
-              decoration: emberField(context, 'Transfer password'),
+              decoration: emberField(context, AppLocalizations.of(context).emberPairingTransferPassword),
             ),
             if (_error != null) ...[
               const SizedBox(height: 8),
               Text(_error!, style: Ember.caption.copyWith(color: Ember.red)),
             ],
             const SizedBox(height: 12),
-            EmberButton(label: 'Create transfer codes', onTap: _build),
+            EmberButton(label: AppLocalizations.of(context).emberPairingCreateTransferCodes, onTap: _build),
           ] else ...[
             Center(
               child: Container(
@@ -309,8 +306,7 @@ class _PairingExportPageState extends State<PairingExportPage> {
             ),
             const SizedBox(height: 12),
             Text(
-              'Code ${_page + 1} of ${_codes.length} — scan them in any '
-              'order on the other device.',
+              AppLocalizations.of(context).emberPairingCodeOfScanThem((_page + 1).toString(), (_codes.length).toString()),
               style: Ember.caption,
               textAlign: TextAlign.center,
             ),
@@ -319,12 +315,12 @@ class _PairingExportPageState extends State<PairingExportPage> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 EmberChip(
-                  label: 'Previous',
+                  label: AppLocalizations.of(context).emberLabelPrevious,
                   onTap: _page > 0 ? () => setState(() => _page--) : null,
                 ),
                 const SizedBox(width: 8),
                 EmberChip(
-                  label: 'Next',
+                  label: AppLocalizations.of(context).emberLabelNext,
                   onTap: _page < _codes.length - 1
                       ? () => setState(() => _page++)
                       : null,
@@ -369,7 +365,15 @@ class _PairingImportPageState extends State<PairingImportPage> {
   final _scanner = MobileScannerController();
   final _password = TextEditingController();
   bool _restoring = false;
-  String _status = 'Point the camera at the transfer codes.';
+  String _status = '';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_status.isEmpty) {
+      _status = AppLocalizations.of(context).emberPairingPointTheCameraAt;
+    }
+  }
 
   @override
   void dispose() {
@@ -385,15 +389,12 @@ class _PairingImportPageState extends State<PairingImportPage> {
     if (_collector.add(v)) {
       setState(() {
         _status = _collector.isComplete
-            ? 'All codes received — enter the password.'
-            : 'Got ${_collector.received} of '
-                  '${_collector.total} codes…';
+            ? AppLocalizations.of(context).emberPairingAllCodesReceivedEnter
+            : AppLocalizations.of(context).emberPairingGotOfCodes((_collector.received).toString(), (_collector.total).toString());
       });
     } else if (_collector.isForeignChunk(v)) {
       setState(() {
-        _status = 'That code belongs to a different transfer '
-            '(${_collector.received} of ${_collector.total} collected '
-            'here). Start over to receive that one instead.';
+        _status = AppLocalizations.of(context).emberPairingThatCodeBelongsTo((_collector.received).toString(), (_collector.total).toString());
       });
     }
   }
@@ -401,7 +402,7 @@ class _PairingImportPageState extends State<PairingImportPage> {
   void _resetCollection() {
     _collector.reset();
     setState(() {
-      _status = 'Cleared — point the camera at the transfer codes.';
+      _status = AppLocalizations.of(context).emberPairingClearedPointTheCamera;
     });
   }
 
@@ -415,7 +416,7 @@ class _PairingImportPageState extends State<PairingImportPage> {
     if (!mounted) return;
     if (values.isEmpty) {
       setState(() {
-        _status = 'No transfer code found in that image.';
+        _status = AppLocalizations.of(context).emberPairingNoTransferCodeFound;
       });
       return;
     }
@@ -429,14 +430,14 @@ class _PairingImportPageState extends State<PairingImportPage> {
     if (sealed == null) return;
     final plain = openSealedPayload(sealed, _password.text);
     if (plain == null) {
-      setState(() => _status = 'Wrong password, or the codes are damaged.');
+      setState(() => _status = AppLocalizations.of(context).emberPairingWrongPasswordOrThe);
       return;
     }
     setState(() => _restoring = true);
     try {
       final result = await widget.xray.importBackup(plain);
       if (result == null) {
-        setState(() => _status = 'That payload is not an Ember backup.');
+        setState(() => _status = AppLocalizations.of(context).emberPairingThatPayloadIsNot);
         return;
       }
       if (result.appSettingsJson != null) {
@@ -452,6 +453,7 @@ class _PairingImportPageState extends State<PairingImportPage> {
           psiphon: widget.psiphon,
           warp: widget.warp,
           masque: widget.masque,
+          l: AppLocalizations.of(context),
         );
       }
       if (mounted) {
@@ -459,12 +461,7 @@ class _PairingImportPageState extends State<PairingImportPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Transferred: ${result.profiles} configs, '
-              '${result.subscriptions} subscriptions'
-              '${result.skipped > 0 ? ' (${result.skipped} skipped)' : ''}'
-              // Build 2095 (audit 4a-3): transform notes.
-              '${result.notes.isNotEmpty ? ' ${result.notes.join(' ')}' : ''}'
-              '${engineFailures.isEmpty ? '' : ' These sections could not be applied: ${engineFailures.join(', ')}.'}',
+              AppLocalizations.of(context).emberPairingTransferredConfigsSubscriptions((result.profiles).toString(), (result.subscriptions).toString(), (result.skipped > 0 ? AppLocalizations.of(context).emberPairingSkippedSuffix((result.skipped).toString()) : '').toString(), (result.notes.isNotEmpty ? ' ${result.notes.join(' ')}' : '').toString(), (engineFailures.isEmpty ? '' : AppLocalizations.of(context).emberPairingSectionsNotApplied((engineFailures.join(', ')).toString())).toString()),
             ),
           ),
         );
@@ -485,7 +482,7 @@ class _PairingImportPageState extends State<PairingImportPage> {
           backgroundColor: Colors.transparent,
           elevation: 0,
           foregroundColor: Ember.text,
-          title: Text('Receive from another device', style: Ember.heading),
+          title: Text(AppLocalizations.of(context).emberSettingsReceiveFromAnotherDevice, style: Ember.heading),
         ),
         body: EmberBackground(child: ListView(
           padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + kToolbarHeight + 8, 16, 24),
@@ -514,14 +511,14 @@ class _PairingImportPageState extends State<PairingImportPage> {
                 children: [
                   MapActionPill(
                     icon: Icons.photo_library_rounded,
-                    label: 'From gallery',
+                    label: AppLocalizations.of(context).emberPairingFromGallery,
                     onTap: _fromGallery,
                   ),
                   if (_collector.received > 0) ...[
                     const SizedBox(width: 8),
                     MapActionPill(
                       icon: Icons.restart_alt_rounded,
-                      label: 'Start over',
+                      label: AppLocalizations.of(context).emberPairingStartOver,
                       onTap: _resetCollection,
                     ),
                   ],
@@ -535,11 +532,11 @@ class _PairingImportPageState extends State<PairingImportPage> {
                 obscureText: true,
                 style: Ember.body,
                 // Build 2116 (AP-08): the shared field.
-                decoration: emberField(context, 'Transfer password'),
+                decoration: emberField(context, AppLocalizations.of(context).emberPairingTransferPassword),
               ),
               const SizedBox(height: 12),
               EmberButton(
-                label: _restoring ? 'Restoring…' : 'Restore',
+                label: _restoring ? 'Restoring…' : AppLocalizations.of(context).emberRecycleBinPageRestore,
                 onTap: _restoring ? null : _restore,
               ),
               // Build 2097 (post-2096 audit L-j): the
@@ -552,7 +549,7 @@ class _PairingImportPageState extends State<PairingImportPage> {
               const SizedBox(height: 10),
               MapActionPill(
                 icon: Icons.restart_alt_rounded,
-                label: 'Start over',
+                label: AppLocalizations.of(context).emberPairingStartOver,
                 onTap: _resetCollection,
               ),
             ],

@@ -87,7 +87,7 @@ class LanternHomePage extends StatelessWidget {
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Lantern', style: Ember.hero),
+            Text(AppLocalizations.of(context).emberLanternPagesLantern, style: Ember.hero),
             const SizedBox(height: 8),
             Row(
               children: [
@@ -106,7 +106,7 @@ class LanternHomePage extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    on ? 'Connected' : state.stageLabel,
+                    on ? AppLocalizations.of(context).emberHomeConnected : state.stageLabel,
                     style: Ember.heading,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -116,17 +116,16 @@ class LanternHomePage extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               on && state.exitLine.isNotEmpty
-                  ? 'Exit: ${state.exitLine}'
+                  ? AppLocalizations.of(context).emberOpenvpnPagesExit((state.exitLine).toString())
                   : state.servers >= 0
-                  ? '${latDigits(state.servers)} servers in the current list'
-                  : 'Lantern chooses the fastest exit itself.',
+                  ? AppLocalizations.of(context).emberLanternPagesServersInTheCurrent((latDigits(state.servers)).toString())
+                  : AppLocalizations.of(context).emberLanternPagesLanternChoosesTheFastest,
               style: Ember.body,
             ),
             if (!state.available) ...[
               const SizedBox(height: 8),
               Text(
-                'The Lantern core is not included in this build '
-                '(it ships for arm64 phones).',
+                AppLocalizations.of(context).emberLanternPagesTheLanternCoreIs,
                 style: Ember.caption,
               ),
             ],
@@ -153,7 +152,7 @@ class LanternHomePage extends StatelessWidget {
                     // overflowing the card at large font scales.
                     Expanded(
                       child: Text(
-                        'The Lantern engine failed to start',
+                        AppLocalizations.of(context).emberLanternPagesTheLanternEngineFailed,
                         style: Ember.heading,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -166,8 +165,7 @@ class LanternHomePage extends StatelessWidget {
                 // engine's own words pass through.
                 SelectableText(
                   error.contains('Exception')
-                      ? 'The engine reported an error — the '
-                            'detail is in the engine logs.'
+                      ? AppLocalizations.of(context).emberLanternPagesTheEngineReportedAn
                       : error,
                   style: Ember.body,
                 ),
@@ -245,7 +243,7 @@ class LanternServersView extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Lantern', style: Ember.hero),
+                  Text(AppLocalizations.of(context).emberLanternPagesLantern, style: Ember.hero),
                   const SizedBox(height: 8),
                   Row(
                     children: [
@@ -259,15 +257,21 @@ class LanternServersView extends StatelessWidget {
                       ),
                       const SizedBox(width: 7),
                       Text(
-                        state.connected ? 'CONNECTED' : 'NOT CONNECTED',
+                        state.connected ? 'CONNECTED' : AppLocalizations.of(context).emberLanternPagesNotConnected,
                         style: Ember.microLabel,
                       ),
                     ],
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    '${latDigits(servers.length)} SERVERS · '
-                    '${lantern.privateMode ? 'PRIVATE' : lantern.selectedTag.isEmpty ? 'AUTOMATIC' : 'PINNED'}',
+                    AppLocalizations.of(context).emberLanternServersLine(
+                      latDigits(servers.length),
+                      lantern.privateMode
+                          ? AppLocalizations.of(context).emberLanternModePrivate
+                          : lantern.selectedTag.isEmpty
+                          ? AppLocalizations.of(context).emberLanternModeAutomatic
+                          : AppLocalizations.of(context).emberLanternModePinned,
+                    ),
                     style: Ember.microLabel.copyWith(color: MapUi.dim),
                   ),
                 ],
@@ -293,7 +297,7 @@ class LanternServersView extends StatelessWidget {
                   for (final server in privateServers)
                     _ServerPickerRow(
                       label: labelsByTag[server.tag] ?? server.label,
-                      caption: 'PRIVATE SERVER',
+                      caption: AppLocalizations.of(context).emberLanternPagesPrivateServer,
                       isPrivate: true,
                       selected: state.running
                           ? state.selectedTag == server.tag
@@ -313,8 +317,8 @@ class LanternServersView extends StatelessWidget {
                       },
                     ),
                   _ServerPickerRow(
-                    label: 'Automatic',
-                    caption: 'The core chooses the fastest exit',
+                    label: AppLocalizations.of(context).autoSection,
+                    caption: AppLocalizations.of(context).emberLanternPagesTheCoreChoosesThe,
                     // Build 2131: while a session runs, the
                     // check follows the LIVE session's server
                     // (the published selected tag); otherwise
@@ -341,7 +345,7 @@ class LanternServersView extends StatelessWidget {
                       // loop keeps its mark.
                       caption: server.isLantern
                           ? ''
-                          : 'PRIVATE SERVER',
+                          : AppLocalizations.of(context).emberLanternPagesPrivateServer,
                       selected: state.running
                           ? state.selectedTag == server.tag
                           : server.isLantern
@@ -378,15 +382,8 @@ class LanternServersView extends StatelessWidget {
                   // quiet tier.
                   Text(
                     state.servers >= 0
-                        ? '${latDigits(servers.length > state.serverList.length ? servers.length : state.servers)} servers in the current list. '
-                              'Automatic lets the core pick the fastest '
-                              'exit; picking a server pins the '
-                              'connection to it — while connected '
-                              'the switch happens right away, while '
-                              'disconnected the pick applies at the '
-                              'next connect.'
-                        : 'No server list yet — the core fetches '
-                              'one when it connects, or fetch it now.',
+                        ? AppLocalizations.of(context).emberLanternPagesServersInTheCurrent2((latDigits(servers.length > state.serverList.length ? servers.length : state.servers)).toString())
+                        : AppLocalizations.of(context).emberLanternPagesNoServerListYet,
                     style: Ember.caption,
                   ),
                 ],
@@ -419,10 +416,9 @@ class LanternServersView extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Smart routing', style: Ember.microLabel),
+                            Text(AppLocalizations.of(context).emberLanternPagesSmartRouting, style: Ember.microLabel),
                             Text(
-                              'Lantern sends the services on its own '
-                              'list direct, outside the tunnel.',
+                              AppLocalizations.of(context).emberLanternPagesLanternSendsTheServices,
                               style: Ember.caption,
                             ),
                           ],
@@ -448,10 +444,10 @@ class LanternServersView extends StatelessWidget {
                   Row(
                     children: [
                       Expanded(
-                        child: Text('Server mode', style: Ember.microLabel),
+                        child: Text(AppLocalizations.of(context).emberLanternPagesServerMode, style: Ember.microLabel),
                       ),
                       EmberChip(
-                        label: 'Smart',
+                        label: AppLocalizations.of(context).emberLabelSmart,
                         compact: true,
                         selected: !lantern.privateMode,
                         onTap: () async {
@@ -468,7 +464,7 @@ class LanternServersView extends StatelessWidget {
                       ),
                       const SizedBox(width: 7),
                       EmberChip(
-                        label: 'Private',
+                        label: AppLocalizations.of(context).emberLabelPrivate,
                         compact: true,
                         selected: lantern.privateMode,
                         onTap: () async {
@@ -510,16 +506,8 @@ class LanternServersView extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       lantern.privateName.isNotEmpty
-                          ? 'Your own server (${lantern.privateName}) — '
-                                'registered with the Lantern core itself '
-                                'in Private mode, and the connection is '
-                                'pinned to it: this server, or no '
-                                'connection.'
-                          : 'Your own server — in Private mode it is '
-                                'registered with the Lantern core itself '
-                                'before connecting, and the connection '
-                                'is pinned to it. Its country shows here '
-                                'after the first registration.',
+                          ? AppLocalizations.of(context).emberLanternPagesYourOwnServerRegistered((lantern.privateName).toString())
+                          : AppLocalizations.of(context).emberLanternPagesYourOwnServerIn,
                       style: Ember.caption,
                     ),
                     const SizedBox(height: 10),
@@ -651,8 +639,8 @@ class _RefreshListPillState extends State<_RefreshListPill> {
           SnackBar(
             content: Text(
               n >= 0
-                  ? 'Server list updated — ${latDigits(n)} servers'
-                  : 'The list has not arrived yet — try again in a moment',
+                  ? AppLocalizations.of(context).emberLanternPagesServerListUpdatedServers((latDigits(n)).toString())
+                  : AppLocalizations.of(context).emberLanternPagesTheListHasNot,
             ),
           ),
         );
@@ -675,7 +663,7 @@ class _RefreshListPillState extends State<_RefreshListPill> {
         border: Border(top: BorderSide(color: MapUi.line, width: 1)),
       ),
       child: Text(
-        _busy ? 'Refreshing…' : 'Refresh list',
+        _busy ? 'Refreshing…' : AppLocalizations.of(context).emberLanternPagesRefreshList,
         textAlign: TextAlign.center,
         style: Ember.microLabelOrange,
       ),
@@ -722,12 +710,10 @@ Future<void> showLanternKeySheet(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('Add your Lantern server', style: Ember.heading),
+            Text(AppLocalizations.of(context).emberLanternPagesAddYourLanternServer, style: Ember.heading),
             const SizedBox(height: 6),
             Text(
-              'Paste the lantern:// key your server manager prints. '
-              'It is registered with the Lantern core as your '
-              'private server — not added to the V2Ray configs.',
+              AppLocalizations.of(context).emberLanternPagesPasteTheLanternKey,
               style: Ember.caption,
             ),
             const SizedBox(height: 12),
@@ -740,15 +726,15 @@ Future<void> showLanternKeySheet(
             ),
             const SizedBox(height: 14),
             EmberButton(
-              label: 'Save key',
+              label: AppLocalizations.of(context).emberLanternPagesSaveKey,
               icon: Icons.vpn_key_rounded,
               onTap: () async {
                 final link = findLanternPrivateServerLink(controller.text);
                 if (link == null) {
                   ScaffoldMessenger.of(sheetContext).showSnackBar(
-                    const SnackBar(
+                     SnackBar(
                       content: Text(
-                        'That text carries no lantern:// private-server key.',
+                        AppLocalizations.of(context).emberLanternPagesThatTextCarriesNo,
                       ),
                     ),
                   );
@@ -786,7 +772,7 @@ class LanternAboutView extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
           children: [
             Center(child: Text(l.navAccounts, style: Ember.title)),
-            Center(child: Text('Lantern', style: Ember.caption)),
+            Center(child: Text(AppLocalizations.of(context).emberLanternPagesLantern, style: Ember.caption)),
             const SizedBox(height: 16),
             MapGlass(
         blur: false,
@@ -797,7 +783,7 @@ class LanternAboutView extends StatelessWidget {
                   SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'No account — Lantern connects anonymously.',
+                      AppLocalizations.of(context).emberLanternPagesNoAccountLanternConnects,
                       style: Ember.body,
                     ),
                   ),
@@ -838,7 +824,7 @@ class LanternAboutView extends StatelessWidget {
                   ),
                   if (state.exitLine.isNotEmpty) ...[
                     const SizedBox(height: 8),
-                    Text('Exit: ${state.exitLine}', style: Ember.body),
+                    Text(AppLocalizations.of(context).emberOpenvpnPagesExit((state.exitLine).toString()), style: Ember.body),
                   ],
                   // Build 2125 (audit A25-04): the
                   // kill-switch hold names itself — the
@@ -847,17 +833,14 @@ class LanternAboutView extends StatelessWidget {
                   if (state.killSwitchHeld) ...[
                     const SizedBox(height: 8),
                     Text(
-                      'Kill switch holding: the session dropped, '
-                      'and its tunnel is being held so traffic '
-                      'stays blocked instead of going direct. '
-                      'Reconnect or disconnect to clear it.',
+                      AppLocalizations.of(context).emberOpenvpnPagesKillSwitchHoldingThe,
                       style: Ember.caption,
                     ),
                   ],
                   if (state.servers >= 0) ...[
                     const SizedBox(height: 6),
                     Text(
-                      'Servers: ${latDigits(state.servers)}',
+                      AppLocalizations.of(context).emberLanternPagesServers((latDigits(state.servers)).toString()),
                       style: Ember.body,
                     ),
                   ],
@@ -915,7 +898,7 @@ class LanternSettingsPage extends StatelessWidget {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Lantern', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberLanternPagesLantern, style: Ember.heading),
       ),
       body: EmberBackground(banded: true, 
         child: ListenableBuilder(
@@ -931,12 +914,12 @@ class LanternSettingsPage extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Server list', style: Ember.heading),
+                      Text(AppLocalizations.of(context).emberLanternPagesServerList, style: Ember.heading),
                       const SizedBox(height: 6),
                       Text(
                         state.servers >= 0
-                            ? '${latDigits(state.servers)} servers cached.'
-                            : 'No list cached yet.',
+                            ? AppLocalizations.of(context).emberLanternPagesServersCached((latDigits(state.servers)).toString())
+                            : AppLocalizations.of(context).emberLanternPagesNoListCachedYet,
                         style: Ember.body,
                       ),
                       const SizedBox(height: 12),
@@ -957,7 +940,7 @@ class LanternSettingsPage extends StatelessWidget {
                     children: [
                       Icon(Icons.terminal_rounded, color: Ember.dim),
                       SizedBox(width: 10),
-                      Expanded(child: Text('Engine logs', style: Ember.body)),
+                      Expanded(child: Text(AppLocalizations.of(context).emberSettingsEngineLogs, style: Ember.body)),
                       Icon(Icons.chevron_right_rounded, color: MapUi.faint),
                     ],
                   ),
@@ -995,7 +978,7 @@ class _LanternLogsPageState extends State<LanternLogsPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Lantern logs', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberLanternPagesLanternLogs, style: Ember.heading),
         actions: [
           IconButton(
             onPressed: () => setState(() => _logs = widget.lantern.readLogs()),
@@ -1004,13 +987,13 @@ class _LanternLogsPageState extends State<LanternLogsPage> {
           // Build 2092 (item 51): Clear carries a tooltip
           // and confirms first, like the other log pages.
           IconButton(
-            tooltip: 'Clear logs',
+            tooltip: AppLocalizations.of(context).emberOpenvpnPagesClearLogs,
             onPressed: () async {
               final confirmed = await showEmberConfirm(
                 context,
-                title: 'Clear logs?',
-                message: 'Delete the saved Lantern logs?',
-                confirmLabel: 'Clear',
+                title: AppLocalizations.of(context).emberOpenvpnPagesClearLogs2,
+                message: AppLocalizations.of(context).emberLanternPagesDeleteTheSavedLantern,
+                confirmLabel: AppLocalizations.of(context).emberSettingsClear,
               );
               if (!confirmed) return;
               await widget.lantern.clearLogs();
@@ -1040,7 +1023,7 @@ class _LanternLogsPageState extends State<LanternLogsPage> {
                   GlassCard(
                     padding: const EdgeInsets.all(13),
                     child: Text(
-                      'The logs could not be loaded.',
+                      AppLocalizations.of(context).emberOpenvpnPagesTheLogsCouldNot,
                       style: Ember.body,
                     ),
                   ),
@@ -1110,9 +1093,8 @@ class _PrivateKeyRow extends StatelessWidget {
       children: [
         Text(
           hasKey
-              ? 'Server key saved.'
-              : 'No server key yet — paste the lantern:// link '
-                    'your server manager prints.',
+              ? AppLocalizations.of(context).emberLanternPagesServerKeySaved
+              : AppLocalizations.of(context).emberLanternPagesNoServerKeyYet,
           style: Ember.body,
         ),
         const SizedBox(height: 8),
@@ -1134,14 +1116,14 @@ class _PrivateKeyRow extends StatelessWidget {
                   ? null
                   : () => showLanternKeySheet(context, lantern),
               child: Text(
-                hasKey ? 'Replace key' : 'Paste key',
+                hasKey ? AppLocalizations.of(context).emberLanternPagesReplaceKey : AppLocalizations.of(context).emberLanternPagesPasteKey,
                 style: Ember.heading.copyWith(color: Ember.orange),
               ),
             ),
             if (hasKey)
               MapActionPill(
                 icon: Icons.delete_outline_rounded,
-                label: 'Remove key',
+                label: AppLocalizations.of(context).emberLanternPagesRemoveKey,
                 onTap: running ? null : () => lantern.setPrivateKey(''),
               ),
           ],

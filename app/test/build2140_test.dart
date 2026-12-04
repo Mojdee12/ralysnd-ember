@@ -23,15 +23,30 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:firefox_vpn/app_settings.dart';
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/regionhop/regionhop_client.dart';
 import 'package:firefox_vpn/ui/ember/app_lock.dart';
 import 'package:firefox_vpn/ui/ember/map_widgets.dart';
 import 'package:firefox_vpn/ui/ember/regionhop_page.dart';
 
 String _src(String rel) => File('lib/$rel').readAsStringSync();
+
+// HARNESS UPDATED by build 2167 (WS4): the lock page and
+// the RegionHop empty area read AppLocalizations now, so
+// the widget harnesses that pump them carry the same
+// localization delegates and supported locales the
+// production app wires in lib/ui/app.dart — without them
+// AppLocalizations.of throws and the surfaces render empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 /// Records the two window-guard platform calls the
 /// OverlayGuard drives (channel 'app/android', the
@@ -184,6 +199,8 @@ void main() {
       var unlocked = false;
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockPage(
             settings: settings,
             onUnlocked: () => unlocked = true,
@@ -318,6 +335,8 @@ void main() {
     testWidgets('loading claims nothing about the panel', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: RegionHopListEmpty(state: RegionHopListState.loading),
           ),
@@ -331,6 +350,8 @@ void main() {
         'that the panel is empty', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: RegionHopListEmpty(
               state: RegionHopListState.loadFailed,
@@ -354,6 +375,8 @@ void main() {
         'empty-panel wording', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: RegionHopListEmpty(state: RegionHopListState.empty),
           ),
@@ -382,7 +405,7 @@ void main() {
     test('pubspec is 2.2.0+2148', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
   });

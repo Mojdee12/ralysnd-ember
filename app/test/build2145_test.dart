@@ -22,7 +22,7 @@ void main() {
   group('build 2145 — composition rebuild', () {
     test('pubspec carries 2.2.0+2148', () {
       expect(File('pubspec.yaml').readAsStringSync(),
-          contains('version: 2.2.0+2166'));
+          contains('version: 2.2.0+2167'));
     });
 
     test('home disconnected hero is a painted power ring', () {
@@ -54,7 +54,11 @@ void main() {
 
     test('selected-config block is an open composition', () {
       final home = _src('ui/ember/ember_home.dart');
-      expect(home, contains('V2RAY · SELECTED CONFIG'));
+      // PIN UPDATED by build 2167 (WS4): the header is
+      // localized — ARB key emberHomeV2raySelectedConfig
+      // (en text preserved in app_en.arb: 'V2RAY · SELECTED
+      // CONFIG').
+      expect(home, contains('emberHomeV2raySelectedConfig'));
       expect(home, contains('_configMetaLine'));
       // The old in-card live tiles are gone with the card.
       expect(home.contains('class _HomeTile'), isFalse);
@@ -79,19 +83,29 @@ void main() {
       // _PanelStateLine widget class; the line itself is
       // unchanged.
       expect(page, contains('class _PanelStateLine extends StatelessWidget'));
-      expect(page, contains('Self-hosted Psiphon panel'));
+      // PIN UPDATED by build 2167 (WS4): the line is
+      // localized — ARB key emberRegionhopPageSelfHostedPsiphonPanel
+      // (en text preserved in app_en.arb: 'Self-hosted
+      // Psiphon panel').
+      expect(page, contains('emberRegionhopPageSelfHostedPsiphonPanel'));
     });
 
     test('dpi lab rows show measured delay, never a score', () {
       final lab = _src('ui/ember/dpi_lab_page.dart');
       expect(lab, contains('relative delay'));
-      expect(lab, contains('STRATEGY LAB'));
+      // PIN UPDATED by build 2167 (WS4): the header is
+      // localized — ARB key emberDpiLabPageStrategyLab (en
+      // text preserved in app_en.arb: '‹ STRATEGY LAB').
+      expect(lab, contains('emberDpiLabPageStrategyLab'));
     });
 
     test('mozilla account card is a hairline panel with a MANAGE action',
         () {
       final accounts = _src('ui/ember/ember_accounts.dart');
-      expect(accounts, contains("Text('MANAGE'"));
+      // PIN UPDATED by build 2167 (WS4): the action label
+      // is localized — ARB key emberAccountsManageLabel
+      // (en text preserved in app_en.arb: 'MANAGE').
+      expect(accounts, contains('Text(AppLocalizations.of(context).emberAccountsManageLabel'));
       // The corrected claim must never enter the app.
       expect(accounts.contains('no data cap'), isFalse);
     });

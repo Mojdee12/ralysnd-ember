@@ -20,6 +20,7 @@
 library;
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 
@@ -173,8 +174,8 @@ class _DnsPresetsPageState extends State<DnsPresetsPage> {
                             color: Ember.orange,
                             borderRadius: BorderRadius.circular(999),
                           ),
-                          child: const Text(
-                            'SELECTED',
+                          child:  Text(
+                            AppLocalizations.of(context).emberSettingsSelected,
                             style: TextStyle(
                               fontSize: Ember.fontMicro,
                               fontWeight: FontWeight.w700,
@@ -228,8 +229,8 @@ class _DnsPresetsPageState extends State<DnsPresetsPage> {
                   ),
                 )
               else if (result == -1)
-                const Text(
-                  'Failed',
+                 Text(
+                  AppLocalizations.of(context).emberServersFailed,
                   style: TextStyle(
                     fontSize: Ember.fontSmall,
                     fontWeight: FontWeight.w600,
@@ -258,7 +259,7 @@ class _DnsPresetsPageState extends State<DnsPresetsPage> {
         // Build 2150 (engine appearance audit E49-10): the
         // centered, enlarged title aligned to the app
         // dialect — left-aligned plain Ember.heading.
-        title: Text('DNS presets', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberDnsPresetsPageDnsPresets, style: Ember.heading),
       ),
       // Build 2150 (audit E49-14): the intro prose sat on
       // unsettled dot clusters; the page takes the short
@@ -270,16 +271,8 @@ class _DnsPresetsPageState extends State<DnsPresetsPage> {
           children: [
             Text(
               remote
-                  ? 'Tap a preset to fill the remote DNS field. '
-                        'Providers with a published DoH address fill '
-                        'that URL; the rest fill both addresses. '
-                        'Nothing changes until you tap, and the '
-                        'field itself stays editable for your own '
-                        'value.'
-                  : 'Tap a preset to fill the local DNS field '
-                        'with its first address. Nothing changes '
-                        'until you tap, and the field itself stays '
-                        'editable for your own value.',
+                  ? AppLocalizations.of(context).emberDnsPresetsPageTapAPresetTo
+                  : AppLocalizations.of(context).emberDnsPresetsPageTapAPresetTo2,
               style: Ember.caption,
             ),
             const SizedBox(height: 12),
@@ -287,7 +280,7 @@ class _DnsPresetsPageState extends State<DnsPresetsPage> {
               children: [
                 MapActionPill(
                   icon: Icons.network_ping,
-                  label: _testing ? 'Testing…' : 'Test all',
+                  label: _testing ? 'Testing…' : AppLocalizations.of(context).emberPsiphonPagesTestAll,
                   busy: _testing,
                   onTap: _testing ? null : () => unawaited(_testAll()),
                 ),
@@ -295,22 +288,20 @@ class _DnsPresetsPageState extends State<DnsPresetsPage> {
                 Expanded(
                   child: Text(
                     widget.xray?.state.running == true
-                        ? 'Probed through the current connection.'
-                        : 'Probed directly — no connection is up.',
+                        ? AppLocalizations.of(context).emberDnsPresetsPageProbedThroughTheCurrent
+                        : AppLocalizations.of(context).emberDnsPresetsPageProbedDirectlyNoConnection,
                     style: Ember.caption,
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 16),
-            _section(context, 'Global', null, dnsPresetsGlobal),
+            _section(context, AppLocalizations.of(context).presetGlobal, null, dnsPresetsGlobal),
             const SizedBox(height: 18),
             _section(
               context,
               'Iran',
-              'Anti-sanctions resolvers run from inside Iran. '
-                  'They answer on Iranian networks; the private '
-                  '10.202 addresses never answer from abroad.',
+              AppLocalizations.of(context).emberDnsPresetsPageAntiSanctionsResolversRun,
               dnsPresetsIran,
             ),
           ],

@@ -19,17 +19,29 @@ void main() {
 
   group('Build 2159 (INT-2): ember_settings subscription toggles', () {
     test('resilient download + pre-resolve bind the locked fields', () {
-      expect(settings, contains("'Resilient subscription download'"));
+      // PIN UPDATED by build 2167 (WS4): both labels are
+      // localized — ARB keys
+      // emberSettingsResilientSubscriptionDownload
+      // ('Resilient subscription download') and
+      // emberSettingsPreResolveSubscriptionServers
+      // ('Pre-resolve subscription servers'), en text
+      // preserved in app_en.arb.
+      expect(settings, contains('emberSettingsResilientSubscriptionDownload'));
       expect(settings, contains('s.subResilientDownload'));
-      expect(settings, contains("'Pre-resolve subscription servers'"));
+      expect(settings, contains('emberSettingsPreResolveSubscriptionServers'));
       expect(settings, contains('s.subPreresolve'));
     });
 
     test('they sit beside Fetch via tunnel in the Iran panel', () {
-      final fetchAt = settings.indexOf("'Fetch via tunnel'");
+      // PIN UPDATED by build 2167 (WS4): the placement
+      // anchors are the ARB key usages now —
+      // emberSettingsFetchViaTunnel ('Fetch via tunnel')
+      // and emberSettingsAutoMtuDiscovery ('Auto MTU
+      // discovery').
+      final fetchAt = settings.indexOf('emberSettingsFetchViaTunnel');
       final resilientAt = settings.indexOf('s.subResilientDownload');
       final preresolveAt = settings.indexOf('s.subPreresolve');
-      final autoMtuAt = settings.indexOf("'Auto MTU discovery'");
+      final autoMtuAt = settings.indexOf('emberSettingsAutoMtuDiscovery');
       expect(fetchAt, greaterThan(0));
       expect(resilientAt, greaterThan(fetchAt));
       expect(preresolveAt, greaterThan(resilientAt));
@@ -39,19 +51,33 @@ void main() {
 
   group('Build 2159 (INT-2): ember_settings V2Ray-section toggles', () {
     test('dynamic protocol selection binds its locked field', () {
-      expect(settings, contains("'Dynamic protocol selection'"));
+      // PIN UPDATED by build 2167 (WS4): the label is
+      // localized — ARB key
+      // emberSettingsDynamicProtocolSelection (en text
+      // preserved in app_en.arb: 'Dynamic protocol
+      // selection').
+      expect(settings, contains('emberSettingsDynamicProtocolSelection'));
       expect(settings, contains('s.dynamicProtocolSelection'));
     });
 
     test('conflict warnings is a plain row binding its locked field', () {
-      expect(settings, contains("'Conflict warnings'"));
+      // PIN UPDATED by build 2167 (WS4): the label is
+      // localized — ARB key emberSettingsConflictWarnings
+      // (en text preserved in app_en.arb: 'Conflict
+      // warnings').
+      expect(settings, contains('emberSettingsConflictWarnings'));
       expect(settings, contains('s.conflictWarningsEnabled'));
     });
 
     test('reuse TUN binds its locked field near the Tunnel bridge row', () {
-      expect(settings, contains("'Reuse TUN on reconnect'"));
+      // PIN UPDATED by build 2167 (WS4): both labels are
+      // localized — ARB keys emberSettingsReuseTunOnReconnect
+      // ('Reuse TUN on reconnect') and
+      // emberSettingsTunnelBridge ('Tunnel bridge'), en
+      // text preserved in app_en.arb.
+      expect(settings, contains('emberSettingsReuseTunOnReconnect'));
       expect(settings, contains('s.tunReuseOnReconnect'));
-      final bridgeAt = settings.indexOf("label: 'Tunnel bridge'");
+      final bridgeAt = settings.indexOf('emberSettingsTunnelBridge');
       final reuseAt = settings.indexOf('s.tunReuseOnReconnect');
       expect(bridgeAt, greaterThan(0));
       expect(reuseAt, greaterThan(bridgeAt));
@@ -60,14 +86,23 @@ void main() {
 
   group('Build 2159 (INT-2): Assistant section (B11)', () {
     test('two toggles bind the AppSettings opt-ins by name', () {
-      expect(settings, contains("'Assistant: allow checks'"));
+      // PIN UPDATED by build 2167 (WS4): both labels are
+      // localized — ARB keys emberSettingsAssistantAllowChecks
+      // ('Assistant: allow checks') and
+      // emberSettingsAssistantAllowChanges ('Assistant:
+      // allow changes'), en text preserved in app_en.arb.
+      expect(settings, contains('emberSettingsAssistantAllowChecks'));
       expect(settings, contains('settings.assistantReadsAllowed'));
-      expect(settings, contains("'Assistant: allow changes'"));
+      expect(settings, contains('emberSettingsAssistantAllowChanges'));
       expect(settings, contains('settings.assistantChangesAllowed'));
     });
 
     test('the diagnostics row pushes AssistantPage', () {
-      expect(settings, contains("'Assistant diagnostics'"));
+      // PIN UPDATED by build 2167 (WS4): the label is
+      // localized — ARB key emberSettingsAssistantDiagnostics
+      // (en text preserved in app_en.arb: 'Assistant
+      // diagnostics').
+      expect(settings, contains('emberSettingsAssistantDiagnostics'));
       expect(settings, contains('AssistantPage('));
       expect(settings, contains("import 'assistant_page.dart';"));
     });
@@ -76,7 +111,10 @@ void main() {
   group('Build 2159 (INT-2): visual rules panel (B6/B12/B4)', () {
     test('the panel sits immediately after the Custom Rules panel', () {
       final customAt = settings.indexOf('title: l.customRules');
-      final visualAt = settings.indexOf("title: 'Visual rules'");
+      // PIN UPDATED by build 2167 (WS4): the panel title
+      // is localized — the anchor is the ARB key usage
+      // (emberSettingsVisualRules, en 'Visual rules').
+      final visualAt = settings.indexOf('emberSettingsVisualRules');
       final subsAt = settings.indexOf('title: l.subscriptionsTitle');
       expect(customAt, greaterThan(0));
       expect(visualAt, greaterThan(customAt));
@@ -89,7 +127,10 @@ void main() {
       // The stored-rule rows and the Add row live behind the
       // visual gate.
       final gateAt = settings.indexOf('if (s.visualRulesEnabled)');
-      final addAt = settings.indexOf("'Add rule'");
+      // PIN UPDATED by build 2167 (WS4): the Add row label
+      // is localized — the anchor is the ARB key usage
+      // (emberSettingsAddRule, en 'Add rule').
+      final addAt = settings.indexOf('emberSettingsAddRule');
       expect(gateAt, greaterThan(0));
       expect(addAt, greaterThan(gateAt));
     });
@@ -104,7 +145,11 @@ void main() {
       expect(settings, contains('serviceExceptionCatalogue'));
       expect(settings, contains('s.serviceExceptionsJson = jsonEncode'));
       // Proxy/Direct chip pair on each row.
-      expect(settings, contains("tag == 'proxy' ? 'Proxy' : 'Direct'"));
+      // PIN UPDATED by build 2167 (WS4): the chip pair is
+      // localized — the ternary reads the ARB keys
+      // modeProxy ('Proxy') and emberMozillaBootstrapDirect
+      // ('Direct'), en text preserved in app_en.arb.
+      expect(settings, contains("tag == 'proxy' ? AppLocalizations.of(context).modeProxy : AppLocalizations.of(context).emberMozillaBootstrapDirect"));
     });
 
     test('B4 import row is gated and reports imported + skipped', () {
@@ -121,7 +166,10 @@ void main() {
 
     test('the row is gated on effectiveJsonEnabled', () {
       expect(editor, contains('settings.effectiveJsonEnabled'));
-      expect(editor, contains("'Effective JSON'"));
+      // PIN UPDATED by build 2167 (WS4): the row label is
+      // localized — ARB key emberProfileEditorEffectiveJson
+      // (en text preserved in app_en.arb: 'Effective JSON').
+      expect(editor, contains('emberProfileEditorEffectiveJson'));
     });
 
     test('it decodes buildTunnelConfig output and pushes the page', () {
@@ -144,7 +192,11 @@ void main() {
 
     test('a null draft says so; a draft opens the builder and persists', () {
       expect(logs, contains('draftRuleFromLogLine(line)'));
-      expect(logs, contains("'No target found in that line.'"));
+      // PIN UPDATED by build 2167 (WS4): the snackbar text
+      // is localized — ARB key emberXrayLogsPageNoTargetFoundIn
+      // (en text preserved in app_en.arb: 'No target found
+      // in that line.').
+      expect(logs, contains('emberXrayLogsPageNoTargetFoundIn'));
       expect(logs, contains('RuleBuilderPage('));
       expect(logs, contains('settings.builderRulesJson = jsonEncode'));
     });
@@ -154,13 +206,13 @@ void main() {
     final page = _src('ui/ember/rule_builder_page.dart');
 
     test('the exact reason text is on the page', () {
-      expect(
-        page,
-        contains(
-          'Not supported by the Xray core yet — '
-          'HTTPS/SVCB queries cannot be filtered per rule.',
-        ),
-      );
+      // PIN UPDATED by build 2167 (WS4): the reason text
+      // is localized — ARB key
+      // emberRuleBuilderPageNotSupportedByThe (en text
+      // preserved in app_en.arb: 'Not supported by the Xray
+      // core yet — HTTPS/SVCB queries cannot be filtered
+      // per rule.').
+      expect(page, contains('emberRuleBuilderPageNotSupportedByThe'));
     });
 
     test('the toggle renders off + disabled, with no setter path', () {
@@ -200,11 +252,18 @@ void main() {
     });
 
     test('the settings toggle is beside the edgeAutoUse switch', () {
-      expect(pages, contains("'Scan CDN edges before connecting'"));
+      // PIN UPDATED by build 2167 (WS4): the toggle label
+      // and its hint are localized — ARB keys
+      // emberPsiphonPagesScanCdnEdgesBefore ('Scan CDN
+      // edges before connecting') and
+      // emberPsiphonPagesProbeTheEdgeList (en text
+      // preserved in app_en.arb, incl. '…with a TLS
+      // handshake at connect…').
+      expect(pages, contains('emberPsiphonPagesScanCdnEdgesBefore'));
       expect(pages, contains('s.psiphonEdgeScanEnabled = v'));
-      expect(pages, contains('TLS handshake'));
+      expect(pages, contains('emberPsiphonPagesProbeTheEdgeList'));
       final autoAt = pages.indexOf('settings.edgeAutoUse');
-      final scanAt = pages.indexOf("'Scan CDN edges before connecting'");
+      final scanAt = pages.indexOf('emberPsiphonPagesScanCdnEdgesBefore');
       expect(scanAt, greaterThan(autoAt));
     });
 

@@ -20,6 +20,7 @@
 /// are not listed, with the reason stated.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 
@@ -170,11 +171,11 @@ class _DpiLabPageState extends State<DpiLabPage> {
                             Icons.arrow_back_rounded,
                             color: Ember.orange,
                           ),
-                          tooltip: 'Back',
+                          tooltip: AppLocalizations.of(context).emberLabelBack,
                           onPressed: () => Navigator.of(pageContext).pop(),
                         ),
                         Text(
-                          'Choose a config',
+                          AppLocalizations.of(context).emberDpiLabPageChooseAConfig,
                           style: Ember.title.copyWith(color: Ember.text),
                         ),
                       ],
@@ -281,10 +282,8 @@ class _DpiLabPageState extends State<DpiLabPage> {
             SnackBar(
               content: Text(
                 _stop
-                    ? 'The run was stopped before the first test.'
-                    : 'The run did not start — the Lab may be '
-                          'off, or another Lab run may still be '
-                          'finishing.',
+                    ? AppLocalizations.of(context).emberDpiLabPageTheRunWasStopped
+                    : AppLocalizations.of(context).emberDpiLabPageTheRunDidNot,
               ),
             ),
           );
@@ -296,7 +295,7 @@ class _DpiLabPageState extends State<DpiLabPage> {
       // (verification iteration 2).
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('The Lab run could not finish.')),
+           SnackBar(content: Text(AppLocalizations.of(context).emberDpiLabPageTheLabRunCould)),
         );
       }
     } finally {
@@ -327,7 +326,7 @@ class _DpiLabPageState extends State<DpiLabPage> {
       if (mounted) {
         setState(() => _acting = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('The winner could not be saved.')),
+           SnackBar(content: Text(AppLocalizations.of(context).emberDpiLabPageTheWinnerCouldNot)),
         );
       }
       return false;
@@ -336,10 +335,9 @@ class _DpiLabPageState extends State<DpiLabPage> {
     setState(() => _acting = false);
     if (fp.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'Nothing was remembered — the win could not be '
-            'recorded for this network.',
+            AppLocalizations.of(context).emberDpiLabPageNothingWasRememberedThe,
           ),
         ),
       );
@@ -375,7 +373,7 @@ class _DpiLabPageState extends State<DpiLabPage> {
       if (mounted) {
         setState(() => _acting = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('That pick could not be saved.')),
+           SnackBar(content: Text(AppLocalizations.of(context).emberDpiLabPageThatPickCouldNot)),
         );
       }
       return;
@@ -384,10 +382,9 @@ class _DpiLabPageState extends State<DpiLabPage> {
     setState(() => _acting = false);
     if (fp.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'Nothing was filed — the pick could not be '
-            'recorded for this network.',
+            AppLocalizations.of(context).emberDpiLabPageNothingWasFiledThe,
           ),
         ),
       );
@@ -419,10 +416,9 @@ class _DpiLabPageState extends State<DpiLabPage> {
     final p = _selectedProfile;
     if (p == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'That config is no longer in your list — pick '
-            'another config to connect.',
+            AppLocalizations.of(context).emberDpiLabPageThatConfigIsNo,
           ),
         ),
       );
@@ -439,7 +435,7 @@ class _DpiLabPageState extends State<DpiLabPage> {
     // never race a second one against it.
     if (xray.connecting || xray.switchingProfileId != null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('A connection is already in progress.')),
+         SnackBar(content: Text(AppLocalizations.of(context).emberDpiLabPageAConnectionIsAlready)),
       );
       return;
     }
@@ -449,10 +445,9 @@ class _DpiLabPageState extends State<DpiLabPage> {
     // misrouted into a fresh connect (iteration 3).
     if (xray.state.paused) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'A session is paused — resume or disconnect it '
-            'first, then connect.',
+            AppLocalizations.of(context).emberDpiLabPageASessionIsPaused,
           ),
         ),
       );
@@ -479,11 +474,9 @@ class _DpiLabPageState extends State<DpiLabPage> {
         // same server. The remembered strategy applies from
         // the next connect.
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+           SnackBar(
             content: Text(
-              'Already connected to this config — the '
-              'remembered strategy applies from the next '
-              'connect.',
+              AppLocalizations.of(context).emberDpiLabPageAlreadyConnectedToThis,
             ),
           ),
         );
@@ -505,10 +498,9 @@ class _DpiLabPageState extends State<DpiLabPage> {
           !xray.servedViaSidecar(sp);
       if (!xrayCoreSession) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+           SnackBar(
             content: Text(
-              'Another engine session is live — disconnect '
-              'it first, then connect.',
+              AppLocalizations.of(context).emberDpiLabPageAnotherEngineSessionIs,
             ),
           ),
         );
@@ -537,7 +529,7 @@ class _DpiLabPageState extends State<DpiLabPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Connect failed: ${xray.lastError ?? 'see Diagnostics'}',
+              AppLocalizations.of(context).emberDpiLabPageConnectFailed((xray.lastError ?? AppLocalizations.of(context).emberDpiLabPageSeeDiagnostics).toString()),
             ),
           ),
         );
@@ -551,7 +543,7 @@ class _DpiLabPageState extends State<DpiLabPage> {
     if (mounted && !xray.state.running) {
       setState(() => _acting = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('The connection was cancelled.')),
+         SnackBar(content: Text(AppLocalizations.of(context).emberDpiLabPageTheConnectionWasCancelled)),
       );
       return;
     }
@@ -645,10 +637,10 @@ class _DpiLabPageState extends State<DpiLabPage> {
 
   String _ageLabel(int verifiedMs) {
     final age = DateTime.now().millisecondsSinceEpoch - verifiedMs;
-    if (age < 60 * 1000) return 'just now';
-    if (age < 3600 * 1000) return '${age ~/ (60 * 1000)} min ago';
-    if (age < 24 * 3600 * 1000) return '${age ~/ (3600 * 1000)} h ago';
-    return '${age ~/ (24 * 3600 * 1000)} d ago';
+    if (age < 60 * 1000) return AppLocalizations.of(context).emberDpiLabPageJustNow;
+    if (age < 3600 * 1000) return AppLocalizations.of(context).emberDpiLabPageMinAgo((age ~/ (60 * 1000)).toString());
+    if (age < 24 * 3600 * 1000) return AppLocalizations.of(context).emberDpiLabPageHAgo((age ~/ (3600 * 1000)).toString());
+    return AppLocalizations.of(context).emberDpiLabPageDAgo((age ~/ (24 * 3600 * 1000)).toString());
   }
 }
 
@@ -877,20 +869,19 @@ Widget build(BuildContext context) {
         // the sample's rhythm. The Lab's identity — label,
         // title string, subtitle, TARGET line, explainer —
         // is untouched; the first result lands ≈50%.
-        Text('‹ STRATEGY LAB', style: Ember.microLabelOrange),
+        Text(AppLocalizations.of(context).emberDpiLabPageStrategyLab, style: Ember.microLabelOrange),
         const SizedBox(height: 10),
         Text(
-          'DPI Strategy Lab',
+          AppLocalizations.of(context).emberSettingsDpiStrategyLab,
           style: Ember.hero.copyWith(fontSize: Ember.fontStat),
           maxLines: 1,
         ),
         const SizedBox(height: 8),
-        Text('Test results for the selected config', style: Ember.dimStyle),
+        Text(AppLocalizations.of(context).emberDpiLabPageTestResultsForThe, style: Ember.dimStyle),
         if (profile != null) ...[
           const SizedBox(height: 10),
           Text(
-            'TARGET · ${profile.protocol.label} · '
-            '${profile.address}:${latDigits(profile.port)}',
+            AppLocalizations.of(context).emberDpiLabPageTarget((profile.protocol.label).toString(), (profile.address).toString(), (latDigits(profile.port)).toString()),
             style: const TextStyle(
               fontFamily: 'monospace',
               fontSize: Ember.fontSmall,
@@ -916,18 +907,14 @@ Widget build(BuildContext context) {
                 children: [
                   Expanded(
                     child: Text(
-                      'On a filtered network, the TLS handshake '
-                      'shape decides whether a config connects. '
-                      'The Lab tests your ticked strategies with '
-                      'quick probes; only the real check '
-                      'confirms one.',
+                      AppLocalizations.of(context).emberDpiLabPageIntroShort,
                       style: Ember.body,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   IconButton(
-                    tooltip: 'About the Lab',
+                    tooltip: AppLocalizations.of(context).emberDpiLabPageAboutTheLab,
                     icon: const Icon(
                       Icons.info_outline_rounded,
                       size: 19,
@@ -940,27 +927,15 @@ Widget build(BuildContext context) {
                     onPressed: () => showDialog<void>(
                       context: context,
                       builder: (context) => AlertDialog(
-                        title: const Text('About the Lab'),
-                        content: const Text(
-                          'On a filtered network, a config\'s TLS '
-                          'handshake shape can decide whether it '
-                          'connects. The Lab tests the strategies '
-                          'you tick with quick probes on this '
-                          'network — none of the ticked ones '
-                          'skipped, even after one works — and a '
-                          'strategy is confirmed only by the real '
-                          'check: YouTube loading through the '
-                          'tunnel. Any that answered can be '
-                          'remembered for this '
-                          'network. Without TLS, only Stock, TCP '
-                          'noise and the Zapret engine\'s byte-level '
-                          'modes apply.',
-                        ),
+                        title:  Text(AppLocalizations.of(context).emberDpiLabPageAboutTheLab),
+                        content: Text(
+                          AppLocalizations.of(context).emberDpiLabPageIntroFull,
+                          ),
                         actions: [
                           TextButton(
                             onPressed: () =>
                                 Navigator.of(context).pop(),
-                            child: const Text('CLOSE'),
+                            child:  Text(AppLocalizations.of(context).emberDpiLabPageClose),
                           ),
                         ],
                       ),
@@ -978,7 +953,7 @@ Widget build(BuildContext context) {
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    'Network: ${dpiLabNetworkLabel(xray.networkFp)}',
+                    AppLocalizations.of(context).emberDpiLabPageNetwork((dpiLabNetworkLabel(xray.networkFp)).toString()),
                     style: Ember.caption,
                   ),
                 ],
@@ -986,16 +961,14 @@ Widget build(BuildContext context) {
               if (xray.state.running) ...[
                 const SizedBox(height: 6),
                 Text(
-                  'A session is live — discovery uses throwaway '
-                  'test cores and never touches it.',
+                  AppLocalizations.of(context).emberDpiLabPageASessionIsLive,
                   style: Ember.caption,
                 ),
               ],
               if (xray.scanRunning) ...[
                 const SizedBox(height: 6),
                 Text(
-                  'A bulk delay test is running — Lab tests '
-                  'queue behind it and may take longer.',
+                  AppLocalizations.of(context).emberDpiLabPageABulkDelayTest,
                   style: Ember.caption,
                 ),
               ],
@@ -1007,17 +980,11 @@ Widget build(BuildContext context) {
         Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Config to test', style: Ember.microLabelOrange),
+              Text(AppLocalizations.of(context).emberDpiLabPageConfigToTest, style: Ember.microLabelOrange),
               const SizedBox(height: 8),
               if (profile == null && eligible.isEmpty) ...[
                 Text(
-                  'No config the Lab can test. Its strategies '
-                  'shape the Xray core\'s TLS layer: WireGuard, '
-                  'Hysteria2 and QUIC configs build their own '
-                  'connection layer (QUIC is removed from the '
-                  'core), and sidecar-engine configs are '
-                  'dialed by their own engines — none of those '
-                  'can be shaped or graded honestly here.',
+                  AppLocalizations.of(context).emberDpiLabPageNoConfigTheLab,
                   style: Ember.body,
                 ),
                 // A run whose config was deleted mid-flight
@@ -1025,15 +992,13 @@ Widget build(BuildContext context) {
                 if (running) ...[
                   const SizedBox(height: 14),
                   _LabAction(
-                    label: stopping ? 'Stopping…' : 'Stop',
+                    label: stopping ? AppLocalizations.of(context).emberLabelStopping : AppLocalizations.of(context).emberLabelStop,
                     icon: Icons.stop_rounded,
                     onTap: stopping ? null : onStop,
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Tests run one at a time — Stop takes '
-                    'effect after the current test finishes '
-                    '(up to ~15 s).',
+                    AppLocalizations.of(context).emberDpiLabPageTestsRunOneAt,
                     style: Ember.caption,
                   ),
                 ],
@@ -1052,16 +1017,14 @@ Widget build(BuildContext context) {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              profile?.displayName ?? 'Choose a config',
+                              profile?.displayName ?? AppLocalizations.of(context).emberDpiLabPageChooseAConfig,
                               style: Ember.body.copyWith(color: Ember.text),
                             ),
                             Text(
                               profile != null
                                   ? '${profile.protocol.label} · '
                                         '${profile.address}:${profile.port}'
-                                  : 'The previous config is no '
-                                        'longer available — pick '
-                                        'another.',
+                                  : AppLocalizations.of(context).emberDpiLabPageThePreviousConfigIs,
                               style: Ember.caption,
                             ),
                           ],
@@ -1078,25 +1041,20 @@ Widget build(BuildContext context) {
                 if (excluded > 0) ...[
                   const SizedBox(height: 8),
                   Text(
-                    '$excluded config${excluded == 1 ? '' : 's'} '
-                    'not listed: WireGuard, Hysteria2, QUIC '
-                    'and sidecar-engine configs, which the Lab '
-                    'cannot shape.',
+                    AppLocalizations.of(context).emberDpiLabPageConfigNotListedWireguard((excluded).toString(), (excluded == 1 ? '' : 's').toString()),
                     style: Ember.caption,
                   ),
                 ],
                 const SizedBox(height: 14),
                 if (running) ...[
                   _LabAction(
-                    label: stopping ? 'Stopping…' : 'Stop',
+                    label: stopping ? AppLocalizations.of(context).emberLabelStopping : AppLocalizations.of(context).emberLabelStop,
                     icon: Icons.stop_rounded,
                     onTap: stopping ? null : onStop,
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Tests run one at a time — Stop takes '
-                    'effect after the current test finishes '
-                    '(up to ~15 s).',
+                    AppLocalizations.of(context).emberDpiLabPageTestsRunOneAt,
                     style: Ember.caption,
                   ),
                 ] else if (profile != null) ...[
@@ -1105,22 +1063,17 @@ Widget build(BuildContext context) {
                   // to run and the button says so by being
                   // disabled, with the caption naming why.
                   _LabAction(
-                    label: 'Run discovery',
+                    label: AppLocalizations.of(context).emberDpiLabPageRunDiscovery,
                     icon: Icons.science_rounded,
                     onTap: labTicked == 0 ? null : onRun,
                   ),
                   const SizedBox(height: 8),
                   Text(
                     labTicked == 0
-                        ? 'Tick at least one strategy below '
-                              'to run.'
+                        ? AppLocalizations.of(context).emberDpiLabPageTickAtLeastOne
                         : labTicked == labCandidates.length
-                        ? 'Tests all ${labCandidates.length} '
-                              'strategies below.'
-                        : 'Tests $labTicked of '
-                              '${labCandidates.length} '
-                              'strategies — unticked ones keep '
-                              'their saved results.',
+                        ? AppLocalizations.of(context).emberDpiLabPageTestsAllStrategiesBelow((labCandidates.length).toString())
+                        : AppLocalizations.of(context).emberDpiLabPageTestsOfStrategiesUnticked((labTicked).toString(), (labCandidates.length).toString()),
                     style: Ember.caption,
                   ),
                 ],
@@ -1140,7 +1093,7 @@ Widget build(BuildContext context) {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Strategies on this network',
+                  AppLocalizations.of(context).emberDpiLabPageStrategiesOnThisNetwork,
                   style: Ember.microLabelOrange,
                 ),
                 // Build 2149 (audit A48-03): the two
@@ -1167,9 +1120,7 @@ Widget build(BuildContext context) {
                     ),
                 const SizedBox(height: 10),
                 Text(
-                  'Tick the strategies a run tests. A '
-                  'result stays saved for this config '
-                  'until its strategy is re-tested.',
+                  AppLocalizations.of(context).emberDpiLabPageTickTheStrategiesA,
                   style: Ember.caption,
                 ),
                 const SizedBox(height: 6),
@@ -1179,13 +1130,7 @@ Widget build(BuildContext context) {
                 // packet-forging half is root-bound on
                 // Android and is not claimed anywhere.
                 Text(
-                  'The “Zapret engine” rows run the real '
-                  'Zapret desync engine (ciadpi) as a local '
-                  'proxy. Its packet-forging techniques — '
-                  'bad-checksum fakes, sequence overlap, '
-                  'RST injection, IP fragmentation and QUIC '
-                  'splitting — need root on Android and are '
-                  'not included.',
+                  AppLocalizations.of(context).emberDpiLabPageTheZapretEngineRows,
                   style: Ember.caption,
                 ),
               ],
@@ -1204,27 +1149,19 @@ Widget build(BuildContext context) {
                 children: [
                   Text(
                     winner.candidate.id == 's0'
-                        ? 'No evasion needed here'
-                        : 'What works here: ${winner.candidate.label}',
+                        ? AppLocalizations.of(context).emberDpiLabPageNoEvasionNeededHere
+                        : AppLocalizations.of(context).emberDpiLabPageWhatWorksHere((winner.candidate.label).toString()),
                     style: Ember.heading,
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '${winner.candidate.detail} Confirmed with '
-                    'a real check: YouTube loaded through the '
-                    'tunnel in ${winner.realMs} ms'
-                    '${winner.exitCountry.isEmpty ? '' : ' with exit ${winner.exitCountry}'}. '
-                    'The quick test answered in ${winner.ms} ms '
-                    '(probes ${winner.p0} / ${winner.p1} / '
-                    '${winner.p2} ms) — the quick test alone '
-                    'never confirms a strategy.',
+                    AppLocalizations.of(context).emberDpiLabPageConfirmedWithAReal((winner.candidate.detail).toString(), (winner.realMs).toString(), (winner.exitCountry.isEmpty ? '' : AppLocalizations.of(context).emberDpiLabPageWithExit((winner.exitCountry).toString())).toString(), (winner.ms).toString(), (winner.p0).toString(), (winner.p1).toString(), (winner.p2).toString()),
                     style: Ember.body,
                   ),
                   const SizedBox(height: 14),
                   if (remembered) ...[
                     Text(
-                      'Remembered for $filedLabel — '
-                      'connects on this network dial it first.',
+                      AppLocalizations.of(context).emberDpiLabPageRememberedForConnectsOn((filedLabel).toString()),
                       style: Ember.caption,
                     ),
                     const SizedBox(height: 10),
@@ -1234,7 +1171,7 @@ Widget build(BuildContext context) {
                     // that was deferred once must stay
                     // retryable from this card.
                     _LabAction(
-                      label: acting ? 'Working…' : 'Connect now',
+                      label: acting ? 'Working…' : AppLocalizations.of(context).emberDpiLabPageConnectNow,
                       icon: Icons.bolt_rounded,
                       onTap: acting ? null : onConnectNow,
                     ),
@@ -1243,7 +1180,7 @@ Widget build(BuildContext context) {
                       children: [
                         Expanded(
                           child: _LabAction(
-                            label: 'Remember',
+                            label: AppLocalizations.of(context).emberLabelRemember,
                             icon: Icons.bookmark_rounded,
                             onTap: acting ? null : onRemember,
                           ),
@@ -1251,7 +1188,7 @@ Widget build(BuildContext context) {
                         const SizedBox(width: 10),
                         Expanded(
                           child: _LabAction(
-                            label: acting ? 'Working…' : 'Connect now',
+                            label: acting ? 'Working…' : AppLocalizations.of(context).emberDpiLabPageConnectNow,
                             icon: Icons.bolt_rounded,
                             onTap: acting ? null : onConnectNow,
                           ),
@@ -1267,28 +1204,15 @@ Widget build(BuildContext context) {
                 children: [
                   Text(
                     stoppedRun
-                        ? 'Run stopped'
-                        : 'No strategy carried traffic',
+                        ? AppLocalizations.of(context).emberDpiLabPageRunStopped
+                        : AppLocalizations.of(context).emberDpiLabPageNoStrategyCarriedTraffic,
                     style: Ember.heading,
                   ),
                   const SizedBox(height: 6),
                   Text(
                     stoppedRun
-                        ? 'The run was stopped before every '
-                              'strategy was tested, so this is '
-                              'not a verdict on the untested '
-                              'ones. Nothing tested before the '
-                              'stop passed the real check.'
-                        : 'Nothing tested here passed the real check '
-                              'on this network. A strategy that '
-                              'answers and then freezes is listed above '
-                              'as exactly that — it is not remembered as '
-                              'a winner. The server may be down, or this '
-                              'network may block the server\'s address '
-                              'itself, which no handshake shape can fix. '
-                              'A strategy above that answered can still '
-                              'be filed from its row as your own pick — '
-                              'recorded as a pick, not as a win.',
+                        ? AppLocalizations.of(context).emberDpiLabPageTheRunWasStopped2
+                        : AppLocalizations.of(context).emberDpiLabPageNothingTestedHerePassed,
                     style: Ember.body,
                   ),
                 ],
@@ -1305,7 +1229,7 @@ Widget build(BuildContext context) {
                   children: [
                     Expanded(
                       child: Text(
-                        'Remembered networks',
+                        AppLocalizations.of(context).emberDpiLabPageRememberedNetworks,
                         style: Ember.microLabelOrange,
                       ),
                     ),
@@ -1315,7 +1239,7 @@ Widget build(BuildContext context) {
                       // the two would race (iteration 4).
                       onTap: acting ? null : onForgetAll,
                       child: Text(
-                        'Forget all',
+                        AppLocalizations.of(context).emberDpiLabPageForgetAll,
                         style: Ember.caption.copyWith(color: Ember.orange),
                       ),
                     ),
@@ -1336,10 +1260,7 @@ Widget build(BuildContext context) {
                                 style: Ember.body.copyWith(color: Ember.text),
                               ),
                               Text(
-                                '${dpiLabCandidateById(e.value.candidateId)?.label ?? e.value.candidateId}'
-                                ' · ${e.value.ms} ms · through '
-                                '${e.value.profileName} · '
-                                '${ageLabel(e.value.verifiedMs)}',
+                                AppLocalizations.of(context).emberDpiLabPageCandidateLine((dpiLabCandidateById(e.value.candidateId)?.label ?? e.value.candidateId).toString(), (e.value.ms).toString(), (e.value.profileName).toString(), (ageLabel(e.value.verifiedMs)).toString()),
                                 style: Ember.caption,
                               ),
                             ],
@@ -1366,7 +1287,7 @@ Widget build(BuildContext context) {
         Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Strategy updates', style: Ember.microLabelOrange),
+              Text(AppLocalizations.of(context).emberDpiLabPageStrategyUpdates, style: Ember.microLabelOrange),
               const SizedBox(height: 6),
               Text(
                 // Build 2119 (audit F-17): the empty state
@@ -1375,17 +1296,8 @@ Widget build(BuildContext context) {
                 // the repeated Lab-on qualification to one
                 // short clause.
                 xray.dpiRemoteStrategies.isEmpty
-                    ? 'No community strategies installed yet. '
-                          'New strategies can arrive from the '
-                          'community feed — no app update '
-                          'needed — and join the list above.'
-                    : '${xray.dpiRemoteStrategies.length} community '
-                          'strateg'
-                          '${xray.dpiRemoteStrategies.length == 1 ? 'y' : 'ies'} '
-                          'installed'
-                          '${xray.dpiRemoteUpdatedMs > 0 ? ' · updated ${ageLabel(xray.dpiRemoteUpdatedMs)}' : ''}. '
-                          'Listed above; used only while the '
-                          'Lab is on.',
+                    ? AppLocalizations.of(context).emberDpiLabPageNoCommunityStrategiesInstalled
+                    : AppLocalizations.of(context).emberDpiLabPageCommunityStrategInstalledListed((xray.dpiRemoteStrategies.length).toString(), (xray.dpiRemoteStrategies.length == 1 ? 'y' : 'ies').toString(), (xray.dpiRemoteUpdatedMs > 0 ? AppLocalizations.of(context).emberDpiLabPageUpdatedSuffix((ageLabel(xray.dpiRemoteUpdatedMs)).toString()) : '').toString()),
                 style: Ember.body,
               ),
               for (final s in xray.dpiRemoteStrategies) ...[
@@ -1401,7 +1313,7 @@ Widget build(BuildContext context) {
               _LabAction(
                 label: updatingStrategies
                     ? 'Checking…'
-                    : 'Check for updates',
+                    : AppLocalizations.of(context).emberInfoCheckUpdates,
                 icon: Icons.cloud_download_rounded,
                 onTap: updatingStrategies
                     ? null
@@ -1425,22 +1337,15 @@ Widget build(BuildContext context) {
         Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Senpai scanner', style: Ember.microLabelOrange),
+              Text(AppLocalizations.of(context).emberSettingsSenpaiScanner, style: Ember.microLabelOrange),
               const SizedBox(height: 6),
               Text(
-                'Find working endpoints on this network '
-                'with the SenPaiScanner engine (its own '
-                'Xray core, anti-DPI probes, neighbour '
-                'scan). Top results import as ordinary '
-                'profiles through a template you pick, '
-                'and are re-checked with the real check '
-                '\u2014 YouTube through the tunnel \u2014 '
-                'before they are shown as working.',
+                AppLocalizations.of(context).emberDpiLabPageFindWorkingEndpointsOn,
                 style: Ember.body,
               ),
               const SizedBox(height: 12),
               _LabAction(
-                label: 'Open the Senpai scanner',
+                label: AppLocalizations.of(context).emberSettingsOpenTheSenpaiScanner,
                 icon: Icons.radar_rounded,
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
@@ -1463,14 +1368,14 @@ Widget build(BuildContext context) {
 /// [realMs] — never the quick test's [ms]. A works row with
 /// no real grade (realMs < 0) is a legacy saved row measured
 /// by an older build's quick test and shows no number.
-String _verdictLine(DpiLabVerdict v, int ms, int realMs) => switch (v) {
-  DpiLabVerdict.works => realMs >= 0 ? 'Works · $realMs ms' : 'Works',
+String _verdictLine(DpiLabVerdict v, int ms, int realMs, AppLocalizations l) => switch (v) {
+  DpiLabVerdict.works => realMs >= 0 ? l.emberDpiLabPageWorksMs((realMs).toString()) : l.emberLabelWorks,
   DpiLabVerdict.realFailed =>
-    'Failed the real check — YouTube did not load',
-  DpiLabVerdict.unverified => 'Answered — the real check could not run',
-  DpiLabVerdict.freezes => 'Answers, then the session freezes',
-  DpiLabVerdict.unconfirmed => 'Answers — confirmation could not run',
-  DpiLabVerdict.blocked => 'Blocked',
+    l.emberDpiLabPageFailedTheRealCheck,
+  DpiLabVerdict.unverified => l.emberDpiLabPageAnsweredTheRealCheck,
+  DpiLabVerdict.freezes => l.emberDpiLabPageAnswersThenTheSession,
+  DpiLabVerdict.unconfirmed => l.emberDpiLabPageAnswersConfirmationCouldNot,
+  DpiLabVerdict.blocked => l.emberIranPages2147Blocked,
 };
 
 /// One candidate's result row.
@@ -1560,18 +1465,18 @@ Widget build(BuildContext context) {
   // Build 2166: the verdict line comes from _verdictLine —
   // the works line keeps its exit suffix, appended here.
   final verdict = shown != null
-      ? _verdictLine(shown.verdict, shown.ms, shown.realMs) +
+      ? _verdictLine(shown.verdict, shown.ms, shown.realMs, AppLocalizations.of(context)) +
             (shown.verdict == DpiLabVerdict.works &&
                     shown.exitCountry.isNotEmpty
-                ? ' · exit ${shown.exitCountry}'
+                ? AppLocalizations.of(context).emberDpiLabPageExitSuffix((shown.exitCountry).toString())
                 : '')
       : testing
       ? 'Testing…'
       : waiting
-      ? 'Waiting'
+      ? AppLocalizations.of(context).stateWaiting
       : notInRun
-      ? 'Not in this run'
-      : 'Not tested';
+      ? AppLocalizations.of(context).emberDpiLabPageNotInThisRun
+      : AppLocalizations.of(context).emberProfileEditorNotTested;
   // Build 2145 (composition rebuild, pro6-dpilab sample):
   // blocked and untested rows render dimmed, with no
   // numeral and no bar. The bar under a measured row is
@@ -1697,8 +1602,7 @@ Widget build(BuildContext context) {
               Text(verdict, style: Ember.caption.copyWith(color: color)),
               if (saved != null)
                 Text(
-                  'Saved ${ageLabel(saved.measuredMs)}'
-                  '${saved.networkFp.isEmpty ? '' : ' · ${dpiLabNetworkLabel(saved.networkFp)}'}',
+                  AppLocalizations.of(context).emberDpiLabPageSaved((ageLabel(saved.measuredMs)).toString(), (saved.networkFp.isEmpty ? '' : ' · ${dpiLabNetworkLabel(saved.networkFp)}').toString()),
                   style: Ember.caption,
                 ),
             ],
@@ -1763,7 +1667,7 @@ Widget build(BuildContext context) {
                   ),
                   const SizedBox(width: 3),
                   Text(
-                    'Your pick',
+                    AppLocalizations.of(context).emberDpiLabPageYourPick,
                     style: Ember.caption.copyWith(color: Ember.orange),
                   ),
                 ],
@@ -1776,7 +1680,7 @@ Widget build(BuildContext context) {
               child: Padding(
                 padding: const EdgeInsets.only(top: 3),
                 child: Text(
-                  'Use this',
+                  AppLocalizations.of(context).emberDpiLabPageUseThis,
                   style: Ember.caption.copyWith(
                     color: acting ? Ember.faint : Ember.orange,
                   ),

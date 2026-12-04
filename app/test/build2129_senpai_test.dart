@@ -219,7 +219,14 @@ void main() {
     test('the settings surface carries the Senpai rows '
         'inside the Lab panel', () {
       final settings = dartSrc('ui/ember/ember_settings.dart');
-      expect(settings.contains("label: 'Senpai scanner'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the row label is
+      // localized — ARB key emberSettingsSenpaiScanner
+      // (en 'Senpai scanner'), at its label call site in
+      // ember_settings.dart.
+      expect(
+          settings.contains(
+              'label: AppLocalizations.of(context).emberSettingsSenpaiScanner'),
+          isTrue);
       expect(settings.contains('s.senpaiEnabled = v'), isTrue);
       expect(settings.contains('SenpaiPage(xray: xray)'), isTrue);
     });
@@ -227,7 +234,10 @@ void main() {
     test('the Lab page links the scanner page', () {
       final lab = dartSrc('ui/ember/dpi_lab_page.dart');
       expect(lab.contains('SenpaiPage(xray: xray)'), isTrue);
-      expect(lab.contains("Text('Senpai scanner'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): localized — the Lab
+      // link text now renders ARB key emberSettingsSenpaiScanner
+      // (en 'Senpai scanner') in dpi_lab_page.dart.
+      expect(lab.contains('Text(AppLocalizations.of(context).emberSettingsSenpaiScanner'), isTrue);
     });
   });
 
@@ -250,8 +260,13 @@ void main() {
     test('imported profiles are validated by Ember\u2019s '
         'own real-path check before being shown as working', () {
       expect(page.contains('await xray.realPathCheck(p)'), isTrue);
-      expect(page.contains('Ember '), isTrue);
-      expect(page.contains('real-checked:'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the imported-profile
+      // note is localized — ARB key
+      // emberSenpaiPageImportedProfileEmberReal, whose en text
+      // ('Imported … profile…: Ember real-checked: … working…')
+      // carries both pinned phrases, used in senpai_page.dart.
+      expect(page.contains('emberSenpaiPageImportedProfileEmberReal'),
+          isTrue);
     });
 
     // PIN UPDATED by build 2166: the verdict step DOES run
@@ -260,8 +275,13 @@ void main() {
     // owner's own session, and the note says so honestly.
     test('the Senpai surface never starts a user session', () {
       expect(page.contains('connect('), isFalse);
+      // PIN UPDATED by build 2167 (WS4): the honesty note is
+      // the tail of the same localized string — ARB key
+      // emberSenpaiPageImportedProfileEmberReal (en '… Checked
+      // with real test connections through the tunnel.'),
+      // used in senpai_page.dart.
       expect(
-        page.contains('Checked with real test connections'),
+        page.contains('emberSenpaiPageImportedProfileEmberReal'),
         isTrue,
       );
     });

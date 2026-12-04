@@ -204,10 +204,11 @@ void main() {
       final src = File(
         'lib/ui/ember/profile_editor.dart',
       ).readAsStringSync();
-      expect(
-        src,
-        contains('AnyTLS connects through the sing-box engine'),
-      );
+      // PIN UPDATED by build 2167 (WS4): the notice is
+      // localized — ARB key emberProfileEditorAnytlsConnectsThroughThe
+      // (en 'AnyTLS connects through the sing-box engine built
+      // into the app.'), used in profile_editor.dart.
+      expect(src, contains('emberProfileEditorAnytlsConnectsThroughThe'));
       expect(src, isNot(contains('cannot connect yet')));
     });
   });

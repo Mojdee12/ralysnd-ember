@@ -290,7 +290,11 @@ void main() {
 
     test('the settings row exists and writes the setting', () {
       final settings = _dart('ui/ember/ember_settings.dart');
-      expect(settings, contains('ShadowTLS fronting (Shadowsocks)'));
+      // PIN UPDATED by build 2167 (WS4): the row label is
+      // localized now — ARB key
+      // emberSettingsShadowtlsFrontingShadowsocks (en
+      // preserved: 'ShadowTLS fronting (Shadowsocks)').
+      expect(settings, contains('emberSettingsShadowtlsFrontingShadowsocks'));
       expect(settings, contains('s.shadowTlsFronting = v;'));
     });
   });

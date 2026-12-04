@@ -87,10 +87,15 @@ void main() {
       // composition): the _summaryLine method became the
       // _SummaryLine widget class; the Traffic line still
       // renders fmtProfileTotals(p) — same verified behavior.
+      // PIN UPDATED by build 2167 (WS4): the 'Traffic' label
+      // is localized now — the line reads it from the ARB key
+      // connTraffic (en text preserved: 'Traffic'); the value
+      // is still fmtProfileTotals(p).
       expect(
         src,
         contains(
-            "_SummaryLine(label: 'Traffic', value: fmtProfileTotals(p))"),
+            '_SummaryLine(label: AppLocalizations.of(context).connTraffic, '
+            'value: fmtProfileTotals(p))'),
       );
     });
   });
@@ -100,9 +105,13 @@ void main() {
       final src = _dart('ui/connections_view.dart');
       expect(src, isNot(contains('↓')));
       expect(src, isNot(contains('↑')));
-      expect(src, contains('Down '));
+      // PIN UPDATED by build 2167 (WS4): the Down/Up words
+      // are localized now — the line is the single ARB
+      // template emberConnectionsViewDownUp (en text
+      // preserved: 'Down {formatBytes} · Up {formatBytes2}'),
+      // still fed formatBytes(c.down) / formatBytes(c.up).
+      expect(src, contains('emberConnectionsViewDownUp'));
       expect(src, contains('formatBytes(c.down)'));
-      expect(src, contains('Up '));
       expect(src, contains('formatBytes(c.up)'));
     });
   });

@@ -12,6 +12,7 @@
 /// Cloudflare-fronted config ride a different edge IP at all.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -106,10 +107,8 @@ class _CfScannerPageState extends State<CfScannerPage> {
         if (mounted) {
           setState(() {
             _note = resolved.isEmpty
-                ? 'The host did not resolve over DoH; probing the '
-                      'curated edges with its name as SNI.'
-                : 'Probing its ${latDigits(resolved.length)} resolved addresses '
-                      'plus the curated edges.';
+                ? AppLocalizations.of(context).emberCfScannerPageTheHostDidNot
+                : AppLocalizations.of(context).emberCfScannerPageProbingItsResolvedAddresses((latDigits(resolved.length)).toString());
           });
         }
       }
@@ -140,10 +139,9 @@ class _CfScannerPageState extends State<CfScannerPage> {
         _found = found;
         if (scanFailed) {
           _note =
-              'The scan failed — check the connection and '
-              'try again.';
+              AppLocalizations.of(context).emberCfScannerPageTheScanFailedCheck;
         } else if (found.isEmpty && !_stop) {
-          _note = 'No edge answered for $host on this network.';
+          _note = AppLocalizations.of(context).emberCfScannerPageNoEdgeAnsweredFor((host).toString());
         }
       });
     }
@@ -182,7 +180,7 @@ class _CfScannerPageState extends State<CfScannerPage> {
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 16, 18, 6),
-                child: Text('Use ${result.ip}…', style: Ember.heading),
+                child: Text(AppLocalizations.of(context).emberCfScannerPageUse((result.ip).toString()), style: Ember.heading),
               ),
               // Build 2065 (item 3): the two extra apply targets.
               // Build 2074 (audit item 16): every apply-sheet
@@ -196,14 +194,14 @@ class _CfScannerPageState extends State<CfScannerPage> {
                   ),
                   title: Text(
                     widget.aether!.isWarp
-                        ? 'As the WARP endpoint'
-                        : 'As the MASQUE endpoint',
+                        ? AppLocalizations.of(context).emberCfScannerPageAsTheWarpEndpoint
+                        : AppLocalizations.of(context).emberCfScannerPageAsTheMasqueEndpoint,
                     style: Ember.body,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   subtitle: Text(
-                    'Pins this engine\'s endpoint to ${result.ip}:2408',
+                    AppLocalizations.of(context).emberCfScannerPagePinsThisEngineS((result.ip).toString()),
                     style: Ember.caption,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -216,13 +214,13 @@ class _CfScannerPageState extends State<CfScannerPage> {
               ListTile(
                 leading: const Icon(Icons.hub_outlined, color: Ember.orange),
                 title: Text(
-                  'As the EmberWarp gateway',
+                  AppLocalizations.of(context).emberCfScannerPageAsTheEmberwarpGateway,
                   style: Ember.body,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(
-                  'Pins the EmberWarp gateway to ${result.ip}:2408',
+                  AppLocalizations.of(context).emberCfScannerPagePinsTheEmberwarpGateway((result.ip).toString()),
                   style: Ember.caption,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -233,13 +231,13 @@ class _CfScannerPageState extends State<CfScannerPage> {
                 ListTile(
                   leading: const Icon(Icons.dns_outlined, color: Ember.orange),
                   title: Text(
-                    'As a Psiphon CDN edge',
+                    AppLocalizations.of(context).emberCfScannerPageAsAPsiphonCdn,
                     style: Ember.body,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   subtitle: Text(
-                    'SNI $host, on the Psiphon edge list',
+                    AppLocalizations.of(context).emberCfScannerPageSniOnThePsiphon((host).toString()),
                     style: Ember.caption,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -257,13 +255,13 @@ class _CfScannerPageState extends State<CfScannerPage> {
                   color: Ember.orange,
                 ),
                 title: Text(
-                  'Create a new config with this address',
+                  AppLocalizations.of(context).emberCfScannerPageCreateANewConfig,
                   style: Ember.body,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(
-                  'Opens the editor with ${result.ip} filled in',
+                  AppLocalizations.of(context).emberCfScannerPageOpensTheEditorWith((result.ip).toString()),
                   style: Ember.caption,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -274,8 +272,7 @@ class _CfScannerPageState extends State<CfScannerPage> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(18, 10, 18, 2),
                   child: Text(
-                    'As the address of a config (SNI and Host stay '
-                    'as they are):',
+                    AppLocalizations.of(context).emberCfScannerPageAsTheAddressOf,
                     style: Ember.caption,
                   ),
                 ),
@@ -312,9 +309,7 @@ class _CfScannerPageState extends State<CfScannerPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '${aether.isWarp ? 'WARP' : 'MASQUE'} endpoint pinned to '
-              '${result.ip}:2408. Clear it in the engine options to go '
-              'back to the scan.',
+              AppLocalizations.of(context).emberCfScannerPageEndpointPinnedTo2408((aether.isWarp ? 'WARP' : 'MASQUE').toString(), (result.ip).toString()),
             ),
           ),
         );
@@ -328,7 +323,7 @@ class _CfScannerPageState extends State<CfScannerPage> {
         draft: Profile(
           id: newProfileId(),
           protocol: Protocol.vless,
-          name: 'CF ${result.ip}',
+          name: AppLocalizations.of(context).emberCfScannerPageCf((result.ip).toString()),
           address: result.ip,
         ),
       );
@@ -341,9 +336,7 @@ class _CfScannerPageState extends State<CfScannerPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'EmberWarp gateway pinned to ${result.ip}:2408. '
-              'Clear it in EmberWarp settings to go back to '
-              'the core scan.',
+              AppLocalizations.of(context).emberCfScannerPageEmberwarpGatewayPinnedTo((result.ip).toString()),
             ),
           ),
         );
@@ -369,7 +362,7 @@ class _CfScannerPageState extends State<CfScannerPage> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('${result.ip} added to the Psiphon CDN edges.'),
+            content: Text(AppLocalizations.of(context).emberCfScannerPageAddedToThePsiphon((result.ip).toString())),
           ),
         );
       }
@@ -382,8 +375,7 @@ class _CfScannerPageState extends State<CfScannerPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '${profile.name} now uses ${result.ip} — its SNI and '
-            'Host are unchanged.',
+            AppLocalizations.of(context).emberCfScannerPageNowUsesItsSni((profile.name).toString(), (result.ip).toString()),
           ),
         ),
       );
@@ -404,7 +396,7 @@ class _CfScannerPageState extends State<CfScannerPage> {
         // app bar the audit flagged.
         centerTitle: true,
         title: Text(
-          'Cloudflare clean IP',
+          AppLocalizations.of(context).emberCfScannerPageCloudflareCleanIp,
           style: Ember.heading.copyWith(fontSize: Ember.fontHeadline),
         ),
       ),
@@ -420,17 +412,14 @@ class _CfScannerPageState extends State<CfScannerPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Finds Cloudflare edge IPs that answer from this '
-                    'network, for your own Cloudflare-fronted configs. '
-                    'An edge answers when it takes a TLS handshake for '
-                    'the host and replies to a HEAD request.',
+                    AppLocalizations.of(context).emberCfScannerPageFindsCloudflareEdgeIps,
                     style: Ember.caption,
                   ),
                   const SizedBox(height: 12),
                   // 2027 (v7 audit): the SNI/HOST micro-label
                   // above the input.
                   Text(
-                    'SNI / HOST',
+                    AppLocalizations.of(context).emberCfScannerPageSniHost,
                     // Build 2092 (item 38): 11 sp at dim —
                     // the micro-label floor.
                     style: TextStyle(
@@ -445,11 +434,11 @@ class _CfScannerPageState extends State<CfScannerPage> {
                     controller: _host,
                     style: Ember.body,
                     textDirection: TextDirection.ltr,
-                    decoration: emberField(context, 'Host (SNI)'),
+                    decoration: emberField(context, AppLocalizations.of(context).emberCfScannerPageHostSni),
                   ),
                   const SizedBox(height: 12),
                   EmberButton(
-                    label: _scanning ? 'Stop' : 'Scan',
+                    label: _scanning ? AppLocalizations.of(context).emberLabelStop : AppLocalizations.of(context).emberSenpaiPageScan,
                     icon: _scanning ? Icons.stop_rounded : Icons.radar_rounded,
                     onTap: () {
                       if (_scanning) {
@@ -469,8 +458,7 @@ class _CfScannerPageState extends State<CfScannerPage> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '${latDigits(_done)}/${latDigits(_total)} probed · '
-                      '${latDigits(_found.length)} answering',
+                      AppLocalizations.of(context).emberCfScannerPageProbedLine((latDigits(_done)).toString(), (latDigits(_total)).toString(), (latDigits(_found.length)).toString()),
                       style: Ember.caption,
                     ),
                   ],
@@ -493,7 +481,7 @@ class _CfScannerPageState extends State<CfScannerPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'RESULTS',
+                    AppLocalizations.of(context).emberCfScannerPageResults,
                     // Build 2092 (item 38): dim, not faint.
                     style: TextStyle(
                       fontSize: Ember.fontMicro,
@@ -506,15 +494,13 @@ class _CfScannerPageState extends State<CfScannerPage> {
                   if (_found.isEmpty)
                     Text(
                       _total > 0 && !_scanning
-                          ? 'No answering edges on this network.'
-                          : 'No edge IPs tested yet',
+                          ? AppLocalizations.of(context).emberCfScannerPageNoAnsweringEdgesOn
+                          : AppLocalizations.of(context).emberCfScannerPageNoEdgeIpsTested,
                       style: Ember.caption,
                     )
                   else ...[
                     Text(
-                      'Tap one to use it as a profile\'s address. '
-                      'Only the address changes — the SNI and Host '
-                      'stay as they are.',
+                      AppLocalizations.of(context).emberCfScannerPageTapOneToUse,
                       style: Ember.caption,
                     ),
                     const SizedBox(height: 8),

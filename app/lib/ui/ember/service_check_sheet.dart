@@ -10,6 +10,7 @@
 /// full page load.
 
 import 'package:flutter/material.dart';
+import '../../l10n/app_localizations.dart';
 
 import '../../net/service_check.dart';
 import '../../xray/xray_models.dart';
@@ -93,7 +94,7 @@ class ServiceCheckSheet extends StatelessWidget {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Services through this node',
+                    AppLocalizations.of(context).emberServiceCheckSheetServicesThroughThisNode,
                     style: Ember.heading.copyWith(fontSize: Ember.fontHeadline),
                   ),
                 ),
@@ -113,7 +114,7 @@ class ServiceCheckSheet extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(left: 32),
               child: Text(
-                'Isolated test — the live tunnel is untouched.',
+                AppLocalizations.of(context).emberServiceCheckSheetIsolatedTestTheLive,
                 style: Ember.body.copyWith(color: Ember.dim, fontSize: Ember.fontSmall),
               ),
             ),
@@ -124,7 +125,7 @@ class ServiceCheckSheet extends StatelessWidget {
                   // Build 2092 (item 57): an explicit empty
                   // state instead of an empty card.
                   if (result.entries.isEmpty)
-                    Text('No services were checked.', style: Ember.body),
+                    Text(AppLocalizations.of(context).emberServiceCheckSheetNoServicesWereChecked, style: Ember.body),
                   for (var i = 0; i < result.entries.length; i++) ...[
                     if (i > 0) const SizedBox(height: 10),
                     _ServiceRow(entry: result.entries[i]),
@@ -137,7 +138,7 @@ class ServiceCheckSheet extends StatelessWidget {
             const SizedBox(height: 16),
             if (onConnect != null && result.ok)
               EmberButton(
-                label: 'Connect',
+                label: AppLocalizations.of(context).connectAction,
                 icon: Icons.power_settings_new_rounded,
                 onTap: () => onConnect!(),
               ),
@@ -146,7 +147,7 @@ class ServiceCheckSheet extends StatelessWidget {
               child: TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 child: Text(
-                  'Close',
+                  AppLocalizations.of(context).emberDiagnosticsQrDialogClose,
                   style: Ember.body.copyWith(color: Ember.dim),
                 ),
               ),
@@ -190,14 +191,14 @@ class _ServiceRow extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Text(
-              entry.reachable ? 'Reachable' : 'No answer',
+              entry.reachable ? AppLocalizations.of(context).emberLabelReachable : AppLocalizations.of(context).emberServiceCheckSheetNoAnswer,
               style: Ember.body.copyWith(
                 color: entry.reachable ? Ember.green : Ember.red,
               ),
             ),
             if (entry.reachable)
               Text(
-                '${latDigits(entry.ms)} ms · ${latDigits(entry.status)}',
+                AppLocalizations.of(context).emberServiceCheckSheetMs((latDigits(entry.ms)).toString(), (latDigits(entry.status)).toString()),
                 style: Ember.body.copyWith(color: Ember.dim, fontSize: Ember.fontSmall),
               ),
           ],

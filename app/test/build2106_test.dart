@@ -271,7 +271,11 @@ void main() {
       expect(handler, isNot(contains('final current = _xray.selected')));
       // A session with no profile of its own gets feedback,
       // not a silent no-op (verification L4).
-      expect(handler, contains('not available for this session'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB key
+      // emberShellServerSwitchingIsNot (en 'Server switching is
+      // not available for this session'), used inside
+      // _notificationRotateInner in ember_shell.dart.
+      expect(handler, contains('emberShellServerSwitchingIsNot'));
     });
 
     Profile wgPeer(String id, String key, String addr) => Profile(
@@ -427,7 +431,11 @@ void main() {
       expect(controller, contains('if (candidate.hasSupportedAmneziaParams)'));
       expect(controller, contains('candidate.hasUnsupportedJParams'));
       final pages = _src('ui/ember/wireguard_pages.dart');
-      expect(pages, contains('J1–J3 not supported by this engine — ignored'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB key
+      // emberWireguardPagesJ1J3NotSupported (en 'J1–J3 not
+      // supported by this engine — ignored'), used in
+      // wireguard_pages.dart.
+      expect(pages, contains('emberWireguardPagesJ1J3NotSupported'));
       final settings = _src('ui/ember/ember_settings.dart');
       expect(settings, contains('wgSelected.hasSupportedAmneziaParams'));
     });
@@ -444,7 +452,12 @@ void main() {
         "_section('AmneziaWG'",
         'if (proto == Protocol.tuic)',
       );
-      expect(section, contains('J1–J3 are NOT applied'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB key
+      // emberProfileEditorExceptionJ1J3Are (en 'Exception:
+      // J1–J3 are NOT applied — this engine does not support
+      // them…'), used inside the AmneziaWG section of
+      // profile_editor.dart.
+      expect(section, contains('emberProfileEditorExceptionJ1J3Are'));
     });
   });
 
@@ -456,7 +469,11 @@ void main() {
         'Future<void> _importLink',
         'Future<void> _connect',
       );
-      expect(fn, contains('Could not read the clipboard'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB key
+      // emberWireguardPagesCouldNotReadThe (en 'Could not read
+      // the clipboard'), used inside _importLink in
+      // wireguard_pages.dart.
+      expect(fn, contains('emberWireguardPagesCouldNotReadThe'));
       // TWO guarded awaits: the clipboard read and the
       // import itself.
       expect('catch (_)'.allMatches(fn).length, greaterThanOrEqualTo(2));
@@ -471,7 +488,11 @@ void main() {
         'Future<void> _importLink',
       );
       expect(fn, contains('catch (_)'));
-      expect(fn, contains('Could not read the clipboard'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB key
+      // emberWireguardPagesCouldNotReadThe (en 'Could not read
+      // the clipboard'), used inside _importConf in
+      // wireguard_pages.dart.
+      expect(fn, contains('emberWireguardPagesCouldNotReadThe'));
     });
   });
 

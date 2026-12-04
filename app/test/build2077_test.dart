@@ -10,13 +10,27 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/app_settings.dart';
 import 'package:firefox_vpn/core/android_core.dart';
 import 'package:firefox_vpn/ui/ember/app_lock.dart';
 import 'package:firefox_vpn/ui/ember/ember_theme.dart';
 
 String _read(String path) => File(path).readAsStringSync();
+
+// PIN UPDATED by build 2167 (WS4): the AppLock pages are
+// localized now — the widget harnesses carry the same
+// localization delegates and supported locales the
+// production app wires in lib/ui/app.dart, without which
+// AppLocalizations.of throws and the pages render empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 String _kt(String name) =>
     _read('android/app/src/main/kotlin/com/ralysnd/ember/$name');
@@ -189,6 +203,8 @@ void main() {
       final s = _lockedSettings();
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockPage(
             settings: s,
             onUnlocked: () => unlocked = true,
@@ -210,6 +226,8 @@ void main() {
       final s = _lockedSettings()..update(appLockBiometric: true);
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockPage(
             settings: s,
             onUnlocked: () => unlocked = true,
@@ -232,6 +250,8 @@ void main() {
       final s = _lockedSettings()..update(appLockBiometric: true);
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockPage(
             settings: s,
             onUnlocked: () => unlocked = true,
@@ -270,6 +290,8 @@ void main() {
       final s = _lockedSettings()..update(appLockBiometric: true);
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockPage(
             settings: s,
             onUnlocked: () => unlocked = true,
@@ -291,6 +313,8 @@ void main() {
       final s = _lockedSettings()..update(appLockBiometric: true);
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockPage(
             settings: s,
             onUnlocked: () => unlocked = true,
@@ -317,6 +341,8 @@ void main() {
     ) async {
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockSettingsPage(settings: s, biometricAvailable: bio.check),
         ),
       );

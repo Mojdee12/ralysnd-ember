@@ -130,7 +130,7 @@ void main() {
     test('pubspec is 2.2.0+2119', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
   });
@@ -267,7 +267,12 @@ void main() {
         'lib/ui/ember/ember_settings.dart',
       ).readAsStringSync();
       expect(settings, contains('UNVERIFIED'));
-      expect(settings, contains('checksum verified'));
+      // PIN UPDATED by build 2167 (WS4): the verified
+      // wording is localized now — ARB key
+      // emberSettingsDownloadedReadyToInstall2 (en
+      // preserved: 'Downloaded — ready to install ·
+      // checksum verified').
+      expect(settings, contains('emberSettingsDownloadedReadyToInstall2'));
       final updater = File(
         'lib/ui/ember/ember_updater.dart',
       ).readAsStringSync();

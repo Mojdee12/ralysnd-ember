@@ -161,7 +161,13 @@ void main() {
       expect(src, contains('int get subAutoRefreshFailing'));
       final page = File('lib/ui/ember/ember_servers.dart').readAsStringSync();
       expect(page, contains('subAutoRefreshFailing'));
-      expect(page, contains('could not refresh'));
+      // PIN UPDATED by build 2167 (WS4): the failing-count
+      // banner is localized — ARB key
+      // emberServersSubscriptionsCouldNotRefresh (en '{failing}
+      // subscriptions could not refresh automatically — their
+      // lists may be out of date.'), used in ember_servers.dart
+      // beside subAutoRefreshFailing.
+      expect(page, contains('emberServersSubscriptionsCouldNotRefresh'));
     });
   });
 

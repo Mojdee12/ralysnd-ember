@@ -267,8 +267,14 @@ void main() {
       final src = File(
         'lib/ui/ember/ember_settings.dart',
       ).readAsStringSync();
-      final parallelismAt = src.indexOf("label: 'Test All parallelism'");
-      final timeoutAt = src.indexOf("label: 'Delay test timeout'");
+      // PIN UPDATED by build 2167 (WS4): both labels are
+      // localized — the indexOf pins now anchor on the ARB key
+      // names at their label call sites in ember_settings.dart
+      // (emberSettingsTestAllParallelism, en 'Test All
+      // parallelism', still sits before
+      // emberSettingsDelayTestTimeout, en 'Delay test timeout').
+      final parallelismAt = src.indexOf('emberSettingsTestAllParallelism');
+      final timeoutAt = src.indexOf('emberSettingsDelayTestTimeout');
       expect(parallelismAt, isNonNegative);
       expect(timeoutAt, greaterThan(parallelismAt));
     });

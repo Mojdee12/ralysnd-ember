@@ -523,7 +523,10 @@ void main() {
 
     test('gallery QR decode is wired through the scanner pop path', () {
       final qr = _read('lib/ui/ember/qr_pages.dart');
-      expect(qr.contains('From gallery'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the 'From gallery'
+      // label is localized now — the page reads it from the
+      // ARB key emberPairingFromGallery (en text unchanged).
+      expect(qr.contains('emberPairingFromGallery'), isTrue);
       expect(qr.contains('analyzeImage'), isTrue);
       final kt = _read(
         'android/app/src/main/kotlin/com/ralysnd/ember/MainActivity.kt',

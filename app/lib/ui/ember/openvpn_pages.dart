@@ -141,7 +141,7 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
               controller: _user,
               style: Ember.body,
               autofillHints: const [AutofillHints.username],
-              decoration: emberField(context, 'Username / email'),
+              decoration: emberField(context, AppLocalizations.of(context).emberOpenvpnPagesUsernameEmail),
             ),
             const SizedBox(height: 10),
             TextField(
@@ -149,7 +149,7 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
               style: Ember.body,
               obscureText: true,
               autofillHints: const [AutofillHints.password],
-              decoration: emberField(context, 'Password'),
+              decoration: emberField(context, AppLocalizations.of(context).password),
             ),
             if (!widget.forSaveOnly) ...[
               const SizedBox(height: 6),
@@ -157,7 +157,7 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Save on this device (keystore)',
+                      AppLocalizations.of(context).emberOpenvpnPagesSaveOnThisDevice,
                       style: Ember.caption,
                     ),
                   ),
@@ -174,10 +174,10 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child:  Text(AppLocalizations.of(context).emberShellCancel),
         ),
         EmberButton(
-          label: widget.forSaveOnly ? 'Save' : 'Connect',
+          label: widget.forSaveOnly ? AppLocalizations.of(context).save : AppLocalizations.of(context).connectAction,
           onTap: () => Navigator.of(context).pop((
             user: _user.text.trim(),
             pass: _pass.text,
@@ -225,11 +225,10 @@ Future<void> connectOpenVpnWithPrompt(
           p.credKey.isNotEmpty) {
         final reenter = await showEmberConfirm(
           context,
-          title: 'The server rejected the saved password',
+          title: AppLocalizations.of(context).emberOpenvpnPagesTheServerRejectedThe,
           message:
-              'The saved credentials for ${p.name} did not work. '
-              'Re-enter them? The saved pair is replaced.',
-          confirmLabel: 'Re-enter',
+              AppLocalizations.of(context).emberOpenvpnPagesTheSavedCredentialsFor((p.name).toString()),
+          confirmLabel: AppLocalizations.of(context).emberLabelReEnter,
         );
         if (reenter == true && context.mounted) {
           await OpenVpnPlatform.deleteCredentials(p.credKey);
@@ -248,10 +247,9 @@ Future<void> connectOpenVpnWithPrompt(
     if (p == null) rethrow;
     if (unreadable) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'The saved credentials could not be read on this '
-            'device — enter them again to replace them.',
+            AppLocalizations.of(context).emberOpenvpnPagesTheSavedCredentialsCould,
           ),
         ),
       );
@@ -279,8 +277,8 @@ Future<void> connectOpenVpnWithPrompt(
       }
       if (!saved && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not save the credentials on this device'),
+           SnackBar(
+            content: Text(AppLocalizations.of(context).emberOpenvpnPagesCouldNotSaveThe),
           ),
         );
       }
@@ -360,12 +358,11 @@ class OpenVpnHomePage extends StatelessWidget {
         Column(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Text('OpenVPN', style: Ember.hero, textAlign: TextAlign.center),
+            Text(AppLocalizations.of(context).emberOpenvpnPagesOpenvpn, style: Ember.hero, textAlign: TextAlign.center),
             const SizedBox(height: 6),
             Text(
               // The settings page's own count wording.
-              '${latDigits(openvpn.userProfiles.length)} '
-              'imported profile(s)',
+              AppLocalizations.of(context).emberOpenvpnPagesImportedProfileS((latDigits(openvpn.userProfiles.length)).toString()),
               style: Ember.caption,
               textAlign: TextAlign.center,
             ),
@@ -449,7 +446,7 @@ class OpenVpnHomePage extends StatelessWidget {
                             ),
                           ),
                           Text(
-                            'Change',
+                            AppLocalizations.of(context).emberOpenvpnPagesChange,
                             // 2027 (v7 audit): the caption grey
                             // was too faint over the map —
                             // brightened to the audit's steel
@@ -496,7 +493,7 @@ class OpenVpnHomePage extends StatelessWidget {
               const SizedBox(width: 10),
               Flexible(
                 child: Text(
-                  on ? 'Connected' : state.phaseLabel,
+                  on ? AppLocalizations.of(context).emberHomeConnected : state.phaseLabel,
                   style: Ember.hero,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -507,10 +504,10 @@ class OpenVpnHomePage extends StatelessWidget {
         const SizedBox(height: 8),
         Text(
           on && state.exitLine.isNotEmpty
-              ? 'Exit: ${state.exitLine}'
+              ? AppLocalizations.of(context).emberOpenvpnPagesExit((state.exitLine).toString())
               : selected != null
-              ? 'Profile: ${selected.name}'
-              : 'No profile selected.',
+              ? AppLocalizations.of(context).emberOpenvpnPagesProfile((selected.name).toString())
+              : AppLocalizations.of(context).emberOpenvpnPagesNoProfileSelected,
           style: Ember.body,
           textAlign: TextAlign.center,
         ),
@@ -520,9 +517,7 @@ class OpenVpnHomePage extends StatelessWidget {
         if (on && !state.ipv6Captured) ...[
           const SizedBox(height: 6),
           Text(
-            'IPv6 is not captured by this session — IPv6 '
-            'traffic stays outside the tunnel and keeps '
-            'your current IP address.',
+            AppLocalizations.of(context).emberOpenvpnPagesIpv6IsNotCaptured,
             style: Ember.caption,
           ),
         ],
@@ -533,18 +528,14 @@ class OpenVpnHomePage extends StatelessWidget {
         if (state.killSwitchHeld) ...[
           const SizedBox(height: 6),
           Text(
-            'Kill switch holding: the session dropped, '
-            'and its tunnel is being held so traffic '
-            'stays blocked instead of going direct. '
-            'Reconnect or disconnect to clear it.',
+            AppLocalizations.of(context).emberOpenvpnPagesKillSwitchHoldingThe,
             style: Ember.caption,
           ),
         ],
         if (!state.available) ...[
           const SizedBox(height: 8),
           Text(
-            'The OpenVPN core is not included in this build '
-            '(it ships for arm64 phones).',
+            AppLocalizations.of(context).emberOpenvpnPagesTheOpenvpnCoreIs,
             style: Ember.caption,
           ),
         ],
@@ -576,7 +567,7 @@ class OpenVpnHomePage extends StatelessWidget {
                     // overflowing the card at large font scales.
                     Expanded(
                       child: Text(
-                        'Last session ended unexpectedly',
+                        AppLocalizations.of(context).emberOpenvpnPagesLastSessionEndedUnexpectedly,
                         style: Ember.heading,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -586,9 +577,7 @@ class OpenVpnHomePage extends StatelessWidget {
                 const SizedBox(height: 8),
                 if (state.lastUnclean && state.lastStage.isNotEmpty)
                   Text(
-                    'It stopped at stage "${state.lastStage}" with no '
-                    'clean shutdown — the full trail is in the '
-                    'engine log.',
+                    AppLocalizations.of(context).emberOpenvpnPagesItStoppedAtStage((state.lastStage).toString()),
                     style: Ember.body,
                   ),
                 // Build 2028: when the trail captured the
@@ -628,7 +617,7 @@ class OpenVpnHomePage extends StatelessWidget {
                     const SizedBox(width: 7),
                     Expanded(
                       child: Text(
-                        'The OpenVPN engine failed',
+                        AppLocalizations.of(context).emberOpenvpnPagesTheOpenvpnEngineFailed,
                         style: Ember.heading,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -639,7 +628,7 @@ class OpenVpnHomePage extends StatelessWidget {
                 SelectableText(error, style: Ember.body),
                 if (state.logTail.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  Text('Engine log (last lines)', style: Ember.caption),
+                  Text(AppLocalizations.of(context).emberOpenvpnPagesEngineLogLastLines, style: Ember.caption),
                   const SizedBox(height: 4),
                   SelectableText(
                     state.logTail
@@ -674,12 +663,10 @@ class OpenVpnHomePage extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Your own profiles', style: Ember.heading),
+                Text(AppLocalizations.of(context).emberOpenvpnPagesYourOwnProfiles, style: Ember.heading),
                 const SizedBox(height: 6),
                 Text(
-                  'Import a .ovpn file from storage, or paste '
-                  'one. The profile lands in this engine\u2019s '
-                  'list, selected and ready to connect.',
+                  AppLocalizations.of(context).emberOpenvpnPagesImportAOvpnFile,
                   style: Ember.caption,
                 ),
                 const SizedBox(height: 12),
@@ -689,7 +676,7 @@ class OpenVpnHomePage extends StatelessWidget {
                   children: [
                     MapActionPill(
                       icon: Icons.folder_open_rounded,
-                      label: 'Import file',
+                      label: AppLocalizations.of(context).emberWireguardPagesImportFile,
                       // Build 2144 (pro6 reskin): the import
                       // action wears the sample's orange.
                       primary: true,
@@ -704,7 +691,7 @@ class OpenVpnHomePage extends StatelessWidget {
                       onPressed: () =>
                           unawaited(importOpenVpnPaste(context, openvpn)),
                       child: Text(
-                        'Import paste',
+                        AppLocalizations.of(context).emberOpenvpnPagesImportPaste,
                         style: Ember.heading.copyWith(color: Ember.orange),
                       ),
                     ),
@@ -735,22 +722,22 @@ Future<void> _renameProfileDialog(
   final controllerField = TextEditingController(text: profile.name);
   final name = await showEmberFormDialog<String>(
     context,
-    title: 'Rename profile',
+    title: AppLocalizations.of(context).emberOpenvpnPagesRenameProfile,
     content: TextField(
       controller: controllerField,
       autofocus: true,
       style: Ember.body,
-      decoration: emberField(context, 'Profile name'),
+      decoration: emberField(context, AppLocalizations.of(context).emberOpenvpnPagesProfileName),
       onSubmitted: (v) => Navigator.of(context).pop(v),
     ),
     actions: [
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
+        child:  Text(AppLocalizations.of(context).emberShellCancel),
       ),
       TextButton(
         onPressed: () => Navigator.of(context).pop(controllerField.text),
-        child: const Text('Rename'),
+        child:  Text(AppLocalizations.of(context).emberProfileRowRename),
       ),
     ],
   );
@@ -790,11 +777,10 @@ Future<void> showProfileCredentialsSheet(
             Text(profile.name, style: Ember.heading),
             const SizedBox(height: 6),
             Text(switch (status) {
-              'ok' => 'Credentials saved on this device (keystore).',
+              'ok' => AppLocalizations.of(context).emberOpenvpnPagesCredentialsSavedOnThis,
               'unreadable' =>
-                'Saved credentials could not be read on this device. '
-                    'Set them again to replace the entry.',
-              _ => 'No saved credentials for this profile.',
+                AppLocalizations.of(context).emberOpenvpnPagesSavedCredentialsCouldNot,
+              _ => AppLocalizations.of(context).emberOpenvpnPagesNoSavedCredentialsFor,
             }, style: Ember.body),
             const SizedBox(height: 14),
             Wrap(
@@ -802,7 +788,7 @@ Future<void> showProfileCredentialsSheet(
               runSpacing: 10,
               children: [
                 EmberButton(
-                  label: status == 'ok' ? 'Replace' : 'Set credentials',
+                  label: status == 'ok' ? AppLocalizations.of(context).emberLabelReplace : AppLocalizations.of(context).emberOpenvpnPagesSetCredentials,
                   onTap: () async {
                     final answer = await promptOpenVpnCredentials(
                       context,
@@ -828,8 +814,8 @@ Future<void> showProfileCredentialsSheet(
                       SnackBar(
                         content: Text(
                           saved
-                              ? 'Credentials saved for ${profile.name}'
-                              : 'Could not save the credentials',
+                              ? AppLocalizations.of(context).emberOpenvpnPagesCredentialsSavedFor((profile.name).toString())
+                              : AppLocalizations.of(context).emberOpenvpnPagesCouldNotSaveThe2,
                         ),
                       ),
                     );
@@ -849,14 +835,14 @@ Future<void> showProfileCredentialsSheet(
                   // this sheet too.
                   MapActionPill(
                     icon: Icons.delete_outline_rounded,
-                    label: 'Remove saved',
+                    label: AppLocalizations.of(context).emberOpenvpnPagesRemoveSaved,
                     onTap: () => unawaited(() async {
                       await OpenVpnPlatform.deleteCredentials(profile.credKey);
                       if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
-                            'Saved credentials removed for ${profile.name}',
+                            AppLocalizations.of(context).emberOpenvpnPagesSavedCredentialsRemovedFor((profile.name).toString()),
                           ),
                         ),
                       );
@@ -881,25 +867,25 @@ Future<void> showProfileCredentialsSheet(
 /// Build 2074 (audit item 6): plain sentences only — the
 /// core's raw rejection detail and any other raw StateError
 /// message stay out of the SnackBar.
-String ovpnImportErrorText(StateError e) {
+String ovpnImportErrorText(StateError e, [AppLocalizations? l]) {
   if (e.message == 'not-an-ovpn-profile') {
-    return 'that text is not an OpenVPN client profile';
+    return l?.emberOpenvpnPagesThatTextIsNot ?? 'that text is not an OpenVPN client profile';
   }
   if (e.message.startsWith('core-rejected:')) {
-    return 'the core rejected it';
+    return l?.emberOpenvpnPagesTheCoreRejectedIt ?? 'the core rejected it';
   }
-  return 'that profile could not be imported';
+  return l?.emberOpenvpnPagesThatProfileCouldNot ?? 'that profile could not be imported';
 }
 
 /// Plain sentence for an .ovpn intent-intake failure (build
 /// 2085, audit F-H15) — the same sentences the file picker
 /// shows for the same failures, so "Open with Ember" and the
 /// in-app import never disagree about what went wrong.
-String ovpnIntakeErrorText(String error) {
+String ovpnIntakeErrorText(String error, [AppLocalizations? l]) {
   if (error == 'file-too-large') {
-    return 'That file is too large to import (256 KB max)';
+    return l?.emberWireguardPagesThatFileIsToo ?? 'That file is too large to import (256 KB max)';
   }
-  return 'Could not read that file';
+  return l?.emberWireguardPagesCouldNotReadThat ?? 'Could not read that file';
 }
 
 /// Imports profile [text] under [name] through the controller
@@ -915,7 +901,7 @@ Future<void> importOpenVpnText(
     final p = await openvpn.importProfile(name, text);
     if (!context.mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('Imported ${p.name}')));
+        .showSnackBar(SnackBar(content: Text(AppLocalizations.of(context).emberOpenvpnPagesImported((p.name).toString()))));
   } on StateError catch (e) {
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -923,8 +909,7 @@ Future<void> importOpenVpnText(
       // fragment after a colon.
       SnackBar(
         content: Text(
-          'Import failed — ${ovpnImportErrorText(e)[0].toUpperCase()}'
-          '${ovpnImportErrorText(e).substring(1)}',
+          AppLocalizations.of(context).emberOpenvpnPagesImportFailed((ovpnImportErrorText(e, AppLocalizations.of(context))[0].toUpperCase()).toString(), (ovpnImportErrorText(e, AppLocalizations.of(context)).substring(1)).toString()),
         ),
       ),
     );
@@ -949,10 +934,10 @@ Future<void> importOpenVpnFile(
         SnackBar(
           content: Text(
             e.message == 'file-too-large'
-                ? 'That file is too large to import (256 KB max)'
+                ? AppLocalizations.of(context).emberWireguardPagesThatFileIsToo
                 // Build 2074 (audit item 6): plain sentence —
                 // the raw platform message/code stays out.
-                : 'Could not read that file',
+                : AppLocalizations.of(context).emberWireguardPagesCouldNotReadThat,
           ),
         ),
       );
@@ -992,7 +977,7 @@ Future<void> importOpenVpnPaste(
     builder: (context) => const _PasteProfileDialog(),
   );
   if (text == null || !context.mounted) return;
-  await importOpenVpnText(context, openvpn, 'Imported profile', text);
+  await importOpenVpnText(context, openvpn, AppLocalizations.of(context).emberShellImportedProfile, text);
 }
 
 class _PasteProfileDialog extends StatefulWidget {
@@ -1014,7 +999,7 @@ class _PasteProfileDialogState extends State<_PasteProfileDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text('Paste a .ovpn profile', style: Ember.heading),
+      title: Text(AppLocalizations.of(context).emberOpenvpnPagesPasteAOvpnProfile, style: Ember.heading),
       // Build 2092 (item 31): scrollable like the other
       // form dialogs.
       content: SingleChildScrollView(
@@ -1028,10 +1013,10 @@ class _PasteProfileDialogState extends State<_PasteProfileDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child:  Text(AppLocalizations.of(context).emberShellCancel),
         ),
         EmberButton(
-          label: 'Import',
+          label: AppLocalizations.of(context).importAction,
           onTap: () => Navigator.of(context).pop(_controller.text),
         ),
       ],
@@ -1089,7 +1074,7 @@ class _OpenVpnServersViewState extends State<OpenVpnServersView> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         MapPanelHeader(
-                          title: 'OpenVPN profiles',
+                          title: AppLocalizations.of(context).emberOpenvpnPagesOpenvpnProfiles,
                           // Build 2150 (engine appearance audit
                           // E49-03): no onClose — the panel's ✕
                           // duplicated the shell header's BACK
@@ -1115,9 +1100,7 @@ class _OpenVpnServersViewState extends State<OpenVpnServersView> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'Your own .ovpn profiles — import one, tap to '
-                          'select, connect from Home. Long-press a '
-                          'profile to manage its saved credentials.',
+                          AppLocalizations.of(context).emberOpenvpnPagesYourOwnOvpnProfiles,
                           // Build 2138 (V-06): was caption at
                           // 10.5 sp — caption itself is the
                           // micro step now, no override needed.
@@ -1130,7 +1113,7 @@ class _OpenVpnServersViewState extends State<OpenVpnServersView> {
                           children: [
                             MapActionPill(
                               icon: Icons.folder_open_rounded,
-                              label: 'Import file',
+                              label: AppLocalizations.of(context).emberWireguardPagesImportFile,
                               // Build 2144 (pro6 reskin): the
                               // import action wears the
                               // sample's orange.
@@ -1150,7 +1133,7 @@ class _OpenVpnServersViewState extends State<OpenVpnServersView> {
                               ),
                               onPressed: _importPaste,
                               child: Text(
-                                'Import paste',
+                                AppLocalizations.of(context).emberOpenvpnPagesImportPaste,
                                 style: Ember.heading.copyWith(
                                   color: Ember.orange,
                                 ),
@@ -1165,7 +1148,7 @@ class _OpenVpnServersViewState extends State<OpenVpnServersView> {
                             style: Ember.body,
                             decoration: emberField(
                               context,
-                              'Search profiles',
+                              AppLocalizations.of(context).emberOpenvpnPagesSearchProfiles,
                               prefix: const Icon(
                                 Icons.search_rounded,
                                 color: Ember.faint,
@@ -1178,16 +1161,15 @@ class _OpenVpnServersViewState extends State<OpenVpnServersView> {
                         if (openvpn.userProfiles.isEmpty)
                           // Build 2116 (AP-19): the shared
                           // empty state, like the other lists.
-                          const EmberEmpty(
+                           EmberEmpty(
                             icon: Icons.vpn_key_outlined,
-                            text: 'No profiles yet — import a .ovpn '
-                                'file to get started.',
+                            text: AppLocalizations.of(context).emberOpenvpnPagesNoProfilesYetImport,
                           )
                         else if (shown.isEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 10),
                             child: Text(
-                              'No profile matches the search.',
+                              AppLocalizations.of(context).emberOpenvpnPagesNoProfileMatchesThe,
                               style: Ember.body,
                             ),
                           ),
@@ -1422,7 +1404,7 @@ class _ProfileRow extends StatelessWidget {
                             size: 18,
                             color: MapUi.dim,
                           ),
-                          tooltip: 'Measure latency',
+                          tooltip: AppLocalizations.of(context).emberOpenvpnPagesMeasureLatency,
                         ),
                       ],
                       if (selected) ...[
@@ -1449,7 +1431,7 @@ class _ProfileRow extends StatelessWidget {
                             size: 19,
                             color: MapUi.dim,
                           ),
-                          tooltip: 'Saved credentials',
+                          tooltip: AppLocalizations.of(context).emberOpenvpnPagesSavedCredentials,
                         ),
                       if (onRename != null)
                         IconButton(
@@ -1459,7 +1441,7 @@ class _ProfileRow extends StatelessWidget {
                             size: 19,
                             color: MapUi.dim,
                           ),
-                          tooltip: 'Rename profile',
+                          tooltip: AppLocalizations.of(context).emberOpenvpnPagesRenameProfile,
                         ),
                       if (onDelete != null)
                         IconButton(
@@ -1469,14 +1451,14 @@ class _ProfileRow extends StatelessWidget {
                             size: 19,
                             color: MapUi.dim,
                           ),
-                          tooltip: 'Delete profile',
+                          tooltip: AppLocalizations.of(context).emberOpenvpnPagesDeleteProfile,
                         ),
                     ],
                   ),
                   if (p.unsupported.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
-                      'Not honoured on a phone: ${p.unsupported.join(', ')}',
+                      AppLocalizations.of(context).emberOpenvpnPagesNotHonouredOnA((p.unsupported.join(', ')).toString()),
                       style: Ember.caption.copyWith(color: Ember.amber),
                     ),
                   ],
@@ -1512,7 +1494,7 @@ class OpenVpnStatusView extends StatelessWidget {
         return ListView(
           padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
           children: [
-            Center(child: Text('Status', style: Ember.microLabel)),
+            Center(child: Text(AppLocalizations.of(context).emberOpenvpnPagesStatus, style: Ember.microLabel)),
             // Build 2144 (pro6 reskin): the centred editorial
             // composition — the engine title in the samples'
             // hero tier. (No active-session numeral: the app
@@ -1520,7 +1502,7 @@ class OpenVpnStatusView extends StatelessWidget {
             // the status block below stays as the record.)
             Center(
               child: Text(
-                'OpenVPN',
+                AppLocalizations.of(context).emberOpenvpnPagesOpenvpn,
                 style: Ember.hero.copyWith(
                   shadows: const [Shadow(color: Colors.black, blurRadius: 6)],
                 ),
@@ -1570,7 +1552,7 @@ class OpenVpnStatusView extends StatelessWidget {
                   ),
                   if (state.exitLine.isNotEmpty) ...[
                     const SizedBox(height: 8),
-                    Text('Exit: ${state.exitLine}', style: Ember.body),
+                    Text(AppLocalizations.of(context).emberOpenvpnPagesExit((state.exitLine).toString()), style: Ember.body),
                   ],
                   if (state.upBytes > 0 || state.downBytes > 0) ...[
                     const SizedBox(height: 6),
@@ -1587,8 +1569,7 @@ class OpenVpnStatusView extends StatelessWidget {
                     const SizedBox(height: 10),
                     if (state.lastStage.isNotEmpty)
                       Text(
-                        'Last session stage: ${state.lastStage}'
-                        '${state.lastUnclean ? ' (no clean stop)' : ''}',
+                        AppLocalizations.of(context).emberOpenvpnPagesLastSessionStage((state.lastStage).toString(), (state.lastUnclean ? AppLocalizations.of(context).emberOpenvpnPagesNoCleanStop : '').toString()),
                         style: Ember.caption,
                       ),
                     if (state.lastException.isNotEmpty)
@@ -1601,9 +1582,7 @@ class OpenVpnStatusView extends StatelessWidget {
                   ],
                   const SizedBox(height: 10),
                   Text(
-                    'OpenVPN here is a plain client for your own '
-                    '.ovpn profiles — manage them and their '
-                    'saved credentials in the Servers tab.',
+                    AppLocalizations.of(context).emberOpenvpnPagesOpenvpnHereIsA,
                     style: Ember.caption,
                   ),
                 ],
@@ -1632,7 +1611,7 @@ class OpenVpnSettingsPage extends StatelessWidget {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('OpenVPN', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberOpenvpnPagesOpenvpn, style: Ember.heading),
       ),
       body: EmberBackground(banded: true, 
         child: ListenableBuilder(
@@ -1647,19 +1626,15 @@ class OpenVpnSettingsPage extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Profiles', style: Ember.heading),
+                      Text(AppLocalizations.of(context).emberOpenvpnPagesProfiles, style: Ember.heading),
                       const SizedBox(height: 6),
                       Text(
-                        '${latDigits(openvpn.userProfiles.length)} '
-                        'imported profile(s). OpenVPN is a plain '
-                        'client — import your own .ovpn files in '
-                        'the Servers tab.',
+                        AppLocalizations.of(context).emberOpenvpnPagesImportedProfileSOpenvpn((latDigits(openvpn.userProfiles.length)).toString()),
                         style: Ember.body,
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Credentials are kept in the system keystore '
-                        'and never leave the device.',
+                        AppLocalizations.of(context).emberOpenvpnPagesCredentialsAreKeptIn,
                         style: Ember.caption,
                       ),
                     ],
@@ -1678,7 +1653,7 @@ class OpenVpnSettingsPage extends StatelessWidget {
                     children: [
                       Icon(Icons.terminal_rounded, color: Ember.dim),
                       const SizedBox(width: 10),
-                      Expanded(child: Text('Engine logs', style: Ember.body)),
+                      Expanded(child: Text(AppLocalizations.of(context).emberSettingsEngineLogs, style: Ember.body)),
                       Icon(Icons.chevron_right_rounded, color: MapUi.faint),
                     ],
                   ),
@@ -1708,13 +1683,12 @@ Future<void> _confirmDeleteProfile(
 ) async {
   final confirmed = await showEmberConfirm(
     context,
-    title: 'Delete profile?',
+    title: AppLocalizations.of(context).emberProfileRowDeleteProfile,
     // Build 2098 (post-2097 audit L17): the disconnect-first
     // disclosure, matching the multi-delete wording.
     message:
-        'Delete "${profile.name}"? This cannot be undone. '
-        'If it is connected, it is disconnected first.',
-    confirmLabel: 'Delete',
+        AppLocalizations.of(context).emberOpenvpnPagesDeleteThisCannotBe((profile.name).toString()),
+    confirmLabel: AppLocalizations.of(context).emberServersDelete,
   );
   if (confirmed) await controller.deleteProfile(profile.id);
 }
@@ -1744,7 +1718,7 @@ class _OpenVpnLogsPageState extends State<OpenVpnLogsPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('OpenVPN logs', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberOpenvpnPagesOpenvpnLogs, style: Ember.heading),
         actions: [
           IconButton(
             onPressed: _reload,
@@ -1753,13 +1727,13 @@ class _OpenVpnLogsPageState extends State<OpenVpnLogsPage> {
           // Build 2092 (item 51): Clear carries a tooltip
           // and confirms first, like the other log pages.
           IconButton(
-            tooltip: 'Clear logs',
+            tooltip: AppLocalizations.of(context).emberOpenvpnPagesClearLogs,
             onPressed: () async {
               final confirmed = await showEmberConfirm(
                 context,
-                title: 'Clear logs?',
-                message: 'Delete the saved OpenVPN logs?',
-                confirmLabel: 'Clear',
+                title: AppLocalizations.of(context).emberOpenvpnPagesClearLogs2,
+                message: AppLocalizations.of(context).emberOpenvpnPagesDeleteTheSavedOpenvpn,
+                confirmLabel: AppLocalizations.of(context).emberSettingsClear,
               );
               if (!confirmed) return;
               await widget.openvpn.clearLogs();
@@ -1790,7 +1764,7 @@ class _OpenVpnLogsPageState extends State<OpenVpnLogsPage> {
                   GlassCard(
                     padding: const EdgeInsets.all(13),
                     child: Text(
-                      'The logs could not be loaded.',
+                      AppLocalizations.of(context).emberOpenvpnPagesTheLogsCouldNot,
                       style: Ember.body,
                     ),
                   ),
@@ -1842,9 +1816,9 @@ class _OpenVpnLogsPageState extends State<OpenVpnLogsPage> {
                       label: Text(l.copyAll, style: Ember.caption),
                     ),
                   ),
-                section('Session trail', trail),
+                section(AppLocalizations.of(context).emberOpenvpnPagesSessionTrail, trail),
                 const SizedBox(height: 18),
-                section('Engine log', logs),
+                section(AppLocalizations.of(context).emberOpenvpnPagesEngineLog, logs),
               ],
             );
           },

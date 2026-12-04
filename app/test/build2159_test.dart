@@ -24,7 +24,7 @@ void main() {
   group('Build 2159: version', () {
     test('pubspec is build 2159', () {
       final pubspec = _src('pubspec.yaml');
-      expect(pubspec, contains('version: 2.2.0+2166'));
+      expect(pubspec, contains('version: 2.2.0+2167'));
     });
   });
 
@@ -174,17 +174,26 @@ void main() {
     test('B2: the aether page renders the deep-search offer', () {
       final page = _src('lib/ui/ember/aether_pages.dart');
       expect(page, contains('controller.deepSearchOffered'));
-      expect(page, contains("label: 'Deep search'"));
+      // PIN UPDATED by build 2167 (WS4): 'Deep search' is
+      // localized now — ARB key emberAetherPagesDeepSearch
+      // (en text preserved).
+      expect(page, contains('label: AppLocalizations.of(context).emberAetherPagesDeepSearch'));
       expect(page, contains('controller.deepSearch()'));
     });
 
     test('H-1: B2 and B7 gates have real Settings toggles', () {
       final settings = _src('lib/ui/ember/ember_settings.dart');
-      expect(settings, contains("label: 'WARP per-network learning'"));
+      // PIN UPDATED by build 2167 (WS4): the gate labels
+      // are localized now — ARB keys
+      // emberSettingsWarpPerNetworkLearning,
+      // emberSettingsWarpDeepSearch and
+      // emberSettingsSelfHealingBalancerPools (en texts
+      // preserved).
+      expect(settings, contains('label: AppLocalizations.of(context).emberSettingsWarpPerNetworkLearning'));
       expect(settings, contains('value: s.warpPerNetworkLearning'));
-      expect(settings, contains("label: 'WARP deep search'"));
+      expect(settings, contains('label: AppLocalizations.of(context).emberSettingsWarpDeepSearch'));
       expect(settings, contains('value: s.warpDeepSearchEnabled'));
-      expect(settings, contains("label: 'Self-healing balancer pools'"));
+      expect(settings, contains('label: AppLocalizations.of(context).emberSettingsSelfHealingBalancerPools'));
       expect(settings, contains('value: s.balancerPoolEnabled'));
     });
 

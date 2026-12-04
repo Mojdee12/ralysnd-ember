@@ -361,8 +361,12 @@ void main() {
       final page = _src('ui/ember/dpi_lab_page.dart');
       expect(page, contains('_pickManually'));
       expect(page, contains('rememberDpiLabWin(p, r, manual: true)'));
-      expect(page, contains("'Use this'"));
-      expect(page, contains("'Your pick'"));
+      // PIN UPDATED by build 2167 (WS4): both row labels are
+      // localized — ARB keys emberDpiLabPageUseThis (en 'Use
+      // this') and emberDpiLabPageYourPick (en 'Your pick'),
+      // used in dpi_lab_page.dart.
+      expect(page, contains('emberDpiLabPageUseThis'));
+      expect(page, contains('emberDpiLabPageYourPick'));
       // Blocked rows offer nothing: the affordance is gated
       // on the verdict not being blocked. (Build 2120
       // re-point: the row's effective result is `shown` —

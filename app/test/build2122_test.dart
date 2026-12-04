@@ -172,7 +172,10 @@ void main() {
     test('the owner\'s Settings control for it exists and is the shipped one',
         () {
       final src = _read('lib/ui/ember/ember_settings.dart');
-      expect(src, contains("'Sniff QUIC'"));
+      // PIN UPDATED by build 2167 (WS4): 'Sniff QUIC' is
+      // localized now — ARB key emberSettingsSniffQuic
+      // (en text preserved: 'Sniff QUIC').
+      expect(src, contains('emberSettingsSniffQuic'));
       expect(src, contains('s.sniffQuic'));
     });
 

@@ -236,21 +236,20 @@ class _MozillaHome extends StatelessWidget {
     // home told the user to sign in when the core simply had
     // not answered, or had died.
     if (status == null || core.accounts == null) {
-      return const _NoticeCard(
+      return  _NoticeCard(
         spinner: true,
-        title: 'Starting Mozilla…',
-        body: 'The Mozilla core is still loading.',
+        title: AppLocalizations.of(context).emberHomeStartingMozilla,
+        body: AppLocalizations.of(context).emberHomeTheMozillaCoreIs,
       );
     }
     if (core.unavailable != null) {
       return _NoticeCard(
-        title: 'Mozilla is not answering',
+        title: AppLocalizations.of(context).emberHomeMozillaIsNotAnswering,
         body:
-            'The Mozilla core stopped responding. Retry, or '
-            'pick another engine above.',
+            AppLocalizations.of(context).emberHomeTheMozillaCoreStopped,
         action: MapActionPill(
           icon: Icons.refresh_rounded,
-          label: 'Retry',
+          label: AppLocalizations.of(context).emberSettingsRetry,
           primary: true,
           onTap: core.retry,
         ),
@@ -272,7 +271,7 @@ class _MozillaHome extends StatelessWidget {
                   // it had no Expanded/ellipsis.
                   Expanded(
                     child: Text(
-                      'Mozilla needs an account',
+                      AppLocalizations.of(context).emberHomeMozillaNeedsAnAccount,
                       style: Ember.heading,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -282,17 +281,13 @@ class _MozillaHome extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                'Sign in with a Firefox account in Account to use '
-                'Mozilla. If Mozilla is blocked in this region, '
-                'tap Prepare now in Account to fetch its pass '
-                'through another engine first — the tunnel itself '
-                'then connects directly.',
+                AppLocalizations.of(context).emberHomeSignInWithA,
                 style: Ember.caption,
               ),
               const SizedBox(height: 12),
               MapActionPill(
                 icon: Icons.person_rounded,
-                label: 'Open Account',
+                label: AppLocalizations.of(context).emberHomeOpenAccount,
                 primary: true,
                 onTap: onOpenAccounts,
               ),
@@ -407,8 +402,7 @@ class _V2rayHome extends StatelessWidget {
                     Expanded(
                       child: Text(
                         on
-                            ? 'Connected — the running config is not '
-                                  'in the list'
+                            ? AppLocalizations.of(context).emberHomeConnectedTheRunningConfig
                             : l.noProfileSelected,
                         style: Ember.body,
                       ),
@@ -420,7 +414,7 @@ class _V2rayHome extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'V2RAY · SELECTED CONFIG',
+                      AppLocalizations.of(context).emberHomeV2raySelectedConfig,
                       style: Ember.microLabelOrange,
                     ),
                     const SizedBox(height: 10),
@@ -451,7 +445,7 @@ class _V2rayHome extends StatelessWidget {
                     if (p.delayFailed) ...[
                       const SizedBox(height: 4),
                       Text(
-                        '${l.pingLabel}: Failed',
+                        AppLocalizations.of(context).emberHomeFailed((l.pingLabel).toString()),
                         style: Ember.caption,
                       ),
                     ],
@@ -474,9 +468,9 @@ class _V2rayHome extends StatelessWidget {
                           // for protocols nothing serves.
                           if (xray.servedViaSidecar(p) &&
                               !p.protocol.servedByMieru)
-                            const EmberChip(label: 'via sing-box')
+                             EmberChip(label: AppLocalizations.of(context).emberHomeViaSingBox)
                           else if (p.protocol.servedByMieru)
-                            const EmberChip(label: 'via Mieru')
+                             EmberChip(label: AppLocalizations.of(context).emberHomeViaMieru)
                           else if (!p.protocol.supportedByCore)
                             EmberChip(
                               label: l.unsupportedProtocol,
@@ -494,8 +488,8 @@ class _V2rayHome extends StatelessWidget {
                           // must not run for a diverted profile.
                           if (p.hasUnsupportedPlugin &&
                               !xray.shadowTlsServed(p))
-                            const EmberChip(
-                              label: 'Plugin not applied',
+                             EmberChip(
+                              label: AppLocalizations.of(context).emberHomePluginNotApplied,
                               dot: Ember.warn,
                             ),
                         ],
@@ -540,8 +534,8 @@ class _V2rayHome extends StatelessWidget {
                           Expanded(
                             child: Text(
                               xray.state.awgHandshakeAgeSec >= 0
-                                  ? 'AmneziaWG · handshake ${latDigits(xray.state.awgHandshakeAgeSec)}s ago'
-                                  : 'AmneziaWG · waiting for handshake…',
+                                  ? AppLocalizations.of(context).emberHomeAmneziawgHandshakeSAgo((latDigits(xray.state.awgHandshakeAgeSec)).toString())
+                                  : AppLocalizations.of(context).emberHomeAmneziawgWaitingForHandshake,
                               style: Ember.caption,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -565,7 +559,7 @@ class _V2rayHome extends StatelessWidget {
                             child: Text(
                               xray.state.coreProblem.isNotEmpty
                                   ? xray.state.coreProblem
-                                  : 'Core restarted ${latDigits(xray.state.coreRestarts)}× this session',
+                                  : AppLocalizations.of(context).emberHomeCoreRestartedThisSession((latDigits(xray.state.coreRestarts)).toString()),
                               style: Ember.caption,
                               overflow: TextOverflow.ellipsis,
                               maxLines: 2,
@@ -721,7 +715,7 @@ class _V2rayHome extends StatelessWidget {
                 if (xray.exitInfo != null &&
                     xray.exitInfo!.displayName.isNotEmpty)
                   xray.exitInfo!.displayName.toUpperCase(),
-                if (p.delayMs >= 0) '${latDigits(p.delayMs)} MS',
+                if (p.delayMs >= 0) AppLocalizations.of(context).emberHomeMs((latDigits(p.delayMs)).toString()),
               ].join(' · '),
               style: Ember.microLabel.copyWith(color: Ember.text),
               maxLines: 1,
@@ -761,7 +755,7 @@ class _V2rayHome extends StatelessWidget {
                     // instead of wrapping the panel apart.
                     Expanded(
                       child: Text(
-                        'SUBSCRIPTION · ${sub.name.toUpperCase()}',
+                        AppLocalizations.of(context).emberHomeSubscription((sub.name.toUpperCase()).toString()),
                         style: Ember.microLabel,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -769,8 +763,7 @@ class _V2rayHome extends StatelessWidget {
                     ),
                     const SizedBox(width: 10),
                     Text(
-                      '${fmtGigabytes(sub.remainingBytes)} / '
-                      '${fmtGigabytes(sub.totalBytes)} GB LEFT',
+                      AppLocalizations.of(context).emberHomeGbLeft((fmtGigabytes(sub.remainingBytes)).toString(), (fmtGigabytes(sub.totalBytes)).toString()),
                       style: Ember.microLabelOrange,
                     ),
                   ],
@@ -858,11 +851,11 @@ class _UnderlayCard extends StatelessWidget {
     // panel's right-hand value — the session's underlay while
     // live, the chosen one otherwise, in the chips' own names.
     final valueName = switch (live ? sessionUnderlay : underlay) {
-      'warp' => 'EmberWarp',
+      'warp' => AppLocalizations.of(context).emberHomeEmberwarp,
       'dnstt' => 'DNSTT',
       'olcrtc' => 'OLCRTC',
       'psiphon' => 'Psiphon',
-      _ => 'None',
+      _ => AppLocalizations.of(context).regionNone,
     };
     // Build 2145 (composition rebuild, pro5 detail sample):
     // the underlay card is a hairline panel now — same title
@@ -876,7 +869,7 @@ class _UnderlayCard extends StatelessWidget {
             children: [
               const Icon(Icons.layers_rounded, size: 16, color: MapUi.dim),
               const SizedBox(width: 7),
-              Text('Underlay', style: Ember.microLabel),
+              Text(AppLocalizations.of(context).emberHomeUnderlay, style: Ember.microLabel),
               const Spacer(),
               Text(valueName, style: Ember.dimStyle),
             ],
@@ -889,7 +882,7 @@ class _UnderlayCard extends StatelessWidget {
             runSpacing: 7,
             children: [
               EmberChip(
-                label: 'None',
+                label: AppLocalizations.of(context).regionNone,
                 selected: underlay == 'none',
                 onTap: () => xray.setUnderlay('none'),
               ),
@@ -899,7 +892,7 @@ class _UnderlayCard extends StatelessWidget {
                 onTap: () => xray.setUnderlay('psiphon'),
               ),
               EmberChip(
-                label: 'EmberWarp',
+                label: AppLocalizations.of(context).emberHomeEmberwarp,
                 selected: underlay == 'warp',
                 onTap: () => xray.setUnderlay('warp'),
               ),
@@ -918,32 +911,24 @@ class _UnderlayCard extends StatelessWidget {
           const SizedBox(height: 8),
           Text(
             live
-                ? 'This session is running over '
-                      '${sessionUnderlay == 'warp'
-                          ? 'EmberWarp'
+                ? AppLocalizations.of(context).emberHomeThisSessionIsRunning((sessionUnderlay == 'warp'
+                          ? AppLocalizations.of(context).emberHomeEmberwarp
                           : sessionUnderlay == 'dnstt'
                           ? 'DNSTT'
                           : sessionUnderlay == 'olcrtc'
                           ? 'OLCRTC'
                           : sessionUnderlay == 'psiphon'
                           ? 'Psiphon'
-                          : 'an underlay tunnel'}.'
+                          : AppLocalizations.of(context).emberHomeAnUnderlayTunnel).toString())
                 : underlay == 'psiphon'
-                ? 'V2Ray sessions will connect through a Psiphon '
-                      'tunnel underneath.'
+                ? AppLocalizations.of(context).emberHomeV2raySessionsWillConnect2
                 : underlay == 'warp'
-                ? 'V2Ray sessions will connect through the '
-                      'EmberWarp core underneath.'
+                ? AppLocalizations.of(context).emberHomeV2raySessionsWillConnect4
                 : underlay == 'dnstt'
-                ? 'V2Ray sessions will connect through a DNS '
-                      'tunnel (DNSTT) underneath — it needs your '
-                      'dnstt-server running at the other end.'
+                ? AppLocalizations.of(context).emberHomeV2raySessionsWillConnect
                 : underlay == 'olcrtc'
-                ? 'V2Ray sessions will connect through a WebRTC '
-                      'video-call tunnel (OLCRTC) underneath — '
-                      'it needs your olcrtc server in the same '
-                      'call room at the other end.'
-                : 'V2Ray sessions connect directly.',
+                ? AppLocalizations.of(context).emberHomeV2raySessionsWillConnect3
+                : AppLocalizations.of(context).emberHomeV2raySessionsConnectDirectly,
             style: Ember.caption,
           ),
           // Build 2161 (one-tap chain, second direction):
@@ -956,12 +941,12 @@ class _UnderlayCard extends StatelessWidget {
             children: [
               const Icon(Icons.exit_to_app_rounded, size: 16, color: MapUi.dim),
               const SizedBox(width: 7),
-              Text('Exit leg', style: Ember.microLabel),
+              Text(AppLocalizations.of(context).emberHomeExitLeg, style: Ember.microLabel),
               const Spacer(),
               Text(
                 (live ? sessionOverlay : overlay) == 'warp'
-                    ? 'EmberWarp'
-                    : 'None',
+                    ? AppLocalizations.of(context).emberHomeEmberwarp
+                    : AppLocalizations.of(context).regionNone,
                 style: Ember.dimStyle,
               ),
             ],
@@ -972,12 +957,12 @@ class _UnderlayCard extends StatelessWidget {
             runSpacing: 7,
             children: [
               EmberChip(
-                label: 'None',
+                label: AppLocalizations.of(context).regionNone,
                 selected: overlay == 'none',
                 onTap: () => xray.setChainOverlay('none'),
               ),
               EmberChip(
-                label: 'EmberWarp',
+                label: AppLocalizations.of(context).emberHomeEmberwarp,
                 selected: overlay == 'warp',
                 onTap: () => xray.setChainOverlay('warp'),
               ),
@@ -986,21 +971,17 @@ class _UnderlayCard extends StatelessWidget {
           const SizedBox(height: 8),
           Text(
             live && sessionOverlay == 'warp'
-                ? 'This session leaves through EmberWarp after '
-                      'the proxy — sites see a WARP exit.'
+                ? AppLocalizations.of(context).emberHomeThisSessionLeavesThrough
                 : overlay == 'warp'
-                ? 'V2Ray sessions will connect through the proxy '
-                      'first, then leave through the EmberWarp '
-                      'core — extra security: the sites see a '
-                      'WARP exit, the proxy only sees WARP traffic.'
-                : 'V2Ray sessions leave through the proxy itself.',
+                ? AppLocalizations.of(context).emberHomeV2raySessionsWillConnect5
+                : AppLocalizations.of(context).emberHomeV2raySessionsLeaveThrough,
             style: Ember.caption,
           ),
           if (underlay == 'dnstt') ...[
             const SizedBox(height: 10),
             MapActionPill(
               icon: Icons.dns_rounded,
-              label: 'DNSTT settings',
+              label: AppLocalizations.of(context).emberHomeDnsttSettings,
               onTap: () => openDnsttSettings(context, xray),
             ),
           ],
@@ -1008,7 +989,7 @@ class _UnderlayCard extends StatelessWidget {
             const SizedBox(height: 10),
             MapActionPill(
               icon: Icons.video_call_rounded,
-              label: 'OLCRTC settings',
+              label: AppLocalizations.of(context).emberHomeOlcrtcSettings,
               onTap: () => openOlcrtcSettings(context, xray),
             ),
           ],
@@ -1030,7 +1011,7 @@ class _UnderlayCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Leak warning: ${xray.leakWarning}',
+                    AppLocalizations.of(context).emberHomeLeakWarning((xray.leakWarning).toString()),
                     style: const TextStyle(
                       fontSize: Ember.fontSmall,
                       height: 1.35,
@@ -1054,7 +1035,7 @@ class _UnderlayCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Last session ended: ${xray.lastTeardownReason}',
+                    AppLocalizations.of(context).emberHomeLastSessionEnded((xray.lastTeardownReason).toString()),
                     style: Ember.caption,
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
@@ -1111,14 +1092,12 @@ class _WarpCard extends StatelessWidget {
     final ws = xray.warpState;
     final live = xray.warpSession;
     final status = live
-        ? 'Connected — this session runs over WARP.'
+        ? AppLocalizations.of(context).emberHomeConnectedThisSessionRuns
         : ws.renewNeeded
-        ? 'Cloudflare refused the saved WARP identity.'
+        ? AppLocalizations.of(context).emberHomeCloudflareRefusedTheSaved
         : !ws.identityPresent
-        ? 'No WARP identity yet — the first connect registers '
-              'one (free and anonymous).'
-        : 'WARP through Cloudflare’s MASQUE / WireGuard '
-              'gateways.';
+        ? AppLocalizations.of(context).emberHomeNoWarpIdentityYet
+        : AppLocalizations.of(context).emberHomeWarpThroughCloudflareS;
     // Build 2145: hairline panel (contents/callbacks intact).
     return _HairlinePanel(
       child: Column(
@@ -1128,7 +1107,7 @@ class _WarpCard extends StatelessWidget {
             children: [
               const Icon(Icons.shield_rounded, size: 16, color: MapUi.dim),
               const SizedBox(width: 7),
-              Text('EmberWarp', style: Ember.microLabel),
+              Text(AppLocalizations.of(context).emberHomeEmberwarp, style: Ember.microLabel),
             ],
           ),
           // Build 2092 (item 40): the two pills ride their own
@@ -1140,17 +1119,17 @@ class _WarpCard extends StatelessWidget {
             children: [
               MapActionPill(
                 icon: Icons.settings_rounded,
-                label: 'Settings',
+                label: AppLocalizations.of(context).navSettings,
                 onTap: () => openWarpSettings(context, xray),
               ),
               const SizedBox(width: 7),
               MapActionPill(
                 icon: Icons.bolt_rounded,
                 label: live
-                    ? 'Disconnect'
+                    ? AppLocalizations.of(context).emberShellDisconnect
                     : xray.connecting
-                    ? 'Working…'
-                    : 'Connect',
+                    ? AppLocalizations.of(context).working
+                    : AppLocalizations.of(context).connectAction,
                 primary: live,
                 onTap: xray.connecting
                     ? null
@@ -1167,7 +1146,7 @@ class _WarpCard extends StatelessWidget {
                               SnackBar(
                                 content: Text(
                                   xray.lastError ??
-                                      'The EmberWarp session could not start.',
+                                      AppLocalizations.of(context).emberHomeTheEmberwarpSessionCould,
                                 ),
                               ),
                             );
@@ -1213,15 +1192,13 @@ class _WarpCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'The saved identity is dead. Renewing '
-                    'registers a fresh one — nothing else '
-                    'changes.',
+                    AppLocalizations.of(context).emberHomeTheSavedIdentityIs,
                     style: Ember.caption,
                   ),
                 ),
                 MapActionPill(
                   icon: Icons.refresh_rounded,
-                  label: 'Renew WARP Key',
+                  label: AppLocalizations.of(context).emberHomeRenewWarpKey,
                   onTap: () => xray.renewWarpIdentity(),
                 ),
               ],
@@ -1253,11 +1230,11 @@ class _ConnectionCheckCard extends StatelessWidget {
             children: [
               const Icon(Icons.fact_check_rounded, size: 16, color: MapUi.dim),
               const SizedBox(width: 7),
-              Text('Connection check', style: Ember.microLabel),
+              Text(AppLocalizations.of(context).emberHomeConnectionCheck, style: Ember.microLabel),
               const Spacer(),
               MapActionPill(
                 icon: Icons.play_arrow_rounded,
-                label: xray.checking ? 'Checking…' : 'Run check',
+                label: xray.checking ? 'Checking…' : AppLocalizations.of(context).emberHomeRunCheck,
                 onTap: xray.checking ? null : () => xray.runConnectionCheck(),
               ),
             ],
@@ -1266,10 +1243,8 @@ class _ConnectionCheckCard extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               xray.state.running
-                  ? 'Walks the live tunnel stage by stage and '
-                        'says what it finds, in plain language.'
-                  : 'Checks the selected server stage by stage '
-                        'and says what it finds, in plain language.',
+                  ? AppLocalizations.of(context).emberHomeWalksTheLiveTunnel
+                  : AppLocalizations.of(context).emberHomeChecksTheSelectedServer,
               style: Ember.caption,
             ),
           ],
@@ -1341,10 +1316,10 @@ class _PsiphonHome extends StatelessWidget {
             children: [
               Text(
                 on
-                    ? 'Connected'
+                    ? AppLocalizations.of(context).emberHomeConnected
                     : state.running
                     ? 'Connecting\u2026'
-                    : 'Disconnected',
+                    : AppLocalizations.of(context).emberHomeDisconnected,
                 style: Ember.hero,
               ),
               if (on && exit != null) ...[
@@ -1436,7 +1411,7 @@ class _ConnectedHero extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Connected', style: Ember.hero),
+        Text(AppLocalizations.of(context).emberHomeConnected, style: Ember.hero),
         if (exit != null) ...[
           const SizedBox(height: 4),
           Text(
@@ -1486,7 +1461,7 @@ class _ConnectedHero extends StatelessWidget {
                       ),
                     ],
                   ),
-                  Text('PING', style: Ember.microLabel),
+                  Text(AppLocalizations.of(context).emberHomePing, style: Ember.microLabel),
                 ],
               ),
             ),
@@ -1502,7 +1477,7 @@ class _ConnectedHero extends StatelessWidget {
                     color: Ember.text,
                   ),
                 ),
-                Text('SESSION', style: Ember.microLabel),
+                Text(AppLocalizations.of(context).emberHomeSession, style: Ember.microLabel),
                 const SizedBox(height: 10),
                 Text(
                   fmtBytes(profile.totalUpBytes + profile.totalDownBytes),
@@ -1512,7 +1487,7 @@ class _ConnectedHero extends StatelessWidget {
                     color: Ember.text,
                   ),
                 ),
-                Text('TRAFFIC', style: Ember.microLabel),
+                Text(AppLocalizations.of(context).emberHomeTraffic, style: Ember.microLabel),
               ],
             ),
           ],
@@ -1663,11 +1638,11 @@ class _SessionSummaryCardState extends State<_SessionSummaryCard> {
     final xray = widget.xray;
     final p = widget.profile;
     final health = p.delayMs >= 0
-        ? 'Delay ${latDigits(p.delayMs)} ms'
+        ? AppLocalizations.of(context).emberHomeDelayMs((latDigits(p.delayMs)).toString())
         : p.delayFailed
-        ? 'Last delay test failed'
-        : 'Not delay-tested yet';
-    final exit = xray.exitInfo?.line ?? 'Exit not verified yet';
+        ? AppLocalizations.of(context).emberHomeLastDelayTestFailed
+        : AppLocalizations.of(context).emberHomeNotDelayTestedYet;
+    final exit = xray.exitInfo?.line ?? AppLocalizations.of(context).emberHomeExitNotVerifiedYet;
     // Build 2145 (composition rebuild, pro5 detail sample):
     // the session summary is a hairline panel — same rows
     // (Config / Node / Exit with the route-proof dot /
@@ -1680,7 +1655,7 @@ class _SessionSummaryCardState extends State<_SessionSummaryCard> {
             children: [
               const Icon(Icons.insights_rounded, size: 16, color: Ember.orange),
               const SizedBox(width: 8),
-              Text('Session', style: Ember.microLabel),
+              Text(AppLocalizations.of(context).emberHomeSession2, style: Ember.microLabel),
               const Spacer(),
               // Build 2144 (reskin, pro5 detail sample): the
               // SESSION panel's big light value.
@@ -1695,21 +1670,21 @@ class _SessionSummaryCardState extends State<_SessionSummaryCard> {
             ],
           ),
           const SizedBox(height: 10),
-          _SummaryLine(label: 'Config', value: p.displayName),
-          _SummaryLine(label: 'Node', value: health),
+          _SummaryLine(label: AppLocalizations.of(context).emberLabelConfig, value: p.displayName),
+          _SummaryLine(label: AppLocalizations.of(context).emberLabelNode, value: health),
           // Build 2144: the ROUTE PROOF row — a green dot
           // rides the exit line when an exit was verified,
           // exactly the data the line already reports.
           _SummaryLine(
-            label: 'Exit',
+            label: AppLocalizations.of(context).emberLabelExit,
             value: exit,
             dot: xray.exitInfo != null ? Ember.green : null,
           ),
-          _SummaryLine(label: 'Traffic', value: fmtProfileTotals(p)),
+          _SummaryLine(label: AppLocalizations.of(context).connTraffic, value: fmtProfileTotals(p)),
           const SizedBox(height: 12),
           if (_quality == null && !_checking && !_checkFailed)
             EmberButton(
-              label: 'Check exit-IP quality',
+              label: AppLocalizations.of(context).emberHomeCheckExitIpQuality,
               onTap: () => _checkQuality(),
             ),
           if (_checking)
@@ -1719,7 +1694,7 @@ class _SessionSummaryCardState extends State<_SessionSummaryCard> {
             ),
           if (_checkFailed)
             Text(
-              'Could not check the exit IP — the lookup service did not answer.',
+              AppLocalizations.of(context).emberHomeCouldNotCheckThe,
               style: Ember.caption,
             ),
           if (_quality != null) ...[
@@ -1731,7 +1706,7 @@ class _SessionSummaryCardState extends State<_SessionSummaryCard> {
                   // Build 2095 (audit 5-7): an unrated
                   // verdict shows no score.
                   label: _quality!.flagsKnown
-                      ? '${_quality!.label} · ${latDigits(_quality!.score)}/100'
+                      ? AppLocalizations.of(context).emberHome100((_quality!.label).toString(), (latDigits(_quality!.score)).toString())
                       : _quality!.label,
                   dot: !_quality!.flagsKnown
                       ? Ember.faint
@@ -1741,19 +1716,19 @@ class _SessionSummaryCardState extends State<_SessionSummaryCard> {
                       ? Ember.warn
                       : Ember.red,
                 ),
-                if (_quality!.hosting) const EmberChip(label: 'Datacenter IP'),
-                if (_quality!.proxy) const EmberChip(label: 'Known proxy'),
-                if (_quality!.mobile) const EmberChip(label: 'Mobile network'),
+                if (_quality!.hosting)  EmberChip(label: AppLocalizations.of(context).emberHomeDatacenterIp),
+                if (_quality!.proxy)  EmberChip(label: AppLocalizations.of(context).emberHomeKnownProxy),
+                if (_quality!.mobile)  EmberChip(label: AppLocalizations.of(context).emberHomeMobileNetwork),
               ],
             ),
             const SizedBox(height: 8),
             Text(
-              '${_quality!.ip} · ${_quality!.country} ${_quality!.city} · ${_quality!.isp} — per ipwho.is$_cachedAgeSuffix',
+              AppLocalizations.of(context).emberHomeQualityLine((_quality!.ip).toString(), (_quality!.country).toString(), (_quality!.city).toString(), (_quality!.isp).toString(), (_cachedAgeSuffix).toString()),
               style: Ember.caption,
             ),
             const SizedBox(height: 10),
             EmberButton(
-              label: 'Check again',
+              label: AppLocalizations.of(context).emberHomeCheckAgain,
               onTap: () => _checkQuality(force: true),
             ),
           ],
@@ -1800,16 +1775,8 @@ Widget _labOfferRow(BuildContext context, XrayController xray) {
           // which is not necessarily the
           // config this card shows.
           xray.dpiLabOfferProfile != null
-              ? 'The connection to '
-                    '${xray.dpiLabOfferProfile!.displayName} '
-                    'failed. Run the DPI Strategy '
-                    'Lab to test which strategy '
-                    'carries traffic on this '
-                    'network.'
-              : 'A connection failed. Run the '
-                    'DPI Strategy Lab to test '
-                    'which strategy carries '
-                    'traffic on this network.',
+              ? AppLocalizations.of(context).emberHomeTheConnectionToFailed((xray.dpiLabOfferProfile!.displayName).toString())
+              : AppLocalizations.of(context).emberHomeAConnectionFailedRun,
           style: Ember.caption,
           overflow: TextOverflow.ellipsis,
           maxLines: 2,
@@ -1932,7 +1899,7 @@ class _DisconnectedHero extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'CONNECT',
+                  AppLocalizations.of(context).emberHomeConnect,
                   style: const TextStyle(
                     fontSize: Ember.fontDisplay,
                     fontWeight: FontWeight.w300,
@@ -1945,7 +1912,7 @@ class _DisconnectedHero extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
-        Text('Disconnected', style: Ember.hero),
+        Text(AppLocalizations.of(context).emberHomeDisconnected, style: Ember.hero),
       ],
     );
   }
@@ -2011,9 +1978,9 @@ class _ConnectingLadder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final stages = <(String, bool)>[
-      ('Tunnel up', xray.state.running),
-      ('Exit answering', xray.exitInfo != null),
-      ('Proving traffic', xray.state.verified),
+      (AppLocalizations.of(context).emberHomeTunnelUp, xray.state.running),
+      (AppLocalizations.of(context).emberHomeExitAnswering, xray.exitInfo != null),
+      (AppLocalizations.of(context).emberHomeProvingTraffic, xray.state.verified),
     ];
     final active = stages.indexWhere((s) => !s.$2);
     return Column(
@@ -2033,7 +2000,7 @@ class _ConnectingLadder extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               Text(
-                'CONNECTING',
+                AppLocalizations.of(context).emberHomeConnecting,
                 style: Ember.microLabelOrange.copyWith(
                   fontSize: Ember.fontTitle,
                   letterSpacing: 6,

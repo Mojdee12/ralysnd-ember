@@ -230,7 +230,13 @@ void main() {
       // the band renders the updated-ago line.
       final servers = _read('lib/ui/ember/ember_accounts.dart');
       expect(servers.contains('onUpdate: () => _updateSub(sel)'), isTrue);
-      expect(servers.contains('_subUpdatedAgo(sub.lastUpdatedMs)'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): _subUpdatedAgo gained
+      // the localization handle its ago strings render
+      // through — exact new call shape in ember_accounts.dart.
+      expect(
+          servers.contains(
+              '_subUpdatedAgo(sub.lastUpdatedMs, AppLocalizations.of(context))'),
+          isTrue);
       final controller = _read('lib/xray/xray_controller.dart');
       // Duplicate detection on import: dedupe + the reported
       // count (builds 2032/2101) is still the live path.
@@ -272,7 +278,13 @@ void main() {
       // PIN UPDATED by build 2165: the warm caption rides
       // the shared row's meta line now.
       final servers = _read('lib/ui/ember/profile_row.dart');
-      expect(servers.contains('warm \${latDigits(profile.warmDelayMs)}ms'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the warm caption is
+      // localized — ARB key emberProfileRowWarmMs (en 'warm
+      // {latDigits}ms'), fed latDigits(profile.warmDelayMs) at
+      // its call site in profile_row.dart.
+      expect(servers.contains('emberProfileRowWarmMs'), isTrue);
+      expect(
+          servers.contains('latDigits(profile.warmDelayMs)'), isTrue);
     });
 
     test('per-group export: text carries the group name + member links', () {
@@ -505,7 +517,10 @@ void main() {
       final home = _read('lib/ui/ember/ember_home.dart');
       expect(home.contains("xray.setChainOverlay('warp')"), isTrue);
       expect(home.contains("xray.setChainOverlay('none')"), isTrue);
-      expect(home.contains('Exit leg'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the chip label is
+      // localized — ARB key emberHomeExitLeg (en 'Exit leg'),
+      // used in ember_home.dart.
+      expect(home.contains('emberHomeExitLeg'), isTrue);
     });
   });
 }
@@ -553,7 +568,11 @@ void _checkpoint4Tests() {
       expect(c, contains("doc['lastTeardownReason']"));
       expect(c, contains('lastTeardownReason = \'\';'));
       final home = _read('lib/ui/ember/ember_home.dart');
-      expect(home, contains('Last session ended:'));
+      // PIN UPDATED by build 2167 (WS4): the Home row is
+      // localized — ARB key emberHomeLastSessionEnded (en
+      // 'Last session ended: {lastTeardownReason}'), fed
+      // xray.lastTeardownReason in ember_home.dart.
+      expect(home, contains('emberHomeLastSessionEnded'));
       expect(home, contains('xray.lastTeardownReason'));
     });
   });
@@ -659,7 +678,11 @@ void _checkpoint4Tests() {
       expect(c, contains("'directExitBaselineIp': _directExitBaselineIp"));
       expect(c, contains('ProblemTypes.leakWarning'));
       final home = _read('lib/ui/ember/ember_home.dart');
-      expect(home, contains('Leak warning:'));
+      // PIN UPDATED by build 2167 (WS4): the Home row is
+      // localized — ARB key emberHomeLeakWarning (en 'Leak
+      // warning: {leakWarning}'), fed xray.leakWarning in
+      // ember_home.dart.
+      expect(home, contains('emberHomeLeakWarning'));
       expect(home, contains('xray.leakWarning'));
     });
   });

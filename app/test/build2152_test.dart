@@ -148,7 +148,12 @@ void main() {
       final bootstrap = dartSrc('ui/ember/mozilla_bootstrap.dart');
       expect(
         bootstrap,
-        contains('Future<BootstrapVerdict> prepareIfNeeded({bool force = false})'),
+        // PIN UPDATED by build 2167 (WS4): prepareIfNeeded
+        // gained the optional localization handle its verdict
+        // strings are rendered through — the pin follows the
+        // exact new signature shape in mozilla_bootstrap.dart.
+        contains(
+            'Future<BootstrapVerdict> prepareIfNeeded({bool force = false, AppLocalizations? l})'),
       );
       expect(
         bootstrap,
@@ -179,7 +184,12 @@ void main() {
       final shell = dartSrc('ui/ember/ember_shell.dart');
       expect(
         shell,
-        contains('final verdict = await _bootstrap.prepareIfNeeded();'),
+        // PIN UPDATED by build 2167 (WS4): the gated call now
+        // passes the localization handle — exact new shape in
+        // ember_shell.dart; it still carries no force argument
+        // (the negative pin below stands).
+        contains(
+            'final verdict = await _bootstrap.prepareIfNeeded(l: AppLocalizations.of(context));'),
       );
       expect(shell, isNot(contains('_bootstrap.prepareIfNeeded(force')));
     });
@@ -200,16 +210,20 @@ void main() {
       // through the pass-boundary producer.
       expect(shell, contains('if (floorRefresh)'));
       expect(shell, contains('core.journalLine?.call('));
-      // The line is one adjacent-string literal in the
-      // shell source; pin both halves verbatim.
+      // PIN UPDATED by build 2167 (WS4): the journal line is
+      // localized — the shell now journals ARB key
+      // emberShellMozillaPassRefreshedBefore, whose en value
+      // is the whole line verbatim ('Mozilla pass refreshed
+      // before connecting — the stored pass was close to
+      // expiry.'); both halves are pinned against the ARB
+      // table itself, and the key against the shell.
+      expect(shell, contains('emberShellMozillaPassRefreshedBefore'));
+      final arb = dartSrc('l10n/app_en.arb');
       expect(
-        shell,
-        contains("'Mozilla pass refreshed before connecting — '"),
+        arb,
+        contains('Mozilla pass refreshed before connecting — '),
       );
-      expect(
-        shell,
-        contains("'the stored pass was close to expiry.'"),
-      );
+      expect(arb, contains('the stored pass was close to expiry.'));
     });
 
     test('manual Prepare sites carry no journal line', () {

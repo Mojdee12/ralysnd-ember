@@ -47,12 +47,11 @@ void _showImportResult(
   // Build 2074 (audit item 6): the parser's raw error never
   // reaches the SnackBar — a plain sentence for the user, the
   // detail to diagnostics only (the build 2070 pattern).
-  if (failed) debugPrint('Ember import failed: ${result.errors.first}');
+  if (failed) debugPrint(AppLocalizations.of(context).emberQrPagesEmberImportFailed((result.errors.first).toString()));
   final subNote = result.subscriptions
       .map(
         (s) =>
-            'Subscription "${s.name}" added '
-            '(${s.configs} config${s.configs == 1 ? '' : 's'})',
+            AppLocalizations.of(context).emberQrPagesSubscriptionAddedConfig((s.name).toString(), (s.configs).toString(), (s.configs == 1 ? '' : 's').toString()),
       )
       .join(' ');
   // Build 2095 (V2Ray journey audit #8): the controller's
@@ -92,13 +91,13 @@ Future<String?> _unlockIfNeeded(BuildContext context, String text) async {
   // and the controller is disposed once the dialog closes.
   final password = await showEmberFormDialog<String>(
     context,
-    title: 'Protected link',
+    title: AppLocalizations.of(context).emberProfileRowProtectedLink,
     content: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'This share link is protected with a password.',
+          AppLocalizations.of(context).emberQrPagesThisShareLinkIs,
           style: Ember.dimStyle,
         ),
         const SizedBox(height: 12),
@@ -107,7 +106,7 @@ Future<String?> _unlockIfNeeded(BuildContext context, String text) async {
           obscureText: true,
           autofocus: true,
           style: Ember.body,
-          decoration: emberField(context, 'Password'),
+          decoration: emberField(context, AppLocalizations.of(context).password),
           onSubmitted: (v) => Navigator.of(context).pop(v),
         ),
       ],
@@ -115,11 +114,11 @@ Future<String?> _unlockIfNeeded(BuildContext context, String text) async {
     actions: [
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
+        child:  Text(AppLocalizations.of(context).emberShellCancel),
       ),
       TextButton(
         onPressed: () => Navigator.of(context).pop(controller.text),
-        child: const Text('Unlock'),
+        child:  Text(AppLocalizations.of(context).emberQrPagesUnlock),
       ),
     ],
   );
@@ -134,8 +133,8 @@ Future<String?> _unlockIfNeeded(BuildContext context, String text) async {
   if (unlocked == null) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('That password did not open the protected link.'),
+         SnackBar(
+          content: Text(AppLocalizations.of(context).emberQrPagesThatPasswordDidNot),
           duration: Duration(seconds: 5),
         ),
       );
@@ -144,10 +143,9 @@ Future<String?> _unlockIfNeeded(BuildContext context, String text) async {
   }
   if (expired && context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
+       SnackBar(
         content: Text(
-          'Note: this link was past its expiry — imported '
-          'anyway (expiry is advisory).',
+          AppLocalizations.of(context).emberQrPagesNoteThisLinkWas,
         ),
         duration: Duration(seconds: 5),
       ),
@@ -192,7 +190,7 @@ Future<void> _importWithFeedback(
   if (!context.mounted) return;
   if (result == null) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Could not import that text.')),
+       SnackBar(content: Text(AppLocalizations.of(context).emberQrPagesCouldNotImportThat)),
     );
     return;
   }
@@ -280,8 +278,8 @@ Future<void> showPasteSheet(BuildContext context, XrayController xray) async {
                           ScaffoldMessenger.of(
                             sheetContext,
                           ).showSnackBar(
-                            const SnackBar(
-                              content: Text('Could not import that text.'),
+                             SnackBar(
+                              content: Text(AppLocalizations.of(context).emberQrPagesCouldNotImportThat),
                             ),
                           );
                           return;
@@ -314,9 +312,9 @@ Future<void> showPasteSheet(BuildContext context, XrayController xray) async {
                             ScaffoldMessenger.of(
                               sheetContext,
                             ).showSnackBar(
-                              const SnackBar(
+                               SnackBar(
                                 content: Text(
-                                  'Could not read that file.',
+                                  AppLocalizations.of(context).emberQrPagesCouldNotReadThat,
                                 ),
                               ),
                             );
@@ -351,8 +349,8 @@ Future<void> showPasteSheet(BuildContext context, XrayController xray) async {
                           ScaffoldMessenger.of(
                             sheetContext,
                           ).showSnackBar(
-                            const SnackBar(
-                              content: Text('Could not import that text.'),
+                             SnackBar(
+                              content: Text(AppLocalizations.of(context).emberQrPagesCouldNotImportThat),
                             ),
                           );
                           return;
@@ -363,7 +361,7 @@ Future<void> showPasteSheet(BuildContext context, XrayController xray) async {
                         }
                       },
                 icon: const Icon(Icons.folder_open_rounded, size: 17),
-                label: const Text('Import from a file'),
+                label:  Text(AppLocalizations.of(context).emberQrPagesImportFromAFile),
               ),
               if (busy) ...[
                 const SizedBox(height: 12),
@@ -452,14 +450,10 @@ Future<void> importScannedCode(
           context.mounted) {
         final ok = await showEmberConfirm(
           context,
-          title: 'Unencrypted subscription',
+          title: AppLocalizations.of(context).emberAccountsUnencryptedSubscription,
           message:
-              'This subscription address uses plain http, not '
-              'https. The address itself is a private key, and '
-              'anyone on the network path could read it and '
-              'the configs it returns, or replace them. Add '
-              'it only if you trust this network.',
-          confirmLabel: 'Add anyway',
+              AppLocalizations.of(context).emberQrPagesThisSubscriptionAddressUses,
+          confirmLabel: AppLocalizations.of(context).emberAccountsAddAnyway,
         );
         if (ok == true && context.mounted) {
           try {
@@ -602,7 +596,7 @@ class _ScannerPageState extends State<_ScannerPage> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        'Point the camera at a QR code — a config link or a subscription URL.',
+                        AppLocalizations.of(context).emberQrPagesPointTheCameraAt,
                         style: Ember.caption,
                         textAlign: TextAlign.center,
                       ),
@@ -611,7 +605,7 @@ class _ScannerPageState extends State<_ScannerPage> {
                       icon: _torch
                           ? Icons.flashlight_off_rounded
                           : Icons.flashlight_on_rounded,
-                      label: _torch ? 'Torch off' : 'Torch on',
+                      label: _torch ? AppLocalizations.of(context).emberQrPagesTorchOff : AppLocalizations.of(context).emberQrPagesTorchOn,
                       onTap: () async {
                         await _controller.toggleTorch();
                         if (mounted) setState(() => _torch = !_torch);
@@ -625,7 +619,7 @@ class _ScannerPageState extends State<_ScannerPage> {
                     // every import route applies unchanged.
                     MapActionPill(
                       icon: Icons.photo_library_rounded,
-                      label: 'From gallery',
+                      label: AppLocalizations.of(context).emberPairingFromGallery,
                       onTap: () async {
                         final path = await XrayPlatform.pickImageFile();
                         if (path == null || !mounted) return;
@@ -637,9 +631,9 @@ class _ScannerPageState extends State<_ScannerPage> {
                           Navigator.of(context).pop(value);
                         } else if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
+                             SnackBar(
                               content: Text(
-                                'No QR code found in that image',
+                                AppLocalizations.of(context).emberQrPagesNoQrCodeFound,
                               ),
                             ),
                           );
@@ -700,11 +694,10 @@ Future<void> showProfileQr(BuildContext context, Profile profile) =>
 Future<void> showSubscriptionQr(BuildContext context, Subscription sub) =>
     _showQrDialog(
       context,
-      title: sub.name.isEmpty ? 'Subscription' : sub.name,
+      title: sub.name.isEmpty ? AppLocalizations.of(context).emberLabelSubscription : sub.name,
       data: sub.url,
       hint:
-          'Scan with Ember on another device to add this '
-          'subscription there.',
+          AppLocalizations.of(context).emberQrPagesScanWithEmberOn,
     );
 
 Future<void> _showQrDialog(

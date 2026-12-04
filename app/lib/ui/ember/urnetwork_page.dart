@@ -18,6 +18,7 @@
 library;
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 
@@ -132,12 +133,10 @@ class _UrNetworkPageState extends State<UrNetworkPage> {
   Future<void> _removeAccount(UrAccount account, String displayName) async {
     final confirmed = await showEmberConfirm(
       context,
-      title: 'Remove account',
+      title: AppLocalizations.of(context).emberUrnetworkPageRemoveAccount,
       message:
-          'Remove $displayName? Its API key is deleted from '
-          'the vault and its managed profiles are removed. '
-          'The account itself at URnetwork is not touched.',
-      confirmLabel: 'Remove',
+          AppLocalizations.of(context).emberUrnetworkPageRemoveItsApiKey((displayName).toString()),
+      confirmLabel: AppLocalizations.of(context).remove,
     );
     if (!confirmed) return;
     await widget.xray.removeUrNetworkAccount(account.id);
@@ -151,12 +150,10 @@ class _UrNetworkPageState extends State<UrNetworkPage> {
   Future<void> _deleteProxy(UrAccount account, UrProxy proxy) async {
     final confirmed = await showEmberConfirm(
       context,
-      title: 'Delete proxy',
+      title: AppLocalizations.of(context).emberUrnetworkPageDeleteProxy,
       message:
-          'Delete this hosted proxy from the account? Its '
-          'profiles are removed and the proxy stops working '
-          'everywhere it was used.',
-      confirmLabel: 'Delete',
+          AppLocalizations.of(context).emberUrnetworkPageDeleteThisHostedProxy,
+      confirmLabel: AppLocalizations.of(context).emberServersDelete,
     );
     if (!confirmed || _busy.contains(account.id)) return;
     setState(() {
@@ -238,10 +235,10 @@ class _UrNetworkPageState extends State<UrNetworkPage> {
                 24,
               ),
               children: [
-                Text('URnetwork', style: Ember.hero),
+                Text(AppLocalizations.of(context).emberUrnetworkPageUrnetwork, style: Ember.hero),
                 const SizedBox(height: 6),
-                const Text(
-                  'Residential exits from your URnetwork accounts',
+                 Text(
+                  AppLocalizations.of(context).emberUrnetworkPageResidentialExitsFromYour,
                   style: TextStyle(
                     fontSize: Ember.fontDisplay,
                     fontWeight: FontWeight.w300,
@@ -250,13 +247,10 @@ class _UrNetworkPageState extends State<UrNetworkPage> {
                 ),
                 const SizedBox(height: 18),
                 if (accounts.isEmpty && !_showAddForm)
-                  const EmberEmpty(
+                   EmberEmpty(
                     icon: Icons.public_rounded,
                     text:
-                        'No URnetwork accounts yet. Add an account '
-                        'with its API key and its hosted proxies '
-                        'appear as configs, named by their exit '
-                        'country.',
+                        AppLocalizations.of(context).emberUrnetworkPageNoUrnetworkAccountsYet,
                   ),
                 for (final account in accounts)
                   _AccountSection(
@@ -295,7 +289,7 @@ class _UrNetworkPageState extends State<UrNetworkPage> {
                   )
                 else
                   DashedAddButton(
-                    label: 'Add account',
+                    label: AppLocalizations.of(context).emberUrnetworkPageAddAccount,
                     onTap: () => setState(() => _showAddForm = true),
                   ),
               ],
@@ -351,12 +345,12 @@ Future<UrCreatePick?> showUrCreateSheet(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('New hosted proxy'.toUpperCase(), style: Ember.microLabelOrange),
+              Text(AppLocalizations.of(context).emberUrnetworkPageNewHostedProxy.toUpperCase(), style: Ember.microLabelOrange),
               const SizedBox(height: 10),
               Row(
                 children: [
                   Expanded(
-                    child: Text('Unique exit (UR Pro)', style: Ember.body),
+                    child: Text(AppLocalizations.of(context).emberUrnetworkPageUniqueExitUrPro, style: Ember.body),
                   ),
                   EmberToggle(
                     value: uniqueExit,
@@ -365,9 +359,8 @@ Future<UrCreatePick?> showUrCreateSheet(
                 ],
               ),
               const SizedBox(height: 6),
-              const Text(
-                'One provider\u2019s exit, yours alone, reporting '
-                'its country. Off: a shared exit in the country.',
+               Text(
+                AppLocalizations.of(context).emberUrnetworkPageOneProvideru2019sExitYours,
                 style: TextStyle(color: Ember.dim, fontSize: Ember.fontBody),
               ),
               const SizedBox(height: 12),
@@ -385,7 +378,7 @@ Future<UrCreatePick?> showUrCreateSheet(
                       return _urErrorLine(
                         snapshot.error is UrNetworkException
                             ? (snapshot.error as UrNetworkException).message
-                            : 'URnetwork answered in an unexpected way.',
+                            : AppLocalizations.of(context).emberUrnetworkPageUrnetworkAnsweredInAn,
                       );
                     }
                     final countries = snapshot.data ?? const <UrCountry>[];
@@ -393,9 +386,9 @@ Future<UrCreatePick?> showUrCreateSheet(
                       shrinkWrap: true,
                       children: [
                         ListTile(
-                          title: Text('Best available', style: Ember.body),
-                          subtitle: const Text(
-                            'Any provider on the network',
+                          title: Text(AppLocalizations.of(context).emberUrnetworkPageBestAvailable, style: Ember.body),
+                          subtitle:  Text(
+                            AppLocalizations.of(context).emberUrnetworkPageAnyProviderOnThe,
                             style: TextStyle(color: Ember.dim),
                           ),
                           onTap: () => Navigator.of(sheetContext).pop(
@@ -409,7 +402,7 @@ Future<UrCreatePick?> showUrCreateSheet(
                           ListTile(
                             title: Text(country.name, style: Ember.body),
                             subtitle: Text(
-                              latDigits('${country.providerCount} providers'),
+                              latDigits(AppLocalizations.of(context).emberUrnetworkPageProviders((country.providerCount).toString())),
                               style: const TextStyle(color: Ember.dim),
                             ),
                             onTap: () => Navigator.of(sheetContext).pop(
@@ -513,13 +506,12 @@ class _AccountSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final balanceLines = <String>[
-      if (account.pro) 'UR Pro',
+      if (account.pro) AppLocalizations.of(context).emberUrnetworkPageUrPro,
       for (final entry in account.balances)
         if (entry.balanceBytes >= 0)
-          '${entry.label} · ${urFormatBytes(entry.balanceBytes)} left'
-          '${entry.startBytes >= 0 ? ' of ${urFormatBytes(entry.startBytes)}' : ''}',
+          AppLocalizations.of(context).emberUrnetworkPageLeft((entry.label).toString(), (urFormatBytes(entry.balanceBytes)).toString(), (entry.startBytes >= 0 ? ' of ${urFormatBytes(entry.startBytes)}' : '').toString()),
       if (account.balances.isEmpty && account.balanceBytes >= 0)
-        'Balance · ${urFormatBytes(account.balanceBytes)} left',
+        AppLocalizations.of(context).emberUrnetworkPageBalanceLeft((urFormatBytes(account.balanceBytes)).toString()),
     ];
     return _Section(
       title: displayName,
@@ -535,8 +527,8 @@ class _AccountSection extends StatelessWidget {
                 ),
               Text(
                 profileCount == 0
-                    ? 'No configs yet'
-                    : latDigits('$profileCount configs'),
+                    ? AppLocalizations.of(context).emberUrnetworkPageNoConfigsYet
+                    : latDigits(AppLocalizations.of(context).emberUrnetworkPageConfigs((profileCount).toString())),
                 style: const TextStyle(
                   color: Ember.dim,
                   fontSize: Ember.fontBody,
@@ -544,8 +536,8 @@ class _AccountSection extends StatelessWidget {
               ),
               Text(
                 account.lastRefreshMs == 0
-                    ? 'Not refreshed yet'
-                    : 'Refreshed ${_timeOf(account.lastRefreshMs)}',
+                    ? AppLocalizations.of(context).emberUrnetworkPageNotRefreshedYet
+                    : AppLocalizations.of(context).emberUrnetworkPageRefreshed((_timeOf(account.lastRefreshMs)).toString()),
                 style: const TextStyle(
                   color: Ember.dim,
                   fontSize: Ember.fontBody,
@@ -558,9 +550,9 @@ class _AccountSection extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  _SmallButton('Remove', busy ? null : onRemove),
-                  _SmallButton('Add proxy', busy ? null : onCreate),
-                  _SmallButton('Refresh', busy ? null : onRefresh),
+                  _SmallButton(AppLocalizations.of(context).remove, busy ? null : onRemove),
+                  _SmallButton(AppLocalizations.of(context).emberUrnetworkPageAddProxy, busy ? null : onCreate),
+                  _SmallButton(AppLocalizations.of(context).emberLabelRefresh, busy ? null : onRefresh),
                 ],
               ),
             ],
@@ -573,11 +565,10 @@ class _AccountSection extends StatelessWidget {
             child: Center(child: CircularProgressIndicator()),
           )
         else if (proxies != null && proxies!.isEmpty)
-          const Padding(
+           Padding(
             padding: EdgeInsets.only(bottom: 8),
             child: Text(
-              'No hosted proxies on this account yet — '
-              'add one to get its configs.',
+              AppLocalizations.of(context).emberUrnetworkPageNoHostedProxiesOn,
               style: TextStyle(color: Ember.dim, fontSize: Ember.fontBody),
             ),
           )
@@ -624,18 +615,18 @@ class _ProxyRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final code = urProxyCountryCode(account, proxy);
-    final name = code.isEmpty ? 'Proxy' : urCountryName(code);
+    final name = code.isEmpty ? AppLocalizations.of(context).modeProxy : urCountryName(code);
     final exit = proxy.exit;
     final detail = exit == null
-        ? 'Shared exit'
+        ? AppLocalizations.of(context).emberUrnetworkPageSharedExit
         : [
             if (exit.city.isNotEmpty) exit.city,
             if (exit.state == 'replacing')
-              'exit replacing'
+              AppLocalizations.of(context).emberUrnetworkPageExitReplacing
             else if (exit.state == 'no_supply')
-              'waiting for an exit'
+              AppLocalizations.of(context).emberUrnetworkPageWaitingForAnExit
             else
-              'unique exit',
+              AppLocalizations.of(context).emberUrnetworkPageUniqueExit,
           ].join(' · ');
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -659,8 +650,8 @@ class _ProxyRow extends StatelessWidget {
               ),
             ),
             if (onRotate != null)
-              _SmallButton('Rotate', busy ? null : onRotate),
-            _SmallButton('Delete', busy ? null : onDelete),
+              _SmallButton(AppLocalizations.of(context).emberLabelRotate, busy ? null : onRotate),
+            _SmallButton(AppLocalizations.of(context).emberServersDelete, busy ? null : onDelete),
           ],
         ),
       ),
@@ -691,14 +682,14 @@ class _AddAccountSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _Section(
-        title: 'Add account',
+        title: AppLocalizations.of(context).emberUrnetworkPageAddAccount,
         children: [
           TextField(
             controller: labelController,
             style: Ember.body,
             textDirection: TextDirection.ltr,
-            decoration: emberField(context, 'Label').copyWith(
-              labelText: 'Label (optional)',
+            decoration: emberField(context, AppLocalizations.of(context).emberLabelLabel).copyWith(
+              labelText: AppLocalizations.of(context).emberUrnetworkPageLabelOptional,
               labelStyle: const TextStyle(
                 color: Ember.faint,
                 fontSize: Ember.fontBody,
@@ -712,8 +703,8 @@ class _AddAccountSection extends StatelessWidget {
             obscureText: true,
             style: Ember.body,
             textDirection: TextDirection.ltr,
-            decoration: emberField(context, 'API key').copyWith(
-              labelText: 'API key (urn_…)',
+            decoration: emberField(context, AppLocalizations.of(context).emberUrnetworkPageApiKey).copyWith(
+              labelText: AppLocalizations.of(context).emberUrnetworkPageApiKeyUrn,
               labelStyle: const TextStyle(
                 color: Ember.faint,
                 fontSize: Ember.fontBody,
@@ -722,9 +713,8 @@ class _AddAccountSection extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          const Text(
-            'The key is stored in the device vault only — '
-            'never in the app\u2019s settings or backups.',
+           Text(
+            AppLocalizations.of(context).emberUrnetworkPageTheKeyIsStored,
             style: TextStyle(color: Ember.dim, fontSize: Ember.fontBody),
           ),
           if (error != null) ...[
@@ -735,8 +725,8 @@ class _AddAccountSection extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              _SmallButton('Cancel', busy ? null : onCancel),
-              _SmallButton('Add account', onAdd),
+              _SmallButton(AppLocalizations.of(context).emberShellCancel, busy ? null : onCancel),
+              _SmallButton(AppLocalizations.of(context).emberUrnetworkPageAddAccount, onAdd),
             ],
           ),
         ],

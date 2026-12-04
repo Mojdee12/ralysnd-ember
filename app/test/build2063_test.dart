@@ -342,7 +342,10 @@ void main() {
 
     test('source: toggle writes the setting and rebuilds', () {
       final src = dartSrc('ui/ember/ember_settings.dart');
-      expect(src, contains("label: 'Kill switch',"));
+      // PIN UPDATED by build 2167 (WS4): the label is
+      // localized — ARB key emberSettingsKillSwitch (en
+      // text preserved in app_en.arb: 'Kill switch').
+      expect(src, contains('emberSettingsKillSwitch'));
       expect(src, contains('s.killSwitch = v;'));
       expect(src, contains('xray.notifySettingsChanged();'));
     });

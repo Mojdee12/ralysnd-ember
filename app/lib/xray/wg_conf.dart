@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../l10n/app_localizations.dart';
 import 'profile_validation.dart';
 import 'xray_models.dart';
 
@@ -286,24 +287,34 @@ String awgDnsFor(Profile p, XraySettings settings) =>
 /// null when both families are routed (build 2116): the
 /// text names the family that stays outside, at import,
 /// on the profile's row and in the connect journal.
-String? wgUncoveredFamilyNote(Profile p) {
+/// Build 2167 (WS4 finisher): an optional [l] localizes
+/// the note for the user-visible surfaces (the import
+/// SnackBar); without one the original English is
+/// returned — the connect journal's call sites keep the
+/// no-locale form (journal lines are log content) and
+/// existing tests pin the English fallback.
+String? wgUncoveredFamilyNote(Profile p, [AppLocalizations? l]) {
   final routed = wgRoutedFamilies(p);
   if (routed.v4 == routed.v6) return null;
   return routed.v6
-      ? 'IPv6-only profile — IPv4 traffic stays outside '
-            'the tunnel and keeps your current IP address.'
-      : 'IPv4-only profile — IPv6 traffic stays outside '
-            'the tunnel and keeps your current IP address.';
+      ? (l?.emberWireguardUncoveredIpv6OnlyNote ??
+            'IPv6-only profile — IPv4 traffic stays outside '
+                'the tunnel and keeps your current IP address.')
+      : (l?.emberWireguardUncoveredIpv4OnlyNote ??
+            'IPv4-only profile — IPv6 traffic stays outside '
+                'the tunnel and keeps your current IP address.');
 }
 
 /// The same fact as [wgUncoveredFamilyNote], chip-sized
-/// for the profile row.
-String? wgUncoveredChipLabel(Profile p) {
+/// for the profile row. Same optional-[l] idiom.
+String? wgUncoveredChipLabel(Profile p, [AppLocalizations? l]) {
   final routed = wgRoutedFamilies(p);
   if (routed.v4 == routed.v6) return null;
   return routed.v6
-      ? 'IPv6-only — IPv4 stays outside'
-      : 'IPv4-only — IPv6 stays outside';
+      ? (l?.emberWireguardUncoveredIpv6OnlyChip ??
+            'IPv6-only — IPv4 stays outside')
+      : (l?.emberWireguardUncoveredIpv4OnlyChip ??
+            'IPv4-only — IPv6 stays outside');
 }
 
 /// The DNS handed to the AWG engine, family-guarded

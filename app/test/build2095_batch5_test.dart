@@ -45,7 +45,10 @@ void main() {
 
     test('disabled accounts are shown and can be re-enabled', () {
       expect(accounts, isNot(contains('.where((a) => a.enabled)')));
-      expect(accounts, contains("'Turned off'"));
+      // PIN UPDATED by build 2167 (WS4): 'Turned off' is
+      // localized now — ARB key emberAccountsTurnedOff
+      // (en text preserved: 'Turned off').
+      expect(accounts, contains('emberAccountsTurnedOff'));
       expect(accounts, contains('core.setEnabled(account, true)'));
       expect(accounts, contains('core.setEnabled(account, false)'));
     });
@@ -57,14 +60,23 @@ void main() {
     });
 
     test('the card states quota facts or that quota is unread', () {
-      expect(accounts, contains('Quota not read yet'));
+      // PIN UPDATED by build 2167 (WS4): 'Quota not read
+      // yet' is localized now — ARB key
+      // emberAccountsQuotaNotReadYet (en preserved).
+      expect(accounts, contains('emberAccountsQuotaNotReadYet'));
       expect(accounts, contains('usage.resetAt'));
-      expect(accounts, contains('of '));
+      // PIN UPDATED by build 2167 (WS4): the 'of' line is
+      // localized now — ARB key emberAccountsOfUsed (en
+      // preserved: '{used} of {limit} used{resetsSuffix}').
+      expect(accounts, contains('emberAccountsOfUsed'));
     });
 
     test('Prepare now exists and the home wording names it', () {
       final bootstrap = _read('lib/ui/ember/mozilla_bootstrap.dart');
-      expect(bootstrap, contains("'Prepare now'"));
+      // PIN UPDATED by build 2167 (WS4): 'Prepare now' is
+      // localized now — ARB key
+      // emberMozillaBootstrapPrepareNow (en preserved).
+      expect(bootstrap, contains('emberMozillaBootstrapPrepareNow'));
       // PIN UPDATED by build 2152 (DART-1): Prepare now is
       // a manual refresh, so its call now forces the
       // handoff past the freshness gate — the pre-2152 pin
@@ -74,7 +86,11 @@ void main() {
         contains('await _b.prepareIfNeeded(\n                            force: true,'),
       );
       final home = _read('lib/ui/ember/ember_home.dart');
-      expect(home, contains('tap Prepare now in Account'));
+      // PIN UPDATED by build 2167 (WS4): the home wording is
+      // localized now — ARB key emberHomeSignInWithA (en
+      // preserved, incl. 'tap Prepare now in Account to
+      // fetch its pass through another engine first').
+      expect(home, contains('emberHomeSignInWithA'));
     });
   });
 }

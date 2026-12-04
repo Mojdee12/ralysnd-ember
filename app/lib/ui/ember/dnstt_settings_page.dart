@@ -9,6 +9,7 @@
 /// proxy there.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -94,10 +95,9 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
         isDnsttPubkey(_v('pubkey'));
     if (!complete) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'Fill in the resolver, the tunnel domain and a valid '
-            'server public key (64 hex digits) first.',
+            AppLocalizations.of(context).emberDnsttSettingsPageFillInTheResolver,
           ),
         ),
       );
@@ -209,16 +209,14 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
     // sentence — the raw platform error stays in the client
     // log below, not in the state line.
     final stateLine = !_state.available
-        ? 'The DNSTT client is not available in this build.'
+        ? AppLocalizations.of(context).emberDnsttSettingsPageTheDnsttClientIs
         : _state.ready
-        ? 'Client running — listening on '
-              '127.0.0.1:${latDigits(dnsttListenPort)}.'
+        ? AppLocalizations.of(context).emberDnsttSettingsPageClientRunningListeningOn((latDigits(dnsttListenPort)).toString())
         : _state.running
-        ? 'Client is starting…'
+        ? AppLocalizations.of(context).emberDnsttSettingsPageClientIsStarting
         : _state.stage == 'error'
-        ? 'Client stopped unexpectedly.'
-        : 'Client is not running. It starts with the next '
-              'V2Ray session while DNSTT is the underlay.';
+        ? AppLocalizations.of(context).emberDnsttSettingsPageClientStoppedUnexpectedly
+        : AppLocalizations.of(context).emberDnsttSettingsPageClientIsNotRunning;
     return Scaffold(
       extendBodyBehindAppBar: true,
       backgroundColor: Ember.bg,
@@ -226,7 +224,7 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('DNSTT settings', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberHomeDnsttSettings, style: Ember.heading),
         actions: [
           IconButton(
             onPressed: _saving ? null : () => unawaited(_save()),
@@ -240,7 +238,7 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
                     ),
                   )
                 : const Icon(Icons.check_rounded, color: Ember.orange),
-            tooltip: 'Save',
+            tooltip: AppLocalizations.of(context).emberRuleBuilderPageSave,
           ),
         ],
       ),
@@ -254,43 +252,35 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
           builder: (context, _) => ListView(
             padding: EdgeInsets.fromLTRB(18, MediaQuery.of(context).padding.top + kToolbarHeight + 6, 18, 24),
             children: [
-              _section('How DNSTT works', [
+              _section(AppLocalizations.of(context).emberDnsttSettingsPageHowDnsttWorks, [
                 Text(
-                  'DNSTT tunnels through DNS queries to your own '
-                  'server. A dnstt-server must run there with the '
-                  'same tunnel domain and key, forwarding to a '
-                  'SOCKS proxy on that server — the client alone '
-                  'does nothing. Ember runs the client on '
-                  '127.0.0.1:${latDigits(dnsttListenPort)} and dials '
-                  'the V2Ray session through it.',
+                  AppLocalizations.of(context).emberDnsttSettingsPageDnsttTunnelsThroughDns((latDigits(dnsttListenPort)).toString()),
                   style: Ember.caption,
                 ),
               ]),
-              _section('Server', [
-                _dropdown('Resolver transport', _resolverType, const [
-                  ('doh', 'DNS over HTTPS'),
-                  ('dot', 'DNS over TLS'),
-                  ('udp', 'Plain UDP DNS'),
+              _section(AppLocalizations.of(context).sectionBasic, [
+                _dropdown(AppLocalizations.of(context).emberDnsttSettingsPageResolverTransport, _resolverType,  [
+                  ('doh', AppLocalizations.of(context).emberDnsttSettingsPageDnsOverHttps),
+                  ('dot', AppLocalizations.of(context).emberDnsttSettingsPageDnsOverTls),
+                  ('udp', AppLocalizations.of(context).emberDnsttSettingsPagePlainUdpDns),
                 ], (v) => setState(() => _resolverType = v)),
-                _text('resolver', 'Resolver', hint: resolverHint),
+                _text('resolver', AppLocalizations.of(context).emberLabelResolver, hint: resolverHint),
                 _text(
                   'domain',
-                  'Tunnel domain',
-                  hint: 'e.g. t.example.com (delegated to your server)',
+                  AppLocalizations.of(context).emberDnsttSettingsPageTunnelDomain,
+                  hint: AppLocalizations.of(context).emberDnsttSettingsPageDelegatedHint,
                 ),
                 _text(
                   'pubkey',
-                  'Server public key',
-                  hint: '64 hex digits, from dnstt-server -gen-key',
+                  AppLocalizations.of(context).emberDnsttSettingsPageServerPublicKey,
+                  hint: AppLocalizations.of(context).emberDnsttSettingsPage64HexDigitsFrom,
                 ),
                 Text(
                   _v('pubkey').isEmpty
-                      ? 'The public key is required — the client '
-                            'refuses to start without it.'
+                      ? AppLocalizations.of(context).emberDnsttSettingsPageThePublicKeyIs
                       : pubkeyOk
-                      ? 'Public key looks valid.'
-                      : 'Not a valid key yet: it must be exactly '
-                            '64 hex digits.',
+                      ? AppLocalizations.of(context).emberDnsttSettingsPagePublicKeyLooksValid
+                      : AppLocalizations.of(context).emberDnsttSettingsPageNotAValidKey,
                   style: Ember.caption.copyWith(
                     color: _v('pubkey').isNotEmpty && !pubkeyOk
                         ? Ember.orange
@@ -298,7 +288,7 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
                   ),
                 ),
               ]),
-              _section('Client', [
+              _section(AppLocalizations.of(context).emberLabelClient, [
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -325,7 +315,7 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
                           size: 18,
                           color: MapUi.dim,
                         ),
-                        tooltip: 'Refresh',
+                        tooltip: AppLocalizations.of(context).emberLabelRefresh,
                       ),
                   ],
                 ),
@@ -356,8 +346,8 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
                           );
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Client log copied'),
+                               SnackBar(
+                                content: Text(AppLocalizations.of(context).emberDnsttSettingsPageClientLogCopied),
                               ),
                             );
                           }
@@ -367,7 +357,7 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
                           size: 16,
                           color: Ember.dim,
                         ),
-                        label: Text('Copy', style: Ember.caption),
+                        label: Text(AppLocalizations.of(context).emberDnsttSettingsPageCopy, style: Ember.caption),
                       ),
                       TextButton.icon(
                         // Build 2092 (item 51): 48 dp floor.
@@ -384,7 +374,7 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
                           color: Ember.dim,
                         ),
                         label: Text(
-                          _logExpanded ? 'Show less' : 'Show more',
+                          _logExpanded ? AppLocalizations.of(context).emberSettingsShowLess : AppLocalizations.of(context).emberSettingsShowMore,
                           style: Ember.caption,
                         ),
                       ),
@@ -394,10 +384,8 @@ class _DnsttSettingsPageState extends State<DnsttSettingsPage> {
                 const SizedBox(height: 4),
                 Text(
                   complete
-                      ? 'Ready: the next V2Ray session with the '
-                            'DNSTT underlay will start this client.'
-                      : 'Fill in all three server fields to use '
-                            'the DNSTT underlay.',
+                      ? AppLocalizations.of(context).emberDnsttSettingsPageReadyTheNextV2ray
+                      : AppLocalizations.of(context).emberDnsttSettingsPageFillInAllThree,
                   style: Ember.caption,
                 ),
               ]),

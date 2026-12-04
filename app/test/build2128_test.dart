@@ -82,7 +82,10 @@ void main() {
     test('the toggle exists, defaults OFF, and rides the API', () {
       expect(controller.contains('bool smartRouting = false;'), isTrue);
       expect(controller.contains('LanternPlatform.setSmartRouting(on)'), isTrue);
-      expect(pages.contains("'Smart routing'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the toggle label is
+      // localized — ARB key emberLanternPagesSmartRouting
+      // (en 'Smart routing'), used in lantern_pages.dart.
+      expect(pages.contains('emberLanternPagesSmartRouting'), isTrue);
       expect(pages.contains('lantern.smartRouting'), isTrue);
       expect(platform.contains("'lanternSetSmartRouting'"), isTrue);
     });
@@ -94,7 +97,10 @@ void main() {
 
   group('build 2128 — the H8 server-mode surface, 2129 form', () {
     test('Smart/Private mode buttons stay; registration is the API', () {
-      expect(pages.contains('Server mode'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): localized — ARB key
+      // emberLanternPagesServerMode (en 'Server mode'), used
+      // in lantern_pages.dart.
+      expect(pages.contains('emberLanternPagesServerMode'), isTrue);
       expect(pages.contains('setPrivateMode'), isTrue);
       expect(controller.contains('privateMode'), isTrue);
       expect(controller.contains('registerLanternPrivateServer'), isFalse);
@@ -104,8 +110,16 @@ void main() {
     test('the backup notes name the server list alone', () {
       final settings = dartSrc('ui/ember/ember_settings.dart');
       final sync = dartSrc('ui/ember/ember_sync.dart');
-      expect(settings.contains('the Lantern server list, '), isTrue);
-      expect(sync.contains('the Lantern server list, '), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the backup-notes
+      // copy is localized in both files — ARB keys
+      // emberSettingsWhatNeverTravelsIn (ember_settings.dart)
+      // and emberSyncOpenvpnProfilesPsiphonSettings
+      // (ember_sync.dart); both en texts carry the phrase
+      // 'the Lantern server list, ' inside their what-travels
+      // enumerations.
+      expect(settings.contains('emberSettingsWhatNeverTravelsIn'), isTrue);
+      expect(sync.contains('emberSyncOpenvpnProfilesPsiphonSettings'),
+          isTrue);
       expect(sync.contains('smart-routing choice'), isFalse);
     });
   });

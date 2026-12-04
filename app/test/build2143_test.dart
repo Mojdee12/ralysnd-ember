@@ -25,8 +25,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/regionhop/regionhop_client.dart';
 import 'package:firefox_vpn/regionhop/regionhop_defaults.dart';
 import 'package:firefox_vpn/ui/ember/regionhop_page.dart';
@@ -90,6 +92,19 @@ class _FakePanel {
     await res.close();
   }
 }
+
+// HARNESS UPDATED by build 2167 (WS4): RegionHopPage reads
+// AppLocalizations now, so the widget harnesses below carry
+// the same localization delegates and supported locales the
+// production app wires in lib/ui/app.dart — without them
+// AppLocalizations.of throws and the form renders no fields.
+// (The placeholder-defaults class is separate and untouched.)
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 void main() {
   group('(c) the baked default is the https endpoint', () {
@@ -241,7 +256,13 @@ void main() {
         'stored URL is the legacy default', (tester) async {
       final xray = XrayController();
       xray.settings.regionHopPanelUrl = RegionHopDefaults.legacyPanelUrl;
-      await tester.pumpWidget(MaterialApp(home: RegionHopPage(xray: xray)));
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: RegionHopPage(xray: xray),
+        ),
+      );
       await tester.pump();
       final fields = tester
           .widgetList<TextField>(find.byType(TextField))
@@ -255,7 +276,13 @@ void main() {
         'verbatim', (tester) async {
       final xray = XrayController();
       xray.settings.regionHopPanelUrl = 'http://stored.invalid/prefix';
-      await tester.pumpWidget(MaterialApp(home: RegionHopPage(xray: xray)));
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: RegionHopPage(xray: xray),
+        ),
+      );
       await tester.pump();
       final fields = tester
           .widgetList<TextField>(find.byType(TextField))
@@ -296,7 +323,7 @@ void main() {
     test('pubspec is 2.2.0+2148', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
   });

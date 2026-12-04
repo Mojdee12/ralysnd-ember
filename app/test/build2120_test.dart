@@ -429,8 +429,14 @@ void main() {
       final p = read('lib/ui/ember/dpi_lab_page.dart');
       expect(p, contains('setDpiLabCandidateExcluded'));
       expect(p, contains('dpiLabSavedFor'));
-      expect(p, contains('Not in this run'));
-      expect(p, contains('Saved '));
+      // PIN UPDATED by build 2167 (WS4): 'Not in this run'
+      // is localized now — ARB key
+      // emberDpiLabPageNotInThisRun (en preserved).
+      expect(p, contains('emberDpiLabPageNotInThisRun'));
+      // PIN UPDATED by build 2167 (WS4): the saved line is
+      // localized now — ARB key emberDpiLabPageSaved (en
+      // preserved: 'Saved {ageLabel}{value}').
+      expect(p, contains('emberDpiLabPageSaved'));
     });
 
     test('no candidate is labelled an engine', () {

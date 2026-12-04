@@ -955,8 +955,16 @@ group('M9 — a busy picker is a benign no-op', () {
       addTearDown(xray.dispose);
       final p = _warpProfile()
         ..peerPublicKey = 'HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=';
+      // HARNESS UPDATED by build 2167 (WS4): WgScanPage
+      // reads AppLocalizations now — wire the delegates
+      // the production app uses (same shape as the logs
+      // harness above in this file).
       await tester.pumpWidget(
-        MaterialApp(home: WgScanPage(xray: xray, profile: p)),
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: WgScanPage(xray: xray, profile: p),
+        ),
       );
       await tester.pump();
       expect(find.textContaining('not a WARP peer'), findsOneWidget);
@@ -969,7 +977,11 @@ group('M9 — a busy picker is a benign no-op', () {
       final xray = XrayController();
       addTearDown(xray.dispose);
       await tester.pumpWidget(
-        MaterialApp(home: WgScanPage(xray: xray, profile: _warpProfile())),
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: WgScanPage(xray: xray, profile: _warpProfile()),
+        ),
       );
       await tester.pump();
       expect(find.text('Start scan'), findsOneWidget);
@@ -1162,7 +1174,13 @@ group('M9 — a busy picker is a benign no-op', () {
     test('F5: only the busy guard says "disconnect before scanning"', () {
       final pages = read('lib/ui/ember/aether_pages.dart');
       expect(pages, contains("e.message =="));
-      expect(pages, contains("'disconnect before scanning'"));
+      // PIN UPDATED by build 2167 (WS4): the compared
+      // message is localized — ARB key
+      // emberAetherPagesDisconnectBeforeScanning (en text
+      // preserved in app_en.arb: 'disconnect before
+      // scanning'); the controller's thrown StateError
+      // below keeps the literal it is compared against.
+      expect(pages, contains('emberAetherPagesDisconnectBeforeScanning'));
       final ctrl = read('lib/aether/aether_controller.dart');
       expect(ctrl, contains("throw StateError('disconnect before scanning')"));
     });

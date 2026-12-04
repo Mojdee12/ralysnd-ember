@@ -217,8 +217,7 @@ class _MozillaServersState extends State<_MozillaServers> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'The location did not change: '
-              '${text.length > 140 ? '${text.substring(0, 140)}\u2026' : text}',
+              AppLocalizations.of(context).emberServersTheLocationDidNot((text.length > 140 ? '${text.substring(0, 140)}\u2026' : text).toString()),
             ),
             duration: const Duration(seconds: 5),
           ),
@@ -274,7 +273,7 @@ class _MozillaServersState extends State<_MozillaServers> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     MapPanelHeader(
-                      title: 'Mozilla Locations',
+                      title: AppLocalizations.of(context).emberServersMozillaLocations,
                       // Build 2150 (engine appearance audit
                       // E49-03): no onClose — the page's own ✕
                       // duplicated the shell header's BACK on
@@ -428,7 +427,7 @@ class _MozillaServersState extends State<_MozillaServers> {
                       // carries its own Retry.
                       EmberEmpty(
                         icon: Icons.cloud_off_rounded,
-                        text: 'Could not load locations.',
+                        text: AppLocalizations.of(context).emberServersCouldNotLoadLocations,
                         action: EmberButton(
                           label: l.retry,
                           icon: Icons.refresh_rounded,
@@ -592,7 +591,7 @@ class _LocationRow extends StatelessWidget {
           ],
         ] else if (location.pingError.isNotEmpty) ...[
           Text(
-            'Failed',
+            AppLocalizations.of(context).emberServersFailed,
             style: TextStyle(fontSize: Ember.fontBody, color: Ember.red),
           ),
         ],
@@ -677,11 +676,10 @@ class _V2rayServersState extends State<_V2rayServers> {
     if (targets.isEmpty) return;
     final ok = await showEmberConfirm(
       context,
-      title: 'Delete ${targets.length} configs?',
+      title: AppLocalizations.of(context).emberServersDeleteConfigs((targets.length).toString()),
       message:
-          'The selected configs are removed. A config that is '
-          'connected is disconnected first.',
-      confirmLabel: 'Delete',
+          AppLocalizations.of(context).emberServersTheSelectedConfigsAre,
+      confirmLabel: AppLocalizations.of(context).emberServersDelete,
     );
     if (!ok || !mounted) return;
     for (final p in targets) {
@@ -758,9 +756,9 @@ class _V2rayServersState extends State<_V2rayServers> {
     }
     final codes = byCountry.keys.toList()..sort();
     return [
-      if (cf.isNotEmpty) ('Cloudflare endpoints', null, cf),
+      if (cf.isNotEmpty) (AppLocalizations.of(context).emberServersCloudflareEndpoints, null, cf),
       for (final c in codes) (countryDisplayName(c), c, byCountry[c]!),
-      if (unknown.isNotEmpty) ('Unknown exit', null, unknown),
+      if (unknown.isNotEmpty) (AppLocalizations.of(context).emberServersUnknownExit, null, unknown),
     ];
   }
 
@@ -798,10 +796,8 @@ class _V2rayServersState extends State<_V2rayServers> {
         items.add(
           _ServersNoticeItem(
             failing == 1
-                ? '1 subscription could not refresh automatically — '
-                      'its list may be out of date.'
-                : '$failing subscriptions could not refresh '
-                      'automatically — their lists may be out of date.',
+                ? AppLocalizations.of(context).emberServers1SubscriptionCouldNot
+                : AppLocalizations.of(context).emberServersSubscriptionsCouldNotRefresh((failing).toString()),
           ),
         );
       }
@@ -878,7 +874,7 @@ class _V2rayServersState extends State<_V2rayServers> {
                 Icons.cloud_done_rounded,
                 color: Ember.orange,
               ),
-              title: Text('CF clean IP', style: Ember.body),
+              title: Text(AppLocalizations.of(context).emberServersCfCleanIp, style: Ember.body),
               onTap: () => Navigator.of(sheetContext).pop('cf'),
             ),
           ],
@@ -898,20 +894,19 @@ class _V2rayServersState extends State<_V2rayServers> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Keep only working?', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberServersKeepOnlyWorking, style: Ember.heading),
         content: Text(
-          'Every config whose last delay test failed will be '
-          'removed. Configs that were never tested stay.',
+          AppLocalizations.of(context).emberServersEveryConfigWhoseLast,
           style: Ember.body,
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child:  Text(AppLocalizations.of(context).emberShellCancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Remove failed'),
+            child:  Text(AppLocalizations.of(context).emberServersRemoveFailed),
           ),
         ],
       ),
@@ -925,8 +920,8 @@ class _V2rayServersState extends State<_V2rayServers> {
             // Build 2074 (audit item 27): the count routes
             // through latDigits.
             removed > 0
-                ? 'Removed ${latDigits(removed)} failed config${removed == 1 ? '' : 's'}'
-                : 'Nothing to remove',
+                ? AppLocalizations.of(context).emberServersRemovedFailedConfig((latDigits(removed)).toString(), (removed == 1 ? '' : 's').toString())
+                : AppLocalizations.of(context).emberServersNothingToRemove,
           ),
         ),
       );
@@ -947,13 +942,12 @@ class _V2rayServersState extends State<_V2rayServers> {
       xray: xray,
       scope: scope,
       scopeName: _query.isEmpty && _filter == null
-          ? 'All configs'
-          : 'Shown configs',
+          ? AppLocalizations.of(context).emberServersAllConfigs
+          : AppLocalizations.of(context).emberServersShownConfigs,
       // Build 2095 (V2Ray journey audit, batch 8): the same
       // restore note the per-subscription prune shows.
       restoreNote:
-          'Configs from a subscription can come back on its '
-          'next refresh; hand-added configs are gone for good.',
+          AppLocalizations.of(context).emberServersConfigsFromASubscription,
       // Build 2133: no Test All run is offered from this
       // tab any more (the owner's per-subscription ping
       // doctrine) — the sheet ranks the stored results;
@@ -965,7 +959,7 @@ class _V2rayServersState extends State<_V2rayServers> {
         SnackBar(
           content: Text(
             // Build 2074 (audit item 27): latDigits.
-            'Removed ${latDigits(removed)} slower config${removed == 1 ? '' : 's'}',
+            AppLocalizations.of(context).emberServersRemovedSlowerConfig((latDigits(removed)).toString(), (removed == 1 ? '' : 's').toString()),
           ),
         ),
       );
@@ -1040,15 +1034,15 @@ class _V2rayServersState extends State<_V2rayServers> {
   /// stage — how many profiles have answered so far.
   String _scanProgressText() {
     final phase = switch (xray.scanPhase) {
-      'tcp' => 'Probing endpoints',
-      'tls' => 'Checking TLS handshakes',
-      'real' => 'Testing tunnels',
-      _ => 'Testing',
+      'tcp' => AppLocalizations.of(context).emberServersProbingEndpoints,
+      'tls' => AppLocalizations.of(context).emberServersCheckingTlsHandshakes,
+      'real' => AppLocalizations.of(context).emberServersTestingTunnels,
+      _ => AppLocalizations.of(context).emberLabelTesting,
     };
     final base =
         '$phase · ${latDigits(xray.scanDone)}/${latDigits(xray.scanTotal)}';
     return xray.scanPhase == 'real'
-        ? '$base · ${latDigits(xray.scanAlive)} working'
+        ? AppLocalizations.of(context).emberServersWorkingCount((base).toString(), (latDigits(xray.scanAlive)).toString())
         : base;
   }
 
@@ -1126,13 +1120,13 @@ class _V2rayServersState extends State<_V2rayServers> {
             xray.state.verified || stripProfile?.protocol == Protocol.wireguard;
         final stripWord = stripOn
             ? (stripProven
-                  ? 'Connected'
+                  ? AppLocalizations.of(context).emberHomeConnected
                   : xray.connecting
                   ? 'Connecting…'
-                  : 'Connected — not answering')
+                  : AppLocalizations.of(context).emberShellConnectedNotAnswering)
             : xray.connecting
             ? 'Connecting…'
-            : 'Not connected';
+            : AppLocalizations.of(context).emberShellNotConnected;
         final stripDot = stripOn
             ? Ember.green
             : xray.connecting
@@ -1179,7 +1173,7 @@ class _V2rayServersState extends State<_V2rayServers> {
                                         ),
                                         const SizedBox(width: 6),
                                         Text(
-                                          'BACK',
+                                          AppLocalizations.of(context).emberShellBack,
                                           style: Ember.microLabelOrange,
                                         ),
                                       ],
@@ -1217,7 +1211,7 @@ class _V2rayServersState extends State<_V2rayServers> {
                         children: [
                           Expanded(
                             child: Text(
-                              'V2Ray',
+                              AppLocalizations.of(context).emberServersV2ray,
                               style: Ember.hero.copyWith(
                                 fontSize: Ember.fontPageTitle,
                               ),
@@ -1227,15 +1221,15 @@ class _V2rayServersState extends State<_V2rayServers> {
                           TextButton(
                             onPressed: () =>
                                 unawaited(scanAndImport(context, xray)),
-                            child: const Text(
-                              'QR Scan',
+                            child:  Text(
+                              AppLocalizations.of(context).emberServersQrScan,
                               style: _headerActionStyle,
                             ),
                           ),
                           TextButton(
                             onPressed: () =>
                                 showAddSubscriptionSheet(context, xray),
-                            child: const Text('Add', style: _headerActionStyle),
+                            child:  Text(AppLocalizations.of(context).emberServersAdd, style: _headerActionStyle),
                           ),
                         ],
                       ),
@@ -1267,13 +1261,13 @@ class _V2rayServersState extends State<_V2rayServers> {
                           ),
                           MapGhostButton(
                             icon: Icons.download_rounded,
-                            label: 'Import',
+                            label: AppLocalizations.of(context).importAction,
                             primary: false,
                             onTap: () => unawaited(_importMenu()),
                           ),
                           const SizedBox(width: 4),
                           PopupMenuButton<String>(
-                            tooltip: 'Sort',
+                            tooltip: AppLocalizations.of(context).emberLabelSort,
                             color: Ember.card,
                             padding: EdgeInsets.zero,
                             enabled: xray.profiles.isNotEmpty,
@@ -1328,7 +1322,7 @@ class _V2rayServersState extends State<_V2rayServers> {
                                 value: 'country',
                                 child: Row(
                                   children: [
-                                    const Expanded(child: Text('By country')),
+                                     Expanded(child: Text(AppLocalizations.of(context).emberServersByCountry)),
                                     if (_groupByCountry)
                                       const Icon(
                                         Icons.check_rounded,
@@ -1339,26 +1333,26 @@ class _V2rayServersState extends State<_V2rayServers> {
                                 ),
                               ),
                               if (xray.profiles.any((p) => p.delayFailed))
-                                const PopupMenuItem(
+                                 PopupMenuItem(
                                   value: 'keepWorking',
-                                  child: Text('Keep working only'),
+                                  child: Text(AppLocalizations.of(context).emberServersKeepWorkingOnly),
                                 ),
-                              const PopupMenuItem(
+                               PopupMenuItem(
                                 value: 'keepFastest',
-                                child: Text('Keep fastest N…'),
+                                child: Text(AppLocalizations.of(context).emberServersKeepFastestN),
                               ),
                               if (pingKeyF != null)
                                 PopupMenuItem(
                                   value: 'pingGroup',
                                   child: Text(
                                     _pingGroupKey == pingKeyF
-                                        ? 'Stop ping'
-                                        : 'Ping this group',
+                                        ? AppLocalizations.of(context).emberServersStopPing
+                                        : AppLocalizations.of(context).emberServersPingThisGroup,
                                   ),
                                 ),
-                              const PopupMenuItem(
+                               PopupMenuItem(
                                 value: 'pingSweep',
-                                child: Text('Ping sweep — all configs'),
+                                child: Text(AppLocalizations.of(context).emberServersPingSweepAllConfigs),
                               ),
                             ],
                             child: const Padding(
@@ -1487,7 +1481,7 @@ class _V2rayServersState extends State<_V2rayServers> {
                             // inside the Sort menu, where a
                             // toggle does not belong.
                             EmberChip(
-                              label: 'By country',
+                              label: AppLocalizations.of(context).emberServersByCountry,
                               selected: _groupByCountry,
                               compact: true,
                               onTap: () => setState(() {
@@ -1531,9 +1525,9 @@ class _V2rayServersState extends State<_V2rayServers> {
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                   child: EmberEmpty(
                     icon: Icons.search_off_rounded,
-                    text: 'No configs match the search.',
+                    text: AppLocalizations.of(context).emberServersNoConfigsMatchThe,
                     action: EmberButton(
-                      label: 'Clear search',
+                      label: AppLocalizations.of(context).emberServersClearSearch,
                       icon: Icons.clear_rounded,
                       onTap: () {
                         _searchController.clear();
@@ -1573,7 +1567,7 @@ class _V2rayServersState extends State<_V2rayServers> {
                         Row(
                           children: [
                             Text(
-                              '${latDigits(_multiSel.length)} selected',
+                              AppLocalizations.of(context).emberServersSelected((latDigits(_multiSel.length)).toString()),
                               style: const TextStyle(
                                 fontSize: Ember.fontBody,
                                 fontWeight: FontWeight.w800,
@@ -1583,21 +1577,21 @@ class _V2rayServersState extends State<_V2rayServers> {
                             const Spacer(),
                             TextButton(
                               onPressed: () => unawaited(_multiTest()),
-                              child: const Text('Test'),
+                              child:  Text(AppLocalizations.of(context).emberServersTest),
                             ),
                             TextButton(
                               onPressed: () => unawaited(_multiStar()),
-                              child: const Text('Star'),
+                              child:  Text(AppLocalizations.of(context).emberServersStar),
                             ),
                             TextButton(
                               onPressed: () => unawaited(_multiDelete()),
-                              child: const Text(
-                                'Delete',
+                              child:  Text(
+                                AppLocalizations.of(context).emberServersDelete,
                                 style: TextStyle(color: Ember.red),
                               ),
                             ),
                             IconButton(
-                              tooltip: 'Clear selection',
+                              tooltip: AppLocalizations.of(context).emberServersClearSelection,
                               icon: const Icon(
                                 Icons.close_rounded,
                                 size: 18,
@@ -1736,8 +1730,7 @@ class _V2rayServersState extends State<_V2rayServers> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Ping sweep: ${r.tested} tested · ${r.answered} '
-              'answered · ${r.cut} cut to quarantine',
+              AppLocalizations.of(context).emberServersPingSweepTestedAnswered((r.tested).toString(), (r.answered).toString(), (r.cut).toString()),
             ),
           ),
         );
@@ -1850,13 +1843,13 @@ Widget build(BuildContext context) {
   final proven = xray.state.verified || p?.protocol == Protocol.wireguard;
   final word = on
       ? (proven
-            ? 'Connected'
+            ? AppLocalizations.of(context).emberHomeConnected
             : xray.connecting
             ? 'Connecting…'
-            : 'Connected — not answering')
+            : AppLocalizations.of(context).emberShellConnectedNotAnswering)
       : xray.connecting
       ? 'Connecting…'
-      : 'Not connected';
+      : AppLocalizations.of(context).emberShellNotConnected;
   final dot = on
       // Build 2136 (visual review V-17): the strip dot uses
       // the system's one green, not a one-off #4ADE80.
@@ -1961,8 +1954,7 @@ class _ServersItemWidget extends StatelessWidget {
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
-                  'Recently deleted '
-                  '(${latDigits(item.count)})',
+                  AppLocalizations.of(context).emberServersRecentlyDeleted((latDigits(item.count)).toString()),
                   style: Ember.body,
                 ),
               ),

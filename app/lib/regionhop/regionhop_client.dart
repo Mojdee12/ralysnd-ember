@@ -73,6 +73,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../l10n/app_localizations.dart';
 import '../xray/xray_models.dart';
 import 'regionhop_defaults.dart';
 
@@ -379,8 +380,17 @@ class RegionHopLocation {
   /// The leading code token of [exitRegion] ('' if none).
   String get exitCode => regionHopExitCode(exitRegion);
 
-  /// The status chip's label for this row.
+  /// The status chip's label for this row (English — the
+  /// no-locale form; the tile localizes via
+  /// [localizedChipLabel]).
   String get chipLabel => regionHopChipLabel(status, statusClass);
+
+  /// The chip label in the caller's locale (build 2167,
+  /// WS4 finisher): the chip strings are UI copy, not
+  /// location data — the location name / region / exit
+  /// region on this row stay panel DATA, untranslated.
+  String localizedChipLabel(AppLocalizations l) =>
+      regionHopChipLabel(status, statusClass, l);
 }
 
 /// One probe result from
@@ -445,15 +455,29 @@ String regionHopExitCode(String exitRegion) {
   return (dash > 0 ? t.substring(0, dash) : t).trim();
 }
 
-/// The status chip's label for a status pair.
-String regionHopChipLabel(String status, String statusClass) {
-  if (statusClass == 'active' || status == 'active') return 'Tunnel up';
-  if (statusClass == 'connecting' || status == 'activating') {
-    return 'Connecting';
+/// The status chip's label for a status pair. Build 2167
+/// (WS4 finisher): an optional [l] localizes the label —
+/// these five strings are UI copy rendered as the tile's
+/// chip text; without [l] the original English is returned
+/// (existing tests pin the English form). The status /
+/// statusClass inputs themselves are panel DATA tokens
+/// and are never translated.
+String regionHopChipLabel(
+  String status,
+  String statusClass, [
+  AppLocalizations? l,
+]) {
+  if (statusClass == 'active' || status == 'active') {
+    return l?.emberHomeTunnelUp ?? 'Tunnel up';
   }
-  if (status == 'failed') return 'Failed';
-  if (statusClass == 'inactive' || status == 'inactive') return 'Stopped';
-  return 'Unknown';
+  if (statusClass == 'connecting' || status == 'activating') {
+    return l?.emberRegionhopConnecting ?? 'Connecting';
+  }
+  if (status == 'failed') return l?.emberRegionhopFailed ?? 'Failed';
+  if (statusClass == 'inactive' || status == 'inactive') {
+    return l?.emberRegionhopStopped ?? 'Stopped';
+  }
+  return l?.stateUnknown ?? 'Unknown';
 }
 
 /// Parses the panel's status payload (capitalized keys —
@@ -520,7 +544,14 @@ RegionHopProbe parseRegionHopProbe(String body) {
 /// location, `name port user password`. Blank lines are
 /// skipped; a malformed line is reported with its line
 /// number and never silently dropped or half-parsed.
-RegionHopRelayBlock parseRegionHopRelays(String block) {
+/// Build 2167 (WS4 finisher): the error lines render on
+/// the RegionHop page, so an optional [l] localizes them;
+/// without one the original English is returned (existing
+/// tests pin the English form).
+RegionHopRelayBlock parseRegionHopRelays(
+  String block, {
+  AppLocalizations? l,
+}) {
   final relays = <String, RegionHopRelay>{};
   final errors = <String>[];
   final lines = block.split('\n');
@@ -529,12 +560,18 @@ RegionHopRelayBlock parseRegionHopRelays(String block) {
     if (line.isEmpty) continue;
     final parts = line.split(RegExp(r'\s+'));
     if (parts.length != 4) {
-      errors.add('Line ${i + 1}: expected "name port user password".');
+      errors.add(
+        l?.emberRegionhopRelayLineShape('${i + 1}') ??
+            'Line ${i + 1}: expected "name port user password".',
+      );
       continue;
     }
     final port = int.tryParse(parts[1]);
     if (port == null || port <= 0 || port > 65535) {
-      errors.add('Line ${i + 1}: "${parts[1]}" is not a port.');
+      errors.add(
+        l?.emberRegionhopRelayLinePort('${i + 1}', parts[1]) ??
+            'Line ${i + 1}: "${parts[1]}" is not a port.',
+      );
       continue;
     }
     // Build 2149 (audit A43-24): a second line for the
@@ -544,8 +581,9 @@ RegionHopRelayBlock parseRegionHopRelays(String block) {
     // malformed line.
     if (relays.containsKey(parts[0])) {
       errors.add(
-        'Line ${i + 1}: a second entry for "${parts[0]}" — '
-        'the first entry wins; delete the duplicate.',
+        l?.emberRegionhopRelayLineDuplicate('${i + 1}', parts[0]) ??
+            'Line ${i + 1}: a second entry for "${parts[0]}" — '
+                'the first entry wins; delete the duplicate.',
       );
       continue;
     }
@@ -567,26 +605,54 @@ RegionHopRelayBlock parseRegionHopRelays(String block) {
 /// port + 7000 means the pasted line is stale.
 String? regionHopConnectBlock(
   RegionHopLocation location,
-  RegionHopRelay? relay,
-) {
+  RegionHopRelay? relay, [
+  AppLocalizations? l,
+]) {
   if (relay == null) {
-    return 'Bridge not set up for this location — paste its '
-        'credentials line.';
+    return l?.emberRegionhopBlockNoBridge ??
+        'Bridge not set up for this location — paste its '
+            'credentials line.';
   }
   if (relay.port != regionHopRelayPortFor(location.socksPort)) {
-    return "Bridge credentials don't match the panel's port "
-        'for this location — paste the line from the latest '
-        'setup.';
+    return l?.emberRegionhopBlockPortMismatch ??
+        "Bridge credentials don't match the panel's port "
+            'for this location — paste the line from the latest '
+            'setup.';
   }
   if (!location.isActive) {
-    if (location.isConnecting) return 'Tunnel is still connecting…';
-    if (location.status == 'failed') {
-      return 'Tunnel failed — Start it to try again.';
+    if (location.isConnecting) {
+      return l?.emberRegionhopBlockConnecting ??
+          'Tunnel is still connecting…';
     }
-    return 'Tunnel is stopped — Start it first.';
+    if (location.status == 'failed') {
+      return l?.emberRegionhopBlockFailed ??
+          'Tunnel failed — Start it to try again.';
+    }
+    return l?.emberRegionhopBlockStopped ??
+        'Tunnel is stopped — Start it first.';
   }
   return null;
 }
+
+/// The user-visible line for a [RegionHopErrorKind] (build
+/// 2167, WS4 finisher): each kind's message is fixed, so
+/// the page renders the kind through this mapping in its
+/// own locale instead of the exception's English
+/// [RegionHopException.message]. Without [l] the original
+/// English is returned — the exception constants keep it.
+String regionHopErrorText(RegionHopErrorKind kind, [AppLocalizations? l]) =>
+    switch (kind) {
+      RegionHopErrorKind.unreachable =>
+        l?.emberRegionhopErrorUnreachable ?? _unreachable.message,
+      RegionHopErrorKind.notFound =>
+        l?.emberRegionhopErrorNotFound ?? _notFound.message,
+      RegionHopErrorKind.loginFailed =>
+        l?.emberRegionhopErrorLoginFailed ?? _loginFailed.message,
+      RegionHopErrorKind.lockout =>
+        l?.emberRegionhopErrorLockout ?? _lockout.message,
+      RegionHopErrorKind.badResponse =>
+        l?.emberRegionhopErrorBadResponse ?? _badResponse.message,
+    };
 
 /// The host the relays live on: the panel URL's host (the
 /// relays are on the same box as the panel).

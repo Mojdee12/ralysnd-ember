@@ -118,7 +118,11 @@ void main() {
     test('both Aether protocol pickers offer mim', () {
       final p = _src('lib/ui/ember/aether_pages.dart');
       expect("'masque', 'wg', 'gool', 'mim'".allMatches(p).length, 2);
-      expect(p, contains("'mim' => 'MASQUE in MASQUE'"));
+      // PIN UPDATED by build 2167 (WS4): 'MASQUE in
+      // MASQUE' is localized now — the switch arm reads it
+      // from the ARB key emberAetherPagesMasqueInMasque
+      // (en text preserved).
+      expect(p, contains("'mim' => l.emberAetherPagesMasqueInMasque"));
       // The keepalive row stays hidden for mim on both pages
       // (AETHER_WG_KEEPALIVE is never written for it).
       expect("o.protocol != 'mim'".allMatches(p).length, 2);
@@ -126,7 +130,15 @@ void main() {
 
     test('the EmberWarp settings picker offers mim', () {
       final p = _src('lib/ui/ember/warp_settings_page.dart');
-      expect(p, contains("('mim', 'MiM (MASQUE over MASQUE)')"));
+      // PIN UPDATED by build 2167 (WS4): 'MiM (MASQUE over
+      // MASQUE)' is localized now — ARB key
+      // emberWarpSettingsPageMimMasqueOverMasque (en
+      // preserved); the tuple reads it via AppLocalizations.
+      expect(
+        p,
+        contains(
+            "('mim', AppLocalizations.of(context).emberWarpSettingsPageMimMasqueOverMasque)"),
+      );
     });
   });
 }

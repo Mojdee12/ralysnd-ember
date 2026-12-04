@@ -10,6 +10,7 @@
 /// is dismissed. Raw logs are never served.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -52,7 +53,7 @@ class _DiagnosticsQrDialogState extends State<_DiagnosticsQrDialog> {
     final host = await lanAddress();
     if (!mounted) return;
     if (host == null) {
-      setState(() => _error = 'No local network address was found.');
+      setState(() => _error = AppLocalizations.of(context).emberDiagnosticsQrDialogNoLocalNetworkAddress);
       return;
     }
     try {
@@ -62,6 +63,7 @@ class _DiagnosticsQrDialogState extends State<_DiagnosticsQrDialog> {
           widget.xray.problemJournal,
           now: DateTime.now(),
           appLine: 'App $appVersion (build $appBuildNumber)',
+          l: AppLocalizations.of(context),
         ),
       );
       if (!mounted) {
@@ -71,7 +73,7 @@ class _DiagnosticsQrDialogState extends State<_DiagnosticsQrDialog> {
       setState(() => _server = server);
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'The diagnostics server could not start.');
+        setState(() => _error = AppLocalizations.of(context).emberDiagnosticsQrDialogTheDiagnosticsServerCould);
       }
     }
   }
@@ -90,7 +92,7 @@ class _DiagnosticsQrDialogState extends State<_DiagnosticsQrDialog> {
   Widget build(BuildContext context) {
     final server = _server;
     return AlertDialog(
-      title: Text('Pull diagnostics', style: Ember.heading),
+      title: Text(AppLocalizations.of(context).emberDiagnosticsQrDialogPullDiagnostics, style: Ember.heading),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -101,13 +103,7 @@ class _DiagnosticsQrDialogState extends State<_DiagnosticsQrDialog> {
             // network in clear text. It also stops being
             // served after a few downloads or a few minutes,
             // even if this dialog stays open.
-            'Scan this code from another device on the same '
-            'network to pull the problem report. The report '
-            'includes your profile names and failure reasons '
-            '(never raw logs, addresses or passwords), and it '
-            'is shared over the local network in clear text '
-            'while this dialog is open — for at most '
-            '4 downloads or 10 minutes.',
+            AppLocalizations.of(context).emberDiagnosticsQrDialogScanThisCodeFrom,
             style: Ember.caption,
           ),
           const SizedBox(height: 14),
@@ -140,7 +136,7 @@ class _DiagnosticsQrDialogState extends State<_DiagnosticsQrDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
+          child:  Text(AppLocalizations.of(context).emberDiagnosticsQrDialogClose),
         ),
       ],
     );

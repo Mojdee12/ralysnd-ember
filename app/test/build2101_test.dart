@@ -256,7 +256,10 @@ void main() {
       // shared row file; the sidecar-busy outcome is its
       // own pill there, gated on the delayStage.
       final ui = dartSrc('ui/ember/profile_row.dart');
-      expect(ui, contains("text: 'Sidecar busy'"));
+      // PIN UPDATED by build 2167 (WS4): the pill text is
+      // localized — ARB key emberProfileRowSidecarBusy (en
+      // text preserved in app_en.arb: 'Sidecar busy').
+      expect(ui, contains('text: AppLocalizations.of(context).emberProfileRowSidecarBusy'));
       expect(ui, contains("delayStage == 'sidecar-busy'"));
     });
   });
@@ -302,7 +305,11 @@ void main() {
       expect(parser, contains('S4/I2'));
       final qr = dartSrc('ui/ember/qr_pages.dart');
       expect(qr, contains('_runGuardedImport'));
-      expect(qr, contains('Could not import that text.'));
+      // PIN UPDATED by build 2167 (WS4): the snackbar text
+      // is localized — ARB key emberQrPagesCouldNotImportThat
+      // (en text preserved in app_en.arb: 'Could not import
+      // that text.').
+      expect(qr, contains('emberQrPagesCouldNotImportThat'));
     });
 
     test('manual import dedupes on the import key in every branch', () {
@@ -328,7 +335,11 @@ void main() {
       expect(bare, 1, reason: 'only _saveSection itself may call save() bare');
       expect(section, contains('Future<void> _saveSection()'));
       expect(section, contains('xray.notifySettingsChanged();'));
-      expect(section, contains('Applies at next connect.'));
+      // PIN UPDATED by build 2167 (WS4): the note is
+      // localized — ARB key emberSettingsAppliesAtNextConnect
+      // (en text preserved in app_en.arb: 'Applies at next
+      // connect.').
+      expect(section, contains('emberSettingsAppliesAtNextConnect'));
     });
   });
 
@@ -353,7 +364,7 @@ void main() {
       final pubspec = File('pubspec.yaml').readAsStringSync();
       // Updated by build 2110 (the standing per-build pin:
       // it names the build the tree currently ships as).
-      expect(pubspec, contains('version: 2.2.0+2166'));
+      expect(pubspec, contains('version: 2.2.0+2167'));
     });
   });
 }

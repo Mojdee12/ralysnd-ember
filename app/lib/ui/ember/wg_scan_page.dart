@@ -12,6 +12,7 @@
 /// device during development; an endpoint that does not
 /// complete a verified handshake never appears here.
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 
@@ -148,15 +149,13 @@ class _WgScanPageState extends State<WgScanPage> {
       setState(() {
         _scanning = false;
         _error =
-            'This config\u2019s keys or AmneziaWG values could not be '
-            'used for a handshake probe. Check the config in the '
-            'editor first.';
+            AppLocalizations.of(context).emberWgScanPageThisConfigu2019sKeysOr;
       });
     } catch (_) {
       if (!mounted || gen != _scanGen) return;
       setState(() {
         _scanning = false;
-        _error = 'The scan could not run. Try again.';
+        _error = AppLocalizations.of(context).emberWgScanPageTheScanCouldNot;
       });
     }
   }
@@ -178,10 +177,9 @@ class _WgScanPageState extends State<WgScanPage> {
       if (!mounted) return;
       setState(() => _connecting = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'That endpoint answered the scan but the tunnel did '
-            'not start — check the core logs.',
+            AppLocalizations.of(context).emberWgScanPageThatEndpointAnsweredThe,
           ),
         ),
       );
@@ -197,7 +195,7 @@ class _WgScanPageState extends State<WgScanPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Scan endpoints', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberWgScanPageScanEndpoints, style: Ember.heading),
       ),
       body: EmberBackground(
         child: ListView(
@@ -212,17 +210,12 @@ class _WgScanPageState extends State<WgScanPage> {
                   Text(profile.displayName, style: Ember.heading),
                   const SizedBox(height: 6),
                   Text(
-                    'Current endpoint: ${profile.address}:${profile.port}',
+                    AppLocalizations.of(context).emberWgScanPageCurrentEndpoint((profile.address).toString(), (profile.port).toString()),
                     style: Ember.body,
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'The scan samples endpoints from Cloudflare\u2019s '
-                    'WARP ranges and probes each with a real '
-                    'WireGuard handshake using this config\u2019s own '
-                    'keys and AmneziaWG parameters. Only endpoints '
-                    'that answer the handshake are listed, with '
-                    'the handshake time.',
+                    AppLocalizations.of(context).emberWgScanPageTheScanSamplesEndpoints,
                     style: Ember.caption,
                   ),
                 ],
@@ -234,10 +227,7 @@ class _WgScanPageState extends State<WgScanPage> {
         blur: false,
                 padding: const EdgeInsets.all(16),
                 child: Text(
-                  'Endpoint scanning probes Cloudflare WARP '
-                  'endpoints — this config\u2019s peer is not a WARP '
-                  'peer, so a scan could never find an answer for '
-                  'it.',
+                  AppLocalizations.of(context).emberWgScanPageEndpointScanningProbesCloudflare,
                   style: Ember.body,
                 ),
               )
@@ -246,9 +236,7 @@ class _WgScanPageState extends State<WgScanPage> {
         blur: false,
                 padding: const EdgeInsets.all(16),
                 child: Text(
-                  'Disconnect before scanning — the probes must '
-                  'travel directly, not through the running '
-                  'tunnel.',
+                  AppLocalizations.of(context).emberWgScanPageDisconnectBeforeScanningThe,
                   style: Ember.body,
                 ),
               )
@@ -260,8 +248,8 @@ class _WgScanPageState extends State<WgScanPage> {
                       label: _scanning
                           ? 'Scanning…'
                           : _results == null
-                          ? 'Start scan'
-                          : 'Scan again',
+                          ? AppLocalizations.of(context).emberWgScanPageStartScan
+                          : AppLocalizations.of(context).emberWgScanPageScanAgain,
                       icon: Icons.radar_rounded,
                       onTap: _scanning || _connecting ? null : _startScan,
                     ),
@@ -270,7 +258,7 @@ class _WgScanPageState extends State<WgScanPage> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: EmberButton(
-                        label: 'Cancel',
+                        label: AppLocalizations.of(context).emberShellCancel,
                         icon: Icons.close_rounded,
                         onTap: () {
                           _scanner?.cancel();
@@ -290,8 +278,7 @@ class _WgScanPageState extends State<WgScanPage> {
               if (_scanning) ...[
                 const SizedBox(height: 10),
                 Text(
-                  'Probed ${latDigits(_done)} of ${latDigits(_total)} '
-                  'endpoints…',
+                  AppLocalizations.of(context).emberWgScanPageProbedOfEndpoints((latDigits(_done)).toString(), (latDigits(_total)).toString()),
                   style: Ember.caption,
                 ),
               ],
@@ -306,12 +293,8 @@ class _WgScanPageState extends State<WgScanPage> {
                 const SizedBox(height: 14),
                 Text(
                   _results!.isEmpty
-                      ? 'No endpoint answered the handshake. The '
-                            'network may be filtering WireGuard, or '
-                            'the sampled endpoints are down.'
-                      : '${latDigits(_results!.length)} working '
-                            'endpoint${_results!.length == 1 ? '' : 's'} '
-                            '— tap one to use it and connect.',
+                      ? AppLocalizations.of(context).emberWgScanPageNoEndpointAnsweredThe
+                      : AppLocalizations.of(context).emberWgScanPageWorkingEndpointTapOne((latDigits(_results!.length)).toString(), (_results!.length == 1 ? '' : 's').toString()),
                   style: Ember.body,
                 ),
                 const SizedBox(height: 10),
@@ -339,7 +322,7 @@ class _WgScanPageState extends State<WgScanPage> {
                             child: Text(r.endpoint, style: Ember.body),
                           ),
                           Text(
-                            'handshake ${latDigits(r.handshakeMs)} ms',
+                            AppLocalizations.of(context).emberWgScanPageHandshakeMs((latDigits(r.handshakeMs)).toString()),
                             style: Ember.caption,
                           ),
                           const SizedBox(width: 6),
@@ -353,7 +336,7 @@ class _WgScanPageState extends State<WgScanPage> {
                     ),
                   ),
                 if (_connecting)
-                  Text('Connecting…', style: Ember.caption),
+                  Text(AppLocalizations.of(context).emberWgScanPageConnecting, style: Ember.caption),
               ],
             ],
           ],

@@ -11,6 +11,7 @@
 // Telemost or WBStream), and the tunnel rides the call.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -106,10 +107,9 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
     final link = parseOlcrtcLink(_v('link'));
     if (link == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'That is not a complete olcrtc:// link — it needs a '
-            'provider, a transport, a room and the 64-hex key.',
+            AppLocalizations.of(context).emberOlcrtcSettingsPageThatIsNotA,
           ),
         ),
       );
@@ -142,15 +142,15 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
       _set('videoTileRs', probe.olcrtcVideoTileRs);
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Link applied — review and save.')),
+       SnackBar(content: Text(AppLocalizations.of(context).emberOlcrtcSettingsPageLinkAppliedReviewAnd)),
     );
   }
 
   Future<void> _copyLink() async {
     if (!isOlcrtcKey(_v('key')) || _v('room').isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Fill in the room and a valid key first.'),
+         SnackBar(
+          content: Text(AppLocalizations.of(context).emberOlcrtcSettingsPageFillInTheRoom),
         ),
       );
       return;
@@ -180,7 +180,7 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
     await Clipboard.setData(ClipboardData(text: buildOlcrtcLink(probe)));
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('olcrtc:// link copied')),
+         SnackBar(content: Text(AppLocalizations.of(context).emberOlcrtcSettingsPageOlcrtcLinkCopied)),
       );
     }
   }
@@ -189,10 +189,9 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
     final complete = _v('room').isNotEmpty && isOlcrtcKey(_v('key'));
     if (!complete) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'Fill in the room and a valid shared key '
-            '(64 hex digits) first.',
+            AppLocalizations.of(context).emberOlcrtcSettingsPageFillInTheRoom2,
           ),
         ),
       );
@@ -306,21 +305,19 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
     final keyOk = isOlcrtcKey(_v('key'));
     final complete = _v('room').isNotEmpty && keyOk;
     final roomHint = switch (_provider) {
-      'jitsi' => 'Full room URL, e.g. https://meet.jit.si/myroom',
-      'telemost' => 'Room ID or link from Telemost',
-      _ => 'Room ID from WBStream',
+      'jitsi' => AppLocalizations.of(context).emberOlcrtcSettingsPageFullRoomUrlE,
+      'telemost' => AppLocalizations.of(context).emberOlcrtcSettingsPageRoomIdOrLink,
+      _ => AppLocalizations.of(context).emberOlcrtcSettingsPageRoomIdFromWbstream,
     };
     final stateLine = !_state.available
-        ? 'The OLCRTC client is not available in this build.'
+        ? AppLocalizations.of(context).emberOlcrtcSettingsPageTheOlcrtcClientIs
         : _state.ready
-        ? 'Client running — the call link is up, listening on '
-              '127.0.0.1:${latDigits(olcrtcListenPort)}.'
+        ? AppLocalizations.of(context).emberOlcrtcSettingsPageClientRunningTheCall((latDigits(olcrtcListenPort)).toString())
         : _state.running
-        ? 'Client is starting (joining the call)…'
+        ? AppLocalizations.of(context).emberOlcrtcSettingsPageClientIsStartingJoining
         : _state.stage == 'error'
-        ? 'Client stopped unexpectedly.'
-        : 'Client is not running. It starts with the next '
-              'V2Ray session while OLCRTC is the underlay.';
+        ? AppLocalizations.of(context).emberDnsttSettingsPageClientStoppedUnexpectedly
+        : AppLocalizations.of(context).emberOlcrtcSettingsPageClientIsNotRunning;
     return Scaffold(
       extendBodyBehindAppBar: true,
       backgroundColor: Ember.bg,
@@ -328,7 +325,7 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('OLCRTC settings', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberHomeOlcrtcSettings, style: Ember.heading),
         actions: [
           IconButton(
             onPressed: _saving ? null : () => unawaited(_save()),
@@ -342,7 +339,7 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
                     ),
                   )
                 : const Icon(Icons.check_rounded, color: Ember.orange),
-            tooltip: 'Save',
+            tooltip: AppLocalizations.of(context).emberRuleBuilderPageSave,
           ),
         ],
       ),
@@ -352,28 +349,17 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
           builder: (context, _) => ListView(
             padding: EdgeInsets.fromLTRB(18, MediaQuery.of(context).padding.top + kToolbarHeight + 6, 18, 24),
             children: [
-              _section('How OLCRTC works', [
+              _section(AppLocalizations.of(context).emberOlcrtcSettingsPageHowOlcrtcWorks, [
                 Text(
-                  'OLCRTC hides the tunnel inside a video call. '
-                  'This phone and your server both join the same '
-                  'call room with the same shared key, and the '
-                  'traffic rides the call\'s data/video channels, '
-                  'encrypted end to end. An olcrtc server (the '
-                  'same program in srv mode) must run on your '
-                  'host — the client alone does nothing. Ember '
-                  'runs the client on '
-                  '127.0.0.1:${latDigits(olcrtcListenPort)} and '
-                  'dials the V2Ray session through it. Jitsi + '
-                  'Data channel is upstream\'s recommended '
-                  'combination.',
+                  AppLocalizations.of(context).emberOlcrtcSettingsPageOlcrtcHidesTheTunnel((latDigits(olcrtcListenPort)).toString()),
                   style: Ember.caption,
                 ),
               ]),
-              _section('Share link', [
+              _section(AppLocalizations.of(context).emberOlcrtcSettingsPageShareLink, [
                 _text(
                   'link',
-                  'olcrtc:// link',
-                  hint: 'Paste a link to fill the form below',
+                  AppLocalizations.of(context).emberOlcrtcSettingsPageOlcrtcLink,
+                  hint: AppLocalizations.of(context).emberOlcrtcSettingsPagePasteALinkTo,
                 ),
                 Row(
                   children: [
@@ -387,7 +373,7 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
                         size: 16,
                         color: Ember.dim,
                       ),
-                      label: Text('Apply link', style: Ember.caption),
+                      label: Text(AppLocalizations.of(context).emberOlcrtcSettingsPageApplyLink, style: Ember.caption),
                     ),
                     TextButton.icon(
                       style: TextButton.styleFrom(
@@ -399,43 +385,39 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
                         size: 16,
                         color: Ember.dim,
                       ),
-                      label: Text('Copy my link', style: Ember.caption),
+                      label: Text(AppLocalizations.of(context).emberOlcrtcSettingsPageCopyMyLink, style: Ember.caption),
                     ),
                   ],
                 ),
                 Text(
-                  'Copy builds the link from the values in '
-                  'this form.',
+                  AppLocalizations.of(context).emberOlcrtcSettingsPageCopyBuildsTheLink,
                   style: Ember.caption,
                 ),
               ]),
-              _section('Call', [
-                _dropdown('Provider', _provider, const [
+              _section(AppLocalizations.of(context).emberLabelCall, [
+                _dropdown(AppLocalizations.of(context).emberLabelProvider, _provider,  [
                   ('jitsi', 'Jitsi'),
-                  ('telemost', 'Yandex Telemost'),
+                  ('telemost', AppLocalizations.of(context).emberOlcrtcSettingsPageYandexTelemost),
                   ('wbstream', 'WBStream'),
                 ], (v) => setState(() => _provider = v)),
-                _dropdown('Transport', _transport, const [
-                  ('datachannel', 'Data channel'),
-                  ('vp8channel', 'VP8 video channel'),
-                  ('seichannel', 'SEI video channel'),
-                  ('videochannel', 'Video channel (QR/tile)'),
+                _dropdown(AppLocalizations.of(context).emberAetherPagesTransport, _transport,  [
+                  ('datachannel', AppLocalizations.of(context).emberOlcrtcSettingsPageDataChannel),
+                  ('vp8channel', AppLocalizations.of(context).emberOlcrtcSettingsPageVp8VideoChannel),
+                  ('seichannel', AppLocalizations.of(context).emberOlcrtcSettingsPageSeiVideoChannel),
+                  ('videochannel', AppLocalizations.of(context).emberOlcrtcSettingsPageVideoChannelQrTile),
                 ], (v) => setState(() => _transport = v)),
-                _text('room', 'Room', hint: roomHint),
+                _text('room', AppLocalizations.of(context).emberLabelRoom, hint: roomHint),
                 _text(
                   'key',
-                  'Shared key',
-                  hint: '64 hex digits, same as the server',
+                  AppLocalizations.of(context).emberOlcrtcSettingsPageSharedKey,
+                  hint: AppLocalizations.of(context).emberOlcrtcSettingsPage64HexDigitsSame,
                 ),
                 Text(
                   _v('key').isEmpty
-                      ? 'The shared key is required — the client '
-                            'refuses to start without it. Generate '
-                            'one with: openssl rand -hex 32'
+                      ? AppLocalizations.of(context).emberOlcrtcSettingsPageTheSharedKeyIs
                       : keyOk
-                      ? 'Shared key looks valid.'
-                      : 'Not a valid key yet: it must be exactly '
-                            '64 hex digits.',
+                      ? AppLocalizations.of(context).emberOlcrtcSettingsPageSharedKeyLooksValid
+                      : AppLocalizations.of(context).emberDnsttSettingsPageNotAValidKey,
                   style: Ember.caption.copyWith(
                     color: _v('key').isNotEmpty && !keyOk
                         ? Ember.orange
@@ -445,45 +427,45 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
                 const SizedBox(height: 11),
                 _text(
                   'token',
-                  'Provider token (optional)',
-                  hint: 'Only for accounts that issue one (WBStream)',
+                  AppLocalizations.of(context).emberOlcrtcSettingsPageProviderTokenOptional,
+                  hint: AppLocalizations.of(context).emberOlcrtcSettingsPageOnlyForAccountsThat,
                 ),
                 _text(
                   'dns',
-                  'Resolver for the call service',
-                  hint: 'e.g. 8.8.8.8:53 — used by the client itself',
+                  AppLocalizations.of(context).emberOlcrtcSettingsPageResolverForTheCall,
+                  hint: AppLocalizations.of(context).emberOlcrtcSettingsPageDnsHint,
                 ),
               ]),
               if (_transport == 'vp8channel')
-                _section('VP8 channel', [
-                  _text('vp8Fps', 'FPS (blank = default)'),
-                  _text('vp8Batch', 'Frames per tick (blank = default)'),
+                _section(AppLocalizations.of(context).emberOlcrtcSettingsPageVp8Channel, [
+                  _text('vp8Fps', AppLocalizations.of(context).emberOlcrtcSettingsPageFpsBlankDefault),
+                  _text('vp8Batch', AppLocalizations.of(context).emberOlcrtcSettingsPageFramesPerTickBlank),
                 ]),
               if (_transport == 'seichannel')
-                _section('SEI channel', [
-                  _text('seiFps', 'FPS (blank = default)'),
-                  _text('seiBatch', 'Frames per tick (blank = default)'),
-                  _text('seiFrag', 'Fragment size, bytes (blank = default)'),
-                  _text('seiAckMs', 'ACK timeout, ms (blank = default)'),
+                _section(AppLocalizations.of(context).emberOlcrtcSettingsPageSeiChannel, [
+                  _text('seiFps', AppLocalizations.of(context).emberOlcrtcSettingsPageFpsBlankDefault),
+                  _text('seiBatch', AppLocalizations.of(context).emberOlcrtcSettingsPageFramesPerTickBlank),
+                  _text('seiFrag', AppLocalizations.of(context).emberOlcrtcSettingsPageFragmentSizeBytesBlank),
+                  _text('seiAckMs', AppLocalizations.of(context).emberOlcrtcSettingsPageAckTimeoutMsBlank),
                 ]),
               if (_transport == 'videochannel')
-                _section('Video channel', [
-                  _text('videoWidth', 'Width, px (blank = default)'),
-                  _text('videoHeight', 'Height, px (blank = default)'),
-                  _text('videoFps', 'FPS (blank = default)'),
+                _section(AppLocalizations.of(context).emberOlcrtcSettingsPageVideoChannel, [
+                  _text('videoWidth', AppLocalizations.of(context).emberOlcrtcSettingsPageWidthPxBlankDefault),
+                  _text('videoHeight', AppLocalizations.of(context).emberOlcrtcSettingsPageHeightPxBlankDefault),
+                  _text('videoFps', AppLocalizations.of(context).emberOlcrtcSettingsPageFpsBlankDefault),
                   _text(
                     'videoCodec',
-                    'Codec: qrcode or tile (blank = default)',
+                    AppLocalizations.of(context).emberOlcrtcSettingsPageCodecQrcodeOrTile,
                   ),
-                  _text('videoQrSize', 'QR fragment size (blank = default)'),
+                  _text('videoQrSize', AppLocalizations.of(context).emberOlcrtcSettingsPageQrFragmentSizeBlank),
                   _text(
                     'videoQrRecovery',
-                    'QR recovery: low/medium/high/highest',
+                    AppLocalizations.of(context).emberOlcrtcSettingsPageQrRecoveryLowMedium,
                   ),
-                  _text('videoTileModule', 'Tile size, px (tile only)'),
-                  _text('videoTileRs', 'Tile parity % (tile only)'),
+                  _text('videoTileModule', AppLocalizations.of(context).emberOlcrtcSettingsPageTileSizePxTile),
+                  _text('videoTileRs', AppLocalizations.of(context).emberOlcrtcSettingsPageTileParityTileOnly),
                 ]),
-              _section('Client', [
+              _section(AppLocalizations.of(context).emberLabelClient, [
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -508,7 +490,7 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
                           size: 18,
                           color: MapUi.dim,
                         ),
-                        tooltip: 'Refresh',
+                        tooltip: AppLocalizations.of(context).emberLabelRefresh,
                       ),
                   ],
                 ),
@@ -534,8 +516,8 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
                           );
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Client log copied'),
+                               SnackBar(
+                                content: Text(AppLocalizations.of(context).emberDnsttSettingsPageClientLogCopied),
                               ),
                             );
                           }
@@ -545,7 +527,7 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
                           size: 16,
                           color: Ember.dim,
                         ),
-                        label: Text('Copy', style: Ember.caption),
+                        label: Text(AppLocalizations.of(context).emberDnsttSettingsPageCopy, style: Ember.caption),
                       ),
                       TextButton.icon(
                         style: TextButton.styleFrom(
@@ -561,7 +543,7 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
                           color: Ember.dim,
                         ),
                         label: Text(
-                          _logExpanded ? 'Show less' : 'Show more',
+                          _logExpanded ? AppLocalizations.of(context).emberSettingsShowLess : AppLocalizations.of(context).emberSettingsShowMore,
                           style: Ember.caption,
                         ),
                       ),
@@ -571,10 +553,8 @@ class _OlcrtcSettingsPageState extends State<OlcrtcSettingsPage> {
                 const SizedBox(height: 4),
                 Text(
                   complete
-                      ? 'Ready: the next V2Ray session with the '
-                            'OLCRTC underlay will start this client.'
-                      : 'Fill in the room and the shared key to '
-                            'use the OLCRTC underlay.',
+                      ? AppLocalizations.of(context).emberOlcrtcSettingsPageReadyTheNextV2ray
+                      : AppLocalizations.of(context).emberOlcrtcSettingsPageFillInTheRoom3,
                   style: Ember.caption,
                 ),
               ]),

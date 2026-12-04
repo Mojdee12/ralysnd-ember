@@ -394,12 +394,12 @@ class _SettingsPageState extends State<SettingsPage> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('The settings could not be loaded.'),
+                   Text(AppLocalizations.of(context).emberSettingsPageTheSettingsCouldNot),
                   const SizedBox(height: 12),
                   TextButton.icon(
                     onPressed: () => _load(),
                     icon: const Icon(Icons.refresh_rounded),
-                    label: const Text('Retry'),
+                    label:  Text(AppLocalizations.of(context).emberSettingsRetry),
                   ),
                 ],
               )
@@ -1212,7 +1212,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: const Icon(Icons.open_in_new_rounded, size: 20),
                 onTap: () => runShowingErrors(
                   context,
-                  () async => openUrl('${await _core.dashboardLink()}'),
+                  () async => openUrl(AppLocalizations.of(context).emberAboutPageText((await _core.dashboardLink()).toString())),
                 ),
               ),
             ],
@@ -1912,7 +1912,7 @@ class _ProxyLoginState extends State<_ProxyLogin> {
             isDense: true,
             border: const OutlineInputBorder(),
             suffixIcon: IconButton(
-              tooltip: _show ? 'Hide password' : 'Show password',
+              tooltip: _show ? AppLocalizations.of(context).emberSettingsPageHidePassword : AppLocalizations.of(context).emberSettingsPageShowPassword,
               icon: Icon(
                 _show ? Icons.visibility_off : Icons.visibility,
                 size: 18,
@@ -1959,7 +1959,7 @@ class _PortRow extends StatelessWidget {
   Widget build(BuildContext context) => _Row(
     icon: icon,
     label: label,
-    value: '${portOf(listen) ?? '—'}',
+    value: AppLocalizations.of(context).emberSettingsPageText5((portOf(listen) ?? '—').toString()),
     onTap: listen.isEmpty ? null : onChange,
   );
 }
@@ -2250,7 +2250,7 @@ class _DestinationTestState extends State<_DestinationTest> {
               if (r.rule.isNotEmpty)
                 Text(l.ruleMatched(r.rule), style: theme.textTheme.bodySmall),
               if (r.resolved.isNotEmpty)
-                Text('→ ${r.resolved}', style: theme.textTheme.bodySmall),
+                Text(AppLocalizations.of(context).emberSettingsPageText6((r.resolved).toString()), style: theme.textTheme.bodySmall),
               if (r.portRefused)
                 Text(
                   l.portRefusedNote,
@@ -2438,7 +2438,7 @@ class _DnsResultRow extends StatelessWidget {
     final filtered = _filteredAnswer(r);
     String addrs(List<String> a) => a.isEmpty
         ? '—'
-        : [a.first, if (a.length > 1) '+${a.length - 1}'].join(' ');
+        : [a.first, if (a.length > 1) AppLocalizations.of(context).emberSettingsPageText((a.length - 1).toString())].join(' ');
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
@@ -2473,8 +2473,8 @@ class _DnsResultRow extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(
                   ok
-                      ? '${l.dnsAnswer} ${ltr(addrs(r.addrs))}'
-                      : '${l.dnsAnswer} ${r.error}',
+                      ? AppLocalizations.of(context).emberSettingsPageText3((l.dnsAnswer).toString(), (ltr(addrs(r.addrs))).toString())
+                      : AppLocalizations.of(context).emberSettingsPageText2((l.dnsAnswer).toString(), (r.error).toString()),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: ok ? null : StatusColors.bad,
                   ),
@@ -2484,7 +2484,7 @@ class _DnsResultRow extends StatelessWidget {
                 if (r.differs && r.systemAddrs.isNotEmpty)
                   Text(
                     [
-                      '${l.dnsNetworkAnswer} ${ltr(addrs(r.systemAddrs))}',
+                      AppLocalizations.of(context).emberSettingsPageText4((l.dnsNetworkAnswer).toString(), (ltr(addrs(r.systemAddrs))).toString()),
                       if (filtered) l.dnsFiltered,
                     ].join(' · '),
                     style: theme.textTheme.bodySmall?.copyWith(

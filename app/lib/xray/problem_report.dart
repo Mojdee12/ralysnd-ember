@@ -28,6 +28,7 @@
 /// user-initiated share sheet.
 library;
 
+import '../l10n/app_localizations.dart';
 import 'xray_models.dart';
 
 /// The event taxonomy. Values are the stored strings —
@@ -59,18 +60,34 @@ abstract final class ProblemTypes {
   ];
 
   /// The plain-language label the report and the share
-  /// text use for a type.
-  static String label(String type) => switch (type) {
-    connectFailure => 'Connect failure',
-    proofUnverified => 'Adopted without proof',
-    dnsFailure => 'DNS resolution failure',
-    handshakeTimeout => 'Handshake timeout',
-    coreStartFailure => 'Core start failure',
-    previousSessionCrash => 'Previous session ended abruptly',
-    importRejection => 'Import rejected',
-    sidecarFailure => 'Sidecar start failure',
-    regionHopLockout => 'RegionHop panel lockout',
-    leakWarning => 'Possible traffic leak',
+  /// text use for a type. Build 2167 (WS4 finisher): an
+  /// optional [l] localizes the label for the on-screen
+  /// report; without one the original English is returned
+  /// (the share-text digest keeps its test-pinned shape
+  /// and existing tests pin the English fallback).
+  static String label(String type, [AppLocalizations? l]) => switch (type) {
+    connectFailure =>
+      l?.emberDailyReportProblemConnectFailure ?? 'Connect failure',
+    proofUnverified =>
+      l?.emberDailyReportProblemProofUnverified ?? 'Adopted without proof',
+    dnsFailure =>
+      l?.emberDailyReportProblemDnsFailure ?? 'DNS resolution failure',
+    handshakeTimeout =>
+      l?.emberDailyReportProblemHandshakeTimeout ?? 'Handshake timeout',
+    coreStartFailure =>
+      l?.emberDailyReportProblemCoreStartFailure ?? 'Core start failure',
+    previousSessionCrash =>
+      l?.emberDailyReportProblemPreviousSessionCrash ??
+          'Previous session ended abruptly',
+    importRejection =>
+      l?.emberDailyReportProblemImportRejection ?? 'Import rejected',
+    sidecarFailure =>
+      l?.emberDailyReportProblemSidecarFailure ?? 'Sidecar start failure',
+    regionHopLockout =>
+      l?.emberDailyReportProblemRegionhopLockout ??
+          'RegionHop panel lockout',
+    leakWarning =>
+      l?.emberDailyReportProblemLeakWarning ?? 'Possible traffic leak',
     _ => type,
   };
 }
@@ -184,6 +201,7 @@ String oneTapReportText(
   ProblemJournal journal, {
   required DateTime now,
   required String appLine,
+  AppLocalizations? l,
 }) {
   String two(int v) => v.toString().padLeft(2, '0');
   String dateOf(DateTime d) => '${d.year}-${two(d.month)}-${two(d.day)}';
@@ -227,7 +245,7 @@ String oneTapReportText(
   }
   b
     ..writeln()
-    ..write(journal.digestText(now));
+    ..write(journal.digestText(now, l: l));
   return b.toString().trimRight();
 }
 
@@ -312,8 +330,12 @@ class ProblemJournal {
 
   /// The share payload: plain text, counts first, then the
   /// day's list. The exact shape is pinned by a test —
-  /// change it deliberately, never casually.
-  String digestText(DateTime day) {
+  /// change it deliberately, never casually. Build 2167
+  /// (WS4 finisher): an optional [l] localizes the type
+  /// labels only; the report header lines stay English
+  /// (a shared report's fixed format), and without [l]
+  /// the pinned English shape is byte-identical.
+  String digestText(DateTime day, {AppLocalizations? l}) {
     String two(int v) => v.toString().padLeft(2, '0');
     final date =
         '${day.year}-${two(day.month)}-${two(day.day)}';
@@ -327,7 +349,7 @@ class ProblemJournal {
       return b.toString().trimRight();
     }
     for (final entry in counts.entries) {
-      b.writeln('${ProblemTypes.label(entry.key)}: ${entry.value}');
+      b.writeln('${ProblemTypes.label(entry.key, l)}: ${entry.value}');
     }
     b
       ..writeln()

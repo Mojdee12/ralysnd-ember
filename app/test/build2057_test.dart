@@ -332,9 +332,12 @@ void main() {
         _dart('ui/ember/ember_home.dart'),
         contains('hasUnsupportedPlugin'),
       );
+      // PIN UPDATED by build 2167 (WS4): the badge label is
+      // localized — ARB key emberHomePluginNotApplied (en
+      // text preserved in app_en.arb: 'Plugin not applied').
       expect(
         _dart('ui/ember/ember_home.dart'),
-        contains('Plugin not applied'),
+        contains('emberHomePluginNotApplied'),
       );
     });
   });

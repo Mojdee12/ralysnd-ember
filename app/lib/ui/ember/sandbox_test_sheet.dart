@@ -6,6 +6,7 @@
 /// runs in a throwaway core on a free port.
 
 import 'package:flutter/material.dart';
+import '../../l10n/app_localizations.dart';
 
 import '../../xray/sandbox_test.dart';
 import '../../xray/xray_controller.dart';
@@ -126,26 +127,26 @@ class SandboxTestSheet extends StatelessWidget {
               child: Column(
                 children: [
                   _Row(
-                    label: 'Delay',
+                    label: AppLocalizations.of(context).emberLabelDelay,
                     value: result.delayMs >= 0
-                        ? '${latDigits(result.delayMs)} ms'
+                        ? AppLocalizations.of(context).emberSandboxTestSheetMs((latDigits(result.delayMs)).toString())
                         : '—',
                   ),
                   const SizedBox(height: 10),
                   _Row(
-                    label: 'Connection hold',
+                    label: AppLocalizations.of(context).emberSandboxTestSheetConnectionHold,
                     value: result.ok
-                        ? '${latDigits(result.heldProbes)}/3 probes'
+                        ? AppLocalizations.of(context).emberSandboxTestSheet3Probes((latDigits(result.heldProbes)).toString())
                         : '—',
-                    caption: result.ok ? _probeTimes(result) : null,
+                    caption: result.ok ? _probeTimes(result, AppLocalizations.of(context)) : null,
                   ),
                   const SizedBox(height: 10),
                   _Row(
-                    label: 'Exit IP',
+                    label: AppLocalizations.of(context).emberLeakTestPageExitIp,
                     value: result.exitIp.isNotEmpty ? result.exitIp : '—',
                   ),
                   const SizedBox(height: 10),
-                  _Row(label: 'Exit country', value: _exitCountry(result)),
+                  _Row(label: AppLocalizations.of(context).emberLeakTestPageExitCountry, value: _exitCountry(result)),
                 ],
               ),
             ),
@@ -154,7 +155,7 @@ class SandboxTestSheet extends StatelessWidget {
             const SizedBox(height: 16),
             if (onConnect != null && verdict != SandboxVerdict.failed)
               EmberButton(
-                label: 'Connect',
+                label: AppLocalizations.of(context).connectAction,
                 icon: Icons.power_settings_new_rounded,
                 onTap: () => onConnect!(),
               ),
@@ -164,7 +165,7 @@ class SandboxTestSheet extends StatelessWidget {
               child: TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 child: Text(
-                  'Close',
+                  AppLocalizations.of(context).emberDiagnosticsQrDialogClose,
                   style: Ember.body.copyWith(color: Ember.dim),
                 ),
               ),
@@ -175,9 +176,9 @@ class SandboxTestSheet extends StatelessWidget {
     );
   }
 
-  static String _probeTimes(SandboxTestResult r) {
+  static String _probeTimes(SandboxTestResult r, AppLocalizations l) {
     String ms(int v) => v >= 0 ? latDigits(v) : '—';
-    return '${ms(r.p0)} · ${ms(r.p1)} · ${ms(r.p2)} ms';
+    return l.emberSandboxTestSheetMs2((ms(r.p0)).toString(), (ms(r.p1)).toString(), (ms(r.p2)).toString());
   }
 
   static String _exitCountry(SandboxTestResult r) {

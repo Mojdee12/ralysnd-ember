@@ -101,17 +101,17 @@ class DenseProfileRow extends StatelessWidget {
       // own state — the test never ran, so the row must not
       // claim the profile failed.
       if (profile.delayStage == 'sidecar-busy') {
-        return const _DensePill(text: 'Sidecar busy', color: Ember.orange);
+        return  _DensePill(text: AppLocalizations.of(context).emberProfileRowSidecarBusy, color: Ember.orange);
       }
       // Build 2162 (item 9): no network transport when the
       // test was asked for — the test never ran, so the row
       // reads Unknown, not Failed.
       if (profile.delayStage == 'no-network') {
-        return const _DensePill(text: 'Unknown', color: MapUi.dim);
+        return  _DensePill(text: AppLocalizations.of(context).emberProfileRowUnknown, color: MapUi.dim);
       }
       if (profile.delayFailed) {
-        return const Text(
-          'Failed',
+        return  Text(
+          AppLocalizations.of(context).emberServersFailed,
           style: TextStyle(fontSize: Ember.fontTitle, color: Ember.red),
         );
       }
@@ -139,14 +139,13 @@ class DenseProfileRow extends StatelessWidget {
       metaParts.add(
         [
           if (profile.tcpPingMs >= 0)
-            'TCP connect ${latDigits(profile.tcpPingMs)} ms'
+            AppLocalizations.of(context).emberProfileRowTcpConnectMs((latDigits(profile.tcpPingMs)).toString())
           else if (profile.tcpPingFailed)
-            'TCP connect failed',
+            AppLocalizations.of(context).emberProfileRowTcpConnectFailed,
           if (profile.lastSpeedBps >= 0 && profile.lastSpeedUpBps >= 0)
-            'Speed test Down ${fmtRate(profile.lastSpeedBps)}'
-                ' · Up ${fmtRate(profile.lastSpeedUpBps)}'
+            AppLocalizations.of(context).emberProfileRowSpeedTestDownUp((fmtRate(profile.lastSpeedBps)).toString(), (fmtRate(profile.lastSpeedUpBps)).toString())
           else if (profile.lastSpeedBps >= 0)
-            'Last speed test ${fmtRate(profile.lastSpeedBps)}',
+            AppLocalizations.of(context).emberProfileRowLastSpeedTest((fmtRate(profile.lastSpeedBps)).toString()),
         ].join(' · '),
       );
     }
@@ -154,7 +153,7 @@ class DenseProfileRow extends StatelessWidget {
     // round, connection already open) — only when the gate
     // recorded one.
     if (profile.warmDelayMs >= 0) {
-      metaParts.add('warm ${latDigits(profile.warmDelayMs)}ms');
+      metaParts.add(AppLocalizations.of(context).emberProfileRowWarmMs((latDigits(profile.warmDelayMs)).toString()));
     }
     final metaText = metaParts.join(' · ');
     final metaIsFailedTcpOnly =
@@ -194,8 +193,8 @@ class DenseProfileRow extends StatelessWidget {
               ),
               if (activeHere) ...[
                 const SizedBox(width: 8),
-                const Text(
-                  'ACTIVE',
+                 Text(
+                  AppLocalizations.of(context).emberProfileRowActive,
                   style: TextStyle(
                     fontSize: Ember.fontMicro,
                     fontWeight: FontWeight.w800,
@@ -254,40 +253,40 @@ class DenseProfileRow extends StatelessWidget {
                 unawaited(actOnProfile(context, xray, profile, v)),
             itemBuilder: (_) => [
               if (liveHere)
-                const PopupMenuItem(
+                 PopupMenuItem(
                   value: 'disconnect',
-                  child: Text('Disconnect', style: TextStyle(color: Ember.red)),
+                  child: Text(AppLocalizations.of(context).emberProfileRowDisconnect, style: TextStyle(color: Ember.red)),
                 ),
-              const PopupMenuItem(
+               PopupMenuItem(
                 value: 'sandbox',
-                child: Text('Sandbox test'),
+                child: Text(AppLocalizations.of(context).emberProfileRowSandboxTest),
               ),
-              const PopupMenuItem(
+               PopupMenuItem(
                 value: 'services',
-                child: Text('Check services'),
+                child: Text(AppLocalizations.of(context).emberProfileRowCheckServices),
               ),
               PopupMenuItem(value: 'delay', child: Text(l.delayTest)),
-              const PopupMenuItem(value: 'tcpping', child: Text('TCP ping')),
+               PopupMenuItem(value: 'tcpping', child: Text(AppLocalizations.of(context).emberProfileRowTcpPing)),
               PopupMenuItem(value: 'speed', child: Text(l.speedTest)),
               // Build 2095 (feature 14): quick rename
               // without opening the full editor.
-              const PopupMenuItem(value: 'rename', child: Text('Rename\u2026')),
+               PopupMenuItem(value: 'rename', child: Text(AppLocalizations.of(context).emberProfileRowRenameu2026)),
               PopupMenuItem(value: 'edit', child: Text(l.editProfile)),
               PopupMenuItem(
                 value: 'star',
                 child: Text(
                   profile.starred
-                      ? 'Remove from favorites'
-                      : 'Add to favorites',
+                      ? AppLocalizations.of(context).emberProfileRowRemoveFromFavorites
+                      : AppLocalizations.of(context).emberProfileRowAddToFavorites,
                 ),
               ),
               PopupMenuItem(value: 'duplicate', child: Text(l.duplicate)),
               PopupMenuItem(value: 'resetStats', child: Text(l.resetStats)),
               PopupMenuItem(value: 'qr', child: Text(l.shareQr)),
               PopupMenuItem(value: 'copy', child: Text(l.copyLink)),
-              const PopupMenuItem(
+               PopupMenuItem(
                 value: 'protected',
-                child: Text('Copy protected link\u2026'),
+                child: Text(AppLocalizations.of(context).emberProfileRowCopyProtectedLinku2026),
               ),
               PopupMenuItem(
                 value: 'delete',
@@ -319,11 +318,8 @@ class DenseProfileRow extends StatelessWidget {
                 if (profile.isInsecureProxy) ...[
                   Tooltip(
                     message:
-                        'Not secure — this is '
-                        '${profile.insecureProxyReason}. Anyone on '
-                        'the network path can read the traffic '
-                        'through it.',
-                    child: const Row(
+                        AppLocalizations.of(context).emberProfileRowNotSecureThisIs((profile.insecureProxyReason).toString()),
+                    child:  Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
@@ -333,7 +329,7 @@ class DenseProfileRow extends StatelessWidget {
                         ),
                         SizedBox(width: 4),
                         Text(
-                          'Not secure',
+                          AppLocalizations.of(context).emberProfileRowNotSecure,
                           style: TextStyle(
                             fontSize: Ember.fontMicro,
                             color: Ember.red,
@@ -452,22 +448,22 @@ Future<void> actOnProfile(
         );
         final name = await showEmberFormDialog<String>(
           context,
-          title: 'Rename config',
+          title: AppLocalizations.of(context).emberProfileRowRenameConfig,
           content: TextField(
             controller: field,
             autofocus: true,
             style: Ember.body,
-            decoration: emberField(context, 'Config name'),
+            decoration: emberField(context, AppLocalizations.of(context).emberProfileRowConfigName),
             onSubmitted: (v) => Navigator.of(context).pop(v),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Cancel'),
+              child:  Text(AppLocalizations.of(context).emberShellCancel),
             ),
             TextButton(
               onPressed: () => Navigator.of(context).pop(field.text),
-              child: const Text('Rename'),
+              child:  Text(AppLocalizations.of(context).emberProfileRowRename),
             ),
           ],
         );
@@ -510,7 +506,7 @@ Future<void> actOnProfile(
           SnackBar(
             content: Text(
               ms >= 0
-                  ? '${l.delayTest}: ${latDigits(ms)} ${l.msUnit}'
+                  ? AppLocalizations.of(context).emberProfileRowText((l.delayTest).toString(), (latDigits(ms)).toString(), (l.msUnit).toString())
                   : l.testFailed,
             ),
           ),
@@ -530,8 +526,8 @@ Future<void> actOnProfile(
           SnackBar(
             content: Text(
               ms >= 0
-                  ? 'TCP connect: ${latDigits(ms)} ms'
-                  : 'TCP connect failed — the endpoint did not answer.',
+                  ? AppLocalizations.of(context).emberProfileRowTcpConnectMs2((latDigits(ms)).toString())
+                  : AppLocalizations.of(context).emberProfileRowTcpConnectFailedThe,
             ),
           ),
         );
@@ -546,13 +542,7 @@ Future<void> actOnProfile(
           SnackBar(
             content: Text(
               bps >= 0
-                  ? '${l.speedTest}: '
-                        '${profile.delayMs >= 0 ? '${latDigits(profile.delayMs)} ms · ' : ''}'
-                        // Build 2150 (audit E49-20): words,
-                        // not the tofu-prone arrow glyphs —
-                        // the string-form rule.
-                        'Down ${fmtRate(bps)}'
-                        '${profile.lastSpeedUpBps >= 0 ? ' · Up ${fmtRate(profile.lastSpeedUpBps)}' : ''}'
+                  ? AppLocalizations.of(context).emberProfileRowDown((l.speedTest).toString(), (profile.delayMs >= 0 ? '${latDigits(profile.delayMs)} ms · ' : '').toString(), (fmtRate(bps)).toString(), (profile.lastSpeedUpBps >= 0 ? AppLocalizations.of(context).emberProfileRowUpRate((fmtRate(profile.lastSpeedUpBps)).toString()) : '').toString())
                   : l.testFailed,
             ),
           ),
@@ -585,16 +575,15 @@ Future<void> actOnProfile(
       if (!context.mounted) return;
       final confirmed = await showEmberConfirm(
         context,
-        title: 'Delete profile?',
+        title: AppLocalizations.of(context).emberProfileRowDeleteProfile,
         // Build 2098 (post-2097 audit L17): the
         // disconnect-first disclosure the multi-delete
         // confirmation already carries — a single delete
         // of the connected profile disconnects it too,
         // and the user should read that before confirming.
         message:
-            'Delete "${profile.displayName}"? This cannot be '
-            'undone. If it is connected, it is disconnected first.',
-        confirmLabel: 'Delete',
+            AppLocalizations.of(context).emberProfileRowDeleteThisCannotBe((profile.displayName).toString()),
+        confirmLabel: AppLocalizations.of(context).emberServersDelete,
       );
       if (confirmed) await xray.deleteProfile(profile);
   }
@@ -620,8 +609,8 @@ Future<void> connectFromTest(
             // message is raw internals (the wireguard_pages
             // pattern).
             e.message == 'wg-all-peers-failed'
-                ? 'No peer of this config carried traffic'
-                : 'The tunnel did not start — check the core logs',
+                ? AppLocalizations.of(context).emberShellNoPeerOfThis
+                : AppLocalizations.of(context).emberProfileRowTheTunnelDidNot,
           ),
         ),
       );
@@ -640,14 +629,13 @@ Future<void> shareProtected(BuildContext context, Profile profile) async {
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (dialogContext, setDialogState) => AlertDialog(
-        title: Text('Protected link', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberProfileRowProtectedLink, style: Ember.heading),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'The link is encrypted with this password and '
-              'carries an expiry. Share the password separately.',
+              AppLocalizations.of(context).emberProfileRowTheLinkIsEncrypted,
               style: Ember.dimStyle,
             ),
             const SizedBox(height: 12),
@@ -656,23 +644,23 @@ Future<void> shareProtected(BuildContext context, Profile profile) async {
               obscureText: true,
               autofocus: true,
               style: Ember.body,
-              decoration: emberField(context, 'Password'),
+              decoration: emberField(context, AppLocalizations.of(context).password),
             ),
             const SizedBox(height: 12),
             Row(
               children: [
-                Text('Expires in', style: Ember.dimStyle),
+                Text(AppLocalizations.of(context).emberProfileRowExpiresIn, style: Ember.dimStyle),
                 const Spacer(),
                 DropdownButton<int>(
                   value: hours,
                   dropdownColor: Ember.card,
                   underline: const SizedBox.shrink(),
                   style: Ember.body,
-                  items: const [
-                    DropdownMenuItem(value: 1, child: Text('1 hour')),
-                    DropdownMenuItem(value: 24, child: Text('1 day')),
-                    DropdownMenuItem(value: 168, child: Text('1 week')),
-                    DropdownMenuItem(value: 720, child: Text('30 days')),
+                  items:  [
+                    DropdownMenuItem(value: 1, child: Text(AppLocalizations.of(context).emberProfileRow1Hour)),
+                    DropdownMenuItem(value: 24, child: Text(AppLocalizations.of(context).emberProfileRow1Day)),
+                    DropdownMenuItem(value: 168, child: Text(AppLocalizations.of(context).emberProfileRow1Week)),
+                    DropdownMenuItem(value: 720, child: Text(AppLocalizations.of(context).emberProfileRow30Days)),
                   ],
                   onChanged: (v) {
                     if (v != null) setDialogState(() => hours = v);
@@ -685,7 +673,7 @@ Future<void> shareProtected(BuildContext context, Profile profile) async {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
+            child:  Text(AppLocalizations.of(context).emberShellCancel),
           ),
           TextButton(
             onPressed: () {
@@ -699,7 +687,7 @@ Future<void> shareProtected(BuildContext context, Profile profile) async {
                 ),
               );
             },
-            child: const Text('Copy link'),
+            child:  Text(AppLocalizations.of(context).emberProfileRowCopyLink),
           ),
         ],
       ),
@@ -712,8 +700,8 @@ Future<void> shareProtected(BuildContext context, Profile profile) async {
   await copySensitive(made);
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Protected link copied — it clears itself in a minute.'),
+       SnackBar(
+        content: Text(AppLocalizations.of(context).emberProfileRowProtectedLinkCopiedIt),
       ),
     );
   }

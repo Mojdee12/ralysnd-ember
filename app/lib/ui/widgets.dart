@@ -81,7 +81,7 @@ class PhaseLook {
       Phase.error when s.state.proxyPortInUse => PhaseLook(
         l.stateError,
         StatusColors.bad,
-        l.proxyPortInUse('${portOf(s.state.address) ?? s.state.address}'),
+        l.proxyPortInUse((portOf(s.state.address) ?? s.state.address).toString()),
       ),
       Phase.error => PhaseLook(l.stateError, StatusColors.bad, message),
       // Turned off on the phone.
@@ -98,7 +98,7 @@ String stateText(AppLocalizations l, EngineState s) => switch (s.code) {
   StateCode.noAccounts => l.waitingForAccount,
   StateCode.noUsableAccount => l.failNoAccount,
   StateCode.startFailed when portOf(s.address) != null => l.proxyStartFailed(
-    '${portOf(s.address)}',
+    (portOf(s.address)).toString(),
   ),
   _ => s.message,
 };
@@ -110,7 +110,7 @@ String describeProblem(AppLocalizations l, CoreUnavailable e) =>
       CoreProblem.notAnswering => l.errNotAnswering,
       CoreProblem.refused => l.errRefused,
       CoreProblem.portInUse => l.errPortInUse(
-        '${portOf(e.detail) ?? e.detail}',
+        (portOf(e.detail) ?? e.detail).toString(),
       ),
       CoreProblem.noCore => l.errNoCore(e.detail),
       CoreProblem.exited => l.errCoreExited(e.detail),

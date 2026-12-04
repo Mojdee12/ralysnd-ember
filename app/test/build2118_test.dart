@@ -40,7 +40,7 @@ String _between(String text, String from, String to) {
 
 void main() {
   test('pubspec is 2.2.0+2119', () {
-    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2166'));
+    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2167'));
   });
 
   test('backdrop asset is a 3200px WebP over 600 KB', () {
@@ -138,8 +138,11 @@ void main() {
 
   test('settings Connection monolith is split into three panels', () {
     final settings = _read('lib/ui/ember/ember_settings.dart');
-    expect(settings, contains("title: 'Sniffing'"));
-    expect(settings, contains("title: 'Advanced'"));
+    // PIN UPDATED by build 2167 (WS4): both panel titles
+    // are localized now — ARB keys sniffing (en 'Sniffing')
+    // and sectionAdvanced (en 'Advanced').
+    expect(settings, contains('title: AppLocalizations.of(context).sniffing'));
+    expect(settings, contains('title: AppLocalizations.of(context).sectionAdvanced'));
   });
 
   test('DPI Lab actions are glass pills, cards flat hairline', () {

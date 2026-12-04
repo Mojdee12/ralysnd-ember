@@ -140,7 +140,11 @@ void main() {
 
     test('the Settings row exists in the Xray section', () {
       final ui = dartSrc('ui/ember/ember_settings.dart');
-      expect(ui, contains("label: 'Connected-but-blocked alert'"));
+      // PIN UPDATED by build 2167 (WS4): the row label is
+      // localized now — ARB key
+      // emberSettingsConnectedButBlockedAlert (en
+      // preserved: 'Connected-but-blocked alert').
+      expect(ui, contains('label: AppLocalizations.of(context).emberSettingsConnectedButBlockedAlert'));
       expect(ui, contains('value: s.blockedAlert'));
     });
   });
@@ -217,7 +221,7 @@ void main() {
     test('pubspec carries 2.2.0+2154', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
   });

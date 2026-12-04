@@ -35,6 +35,103 @@ void main() {
     'psiphonVpnMode', // VPN
     'modeV2ray', // V2Ray
     'fieldSeed', // Seed — config token
+    // PIN UPDATED by build 2167 (WS4): the keys below were
+    // added when ~85 UI files were routed through
+    // AppLocalizations. Their en/fa values are identical BY
+    // DESIGN, in the same classes the original allowlist
+    // covers: brand and protocol/product proper nouns
+    // (EmberWarp, Lantern, OpenVPN, Psiphon, WireGuard,
+    // RegionHop, URnetwork, V2Ray, GitHub, Yandex Telemost,
+    // Cloudflare caps labels, EMBER, MASQUE), license proper
+    // names (GPL/AGPL/MPL/CC texts), language endonyms in the
+    // picker (Azərbaycan dili, Bahasa Indonesia, Português
+    // (Brasil), Tiếng Việt), config-field tokens (Alter ID,
+    // Finalmask (JSON), SNI, PING, NOT operator, font name),
+    // numeric/IP examples, the Latin 'Built by Ralysnd'
+    // credit line, and placeholder-only format strings
+    // ({value}, {two}:{two2}, …) that carry no translatable
+    // text at all. 'emberProfileCountryText' is deliberately
+    // NOT allowlisted — see build2167-repair-r2.md.
+    'emberAccountsV2goU2014', // 'v2go — ' product token (build 2167 WS4)
+    'emberBuiltBy',
+    'emberHome100',
+    'emberHomeEmberwarp',
+    'emberHomeMs',
+    'emberHomePing',
+    'emberSettingsText',
+    'emberShellEmber',
+    'emberShellMasque',
+    'emberProfileEditorAlterId',
+    'emberProfileEditorFinalmaskJson',
+    'emberProfileRowText',
+    'emberServersV2ray',
+    'emberLanternPagesLantern',
+    'emberOpenvpnPagesOpenvpn',
+    'emberPsiphonPagesPsiphon',
+    'emberPsiphonPagesSni',
+    'emberPsiphonPagesSocks12700',
+    'emberRegionhopPageRegionhop',
+    'emberUrnetworkPageUrPro',
+    'emberUrnetworkPageUrnetwork',
+    'emberWarpSettingsPageHttp2Tcp',
+    'emberWarpSettingsPageQuicH3',
+    'emberWireguardPagesAmneziawg20',
+    'emberWireguardPagesWireguard',
+    'emberLicensesPageCcBySa4',
+    'emberLicensesPageGnuAfferoGeneralPublic',
+    'emberLicensesPageGnuAgpl30',
+    'emberLicensesPageGnuGpl30',
+    'emberLicensesPageGnuGpl302',
+    'emberLicensesPageMozillaPublicLicense2',
+    'emberLicensesPagePublicDomainCc0',
+    'emberCfScannerPageCf',
+    'emberCfScannerPageSniHost',
+    'emberChainBuilderPageEmberwarpWarp',
+    'emberRuleBuilderPageNot',
+    'emberOlcrtcSettingsPageYandexTelemost',
+    'emberAetherPagesCloudflareWarp',
+    'emberAetherPagesCloudflareMasque',
+    'emberAetherPagesCloudflareWireguard',
+    'emberAetherPagesCloudflareWarpInWarp',
+    'emberAetherPagesCloudflareMasqueInMasque',
+    'emberAetherPagesCloudflareWarp2',
+    'emberSenpaiPageColoSuffix',
+    'emberAboutPageGithub',
+    'emberAboutPageText',
+    'emberAccountsPageText',
+    'emberAppText',
+    'emberConnectionsViewText',
+    'emberConnectionsViewText2',
+    'emberConnectionsViewText3',
+    'emberFormatText',
+    'emberFormatText2',
+    'emberFormatText3',
+    'emberFormatText4',
+    'emberFormatText5',
+    'emberFormatText6',
+    'emberFormatText7',
+    'emberLogsPageDejavuSansMono',
+    'emberLogsPageText',
+    'emberLogsPageText2',
+    'emberLogsPageText3',
+    'emberOverviewPageText2',
+    'emberOverviewPageText3',
+    'emberOverviewPageText4',
+    'emberOverviewPageText5',
+    'emberSettingsPageText',
+    'emberSettingsPageText2',
+    'emberSettingsPageText3',
+    'emberSettingsPageText4',
+    'emberSettingsPageText5',
+    'emberSettingsPageText6',
+    'emberWorldMapText',
+    'emberSettingsPage1234',
+    'emberWidgetsAzRbaycanDili',
+    'emberWidgetsBahasaIndonesia',
+    'emberWidgetsPortuguSBrasil',
+    'emberWidgetsTiNgViT',
+    'emberOverviewPageText',
+    'emberFilteringProbeSniName',
   };
 
   Set<String> placeholders(String s) => RegExp(r'\{([A-Za-z_][A-Za-z0-9_]*)\s*(?:,|\})')

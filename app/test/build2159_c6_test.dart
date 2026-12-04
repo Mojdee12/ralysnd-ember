@@ -18,8 +18,10 @@
 //    Effective/Original switch swaps the JSON pane.
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/ui/ember/effective_json_page.dart';
 import 'package:firefox_vpn/xray/balancer_pool.dart';
 import 'package:firefox_vpn/xray/config_builder.dart';
@@ -40,6 +42,19 @@ BalancerPool _pool({int threshold = 3}) => BalancerPool(
   failureWindow: const Duration(seconds: 60),
   quarantineDuration: const Duration(minutes: 2),
 );
+
+// HARNESS UPDATED by build 2167 (WS4): EffectiveJsonPage
+// reads AppLocalizations now, so the widget harness below
+// carries the same localization delegates and supported
+// locales the production app wires in lib/ui/app.dart —
+// without them AppLocalizations.of throws and the page
+// renders empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 void main() {
   group('Build 2159 (B7): pool-health state machine', () {
@@ -384,6 +399,8 @@ void main() {
       );
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: EffectiveJsonPage(
             profile: profile,
             effectiveConfig: const {

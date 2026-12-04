@@ -76,7 +76,7 @@ void main() {
     test('pubspec is 2.2.0+2158', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
   });
@@ -157,7 +157,11 @@ void main() {
       // shared row file; the badge rule renders there.
       final src = dartSrc('ui/ember/profile_row.dart');
       expect(src, contains('profile.isInsecureProxy'));
-      expect(src, contains("'Not secure'"));
+      // PIN UPDATED by build 2167 (WS4): the 'Not secure'
+      // badge label is localized now — the row reads it from
+      // the ARB key emberProfileRowNotSecure (en text
+      // preserved in app_en.arb).
+      expect(src, contains('emberProfileRowNotSecure'));
       expect(src, contains('Icons.lock_open_rounded'));
     });
   });
@@ -339,9 +343,18 @@ void main() {
       expect(controller, contains('_problemRecordingActive'));
       expect(controller, contains('_detailedLogTimer?.cancel()'));
       final page = dartSrc('ui/ember/daily_report_page.dart');
-      expect(page, contains("'Send problem report'"));
+      // PIN UPDATED by build 2167 (WS4): the one-tap send
+      // label and the detailed-logging pill label are
+      // localized now — the page reads them from the ARB
+      // keys emberDailyReportPageSendProblemReport and
+      // emberDailyReportPageCollectDetailedLogsFor (en text
+      // preserved in app_en.arb).
+      expect(page, contains('emberDailyReportPageSendProblemReport'));
       expect(page, contains('oneTapReportText('));
-      expect(page, contains("'Collect detailed logs for 10 minutes'"));
+      expect(
+        page,
+        contains('emberDailyReportPageCollectDetailedLogsFor'),
+      );
     });
   });
 
@@ -394,7 +407,11 @@ void main() {
 
     test('the Settings picker exists; the chain list is untouched', () {
       final settings = dartSrc('ui/ember/ember_settings.dart');
-      expect(settings, contains("'ByeDPI desync hop'"));
+      // PIN UPDATED by build 2167 (WS4): the picker label
+      // is localized now — Settings reads it from the ARB
+      // key emberSettingsByedpiDesyncHop (en text preserved
+      // in app_en.arb).
+      expect(settings, contains('emberSettingsByedpiDesyncHop'));
       expect(settings, contains('xray.setByedpiHop(id)'));
       // byedpi is NOT an underlay: the chain machinery's
       // list drives setUnderlay, a different axis.

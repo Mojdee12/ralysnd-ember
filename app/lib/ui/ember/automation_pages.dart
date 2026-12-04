@@ -4,6 +4,7 @@
 /// Map Control language, all wired to the persisted settings.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 
@@ -14,16 +15,16 @@ import 'ember_theme.dart';
 import 'map_widgets.dart';
 
 /// The engine names the chain editor shows, by mode number.
-String emberEngineLabel(int m) => switch (m) {
+String emberEngineLabel(int m, [AppLocalizations? l]) => switch (m) {
   0 => 'Mozilla',
-  1 => 'V2Ray',
-  2 => 'Psiphon',
-  3 => 'Lantern',
-  4 => 'OpenVPN',
-  5 => 'WireGuard',
+  1 => l?.emberServersV2ray ?? 'V2Ray',
+  2 => l?.emberPsiphonPagesPsiphon ?? 'Psiphon',
+  3 => l?.emberLanternPagesLantern ?? 'Lantern',
+  4 => l?.emberOpenvpnPagesOpenvpn ?? 'OpenVPN',
+  5 => l?.emberWireguardPagesWireguard ?? 'WireGuard',
   6 => 'WARP',
   7 => 'MASQUE',
-  _ => 'Engine $m',
+  _ => l?.emberAutomationPagesEngine((m).toString()) ?? 'Engine $m',
 };
 
 Widget _pageShell(String title, Widget child) => Scaffold(
@@ -71,8 +72,8 @@ class _FallbackChainPageState extends State<FallbackChainPage> {
       // say so, instead of the tap silently doing nothing.
       if (chain.length <= 1) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('At least one engine must stay in the chain.'),
+           SnackBar(
+            content: Text(AppLocalizations.of(context).emberAutomationPagesAtLeastOneEngine),
           ),
         );
         return;
@@ -88,16 +89,16 @@ class _FallbackChainPageState extends State<FallbackChainPage> {
   @override
   Widget build(BuildContext context) {
     return _pageShell(
-      'Fallback chain',
+      AppLocalizations.of(context).emberSettingsFallbackChain,
       ListView(
         padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + kToolbarHeight + 6, 16, 24),
         children: [
           MapSettingsPanel(
-            title: 'Cross-engine fallback',
+            title: AppLocalizations.of(context).emberAutomationPagesCrossEngineFallback,
             children: [
               MapSettingRow(
-                label: 'Fallback chain',
-                subtitle: 'When the selected engine cannot connect, try the next engine in this order automatically',
+                label: AppLocalizations.of(context).emberSettingsFallbackChain,
+                subtitle: AppLocalizations.of(context).emberAutomationPagesWhenTheSelectedEngine,
                 divider: false,
                 trailing: MapToggle(
                   value: s.fallbackChainEnabled,
@@ -113,11 +114,7 @@ class _FallbackChainPageState extends State<FallbackChainPage> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Text(
-              'The chain only advances when a connect FAILS. A '
-              'tunnel that connects and later drops is handled by '
-              'auto-reconnect and the kill switch, not by the '
-              'chain. Each engine gets its own bounded try; the '
-              'run stops at the first engine that connects.',
+              AppLocalizations.of(context).emberAutomationPagesTheChainOnlyAdvances,
               style: Ember.caption,
             ),
           ),
@@ -130,24 +127,24 @@ class _FallbackChainPageState extends State<FallbackChainPage> {
             child: IgnorePointer(
               ignoring: !s.fallbackChainEnabled,
               child: MapSettingsPanel(
-                title: 'Order',
+                title: AppLocalizations.of(context).emberLabelOrder,
                 children: [
                   for (var i = 0; i < s.fallbackChain.length; i++)
                     MapSettingRow(
                       label:
-                          '${latDigits(i + 1)}. ${emberEngineLabel(s.fallbackChain[i])}',
+                          '${latDigits(i + 1)}. ${emberEngineLabel(s.fallbackChain[i], AppLocalizations.of(context))}',
                       divider: i < s.fallbackChain.length - 1,
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
-                            tooltip: 'Move up',
+                            tooltip: AppLocalizations.of(context).emberAutomationPagesMoveUp,
                             icon: const Icon(Icons.arrow_upward, size: 18),
                             color: MapUi.faint,
                             onPressed: i == 0 ? null : () => _move(i, -1),
                           ),
                           IconButton(
-                            tooltip: 'Move down',
+                            tooltip: AppLocalizations.of(context).emberAutomationPagesMoveDown,
                             icon: const Icon(Icons.arrow_downward, size: 18),
                             color: MapUi.faint,
                             onPressed: i == s.fallbackChain.length - 1
@@ -167,7 +164,7 @@ class _FallbackChainPageState extends State<FallbackChainPage> {
             child: IgnorePointer(
               ignoring: !s.fallbackChainEnabled,
               child: MapSettingsPanel(
-                title: 'Engines in the chain',
+                title: AppLocalizations.of(context).emberAutomationPagesEnginesInTheChain,
                 children: [
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
@@ -189,7 +186,7 @@ class _FallbackChainPageState extends State<FallbackChainPage> {
                                     ? 0.5
                                     : 1,
                                 child: EmberChip(
-                                  label: emberEngineLabel(m),
+                                  label: emberEngineLabel(m, AppLocalizations.of(context)),
                                   selected: s.fallbackChain.contains(m),
                                   onTap:
                                       s.fallbackChain.contains(m) &&
@@ -206,7 +203,7 @@ class _FallbackChainPageState extends State<FallbackChainPage> {
                         if (s.fallbackChain.length <= 1) ...[
                           const SizedBox(height: 8),
                           Text(
-                            'At least one engine must stay in the chain.',
+                            AppLocalizations.of(context).emberAutomationPagesAtLeastOneEngine,
                             style: Ember.caption,
                           ),
                         ],
@@ -260,7 +257,7 @@ class _AutoConnectPageState extends State<AutoConnectPage> {
   @override
   Widget build(BuildContext context) {
     return _pageShell(
-      'Auto-connect',
+      AppLocalizations.of(context).emberLabelAutoConnect,
       ListView(
         padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + kToolbarHeight + 6, 16, 24),
         children: [
@@ -272,11 +269,11 @@ class _AutoConnectPageState extends State<AutoConnectPage> {
           // toggles disabled: they cannot fire, so they must
           // not look live — their stored values still show.
           MapSettingsPanel(
-            title: 'Triggers',
+            title: AppLocalizations.of(context).emberLabelTriggers,
             children: [
               MapSettingRow(
-                label: 'Auto-connect',
-                subtitle: 'Connect by itself when a trigger fires below',
+                label: AppLocalizations.of(context).emberLabelAutoConnect,
+                subtitle: AppLocalizations.of(context).emberAutomationPagesConnectByItselfWhen,
                 trailing: MapToggle(
                   value: s.emberAutoConnect,
                   onChanged: (v) {
@@ -291,8 +288,8 @@ class _AutoConnectPageState extends State<AutoConnectPage> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     MapSettingRow(
-                      label: 'After a reboot',
-                      subtitle: 'Connects when the app next runs after the phone restarts (Android cannot start a VPN before that)',
+                      label: AppLocalizations.of(context).emberAutomationPagesAfterAReboot,
+                      subtitle: AppLocalizations.of(context).emberAutomationPagesConnectsWhenTheApp,
                       trailing: MapToggle(
                         value: s.autoConnectOnBoot,
                         onChanged: s.emberAutoConnect
@@ -304,8 +301,8 @@ class _AutoConnectPageState extends State<AutoConnectPage> {
                       ),
                     ),
                     MapSettingRow(
-                      label: 'On untrusted Wi-Fi',
-                      subtitle: 'A Wi-Fi network not in the trusted list below counts as untrusted; a network whose name Android does not expose counts as untrusted too',
+                      label: AppLocalizations.of(context).emberAutomationPagesOnUntrustedWiFi,
+                      subtitle: AppLocalizations.of(context).emberAutomationPagesAWiFiNetwork,
                       trailing: MapToggle(
                         value: s.autoConnectOnUntrustedWifi,
                         onChanged: s.emberAutoConnect
@@ -317,10 +314,9 @@ class _AutoConnectPageState extends State<AutoConnectPage> {
                       ),
                     ),
                     MapSettingRow(
-                      label: 'On network change',
+                      label: AppLocalizations.of(context).emberAutomationPagesOnNetworkChange,
                       subtitle:
-                          'When the phone moves to a different network and nothing is connected. '
-                          'Suppressed on trusted Wi-Fi; mobile-data changes count too.',
+                          AppLocalizations.of(context).emberAutomationPagesWhenThePhoneMoves,
                       divider: false,
                       trailing: MapToggle(
                         value: s.autoConnectOnNetworkChange,
@@ -339,13 +335,13 @@ class _AutoConnectPageState extends State<AutoConnectPage> {
           ),
           const SizedBox(height: 14),
           MapSettingsPanel(
-            title: 'Trusted Wi-Fi networks',
+            title: AppLocalizations.of(context).emberAutomationPagesTrustedWiFiNetworks,
             children: [
               for (var i = 0; i < s.trustedSsids.length; i++)
                 MapSettingRow(
                   label: s.trustedSsids[i],
                   trailing: IconButton(
-                    tooltip: 'Remove',
+                    tooltip: AppLocalizations.of(context).remove,
                     icon: const Icon(Icons.close, size: 18),
                     color: MapUi.faint,
                     onPressed: () {
@@ -363,12 +359,12 @@ class _AutoConnectPageState extends State<AutoConnectPage> {
                       child: TextField(
                         controller: _ssid,
                         style: Ember.body,
-                        decoration: emberField(context, 'Wi-Fi name (SSID)'),
+                        decoration: emberField(context, AppLocalizations.of(context).emberAutomationPagesWiFiNameSsid),
                         onSubmitted: (_) => _addTrusted(),
                       ),
                     ),
                     const SizedBox(width: 8),
-                    EmberButton(label: 'Add', onTap: _addTrusted),
+                    EmberButton(label: AppLocalizations.of(context).emberServersAdd, onTap: _addTrusted),
                   ],
                 ),
               ),
@@ -408,7 +404,9 @@ class _FilteringProbePageState extends State<FilteringProbePage> {
     // Build 2074 (audit item 9): try/finally — a throwing
     // probe used to wedge the button on "Running…" forever.
     try {
-      final checks = await runFilteringProbe();
+      final checks = await runFilteringProbe(
+        l: AppLocalizations.of(context),
+      );
       if (mounted) {
         setState(() => _checks = checks);
       }
@@ -416,13 +414,26 @@ class _FilteringProbePageState extends State<FilteringProbePage> {
       // Build 2092 (item 43): the catch that pairs with the
       // finally — the failure becomes a line, not silence.
       if (mounted) {
-        setState(() => _error = 'The checks could not run on this network.');
+        setState(() => _error = AppLocalizations.of(context).emberAutomationPagesTheChecksCouldNot);
       }
     } finally {
       if (mounted) {
         setState(() => _running = false);
       }
     }
+  }
+
+  String _verdictLabel(BuildContext context, String v) {
+    final l = AppLocalizations.of(context);
+    return switch (v) {
+      'OK' => l.emberShellOk,
+      'Present' => l.emberAutomationVerdictPresent,
+      'Absent' => l.emberAutomationVerdictAbsent,
+      'Blocked' => l.emberIranPages2147Blocked,
+      'Different' => l.emberAutomationVerdictDifferent,
+      'Inconclusive' => l.emberAutomationVerdictInconclusive,
+      _ => v,
+    };
   }
 
   Color _verdictColor(String v) => switch (v) {
@@ -436,7 +447,7 @@ class _FilteringProbePageState extends State<FilteringProbePage> {
   @override
   Widget build(BuildContext context) {
     return _pageShell(
-      'Filtering probe',
+      AppLocalizations.of(context).emberSettingsFilteringProbe,
       ListView(
         padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + kToolbarHeight + 6, 16, 24),
         children: [
@@ -448,9 +459,7 @@ class _FilteringProbePageState extends State<FilteringProbePage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Measures how this network treats traffic: UDP, '
-                  'DNS answers, TLS names (SNI) and IPv6. Read-only '
-                  '— nothing is changed.',
+                  AppLocalizations.of(context).emberAutomationPagesMeasuresHowThisNetwork,
                   style: Ember.caption,
                 ),
                 const SizedBox(height: 12),
@@ -458,8 +467,8 @@ class _FilteringProbePageState extends State<FilteringProbePage> {
                   label: _running
                       ? 'Running…'
                       : _error != null
-                      ? 'Retry checks'
-                      : 'Run checks',
+                      ? AppLocalizations.of(context).emberAutomationPagesRetryChecks
+                      : AppLocalizations.of(context).emberAutomationPagesRunChecks,
                   onTap: _running ? null : _run,
                 ),
                 if (_error != null) ...[
@@ -475,7 +484,7 @@ class _FilteringProbePageState extends State<FilteringProbePage> {
           const SizedBox(height: 14),
           if (_checks.isNotEmpty)
             MapSettingsPanel(
-              title: 'Results',
+              title: AppLocalizations.of(context).emberSenpaiPageResults,
               children: [
                 for (var i = 0; i < _checks.length; i++)
                   MapSettingRow(
@@ -483,7 +492,7 @@ class _FilteringProbePageState extends State<FilteringProbePage> {
                     subtitle: _checks[i].detail,
                     divider: i < _checks.length - 1,
                     trailing: Text(
-                      _checks[i].verdict,
+                      _verdictLabel(context, _checks[i].verdict),
                       style: TextStyle(
                         fontSize: Ember.fontSmall,
                         fontWeight: FontWeight.w700,

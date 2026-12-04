@@ -137,7 +137,7 @@ void main() {
           // Build 2166: re-pointed 2165 → 2166 per the same
           // standing doctrine (all 33 version pins moved
           // together).
-          'version: 2.2.0+2166',
+          'version: 2.2.0+2167',
         ),
         isTrue,
         reason: 'pubspec carries the real build this ships as',
@@ -160,18 +160,26 @@ void main() {
 
     test('EmberWarp surfaces say EmberWarp', () {
       final home = dartSrc('ui/ember/ember_home.dart');
-      expect(home.contains("Text('EmberWarp'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the EmberWarp name
+      // on these surfaces is localized — ARB keys
+      // emberHomeEmberwarp ('EmberWarp'),
+      // emberWarpSettingsPageEmberwarpSettings ('EmberWarp
+      // settings') and emberCfScannerPageEmberwarpGatewayPinnedTo
+      // ('EmberWarp gateway pinned to {ip}:2408. Clear it in
+      // EmberWarp settings to go back to the core scan.'),
+      // en text preserved in app_en.arb.
+      expect(home.contains('emberHomeEmberwarp'), isTrue);
       expect(home.contains('WARP MASQUE'), isFalse);
       expect(
-        home.contains("label: 'EmberWarp'"),
+        home.contains('emberHomeEmberwarp'),
         isTrue,
         reason: 'the underlay chip names the engine it picks',
       );
       final wsp = dartSrc('ui/ember/warp_settings_page.dart');
-      expect(wsp.contains("'EmberWarp settings'"), isTrue);
+      expect(wsp.contains('emberWarpSettingsPageEmberwarpSettings'), isTrue);
       expect(wsp.contains("'WARP settings'"), isFalse);
       final scanner = dartSrc('ui/ember/cf_scanner_page.dart');
-      expect(scanner.contains('EmberWarp gateway pinned'), isTrue);
+      expect(scanner.contains('emberCfScannerPageEmberwarpGatewayPinnedTo'), isTrue);
       expect(scanner.contains('in WARP settings'), isFalse);
     });
 

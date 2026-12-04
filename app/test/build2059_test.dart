@@ -26,12 +26,28 @@ void main() {
     // still pinned below.
     test('the Connected line ellipsises', () {
       final src = _dart('ui/ember/wireguard_pages.dart');
+      // PIN UPDATED by build 2167 (WS4): the three line
+      // states are localized — ARB keys
+      // emberWireguardPagesTunnelUp ('Tunnel up: {displayName}'),
+      // emberWireguardPagesConnected ('Connected: {displayName}')
+      // and emberShellNotConnected ('Not connected'), en text
+      // preserved in app_en.arb. The ellipsis invariant this
+      // pin protects is unchanged and still pinned below.
+      expect(
+        src,
+        contains('emberWireguardPagesTunnelUp'),
+      );
+      expect(
+        src,
+        contains('emberWireguardPagesConnected'),
+      );
+      expect(
+        src,
+        contains('emberShellNotConnected'),
+      );
       expect(
         src,
         contains(
-          "? 'Tunnel up: \${selected.displayName}'\n"
-          "                              : 'Connected: \${selected.displayName}')\n"
-          "                        : 'Not connected',\n"
           "                    style: Ember.heading,\n"
           "                    // Build 2059 (audit §6 appearance low): the name\n"
           "                    // can be long — ellipsis, never overflow.\n"

@@ -320,8 +320,22 @@ void main() {
 
     test('the settings page offers both toggles', () {
       final pages = dartSrc('ui/ember/psiphon_pages.dart');
-      expect(pages.contains("label: 'Shiro bootstrap'"), isTrue);
-      expect(pages.contains("label: 'Strong mode'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): 'Shiro bootstrap'
+      // is localized now — the row reads it from the ARB
+      // key emberPsiphonPagesShiroBootstrap (en preserved).
+      expect(
+        pages.contains(
+            'label: AppLocalizations.of(context).emberPsiphonPagesShiroBootstrap'),
+        isTrue,
+      );
+      // PIN UPDATED by build 2167 (WS4): 'Strong mode' is
+      // localized now — ARB key emberPsiphonPagesStrongMode
+      // (en text preserved).
+      expect(
+        pages.contains(
+            'label: AppLocalizations.of(context).emberPsiphonPagesStrongMode'),
+        isTrue,
+      );
       expect(pages.contains('s.shiroBootstrap = v'), isTrue);
       expect(pages.contains('s.strongMode = v'), isTrue);
     });
@@ -330,8 +344,15 @@ void main() {
   group('credit', () {
     test('Shirokhorshid/MehrON credited, GPL-3.0-or-later', () {
       final page = dartSrc('ui/ember/licenses_page.dart');
-      expect(page.contains('Shirokhorshid bootstrap'), isTrue);
-      expect(page.contains('GNU GPL-3.0-or-later'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the credit title
+      // is localized now — ARB key
+      // emberLicensesPageShirokhorshidBootstrap (en
+      // preserved: 'Shirokhorshid bootstrap').
+      expect(page.contains('emberLicensesPageShirokhorshidBootstrap'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the licence line
+      // is localized now — ARB key emberLicensesPageGnuGpl302
+      // (en preserved: 'GNU GPL-3.0-or-later').
+      expect(page.contains('emberLicensesPageGnuGpl302'), isTrue);
       expect(page.contains('MehrON'), isTrue);
       expect(
         File('assets/licenses/gpl-3.0.txt').existsSync(),

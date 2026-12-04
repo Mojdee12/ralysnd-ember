@@ -344,9 +344,14 @@ void main() {
       expect(page.contains("values: const ['h3', 'h2', 'auto']"), isTrue,
           reason: 'auto joins the existing chip row — no new page, no new control family',
       );
-      expect(page.contains("'auto' => 'Auto'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the chip label and
+      // the caption are localized — ARB keys emberLabelAuto
+      // ('Auto') and emberAetherPagesRemembersTheCarrierThat
+      // (en text preserved in app_en.arb: 'Remembers the
+      // carrier that worked on this network — …').
+      expect(page.contains("'auto' => AppLocalizations.of(context).emberLabelAuto"), isTrue);
       expect(
-        page.contains('Remembers the carrier that worked on this '),
+        page.contains('emberAetherPagesRemembersTheCarrierThat'),
         isTrue,
         reason: 'the auto choice explains itself in the page\'s own caption style',
       );

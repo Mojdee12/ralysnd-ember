@@ -350,12 +350,26 @@ void main() {
       expect(home, contains("label: 'DNSTT'"));
       expect(home, contains('openDnsttSettings(context, xray)'));
       final page = dartSrc('ui/ember/dnstt_settings_page.dart');
-      expect(page, contains('dnstt-server must run'));
-      expect(page, contains('Server public key'));
+      // PIN UPDATED by build 2167 (WS4): the page copy is
+      // localized — ARB keys
+      // emberDnsttSettingsPageDnsttTunnelsThroughDns (en
+      // text preserved in app_en.arb, incl. 'A dnstt-server
+      // must run there…') and
+      // emberDnsttSettingsPageServerPublicKey ('Server
+      // public key').
+      expect(page, contains('emberDnsttSettingsPageDnsttTunnelsThroughDns'));
+      expect(page, contains('emberDnsttSettingsPageServerPublicKey'));
       expect(page, contains('saveDnsttSettings'));
       final wg = dartSrc('ui/ember/wireguard_pages.dart');
-      expect(wg, contains('WireGuard over WebSocket'));
-      expect(wg, contains('AmneziaWG-engine sessions are not wrapped'));
+      // PIN UPDATED by build 2167 (WS4): the wstunnel copy
+      // is localized — ARB keys
+      // emberWireguardPagesWireguardOverWebsocket
+      // ('WireGuard over WebSocket') and
+      // emberWireguardPagesCarriesThePeeru2019sUdp (en text
+      // preserved in app_en.arb, ending 'AmneziaWG-engine
+      // sessions are not wrapped.').
+      expect(wg, contains('emberWireguardPagesWireguardOverWebsocket'));
+      expect(wg, contains('emberWireguardPagesCarriesThePeeru2019sUdp'));
       expect(wg, contains('setWgWstunnelUrl'));
     });
   });

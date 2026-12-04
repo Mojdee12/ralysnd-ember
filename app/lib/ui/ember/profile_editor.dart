@@ -144,9 +144,8 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
       if (!mounted) return;
       setState(
         () => _dnsVerdict = r.ok
-            ? 'A request by name crossed this config — '
-                  'its DNS resolves inside the tunnel.'
-            : 'The check did not complete: ${r.error}',
+            ? AppLocalizations.of(context).emberProfileEditorARequestByName
+            : AppLocalizations.of(context).emberProfileEditorTheCheckDidNot((r.error).toString()),
       );
     } finally {
       if (mounted) setState(() => _dnsChecking = false);
@@ -168,10 +167,9 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
       if (!mounted) return;
       if (pin == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+           SnackBar(
             content: Text(
-              'The server did not present a certificate — '
-              'check the address and port.',
+              AppLocalizations.of(context).emberProfileEditorTheServerDidNot,
             ),
           ),
         );
@@ -628,20 +626,20 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
     }) {
       final text = _v(key);
       if (text.isEmpty) {
-        return required ? '$label is required.' : null;
+        return required ? AppLocalizations.of(context).emberProfileEditorIsRequired((label).toString()) : null;
       }
       final value = int.tryParse(text);
-      if (value == null) return '$label must be a whole number.';
+      if (value == null) return AppLocalizations.of(context).emberProfileEditorMustBeAWhole((label).toString());
       if (min != null && value < min) {
-        return '$label must be between $min and $max.';
+        return AppLocalizations.of(context).emberProfileEditorMustBeBetweenAnd((label).toString(), (min).toString(), (max).toString());
       }
       if (max != null && value > max) {
-        return '$label must be between $min and $max.';
+        return AppLocalizations.of(context).emberProfileEditorMustBeBetweenAnd((label).toString(), (min).toString(), (max).toString());
       }
       return null;
     }
 
-    return check('port', 'Port', min: 1, max: 65535, required: true) ??
+    return check('port', AppLocalizations.of(context).portLabel, min: 1, max: 65535, required: true) ??
         // Build 2125 (audit A25-38 / P-42): the MTU range
         // is the app's TUN range (1280–1500) — the editor
         // used to accept 576–9000, which the connect paths
@@ -652,15 +650,15 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
         // are the validation module's own caps — the
         // editor used to accept values the boundary then
         // clamped silently at import/connect.
-        check('aid', 'Alter ID', min: 0, max: 65535) ??
-        check('keepAlive', 'Keep-alive', min: 0) ??
-        check('upMbps', 'Upload speed', min: 0, max: 100000) ??
-        check('downMbps', 'Download speed', min: 0, max: 100000) ??
+        check('aid', AppLocalizations.of(context).emberProfileEditorAlterId, min: 0, max: 65535) ??
+        check('keepAlive', AppLocalizations.of(context).emberLabelKeepAlive, min: 0) ??
+        check('upMbps', AppLocalizations.of(context).emberProfileEditorUploadSpeed, min: 0, max: 100000) ??
+        check('downMbps', AppLocalizations.of(context).emberProfileEditorDownloadSpeed, min: 0, max: 100000) ??
         // The Snell section's own caption: the bundled
         // engine refuses version 5 — it used to save
         // unvalidated.
         (_p.protocol == Protocol.snell
-            ? check('snellVersion', 'Snell version', min: 1, max: 4)
+            ? check('snellVersion', AppLocalizations.of(context).emberProfileEditorSnellVersion, min: 1, max: 4)
             : null);
   }
 
@@ -701,10 +699,9 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
             _p.peerPublicKey.isEmpty ||
             _p.address.isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'A WireGuard config needs its private key, the peer '
-            'public key and the peer endpoint.',
+            AppLocalizations.of(context).emberProfileEditorAWireguardConfigNeeds,
           ),
           duration: Duration(seconds: 6),
         ),
@@ -717,8 +714,8 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
     // from what was typed.
     if (_p.port < 1 || _p.port > 65535) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Port must be between 1 and 65535.'),
+         SnackBar(
+          content: Text(AppLocalizations.of(context).emberProfileEditorPortMustBeBetween),
           duration: Duration(seconds: 6),
         ),
       );
@@ -766,7 +763,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
     // shaping that never happens, so it is refused here in
     // plain language instead.
     final csFinding = tlsSettingsCheck(_p)
-        .where((f) => f.startsWith('Cipher suites'))
+        .where((f) => f.startsWith(AppLocalizations.of(context).emberProfileEditorCipherSuites))
         .firstOrNull;
     if (csFinding != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -785,11 +782,9 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
     if (_p.vlessEncryption.isNotEmpty &&
         !isValidVlessEncryption(_p.vlessEncryption)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'VLESS encryption must look like '
-            'mlkem768x25519plus.native.0rtt.… — fix it or clear '
-            'the field.',
+            AppLocalizations.of(context).emberProfileEditorVlessEncryptionMustLook,
           ),
           duration: Duration(seconds: 6),
         ),
@@ -805,11 +800,9 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
     // outright, so the toggle is ignored for a pinned profile.
     if (_p.tlsCertPin.isNotEmpty && !isValidTlsCertPin(_p.tlsCertPin)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'Certificate pin must be one or more SHA-256 hashes '
-            '(64 hex characters each, comma-separated for '
-            'several) — fix it or clear the field.',
+            AppLocalizations.of(context).emberProfileEditorCertificatePinMustBe,
           ),
           duration: Duration(seconds: 6),
         ),
@@ -845,10 +838,9 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
         _p.vlessEncryption.isEmpty &&
         !_allowUnencrypted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+         SnackBar(
           content: Text(
-            'This profile has no encryption. Turn on “Allow '
-            'unencrypted” in the Security section to save it.',
+            AppLocalizations.of(context).emberProfileEditorThisProfileHasNo,
           ),
           duration: Duration(seconds: 6),
         ),
@@ -866,8 +858,8 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
       }
       if (!ok) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('The finalmask must be a JSON object.'),
+           SnackBar(
+            content: Text(AppLocalizations.of(context).emberProfileEditorTheFinalmaskMustBe),
             duration: Duration(seconds: 6),
           ),
         );
@@ -909,7 +901,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
         // native check cannot run. Only the core's own
         // verdict refuses.
         if (rejection != null &&
-            rejection.startsWith('config validation unavailable')) {
+            rejection.startsWith(AppLocalizations.of(context).emberProfileEditorConfigValidationUnavailable)) {
           rejection = null;
         }
       } catch (_) {
@@ -921,15 +913,14 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
         // diagnostics journal, where the detail belongs.
         widget.xray.diagnostics.add(
           'editor',
-          'Core rejected the shaped config: $rejection',
+          AppLocalizations.of(context).emberProfileEditorCoreRejectedTheShaped((rejection).toString()),
           ok: false,
         );
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
+             SnackBar(
               content: Text(
-                'The core rejected this config — the shaping '
-                'details are in the diagnostics log.',
+                AppLocalizations.of(context).emberProfileEditorTheCoreRejectedThis,
               ),
               duration: Duration(seconds: 6),
             ),
@@ -1151,7 +1142,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
           SnackBar(
             content: Text(
               e.message == 'wg-all-peers-failed'
-                  ? 'No peer of this config carried traffic'
+                  ? AppLocalizations.of(context).emberShellNoPeerOfThis
                   : e.message,
             ),
           ),
@@ -1245,26 +1236,26 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   return null;
                 }
               }();
-        return _section('Diagnostics', [
+        return _section(AppLocalizations.of(context).emberLabelDiagnostics, [
           line(
-            'Delay',
+            AppLocalizations.of(context).emberLabelDelay,
             saved.delayMs >= 0
                 ? '${latDigits(saved.delayMs)} ms'
                 : saved.delayFailed
-                ? 'Failed'
-                : 'Not tested',
+                ? AppLocalizations.of(context).emberServersFailed
+                : AppLocalizations.of(context).emberProfileEditorNotTested,
           ),
           line(
-            'Download',
+            AppLocalizations.of(context).download,
             saved.lastSpeedBps >= 0 ? fmtRate(saved.lastSpeedBps) : '—',
           ),
           line(
-            'Upload',
+            AppLocalizations.of(context).emberLabelUpload,
             saved.lastSpeedUpBps >= 0 ? fmtRate(saved.lastSpeedUpBps) : '—',
           ),
           if (tested != null)
             line(
-              'Tested',
+              AppLocalizations.of(context).emberLabelTested,
               '${tested.year}-${two(tested.month)}-${two(tested.day)} '
               '${two(tested.hour)}:${two(tested.minute)}',
             ),
@@ -1275,7 +1266,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 child: Center(
                   child: MapActionPill(
                     icon: Icons.speed_rounded,
-                    label: _speedTesting ? 'Testing…' : 'Run speed test',
+                    label: _speedTesting ? 'Testing…' : AppLocalizations.of(context).emberProfileEditorRunSpeedTest,
                     busy: _speedTesting,
                     onTap: _speedTesting
                         ? null
@@ -1286,16 +1277,15 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
             ],
           ),
           const SizedBox(height: 14),
-          Text('DNS servers', style: Ember.body),
+          Text(AppLocalizations.of(context).emberProfileEditorDnsServers, style: Ember.body),
           const SizedBox(height: 4),
           Text(
-            'From this config\u2019s generated core config — '
-            'what the core will use, in order.',
+            AppLocalizations.of(context).emberProfileEditorFromThisConfigu2019sGenerated,
             style: Ember.caption,
           ),
           const SizedBox(height: 8),
           if (dnsServers.isEmpty)
-            Text('None in the generated config.', style: Ember.caption)
+            Text(AppLocalizations.of(context).emberProfileEditorNoneInTheGenerated, style: Ember.caption)
           else
             for (final server in dnsServers)
               Padding(
@@ -1341,8 +1331,8 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                           ),
                         )
                       else if (saved.dnsPingMs[server]! == -1)
-                        const Text(
-                          'Failed',
+                         Text(
+                          AppLocalizations.of(context).emberServersFailed,
                           style: TextStyle(
                             fontSize: Ember.fontSmall,
                             fontWeight: FontWeight.w600,
@@ -1358,12 +1348,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
           if (saved.dnsPingAtMs > 0) ...[
             const SizedBox(height: 2),
             Text(
-              'Per-server ping through this config · tested '
-              '${DateTime.fromMillisecondsSinceEpoch(saved.dnsPingAtMs).year}'
-              '-${two(DateTime.fromMillisecondsSinceEpoch(saved.dnsPingAtMs).month)}'
-              '-${two(DateTime.fromMillisecondsSinceEpoch(saved.dnsPingAtMs).day)} '
-              '${two(DateTime.fromMillisecondsSinceEpoch(saved.dnsPingAtMs).hour)}'
-              ':${two(DateTime.fromMillisecondsSinceEpoch(saved.dnsPingAtMs).minute)}',
+              AppLocalizations.of(context).emberProfileEditorPerServerPingThrough((DateTime.fromMillisecondsSinceEpoch(saved.dnsPingAtMs).year).toString(), (two(DateTime.fromMillisecondsSinceEpoch(saved.dnsPingAtMs).month)).toString(), (two(DateTime.fromMillisecondsSinceEpoch(saved.dnsPingAtMs).day)).toString(), (two(DateTime.fromMillisecondsSinceEpoch(saved.dnsPingAtMs).hour)).toString(), (two(DateTime.fromMillisecondsSinceEpoch(saved.dnsPingAtMs).minute)).toString()),
               style: Ember.caption,
             ),
           ],
@@ -1374,7 +1359,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 child: Center(
                   child: MapActionPill(
                     icon: Icons.network_ping,
-                    label: _dnsPinging ? 'Pinging…' : 'Test DNS',
+                    label: _dnsPinging ? 'Pinging…' : AppLocalizations.of(context).emberProfileEditorTestDns,
                     busy: _dnsPinging,
                     onTap: _dnsPinging
                         ? null
@@ -1387,7 +1372,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 child: Center(
                   child: MapActionPill(
                     icon: Icons.dns_rounded,
-                    label: _dnsChecking ? 'Checking…' : 'Check DNS',
+                    label: _dnsChecking ? 'Checking…' : AppLocalizations.of(context).emberProfileEditorCheckDns,
                     busy: _dnsChecking,
                     onTap: _dnsChecking
                         ? null
@@ -1403,9 +1388,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
           ],
           const SizedBox(height: 6),
           Text(
-            'The check sends one request by name through a '
-            'test core of this config. The full leak test '
-            'for the connected config is in Settings.',
+            AppLocalizations.of(context).emberProfileEditorTheCheckSendsOne,
             style: Ember.caption,
           ),
           // Build 2159 (B8): the Effective JSON row — only
@@ -1419,7 +1402,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   child: Center(
                     child: MapActionPill(
                       icon: Icons.data_object_rounded,
-                      label: 'Effective JSON',
+                      label: AppLocalizations.of(context).emberProfileEditorEffectiveJson,
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute(
                           builder: (_) => EffectiveJsonPage(
@@ -1557,8 +1540,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          'TUIC connects through the sing-box engine '
-                          'built into the app.',
+                          AppLocalizations.of(context).emberProfileEditorTuicConnectsThroughThe,
                           style: Ember.dimStyle,
                         ),
                       ),
@@ -1580,8 +1562,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          'AnyTLS connects through the sing-box engine '
-                          'built into the app.',
+                          AppLocalizations.of(context).emberProfileEditorAnytlsConnectsThroughThe,
                           style: Ember.dimStyle,
                         ),
                       ),
@@ -1607,11 +1588,8 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   padding: const EdgeInsets.only(bottom: 11),
                   child: Text(
                     _p.localName.isEmpty
-                        ? 'Your own label for this config — it survives '
-                              'subscription refreshes. The server name '
-                              'stays on the share link.'
-                        : 'Server name: ${_p.name} — your label survives '
-                              'subscription refreshes.',
+                        ? AppLocalizations.of(context).emberProfileEditorYourOwnLabelFor
+                        : AppLocalizations.of(context).emberProfileEditorServerNameYourLabel((_p.name).toString()),
                     style: Ember.dimStyle,
                   ),
                 ),
@@ -1650,7 +1628,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 // primary endpoint does not answer.
                 _text(
                   'wgFallbackEndpoints',
-                  'Fallback endpoints (host:port, comma-separated)',
+                  AppLocalizations.of(context).emberProfileEditorFallbackEndpointsHostPort,
                   multiline: true,
                   mono: true,
                 ),
@@ -1664,16 +1642,15 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 // so instead of pretending otherwise.
                 _text(
                   'wgAllowedIPs',
-                  'Allowed IPs (applied)',
+                  AppLocalizations.of(context).emberProfileEditorAllowedIpsApplied,
                   multiline: true,
                   mono: true,
                 ),
-                _text('wgDns', 'DNS (stored with the config)', mono: true),
-                const Padding(
+                _text('wgDns', AppLocalizations.of(context).emberProfileEditorDnsStoredWithThe, mono: true),
+                 Padding(
                   padding: EdgeInsets.only(bottom: 11),
                   child: Text(
-                    'The DNS above travels with this config; the '
-                    'tunnel itself uses the DNS from Settings.',
+                    AppLocalizations.of(context).emberProfileEditorTheDnsAboveTravels,
                     style: TextStyle(fontSize: Ember.fontSmall, color: Ember.dim),
                   ),
                 ),
@@ -1688,7 +1665,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   // is dialed instead (the stored address is
                   // kept untouched underneath, unused).
                   if (proto == Protocol.socks && _addressMode == 'gateway')
-                    const Padding(
+                     Padding(
                       padding: EdgeInsets.only(bottom: 11),
                       child: Text(
                         // Fix round (W-6): the credential
@@ -1698,12 +1675,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                         // whatever host the network claims is
                         // its gateway, so a rogue access point
                         // could harvest them.
-                        'Address: the current network\'s gateway '
-                        'is used, with this profile\'s port below. '
-                        'Warning: if this profile has a SOCKS '
-                        'username and password, they will be sent '
-                        'to that gateway host — only use this mode '
-                        'on networks you trust.',
+                        AppLocalizations.of(context).emberProfileEditorAddressTheCurrentNetwork,
                         style: TextStyle(
                           fontSize: Ember.fontSmall,
                           color: Ember.dim,
@@ -1734,14 +1706,14 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
               if (proto == Protocol.sudoku)
                 _text(
                   'cred',
-                  'Key (password or keypair)',
+                  AppLocalizations.of(context).emberProfileEditorKeyPasswordOrKeypair,
                   multiline: true,
                   mono: true,
                 ),
               if (proto == Protocol.naive ||
                   proto == Protocol.mieru ||
                   proto == Protocol.openconnect) ...[
-                _text('username', 'Username'),
+                _text('username', AppLocalizations.of(context).emberLabelUsername),
                 _text('cred', l.fieldPassword, multiline: true, mono: true),
               ],
               if (proto == Protocol.shadowsocks) ...[
@@ -1778,9 +1750,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 11),
                     child: Text(
-                      'This plugin is not applied — the core has '
-                      'no plugin support. The profile connects '
-                      'without it.',
+                      AppLocalizations.of(context).emberProfileEditorThisPluginIsNot,
                       style: Ember.dimStyle,
                     ),
                   ),
@@ -1801,21 +1771,20 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 // and resolves the gateway at connect time.
                 if (proto == Protocol.socks)
                   _chipPicker<String>(
-                    'Address mode',
-                    const [
-                      ('fixed', 'Fixed address'),
-                      ('gateway', 'Network gateway'),
+                    AppLocalizations.of(context).emberProfileEditorAddressMode,
+                     [
+                      ('fixed', AppLocalizations.of(context).emberProfileEditorFixedAddress),
+                      ('gateway', AppLocalizations.of(context).emberProfileEditorNetworkGateway),
                     ],
                     _addressMode,
                     (v) => setState(() => _addressMode = v),
                   ),
-                _text('username', 'Username'),
+                _text('username', AppLocalizations.of(context).emberLabelUsername),
                 _text('cred', l.fieldPassword, multiline: true, mono: true),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 11),
                   child: Text(
-                    'Empty username and password = no '
-                    'authentication.',
+                    AppLocalizations.of(context).emberProfileEditorEmptyUsernameAndPassword,
                     style: Ember.caption,
                   ),
                 ),
@@ -1825,15 +1794,15 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
               // non-zero alterId server failed silently before,
               // because the builder hardcoded 0/'auto'.
               if (proto == Protocol.vmess) ...[
-                _text('aid', 'Alter ID (0 = none)', numeric: true),
-                _text('scy', 'Cipher (auto = default)'),
+                _text('aid', AppLocalizations.of(context).emberProfileEditorAlterId0None, numeric: true),
+                _text('scy', AppLocalizations.of(context).emberProfileEditorCipherAutoDefault),
               ],
-              if (proto == Protocol.vless) _text('flow', 'Flow'),
+              if (proto == Protocol.vless) _text('flow', AppLocalizations.of(context).emberLabelFlow),
               if (proto == Protocol.vless)
                 _text(
                   'vlessEncryption',
-                  'VLESS encryption (mlkem768…; empty = none)',
-                  hint: 'mlkem768x25519plus.native.0rtt.… — from the link; empty = none',
+                  AppLocalizations.of(context).emberProfileEditorVlessEncryptionMlkem768Empty,
+                  hint: AppLocalizations.of(context).emberProfileEditorMlkem768x25519plusNative0rttFrom,
                   multiline: true,
                   mono: true,
                 ),
@@ -1859,7 +1828,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                     _p.network == 'httpupgrade' ||
                     _p.network == 'xhttp' ||
                     _p.network == 'http') ...[
-                  _text('host', 'Host'),
+                  _text('host', AppLocalizations.of(context).emberLabelHost),
                   _text('path', l.fieldPath),
                 ],
                 if (_p.network == 'grpc') ...[
@@ -1873,7 +1842,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   // gRPC authority (build 2057, audit §6 codec
                   // drop): the `:authority` the core sends on
                   // the handshake; empty = the server name.
-                  _text('grpcAuthority', 'Authority (empty = server name)'),
+                  _text('grpcAuthority', AppLocalizations.of(context).emberProfileEditorAuthorityEmptyServerName),
                 ],
                 if (_p.network == 'tcp') ...[
                   // Build 2095 (V2Ray journey audit #16): the
@@ -1883,9 +1852,9 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   // for kcp/quic, so a TCP profile's header
                   // type could never be set or even seen.
                   _dropdown<String>(
-                    'TCP header type',
+                    AppLocalizations.of(context).emberProfileEditorTcpHeaderType,
                     _p.headerType == 'http' ? 'http' : 'none',
-                    const [('none', 'None'), ('http', 'HTTP camouflage')],
+                     [('none', AppLocalizations.of(context).regionNone), ('http', AppLocalizations.of(context).emberProfileEditorHttpCamouflage)],
                     (v) => setState(() {
                       _p.headerType = v;
                       // _readBack reads the text field; keep
@@ -1902,7 +1871,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   // profile's mode was stuck at whatever the
                   // link carried.
                   _dropdown<String>(
-                    'XHTTP mode',
+                    AppLocalizations.of(context).emberProfileEditorXhttpMode,
                     const [
                           'auto',
                           'packet-up',
@@ -1911,11 +1880,11 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                         ].contains(_p.mode)
                         ? _p.mode
                         : 'auto',
-                    const [
-                      ('auto', 'Auto'),
-                      ('packet-up', 'Packet up'),
-                      ('stream-up', 'Stream up'),
-                      ('stream-one', 'Stream one'),
+                     [
+                      ('auto', AppLocalizations.of(context).emberLabelAuto),
+                      ('packet-up', AppLocalizations.of(context).emberProfileEditorPacketUp),
+                      ('stream-up', AppLocalizations.of(context).emberProfileEditorStreamUp),
+                      ('stream-one', AppLocalizations.of(context).emberProfileEditorStreamOne),
                     ],
                     (v) => setState(() => _p.mode = v),
                   ),
@@ -1930,9 +1899,9 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   // key were invisible and uneditable.
                   _text(
                     'host',
-                    'QUIC security (none / aes-128-gcm / chacha20-poly1305)',
+                    AppLocalizations.of(context).emberProfileEditorQuicSecurityNoneAes,
                   ),
-                  _text('path', 'QUIC key'),
+                  _text('path', AppLocalizations.of(context).emberProfileEditorQuicKey),
                 ],
                 if (_p.network == 'kcp' || _p.network == 'quic')
                   _text('headerType', l.fieldHeaderType),
@@ -1946,12 +1915,12 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                     proto == Protocol.trojan ||
                     proto == Protocol.shadowsocks)
                   _dropdown<String>(
-                    'Mux (this config)',
+                    AppLocalizations.of(context).emberProfileEditorMuxThisConfig,
                     _p.muxOverride,
-                    const [
-                      ('', 'Use the global setting'),
-                      ('on', 'On for this config'),
-                      ('off', 'Off for this config'),
+                     [
+                      ('', AppLocalizations.of(context).emberProfileEditorUseTheGlobalSetting),
+                      ('on', AppLocalizations.of(context).emberProfileEditorOnForThisConfig),
+                      ('off', AppLocalizations.of(context).emberProfileEditorOffForThisConfig),
                     ],
                     (v) => setState(() => _p.muxOverride = v),
                   ),
@@ -1959,7 +1928,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
               _section(l.sectionSecurity, [
                 _chipPicker<String>(
                   l.fieldSecurity,
-                  const [('', 'None'), ('tls', 'TLS'), ('reality', 'REALITY')],
+                  [('', AppLocalizations.of(context).regionNone), ('tls', 'TLS'), ('reality', 'REALITY')],
                   _p.security,
                   (v) => setState(() => _p.security = v),
                 ),
@@ -1986,11 +1955,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'No encryption: this connection is '
-                            'visible to the network — anyone on '
-                            'the path can read it. The patched '
-                            'core accepts such profiles only '
-                            'because some servers still use them.',
+                            AppLocalizations.of(context).emberProfileEditorNoEncryptionThisConnection,
                             style: Ember.dimStyle,
                           ),
                         ),
@@ -1998,7 +1963,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                     ),
                   ),
                   _toggleRow(
-                    'Allow unencrypted',
+                    AppLocalizations.of(context).emberProfileEditorAllowUnencrypted,
                     _allowUnencrypted,
                     (v) => _allowUnencrypted = v,
                   ),
@@ -2008,7 +1973,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   _text('alpn', 'ALPN'),
                   _text(
                     'fingerprint',
-                    'Fingerprint (uTLS)',
+                    AppLocalizations.of(context).emberProfileEditorFingerprintUtls,
                     multiline: true,
                     mono: true,
                   ),
@@ -2016,13 +1981,13 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 if (_p.security == 'tls') ...[
                   _text(
                     'cipherSuites',
-                    'Cipher suites (IANA names, colon-separated)',
+                    AppLocalizations.of(context).emberProfileEditorCipherSuitesIanaNames,
                     multiline: true,
                     mono: true,
                   ),
                   _text(
                     'echConfigList',
-                    'ECH config list (from the link’s ech parameter)',
+                    AppLocalizations.of(context).emberProfileEditorEchConfigListFrom,
                     multiline: true,
                     mono: true,
                   ),
@@ -2036,8 +2001,8 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   // certificate.
                   _text(
                     'tlsCertPin',
-                    'Certificate pin (SHA-256; empty = off)',
-                    hint: '64 hex characters per pin, comma-separated for several — the server cert must match one',
+                    AppLocalizations.of(context).emberProfileEditorCertificatePinSha256,
+                    hint: AppLocalizations.of(context).emberProfileEditor64HexCharactersPer,
                     multiline: true,
                     mono: true,
                   ),
@@ -2050,7 +2015,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                     child: TextButton(
                       onPressed: _pinning ? null : () => unawaited(_pinCurrent()),
                       child: Text(
-                        _pinning ? 'READING…' : 'PIN CURRENT CERTIFICATE',
+                        _pinning ? 'READING…' : AppLocalizations.of(context).emberProfileEditorPinCurrentCertificate,
                       ),
                     ),
                   ),
@@ -2104,7 +2069,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   // does not require it.
                   _text(
                     'pqv',
-                    'PQ verify key (pqv; empty = off)',
+                    AppLocalizations.of(context).emberProfileEditorPqVerifyKeyPqv,
                     multiline: true,
                     mono: true,
                   ),
@@ -2116,9 +2081,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   // trust a specific certificate, set its
                   // SHA-256 pin above.
                   Text(
-                    'Certificate check cannot be skipped — the '
-                    'core removed that option. To trust a specific '
-                    'certificate, set its SHA-256 pin above.',
+                    AppLocalizations.of(context).emberProfileEditorCertificateCheckCannotBe,
                     style: Ember.caption,
                   ),
               ]),
@@ -2130,10 +2093,10 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
               // when security is TLS; TCP noise rides the fragment
               // chain for any transport. On save, a shaped config is
               // validated by the core itself (see _save).
-              _section('Anti-filter', [
+              _section(AppLocalizations.of(context).emberLabelAntiFilter, [
                 if (_p.security == 'tls') ...[
                   _toggleRow(
-                    'Unfilter SNI shape',
+                    AppLocalizations.of(context).emberProfileEditorUnfilterSniShape,
                     _p.afUnfilter,
                     (v) => _p.afUnfilter = v,
                   ),
@@ -2141,17 +2104,17 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   // generator when both are on (the source's
                   // precedence); both toggles stay independent.
                   _toggleRow(
-                    'ECH (encrypted ClientHello)',
+                    AppLocalizations.of(context).emberProfileEditorEchEncryptedClienthello,
                     _p.afEch,
                     (v) => _p.afEch = v,
                   ),
-                  _dropdown<String>('TLS fragmentation', _p.afFragment, [
-                    ('', 'Off'),
+                  _dropdown<String>(AppLocalizations.of(context).emberProfileEditorTlsFragmentation, _p.afFragment, [
+                    ('', AppLocalizations.of(context).emberMozillaBootstrapOff),
                     for (final shape in afFragmentShapes)
                       (shape.id, shape.label),
                   ], (v) => setState(() => _p.afFragment = v)),
                   _toggleRow(
-                    'Mixed-case SNI',
+                    AppLocalizations.of(context).emberProfileEditorMixedCaseSni,
                     _p.afMixedSni,
                     (v) => _p.afMixedSni = v,
                   ),
@@ -2159,19 +2122,17 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 11),
                     child: Text(
-                      'TLS shaping needs security set to TLS. TCP noise '
-                      'below works with any security.',
+                      AppLocalizations.of(context).emberProfileEditorTlsShapingNeedsSecurity,
                       style: Ember.caption,
                     ),
                   ),
                 _toggleRow(
-                  'TCP noise packets',
+                  AppLocalizations.of(context).emberProfileEditorTcpNoisePackets,
                   _p.afTcpNoise,
                   (v) => _p.afTcpNoise = v,
                 ),
                 Text(
-                  'Shaped configs are checked by the core before they '
-                  'can be saved.',
+                  AppLocalizations.of(context).emberProfileEditorShapedConfigsAreChecked,
                   style: Ember.caption,
                 ),
               ]),
@@ -2181,10 +2142,10 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
               // verbatim; the finalmask is the whole JSON
               // object. A stock core would silently ignore
               // both — the bundled core is the patched one.
-              _section('Patched core', [
+              _section(AppLocalizations.of(context).emberProfileEditorPatchedCore, [
                 _text(
                   'dialMode',
-                  'Dial mode (exact text)',
+                  AppLocalizations.of(context).emberProfileEditorDialModeExactText,
                   multiline: true,
                   mono: true,
                 ),
@@ -2201,7 +2162,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                           ),
                         ),
                       EmberChip(
-                        label: 'Off',
+                        label: AppLocalizations.of(context).emberMozillaBootstrapOff,
                         onTap: () =>
                             setState(() => _fields['dialMode']?.text = ''),
                       ),
@@ -2210,7 +2171,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 ),
                 _text(
                   'finalMask',
-                  'Finalmask (JSON)',
+                  AppLocalizations.of(context).emberProfileEditorFinalmaskJson,
                   multiline: true,
                   mono: true,
                 ),
@@ -2220,7 +2181,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                     spacing: 8,
                     children: [
                       EmberChip(
-                        label: 'Merge preset',
+                        label: AppLocalizations.of(context).emberProfileEditorMergePreset,
                         onTap: () => setState(
                           () => _fields['finalMask']?.text =
                               '{"tcp":[{"type":"merge","settings":'
@@ -2228,7 +2189,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                         ),
                       ),
                       EmberChip(
-                        label: 'Clear',
+                        label: AppLocalizations.of(context).emberSettingsClear,
                         onTap: () =>
                             setState(() => _fields['finalMask']?.text = ''),
                       ),
@@ -2236,17 +2197,14 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   ),
                 ),
                 Text(
-                  'Dial mode appends one urgent byte per leading '
-                  'write (oob.<byte>,…; “_” leaves that write '
-                  'untouched). Both fields are checked by the '
-                  'core before they can be saved.',
+                  AppLocalizations.of(context).emberProfileEditorDialModeAppendsOne,
                   style: Ember.caption,
                 ),
               ]),
             if (proto == Protocol.hysteria2)
               _section('Hysteria2', [
                 _text('sni', 'SNI'),
-                _dropdown<String>('Obfs', _p.obfs, const [
+                _dropdown<String>(AppLocalizations.of(context).emberLabelObfs, _p.obfs, const [
                   ('', '—'),
                   ('salamander', 'salamander'),
                 ], (v) => setState(() => _p.obfs = v)),
@@ -2254,18 +2212,15 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 // the QUIC congestion control the core runs for
                 // this profile's Hysteria2 handshake. Default
                 // is BBR standard — today's behaviour.
-                _dropdown<String>('Congestion control', _p.hyCongestion, const [
-                  ('', 'Default (BBR standard)'),
-                  ('bbr-standard', 'BBR — Standard'),
-                  ('bbr-conservative', 'BBR — Conservative'),
-                  ('bbr-aggressive', 'BBR — Aggressive'),
+                _dropdown<String>(AppLocalizations.of(context).emberProfileEditorCongestionControl, _p.hyCongestion,  [
+                  ('', AppLocalizations.of(context).emberProfileEditorDefaultBbrStandard),
+                  ('bbr-standard', AppLocalizations.of(context).emberProfileEditorBbrStandard),
+                  ('bbr-conservative', AppLocalizations.of(context).emberProfileEditorBbrConservative),
+                  ('bbr-aggressive', AppLocalizations.of(context).emberProfileEditorBbrAggressive),
                   ('reno', 'Reno'),
                 ], (v) => setState(() => _p.hyCongestion = v)),
                 Text(
-                  'How the QUIC handshake shares the link. '
-                  'Conservative is steadier on lossy mobile data; '
-                  'aggressive pushes harder on clean links; Reno '
-                  'is the plain transport default.',
+                  AppLocalizations.of(context).emberProfileEditorHowTheQuicHandshake,
                   style: Ember.caption,
                 ),
                 if (_p.obfs.isNotEmpty)
@@ -2282,7 +2237,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 _text(
                   'tlsCertPin',
                   'pinSHA256',
-                  hint: '64 hex characters per pin, comma-separated for several — the server cert must match one',
+                  hint: AppLocalizations.of(context).emberProfileEditor64HexCharactersPer,
                   multiline: true,
                   mono: true,
                 ),
@@ -2292,7 +2247,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 // the clear. Empty = off.
                 _text(
                   'echConfigList',
-                  'ECH config list (hides the SNI; empty = off)',
+                  AppLocalizations.of(context).emberProfileEditorEchConfigListHides,
                   multiline: true,
                   mono: true,
                 ),
@@ -2303,7 +2258,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 // it lives here. The padding-extension half has
                 // no core switch and is not offered anywhere.
                 _toggleRow(
-                  'Mixed-case SNI',
+                  AppLocalizations.of(context).emberProfileEditorMixedCaseSni,
                   _p.afMixedSni,
                   (v) => _p.afMixedSni = v,
                 ),
@@ -2312,7 +2267,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
               _section('AnyTLS', [
                 _text('sni', 'SNI'),
                 _text('alpn', 'ALPN'),
-                _text('fingerprint', 'Fingerprint'),
+                _text('fingerprint', AppLocalizations.of(context).emberLabelFingerprint),
               ]),
             if (proto == Protocol.wireguard)
               // The AmneziaWG handshake-noise parameters (build
@@ -2325,34 +2280,27 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
               // through the fallback path, so the home toggle
               // tries the AWG engine first too.
               _section('AmneziaWG', [
-                _text('awgJc', 'Jc — junk packets before the handshake', numeric: true),
-                _text('awgJmin', 'Jmin — smallest junk packet (bytes)', numeric: true),
-                _text('awgJmax', 'Jmax — largest junk packet (bytes)', numeric: true),
-                _text('awgS1', 'S1 — handshake init padding (bytes)', numeric: true),
-                _text('awgS2', 'S2 — handshake response padding (bytes)', numeric: true),
-                _text('awgS3', 'S3 — cookie reply padding (bytes)', numeric: true),
-                _text('awgS4', 'S4 — data packet padding (bytes)', numeric: true),
-                _text('awgH1', 'H1 — init packet magic header', numeric: true),
-                _text('awgH2', 'H2 — response packet magic header', numeric: true),
-                _text('awgH3', 'H3 — underload packet magic header', numeric: true),
-                _text('awgH4', 'H4 — transport packet magic header', numeric: true),
-                _text('awgI1', 'I1 — signature packet before the handshake'),
-                _text('awgI2', 'I2 — signature packet (response side)'),
-                _text('awgI3', 'I3 — signature packet (underload)'),
-                _text('awgI4', 'I4 — signature packet (transport)'),
-                _text('awgI5', 'I5 — signature packet (extra)'),
-                _text('awgJ1', 'J1 — controlled junk packet'),
-                _text('awgJ2', 'J2 — controlled junk packet'),
-                _text('awgJ3', 'J3 — controlled junk packet'),
+                _text('awgJc', AppLocalizations.of(context).emberProfileEditorJcJunkPacketsBefore, numeric: true),
+                _text('awgJmin', AppLocalizations.of(context).emberProfileEditorJminSmallestJunkPacket, numeric: true),
+                _text('awgJmax', AppLocalizations.of(context).emberProfileEditorJmaxLargestJunkPacket, numeric: true),
+                _text('awgS1', AppLocalizations.of(context).emberProfileEditorS1HandshakeInitPadding, numeric: true),
+                _text('awgS2', AppLocalizations.of(context).emberProfileEditorS2HandshakeResponsePadding, numeric: true),
+                _text('awgS3', AppLocalizations.of(context).emberProfileEditorS3CookieReplyPadding, numeric: true),
+                _text('awgS4', AppLocalizations.of(context).emberProfileEditorS4DataPacketPadding, numeric: true),
+                _text('awgH1', AppLocalizations.of(context).emberProfileEditorH1InitPacketMagic, numeric: true),
+                _text('awgH2', AppLocalizations.of(context).emberProfileEditorH2ResponsePacketMagic, numeric: true),
+                _text('awgH3', AppLocalizations.of(context).emberProfileEditorH3UnderloadPacketMagic, numeric: true),
+                _text('awgH4', AppLocalizations.of(context).emberProfileEditorH4TransportPacketMagic, numeric: true),
+                _text('awgI1', AppLocalizations.of(context).emberProfileEditorI1SignaturePacketBefore),
+                _text('awgI2', AppLocalizations.of(context).emberProfileEditorI2SignaturePacketResponse),
+                _text('awgI3', AppLocalizations.of(context).emberProfileEditorI3SignaturePacketUnderload),
+                _text('awgI4', AppLocalizations.of(context).emberProfileEditorI4SignaturePacketTransport),
+                _text('awgI5', AppLocalizations.of(context).emberProfileEditorI5SignaturePacketExtra),
+                _text('awgJ1', AppLocalizations.of(context).emberProfileEditorJ1ControlledJunkPacket),
+                _text('awgJ2', AppLocalizations.of(context).emberProfileEditorJ2ControlledJunkPacket),
+                _text('awgJ3', AppLocalizations.of(context).emberProfileEditorJ3ControlledJunkPacket),
                 Text(
-                  'These shape the WireGuard handshake so it does '
-                  'not match the plain protocol signature. They '
-                  'are applied by the AmneziaWG engine on connect '
-                  'and written back on export. The server must be '
-                  'an AmneziaWG server with matching values — '
-                  'against a plain WireGuard server, leave them '
-                  'empty; if the obfuscated tunnel cannot reach '
-                  'the server, Ember falls back to plain WireGuard.',
+                  AppLocalizations.of(context).emberProfileEditorTheseShapeTheWireguard,
                   style: Ember.caption,
                 ),
                 Text(
@@ -2362,12 +2310,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   // for them. The editor is where J values are
                   // deliberately entered, so it is where the
                   // exception must be stated.
-                  'Exception: J1–J3 are NOT applied — this '
-                  'engine does not support them. They are kept '
-                  'in the profile and written back on export '
-                  '(other clients can use them), but a profile '
-                  'whose only AmneziaWG values are J1–J3 '
-                  'connects as plain WireGuard.',
+                  AppLocalizations.of(context).emberProfileEditorExceptionJ1J3Are,
                   style: Ember.caption,
                 ),
               ]),
@@ -2385,62 +2328,53 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
             // the fields shown are exactly the ones those
             // engines read.
             if (proto == Protocol.snell)
-              _section('Snell (via sing-box)', [
-                _text('snellVersion', 'Version', numeric: true),
-                _dropdown<String>('Obfs', _p.obfs, const [
+              _section(AppLocalizations.of(context).emberProfileEditorSnellViaSingBox, [
+                _text('snellVersion', AppLocalizations.of(context).versionRow, numeric: true),
+                _dropdown<String>(AppLocalizations.of(context).emberLabelObfs, _p.obfs, const [
                   ('', '—'),
                   ('http', 'http'),
                   ('tls', 'tls'),
                 ], (v) => setState(() => _p.obfs = v)),
                 if (_p.obfs.isNotEmpty)
-                  _text('obfsPassword', 'Obfs host'),
+                  _text('obfsPassword', AppLocalizations.of(context).emberProfileEditorObfsHost),
                 Text(
-                  'Version 4 is what the bundled engine accepts; '
-                  'version 5 is refused by it.',
+                  AppLocalizations.of(context).emberProfileEditorVersion4IsWhat,
                   style: Ember.caption,
                 ),
               ]),
             if (proto == Protocol.naive)
-              _section('NaiveProxy (via sing-box)', [
+              _section(AppLocalizations.of(context).emberProfileEditorNaiveproxyViaSingBox, [
                 _text('sni', 'SNI'),
                 Text(
-                  'Leave SNI empty to use the server address. '
-                  'The connection is HTTPS-shaped by design.',
+                  AppLocalizations.of(context).emberProfileEditorLeaveSniEmptyTo,
                   style: Ember.caption,
                 ),
               ]),
             if (proto == Protocol.mieru)
               _section('Mieru', [
                 _dropdown<String>(
-                  'Transport',
+                  AppLocalizations.of(context).fieldNetwork,
                   _v('mieruTransport'),
                   const [('tcp', 'TCP'), ('udp', 'UDP')],
                   (v) => setState(() => _fields['mieruTransport']?.text = v),
                 ),
                 Text(
-                  'Served by the bundled Mieru client. The '
-                  'username and password are in the basic '
-                  'section above.',
+                  AppLocalizations.of(context).emberProfileEditorServedByTheBundled,
                   style: Ember.caption,
                 ),
               ]),
             if (proto == Protocol.tailscale)
-              _section('Tailscale (via sing-box)', [
-                _text('tsAuthKey', 'Auth key', multiline: true, mono: true),
+              _section(AppLocalizations.of(context).emberProfileEditorTailscaleViaSingBox, [
+                _text('tsAuthKey', AppLocalizations.of(context).emberProfileEditorAuthKey, multiline: true, mono: true),
                 Text(
-                  'No server is needed: the key joins this '
-                  'device to your tailnet, and the tunnel exits '
-                  'through the exit node you pick in Tailscale. '
-                  'The key is stored with the profile.',
+                  AppLocalizations.of(context).emberProfileEditorNoServerIsNeeded,
                   style: Ember.caption,
                 ),
               ]),
             if (proto == Protocol.openconnect)
-              _section('OpenConnect (via sing-box)', [
+              _section(AppLocalizations.of(context).emberProfileEditorOpenconnectViaSingBox, [
                 Text(
-                  'The server and port are in the basic section '
-                  'above, with the username and password. AnyConnect / '
-                  'ocserv servers are the usual targets.',
+                  AppLocalizations.of(context).emberProfileEditorTheServerAndPort,
                   style: Ember.caption,
                 ),
               ]),
@@ -2448,26 +2382,23 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
             // served by the sing-box sidecar while the SSH
             // engine gate is on in Settings.
             if (proto == Protocol.ssh)
-              _section('SSH (via sing-box)', [
-                _text('sshUser', 'User'),
-                _text('sshPassword', 'Password'),
+              _section(AppLocalizations.of(context).emberProfileEditorSshViaSingBox, [
+                _text('sshUser', AppLocalizations.of(context).emberLabelUser),
+                _text('sshPassword', AppLocalizations.of(context).password),
                 _text(
                   'sshPrivateKey',
-                  'Private key (PEM)',
+                  AppLocalizations.of(context).emberProfileEditorPrivateKeyPem,
                   multiline: true,
                   mono: true,
                 ),
-                _text('sshPrivateKeyPassphrase', 'Key passphrase'),
+                _text('sshPrivateKeyPassphrase', AppLocalizations.of(context).emberProfileEditorKeyPassphrase),
                 _text(
                   'sshHostKeyPin',
-                  'Host key pin (SHA256:…)',
+                  AppLocalizations.of(context).emberProfileEditorHostKeyPinSha256,
                   mono: true,
                 ),
                 Text(
-                  'SSH tunnels TCP only — UDP traffic is not '
-                  'carried. A password or a private key is '
-                  'required; the host key pin is optional but '
-                  'recommended.',
+                  AppLocalizations.of(context).emberProfileEditorSshTunnelsTcpOnly,
                   style: Ember.caption,
                 ),
               ]),
@@ -2476,77 +2407,69 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
             // UDP rides DNS queries (XDNS) or ICMP echoes
             // (XICMP) instead of plain UDP.
             if (streamProtocols && _p.network == 'kcp')
-              _section('FinalMask transports (mKCP)', [
-                _text('xdnsDomain', 'XDNS tunnel domain'),
+              _section(AppLocalizations.of(context).emberProfileEditorFinalmaskTransportsMkcp, [
+                _text('xdnsDomain', AppLocalizations.of(context).emberProfileEditorXdnsTunnelDomain),
                 _text(
                   'xdnsResolver',
-                  'XDNS resolver (host or host:port)',
+                  AppLocalizations.of(context).emberProfileEditorXdnsResolverHostOr,
                 ),
-                _dropdown<String>('XICMP', _xicmpMode, const [
-                  ('off', 'Off'),
-                  ('on', 'On'),
+                _dropdown<String>('XICMP', _xicmpMode, [
+                  ('off', AppLocalizations.of(context).emberMozillaBootstrapOff),
+                  ('on', AppLocalizations.of(context).emberLabelOn),
                 ], (v) => setState(() => _xicmpMode = v)),
                 if (_xicmpMode == 'on')
                   _dropdown<String>(
-                    'XICMP datagram mode',
+                    AppLocalizations.of(context).emberProfileEditorXicmpDatagramMode,
                     _xicmpDgramMode,
-                    const [('off', 'Off'), ('on', 'On')],
+                    [('off', AppLocalizations.of(context).emberMozillaBootstrapOff), ('on', AppLocalizations.of(context).emberLabelOn)],
                     (v) => setState(() => _xicmpDgramMode = v),
                   ),
                 Text(
-                  'XDNS needs a domain whose NS records point '
-                  'at an XDNS-capable server. XICMP is '
-                  'experimental: many kernels and carriers '
-                  'drop echo payloads, so a profile can pass '
-                  'every check and still carry nothing — if '
-                  'it connects but nothing loads, turn it off.',
+                  AppLocalizations.of(context).emberProfileEditorXdnsNeedsADomain,
                   style: Ember.caption,
                 ),
               ]),
             if (proto == Protocol.sudoku)
-              _section('Sudoku (Hiddify engine)', [
-                _dropdown<String>('AEAD method', _sudokuAead, const [
-                  ('', 'Default (chacha20-poly1305)'),
+              _section(AppLocalizations.of(context).emberSettingsSudokuHiddifyEngine, [
+                _dropdown<String>(AppLocalizations.of(context).emberProfileEditorAeadMethod, _sudokuAead,  [
+                  ('', AppLocalizations.of(context).emberProfileEditorDefaultChacha20Poly1305),
                   ('chacha20-poly1305', 'chacha20-poly1305'),
                   ('aes-128-gcm', 'aes-128-gcm'),
                   ('none', 'none'),
                 ], (v) => setState(() => _sudokuAead = v)),
-                _text('sudokuPadMin', 'Padding min (empty = 10)', numeric: true),
-                _text('sudokuPadMax', 'Padding max (empty = 30)', numeric: true),
-                _dropdown<String>('Table type', _sudokuTable, const [
-                  ('', 'Default (prefer_entropy)'),
+                _text('sudokuPadMin', AppLocalizations.of(context).emberProfileEditorPaddingMinEmpty10, numeric: true),
+                _text('sudokuPadMax', AppLocalizations.of(context).emberProfileEditorPaddingMaxEmpty30, numeric: true),
+                _dropdown<String>(AppLocalizations.of(context).emberProfileEditorTableType, _sudokuTable,  [
+                  ('', AppLocalizations.of(context).emberProfileEditorDefaultPreferEntropy),
                   ('prefer_entropy', 'prefer_entropy'),
                   ('prefer_ascii', 'prefer_ascii'),
                   ('up_ascii_down_entropy', 'up_ascii_down_entropy'),
                   ('up_entropy_down_ascii', 'up_entropy_down_ascii'),
                 ], (v) => setState(() => _sudokuTable = v)),
-                _dropdown<String>('Pure downlink', _sudokuPure, const [
-                  ('', 'Default (on)'),
-                  ('on', 'On'),
-                  ('off', 'Off'),
+                _dropdown<String>(AppLocalizations.of(context).emberProfileEditorPureDownlink, _sudokuPure,  [
+                  ('', AppLocalizations.of(context).emberProfileEditorDefaultOn),
+                  ('on', AppLocalizations.of(context).emberLabelOn),
+                  ('off', AppLocalizations.of(context).emberMozillaBootstrapOff),
                 ], (v) => setState(() => _sudokuPure = v)),
-                _text('sudokuCustomTable', 'Custom table (advanced)'),
-                _dropdown<String>('HTTP mask', _sudokuMask, const [
-                  ('', 'Off'),
-                  ('on', 'On'),
+                _text('sudokuCustomTable', AppLocalizations.of(context).emberProfileEditorCustomTableAdvanced),
+                _dropdown<String>(AppLocalizations.of(context).emberProfileEditorHttpMask, _sudokuMask, [
+                  ('', AppLocalizations.of(context).emberMozillaBootstrapOff),
+                  ('on', AppLocalizations.of(context).emberLabelOn),
                 ], (v) => setState(() => _sudokuMask = v)),
                 if (_sudokuMask == 'on') ...[
-                  _dropdown<String>('Mask mode', _sudokuMaskMode, const [
-                    ('', 'Default (legacy)'),
+                  _dropdown<String>(AppLocalizations.of(context).emberProfileEditorMaskMode, _sudokuMaskMode,  [
+                    ('', AppLocalizations.of(context).emberProfileEditorDefaultLegacy),
                     ('legacy', 'legacy'),
                     ('stream', 'stream'),
                     ('poll', 'poll'),
                     ('ws', 'ws'),
                     ('auto', 'auto'),
                   ], (v) => setState(() => _sudokuMaskMode = v)),
-                  _text('sudokuMaskHost', 'Mask host'),
-                  _text('sudokuMaskPath', 'Mask path root'),
+                  _text('sudokuMaskHost', AppLocalizations.of(context).emberProfileEditorMaskHost),
+                  _text('sudokuMaskPath', AppLocalizations.of(context).emberProfileEditorMaskPathRoot),
                 ],
                 Text(
-                  'Served by the bundled Sudoku engine '
-                  '(Hiddify\'s sing-box fork) when the Sudoku '
-                  'switch in Settings is on. The key is in '
-                  'the basic section above.',
+                  AppLocalizations.of(context).emberProfileEditorServedByTheBundled2,
                   style: Ember.caption,
                 ),
               ]),
@@ -2564,7 +2487,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   child: Center(
                     child: MapActionPill(
                       icon: Icons.speed_rounded,
-                      label: _testing ? 'Testing…' : 'Test this node',
+                      label: _testing ? 'Testing…' : AppLocalizations.of(context).emberProfileEditorTestThisNode,
                       busy: _testing,
                       onTap: _testing ? null : () => unawaited(_testNode()),
                     ),
@@ -2575,7 +2498,7 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                   child: Center(
                     child: MapActionPill(
                       icon: Icons.qr_code_rounded,
-                      label: 'Share as QR / link',
+                      label: AppLocalizations.of(context).emberProfileEditorShareAsQrLink,
                       onTap: () {
                         _readBack();
                         unawaited(showProfileQr(context, _p));
@@ -2611,17 +2534,17 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                       Expanded(
                         child: Text(
                           !saved
-                              ? 'Save the node to connect it'
+                              ? AppLocalizations.of(context).emberProfileEditorSaveTheNodeTo
                               : connectedThis
-                              ? 'Connected via this node'
+                              ? AppLocalizations.of(context).emberProfileEditorConnectedViaThisNode
                               : selectedThis
-                              ? 'Selected — not connected'
-                              : 'Not connected',
+                              ? AppLocalizations.of(context).emberProfileEditorSelectedNotConnected
+                              : AppLocalizations.of(context).emberShellNotConnected,
                           style: Ember.body,
                         ),
                       ),
                       EmberChip(
-                        label: connectedThis ? 'Disconnect' : 'Connect',
+                        label: connectedThis ? AppLocalizations.of(context).emberProfileRowDisconnect : AppLocalizations.of(context).connectAction,
                         selected: connectedThis,
                         // Build 2092 (item 42): inert while a
                         // connect cycle is in flight.

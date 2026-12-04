@@ -9,6 +9,7 @@
 // Confirm deletes only the plan's removed profiles.
 
 import 'package:flutter/material.dart';
+import '../../l10n/app_localizations.dart';
 
 import '../../xray/xray_controller.dart';
 import '../../xray/xray_models.dart';
@@ -108,7 +109,7 @@ class _FastestPruneSheetState extends State<FastestPruneSheet> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Keep only the fastest',
+                      AppLocalizations.of(context).emberFastestPruneSheetKeepOnlyTheFastest,
                       style: Ember.heading.copyWith(fontSize: Ember.fontHeadline),
                     ),
                   ),
@@ -118,7 +119,7 @@ class _FastestPruneSheetState extends State<FastestPruneSheet> {
               Padding(
                 padding: const EdgeInsets.only(left: 32),
                 child: Text(
-                  '${widget.scopeName} · ${latDigits(plan.scopeTotal)} configs',
+                  AppLocalizations.of(context).emberFastestPruneSheetConfigs((widget.scopeName).toString(), (latDigits(plan.scopeTotal)).toString()),
                   style: Ember.body.copyWith(color: Ember.dim),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -147,9 +148,7 @@ class _FastestPruneSheetState extends State<FastestPruneSheet> {
                 ),
                 FastestPruneState.noResults => _NotReadyBody(
                   text:
-                      'No test results yet in this scope — run Test All '
-                      'to measure every config first. Pruning without '
-                      'results would delete configs blind.',
+                      AppLocalizations.of(context).emberFastestPruneSheetNoTestResultsYet,
                   onRunTestAll: widget.onRunTestAll == null
                       ? null
                       : () async {
@@ -158,7 +157,7 @@ class _FastestPruneSheetState extends State<FastestPruneSheet> {
                         },
                 ),
                 FastestPruneState.nothingToPrune => _NotReadyBody(
-                  text: _nothingToPruneReason(plan),
+                  text: _nothingToPruneReason(plan, AppLocalizations.of(context)),
                   onRunTestAll: widget.onRunTestAll == null
                       ? null
                       : () async {
@@ -174,7 +173,7 @@ class _FastestPruneSheetState extends State<FastestPruneSheet> {
                   // while the deletion runs.
                   onPressed: _busy ? null : () => Navigator.of(context).pop(),
                   child: Text(
-                    'Cancel',
+                    AppLocalizations.of(context).emberShellCancel,
                     style: Ember.body.copyWith(color: Ember.dim),
                   ),
                 ),
@@ -186,20 +185,14 @@ class _FastestPruneSheetState extends State<FastestPruneSheet> {
     );
   }
 
-  static String _nothingToPruneReason(FastestPrunePlan plan) {
+  static String _nothingToPruneReason(FastestPrunePlan plan, AppLocalizations l) {
     if (plan.eligibleCount < plan.testedCount) {
-      return 'Only ${latDigits(plan.eligibleCount)} tested configs '
-          'can be kept — the rest exit in excluded countries, so '
-          'there is nothing to prune.';
+      return l.emberFastestPruneSheetOnlyTestedConfigsCan((latDigits(plan.eligibleCount)).toString());
     }
     if (plan.testedCount < plan.scopeTotal) {
-      return 'Only ${latDigits(plan.testedCount)} of '
-          '${latDigits(plan.scopeTotal)} configs have test results '
-          '— the fastest ${latDigits(plan.n)} cannot be picked '
-          'from that alone. Run Test All to measure the rest first.';
+      return l.emberFastestPruneSheetOnlyOfConfigsHave((latDigits(plan.testedCount)).toString(), (latDigits(plan.scopeTotal)).toString(), (latDigits(plan.n)).toString());
     }
-    return 'Only ${latDigits(plan.scopeTotal)} configs in this '
-        'scope — already within the fastest ${latDigits(plan.n)}.';
+    return l.emberFastestPruneSheetOnlyConfigsInThis((latDigits(plan.scopeTotal)).toString(), (latDigits(plan.n)).toString());
   }
 }
 
@@ -224,7 +217,7 @@ class _ReadyBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final keptNames = plan.keep.take(5).map((p) => p.displayName).join(' · ');
     final keptCaption = plan.keep.length > 5
-        ? '$keptNames · and ${latDigits(plan.keep.length - 5)} more'
+        ? AppLocalizations.of(context).emberFastestPruneSheetAndMore((keptNames).toString(), (latDigits(plan.keep.length - 5)).toString())
         : keptNames;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -233,22 +226,21 @@ class _ReadyBody extends StatelessWidget {
           child: Column(
             children: [
               _Row(
-                label: 'Keep',
-                value: '${latDigits(plan.keep.length)} configs',
+                label: AppLocalizations.of(context).emberLabelKeep,
+                value: AppLocalizations.of(context).emberFastestPruneSheetConfigs2((latDigits(plan.keep.length)).toString()),
                 caption: keptCaption.isEmpty ? null : keptCaption,
               ),
               const SizedBox(height: 10),
               _Row(
-                label: 'Remove',
-                value: '${latDigits(plan.remove.length)} configs',
+                label: AppLocalizations.of(context).remove,
+                value: AppLocalizations.of(context).emberFastestPruneSheetConfigs2((latDigits(plan.remove.length)).toString()),
                 caption: plan.untestedRemoved > 0
-                    ? '${latDigits(plan.untestedRemoved)} of them '
-                          'never tested'
+                    ? AppLocalizations.of(context).emberFastestPruneSheetOfThemNeverTested((latDigits(plan.untestedRemoved)).toString())
                     : null,
               ),
               const SizedBox(height: 10),
               _Row(
-                label: 'Tested',
+                label: AppLocalizations.of(context).emberLabelTested,
                 value:
                     '${latDigits(plan.testedCount)} / '
                     '${latDigits(plan.scopeTotal)}',
@@ -269,9 +261,7 @@ class _ReadyBody extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '"${plan.activeKeptOutsideN!.displayName}" is the '
-                  'active config — it stays even though it is '
-                  'outside the fastest ${latDigits(plan.n)}.',
+                  AppLocalizations.of(context).emberFastestPruneSheetIsTheActiveConfig((plan.activeKeptOutsideN!.displayName).toString(), (latDigits(plan.n)).toString()),
                   style: Ember.body,
                 ),
               ),
@@ -280,14 +270,12 @@ class _ReadyBody extends StatelessWidget {
         ],
         const SizedBox(height: 12),
         Text(
-          'This deletes the removed profiles from this device '
-          'and cannot be undone.'
-          '${restoreNote == null ? '' : ' $restoreNote'}',
+          AppLocalizations.of(context).emberFastestPruneSheetThisDeletesTheRemoved((restoreNote == null ? '' : ' $restoreNote').toString()),
           style: Ember.body,
         ),
         const SizedBox(height: 16),
         EmberButton(
-          label: busy ? 'Removing…' : 'Remove ${latDigits(plan.remove.length)}',
+          label: busy ? 'Removing…' : AppLocalizations.of(context).emberFastestPruneSheetRemove((latDigits(plan.remove.length)).toString()),
           icon: Icons.delete_rounded,
           onTap: busy ? null : () => onConfirm(),
         ),
@@ -312,7 +300,7 @@ class _NotReadyBody extends StatelessWidget {
       if (onRunTestAll != null) ...[
         const SizedBox(height: 16),
         EmberButton(
-          label: 'Run Test All',
+          label: AppLocalizations.of(context).emberFastestPruneSheetRunTestAll,
           icon: Icons.speed_rounded,
           onTap: () => onRunTestAll!(),
         ),

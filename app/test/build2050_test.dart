@@ -601,10 +601,14 @@ void main() {
     test('the WireGuard and OpenVPN pages expose file import', () {
       final wg = read('lib/ui/ember/wireguard_pages.dart');
       expect(wg, contains('importWgConfFile'));
-      expect(wg, contains('Import file'));
+      // PIN UPDATED by build 2167 (WS4): both labels are
+      // localized — ARB keys emberWireguardPagesImportFile
+      // ('Import file') and emberOpenvpnPagesYourOwnProfiles
+      // ('Your own profiles…').
+      expect(wg, contains('emberWireguardPagesImportFile'));
       final ovpn = read('lib/ui/ember/openvpn_pages.dart');
       expect(ovpn, contains('importOpenVpnFile'));
-      expect(ovpn, contains('Your own profiles'));
+      expect(ovpn, contains('emberOpenvpnPagesYourOwnProfiles'));
     });
 
     test('the fallback card starts collapsed; the action bar is segmented',
@@ -628,7 +632,10 @@ void main() {
       final c = read('lib/xray/xray_controller.dart');
       expect(c, contains('awgFallbackNotice'));
       final wg = read('lib/ui/ember/wireguard_pages.dart');
-      expect(wg, contains('running plain WireGuard'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB
+      // key emberWireguardPagesAmneziawgFailedRunningPlain
+      // ('AmneziaWG failed — running plain WireGuard').
+      expect(wg, contains('emberWireguardPagesAmneziawgFailedRunningPlain'));
     });
   });
 }

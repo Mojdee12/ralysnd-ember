@@ -24,8 +24,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/regionhop/regionhop_client.dart';
 import 'package:firefox_vpn/ui/ember/regionhop_page.dart';
 import 'package:firefox_vpn/xray/config_builder.dart';
@@ -34,6 +36,19 @@ import 'package:firefox_vpn/xray/xray_controller.dart';
 import 'package:firefox_vpn/xray/xray_models.dart';
 
 String _src(String rel) => File('lib/$rel').readAsStringSync();
+
+// HARNESS UPDATED by build 2167 (WS4): the RegionHop page
+// and its tiles read AppLocalizations now, so the widget
+// harnesses below carry the same localization delegates
+// and supported locales the production app wires in
+// lib/ui/app.dart — without them AppLocalizations.of
+// throws and the page renders empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 const _statusPayload = '''
 [
@@ -487,7 +502,11 @@ void main() {
 
     test('the settings entry is gated on the switch', () {
       final settings = _src('ui/ember/ember_settings.dart');
-      expect(settings, contains('RegionHop (server Psiphon exits)'));
+      // PIN UPDATED by build 2167 (WS4): the entry label
+      // is localized now — Settings reads it from the ARB
+      // key emberSettingsRegionhopServerPsiphonExits (en
+      // text preserved in app_en.arb).
+      expect(settings, contains('emberSettingsRegionhopServerPsiphonExits'));
       expect(settings, contains('if (s.regionHopEnabled)'));
     });
 
@@ -502,7 +521,11 @@ void main() {
       expect(client, contains("don't match the panel's port"));
       expect(client, contains('Tunnel is still connecting…'));
       expect(client, contains('Tunnel is stopped — Start it first.'));
-      expect(page, contains('The tunnel is up but the relay did not answer'));
+      // PIN UPDATED by build 2167 (WS4): the relay hint is
+      // localized now — the page reads it from the ARB key
+      // emberRegionhopPageTheTunnelIsUp (en text preserved
+      // in app_en.arb).
+      expect(page, contains('emberRegionhopPageTheTunnelIsUp'));
     });
   });
 
@@ -522,7 +545,13 @@ void main() {
       tester,
     ) async {
       final xray = XrayController();
-      await tester.pumpWidget(MaterialApp(home: RegionHopPage(xray: xray)));
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: RegionHopPage(xray: xray),
+        ),
+      );
       await tester.pump();
       // Build 2141 (leg 2): the page opens pre-filled
       // from the built-in defaults and silently attempts
@@ -617,6 +646,8 @@ void main() {
       );
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: ListView(
               children: [

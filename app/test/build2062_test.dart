@@ -470,16 +470,25 @@ void main() {
 
     test('source: panel sits after DNS, _TextRow has obscure, validation refuses empty', () {
       final settings = dartSrc('ui/ember/ember_settings.dart');
-      expect(settings, contains("title: 'LAN sharing'"));
-      expect(settings, contains('Share on local network'));
-      expect(settings, contains('Require username and password'));
+      // PIN UPDATED by build 2167 (WS4): the panel copy is
+      // localized — ARB keys emberSettingsLanSharing
+      // ('LAN sharing'), emberSettingsShareOnLocalNetwork
+      // ('Share on local network'),
+      // emberSettingsRequireUsernameAndPassword ('Require
+      // username and password'), emberSettingsEnterAUsername
+      // ('Enter a username.') and emberSettingsEnterAPassword
+      // ('Enter a password.'), en text preserved in
+      // app_en.arb.
+      expect(settings, contains('emberSettingsLanSharing'));
+      expect(settings, contains('emberSettingsShareOnLocalNetwork'));
+      expect(settings, contains('emberSettingsRequireUsernameAndPassword'));
       expect(settings, contains('lanAddress()'));
       expect(settings, contains('this.obscure = false'));
       expect(settings, contains('obscureText: obscure'));
-      expect(settings, contains("content: Text('Enter a username.')"));
-      expect(settings, contains("content: Text('Enter a password.')"));
+      expect(settings, contains('emberSettingsEnterAUsername'));
+      expect(settings, contains('emberSettingsEnterAPassword'));
       // Placement: after the DNS panel, before Custom Rules.
-      final lanAt = settings.indexOf("title: 'LAN sharing'");
+      final lanAt = settings.indexOf('emberSettingsLanSharing');
       final dnsAt = settings.indexOf('title: l.dnsSection');
       final rulesAt = settings.indexOf('title: l.customRules');
       expect(lanAt, greaterThan(dnsAt));

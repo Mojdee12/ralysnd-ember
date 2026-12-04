@@ -5,6 +5,7 @@
 /// build 2074 (audit item 8/18 family).
 
 import 'package:flutter/material.dart';
+import '../../l10n/app_localizations.dart';
 
 import 'ember_theme.dart';
 
@@ -21,7 +22,7 @@ Future<bool> showEmberConfirm(
   required String title,
   required String message,
   required String confirmLabel,
-  String cancelLabel = 'Cancel',
+  String? cancelLabel,
 }) async {
   final confirmed = await showDialog<bool>(
     context: context,
@@ -37,7 +38,7 @@ Future<bool> showEmberConfirm(
       actions: [
         TextButton(
           onPressed: () => Navigator.of(dialogContext).pop(false),
-          child: Text(cancelLabel, style: const TextStyle(color: Ember.dim)),
+          child: Text(cancelLabel ?? AppLocalizations.of(context).emberShellCancel, style: const TextStyle(color: Ember.dim)),
         ),
         TextButton(
           onPressed: () => Navigator.of(dialogContext).pop(true),

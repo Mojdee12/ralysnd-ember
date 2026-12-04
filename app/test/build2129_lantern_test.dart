@@ -210,14 +210,23 @@ void main() {
         controller.contains("selectedTag = (doc['selectedTag'] as String?) ?? '';"),
         isTrue,
       );
-      expect(pages.contains("label: 'Automatic'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): 'Automatic' is
+      // localized now — the picker row reads it from the
+      // ARB key autoSection (en text preserved: 'Automatic').
+      expect(
+        pages.contains('label: AppLocalizations.of(context).autoSection'),
+        isTrue,
+      );
       expect(pages.contains('lantern.setSelectedTag(server.tag)'), isTrue);
     });
 
     test('smart routing defaults OFF and is a real toggle', () {
       expect(controller.contains('bool smartRouting = false;'), isTrue);
       expect(controller.contains('LanternPlatform.setSmartRouting(on)'), isTrue);
-      expect(pages.contains("'Smart routing'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): 'Smart routing'
+      // is localized now — ARB key
+      // emberLanternPagesSmartRouting (en preserved).
+      expect(pages.contains('emberLanternPagesSmartRouting'), isTrue);
       expect(pages.contains('lantern.smartRouting'), isTrue);
       expect(platform.contains("'lanternSetSmartRouting'"), isTrue);
     });

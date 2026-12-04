@@ -294,7 +294,7 @@ void main() {
 
     test('pubspec is 2.2.0+2119', () {
       final pubspec = File('pubspec.yaml').readAsStringSync();
-      expect(pubspec, contains('version: 2.2.0+2166'));
+      expect(pubspec, contains('version: 2.2.0+2167'));
     });
   });
 }

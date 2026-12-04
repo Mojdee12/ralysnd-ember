@@ -14,13 +14,28 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:firefox_vpn/aether/aether_controller.dart';
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/ui/ember/aether_pages.dart';
 import 'package:firefox_vpn/xray/xray_controller.dart';
 
 String _read(String path) => File(path).readAsStringSync();
+
+// HARNESS UPDATED by build 2167 (WS4): AetherOptionsPage
+// reads AppLocalizations now, so the widget harnesses below
+// carry the same localization delegates and supported
+// locales the production app wires in lib/ui/app.dart —
+// without them AppLocalizations.of throws and the page
+// renders empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 void main() {
   group('source pins', () {
@@ -38,8 +53,15 @@ void main() {
       final dart = _read('lib/ui/ember/cf_scanner_page.dart');
       expect(dart, contains("pop('aether')"));
       expect(dart, contains('aether.options.copyWith(peer:'));
-      expect(dart, contains('As the EmberWarp gateway'));
-      expect(dart, contains('Pins the EmberWarp gateway to'));
+      // PIN UPDATED by build 2167 (WS4): 'As the EmberWarp
+      // gateway' is localized now — ARB key
+      // emberCfScannerPageAsTheEmberwarpGateway (en preserved).
+      expect(dart, contains('emberCfScannerPageAsTheEmberwarpGateway'));
+      // PIN UPDATED by build 2167 (WS4): the pins-line is
+      // localized now — ARB key
+      // emberCfScannerPagePinsTheEmberwarpGateway (en
+      // preserved: 'Pins the EmberWarp gateway to {ip}:2408').
+      expect(dart, contains('emberCfScannerPagePinsTheEmberwarpGateway'));
     });
 
     test('Mozilla settings: no fabrication, errors surface, transport', () {
@@ -49,17 +71,29 @@ void main() {
       // and nulls the values instead of inventing them.
       expect(section, contains('_loadFailed = true'));
       expect(section, isNot(contains('_routing = false;')));
-      expect(section, contains('Could not be read from the core'));
+      // PIN UPDATED by build 2167 (WS4): 'Could not be read
+      // from the core — tap to retry' is localized now —
+      // ARB key emberSettingsCouldNotBeRead (en preserved).
+      expect(section, contains('emberSettingsCouldNotBeRead'));
       // Edit and mode errors reach a SnackBar.
-      expect(section, contains('The core did not accept that change'));
-      expect(section, contains('The connection mode did not change'));
+      // PIN UPDATED by build 2167 (WS4): the error line is
+      // localized now — ARB key emberSettingsTheCoreDidNot
+      // (en preserved: 'The core did not accept that change: {value}').
+      expect(section, contains('emberSettingsTheCoreDidNot'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB
+      // key emberSettingsTheConnectionModeDid (en preserved:
+      // 'The connection mode did not change: {value}').
+      expect(section, contains('emberSettingsTheConnectionModeDid'));
       // The transport choice writes proxy.transport.
       expect(section, contains("proxy['transport'] = v"));
     });
 
     test('location pick surfaces failures and offers Recommended', () {
       final dart = _read('lib/ui/ember/ember_servers.dart');
-      expect(dart, contains('The location did not change'));
+      // PIN UPDATED by build 2167 (WS4): the failure line is
+      // localized now — ARB key emberServersTheLocationDidNot
+      // (en preserved: 'The location did not change: {value}').
+      expect(dart, contains('emberServersTheLocationDidNot'));
       expect(dart, contains("onTap: () => _pick('')"));
       expect(dart, contains('l.recommendedLocation'));
     });
@@ -71,7 +105,11 @@ void main() {
       final xray = XrayController();
       addTearDown(xray.dispose);
       await tester.pumpWidget(
-        MaterialApp(home: AetherOptionsPage(controller: warp, xray: xray)),
+        MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: AetherOptionsPage(controller: warp, xray: xray),
+        ),
       );
       await tester.pump();
       expect(find.text('WARP options'), findsOneWidget);
@@ -88,7 +126,11 @@ void main() {
       final xray = XrayController();
       addTearDown(xray.dispose);
       await tester.pumpWidget(
-        MaterialApp(home: AetherOptionsPage(controller: masque, xray: xray)),
+        MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: AetherOptionsPage(controller: masque, xray: xray),
+        ),
       );
       await tester.pump();
       expect(find.text('MASQUE options'), findsOneWidget);

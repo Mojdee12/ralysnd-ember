@@ -7,7 +7,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/ui/ember/sandbox_test_sheet.dart';
 import 'package:firefox_vpn/xray/config_builder.dart';
 import 'package:firefox_vpn/xray/sandbox_test.dart';
@@ -29,6 +31,19 @@ Profile wsProfile() => Profile(
   path: '/ws',
   sni: 'cdn.example.com',
 );
+
+// HARNESS UPDATED by build 2167 (WS4): the sandbox sheet
+// reads AppLocalizations now, so the widget harness below
+// carries the same localization delegates and supported
+// locales the production app wires in lib/ui/app.dart —
+// without them AppLocalizations.of throws and the sheet
+// renders empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 String dartSrc(String rel) => File('lib/$rel').readAsStringSync();
 String ktSrc(String rel) => File(
@@ -212,7 +227,10 @@ void main() {
       // its items, order and handlers are unchanged.
       final src = dartSrc('ui/ember/profile_row.dart');
       expect(src, contains("value: 'sandbox'"));
-      expect(src, contains("child: Text('Sandbox test')"));
+      // PIN UPDATED by build 2167 (WS4): the menu label is
+      // localized — ARB key emberProfileRowSandboxTest (en
+      // text preserved in app_en.arb: 'Sandbox test').
+      expect(src, contains('child: Text(AppLocalizations.of(context).emberProfileRowSandboxTest)'));
       expect(src, contains('case \'sandbox\':'));
       expect(src, contains('xray.sandboxTest(profile)'));
       expect(src, contains('showSandboxTestSheet('));
@@ -240,6 +258,8 @@ void main() {
     }) async {
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: SandboxTestSheet(
               profile: wsProfile(),

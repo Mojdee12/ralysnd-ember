@@ -27,6 +27,7 @@
 library;
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 
 import 'package:flutter/material.dart';
 
@@ -46,22 +47,19 @@ class RecycleBinPage extends StatelessWidget {
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text('Delete permanently?', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberRecycleBinPageDeletePermanently, style: Ember.heading),
         content: Text(
-          '${entry.label} will leave this list for good. It '
-          'will still stay deleted — a refresh of '
-          '${entry.subscription.name} will not bring it '
-          'back — but it can never be restored from here.',
+          AppLocalizations.of(context).emberRecycleBinPageWillLeaveThisList((entry.label).toString(), (entry.subscription.name).toString()),
           style: Ember.body,
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
+            child:  Text(AppLocalizations.of(context).emberShellCancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Delete permanently'),
+            child:  Text(AppLocalizations.of(context).emberRecycleBinPageDeletePermanently2),
           ),
         ],
       ),
@@ -79,7 +77,7 @@ class RecycleBinPage extends StatelessWidget {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Recently deleted', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberRecycleBinPageRecentlyDeleted, style: Ember.heading),
       ),
       body: EmberBackground(
         child: AnimatedBuilder(
@@ -91,9 +89,7 @@ class RecycleBinPage extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 32),
                   child: Text(
-                    'Nothing here. Configs you delete from a '
-                    'subscription wait here until you restore '
-                    'or permanently delete them.',
+                    AppLocalizations.of(context).emberRecycleBinPageNothingHereConfigsYou,
                     style: Ember.dimStyle,
                     textAlign: TextAlign.center,
                   ),
@@ -108,10 +104,7 @@ class RecycleBinPage extends StatelessWidget {
                   // deleted from this build on keep their
                   // config's data and restore at once;
                   // older entries keep the refresh restore.
-                  'Restoring a config brings it straight '
-                  'back. Entries deleted before this build '
-                  'return the next time their subscription '
-                  'refreshes.',
+                  AppLocalizations.of(context).emberRecycleBinPageRestoringAConfigBrings,
                   style: Ember.dimStyle,
                 ),
                 const SizedBox(height: 14),
@@ -142,7 +135,7 @@ class RecycleBinPage extends StatelessWidget {
                               ),
                               Text(
                                 entry.subscription.name.isEmpty
-                                    ? 'Subscription'
+                                    ? AppLocalizations.of(context).emberLabelSubscription
                                     : entry.subscription.name,
                                 style: Ember.dimStyle.copyWith(fontSize: Ember.fontSmall),
                                 overflow: TextOverflow.ellipsis,
@@ -157,10 +150,10 @@ class RecycleBinPage extends StatelessWidget {
                               entry.key,
                             ),
                           ),
-                          child: const Text('Restore'),
+                          child:  Text(AppLocalizations.of(context).emberRecycleBinPageRestore),
                         ),
                         IconButton(
-                          tooltip: 'Delete permanently',
+                          tooltip: AppLocalizations.of(context).emberRecycleBinPageDeletePermanently2,
                           icon: const Icon(
                             Icons.delete_forever_rounded,
                             size: 19,
@@ -175,8 +168,7 @@ class RecycleBinPage extends StatelessWidget {
                   const SizedBox(height: 9),
                 ],
                 Text(
-                  '${latDigits(entries.length)} deleted '
-                  'config${entries.length == 1 ? '' : 's'}',
+                  AppLocalizations.of(context).emberRecycleBinPageDeletedConfig((latDigits(entries.length)).toString(), (entries.length == 1 ? '' : 's').toString()),
                   style: Ember.dimStyle.copyWith(fontSize: Ember.fontSmall),
                 ),
               ],

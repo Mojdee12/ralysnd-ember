@@ -357,8 +357,14 @@ void main() {
       final src = File(
         'lib/ui/ember/ember_settings.dart',
       ).readAsStringSync();
-      final sniffAt = src.indexOf("label: 'Sniff QUIC'");
-      final blockAt = src.indexOf("label: 'Block QUIC (all UDP/443)'");
+      // PIN UPDATED by build 2167 (WS4): both labels are
+      // localized — the indexOf pins now anchor on the ARB key
+      // names at their label call sites in ember_settings.dart
+      // (emberSettingsSniffQuic, en 'Sniff QUIC', still sits
+      // before emberSettingsBlockQuicAllUdp, en 'Block QUIC
+      // (all UDP/443)').
+      final sniffAt = src.indexOf('emberSettingsSniffQuic');
+      final blockAt = src.indexOf('emberSettingsBlockQuicAllUdp');
       expect(sniffAt, isNonNegative);
       expect(blockAt, greaterThan(sniffAt));
     });

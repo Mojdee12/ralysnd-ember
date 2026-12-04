@@ -225,12 +225,25 @@ void main() {
       expect(src, contains("('h1', 'HTTP/1.1', null)"));
       expect(src, contains("proxy['transport'] = v"));
       // The h1 caveat is in the product, not just the log.
-      expect(src, contains('may not accept'));
+      // PIN UPDATED by build 2167 (WS4): the h1 caveat is
+      // localized now — ARB key
+      // emberSettingsExperimentalMozillaSServers (en
+      // preserved: "Experimental: Mozilla's servers may not
+      // accept HTTP/1.1. If the connection fails, switch
+      // back to HTTP/2.").
+      expect(src, contains('emberSettingsExperimentalMozillaSServers'));
     });
 
     test('the IP-version control writes dns.ip_version', () {
       final src = dartSrc('ui/ember/ember_settings.dart');
-      expect(src, contains("('ipv6_first', 'V6 first', null)"));
+      // PIN UPDATED by build 2167 (WS4): the 'V6 first'
+      // label is localized now — the tuple reads it from
+      // the ARB key emberSettingsV6First (en preserved).
+      expect(
+        src,
+        contains(
+            "('ipv6_first', AppLocalizations.of(context).emberSettingsV6First, null)"),
+      );
       expect(src, contains("dns['ip_version'] = v"));
       expect(src, contains("dns['ip_version']"));
     });
@@ -785,7 +798,7 @@ void main() {
     test('pubspec is 2.2.0+2119', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
   });

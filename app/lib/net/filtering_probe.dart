@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../l10n/app_localizations.dart';
 import 'probe.dart';
 
 /// One check's outcome: a short verdict word plus the plain
@@ -63,21 +64,32 @@ Future<List<String>?> dohAnswers(String name) async {
 /// Runs every check and returns the verdicts in display order.
 /// Bounded: each check carries its own timeout, and the SNI set
 /// runs four at a time at most.
-Future<List<ProbeCheck>> runFilteringProbe() async {
+///
+/// Build 2167 (WS4 finisher): the check names and detail lines
+/// are what the filtering-probe page renders verbatim, so an
+/// optional [l] localizes them; the verdict stays a raw token
+/// ('OK' | 'Blocked' | …) — data the page maps to a localized
+/// label at render. Without [l] the original English is
+/// returned (the no-locale fallback idiom). Host names, resolver
+/// addresses and timings inside the details are DATA and ride
+/// as placeholders, never translated.
+Future<List<ProbeCheck>> runFilteringProbe({AppLocalizations? l}) async {
   final out = <ProbeCheck>[];
 
   // 1) UDP reachability: a plain DNS query over UDP/53.
   final udp = await udpDnsProbe('8.8.8.8', 'example.com');
   out.add(
     ProbeCheck(
-      'UDP traffic',
+      l?.emberFilteringProbeUdpTraffic ?? 'UDP traffic',
       udp.ok ? 'OK' : 'Blocked',
       udp.ok
-          ? 'A DNS query to 8.8.8.8 over UDP was answered in '
-                '${udp.ms} ms.'
-          : 'No answer to a UDP DNS query — UDP is filtered or '
-                'dropped on this network, so UDP-based tunnels '
-                'struggle here.',
+          ? (l?.emberFilteringProbeUdpOk(udp.ms.toString()) ??
+                'A DNS query to 8.8.8.8 over UDP was answered in '
+                    '${udp.ms} ms.')
+          : (l?.emberFilteringProbeUdpBlocked ??
+                'No answer to a UDP DNS query — UDP is filtered or '
+                    'dropped on this network, so UDP-based tunnels '
+                    'struggle here.'),
     ),
   );
 
@@ -91,26 +103,29 @@ Future<List<ProbeCheck>> runFilteringProbe() async {
   final clean = await dohAnswers('www.google.com');
   if (clean == null || system.isEmpty) {
     out.add(
-      const ProbeCheck(
-        'DNS answers',
+      ProbeCheck(
+        l?.emberFilteringProbeDnsAnswers ?? 'DNS answers',
         'Inconclusive',
-        'One of the two lookups failed, so the answers cannot be '
-            'compared on this network.',
+        l?.emberFilteringProbeDnsInconclusive ??
+            'One of the two lookups failed, so the answers cannot be '
+                'compared on this network.',
       ),
     );
   } else {
     final overlap = system.toSet().intersection(clean.toSet());
     out.add(
       ProbeCheck(
-        'DNS answers',
+        l?.emberFilteringProbeDnsAnswers ?? 'DNS answers',
         overlap.isNotEmpty ? 'OK' : 'Different',
         overlap.isNotEmpty
-            ? 'The system resolver and a clean DoH resolver agree '
-                  'on www.google.com.'
-            : 'The system resolver answers www.google.com with '
-                  'addresses a clean resolver never returns '
-                  '(${system.join(', ')}) — DNS is being '
-                  'intercepted or poisoned here.',
+            ? (l?.emberFilteringProbeDnsOk ??
+                  'The system resolver and a clean DoH resolver agree '
+                      'on www.google.com.')
+            : (l?.emberFilteringProbeDnsDifferent(system.join(', ')) ??
+                  'The system resolver answers www.google.com with '
+                      'addresses a clean resolver never returns '
+                      '(${system.join(', ')}) — DNS is being '
+                      'intercepted or poisoned here.'),
       ),
     );
   }
@@ -120,12 +135,14 @@ Future<List<ProbeCheck>> runFilteringProbe() async {
     final r = await tlsProbe(host, host);
     out.add(
       ProbeCheck(
-        'SNI: $host',
+        l?.emberFilteringProbeSniName(host) ?? 'SNI: $host',
         r.ok ? 'OK' : 'Blocked',
         r.ok
-            ? 'A TLS handshake naming $host completed in ${r.ms} ms.'
-            : 'The TLS handshake naming $host failed — the name '
-                  'itself is likely filtered on this network.',
+            ? (l?.emberFilteringProbeSniOk(host, r.ms.toString()) ??
+                  'A TLS handshake naming $host completed in ${r.ms} ms.')
+            : (l?.emberFilteringProbeSniBlocked(host) ??
+                  'The TLS handshake naming $host failed — the name '
+                      'itself is likely filtered on this network.'),
       ),
     );
   }
@@ -142,13 +159,17 @@ Future<List<ProbeCheck>> runFilteringProbe() async {
   } catch (_) {}
   out.add(
     ProbeCheck(
+      // 'IPv6' is a protocol token (locale-invariant data, not
+      // copy) — the sweep classifies it as a short token.
       'IPv6',
       v6 ? 'Present' : 'Absent',
       v6
-          ? 'This device has a routable IPv6 address on this '
-              'network.'
-          : 'No routable IPv6 address on this network — IPv4 '
-              'only, which is what the tunnels assume.',
+          ? (l?.emberFilteringProbeIpv6Present ??
+                'This device has a routable IPv6 address on this '
+                    'network.')
+          : (l?.emberFilteringProbeIpv6Absent ??
+                'No routable IPv6 address on this network — IPv4 '
+                    'only, which is what the tunnels assume.'),
     ),
   );
   return out;

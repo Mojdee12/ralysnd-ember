@@ -11,6 +11,7 @@
 /// plainly if it is opened with no history behind it.
 
 import 'package:flutter/material.dart';
+import '../../l10n/app_localizations.dart';
 
 import '../../xray/traffic_history.dart';
 import '../../xray/xray_controller.dart';
@@ -28,15 +29,20 @@ class TrafficHistoryPage extends StatefulWidget {
 }
 
 enum _Range {
-  day('24 hours', Duration(hours: 1), 24),
-  week('7 days', Duration(hours: 6), 28),
-  month('30 days', Duration(days: 1), 30);
+  day(Duration(hours: 1), 24),
+  week(Duration(hours: 6), 28),
+  month(Duration(days: 1), 30);
 
-  const _Range(this.label, this.window, this.bars);
+  const _Range(this.window, this.bars);
 
-  final String label;
   final Duration window;
   final int bars;
+
+  String label(AppLocalizations l) => switch (this) {
+    _Range.day => l.emberTrafficHistoryPage24Hours,
+    _Range.week => l.emberTrafficHistoryPage7Days,
+    _Range.month => l.emberProfileRow30Days,
+  };
 }
 
 class _TrafficHistoryPageState extends State<TrafficHistoryPage> {
@@ -126,7 +132,7 @@ class _TrafficHistoryPageState extends State<TrafficHistoryPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Traffic history', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberSettingsTrafficHistory, style: Ember.heading),
       ),
       body: EmberBackground(child: ListView(
         padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + kToolbarHeight + 8, 16, 24),
@@ -142,7 +148,7 @@ class _TrafficHistoryPageState extends State<TrafficHistoryPage> {
                   children: [
                     const CircularProgressIndicator(color: Ember.orange),
                     const SizedBox(height: 12),
-                    Text('Loading…', style: Ember.caption),
+                    Text(AppLocalizations.of(context).emberBatteryReportLoading, style: Ember.caption),
                   ],
                 ),
               ),
@@ -150,9 +156,7 @@ class _TrafficHistoryPageState extends State<TrafficHistoryPage> {
           else if (ids.isEmpty)
             GlassCard(
               child: Text(
-                'Nothing recorded yet. Traffic is recorded while '
-                'the Traffic history switch is on and a session '
-                'moves data; older sessions were never recorded.',
+                AppLocalizations.of(context).emberTrafficHistoryPageNothingRecordedYetTraffic,
                 style: Ember.body,
               ),
             )
@@ -163,7 +167,7 @@ class _TrafficHistoryPageState extends State<TrafficHistoryPage> {
               children: [
                 for (final id in ids)
                   EmberChip(
-                    label: _profile(id)?.name ?? 'Deleted config',
+                    label: _profile(id)?.name ?? AppLocalizations.of(context).emberTrafficHistoryPageDeletedConfig,
                     selected: id == selected,
                     onTap: () => setState(() => _profileId = id),
                   ),
@@ -175,7 +179,7 @@ class _TrafficHistoryPageState extends State<TrafficHistoryPage> {
               children: [
                 for (final r in _Range.values)
                   EmberChip(
-                    label: r.label,
+                    label: r.label(AppLocalizations.of(context)),
                     selected: r == _range,
                     onTap: () => setState(() => _range = r),
                   ),
@@ -187,14 +191,12 @@ class _TrafficHistoryPageState extends State<TrafficHistoryPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '${formatBytes(totals.up + totals.down)} in the '
-                    'last ${_range.label}',
+                    AppLocalizations.of(context).emberTrafficHistoryPageInTheLast((formatBytes(totals.up + totals.down)).toString(), (_range.label(AppLocalizations.of(context))).toString()),
                     style: Ember.heading.copyWith(fontSize: Ember.fontTitle),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Up ${formatBytes(totals.up)} · '
-                    'Down ${formatBytes(totals.down)}',
+                    AppLocalizations.of(context).emberTrafficHistoryPageUpDown((formatBytes(totals.up)).toString(), (formatBytes(totals.down)).toString()),
                     style: Ember.body,
                   ),
                   const SizedBox(height: 14),
@@ -208,9 +210,9 @@ class _TrafficHistoryPageState extends State<TrafficHistoryPage> {
                   const SizedBox(height: 8),
                   Row(
                     children: [
-                      _legend(Ember.orange, 'Download'),
+                      _legend(Ember.orange, AppLocalizations.of(context).download),
                       const SizedBox(width: 16),
-                      _legend(Ember.amber, 'Upload'),
+                      _legend(Ember.amber, AppLocalizations.of(context).emberLabelUpload),
                     ],
                   ),
                 ],

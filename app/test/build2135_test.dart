@@ -101,7 +101,7 @@ void main() {
     test('pubspec is build 2135', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
   });
@@ -411,9 +411,12 @@ void main() {
     });
 
     test('the fresh proof (re-proof) path is untouched', () {
-      // A26-01's live re-proof stays a single tunnel check:
+      // A26-01's live re-proof stays ahead of the grace:
       // the grace lives only in the 12 s connect-time path,
-      // after the freshProof early return.
+      // after the freshProof early return. (Build 2167 WS1
+      // note: the fresh proof itself is now the tunnel-check
+      // pre-check plus the bridge-crossing verdict — its
+      // position ahead of the grace is unchanged.)
       final fresh = seg.indexOf('if (freshProof)');
       final grace = seg.indexOf('_proofSawDownlink()');
       expect(fresh, isNonNegative);
@@ -421,10 +424,20 @@ void main() {
     });
 
     test('one re-check after the grace, same live check', () {
+      // PIN UPDATED by build 2167 (WS1, scan finding A-H1):
+      // A34-05's shape stands — one re-check after the 5 s
+      // grace, keyed on returned bytes — but the "same live
+      // check" is now the bridge-crossing fetch: the old
+      // tunnelCheck literals (recheckMs / 'if (ms >= 0)
+      // return true;') are gone by design, because the
+      // tunnel check rides the loopback SOCKS and never
+      // crosses the TUN bridge.
       expect(seg, contains('Duration(seconds: 5)'));
-      expect(seg, contains('recheckMs'));
+      expect(seg, contains('return _bridgeProofPass(checkAlive);'));
       // The grace block sits AFTER the first verdict check.
-      final verdict = seg.indexOf('if (ms >= 0) return true;');
+      final verdict = seg.indexOf(
+        'if (ms >= 0 && await _bridgeProofPass(checkAlive)) return true;',
+      );
       final grace = seg.indexOf('_proofSawDownlink()');
       expect(verdict, isNonNegative);
       expect(grace, greaterThan(verdict));

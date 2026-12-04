@@ -98,9 +98,15 @@ void main() {
 
     test('the Settings page offers the Tunnel bridge chips', () {
       final settings = dartSrc('ui/ember/ember_settings.dart');
-      expect(settings, contains("label: 'Tunnel bridge'"));
+      // PIN UPDATED by build 2167 (WS4): the section label
+      // is localized now — ARB key emberSettingsTunnelBridge
+      // (en text preserved: 'Tunnel bridge').
+      expect(settings, contains('label: AppLocalizations.of(context).emberSettingsTunnelBridge'));
       expect(settings, contains("label: 'Hev'"));
-      expect(settings, contains("label: 'Legacy tunlink'"));
+      // PIN UPDATED by build 2167 (WS4): the chip label is
+      // localized now — ARB key emberSettingsLegacyTunlink
+      // (en text preserved: 'Legacy tunlink').
+      expect(settings, contains('label: AppLocalizations.of(context).emberSettingsLegacyTunlink'));
       expect(settings, contains("s.v2rayBridge = 'tunlink'"));
       expect(settings, contains("s.v2rayBridge = 'hev'"));
     });
@@ -212,7 +218,7 @@ void main() {
     test('pubspec carries 2155', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2166'),
+        contains('version: 2.2.0+2167'),
       );
     });
   });

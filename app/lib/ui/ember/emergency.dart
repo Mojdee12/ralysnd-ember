@@ -1,3 +1,4 @@
+import '../../l10n/app_localizations.dart';
 /// Build 2095 (feature 1 — emergency mode): the pure walk
 /// behind the one-tap "try everything" flow. Engines are
 /// tried in [emergencyModeOrder] until one attempt reports
@@ -166,7 +167,7 @@ Future<bool> runEmergencyAttempt({
 /// / DPI signatures) and names the alternative worth one
 /// tap. Returns (mode, label) or null when the failure does
 /// not look like blocking. Modes are the shell's.
-(int, String)? alternativeForFailure(int failedMode, String errorText) {
+(int, String)? alternativeForFailure(int failedMode, String errorText, [AppLocalizations? l]) {
   final t = errorText.toLowerCase();
   final blocking = t.contains('timeout') ||
       t.contains('timed out') ||
@@ -183,20 +184,20 @@ Future<bool> runEmergencyAttempt({
   if (!blocking) return null;
   switch (failedMode) {
     case 1: // V2Ray blocked → WARP's Cloudflare edge often passes.
-      return (6, 'Try WARP');
+      return (6, l?.emberEmergencyTryWarp ?? 'Try WARP');
     case 5: // WireGuard UDP blocked → WARP (MASQUE/QUIC or WG-obfs).
-      return (6, 'Try WARP');
+      return (6, l?.emberEmergencyTryWarp ?? 'Try WARP');
     case 6:
     case 7: // WARP blocked → a V2Ray config (Reality) is the fallback.
-      return (1, 'Try a V2Ray config');
+      return (1, l?.emberEmergencyTryAV2rayConfig ?? 'Try a V2Ray config');
     case 3: // Lantern blocked → V2Ray.
-      return (1, 'Try a V2Ray config');
+      return (1, l?.emberEmergencyTryAV2rayConfig ?? 'Try a V2Ray config');
     case 4: // OpenVPN blocked → V2Ray.
-      return (1, 'Try a V2Ray config');
+      return (1, l?.emberEmergencyTryAV2rayConfig ?? 'Try a V2Ray config');
     case 0: // Mozilla blocked → V2Ray.
-      return (1, 'Try a V2Ray config');
+      return (1, l?.emberEmergencyTryAV2rayConfig ?? 'Try a V2Ray config');
     case 8: // URnetwork blocked → V2Ray (build 2156).
-      return (1, 'Try a V2Ray config');
+      return (1, l?.emberEmergencyTryAV2rayConfig ?? 'Try a V2Ray config');
     default:
       return null;
   }

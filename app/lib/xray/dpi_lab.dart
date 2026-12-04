@@ -851,10 +851,51 @@ String dpiLabNetworkLabel(String networkFp) {
   return suffix.isEmpty ? base : '$base · $suffix';
 }
 
+/// Build 2167 (WS3): the class of profile a Lab win was
+/// earned on — protocol | transport | security | server
+/// host (lowercased) | port | effective SNI ([Profile.sni],
+/// else the address). Computed from the profile alone, so
+/// the earning side and every application side derive the
+/// identical key for the identical profile shape.
+///
+/// Why this exists (convicted 2026-12-04 05:31 by the
+/// owner's A/B): up to 2166 a win was a property of the
+/// NETWORK and `_dpiLabDial` applied it to ANY profile on
+/// that network passing the shape check — a "Zapret split,
+/// fine records" win earned against VLESS Senpai servers
+/// was applied to a foreign Trojan+WS profile, whose shaped
+/// dial froze under load (Telegram survived, YouTube died);
+/// turning the Lab OFF fixed it instantly. A remembered
+/// strategy may now shape ONLY dials of the class it was
+/// earned on (see [dpiLabWinAppliesTo]).
+String dpiLabClassKey(Profile p) {
+  final sni = p.sni.isNotEmpty ? p.sni : p.address;
+  return [
+    p.protocol.name,
+    p.network,
+    p.security,
+    p.address.toLowerCase(),
+    '${p.port}',
+    sni.toLowerCase(),
+  ].join('|');
+}
+
+/// Build 2167 (WS3): whether remembered win [win] may shape
+/// a dial of profile [p] — the class gate every remembered-
+/// win application path must pass IN ADDITION TO the
+/// existing shape checks ([dpiLabCandidateApplies]). Fail
+/// closed: a win with no class key (filed by an older build,
+/// whose JSON has no 'cls') NEVER applies — it can be
+/// re-earned by re-running the Lab.
+bool dpiLabWinAppliesTo(DpiLabWin win, Profile p) =>
+    win.classKey.isNotEmpty && win.classKey == dpiLabClassKey(p);
+
 /// One network's remembered Lab win: the candidate that was
 /// CONFIRMED (endurance-held) there, and the evidence it won
 /// with. Stored in the controller's store document beside the
-/// shape cache.
+/// shape cache. Build 2167 (WS3): the win is filed per
+/// network but APPLIES only to the profile class it was
+/// earned on (see [classKey] / [dpiLabWinAppliesTo]).
 class DpiLabWin {
   const DpiLabWin({
     required this.candidateId,
@@ -863,14 +904,15 @@ class DpiLabWin {
     required this.ms,
     required this.exitCountry,
     required this.verifiedMs,
+    this.classKey = '',
   });
 
   final String candidateId;
 
-  /// The profile the evidence was measured on. The win is a
-  /// property of the NETWORK, not of this profile — it is
-  /// kept as evidence (and shown in the Lab), and application
-  /// re-checks the candidate against each dialed profile.
+  /// The profile the evidence was measured on, kept as
+  /// evidence (and shown in the Lab). Application re-checks
+  /// the candidate against each dialed profile AND requires
+  /// the class match ([dpiLabWinAppliesTo], build 2167).
   final String profileId;
   final String profileName;
 
@@ -881,6 +923,12 @@ class DpiLabWin {
   /// When the win was confirmed (epoch ms).
   final int verifiedMs;
 
+  /// Build 2167 (WS3): [dpiLabClassKey] of the earning
+  /// profile, filed at both record sites. '' for wins
+  /// stored by older builds (their JSON has no 'cls') —
+  /// an empty class key never applies (fail closed).
+  final String classKey;
+
   Map<String, dynamic> toJson() => {
     'candidate': candidateId,
     'profile': profileId,
@@ -888,6 +936,7 @@ class DpiLabWin {
     'ms': ms,
     'cc': exitCountry,
     'at': verifiedMs,
+    'cls': classKey,
   };
 
   /// Null for anything that is not a well-formed win — a
@@ -914,6 +963,9 @@ class DpiLabWin {
       ms: msRaw is num && msRaw.isFinite ? msRaw.toInt() : -1,
       exitCountry: raw['cc'] is String ? raw['cc'] as String : '',
       verifiedMs: at.toInt(),
+      // Build 2167 (WS3): a win stored by an older build has
+      // no 'cls' — it reads as '' and never applies.
+      classKey: raw['cls'] is String ? raw['cls'] as String : '',
     );
   }
 }

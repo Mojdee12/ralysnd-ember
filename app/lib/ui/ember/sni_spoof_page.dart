@@ -8,6 +8,7 @@
 // the rules themselves.
 
 import 'package:flutter/material.dart';
+import '../../l10n/app_localizations.dart';
 
 import '../../xray/sni_spoof.dart';
 import '../../xray/xray_controller.dart';
@@ -62,32 +63,23 @@ class _SniSpoofPageState extends State<SniSpoofPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('SNI spoofing rules', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberSettingsSniSpoofingRules, style: Ember.heading),
       ),
       body: EmberBackground(
         child: ListView(
           padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + kToolbarHeight + 8, 16, 24),
           children: [
             Text(
-              'For a domain in this list, the sing-box engine '
-              'sends a fake TLS hello with the decoy name '
-              'before the real handshake, so a filter that '
-              'reads the name sees the decoy. The rule '
-              'covers the domain and its subdomains. It '
-              'applies to configs the sing-box engine '
-              'serves (TUIC, AnyTLS, Snell, Naive and '
-              'diverted configs).',
+              AppLocalizations.of(context).emberSniSpoofPageForADomainIn,
               style: Ember.body,
             ),
             const SizedBox(height: 14),
             if (rules.isEmpty)
-              const GlassCard(
+               GlassCard(
                 child: EmberEmpty(
                   icon: Icons.visibility_off_outlined,
                   text:
-                      'No rules yet. Add one — a domain a '
-                      'filter blocks by name, and a harmless '
-                      'name to show it instead.',
+                      AppLocalizations.of(context).emberSniSpoofPageNoRulesYetAdd,
                 ),
               )
             else
@@ -113,15 +105,15 @@ class _SniSpoofPageState extends State<SniSpoofPage> {
                                 const SizedBox(height: 2),
                                 Text(
                                   rules[i].method.isEmpty
-                                      ? 'Core default method'
-                                      : 'Method: ${rules[i].method}',
+                                      ? AppLocalizations.of(context).emberSniSpoofPageCoreDefaultMethod
+                                      : AppLocalizations.of(context).emberSniSpoofPageMethod((rules[i].method).toString()),
                                   style: Ember.body,
                                 ),
                               ],
                             ),
                           ),
                           IconButton(
-                            tooltip: 'Edit rule',
+                            tooltip: AppLocalizations.of(context).emberSniSpoofPageEditRule,
                             icon: const Icon(
                               Icons.edit_outlined,
                               size: 19,
@@ -130,7 +122,7 @@ class _SniSpoofPageState extends State<SniSpoofPage> {
                             onPressed: () => _editRule(rules[i]),
                           ),
                           IconButton(
-                            tooltip: 'Delete rule',
+                            tooltip: AppLocalizations.of(context).emberSniSpoofPageDeleteRule,
                             icon: const Icon(
                               Icons.delete_outline_rounded,
                               size: 19,
@@ -148,7 +140,7 @@ class _SniSpoofPageState extends State<SniSpoofPage> {
             OutlinedButton.icon(
               onPressed: () => _editRule(null),
               icon: const Icon(Icons.add_rounded, size: 19),
-              label: const Text('Add a rule'),
+              label:  Text(AppLocalizations.of(context).emberSniSpoofPageAddARule),
               style: OutlinedButton.styleFrom(
                 foregroundColor: Ember.orange,
                 side: BorderSide(
@@ -211,7 +203,7 @@ class _RuleDialogState extends State<_RuleDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(
-        widget.existing == null ? 'Add a rule' : 'Edit rule',
+        widget.existing == null ? AppLocalizations.of(context).emberSniSpoofPageAddARule : AppLocalizations.of(context).emberSniSpoofPageEditRule,
         style: Ember.heading,
       ),
       content: Column(
@@ -221,13 +213,13 @@ class _RuleDialogState extends State<_RuleDialog> {
           TextField(
             controller: _domain,
             style: Ember.body.copyWith(color: Ember.text),
-            decoration: emberField(context, 'Domain (e.g. example.com)'),
+            decoration: emberField(context, AppLocalizations.of(context).emberSniSpoofPageDomainEGExample),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: _spoof,
             style: Ember.body.copyWith(color: Ember.text),
-            decoration: emberField(context, 'Decoy name (e.g. cdn.example.net)'),
+            decoration: emberField(context, AppLocalizations.of(context).emberSniSpoofPageDecoyNameEG),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -235,7 +227,7 @@ class _RuleDialogState extends State<_RuleDialog> {
             runSpacing: 7,
             children: [
               EmberChip(
-                label: 'Core default',
+                label: AppLocalizations.of(context).emberSniSpoofPageCoreDefault,
                 compact: true,
                 selected: _method.isEmpty,
                 onTap: () => setState(() => _method = ''),
@@ -254,7 +246,7 @@ class _RuleDialogState extends State<_RuleDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child:  Text(AppLocalizations.of(context).emberShellCancel),
         ),
         TextButton(
           onPressed: _valid
@@ -269,8 +261,8 @@ class _RuleDialogState extends State<_RuleDialog> {
                   ),
                 )
               : null,
-          child: const Text(
-            'Save',
+          child:  Text(
+            AppLocalizations.of(context).emberRuleBuilderPageSave,
             style: TextStyle(color: Ember.orange),
           ),
         ),

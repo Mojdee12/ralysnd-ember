@@ -10,11 +10,26 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/ui/ember/fastest_prune_sheet.dart';
 import 'package:firefox_vpn/xray/xray_controller.dart';
 import 'package:firefox_vpn/xray/xray_models.dart';
+
+// HARNESS UPDATED by build 2167 (WS4): the prune sheet
+// reads AppLocalizations now, so the widget harness below
+// carries the same localization delegates and supported
+// locales the production app wires in lib/ui/app.dart —
+// without them AppLocalizations.of throws and the sheet
+// renders empty.
+const _l10nDelegates = [
+  AppLocalizations.delegate,
+  GlobalMaterialLocalizations.delegate,
+  GlobalWidgetsLocalizations.delegate,
+  GlobalCupertinoLocalizations.delegate,
+];
 
 String src(String rel) => File('lib/$rel').readAsStringSync();
 
@@ -338,6 +353,8 @@ void main() {
     }) async {
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: _l10nDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: FastestPruneSheet(
               scopeName: 'Test scope',
@@ -458,7 +475,10 @@ void main() {
     test('the servers Sort menu carries Keep fastest N', () {
       final servers = src('ui/ember/ember_servers.dart');
       expect(servers, contains("value: 'keepFastest'"));
-      expect(servers, contains("child: Text('Keep fastest N…')"));
+      // PIN UPDATED by build 2167 (WS4): the menu label is
+      // localized — ARB key emberServersKeepFastestN (en
+      // text preserved in app_en.arb: 'Keep fastest N…').
+      expect(servers, contains('child: Text(AppLocalizations.of(context).emberServersKeepFastestN)'));
       expect(servers, contains("import 'fastest_prune_sheet.dart';"));
       expect(servers, contains('showFastestPruneSheet('));
     });

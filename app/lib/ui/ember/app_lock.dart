@@ -20,6 +20,7 @@
 /// settings row does not oversell it.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -437,7 +438,7 @@ class _AppLockPageState extends State<AppLockPage> {
                       FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          'Ralysnd Ember is locked',
+                          AppLocalizations.of(context).emberAppLockRalysndEmberIsLocked,
                           style: Ember.hero,
                           maxLines: 1,
                           softWrap: false,
@@ -448,14 +449,14 @@ class _AppLockPageState extends State<AppLockPage> {
                         // Build 2095 (audit #45): during a
                         // cooldown the caption counts it down.
                         _inCooldown
-                            ? 'Too many wrong PINs — wait $_cooldownLeft s'
+                            ? AppLocalizations.of(context).emberAppLockTooManyWrongPins((_cooldownLeft).toString())
                             : _wrong
-                            ? 'Wrong PIN — try again'
+                            ? AppLocalizations.of(context).emberAppLockWrongPinTryAgain
                             // Build 2092 (item 1): the dot row
                             // cannot show the PIN's length (the
                             // hash does not record it), so the
                             // caption carries the 4–6 range.
-                            : 'Enter your PIN (4–6 digits) to continue',
+                            : AppLocalizations.of(context).emberAppLockEnterYourPin4,
                         style: Ember.body.copyWith(
                           color: _inCooldown || _wrong
                               ? Ember.red
@@ -516,8 +517,8 @@ class _AppLockPageState extends State<AppLockPage> {
                                     label: key == '<'
                                         ? 'Backspace'
                                         : key == '='
-                                        ? 'Confirm PIN'
-                                        : 'Digit $key',
+                                        ? AppLocalizations.of(context).emberAppLockConfirmPin
+                                        : AppLocalizations.of(context).emberAppLockDigit((key).toString()),
                                     child: TextButton(
                                       style: TextButton.styleFrom(
                                         // Build 2144 (reskin): bare
@@ -564,14 +565,14 @@ class _AppLockPageState extends State<AppLockPage> {
                         const SizedBox(height: 20),
                         MapActionPill(
                           icon: Icons.fingerprint_rounded,
-                          label: 'Use fingerprint or face',
+                          label: AppLocalizations.of(context).emberAppLockUseFingerprintOrFace,
                           onTap: _bioBusy ? null : () => _promptBiometric(),
                           busy: _bioBusy,
                         ),
                         if (_bioFailed) ...[
                           const SizedBox(height: 12),
                           Text(
-                            'Biometric didn\'t match — enter your PIN',
+                            AppLocalizations.of(context).emberAppLockBiometricDidnTMatch,
                             style: Ember.body.copyWith(color: Ember.dim),
                             textAlign: TextAlign.center,
                           ),
@@ -582,9 +583,7 @@ class _AppLockPageState extends State<AppLockPage> {
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 40),
                           child: Text(
-                            'If you forget the PIN, reinstalling the app '
-                            'clears it — your configs live in the app data '
-                            'and are removed with it.',
+                            AppLocalizations.of(context).emberAppLockIfYouForgetThe,
                             style: Ember.caption,
                             textAlign: TextAlign.center,
                           ),
@@ -663,9 +662,8 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
   }
 
   String get _wrongPinStatus => _verifyCoolingDown
-      ? 'The current PIN is wrong — too many attempts; '
-          'wait for the lock cooldown to pass.'
-      : 'The current PIN is wrong.';
+      ? AppLocalizations.of(context).emberAppLockTheCurrentPinIs
+      : AppLocalizations.of(context).emberAppLockTheCurrentPinIs2;
 
   /// A successful change/remove clears the shared
   /// counters (build 2097, audit C-L14).
@@ -715,7 +713,7 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
-        title: Text('App lock', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberSettingsAppLock, style: Ember.heading),
         foregroundColor: Ember.text,
       ),
       body: Stack(
@@ -734,13 +732,7 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
             ),
             children: [
               Text(
-                'A PIN asked when the app opens. It keeps casual '
-                'hands out of the app — it is not a vault: anyone '
-                'with the phone and enough time can clear the app\'s '
-                'data and start over. Only the PIN\'s hash is stored, '
-                'never the PIN. Fingerprint or face unlock is '
-                'available below once a PIN is set — the PIN always '
-                'still works if biometrics fail.',
+                AppLocalizations.of(context).emberAppLockAPinAskedWhen,
                 style: Ember.body.copyWith(color: Ember.dim),
               ),
               const SizedBox(height: 16),
@@ -753,7 +745,7 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (locked) ...[
-                      Text('Current PIN', style: Ember.body),
+                      Text(AppLocalizations.of(context).emberAppLockCurrentPin, style: Ember.body),
                       const SizedBox(height: 8),
                       TextField(
                         controller: _current,
@@ -767,7 +759,7 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
                       const SizedBox(height: 16),
                     ],
                     Text(
-                      locked ? 'New PIN (4–6 digits)' : 'PIN (4–6 digits)',
+                      locked ? AppLocalizations.of(context).emberAppLockNewPin46 : AppLocalizations.of(context).emberAppLockPin46Digits,
                       style: Ember.body,
                     ),
                     const SizedBox(height: 8),
@@ -783,13 +775,12 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
                       children: [
                         Expanded(
                           child: EmberButton(
-                            label: locked ? 'Change PIN' : 'Set PIN',
+                            label: locked ? AppLocalizations.of(context).emberAppLockChangePin : AppLocalizations.of(context).emberAppLockSetPin,
                             onTap: () {
                               if (locked && _verifyCoolingDown) {
                                 setState(() {
                                   _status =
-                                      'Too many wrong PINs — wait '
-                                      'for the lock cooldown to pass.';
+                                      AppLocalizations.of(context).emberAppLockTooManyWrongPins2;
                                   _statusError = true;
                                 });
                                 return;
@@ -804,7 +795,7 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
                               if (!isValidPin(_next.text)) {
                                 setState(() {
                                   _status =
-                                      'A PIN is 4 to 6 digits, digits only.';
+                                      AppLocalizations.of(context).emberAppLockAPinIs4;
                                   _statusError = true;
                                 });
                                 return;
@@ -818,8 +809,7 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
                               unawaited(AndroidCore.setWidgetLock(true));
                               setState(() {
                                 _status =
-                                    'PIN set. It is asked when the '
-                                    'app opens.';
+                                    AppLocalizations.of(context).emberAppLockPinSetItIs;
                                 _statusError = false;
                                 _current.clear();
                                 _next.clear();
@@ -831,13 +821,12 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: EmberButton(
-                              label: 'Remove PIN',
+                              label: AppLocalizations.of(context).emberAppLockRemovePin,
                               onTap: () {
                                 if (_verifyCoolingDown) {
                                   setState(() {
                                     _status =
-                                        'Too many wrong PINs — wait '
-                                        'for the lock cooldown to pass.';
+                                        AppLocalizations.of(context).emberAppLockTooManyWrongPins2;
                                     _statusError = true;
                                   });
                                   return;
@@ -855,7 +844,7 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
                                   AndroidCore.setWidgetLock(false),
                                 );
                                 setState(() {
-                                  _status = 'App lock removed.';
+                                  _status = AppLocalizations.of(context).emberAppLockAppLockRemoved;
                                   _statusError = false;
                                   _current.clear();
                                   _next.clear();
@@ -897,7 +886,7 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
                       Row(
                         children: [
                           Expanded(
-                            child: Text('Biometric unlock', style: Ember.body),
+                            child: Text(AppLocalizations.of(context).emberAppLockBiometricUnlock, style: Ember.body),
                           ),
                           if (_bioAvailable == true)
                             EmberToggle(
@@ -912,14 +901,10 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
                       const SizedBox(height: 8),
                       Text(
                         _bioAvailable == null
-                            ? 'Checking this device…'
+                            ? AppLocalizations.of(context).emberAppLockCheckingThisDevice
                             : _bioAvailable == true
-                            ? 'Fingerprint or face instead of the PIN '
-                                  'when the app opens. The PIN always '
-                                  'still works.'
-                            : 'Biometrics aren\'t available on this '
-                                  'device — set up a fingerprint or face '
-                                  'in Android Settings first.',
+                            ? AppLocalizations.of(context).emberAppLockFingerprintOrFaceInstead
+                            : AppLocalizations.of(context).emberAppLockBiometricsArenTAvailable,
                         style: Ember.body.copyWith(color: Ember.dim),
                       ),
                     ],

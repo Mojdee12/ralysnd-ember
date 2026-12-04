@@ -244,7 +244,7 @@ class _ShellState extends State<Shell> {
       final page = pages.contains(_page) ? _page : _Page.overview;
       Widget accountsIcon(IconData icon) => Badge(
         isLabelVisible: needsAttention > 0,
-        label: Text('$needsAttention'),
+        label: Text(AppLocalizations.of(context).emberAppText((needsAttention).toString())),
         child: Icon(icon),
       );
       // Each page's icons and name, for the side menu and the bottom bar.

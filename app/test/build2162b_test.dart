@@ -3,7 +3,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 
 import 'package:firefox_vpn/ui/ember/rule_builder_page.dart';
 import 'package:firefox_vpn/xray/config_builder.dart';
@@ -32,6 +35,23 @@ import 'package:firefox_vpn/xray/xray_platform.dart';
 // StateError('gateway-unavailable'), never a stale dial.
 
 String _read(String path) => File(path).readAsStringSync();
+
+// HARNESS UPDATED by build 2167 (WS4): RuleBuilderPage
+// reads AppLocalizations now, so the widget harnesses
+// below carry the same localization delegates and
+// supported locales the production app wires in
+// lib/ui/app.dart — without them AppLocalizations.of
+// throws and the page renders empty.
+Widget _l10nApp({required Widget home}) => MaterialApp(
+  localizationsDelegates: const [
+    AppLocalizations.delegate,
+    GlobalMaterialLocalizations.delegate,
+    GlobalWidgetsLocalizations.delegate,
+    GlobalCupertinoLocalizations.delegate,
+  ],
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: home,
+);
 
 Profile _tlsProfile() => Profile(
   id: 'p1',
@@ -220,13 +240,13 @@ void main() {
         ),
       );
       await tester.pumpWidget(
-        MaterialApp(home: RuleBuilderPage(initial: rule, onSave: (_) {})),
+        _l10nApp(home: RuleBuilderPage(initial: rule, onSave: (_) {})),
       );
       await tester.pump();
       expect(find.textContaining('inactive'), findsOneWidget);
       // With the overlay on the rule is live — no hint.
       await tester.pumpWidget(
-        MaterialApp(
+        _l10nApp(
           home: RuleBuilderPage(
             initial: rule,
             onSave: (_) {},
@@ -257,14 +277,14 @@ void main() {
         ),
       );
       await tester.pumpWidget(
-        MaterialApp(
+        _l10nApp(
           home: RuleBuilderPage(initial: rule(), onSave: (_) {}),
         ),
       );
       await tester.pump();
       expect(find.text('Bypass WARP'), findsNothing);
       await tester.pumpWidget(
-        MaterialApp(
+        _l10nApp(
           home: RuleBuilderPage(
             initial: rule(),
             onSave: (_) {},
@@ -277,7 +297,7 @@ void main() {
       // Tapping it writes the ember-exit tag.
       BuilderRule? saved;
       await tester.pumpWidget(
-        MaterialApp(
+        _l10nApp(
           home: RuleBuilderPage(
             initial: rule(),
             onSave: (r) => saved = r,
@@ -406,8 +426,13 @@ void main() {
     test('W-6: the editor warns that SOCKS credentials go to the gateway',
         () {
       final editor = _read('lib/ui/ember/profile_editor.dart');
-      expect(editor.contains('they will be sent'), isTrue);
-      expect(editor.contains('only use this mode'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the warning note
+      // is localized — ARB key
+      // emberProfileEditorAddressTheCurrentNetwork (en
+      // text preserved in app_en.arb, incl. 'they will be
+      // sent to that gateway host — only use this mode on
+      // networks you trust.').
+      expect(editor.contains('emberProfileEditorAddressTheCurrentNetwork'), isTrue);
     });
 
     test(
@@ -464,7 +489,12 @@ void main() {
       // The user sees plain words, never the raw code.
       final shell = _read('lib/ui/ember/ember_shell.dart');
       expect(shell, contains("'gateway-unavailable' =>"));
-      expect(shell, contains('this network has no default gateway'));
+      // PIN UPDATED by build 2167 (WS4): the plain words
+      // are localized — ARB key emberShellThisConfigUsesThe
+      // (en text preserved in app_en.arb: 'This config uses
+      // the network gateway as its server address, but this
+      // network has no default gateway.').
+      expect(shell, contains('emberShellThisConfigUsesThe'));
       final presets = _read('lib/ui/ember/quick_presets.dart');
       expect(presets, contains("case 'gateway-unavailable':"));
     });
@@ -485,14 +515,23 @@ void main() {
     test('editor pin: SOCKS-only mode choice + gateway note + save exempt', () {
       final editor = _read('lib/ui/ember/profile_editor.dart');
       expect(editor, contains("if (proto == Protocol.socks)"));
-      expect(editor, contains("'Address mode'"));
-      expect(editor, contains("('fixed', 'Fixed address')"));
-      expect(editor, contains("('gateway', 'Network gateway')"));
+      // PIN UPDATED by build 2167 (WS4): the mode choice
+      // labels and the gateway note are localized — ARB
+      // keys emberProfileEditorAddressMode ('Address
+      // mode'), emberProfileEditorFixedAddress ('Fixed
+      // address'), emberProfileEditorNetworkGateway
+      // ('Network gateway') and
+      // emberProfileEditorAddressTheCurrentNetwork (en
+      // text preserved in app_en.arb, incl. "the current
+      // network's gateway is used…").
+      expect(editor, contains('emberProfileEditorAddressMode'));
+      expect(editor, contains("('fixed', AppLocalizations.of(context).emberProfileEditorFixedAddress)"));
+      expect(editor, contains("('gateway', AppLocalizations.of(context).emberProfileEditorNetworkGateway)"));
       expect(
         editor,
         contains("proto == Protocol.socks && _addressMode == 'gateway'"),
       );
-      expect(editor, contains("current network\\'s gateway"));
+      expect(editor, contains('emberProfileEditorAddressTheCurrentNetwork'));
       expect(editor, contains('..addressMode = _addressMode'));
       expect(editor, contains('_addressMode = _p.addressMode;'));
     });

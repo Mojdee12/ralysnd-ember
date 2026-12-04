@@ -26,6 +26,7 @@
 /// such rather than as zero.
 
 import 'dart:convert';
+import '../../l10n/app_localizations.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -371,12 +372,12 @@ List<BatteryEngineSummary> batteryEngineSummaries(
   return out;
 }
 
-String formatBatteryDuration(int ms) {
+String formatBatteryDuration(int ms, AppLocalizations l) {
   final minutes = ms ~/ 60000;
-  if (minutes < 60) return '$minutes min';
+  if (minutes < 60) return l.emberBatteryReportMin((minutes).toString());
   final hours = minutes ~/ 60;
   final rest = minutes % 60;
-  return rest == 0 ? '$hours h' : '$hours h $rest min';
+  return rest == 0 ? l.emberBatteryReportH((hours).toString()) : l.emberBatteryReportHMin((hours).toString(), (rest).toString());
 }
 
 /// The report page: per-engine session counts, connected time
@@ -423,20 +424,13 @@ class _BatteryReportPageState extends State<BatteryReportPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
-        title: Text('Battery usage', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberBatteryReportBatteryUsage, style: Ember.heading),
       ),
       body: EmberBackground(child: ListView(
         padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + kToolbarHeight + 8, 16, 24),
         children: [
           Text(
-            'Android does not tell an app how much battery the app '
-            'itself used. What this report measures is the '
-            'device\'s battery level when each session started '
-            'and ended — since Ember runs one engine at a time, '
-            'that drain is attributed to the engine that was '
-            'connected. The screen, other apps and the radios '
-            'share the same window, so treat these numbers as an '
-            'estimate for comparing engines, not a meter reading.',
+            AppLocalizations.of(context).emberBatteryReportAndroidDoesNotTell,
             style: Ember.body,
           ),
           const SizedBox(height: 14),
@@ -451,7 +445,7 @@ class _BatteryReportPageState extends State<BatteryReportPage> {
                   children: [
                     const CircularProgressIndicator(color: Ember.orange),
                     const SizedBox(height: 12),
-                    Text('Loading…', style: Ember.caption),
+                    Text(AppLocalizations.of(context).emberBatteryReportLoading, style: Ember.caption),
                   ],
                 ),
               ),
@@ -459,8 +453,7 @@ class _BatteryReportPageState extends State<BatteryReportPage> {
           else if (summaries.isEmpty)
             GlassCard(
               child: Text(
-                'No sessions recorded yet. Sessions of 30 seconds '
-                'or longer are recorded while this report is on.',
+                AppLocalizations.of(context).emberBatteryReportNoSessionsRecordedYet,
                 style: Ember.body,
               ),
             )
@@ -483,7 +476,7 @@ class _BatteryReportPageState extends State<BatteryReportPage> {
                   await log.clear();
                   if (mounted) setState(() {});
                 },
-                child: const Text('Clear history'),
+                child:  Text(AppLocalizations.of(context).emberBatteryReportClearHistory),
               ),
             ),
           ],
@@ -506,21 +499,16 @@ class _BatteryReportPageState extends State<BatteryReportPage> {
               Text(s.engine, style: Ember.heading.copyWith(fontSize: Ember.fontBody)),
               const SizedBox(height: 2),
               Text(
-                '${s.sessions} session${s.sessions == 1 ? '' : 's'} · '
-                '${formatBatteryDuration(s.totalMs)} connected',
+                AppLocalizations.of(context).emberBatteryReportSessionConnected((s.sessions).toString(), (s.sessions == 1 ? '' : 's').toString(), (formatBatteryDuration(s.totalMs, AppLocalizations.of(context))).toString()),
                 style: Ember.body,
               ),
               const SizedBox(height: 2),
               Text(
                 s.measuredSessions == 0
-                    ? 'Battery level was not readable for these sessions.'
+                    ? AppLocalizations.of(context).emberBatteryReportBatteryLevelWasNot
                     : s.drainedPct < 0
-                    ? 'Battery gained in these windows: '
-                          '+${-s.drainedPct}% (the device was charging)'
-                          '${perHour != null ? ' · about +${(-perHour).toStringAsFixed(1)}% per hour' : ''}'
-                    : 'Battery drained in these windows: '
-                          '${s.drainedPct}%'
-                          '${perHour != null ? ' · about ${perHour.toStringAsFixed(1)}% per hour' : ''}',
+                    ? AppLocalizations.of(context).emberBatteryReportBatteryGainedInThese((-s.drainedPct).toString(), (perHour != null ? AppLocalizations.of(context).emberBatteryReportAboutPlusPerHour(((-perHour).toStringAsFixed(1)).toString()) : '').toString())
+                    : AppLocalizations.of(context).emberBatteryReportBatteryDrainedInThese((s.drainedPct).toString(), (perHour != null ? AppLocalizations.of(context).emberBatteryReportAboutPerHour((perHour.toStringAsFixed(1)).toString()) : '').toString()),
                 style: Ember.body,
               ),
             ],

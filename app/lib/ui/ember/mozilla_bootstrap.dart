@@ -13,6 +13,7 @@
 /// tunnel traffic — only the control-plane handoff.
 
 import 'dart:async';
+import '../../l10n/app_localizations.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -72,13 +73,15 @@ class MozillaBootstrap extends ChangeNotifier {
     notifyListeners();
   }
 
-  static String donorName(String choice) => switch (choice) {
-    'psiphon' => 'Psiphon',
-    'v2ray' => 'V2Ray',
-    'warp' => 'WARP',
-    'relay' => 'Cloudflare relay',
-    _ => 'Off',
-  };
+  static String donorName(String choice, [AppLocalizations? l]) =>
+      switch (choice) {
+        'psiphon' => l?.emberPsiphonPagesPsiphon ?? 'Psiphon',
+        'v2ray' => l?.emberServersV2ray ?? 'V2Ray',
+        'warp' => 'WARP',
+        'relay' =>
+          l?.emberMozillaBootstrapCloudflareRelay ?? 'Cloudflare relay',
+        _ => l?.emberMozillaBootstrapOff ?? 'Off',
+      };
 
   /// The loopback SOCKS address of the chosen donor engine, or
   /// null for the choices that have none (off / relay).
@@ -130,9 +133,10 @@ class MozillaBootstrap extends ChangeNotifier {
     required String busyLabel,
     required int passExpiresAt,
     required DateTime now,
+    AppLocalizations? l,
   }) {
     if (busy) return busyLabel;
-    if (connected) return 'Direct';
+    if (connected) return l?.emberMozillaBootstrapDirect ?? 'Direct';
     // Build 2098 (post-2097 audit L25): the SAME freshness
     // threshold passReady enforces — the line used to say
     // 'Pass ready' for any not-yet-expired pass, including
@@ -146,12 +150,16 @@ class MozillaBootstrap extends ChangeNotifier {
     // disagree, because there is only one threshold left
     // in the file.
     if (passFreshEnough(passExpiresAt, now)) {
-      return 'Pass ready';
+      return l?.emberMozillaBootstrapPassReady ?? 'Pass ready';
     }
     return switch (donor) {
-      'off' => 'Direct',
-      'relay' => 'Bootstrap via Cloudflare relay on next connect',
-      _ => 'Bootstrap via ${donorName(donor)} on next connect',
+      'off' => l?.emberMozillaBootstrapDirect ?? 'Direct',
+      'relay' =>
+        l?.emberMozillaBootstrapBootstrapViaCloudflareRelay ??
+        'Bootstrap via Cloudflare relay on next connect',
+      _ =>
+        l?.emberMozillaBootstrapBootstrapViaOnNext(donorName(donor, l)) ??
+        'Bootstrap via ${donorName(donor)} on next connect',
     };
   }
 
@@ -207,13 +215,13 @@ class MozillaBootstrap extends ChangeNotifier {
   /// still fresh. The connect toggle keeps the default
   /// gated call. Donor 'off' still returns proceed at once
   /// even with [force]: there is no route to force through.
-  Future<BootstrapVerdict> prepareIfNeeded({bool force = false}) async {
+  Future<BootstrapVerdict> prepareIfNeeded({bool force = false, AppLocalizations? l}) async {
     if (donor == 'off' || (!force && passReady)) {
       return const BootstrapVerdict.proceed();
     }
     final gen = ++_generation;
     busy = true;
-    busyLabel = 'Bootstrap via ${donorName(donor)}…';
+    busyLabel = l?.emberMozillaBootstrapBootstrapVia(donorName(donor, l)) ?? 'Bootstrap via ${donorName(donor)}…';
     notifyListeners();
     try {
       if (donor == 'relay') {
@@ -227,14 +235,14 @@ class MozillaBootstrap extends ChangeNotifier {
         return const BootstrapVerdict.proceed();
       }
       try {
-        final startError = await _startDonor();
+        final startError = await _startDonor(l);
         if (gen != _generation) return const BootstrapVerdict.cancelled();
         if (startError != null) return BootstrapVerdict.failed(startError);
         final up = await _waitForDonor(gen);
         if (gen != _generation) return const BootstrapVerdict.cancelled();
         if (!up) {
           return BootstrapVerdict.failed(
-            'Bootstrap via ${donorName(donor)} timed out — the donor did not come up.',
+            l?.emberMozillaBootstrapBootstrapViaTimedOut(donorName(donor, l)) ?? 'Bootstrap via ${donorName(donor)} timed out — the donor did not come up.',
           );
         }
         await core.call(
@@ -250,11 +258,11 @@ class MozillaBootstrap extends ChangeNotifier {
       // raw message stays out of the UI (it remains in the
       // core's own diagnostics).
       return BootstrapVerdict.failed(
-        'Bootstrap via ${donorName(donor)} failed.',
+        l?.emberMozillaBootstrapBootstrapViaFailed(donorName(donor, l)) ?? 'Bootstrap via ${donorName(donor)} failed.',
       );
     } catch (_) {
       return BootstrapVerdict.failed(
-        'Bootstrap via ${donorName(donor)} failed.',
+        l?.emberMozillaBootstrapBootstrapViaFailed(donorName(donor, l)) ?? 'Bootstrap via ${donorName(donor)} failed.',
       );
     } finally {
       busy = false;
@@ -263,7 +271,7 @@ class MozillaBootstrap extends ChangeNotifier {
     }
   }
 
-  Future<String?> _startDonor() async {
+  Future<String?> _startDonor(AppLocalizations? l) async {
     // Build 2098 verification V-1: the donor's connect fires
     // the shell's stopOtherEngine cascades, which reach back
     // into _stopMozilla; [startingDonor] is what lets
@@ -277,7 +285,7 @@ class MozillaBootstrap extends ChangeNotifier {
         case 'v2ray':
           final selected = xray.selected;
           if (selected == null) {
-            return 'No V2Ray config is selected to bootstrap through.';
+            return l?.emberMozillaBootstrapNoV2rayConfigIs ?? 'No V2Ray config is selected to bootstrap through.';
           }
           if (selected.protocol == Protocol.wireguard) {
             await xray.connectWireGuardWithFallback(selected);
@@ -290,7 +298,7 @@ class MozillaBootstrap extends ChangeNotifier {
     } catch (_) {
       // Build 2074 (audit item 6): a plain sentence, not the
       // raw exception.
-      return 'Bootstrap via ${donorName(donor)} could not start.';
+      return l?.emberMozillaBootstrapBootstrapViaCouldNot(donorName(donor, l)) ?? 'Bootstrap via ${donorName(donor)} could not start.';
     } finally {
       _startingDonor = false;
     }
@@ -350,16 +358,16 @@ class MozillaBootstrap extends ChangeNotifier {
 
   /// Saves (or clears, when both are empty) the Worker relay pair
   /// in the core. Returns an error message, or null on success.
-  Future<String?> saveRelay(String url, String key) async {
+  Future<String?> saveRelay(String url, String key, [AppLocalizations? l]) async {
     try {
       await core.call((api) => api.saveBootstrapRelay(url.trim(), key));
       return null;
     } on CoreApiException {
       // Build 2074 (audit item 6): the relay result is not
       // shown verbatim — a plain sentence instead.
-      return 'The relay could not be saved — check the URL and key.';
+      return l?.emberMozillaBootstrapTheRelayCouldNot ?? 'The relay could not be saved — check the URL and key.';
     } catch (_) {
-      return 'The relay could not be saved — check the URL and key.';
+      return l?.emberMozillaBootstrapTheRelayCouldNot ?? 'The relay could not be saved — check the URL and key.';
     }
   }
 }
@@ -402,11 +410,11 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
       _saving = true;
       _relayNote = null;
     });
-    final error = await _b.saveRelay(_url.text, _key.text);
+    final error = await _b.saveRelay(_url.text, _key.text, AppLocalizations.of(context));
     if (!mounted) return;
     setState(() {
       _saving = false;
-      _relayNote = error ?? 'Relay saved.';
+      _relayNote = error ?? AppLocalizations.of(context).emberMozillaBootstrapRelaySaved;
       if (error == null) _key.clear();
     });
   }
@@ -441,7 +449,7 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
           ),
         ),
         child: Text(
-          MozillaBootstrap.donorName(choice),
+          MozillaBootstrap.donorName(choice, AppLocalizations.of(context)),
           style: Ember.body.copyWith(
             color: on ? Ember.text : Ember.dim,
             fontSize: Ember.fontBody,
@@ -464,6 +472,7 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
           busyLabel: _b.busyLabel,
           passExpiresAt: status?.passExpiresAt ?? 0,
           now: DateTime.now(),
+          l: AppLocalizations.of(context),
         );
         final relayInfo = status?.bootstrap;
         return MapGlass(
@@ -474,13 +483,10 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Bootstrap via', style: Ember.heading),
+              Text(AppLocalizations.of(context).emberMozillaBootstrapBootstrapVia2, style: Ember.heading),
               const SizedBox(height: 4),
               Text(
-                'When Mozilla is blocked in this region (HTTP 451), '
-                'one sign-in handoff through another route fetches '
-                'the pass Mozilla needs; the tunnel itself always '
-                'connects directly.',
+                AppLocalizations.of(context).emberMozillaBootstrapWhenMozillaIsBlocked,
                 style: Ember.caption,
               ),
               const SizedBox(height: 12),
@@ -515,7 +521,7 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
                 const SizedBox(height: 12),
                 MapActionPill(
                   icon: Icons.key_rounded,
-                  label: _b.busy ? 'Preparing\u2026' : 'Prepare now',
+                  label: _b.busy ? 'Preparing\u2026' : AppLocalizations.of(context).emberMozillaBootstrapPrepareNow,
                   busy: _b.busy,
                   primary: true,
                   onTap: _b.busy
@@ -523,14 +529,14 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
                       : () async {
                           final verdict = await _b.prepareIfNeeded(
                             force: true,
+                            l: AppLocalizations.of(context),
                           );
                           if (!context.mounted) return;
                           if (verdict.proceed) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
+                               SnackBar(
                                 content: Text(
-                                  'Pass ready \u2014 Mozilla can connect '
-                                  'directly now.',
+                                  AppLocalizations.of(context).emberMozillaBootstrapPassReadyU2014Mozilla,
                                 ),
                               ),
                             );
@@ -538,7 +544,7 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  verdict.message ?? 'Bootstrap failed.',
+                                  verdict.message ?? AppLocalizations.of(context).emberMozillaBootstrapBootstrapFailed,
                                 ),
                                 duration: const Duration(seconds: 6),
                               ),
@@ -549,7 +555,7 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
               ],
               if (_b.donor == 'relay') ...[
                 const SizedBox(height: 14),
-                Text('Control-plane relay', style: Ember.body),
+                Text(AppLocalizations.of(context).emberMozillaBootstrapControlPlaneRelay, style: Ember.body),
                 const SizedBox(height: 8),
                 TextField(
                   controller: _url,
@@ -562,7 +568,7 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
                         context,
                         'https://your-relay.workers.dev',
                       ).copyWith(
-                        labelText: 'Relay base URL',
+                        labelText: AppLocalizations.of(context).emberMozillaBootstrapRelayBaseUrl,
                         labelStyle: const TextStyle(
                           color: Ember.faint,
                           fontSize: Ember.fontBody,
@@ -583,10 +589,10 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
                       emberField(
                         context,
                         (relayInfo?.relayKeySet ?? false)
-                            ? 'Key saved — type to replace it'
-                            : 'The RELAY_KEY secret of your Worker',
+                            ? AppLocalizations.of(context).emberMozillaBootstrapKeySavedTypeTo
+                            : AppLocalizations.of(context).emberMozillaBootstrapTheRelayKeySecret,
                       ).copyWith(
-                        labelText: 'Relay key',
+                        labelText: AppLocalizations.of(context).emberMozillaBootstrapRelayKey,
                         labelStyle: const TextStyle(
                           color: Ember.faint,
                           fontSize: Ember.fontBody,
@@ -604,15 +610,14 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
                     // Material button.
                     MapActionPill(
                       icon: Icons.save_rounded,
-                      label: _saving ? 'Saving…' : 'Save relay',
+                      label: _saving ? 'Saving…' : AppLocalizations.of(context).emberMozillaBootstrapSaveRelay,
                       busy: _saving,
                       onTap: _saveRelay,
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Only Mozilla sign-in and pass requests cross '
-                        'the relay — never tunnel traffic.',
+                        AppLocalizations.of(context).emberMozillaBootstrapOnlyMozillaSignIn,
                         style: Ember.caption,
                       ),
                     ),

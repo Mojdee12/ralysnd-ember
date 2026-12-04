@@ -453,3 +453,40 @@ func TestDefaultUpstreamConnectionsIsFour(t *testing.T) {
 		t.Fatalf("an omitted upstream_connections takes the default 4, got %d", cfg.Proxy.UpstreamConnections)
 	}
 }
+
+// Build 2167 (WS2, ported from the shipped Windows 2055 shape):
+// proxy.ip_version — the stepped upstream dial's family knob — loads,
+// validates, and defaults to "auto"; a stored "" (the pre-2055 shape)
+// validates too and the dial reads it as "auto".
+func TestLoadProxyIPVersion(t *testing.T) {
+	load := func(t *testing.T, body string) (Config, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), FileName)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := Load(path)
+		return cfg, err
+	}
+	if got := Default().Proxy.IPVersion; got != "auto" {
+		t.Fatalf("Default().Proxy.IPVersion = %q, want \"auto\"", got)
+	}
+	for _, v := range []string{"auto", "ipv4", "ipv6"} {
+		cfg, err := load(t, `{"proxy":{"ip_version":"`+v+`"}}`)
+		if err != nil {
+			t.Fatalf("ip_version %q must load: %v", v, err)
+		}
+		if cfg.Proxy.IPVersion != v {
+			t.Fatalf("ip_version %q not kept: %q", v, cfg.Proxy.IPVersion)
+		}
+	}
+	if cfg, err := load(t, `{}`); err != nil || cfg.Proxy.IPVersion != "auto" {
+		t.Fatalf("an omitted ip_version takes the default \"auto\", got %q err=%v", cfg.Proxy.IPVersion, err)
+	}
+	if cfg, err := load(t, `{"proxy":{"ip_version":""}}`); err != nil || cfg.Proxy.IPVersion != "" {
+		t.Fatalf("a stored \"\" (pre-2055 shape) must load and validate as auto, got %q err=%v", cfg.Proxy.IPVersion, err)
+	}
+	if _, err := load(t, `{"proxy":{"ip_version":"ipv5"}}`); err == nil {
+		t.Fatal("an invalid proxy.ip_version must be rejected")
+	}
+}

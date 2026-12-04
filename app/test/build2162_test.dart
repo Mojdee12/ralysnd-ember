@@ -248,7 +248,12 @@ void main() {
 
     test('the settings UI carries one priority toggle per group', () {
       final settings = _read('lib/ui/ember/ember_settings.dart');
-      expect(settings.contains("'Priority failover: \${sub.name}'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the toggle label is
+      // localized — ARB key emberSettingsPriorityFailover
+      // (en 'Priority failover: {name}'), fed sub.name at its
+      // call site in ember_settings.dart.
+      expect(settings.contains('emberSettingsPriorityFailover'), isTrue);
+      expect(settings.contains('(sub.name).toString()'), isTrue);
       expect(settings.contains('s.priorityFailoverGroupIds'), isTrue);
     });
   });
@@ -351,7 +356,10 @@ void main() {
       // Sidecar-served profiles never race.
       expect(c.contains('!servedViaSidecar(p))'), isTrue);
       final settings = _read('lib/ui/ember/ember_settings.dart');
-      expect(settings.contains("'Parallel method racing'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): localized — ARB key
+      // emberSettingsParallelMethodRacing (en 'Parallel
+      // method racing'), used in ember_settings.dart.
+      expect(settings.contains('emberSettingsParallelMethodRacing'), isTrue);
       expect(settings.contains('s.methodRacing'), isTrue);
     });
 
@@ -588,8 +596,14 @@ void main() {
       final servers = _read('lib/ui/ember/profile_row.dart');
       expect(servers.contains("profile.delayStage == 'no-network'"), isTrue);
       expect(servers.contains("'Unknown'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the pill text is
+      // localized — the _DensePill call now carries ARB key
+      // emberProfileRowUnknown (en 'Unknown') in
+      // profile_row.dart; the "'Unknown'" pin above still
+      // matches the key name itself.
       expect(
-        servers.contains("_DensePill(text: 'Unknown', color: MapUi.dim)"),
+        servers.contains(
+            '_DensePill(text: AppLocalizations.of(context).emberProfileRowUnknown, color: MapUi.dim)'),
         isTrue,
       );
       final models = _read('lib/xray/xray_models.dart');

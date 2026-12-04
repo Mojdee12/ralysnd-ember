@@ -82,7 +82,12 @@ void main() {
       // Build 2125 re-point (A25-04): Psiphon and Lantern
       // ARE covered now — the copy names the two engines
       // that remain uncovered.
-      expect(settings.contains('Mozilla and AmneziaWG are not'),
+      // PIN UPDATED by build 2167 (WS4): the kill-switch
+      // caption is localized — ARB key
+      // emberSettingsBlockAllTrafficWhile, whose en text ends
+      // '…Mozilla and AmneziaWG are not.', used in
+      // ember_settings.dart.
+      expect(settings.contains('emberSettingsBlockAllTrafficWhile'),
           isTrue);
       expect(settings.contains('Psiphon and Lantern are not covered'),
           isFalse);
@@ -90,9 +95,13 @@ void main() {
 
     test('B9-3: the localDns row scopes itself honestly', () {
       final settings = _src('lib/ui/ember/ember_settings.dart');
+      // PIN UPDATED by build 2167 (WS4): the localDns scope
+      // caption is localized — ARB key
+      // emberSettingsAppliesToWireguardLantern (en 'Applies to
+      // WireGuard, Lantern and Psiphon tunnels…'), used in
+      // ember_settings.dart.
       expect(
-          settings.contains(
-              'Applies to WireGuard, Lantern and Psiphon'),
+          settings.contains('emberSettingsAppliesToWireguardLantern'),
           isTrue);
     });
 
@@ -116,16 +125,22 @@ void main() {
         // profile', 'Delete profile', 'Save', 'Refresh') —
         // those shipped labels stand; the other nine sites
         // got theirs in this batch.
+        // PIN UPDATED by build 2167 (WS4): the OpenVPN and
+        // automation tooltips are localized — the needles are
+        // the ARB key names at their tooltip call sites
+        // (en 'Measure latency', 'Saved credentials', 'Rename
+        // profile', 'Delete profile', 'Move up', 'Move down',
+        // 'Remove' — the shared 'remove' label key).
         'lib/ui/ember/openvpn_pages.dart': [
-          "'Measure latency'",
-          "'Saved credentials'",
-          "'Rename profile'",
-          "'Delete profile'",
+          'emberOpenvpnPagesMeasureLatency',
+          'emberOpenvpnPagesSavedCredentials',
+          'emberOpenvpnPagesRenameProfile',
+          'emberOpenvpnPagesDeleteProfile',
         ],
         'lib/ui/ember/automation_pages.dart': [
-          "'Move up'",
-          "'Move down'",
-          "'Remove'",
+          'emberAutomationPagesMoveUp',
+          'emberAutomationPagesMoveDown',
+          'AppLocalizations.of(context).remove',
         ],
         // PIN UPDATED by build 2150 (engine appearance
         // audit E49-03): the aether and lantern views'
@@ -137,9 +152,25 @@ void main() {
         // WireGuard configurations view's 'Close' button
         // was removed — it duplicated the shell header's
         // BACK; the page has no close button by design now.
-        'lib/ui/ember/map_widgets.dart': ["'Close'"],
-        'lib/ui/ember/dnstt_settings_page.dart': ["'Save'", "'Refresh'"],
-        'lib/ui/ember/warp_settings_page.dart': ["'Save'"],
+        // PIN UPDATED by build 2167 (WS4): these tooltips are
+        // localized too — needles are the ARB key names at
+        // their tooltip call sites: emberDiagnosticsQrDialogClose
+        // (en 'Close'), emberRuleBuilderPageSave (en 'Save',
+        // shared key), emberLabelRefresh (en 'Refresh' — the
+        // dnstt refresh button's own word; WS4 first wired it
+        // to the shared Reload label and build 2167's scan
+        // round corrected the assignment, see
+        // build2167-casualties.md), the shared
+        // 'save' label key on the warp page, and
+        // emberSettingsPageHidePassword (en 'Hide password').
+        'lib/ui/ember/map_widgets.dart': ['emberDiagnosticsQrDialogClose'],
+        'lib/ui/ember/dnstt_settings_page.dart': [
+          'emberRuleBuilderPageSave',
+          'emberLabelRefresh',
+        ],
+        'lib/ui/ember/warp_settings_page.dart': [
+          'AppLocalizations.of(context).save',
+        ],
         // PIN UPDATED by build 2165 (the owner's approved
         // dense-list redesign): the servers page lead and
         // its 'Refresh subscriptions' icon button are
@@ -147,7 +178,7 @@ void main() {
         // Subscriptions page now (per-sub refresh + Update
         // all). The ember_servers.dart census entry leaves
         // with the button, as the 2149/2150 removals did.
-        'lib/ui/settings_page.dart': ["'Hide password'"],
+        'lib/ui/settings_page.dart': ['emberSettingsPageHidePassword'],
       };
       expectations.forEach((path, needles) {
         final src = _src(path);

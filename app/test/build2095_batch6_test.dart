@@ -207,10 +207,21 @@ void main() {
 
     test('the re-prompt flow + visible credentials button exist', () {
       final pages = File('lib/ui/ember/openvpn_pages.dart').readAsStringSync();
-      expect(pages, contains('The server rejected the saved password'));
+      // PIN UPDATED by build 2167 (WS4): 'The server
+      // rejected the saved password' is localized now —
+      // ARB key emberOpenvpnPagesTheServerRejectedThe
+      // (en text preserved).
+      expect(pages, contains('emberOpenvpnPagesTheServerRejectedThe'));
       expect(pages, contains('OpenVpnPlatform.deleteCredentials(p.credKey)'));
-      expect(pages, contains("tooltip: 'Saved credentials'"));
-      expect(pages, contains("tooltip: 'Rename profile'"));
+      // PIN UPDATED by build 2167 (WS4): 'Saved credentials'
+      // is localized now — ARB key
+      // emberOpenvpnPagesSavedCredentials (en preserved).
+      expect(pages, contains('tooltip: AppLocalizations.of(context).emberOpenvpnPagesSavedCredentials'));
+      // PIN UPDATED by build 2167 (WS4): the rename action
+      // is localized now — ARB key
+      // emberOpenvpnPagesRenameProfile (en preserved:
+      // 'Rename profile'; it is a title: at its call site).
+      expect(pages, contains('emberOpenvpnPagesRenameProfile'));
       final controller = File(
         'lib/openvpn/openvpn_controller.dart',
       ).readAsStringSync();

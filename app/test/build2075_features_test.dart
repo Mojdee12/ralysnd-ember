@@ -647,21 +647,33 @@ proxies:
   group('settings wiring pins', () {
     test('the reconnect policy rows predate 2075 and stay (item 15)', () {
       final settings = dartSrc('ui/ember/ember_settings.dart');
-      expect(settings, contains('Reconnect delay'));
-      expect(settings, contains('Reconnect attempts'));
-      expect(settings, contains("'Smart dial racing'"));
-      expect(settings, contains("'Excluded exit countries'"));
-      expect(settings, contains("'Routing by network type'"));
-      expect(settings, contains("'Dedicated browser port'"));
-      expect(settings, contains("'Require a login on this device'"));
-      expect(settings, contains("'Use all peers of a WireGuard config'"));
-      expect(settings, contains("title: 'Privacy & sync'"));
+      // PIN UPDATED by build 2167 (WS4): every row label in
+      // this test is localized now — the ARB keys below carry
+      // the preserved en texts 'Reconnect delay',
+      // 'Reconnect attempts', 'Smart dial racing',
+      // 'Excluded exit countries', 'Routing by network type',
+      // 'Dedicated browser port', 'Require a login on this
+      // device', 'Use all peers of a WireGuard config' and
+      // 'Privacy & sync' (emberSettingsPrivacySync, the section
+      // title) and are used in ember_settings.dart.
+      expect(settings, contains('emberSettingsReconnectDelay'));
+      expect(settings, contains('emberSettingsReconnectAttempts'));
+      expect(settings, contains('emberSettingsSmartDialRacing'));
+      expect(settings, contains('emberSettingsExcludedExitCountries'));
+      expect(settings, contains('emberSettingsRoutingByNetworkType'));
+      expect(settings, contains('emberSettingsDedicatedBrowserPort'));
+      expect(settings, contains('emberSettingsRequireALoginOn'));
+      expect(settings, contains('emberSettingsUseAllPeersOf'));
+      expect(settings, contains('emberSettingsPrivacySync'));
     });
 
     test('the DNS section carries DNSCrypt and the cache switch', () {
       final settings = dartSrc('ui/ember/ember_settings.dart');
       expect(settings, contains('DNSCrypt'));
-      expect(settings, contains('Disable DNS cache'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB key
+      // emberSettingsDisableDnsCache (en 'Disable DNS cache'),
+      // used in ember_settings.dart.
+      expect(settings, contains('emberSettingsDisableDnsCache'));
     });
 
     test('the shell gates on the app lock and rotates from notifications', () {
@@ -673,14 +685,24 @@ proxies:
 
     test('the editor carries the sidecar protocol sections', () {
       final editor = dartSrc('ui/ember/profile_editor.dart');
-      expect(editor, contains('Snell (via sing-box)'));
-      expect(editor, contains('Tailscale (via sing-box)'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB keys
+      // emberProfileEditorSnellViaSingBox (en 'Snell (via
+      // sing-box)') and emberProfileEditorTailscaleViaSingBox
+      // (en 'Tailscale (via sing-box)'), used in
+      // profile_editor.dart.
+      expect(editor, contains('emberProfileEditorSnellViaSingBox'));
+      expect(editor, contains('emberProfileEditorTailscaleViaSingBox'));
       // Build 2079: the 'Mirage mask' paste chip was replaced
       // by the first-class 'mirage' fragment shape — the editor
       // now carries the TLS fragmentation dropdown (build2079
       // pins the Mirage option in it), not the chip.
-      expect(editor, contains('TLS fragmentation'));
-      expect(editor, contains('sing-box engine'));
+      // PIN UPDATED by build 2167 (WS4): localized — ARB keys
+      // emberProfileEditorTlsFragmentation (en 'TLS
+      // fragmentation') and emberProfileEditorTuicConnectsThroughThe
+      // (en 'TUIC connects through the sing-box engine built
+      // into the app.'), used in profile_editor.dart.
+      expect(editor, contains('emberProfileEditorTlsFragmentation'));
+      expect(editor, contains('emberProfileEditorTuicConnectsThroughThe'));
     });
   });
 }

@@ -327,7 +327,11 @@ void main() {
       final page = _read('lib/ui/ember/aether_pages.dart');
       expect(page.contains('xray!.settings.warpQuickStart'), isTrue);
       expect(page.contains('runWarpQuickStart2162('), isTrue);
-      expect(page.contains("'Quick start'"), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the button label
+      // is localized now — the page reads it from the ARB
+      // key emberAetherPagesQuickStart (en text preserved
+      // in app_en.arb).
+      expect(page.contains('emberAetherPagesQuickStart'), isTrue);
       final home = _read('lib/ui/ember/ember_home.dart');
       expect(
         home.contains('WarpHomePage(warp: warp, masque: masque, xray: xray)'),
@@ -445,9 +449,19 @@ void main() {
 
     test('W-6: the dialog copy does not overclaim anonymity (pin)', () {
       final dialog = _read('lib/ui/ember/diagnostics_qr_dialog.dart');
-      expect(dialog.contains('profile names'), isTrue);
-      expect(dialog.contains('in clear text'), isTrue);
-      expect(dialog.contains('4 downloads or 10 minutes'), isTrue);
+      // PIN UPDATED by build 2167 (WS4): the disclosure
+      // copy is localized now — the dialog reads it from
+      // the ARB key emberDiagnosticsQrDialogScanThisCodeFrom;
+      // the honesty phrases themselves are pinned in
+      // app_en.arb, where the en text is preserved.
+      expect(
+        dialog.contains('emberDiagnosticsQrDialogScanThisCodeFrom'),
+        isTrue,
+      );
+      final en = _read('lib/l10n/app_en.arb');
+      expect(en.contains('profile names'), isTrue);
+      expect(en.contains('in clear text'), isTrue);
+      expect(en.contains('4 downloads or 10 minutes'), isTrue);
     });
 
     test('privacy + lifetime pins: report only, dialog-owned server', () {

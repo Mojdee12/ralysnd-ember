@@ -108,7 +108,7 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         title: Text(l.clear, style: Ember.heading),
         content: Text(
-          'Clear all core logs? This cannot be undone.',
+          AppLocalizations.of(context).emberXrayLogsPageClearAllCoreLogs,
           style: Ember.dimStyle,
         ),
         actions: [
@@ -179,7 +179,7 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
       builder: (dialogContext) => AlertDialog(
         scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        title: Text('Rule from log line', style: Ember.heading),
+        title: Text(AppLocalizations.of(context).emberXrayLogsPageRuleFromLogLine, style: Ember.heading),
         content: TextField(
           controller: controller,
           autofocus: true,
@@ -187,18 +187,18 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
           maxLines: 4,
           textDirection: TextDirection.ltr,
           style: Ember.body,
-          decoration: emberField(dialogContext, 'Paste a log line'),
+          decoration: emberField(dialogContext, AppLocalizations.of(context).emberXrayLogsPagePasteALogLine),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel', style: TextStyle(color: Ember.dim)),
+            child:  Text(AppLocalizations.of(context).emberShellCancel, style: TextStyle(color: Ember.dim)),
           ),
           TextButton(
             onPressed: () =>
                 Navigator.of(dialogContext).pop(controller.text.trim()),
-            child: const Text(
-              'Draft rule',
+            child:  Text(
+              AppLocalizations.of(context).emberXrayLogsPageDraftRule,
               style: TextStyle(color: Ember.orange),
             ),
           ),
@@ -210,7 +210,7 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
     final draft = draftRuleFromLogLine(line);
     if (draft == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No target found in that line.')),
+         SnackBar(content: Text(AppLocalizations.of(context).emberXrayLogsPageNoTargetFoundIn)),
       );
       return;
     }
@@ -231,10 +231,9 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
             // result.
             if (mounted && !widget.xray.settings.visualRulesEnabled) {
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
+                 SnackBar(
                   content: Text(
-                    'Rule saved. Visual rules are off — enable '
-                    'them in Settings to apply it.',
+                    AppLocalizations.of(context).emberXrayLogsPageRuleSavedVisualRules,
                   ),
                 ),
               );
@@ -268,20 +267,20 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
           // widget.xray.settings).
           if (widget.xray.settings.visualRulesEnabled)
             IconButton(
-              tooltip: 'Rule from log line',
+              tooltip: AppLocalizations.of(context).emberXrayLogsPageRuleFromLogLine,
               onPressed: () => unawaited(_ruleFromLogLine()),
               icon: const Icon(Icons.playlist_add_rounded, color: Ember.dim),
             ),
           IconButton(
             // Build 2074 (audit item 8): tooltips on both
             // AppBar actions.
-            tooltip: 'Refresh',
+            tooltip: AppLocalizations.of(context).emberLabelRefresh,
             onPressed: () => unawaited(_refresh()),
             icon: const Icon(Icons.refresh_rounded, color: Ember.dim),
           ),
           // Build 2092 (item 51): the wrap toggle.
           IconButton(
-            tooltip: _wrap ? 'Scroll long lines sideways' : 'Wrap lines',
+            tooltip: _wrap ? AppLocalizations.of(context).emberXrayLogsPageScrollLongLinesSideways : AppLocalizations.of(context).emberXrayLogsPageWrapLines,
             onPressed: () => setState(() => _wrap = !_wrap),
             icon: Icon(
               _wrap ? Icons.wrap_text_rounded : Icons.view_headline_rounded,
@@ -304,12 +303,12 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
               // stored and read by the config builder.
               Row(
                 children: [
-                  Text('Core log level', style: Ember.caption),
+                  Text(AppLocalizations.of(context).emberXrayLogsPageCoreLogLevel, style: Ember.caption),
                   const SizedBox(width: 10),
-                  for (final (value, label) in const [
-                    ('warning', 'Warning'),
-                    ('info', 'Info'),
-                    ('debug', 'Debug'),
+                  for (final (value, label) in [
+                    ('warning', AppLocalizations.of(context).emberLabelWarning),
+                    ('info', AppLocalizations.of(context).infoRow),
+                    ('debug', AppLocalizations.of(context).emberLabelDebug),
                   ]) ...[
                     EmberChip(
                       label: label,
@@ -328,7 +327,7 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: Text(
-                  'Applies on the next connect.',
+                  AppLocalizations.of(context).emberXrayLogsPageAppliesOnTheNext,
                   style: Ember.caption,
                 ),
               ),
@@ -382,7 +381,7 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
                         : _failed
                         ? Center(
                             child: Text(
-                              'The logs could not be read. Try Refresh.',
+                              AppLocalizations.of(context).emberXrayLogsPageTheLogsCouldNot,
                               style: Ember.dimStyle,
                               textAlign: TextAlign.center,
                             ),
@@ -390,7 +389,7 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
                         : empty
                         ? Center(
                             child: Text(
-                              'No logs yet',
+                              AppLocalizations.of(context).emberXrayLogsPageNoLogsYet,
                               style: Ember.dimStyle,
                             ),
                           )

@@ -556,12 +556,19 @@ void main() {
     test('Settings carries the App updates panel', () {
       final settings = dartSrc('ui/ember/ember_settings.dart');
       expect(settings, contains('const _AppUpdatesPanel()'));
-      expect(settings, contains("title: 'App updates'"));
-      expect(settings, contains("label: 'Check for updates'"));
+      // PIN UPDATED by build 2167 (WS4): the panel copy is
+      // localized — ARB keys emberSettingsAppUpdates ('App
+      // updates'), emberInfoCheckUpdates ('Check for
+      // updates'), emberSettingsResumeDownload ('Resume
+      // download') and emberSettingsDownloadWithSize
+      // ('Download ({fmtBytes})'), en text preserved in
+      // app_en.arb.
+      expect(settings, contains('emberSettingsAppUpdates'));
+      expect(settings, contains('emberInfoCheckUpdates'));
       // Build 2125 (A25-09): the label is a ternary now —
       // 'Resume download' while a kept part exists.
-      expect(settings, contains("? 'Resume download'"));
-      expect(settings, contains(": 'Download (' +"));
+      expect(settings, contains('emberSettingsResumeDownload'));
+      expect(settings, contains('emberSettingsDownloadWithSize'));
       // Build 2092 (item 29): the Install label is guarded —
       // it reads 'Opening…' and disables while the installer
       // intent is in flight. The pin follows the label's new
@@ -569,7 +576,11 @@ void main() {
       // Build 2125 re-point (A25-48): the non-busy label is
       // itself a ternary on the verification state.
       expect(settings, contains("? 'Opening…'"));
-      expect(settings, contains(": 'Install — UNVERIFIED'"));
+      // PIN UPDATED by build 2167 (WS4): the unverified
+      // install label is localized — ARB key
+      // emberSettingsInstallUnverified (en text preserved
+      // in app_en.arb: 'Install — UNVERIFIED').
+      expect(settings, contains('emberSettingsInstallUnverified'));
       expect(settings, contains('AndroidCore.canInstallPackages()'));
       expect(settings, contains('AndroidCore.openInstallSettings()'));
     });
