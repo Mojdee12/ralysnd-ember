@@ -2,12 +2,32 @@
 /* Minimal typed bridge — the renderer never touches Node or the pipe directly. */
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+/* BUILD 2055 (WS1): per-request ids for the streaming bridge —
+ * lines arrive on one shared channel and are filtered by id. */
+let httpLocalStreamSeq = 0;
+
 contextBridge.exposeInMainWorld('ember', {
   call: (method, params) => ipcRenderer.invoke('svc:call', method, params),
   tcpPing: (host, port, timeoutMs) => ipcRenderer.invoke('net:tcpPing', { host, port, timeoutMs }),
   fetchText: (url, headers) => ipcRenderer.invoke('net:fetchText', { url, headers }),
   /* UI-S-B2 bridges (main.js net:* / ember:* handlers). */
   httpLocal: (method, path, body, timeoutMs) => ipcRenderer.invoke('net:httpLocal', { method, path, body, timeoutMs }),
+  /* BUILD 2055 (WS1): the streaming sibling (main.js
+   * net:httpLocalStream) — onLine(line) fires per NDJSON line
+   * as it lands; the returned promise resolves with the
+   * handler's result ({status:200, streamed:true} at body
+   * end, or the whole {status, json, text} on non-200). The
+   * line listener is ALWAYS removed when the invoke settles. */
+  httpLocalStream: (method, path, body, timeoutMs, onLine) => {
+    const id = 'hls-' + Date.now().toString(36) + '-' + (++httpLocalStreamSeq);
+    const listener = (_e, msg) => {
+      if (!msg || msg.id !== id) return;
+      if (typeof onLine === 'function') { try { onLine(msg.line); } catch { /* a bad line consumer must not break the stream */ } }
+    };
+    ipcRenderer.on('net:httpLocalStream:line', listener);
+    return ipcRenderer.invoke('net:httpLocalStream', { method, path, body, timeoutMs, id })
+      .finally(() => { ipcRenderer.removeListener('net:httpLocalStream:line', listener); });
+  },
   speedTest: (opts) => ipcRenderer.invoke('net:speedTest', opts),
   dnsProbe: (opts) => ipcRenderer.invoke('net:dnsProbe', opts),
   saveTextFile: (suggestedName, text) => ipcRenderer.invoke('ember:saveTextFile', { suggestedName, text }),

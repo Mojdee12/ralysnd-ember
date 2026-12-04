@@ -162,8 +162,12 @@ class ProcManager {
   async start(spec) {
     spec = spec || {};
     const args = Array.isArray(spec.args) ? spec.args.map(String) : [];
+    /* BUILD 2055 (WS4, P-2/W-H2): argument VALUES never enter
+     * the log — engine args can carry tokens, and service.log
+     * outlives the session. The record keeps name/exe/stdin and
+     * the argument COUNT (argc) for diagnosability. */
     this._log('ember-service: proc.start name=' + spec.name + ' exe=' + spec.exe +
-      ' args=' + JSON.stringify(args) + ' stdin=' + !!spec.stdin);
+      ' argc=' + args.length + ' stdin=' + !!spec.stdin);
     if (!NAME_RE.test(String(spec.name || ''))) {
       this._log('ember-service: proc.start name=' + spec.name + ' REFUSED: bad process name');
       throw new Error('bad process name ' + JSON.stringify(String(spec.name || '')));

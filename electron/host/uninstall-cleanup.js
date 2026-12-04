@@ -11,6 +11,21 @@
  * uninstall (R-41 — the RemoveBundledServices discipline).
  *
  * Duties, in order (R-42):
+ *   0. (BUILD 2055, WS3/B1) Disarm the kill switch via the
+ *      staged helper <installRoot>\core\ember-killswitch.exe
+ *      with argv ['disarm']. The kill switch's WFP rules are
+ *      PERSISTENT — they survive uninstall — and their only
+ *      permitted egress programs are the engine exes the
+ *      uninstaller is about to delete, so leaving them armed
+ *      would brick the machine's networking with no Ember
+ *      left to disarm them. This step runs FIRST, while the
+ *      install tree (and the helper) still exists, and BEFORE
+ *      any file-deletion duty below. A FAILED disarm is
+ *      aggregated into failures exactly like duty 1 (cleanup
+ *      reports not-ok and the uninstall aborts); a MISSING
+ *      helper is NOT a failure — pre-2055 installs never
+ *      staged it and have no kill-switch rules — and is
+ *      logged as skipped.
  *   1. Enumerate every `AmneziaWGTunnel$*` service, stop-prove
  *      each (sc stop + poll until STOPPED), delete it, and wait
  *      until the SCM agrees it is gone. Failures are AGGREGATED
@@ -204,6 +219,42 @@ function createCleanup(deps) {
     }
   }
 
+  /* BUILD 2055 (WS3/B1): disarm the kill switch. The helper
+   * path resolves the way this module resolves its other
+   * install-tree paths (the tapctl step below): an explicit
+   * deps.killswitchPath wins, otherwise <installRoot>\core\
+   * ember-killswitch.exe — the staged path killswitch-helper.js
+   * resolves for the live host — probed with fsx.statSync. A
+   * missing helper (or no install root to resolve it from) is
+   * a logged skip, never a failure: installs predating 2055
+   * have no helper and no kill-switch rules. A helper that
+   * runs and exits non-zero DOES aggregate a failure, exactly
+   * as removeAWGTunnels does — the rules it failed to remove
+   * are persistent and would outlive the uninstall. */
+  async function disarmKillSwitch(failures) {
+    let helper = deps.killswitchPath || null;
+    if (!helper && deps.installRoot) {
+      helper = path.join(deps.installRoot, 'core', 'ember-killswitch.exe');
+    }
+    if (!helper) {
+      logLine('no install root known — kill switch disarm skipped (no helper path to run)');
+      return;
+    }
+    let exists = false;
+    try { exists = !!fsx.statSync(helper); } catch { exists = false; }
+    if (!exists) {
+      logLine('no staged ember-killswitch.exe at ' + helper + ' — kill switch disarm skipped (nothing to disarm)');
+      return;
+    }
+    const r = await run(helper, ['disarm']);
+    if (r.code !== 0) {
+      failures.push('disarm the kill switch: ember-killswitch disarm exited ' + r.code +
+        ' (output: ' + String(r.stdout + ' ' + r.stderr).trim() + ')');
+      return;
+    }
+    logLine('disarmed the kill switch via ' + helper);
+  }
+
   /* R-43: log-but-continue — never pushes into failures. */
   async function removeOvpnAdapter() {
     let tapctl = deps.tapctlPath || null;
@@ -236,6 +287,7 @@ function createCleanup(deps) {
     const deleteData = !!(opts && opts.deleteData);
     const failures = [];
     logLine('starting (deleteData=' + deleteData + ')');
+    await disarmKillSwitch(failures);
     await removeAWGTunnels(failures);
     await removeOvpnAdapter();
     if (deleteData) {

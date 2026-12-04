@@ -18,6 +18,11 @@
  *   warp.*    → warp-manager     (R-22/R-23)
  *   lantern.* → lantern-manager  (R-24…R-27)
  *   ur.*      → ur-manager       (R-28, B-UR: vendor CLI)
+ *   killswitch.* → the one-shot Go helper ember-killswitch
+ *                  via deps.killswitchRun, with host-side
+ *                  adapter-index resolution (BUILD 2055,
+ *                  WS3 re-scope — see the killswitch section
+ *                  below)
  *
  * Exe discipline (R-03 + WS-A's note): the 2049 renderer sends
  * ABSOLUTE exe paths in start params. Managers accept
@@ -28,6 +33,98 @@
  * A path that is not a table entry is left untouched: the
  * manager's own confinement refuses it honestly.
  */
+
+/* ---------- killswitch.* (BUILD 2055, WS3 / P-1, re-scoped) ----------
+ * The host contract for the kill switch (scan finding
+ * W-H1): the renderer sends killswitch.arm {engine} — an
+ * engine NAME, never an index or a path. The host resolves
+ * the tunnel adapter's interface index for that engine
+ * (below), builds the program list (the engine's core exe
+ * from core-paths — the ONE program that needs standing
+ * egress, so the tunnel can re-establish while the switch is
+ * armed), and hands {interfaceIndex, programs} to
+ * deps.killswitchRun — the one seam to the one-shot Go
+ * helper core/cmd/ember-killswitch (electron/host/
+ * killswitch-helper.js), which installs/removes/reads the
+ * PERSISTENT WFP ruleset in core/internal/wfp per verb.
+ * killswitch.disarm / killswitch.state carry no target. The
+ * original design routed the verbs through the Go
+ * ember-service over a named pipe; that package is RETIRED
+ * (not built or shipped since build 2050), so the
+ * service/pipe design is retired with it and the verbs live
+ * in the helper instead (build2055-progress.md, 5e
+ * RE-SCOPE). An engine the host cannot identify, or an index
+ * it cannot resolve, is a NAMED refusal — never a silent
+ * no-op, never an arm with a guessed index.
+ *
+ * Coverage (which engines resolveKillSwitchTarget covers —
+ * recorded for the renderer's settings copy):
+ *   v2ray   — the TunManager's current ifIndex (tracked from
+ *             the bridge helper's "UP … index=<i>" line);
+ *   mozilla — the adapter named "Firefox VPN" (the Mozilla
+ *             core's AdapterName, tunservice/adapter_windows.go)
+ *             in the host's adapter table;
+ *   openvpn — the adapter named by openvpn-manager's fixed
+ *             ADAPTER_NAME, same table.
+ * NOT covered: the wg-manager engines (WARP / Aether) — their
+ * adapter name is derived from the PROFILE name
+ * (awgTunnelNameFor), and killswitch.arm carries no profile
+ * name, so no deterministic adapter exists for the bare engine;
+ * and every other engine name, which refuses by name. */
+const { findAdapterIndex, defaultAdapterTable } = require('./tun-manager');
+const { ADAPTER_NAME: OPENVPN_ADAPTER_NAME } = require('./openvpn-manager');
+
+const MOZILLA_ADAPTER_NAME = 'Firefox VPN';   // tunservice.AdapterName (adapter_windows.go)
+const KILLSWITCH_NO_HELPER_REASON =
+  'killswitch: the kill switch helper is not wired in this build';
+
+function killSwitchPrograms(corePaths, exeKey) {
+  if (!corePaths || typeof corePaths.path !== 'function' || !corePaths.root) {
+    throw new Error('killswitch: core paths are not wired — cannot build the egress program list');
+  }
+  /* The engine's core exe ONLY: it is the one program that
+   * needs standing egress while the switch is armed. The
+   * ember-killswitch helper itself is one-shot (spawned per
+   * verb, done before any rule matters) and the retired
+   * ember-service exe is gone from the list with its package. */
+  return [corePaths.path(exeKey)];
+}
+
+/* resolveKillSwitchTarget(engine, seams) → { interfaceIndex,
+ * programs } for the helper's arm verb, or throws a
+ * NAMED Error. seams: { tunManager, ifTable, corePaths } —
+ * ifTable() → [{ index, alias, description }] (the host
+ * adapter table; tun-manager's defaultAdapterTable in the
+ * shipped wiring). Pure apart from the seams, so the stub
+ * suite drives it with fixtures. */
+function resolveKillSwitchTarget(engine, seams) {
+  const s = seams || {};
+  const e = String(engine || '');
+  const byAdapterName = (adapterName, exeKey) => {
+    const table = typeof s.ifTable === 'function' ? s.ifTable() : [];
+    const idx = findAdapterIndex(table, adapterName);
+    if (!(idx > 0)) {
+      throw new Error('killswitch: cannot arm for engine ' + JSON.stringify(e) +
+        ': no adapter named ' + JSON.stringify(adapterName) + ' was found');
+    }
+    return { interfaceIndex: idx, programs: killSwitchPrograms(s.corePaths, exeKey) };
+  };
+  switch (e) {
+    case 'v2ray': {
+      const idx = s.tunManager && s.tunManager.ifIndex;
+      if (!(idx > 0)) {
+        throw new Error('killswitch: cannot arm for engine "v2ray": ' +
+          'the TUN bridge has not reported a tunnel interface index');
+      }
+      return { interfaceIndex: idx, programs: killSwitchPrograms(s.corePaths, 'xray') };
+    }
+    case 'mozilla': return byAdapterName(MOZILLA_ADAPTER_NAME, 'mozillaCore');
+    case 'openvpn': return byAdapterName(OPENVPN_ADAPTER_NAME, 'openvpn');
+    default:
+      throw new Error('killswitch: unknown engine ' + JSON.stringify(e) +
+        ' — no tunnel adapter can be identified for it');
+  }
+}
 
 /* ---------- ur.* (R-28, B-UR decided) ----------
  * The owner's B-UR decision (2026-12-01) adopted MLM's
@@ -131,6 +228,35 @@ function createSvcRouter(deps) {
       default: throw new Error('unknown lantern method ' + String(method));
     }
   });
+  /* deps.killswitchRun(verb, target) → Promise<result>: the
+   * host's seam to the one-shot Go helper ember-killswitch
+   * (the killswitch verbs live there — persistent WFP rules
+   * are installed by the elevated helper per verb, not by a
+   * daemon). deps.ifTable overrides the adapter table (the
+   * stub suite's seam); the shipped default is tun-manager's
+   * GetIfEntry2 sweep. */
+  let cachedIfTable = null;
+  const ifTable = () => {
+    if (typeof deps.ifTable === 'function') return deps.ifTable();
+    if (!cachedIfTable) cachedIfTable = defaultAdapterTable();
+    return cachedIfTable();
+  };
+  const killswitchCall = wrap('killswitch-helper', async (method, params) => {
+    const p = params || {};
+    const run = deps.killswitchRun;
+    if (typeof run !== 'function') throw new Error(KILLSWITCH_NO_HELPER_REASON);
+    switch (method) {
+      case 'killswitch.arm': {
+        const target = resolveKillSwitchTarget(p.engine, {
+          tunManager: m.tun, ifTable, corePaths,
+        });
+        return run('arm', target);
+      }
+      case 'killswitch.disarm': return run('disarm');
+      case 'killswitch.state': return run('state');
+      default: throw new Error('unknown killswitch method ' + String(method));
+    }
+  });
   const urCall = wrap('ur-manager', async (method, params) => {
     const p = params || {};
     if (!m.ur) {
@@ -162,6 +288,7 @@ function createSvcRouter(deps) {
       case 'warp': return warpCall(method, params);
       case 'lantern': return lanternCall(method, params);
       case 'ur': return urCall(method, params);
+      case 'killswitch': return killswitchCall(method, params);
       default: throw new Error('unknown method ' + String(method));
     }
   };
@@ -287,4 +414,6 @@ function logAbsentConvergeSeams(log) {
 module.exports = {
   createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
   withExeKey, urUnavailableStatus, UR_NO_BACKEND_REASON, CONVERGE_ABSENT_SEAMS,
+  resolveKillSwitchTarget,
+  MOZILLA_ADAPTER_NAME, OPENVPN_ADAPTER_NAME, KILLSWITCH_NO_HELPER_REASON,
 };

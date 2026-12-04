@@ -1,0 +1,92 @@
+'use strict';
+/* BUILD 2055 (WS3 re-scope, P-1) — the host's seam to the
+ * kill switch: a one-shot runner for the Go helper
+ * core/cmd/ember-killswitch, spawned per verb by the
+ * (elevated) Electron host — the host's proven one-shot-tool
+ * idiom (wg-manager drives wg.exe the same way: execFile,
+ * bounded timeout, the child's own words on failure). The
+ * helper drives the PERSISTENT WFP ruleset in
+ * core/internal/wfp and exits; there is no daemon and no
+ * pipe (the ember-service channel this replaces was retired
+ * with that package — see build2055-progress.md, 5e).
+ *
+ * Contract with the helper: argv is the verb plus, for arm,
+ * --ifindex <n> and one --program <exe> per program; success
+ * prints exactly one JSON line {"armed":bool,
+ * "interfaceIndex":n} on stdout, which resolves verbatim;
+ * any failure exits nonzero with the error's text on stderr,
+ * which rejects as an Error carrying that text VERBATIM —
+ * the wfp validation sentinels and WFP failures alike reach
+ * the renderer in the helper's own words, never paraphrased,
+ * never a silent success. */
+const path = require('path');
+const { execFile } = require('child_process');
+
+const KILLSWITCH_TIMEOUT_MS = 30000;  // wg-manager's RUNNER_TIMEOUT_MS bound, same one-shot class
+
+/* The helper's install path: core\ember-killswitch.exe
+ * under the install root (the core-paths root) — the path
+ * the packaging scripts stage it at. core-paths has no table
+ * entry for it (it is not a proc-manager engine binary), so
+ * it is resolved from the root here, at the one edge that
+ * needs it — the exact construction integration.js
+ * previously used for the retired service exe. */
+function killswitchExePath(corePaths) {
+  if (!corePaths || !corePaths.root) {
+    throw new Error('killswitch: core paths are not wired — cannot resolve the kill switch helper');
+  }
+  return path.join(corePaths.root, 'core', 'ember-killswitch.exe');
+}
+
+/* createKillswitchRun({ exePath?, corePaths?, execFileImpl?,
+ * timeoutMs? }) → async (verb, target) => result.
+ * exePath wins; otherwise it is built from corePaths' root.
+ * execFileImpl is the child_process.execFile seam (the stub
+ * suite's fake); timeoutMs bounds the one-shot run. */
+function createKillswitchRun(opts) {
+  const o = opts || {};
+  const exePath = o.exePath || (o.corePaths ? killswitchExePath(o.corePaths) : null);
+  const execFileImpl = o.execFileImpl || execFile;
+  const timeoutMs = o.timeoutMs || KILLSWITCH_TIMEOUT_MS;
+  return function killswitchRun(verb, target) {
+    return new Promise((resolve, reject) => {
+      if (!exePath) {
+        reject(new Error('killswitch: the kill switch helper path is not wired in this build'));
+        return;
+      }
+      const args = [String(verb)];
+      if (verb === 'arm') {
+        const t = target || {};
+        args.push('--ifindex', String(t.interfaceIndex));
+        for (const p of t.programs || []) args.push('--program', String(p));
+      } else if (verb !== 'disarm' && verb !== 'state') {
+        reject(new Error('killswitch: unknown verb ' + JSON.stringify(String(verb)) +
+          ' (want arm, disarm or state)'));
+        return;
+      }
+      execFileImpl(exePath, args, { timeout: timeoutMs, windowsHide: true },
+        (err, stdout, stderr) => {
+          if (err) {
+            const text = String(stderr || '').replace(/[\r\n]+$/, '');
+            if (text) { reject(new Error(text)); return; }
+            if (err.killed || err.signal) {
+              reject(new Error('ember-killswitch: ' + verb + ' timed out after ' + timeoutMs + ' ms'));
+              return;
+            }
+            reject(new Error('ember-killswitch: ' + verb + ' failed: ' + ((err && err.message) || err)));
+            return;
+          }
+          const line = String(stdout || '').split(/\r?\n/).find((l) => l.trim());
+          if (!line) {
+            reject(new Error('ember-killswitch: ' + verb + ' printed no result line'));
+            return;
+          }
+          try { resolve(JSON.parse(line)); } catch {
+            reject(new Error('ember-killswitch: ' + verb + ' printed an unreadable result: ' + line.trim()));
+          }
+        });
+    });
+  };
+}
+
+module.exports = { createKillswitchRun, killswitchExePath, KILLSWITCH_TIMEOUT_MS };

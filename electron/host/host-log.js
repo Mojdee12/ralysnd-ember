@@ -20,10 +20,25 @@
  * HostLog.shell(line) writes it with the `shell:` lineage. */
 const fs = require('fs');
 const path = require('path');
+const { createProtector } = require('./protected-store');
 
 const STARTUP_ROLL_BYTES = 1 << 20;   // serviceLogMaxBytes (logfile.go)
 const MIDLIFE_ROLL_BYTES = 4 << 20;   // serviceLogRotateBytes (logfile.go)
 const SHELL_LINE_CAP = 500;           // shell.log verb cap (server.go)
+
+/* BUILD 2055 (WS4, P-2/W-H2) — the service-log DACL contract:
+ * a PROTECTED DACL (inheritance cut) granting full control to
+ * SYSTEM + BUILTIN\Administrators + the OWNER only, pinned on
+ * the log directory (inheritable, so rotations inherit it) and
+ * on the log files themselves. Applied through protected-
+ * store.js's proven koffi/advapi32 mechanism (applySddl — the
+ * same ConvertSD → SetNamedSecurityInfoW PROTECTED_DACL chain
+ * the stores use). Best-effort exactly like the rest of this
+ * module: a tightening failure is logged loudly and never
+ * blocks startup or logging; off Windows the applier is a
+ * safe no-op. */
+const SDDL_LOG_DIR = 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)';
+const SDDL_LOG_FILE = 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)';
 
 function defaultLogPath(env) {
   if (env && env.ProgramData) return path.join(env.ProgramData, 'Ralysnd Ember', 'service.log');
@@ -39,11 +54,18 @@ function defaultLogPath(env) {
  * through to the current file); a lost handle is re-opened on
  * the next write instead of dropping records forever. */
 class RotatingLogWriter {
-  constructor(filePath, maxBytes) {
+  /* onRotate (BUILD 2055, adversarial W10) fires after a
+   * successful mid-life rotation created a FRESH log file —
+   * HostLog uses it to re-tighten the new file's DACL, which
+   * otherwise would only carry the directory's inherited ACEs
+   * (same trustees, but not the protected flag) until the
+   * next host start re-ran the construction-time pass. */
+  constructor(filePath, maxBytes, onRotate) {
     this.path = filePath;
     this.max = maxBytes;
     this.fd = null;
     this.written = 0;
+    this.onRotate = typeof onRotate === 'function' ? onRotate : null;
     this._open();
   }
   _open() {
@@ -83,6 +105,7 @@ class RotatingLogWriter {
       try { this.fd = fs.openSync(old, 'a'); this.written = 0; } catch {}
     } else {
       this.written = 0;
+      if (this.onRotate) { try { this.onRotate(); } catch { /* best-effort, as all of this module */ } }
     }
   }
   close() {
@@ -101,12 +124,18 @@ function sanitizeShellLine(line) {
 }
 
 class HostLog {
-  /* opts: { filePath, stderr } — stderr is any {write(str)}
-   * (defaults to process.stderr); injectable for tests. */
+  /* opts: { filePath, stderr, protector, platform, koffi } —
+   * stderr is any {write(str)} (defaults to process.stderr);
+   * protector is a protected-store createProtector() result
+   * (the WS4 DACL applier seam — injectable for tests, exactly
+   * as the managers take deps.protector); platform/koffi are
+   * forwarded to createProtector when no protector is given. */
   constructor(opts) {
     opts = opts || {};
     this.filePath = opts.filePath || defaultLogPath(process.env);
     this.stderr = opts.stderr || process.stderr;
+    this.protector = opts.protector || null;
+    this._protectorOpts = { platform: opts.platform, koffi: opts.koffi };
     this.writer = null;
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
@@ -115,10 +144,40 @@ class HostLog {
         const st = fs.statSync(this.filePath);
         if (st.size >= STARTUP_ROLL_BYTES) fs.renameSync(this.filePath, this.filePath + '.old');
       } catch {}
-      this.writer = new RotatingLogWriter(this.filePath, MIDLIFE_ROLL_BYTES);
+      this.writer = new RotatingLogWriter(this.filePath, MIDLIFE_ROLL_BYTES,
+        () => this._tightenLogAcl());
       if (this.writer.fd === null) this.writer = null;
     } catch { this.writer = null; }
+    this._tightenLogAcl();
     if (this.writer) this.log('ember-host: logging to ' + this.filePath);
+  }
+  /* WS4: pin the log DACL once the directory and files exist
+   * (after the startup roll + writer open above): the directory
+   * with the inheritable SDDL, then service.log and — when
+   * present — service.log.old with the file SDDL. Every failure
+   * is logged by name and swallowed: logging continues exactly
+   * as before (this module's best-effort discipline). */
+  _tightenLogAcl() {
+    try {
+      const prot = this.protector ||
+        (this.protector = createProtector(this._protectorOpts));
+      const targets = [[path.dirname(this.filePath), SDDL_LOG_DIR]];
+      if (fs.existsSync(this.filePath)) targets.push([this.filePath, SDDL_LOG_FILE]);
+      if (fs.existsSync(this.filePath + '.old')) targets.push([this.filePath + '.old', SDDL_LOG_FILE]);
+      for (const [p, sddl] of targets) {
+        let err = null;
+        try { err = prot.applySddl(p, sddl); } catch (e) { err = e; }
+        if (err) {
+          this.log('ember-host: service.log DACL tightening FAILED for ' + p + ': ' +
+            String((err && err.message) || err));
+        }
+      }
+    } catch (e) {
+      try {
+        this.log('ember-host: service.log DACL tightening FAILED: ' +
+          String((e && e.message) || e));
+      } catch {}
+    }
   }
   /* One record, tee'd: stderr attempted AND file attempted,
    * independently — neither leg's failure skips the other. */
@@ -135,4 +194,4 @@ class HostLog {
 }
 
 module.exports = { HostLog, RotatingLogWriter, sanitizeShellLine, defaultLogPath,
-  STARTUP_ROLL_BYTES, MIDLIFE_ROLL_BYTES, SHELL_LINE_CAP };
+  STARTUP_ROLL_BYTES, MIDLIFE_ROLL_BYTES, SHELL_LINE_CAP, SDDL_LOG_DIR, SDDL_LOG_FILE };

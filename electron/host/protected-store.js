@@ -33,8 +33,8 @@ const DACL_SECURITY_INFORMATION = 0x00000004;
 const PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
 
 /* createProtector(opts) — opts: { platform, koffi } injectable
- * for tests. Returns { secureFile, secureDir, verifyProtected,
- * available, detail }. secure* return null on success or an
+ * for tests. Returns { secureFile, secureDir, applySddl,
+ * verifyProtected, available, detail }. secure* return null on success or an
  * Error (callers fail closed, exactly as the Go staging did). */
 function createProtector(opts) {
   opts = opts || {};
@@ -44,6 +44,11 @@ function createProtector(opts) {
       platform, available: true, mechanism: 'posix-mode',
       secureFile(p) { try { fs.chmodSync(p, 0o600); return null; } catch (e) { return e; } },
       secureDir(p) { try { fs.chmodSync(p, 0o700); return null; } catch (e) { return e; } },
+      /* BUILD 2055 (WS4): applySddl is the Windows-DACL-only
+       * shared export (host-log's log tightening); off Windows
+       * there is no DACL to pin, so it is a safe no-op — the
+       * POSIX discipline above remains secureFile/secureDir's. */
+      applySddl(p, sddl) { return null; },
       verifyProtected(p, kind) {
         try {
           const mode = fs.statSync(p).mode;
@@ -114,6 +119,12 @@ function createProtector(opts) {
     platform, available: true, mechanism: 'koffi-advapi32-sddl',
     secureFile(p) { return apply(p, SDDL_FILE); },
     secureDir(p) { return apply(p, SDDL_DIR); },
+    /* BUILD 2055 (WS4): the smallest shared export — the same
+     * ConvertSD → GetDacl → SetNamed(PROTECTED_DACL) chain as
+     * secureFile/secureDir, with a caller-supplied SDDL (the
+     * host log's DACL also grants the owner, unlike the store
+     * SDDLs above). Returns null on success or an Error. */
+    applySddl(p, sddl) { return apply(p, sddl); },
     verifyProtected(p) {
       const L = load();
       if (!L) return { known: false, protected: false };

@@ -87,6 +87,112 @@ function defaultAdapterBytes() {
   return () => ({ up: 0, down: 0, ok: false });
 }
 
+/* BUILD 2055 (WS3, P-1) — the adapter TABLE: the kill switch's
+ * host half must resolve a tunnel adapter's interface index
+ * from its NAME ("Firefox VPN" for the Mozilla core, the
+ * OpenVPN manager's fixed adapter name), which adapterBytes
+ * cannot do. The read reuses win32AdapterBytes' exact FFI
+ * shape — GetIfEntry2 over a caller-owned MIB_IF_ROW2 buffer —
+ * swept over the bounded index range: an index that does not
+ * exist answers a non-zero code and is skipped. (GetIfTable2
+ * would return the table in one call, but it hands back a
+ * BFE-allocated pointer chain; the buffer-owning GetIfEntry2
+ * shape is the one this tree already proves, so the sweep
+ * extends it instead of introducing a new pointer idiom.)
+ *
+ * MIB_IF_ROW2 fields read here (x64 layout, iphlpapi.h):
+ * InterfaceIndex uint32 at 8, Alias WCHAR[257] at 28,
+ * Description WCHAR[257] at 542; the row is 1368 bytes — the
+ * same size win32AdapterBytes relies on. */
+const IF_ROW2_SIZE = 1368;
+const IF_ROW2_INDEX_OFF = 8;
+const IF_ROW2_ALIAS_OFF = 28;
+const IF_ROW2_DESC_OFF = 542;
+const IF_NAME_CHARS = 257;
+const IF_SWEEP_MAX = 512;
+
+function readIfRowName(row, off) {
+  let out = '';
+  for (let i = 0; i < IF_NAME_CHARS; i++) {
+    const c = row.readUInt16LE(off + i * 2);
+    if (c === 0) break;
+    out += String.fromCharCode(c);
+  }
+  return out;
+}
+
+/* parseIfRow(row) → { index, alias, description } | null: one
+ * MIB_IF_ROW2 buffer in the shape GetIfEntry2 fills. Pure, so
+ * the stub suite can drive it with fixture buffers. */
+function parseIfRow(row) {
+  if (!row || row.length < IF_ROW2_SIZE) return null;
+  const index = row.readUInt32LE(IF_ROW2_INDEX_OFF);
+  if (!(index > 0)) return null;
+  return {
+    index,
+    alias: readIfRowName(row, IF_ROW2_ALIAS_OFF),
+    description: readIfRowName(row, IF_ROW2_DESC_OFF),
+  };
+}
+
+/* findAdapterIndex(rows, name) → the interface index of the
+ * adapter whose alias OR description is exactly `name`
+ * (case-insensitive), or 0 when no row matches. Pure. The
+ * alias is the adapter's shown name (what the Mozilla core's
+ * AdapterName sets); the description is checked too because a
+ * driver may surface the name there instead. */
+function findAdapterIndex(rows, name) {
+  const want = String(name || '').toLowerCase();
+  if (!want || !Array.isArray(rows)) return 0;
+  for (const r of rows) {
+    if (!r || !(r.index > 0)) continue;
+    if (String(r.alias || '').toLowerCase() === want ||
+        String(r.description || '').toLowerCase() === want) {
+      return r.index;
+    }
+  }
+  return 0;
+}
+
+/* win32AdapterTable(opts) → adapterTable() → [{ index, alias,
+ * description }]: the GetIfEntry2 sweep. Fails soft ([]) when
+ * the FFI leg is unavailable — the kill-switch resolver turns
+ * an empty table into a named refusal, never a guess. */
+function win32AdapterTable(opts) {
+  opts = opts || {};
+  let lib = null, loadError = null;
+  function load() {
+    if (lib || loadError) return lib;
+    try {
+      const koffi = opts.koffi || require('koffi');
+      const iphlp = koffi.load('iphlpapi.dll');
+      lib = { koffi,
+        GetIfEntry2: iphlp.func('uint32 __stdcall GetIfEntry2(void *Row)'),
+      };
+    } catch (e) { loadError = e; }
+    return lib;
+  }
+  return function adapterTable() {
+    const L = load();
+    if (!L) return [];
+    const rows = [];
+    try {
+      for (let idx = 1; idx <= IF_SWEEP_MAX; idx++) {
+        const row = Buffer.alloc(IF_ROW2_SIZE);
+        row.writeUInt32LE(idx >>> 0, IF_ROW2_INDEX_OFF);
+        if (L.GetIfEntry2(row) !== 0) continue;
+        const parsed = parseIfRow(row);
+        if (parsed) rows.push(parsed);
+      }
+    } catch { return rows; }
+    return rows;
+  };
+}
+function defaultAdapterTable() {
+  if (process.platform === 'win32') return win32AdapterTable();
+  return () => [];
+}
+
 class TunManager {
   /* deps: { proc, log, emit, adapterBytes, now, appExeName } —
    * proc is the host proc-manager (R-05); emit is the R-33
@@ -326,4 +432,5 @@ class TunManager {
   }
 }
 
-module.exports = { TunManager, bridgeFailureMessage, win32AdapterBytes, NAME_RE };
+module.exports = { TunManager, bridgeFailureMessage, win32AdapterBytes, NAME_RE,
+  win32AdapterTable, defaultAdapterTable, parseIfRow, findAdapterIndex, IF_SWEEP_MAX };

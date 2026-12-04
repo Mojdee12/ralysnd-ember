@@ -47,6 +47,11 @@ const { Converge } = require('./host/converge');
 const { QuitSettle } = require('./host/quit-settle');
 const { createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
   withExeKey } = require('./host/integration');
+/* BUILD 2055 (WS3 re-scope): the host's seam to the one-shot
+ * Go kill switch helper (core/cmd/ember-killswitch) — the
+ * router hands it each killswitch verb; the helper installs
+ * the persistent WFP rules per verb and exits. */
+const { createKillswitchRun, killswitchExePath } = require('./host/killswitch-helper');
 /* BUILD 2053 (Mozilla, M1): the sign-in view gate + success
  * intercept live in a pure module (no Electron imports) so the
  * CI contract leg pins the SAME predicate main enforces. */
@@ -217,6 +222,7 @@ const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, p
 const svcRouter = createSvcRouter({
   corePaths, boundary: hostBoundary,
   managers: { tun: tunManager, ovpn: openvpnManager, wg: wgManager, warp: warpManager, lantern: lanternManager, ur: urManager },
+  killswitchRun: createKillswitchRun({ exePath: killswitchExePath(corePaths) }),
 });
 
 /* WS-F (R-36): the ONE call surface svc:call and the test
@@ -773,7 +779,13 @@ function mozillaLocalToken() {
     return mozillaTokenCache.value;
   } catch { mozillaTokenCache = { mtimeMs: -1, size: -1, value: null }; return null; }
 }
-ipcMain.handle('net:httpLocal', async (_e, opts) => {
+/* BUILD 2055 (WS1): the confinement + transport discipline
+ * shared by net:httpLocal and net:httpLocalStream, factored
+ * into ONE place so the two handlers cannot drift. Returns
+ * either { refusal } (a {status:0, error} result) or the
+ * validated { method, path }. allowDelete is httpLocal-only:
+ * the stream bridge is GET/POST only. */
+function httpLocalValidate(opts, label, allowDelete) {
   const method = String((opts && opts.method) || 'GET').toUpperCase();
   const p = String((opts && opts.path) || '');
   /* BUILD 2048J (M1): DELETE is allowed for TWO routes only —
@@ -784,9 +796,14 @@ ipcMain.handle('net:httpLocal', async (_e, opts) => {
    * signOut being refused by this very gate) — and is re-checked
    * against the PARSED pathname below before any fetch. Every
    * other method beyond GET/POST stays refused. */
-  if (!['GET', 'POST', 'DELETE'].includes(method)) return { status: 0, error: 'net:httpLocal allows GET/POST, plus DELETE for the sign-in session and account routes only.' };
+  const methods = allowDelete ? ['GET', 'POST', 'DELETE'] : ['GET', 'POST'];
+  if (!methods.includes(method)) {
+    return { refusal: { status: 0, error: allowDelete
+      ? 'net:httpLocal allows GET/POST, plus DELETE for the sign-in session and account routes only.'
+      : label + ' allows GET/POST only.' } };
+  }
   if (!p.startsWith('/api/') || p.includes('://') || p.includes('..')) {
-    return { status: 0, error: 'net:httpLocal path must be a core /api/* path.' };
+    return { refusal: { status: 0, error: label + ' path must be a core /api/* path.' } };
   }
   // FIX-ADV H3: the literal checks above are not a confinement
   // proof — WHATWG URL parsing normalises percent-encoded dot
@@ -794,54 +811,131 @@ ipcMain.handle('net:httpLocal', async (_e, opts) => {
   // outright, then re-check the PARSED pathname against the
   // /api/ prefix before the URL is ever fetched.
   if (p.includes('%')) {
-    return { status: 0, error: 'net:httpLocal path must be a core /api/* path.' };
+    return { refusal: { status: 0, error: label + ' path must be a core /api/* path.' } };
   }
   let parsedPath = '';
   try { parsedPath = new URL(p, mozillaApiBase()).pathname; } catch { parsedPath = ''; }
   if (!parsedPath.startsWith('/api/')) {
-    return { status: 0, error: 'net:httpLocal path must be a core /api/* path.' };
+    return { refusal: { status: 0, error: label + ' path must be a core /api/* path.' } };
   }
   if (method === 'DELETE' && !/^\/api\/(signin|accounts)\/[^/]+$/.test(parsedPath)) {
-    return { status: 0, error: 'net:httpLocal allows DELETE only for the sign-in session route (/api/signin/{id}) and the account route (/api/accounts/{id}).' };
+    return { refusal: { status: 0, error: 'net:httpLocal allows DELETE only for the sign-in session route (/api/signin/{id}) and the account route (/api/accounts/{id}).' } };
   }
+  return { method, path: p };
+}
+/* BUILD 2048J (L1): the timeout classes are the contract's
+ * (mozilla-flow-contract §1: 10 s normal / 60 s slow /
+ * 150 s ping), chosen by the RENDERER per call (controllers'
+ * api() applies the 10 s normal class when a caller names
+ * none). A renderer-asked value is honoured as asked,
+ * bounded only by a 50 ms sanity floor and the 150 s
+ * slowest class — the pre-fix global clamp (30 s default,
+ * 1 s floor) pretended to be per-call design and was not. */
+function httpLocalTimeoutMs(opts) {
+  const askedTimeout = Number(opts && opts.timeoutMs);
+  return Number.isFinite(askedTimeout) && askedTimeout > 0
+    ? Math.min(Math.max(askedTimeout, 50), 150000)
+    : 10000;
+}
+/* The fetch init both handlers send: JSON body rules + the
+ * local token header. BUILD 2053 (Mozilla, M2): the
+ * transport-side half of the old host's CoreApi._json
+ * invariant — a non-GET with no body goes out as {} with
+ * Content-Type: application/json. The core refuses every
+ * non-GET without a JSON body with 415 before any handler
+ * runs; the bodiless sign-in DELETE 415'd in 2052 and the
+ * cancel never landed. */
+function httpLocalFetchInit(opts, method, signal) {
+  const sendBody = (opts && opts.body !== undefined) ? opts.body
+    : (method !== 'GET' ? {} : undefined);
+  const headers = {};
+  if (sendBody !== undefined) headers['content-type'] = 'application/json';
+  const token = mozillaLocalToken();
+  if (token) headers['x-local-token'] = token;
+  return {
+    method, signal, redirect: 'manual',
+    headers,
+    body: sendBody !== undefined ? JSON.stringify(sendBody) : undefined,
+  };
+}
+ipcMain.handle('net:httpLocal', async (_e, opts) => {
+  const v = httpLocalValidate(opts, 'net:httpLocal', true);
+  if (v.refusal) return v.refusal;
   try {
     const ctl = new AbortController();
-    /* BUILD 2048J (L1): the timeout classes are the contract's
-     * (mozilla-flow-contract §1: 10 s normal / 60 s slow /
-     * 150 s ping), chosen by the RENDERER per call (controllers'
-     * api() applies the 10 s normal class when a caller names
-     * none). A renderer-asked value is honoured as asked,
-     * bounded only by a 50 ms sanity floor and the 150 s
-     * slowest class — the pre-fix global clamp (30 s default,
-     * 1 s floor) pretended to be per-call design and was not. */
-    const askedTimeout = Number(opts && opts.timeoutMs);
-    const timeoutMs = Number.isFinite(askedTimeout) && askedTimeout > 0
-      ? Math.min(Math.max(askedTimeout, 50), 150000)
-      : 10000;
-    const timer = setTimeout(() => ctl.abort(), timeoutMs);
-    /* BUILD 2053 (Mozilla, M2): the transport-side half of the
-     * old host's CoreApi._json invariant — a non-GET with no
-     * body goes out as {} with Content-Type: application/json.
-     * The core refuses every non-GET without a JSON body with
-     * 415 before any handler runs; the bodiless sign-in DELETE
-     * 415'd in 2052 and the cancel never landed. */
-    const sendBody = (opts && opts.body !== undefined) ? opts.body
-      : (method !== 'GET' ? {} : undefined);
-    const headers = {};
-    if (sendBody !== undefined) headers['content-type'] = 'application/json';
-    const token = mozillaLocalToken();
-    if (token) headers['x-local-token'] = token;
-    const res = await fetch(mozillaApiBase() + p, {
-      method, signal: ctl.signal, redirect: 'manual',
-      headers,
-      body: sendBody !== undefined ? JSON.stringify(sendBody) : undefined,
-    });
+    const timer = setTimeout(() => ctl.abort(), httpLocalTimeoutMs(opts));
+    const res = await fetch(mozillaApiBase() + v.path, httpLocalFetchInit(opts, v.method, ctl.signal));
     clearTimeout(timer);
     const text = await res.text();
     let json = null;
     try { json = JSON.parse(text); } catch { /* non-JSON body — json stays null */ }
     return { status: res.status, json, text: json === null ? text.slice(0, 500) : undefined };
   } catch (e) { return { status: 0, error: String(e.message || e) }; }
+});
+/* BUILD 2055 (WS1): the STREAMING sibling of net:httpLocal —
+ * the Mozilla ping's NDJSON answer (one line per location as
+ * it completes) cannot ride httpLocal, which buffers the
+ * whole body before the renderer sees a byte. Same
+ * confinement/token discipline (httpLocalValidate above).
+ * Non-200 resolves whole ({status, json, text}, exactly the
+ * httpLocal shape) with NO lines emitted — the ping's 409
+ * pass-state refusal is a whole answer, not a stream. On 200
+ * the body is read incrementally and each complete line is
+ * pushed to the requesting renderer on
+ * 'net:httpLocalStream:line' as {id, line}; the invoke
+ * resolves {status:200, streamed:true} when the body ends.
+ * On fetch/abort error it resolves {status:0, error}; lines
+ * already sent stay sent. */
+ipcMain.handle('net:httpLocalStream', async (event, opts) => {
+  const v = httpLocalValidate(opts, 'net:httpLocalStream', false);
+  if (v.refusal) return v.refusal;
+  const id = String((opts && opts.id) || '');
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), httpLocalTimeoutMs(opts));
+  try {
+    const res = await fetch(mozillaApiBase() + v.path, httpLocalFetchInit(opts, v.method, ctl.signal));
+    if (res.status !== 200) {
+      clearTimeout(timer);
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { /* non-JSON body — json stays null */ }
+      return { status: res.status, json, text: json === null ? text.slice(0, 500) : undefined };
+    }
+    const sendLine = line => {
+      if (!line) return;
+      try { event.sender.send('net:httpLocalStream:line', { id, line }); } catch { /* renderer gone — the read continues to its end */ }
+    };
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      /* No incremental body (should not happen on this
+       * runtime): fall back to whole-text split so the
+       * contract still holds. */
+      const text = await res.text();
+      clearTimeout(timer);
+      text.split('\n').forEach(l => sendLine(l.replace(/\r$/, '')));
+      return { status: 200, streamed: true };
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl = buf.indexOf('\n');
+      while (nl >= 0) {
+        sendLine(buf.slice(0, nl).replace(/\r$/, ''));
+        buf = buf.slice(nl + 1);
+        nl = buf.indexOf('\n');
+      }
+    }
+    buf += decoder.decode();
+    sendLine(buf.replace(/\r$/, ''));
+    clearTimeout(timer);
+    return { status: 200, streamed: true };
+  } catch (e) {
+    clearTimeout(timer);
+    return { status: 0, error: String(e.message || e) };
+  }
 });
 /* Speed test through a live SOCKS port (UI-S-B2 task 3a): download
  * the URL through socks5://127.0.0.1:<socksPort> counting bytes +
