@@ -554,8 +554,10 @@ global.window = {
       ok(hangRes.status === 0 && hangElapsed < 900,
         'L1: httpLocal honours a renderer-asked 60 ms timeout as asked (no global 1 s floor masquerading as per-call design)',
         'elapsed=' + hangElapsed + 'ms status=' + hangRes.status);
-      ok(/10000/.test(sliceOf(mainSrc, "ipcMain.handle('net:httpLocal'", "ipcMain.handle('net:speedTest'")),
-        'L1: the httpLocal default is the contract\'s 10 s normal class');
+      /* BUILD 2055 RE-PIN: the default lives in the shared
+       * httpLocalTimeoutMs helper (both bridges use it). */
+      ok(/10000/.test(sliceOf(mainSrc, 'function httpLocalTimeoutMs', 'function httpLocalFetchInit')),
+        'L1: the httpLocal default is the contract\'s 10 s normal class (shared httpLocalTimeoutMs, BUILD 2055)');
 
       /* ----- M3: prepare never port-moves a live core ----- */
       const srv = net.createServer();

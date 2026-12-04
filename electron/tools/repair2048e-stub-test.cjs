@@ -360,8 +360,17 @@ global.window = {
 
   /* ---------- main/preload: the long-timeout bridge the ping needs ---------- */
   const httpLocalSlice = sliceOf(mainSrc, "ipcMain.handle('net:httpLocal'", "ipcMain.handle('net:speedTest'");
-  ok(/timeoutMs/.test(httpLocalSlice) && /150000/.test(httpLocalSlice),
-    'main: net:httpLocal honours a per-call timeoutMs clamped to the 150 s class (ping window)');
+  /* BUILD 2055 RE-PIN: the timeout classes moved into the
+   * SHARED httpLocalTimeoutMs helper (net:httpLocal and the
+   * new net:httpLocalStream both use it — the ping's 150 s
+   * class now rides the stream). The contract is unchanged:
+   * per-call timeoutMs honoured, clamped to the 150 s class,
+   * 10 s default — asserted on the helper + the handler's
+   * use of it. */
+  const timeoutHelper = sliceOf(mainSrc, 'function httpLocalTimeoutMs', 'function httpLocalFetchInit');
+  ok(/150000/.test(timeoutHelper) && /10000/.test(timeoutHelper) &&
+     /httpLocalTimeoutMs\(opts\)/.test(httpLocalSlice),
+    'main: net:httpLocal honours a per-call timeoutMs clamped to the 150 s class (ping window; shared httpLocalTimeoutMs, BUILD 2055)');
   ok(/httpLocal:\s*\(method, path, body, timeoutMs\)/.test(preloadSrc),
     'preload: httpLocal forwards the timeoutMs argument');
 
@@ -380,8 +389,13 @@ global.window = {
     'app.js: the locations list renders from CTRLS.mozilla.locations() (core API payload)');
   ok(/CTRLS\.mozilla\.pingLocations\(/.test(locPaint),
     'app.js: the list\'s Ping control drives CTRLS.mozilla.pingLocations (in-app ping)');
-  ok(/pingLocations\(codes\)[\s\S]{0,500}CTRLS\.mozilla\.locations\(\)/.test(locPaint),
-    'app.js: after pinging, the list is re-fetched (GET /api/locations) for the merged ping_ms (contract §7)');
+  /* BUILD 2055 RE-PIN: the ping streams now (pingLocations
+   * takes the per-record painter callback), and the §7 merge
+   * discipline follows it: after the stream the list is
+   * re-fetched (GET /api/locations), because the core merges
+   * the measurement into the list it serves. */
+  ok(/pingLocations\(codes, rec =>[\s\S]{0,2400}CTRLS\.mozilla\.locations\(\)/.test(locPaint),
+    'app.js: after pinging (streamed, BUILD 2055), the list is re-fetched (GET /api/locations) for the merged ping_ms (contract §7)');
   ok(/guardianStatus/.test(locPaint) && /Sign in first/.test(locPaint),
     'app.js: ping is gated behind sign-in (the core fails with no accounts)');
   ok(/openSignInView/.test(signInFn) && /mozillaSignInView/.test(signInFn) && /answerPrompt/.test(signInFn),

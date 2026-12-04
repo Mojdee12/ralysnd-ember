@@ -180,6 +180,71 @@ async function sectionCleanup() {
     ok(!r.ok && r.failures.some((f) => f.includes('list services')), 'E: sc query failure aggregated');
   }
 
+  // BUILD 2055 (WS3/B1): the kill switch disarm duty. The
+  // helper path resolves from installRoot as
+  // <root>\core\ember-killswitch.exe (killswitch-helper.js's
+  // staged path); it runs FIRST, before every other duty.
+  {
+    const ksCalls = [];
+    const lines = [];
+    const c = UC.createCleanup({
+      run: async (file, args) => {
+        if (path.basename(String(file).replace(/\\/g, '/')).toLowerCase() === 'ember-killswitch.exe') {
+          ksCalls.push([String(file), args.slice()]);
+          return { code: 0, stdout: '{"armed":false,"interfaceIndex":0}', stderr: '' };
+        }
+        return { code: 0, stdout: '', stderr: '' };
+      },
+      log: (l) => lines.push(String(l)),
+      scExe: 'sc.exe', tapctlPath: '/nope/tapctl.exe',
+      installRoot: '/fake/install',
+      fsx: { statSync: () => ({}) },
+      pollMs: 1, stopTimeoutMs: 20, goneTimeoutMs: 20,
+    });
+    const r = await c.runCleanup({ deleteData: false });
+    const wantExe = path.join('/fake/install', 'core', 'ember-killswitch.exe');
+    ok(r.ok, 'K: disarm happy path does not fail cleanup', JSON.stringify(r.failures));
+    ok(ksCalls.length === 1 && ksCalls[0][0] === wantExe && JSON.stringify(ksCalls[0][1]) === '["disarm"]',
+      'K: disarm runs the staged helper <installRoot>\\core\\ember-killswitch.exe with argv [disarm]', JSON.stringify(ksCalls));
+    ok(lines.some((l) => l.includes('disarmed the kill switch')), 'K: successful disarm is logged');
+  }
+
+  // A failing disarm aggregates a failure exactly like the
+  // AWG step: ok=false and the failure is named (the rules
+  // are persistent — a silent pass would brick networking).
+  {
+    const c = UC.createCleanup({
+      run: async (file) => path.basename(String(file).replace(/\\/g, '/')).toLowerCase() === 'ember-killswitch.exe'
+        ? { code: 1, stdout: '', stderr: 'wfp boom' }
+        : { code: 0, stdout: '', stderr: '' },
+      log: () => {}, scExe: 'sc.exe', tapctlPath: '/nope/tapctl.exe',
+      killswitchPath: '/fake/core/ember-killswitch.exe',
+      fsx: { statSync: () => ({}) },
+      pollMs: 1, stopTimeoutMs: 20, goneTimeoutMs: 20,
+    });
+    const r = await c.runCleanup({ deleteData: false });
+    ok(!r.ok && r.failures.some((f) => f.includes('disarm the kill switch')),
+      'K: a failing disarm aggregates a named failure', JSON.stringify(r.failures));
+  }
+
+  // A missing helper is a logged skip, NOT a failure
+  // (pre-2055 installs have no helper and no rules).
+  {
+    const lines = [];
+    const c = UC.createCleanup({
+      run: async () => ({ code: 0, stdout: '', stderr: '' }),
+      log: (l) => lines.push(String(l)),
+      scExe: 'sc.exe', tapctlPath: '/nope/tapctl.exe',
+      killswitchPath: '/fake/core/ember-killswitch.exe',
+      fsx: { statSync: () => { throw new Error('ENOENT'); } },
+      pollMs: 1, stopTimeoutMs: 20, goneTimeoutMs: 20,
+    });
+    const r = await c.runCleanup({ deleteData: false });
+    ok(r.ok && r.failures.length === 0, 'K: a missing helper does not fail cleanup', JSON.stringify(r.failures));
+    ok(lines.some((l) => l.includes('ember-killswitch') && l.includes('skipped')),
+      'K: a missing helper is logged as skipped', lines.join('|'));
+  }
+
   // Keep vs delete-data against real temp dirs.
   {
     const pd = fs.mkdtempSync(path.join(os.tmpdir(), 'uc-pd-'));
@@ -304,7 +369,7 @@ function sectionPins() {
   const build = fs.readFileSync(path.join(winWork, 'scripts/build-windows.ps1'), 'utf8');
   ok(build.includes('openvpn\\tapctl.exe') && build.includes('openvpn\\wintun.dll'),
     'H: FIX10 — the package gate requires tapctl.exe + wintun.dll in the shipped openvpn folder (the whole adapter-provisioning bundle)');
-  ok(/\[int\]\$BuildNumber = 2053/.test(build), 'I: BuildNumber default is 2053 (re-pinned per build, BUILD 2053)');
+  ok(/\[int\]\$BuildNumber = 2055/.test(build), 'I: BuildNumber default is 2055 (re-pinned per build, BUILD 2055)');
   ok(!build.includes('ember-service.exe" ./cmd/ember-service'), 'I: the Go service binary is no longer built into the package');
   ok(!build.includes('"$out\\core\\ember-service.exe"'), 'I: no smoke leg drives the retired service binary');
   ok(build.includes("'foundation2050-stub-test.cjs'") && build.includes("'installer2050-stub-test.cjs'"),

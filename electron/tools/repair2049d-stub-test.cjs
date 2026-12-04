@@ -214,6 +214,13 @@ const notices = { notes: [], errors: [], dialogs: [] };
   const BYEDPI = { stopForHop: async () => {} };
   const trafficProfilesForSession = () => [];
   const startTrafficSession = async () => {}; const endTrafficSession = async () => {};
+  /* BUILD 2055 (WS3): toggleConnect's kill-switch hook is a
+   * side-effecting leaf like endTrafficSession — stubbed here;
+   * the real driver is locked by repair2055-killswitch. (Its
+   * absence threw ReferenceError inside the funnel and a
+   * settled OpenVPN disconnect surfaced as "disconnect
+   * failed" — O-1b caught it.) */
+  const killSwitchUserDisconnected = async () => {};
   let v2rayHopActive = false;
   eval(funnelSrc + '\n;global.__funnel = { toggleConnect, resolveFromRealState, cancelInFlightConnect, userFacingFailureText };');
   const toggleConnect = global.__funnel.toggleConnect;

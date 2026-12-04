@@ -490,17 +490,25 @@ global.window = {
   ok(/currentScreen === 'urnetwork' && \/managed profiles\/i\.test\(nm\)\) go\(\(\) => \{ location\.hash = '#\/servers'; \}\)/.test(krowSlice),
     'G-UR-MANAGED-KROW: the URnetwork "Managed profiles" krow navigates to Servers');
 
-  /* ================= Kill-switch template copy — FIXED ================= */
+  /* ================= Kill-switch template copy — FIXED =================
+   * BUILD 2055 flip: the kill switch IS wired now (service-held
+   * persistent WFP rules; repair2055-killswitch-stub-test locks
+   * the driver). The lock's purpose is unchanged — the copy must
+   * state the TRUE coverage — so the expectation flips: all four
+   * pages carry the wired copy naming the covered engines, none
+   * may still claim "Not wired on Windows yet", and the old
+   * forbidden overclaim phrases stay banned. */
   const tpl = JSON.parse(tplSrc);
-  let ksBad = [], ksHonest = 0;
+  let ksBad = [], ksStale = [], ksWired = 0;
   for (const page of ['wireguard', 'emberwarp', 'masque', 'lantern']) {
     const s = tpl[page] || '';
     if (/WFP rules hold the line|holds closed instead of leaking/.test(s)) ksBad.push(page);
-    if (/Kill switch<\/div><div class="ds">Not wired on Windows yet/.test(s)) ksHonest++;
+    if (/Kill switch<\/div><div class="ds">Not wired on Windows yet/.test(s)) ksStale.push(page);
+    if (/Kill switch<\/div><div class="ds">Block traffic if the tunnel drops — guards V2Ray, Mozilla and OpenVPN sessions only; other engines are not covered\./.test(s)) ksWired++;
   }
-  ok(ksBad.length === 0 && ksHonest === 4,
-    'G-KILLSWITCH-COPY: no engine page claims a kill-switch effect; all four pages state the switch is not wired (matching the true disabled reason)',
-    'bad=' + ksBad.join(',') + ' honest=' + ksHonest);
+  ok(ksBad.length === 0 && ksStale.length === 0 && ksWired === 4,
+    'G-KILLSWITCH-COPY (2055): all four pages state the wired kill switch with its true coverage (V2Ray + Mozilla only); no stale "not wired" claim, no overclaim phrases',
+    'bad=' + ksBad.join(',') + ' stale=' + ksStale.join(',') + ' wired=' + ksWired);
 
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');

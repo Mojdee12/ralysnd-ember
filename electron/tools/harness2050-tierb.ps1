@@ -383,6 +383,38 @@ function Leg-Mozilla2054 {
     Invoke-LegNode 'harness2054-mozilla-leg.cjs' @($InstallRoot)
 }
 
+# (xvii) BUILD 2055: the 2055 contracts against the real
+# shipped binaries — the core's ping refusal naming the pass
+# state (WS1), the killswitch helper's arm/state/disarm
+# round-trip against real WFP (WS3), and the host service.log's
+# scrubbed proc.start shape (WS4). The DACL half of WS4 is
+# asserted here in PowerShell (Get-Acl is native): the log dir
+# and service.log carry a PROTECTED DACL whose only trustees
+# are SYSTEM, Administrators and the owner side. The finally
+# disarms belt-and-braces: a leg that died mid-arm must never
+# leave the runner behind armed WFP rules.
+function Leg-2055 {
+    Write-Host 'tier-(b) leg (xvii): 2055 contracts (BUILD 2055, real core + real WFP + real service.log)'
+    $ksExe = Join-Path $InstallRoot 'core\ember-killswitch.exe'
+    try {
+        Invoke-LegNode 'harness2055-leg.cjs' @($InstallRoot)
+    } finally {
+        if (Test-Path $ksExe) { & $ksExe disarm 2>$null | Out-Null }
+    }
+    $logDir = Join-Path $env:ProgramData 'Ralysnd Ember'
+    foreach ($p in @($logDir, (Join-Path $logDir 'service.log'))) {
+        $acl = Get-Acl $p
+        if (-not $acl.AreAccessRulesProtected) { throw "tier-(b) leg (xvii) FAILED: DACL not protected on $p" }
+        foreach ($ace in $acl.Access) {
+            $id = $ace.IdentityReference.Value
+            if ($id -notin @('NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators', 'OWNER RIGHTS', $acl.Owner)) {
+                throw "tier-(b) leg (xvii) FAILED: unexpected DACL trustee $id on $p"
+            }
+        }
+    }
+    Write-Host 'tier-(b) leg (xvii): service.log DACL protected with the contracted trustees'
+}
+
 Leg-JobObject
 Leg-LanternRepair
 Leg-LanternH2C
@@ -399,4 +431,5 @@ Leg-AetherScan2052
 Leg-MozillaStore2053
 Leg-WarpProbe2053
 Leg-Mozilla2054
+Leg-2055
 Write-Host 'tier-(b): all real-machine legs PASS'
