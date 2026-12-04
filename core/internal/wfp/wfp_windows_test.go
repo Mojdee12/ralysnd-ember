@@ -33,6 +33,12 @@ func TestStructuresAreLaidOutAsInC(t *testing.T) {
 		{"FWPM_FILTER0.effectiveWeight", unsafe.Offsetof(f.effectiveWeight), 184},
 		{"FWPM_SESSION0.sid", unsafe.Offsetof(fwpmSession0{}.sid), 48},
 		{"FWPM_SUBLAYER0.weight", unsafe.Offsetof(fwpmSublayer0{}.weight), 64},
+		{"FWPM_PROVIDER0", unsafe.Sizeof(fwpmProvider0{}), 72},
+		{"FWPM_PROVIDER0.providerData", unsafe.Offsetof(fwpmProvider0{}.providerData), 40},
+		{"FWPM_PROVIDER0.serviceName", unsafe.Offsetof(fwpmProvider0{}.serviceName), 56},
+		{"FWPM_FILTER_ENUM_TEMPLATE0", unsafe.Sizeof(fwpmFilterEnumTemplate0{}), 72},
+		{"FWPM_FILTER_ENUM_TEMPLATE0.filterCondition", unsafe.Offsetof(fwpmFilterEnumTemplate0{}.filterCondition), 48},
+		{"FWPM_FILTER_ENUM_TEMPLATE0.calloutKey", unsafe.Offsetof(fwpmFilterEnumTemplate0{}.calloutKey), 64},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s: %d, want %d", c.what, c.got, c.want)
