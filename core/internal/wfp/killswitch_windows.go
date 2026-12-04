@@ -298,6 +298,29 @@ func (f killSwitchFilter) interfaceIndex() (uint32, bool) {
 	return 0, false
 }
 
+// killSwitchEnumTemplate selects on the provider key alone:
+// no layer, no conditions, and — load-bearing — actionMask all
+// ones. MSDN (FWPM_FILTER_ENUM_TEMPLATE0.actionMask): "Only
+// filters whose action type contains at least one of the bits
+// in actionMask will be returned… 0xFFFFFFFF: ignore the
+// filter's action type when enumerating." A zero mask matches
+// NOTHING, and the engine rejects the whole template with
+// FWP_E_NEVER_MATCH ("the enumeration template… will never
+// match any objects") — the first CI run of build 2055 proved
+// exactly that against the real engine. enumType is
+// FWP_FILTER_ENUM_FULLY_CONTAINED (0, fwptypes.h; OVERLAPPING
+// is 1): with zero conditions the fully-contained test is
+// vacuous, so the sweep enumerates the provider's whole set.
+// The template is a constructor so wfp_windows_test.go can
+// pin every field without an engine.
+func killSwitchEnumTemplate() fwpmFilterEnumTemplate0 {
+	return fwpmFilterEnumTemplate0{
+		providerKey: &killSwitchProviderKey,
+		enumType:    fwpFilterEnumFullyContained,
+		actionMask:  fwpActionMaskIgnore,
+	}
+}
+
 // listKillSwitchFilters enumerates the filters carrying our
 // provider key (the enum template's providerKey), then
 // re-checks each returned filter's provider key AND name
@@ -305,14 +328,7 @@ func (f killSwitchFilter) interfaceIndex() (uint32, bool) {
 // filter that is not ours can never be reported, and never be
 // deleted by removeKillSwitchLocked.
 func listKillSwitchFilters(engine windows.Handle) ([]killSwitchFilter, error) {
-	// The template selects on the provider key alone; every
-	// other field stays zero (no condition or action narrowing),
-	// and listKillSwitchFilters re-checks provider and name in
-	// code before trusting a returned filter.
-	template := fwpmFilterEnumTemplate0{
-		providerKey: &killSwitchProviderKey,
-		enumType:    fwpFilterEnumFullyContained,
-	}
+	template := killSwitchEnumTemplate()
 	var handle windows.Handle
 	if err := call(procFwpmFilterCreateEnumHandle0, uintptr(engine),
 		uintptr(unsafe.Pointer(&template)), uintptr(unsafe.Pointer(&handle))); err != nil {
@@ -374,6 +390,7 @@ const (
 	fwpmSublayerFlagPersistent  = 0x1
 	fwpmFilterFlagPersistent    = 0x1
 	fwpFilterEnumFullyContained = 0
+	fwpActionMaskIgnore         = 0xFFFFFFFF
 )
 
 var (
