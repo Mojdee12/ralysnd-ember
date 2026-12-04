@@ -17,7 +17,6 @@ import (
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
 	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
-	"github.com/armanlife/firefox-vpn-client/core/internal/resolver"
 )
 
 // HTTP/1.1 upstream sessions (build 2105, transport "h1").
@@ -110,7 +109,7 @@ func (s *h1ProxySession) dial() (net.Conn, error) {
 		dialCtx, cancelDial = context.WithTimeout(s.ctx, s.timeout)
 	}
 	defer cancelDial()
-	raw, err := resolver.Dial(dialCtx, "tcp", s.proxyHost)
+	raw, err := dialUpstream(dialCtx, s.proxyHost)
 	if err != nil {
 		return nil, err
 	}

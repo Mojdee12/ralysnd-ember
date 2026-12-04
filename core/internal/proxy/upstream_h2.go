@@ -18,7 +18,6 @@ import (
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
 	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
-	"github.com/armanlife/firefox-vpn-client/core/internal/resolver"
 )
 
 const (
@@ -75,7 +74,7 @@ func dialH2ProxySession(proxyURL *url.URL, token string, timeout time.Duration) 
 		dialCtx, cancelDial = context.WithTimeout(context.Background(), timeout)
 	}
 	defer cancelDial()
-	raw, err := resolver.Dial(dialCtx, "tcp", proxyHost)
+	raw, err := dialUpstream(dialCtx, proxyHost)
 	if err != nil {
 		return nil, err
 	}

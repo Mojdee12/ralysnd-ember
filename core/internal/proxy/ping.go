@@ -120,11 +120,29 @@ func TunnelMeter(token string) pingMeter {
 // PingLocations measures every target concurrently and returns the results
 // sorted by latency, failed locations last.
 func PingLocations(ctx context.Context, targets []Candidate, meter pingMeter) []LocationPing {
+	return PingLocationsProgress(ctx, targets, meter, nil)
+}
+
+// PingLocationsProgress is PingLocations with per-result reporting
+// (build 2055): onResult, when set, is invoked with each location's
+// result as that location's measurement completes — serialized, in
+// completion order — while the returned slice is still the full set,
+// sorted exactly as PingLocations returns it.
+func PingLocationsProgress(ctx context.Context, targets []Candidate, meter pingMeter, onResult func(LocationPing)) []LocationPing {
 	ctx, cancel := context.WithTimeout(ctx, pingTotalLimit)
 	defer cancel()
 	results := make([]LocationPing, len(targets))
 	limit := make(chan struct{}, pingParallel)
 	var wg sync.WaitGroup
+	var reportMu sync.Mutex
+	report := func(result LocationPing) {
+		if onResult == nil {
+			return
+		}
+		reportMu.Lock()
+		defer reportMu.Unlock()
+		onResult(result)
+	}
 	for i, target := range targets {
 		results[i] = LocationPing{
 			Code:        strings.ToUpper(target.CountryCode),
@@ -140,15 +158,18 @@ func PingLocations(ctx context.Context, targets []Candidate, meter pingMeter) []
 			case limit <- struct{}{}:
 			case <-ctx.Done():
 				results[i].Error = "timeout"
+				report(results[i])
 				return
 			}
 			defer func() { <-limit }()
 			latency, err := meter(ctx, target)
 			if err != nil {
 				results[i].Error = pingErrorText(err)
+				report(results[i])
 				return
 			}
 			results[i].PingMS = max(1, latency.Milliseconds())
+			report(results[i])
 		}(i, target)
 	}
 	wg.Wait()

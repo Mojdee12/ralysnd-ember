@@ -192,6 +192,23 @@ type Proxy struct {
 	// multiplexing — build 2105, for networks that cut long-lived
 	// HTTP/2 connections). The default stays "h2".
 	Transport string `json:"transport"`
+	// IPVersion (build 2055) chooses which address families the
+	// upstream session dials to Mozilla's proxy servers use, stepped
+	// per family (proxy.ip_version): "auto" (the default — IPv4 first
+	// with half the remaining budget, then IPv6), "ipv4" or "ipv6"
+	// (that family alone). This is the proxy-level knob; dns.ip_version
+	// is a different, resolver-wide policy and is not affected.
+	//
+	// Knob interaction (build 2055, W3): the stepped dial filters
+	// the CONFIGURED RESOLVER's answers by family — it can only dial
+	// addresses dns.ip_version let through. dns.ip_version filters
+	// upstream of it, so the two can starve a family together: e.g.
+	// proxy.ip_version "ipv6" with dns.ip_version "ipv4_only" (or a
+	// resolver that only returns A records) leaves the IPv6 step no
+	// address to dial and the dial fails with "has no IPv6 address" —
+	// that is the resolver's answer set speaking, not a dial bug.
+	// To dial IPv6 upstreams, dns.ip_version must also allow IPv6.
+	IPVersion string `json:"ip_version"`
 	// FastFailover (build 2105): when true, a first-connect failure
 	// blamed on the selected server retries the next server of the
 	// same location inside the same connect attempt (same city
@@ -315,8 +332,9 @@ func Default() Config {
 	return Config{
 		Version: CurrentVersion,
 		Proxy: Proxy{
-			Listen:              DefaultProxyListen,
-			Transport:           "h2",
+			Listen:    DefaultProxyListen,
+			Transport: "h2",
+			IPVersion: "auto",
 			// Build 2112 (Ember): 4, not the desktop-shaped 1 —
 			// on Android this client carries a whole phone, and
 			// one H2 session's server-set stream ceiling is not
@@ -575,6 +593,12 @@ func (c Config) Validate() error {
 	}
 	if p.Transport != "h2" && p.Transport != "h3" && p.Transport != "h1" {
 		return fmt.Errorf("proxy.transport must be \"h2\", \"h3\" or \"h1\", not %q", p.Transport)
+	}
+	switch p.IPVersion {
+	case "", "auto", "ipv4", "ipv6":
+		// "" is a pre-2055 file: it means "auto".
+	default:
+		return fmt.Errorf("proxy.ip_version must be \"auto\", \"ipv4\" or \"ipv6\", not %q", p.IPVersion)
 	}
 	if p.UpstreamConnections < 1 {
 		return errors.New("proxy.upstream_connections must be at least 1")

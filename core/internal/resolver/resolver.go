@@ -428,6 +428,38 @@ func LookupNetIP(ctx context.Context, host string) ([]netip.Addr, error) {
 	return orderAddrs(result.Addrs), nil
 }
 
+// LookupNetIPFamily resolves host through the installed resolver and
+// keeps only the addresses of one family: "4" (or "tcp4"/"ip4") keeps
+// IPv4, "6" (or "tcp6"/"ip6") keeps IPv6. It deliberately does NOT
+// apply the dns.ip_version policy's ordering/filtering: the caller
+// (the proxy package's stepped upstream dial, build 2055) sequences
+// the families itself under proxy.ip_version. A literal host yields
+// itself when it belongs to the family, and no addresses otherwise.
+func LookupNetIPFamily(ctx context.Context, host string, family string) ([]netip.Addr, error) {
+	want4 := family == "4" || family == "tcp4" || family == "ip4"
+	result, err := Current().Lookup(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]netip.Addr, 0, len(result.Addrs))
+	for _, a := range result.Addrs {
+		if a.Unmap().Is4() == want4 {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// DialIP dials one already-resolved address through the egress
+// dialer — the same dialer DialContext uses for resolved addresses,
+// so the interface-binding Control (keeping the core's own sockets
+// out of the TUN) applies exactly as on the resolver.Dial path. Only
+// the caller's choice of WHICH address (and in which order) differs.
+func DialIP(ctx context.Context, addr netip.Addr, port string) (net.Conn, error) {
+	d := egress.Dialer(0)
+	return d.DialContext(ctx, "tcp", net.JoinHostPort(addr.String(), port))
+}
+
 // streamServer queries a DoT, TCP, or UDP server through Go's resolver,
 // which handles truncation, retries, and the wire format.
 type streamServer struct {

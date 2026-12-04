@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/accounts"
@@ -592,8 +593,15 @@ func (s *dashboardServer) handleLocations(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"locations": out, "pinged_at": pingedAt, "firefox_version": s.d.knownFirefoxVersion()})
 }
 
-// handleLocationPing measures every location's latency; the result is
-// sorted by latency and kept for GET /locations.
+// handleLocationPing measures every location's latency, streaming
+// each result as it lands (build 2055, adopting the reference's
+// streamed shape): the pass/token is resolved before anything is
+// written — a resolution failure is HTTP 409 with the error text
+// naming the pass state, and no stream starts. On success the answer
+// is HTTP 200, Content-Type application/x-ndjson, one flushed JSON
+// line per location AS IT COMPLETES (the LocationPing JSON shape),
+// then a final {"done":true,...} line. The daemon still merges the
+// results into its kept measurement, so GET /api/locations agrees.
 func (s *dashboardServer) handleLocationPing(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		// Codes limits the test to these locations (the dashboard's tab).
@@ -602,12 +610,48 @@ func (s *dashboardServer) handleLocationPing(w http.ResponseWriter, r *http.Requ
 	if !readJSON(w, r, &in) {
 		return
 	}
-	pings, pingedAt, err := s.d.PingAll(r.Context(), in.Codes)
-	if err != nil {
-		writeError(w, http.StatusConflict, err.Error())
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"locations": pings, "pinged_at": pingedAt, "target": proxy.PingTarget})
+	ctx := r.Context()
+	var mu sync.Mutex
+	started := false
+	// writeLine serializes one NDJSON line (the progress callback
+	// fires from measurement goroutines) and flushes it at once.
+	writeLine := func(v any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		if !started {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.WriteHeader(http.StatusOK)
+			started = true
+		}
+		data, err := json.Marshal(v)
+		if err != nil {
+			return
+		}
+		_, _ = w.Write(append(data, '\n'))
+		flusher.Flush()
+	}
+	pings, pingedAt, err := s.d.PingAllProgress(ctx, in.Codes, func(p proxy.LocationPing) {
+		writeLine(p)
+	})
+	if err != nil {
+		// Resolution failed before any line was written (the callback
+		// only fires after the pass/token resolves): today's whole
+		// error response, unchanged.
+		if !started {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		return
+	}
+	writeLine(map[string]any{"done": true, "pinged_at": pingedAt.Format(time.RFC3339), "measured": len(pings)})
 }
 
 func (s *dashboardServer) handleConnectionTest(w http.ResponseWriter, r *http.Request) {

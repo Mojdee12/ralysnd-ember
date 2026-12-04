@@ -13,6 +13,7 @@ import (
 	"github.com/armanlife/firefox-vpn-client/core/internal/config"
 	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
 	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
+	"github.com/armanlife/firefox-vpn-client/core/internal/proxy"
 	"github.com/armanlife/firefox-vpn-client/core/internal/resolver"
 )
 
@@ -54,6 +55,14 @@ func configureDNS(cfg config.DNS) error {
 	resolver.Set(r)
 	logx.Info("DNS: servers=%s", r)
 	return nil
+}
+
+// configureProxyIPVersion installs proxy.ip_version (build 2055) for
+// the upstream session dials: the proxy package's stepped dial reads
+// it per dial. Distinct from dns.ip_version, which configureDNS
+// installs into the resolver.
+func configureProxyIPVersion(cfg config.Proxy) {
+	proxy.SetUpstreamIPVersion(cfg.IPVersion)
 }
 
 // configureAPIRelay sends the control-plane requests through the user's
