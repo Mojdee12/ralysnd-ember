@@ -1339,6 +1339,28 @@ class XrayController extends ChangeNotifier {
   /// journal and race the shared [_dpiLabRunFp].
   bool _dpiLabRunning = false;
 
+  /// Build 2166: a DPI Lab real-check phase is in progress
+  /// — while true, the poll tick and [refreshState] skip ALL
+  /// session supervision/adoption (see the guards in
+  /// [_pollTick] and [refreshState]): the sessions on the
+  /// service are the Lab's own test sessions, not the user's.
+  bool _labRealCheckActive = false;
+
+  /// Build 2166: a real-check phase is open (see
+  /// [beginRealPathPhase] / [endRealPathPhase]).
+  bool _labRealPhaseOpen = false;
+
+  /// Build 2166: the profile id of the user session ended
+  /// to borrow the tunnel for the real-check phase, to be
+  /// reconnected by [endRealPathPhase] ('' = none).
+  String _labRealRestoreProfileId = '';
+
+  /// Build 2166: the tunnel generation snapshotted when
+  /// the real-check phase opened (see [beginRealPathPhase]);
+  /// a fresher user act bumps the generation and vetoes the
+  /// restore in [endRealPathPhase].
+  int _labRealPhaseGen = -1;
+
   /// The live session was dialed with a remembered Lab
   /// strategy (build 2107, verification iteration 1). The
   /// watchdog's shape escalation stands down for such a
@@ -6141,6 +6163,15 @@ class XrayController extends ChangeNotifier {
     warpSession = state.running && state.name == warpSessionName;
     // An AmneziaWG session reports its own flag (build 2040).
     awgSession = state.running && state.awg;
+    // Build 2166: during a Lab real-check phase the session
+    // on the service is a Lab test session — the adoption
+    // bookkeeping below (expectation, connected id, pin
+    // recomputes, Lab-adoption restore) must not run for it,
+    // so the refresh ends here with the fresh state read.
+    if (_labRealCheckActive) {
+      notifyListeners();
+      return;
+    }
     if (state.running) {
       // A live session re-read at startup is still a session
       // nobody disconnected (build 2042): if it later dies
@@ -6663,6 +6694,16 @@ class XrayController extends ChangeNotifier {
     _lastSample = sample;
     _lastSampleAt = now;
     state = _stampVerified(sample);
+    // Build 2166: during a Lab real-check phase the
+    // sessions on the service are the Lab's own test
+    // sessions — the watchdog, adaptive failover, exit
+    // fetch, reproof, sidecar supervision and drop handling
+    // below must not adopt, rotate, or "recover" them, so
+    // the tick ends here with the fresh sample stamped.
+    if (_labRealCheckActive) {
+      notifyListeners();
+      return;
+    }
     if (sample.chainProblem.isNotEmpty &&
         sample.chainProblem != _lastChainProblem) {
       _lastChainProblem = sample.chainProblem;
@@ -10600,12 +10641,197 @@ class XrayController extends ChangeNotifier {
     );
   }
 
+  /// Build 2166: opens the DPI Lab real-check phase — the
+  /// phase borrows the tunnel: the user's Xray session (if
+  /// any) is ended cleanly here and reconnected by
+  /// [endRealPathPhase], and while the phase is open the
+  /// poll tick and [refreshState] stand all session
+  /// supervision/adoption down (see [_labRealCheckActive]),
+  /// so the Lab's own test sessions are never adopted,
+  /// rotated, or "recovered". The generation snapshot taken
+  /// after the disconnect ([_labRealPhaseGen]) lets a
+  /// fresher user act veto the restore: any connect or
+  /// disconnect after the phase opened bumps the tunnel
+  /// generation, and [endRealPathPhase] then leaves the
+  /// tunnel as the user left it. Returns false when the
+  /// phase cannot open — one is already open, a connect is
+  /// in flight, or another engine (standalone WARP /
+  /// AmneziaWG) is holding the tunnel, which this phase
+  /// must not tear down.
+  Future<bool> beginRealPathPhase() async {
+    if (_labRealPhaseOpen || connecting) return false;
+    if (state.running && (state.awg || warpSession)) {
+      diagnostics.add(
+        'dpilab',
+        'The real check could not run: another engine is '
+            'holding the tunnel.',
+        ok: false,
+      );
+      return false;
+    }
+    _labRealPhaseOpen = true;
+    _labRealCheckActive = true;
+    if (state.running && _connectedProfileId.isNotEmpty) {
+      _labRealRestoreProfileId = _connectedProfileId;
+    }
+    if (state.running) await disconnect();
+    // Build 2166: the generation snapshot is taken AFTER
+    // the disconnect above (which bumps it), so only a
+    // user act fresher than the phase itself can veto the
+    // restore in endRealPathPhase.
+    _labRealPhaseGen = _tunnelGen;
+    connecting = true;
+    notifyListeners();
+    return true;
+  }
+
+  /// Build 2166: closes the real-check phase opened by
+  /// [beginRealPathPhase] and reconnects the user session
+  /// it borrowed the tunnel from — unless a fresher user
+  /// act (a connect or disconnect after the phase opened)
+  /// bumped the tunnel generation, which vetoes the
+  /// restore. A failed restore never wedges the teardown:
+  /// the stand-down always lifts. Safe no-op when no phase
+  /// is open.
+  Future<void> endRealPathPhase() async {
+    if (!_labRealPhaseOpen) return;
+    _labRealPhaseOpen = false;
+    connecting = false;
+    final restoreId = _labRealRestoreProfileId;
+    _labRealRestoreProfileId = '';
+    try {
+      if (restoreId.isNotEmpty && _tunnelGen == _labRealPhaseGen) {
+        final target = _profileById(restoreId);
+        if (target != null) {
+          select(target);
+          await connect();
+          if (state.running) {
+            diagnostics.add(
+              'dpilab',
+              'DPI Lab: your session (${target.name}) was '
+                  'reconnected after the real checks.',
+              ok: true,
+            );
+          }
+        }
+      }
+    } catch (_) {
+      // Build 2166: a failed restore never wedges teardown.
+    } finally {
+      _labRealCheckActive = false;
+      notifyListeners();
+    }
+  }
+
+  /// Build 2166: one candidate, one real session, one fetch
+  /// through the VPN network — connects [shaped] (the
+  /// candidate-shaped profile) through the real session
+  /// path exactly as a plain connect does, settles, then
+  /// fetches [dpiLabRealCheckUrl] bound to the VPN network
+  /// (see [XrayPlatform.realPathFetch]). Returns a
+  /// [RealPathOutcome] when the fetch ran; null means the
+  /// check itself could not run — no phase open, the test
+  /// session would not start, no VPN network to bind, or
+  /// the fetch threw — and proves nothing about the
+  /// candidate. The test session always ends through
+  /// [_stopTunnel], the production session-end funnel
+  /// (which also stops the zapret proxy via the session
+  /// bookkeeping [_startZapretForConnect] set).
+  Future<RealPathOutcome?> realPathCheck(Profile shaped) async {
+    if (!_labRealPhaseOpen) return null;
+    try {
+      if (shaped.zapretStrategy.isNotEmpty) {
+        try {
+          await _startZapretForConnect(shaped.zapretStrategy);
+        } on StateError {
+          // Build 2166: production treats a zapret start
+          // failure as fatal for the candidate — the
+          // candidate cannot be connected either, so this
+          // is a real failure, not a could-not-run.
+          return const RealPathOutcome.fail();
+        }
+      }
+      final pins = _mergedServerPins(
+        await _serverNamePins(shaped),
+        await _providerDnsPins(shaped),
+      );
+      // Build 2166: the plain path — no underlays, balancer
+      // or sidecar; Lab-eligible profiles are plain Xray
+      // profiles, so the test session is the plain connect's
+      // own argument set.
+      final config = buildTunnelConfig(
+        shaped,
+        settings,
+        serverHostPins: pins,
+      );
+      await XrayPlatform.setOn(
+        config: config,
+        name: shaped.name,
+        socksPort: settings.socksPort,
+        dns: settings.localDns,
+        ipv6: settings.ipv6Route,
+        mtu: settings.tunnelMtu,
+        socksUser: _lanUser,
+        socksPass: _lanPass,
+        killSwitch: settings.killSwitch,
+        underlay: 'none',
+        underlayRegion: '',
+        underlayUpstream: '',
+        underlayProtocols: const [],
+        warpArgs: const [],
+        dnsttArgs: const [],
+        olcrtcArgs: const [],
+        wgWstunnel: false,
+        wstunnelArgs: const [],
+        bridge: settings.v2rayBridge,
+        reuseTun: settings.tunReuseOnReconnect,
+        coreAutoRestart: settings.coreAutoRestart,
+      );
+      // The service reports itself once the tunnel is really
+      // up (the plain connect's own poll: 40 × 250 ms).
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        state = await XrayPlatform.state();
+        if (state.running) break;
+      }
+      if (!state.running) {
+        diagnostics.add(
+          'dpilab',
+          'The real check could not run: the test session '
+              'did not start.'
+              '${state.coreProblem.isEmpty ? '' : ' (${state.coreProblem})'}',
+          ok: false,
+        );
+        return null;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final r = await XrayPlatform.realPathFetch(
+        url: dpiLabRealCheckUrl,
+        minBytes: dpiLabRealCheckMinBytes,
+        timeoutMs: dpiLabRealCheckTimeoutMs,
+      );
+      if (r == null) return null;
+      if (r.error == 'no-vpn') return null;
+      return r.ok ? RealPathOutcome.pass(r.ms) : const RealPathOutcome.fail();
+    } catch (_) {
+      // Build 2166: any other throw means the check could
+      // not run — never fabricate a verdict from it.
+      return null;
+    } finally {
+      await _stopTunnel();
+    }
+  }
+
   /// Runs Lab discovery for [p] on the current network (the
   /// wizard's engine): candidates probed in order with the
   /// delay test's throwaway cores, each that answers
   /// confirmed by the endurance check; the sweep runs every
-  /// candidate (build 2115). Only throwaway cores
-  /// run — a live session is never touched. Every verdict is
+  /// candidate (build 2115). Build 2166: the pre-filter
+  /// sweep uses only throwaway cores; the candidates it
+  /// passes are then re-graded by the real-check phase,
+  /// which borrows the tunnel under the phase discipline
+  /// (the live session is ended and restored — see
+  /// [beginRealPathPhase]). Every verdict is
   /// journaled; the results are the caller's to present.
   /// Remembering a winner is a separate, explicit step
   /// ([rememberDpiLabWin]) — a run alone changes nothing.
@@ -10710,9 +10936,24 @@ class XrayController extends ChangeNotifier {
           'dpilab',
           switch (r.verdict) {
             DpiLabVerdict.works =>
-              '${r.candidate.label}: confirmed — ${r.ms} ms, '
-                  'held through 5.4 s (probes ${r.p0} / ${r.p1} '
-                  '/ ${r.p2} ms).',
+              '${r.candidate.label}: confirmed — the real '
+                  'check loaded YouTube through the tunnel in '
+                  '${r.realMs} ms (quick test ${r.ms} ms, probes '
+                  '${r.p0} / ${r.p1} / ${r.p2} ms).',
+            // Build 2166: the real check ran and YouTube did
+            // not load — the pre-filter passed a strategy
+            // real traffic cannot use.
+            DpiLabVerdict.realFailed =>
+              '${r.candidate.label}: FAILED the real check — '
+                  'it answered the quick test (${r.ms} ms) and '
+                  'held, but YouTube did not load through the '
+                  'tunnel. Not a win.',
+            // Build 2166: the real check could not run, so
+            // the pre-filter pass proves nothing on its own.
+            DpiLabVerdict.unverified =>
+              '${r.candidate.label}: answered the quick test '
+                  '(${r.ms} ms) but the real check could not '
+                  'run — nothing is proven about this strategy.',
             DpiLabVerdict.freezes =>
               '${r.candidate.label}: answered in ${r.ms} ms '
                   'but the session froze (probes ${r.p0} / '
@@ -10723,12 +10964,18 @@ class XrayController extends ChangeNotifier {
                   'nothing is proven about this strategy.',
             DpiLabVerdict.blocked => '${r.candidate.label}: no answer.',
           },
-          ok: r.verdict == DpiLabVerdict.works
-              ? true
-              : r.verdict == DpiLabVerdict.freezes ||
-                    r.verdict == DpiLabVerdict.unconfirmed
-              ? null
-              : false,
+          // Build 2166: the ok mapping follows the verdict's
+          // honesty — a real-confirmed win is true, a real
+          // failure (and a no-answer) is false, and every
+          // could-not-run grade (unverified, freezes,
+          // unconfirmed) is null: nothing was proven.
+          ok: switch (r.verdict) {
+            DpiLabVerdict.works => true,
+            DpiLabVerdict.realFailed || DpiLabVerdict.blocked => false,
+            DpiLabVerdict.unverified ||
+            DpiLabVerdict.freezes ||
+            DpiLabVerdict.unconfirmed => null,
+          },
         );
         onResult?.call(r);
       },
@@ -10759,6 +11006,19 @@ class XrayController extends ChangeNotifier {
       releaseCandidate: (candidateId) async {
         await ZapretPlatform.stop();
       },
+      // Build 2166: the real-check phase — pre-filter
+      // passers are re-graded over the real session path
+      // (see beginRealPathPhase / realPathCheck /
+      // endRealPathPhase).
+      beginRealChecks: () async {
+        if (!await beginRealPathPhase()) {
+          throw StateError('real-phase-refused');
+        }
+      },
+      endRealChecks: () async {
+        await endRealPathPhase();
+      },
+      realCheck: (candidate, shaped) => realPathCheck(shaped),
       isCancelled: isCancelled,
     );
     final winner = dpiLabWinner(results);
@@ -10834,7 +11094,11 @@ class XrayController extends ChangeNotifier {
         candidateId: result.candidate.id,
         profileId: p.id,
         profileName: p.displayName,
-        ms: result.ms,
+        // Build 2166: a confirmed win's filed delay is the
+        // real check's (realMs) — the quick test's ms never
+        // crossed the TUN bridge; a result with no real
+        // grade keeps its quick-test ms.
+        ms: result.realMs >= 0 ? result.realMs : result.ms,
         exitCountry: result.exitCountry,
         verifiedMs: DateTime.now().millisecondsSinceEpoch,
       ),
@@ -10845,7 +11109,7 @@ class XrayController extends ChangeNotifier {
         'DPI Lab: ${result.candidate.label} filed for '
             '${dpiLabNetworkLabel(fp)} as your pick — it '
             'answered in ${result.ms} ms but '
-            '${result.verdict == DpiLabVerdict.freezes ? 'froze in confirmation' : 'its confirmation could not run'}; '
+            '${result.verdict == DpiLabVerdict.freezes ? 'froze in confirmation' : result.verdict == DpiLabVerdict.realFailed ? 'failed the real check' : result.verdict == DpiLabVerdict.unverified ? 'its real check could not run' : 'its confirmation could not run'}; '
             'not a confirmed win.',
         ok: true,
       );

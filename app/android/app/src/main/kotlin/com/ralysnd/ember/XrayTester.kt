@@ -1,6 +1,9 @@
 package com.ralysnd.ember
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.net.Authenticator
@@ -1715,6 +1718,124 @@ object XrayTester {
      */
     fun tunnelCheck(port: Int, user: String = "", pass: String = ""): Long =
         timeRequest(port, user, pass)
+
+    /**
+     * Build 2166: one real HTTPS fetch bound to the VPN
+     * network itself (ConnectivityManager TRANSPORT_VPN), so
+     * its DNS and packets cross the TUN and the selected
+     * bridge exactly like user traffic — unlike the loopback
+     * testers above, which talk to a core's SOCKS port and
+     * never cross the bridge. Blocking I/O: the caller runs
+     * it via the inBackground wrapper. Returns ok 1/0, ms
+     * (-1 unless ok), bytes read, the HTTP status (-1 when
+     * none was seen) and a plain error word ('' when ok) —
+     * never an exception message, which could carry host
+     * details.
+     */
+    fun realPathFetch(
+        context: Context,
+        url: String,
+        minBytes: Int,
+        timeoutMs: Int,
+    ): Map<String, Any> {
+        var conn: HttpURLConnection? = null
+        var total = 0
+        var status = -1
+        try {
+            val cm = context.getSystemService(
+                Context.CONNECTIVITY_SERVICE,
+            ) as? ConnectivityManager
+            val network = cm?.allNetworks?.firstOrNull { candidate ->
+                cm?.getNetworkCapabilities(candidate)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            } ?: return mapOf(
+                "ok" to 0,
+                "ms" to -1,
+                "bytes" to 0,
+                "status" to -1,
+                "error" to "no-vpn",
+            )
+            val connection = network.openConnection(URL(url)) as HttpURLConnection
+            conn = connection
+            connection.connectTimeout = timeoutMs
+            connection.readTimeout = timeoutMs
+            connection.instanceFollowRedirects = true
+            connection.requestMethod = "GET"
+            connection.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+                    "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                    "Chrome/131.0.0.0 Safari/537.36",
+            )
+            connection.setRequestProperty("Accept", "text/html")
+            val start = SystemClock.elapsedRealtime()
+            status = connection.responseCode
+            if (status != 200) {
+                return mapOf(
+                    "ok" to 0,
+                    "ms" to -1,
+                    "bytes" to 0,
+                    "status" to status,
+                    "error" to "http-$status",
+                )
+            }
+            val input = connection.inputStream
+            val buffer = ByteArray(8192)
+            while (true) {
+                if (SystemClock.elapsedRealtime() - start > timeoutMs) {
+                    return mapOf(
+                        "ok" to 0,
+                        "ms" to -1,
+                        "bytes" to total,
+                        "status" to status,
+                        "error" to "timeout",
+                    )
+                }
+                val read = input.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total >= minBytes) {
+                    return mapOf(
+                        "ok" to 1,
+                        "ms" to (SystemClock.elapsedRealtime() - start).toInt(),
+                        "bytes" to total,
+                        "status" to status,
+                        "error" to "",
+                    )
+                }
+                if (SystemClock.elapsedRealtime() - start > timeoutMs) {
+                    return mapOf(
+                        "ok" to 0,
+                        "ms" to -1,
+                        "bytes" to total,
+                        "status" to status,
+                        "error" to "timeout",
+                    )
+                }
+            }
+            return mapOf(
+                "ok" to 0,
+                "ms" to -1,
+                "bytes" to total,
+                "status" to status,
+                "error" to "short-body",
+            )
+        } catch (e: Exception) {
+            return mapOf(
+                "ok" to 0,
+                "ms" to -1,
+                "bytes" to total,
+                "status" to status,
+                "error" to "io",
+            )
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (e: Exception) {
+                // Already gone.
+            }
+        }
+    }
 
     /**
      * The exit identity of the tunnel ALREADY running on [port] (the

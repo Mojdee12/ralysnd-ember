@@ -71,6 +71,30 @@ import 'zapret_args.dart';
 /// delay tester gives up on a candidate within this window.
 const dpiLabQuickBudgetMs = 8000;
 
+/// Build 2166: the real-traffic standard a strategy must
+/// meet to be called CONFIRMED. The Lab's own probes (the
+/// quick delay round and the 5.4 s endurance hold) ride a
+/// throwaway core's loopback SOCKS — they never cross the
+/// TUN bridge, so on the owner's carrier they have
+/// "confirmed" strategies whose real browsing died seconds
+/// later. A works verdict therefore now additionally
+/// requires a real-path check: an HTTP 200 fetch of this
+/// URL through the REAL session (over the TUN bridge),
+/// delivering at least [dpiLabRealCheckMinBytes] of the
+/// page within [dpiLabRealCheckTimeoutMs].
+const dpiLabRealCheckUrl = 'https://www.youtube.com/';
+
+/// The minimum bytes of the real-check page that must
+/// arrive for the fetch to count as a load (build 2166):
+/// ~32 KB — a response smaller than that is a stub, an
+/// error page or a connection that died on arrival, not
+/// YouTube loading.
+const dpiLabRealCheckMinBytes = 32768;
+
+/// The real check's whole budget (ms, build 2166): the
+/// fetch must complete within 12 s or it has not loaded.
+const dpiLabRealCheckTimeoutMs = 12000;
+
 /// One candidate strategy: an id, the picker/result label,
 /// what it changes in plain words, and whether it needs a TLS
 /// profile (the shaping layer reshapes TLS only — REALITY and
@@ -1003,6 +1027,25 @@ enum DpiLabVerdict {
 
   /// Never answered the quick round at all.
   blocked,
+
+  /// Build 2166: passed the quick round AND held the
+  /// endurance round, but the real-path check ran and
+  /// YouTube did not load through the real session — the
+  /// probe-blindness failure (tiny loopback probes pass,
+  /// real traffic over the TUN bridge dies) graded as
+  /// exactly what it is. A failure verdict; never
+  /// remembered as a win. Appended at the END of the enum
+  /// (like [unverified]) so existing name-keyed JSON keeps
+  /// parsing unchanged.
+  realFailed,
+
+  /// Build 2166: passed the pre-filter (quick round +
+  /// endurance hold), but the real-path check could not
+  /// run — a platform blocker, or the run was cancelled
+  /// before the check reached this candidate — so nothing
+  /// is proven either way about real traffic. Never
+  /// remembered as a win.
+  unverified,
 }
 
 /// One candidate's measured result: the verdict plus the
@@ -1018,6 +1061,10 @@ class DpiLabResult {
     this.p0 = -1,
     this.p1 = -1,
     this.p2 = -1,
+    // Build 2166: optional so every existing constructor
+    // call site stays valid; -1 unless the real-path
+    // post-pass graded this result.
+    this.realMs = -1,
   });
 
   final DpiLabCandidate candidate;
@@ -1033,10 +1080,33 @@ class DpiLabResult {
   final int p0;
   final int p1;
   final int p2;
+
+  /// Build 2166: the real-path check's measured delay
+  /// (ms) — how long the real YouTube fetch through the
+  /// real session took — or -1 when no real check graded
+  /// this result (it never ran, or it failed / could not
+  /// run). This is the ONLY delay a works verdict may
+  /// present as its ping: the quick-round [ms] is a
+  /// loopback-probe number that never crossed the TUN
+  /// bridge, and presenting it as the strategy's ping is
+  /// exactly the probe-blindness lie build 2166 removes.
+  final int realMs;
+
+  /// The delay the UI may show for this result (build
+  /// 2166): the real check's delay for a real-confirmed
+  /// works verdict, and -1 — show no number — for every
+  /// other verdict, however fast its loopback probes were.
+  int get displayMs =>
+      verdict == DpiLabVerdict.works && realMs >= 0 ? realMs : -1;
 }
 
 /// The run's winner: the first CONFIRMED result, or null —
-/// a freezes result is evidence, not a win.
+/// a freezes result is evidence, not a win. Build 2166:
+/// this stays "first works" — with a real check wired,
+/// works now means REAL-confirmed (the real-path post-pass
+/// graded it), so the first works is the first strategy
+/// proven over the real session, not merely the first
+/// whose loopback probes answered.
 DpiLabResult? dpiLabWinner(List<DpiLabResult> results) {
   for (final r in results) {
     if (r.verdict == DpiLabVerdict.works) return r;
@@ -1054,10 +1124,22 @@ DpiLabResult? dpiLabWinner(List<DpiLabResult> results) {
 /// keeps the honest verdict — a manual pick is never
 /// re-labelled a win. A blocked result never answered, so
 /// there is nothing to file, by hand or otherwise.
+///
+/// Build 2166: the two real-path verdicts follow exactly
+/// the freezes doctrine. A realFailed result ANSWERED —
+/// its probes passed and the real check ran and reported
+/// YouTube did not load — and an unverified result
+/// answered its pre-filter too, with the real check unable
+/// to run; neither is ever filed automatically (neither is
+/// a win), but the owner's explicit manual pick may still
+/// file either, and the record keeps the honest verdict.
 bool dpiLabCanRemember(DpiLabResult result, {required bool manual}) {
   return switch (result.verdict) {
     DpiLabVerdict.works => true,
-    DpiLabVerdict.freezes || DpiLabVerdict.unconfirmed => manual,
+    DpiLabVerdict.freezes ||
+    DpiLabVerdict.unconfirmed ||
+    DpiLabVerdict.realFailed ||
+    DpiLabVerdict.unverified => manual,
     DpiLabVerdict.blocked => false,
   };
 }
@@ -1083,6 +1165,11 @@ class DpiLabSavedResult {
     required this.p2,
     required this.measuredMs,
     required this.networkFp,
+    // Build 2166: optional (default -1) so call sites that
+    // predate the real-path check keep compiling; the
+    // value is threaded through of()/toResult()/toJson()/
+    // fromJson() below.
+    this.realMs = -1,
   });
 
   final String candidateId;
@@ -1092,6 +1179,14 @@ class DpiLabSavedResult {
   final int p0;
   final int p1;
   final int p2;
+
+  /// Build 2166: the real-path check's measured delay
+  /// (ms), persisted with the row so a saved works verdict
+  /// keeps the only delay it may present as its ping (see
+  /// [DpiLabResult.realMs]). -1 when no real check graded
+  /// the measurement — including every book written before
+  /// build 2166, whose JSON carries no 'rms' key.
+  final int realMs;
 
   /// When the evidence was measured (epoch ms).
   final int measuredMs;
@@ -1116,6 +1211,9 @@ class DpiLabSavedResult {
     p2: r.p2,
     measuredMs: measuredMs,
     networkFp: networkFp,
+    // Build 2166: the real check's delay is part of the
+    // evidence — a saved works row must keep it.
+    realMs: r.realMs,
   );
 
   /// The result in the shape the row / pick machinery
@@ -1133,6 +1231,10 @@ class DpiLabSavedResult {
       p0: p0,
       p1: p1,
       p2: p2,
+      // Build 2166: restore the real delay so a re-opened
+      // works row still presents its real ping (and only
+      // that) via DpiLabResult.displayMs.
+      realMs: realMs,
     );
   }
 
@@ -1145,6 +1247,10 @@ class DpiLabSavedResult {
     'p2': p2,
     'at': measuredMs,
     'net': networkFp,
+    // Build 2166: the real check's delay, under 'rms'. A
+    // book written before this build has no such key and
+    // reads back as -1 (see fromJson).
+    'rms': realMs,
   };
 
   static int _savedInt(Object? raw) =>
@@ -1176,6 +1282,10 @@ class DpiLabSavedResult {
       p2: _savedInt(raw['p2']),
       measuredMs: at.toInt(),
       networkFp: raw['net'] is String ? raw['net'] as String : '',
+      // Build 2166: _savedInt reads an absent key as -1,
+      // so a pre-2166 book (no 'rms') decodes with no real
+      // delay — honest, never a fabricated ping.
+      realMs: _savedInt(raw['rms']),
     );
   }
 }
@@ -1341,6 +1451,42 @@ typedef DpiLabMeasure = Future<Map<String, dynamic>> Function(String config);
 /// null when the test could not run.
 typedef DpiLabEndure = Future<Map<String, int>?> Function(String config);
 
+/// Build 2166: the outcome of ONE real-path check — the
+/// real YouTube fetch over the real session (see
+/// [dpiLabRealCheckUrl]). A pass carries the fetch's
+/// measured delay in [ms]; [RealPathOutcome.fail] is
+/// ms = -1. The check FUNCTION may also return null (see
+/// [DpiLabRealCheck]): null is its own third state — the
+/// check could not run — and is never a pass and never a
+/// fail.
+class RealPathOutcome {
+  const RealPathOutcome.pass(this.ms);
+  const RealPathOutcome.fail() : ms = -1;
+
+  /// The real fetch's measured delay (ms) on a pass;
+  /// -1 on a fail.
+  final int ms;
+
+  bool get passed => ms >= 0;
+}
+
+/// Build 2166: the real-path check of one candidate,
+/// injected so the runner's orchestration stays testable
+/// without a live session. It receives the candidate and
+/// the profile shaped as that candidate
+/// ([profileWithCandidate]) and grades REAL traffic — a
+/// YouTube fetch over the real session, across the TUN
+/// bridge the Lab's loopback probes never cross. Returns
+/// a [RealPathOutcome] when the check ran, or null when
+/// it could not run (a platform blocker, a session that
+/// would not start): null grades the candidate
+/// [DpiLabVerdict.unverified], never a pass, never a fail.
+typedef DpiLabRealCheck =
+    Future<RealPathOutcome?> Function(
+      DpiLabCandidate candidate,
+      Profile shapedProfile,
+    );
+
 /// Runs discovery for [profile] on the current network:
 /// candidates in probe order, sequentially (throwaway cores
 /// are never raced), each quick-probed with the delay test's
@@ -1357,6 +1503,22 @@ typedef DpiLabEndure = Future<Map<String, int>?> Function(String config);
 /// probed and produces no result (its saved row, if any,
 /// stands); the default empty set is the full sweep every
 /// earlier build ran.
+///
+/// Build 2166: with a real check wired ([realCheck] non-
+/// null), the sweep's works is only a PRE-FILTER pass. A
+/// result that passes the pre-filter is HELD — not reported
+/// through [onResult], not in the returned list — until a
+/// post-pass after the sweep grades it against real
+/// traffic: [beginRealChecks] opens the real-check phase
+/// (the caller stands the real session machinery up),
+/// each held candidate is real-checked in probe order, and
+/// [endRealChecks] closes the phase. A pass keeps verdict
+/// works and earns [DpiLabResult.realMs]; a fail grades
+/// realFailed; a check that could not run grades
+/// unverified. The pre-filter numbers (quick ms, endurance
+/// probes) stay on the result as evidence — they are never
+/// the confirmed verdict's ping. With [realCheck] null the
+/// run is EXACTLY the pre-2166 behaviour.
 ///
 /// The probers are the only platform touch; everything else
 /// here is the pure orchestration the tests pin.
@@ -1395,62 +1557,221 @@ Future<List<DpiLabResult>> runDpiLabDiscovery({
   // candidates probe in chunks of four; the full-sweep rule
   // still holds — every candidate ends with its own result.
   bool race = false,
+  // Build 2166: the real-path check and its phase hooks
+  // (see the doc above). All three null — every pre-2166
+  // caller — leaves the sweep exactly as it was: a works
+  // verdict is final the moment its endurance round holds.
+  // beginRealChecks / endRealChecks bracket the post-pass
+  // so the caller can stand the real session up once for
+  // all held candidates and tear it down once, instead of
+  // per candidate.
+  DpiLabRealCheck? realCheck,
+  Future<void> Function()? beginRealChecks,
+  Future<void> Function()? endRealChecks,
 }) async {
-  final results = <DpiLabResult>[];
-  if (race) {
-    if (!dpiLabEligible(profile)) return results;
-    final candidates = dpiLabCandidatesFor(
-      profile,
-    ).where((c) => !excludeIds.contains(c.id)).toList();
-    for (var i = 0; i < candidates.length; i += 4) {
-      if (isCancelled?.call() ?? false) break;
-      final chunk = candidates.skip(i).take(4).toList();
-      final chunkResults = await Future.wait([
-        for (final candidate in chunk)
-          _probeCandidate(
-            profile,
-            settings,
-            candidate,
-            measure,
-            endure,
-            serverHostPins: serverHostPins,
-            prepareCandidate: prepareCandidate,
-            releaseCandidate: releaseCandidate,
-          ),
-      ]);
-      for (final r in chunkResults) {
-        results.add(r);
-        onResult?.call(r);
-      }
+  // Build 2166: results are collected into probe-order
+  // SLOTS. A slot starts null only for a HELD pre-filter
+  // pass (realCheck wired, verdict works): the post-pass
+  // fills it with the real-graded result, so the returned
+  // list stays in probe order overall — a held result
+  // slots back into its probe position, never appended at
+  // the end. With no real check wired nothing is ever
+  // held, every slot is filled as its probe lands, and
+  // this is exactly the pre-2166 list.
+  final slots = <DpiLabResult?>[];
+  // Held pre-filter passes, slot index → the held result,
+  // in probe order (a map preserves insertion order).
+  final held = <int, DpiLabResult>{};
+
+  void accept(DpiLabResult result) {
+    if (realCheck != null && result.verdict == DpiLabVerdict.works) {
+      // Held for the real-path post-pass: not reported,
+      // not returned, until real traffic grades it.
+      held[slots.length] = result;
+      slots.add(null);
+      return;
     }
-    return results;
+    slots.add(result);
+    onResult?.call(result);
   }
+
   // The runner itself refuses a profile the Lab cannot
   // honestly grade (build 2107, verification iteration 1):
   // shipped callers gate elsewhere, but this pure surface
   // must not grade a WireGuard outbound or a sidecar dialer
   // if a future caller forgets to.
-  if (!dpiLabEligible(profile)) return results;
-  for (final candidate in dpiLabCandidatesFor(profile)) {
-    if (excludeIds.contains(candidate.id)) continue;
-    if (isCancelled?.call() ?? false) break;
-    final result = await _probeCandidate(
-      profile,
-      settings,
-      candidate,
-      measure,
-      endure,
-      serverHostPins: serverHostPins,
-      prepareCandidate: prepareCandidate,
-      releaseCandidate: releaseCandidate,
-    );
-    results.add(result);
-    onResult?.call(result);
-    // No winner break (build 2115): the sweep continues so
-    // every remaining candidate gets its own result too.
+  if (dpiLabEligible(profile)) {
+    if (race) {
+      final candidates = dpiLabCandidatesFor(
+        profile,
+      ).where((c) => !excludeIds.contains(c.id)).toList();
+      for (var i = 0; i < candidates.length; i += 4) {
+        if (isCancelled?.call() ?? false) break;
+        final chunk = candidates.skip(i).take(4).toList();
+        final chunkResults = await Future.wait([
+          for (final candidate in chunk)
+            _probeCandidate(
+              profile,
+              settings,
+              candidate,
+              measure,
+              endure,
+              serverHostPins: serverHostPins,
+              prepareCandidate: prepareCandidate,
+              releaseCandidate: releaseCandidate,
+            ),
+        ]);
+        // Per chunk as before — except a pre-filter pass
+        // is held by accept() instead of emitted (build
+        // 2166); the post-pass below grades every held
+        // chunk result after all chunks complete.
+        for (final r in chunkResults) {
+          accept(r);
+        }
+      }
+    } else {
+      for (final candidate in dpiLabCandidatesFor(profile)) {
+        if (excludeIds.contains(candidate.id)) continue;
+        if (isCancelled?.call() ?? false) break;
+        final result = await _probeCandidate(
+          profile,
+          settings,
+          candidate,
+          measure,
+          endure,
+          serverHostPins: serverHostPins,
+          prepareCandidate: prepareCandidate,
+          releaseCandidate: releaseCandidate,
+        );
+        accept(result);
+        // No winner break (build 2115): the sweep continues so
+        // every remaining candidate gets its own result too.
+      }
+    }
   }
-  return results;
+
+  // Build 2166: the real-path post-pass — the confirmed
+  // verdict is earned HERE, after the sweep, over the real
+  // session. Each held result is graded in probe order and
+  // emitted through onResult as it lands.
+  if (realCheck != null && held.isNotEmpty) {
+    // Build 2166 (coordinator's review): a run cancelled
+    // during the sweep never opens the phase at all — the
+    // phase borrows the tunnel (it ends and restores the
+    // user's session), and bouncing it for grades that are
+    // all "never checked" would spend the owner's session
+    // for nothing. The held candidates grade unverified
+    // in place.
+    if (isCancelled?.call() ?? false) {
+      for (final entry in held.entries) {
+        final graded = _dpiLabWithRealVerdict(
+          entry.value,
+          DpiLabVerdict.unverified,
+          -1,
+        );
+        slots[entry.key] = graded;
+        onResult?.call(graded);
+      }
+      return [for (final r in slots) if (r != null) r];
+    }
+    var beginFailed = false;
+    try {
+      if (beginRealChecks != null) {
+        try {
+          await beginRealChecks();
+        } catch (_) {
+          // The real-check phase could not open: every
+          // held candidate grades unverified — the check
+          // could not run for any of them, which proves
+          // nothing either way.
+          beginFailed = true;
+        }
+      }
+      for (final entry in held.entries) {
+        final DpiLabResult graded;
+        if (beginFailed || (isCancelled?.call() ?? false)) {
+          // Cancelled before this candidate's check: the
+          // check never runs for it — unverified, without
+          // calling realCheck.
+          graded = _dpiLabWithRealVerdict(
+            entry.value,
+            DpiLabVerdict.unverified,
+            -1,
+          );
+        } else {
+          RealPathOutcome? outcome;
+          try {
+            outcome = await realCheck(
+              entry.value.candidate,
+              profileWithCandidate(profile, entry.value.candidate.id),
+            );
+          } catch (_) {
+            // A throwing check is a check that could not
+            // run: null outcome, the unverified grade.
+            outcome = null;
+          }
+          graded = switch (outcome) {
+            null => _dpiLabWithRealVerdict(
+              entry.value,
+              DpiLabVerdict.unverified,
+              -1,
+            ),
+            final o when o.passed => _dpiLabWithRealVerdict(
+              entry.value,
+              DpiLabVerdict.works,
+              o.ms,
+            ),
+            _ => _dpiLabWithRealVerdict(
+              entry.value,
+              DpiLabVerdict.realFailed,
+              -1,
+            ),
+          };
+        }
+        slots[entry.key] = graded;
+        onResult?.call(graded);
+      }
+    } finally {
+      // The phase closes however the post-pass ended —
+      // begin threw, the run was cancelled mid-post-pass,
+      // or the checks simply finished. (The cancelled-
+      // during-the-sweep path returned BEFORE this block,
+      // so a phase that never opened is never closed; the
+      // controller's close is a safe no-op when no phase
+      // is open.) A failing close must not lose the grades
+      // already earned.
+      if (endRealChecks != null) {
+        try {
+          await endRealChecks();
+        } catch (_) {
+          // A teardown failure must not lose the verdicts.
+        }
+      }
+    }
+  }
+  return [for (final r in slots) if (r != null) r];
 }
+
+/// Build 2166: [held] re-graded by the real-path post-pass.
+/// [DpiLabResult] has no copyWith, so the graded result is
+/// constructed field-by-field: every piece of pre-filter
+/// evidence (quick ms, exit country, endurance probes)
+/// carries over verbatim — only the verdict and the real
+/// delay change.
+DpiLabResult _dpiLabWithRealVerdict(
+  DpiLabResult held,
+  DpiLabVerdict verdict,
+  int realMs,
+) => DpiLabResult(
+  candidate: held.candidate,
+  verdict: verdict,
+  ms: held.ms,
+  exitCountry: held.exitCountry,
+  p0: held.p0,
+  p1: held.p1,
+  p2: held.p2,
+  realMs: realMs,
+);
 
 Future<DpiLabResult> _probeCandidate(
   Profile profile,

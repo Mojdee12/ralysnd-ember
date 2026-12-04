@@ -3,13 +3,13 @@
 ///
 /// A wizard over the shaping layer: pick one of your V2Ray
 /// configs, run discovery, and the Lab tests each evasion
-/// strategy with real requests through throwaway cores on
+/// strategy with quick probes through throwaway cores on
 /// THIS network — the same requests the app's own delay test
-/// makes — then confirms the first strategy that answers
-/// with the endurance check (three requests over one
-/// keep-alive connection) before calling it a winner. The
-/// winner can be remembered per network; later connects on
-/// that network dial it first.
+/// makes. The quick probes and the endurance hold only
+/// pre-filter: a strategy is confirmed only by the real
+/// check — YouTube loading through the tunnel over a real
+/// session (build 2166). The winner can be remembered per
+/// network; later connects on that network dial it first.
 ///
 /// Honesty rules the page keeps: a strategy that answers and
 /// then freezes is labelled exactly that and is never offered
@@ -919,7 +919,8 @@ Widget build(BuildContext context) {
                       'On a filtered network, the TLS handshake '
                       'shape decides whether a config connects. '
                       'The Lab tests your ticked strategies with '
-                      'real requests.',
+                      'quick probes; only the real check '
+                      'confirms one.',
                       style: Ember.body,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -944,10 +945,13 @@ Widget build(BuildContext context) {
                           'On a filtered network, a config\'s TLS '
                           'handshake shape can decide whether it '
                           'connects. The Lab tests the strategies '
-                          'you tick with real requests on this '
+                          'you tick with quick probes on this '
                           'network — none of the ticked ones '
-                          'skipped, even after one works — and any '
-                          'that answered can be remembered for this '
+                          'skipped, even after one works — and a '
+                          'strategy is confirmed only by the real '
+                          'check: YouTube loading through the '
+                          'tunnel. Any that answered can be '
+                          'remembered for this '
                           'network. Without TLS, only Stock, TCP '
                           'noise and the Zapret engine\'s byte-level '
                           'modes apply.',
@@ -1207,13 +1211,13 @@ Widget build(BuildContext context) {
                   const SizedBox(height: 6),
                   Text(
                     '${winner.candidate.detail} Confirmed with '
-                    'real requests: the quick round answered '
-                    'in ${winner.ms} ms'
-                    '${winner.exitCountry.isEmpty ? '' : ' with exit ${winner.exitCountry}'}, '
-                    'and a confirmation session held — probes '
-                    'at 0 / +2.5 / +5.4 s answered '
-                    '${winner.p0} / ${winner.p1} / '
-                    '${winner.p2} ms.',
+                    'a real check: YouTube loaded through the '
+                    'tunnel in ${winner.realMs} ms'
+                    '${winner.exitCountry.isEmpty ? '' : ' with exit ${winner.exitCountry}'}. '
+                    'The quick test answered in ${winner.ms} ms '
+                    '(probes ${winner.p0} / ${winner.p1} / '
+                    '${winner.p2} ms) — the quick test alone '
+                    'never confirms a strategy.',
                     style: Ember.body,
                   ),
                   const SizedBox(height: 14),
@@ -1274,10 +1278,9 @@ Widget build(BuildContext context) {
                               'strategy was tested, so this is '
                               'not a verdict on the untested '
                               'ones. Nothing tested before the '
-                              'stop both answered and held a '
-                              'session.'
-                        : 'Nothing tested here both answered and held '
-                              'a session on this network. A strategy that '
+                              'stop passed the real check.'
+                        : 'Nothing tested here passed the real check '
+                              'on this network. A strategy that '
                               'answers and then freezes is listed above '
                               'as exactly that — it is not remembered as '
                               'a winner. The server may be down, or this '
@@ -1430,9 +1433,9 @@ Widget build(BuildContext context) {
                 'Xray core, anti-DPI probes, neighbour '
                 'scan). Top results import as ordinary '
                 'profiles through a template you pick, '
-                'and are re-tested with Ember\u2019s own '
-                'delay test before they are shown as '
-                'working.',
+                'and are re-checked with the real check '
+                '\u2014 YouTube through the tunnel \u2014 '
+                'before they are shown as working.',
                 style: Ember.body,
               ),
               const SizedBox(height: 12),
@@ -1452,6 +1455,23 @@ Widget build(BuildContext context) {
   );
 }
 }
+
+/// Build 2166: one verdict's display line — a pure function
+/// of the verdict and its evidence. The honesty rule: a
+/// number appears ONLY for a works verdict graded by the
+/// real check, and that number is the real check's own
+/// [realMs] — never the quick test's [ms]. A works row with
+/// no real grade (realMs < 0) is a legacy saved row measured
+/// by an older build's quick test and shows no number.
+String _verdictLine(DpiLabVerdict v, int ms, int realMs) => switch (v) {
+  DpiLabVerdict.works => realMs >= 0 ? 'Works · $realMs ms' : 'Works',
+  DpiLabVerdict.realFailed =>
+    'Failed the real check — YouTube did not load',
+  DpiLabVerdict.unverified => 'Answered — the real check could not run',
+  DpiLabVerdict.freezes => 'Answers, then the session freezes',
+  DpiLabVerdict.unconfirmed => 'Answers — confirmation could not run',
+  DpiLabVerdict.blocked => 'Blocked',
+};
 
 /// One candidate's result row.
 /// Build 2145 (UI-review fix A10): a widget class now, not a
@@ -1525,64 +1545,67 @@ Widget build(BuildContext context) {
       !testing &&
       runOrder.contains(candidate.id);
   final notInRun = running && result == null && !testing && !waiting;
-  final (icon, color, verdict) = switch (shown?.verdict) {
-    DpiLabVerdict.works => (
-      Icons.check_circle_rounded,
-      Ember.green,
-      'Works · ${shown!.ms} ms'
-          '${shown.exitCountry.isEmpty ? '' : ' · exit ${shown.exitCountry}'}',
-    ),
-    DpiLabVerdict.freezes => (
-      Icons.pause_circle_rounded,
-      Ember.warn,
-      'Answers, then freezes · ${shown!.ms} ms',
-    ),
-    DpiLabVerdict.unconfirmed => (
-      Icons.help_rounded,
-      Ember.warn,
-      'Answered ${shown!.ms} ms — confirmation could not run',
-    ),
-    DpiLabVerdict.blocked => (
-      Icons.cancel_rounded,
-      Ember.red,
-      'Blocked — no answer',
-    ),
+  final (icon, color) = switch (shown?.verdict) {
+    DpiLabVerdict.works => (Icons.check_circle_rounded, Ember.green),
+    DpiLabVerdict.freezes => (Icons.pause_circle_rounded, Ember.warn),
+    DpiLabVerdict.unconfirmed => (Icons.help_rounded, Ember.warn),
+    DpiLabVerdict.realFailed => (Icons.cancel_rounded, Ember.red),
+    DpiLabVerdict.unverified => (Icons.help_rounded, Ember.warn),
+    DpiLabVerdict.blocked => (Icons.cancel_rounded, Ember.red),
     null => (
       testing ? Icons.hourglass_top_rounded : Icons.circle_outlined,
       testing ? Ember.orange : Ember.faint,
-      testing
-          ? 'Testing…'
-          : waiting
-          ? 'Waiting'
-          : notInRun
-          ? 'Not in this run'
-          : 'Not tested',
     ),
   };
+  // Build 2166: the verdict line comes from _verdictLine —
+  // the works line keeps its exit suffix, appended here.
+  final verdict = shown != null
+      ? _verdictLine(shown.verdict, shown.ms, shown.realMs) +
+            (shown.verdict == DpiLabVerdict.works &&
+                    shown.exitCountry.isNotEmpty
+                ? ' · exit ${shown.exitCountry}'
+                : '')
+      : testing
+      ? 'Testing…'
+      : waiting
+      ? 'Waiting'
+      : notInRun
+      ? 'Not in this run'
+      : 'Not tested';
   // Build 2145 (composition rebuild, pro6-dpilab sample):
   // blocked and untested rows render dimmed, with no
   // numeral and no bar. The bar under a measured row is
-  // RELATIVE DELAY only: the best (smallest) measured ms
-  // of the shown rows divided by this row's measured ms —
-  // the fastest row's bar is full. There is no score.
-  // Batch 5: the shown rows include the SAVED evidence —
-  // a saved row's bar now tracks its real measured delay
-  // exactly as a fresh row's does (up to here the bar was
-  // fresh-run only, so a saved row showed its numeral
-  // with no bar under it).
+  // RELATIVE DELAY only. Batch 5: the shown rows include
+  // the SAVED evidence — a saved row's bar tracks its
+  // measured delay exactly as a fresh row's does.
+  // Build 2166: the bar's basis is works rows' REAL-check
+  // delays (realMs) alone — the best (smallest) realMs of
+  // the shown works rows divided by this row's realMs; the
+  // fastest confirmed row's bar is full. No other verdict
+  // gets a bar, and a legacy works row with no real grade
+  // (realMs -1) gets none either. There is no score.
   final dimmed =
       shown == null || shown.verdict == DpiLabVerdict.blocked;
   int? bestMs;
   for (final r in results) {
-    if (r.ms > 0 && (bestMs == null || r.ms < bestMs)) bestMs = r.ms;
+    if (r.verdict == DpiLabVerdict.works &&
+        r.realMs > 0 &&
+        (bestMs == null || r.realMs < bestMs)) {
+      bestMs = r.realMs;
+    }
   }
   if (rowProfile != null) {
     for (final s in xray.dpiLabSavedFor(rowProfile.id).values) {
-      if (s.ms > 0 && (bestMs == null || s.ms < bestMs)) bestMs = s.ms;
+      if (s.verdict == DpiLabVerdict.works &&
+          s.realMs > 0 &&
+          (bestMs == null || s.realMs < bestMs)) {
+        bestMs = s.realMs;
+      }
     }
   }
-  final barFraction = (shown != null && shown.ms > 0 && bestMs != null)
-      ? (bestMs / shown.ms).clamp(0.0, 1.0)
+  final shownMs = shown?.displayMs ?? -1;
+  final barFraction = (shownMs > 0 && bestMs != null)
+      ? (bestMs / shownMs).clamp(0.0, 1.0)
       : null;
   return Padding(
     padding: const EdgeInsets.symmetric(vertical: 5),
@@ -1692,13 +1715,16 @@ Widget build(BuildContext context) {
         // within the shown run — best ms ÷ this row's ms;
         // the app computes verdicts and delays, never a
         // 0–100 score, and no score exists on this page.
-        if (shown != null && shown.ms > 0) ...[
+        // Build 2166: the numeral is the REAL check's delay
+        // (displayMs) and appears only on a works row — no
+        // other verdict shows a number.
+        if (shown != null && shown.displayMs > 0) ...[
           const SizedBox(width: 10),
           Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                latDigits(shown.ms),
+                latDigits(shown.displayMs),
                 style: TextStyle(
                   // Build 2148 (owner device verdict on
                   // 2147): a candidate ROW's delay wears the
@@ -1706,7 +1732,7 @@ Widget build(BuildContext context) {
                   // the same ruling as the config rows.
                   fontSize: Ember.fontTitle,
                   // Build 2147 (#22): health colour, not white.
-                  color: mapPingColor(shown.ms),
+                  color: mapPingColor(shown.displayMs),
                   height: 1.0,
                 ),
               ),

@@ -20,15 +20,18 @@
 /// top endpoint, serializes the clones to share links and
 /// feeds them through the EXISTING import path
 /// (XrayController.importLinks) so they land as ordinary
-/// profiles — then runs Ember's own testDelay over the
-/// imported set, and only a profile Ember itself measured
-/// is shown as working. Importing never connects.
+/// profiles — then runs Ember's real-path check (build
+/// 2166: YouTube loaded through the tunnel over a real
+/// session) over the imported set, and only a profile that
+/// passed that check is shown as working. Importing never
+/// connects.
 library;
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../xray/dpi_lab.dart';
 import '../../xray/profile_codec.dart';
 import '../../xray/senpai.dart';
 import '../../xray/xray_controller.dart';
@@ -54,9 +57,14 @@ class _SenpaiPageState extends State<SenpaiPage> {
   bool _importing = false;
   String _note = '';
 
-  /// Ember's own delay verdicts for imported profiles
-  /// (profile id -> ms; -1 = Ember's test failed it).
-  final Map<String, int> _verdicts = {};
+  /// Ember's real-path verdicts for imported profiles
+  /// (build 2166): profile id -> the check's outcome. A
+  /// key ABSENT means the check has not reached the
+  /// profile yet (pending); a null value means the real
+  /// check could not run for it; an outcome that passed
+  /// carries its ms; a failed outcome means YouTube did
+  /// not load through the tunnel.
+  final Map<String, RealPathOutcome?> _verdicts = {};
   List<Profile> _imported = [];
 
   String _templateId = '';
@@ -217,8 +225,9 @@ class _SenpaiPageState extends State<SenpaiPage> {
 
   /// Imports the top [SenpaiRequest.topN] rows as ordinary
   /// profiles through the existing link import path, then
-  /// validates the imported set with Ember's own delay
-  /// test. Never connects.
+  /// validates the imported set with Ember's real-path
+  /// check (build 2166) — one phase for the whole set.
+  /// Never connects.
   Future<void> _importTop() async {
     final template = _template;
     if (template == null || _state.rows.isEmpty || _importing) return;
@@ -251,25 +260,43 @@ class _SenpaiPageState extends State<SenpaiPage> {
             ? 'Nothing was imported — the generated links did '
                 'not parse.'
             : 'Imported $added profile${added == 1 ? '' : 's'} — '
-                'now testing them with Ember\u2019s own delay '
-                'test\u2026';
+                'now running the real check on them\u2026';
       });
-      // Ember's own verdict, one by one: only a profile
-      // this test answers for is presented as working.
-      for (final p in fresh) {
-        final ms = await xray.testDelay(p);
-        if (!mounted) return;
-        setState(() => _verdicts[p.id] = ms);
+      // Build 2166: Ember's verdict is the real-path check,
+      // one phase for the whole imported set: only a profile
+      // YouTube actually loaded through (over the tunnel) is
+      // presented as working. Outcomes are collected without
+      // an early return, so the phase is always ended before
+      // the page updates or leaves.
+      final outcomes = <String, RealPathOutcome?>{};
+      var phaseOk = false;
+      try {
+        phaseOk = await xray.beginRealPathPhase();
+        for (final p in fresh) {
+          outcomes[p.id] = phaseOk ? await xray.realPathCheck(p) : null;
+        }
+      } finally {
+        if (phaseOk) await xray.endRealPathPhase();
       }
       if (mounted) {
-        final working = _verdicts.values.where((ms) => ms > 0).length;
-        setState(() {
-          _note = 'Imported ${fresh.length} profile'
-              '${fresh.length == 1 ? '' : 's'}: $working measured '
-              'working by Ember\u2019s own test, '
-              '${fresh.length - working} not confirmed. '
-              'Nothing was connected.';
-        });
+        setState(() => _verdicts.addAll(outcomes));
+        if (fresh.isNotEmpty) {
+          final working = outcomes.values
+              .where((o) => o != null && o.passed)
+              .length;
+          final failed = outcomes.values
+              .where((o) => o != null && !o.passed)
+              .length;
+          final unchecked = outcomes.values.where((o) => o == null).length;
+          setState(() {
+            _note = 'Imported ${fresh.length} profile'
+                '${fresh.length == 1 ? '' : 's'}: Ember '
+                'real-checked: $working working'
+                '${failed > 0 ? ', $failed failed the real check' : ''}'
+                '${unchecked > 0 ? ', $unchecked could not be checked' : ''}. '
+                'Checked with real test connections through the tunnel.';
+          });
+        }
       }
     } finally {
       if (mounted) setState(() => _importing = false);
@@ -478,8 +505,8 @@ class _SenpaiPageState extends State<SenpaiPage> {
           const SizedBox(height: 6),
           Text(
             'Measured by the scanner\u2019s own Xray — '
-            'candidates, not verdicts. Import re-tests them '
-            'with Ember\u2019s core.',
+            'candidates, not verdicts. Import re-checks them '
+            'with Ember\u2019s real check.',
             style: Ember.caption,
           ),
           const SizedBox(height: 8),
@@ -546,11 +573,13 @@ class _SenpaiPageState extends State<SenpaiPage> {
                       ),
                     ),
                     Text(
-                      _verdicts.containsKey(p.id)
-                          ? (_verdicts[p.id]! > 0
-                                ? 'Ember test: ${_verdicts[p.id]} ms'
-                                : 'Ember test: no answer')
-                          : 'Ember test: pending',
+                      !_verdicts.containsKey(p.id)
+                          ? 'Real check: pending'
+                          : _verdicts[p.id] == null
+                          ? 'Real check: could not run'
+                          : _verdicts[p.id]!.passed
+                          ? 'Real check: ${_verdicts[p.id]!.ms} ms'
+                          : 'Real check: failed',
                       style: Ember.caption,
                     ),
                   ],

@@ -17,8 +17,11 @@
 /// the existing link import path (a picked template
 /// profile re-addressed to the scanned endpoint, serialized
 /// back to a share link and fed to importLinks), and the
-/// page runs Ember's own testDelay over them before any
-/// is presented as working. Importing never connects.
+/// page runs Ember's real-path check over them (build
+/// 2166: YouTube loaded through the tunnel over a real
+/// session) before any is presented as working. Importing
+/// never starts the owner's own session — the verdict
+/// step runs short test connections only.
 library;
 
 import 'dart:convert';

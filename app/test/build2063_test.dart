@@ -139,7 +139,11 @@ void main() {
       // Build 2127 re-point (H4): 2 -> 3 — the WG Tunnel
       // connect passes the setting to the library kill
       // switch as well.
-      expect('killSwitch: settings.killSwitch,'.allMatches(src).length, 3);
+      // PIN UPDATED by build 2166: 3 -> 4 — the DPI Lab /
+      // Senpai real-check session start passes the setting
+      // too (a test session honours the kill switch like
+      // every other start path).
+      expect('killSwitch: settings.killSwitch,'.allMatches(src).length, 4);
     });
 
     test('reconnect notices read the held flag from the live state', () {

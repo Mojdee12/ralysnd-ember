@@ -168,6 +168,11 @@ class XrayState {
   );
 }
 
+class RealPathFetchResult {
+  const RealPathFetchResult({required this.ok, required this.ms, required this.bytes, required this.status, required this.error});
+  final bool ok; final int ms; final int bytes; final int status; final String error;
+}
+
 class XrayPlatform {
   static const _channel = MethodChannel('app/android');
 
@@ -618,6 +623,19 @@ class XrayPlatform {
     } catch (_) {
       return -1;
     }
+  }
+
+  /// Build 2166 — the fetch is bound to the VPN network
+  /// (ConnectivityManager TRANSPORT_VPN), so its DNS and
+  /// packets cross the TUN and the selected bridge exactly
+  /// like user traffic; null means the check could not run
+  /// at all.
+  static Future<RealPathFetchResult?> realPathFetch({required String url, required int minBytes, required int timeoutMs}) async {
+    try {
+      final m = await _channel.invokeMapMethod<String, dynamic>('xrayRealPathFetch', {'url': url, 'minBytes': minBytes, 'timeoutMs': timeoutMs});
+      if (m == null) return null;
+      return RealPathFetchResult(ok: (m['ok'] as num?)?.toInt() == 1, ms: (m['ms'] as num?)?.toInt() ?? -1, bytes: (m['bytes'] as num?)?.toInt() ?? 0, status: (m['status'] as num?)?.toInt() ?? -1, error: m['error'] is String ? m['error'] as String : '');
+    } catch (_) { return null; }
   }
 
   /// The real through-tunnel delay plus the exit identity

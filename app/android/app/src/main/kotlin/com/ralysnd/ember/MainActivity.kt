@@ -1612,6 +1612,15 @@ class MainActivity : FlutterActivity() {
                     val pass = call.argument<String>("socksPass") ?: ""
                     inBackground(result) { XrayTester.tunnelCheck(port, user, pass) }
                 }
+                "xrayRealPathFetch" -> {
+                    // Build 2166: this fetch rides the VPN network
+                    // itself (the real TUN path), unlike the
+                    // loopback testers above.
+                    val url = call.argument<String>("url") ?: ""
+                    val minBytes = call.argument<Int>("minBytes") ?: 32768
+                    val timeoutMs = call.argument<Int>("timeoutMs") ?: 12000
+                    inBackground(result) { XrayTester.realPathFetch(this, url, minBytes, timeoutMs) }
+                }
                 "xrayMeasureDelayEx" -> {
                     val config = call.argument<String>("config") ?: ""
                     // Build 2101 (S5): rounds/budgetMs ride along

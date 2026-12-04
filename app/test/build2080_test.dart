@@ -284,9 +284,17 @@ void main() {
       // manual connects stopped walking the fallback group
       // (owner's selection fix); the ordering pins below are
       // unchanged.
+      // PIN UPDATED by build 2166: the region now starts at
+      // _connectSelected() — the method that actually holds
+      // the provision call and the chained setOn. The old
+      // connect()->disconnect slice broke because the Lab
+      // real-check methods (with their own setOn) were
+      // inserted between the two signatures; the invariant
+      // (provision before the session's setOn on the chain
+      // path) is unchanged and is what is pinned here.
       final connect = region(
         dart,
-        'Future<void> connect({bool groupWalk = false}) async',
+        'Future<void> _connectSelected() async {',
         'Future<void> disconnect({',
       );
       final provisionAt = connect.indexOf('_provisionWarpIdentityForChain();');

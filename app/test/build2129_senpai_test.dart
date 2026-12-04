@@ -243,15 +243,27 @@ void main() {
       expect(page.contains('..port = row.port'), isTrue);
     });
 
+    // PIN UPDATED by build 2166: validation is the
+    // real-path check now, not the quick testDelay probe —
+    // only a profile YouTube actually loaded through (over
+    // a real test session) is presented as working.
     test('imported profiles are validated by Ember\u2019s '
-        'own testDelay before being shown as working', () {
-      expect(page.contains('await xray.testDelay(p)'), isTrue);
-      expect(page.contains('Ember test:'), isTrue);
+        'own real-path check before being shown as working', () {
+      expect(page.contains('await xray.realPathCheck(p)'), isTrue);
+      expect(page.contains('Ember '), isTrue);
+      expect(page.contains('real-checked:'), isTrue);
     });
 
-    test('the Senpai surface never connects', () {
+    // PIN UPDATED by build 2166: the verdict step DOES run
+    // real test connections (that is the point of the real
+    // check) — what the surface never does is start the
+    // owner's own session, and the note says so honestly.
+    test('the Senpai surface never starts a user session', () {
       expect(page.contains('connect('), isFalse);
-      expect(page.contains('Nothing was connected'), isTrue);
+      expect(
+        page.contains('Checked with real test connections'),
+        isTrue,
+      );
     });
   });
 
