@@ -1039,7 +1039,23 @@ procedure RunUninstallCleanup;
 var
   Params: String;
 begin
-  Params := '--uninstall-cleanup';
+  // BUILD 2055 (CI run 47284789348): the cleanup child died
+  // ~0.3 s after launch with exit 0x80000003 — the convicted
+  // run-12/13 GPU-death signature on this runner (that
+  // generation's GPU FATAL exits the same way, before any
+  // cleanup duty can run; the cleanup's own failures all
+  // resolve to exit 0/1). Every other packaged-exe launch in
+  // this tree already passes the run-12 GPU-FATAL fix flags
+  // (HOST_LAUNCH_ARGS in electron/tools/harness2050-host-leg
+  // .cjs: '--disable-gpu', '--in-process-gpu' — the pair is
+  // required; run 13 convicted the single-flag shape); this
+  // Inno invocation was the one launch site without them (a
+  // residual flagged since build 2050). The cleanup is
+  // headless by design and never needs a GPU. The cleanup
+  // branch (host/main-entry.js, wired by main.js) is an
+  // argv.includes check, unaffected by the extra switches,
+  // which Chromium consumes itself.
+  Params := '--disable-gpu --in-process-gpu --uninstall-cleanup';
   if DeleteAllData then
     Params := Params + ' --delete-data';
   if not RunServiceUninstall(ExpandConstant('{app}\{#AppExe}'), 'uninstall cleanup', Params) then
