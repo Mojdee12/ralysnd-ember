@@ -99,12 +99,23 @@ void main() {
         // page's band became the SHORT band — its call
         // carries bandShort: true; the other pages are
         // unchanged.
+        // PIN UPDATED by build 2168 (Lab page contract D):
+        // the Lab body became a CustomScrollView so the
+        // candidate rows build lazily — the background
+        // contract (short band, transparent app bar) is
+        // unchanged. The current formatter splits that call
+        // across lines, so the fourth shape is checked on
+        // a whitespace-flattened copy: same contract, no
+        // dependence on line breaks.
+        final flat = _src(f).replaceAll(RegExp(r'\s+'), ' ');
         expect(
             _src(f).contains('EmberBackground(child: ListView(') ||
                 _src(f).contains(
                     'EmberBackground(banded: true, child: ListView(') ||
                 _src(f).contains(
-                    'EmberBackground(bandShort: true, child: ListView('),
+                    'EmberBackground(bandShort: true, child: ListView(') ||
+                flat.contains(
+                    'EmberBackground( bandShort: true, child: CustomScrollView( '),
             isTrue,
             reason: f);
         expect(_src(f).contains('backgroundColor: Colors.transparent'),

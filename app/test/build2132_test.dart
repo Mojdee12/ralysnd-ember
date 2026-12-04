@@ -152,6 +152,7 @@ void main() {
   });
 
   test('pubspec is build 2132', () {
-    expect(pubspec, contains('version: 2.2.0+2167'));
+    // PIN UPDATED by build 2168: version pin re-pointed 2167 → 2168.
+    expect(pubspec, contains('version: 2.2.0+2168'));
   });
 }

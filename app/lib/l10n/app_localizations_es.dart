@@ -7088,6 +7088,24 @@ class AppLocalizationsEs extends AppLocalizations {
   String get emberDpiLabPageRunDiscovery => 'Run discovery';
 
   @override
+  String get emberDpiLabPageSelectAll => 'Select all';
+
+  @override
+  String get emberDpiLabPageSelectNone => 'Select none';
+
+  @override
+  String get emberDpiLabPageTestOnlyThis => 'Test only this';
+
+  @override
+  String get emberDpiLabPageSoloNoTrafficHeading =>
+      'This strategy carried no traffic';
+
+  @override
+  String emberDpiLabPageSoloNoTrafficBody(String label) {
+    return 'Only $label was tested in this run — the other strategies were not probed, so this result says nothing about them.';
+  }
+
+  @override
   String get emberDpiLabPageTickAtLeastOne =>
       'Tick at least one strategy below to run.';
 

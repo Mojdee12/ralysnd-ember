@@ -388,7 +388,8 @@ void main() {
 
   group('source pins', () {
     test('pubspec is build 2134', () {
-      expect(read('pubspec.yaml'), contains('version: 2.2.0+2167'));
+      // PIN UPDATED by build 2168: version pin re-pointed 2167 → 2168.
+      expect(read('pubspec.yaml'), contains('version: 2.2.0+2168'));
     });
 
     test('the Kotlin helper is staged on the mirrored port', () {

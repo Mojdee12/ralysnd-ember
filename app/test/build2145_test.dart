@@ -22,7 +22,8 @@ void main() {
   group('build 2145 — composition rebuild', () {
     test('pubspec carries 2.2.0+2148', () {
       expect(File('pubspec.yaml').readAsStringSync(),
-          contains('version: 2.2.0+2167'));
+          // PIN UPDATED by build 2168: version pin re-pointed 2167 → 2168.
+          contains('version: 2.2.0+2168'));
     });
 
     test('home disconnected hero is a painted power ring', () {

@@ -10923,6 +10923,11 @@ class XrayController extends ChangeNotifier {
     Profile p, {
     void Function(DpiLabResult result)? onResult,
     bool Function()? isCancelled,
+    // Build 2168: a solo test — the run probes ONLY this
+    // candidate, via a run-scoped exclusion override (see
+    // _runDpiLabGuarded). The persisted tick selection
+    // (dpiLabSweepExcluded) is never touched by a solo run.
+    String? soloCandidateId,
   }) async {
     // Defence in depth (build 2107, verification iteration
     // 1): the page is only reachable with the Lab on, but the
@@ -10933,12 +10938,21 @@ class XrayController extends ChangeNotifier {
     // An ineligible profile is refused here, not journaled
     // as a run that tested nothing (iteration 4).
     if (!dpiLabEligible(p)) return const [];
+    // Build 2168: a solo candidate the profile does not
+    // offer is refused the same way — the page only offers
+    // solo for listed candidates, so this is defence in
+    // depth, never a run that tests nothing.
+    if (soloCandidateId != null &&
+        !dpiLabCandidatesFor(p).any((c) => c.id == soloCandidateId)) {
+      return const [];
+    }
     _dpiLabRunning = true;
     try {
       return await _runDpiLabGuarded(
         p,
         onResult: onResult,
         isCancelled: isCancelled,
+        soloCandidateId: soloCandidateId,
       );
     } finally {
       _dpiLabRunning = false;
@@ -10949,6 +10963,7 @@ class XrayController extends ChangeNotifier {
     Profile p, {
     void Function(DpiLabResult result)? onResult,
     bool Function()? isCancelled,
+    String? soloCandidateId,
   }) async {
     // The run's evidence belongs to the network it is
     // measured on: refresh the fingerprint NOW (the stored
@@ -10960,21 +10975,40 @@ class XrayController extends ChangeNotifier {
     // Build 2120: the run tests the owner's ticked subset —
     // the journal names the count actually probed, not the
     // full candidate list.
+    // Build 2168: a solo run's exclusion set is a run-scoped
+    // OVERRIDE — every candidate except the solo one. The
+    // persisted dpiLabSweepExcluded is read only when no
+    // solo is in force, and is never written here, so the
+    // owner's tick selection is exactly as it was when the
+    // solo run ends.
+    final solo = soloCandidateId == null
+        ? null
+        : dpiLabCandidateById(soloCandidateId);
+    final effectiveExcluded = solo == null
+        ? dpiLabSweepExcluded
+        : {
+            for (final c in dpiLabCandidatesFor(p))
+              if (c.id != solo.id) c.id,
+          };
     final sweepCount = dpiLabCandidatesFor(
       p,
-    ).where((c) => !dpiLabSweepExcluded.contains(c.id)).length;
+    ).where((c) => !effectiveExcluded.contains(c.id)).length;
     diagnostics.add(
       'dpilab',
-      'DPI Lab run for ${p.name} on '
-          '${dpiLabNetworkLabel(networkFp)}: testing '
-          '$sweepCount strategies.',
+      solo != null
+          ? 'DPI Lab solo test for ${p.name} on '
+                '${dpiLabNetworkLabel(networkFp)}: testing '
+                'only ${solo.label}.'
+          : 'DPI Lab run for ${p.name} on '
+                '${dpiLabNetworkLabel(networkFp)}: testing '
+                '$sweepCount strategies.',
     );
     final results = await runDpiLabDiscovery(
       profile: p,
       settings: settings,
       // Build 2147 (feature #3): candidate racing, DEFAULT OFF.
       race: settings.dpiLabRacing,
-      excludeIds: dpiLabSweepExcluded,
+      excludeIds: effectiveExcluded,
       // Build 2110: the Lab's probe configs resolve the
       // server name like every other config (C1).
       serverHostPins: await _serverNamePins(p),
@@ -11106,9 +11140,22 @@ class XrayController extends ChangeNotifier {
       isCancelled: isCancelled,
     );
     final winner = dpiLabWinner(results);
+    // Build 2168 (adversarial fix): a SOLO run's closing
+    // line is scoped to the one candidate it probed — the
+    // full-sweep wording ("no strategy carried traffic on
+    // this network") would be a false verdict about
+    // strategies that were never tested, the exact class
+    // the 2166 honesty rules exist to prevent.
     diagnostics.add(
       'dpilab',
-      winner == null
+      solo != null
+          ? (winner == null
+                ? 'DPI Lab solo test: ${solo.label} did not '
+                      'carry traffic. The other strategies '
+                      'were not probed.'
+                : 'DPI Lab solo test: ${solo.label} carried '
+                      'traffic.')
+          : winner == null
           ? 'DPI Lab: no strategy carried traffic on this '
                 'network.'
           : 'DPI Lab: ${winner.candidate.label} is the '
@@ -11137,6 +11184,36 @@ class XrayController extends ChangeNotifier {
         ? dpiLabSweepExcluded.add(candidateId)
         : dpiLabSweepExcluded.remove(candidateId);
     if (!changed) return;
+    await _save();
+    notifyListeners();
+  }
+
+  /// Ticks every candidate for the sweep (build 2168): the
+  /// bulk form of [setDpiLabCandidateExcluded] — one save,
+  /// one notification, and a no-op when nothing is excluded.
+  Future<void> selectAllDpiLabCandidates() async {
+    if (dpiLabSweepExcluded.isEmpty) return;
+    dpiLabSweepExcluded = {};
+    await _save();
+    notifyListeners();
+  }
+
+  /// Unticks every candidate the Lab offers for [p] (build
+  /// 2168): those ids are ADDED to the stored exclusion, so
+  /// the sweep for this profile has nothing to test and the
+  /// Run button disables. The stored set is one global store
+  /// while candidate lists are per-profile — exclusions
+  /// belonging to candidates this profile does not offer
+  /// (another profile's strategies) must survive a bulk
+  /// untick here, exactly as they survive the per-candidate
+  /// method; this is a union, never a replacement (2168
+  /// adversarial fix). A no-op when every offered candidate
+  /// is already excluded.
+  Future<void> selectNoDpiLabCandidates(Profile p) async {
+    final all = {for (final c in dpiLabCandidatesFor(p)) c.id};
+    if (all.isEmpty) return;
+    if (dpiLabSweepExcluded.containsAll(all)) return;
+    dpiLabSweepExcluded = {...dpiLabSweepExcluded, ...all};
     await _save();
     notifyListeners();
   }

@@ -7066,6 +7066,24 @@ class AppLocalizationsFa extends AppLocalizations {
   String get emberDpiLabPageRunDiscovery => 'اجرای کشف';
 
   @override
+  String get emberDpiLabPageSelectAll => 'انتخاب همه';
+
+  @override
+  String get emberDpiLabPageSelectNone => 'انتخاب هیچ‌کدام';
+
+  @override
+  String get emberDpiLabPageTestOnlyThis => 'فقط همین را تست کنید';
+
+  @override
+  String get emberDpiLabPageSoloNoTrafficHeading =>
+      'این استراتژی ترافیکی رد نکرد';
+
+  @override
+  String emberDpiLabPageSoloNoTrafficBody(String label) {
+    return 'در این اجرا فقط $label تست شد — استراتژی‌های دیگر بررسی نشدند، پس این نتیجه چیزی دربارهٔ آن‌ها نمی‌گوید.';
+  }
+
+  @override
   String get emberDpiLabPageTickAtLeastOne =>
       'برای اجرا دست‌کم یک راهبرد در زیر را تیک بزنید.';
 

@@ -543,7 +543,8 @@ void main() {
     test('pubspec carries 2156', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        contains('version: 2.2.0+2167'),
+        // PIN UPDATED by build 2168: version pin re-pointed 2167 → 2168.
+        contains('version: 2.2.0+2168'),
       );
     });
   });

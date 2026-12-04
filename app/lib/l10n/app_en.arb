@@ -4203,6 +4203,18 @@
     }
   },
   "emberDpiLabPageRunDiscovery": "Run discovery",
+  "emberDpiLabPageSelectAll": "Select all",
+  "emberDpiLabPageSelectNone": "Select none",
+  "emberDpiLabPageTestOnlyThis": "Test only this",
+  "emberDpiLabPageSoloNoTrafficHeading": "This strategy carried no traffic",
+  "emberDpiLabPageSoloNoTrafficBody": "Only {label} was tested in this run — the other strategies were not probed, so this result says nothing about them.",
+  "@emberDpiLabPageSoloNoTrafficBody": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
   "emberDpiLabPageTickAtLeastOne": "Tick at least one strategy below to run.",
   "emberDpiLabPageTestsAllStrategiesBelow": "Tests all {length} strategies below.",
   "@emberDpiLabPageTestsAllStrategiesBelow": {

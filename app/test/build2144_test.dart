@@ -23,7 +23,8 @@ void main() {
   group('build 2144 — reskin tokens', () {
     test('pubspec carries 2.2.0+2148', () {
       expect(File('pubspec.yaml').readAsStringSync(),
-          contains('version: 2.2.0+2167'));
+          // PIN UPDATED by build 2168: version pin re-pointed 2167 → 2168.
+          contains('version: 2.2.0+2168'));
     });
 
     test('ground is the samples near-black #050607', () {

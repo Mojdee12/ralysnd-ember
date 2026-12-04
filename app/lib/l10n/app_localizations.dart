@@ -11844,6 +11844,36 @@ abstract class AppLocalizations {
   /// **'Run discovery'**
   String get emberDpiLabPageRunDiscovery;
 
+  /// No description provided for @emberDpiLabPageSelectAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Select all'**
+  String get emberDpiLabPageSelectAll;
+
+  /// No description provided for @emberDpiLabPageSelectNone.
+  ///
+  /// In en, this message translates to:
+  /// **'Select none'**
+  String get emberDpiLabPageSelectNone;
+
+  /// No description provided for @emberDpiLabPageTestOnlyThis.
+  ///
+  /// In en, this message translates to:
+  /// **'Test only this'**
+  String get emberDpiLabPageTestOnlyThis;
+
+  /// No description provided for @emberDpiLabPageSoloNoTrafficHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'This strategy carried no traffic'**
+  String get emberDpiLabPageSoloNoTrafficHeading;
+
+  /// No description provided for @emberDpiLabPageSoloNoTrafficBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Only {label} was tested in this run — the other strategies were not probed, so this result says nothing about them.'**
+  String emberDpiLabPageSoloNoTrafficBody(String label);
+
   /// No description provided for @emberDpiLabPageTickAtLeastOne.
   ///
   /// In en, this message translates to:

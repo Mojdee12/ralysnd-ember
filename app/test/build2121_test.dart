@@ -196,7 +196,8 @@ void main() {
   setUpAll(_loadRealFonts);
 
   test('pubspec is 2.2.0+2126', () {
-    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2167'));
+    // PIN UPDATED by build 2168: version pin re-pointed 2167 → 2168.
+    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2168'));
   });
 
   test('brand panel is back to the pre-2118 compact footprint', () {

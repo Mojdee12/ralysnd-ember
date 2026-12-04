@@ -418,7 +418,14 @@ void main() {
       final c = read('lib/xray/xray_controller.dart');
       expect(c, contains("'dpiLabResults': dpiLabResults.toJson()"));
       expect(c, contains("'dpiLabSweepExcluded': dpiLabSelectionToJson("));
-      expect(c, contains('excludeIds: dpiLabSweepExcluded'));
+      // PIN UPDATED by build 2168: the run passes
+      // excludeIds: effectiveExcluded — which IS
+      // dpiLabSweepExcluded whenever no solo test is in
+      // force; a solo run derives its override at run time
+      // and never writes the persisted set (see the
+      // _runDpiLabGuarded derivation).
+      expect(c, contains('excludeIds: effectiveExcluded'));
+      expect(c, contains('? dpiLabSweepExcluded'));
       expect(c, contains('dpiLabResults.record('));
       expect(c, contains('setDpiLabCandidateExcluded'));
       expect(c, contains('DpiLabResultBook.fromJson'));
