@@ -46,29 +46,13 @@ func TestStructuresAreLaidOutAsInC(t *testing.T) {
 	}
 }
 
-// BUILD 2055 regression lock (CI run 47272708899): the kill
-// switch's filter enumeration template must IGNORE the action
-// type. A zero actionMask matches no filter action, and the
-// real engine rejects the template outright with
-// FWP_E_NEVER_MATCH — state and disarm both failed on the
-// Windows runner while every off-Windows stub stayed green.
-// MSDN (FWPM_FILTER_ENUM_TEMPLATE0.actionMask): 0xFFFFFFFF
-// ignores the filter's action type when enumerating.
-func TestKillSwitchEnumTemplateIgnoresActionType(t *testing.T) {
-	tmpl := killSwitchEnumTemplate()
-	if tmpl.providerKey == nil || *tmpl.providerKey != killSwitchProviderKey {
-		t.Errorf("template providerKey = %v, want the kill-switch provider key", tmpl.providerKey)
-	}
-	if tmpl.actionMask != 0xFFFFFFFF {
-		t.Errorf("template actionMask = %#x, want 0xFFFFFFFF (ignore action type)", tmpl.actionMask)
-	}
-	if tmpl.numFilterConditions != 0 || tmpl.filterCondition != nil {
-		t.Errorf("template conditions = %d/%v, want none (provider sweep)", tmpl.numFilterConditions, tmpl.filterCondition)
-	}
-	if tmpl.enumType != fwpFilterEnumFullyContained {
-		t.Errorf("template enumType = %d, want FULLY_CONTAINED (%d)", tmpl.enumType, fwpFilterEnumFullyContained)
-	}
-}
+// BUILD 2055 note: the kill switch's filter enumeration
+// passes a NIL template and selects in code (see
+// listKillSwitchFilters in killswitch_windows.go for the
+// two real-engine template rejections that forced the
+// shape). Its regression lock is the real-engine test on
+// the Windows runner: cmd/ember-killswitch's
+// TestExecuteStateAndDisarmOnTheStub.
 
 // Every program gets an application ID; the engine needs no rights for it.
 func TestProgramsGetApplicationIDs(t *testing.T) {

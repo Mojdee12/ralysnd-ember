@@ -298,40 +298,30 @@ func (f killSwitchFilter) interfaceIndex() (uint32, bool) {
 	return 0, false
 }
 
-// killSwitchEnumTemplate selects on the provider key alone:
-// no layer, no conditions, and — load-bearing — actionMask all
-// ones. MSDN (FWPM_FILTER_ENUM_TEMPLATE0.actionMask): "Only
-// filters whose action type contains at least one of the bits
-// in actionMask will be returned… 0xFFFFFFFF: ignore the
-// filter's action type when enumerating." A zero mask matches
-// NOTHING, and the engine rejects the whole template with
-// FWP_E_NEVER_MATCH ("the enumeration template… will never
-// match any objects") — the first CI run of build 2055 proved
-// exactly that against the real engine. enumType is
-// FWP_FILTER_ENUM_FULLY_CONTAINED (0, fwptypes.h; OVERLAPPING
-// is 1): with zero conditions the fully-contained test is
-// vacuous, so the sweep enumerates the provider's whole set.
-// The template is a constructor so wfp_windows_test.go can
-// pin every field without an engine.
-func killSwitchEnumTemplate() fwpmFilterEnumTemplate0 {
-	return fwpmFilterEnumTemplate0{
-		providerKey: &killSwitchProviderKey,
-		enumType:    fwpFilterEnumFullyContained,
-		actionMask:  fwpActionMaskIgnore,
-	}
-}
-
-// listKillSwitchFilters enumerates the filters carrying our
-// provider key (the enum template's providerKey), then
-// re-checks each returned filter's provider key AND name
-// prefix in code before trusting it — belt and braces, so a
+// listKillSwitchFilters enumerates ALL filters (a NIL enum
+// template — the API's documented unrestricted form) and
+// selects ours in code: each returned filter's provider key
+// AND name prefix are re-checked before it is trusted, so a
 // filter that is not ours can never be reported, and never be
 // deleted by removeKillSwitchLocked.
+//
+// Why no template: a provider-key template was tried first
+// and the REAL engine rejected it twice on the Windows CI
+// runner (build 2055, runs 47272708899 and 47279371084) —
+// FWP_E_NEVER_MATCH while actionMask was zero, then
+// FWP_E_LAYER_NOT_FOUND with the mask fixed and layerKey left
+// GUID_NULL. The nil template is the proven shape instead:
+// inet.af's Go WFP library (inetaf/wf, Session.Rules) passes
+// nil and filters client-side, exactly as here. The
+// regression lock for this defect class is therefore the
+// real-engine test on the Windows runner —
+// cmd/ember-killswitch's TestExecuteStateAndDisarmOnTheStub
+// drives state and disarm through this path — plus the
+// tier-(b) leg's arm/state/disarm round-trip.
 func listKillSwitchFilters(engine windows.Handle) ([]killSwitchFilter, error) {
-	template := killSwitchEnumTemplate()
 	var handle windows.Handle
 	if err := call(procFwpmFilterCreateEnumHandle0, uintptr(engine),
-		uintptr(unsafe.Pointer(&template)), uintptr(unsafe.Pointer(&handle))); err != nil {
+		0, uintptr(unsafe.Pointer(&handle))); err != nil {
 		return nil, fmt.Errorf("creating a kill-switch filter enumeration: %w", err)
 	}
 	defer func() { _ = call(procFwpmFilterDestroyEnumHandle0, uintptr(engine), uintptr(handle)) }()
@@ -346,6 +336,9 @@ func listKillSwitchFilters(engine windows.Handle) ([]killSwitchFilter, error) {
 			return nil, fmt.Errorf("enumerating the kill-switch filters: %w", err)
 		}
 		if returned == 0 {
+			if entries != nil {
+				freeMemory(unsafe.Pointer(entries))
+			}
 			return out, nil
 		}
 		list := unsafe.Slice(entries, int(returned))
@@ -389,8 +382,6 @@ const (
 	fwpmProviderFlagPersistent  = 0x1
 	fwpmSublayerFlagPersistent  = 0x1
 	fwpmFilterFlagPersistent    = 0x1
-	fwpFilterEnumFullyContained = 0
-	fwpActionMaskIgnore         = 0xFFFFFFFF
 )
 
 var (
