@@ -578,7 +578,7 @@ class _AboutPanelState extends State<_AboutPanel> {
         const Padding(
           padding: EdgeInsets.only(top: 2, bottom: 10),
           child: Text(
-            'Built by Rayan Vakili • Ralysnd',
+            'Built by Ralysnd',
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w700,

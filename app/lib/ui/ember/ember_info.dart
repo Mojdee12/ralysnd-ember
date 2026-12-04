@@ -44,7 +44,7 @@ class EmberInfoPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Built by Rayan Vakili · Ralysnd',
+                  'Built by Ralysnd',
                   style: TextStyle(fontSize: 13.5, color: Ember.dim),
                 ),
                 const SizedBox(height: 6),

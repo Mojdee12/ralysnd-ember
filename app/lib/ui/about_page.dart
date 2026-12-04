@@ -80,7 +80,7 @@ class _AboutPageState extends State<AboutPage> {
               const SizedBox(height: 8),
               // The maker's credit, asked for by name: Ralysnd Ember build.
               const Text(
-                'Built by Rayan Vakili · Ralysnd',
+                'Built by Ralysnd',
                 style: TextStyle(fontWeight: FontWeight.w600),
                 textAlign: TextAlign.center,
               ),
