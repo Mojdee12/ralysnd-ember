@@ -2694,10 +2694,10 @@ function warpScanCandidatesFor(profile) {
  * engage.cloudflareclient.com:2408 — dead on the owner's
  * network (2052 log) — is dialled ONLY if it answered the
  * probe, or when nothing else is available (it is the sole
- * remaining candidate). Callers cap the tunnel+fetch
- * attempts at the first 5 of this order: each attempt is
- * still expensive, but the first dials are now
- * handshake-verified. */
+ * remaining candidate). Callers attempt the set
+ * warpAttemptSet builds from this order (BUILD 2055 WS2):
+ * every probe-verified winner is attempted, in this order,
+ * before any unverified fallback. */
 function warpDialOrder(profile, pref, probeResults) {
   const probed = Array.isArray(probeResults) ? probeResults : null;
   const winners = probed
@@ -2716,11 +2716,50 @@ function warpDialOrder(profile, pref, probeResults) {
   }
   return out;
 }
+/* WARP_MAX_WINNER_ATTEMPTS (BUILD 2055, adversarial-review
+ * fix B3): the cap on probe-verified WINNERS in one connect's
+ * attempt set. Each attempt is a full tunnel start + traffic-
+ * proof window, so an unbounded winner run can rotate for
+ * many minutes on a network where handshakes complete but
+ * the data plane drops — every "verified" endpoint still
+ * costs a full proof timeout. Beyond the 10 best-RTT
+ * verified winners the marginal value is nil (and the 2053
+ * rotation contract's attempt set was inherently ≤5). */
+const WARP_MAX_WINNER_ATTEMPTS = 10;
+/* BUILD 2055 (WS2, reconciled at integration; bounded by
+ * the B3 fix): the connect attempt set over warpDialOrder's
+ * output. The pre-2055 cap — .slice(0, 5) over the whole
+ * order — could cut probe-verified winners whenever more
+ * than five entries outranked them, so a scan that earned
+ * eight working endpoints still dialled only the first
+ * five. The bounded rule now: when a probe ran, preserve
+ * warpDialOrder's order EXACTLY and cap only the WINNER
+ * run — at most WARP_MAX_WINNER_ATTEMPTS probe-verified
+ * winners, in order — plus ALL unverified entries (the
+ * registered/KNOWN tail is small by construction and always
+ * attempted: the 2049b rotation contract, whose fixture has
+ * zero winners and a 4-entry order, holds byte-for-byte).
+ * No winner within the bound can be cut by the tail, and
+ * the tail is never reordered or trimmed. When NO probe
+ * ran there are no verified winners to protect and the
+ * historical first-5 cap stands unchanged. */
+function warpAttemptSet(order, probeResults) {
+  const list = Array.isArray(order) ? order : [];
+  if (!Array.isArray(probeResults)) return list.slice(0, 5);
+  const winners = new Set(probeResults.map(r => String((r && r.endpoint) || '')).filter(Boolean));
+  let keptWinners = 0;
+  return list.filter((ep) => {
+    if (!winners.has(ep)) return true;
+    keptWinners++;
+    return keptWinners <= WARP_MAX_WINNER_ATTEMPTS;
+  });
+}
 class WarpProfileEngine {
   constructor() { this.engine = 'warp'; this.wg = new WgEngine('warp', 'warp'); this.profile = null;
     this.lastIdentitySource = null;   // provenance of the profile connect() last obtained
     this._connectFlight = null;       // D-8 single-flight
     this._stopFlight = null;          // BUILD 2053 fix round 2 (NC-1): stopping fence
+    this._scanningEndpoints = false;  // BUILD 2055 (WS2): page-scan single-flight
     /* BUILD 2049 WS-C (review H-1): the shared connect
      * generation — this face was the ONLY connect controller
      * without one, so a deliberate cancel during Registering
@@ -2808,36 +2847,101 @@ class WarpProfileEngine {
   }
   /* Runs the REAL handshake probe (host wg.probe over the
    * shared-module candidate set) for this identity and
-   * persists the verified winners. A probe failure NEVER
-   * blocks the connect: it logs and returns null, and the
-   * dial order falls back to the unprobed shape. */
+   * persists the verified winners to the warpProbeResults
+   * record ({at, results}) — the ONE record the connect path
+   * and the WARP page both read (BUILD 2055 WS2). THROWS on
+   * failure: the callers decide what a failure means. */
+  async _probeWarp(profile) {
+    const candidates = warpScanCandidatesFor(profile);
+    const junk = (profile.awgJc !== undefined && profile.awgJc !== null)
+      ? { jc: profile.awgJc, jmin: profile.awgJmin, jmax: profile.awgJmax } : null;
+    shellLogSvc('shell warp probe scan candidates=' + candidates.length +
+      ' junk=' + (junk ? 'jc' + junk.jc + '/' + junk.jmin + '/' + junk.jmax : 'no'));
+    const r = await svc('wg.probe', {
+      privateKey: profile.privateKey, peerPublicKey: profile.peerPublicKey,
+      /* BUILD 2053 fix round (C2/W3/W4/W7, PSK passthrough):
+       * a generic profile's pre-shared key belongs in the
+       * probe's Noise IKpsk2 mix — WARP profiles carry none
+       * (undefined → the host's zero-PSK path), but a profile
+       * that has one must be probed WITH it or the responder
+       * rejects the initiation. */
+      preSharedKey: profile.preSharedKey || undefined,
+      junk, candidates,
+    });
+    const results = (r && Array.isArray(r.results)) ? r.results : [];
+    try { await window.ember.store.set('warpProbeResults', { at: Date.now(), results }); } catch { /* cache only */ }
+    shellLogSvc('shell warp probe verified=' + results.length +
+      (results.length ? ' fastest=' + results[0].endpoint + ' ' + results[0].handshakeMs + 'ms' : ''));
+    return results;
+  }
+  /* The connect path's probe: a probe failure NEVER blocks
+   * the connect — it logs and returns null, and the dial
+   * order falls back to the unprobed shape (BUILD 2053). */
   async _runWarpProbe(profile) {
     try {
-      const candidates = warpScanCandidatesFor(profile);
-      const junk = (profile.awgJc !== undefined && profile.awgJc !== null)
-        ? { jc: profile.awgJc, jmin: profile.awgJmin, jmax: profile.awgJmax } : null;
-      shellLogSvc('shell warp probe scan candidates=' + candidates.length +
-        ' junk=' + (junk ? 'jc' + junk.jc + '/' + junk.jmin + '/' + junk.jmax : 'no'));
-      const r = await svc('wg.probe', {
-        privateKey: profile.privateKey, peerPublicKey: profile.peerPublicKey,
-        /* BUILD 2053 fix round (C2/W3/W4/W7, PSK passthrough):
-         * a generic profile's pre-shared key belongs in the
-         * probe's Noise IKpsk2 mix — WARP profiles carry none
-         * (undefined → the host's zero-PSK path), but a profile
-         * that has one must be probed WITH it or the responder
-         * rejects the initiation. */
-        preSharedKey: profile.preSharedKey || undefined,
-        junk, candidates,
-      });
-      const results = (r && Array.isArray(r.results)) ? r.results : [];
-      try { await window.ember.store.set('warpProbeResults', { at: Date.now(), results }); } catch { /* cache only */ }
-      shellLogSvc('shell warp probe verified=' + results.length +
-        (results.length ? ' fastest=' + results[0].endpoint + ' ' + results[0].handshakeMs + 'ms' : ''));
-      return results;
+      return await this._probeWarp(profile);
     } catch (e) {
       shellLogSvc('shell warp probe failed (connect continues on the unprobed order): ' +
         String((e && e.message) || e));
       return null;
+    }
+  }
+  /* BUILD 2055 (WS2): the user-invokable page scan — src2's
+   * wg_scan_page surfaced on the Windows WARP face, in the
+   * Aether face's scanEndpoints shape: the SAME probe the
+   * connect path runs (full sampled candidate pool, the
+   * profile's own keys), but standalone — no tunnel is
+   * started — and a failure is THROWN so the page can
+   * surface it, never swallowed into the connect fallback.
+   * The probe is keyed to the registered identity, so with
+   * no WARP profile the honest answer is "register first".
+   * Refused while the tunnel is up (the Aether rule, and
+   * src2's: probes must travel directly, not through the
+   * tunnel they measure around) and while a scan already
+   * runs. Winners persist through the same warpProbeResults
+   * record _runWarpProbe writes, so the page list, the
+   * picker and the next connect share one truth. One
+   * exception (W5): an empty page-scan result never
+   * overwrites a stored record that has verified winners —
+   * the stored record is kept and the scan says so. */
+  async scanWarpEndpoints() {
+    if (this._scanningEndpoints) throw new Error('an endpoint scan is already running');
+    if (this.wg.running) throw new Error('disconnect before scanning endpoints');
+    let profile = this.profile;
+    if (!profile || !profile.privateKey || !profile.peerPublicKey) {
+      try { profile = await window.ember.store.get('warpProfile'); } catch { profile = null; }
+    }
+    if (!profile || !profile.privateKey || !profile.peerPublicKey) {
+      throw new Error('No WARP profile yet — register first, then scan endpoints.');
+    }
+    this._scanningEndpoints = true;
+    try {
+      /* BUILD 2055 (adversarial-review fix W5): a page scan
+       * on a transiently bad network must not poison the
+       * shared probe record — _probeWarp persists whatever
+       * it returns, so an EMPTY fresh result would overwrite
+       * previously verified winners. Page scan only (the
+       * connect path's own probe keeps governing live
+       * connects): capture the stored record first; if the
+       * fresh result is empty and the stored record has
+       * verified winners, restore the stored record and
+       * surface that honestly as this scan's error (the page
+       * paints it on its error line). A non-empty fresh
+       * result persists as today. */
+      let prev = null;
+      try { prev = await window.ember.store.get('warpProbeResults'); } catch { prev = null; }
+      const prevWinners = (prev && Array.isArray(prev.results))
+        ? prev.results.filter(r => r && r.endpoint) : [];
+      const results = await this._probeWarp(profile);
+      if (Array.isArray(results) && results.length === 0 && prevWinners.length > 0) {
+        try { await window.ember.store.set('warpProbeResults', prev); } catch { /* cache only */ }
+        throw new Error('The scan found no answering endpoints — previous results kept (' +
+          prevWinners.length + ' verified endpoint' + (prevWinners.length === 1 ? '' : 's') +
+          ' from the last scan).');
+      }
+      return results;
+    } finally {
+      this._scanningEndpoints = false;
     }
   }
   /* D-8: single-flight connect entry.
@@ -2955,10 +3059,15 @@ class WarpProfileEngine {
   async _startWithEndpointRotation(profile, gen, probeResults) {
     const pref = await this._endpointPref();
     /* BUILD 2053 (W1): the dial order is probe-earned (see
-     * warpDialOrder); tunnel+fetch attempts are capped at
-     * the first 5 — each attempt is still expensive, but the
-     * first dials are handshake-verified now. */
-    const candidates = warpDialOrder(profile, pref, probeResults).slice(0, 5);
+     * warpDialOrder). BUILD 2055 (WS2 + B3 bound): the
+     * attempt set is warpAttemptSet's — with a probe record
+     * the dial order dials in its exact order with only the
+     * verified-winner run capped at WARP_MAX_WINNER_ATTEMPTS
+     * (the unverified tail always dials in full); the old
+     * flat .slice(0, 5) could cut verified winners. Each
+     * attempt is still expensive, but the first dials are
+     * handshake-verified now. */
+    const candidates = warpAttemptSet(warpDialOrder(profile, pref, probeResults), probeResults);
     let lastErr = null;
     for (const ep of candidates) {
       if (gen !== undefined && this._gen.stale(gen)) throw connectCancelledError('warp');
@@ -5067,10 +5176,63 @@ class MozillaController extends ProcEngine {
   /* In-app ping via the core API (core_api.dart pingLocations —
    * the core measures the real delay through each location; the
    * answer can take up to two minutes, so the bridge is given
-   * the old host's 150 s-class window, not its 30 s default). A
-   * core refusal (e.g. 409) surfaces its own words via api(). */
-  async pingLocations(codes) {
-    return this.api('POST', '/api/locations/ping', { codes: codes || [] }, MOZILLA_PING_TIMEOUT_MS, 'Ping');
+   * the old host's 150 s-class window, not its 30 s default).
+   * BUILD 2055 (WS1): the core now STREAMS the answer (NDJSON,
+   * one LocationPing line per location as it completes, a
+   * final {"done":true,...} line) and the shell renders each
+   * row as its result lands via onPing(record) — the reference
+   * client's shape, replacing the all-or-nothing blocking call
+   * whose 409-or-2-minute silence was the 2054 defect. A pass
+   * failure is a whole 409 JSON answer BEFORE any stream: it
+   * throws with the core's own words (api()'s extraction) and
+   * .status set, exactly as the batch path did. When the
+   * stream bridge is unavailable (an older preload, the stub
+   * suites), fall back to the batch api() call and feed its
+   * locations through onPing in order. */
+  async pingLocations(codes, onPing) {
+    const body = { codes: codes || [] };
+    if (!window.ember || typeof window.ember.httpLocalStream !== 'function') {
+      const res = await this.api('POST', '/api/locations/ping', body, MOZILLA_PING_TIMEOUT_MS, 'Ping');
+      if (typeof onPing === 'function') {
+        const list = Array.isArray(res) ? res : ((res && res.locations) || []);
+        for (const rec of list) { if (rec && rec.code) onPing(rec); }
+      }
+      return res;
+    }
+    let done = null;
+    let measured = 0;
+    const r = await window.ember.httpLocalStream('POST', '/api/locations/ping', body, MOZILLA_PING_TIMEOUT_MS, line => {
+      let rec = null;
+      try { rec = JSON.parse(line); } catch { return; /* a partial/garbled line is skipped, never fatal */ }
+      if (!rec) return;
+      if (rec.done) { done = rec; return; }
+      if (rec.code) {
+        measured++;
+        if (typeof onPing === 'function') onPing(rec);
+      }
+    });
+    /* The diagnosable trail, same as api() (2052 W5): the ping
+     * call lands in service.log with its final status. */
+    shellLogSvc('shell mozilla api POST /api/locations/ping -> ' + (r ? r.status : 'no-answer'));
+    if (!r || r.status === 0) throw new Error('Mozilla core dashboard unreachable (the core may not be running).');
+    if (r.status !== 200) {
+      const msg = (r.json && (r.json.error || r.json.message)) || r.text || ('HTTP ' + r.status);
+      const e = new Error('Mozilla core dashboard: ' + msg);
+      e.status = r.status;
+      throw e;
+    }
+    /* BUILD 2055 (adversarial-review fix W1): a stream that
+     * ends WITHOUT its {"done":true} line is truncated — the
+     * core never said the measurement completed, so the
+     * partial rows already painted via onPing stand as
+     * partial, but the run itself is an ERROR, never a
+     * fabricated success. (The batch fallback above is
+     * unaffected: it has no stream to truncate.) */
+    if (!done) {
+      throw new Error('Mozilla ping stream ended before completion: the core closed the stream without its done line after ' +
+        measured + ' location(s) — the results shown are partial.');
+    }
+    return done;
   }
   /* Start ONLY the core process (for the dashboard / sign-in),
    * without the connect flow's TUN + SOCKS proofs: sign-in must
@@ -5643,6 +5805,8 @@ window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_
   WARP_ENDPOINT_FALLBACKS, warpEndpointCandidates,
   /* BUILD 2053: W1 probe scan surface + W2 dial order. */
   WARP_KNOWN_ENDPOINTS, WARP_PROBE_FRESH_MS, warpDialOrder, warpScanCandidatesFor,
+  /* BUILD 2055: WS2 attempt set (verified winners before fallbacks, winner run bounded by B3). */
+  warpAttemptSet, WARP_MAX_WINNER_ATTEMPTS,
   MASQUE_RUNGS, masqueLadder, AETHER_REGISTER_RUNGS, aetherRegisterLadder, aetherIdentityValid,
   /* BUILD 2053: A3 register budgets + dead-rung memory key. */
   AETHER_REGISTER_BUDGET_MS, AETHER_REGISTER_RUNG_BUDGET_MS, AETHER_REGISTER_DEAD_KEY,

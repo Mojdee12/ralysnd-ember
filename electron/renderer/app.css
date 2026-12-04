@@ -364,7 +364,27 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .mozilla-locations-head .t .ds{margin-top:3px;font-size:12.5px;color:var(--dim);line-height:1.45;}
 .mozilla-locations-head .val{flex:none;margin-left:auto;display:flex;align-items:center;}
 .mozilla-location-rows{display:block;width:100%;}
+/* BUILD 2055 (WS1): the persistent whole-ping failure line
+   inside the locations panel (the core's error verbatim —
+   it names the pass state when the pass is the failure). */
+.mozilla-ping-error{color:var(--red);font-size:12.5px;line-height:1.45;padding:6px 0 2px;}
 .mozilla-location-row .val{max-width:none;overflow:visible;}
+/* BUILD 2055 (WS2): the WARP endpoints panel — the same
+   block-panel shape as the Mozilla locations panel (head
+   row with the scan chip, a status line, a persistent error
+   line, and the endpoint rows on their own full-width
+   line). */
+.warp-endpoints-panel{display:block;padding:9px 2px;}
+.rows > .warp-endpoints-panel{border-top:1px solid var(--line);}
+.warp-endpoints-head{display:flex;align-items:flex-start;gap:14px;}
+.warp-endpoints-head .t{flex:1;min-width:0;}
+.warp-endpoints-head .t .nm{font-size:14.5px;font-weight:600;color:var(--text);}
+.warp-endpoints-head .t .ds{margin-top:3px;font-size:12.5px;color:var(--dim);line-height:1.45;}
+.warp-endpoints-head .val{flex:none;margin-left:auto;display:flex;align-items:center;}
+.warp-scan-status{font-size:12.5px;color:var(--dim);line-height:1.45;padding:6px 0 2px;}
+.warp-scan-error{color:var(--red);font-size:12.5px;line-height:1.45;padding:6px 0 2px;}
+.warp-endpoint-rows{display:block;width:100%;}
+.warp-endpoint-row .val{max-width:none;overflow:visible;}
 .mozilla-ping-one{cursor:pointer;font-size:10.5px;font-weight:700;letter-spacing:1.2px;
     text-transform:uppercase;color:var(--orange);
     border:1px solid rgba(255,122,41,.5);border-radius:999px;padding:3px 9px;margin-left:8px;}

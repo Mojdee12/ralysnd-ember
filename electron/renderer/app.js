@@ -76,6 +76,130 @@ async function persistSetting(key, value) {
 }
 async function persistProfiles() { await window.ember.store.set('profiles', store.profiles || []); }
 
+/* ---------- BUILD 2055 (WS3, P-1): the kill-switch driver ----------
+ * settings.killSwitch (default OFF — the owner's default-OFF law)
+ * guards a live tunnel session with persistent service-side rules:
+ * while armed, traffic may leave only through the tunnel interface
+ * (plus the engine/service executables, so the tunnel can
+ * re-establish, and loopback). The renderer drives the service
+ * through the fixed host contract — svc('killswitch.arm',
+ * {engine}) / svc('killswitch.disarm', {}) / svc('killswitch.state',
+ * {}) → {armed, interfaceIndex} — and follows USER INTENT exactly
+ * (the Android CoreService semantics: protection holds on
+ * UNEXPECTED death; only user intent releases it):
+ *   - a covered engine stamps Connected → arm (the engineState
+ *     listener registered in boot, next to the adoption listener);
+ *   - a user-initiated disconnect of the LAST covered session
+ *     (toggleConnect's disconnect paths call
+ *     killSwitchUserDisconnected) → disarm;
+ *   - an unexpected engine/proc death (wireServiceEvents'
+ *     proc.exit handling in controllers.js) → NO disarm. That is
+ *     the point of the feature;
+ *   - the Settings toggle flipped ON while a covered session is
+ *     Connected → arm for that session; flipped OFF → disarm
+ *     (killSwitchOnToggleFlip, called from wireToggles right after
+ *     the standard persistSetting);
+ *   - at shell start, a stale armed state with no live covered
+ *     session is released (killSwitchReconcileOnBoot) — a previous
+ *     life may have died holding it.
+ * Coverage is EXACTLY the engines the host can resolve a tunnel
+ * adapter index for. KILLSWITCH_ENGINES must match the host
+ * resolver's coverage; an engine outside it is never armed, its
+ * disconnect never disarms, and the Settings copy (KILLSWITCH_COPY)
+ * says so plainly. */
+const KILLSWITCH_ENGINES = ['v2ray', 'mozilla', 'openvpn'];
+const KILLSWITCH_COPY = 'Block traffic if the tunnel drops — guards V2Ray, Mozilla and OpenVPN sessions only; other engines are not covered.';
+function killSwitchCovered(engine) { return KILLSWITCH_ENGINES.includes(engine); }
+function killSwitchAnyCoveredLive() {
+  return KILLSWITCH_ENGINES.some(e => isConnectedWord(engineState.get(e)));
+}
+/* BUILD 2055 (W7): EVERY kill-switch service call from this
+ * driver (arm, disarm, state) goes through ONE serialized
+ * promise chain, so calls land at the service in the order the
+ * driver issued them — a fast disarm can never overtake a slow
+ * in-flight arm from the toggle-flip path and leave the service
+ * armed after the user's release already "ran". Each caller
+ * gets its OWN promise (its own result / rejection, so every
+ * existing error surface is unchanged); a failed call settles
+ * the chain link but never breaks the chain for later calls. */
+let killSwitchChain = Promise.resolve();
+function killSwitchCall(method, params) {
+  const run = killSwitchChain.then(() => window.ember.call(method, params));
+  killSwitchChain = run.then(() => {}, () => {});
+  return run;
+}
+async function killSwitchArm(engine) {
+  if (!killSwitchCovered(engine)) return;
+  if (settingGet('killSwitch') !== true) return;
+  try {
+    await killSwitchCall('killswitch.arm', { engine });
+    shellLog('shell killswitch armed engine=' + engine);
+  } catch (e) {
+    /* Never silent, never claim protection: the failure is named
+     * on the face's own error surface (Mozilla's page error line
+     * via paintMozillaError, plus the sticky bar every face's
+     * failures use — the mozillaAction shape). The session itself
+     * is NOT torn down. */
+    const err = new Error('Kill switch could not be armed for ' + (ENGINE_LABEL[engine] || engine) +
+      ' — this session is NOT protected by the kill switch: ' + (e && e.message ? e.message : String(e)));
+    if (engine === 'mozilla') paintMozillaError(err);
+    showSvcError(err);
+    shellLog('shell killswitch ARM FAILED engine=' + engine + ' error=' + (e && e.message ? e.message : String(e)));
+  }
+}
+async function killSwitchDisarm(reason) {
+  try {
+    await killSwitchCall('killswitch.disarm', {});
+    shellLog('shell killswitch disarmed (' + reason + ')');
+  } catch (e) {
+    showSvcError(new Error('Kill switch could not be disarmed (' + reason + ') — protection may still be holding: ' +
+      (e && e.message ? e.message : String(e))));
+    shellLog('shell killswitch DISARM FAILED (' + reason + ') error=' + (e && e.message ? e.message : String(e)));
+  }
+}
+/* User intent: toggleConnect's disconnect paths call this AFTER
+ * the engine's own stop has settled. An uncovered engine's
+ * disconnect never disarms; a covered disconnect disarms only
+ * when no other covered session is still Connected. */
+async function killSwitchUserDisconnected(engine) {
+  if (!killSwitchCovered(engine)) return;
+  /* Nothing was armed while the setting is OFF (killSwitchArm
+   * gates on it), so there is nothing to release — and a
+   * needless disarm could paint a false "protection may still
+   * be holding" error on a switch that was never on. */
+  if (settingGet('killSwitch') !== true) return;
+  if (killSwitchAnyCoveredLive()) return;
+  await killSwitchDisarm('user disconnect of ' + engine);
+}
+/* The Settings toggle flipped: ON arms for any live covered
+ * session; OFF releases the switch outright (user intent). */
+async function killSwitchOnToggleFlip(on) {
+  if (!on) { await killSwitchDisarm('kill switch turned off in Settings'); return; }
+  for (const e of KILLSWITCH_ENGINES) {
+    if (isConnectedWord(engineState.get(e))) await killSwitchArm(e);
+  }
+}
+/* Startup reconcile: no session is expected at a fresh start, so
+ * an armed state found here is stale (a previous life died
+ * holding it) and is released, with the release logged. A state
+ * error is logged and never blocks startup. */
+async function killSwitchReconcileOnBoot() {
+  let st = null;
+  try { st = await killSwitchCall('killswitch.state', {}); }
+  catch (e) {
+    shellLog('shell killswitch reconcile: state check failed: ' + (e && e.message ? e.message : String(e)));
+    return;
+  }
+  if (st && st.armed && !killSwitchAnyCoveredLive()) {
+    try {
+      await killSwitchCall('killswitch.disarm', {});
+      shellLog('shell killswitch reconcile: released a stale kill switch left armed by a previous session — no live V2Ray/Mozilla session at start');
+    } catch (e) {
+      shellLog('shell killswitch reconcile: stale release failed: ' + (e && e.message ? e.message : String(e)));
+    }
+  }
+}
+
 function route() {
   const h = (location.hash || '#/home').replace('#/', '');
   return ['home', 'home-connected', ...ENGINES, 'servers', 'settings', 'account', 'logs'].includes(h) ? h : 'home';
@@ -883,6 +1007,9 @@ function paintEnginePage() {
     }
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', null); setStat(sess, 'downloaded', null); setStat(sess, 'exit', null);
+    /* BUILD 2055 (WS2): the endpoint scan panel (scan
+     * control + verified winners from warpProbeResults). */
+    paintWarpEndpoints().catch(() => {});
   } else if (eng === 'emberwarp' || eng === 'masque') {
     const pick = settingGet('emberwarpEngine') || 'aether';
     const other = pick === 'aether' ? 'usque' : 'aether';
@@ -1255,7 +1382,11 @@ function engineToggleBinding(l, engine) {
   if (engine === 'urnetwork' && /providing/.test(l)) {
     return { disabled: 'Providing is hard-pinned OFF — this device never becomes an exit for strangers.', forceOff: true };
   }
-  if (/kill switch/.test(l)) return { disabled: 'Kill switch is not wired on Windows yet — nothing in the app consumes it.' };
+  // BUILD 2055 (WS3): the kill switch is wired — the driver at
+  // the top of this file consumes settings.killSwitch (arm on a
+  // covered Connected stamp, disarm on user disconnect / toggle
+  // off). Coverage is V2Ray + Mozilla only, named in the row copy.
+  if (/kill switch/.test(l)) return { key: 'killSwitch' };
   return { disabled: 'No behaviour is bound to this switch for ' + (ENGINE_LABEL[engine] || 'this engine') + ' in this build.' };
 }
 function toggleBinding(label, ctx) {
@@ -1269,11 +1400,15 @@ function toggleBinding(label, ctx) {
   }
   if (/start on boot/.test(l)) return { key: 'startOnBoot' };
   if (/close to tray/.test(l)) return { key: 'closeToTray' };
-  // Kill switch + Smart routing have NO consumer anywhere in the
-  // Windows shell or service (audit W11): honest disabled-with-reason
-  // rows, not live write-only toggles. (The Lantern page's smart
+  // Smart routing has NO consumer anywhere in the Windows shell
+  // or service (audit W11): an honest disabled-with-reason row,
+  // not a live write-only toggle. (The Lantern page's smart
   // routing row is handled above with its own allow-list reason.)
-  if (/kill switch/.test(l)) return { disabled: 'Kill switch is not wired on Windows yet — nothing in the app consumes it.' };
+  // BUILD 2055 (WS3): the kill switch DOES have a consumer now —
+  // the driver at the top of this file reads settings.killSwitch
+  // and arms/disarms the service's persistent rules by user
+  // intent, so this row is a live toggle on the canonical key.
+  if (/kill switch/.test(l)) return { key: 'killSwitch' };
   if (/smart routing/.test(l)) return { disabled: 'Smart routing is not wired on Windows yet — nothing in the app consumes it.' };
   if (/daily problem report/.test(l)) return { key: 'dailyProblemReport' };
   if (/fakedns/.test(l)) return { key: 'fakeDns' };
@@ -1430,6 +1565,10 @@ function wireToggles() {
       const on = !tgl.classList.contains('on');
       tgl.classList.toggle('on', on);
       await persistSetting(b.key, on);
+      // BUILD 2055 (WS3): the kill-switch toggle takes effect at
+      // flip time, not just at the next connect — ON arms for a
+      // live covered session, OFF disarms (user intent).
+      if (b.key === 'killSwitch') await killSwitchOnToggleFlip(on);
     };
     bindSrowToggleRow(row, tgl);
   });
@@ -1497,6 +1636,104 @@ async function cycleWarpEndpoint() {
   await window.ember.store.set('warpEndpointPref', next);
   await refreshWarpDisplay();
   showSvcNote('WARP endpoint set to ' + next + ' — applies on the next connect.');
+}
+/* BUILD 2055 (WS2): the WARP endpoint scan, surfaced on the
+ * page — src2's wg_scan_page in this shell's idiom (the
+ * Mozilla locations panel's shape): a user-invokable scan
+ * over the full sampled candidate pool via the EXISTING
+ * host probe (CTRLS.warp.scanWarpEndpoints — no connect),
+ * the verified winners listed winner-first with their
+ * handshake ms, read from the SAME warpProbeResults record
+ * the connect path writes, and a tap on a listed endpoint
+ * sets the dial preference (warpEndpointPref — the key
+ * cycleWarpEndpoint writes) for the next connect. Before
+ * this build the scan ran only inside connect attempts and
+ * its winners were never shown, so the picker's world
+ * collapsed to the profile endpoint + the 5 static
+ * KNOWN_ENDPOINTS (3 distinct IPs — the owner's report). */
+let warpScanning = false;
+let warpScanErrorText = '';
+async function setWarpEndpointPref(ep) {
+  if (!ep) return;
+  await window.ember.store.set('warpEndpointPref', ep);
+  await refreshWarpDisplay();
+  showSvcNote('WARP endpoint set to ' + ep + ' — applies on the next connect.');
+}
+async function runWarpEndpointScan() {
+  if (warpScanning) return;
+  warpScanning = true;
+  warpScanErrorText = '';
+  paintWarpEndpoints().catch(() => {});
+  try {
+    await CTRLS.warp.scanWarpEndpoints();
+  } catch (e) {
+    /* A probe failure is painted ON the panel (never
+     * swallowed) and also raised as the page's error. */
+    warpScanErrorText = String((e && e.message) || e);
+    showSvcError(e);
+  } finally {
+    warpScanning = false;
+    paintWarpEndpoints().catch(() => {});
+  }
+}
+async function paintWarpEndpoints() {
+  if (currentScreen !== 'warp') return;
+  const rowsHost = document.querySelector('#app .rows') || document.querySelector('#app .cards');
+  if (!rowsHost) return;
+  let panel = document.getElementById('warp-endpoints');
+  if (!panel) {
+    panel = document.createElement('div');
+    /* A block panel with its own head row, like the Mozilla
+     * locations panel — NOT a .krow (BUILD 2054 F1's lesson:
+     * a panel squeezed into a flex row clips its list). */
+    panel.className = 'warp-endpoints-panel';
+    panel.id = 'warp-endpoints';
+    rowsHost.appendChild(panel);
+  }
+  const p = CTRLS.warp.profile || store.warpProfile;
+  let rec = null, pref = null;
+  try { rec = await window.ember.store.get('warpProbeResults'); } catch { rec = null; }
+  try { pref = await window.ember.store.get('warpEndpointPref'); } catch { pref = null; }
+  const results = (rec && Array.isArray(rec.results)) ? rec.results.filter(r => r && r.endpoint) : [];
+  const msByEndpoint = new Map(results.map(r => [String(r.endpoint), r.handshakeMs]));
+  const list = p ? await warpEndpointCycleList(p) : [...WARP_KNOWN_ENDPOINTS];
+  /* The record's age, shown when it is no longer fresh (the
+   * connect path's freshness window is 10 minutes). */
+  const stale = !!(rec && rec.at && (Date.now() - rec.at) > 10 * 60 * 1000);
+  const ageMin = rec && rec.at ? Math.max(1, Math.round((Date.now() - rec.at) / 60000)) : 0;
+  let statusLine;
+  if (warpScanning) statusLine = 'Scanning endpoints…';
+  else if (!rec) statusLine = 'No endpoint scan yet — the dial list below is only the registered endpoint and the built-in known fallbacks, none of them verified on this network. Run a scan to find the endpoints that actually answer here.';
+  else if (!results.length) statusLine = 'The last scan found no endpoint that answered the handshake — the dial list falls back to the built-in known endpoints below.';
+  else statusLine = results.length + ' verified endpoint' + (results.length === 1 ? '' : 's') + ' from the last scan' +
+    (stale ? ' — scanned ' + ageMin + ' min ago, so the list may be stale; scan again for a fresh one.' : '.');
+  panel.innerHTML = '<div class="warp-endpoints-head"><div class="t"><div class="nm">WARP Endpoints</div>' +
+    '<div class="ds">The scan probes sampled Cloudflare WARP endpoints with real WireGuard handshakes using this device\u2019s registered keys. Only endpoints that answer are verified. Tap an endpoint to dial it on the next connect.</div></div>' +
+    '<div class="val"><span class="chipbtn o warp-scan-btn" data-ember-wired="1">' + (warpScanning ? 'Scanning\u2026' : (rec ? 'Scan again' : 'Scan endpoints')) + '</span></div></div>' +
+    '<div class="warp-scan-status">' + esc(statusLine) + '</div>' +
+    '<div class="warp-scan-error"' + (warpScanErrorText ? '' : ' style="display:none"') + '>' + esc(warpScanErrorText) + '</div>' +
+    '<div class="warp-endpoint-rows">' +
+    list.map(ep => {
+      const ms = msByEndpoint.get(ep);
+      const bits = [];
+      if (ms !== undefined) bits.push('handshake ' + ms + ' ms · verified by scan');
+      else if (p && ep === p.endpoint) bits.push('registered endpoint — not verified by a scan');
+      else bits.push('built-in fallback — not verified by a scan');
+      if (pref && ep === pref) bits.push('your pick for the next connect');
+      return '<div class="krow warp-endpoint-row" data-endpoint="' + esc(ep) + '">' +
+        '<div class="t"><div class="nm">' + esc(ep) + '</div>' +
+        '<div class="ds">' + esc(bits.join(' · ')) + '</div></div>' +
+        '<div class="val">' + (pref && ep === pref ? 'Dial next' : 'Use') + ' <span class="chev">›</span></div></div>';
+    }).join('') + '</div>';
+  const scanBtn = panel.querySelector('.warp-scan-btn');
+  if (scanBtn) scanBtn.onclick = () => { runWarpEndpointScan(); };
+  panel.querySelectorAll('.warp-endpoint-row').forEach(row => {
+    row.style.cursor = 'pointer';
+    row.onclick = async () => {
+      try { await setWarpEndpointPref(row.dataset.endpoint || ''); }
+      catch (e) { showSvcError(e); }
+    };
+  });
 }
 async function cycleLanternServer(valEl) {
   const servers = await CTRLS.lantern.servers();
@@ -1583,6 +1820,10 @@ function wireKrows() {
      * painter-bound (row click = pick, per-row Ping chip) —
      * the generic row wiring must never claim or stub them. */
     if (row.closest && row.closest('#mozilla-locations')) return;
+    /* BUILD 2055 (WS2): the WARP endpoints panel's rows are
+     * painter-bound (row click = set the dial preference) —
+     * the generic row wiring must never claim or stub them. */
+    if (row.closest && row.closest('#warp-endpoints')) return;
     const nm = ((row.querySelector('.nm') || {}).textContent || '').trim();
     const val = row.querySelector('.val');
     if (!val || val.querySelector('.tgl')) return; // toggle rows handled by wireToggles
@@ -1827,10 +2068,11 @@ const ENGINE_SECTION_ROWS = {
   wireguard: [
     { t: 'Selected tunnel', d: 'The WireGuard profile used on connect', type: 'val', val: 'Servers ›', act: 'servers' },
     { t: 'DNS', d: 'Resolver for the tunnel', type: 'val', val: 'From config ›', act: 'dis', reason: 'DNS is taken from the tunnel config.' },
-    { t: 'Kill switch', d: 'Block traffic if the tunnel drops', type: 'tgl' },
+    { t: 'Kill switch', d: KILLSWITCH_COPY, type: 'tgl' },
   ],
   warp: [
     { t: 'Endpoint', d: 'Cloudflare endpoint for the WARP tunnel', type: 'val', val: 'Cycle ›', act: 'warpEndpoint' },
+    { t: 'Scan endpoints', d: 'Probe the sampled WARP endpoints with real handshakes; the verified winners list on this page', type: 'val', val: 'Scan ›', act: 'warpScan' },
     { t: 'Register', d: 'Mint a fresh WARP identity with Cloudflare', type: 'val', val: 'Register ›', act: 'warpRegister' },
     { t: 'Mode', d: 'Plain WARP only on Windows', type: 'val', val: 'WARP ›', act: 'dis', reason: 'Only plain WARP exists on Windows; the other modes live in Android Settings.' },
   ],
@@ -1845,12 +2087,12 @@ const ENGINE_SECTION_ROWS = {
   emberwarp: [
     { t: 'Core pick', d: 'aether (default) or usque (alternate) — read at connect time', type: 'val', val: '', act: 'corePick' },
     { t: 'Protocol', d: 'EmberWarp and MASQUE are the two sides of one engine', type: 'val', val: 'MASQUE ›', act: 'protoSwap' },
-    { t: 'Kill switch', d: 'Block traffic if the tunnel drops', type: 'tgl' },
+    { t: 'Kill switch', d: KILLSWITCH_COPY, type: 'tgl' },
   ],
   masque: [
     { t: 'Core pick', d: 'aether (default) or usque (alternate) — read at connect time', type: 'val', val: '', act: 'corePick' },
     { t: 'Protocol', d: 'EmberWarp and MASQUE are the two sides of one engine', type: 'val', val: 'EmberWarp ›', act: 'protoSwap' },
-    { t: 'Kill switch', d: 'Block traffic if the tunnel drops', type: 'tgl' },
+    { t: 'Kill switch', d: KILLSWITCH_COPY, type: 'tgl' },
   ],
   urnetwork: [
     { t: 'Providing', d: 'Never become an exit node for strangers', type: 'tgl' },
@@ -2101,15 +2343,38 @@ async function paintMozillaLocations() {
     panel.id = 'mozilla-locations';
     rowsHost.appendChild(panel);
   }
+  /* BUILD 2055 (WS1): the whole-ping failure line's text —
+   * kept OUTSIDE paintRows so a streamed repaint cannot wipe
+   * it; runPing sets it on failure and clears it at the start
+   * of the next run. */
+  let pingErrorText = '';
+  /* BUILD 2055 (W6): per-PANEL single-flight for runPing. The
+   * flag lives HERE, in the paintMozillaLocations scope — not
+   * inside paintRows, whose closures are rebuilt on every
+   * streamed repaint — so a Ping-all run and a per-row Ping run
+   * can never overlap: two live runs would each merge into
+   * their own `current` array and repaint over each other.
+   * There is no busy affordance in the 2054 panel design to
+   * reuse, so a refused tap is simply ignored (the in-flight
+   * run keeps painting); no new control is invented. */
+  let pingInFlight = false;
   const paintRows = locations => {
-    const sorted = window.EmberControllers.sortMozillaLocationsByPing(locations);
+    /* The list this paint stands on: runPing merges streamed
+     * records into it (by code) and repaints as each lands. */
+    const current = (locations || []).slice();
+    const sorted = window.EmberControllers.sortMozillaLocationsByPing(current);
     panel.innerHTML = '<div class="mozilla-locations-head"><div class="t"><div class="nm">Mozilla Locations</div>' +
       '<div class="ds mozilla-locations-note">Loaded in the app from the Mozilla core. Tap a location to choose it; Ping all measures real delay through the core.</div></div>' +
       '<div class="val"><span class="chipbtn o mozilla-ping-all" data-ember-wired="1">Ping all</span></div></div>' +
+      '<div class="mozilla-ping-error"' + (pingErrorText ? '' : ' style="display:none"') + '>' + esc(pingErrorText) + '</div>' +
       '<div class="mozilla-location-rows">' +
       sorted.map(loc => {
         const p = window.EmberControllers.mozillaLocationPing(loc);
-        const right = p.ms > 0 ? p.ms + ' ms' : (p.error ? 'Failed' : '—');
+        /* BUILD 2055 (WS1, D3): a failed location paints its
+         * REASON (the core's own error words, truncated sane),
+         * never the bare word "Failed" alone. */
+        const reason = p.error.length > 90 ? p.error.slice(0, 87) + '\u2026' : p.error;
+        const right = p.ms > 0 ? p.ms + ' ms' : (p.error ? 'Failed \u2014 ' + reason : '—');
         return '<div class="krow mozilla-location-row" data-code="' + esc(loc.code || '') + '">' +
           '<div class="t"><div class="nm">' + esc(loc.city || loc.name || loc.code || '') + '</div>' +
           '<div class="ds">' + esc(loc.name || '') + (loc.server ? ' · ' + esc(loc.server) : '') + (loc.recommended ? ' · Recommended' : '') + '</div></div>' +
@@ -2136,12 +2401,59 @@ async function paintMozillaLocations() {
       }
     };
     const runPing = async codes => {
-      await pingGate();
-      await CTRLS.mozilla.pingLocations(codes);
+      /* BUILD 2055 (W6): single-flight — a second invocation
+       * while a run is in flight is refused outright; the
+       * in-flight run continues untouched. Both the Ping-all
+       * button and the per-row chips funnel through here, so
+       * the guard lives here. */
+      if (pingInFlight) return;
+      pingInFlight = true;
+      try {
+      /* BUILD 2055 (WS1): a new run clears the previous run's
+       * failure line first — in the variable (so repaints
+       * keep it cleared) and in the live element. */
+      pingErrorText = '';
+      const staleErr = panel.querySelector('.mozilla-ping-error');
+      if (staleErr) { staleErr.textContent = ''; staleErr.style.display = 'none'; }
+      try {
+        await pingGate();
+        /* Each streamed record merges into the CURRENT list
+         * (matched by code; the stream record's `error` is
+         * stored as the GET shape's ping_error too) and the
+         * rows repaint IMMEDIATELY — a row shows its ms or
+         * its failure as its own result lands, not at the
+         * end of the run. Unreported locations keep their
+         * previous/"—" state. */
+        await CTRLS.mozilla.pingLocations(codes, rec => {
+          if (!rec || !rec.code) return;
+          const merged = { ping_ms: rec.ping_ms, ping_error: rec.error || '', error: rec.error || '' };
+          const idx = current.findIndex(l => l && l.code === rec.code);
+          if (idx >= 0) current[idx] = { ...current[idx], ...merged };
+          else current.push({ ...rec, ...merged });
+          paintRows(current);
+        });
+      } catch (e) {
+        /* Whole-ping failure (e.g. the 409 pass-state refusal):
+         * a PERSISTENT line inside the locations panel carries
+         * the error verbatim — in addition to the caller's
+         * banner. Rows are NEVER reset: results already
+         * painted stay painted. */
+        pingErrorText = String((e && e.message) || e);
+        const errEl = panel.querySelector('.mozilla-ping-error');
+        if (errEl) { errEl.textContent = pingErrorText; errEl.style.display = ''; }
+        else paintRows(current);
+        throw e;
+      }
       // Display comes from a fresh GET /api/locations (the
       // core merges the measurement into the list it serves).
       const fresh = await CTRLS.mozilla.locations();
       paintRows((fresh && fresh.locations) || []);
+      } finally {
+        /* W6: the flight ends only when the run has FULLY
+         * settled (stream + authoritative refresh, or the
+         * rethrown failure) — never mid-run. */
+        pingInFlight = false;
+      }
     };
     const pingBtn = panel.querySelector('.mozilla-ping-all');
     if (pingBtn) pingBtn.onclick = async () => {
@@ -2336,6 +2648,11 @@ function wireEngineSection() {
     else if (act === 'urPage') go(() => { location.hash = '#/urnetwork'; });
     else if (act === 'lanternServer') go(() => cycleLanternServer(val));
     else if (act === 'warpEndpoint') go(cycleWarpEndpoint);
+    else if (act === 'warpScan') go(async () => {
+      const el = document.getElementById('warp-endpoints');
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' });
+      await runWarpEndpointScan();
+    });
     else if (act === 'warpRegister') go(async () => { await CTRLS.warp.register(true); await refreshWarpDisplay(); showSvcNote('WARP identity registered with Cloudflare.'); });
     else if (act === 'ovpnImport') go(() => pickImportFile());
     else if (act === 'protoSwap') go(() => { location.hash = eng === 'emberwarp' ? '#/masque' : '#/emberwarp'; });
@@ -4420,6 +4737,11 @@ async function toggleConnect(engine) {
         if (sb && sb.running) await sb.stop(); else await c.stop();
         if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
         await endTrafficSession();
+        // BUILD 2055 (WS3): user intent — a deliberate disconnect
+        // of the last covered session releases the kill switch
+        // (the helper filters: urnetwork is not covered and never
+        // disarms; a still-Connected Mozilla session holds it).
+        await killSwitchUserDisconnected(engine);
       }
       else {
         // The selected profile may be a sing-box profile even though
@@ -4500,6 +4822,11 @@ async function toggleConnect(engine) {
       }
     } else if (engine === 'openvpn') {
       await c.toggle(selectedProfileFor('openvpn'));
+      // BUILD 2055 (WS3): user intent — a deliberate OpenVPN
+      // disconnect releases the kill switch when it was the last
+      // covered session (OpenVPN is covered: the host resolves
+      // its fixed adapter name).
+      if (wasConnected) await killSwitchUserDisconnected(engine);
     } else if (engine === 'psiphon' && !wasConnected) {
       // BUILD 2052 (W4): engine exclusivity before a Psiphon
       // connect — the old host's rule ("One tunnel at a time:
@@ -4526,7 +4853,17 @@ async function toggleConnect(engine) {
         return;
       }
       await c.toggle(undefined, undefined, { proxyMode });
-    } else await c.toggle(undefined, undefined, { proxyMode }); // mozilla disconnect / psiphon / emberwarp / masque (ProcEngine family)
+    } else {
+      // mozilla disconnect / psiphon / emberwarp / masque (ProcEngine family)
+      const ksWasConnected = wasConnected;
+      await c.toggle(undefined, undefined, { proxyMode });
+      // BUILD 2055 (WS3): user intent — a deliberate disconnect
+      // releases the kill switch when it was the last covered
+      // session (the helper filters: psiphon / emberwarp /
+      // masque are not covered and never disarm; a connect —
+      // wasConnected false — never reaches the disarm).
+      if (ksWasConnected) await killSwitchUserDisconnected(engine);
+    }
   } catch (e) {
     // BUILD 2047 (item 9): the failure, with its message, goes to
     // service.log too — "attempted and died in the shell" must be
@@ -4696,12 +5033,20 @@ async function boot() {
   // chain is retired), so boot calls maybeReconcile directly at
   // its end — the host IS the app, already running by then.
   let reconciled = false;
+  /* BUILD 2055 (B2): the adoption promise — maybeReconcile's
+   * inner chain (reconcile + the autoConnect follow-on), captured
+   * so boot's tail can await its FULL settlement before the
+   * kill-switch reconcile makes its disarm decision. Adoption
+   * stamps Connected asynchronously inside that chain; deciding
+   * stale-vs-live before it lands could disarm the switch under
+   * a live adopted session (fail-open, silently). */
+  let adoptionPromise = Promise.resolve();
   const maybeReconcile = data => {
     if (reconciled || !data || data.state !== 'running') return;
     reconciled = true;
     const wgProfileNames = (store.profiles || []).filter(p => p.engine === 'wireguard')
       .map(p => p.name || p.id);
-    reconcile({ wgProfileNames, proxyMode: settingGet('tunMode') === false,
+    adoptionPromise = reconcile({ wgProfileNames, proxyMode: settingGet('tunMode') === false,
       sessionEngine: store.selectedEngine }).then(async () => {
       // settings.autoConnect consumer: connect the selected engine
       // once at boot, only when nothing was adopted live.
@@ -4743,6 +5088,15 @@ async function boot() {
   });
   engineState.on(() => blockedWatcher.sync());
   blockedWatcher.sync();
+  /* BUILD 2055 (WS3): the kill-switch arm hook — a covered
+   * engine stamping Connected arms the switch when the setting
+   * is on (boot adoption included: the listener is registered
+   * before maybeReconcile runs below). Nothing anywhere in the
+   * shell disarms on a state transition: an unexpected drop
+   * keeps the protection, and only toggleConnect's user-intent
+   * disconnect paths and the Settings toggle release it (the
+   * driver at the top of this file). */
+  engineState.on((eng, word) => { if (eng && isConnectedWord(word)) killSwitchArm(eng).catch(() => {}); });
   // Home corner SESSION clock tick (1 s): repaints only the time
   // span when Home is on screen with a live session.
   telemetryEvery(() => {
@@ -4778,5 +5132,16 @@ async function boot() {
   // BUILD 2050 (R-04): there is no service to wait for — the
   // host IS the app, so boot reconciliation runs at once.
   maybeReconcile({ state: 'running' });
+  /* BUILD 2055 (B2): the kill-switch stale-release decision is
+   * made ONLY after adoption has fully settled (await
+   * adoptionPromise) — an adopted covered session must already
+   * carry its Connected stamp when killSwitchReconcileOnBoot
+   * looks, or the reconcile would release the switch under a
+   * live session. killSwitchReconcileOnBoot keeps its own
+   * semantics: a state error is logged, never a disarm on
+   * uncertainty. Nothing follows this in boot, so awaiting
+   * inline delays nothing else. */
+  await adoptionPromise;
+  await killSwitchReconcileOnBoot().catch(() => {});
 }
 boot().catch(e => { document.getElementById('app').textContent = 'Failed to start: ' + e.message; });
