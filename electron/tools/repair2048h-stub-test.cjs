@@ -291,7 +291,11 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     async function toggleConnect(e) { toggleCalls.push(e); }
     function selectedProfile() { return (store.profiles || []).find(p => p.id === store.selectedProfileId) || null; }
     const engineState = { get: e => (R.words && R.words[e]) || 'Idle' };
-    const LOGS = { lines: () => [{ key: 'xray', ts: 1, line: 'hello log' }] };
+    /* BUILD 2056 (WS-C): the report builder reads the per-source
+     * surface (keys/problemLines/recentLines), not lines(null). */
+    const LOGS = { lines: () => [{ key: 'xray', ts: 1, line: 'hello log' }],
+      keys: () => ['xray'], problemLines: () => [],
+      recentLines: () => [{ ts: 1, line: 'hello log' }] };
     const fetchCalls = [];
     const saveDailyCalls = [], saveTextCalls = [];
     let backupImportData = null;
@@ -402,7 +406,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
       store.settings = { hwid: 'HWID-SECRET-1', lanAuthUser: 'lanuser', fakeDns: true, apiToken: 'TOKEN-SECRET-9' };
       store.profiles = [{ id: 'p9', name: 'Seeded', protocol: 'vless', link: 'vless://SECRETKEY@h.example:443' }];
       store.selectedProfileId = 'p9';
-      const rep = buildProblemReport();
+      const rep = await buildProblemReport();   // BUILD 2056 (WS-C): the builder is async (shell.logTail)
       R.out.report = { excludesHwid: !rep.includes('HWID-SECRET-1') && rep.includes('hwid: [excluded]'),
         excludesPinKey: !rep.includes('TOKEN-SECRET-9') && rep.includes('apiToken: [excluded]'),
         excludesLink: !rep.includes('SECRETKEY') && rep.includes('Seeded (vless)'),

@@ -8,7 +8,14 @@
  *     workDir = the core executable's directory (never the
  *     SYSTEM service's System32 cwd). Stop closes stdin FIRST
  *     (proc.close-stdin) before proc.stop — the old host's
- *     stop() shape.
+ *     stop() shape. [BUILD 2056 round-2 L2 SUPERSESSION: the
+ *     renderer pre-close is REMOVED — it raced the host's
+ *     WS-E2 exit-cause mark (the core could exit on the
+ *     pre-close before proc.stop's _stopRec marked the record
+ *     hostStopped, painting a user stop 'Failed'); the polite
+ *     stdin close now happens host-side inside proc.stop,
+ *     after the mark. The two locks below assert the NEW
+ *     order. The stdin:true pipe itself is unmoved.]
  *  2  Mozilla dashboard port move (old host _moveApi): main's
  *     ember:prepareMozillaData bind-tests the configured port,
  *     moves dashboard.listen up (max 3 moves) when taken, and
@@ -58,10 +65,18 @@ check('MozillaController.start spawns with stdin:true + workDir (core exe dir)',
 check('MozillaController records the prepared dashboard listen as its dashboard base',
   /prep\.listen/.test(mozStartSlice) && /dashboardBase/.test(mozStartSlice));
 const mozClassSlice = sliceOf(ctrlSrc, 'class MozillaController', 'class UrEngineController');
-check('MozillaController.stop closes stdin before proc.stop (polite stop)',
-  /proc\.close-stdin/.test(mozClassSlice) &&
-  mozClassSlice.indexOf('proc.close-stdin') < mozClassSlice.lastIndexOf("super.stop()") + 1 &&
-  /async stop\(\)/.test(mozClassSlice), mozClassSlice.slice(-600));
+/* BUILD 2056 (adversarial round 2, L2) — SUPERSEDES the 2048
+ * "stop closes stdin before proc.stop" lock: the renderer
+ * pre-close raced the host's exit-cause mark, so stop() now
+ * goes straight to super.stop() (whose host path closes stdin
+ * itself, after marking hostStopped). Assert the NEW shape:
+ * MozillaController.stop issues NO proc.close-stdin svc call
+ * and ends in super.stop(). */
+const mozStopSlice = sliceOf(mozClassSlice, 'async stop()', '/* The proven spawn shape');
+check('MozillaController.stop issues NO renderer proc.close-stdin before super.stop() (BUILD 2056 L2 — the host closes stdin inside proc.stop, after its hostStopped mark)',
+  /async stop\(\)/.test(mozClassSlice) &&
+  !/svc\('proc\.close-stdin'/.test(mozStopSlice) &&
+  /return super\.stop\(\)/.test(mozStopSlice), mozStopSlice.slice(-600));
 check('Mozilla sessionLink builds the URL from the prepared dashboard base, not the hard-coded one',
   /this\.dashboardBase/.test(sliceOf(ctrlSrc, 'async sessionLink()', '/* Start ONLY the core process')));
 
@@ -307,9 +322,9 @@ const MH = {};
     R.mozBase === 'http://127.0.0.1:10821', String(R.mozBase));
   check('mozilla session link opens on the prepared port',
     R.mozLink === 'http://127.0.0.1:10821/app/login/abc123', String(R.mozLink));
-  check('mozilla stop: proc.close-stdin precedes proc.stop (polite stop first)',
-    Array.isArray(R.mozStopOrder) && R.mozStopOrder.indexOf('proc.close-stdin') >= 0 &&
-    R.mozStopOrder.indexOf('proc.close-stdin') < R.mozStopOrder.indexOf('proc.stop'),
+  check('mozilla stop: NO proc.close-stdin precedes proc.stop (BUILD 2056 L2 supersedes the 2048 polite-stop-first lock — proc.stop\u2019s host path closes stdin after marking hostStopped)',
+    Array.isArray(R.mozStopOrder) && R.mozStopOrder.indexOf('proc.stop') >= 0 &&
+    R.mozStopOrder.indexOf('proc.close-stdin') === -1,
     JSON.stringify(R.mozStopOrder));
   check('mozilla ensureCoreRunning spawns with stdin:true + workDir too',
     !!R.mozEnsureStart && R.mozEnsureStart.stdin === true && R.mozEnsureStart.workDir === 'C:\\app\\core',

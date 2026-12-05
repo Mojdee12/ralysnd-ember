@@ -449,6 +449,7 @@ const SYNC_IO_DISPOSITIONS = [
   ['host/host-log.js', 'mkdirSync', '#13', 'startup log directory creation'],
   ['host/host-log.js', 'statSync', '#13', 'startup roll size check, once at surface start'],
   ['host/host-log.js', 'existsSync', '#13', 'HostLog DACL pass (BUILD 2055, W-H2): which of service.log / service.log.old exist to be tightened — once per construction, startup-only, beside the other #13 startup sites'],
+  ['host/host-log.js', 'readFileSync', '#21', 'service-log tail reader (BUILD 2056, WS-C): the shell.logTail verb reads service.log.old + service.log for the problem report — user-invoked cadence only (save / daily report), never a connect path; the #17 class'],
   /* host/integration.js — converge wiring, audit site #12 scope */
   ['host/integration.js', 'existsSync', '#12 scope', 'wgStoreState during the startup converge pass — the store-existence half of the DACL check, not a connect leg'],
   /* host/job-object.js — scope exclusion */

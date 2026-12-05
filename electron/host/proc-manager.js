@@ -29,7 +29,11 @@
  *     (stderr lines and lines beginning with ERROR), line hooks
  *     panic-guarded, proc.output / proc.exit events (R-10);
  *   - stop: close stdin → 1.5 s grace → kill → 2 s wait;
- *     PID-guarded stopPID; serial stopAll (R-11). */
+ *     PID-guarded stopPID; serial stopAll (R-11).
+ * BUILD 2056 (WS-E2, E2a): the exit record also carries WHY
+ * the child ended — cause 'exit' | 'host-stop' | 'signal' —
+ * because exitCode -1 alone collapsed a clean host stop and a
+ * signal death into one bare number (see the close handler). */
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { spawnGuard } = require('./manager-boundary');
@@ -252,8 +256,16 @@ class ProcManager {
       }
     }
     const rec = {
-      state: { name, running: true, pid: child.pid, exitCode: -1, exited: false, startedAtMs: this.now() },
+      state: { name, running: true, pid: child.pid, exitCode: -1, exited: false, startedAtMs: this.now(),
+        /* BUILD 2056 (WS-E2, E2a): WHY the child ended, set by
+         * the close handler — 'exit' | 'host-stop' | 'signal';
+         * null while it runs. */
+        cause: null },
       child, stdin: !!spec.stdin, exe: resolved.exePath, args,
+      /* BUILD 2056 (WS-E2, E2a): set by the stop paths BEFORE
+       * they touch the child, so the close handler can tell a
+       * deliberate host stop from a death. */
+      hostStopped: false,
       done: null, _resolveDone: null,
     };
     rec.done = new Promise((r) => { rec._resolveDone = r; });
@@ -276,16 +288,32 @@ class ProcManager {
     scanStream(rec.child.stderr, onLine('stderr'));
     let spawnError = null;
     rec.child.on('error', (e) => { spawnError = e; });
-    rec.child.on('close', (code) => {
+    rec.child.on('close', (code, signal) => {
       const st = rec.state;
       st.running = false;
       st.exited = true;
       st.exitCode = (typeof code === 'number') ? code : -1;
+      /* BUILD 2056 (WS-E2, E2a): the exit CAUSE, recorded apart
+       * from the code. exitCode -1 is only the sentinel for "no
+       * numeric status", and on Windows the host's own stop
+       * (stdin close → grace → child.kill/TerminateProcess via
+       * libuv) closes with code=null + a term signal — so before
+       * this build a polite numeric exit, a host stop, a host
+       * kill after grace and an external signal death ALL logged
+       * the same bare "-1", and the renderer painted clean stops
+       * 'Failed'. The cause separates them: 'host-stop' whenever
+       * a stop path marked this record (whatever code the close
+       * then reports), else 'exit' for a numeric code, else
+       * 'signal'. exitCode keeps its numeric-or-(-1) meaning for
+       * every existing consumer — this field is additive. */
+      st.cause = rec.hostStopped ? 'host-stop'
+        : (typeof code === 'number' ? 'exit' : 'signal');
       if (spawnError && !st.lastError) st.lastError = String((spawnError && spawnError.message) || spawnError);
       this._log('ember-service: proc.exit name=' + st.name + ' exe=' + rec.exe + ' code=' + st.exitCode +
+        ' cause=' + st.cause + (signal ? ' signal=' + signal : '') +
         ' lastError=' + JSON.stringify(st.lastError || '') + ' lastLine=' + JSON.stringify(st.lastErrorLine || ''));
       rec._resolveDone();
-      this._emit({ v: 1, event: 'proc.exit', data: { name: st.name, code: st.exitCode } });
+      this._emit({ v: 1, event: 'proc.exit', data: { name: st.name, code: st.exitCode, cause: st.cause, signal: signal || null } });
     });
   }
   _emit(ev) {
@@ -364,6 +392,11 @@ class ProcManager {
    * bridge and lanternd end politely on stdin close), wait the
    * grace, then kill, then a bounded wait. */
   async _stopRec(name, rec) {
+    /* BUILD 2056 (WS-E2, E2a): the host is stopping this record
+     * (stop and stopPID both land here) — mark it BEFORE stdin
+     * closes or any kill runs, so the close handler records the
+     * exit as a host stop, not a death. */
+    rec.hostStopped = true;
     if (!rec.state.running) {
       this._log('ember-service: proc.stop name=' + name + ': already exited (code ' + rec.state.exitCode + ')');
       return Object.assign({}, rec.state);
@@ -386,6 +419,9 @@ class ProcManager {
   killAllSync() {
     for (const rec of this.procs.values()) {
       if (!rec.state.running) continue;
+      /* BUILD 2056 (WS-E2, E2a): a killAllSync kill is a host
+       * stop too — mark before the kill, as _stopRec does. */
+      rec.hostStopped = true;
       try { if (rec.child.stdin) rec.child.stdin.end(); } catch {}
       try { rec.child.kill(); } catch {}
     }

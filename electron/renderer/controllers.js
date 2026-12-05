@@ -2754,12 +2754,59 @@ function warpAttemptSet(order, probeResults) {
     return keptWinners <= WARP_MAX_WINNER_ATTEMPTS;
   });
 }
+/* BUILD 2056 (WS-B, B1/B2): the WARP page scan's plain-
+ * language surface. The 2055 panel painted raw internal
+ * e.message strings (2055-warp-scan-diagnosis catalogue
+ * E1–E7) — including a COMPLETED zero-result scan re-styled
+ * as an error (E4). Two helpers own the fix:
+ *
+ * warpScanPlainError(e) maps every catalogue class to a
+ * plain sentence (Android wg_scan_page's shape: key problems
+ * named as key problems, everything else one generic honest
+ * sentence). It is IDEMPOTENT over its own outputs, so both
+ * the controller (which throws mapped errors) and the panel
+ * (which maps again at paint time) can apply it safely. The
+ * RAW text never reaches the panel — scanWarpEndpoints logs
+ * it to service.log via shellLogSvc before throwing the
+ * mapped error.
+ *
+ * warpTunSessionLabel(procName) names the live session class
+ * behind a 'tun-*' proc name for the B1 guard's reason. */
+const WARP_TUN_SESSION_LABELS = {
+  xray: 'V2Ray', singbox: 'sing-box', mozilla: 'Mozilla', openvpn: 'OpenVPN',
+  wireguard: 'WireGuard', warp: 'WARP', emberwarp: 'EmberWarp',
+};
+function warpTunSessionLabel(procName) {
+  const session = String(procName || '').replace(/^tun-/, '');
+  if (!session) return 'tunnel';
+  return WARP_TUN_SESSION_LABELS[session] ||
+    (session.charAt(0).toUpperCase() + session.slice(1));
+}
+function warpScanPlainError(e) {
+  const raw = String((e && e.message) || e || '');
+  const text = raw.replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/, '');
+  if (/^Disconnect the .+ session before scanning/.test(text)) return text;
+  if (/^The scan could not check whether a connection is up/.test(text)) return text;
+  if (/register first/.test(text)) return 'No WARP profile yet — register first, then scan endpoints.';
+  if (/already running/i.test(text)) return 'A scan is already running — wait for it to finish.';
+  if (/not valid WireGuard keys/.test(text)) return text;   // already plain (idempotent)
+  if (/not a WireGuard key/i.test(text)) {
+    return 'This profile\u2019s keys are not valid WireGuard keys — re-register the WARP identity, then scan again.';
+  }
+  return 'The scan could not run. Try again.';
+}
 class WarpProfileEngine {
   constructor() { this.engine = 'warp'; this.wg = new WgEngine('warp', 'warp'); this.profile = null;
     this.lastIdentitySource = null;   // provenance of the profile connect() last obtained
     this._connectFlight = null;       // D-8 single-flight
     this._stopFlight = null;          // BUILD 2053 fix round 2 (NC-1): stopping fence
     this._scanningEndpoints = false;  // BUILD 2055 (WS2): page-scan single-flight
+    this._scanProgressCb = null;      // BUILD 2056 (WS-B, B3): the page scan's progress sink (host wg.probeProgress events)
+    /* BUILD 2056 (adversarial round 2, M1): NO shared
+     * last-probe-cancelled flag — _probeWarp returns each
+     * call's own {results, cancelled}, so a connect-path
+     * probe can never re-label a page scan's outcome (or
+     * vice versa). */
     /* BUILD 2049 WS-C (review H-1): the shared connect
      * generation — this face was the ONLY connect controller
      * without one, so a deliberate cancel during Registering
@@ -2850,8 +2897,15 @@ class WarpProfileEngine {
    * persists the verified winners to the warpProbeResults
    * record ({at, results}) — the ONE record the connect path
    * and the WARP page both read (BUILD 2055 WS2). THROWS on
-   * failure: the callers decide what a failure means. */
-  async _probeWarp(profile) {
+   * failure: the callers decide what a failure means.
+   * BUILD 2056 (adversarial round 2, M1): resolves THIS
+   * call's own {results, cancelled} — the cancelled flag
+   * rides the call's own verb result, never a shared field,
+   * so interleaved probes cannot re-label each other.
+   * opts.pageScan marks the panel's page scan: it is the
+   * only probe the host registers for wg.probeCancel and
+   * the only one whose progress events reach the panel. */
+  async _probeWarp(profile, opts) {
     const candidates = warpScanCandidatesFor(profile);
     const junk = (profile.awgJc !== undefined && profile.awgJc !== null)
       ? { jc: profile.awgJc, jmin: profile.awgJmin, jmax: profile.awgJmax } : null;
@@ -2867,19 +2921,33 @@ class WarpProfileEngine {
        * rejects the initiation. */
       preSharedKey: profile.preSharedKey || undefined,
       junk, candidates,
+      /* BUILD 2056 (round 2, M1): the host's per-call
+       * registration — only the page scan is cancellable via
+       * wg.probeCancel and progress-reporting. */
+      pageScan: !!(opts && opts.pageScan),
     });
     const results = (r && Array.isArray(r.results)) ? r.results : [];
+    /* BUILD 2056 (WS-B, B3): the host marks a cancelled scan
+     * on the verb result — the page scan reads the flag from
+     * its OWN result here and treats the partial results as
+     * a STATUS outcome, never as a record worth persisting
+     * over the old one (scanWarpEndpoints restores the
+     * previous record). */
+    const cancelled = !!(r && r.cancelled);
     try { await window.ember.store.set('warpProbeResults', { at: Date.now(), results }); } catch { /* cache only */ }
     shellLogSvc('shell warp probe verified=' + results.length +
       (results.length ? ' fastest=' + results[0].endpoint + ' ' + results[0].handshakeMs + 'ms' : ''));
-    return results;
+    return { results, cancelled };
   }
   /* The connect path's probe: a probe failure NEVER blocks
    * the connect — it logs and returns null, and the dial
-   * order falls back to the unprobed shape (BUILD 2053). */
+   * order falls back to the unprobed shape (BUILD 2053).
+   * Its result is unwrapped here so the connect path keeps
+   * consuming the plain results array it always did. */
   async _runWarpProbe(profile) {
     try {
-      return await this._probeWarp(profile);
+      const probe = await this._probeWarp(profile);
+      return probe.results;
     } catch (e) {
       shellLogSvc('shell warp probe failed (connect continues on the unprobed order): ' +
         String((e && e.message) || e));
@@ -2904,9 +2972,79 @@ class WarpProfileEngine {
    * exception (W5): an empty page-scan result never
    * overwrites a stored record that has verified winners —
    * the stored record is kept and the scan says so. */
-  async scanWarpEndpoints() {
-    if (this._scanningEndpoints) throw new Error('an endpoint scan is already running');
-    if (this.wg.running) throw new Error('disconnect before scanning endpoints');
+  /* BUILD 2056 (WS-B, B1): host truth for the scan guard —
+   * the label of the live TUN session class ('V2Ray', …)
+   * when ANY 'tun-*' proc is running, else null. The source
+   * is the host's own proc states (svc proc.states — the
+   * same states the problem report's session facts come
+   * from), never a renderer guess.
+   * BUILD 2056 (adversarial round 2, H1): the guard must
+   * FAIL CLOSED. The first shape answered null on a failed
+   * states read — indistinguishable from "no session" — so
+   * a broken states read let the scan proceed, possibly
+   * through the very live TUN the guard exists to keep
+   * probes out of (the owner's 2055 failure). A failed read
+   * now THROWS the plain refusal: the scan does not run,
+   * and the panel paints this sentence (warpScanPlainError
+   * passes it through), never a raw error. */
+  async _liveTunSessionLabel() {
+    let states;
+    try {
+      states = await svc('proc.states', {});
+    } catch {
+      throw new Error('The scan could not check whether a connection is up, so it did not run — try again.');
+    }
+    const live = (Array.isArray(states) ? states : [])
+      .find(s => s && s.running && /^tun-/.test(String(s.name || '')));
+    return live ? warpTunSessionLabel(live.name) : null;
+  }
+  /* BUILD 2056 (WS-B, B3): the host's wg.probeProgress
+   * events land here (wireServiceEvents routes them); the
+   * in-flight page scan's progress sink is the only consumer.
+   * Events with no scan in flight are dropped. */
+  noteScanProgress(data) {
+    if (typeof this._scanProgressCb !== 'function' || !data) return;
+    try { this._scanProgressCb(Number(data.done) || 0, Number(data.total) || 0); } catch { /* the panel's sink never breaks the event stream */ }
+  }
+  /* BUILD 2056 (WS-B, B3): the panel's Cancel control — the
+   * host holds the per-scan cancel flag (wg.probeCancel);
+   * the in-flight scan settles promptly as a cancelled
+   * STATUS through scanWarpEndpoints' own return. */
+  async cancelWarpEndpointScan() { return svc('wg.probeCancel', {}); }
+  /* BUILD 2056 (WS-B): the page scan's contract changed from
+   * 2055's throw-on-empty shape. It now RESOLVES an outcome
+   * {results, status, cancelled} for every completed scan —
+   * a zero-verified scan is a STATUS ("The scan finished —
+   * no endpoint answered on this network."), never an error,
+   * and the W5 keep-previous case is that same status plus
+   * the kept note, with the stored record restored untouched.
+   * A cancelled scan is likewise a STATUS with no record
+   * overwrite. Only genuine failures THROW, and what they
+   * throw is warpScanPlainError's plain sentence — the raw
+   * internal text goes to service.log (shellLogSvc) first,
+   * so WS-C's report can still capture it. opts.onProgress
+   * receives (done, total) from the host's wg.probeProgress
+   * events for the panel's progress line. */
+  async scanWarpEndpoints(opts) {
+    if (this._scanningEndpoints) throw new Error('A scan is already running — wait for it to finish.');
+    /* BUILD 2056 (WS-B, B1): the guard matches Android's
+     * wg_scan_page — refuse while ANY TUN session is up, not
+     * only this face's own tunnel (the 2055 divergence: a
+     * live V2Ray TUN session owned the default route during
+     * the owner's test, so the "direct" probes travelled
+     * through the tunnel they were meant to measure around).
+     * The reason NAMES the live session class. The WARP
+     * face's own-tunnel refusal (2055's E2) folds into this
+     * same guard as the WARP class. */
+    const tunLabel = await this._liveTunSessionLabel();
+    if (tunLabel) {
+      throw new Error('Disconnect the ' + tunLabel + ' session before scanning — ' +
+        'scan probes must travel directly, not through a tunnel.');
+    }
+    if (this.wg.running) {
+      throw new Error('Disconnect the WARP session before scanning — ' +
+        'scan probes must travel directly, not through a tunnel.');
+    }
     let profile = this.profile;
     if (!profile || !profile.privateKey || !profile.peerPublicKey) {
       try { profile = await window.ember.store.get('warpProfile'); } catch { profile = null; }
@@ -2915,33 +3053,63 @@ class WarpProfileEngine {
       throw new Error('No WARP profile yet — register first, then scan endpoints.');
     }
     this._scanningEndpoints = true;
+    this._scanProgressCb = (opts && typeof opts.onProgress === 'function') ? opts.onProgress : null;
     try {
-      /* BUILD 2055 (adversarial-review fix W5): a page scan
-       * on a transiently bad network must not poison the
-       * shared probe record — _probeWarp persists whatever
-       * it returns, so an EMPTY fresh result would overwrite
-       * previously verified winners. Page scan only (the
-       * connect path's own probe keeps governing live
-       * connects): capture the stored record first; if the
-       * fresh result is empty and the stored record has
-       * verified winners, restore the stored record and
-       * surface that honestly as this scan's error (the page
-       * paints it on its error line). A non-empty fresh
-       * result persists as today. */
+      /* BUILD 2055 (adversarial-review fix W5), kept: a page
+       * scan on a transiently bad network must not poison
+       * the shared probe record — _probeWarp persists
+       * whatever it returns, so an EMPTY (or cancelled
+       * partial) fresh result would overwrite previously
+       * verified winners. Page scan only (the connect path's
+       * own probe keeps governing live connects): capture
+       * the stored record first and restore it for the zero
+       * and cancelled outcomes. A non-empty fresh result
+       * persists as today. */
       let prev = null;
       try { prev = await window.ember.store.get('warpProbeResults'); } catch { prev = null; }
       const prevWinners = (prev && Array.isArray(prev.results))
         ? prev.results.filter(r => r && r.endpoint) : [];
-      const results = await this._probeWarp(profile);
-      if (Array.isArray(results) && results.length === 0 && prevWinners.length > 0) {
-        try { await window.ember.store.set('warpProbeResults', prev); } catch { /* cache only */ }
-        throw new Error('The scan found no answering endpoints — previous results kept (' +
-          prevWinners.length + ' verified endpoint' + (prevWinners.length === 1 ? '' : 's') +
-          ' from the last scan).');
+      let probeOutcome;
+      try {
+        /* BUILD 2056 (round 2, M1): this call is the page
+         * scan — the only probe the host registers for
+         * wg.probeCancel / progress — and its cancelled flag
+         * comes back on its OWN result. */
+        probeOutcome = await this._probeWarp(profile, { pageScan: true });
+      } catch (e) {
+        /* BUILD 2056 (WS-B, B2): the raw internal text goes
+         * to service.log for WS-C capture; the panel only
+         * ever sees the plain-language mapping. */
+        shellLogSvc('shell warp scan failed (raw): ' + String((e && e.message) || e));
+        throw new Error(warpScanPlainError(e));
       }
-      return results;
+      const results = probeOutcome.results;
+      if (probeOutcome.cancelled) {
+        /* No record overwrite: restore the captured record —
+         * or, when there was none, clear the partial record
+         * _probeWarp just wrote, so a cancelled scan leaves
+         * the record exactly as it found it. */
+        try { await window.ember.store.set('warpProbeResults', prev || null); } catch { /* cache only */ }
+        return { results: prevWinners, cancelled: true,
+          status: prevWinners.length > 0
+            ? 'The scan was cancelled — the previous results were kept.'
+            : 'The scan was cancelled.' };
+      }
+      if (Array.isArray(results) && results.length === 0) {
+        if (prevWinners.length > 0) {
+          try { await window.ember.store.set('warpProbeResults', prev); } catch { /* cache only */ }
+          return { results: prevWinners, cancelled: false,
+            status: 'The scan finished — no endpoint answered on this network. ' +
+              'Your previous results were kept (' + prevWinners.length +
+              ' verified endpoint' + (prevWinners.length === 1 ? '' : 's') + ' from the last scan).' };
+        }
+        return { results: [], cancelled: false,
+          status: 'The scan finished — no endpoint answered on this network.' };
+      }
+      return { results, cancelled: false, status: null };
     } finally {
       this._scanningEndpoints = false;
+      this._scanProgressCb = null;
     }
   }
   /* D-8: single-flight connect entry.
@@ -3598,14 +3766,50 @@ function safeJson(s) { try { return JSON.parse(s); } catch { return s; } }
  * lines(engineId) also accepts an engine id and maps it
  * through the controllers' proc names. */
 const LOG_MAX_LINES = 500;
+/* BUILD 2056 (WS-C, C3): problem-line retention — a second
+ * per-source ring (cap LOG_PROBLEM_MAX_LINES) fed by the same
+ * push() with the problem-class test, so a decisive line
+ * survives the general ring's eviction by access spam (the
+ * owner's 2055 report lost every decisive line that way). The
+ * problem-class / access-class pair below is the renderer's ONE
+ * shared definition; host-log.js carries the host side's mirror
+ * for the service.log tail. proc.exit lines land here through
+ * the 'exit' word of the class, as pushed by wireServiceEvents. */
+const LOG_PROBLEM_MAX_LINES = 200;
+const LOG_RECENT_CAP = 150;
+const LOG_ACCESS_CAP = 10;
+const LOG_PROBLEM_RE = /error|fail|exit|refused|timeout|timed out|panic|\b409\b|denied|fatal|crash/i;
+const LOG_ACCESS_RE = /\baccepted\b.+\[[^\]]*->/;
+/* BUILD 2056 (WS-E2): a proc.exit record the host itself
+ * caused (cause=host-stop, the service.log line's form) is a
+ * stop, not a problem — the class test carves it out so a
+ * clean teardown never lands in a report Problems block. A
+ * signal death (cause=signal) and numeric exits stay
+ * problem-class via the 'exit' word, as before. Mirrored in
+ * host-log.js, the host side's copy of this definition. */
+const LOG_HOST_STOP_EXIT_RE = /proc\.exit\b.*\bcause=host-stop\b/;
+function isProblemLogLine(line) {
+  const text = String(line == null ? '' : line);
+  if (LOG_HOST_STOP_EXIT_RE.test(text)) return false;
+  return LOG_PROBLEM_RE.test(text);
+}
+function isAccessLogLine(line) { return LOG_ACCESS_RE.test(String(line == null ? '' : line)); }
 class LogsController {
-  constructor() { this.buffers = new Map(); }
+  constructor() { this.buffers = new Map(); this.problemBuffers = new Map(); }
   push(key, line) {
     if (!key) return;
+    const text = String(line == null ? '' : line);
+    const ts = Date.now();
     let b = this.buffers.get(key);
     if (!b) { b = []; this.buffers.set(key, b); }
-    b.push({ ts: Date.now(), line: String(line == null ? '' : line) });
+    b.push({ ts, line: text });
     if (b.length > LOG_MAX_LINES) b.splice(0, b.length - LOG_MAX_LINES);
+    if (isProblemLogLine(text)) {
+      let pb = this.problemBuffers.get(key);
+      if (!pb) { pb = []; this.problemBuffers.set(key, pb); }
+      pb.push({ ts, line: text });
+      if (pb.length > LOG_PROBLEM_MAX_LINES) pb.splice(0, pb.length - LOG_PROBLEM_MAX_LINES);
+    }
   }
   keys() { return Array.from(this.buffers.keys()); }
   lines(key) {
@@ -3620,7 +3824,28 @@ class LogsController {
     if (c && c.cfg && c.cfg.proc) return (this.buffers.get(c.cfg.proc) || []).slice();
     return [];
   }
-  clear(key) { if (key) this.buffers.delete(key); else this.buffers.clear(); }
+  /* BUILD 2056 (WS-C, C1/C3): the problem report's per-source
+   * reads — the retained problem lines, and the general tail
+   * with the access class capped (walked backwards so the cap
+   * cannot starve the non-access lines behind the spam). */
+  problemLines(key) { return (this.problemBuffers.get(key) || []).slice(); }
+  recentLines(key, cap, accessCap) {
+    const b = this.buffers.get(key) || [];
+    const limit = cap || LOG_RECENT_CAP;
+    const aCap = accessCap == null ? LOG_ACCESS_CAP : accessCap;
+    const out = [];
+    let access = 0;
+    for (let i = b.length - 1; i >= 0 && out.length < limit; i--) {
+      const e = b[i];
+      if (isAccessLogLine(e.line)) { if (access >= aCap) continue; access++; }
+      out.push(e);
+    }
+    return out.reverse();
+  }
+  clear(key) {
+    if (key) { this.buffers.delete(key); this.problemBuffers.delete(key); }
+    else { this.buffers.clear(); this.problemBuffers.clear(); }
+  }
 }
 const logs = new LogsController();
 
@@ -4127,7 +4352,27 @@ class MozillaController extends ProcEngine {
      * user act; the core's own 15-min bound ends abandoned
      * sessions). */
     await this.abandonSignInFlow().catch(() => {});
-    try { await svc('proc.close-stdin', { name: this.cfg.proc }); } catch { /* not running / no stdin — proc.stop below is the path */ }
+    /* BUILD 2056 (adversarial round 2, L2): NO renderer
+     * proc.close-stdin before super.stop() any more. The
+     * pre-close raced the host's exit-cause record: it closed
+     * the core's stdin BEFORE proc.stop reached the host, so
+     * a core that exited inside that window was recorded
+     * before _stopRec could mark the record hostStopped —
+     * and wireServiceEvents painted 'Failed' for a user stop
+     * (WS-E2's marking race). The polite close is NOT lost:
+     * proc.stop's own host path (_stopRec) closes stdin
+     * FIRST, right after marking hostStopped, then waits the
+     * grace — the core sees the same polite-stop sequence,
+     * issued by the host in the order that records it
+     * honestly. Marking hostStopped in the host's
+     * close-stdin HANDLER instead was rejected on evidence:
+     * the verb has a NON-stop caller — feedConfig closes a
+     * just-started proc's stdin as the config-fed START flow
+     * (ProcEngine._startImpl) — so a verb-level mark would
+     * brand every config-fed proc's later genuine death a
+     * host stop. (The 2048b/2048g "close-stdin precedes
+     * proc.stop" locks are superseded by this paragraph;
+     * the stdin:true spawn pipe they also lock is unmoved.) */
     return super.stop();
   }
   /* The proven spawn shape (BUILD 2044; app/lib/core/
@@ -5761,16 +6006,36 @@ function wireServiceEvents() {
       for (const c of Object.values(controllers)) if (c && c.onOutput && ev.data && ev.data.name === (c.cfg || {}).proc) c.onOutput(ev.data.line);
     }
     if (ev.event === 'proc.exit') {
-      if (ev.data) logs.push(ev.data.name || 'proc', '[exit code ' + ev.data.code + ']');
+      /* BUILD 2056 (WS-E2, E2b): the exit renders by CAUSE
+       * (E2a), not by the bare code. A host stop is a stop: it
+       * pushes the named stopped line — never "[exit code -1]"
+       * — and NEVER paints 'Failed' below (a deliberate
+       * teardown is not a failure; the stopped line also
+       * carries no problem-class word, so it stays out of the
+       * report's Problems blocks). A signal death names the
+       * signal, stays problem-class via 'exit', and paints as
+       * today. Numeric exits render "[exit code N]" exactly as
+       * before, and an event with no cause (an older host)
+       * takes that same numeric path unchanged. */
+      const exitCause = ev.data ? ev.data.cause : null;
+      if (ev.data && exitCause === 'host-stop') {
+        logs.push(ev.data.name || 'proc', '[stopped by the host]');
+      } else if (ev.data && exitCause === 'signal') {
+        logs.push(ev.data.name || 'proc', '[exit: terminated by signal ' + (ev.data.signal || 'unknown') + ']');
+      } else if (ev.data) {
+        logs.push(ev.data.name || 'proc', '[exit code ' + ev.data.code + ']');
+      }
       // BUILD 2048 (item 2): LanternEngine is not a ProcEngine
       // (no cfg.proc), so the loop below never sees lanternd's
       // exit — handle it explicitly: the local daemonRunning
       // flag clears, and a daemon that died mid-session paints
       // the engine Failed instead of leaving a stale Connected.
+      // BUILD 2056 (WS-E2): a HOST stop of the daemon is a stop,
+      // not a death — the flag clears, no Failed paint.
       if (ev.data && ev.data.name === 'lanternd' && controllers.lantern) {
         const word = String(engineState.get('lantern') || '').trim().toLowerCase();
         controllers.lantern.daemonRunning = false;
-        if (word === 'connected' || word === 'connecting') engineState.set('lantern', 'Failed');
+        if (exitCause !== 'host-stop' && (word === 'connected' || word === 'connecting')) engineState.set('lantern', 'Failed');
       }
       const seenExit = new Set();
       for (const [name, c] of Object.entries(controllers)) {
@@ -5778,10 +6043,18 @@ function wireServiceEvents() {
         seenExit.add(c);
         if (c.cfg && ev.data && ev.data.name === c.cfg.proc && c.running) {
           c.running = false;
-          const word = ev.data.code === 0 ? 'Idle' : 'Failed';
+          const word = (exitCause === 'host-stop' || ev.data.code === 0) ? 'Idle' : 'Failed';
           engineState.set(name, word);
           if (Array.isArray(c.faceEngines)) for (const f of c.faceEngines) if (f !== name) engineState.set(f, word);
         }
+      }
+    }
+    /* BUILD 2056 (WS-B, B3): WARP probe progress rides the
+     * same host event stream — routed to the warp face's
+     * in-flight page scan sink. */
+    if (ev.event === 'wg.probeProgress' && ev.data) {
+      if (controllers.warp && typeof controllers.warp.noteScanProgress === 'function') {
+        controllers.warp.noteScanProgress(ev.data);
       }
     }
     if (ev.event === 'ovpn.state' && ev.data) {
@@ -5807,6 +6080,10 @@ window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_
   WARP_KNOWN_ENDPOINTS, WARP_PROBE_FRESH_MS, warpDialOrder, warpScanCandidatesFor,
   /* BUILD 2055: WS2 attempt set (verified winners before fallbacks, winner run bounded by B3). */
   warpAttemptSet, WARP_MAX_WINNER_ATTEMPTS,
+  /* BUILD 2056: WS-B plain-language scan surface (B1/B2). */
+  warpScanPlainError, warpTunSessionLabel,
+  /* BUILD 2056: WS-C log-line classes (C3). */
+  isProblemLogLine, isAccessLogLine,
   MASQUE_RUNGS, masqueLadder, AETHER_REGISTER_RUNGS, aetherRegisterLadder, aetherIdentityValid,
   /* BUILD 2053: A3 register budgets + dead-rung memory key. */
   AETHER_REGISTER_BUDGET_MS, AETHER_REGISTER_RUNG_BUDGET_MS, AETHER_REGISTER_DEAD_KEY,

@@ -91,6 +91,18 @@ const offPassMargin = 2 * time.Minute
 // can shrink the window a hanging attempt consumes.
 var offPassAcquireTimeout = proxy.PassRenewTimeout
 
+// offPassNoBootstrapBudget bounds the direct acquire when NO
+// bootstrap egress is configured (BUILD 2056, WS-A A3). With no
+// bootstrap there is no second attempt behind the direct one, so
+// the full PassRenewTimeout buys nothing: a healthy direct
+// Guardian answer lands in ~1–3 s, and the budget converts the
+// worst case from 2 minutes of panel silence into a named
+// "no usable pass: …" failure in ≤15 s. When a bootstrap IS
+// configured the direct attempt keeps offPassAcquireTimeout —
+// the bootstrap-egress retry behind it is the long pole, and
+// its sequence is unchanged.
+const offPassNoBootstrapBudget = 15 * time.Second
+
 // Build 2055 (conviction C2): the direct acquire runs first, exactly
 // as before; when it fails AND a bootstrap egress is configured, the
 // acquire is retried inside controlplane.WithBootstrapEgress — the
@@ -124,7 +136,16 @@ func (d *Daemon) offPass(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("no usable pass: %w", errNoAccounts)
 	}
 	endpoint := d.config().Network.GuardianEndpoint
-	ctx1, cancel1 := context.WithTimeout(ctx, offPassAcquireTimeout)
+	// BUILD 2056 (WS-A, A3): the direct attempt's budget depends
+	// on whether a bootstrap retry stands behind it. No
+	// bootstrap configured ⇒ the short no-bootstrap budget;
+	// bootstrap configured ⇒ offPassAcquireTimeout, exactly as
+	// before.
+	directTimeout := offPassAcquireTimeout
+	if controlplane.Bootstrap() == controlplane.BootstrapNone {
+		directTimeout = offPassNoBootstrapBudget
+	}
+	ctx1, cancel1 := context.WithTimeout(ctx, directTimeout)
 	_, pass, err := d.pool.AcquirePass(ctx1, endpoint)
 	cancel1()
 	if err != nil && controlplane.Bootstrap() != controlplane.BootstrapNone && !controlplane.InBootstrapEgress(ctx) {

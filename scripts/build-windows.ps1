@@ -21,7 +21,7 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2055)
+param([string]$AppVersion, [int]$BuildNumber = 2056)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -143,6 +143,20 @@ $stubSuites = @(
     # host/helper), the service-log scrub + DACL locks, and the
     # name-removal gate (WS5).
     'repair2055-mozilla-stub-test.cjs',
+    # BUILD 2056 (WS-A): the Mozilla ping busy-state, refusal-
+    # note and pass-gate locks + the connect-handoff (A4) lock.
+    'repair2056-mozilla-stub-test.cjs',
+    # BUILD 2056 (WS-B): the WARP scan guard / plain-language
+    # outcome / progress+cancel / DNS-edge locks.
+    'repair2056-warp-stub-test.cjs',
+    # BUILD 2056 (WS-C): the problem-report completeness gate
+    # (per-source sections, service.log tail, problem retention).
+    'repair2056-report-stub-test.cjs',
+    # BUILD 2056 (WS-E2): the exit-cause fidelity locks (cause
+    # exit/host-stop/signal in state + event + service.log line;
+    # host-stop renders as a stop, never a Failed paint; the
+    # problem-class carve-out for host-stop proc.exit lines).
+    'repair2056-exitcause-stub-test.cjs',
     'repair2055-warp-stub-test.cjs',
     'repair2055-killswitch-stub-test.cjs',
     'repair2055-killswitch-host-stub-test.cjs',
@@ -200,6 +214,27 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Go regression locks FAILED (firefox-vpn-core + gated internal packages, -tags "ci ur_sdk")' }
 } finally { Pop-Location }
 Write-Host 'Go regression locks OK (firefox-vpn-core + gated internal packages, -tags "ci ur_sdk")'
+
+# --- Go targeted lock: offPass budgets (BUILD 2056, adversarial
+# round 2, H2, BLOCKING) ---
+# internal/service stays OUT of the gate above: other tests in
+# the package fail on the build host for pre-existing
+# environmental reasons (TestDNSTestEndpointComparesWithSystem
+# performs live external DNS lookups). But the BUILD 2056 WS-A
+# A3/A5 locks — the offPass budget split (no-bootstrap short
+# budget vs the bootstrap-configured full budget + retry) —
+# live in that package (ping_offpass_nobootstrap_budget_test.go
+# + ping_offpass_retry_test.go) and previously had NO CI venue:
+# they ran only when a human ran go test by hand. This step is
+# their venue: a -run filter over exactly the TestPingOffPass*
+# tests, so the package's environmental failures stay ungated
+# while these locks fail the build on failure.
+Push-Location "$root\core"
+try {
+    go test -count=1 -run 'TestPingOffPass' ./internal/service/
+    if ($LASTEXITCODE -ne 0) { throw 'Go targeted lock FAILED: TestPingOffPass* in ./internal/service/ (BUILD 2056 WS-A offPass budgets)' }
+} finally { Pop-Location }
+Write-Host 'Go targeted lock OK (TestPingOffPass* in ./internal/service/)'
 
 # --- Contract suite: RETIRED in BUILD 2050 (R-36) ---
 # The real-payload shell<->service contract gate

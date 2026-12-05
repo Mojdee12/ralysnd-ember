@@ -28,7 +28,7 @@ const SHOOT = process.argv.includes('--shoot') || process.env.EMBER_SHOOT === '1
  * spawn owner; every manager entry point and child-event
  * callback runs inside a per-manager exception boundary and
  * the last-resort policy is log → sync settle → exit (R-01). */
-const { HostLog } = require('./host/host-log');
+const { HostLog, readServiceLogTail } = require('./host/host-log');
 const { createCorePaths } = require('./host/core-paths');
 const { createJobBackend } = require('./host/job-object');
 const { createReaper, createProcessSeam } = require('./host/reap');
@@ -158,7 +158,7 @@ if (TEST_FIXTURE_DIR) {
 const tunManager = new TunManager({ proc: procManager, log: hostLog, emit: emitSvcEvent,
   appExeName: path.basename(process.execPath) });
 const openvpnManager = new OpenvpnManager({ corePaths, log: hostLog, emit: emitSvcEvent, procManager });
-const wgManager = new WgManager({ corePaths, log: hostLog,
+const wgManager = new WgManager({ corePaths, log: hostLog, emit: emitSvcEvent,
   ...(TEST_FIXTURE_DIR ? { storeDir: path.join(TEST_FIXTURE_DIR, 'wireguard') } : {}) });
 const warpManager = new WarpManager({ log: hostLog,
   ...(TEST_FIXTURE_DIR ? { store: path.join(TEST_FIXTURE_DIR, 'warp.json') } : {}) });
@@ -231,6 +231,9 @@ const svcRouter = createSvcRouter({
 async function hostCall(method, params) {
   if (typeof method === 'string' && method.startsWith('proc.')) return procCall(method, params);
   if (method === 'shell.log') { hostLog.shell(params && params.line); return { logged: true }; }
+  /* BUILD 2056 (WS-C, C2): the problem report's service-log
+   * tail — read-only, returns log text only, logs nothing. */
+  if (method === 'shell.logTail') return readServiceLogTail(hostLog.filePath);
   return svcRouter(method, params);
 }
 /* The Mozilla dashboard leg for the test control: the same
@@ -668,6 +671,8 @@ function refreshTray() {
 ipcMain.handle('svc:call', (_e, method, params) => {
   if (typeof method === 'string' && method.startsWith('proc.')) return procCall(method, params);
   if (method === 'shell.log') { hostLog.shell(params && params.line); return { logged: true }; }
+  /* BUILD 2056 (WS-C, C2): same shell.logTail routing as hostCall. */
+  if (method === 'shell.logTail') return readServiceLogTail(hostLog.filePath);
   return svcRouter(method, params);
 });
 /* TCP reachability probe for the renderer's Servers test buttons and

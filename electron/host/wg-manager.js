@@ -115,6 +115,22 @@ class WgManager {
     this.pollDelayMs = deps.pollDelayMs != null ? deps.pollDelayMs : POLL_DELAY_MS;
     this.sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.depsProbe = deps.probe || null;   // BUILD 2053: wg.probe test seam
+    /* BUILD 2056 (WS-B, B3): the host→renderer event sink
+     * (main.js's emitSvcEvent, the same seam tun-manager and
+     * openvpn-manager emit on) — wg.probeProgress events ride
+     * it. Optional: a manager built without it simply reports
+     * no progress.
+     * BUILD 2056 (adversarial round 2, M1): probe state is
+     * PER-CALL — every probe() builds its own cancel context
+     * ({cancelled, sockets}); _pageScanCtx points at the ONE
+     * in-flight PAGE SCAN's context only (the panel is
+     * probeCancel's only caller, and the verb means "cancel
+     * the in-flight page scan"). A connect-path probe gets
+     * its own unregistered context: probeCancel can never
+     * touch it, its progress never reaches the panel sink,
+     * and its cancelled outcome rides its own result. */
+    this.emit = deps.emit || (() => {});
+    this._pageScanCtx = null;
     this.exeByTunnel = new Map();
     this._chain = Promise.resolve();   // wg.go's wg.mu, as a promise chain
   }
@@ -202,7 +218,9 @@ class WgManager {
    * candidates resolve inside the probe. A bad key throws
    * before any packet is sent (the scanner validates with
    * one up-front initiation build). deps.probe is the test
-   * seam. */
+   * seam. params.pageScan (round-2 M1) marks the panel's
+   * page scan — the only call probeCancel can cancel and
+   * the only call whose progress is emitted. */
   async probe(params) {
     params = params || {};
     if (!params.privateKey || !params.peerPublicKey) {
@@ -219,11 +237,61 @@ class WgManager {
         ' > ' + MAX_PROBE_CANDIDATES + ')');
     }
     const scan = (this.depsProbe || wgProbe.scanEndpoints);
-    const results = await scan(params, candidates, {});
+    /* BUILD 2056 (WS-B, B3) + round 2 (M1): progress +
+     * cancel, PER CALL. Every probe() call builds its own
+     * cancel context; only a call the renderer marks as the
+     * page scan (params.pageScan — _probeWarp sets it solely
+     * for scanWarpEndpoints) registers its context in
+     * _pageScanCtx and wires the scan's onProgress seam to
+     * the host→renderer event stream as wg.probeProgress
+     * {done, total}. The wg.probeCancel verb settles THAT
+     * scan: it flips the flag (workers stop taking
+     * candidates) and closes the in-flight probe sockets
+     * (each probe settles at once). A connect-path probe is
+     * never registered, never emits progress, and can never
+     * be cancelled by the panel's verb. A cancelled call
+     * resolves {results, cancelled:true} on its OWN result —
+     * the renderer treats it as a STATUS, never an error,
+     * and does not let the partial results overwrite the
+     * record. */
+    const pageScan = !!(params && params.pageScan);
+    const ctx = { cancelled: false, sockets: new Set() };
+    if (pageScan) this._pageScanCtx = ctx;
+    let results;
+    try {
+      results = await scan(params, candidates, {
+        cancelCtx: ctx,
+        onProgress: pageScan ? (done, total) => {
+          try { this.emit({ v: 1, event: 'wg.probeProgress', data: { done, total } }); } catch {}
+        } : undefined,
+      });
+    } finally {
+      if (this._pageScanCtx === ctx) this._pageScanCtx = null;
+    }
     this._log('ember-service: wg.probe: ' + results.length + ' verified handshake(s) of ' +
       candidates.length + ' candidates' +
-      (results.length ? ' — fastest ' + results[0].endpoint + ' ' + results[0].handshakeMs + ' ms' : ''));
-    return { results };
+      (results.length ? ' — fastest ' + results[0].endpoint + ' ' + results[0].handshakeMs + ' ms' : '') +
+      (ctx.cancelled ? ' (cancelled)' : ''));
+    return ctx.cancelled ? { results, cancelled: true } : { results };
+  }
+
+  /* probeCancel() → {cancelled} — BUILD 2056 (WS-B, B3): the
+   * wg.probeCancel verb. Its only caller is the WARP panel's
+   * Cancel control, and its meaning is exactly "cancel the
+   * in-flight PAGE SCAN": it cancels the context probe()
+   * registered for the page scan (see above) — the flag
+   * stops new candidates and closing the registered sockets
+   * settles the in-flight probes promptly. A connect-path
+   * probe in flight at the same time is untouched. No page
+   * scan in flight is a clean {cancelled:false}, never an
+   * error. */
+  probeCancel() {
+    const ctx = this._pageScanCtx;
+    if (!ctx || ctx.cancelled) return { cancelled: false };
+    ctx.cancelled = true;
+    for (const s of [...ctx.sockets]) { try { s.close(); } catch {} }
+    this._log('ember-service: wg.probe: page-scan cancel requested — in-flight probe sockets closed');
+    return { cancelled: true };
   }
 
   /* start({ name, confText, exe? }) → wgState. Validation

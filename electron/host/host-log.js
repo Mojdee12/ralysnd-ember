@@ -123,6 +123,80 @@ function sanitizeShellLine(line) {
   return buf.length > SHELL_LINE_CAP ? buf.subarray(0, SHELL_LINE_CAP).toString('utf8') : flat;
 }
 
+/* BUILD 2056 (WS-C, C2/C3) — the service-log tail reader behind
+ * the read-only 'shell.logTail' svc verb: the problem report's
+ * FIRST log section. It scans up to the last TAIL_SCAN_LINES
+ * lines of service.log.old (the older generation, when present)
+ * followed by service.log, and splits them with the host side's
+ * ONE problem-class definition (the renderer's LogsController
+ * carries the mirror definition — C3: one shared definition per
+ * side):
+ *   problems — every problem-class line in the scan window,
+ *     capped at TAIL_PROBLEM_CAP (the newest kept), retained
+ *     separately so access spam can never evict a decisive line;
+ *   recent — the general tail, capped at TAIL_GENERAL_CAP, in
+ *     which access-class records (xray 'accepted … [a -> b]' and
+ *     kin) are capped at TAIL_ACCESS_CAP lines.
+ * Read-only: it opens nothing for writing and logs nothing, and
+ * it never throws — a read failure comes back as { error } so
+ * the report degrades to a named line instead of failing (C2). */
+const TAIL_SCAN_LINES = 4000;
+const TAIL_PROBLEM_CAP = 300;
+const TAIL_GENERAL_CAP = 200;
+const TAIL_ACCESS_CAP = 10;
+const LOG_PROBLEM_RE = /error|fail|exit|refused|timeout|timed out|panic|\b409\b|denied|fatal|crash/i;
+const LOG_ACCESS_RE = /\baccepted\b.+\[[^\]]*->/;
+/* BUILD 2056 (WS-E2): a proc.exit record the host itself
+ * caused (cause=host-stop, proc-manager's service.log line)
+ * is a stop, not a problem — the class test carves it out so
+ * a clean teardown never lands in the report's Problems
+ * block. A signal death (cause=signal) and numeric exits
+ * stay problem-class via the 'exit' word, as before.
+ * Mirrored in controllers.js, the renderer's copy. */
+const LOG_HOST_STOP_EXIT_RE = /proc\.exit\b.*\bcause=host-stop\b/;
+function isProblemLogLine(line) {
+  const text = String(line == null ? '' : line);
+  if (LOG_HOST_STOP_EXIT_RE.test(text)) return false;
+  return LOG_PROBLEM_RE.test(text);
+}
+function isAccessLogLine(line) { return LOG_ACCESS_RE.test(String(line == null ? '' : line)); }
+/* The C3 split: problems are collected over the WHOLE scan
+ * window (not just the tail); the general tail walks backwards
+ * so the access cap cannot starve the non-access lines behind
+ * it. Both arrays come back chronological. */
+function splitLogLines(lines, problemCap, generalCap, accessCap) {
+  const problems = [];
+  for (const line of lines) if (isProblemLogLine(line)) problems.push(line);
+  const recentRev = [];
+  let access = 0;
+  for (let i = lines.length - 1; i >= 0 && recentRev.length < generalCap; i--) {
+    const line = lines[i];
+    if (isAccessLogLine(line)) { if (access >= accessCap) continue; access++; }
+    recentRev.push(line);
+  }
+  return { problems: problems.slice(-problemCap), recent: recentRev.reverse() };
+}
+function readServiceLogTail(filePath, opts) {
+  try {
+    const scan = opts && opts.scanLines ? opts.scanLines : TAIL_SCAN_LINES;
+    let all = [];
+    let found = false;
+    for (const p of [filePath + '.old', filePath]) {
+      try {
+        const text = fs.readFileSync(p, 'utf8');
+        found = true;
+        all = all.concat(text.split(/\r?\n/).filter((l) => l.length));
+      } catch { /* a missing generation is not an error */ }
+    }
+    if (!found) {
+      return { problems: [], recent: [], error: 'the service log file was not found at ' + filePath };
+    }
+    return splitLogLines(all.slice(-scan), TAIL_PROBLEM_CAP, TAIL_GENERAL_CAP, TAIL_ACCESS_CAP);
+  } catch (e) {
+    return { problems: [], recent: [], error: String((e && e.message) || e) };
+  }
+}
+
 class HostLog {
   /* opts: { filePath, stderr, protector, platform, koffi } —
    * stderr is any {write(str)} (defaults to process.stderr);
@@ -194,4 +268,7 @@ class HostLog {
 }
 
 module.exports = { HostLog, RotatingLogWriter, sanitizeShellLine, defaultLogPath,
-  STARTUP_ROLL_BYTES, MIDLIFE_ROLL_BYTES, SHELL_LINE_CAP, SDDL_LOG_DIR, SDDL_LOG_FILE };
+  STARTUP_ROLL_BYTES, MIDLIFE_ROLL_BYTES, SHELL_LINE_CAP, SDDL_LOG_DIR, SDDL_LOG_FILE,
+  /* BUILD 2056 (WS-C): the shell.logTail reader + its split. */
+  readServiceLogTail, splitLogLines, isProblemLogLine, isAccessLogLine,
+  TAIL_SCAN_LINES, TAIL_PROBLEM_CAP, TAIL_GENERAL_CAP, TAIL_ACCESS_CAP };

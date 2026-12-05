@@ -245,6 +245,11 @@ const P = { errors: [], notes: [] };
 let currentScreen = 'warp';
 let warpScanning = false;
 let warpScanErrorText = '';
+/* BUILD 2056 (WS-B): the panel's status/progress state the
+ * 2056 painters read — declared in the eval scope like the
+ * 2055 pair above. */
+let warpScanStatusText = '';
+let warpScanProgress = null;
 const store = { warpProfile: null, profiles: [] };
 const showSvcError = (e) => { P.errors.push(String((e && e.message) || e)); };
 const showSvcNote = (t) => { P.notes.push(String(t)); };
@@ -433,19 +438,32 @@ const panelText = () => (panel() ? panel().textContent : '');
     S.probeMode = 'fail';
     let threw = null;
     try { await warp.scanWarpEndpoints(); } catch (e) { threw = e; }
-    ok(!!threw && /wg\.probe exploded \(fixture\)/.test(threw.message),
-      '(v) the controller scan THROWS a probe failure (never swallowed into a silent fallback)',
+    /* BUILD 2056 (WS-B, B2) SUPERSEDES the 2055 half of this
+     * lock: a probe failure still THROWS (never swallowed
+     * into a silent fallback), but what it throws is the
+     * PLAIN-LANGUAGE mapping — the raw internal text goes to
+     * service.log via shellLogSvc and NEVER reaches the
+     * panel (2055-warp-scan-diagnosis: the panel painted
+     * e.message verbatim). The full B2 contract is locked by
+     * repair2056-warp-stub-test.cjs. */
+    ok(!!threw && threw.message === 'The scan could not run. Try again.',
+      '(v) the controller scan THROWS a probe failure as a PLAIN sentence (never swallowed, never raw)',
       threw && threw.message);
+    ok(S.shellLogs.some((l) => /warp scan failed \(raw\): wg\.probe exploded \(fixture\)/.test(l)),
+      '(v) the RAW probe error text is sent to service.log via shellLogSvc (WS-C capture)',
+      JSON.stringify(S.shellLogs));
     await F.paintWarpEndpoints();
     const chip = panel().querySelector('.warp-scan-btn');
     chip.click();
     await sleep(30);
     const errEl = panel().querySelector('.warp-scan-error');
-    ok(!!errEl && /wg\.probe exploded \(fixture\)/.test(errEl.textContent),
-      '(v) the probe error is painted ON the page (the panel error line), not swallowed',
+    ok(!!errEl && errEl.textContent === 'The scan could not run. Try again.' &&
+      !/wg\.probe exploded/.test(panelText()),
+      '(v) the panel error line paints the PLAIN sentence — the raw internal text appears NOWHERE on the panel',
       errEl && errEl.textContent);
-    ok(P.errors.some((e) => /wg\.probe exploded/.test(e)),
-      '(v) the probe error is also raised as the page error');
+    ok(P.errors.some((e) => /The scan could not run/.test(e)) &&
+      !P.errors.some((e) => /wg\.probe exploded/.test(e)),
+      '(v) the page error is raised with the plain sentence only');
 
     warp.profile = null;
     S.store.delete('warpProfile');
@@ -472,11 +490,21 @@ const panelText = () => (panel() ? panel().textContent : '');
       rec.results[0].endpoint === WINNERS[0].endpoint && rec.results[1].endpoint === WINNERS[1].endpoint,
       '(vii) W5: an EMPTY page-scan result does NOT overwrite the stored winners record',
       JSON.stringify(rec));
-    ok(/previous results kept/.test(panelText()),
-      '(vii) W5: the page says the previous results were kept (panel error line)',
-      panelText().slice(0, 300));
-    ok(P.errors.some((e) => /no answering endpoints/.test(e) && /previous results kept/.test(e)),
-      '(vii) W5: the kept-results outcome is also raised as the page error',
+    /* BUILD 2056 (WS-B, B2) SUPERSEDES the 2055 surfacing
+     * half of this lock: the kept-results outcome is a
+     * completed scan's STATUS — it paints on the status
+     * line, the error element stays EMPTY, and nothing is
+     * raised as a page error (2055 styled it as an error —
+     * diagnosis E4, convicted). The record protection above
+     * is unchanged. Full B2 locks: repair2056-warp. */
+    const statusEl = panel().querySelector('.warp-scan-status');
+    const errEl = panel().querySelector('.warp-scan-error');
+    ok(!!statusEl && /The scan finished — no endpoint answered on this network/.test(statusEl.textContent) &&
+      /previous results were kept/.test(statusEl.textContent),
+      '(vii) W5: the page says the previous results were kept — as a STATUS line',
+      statusEl && statusEl.textContent);
+    ok(!!errEl && errEl.textContent === '' && !P.errors.some((e) => /no endpoint answered/.test(e)),
+      '(vii) W5: the kept-results outcome is NOT an error (error element empty, no page error raised)',
       JSON.stringify(P.errors));
     /* and a NON-empty fresh result still persists as today */
     S.probeResults = [{ endpoint: '188.114.99.9:2408', handshakeMs: 12 }];
@@ -496,7 +524,7 @@ const panelText = () => (panel() ? panel().textContent : '');
     const paintStart = appSrc.indexOf("eng === 'warp'");
     ok(paintStart >= 0 && /paintWarpEndpoints\(\)\.catch/.test(appSrc.slice(paintStart, paintStart + 1600)),
       'src: paintEnginePage\'s warp branch paints the endpoints panel on every page paint');
-    ok(/scanWarpEndpoints\(\)/.test(ctlSrc) && /warpProbeResults/.test(ctlSrc),
+    ok(/scanWarpEndpoints\(opts\)/.test(ctlSrc) && /warpProbeResults/.test(ctlSrc),
       'src: the controller scan exists and persists through warpProbeResults');
   }
 

@@ -23,9 +23,13 @@
  *        bridge) still paints end-state rows through api().
  *  (v)   W6 single-flight: a second runPing invocation (a
  *        per-row chip) while a Ping-all run is in flight is
- *        REFUSED — no second stream starts, no error surfaces —
- *        and the in-flight run completes its paints; once it
- *        settles, a new run is allowed again.
+ *        REFUSED — no second stream starts — and the in-flight
+ *        run completes its paints; once it settles, a new run
+ *        is allowed again. BUILD 2056 (WS-A, A1) supersedes
+ *        the refusal's silence: the refused tap now paints a
+ *        visible note in the panel (the owner's verdict was
+ *        that the button "does nothing"); the lock below
+ *        asserts the note, not the silence.
  * Exit code is the gate: 0 = all green. */
 const fs = require('fs');
 const path = require('path');
@@ -248,8 +252,15 @@ const moz = CTRLS.mozilla;
 
   let F = null;
   try {
+    /* BUILD 2056 (round 2, L6): the painter's single-flight
+     * flag is a MODULE-scope declaration above the painter —
+     * extract it alongside, or the eval'd painter has no flag
+     * to share across painter instances. */
+    const flagDecl = appSrc.slice(appSrc.indexOf('let mozillaPingInFlight'),
+      appSrc.indexOf(';', appSrc.indexOf('let mozillaPingInFlight')) + 1);
     const src = [
       extractFn(appSrc, 'function esc'),
+      flagDecl,
       extractFn(appSrc, 'async function paintMozillaLocations'),
     ].join('\n');
     eval(src + '\n;F = { paintMozillaLocations };');
@@ -385,8 +396,20 @@ const moz = CTRLS.mozilla;
     '(iii) the failure line clears at the start of the next run', errEl2 && errEl2.textContent);
 
   /* ================= (v/W6): ping single-flight ================= */
-  ok(/let pingInFlight = false;/.test(appSrc) && /if \(pingInFlight\) return;/.test(appSrc),
-    '(v/W6) source: the per-panel pingInFlight guard lives in paintMozillaLocations and runPing refuses while set');
+  /* BUILD 2056 (A1): the guard now opens a block (it paints
+   * the refusal note before returning) — the source lock
+   * follows the new shape.
+   * BUILD 2056 (adversarial round 2, L6) SUPERSEDES the W6
+   * placement half of this lock: the flag is no longer a
+   * per-painter `let pingInFlight` — it is the MODULE-scope
+   * `let mozillaPingInFlight`, declared BEFORE
+   * paintMozillaLocations, so a repaint mid-run (a new
+   * painter closure) still refuses. The refusal behaviour
+   * this section drives below is unchanged. */
+  ok(/let mozillaPingInFlight = false;/.test(appSrc) &&
+    appSrc.indexOf('let mozillaPingInFlight = false;') < appSrc.indexOf('async function paintMozillaLocations') &&
+    /if \(mozillaPingInFlight\) \{/.test(appSrc),
+    '(v/W6) source: the single-flight guard is the MODULE-scope mozillaPingInFlight (BUILD 2056 L6) and runPing refuses while set');
   S.measured = {};
   S.streamImpl = async (method, p, body, timeoutMs, onLine) => {
     await sleep(40);
@@ -414,7 +437,16 @@ const moz = CTRLS.mozilla;
     '(v/W6) the second runPing (per-row chip) while a run is in flight is REFUSED — no second stream starts',
     'streams=' + S.streamCalls.length);
   ok(P.errors.length === errorsBeforeW6,
-    '(v/W6) the refused tap surfaces no error (it is simply ignored)', JSON.stringify(P.errors));
+    '(v/W6) the refused tap raises no banner error', JSON.stringify(P.errors));
+  /* BUILD 2056 (WS-A, A1): the refusal is no longer silent —
+   * it paints a visible note in the panel's persistent line
+   * while the in-flight run continues. (The 2055 lock asserted
+   * the silence; the owner's 2055 PC verdict convicted it, so
+   * build 2056 locks the surfaced behaviour instead.) */
+  const w6Note = panel().querySelector('.mozilla-ping-error');
+  ok(!!w6Note && /already in progress/.test(w6Note.textContent || ''),
+    '(v/W6) BUILD 2056: the refused tap paints a visible "already in progress" note in the panel',
+    w6Note && w6Note.textContent);
   await firstRun;
   await sleep(20);
   ok(/33 ms/.test(rowText('DE') || '') && /44 ms/.test(rowText('NL') || ''),

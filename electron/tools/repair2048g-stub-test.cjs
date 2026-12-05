@@ -275,8 +275,16 @@ global.window = {
   await moz.stop();
   const closeIdx = S.calls.findIndex(c => c[0] === 'proc.close-stdin');
   const stopIdx = S.calls.findIndex(c => c[0] === 'proc.stop');
-  ok(closeIdx >= 0 && stopIdx > closeIdx && moz.running === false && word('mozilla') === 'Idle',
-    'G-MOZ-STOP: stop closes stdin first (the core exits politely) before proc.stop');
+  /* BUILD 2056 (adversarial round 2, L2) — SUPERSEDES the
+   * 2048 "stop closes stdin first" lock: the renderer's
+   * pre-close raced the host's WS-E2 exit-cause mark (a core
+   * exiting on the pre-close landed before proc.stop's
+   * _stopRec marked hostStopped → painted 'Failed' for a
+   * user stop). The polite stdin close now happens host-side
+   * inside proc.stop, after the mark — so the renderer stop
+   * issues proc.stop with NO proc.close-stdin before it. */
+  ok(closeIdx === -1 && stopIdx >= 0 && moz.running === false && word('mozilla') === 'Idle',
+    'G-MOZ-STOP: stop issues proc.stop with NO renderer proc.close-stdin before it (BUILD 2056 L2 — the host closes stdin inside proc.stop, after its hostStopped mark)');
 
   /* ================= Mozilla Guardian Check (page krow + Settings row) ================= */
   S.mozStatusError = '';

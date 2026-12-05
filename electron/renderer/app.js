@@ -1653,6 +1653,13 @@ async function cycleWarpEndpoint() {
  * KNOWN_ENDPOINTS (3 distinct IPs — the owner's report). */
 let warpScanning = false;
 let warpScanErrorText = '';
+/* BUILD 2056 (WS-B, B2/B3): the scan's STATUS line (a
+ * completed scan's outcome — zero endpoints answered, or a
+ * cancel — is a status, never the red error line) and the
+ * live progress ({done, total} from the host's
+ * wg.probeProgress events, fed by runWarpEndpointScan). */
+let warpScanStatusText = '';
+let warpScanProgress = null;
 async function setWarpEndpointPref(ep) {
   if (!ep) return;
   await window.ember.store.set('warpEndpointPref', ep);
@@ -1663,18 +1670,48 @@ async function runWarpEndpointScan() {
   if (warpScanning) return;
   warpScanning = true;
   warpScanErrorText = '';
+  warpScanStatusText = '';
+  warpScanProgress = null;
   paintWarpEndpoints().catch(() => {});
   try {
-    await CTRLS.warp.scanWarpEndpoints();
+    /* BUILD 2056 (WS-B, B3): progress events from the host
+     * (wg.probeProgress, routed by controllers'
+     * wireServiceEvents to the scan's sink) repaint the
+     * panel's progress line as the sweep advances. */
+    const outcome = await CTRLS.warp.scanWarpEndpoints({
+      onProgress: (done, total) => {
+        warpScanProgress = { done, total };
+        paintWarpEndpoints().catch(() => {});
+      },
+    });
+    /* BUILD 2056 (WS-B, B2): a completed scan's outcome is a
+     * STATUS (zero endpoints answered / cancelled / previous
+     * results kept) — painted on the status line, never the
+     * red error line. */
+    if (outcome && outcome.status) warpScanStatusText = String(outcome.status);
   } catch (e) {
-    /* A probe failure is painted ON the panel (never
-     * swallowed) and also raised as the page's error. */
-    warpScanErrorText = String((e && e.message) || e);
-    showSvcError(e);
+    /* BUILD 2056 (WS-B, B2): the panel NEVER paints a raw
+     * e.message. The controller already maps its own errors
+     * (and logs the raw text to service.log); this mapping
+     * is the panel-side guarantee for anything that reaches
+     * here unmapped. */
+    warpScanErrorText = (window.EmberControllers && window.EmberControllers.warpScanPlainError)
+      ? window.EmberControllers.warpScanPlainError(e)
+      : 'The scan could not run. Try again.';
+    showSvcError(new Error(warpScanErrorText));
   } finally {
     warpScanning = false;
+    warpScanProgress = null;
     paintWarpEndpoints().catch(() => {});
   }
+}
+/* BUILD 2056 (WS-B, B3): the panel's Cancel control — the
+ * host holds the per-scan cancel flag (wg.probeCancel); the
+ * in-flight scan settles promptly and its cancelled STATUS
+ * paints through runWarpEndpointScan's own settle. A cancel
+ * tap with no scan settling is a no-op. */
+async function cancelWarpEndpointScan() {
+  try { await CTRLS.warp.cancelWarpEndpointScan(); } catch { /* the scan's own settle reports the outcome */ }
 }
 async function paintWarpEndpoints() {
   if (currentScreen !== 'warp') return;
@@ -1702,14 +1739,24 @@ async function paintWarpEndpoints() {
   const stale = !!(rec && rec.at && (Date.now() - rec.at) > 10 * 60 * 1000);
   const ageMin = rec && rec.at ? Math.max(1, Math.round((Date.now() - rec.at) / 60000)) : 0;
   let statusLine;
-  if (warpScanning) statusLine = 'Scanning endpoints…';
+  if (warpScanning) statusLine = warpScanProgress
+    ? 'Scanning endpoints… probed ' + warpScanProgress.done + ' of ' + warpScanProgress.total + ' endpoints…'
+    : 'Scanning endpoints…';
+  /* BUILD 2056 (WS-B, B2): the last scan's STATUS outcome
+   * (zero answered / cancelled / previous results kept)
+   * outranks the record-derived lines below — it is the
+   * freshest truth about the scan itself. */
+  else if (warpScanStatusText) statusLine = warpScanStatusText;
   else if (!rec) statusLine = 'No endpoint scan yet — the dial list below is only the registered endpoint and the built-in known fallbacks, none of them verified on this network. Run a scan to find the endpoints that actually answer here.';
   else if (!results.length) statusLine = 'The last scan found no endpoint that answered the handshake — the dial list falls back to the built-in known endpoints below.';
   else statusLine = results.length + ' verified endpoint' + (results.length === 1 ? '' : 's') + ' from the last scan' +
     (stale ? ' — scanned ' + ageMin + ' min ago, so the list may be stale; scan again for a fresh one.' : '.');
   panel.innerHTML = '<div class="warp-endpoints-head"><div class="t"><div class="nm">WARP Endpoints</div>' +
     '<div class="ds">The scan probes sampled Cloudflare WARP endpoints with real WireGuard handshakes using this device\u2019s registered keys. Only endpoints that answer are verified. Tap an endpoint to dial it on the next connect.</div></div>' +
-    '<div class="val"><span class="chipbtn o warp-scan-btn" data-ember-wired="1">' + (warpScanning ? 'Scanning\u2026' : (rec ? 'Scan again' : 'Scan endpoints')) + '</span></div></div>' +
+    '<div class="val"><span class="chipbtn o warp-scan-btn" data-ember-wired="1">' + (warpScanning ? 'Scanning\u2026' : (rec ? 'Scan again' : 'Scan endpoints')) + '</span>' +
+    /* BUILD 2056 (WS-B, B3): the Cancel control, painted
+     * only while a scan is in flight (Android's page shape). */
+    (warpScanning ? '<span class="chipbtn warp-scan-cancel" data-ember-wired="1">Cancel</span>' : '') + '</div></div>' +
     '<div class="warp-scan-status">' + esc(statusLine) + '</div>' +
     '<div class="warp-scan-error"' + (warpScanErrorText ? '' : ' style="display:none"') + '>' + esc(warpScanErrorText) + '</div>' +
     '<div class="warp-endpoint-rows">' +
@@ -1727,6 +1774,8 @@ async function paintWarpEndpoints() {
     }).join('') + '</div>';
   const scanBtn = panel.querySelector('.warp-scan-btn');
   if (scanBtn) scanBtn.onclick = () => { runWarpEndpointScan(); };
+  const cancelBtn = panel.querySelector('.warp-scan-cancel');
+  if (cancelBtn) cancelBtn.onclick = () => { cancelWarpEndpointScan(); };
   panel.querySelectorAll('.warp-endpoint-row').forEach(row => {
     row.style.cursor = 'pointer';
     row.onclick = async () => {
@@ -2325,6 +2374,17 @@ function paintMozillaSignInVerify() {
  * (CTRLS.mozilla.setLocation — POST /api/location {country}),
  * exactly as the old host's panel did; the ring's own connect
  * then runs it and earns Connected by its existing proofs. */
+/* BUILD 2056 (adversarial round 2, L6): the ping single-flight
+ * flag lives at MODULE scope, shared by every
+ * paintMozillaLocations painter instance. It used to live in
+ * the painter's own closure, so a repaint mid-run (a streamed
+ * result, a screen revisit) built a NEW panel closure whose
+ * flag read false — a click on the new panel's chip started a
+ * SECOND concurrent ping POST, and the old run's finally then
+ * cleared the new panel's busy state. One flag for the whole
+ * module: any painter's run refuses every painter's chips,
+ * and only the run that set it clears it. */
+let mozillaPingInFlight = false;
 async function paintMozillaLocations() {
   if (currentScreen !== 'mozilla') return;
   const rowsHost = document.querySelector('#app .rows') || document.querySelector('#app .cards');
@@ -2354,10 +2414,22 @@ async function paintMozillaLocations() {
    * streamed repaint — so a Ping-all run and a per-row Ping run
    * can never overlap: two live runs would each merge into
    * their own `current` array and repaint over each other.
-   * There is no busy affordance in the 2054 panel design to
-   * reuse, so a refused tap is simply ignored (the in-flight
-   * run keeps painting); no new control is invented. */
-  let pingInFlight = false;
+   * BUILD 2056 (WS-A, A1) supersedes the W6 refusal half: the
+   * 2055 panel had no busy affordance and a refused tap was
+   * simply ignored — on the owner's PC that read as a dead
+   * button (2055-pingall-diagnosis). A run now paints its
+   * in-flight state on the chips (see setPingBusy + the
+   * pingInFlight-aware chip labels in paintRows) and a refused
+   * tap paints a visible note in the panel, never silence.
+   * BUILD 2056 (adversarial round 2, L6) supersedes the W6
+   * placement: the flag is now the MODULE-scope
+   * mozillaPingInFlight (declared above paintMozillaLocations)
+   * — a repaint mid-run builds a new painter closure, and a
+   * per-closure flag let the new panel start a second run
+   * while the old run's finally cleared its busy state. The
+   * alias below keeps every painter body reading the ONE
+   * shared flag: every `mozillaPingInFlight` read/write in
+   * this painter body below is that one module flag. */
   const paintRows = locations => {
     /* The list this paint stands on: runPing merges streamed
      * records into it (by code) and repaints as each lands. */
@@ -2365,7 +2437,7 @@ async function paintMozillaLocations() {
     const sorted = window.EmberControllers.sortMozillaLocationsByPing(current);
     panel.innerHTML = '<div class="mozilla-locations-head"><div class="t"><div class="nm">Mozilla Locations</div>' +
       '<div class="ds mozilla-locations-note">Loaded in the app from the Mozilla core. Tap a location to choose it; Ping all measures real delay through the core.</div></div>' +
-      '<div class="val"><span class="chipbtn o mozilla-ping-all" data-ember-wired="1">Ping all</span></div></div>' +
+      '<div class="val"><span class="chipbtn o mozilla-ping-all' + (mozillaPingInFlight ? ' mozilla-ping-busy' : '') + '" data-ember-wired="1">' + (mozillaPingInFlight ? 'Pinging\u2026' : 'Ping all') + '</span></div></div>' +
       '<div class="mozilla-ping-error"' + (pingErrorText ? '' : ' style="display:none"') + '>' + esc(pingErrorText) + '</div>' +
       '<div class="mozilla-location-rows">' +
       sorted.map(loc => {
@@ -2378,7 +2450,7 @@ async function paintMozillaLocations() {
         return '<div class="krow mozilla-location-row" data-code="' + esc(loc.code || '') + '">' +
           '<div class="t"><div class="nm">' + esc(loc.city || loc.name || loc.code || '') + '</div>' +
           '<div class="ds">' + esc(loc.name || '') + (loc.server ? ' · ' + esc(loc.server) : '') + (loc.recommended ? ' · Recommended' : '') + '</div></div>' +
-          '<div class="val">' + esc(right) + ' <span class="mozilla-ping-one" data-ember-wired="1" data-code="' + esc(loc.code || '') + '">Ping</span></div></div>';
+          '<div class="val">' + esc(right) + ' <span class="mozilla-ping-one' + (mozillaPingInFlight ? ' mozilla-ping-busy' : '') + '" data-ember-wired="1" data-code="' + esc(loc.code || '') + '">' + (mozillaPingInFlight ? 'Pinging\u2026' : 'Ping') + '</span></div></div>';
       }).join('') + '</div>';
     /* BUILD 2054 (F1): the sign-in gate, shared by Ping all
      * and the per-row Ping chips. Ping is gated behind
@@ -2399,6 +2471,47 @@ async function paintMozillaLocations() {
       if (!st || (!st.active_account && !(Number(counts.total) > 0))) {
         throw new Error('Sign in first — the Mozilla core cannot ping locations without an account (it measures through a Guardian pass).');
       }
+      /* BUILD 2056 (WS-A, A2): pass freshness — the check the
+       * 2055 diagnosis convicted this gate of skipping. The
+       * pre-2056 gate checked only that an account exists, so
+       * with a stale pass the core's offPass discovered it
+       * alone — a direct-only Guardian acquire under the
+       * 2-minute renew budget, in a panel with no busy state.
+       * Now the gate consults the ONE shared freshness
+       * predicate (controllers.js mozillaPassFreshEnough, via
+       * the controller's passFreshEnough) on the status it
+       * already fetched: fresh ⇒ run as before. NOT fresh ⇒
+       * route through the SAME bootstrap handoff connect uses
+       * FIRST (prepareIfNeeded, forced so the no-donor state
+       * names itself instead of proceeding): it starts a
+       * configured donor itself and confirms via passReady.
+       * A 'failed' verdict throws its message VERBATIM —
+       * runPing paints it in the panel and NO ping POST is
+       * issued; 'proceed' runs the ping on the pass the
+       * prepare just confirmed. */
+      if (!CTRLS.mozilla.passFreshEnough(st && st.pass_expires_at, Date.now())) {
+        const verdict = await CTRLS.mozilla.prepareIfNeeded({ force: true });
+        if (!verdict || verdict.verdict !== 'proceed') {
+          throw new Error((verdict && verdict.message) ||
+            'The stored Guardian pass is not fresh and the bootstrap prepare did not confirm one — ping did not run.');
+        }
+      }
+    };
+    /* BUILD 2056 (WS-A, A1): the busy affordance. While a run
+     * is in flight the Ping all chip and every per-row chip
+     * read "Pinging…" and carry .mozilla-ping-busy. paintRows
+     * renders the same state from mozillaPingInFlight, so streamed
+     * repaints keep it; this helper flips the LIVE elements
+     * at run start/settle without waiting for a repaint. */
+    const setPingBusy = busy => {
+      panel.querySelectorAll('.mozilla-ping-all').forEach(chip => {
+        chip.textContent = busy ? 'Pinging\u2026' : 'Ping all';
+        if (busy) chip.classList.add('mozilla-ping-busy'); else chip.classList.remove('mozilla-ping-busy');
+      });
+      panel.querySelectorAll('.mozilla-ping-one').forEach(chip => {
+        chip.textContent = busy ? 'Pinging\u2026' : 'Ping';
+        if (busy) chip.classList.add('mozilla-ping-busy'); else chip.classList.remove('mozilla-ping-busy');
+      });
     };
     const runPing = async codes => {
       /* BUILD 2055 (W6): single-flight — a second invocation
@@ -2406,8 +2519,26 @@ async function paintMozillaLocations() {
        * in-flight run continues untouched. Both the Ping-all
        * button and the per-row chips funnel through here, so
        * the guard lives here. */
-      if (pingInFlight) return;
-      pingInFlight = true;
+      if (mozillaPingInFlight) {
+        /* BUILD 2056 (WS-A, A1): a refused tap is NAMED, never
+         * silent — the owner's 2055 verdict was that the
+         * button "does nothing". The note paints the panel's
+         * persistent line directly (not pingErrorText): the
+         * in-flight run's own repaints replace it as results
+         * land, and its settle leaves the line as the run
+         * itself left it. */
+        const noteEl = panel.querySelector('.mozilla-ping-error');
+        if (noteEl) {
+          noteEl.textContent = 'A ping run is already in progress \u2014 wait for it to finish.';
+          noteEl.style.display = '';
+        }
+        return;
+      }
+      mozillaPingInFlight = true;
+      /* BUILD 2056 (WS-A, A1): the busy state paints at run
+       * START — before the gate and the core's pass
+       * resolution, the exact window that was silent in 2055. */
+      setPingBusy(true);
       try {
       /* BUILD 2055 (WS1): a new run clears the previous run's
        * failure line first — in the variable (so repaints
@@ -2451,8 +2582,12 @@ async function paintMozillaLocations() {
       } finally {
         /* W6: the flight ends only when the run has FULLY
          * settled (stream + authoritative refresh, or the
-         * rethrown failure) — never mid-run. */
-        pingInFlight = false;
+         * rethrown failure) — never mid-run. BUILD 2056
+         * (A1): the busy state ends with it, on the live
+         * elements (the final repaint above still rendered
+         * with the flight flag set). */
+        mozillaPingInFlight = false;
+        setPingBusy(false);
       }
     };
     const pingBtn = panel.querySelector('.mozilla-ping-all');
@@ -3551,9 +3686,36 @@ function wireSettingsPage() {
  * address credentials, params or keys), settings keys with values
  * EXCLUDING anything secret (vault contents are never read here;
  * lanAuthUser is a username, the password is vault-only and never
- * included), and the last 200 log lines. */
+ * included), and the logs.
+ * BUILD 2056 (WS-C): the logs are COMPLETE problem capture —
+ * PER-SOURCE sections (C1), the shell/service log FIRST via the
+ * read-only shell.logTail verb (C2), each section printing its
+ * retained problem-class lines before its access-capped general
+ * tail (C3). The 2055 shape — every source merged into one pool
+ * and sliced to the last 200 — let xray access spam evict every
+ * decisive line from the owner's own report; it is gone. */
 const REPORT_SECRET_KEY_RE = /pass|secret|token|key|hwid/i;
-function buildProblemReport() {
+/* BUILD 2056 (WS-C, C3): one report log section — a "Problems"
+ * block first (the source's problem-class lines, retained
+ * separately so access spam cannot evict them), then a "Recent
+ * lines" block (the general tail, access class capped). Entries
+ * are renderer {ts, line} objects or plain host strings (the
+ * service.log tail's lines bear their own ISO prefix). */
+function reportLogLineText(e) {
+  if (typeof e === 'string') return e;
+  return new Date(e.ts).toISOString() + '  ' + e.line;
+}
+function pushReportLogSection(lines, title, problems, recent) {
+  lines.push('--- ' + title + ' ---');
+  lines.push('Problems:');
+  if (problems.length) for (const e of problems) lines.push('  ' + reportLogLineText(e));
+  else lines.push('  (none)');
+  lines.push('Recent lines:');
+  if (recent.length) for (const e of recent) lines.push('  ' + reportLogLineText(e));
+  else lines.push('  (none)');
+  lines.push('');
+}
+async function buildProblemReport() {
   const lines = [];
   lines.push('Ralysnd Ember — problem report');
   lines.push('Generated: ' + new Date().toISOString());
@@ -3584,15 +3746,37 @@ function buildProblemReport() {
     lines.push('  ' + k + ': ' + JSON.stringify(s[k]));
   }
   lines.push('');
-  lines.push('Logs (last 200 lines):');
-  const tail = LOGS.lines(null).slice(-200);
-  for (const e of tail) lines.push('  [' + (e.key || '') + '] ' + new Date(e.ts).toISOString() + '  ' + e.line);
-  if (!tail.length) lines.push('  (no log lines received this session)');
+  lines.push('Logs (per source):');
+  lines.push('');
+  /* BUILD 2056 (WS-C, C2): the shell / service log FIRST — the
+   * shell's own decisive lines (shell.log writes, host records)
+   * live only in service.log and never entered the 2055 report
+   * at all. A failed tail read degrades to a named line in this
+   * section, never a failed report. */
+  let shellTail = null, shellTailError = null;
+  try { shellTail = await window.ember.call('shell.logTail', {}); }
+  catch (e) { shellTailError = e; }
+  if (shellTail && !shellTail.error) {
+    pushReportLogSection(lines, 'Shell / service log', shellTail.problems || [], shellTail.recent || []);
+  } else {
+    lines.push('--- Shell / service log ---');
+    lines.push('  (the service log could not be read: ' +
+      ((shellTail && shellTail.error) ||
+        (shellTailError && shellTailError.message) || 'no answer from the host') + ')');
+    lines.push('');
+  }
+  /* C1: one section per engine log source present — built from
+   * LogsController's per-source buffers, never merged-then-sliced. */
+  const logKeys = LOGS.keys();
+  if (!logKeys.length) lines.push('  (no engine log lines received this session)');
+  for (const k of logKeys) {
+    pushReportLogSection(lines, k, LOGS.problemLines(k), LOGS.recentLines(k));
+  }
   return lines.join('\n');
 }
 async function saveProblemReport() {
   if (!window.ember.saveTextFile) throw new Error('saveTextFile bridge unavailable.');
-  const r = await window.ember.saveTextFile('ember-problem-report.txt', buildProblemReport());
+  const r = await window.ember.saveTextFile('ember-problem-report.txt', await buildProblemReport());
   if (!r || r.cancelled) return;
   if (!r.ok) throw new Error(r.error || 'Saving the problem report failed.');
   showSvcNote('Problem report saved to ' + r.path + '.');
@@ -3605,7 +3789,7 @@ async function maybeDailyReport() {
   if (!window.ember.saveDailyReport) return;
   const today = new Date().toISOString().slice(0, 10);
   if (store.lastDailyReportDate === today) return;
-  const r = await window.ember.saveDailyReport(today, buildProblemReport()).catch(() => null);
+  const r = await window.ember.saveDailyReport(today, await buildProblemReport()).catch(() => null);
   if (r && r.ok) {
     store.lastDailyReportDate = today;
     await window.ember.store.set('lastDailyReportDate', today);

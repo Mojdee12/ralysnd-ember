@@ -498,24 +498,60 @@ async function probeOne(params, endpoint, opts) {
   const timeoutMs = opts.timeoutMs || PROBE_TIMEOUT_MS;
   const parsed = parseEndpoint(endpoint);
   if (!parsed) return null;
-  let ip;
-  try { ip = await (opts.resolve || resolveHost)(parsed.host); } catch { return null; }
-  if (!ip) return null;
-  let initiation;
-  try { initiation = buildInitiation(params, opts.buildOpts); } catch { return null; }
+  /* BUILD 2056 (WS-B, B4): the DNS phase is bounded by its
+   * OWN deadline, armed at probeOne entry — before/
+   * independent of DNS resolution. The pre-2056 shape
+   * awaited resolveHost BEFORE the promise (and its timer)
+   * existed, so one hung dns.lookup hung the probe — and
+   * with it the whole scan verb, which has no IPC timeout —
+   * forever (2055-warp-scan-diagnosis E8). A lookup that
+   * loses the race is ignored (the settled flag), and no
+   * socket is ever created for it.
+   * BUILD 2056 (adversarial round 2, L1): the B4 fix's first
+   * shape ran ONE timer over DNS + the AWG pre-packet waits
+   * (<wt N>, up to 5000 ms) + the response wait, so a
+   * wait-carrying profile's response window shrank by its
+   * own waits versus pre-2056. Now the phases carry their
+   * own budgets: the DNS deadline above, and the response
+   * timer (timeoutMs) armed AFTER resolution + pre-packets,
+   * exactly where pre-2056 armed it — a wait-carrying probe
+   * keeps its full response window, and a hung lookup still
+   * settles the probe inside the DNS deadline.
+   * BUILD 2056 (WS-B, B3): opts.cancelCtx ({cancelled,
+   * sockets:Set}) is the scan-cancel seam — the live socket
+   * registers in the set, and an external close (the manager's
+   * probeCancel) settles the probe promptly via the 'close'
+   * handler below. */
   return new Promise((resolve) => {
-    const socket = dgram.createSocket('udp4');
     let settled = false;
-    let timer = null;
+    let socket = null;
+    let timer = null;        // the response timer — armed after resolution + pre-packets
+    const cancelCtx = opts.cancelCtx || null;
     const done = (v) => {
       if (settled) return;
       settled = true;
+      clearTimeout(dnsTimer);
       if (timer) clearTimeout(timer);
-      try { socket.close(); } catch {}
+      if (cancelCtx && socket) { try { cancelCtx.sockets.delete(socket); } catch {} }
+      if (socket) { try { socket.close(); } catch {} }
       resolve(v);
     };
-    socket.on('error', () => done(null));
-    socket.on('message', (msg, rinfo) => {
+    const dnsTimer = setTimeout(() => done(null), timeoutMs);
+    (async () => {
+      let ip;
+      try { ip = await (opts.resolve || resolveHost)(parsed.host); } catch { return done(null); }
+      if (settled) return;   // the DNS deadline won the race — the late lookup is ignored
+      clearTimeout(dnsTimer);   // resolution landed inside its deadline; the response timer owns the rest
+      if (!ip) return done(null);
+      if (cancelCtx && cancelCtx.cancelled) return done(null);
+      let initiation;
+      try { initiation = buildInitiation(params, opts.buildOpts); } catch { return done(null); }
+      let startedAt = Date.now();
+      socket = dgram.createSocket('udp4');
+      if (cancelCtx) cancelCtx.sockets.add(socket);
+      socket.on('error', () => done(null));
+      socket.on('close', () => done(null));
+      socket.on('message', (msg, rinfo) => {
       /* 2053 fix round (W1): only a datagram FROM the probed
        * target with the response shape that also verifies
        * may settle the probe. Anything else — stray noise, a
@@ -537,17 +573,19 @@ async function probeOne(params, endpoint, opts) {
       try {
         verified = decideProbeDatagram(params, initiation, msg, rinfo, { address: ip, port: parsed.port });
       } catch { verified = null; }
-      if (verified === null) return;
-      done({ endpoint: String(endpoint), handshakeMs: Date.now() - startedAt });
-    });
-    let startedAt = Date.now();
-    (async () => {
+        if (verified === null) return;
+        done({ endpoint: String(endpoint), handshakeMs: Date.now() - startedAt });
+      });
       try {
         for (const pre of initiation.prePackets) {
           if (pre.waitBefore > 0) await sleepMs(pre.waitBefore);
           await new Promise((res, rej) => socket.send(pre.bytes, parsed.port, ip, (e) => (e ? rej(e) : res())));
         }
         startedAt = Date.now();
+        /* BUILD 2056 (round 2, L1): the response timer arms
+         * HERE — after resolution and the pre-packets, as
+         * pre-2056 armed it — so the AWG waits never eat
+         * into the response window. */
         timer = setTimeout(() => done(null), timeoutMs);
         socket.send(initiation.datagram, parsed.port, ip, (e) => { if (e) done(null); });
       } catch { done(null); }
@@ -595,7 +633,14 @@ function sortScanResults(results) {
  * WgEndpointScanner's shape. A profile whose keys the
  * engine itself would refuse throws BEFORE any packet is
  * sent (one up-front initiation build validates them).
- * opts: {concurrency, timeoutMs, probeOne, onProgress}. */
+ * opts: {concurrency, timeoutMs, probeOne, onProgress,
+ * cancelCtx}. BUILD 2056 (WS-B, B3): opts.cancelCtx is the
+ * per-scan cancel context the host manager holds — workers
+ * stop taking new candidates once it is cancelled, and the
+ * in-flight probes settle promptly because probeCancel
+ * closes their sockets (probeOne's cancelCtx seam). The
+ * partial results are returned as-is; the manager marks the
+ * scan cancelled. */
 async function scanEndpoints(params, candidates, opts) {
   opts = opts || {};
   buildInitiation(params);   // validate up front, as the Dart scanner does
@@ -606,6 +651,7 @@ async function scanEndpoints(params, candidates, opts) {
   let done = 0, next = 0;
   async function worker() {
     for (;;) {
+      if (opts.cancelCtx && opts.cancelCtx.cancelled) return;
       const i = next++;
       if (i >= list.length) return;
       const r = await probe(params, list[i], opts).catch(() => null);

@@ -144,8 +144,15 @@ module.exports = async (ctx) => {
 
   let F = null;
   try {
+    /* BUILD 2056 (round 2, L6): the locations painter's
+     * single-flight flag is a MODULE-scope declaration above
+     * the painter — extract it alongside, or the eval'd
+     * painter has no flag to share across painter instances. */
+    const flagDecl = appSrc.slice(appSrc.indexOf('let mozillaPingInFlight'),
+      appSrc.indexOf(';', appSrc.indexOf('let mozillaPingInFlight')) + 1);
     const src = [
       extractFn(appSrc, 'function esc'),
+      flagDecl,
       extractFn(appSrc, 'function disableWithReason'),
       extractFn(appSrc, 'function wireChipbtns'),
       extractFn(appSrc, 'function wireKrows'),
