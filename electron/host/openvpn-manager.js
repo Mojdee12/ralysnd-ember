@@ -91,6 +91,12 @@ const BLOCKED_DIRECTIVES = new Set([
   'script-security', 'management', 'learn-address', 'ipchange',
   'route-up', 'route-pre-down', 'tls-verify', 'auth-user-pass-verify',
   'daemon', 'log', 'log-append', 'writepid', 'ifconfig-pool-persist', 'status',
+  /* BUILD 2057 (H-1): `config` pulls in a nested profile whose
+   * directives this scan never sees — the sanitizer's whole
+   * point — so it is blocked like the rest. Parity with the Go
+   * set is locked by the shared corpus
+   * (tools/fixtures/ovpn-blocked-corpus.txt). */
+  'config',
 ]);
 
 function firstToken(line) {
@@ -398,12 +404,17 @@ class OpenvpnManager {
    * rename to a fresh unpredictable final name. */
   _stageSecretFile(prefix, finalSuffix, contents) {
     const stage = path.join(this.tempDir, prefix + this.randomBytes(12).toString('hex') + '.stage');
-    fs.writeFileSync(stage, contents, { mode: 0o600 });
+    /* BUILD 2057 (L-19): create the staging file EMPTY, pin
+     * the protected DACL, and only THEN write the contents —
+     * no window may hold secret content under an inherited
+     * DACL (mode 0o600 is a no-op on Windows). */
+    fs.writeFileSync(stage, '', { mode: 0o600 });
     const serr = this.protector.secureFile(stage);
     if (serr) {
       try { fs.unlinkSync(stage); } catch {}
       throw serr;
     }
+    fs.writeFileSync(stage, contents);
     for (let i = 0; i < 16; i++) {
       const final = path.join(this.tempDir, prefix + this.randomBytes(12).toString('hex') + finalSuffix);
       if (!fs.existsSync(final)) {
@@ -467,18 +478,13 @@ class OpenvpnManager {
     }
     this.stagedFiles.add(logFile);
     const procName = 'ovpn-' + name;
-    const args = [
-      '--config', String(params.configPath),
-      '--management', '127.0.0.1', String(port), pwFile,
-      '--management-hold',
-      '--connect-retry-max', '1',
-      '--log-append', logFile,
-    ];
-    if (!configSetsVerb(params.configPath)) args.push('--verb', '3');
-    args.push('--windows-driver', adapter.driver);
-    if (adapter.name) args.push('--dev-node', adapter.name);
-    if (!this.proc) throw new Error('openvpn-manager: no proc-manager configured');
+    const args = this._daemonArgs(params.configPath, adapter, port, pwFile, logFile);
     try {
+      /* BUILD 2057 (L-1): the no-proc-manager refusal lives
+       * INSIDE this try, so its throw takes the same staged-
+       * file cleanup as a proc.start failure — the pw/log
+       * files staged above can no longer leak on that path. */
+      if (!this.proc) throw new Error('openvpn-manager: no proc-manager configured');
       await this.proc.start({ name: procName, exe: 'openvpn', args, workDir: params.workDir, stdin: true });
     } catch (e) {
       try { fs.unlinkSync(pwFile); } catch {}
@@ -489,16 +495,47 @@ class OpenvpnManager {
     }
     const s = {
       name, procName, conn: null, mgmtPw, pwFile, logFile, logTail: [],
+      /* Kept for the M-11 port-collision retry, which must
+       * re-spawn the daemon with the identical shape. */
+      configPath: params.configPath, workDir: params.workDir, adapter,
       state: { name, state: 'starting', up: 0, down: 0, sinceMs: Date.now(), connected: false },
       done: false, _doneResolve: null, donePromise: null,
-      tailDone: null, _stopped: false, _daemonStopped: false,
+      tailDone: null, _stopped: false, _daemonStopped: false, _portRetry: false,
     };
     s.donePromise = new Promise((r) => { s._doneResolve = r; });
     this.sessions.set(name, s);
     this._publish(s);
     s.tailDone = this._tailLog(s);
-    s.attachPromise = this._attach(s, port);
+    /* BUILD 2057 (M-3): the attach promise is never left
+     * unhandled — an unexpected throw out of _attach tears
+     * the session down and marks it failed instead of
+     * surfacing as an unhandled rejection over a session
+     * stuck in `starting` with the daemon on hold. */
+    s.attachPromise = this._attach(s, port).catch(async (e) => {
+      const msg = String((e && e.message) || e);
+      this._log('ember-service: ovpn attach failed for ' + name + ': ' + msg);
+      try { await this._teardown(s, null, ''); } catch {}
+      if (!s._stopped && s.state.state !== 'failed' && s.state.state !== 'exited') {
+        this._setState(s, 'failed', 'the management channel attach failed: ' + msg);
+      }
+    });
     return this._snapshot(s);
+  }
+
+  /* _daemonArgs — the frozen spawn argv shape, shared by
+   * the first start and the M-11 port-collision retry. */
+  _daemonArgs(configPath, adapter, port, pwFile, logFile) {
+    const args = [
+      '--config', String(configPath),
+      '--management', '127.0.0.1', String(port), pwFile,
+      '--management-hold',
+      '--connect-retry-max', '1',
+      '--log-append', logFile,
+    ];
+    if (!configSetsVerb(configPath)) args.push('--verb', '3');
+    args.push('--windows-driver', adapter.driver);
+    if (adapter.name) args.push('--dev-node', adapter.name);
+    return args;
   }
 
   _snapshot(s) {
@@ -514,6 +551,12 @@ class OpenvpnManager {
   }
   _setState(s, state, msg) {
     s.state.state = state;
+    /* BUILD 2057 (M-2): `connected` is a claim about NOW, not
+     * a latch — ANY transition out of the connected state
+     * (connecting/reconnecting, auth, failed, exited) clears
+     * it. The CONNECTED branch of _onLine re-sets it right
+     * after its own _setState('connected', …) call. */
+    if (state !== 'connected') s.state.connected = false;
     if (msg !== '' || state !== 'connected') s.state.message = msg;
     if (state === 'connected' && !s.state.sinceMs) s.state.sinceMs = Date.now();
     this._publish(s);
@@ -545,7 +588,7 @@ class OpenvpnManager {
           offset = size;
           data = buf.toString('utf8');
         } finally { fs.closeSync(fd); }
-      } catch { return; }
+      } catch (e) { this._noteTailError(s, logPath, e); return; }
       const text = partial + data;
       const lines = text.split('\n');
       partial = lines[lines.length - 1];
@@ -572,25 +615,70 @@ class OpenvpnManager {
     }
   }
 
+  /* BUILD 2057 (L-3): a persistent tail I/O error must not
+   * silently cut the daemon's voice — log it, rate-limited
+   * to one line per 5 s per session, and keep polling (a
+   * transient error still recovers on its own). */
+  _noteTailError(s, logPath, e) {
+    s._tailErrs = (s._tailErrs || 0) + 1;
+    const now = Date.now();
+    if (!s._tailErrLoggedAt || now - s._tailErrLoggedAt >= 5000) {
+      s._tailErrLoggedAt = now;
+      this._log('ember-service: ' + s.procName + ' daemon log tail read failed (' +
+        String((e && e.message) || e) + ') for ' + logPath + ' — still retrying');
+    }
+  }
+
   _closeDone(s) {
     if (s.done) return;
     s.done = true;
     if (s._doneResolve) s._doneResolve();
   }
+  /* BUILD 2057 (M-4): the stopped flag is set ONLY after a
+   * successful stop, and a stop failure is THROWN to the
+   * caller (and logged) — never swallowed. stop() relies on
+   * this to stay retryable and to not paint `exited` over a
+   * daemon that is still running; _teardown catches it so a
+   * failure-path teardown still completes its other steps. */
   async _stopDaemonOnce(s) {
     if (s._daemonStopped) return;
+    if (!this.proc) { s._daemonStopped = true; return; }
+    try { await this.proc.stop(s.procName); }
+    catch (e) {
+      this._log('ember-service: ovpn daemon stop failed for ' + s.procName + ': ' +
+        String((e && e.message) || e));
+      throw e;
+    }
     s._daemonStopped = true;
-    if (this.proc) { try { await this.proc.stop(s.procName); } catch {} }
   }
   /* finishSessionFiles — wait for the tailer's final drain,
    * THEN delete pw + log (S-5 order, everywhere). */
   async _finishSessionFiles(s) {
     if (s.tailDone) { try { await s.tailDone; } catch {} }
-    if (s.pwFile) { try { fs.unlinkSync(s.pwFile); } catch {} this.stagedFiles.delete(s.pwFile); s.pwFile = ''; }
-    if (s.logFile) { try { fs.unlinkSync(s.logFile); } catch {} this.stagedFiles.delete(s.logFile); s.logFile = ''; }
+    /* BUILD 2057 (L-2): a path leaves the session record and
+     * the staged set ONLY when its unlink actually happened
+     * (or the file is already gone — ENOENT is the goal
+     * state). A failed unlink (e.g. a locked file) keeps the
+     * path tracked, so liveStagedFiles()/the residue sweep
+     * still know about it, and the failure is logged. */
+    for (const key of ['pwFile', 'logFile']) {
+      const p = s[key];
+      if (!p) continue;
+      let gone = false;
+      try { fs.unlinkSync(p); gone = true; }
+      catch (e) {
+        if (e && e.code === 'ENOENT') gone = true;
+        else this._log('ember-service: ovpn could not delete staged file ' + p + ': ' +
+          String((e && e.message) || e) + ' — keeping it tracked for the residue sweep');
+      }
+      if (gone) { this.stagedFiles.delete(p); s[key] = ''; }
+    }
   }
   async _teardown(s, failState, failMsg) {
-    await this._stopDaemonOnce(s);
+    /* M-4: a daemon-stop failure is logged inside
+     * _stopDaemonOnce; teardown still completes its other
+     * steps (socket close, final drain, file deletion). */
+    try { await this._stopDaemonOnce(s); } catch {}
     if (s.conn) { try { s.conn.destroy(); } catch {} }
     this._closeDone(s);
     await this._finishSessionFiles(s);
@@ -618,6 +706,68 @@ class OpenvpnManager {
     return msg;
   }
 
+  /* BUILD 2057 (M-11) — freePort() probes a port, closes it
+   * and hands the number to the daemon, which binds it
+   * later: a classic TOCTOU. When another process wins that
+   * race, the daemon dies on its management bind ("Cannot
+   * bind … / Address already in use" in its log) and the
+   * attach loop would otherwise report only the generic
+   * never-opened sentence after the full budget. Detection:
+   * the daemon EXITED during attach AND its own log (the
+   * drained tail, or the log file read directly — the tailer
+   * may not have polled yet) names a bind failure. Response:
+   * tear the dead attempt down, re-stage the files, re-pick
+   * a fresh port and re-spawn ONCE (s._portRetry bounds it);
+   * the recursive _attach then runs the normal flow, and a
+   * second failure takes the ordinary failed path. */
+  async _retryAfterPortCollision(s, daemonExit) {
+    if (!daemonExit || s._portRetry || !this.proc) return false;
+    let evidence = (s.logTail || []).join('\n');
+    if (s.logFile) { try { evidence += '\n' + fs.readFileSync(s.logFile, 'utf8'); } catch {} }
+    if (!/bind|address already in use/i.test(evidence)) return false;
+    s._portRetry = true;
+    this._log('ember-service: ovpn ' + s.name +
+      ': management port collision at daemon bind — retrying once with a fresh port');
+    await this._teardown(s, null, '');
+    let pwFile = null, logFile = null;
+    try {
+      pwFile = this._writeMgmtPwFile(s.mgmtPw);
+      this.stagedFiles.add(pwFile);
+      logFile = this._createLogFile();
+      this.stagedFiles.add(logFile);
+    } catch {
+      if (pwFile) { try { fs.unlinkSync(pwFile); } catch {} this.stagedFiles.delete(pwFile); }
+      return false;
+    }
+    s.pwFile = pwFile;
+    s.logFile = logFile;
+    const port = await freePort();
+    try {
+      await this.proc.start({ name: s.procName, exe: 'openvpn',
+        args: this._daemonArgs(s.configPath, s.adapter, port, pwFile, logFile),
+        workDir: s.workDir, stdin: true });
+    } catch {
+      try { fs.unlinkSync(pwFile); } catch {}
+      try { fs.unlinkSync(logFile); } catch {}
+      this.stagedFiles.delete(pwFile);
+      this.stagedFiles.delete(logFile);
+      s.pwFile = '';
+      s.logFile = '';
+      return false;
+    }
+    /* The retry's daemon is a NEW process: the stopped flag
+     * from the first attempt's teardown must not exempt it
+     * from its own stop, and the tailer needs a fresh done
+     * promise to drain against. */
+    s._daemonStopped = false;
+    s.done = false;
+    s.donePromise = new Promise((r) => { s._doneResolve = r; });
+    s.tailDone = this._tailLog(s);
+    this._publish(s);
+    await this._attach(s, port);
+    return true;
+  }
+
   async _attach(s, port) {
     const deadline = Date.now() + this.attachBudgetMs;
     let conn = null, lastErr = null, daemonExit = null;
@@ -643,6 +793,11 @@ class OpenvpnManager {
       await new Promise((r) => setTimeout(r, this.attachRetryMs));
     }
     if (!conn) {
+      /* BUILD 2057 (M-11): a management-port collision (the
+       * probed port was taken before the daemon bound it)
+       * retries ONCE on a fresh port instead of surfacing as
+       * the silent attach timeout. */
+      if (await this._retryAfterPortCollision(s, daemonExit)) return;
       await this._teardown(s, null, '');
       this._setState(s, 'failed', this._neverOpenedMessage(s, daemonExit));
       return;
@@ -704,9 +859,20 @@ class OpenvpnManager {
       this._setState(s, 'failed', hs.msg);
       return;
     }
-    await this._send(s, 'state on');
-    await this._send(s, 'bytecount 1');
-    await this._send(s, 'hold release');
+    /* BUILD 2057 (M-3): the post-handshake sends are guarded
+     * — a socket write failure here tears the session down
+     * and marks it failed, never an eternal `starting` with
+     * the daemon left sitting on management-hold. */
+    try {
+      await this._send(s, 'state on');
+      await this._send(s, 'bytecount 1');
+      await this._send(s, 'hold release');
+    } catch (e) {
+      await this._teardown(s, null, '');
+      this._setState(s, 'failed', 'the management channel broke during start: ' +
+        String((e && e.message) || e));
+      return;
+    }
     this._setState(s, 'connecting', '');
     for (;;) {
       const line = await nextLine();
@@ -832,12 +998,17 @@ class OpenvpnManager {
         { state: { name: String(name), state: 'idle', up: 0, down: 0, connected: false } });
     }
     if (s._stopped) return this._snapshot(s);
-    s._stopped = true;
     try { await this._send(s, 'signal SIGTERM'); } catch {}
+    /* BUILD 2057 (M-4): a daemon-stop failure PROPAGATES —
+     * _stopped is set only after the whole sequence succeeds
+     * and the state is not painted `exited` over a daemon
+     * that may still be running, so a later stop() retries
+     * the stop for real. */
     await this._stopDaemonOnce(s);
     if (s.conn) { try { s.conn.destroy(); } catch {} }
     this._closeDone(s);
     await this._finishSessionFiles(s);
+    s._stopped = true;
     this._setState(s, 'exited', '');
     return this._snapshot(s);
   }

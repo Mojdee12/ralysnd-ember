@@ -1,0 +1,146 @@
+# ovpn-blocked-corpus.txt — BUILD 2057 (H-1) shared sanitizer corpus.
+# Consumed by BOTH sanitizer test suites: the JS leg
+# (electron/tools/repair2057-openvpn-stub-test.cjs, driving
+# checkOvpnConfigText from electron/host/openvpn-manager.js) and the
+# Go leg (core/cmd/ember-service/ovpn_corpus_test.go, driving
+# checkOvpnConfigText in ovpn.go). One corpus, two implementations:
+# any verdict divergence between them fails parity.
+#
+# Format: a case starts with a "# case: <name>" line, followed by
+# "# expect: accept" or "# expect: reject <directive>". Every line
+# after that, up to the next "# case:" line or EOF, is the profile
+# body, VERBATIM (leading whitespace preserved). Body lines may
+# themselves start with '#' or ';' (profile comments) — only the
+# exact "# case:" / "# expect:" prefixes are corpus syntax.
+# case: clean-basic
+# expect: accept
+client
+dev tun
+proto udp
+remote vpn.example.com 1194
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+auth SHA256
+cipher AES-256-GCM
+verb 3
+key-direction 1
+<ca>
+-----BEGIN CERTIFICATE-----
+MIIBszCCAVmgAwIBAgIUUVWvpAaBcDeFgHiJkLmNoPqRsTuVwXyZ
+-----END CERTIFICATE-----
+</ca>
+<tls-auth>
+-----BEGIN OpenVPN Static key V1-----
+0123456789abcdeffedcba9876543210
+-----END OpenVPN Static key V1-----
+</tls-auth>
+# case: blocked-word-not-first-token
+# expect: accept
+client
+dev tun
+remote plugin.example.com 1194
+setenv opt config
+# case: comment-mentions-are-not-directives
+# expect: accept
+client
+# plugin would go here, but this is only a comment
+; up is also just a comment on this line
+dev tun
+remote vpn.example.com 1194
+# case: blocked-config
+# expect: reject config
+client
+config evil.ovpn
+# case: blocked-config-equals-glued
+# expect: reject config
+client
+config=evil.ovpn
+# case: blocked-config-case-and-whitespace
+# expect: reject config
+client
+   CoNfIg   evil.ovpn
+# case: blocked-plugin
+# expect: reject plugin
+client
+plugin /tmp/evil.so
+# case: blocked-up
+# expect: reject up
+client
+up /tmp/evil.sh
+# case: blocked-down
+# expect: reject down
+client
+down /tmp/evil.sh
+# case: blocked-client-connect
+# expect: reject client-connect
+client
+client-connect /tmp/evil.sh
+# case: blocked-client-disconnect
+# expect: reject client-disconnect
+client
+client-disconnect /tmp/evil.sh
+# case: blocked-script-security
+# expect: reject script-security
+client
+script-security 2
+# case: blocked-management
+# expect: reject management
+client
+management 127.0.0.1 7505
+# case: blocked-learn-address
+# expect: reject learn-address
+client
+learn-address /tmp/evil.sh
+# case: blocked-ipchange
+# expect: reject ipchange
+client
+ipchange /tmp/evil.sh
+# case: blocked-route-up
+# expect: reject route-up
+client
+route-up /tmp/evil.sh
+# case: blocked-route-pre-down
+# expect: reject route-pre-down
+client
+route-pre-down /tmp/evil.sh
+# case: blocked-tls-verify
+# expect: reject tls-verify
+client
+tls-verify /tmp/evil.sh
+# case: blocked-auth-user-pass-verify
+# expect: reject auth-user-pass-verify
+client
+auth-user-pass-verify /tmp/evil.sh via-env
+# case: blocked-daemon
+# expect: reject daemon
+client
+daemon
+# case: blocked-log
+# expect: reject log
+client
+log /tmp/evil.log
+# case: blocked-log-append
+# expect: reject log-append
+client
+log-append /tmp/evil.log
+# case: blocked-writepid
+# expect: reject writepid
+client
+writepid /tmp/evil.pid
+# case: blocked-ifconfig-pool-persist
+# expect: reject ifconfig-pool-persist
+client
+ifconfig-pool-persist /tmp/evil.txt
+# case: blocked-status
+# expect: reject status
+client
+status /tmp/evil.txt 10
+# case: blocked-inside-inline-block
+# expect: reject up
+client
+<ca>
+up /tmp/evil.sh
+</ca>
