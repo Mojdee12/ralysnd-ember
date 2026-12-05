@@ -231,6 +231,25 @@ class MapBackdropVisual extends StatelessWidget {
 double emberHomeTopGap(double pageHeight) =>
     (pageHeight * 0.36).clamp(0.0, 260.0);
 
+/// Build 2170 (F-01…F-05, F-11): the fit-by-construction
+/// gap. The design gap above is a CAP, never an entitlement:
+/// when the composition that follows the gap (hero +
+/// essential block, measured by the caller from the real
+/// widget metrics at the live text scale) would not fit the
+/// region whole, the gap yields by exactly the overflow —
+/// down to zero — so the essential content sits in the
+/// first viewport AT OFFSET 0 by construction, on every
+/// surface and font scale, instead of the 2148 pattern
+/// (calibrate a constant, ship, discover the clip on the
+/// owner's phone). [compositionHeight] counts everything
+/// in the region EXCEPT this gap (list padding included).
+double emberHomeFitGap(double pageHeight, double compositionHeight) {
+  final design = emberHomeTopGap(pageHeight);
+  final room = pageHeight - compositionHeight;
+  if (room >= design) return design;
+  return room < 0 ? 0.0 : room;
+}
+
 class MapGlass extends StatelessWidget {
   const MapGlass({
     super.key,

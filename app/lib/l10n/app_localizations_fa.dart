@@ -1954,6 +1954,28 @@ class AppLocalizationsFa extends AppLocalizations {
   String get subUpdateFailed => 'به‌روزرسانی ناموفق بود';
 
   @override
+  String get updateSubscriptions => 'به‌روزرسانی اشتراک‌ها';
+
+  @override
+  String get updateThisSubscription => 'به‌روزرسانی این اشتراک';
+
+  @override
+  String get manageSubscriptions => 'مدیریت اشتراک‌ها';
+
+  @override
+  String get subNotUpdatedYet => 'هنوز به‌روزرسانی نشده';
+
+  @override
+  String subUpdateFailedAttempts(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'به‌روزرسانی ناموفق بود ($count تلاش)',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get infoRow => 'اطلاعات';
 
   @override

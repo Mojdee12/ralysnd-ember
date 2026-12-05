@@ -1960,6 +1960,29 @@ class AppLocalizationsEn extends AppLocalizations {
   String get subUpdateFailed => 'Update failed';
 
   @override
+  String get updateSubscriptions => 'Update subscriptions';
+
+  @override
+  String get updateThisSubscription => 'Update this subscription';
+
+  @override
+  String get manageSubscriptions => 'Manage subscriptions';
+
+  @override
+  String get subNotUpdatedYet => 'Not updated yet';
+
+  @override
+  String subUpdateFailedAttempts(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Update failed ($count attempts)',
+      one: 'Update failed (1 attempt)',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get infoRow => 'Info';
 
   @override

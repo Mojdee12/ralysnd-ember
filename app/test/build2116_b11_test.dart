@@ -148,8 +148,13 @@ void main() {
                 'emberHomeTopGap(MediaQuery.sizeOf(context).height)'),
             isFalse,
             reason: f);
+        // PIN UPDATED by build 2170 (F-04): OpenVPN's gap
+        // now comes from the fit-capped sibling helper —
+        // still page-height (constraints), never the device
+        // height; the pinned fact stands.
         expect(
-            _src(f).contains('emberHomeTopGap(constraints.maxHeight)'),
+            _src(f).contains('emberHomeTopGap(constraints.maxHeight)') ||
+                _src(f).contains('emberHomeFitGap(constraints.maxHeight'),
             isTrue,
             reason: f);
       }

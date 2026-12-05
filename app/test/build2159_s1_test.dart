@@ -448,7 +448,12 @@ void main() {
       final src = File(
         'lib/xray/xray_controller.dart',
       ).readAsStringSync();
-      final start = src.indexOf('Future<void> seedDefaultSubscriptions2147');
+      // PIN UPDATED by build 2170 (F1): the seed's add step
+      // moved into the shared _addMissingBuiltIns
+      // (ensureBuiltInSubscriptions rides it too); the
+      // pinned fact — seeds are created with autoUpdate
+      // false — is unchanged.
+      final start = src.indexOf('List<Subscription> _addMissingBuiltIns');
       expect(start, greaterThanOrEqualTo(0));
       final site = src.substring(start, start + 1600);
       expect(site, contains('autoUpdate: false'));

@@ -34,7 +34,8 @@ void main() {
   group('Build 2168 — manifest', () {
     test('pubspec is build 2168', () {
       // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
-      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2169'));
+      // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
+      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2170'));
     });
 
     test('A: the tick zone is the leading region at 48 dp', () {

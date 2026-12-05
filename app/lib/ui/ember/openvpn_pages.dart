@@ -331,16 +331,50 @@ class OpenVpnHomePage extends StatelessWidget {
     // Build 2116 (AP-05): LayoutBuilder page height, as on
     // the V2Ray/Psiphon homes — not the device height.
     return LayoutBuilder(
-      builder: (context, constraints) => ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-        children: [
-          // Build 2074 (audit item 3): the top spacer is a capped
-          // fraction of the viewport height, not a fixed 150dp.
-          SizedBox(
-            // Build 2092 (items 39/59): the shared home top
-            // gap (was this page's own 0.18/150 variant).
-            height: emberHomeTopGap(constraints.maxHeight),
-          ),
+      builder: (context, constraints) {
+        // Build 2170 (F-04/F-11): fit by construction. The
+        // composition below (engine label + count line +
+        // document panel + status hero + profile line) is
+        // budgeted from its real metrics at the live text
+        // scale, and the top gap takes only the room that
+        // remains — the double-hero composition used to sit
+        // at ≈538 of a ≈539 dp region at font scale 1.0 and
+        // past it everywhere else.
+        final scale = MediaQuery.textScalerOf(context).scale(1);
+        // Heading (15 sp, natural leading ≈1.46) over the
+        // caption (11 sp × its set 1.3 height).
+        final docRow = 36.2 * scale > 24 ? 36.2 * scale : 24.0;
+        var panel = 0.0;
+        if (selected != null) {
+          panel = 16 + 32 + docRow;
+          if (state.running) {
+            if (state.upBytes > 0 || state.downBytes > 0) {
+              panel += 8 + 14.3 * scale;
+            }
+          } else {
+            panel += 12 + 28 + (20 > 18.2 * scale ? 20.0 : 18.2 * scale);
+          }
+        }
+        final rest =
+            12 +
+            16.1 * scale +
+            6 +
+            14.3 * scale +
+            panel +
+            20 +
+            56.7 * scale +
+            8 +
+            18.2 * scale +
+            12;
+        final topGap = emberHomeFitGap(constraints.maxHeight, rest);
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          children: [
+            // Build 2074 (audit item 3): the top spacer is a
+            // capped fraction of the viewport height, not a
+            // fixed 150dp.
+            // Build 2170: the fit-capped gap (see above).
+            SizedBox(height: topGap),
         // Build 2145 (pro6 composition rebuild): the glass
         // status card leaves — the sample's centred hero
         // composition: the 'OpenVPN' hero word and the real
@@ -358,7 +392,13 @@ class OpenVpnHomePage extends StatelessWidget {
         Column(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Text(AppLocalizations.of(context).emberOpenvpnPagesOpenvpn, style: Ember.hero, textAlign: TextAlign.center),
+            // Build 2170 (F-04): the engine name drops from
+            // the hero tier to the tracked micro-label tier
+            // (the WireGuard/Psiphon pattern) — this page
+            // carried TWO hero words (engine name + status),
+            // and the pair is what overflowed the region;
+            // the status word below is now the single hero.
+            Text(AppLocalizations.of(context).emberOpenvpnPagesOpenvpn, style: Ember.microLabelOrange, textAlign: TextAlign.center),
             const SizedBox(height: 6),
             Text(
               // The settings page's own count wording.
@@ -705,8 +745,9 @@ class OpenVpnHomePage extends StatelessWidget {
         // gone — the document panel above carries the
         // selected profile in every state, traffic line
         // included (same conditions as the old card's).
-      ],
-      ),
+        ],
+        );
+      },
     );
   }
 }

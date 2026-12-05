@@ -3543,6 +3543,36 @@ abstract class AppLocalizations {
   /// **'Update failed'**
   String get subUpdateFailed;
 
+  /// No description provided for @updateSubscriptions.
+  ///
+  /// In en, this message translates to:
+  /// **'Update subscriptions'**
+  String get updateSubscriptions;
+
+  /// No description provided for @updateThisSubscription.
+  ///
+  /// In en, this message translates to:
+  /// **'Update this subscription'**
+  String get updateThisSubscription;
+
+  /// No description provided for @manageSubscriptions.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage subscriptions'**
+  String get manageSubscriptions;
+
+  /// No description provided for @subNotUpdatedYet.
+  ///
+  /// In en, this message translates to:
+  /// **'Not updated yet'**
+  String get subNotUpdatedYet;
+
+  /// No description provided for @subUpdateFailedAttempts.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Update failed (1 attempt)} other{Update failed ({count} attempts)}}'**
+  String subUpdateFailedAttempts(int count);
+
   /// No description provided for @infoRow.
   ///
   /// In en, this message translates to:

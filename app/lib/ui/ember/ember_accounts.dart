@@ -1116,7 +1116,15 @@ class _V2raySubsState extends State<_V2raySubs> {
                           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                           child: Align(
                             alignment: Alignment.topLeft,
-                            child: Text(l.noProfilesYet, style: Ember.caption),
+                            // Build 2170 (F3): an empty group
+                            // states WHY from the sub's stamps
+                            // (never updated / update failed)
+                            // before the generic words.
+                            child: Text(
+                              subEmptyStateText2170(l, sel, 0) ??
+                                  l.noProfilesYet,
+                              style: Ember.caption,
+                            ),
                           ),
                         )
                       : ListView.builder(
@@ -1138,6 +1146,29 @@ class _V2raySubsState extends State<_V2raySubs> {
 
 /// "Updated 12 min ago" for a subscription card (build 2050,
 /// sample D); '' when it never refreshed.
+/// Build 2170 (F3): why a subscription group is empty,
+/// read off the model's own stamps — the state text the
+/// V2Ray group chip and this page's empty state share.
+/// Null when the group has configs, or when it updated
+/// successfully and simply holds none (the bare count
+/// speaks for itself then). A failed attempt outranks
+/// never-updated: failedAttempts > 0 means an attempt WAS
+/// made. Digits ride latDigits (the standing rule).
+String? subEmptyStateText2170(
+  AppLocalizations l,
+  Subscription sub,
+  int profileCount,
+) {
+  if (profileCount > 0) return null;
+  if (sub.failedAttempts > 0) {
+    return latDigits(l.subUpdateFailedAttempts(sub.failedAttempts));
+  }
+  if (sub.lastUpdatedMs == 0 && sub.lastAttemptMs == 0) {
+    return l.subNotUpdatedYet;
+  }
+  return null;
+}
+
 String _subUpdatedAgo(int lastUpdatedMs, AppLocalizations l) {
   if (lastUpdatedMs <= 0) return '';
   final d = DateTime.now().millisecondsSinceEpoch - lastUpdatedMs;

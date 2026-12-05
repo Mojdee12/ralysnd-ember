@@ -4251,41 +4251,88 @@ class XrayController extends ChangeNotifier {
     return sub;
   }
 
+  /// Adds any missing built-in subscription (build 2147's
+  /// two defaults) by URL and returns the ones added. The
+  /// seeds are ordinary subscriptions afterwards —
+  /// editable, deletable, and created with auto-update
+  /// DISABLED (build 2159, D-1: the per-subscription flag,
+  /// set explicitly here — the global Subscription
+  /// .autoUpdate default stays true, v2rayNG parity; up to
+  /// 2158 the seeds inherited the enabled default, so a
+  /// fresh install fetched two third-party URLs on the
+  /// auto-update cadence before the owner had opted in to
+  /// anything).
+  List<Subscription> _addMissingBuiltIns() {
+    final added = <Subscription>[];
+    for (final def in kDefaultSubscriptions2147) {
+      if (subscriptions.any((s) => s.url == def.url)) continue;
+      final sub = Subscription(
+        id: 's-default-2147-${def.url.hashCode}',
+        name: def.name,
+        url: def.url,
+        // Build 2159 (D-1): see the doc comment above.
+        autoUpdate: false,
+      );
+      subscriptions.add(sub);
+      added.add(sub);
+    }
+    return added;
+  }
+
   /// Build 2147 (feature #21b): seed the two built-in
   /// default subscriptions ONCE (the shell calls this after
-  /// load). They are added WITHOUT a fetch — and they stay
-  /// removable like any other subscription; the seeded flag
-  /// is what keeps a deletion permanent. A URL already
-  /// present (added by hand) is not duplicated; the flag is
-  /// set either way.
-  /// Build 2159 (D-1): the seeds are created with
-  /// auto-update DISABLED (the per-subscription flag, set
-  /// explicitly here — the global Subscription.autoUpdate
-  /// default stays true, v2rayNG parity). Up to 2158 the
-  /// seeds inherited the enabled default, so a fresh
-  /// install fetched two third-party URLs on the
-  /// auto-update cadence before the owner had opted in to
-  /// anything; now nothing fetches until the owner enables
-  /// a seed's own toggle.
+  /// load). A URL already present (added by hand) is not
+  /// duplicated; the flag is set either way.
+  /// Build 2170 (F1): the seed now fetches each newly added
+  /// built-in immediately, best-effort — up to 2169 the
+  /// seeds were added WITHOUT a fetch and, their
+  /// auto-update being off (2159), no trigger ever fetched
+  /// them, so a fresh install showed two subscriptions and
+  /// zero configs forever (the owner's 2168 verdict). A
+  /// failed first fetch never fails the seed: the attempt
+  /// is stamped by updateSubscription and the group states
+  /// why it is empty (F3). The seeds' autoUpdate stays
+  /// false — the 2159 opt-in ruling stands for the
+  /// AUTOMATIC leg; this first fetch is the seed's own act,
+  /// not a schedule.
   Future<void> seedDefaultSubscriptions2147() async {
     if (settings.defaultSubsSeeded2147) return;
     settings.defaultSubsSeeded2147 = true;
-    var changed = false;
-    for (final def in kDefaultSubscriptions2147) {
-      if (subscriptions.any((s) => s.url == def.url)) continue;
-      subscriptions.add(
-        Subscription(
-          id: 's-default-2147-${def.url.hashCode}',
-          name: def.name,
-          url: def.url,
-          // Build 2159 (D-1): see the doc comment above.
-          autoUpdate: false,
-        ),
-      );
-      changed = true;
-    }
+    final added = _addMissingBuiltIns();
     await _save();
-    if (changed) notifyListeners();
+    for (final sub in added) {
+      // Build 2170 (adversarial M-2): the seed is
+      // fire-and-forget from the shell and its fetches are
+      // multi-second — a completion can land after the
+      // controller is disposed (the 2164 _disposed
+      // convention). Stop the tail instead of notifying a
+      // disposed controller.
+      if (_disposed) return;
+      try {
+        await updateSubscription(sub);
+      } catch (_) {
+        // Best-effort: the failure is stamped on the sub.
+      }
+    }
+    if (added.isNotEmpty && !_disposed) notifyListeners();
+  }
+
+  /// Build 2170 (F1, the owner's explicit order): re-adds
+  /// any built-in subscription that is missing — deleted,
+  /// or never seeded — matched by URL. NOT gated by the
+  /// seeded flag: the flag keeps the one-time seed from
+  /// resurrecting a deletion on its own, while this is the
+  /// deliberate repair path (the V2Ray page's "Update
+  /// subscriptions" calls it before updating). Returns how
+  /// many were re-added. Fetching is the caller's next step
+  /// (updateAllSubscriptions covers every subscription,
+  /// re-added ones included).
+  Future<int> ensureBuiltInSubscriptions() async {
+    final added = _addMissingBuiltIns();
+    if (added.isEmpty) return 0;
+    await _save();
+    notifyListeners();
+    return added.length;
   }
 
   /// Build 2147 (features #20/#21a): the quarantined
@@ -4416,6 +4463,16 @@ class XrayController extends ChangeNotifier {
       settings.deviceHwid = generateDeviceHwid();
       await _save();
     }
+    // Build 2170 (F3): the attempt stamp lives HERE, in the
+    // one refresh path every caller shares (seed, manual,
+    // update-all, sweep), so the zero-config state text
+    // ("Not updated yet" / "Update failed (n attempts)")
+    // tells the truth for manual attempts too — up to 2169
+    // only the auto-update sweep stamped, and a manual
+    // failure left no trace anywhere. The connect-in-flight
+    // refusal above throws BEFORE this line: a refusal is
+    // not an attempt.
+    sub.lastAttemptMs = DateTime.now().millisecondsSinceEpoch;
     // Build 2147 (features #18/#21b): after a successful
     // fetch, unsupported schemes in the body are journaled
     // BY NAME (they were skipped at parse), and — while the
@@ -4465,6 +4522,15 @@ class XrayController extends ChangeNotifier {
         );
       }
     } catch (e) {
+      // Build 2170 (F3): the failure count is stamped here
+      // too (see the attempt stamp above) and persisted
+      // best-effort — the guarded save never masks the real
+      // fetch error, which the journal entry below and the
+      // rethrow carry.
+      sub.failedAttempts += 1;
+      try {
+        await _save();
+      } catch (_) {}
       // Build 2050 (audit C-2): the real failure is journaled
       // here, once, and the typed exception propagates so the
       // call site can show its own specific words — the era of
@@ -4779,6 +4845,9 @@ class XrayController extends ChangeNotifier {
     }
     sub
       ..lastUpdatedMs = DateTime.now().millisecondsSinceEpoch
+      // Build 2170 (F3): a success clears the failure count
+      // the attempt stamp above maintains.
+      ..failedAttempts = 0
       // Build 2095 (audit 8-5a): the count is what the
       // subscription actually owns after the merge.
       ..profileCount = profilesOf(sub).length;
@@ -5253,11 +5322,17 @@ class XrayController extends ChangeNotifier {
     }
   }
 
-  /// Build 2116 (AB-12): how many auto-updating
-  /// subscriptions are currently in a failed state — the
-  /// V2Ray page's one-line notice reads this.
+  /// Build 2116 (AB-12): how many subscriptions are
+  /// currently in a failed state — the V2Ray page's
+  /// one-line notice reads this.
+  /// Build 2170 (F3): widened from auto-updating
+  /// subscriptions only — updateSubscription stamps every
+  /// failed attempt now (manual ones included), and the
+  /// 2168 verdict was that a built-in seed with its
+  /// auto-update off could fail forever without ever
+  /// appearing in this count.
   int get subAutoRefreshFailing =>
-      subscriptions.where((s) => s.autoUpdate && s.failedAttempts > 0).length;
+      subscriptions.where((s) => s.failedAttempts > 0).length;
 
   Future<void> _autoUpdateStaleInner() async {
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -5275,13 +5350,13 @@ class XrayController extends ChangeNotifier {
         continue;
       }
       attempted = true;
-      sub.lastAttemptMs = now;
+      // Build 2170 (F3): the attempt/failure stamps are
+      // written by updateSubscription itself now (and saved
+      // there too); the sweep only reads them for the
+      // backoff above.
       try {
         await updateSubscription(sub);
-        sub.failedAttempts = 0;
-      } catch (_) {
-        sub.failedAttempts += 1;
-      }
+      } catch (_) {}
     }
     // Build 2154: URnetwork accounts ride the same
     // sweep, on the same cadence — an account is stale
@@ -5303,8 +5378,8 @@ class XrayController extends ChangeNotifier {
       } catch (_) {}
     }
     // The stamps are session truth the next launch needs;
-    // a failed updateSubscription never reaches its own
-    // save, so persist them here.
+    // subscription failures persist themselves (build
+    // 2170), so this save carries the UR account stamps.
     if (attempted) {
       await _save();
       notifyListeners();
@@ -5354,6 +5429,13 @@ class XrayController extends ChangeNotifier {
     final oldDns = sub.dns;
     final oldCertPin = sub.certPin;
     final oldHeaders = sub.customHeaders;
+    // Build 2170 (adversarial minor): the refresh stamps
+    // its attempt on the sub (F3) — against the NEW url.
+    // A rolled-back edit must restore the stamps too, or
+    // the restored subscription reports a failure its own
+    // url never made.
+    final oldFailedAttempts = sub.failedAttempts;
+    final oldLastAttemptMs = sub.lastAttemptMs;
     sub
       ..name = name
       ..url = url
@@ -5374,7 +5456,9 @@ class XrayController extends ChangeNotifier {
         ..fallbackUrl = oldFallbackUrl
         ..dns = oldDns
         ..certPin = oldCertPin
-        ..customHeaders = oldHeaders;
+        ..customHeaders = oldHeaders
+        ..failedAttempts = oldFailedAttempts
+        ..lastAttemptMs = oldLastAttemptMs;
       await _save();
       notifyListeners();
       rethrow;

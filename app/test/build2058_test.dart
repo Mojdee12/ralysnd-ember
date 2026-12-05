@@ -199,8 +199,15 @@ void main() {
           // is the connected hero's composition drop (pro3),
           // mid-list and state-gated — not a top spacer; the
           // top of every home stays the shared helper below.
-          expect('height: 170'.allMatches(src).length, 1,
-              reason: 'only the R1 connected-hero drop may use 170');
+          // PIN UPDATED by build 2170 (F-01…F-05): the drop
+          // is fit-capped now — the literal is gone and the
+          // SizedBox reads the connectDrop variable, capped
+          // so the connected status word always lands inside
+          // the region; the fact pinned (the drop exists and
+          // is state-gated, never a top spacer) stands.
+          expect('height: 170'.allMatches(src).length, 0,
+              reason: 'the R1 drop is the fit-capped connectDrop now');
+          expect(src, contains('SizedBox(height: connectDrop)'));
         } else {
           expect(src, isNot(contains('height: 170')),
               reason: '$path still has a 170 px spacer');
@@ -210,6 +217,7 @@ void main() {
         expect(src, isNot(contains('SizedBox(height: 150)')),
             reason: '$path still has the fixed 150 px spacer');
         capped += 'emberHomeTopGap('.allMatches(src).length;
+        capped += 'emberHomeFitGap('.allMatches(src).length;
       }
       // Build 2074 (UI audit item 3): the fixed 150 px spacer is
       // now a capped fraction — min(150, 18% of the viewport) —
@@ -219,10 +227,20 @@ void main() {
       // of the formula became ONE shared helper,
       // emberHomeTopGap (22% capped at 120, defined once in
       // map_widgets) — the pin counts its call sites instead.
-      expect(capped, 7);
+      // PIN UPDATED by build 2170: four of the sites (V2Ray
+      // connecting + disconnected, Psiphon, OpenVPN) now call
+      // the fit-capped sibling emberHomeFitGap — the design
+      // gap yielded to the composition's own height, the
+      // F-01…F-05/F-11 fix — so the pin counts BOTH shared
+      // helpers' call sites (5 + 4 = 9) and both definitions.
+      expect(capped, 9);
       expect(
         _dart('ui/ember/map_widgets.dart'),
         contains('double emberHomeTopGap(double pageHeight)'),
+      );
+      expect(
+        _dart('ui/ember/map_widgets.dart'),
+        contains('double emberHomeFitGap(double pageHeight'),
       );
     });
   });

@@ -131,11 +131,29 @@ class PsiphonRegionsPanel extends StatelessWidget {
       );
     }
 
+    // Build 2170 (F-05): in compact mode (the Home face)
+    // the SELECTED row leads the list — the checked row is
+    // in the first viewport by construction, not 20 rows
+    // down a scroll the owner never asked for. Auto follows
+    // it, then the remaining regions in their usual order;
+    // nothing is duplicated. The Servers-tab list keeps the
+    // plain order (Auto first, then the regions).
+    final orderedCodes =
+        compact &&
+            selected.isNotEmpty &&
+            psiphon.regionChoices.contains(selected)
+        ? <String>[
+            selected,
+            '',
+            for (final code in psiphon.regionChoices)
+              if (code != selected) code,
+          ]
+        : <String>['', ...psiphon.regionChoices];
     final list = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        row('', l.psiphonRegionAuto),
-        for (final code in psiphon.regionChoices) row(code, regionName(code)),
+        for (final code in orderedCodes)
+          row(code, code.isEmpty ? l.psiphonRegionAuto : regionName(code)),
       ],
     );
     // Build 2145 (pro6 composition rebuild): the open
@@ -146,20 +164,28 @@ class PsiphonRegionsPanel extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Batch 4 (pro6 fidelity rollout): the sample's
-        // tracked engine label over the hero (the WireGuard
-        // home's pattern).
-        Text(AppLocalizations.of(context).emberPsiphonPagesEnginePsiphon, style: Ember.microLabelOrange),
-        const SizedBox(height: 10),
-        // Build 2144 (pro6 reskin): the header takes the
-        // samples' hero tier.
-        // Build 2150 (engine appearance audit E49-03): the
-        // header's own ✕ is retired — in the Servers tab it
-        // duplicated the shell header's BACK on the same
-        // screen; the pushed and inline uses never carried
-        // one. The shell BACK is the one way out.
-        Text(AppLocalizations.of(context).emberPsiphonPagesExitRegion, style: Ember.hero),
-        const SizedBox(height: 12),
+        // Build 2170 (F-05): the compact (Home) panel drops
+        // its own hero header — the home already carries the
+        // status word at hero scale directly above, and the
+        // second hero ('Exit region') is what pushed the
+        // region rows across the fold. The Servers-tab panel
+        // keeps the full header, byte for byte.
+        if (!compact) ...[
+          // Batch 4 (pro6 fidelity rollout): the sample's
+          // tracked engine label over the hero (the WireGuard
+          // home's pattern).
+          Text(AppLocalizations.of(context).emberPsiphonPagesEnginePsiphon, style: Ember.microLabelOrange),
+          const SizedBox(height: 10),
+          // Build 2144 (pro6 reskin): the header takes the
+          // samples' hero tier.
+          // Build 2150 (engine appearance audit E49-03): the
+          // header's own ✕ is retired — in the Servers tab it
+          // duplicated the shell header's BACK on the same
+          // screen; the pushed and inline uses never carried
+          // one. The shell BACK is the one way out.
+          Text(AppLocalizations.of(context).emberPsiphonPagesExitRegion, style: Ember.hero),
+          const SizedBox(height: 12),
+        ],
         // Build 2074 (audit item 26): no nested scroll —
         // the rows lay out in full and the page scrolls
         // them.

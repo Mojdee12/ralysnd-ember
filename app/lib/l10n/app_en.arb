@@ -1195,6 +1195,18 @@
   "versionRow": "Version",
   "working": "Working…",
   "subUpdateFailed": "Update failed",
+  "updateSubscriptions": "Update subscriptions",
+  "updateThisSubscription": "Update this subscription",
+  "manageSubscriptions": "Manage subscriptions",
+  "subNotUpdatedYet": "Not updated yet",
+  "subUpdateFailedAttempts": "{count, plural, =1{Update failed (1 attempt)} other{Update failed ({count} attempts)}}",
+  "@subUpdateFailedAttempts": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "infoRow": "Info",
   "connectAction": "Connect",
   "disconnectAction": "Disconnect",

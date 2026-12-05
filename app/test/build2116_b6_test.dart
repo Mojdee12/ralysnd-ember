@@ -155,7 +155,14 @@ void main() {
 
     test('the sweep stamps, counts and backs off (pins)', () {
       final src = File('lib/xray/xray_controller.dart').readAsStringSync();
-      expect(src, contains('sub.lastAttemptMs = now'));
+      // PIN UPDATED by build 2170 (F3): the attempt stamp
+      // moved from the sweep into updateSubscription itself
+      // (so manual attempts stamp too); the pinned fact —
+      // attempts are stamped and failures counted — stands.
+      expect(
+        src,
+        contains('sub.lastAttemptMs = DateTime.now().millisecondsSinceEpoch'),
+      );
       expect(src, contains('sub.failedAttempts += 1'));
       expect(src, contains('subAutoUpdateBackoffMs(sub.failedAttempts)'));
       expect(src, contains('int get subAutoRefreshFailing'));

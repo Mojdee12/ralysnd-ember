@@ -27,7 +27,8 @@ void main() {
   group('Build 2167 — manifest', () {
     test('pubspec is build 2167', () {
       // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
-      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2169'));
+      // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
+      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2170'));
     });
 
     test('WS1: the bridge fetch is the only proof verdict', () {

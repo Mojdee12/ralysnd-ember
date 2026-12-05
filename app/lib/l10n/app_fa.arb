@@ -625,6 +625,18 @@
   "versionRow": "نسخه",
   "working": "در حال انجام…",
   "subUpdateFailed": "به‌روزرسانی ناموفق بود",
+  "updateSubscriptions": "به‌روزرسانی اشتراک‌ها",
+  "updateThisSubscription": "به‌روزرسانی این اشتراک",
+  "manageSubscriptions": "مدیریت اشتراک‌ها",
+  "subNotUpdatedYet": "هنوز به‌روزرسانی نشده",
+  "subUpdateFailedAttempts": "{count, plural, other{به‌روزرسانی ناموفق بود ({count} تلاش)}}",
+  "@subUpdateFailedAttempts": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "infoRow": "اطلاعات",
   "connectAction": "اتصال",
   "disconnectAction": "قطع اتصال",

@@ -332,7 +332,150 @@ class _V2rayHome extends StatelessWidget {
     // the full device height — see emberHomeTopGap.
     return LayoutBuilder(
       builder: (context, constraints) {
-        final topGap = emberHomeTopGap(constraints.maxHeight);
+        final h = constraints.maxHeight;
+        // Build 2170 (F-01/F-02/F-03/F-11): FIT BY
+        // CONSTRUCTION. The budgets below are the
+        // compositions' own heights, decomposed from the
+        // real widget metrics at the live text scale
+        // (1.3 factors for default-height styles, the
+        // style's own height where one is set — Ember.hero
+        // 1.05, Ember.caption 1.3, Ember.body 1.35). The
+        // top gap is whatever room remains after the
+        // composition, capped at the design gap
+        // (emberHomeFitGap) — on the owner's device class
+        // at font scale 1.0 the disconnected gap compresses
+        // and nothing else changes; where even a zero gap
+        // cannot hold the disconnected hero, the hero rides
+        // a scale-down box of exactly the remaining height
+        // (the hero word is never the overflow absorber —
+        // the 2148 clip was the word sliced at the fold).
+        final scale = MediaQuery.textScalerOf(context).scale(1);
+        final textScaler = MediaQuery.textScalerOf(context);
+        final contentW = constraints.maxWidth - 32;
+        // The hero's two text lines are MEASURED, not
+        // factored: at large font scales the 54 sp word is
+        // wide enough to wrap inside the content width, and
+        // a wrapped word is a different composition than the
+        // budget assumed (the matrix convicted exactly that
+        // on the no-config home). A TextPainter at the live
+        // scaler gives the true one-line size and the true
+        // wrapped height.
+        TextPainter measure(String text, TextStyle style, {double? maxW}) {
+          final tp = TextPainter(
+            text: TextSpan(text: text, style: style),
+            textScaler: textScaler,
+            textDirection: Directionality.of(context),
+          );
+          if (maxW == null) {
+            tp.layout();
+          } else {
+            tp.layout(maxWidth: maxW);
+          }
+          return tp;
+        }
+
+        // (The disconnected hero's own measurements are
+        // taken inside its branch below — the painters are
+        // per-state, so a connecting or connected rebuild
+        // pays nothing for them.)
+        // The config block: label + 10 + name (21 sp) + 6 +
+        // meta + the failed-delay line + 12 + the totals
+        // row — PLUS the rows that sit between the meta line
+        // and the totals for whole profile classes: the
+        // engine-chips Wrap and the notice rows (adversarial
+        // review M-1: the first budget priced only the core,
+        // so a sidecar / unsupported / plugin profile — or
+        // any live notice — pushed the totals row, the
+        // block's deepest essential element, back below the
+        // fold). Each is priced from the same condition that
+        // renders it, at its worst-case height.
+        var blockBudget = p == null
+            ? (24 > 18.3 * scale ? 24.0 : 18.3 * scale) + 6
+            : 44 + 89.7 * scale;
+        if (p != null) {
+          if (_hasEngineChips(xray, p)) {
+            final chipCount =
+                1 +
+                (p.hasUnsupportedPlugin && !xray.shadowTlsServed(p)
+                    ? 1
+                    : 0);
+            // Worst case: every chip on its own Wrap row
+            // (chip = 12 of padding + the 12.5 sp label +
+            // border; rows are 7 apart).
+            blockBudget +=
+                chipCount * (14 + 18.3 * scale) + (chipCount - 1) * 7;
+          }
+          var noticeRows = 0;
+          if (xray.adaptiveNotice.isNotEmpty) noticeRows++;
+          if (xray.switchNotice.isNotEmpty) noticeRows++;
+          if (xray.providerDnsNotice.isNotEmpty) noticeRows++;
+          if (xray.reconnectNotice.isNotEmpty) noticeRows++;
+          if (xray.settings.dpiLabEnabled &&
+              xray.dpiLabOfferProfileId.isNotEmpty) {
+            noticeRows++;
+          }
+          // Each notice: 11 of gap over a row as tall as a
+          // two-line caption.
+          blockBudget += noticeRows * (11 + 28.6 * scale);
+        }
+        // Spinner 110 + 16 + CONNECTING label (15 sp) + 10
+        // + three stage rows (24 of padding around the
+        // taller of the 22 sp icon and the body line) + the
+        // two hairlines.
+        final ladderNat =
+            138 +
+            21.9 * scale +
+            3 * (24 + (22 > 18.2 * scale ? 22.0 : 18.2 * scale));
+        final double topGap;
+        var heroScaled = false;
+        var heroCap = 0.0;
+        var connectDrop = 170.0;
+        if (xray.connecting) {
+          topGap = emberHomeFitGap(h, 12 + ladderNat + 16 + 12);
+        } else if (!on) {
+          final wordPainter = measure(l.emberHomeDisconnected, Ember.hero);
+          final connectPainter = measure(
+            l.emberHomeConnect,
+            const TextStyle(
+              fontSize: Ember.fontDisplay,
+              fontWeight: FontWeight.w300,
+              letterSpacing: 8,
+              color: Ember.text,
+            ),
+          );
+          // Ring 224 + 12 + CONNECT + 16 + the hero word,
+          // all at their measured one-line heights.
+          final heroNat = 252 + connectPainter.height + wordPainter.height;
+          topGap = emberHomeFitGap(h, 12 + heroNat + 18 + blockBudget);
+          var heroAvail = h - 12 - topGap - 18 - blockBudget;
+          if (heroAvail < 0) heroAvail = 0;
+          // The hero rides the scale-down box when the
+          // region cannot hold it at natural size — or when
+          // its word would wrap (a wrap is the same
+          // overflow in slower motion).
+          heroScaled = heroAvail < heroNat || wordPainter.width > contentW;
+          heroCap = heroAvail < heroNat ? heroAvail : heroNat;
+        } else {
+          topGap = emberHomeTopGap(h);
+          if (p != null) {
+            // The connected hero's status word is its first
+            // line: the 170 drop yields so the word itself
+            // always lands inside the region (the detail
+            // under it keeps its sanctioned scroll). The
+            // word's height is measured WRAPPED at the
+            // content width — at 360 dp and font scale 1.3
+            // it takes two lines, and the drop must pay for
+            // both.
+            final wordH = measure(
+              l.emberHomeConnected,
+              Ember.hero,
+              maxW: contentW,
+            ).height;
+            final room = h - 12 - topGap - wordH - 4;
+            connectDrop = room < 170 ? (room < 0 ? 0.0 : room) : 170.0;
+          }
+        }
+
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
           children: [
@@ -349,7 +492,24 @@ class _V2rayHome extends StatelessWidget {
           _ConnectingLadder(xray: xray),
           const SizedBox(height: 16),
         ] else if (!on) ...[
-          _DisconnectedHero(onPowerTap: onPowerTap),
+          if (!heroScaled)
+            _DisconnectedHero(onPowerTap: onPowerTap)
+          else
+            // Build 2170: the region cannot hold the hero
+            // at full size even with no gap — the hero
+            // rides a scale-down box capped at the
+            // remaining height. The FittedBox measures the
+            // hero at its NATURAL size (word on one line,
+            // full height) and scales the whole composition
+            // to the cap; it can neither clip nor overflow.
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: heroCap),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.topCenter,
+                child: _DisconnectedHero(onPowerTap: onPowerTap),
+              ),
+            ),
           const SizedBox(height: 18),
         ],
         if (on && p != null) ...[
@@ -360,7 +520,8 @@ class _V2rayHome extends StatelessWidget {
           // connected composition adds its own drop; the
           // config block and everything under it scroll, the
           // way pro5's detail state sanctions.
-          const SizedBox(height: 170),
+          // Build 2170: the drop is fit-capped (see above).
+          SizedBox(height: connectDrop),
           _ConnectedHero(xray: xray, profile: p),
           const SizedBox(height: 12),
         ],
@@ -1297,7 +1458,26 @@ class _PsiphonHome extends StatelessWidget {
     // Build 2092 (item 39): page-height derivation, as there.
     return LayoutBuilder(
       builder: (context, constraints) {
-        final topGap = emberHomeTopGap(constraints.maxHeight);
+        // Build 2170 (F-05/F-11): fit by construction — the
+        // gap is capped by the composition's own height
+        // (status hero + the panel's first row, which the
+        // compact panel now guarantees is the SELECTED row),
+        // so the checked row sits in the first viewport at
+        // offset 0 on every surface and font scale.
+        final scale = MediaQuery.textScalerOf(context).scale(1);
+        final firstRow =
+            24 +
+            39.4 * scale +
+            (!psiphon.settings.vpnMode ? 4 + 16.1 * scale : 0);
+        final topGap = emberHomeFitGap(
+          constraints.maxHeight,
+          12 +
+              56.7 * scale +
+              (on && exit != null ? 4 + 18.2 * scale : 0) +
+              14 +
+              firstRow +
+              6,
+        );
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
           children: [

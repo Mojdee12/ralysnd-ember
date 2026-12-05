@@ -12,6 +12,7 @@ import '../../core/models.dart';
 import '../../l10n/app_localizations.dart';
 import '../../psiphon/psiphon_controller.dart';
 import '../../xray/cf_scanner.dart';
+import '../../xray/sub_fetch.dart';
 import '../../xray/xray_controller.dart';
 import '../../xray/xray_models.dart';
 import 'cf_scanner_page.dart';
@@ -1112,6 +1113,17 @@ class _V2rayServersState extends State<_V2rayServers> {
         final pingKeyF = pingKey;
         final pingMembersF = pingMembers;
         final pingRecordF = pingRecord;
+        // Build 2170 (F2): the selected subscription itself,
+        // for the Sort menu's 'Update this subscription'
+        // item (same resolution as the scoped ping above).
+        final Subscription? selSubF =
+            (!_groupByCountry &&
+                _groupSel != null &&
+                _groupSel != _manualGroupKey)
+            ? xray.subscriptions
+                  .where((s) => 'sub:${s.id}' == _groupSel)
+                  .firstOrNull
+            : null;
         // The pushed page's top row state (pageLead mode):
         // derived exactly like _StatusStrip below.
         final stripOn = xray.state.running && !xray.warpSession;
@@ -1270,7 +1282,15 @@ class _V2rayServersState extends State<_V2rayServers> {
                             tooltip: AppLocalizations.of(context).emberLabelSort,
                             color: Ember.card,
                             padding: EdgeInsets.zero,
-                            enabled: xray.profiles.isNotEmpty,
+                            // Build 2170 (F2): the subscription
+                            // update items below must stay
+                            // reachable in the zero-config state
+                            // they exist to repair — the menu
+                            // used to disable itself exactly
+                            // then (profiles empty).
+                            enabled:
+                                xray.profiles.isNotEmpty ||
+                                xray.subscriptions.isNotEmpty,
                             onSelected: (v) {
                               if (v == 'delay') xray.sortProfilesByDelay();
                               if (v == 'name') xray.sortProfilesByName();
@@ -1308,6 +1328,22 @@ class _V2rayServersState extends State<_V2rayServers> {
                               if (v == 'pingSweep') {
                                 unawaited(_runPingSweep2147());
                               }
+                              if (v == 'updateSubs') {
+                                unawaited(_updateAllSubs2170());
+                              }
+                              if (v == 'updateThisSub' && selSubF != null) {
+                                unawaited(_updateOneSub2170(selSubF));
+                              }
+                              if (v == 'manageSubs') {
+                                // Build 2170: the plumbed
+                                // onOpenAccounts callback is
+                                // wired at last — it switches
+                                // the shell to the Accounts tab;
+                                // the pushed page pops first so
+                                // the tab is what the owner sees.
+                                if (widget.pageLead) widget.onClose?.call();
+                                widget.onOpenAccounts();
+                              }
                             },
                             itemBuilder: (_) => [
                               PopupMenuItem(
@@ -1337,10 +1373,16 @@ class _V2rayServersState extends State<_V2rayServers> {
                                   value: 'keepWorking',
                                   child: Text(AppLocalizations.of(context).emberServersKeepWorkingOnly),
                                 ),
-                               PopupMenuItem(
-                                value: 'keepFastest',
-                                child: Text(AppLocalizations.of(context).emberServersKeepFastestN),
-                              ),
+                              // Build 2170 (F2): profile-scoped
+                              // items keep their pre-2170 reach —
+                              // the widened menu enable must not
+                              // surface a prune over an empty
+                              // store.
+                              if (xray.profiles.isNotEmpty)
+                                PopupMenuItem(
+                                  value: 'keepFastest',
+                                  child: Text(AppLocalizations.of(context).emberServersKeepFastestN),
+                                ),
                               if (pingKeyF != null)
                                 PopupMenuItem(
                                   value: 'pingGroup',
@@ -1353,6 +1395,28 @@ class _V2rayServersState extends State<_V2rayServers> {
                                PopupMenuItem(
                                 value: 'pingSweep',
                                 child: Text(AppLocalizations.of(context).emberServersPingSweepAllConfigs),
+                              ),
+                              // Build 2170 (F2): the
+                              // subscription actions the 2168
+                              // verdict found missing on this
+                              // page — update-all (which first
+                              // re-adds any missing built-in),
+                              // the selected group's own update,
+                              // and the route to the management
+                              // page.
+                              const PopupMenuDivider(),
+                              PopupMenuItem(
+                                value: 'updateSubs',
+                                child: Text(l.updateSubscriptions),
+                              ),
+                              if (selSubF != null)
+                                PopupMenuItem(
+                                  value: 'updateThisSub',
+                                  child: Text(l.updateThisSubscription),
+                                ),
+                              PopupMenuItem(
+                                value: 'manageSubs',
+                                child: Text(l.manageSubscriptions),
                               ),
                             ],
                             child: const Padding(
@@ -1429,8 +1493,12 @@ class _V2rayServersState extends State<_V2rayServers> {
                             const SizedBox(width: 6),
                             for (final sub in xray.subscriptions) ...[
                               EmberChip(
+                                // Build 2170 (F3): a zero-config
+                                // group states WHY (never
+                                // updated / update failed) in
+                                // place of the bare 0.
                                 label:
-                                    '${sub.name} · ${latDigits(xray.profilesOf(sub).length)}',
+                                    '${sub.name} · ${subEmptyStateText2170(l, sub, xray.profilesOf(sub).length) ?? latDigits(xray.profilesOf(sub).length)}',
                                 selected: _groupSel == _subGroupKey(sub),
                                 onTap: () => setState(() {
                                   _groupSel = _subGroupKey(sub);
@@ -1720,6 +1788,99 @@ class _V2rayServersState extends State<_V2rayServers> {
   /// ping sweep — every config delay-tested once; the
   /// tallies land in a snackbar.
   bool _sweeping2147 = false;
+
+  /// Build 2170 (F2): the Sort menu's subscription update
+  /// runs — busy state that cannot stack (the build 2092
+  /// item-28 standard the Subscriptions page's own buttons
+  /// already follow).
+  bool _updatingAllSubs2170 = false;
+  final Set<String> _updatingSubIds2170 = {};
+
+  /// "Update subscriptions": FIRST re-adds any missing
+  /// built-in (the owner's explicit order — a deleted
+  /// built-in comes back through this action), THEN updates
+  /// every subscription, with the Subscriptions page's own
+  /// updated/failed SnackBar words.
+  Future<void> _updateAllSubs2170() async {
+    if (_updatingAllSubs2170) return;
+    setState(() => _updatingAllSubs2170 = true);
+    try {
+      // Build 2170 (adversarial minor): ensure's save can
+      // throw where updateAll cannot — surface it with the
+      // per-sub failure words instead of leaking an
+      // unhandled async error out of an unawaited handler.
+      try {
+        await xray.ensureBuiltInSubscriptions();
+      } catch (e) {
+        if (mounted) {
+          final l = AppLocalizations.of(context);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                subFailureText2159(
+                  e,
+                  resilient: xray.settings.subResilientDownload,
+                  fallback: l.subUpdateFailed,
+                ),
+              ),
+              duration: const Duration(seconds: 6),
+            ),
+          );
+        }
+        return;
+      }
+      final r = await xray.updateAllSubscriptions();
+      if (mounted) {
+        final l = AppLocalizations.of(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              r.failed == 0
+                  ? l.emberAccountsAllSubscriptionsUpdated(
+                      (latDigits(r.updated)).toString(),
+                    )
+                  : l.emberAccountsUpdatedFailed(
+                      (latDigits(r.updated)).toString(),
+                      (latDigits(r.failed)).toString(),
+                    ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _updatingAllSubs2170 = false);
+    }
+  }
+
+  /// "Update this subscription" for the selected group —
+  /// the Subscriptions page's per-sub update (ember_accounts
+  /// _updateSub) with its error words, verbatim in shape.
+  Future<void> _updateOneSub2170(Subscription sub) async {
+    if (_updatingSubIds2170.contains(sub.id)) return;
+    setState(() => _updatingSubIds2170.add(sub.id));
+    final l = AppLocalizations.of(context);
+    try {
+      await xray.updateSubscription(sub);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              subFailureText2159(
+                e,
+                resilient: xray.settings.subResilientDownload,
+                fallback: l.subUpdateFailed,
+                host: Uri.tryParse(sub.url)?.host ?? '',
+              ),
+            ),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _updatingSubIds2170.remove(sub.id));
+    }
+  }
 
   Future<void> _runPingSweep2147() async {
     if (_sweeping2147) return;

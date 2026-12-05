@@ -374,6 +374,10 @@ void main() {
     test('the documented shapes still parse', () {
       expect(buildFromReleaseTag('v2169'), 2169);
       expect(buildFromReleaseTag('2169'), 2169);
+      // The tag string is parser FIXTURE DATA, not a
+      // version pin — build 2170's blanket pin re-point
+      // rewrote it once and this line is restored: input
+      // and expectation must name the same build.
       expect(buildFromReleaseTag('v2.2.0+2169'), 2169);
     });
   });
