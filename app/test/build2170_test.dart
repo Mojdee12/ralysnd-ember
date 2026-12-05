@@ -66,7 +66,7 @@ String _region(String src, String startMarker, String endMarker) {
 void main() {
   group('Build 2170 — manifest', () {
     test('pubspec is build 2170', () {
-      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2170'));
+      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2171'));
     });
 
     test('WS-1 F1: updateSubscription owns the attempt stamps', () {

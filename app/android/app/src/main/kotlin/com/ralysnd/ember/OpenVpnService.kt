@@ -229,7 +229,10 @@ object OpenVpnCore {
                 }
                 w.write(line)
                 w.newLine()
-                val n = line.length + 1
+                // Build 2171 (L-8): the file is UTF-8 — count
+                // UTF-8 bytes, not UTF-16 chars, so the
+                // rotation cap tracks the real file size.
+                val n = line.toByteArray(Charsets.UTF_8).size + 1
                 logBytes += n
                 logBytesSinceFlush += n
                 val now = System.currentTimeMillis()

@@ -76,16 +76,26 @@ Future<String?> fetchCurrentTlsCertPin(
 }) async {
   X509Certificate? presented;
   SecureSocket? socket;
+  Socket? raw;
   try {
-    socket = await SecureSocket.connect(
-      host,
-      port,
+    // Build 2171 (M-3): honour [serverName] — connect the raw
+    // socket to host:port, then secure it with the SNI the
+    // caller asked for (the profile's SNI field), so the
+    // presented certificate is the one that SNI elicits.
+    // (Adversarial fix: the raw socket is tracked and
+    // destroyed in finally whenever secure() does not take
+    // ownership of it — a failed/timed-out handshake must
+    // not leak it.)
+    raw = await Socket.connect(host, port, timeout: timeout);
+    socket = await SecureSocket.secure(
+      raw,
+      host: serverName.isEmpty ? host : serverName,
       onBadCertificate: (cert) {
         presented = cert;
         return true;
       },
-      timeout: timeout,
-    );
+    ).timeout(timeout);
+    raw = null; // Owned by the secure socket now.
     presented ??= socket.peerCertificate;
     final cert = presented;
     if (cert == null) return null;
@@ -97,5 +107,6 @@ Future<String?> fetchCurrentTlsCertPin(
     return null;
   } finally {
     socket?.destroy();
+    raw?.destroy();
   }
 }

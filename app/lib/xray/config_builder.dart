@@ -134,7 +134,9 @@ Map<String, dynamic> _streamSettings(
         ? 'chrome'
         : (fp.isEmpty ? 'chrome' : fp);
     stream['realitySettings'] = {
-      'serverName': p.sni,
+      // Build 2171 (M-2): mirror the TLS branch — a link
+      // with no sni falls back to the address, never ''.
+      'serverName': p.sni.isEmpty ? p.address : p.sni,
       'fingerprint': realityFp,
       'publicKey': p.publicKey,
       'shortId': p.shortId,

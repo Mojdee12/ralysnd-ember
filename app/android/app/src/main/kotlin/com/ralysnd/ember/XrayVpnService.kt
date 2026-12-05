@@ -1866,6 +1866,11 @@ class XrayVpnService : VpnService() {
                         watchedSlot.dataProbe()["ok"] as? Boolean
                             ?: false
                     } catch (e: Throwable) {
+                        // Build 2171 (L-5): a probe exception
+                        // is evidence — log it before the
+                        // failure count treats it as a miss.
+                        Log.e(TAG, "aether dataProbe threw", e)
+                        CrashLog.append(this, "XrayVpnService.aetherDataProbe", e)
                         false
                     }
                     if (probeOk) {

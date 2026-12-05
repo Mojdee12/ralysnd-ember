@@ -129,10 +129,17 @@ void main() {
         controller.indexOf('Future<void> clearLogs()'),
       );
       final clearListEnd = clearFn.indexOf('])');
+      // PIN UPDATED (build 2171, M-1): the 2100 L1 rationale
+      // (rotation archives are evidence) is SUPERSEDED for
+      // this file by the 2070 rule clearLogs itself cites —
+      // every file the viewer DISPLAYS is emptied by Clear,
+      // and readLogs displays awg-stderr.log.old. crash.log.old
+      // is not displayed and stays untouched. Recorded as a
+      // deliberate conflict in android-2171-progress.md.
       expect(
         clearFn.substring(0, clearListEnd),
-        isNot(contains('awg-stderr.log.old')),
-        reason: 'Clear leaves the .old rotation archive alone',
+        contains('awg-stderr.log.old'),
+        reason: 'Clear empties every displayed file (2171 M-1)',
       );
     });
   });

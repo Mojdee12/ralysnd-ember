@@ -188,9 +188,15 @@ FastestPrunePlan planFastestPrune(
 }) {
   final count = n < 0 ? 0 : n;
   final testedCount = scope.where((p) => p.delayMs >= 0).length;
+  // Build 2171 (L-2): normalize BOTH sides — imported
+  // settings may carry lowercase entries that must still
+  // match the (uppercased) profile country.
+  final excludedUpper = {
+    for (final c in excludedCountries) c.toUpperCase(),
+  };
   bool countryExcluded(Profile p) =>
       p.exitCountryCode.isNotEmpty &&
-      excludedCountries.contains(p.exitCountryCode.toUpperCase());
+      excludedUpper.contains(p.exitCountryCode.toUpperCase());
   final ranked =
       scope.where((p) => p.delayMs >= 0 && !countryExcluded(p)).toList()..sort((
         a,
@@ -14578,7 +14584,17 @@ class XrayController extends ChangeNotifier {
       }
       p.dnsPingMs = results;
       p.dnsPingAtMs = DateTime.now().millisecondsSinceEpoch;
-      await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
+      // Build 2171 (M-5): the save is guarded on its own — a
+      // sidecar failure must not discard a successful probe's
+      // computed results via the catch below. A sidecar-busy
+      // StateError keeps its meaning and still propagates.
+      try {
+        await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
+      } on StateError catch (e) {
+        if (e.message == 'sidecar-busy') rethrow;
+      } catch (_) {
+        // Persistence failed; the probe results stand.
+      }
       return results;
     } on StateError catch (e) {
       if (e.message == 'sidecar-busy') {
@@ -14796,7 +14812,7 @@ class XrayController extends ChangeNotifier {
     // Build 2099: awg.log is emptied with its workDir group.
     // Build 2100: awg-stderr.log (the Go bridge's stderr
     // capture file, same workDir group as awg.log) joins it.
-    for (final name in ['xray.log', 'tunlink.log', 'awg.log', 'awg-stderr.log', 'diagnostics.log']) {
+    for (final name in ['xray.log', 'tunlink.log', 'awg.log', 'awg-stderr.log', 'awg-stderr.log.old', 'diagnostics.log']) { // Build 2171 (M-1): awg-stderr.log.old is displayed by readLogs, so Clear empties it too
       try {
         await File('${dir.path}/$name').writeAsString('');
       } catch (_) {

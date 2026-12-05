@@ -92,8 +92,15 @@ bool relockDue({
   required DateTime resumedAt,
   Duration grace = relockGrace,
   bool systemUiFlight = false,
+  Duration? monotonicElapsed,
 }) =>
-    !systemUiFlight && resumedAt.difference(backgroundedAt) >= grace;
+    !systemUiFlight &&
+    // Build 2171 (L-1): when the caller supplies a monotonic
+    // elapsed (a Stopwatch started at backgrounding), it is
+    // the decision's basis — a backward wall-clock change
+    // while backgrounded must not extend the unlock. The
+    // wall-clock difference remains the fallback.
+    (monotonicElapsed ?? resumedAt.difference(backgroundedAt)) >= grace;
 
 class EmberShell extends StatefulWidget {
   const EmberShell({
@@ -123,6 +130,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   /// Build 2095 (whole-app journey audit #4): when the app
   /// last left the foreground — the re-lock decision's input.
   DateTime? _backgroundedAt;
+
+  /// Build 2171 (L-1): the monotonic anchor for the re-lock
+  /// decision — a Stopwatch started at the same backgrounding
+  /// as [_backgroundedAt]; immune to wall-clock changes.
+  Stopwatch? _backgroundedClock;
 
   /// Build 2097 (IMP-1): whether that backgrounding belonged
   /// to a system-UI flight (see [relockDue]).
@@ -229,6 +241,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     // when the app opens".
     if (state == AppLifecycleState.paused) {
       _backgroundedAt = DateTime.now();
+      _backgroundedClock = Stopwatch()..start(); // Build 2171 (L-1)
       // Build 2098 (post-2097 audit L28): the snapshot is
       // the flight's say over THIS backgrounding — a live
       // flight suppresses the re-lock, a stranded one
@@ -237,6 +250,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.resumed) {
       final bg = _backgroundedAt;
       _backgroundedAt = null;
+      final bgClock = _backgroundedClock;
+      _backgroundedClock = null;
+      bgClock?.stop();
       final wasFlight = _bgWasSystemUiFlight;
       _bgWasSystemUiFlight = false;
       if (bg != null &&
@@ -246,6 +262,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             backgroundedAt: bg,
             resumedAt: DateTime.now(),
             systemUiFlight: wasFlight,
+            monotonicElapsed: bgClock?.elapsed, // Build 2171 (L-1)
           )) {
         setState(() => _unlocked = false);
       }

@@ -47,18 +47,26 @@ List<Profile> fallbackGroupMembersOf(List<Profile> all, Profile current) {
 /// 2075, feature item 16 — profiles whose observed exit
 /// country is in [excludedCountryCodes] (automatic selection
 /// never picks them; a manual tap still can).
+/// Build 2171 (L-2): the excluded-country comparison
+/// normalizes BOTH sides — the profile's country is
+/// uppercased at each site, so the excluded set is too
+/// (imported settings may carry lowercase entries).
+Set<String> upperCountrySet(Set<String> codes) =>
+    {for (final c in codes) c.toUpperCase()};
+
 List<Profile> fallbackOrder({
   required List<Profile> all,
   required Profile current,
   Set<String> coolingDownIds = const {},
   Set<String> excludedCountryCodes = const {},
 }) {
+  final excludedCountryCodes2171 = upperCountrySet(excludedCountryCodes);
   bool eligible(Profile p) =>
       p.id != current.id &&
       p.protocol.connectable &&
       !coolingDownIds.contains(p.id) &&
       !(p.exitCountryCode.isNotEmpty &&
-          excludedCountryCodes.contains(p.exitCountryCode.toUpperCase()));
+          excludedCountryCodes2171.contains(p.exitCountryCode.toUpperCase()));
   final group = all
       .where((p) => p.subscriptionId == current.subscriptionId && eligible(p))
       .toList()
@@ -85,12 +93,13 @@ List<Profile> priorityFallbackOrder({
   Set<String> coolingDownIds = const {},
   Set<String> excludedCountryCodes = const {},
 }) {
+  final excludedCountryCodes2171 = upperCountrySet(excludedCountryCodes);
   bool eligible(Profile p) =>
       p.id != current.id &&
       p.protocol.connectable &&
       !coolingDownIds.contains(p.id) &&
       !(p.exitCountryCode.isNotEmpty &&
-          excludedCountryCodes.contains(p.exitCountryCode.toUpperCase()));
+          excludedCountryCodes2171.contains(p.exitCountryCode.toUpperCase()));
   // `where` preserves the store order of [all]; no sort runs.
   final group = all
       .where((p) => p.subscriptionId == current.subscriptionId && eligible(p))
@@ -117,13 +126,14 @@ Profile? priorityHead2162({
   Set<String> coolingDownIds = const {},
   Set<String> excludedCountryCodes = const {},
 }) {
+  final excludedCountryCodes2171 = upperCountrySet(excludedCountryCodes);
   for (final p in all) {
     if (p.subscriptionId != current.subscriptionId) continue;
     if (!p.protocol.connectable) continue;
     if (p.quarantined) continue;
     if (coolingDownIds.contains(p.id)) continue;
     if (p.exitCountryCode.isNotEmpty &&
-        excludedCountryCodes.contains(p.exitCountryCode.toUpperCase())) {
+        excludedCountryCodes2171.contains(p.exitCountryCode.toUpperCase())) {
       continue;
     }
     return p;
@@ -146,6 +156,7 @@ List<Profile> priorityEarlierMembers(
   Set<String> excludedCountryCodes = const {},
 }) {
   final currentIndex = all.indexWhere((p) => p.id == current.id);
+  final excludedCountryCodes2171 = upperCountrySet(excludedCountryCodes);
   if (currentIndex < 0) return const [];
   return all
       .take(currentIndex)
@@ -155,7 +166,7 @@ List<Profile> priorityEarlierMembers(
             p.protocol.connectable &&
             !coolingDownIds.contains(p.id) &&
             !(p.exitCountryCode.isNotEmpty &&
-                excludedCountryCodes.contains(p.exitCountryCode.toUpperCase())),
+                excludedCountryCodes2171.contains(p.exitCountryCode.toUpperCase())),
       )
       .toList();
 }

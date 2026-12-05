@@ -52,6 +52,10 @@ class TrafficHistoryStore {
   final Map<String, List<TrafficBucket>> _byProfile = {};
   bool _dirty = false;
 
+  /// Build 2171 (L-7): bumped by every [record] (and prune)
+  /// so [flush] can tell whether new data landed mid-write.
+  int _revision = 0;
+
   bool get dirty => _dirty;
 
   static Future<TrafficHistoryStore> load(String dataDir) async {
@@ -120,6 +124,7 @@ class TrafficHistoryStore {
       buckets.add(TrafficBucket(hour, up, down));
     }
     _dirty = true;
+    _revision++;
   }
 
   /// Build 2125 (audit A25-48): drops the histories of
@@ -131,7 +136,10 @@ class TrafficHistoryStore {
   void pruneProfiles(Set<String> liveProfileIds) {
     final before = _byProfile.length;
     _byProfile.removeWhere((id, _) => !liveProfileIds.contains(id));
-    if (_byProfile.length != before) _dirty = true;
+    if (_byProfile.length != before) {
+      _dirty = true;
+      _revision++;
+    }
   }
 
   List<TrafficBucket> bucketsFor(String profileId) =>
@@ -166,12 +174,16 @@ class TrafficHistoryStore {
     final f = file;
     if (f == null) return;
     _store ??= AtomicJsonStore(f);
+    // Build 2171 (L-7): snapshot the revision before the
+    // awaited write — a record() landing mid-write bumps it,
+    // and its data must stay dirty for the next flush.
+    final revisionAtStart = _revision;
     await _store!.write(toJson());
     // The dirty flag clears only on a landed write (build 2105,
     // verification iteration 1): AtomicJsonStore.write never
     // throws — it records lastWriteError — so a failed flush
     // must stay dirty or the tail is silently lost.
-    _dirty = _store!.lastWriteError != null;
+    _dirty = _store!.lastWriteError != null || _revision != revisionAtStart;
   }
 }
 

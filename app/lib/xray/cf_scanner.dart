@@ -63,7 +63,14 @@ const cfSeedIps = <String>[
 ];
 
 int _ipv4ToInt(String ip) {
+  // Build 2171 (L-3): validate the octets — exactly 4 parts,
+  // each 0..255. '256.x' used to alias through the shifts;
+  // invalid input now throws FormatException, which
+  // ipInCidr's try/catch already maps to false.
   final parts = ip.split('.').map(int.parse).toList();
+  if (parts.length != 4 || parts.any((o) => o < 0 || o > 255)) {
+    throw FormatException('invalid IPv4 address', ip);
+  }
   return (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
 }
 
@@ -167,10 +174,18 @@ Future<int> probeCfEdge(
     secure.write('HEAD / HTTP/1.1\r\nHost: $host\r\n'
         'User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n');
     await secure.flush();
+    // Build 2171 (M-4): search a GROWING buffer, not each
+    // chunk — a status line split across TCP chunks was
+    // missed and healthy edges dropped.
+    final buffer = StringBuffer();
     final first = await secure
         .cast<List<int>>()
         .transform(utf8.decoder)
-        .firstWhere((chunk) => chunk.contains('HTTP/'))
+        .map((chunk) {
+          buffer.write(chunk);
+          return buffer.toString();
+        })
+        .firstWhere((accumulated) => accumulated.contains('HTTP/'))
         .timeout(timeout);
     return first.isEmpty ? -1 : sw.elapsedMilliseconds;
   } catch (_) {
@@ -196,7 +211,12 @@ Future<List<String>> resolveViaDoh(String host) async {
     final request = await client.getUrl(uri);
     request.headers.set('accept', 'application/dns-json');
     final response = await request.close();
-    final body = await response.transform(utf8.decoder).join();
+    // Build 2171 (L-4): bound the body read like the
+    // connection (6 s) — a stalled body must not hang the scan.
+    final body = await response
+        .transform(utf8.decoder)
+        .join()
+        .timeout(const Duration(seconds: 6));
     final doc = jsonDecode(body) as Map<String, dynamic>;
     final answers = (doc['Answer'] as List?) ?? const [];
     return [

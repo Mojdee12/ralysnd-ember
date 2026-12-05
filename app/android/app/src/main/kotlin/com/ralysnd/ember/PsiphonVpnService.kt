@@ -570,6 +570,14 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
         } catch (_: Throwable) {
             // Already down.
         }
+        // Build 2171 (L-6): the single-thread worker executor
+        // is shut down too — it was created with the service
+        // and never released.
+        try {
+            worker.shutdownNow()
+        } catch (_: Throwable) {
+            // Already down.
+        }
         super.onDestroy()
     }
 
