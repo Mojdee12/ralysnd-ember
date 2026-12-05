@@ -238,6 +238,15 @@ SubFetchTransport directSubTransport({
   SubscriptionFetcher fetcher = fetchSubscription,
 }) => SubFetchTransport(name: 'direct', fetcher: fetcher);
 
+/// Build 2169 (mobile analysis L-3): the via-tunnel
+/// transport's fail-fast message when no tunnel is up — a
+/// named constant so [fetchSubscriptionResilient] can tell
+/// this PRECONDITION failure (no fetch was attempted) from
+/// a real fetch failure when it picks the error to surface.
+const noTunnelPreconditionMessage =
+    'No tunnel is running, so the resilient download has no '
+    'tunnel to ride.';
+
 /// Build 2159 (B3): transport B — the fetch-via-tunnel
 /// route that exists in-tree (build 2147, feature #1; see
 /// the library doc for the Chrome-TLS recon verdict).
@@ -248,10 +257,13 @@ SubFetchTransport directSubTransport({
 /// instead of silently fetching direct (a silent direct
 /// fetch would make the fallback order a lie). While the
 /// fetch runs, [subFetchProxyDirective] points at the
-/// session proxy; the previous value is restored after,
+/// session proxy; afterwards the previous value is
+/// restored — but only when the directive still holds
+/// this wrapper's own value (build 2169, analysis L-4),
 /// so the controller's own directive bookkeeping
 /// (xray_controller.dart `_syncFetchDirectives2147`) is
-/// never left stale by this wrapper.
+/// never left stale, nor clobbered back to stale, by
+/// this wrapper.
 SubFetchTransport viaTunnelSubTransport({
   required int? Function() tunnelSocksPort,
   SubscriptionFetcher fetcher = fetchSubscription,
@@ -271,13 +283,12 @@ SubFetchTransport viaTunnelSubTransport({
           if (port == null) {
             throw const SubFetchException(
               kind: SubFetchErrorKind.network,
-              message:
-                  'No tunnel is running, so the resilient '
-                  'download has no tunnel to ride.',
+              message: noTunnelPreconditionMessage,
             );
           }
+          final mine = 'SOCKS 127.0.0.1:$port';
           final previous = subFetchProxyDirective;
-          subFetchProxyDirective = 'SOCKS 127.0.0.1:$port';
+          subFetchProxyDirective = mine;
           try {
             return await fetcher(
               url,
@@ -288,7 +299,20 @@ SubFetchTransport viaTunnelSubTransport({
               hosts: hosts,
             );
           } finally {
-            subFetchProxyDirective = previous;
+            // Build 2169 (mobile analysis L-4):
+            // compare-and-restore — hand the previous
+            // value back ONLY when the directive still
+            // holds this wrapper's own value. While the
+            // fetch ran, the controller's session sync
+            // (_syncFetchDirectives2147) may have moved
+            // the directive to a fresher value (a new
+            // session's port, or '' at session end); the
+            // old unconditional restore clobbered that
+            // with this fetch's stale snapshot, where it
+            // stayed until the next sync sample.
+            if (subFetchProxyDirective == mine) {
+              subFetchProxyDirective = previous;
+            }
           }
         },
   );
@@ -328,6 +352,12 @@ class ResilientSubResult {
 /// transport's error is thrown (the freshest truth — the
 /// same rule sub_fetcher.dart's fallback URL follows), so
 /// call sites keep handling one [SubFetchException].
+/// Build 2169 (analysis L-3): one exception — the
+/// via-tunnel transport's no-tunnel PRECONDITION error is
+/// not a fetch result, so it never masks a real failure:
+/// the last non-precondition error is thrown instead, and
+/// the precondition error surfaces only when it is the
+/// only kind on record.
 Future<ResilientSubResult> fetchSubscriptionResilient(
   String url, {
   required List<SubFetchTransport> transports,
@@ -368,8 +398,26 @@ Future<ResilientSubResult> fetchSubscriptionResilient(
       onAttempt?.call(attempt);
     }
   }
-  throw lastError!;
+  // Build 2169 (mobile analysis L-3): with the default
+  // order and no tunnel up, the via-tunnel precondition
+  // always lands last and masked the real failure — a
+  // revoked link's HTTP 403 read as "no tunnel is
+  // running". Throw the last NON-precondition error; the
+  // precondition error is the answer only when nothing
+  // real was ever attempted.
+  Object? reportable;
+  for (final attempt in attempts) {
+    final e = attempt.error;
+    if (e != null && !_isNoTunnelPrecondition(e)) reportable = e;
+  }
+  throw reportable ?? lastError!;
 }
+
+/// Build 2169 (analysis L-3): true when [e] is the
+/// via-tunnel transport's no-tunnel precondition failure —
+/// a statement about the device, not about the fetch.
+bool _isNoTunnelPrecondition(Object e) =>
+    e is SubFetchException && e.message == noTunnelPreconditionMessage;
 
 /// Build 2159 (B3): the default transport order for the
 /// resilient download — direct first (transport A, the

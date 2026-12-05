@@ -137,8 +137,8 @@ void main() {
           // Build 2166: re-pointed 2165 → 2166 per the same
           // standing doctrine (all 33 version pins moved
           // together).
-          // PIN UPDATED by build 2168: version pin re-pointed 2167 → 2168.
-          'version: 2.2.0+2168',
+          // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
+          'version: 2.2.0+2169',
         ),
         isTrue,
         reason: 'pubspec carries the real build this ships as',

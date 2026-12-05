@@ -29,6 +29,16 @@ class SubResult {
   /// they were skipped at parse, and the refresh journals
   /// them by name instead of dropping them in silence.
   final List<String> unsupportedSchemes;
+
+  /// Build 2169 (mobile analysis L-5): the schemes of the
+  /// body's lines that carry a SUPPORTED scheme yet fail
+  /// to parse — one entry per corrupt line, so the refresh
+  /// can journal the count and the per-scheme tally beside
+  /// [unsupportedSchemes]. The lines themselves are never
+  /// carried: they hold credentials. Until 2168 these
+  /// lines vanished silently and a subscription's profile
+  /// set could shrink with no trace anywhere.
+  final List<String> corruptSchemes;
   const SubResult({
     required this.profiles,
     this.uploadBytes = 0,
@@ -38,7 +48,61 @@ class SubResult {
     this.suggestedName,
     this.usedFallback = false,
     this.unsupportedSchemes = const [],
+    this.corruptSchemes = const [],
   });
+}
+
+/// Build 2169 (mobile analysis L-5): the schemes of the
+/// lines in [body] that carry a SUPPORTED scheme yet fail
+/// to parse — the mirror of [unsupportedSchemesInBody]'s
+/// scan (the raw lines, then the base64-decoded text when
+/// the body is a blob), with [parseLink] as the authority
+/// on what actually parses. One entry per corrupt line.
+/// Pure string work apart from the parser calls; the
+/// fetcher computes it beside the 2147 accounting.
+List<String> corruptSupportedSchemesInBody(String body) {
+  final found = <String>[];
+  void scan(String text) {
+    for (final line in text.split(RegExp(r'[\r\n]'))) {
+      final scheme = linkSchemeOf(line);
+      if (scheme == null || !kSupportedLinkSchemes.contains(scheme)) {
+        continue;
+      }
+      // Build 2169 (adversarial F-4, refined by R2-3):
+      // mirror parseLink's own 2097 C-L8 line for http(s)
+      // lines. A URL carrying a path beyond the root or a
+      // query is a subscription ENDPOINT — parseLink
+      // refuses it by design, and counting it here would
+      // journal a false damage alarm on aggregate feeds
+      // that nest subscription URLs. A BARE-authority
+      // http line is a proxy-config candidate: parseLink
+      // decides below, and a malformed one is real damage
+      // this ledger exists to name.
+      if (scheme == 'http' || scheme == 'https') {
+        final uri = Uri.tryParse(line.trim());
+        if (uri != null &&
+            ((uri.path.isNotEmpty && uri.path != '/') || uri.hasQuery)) {
+          continue;
+        }
+      }
+      var parses = false;
+      try {
+        parses = parseLink(line.trim()) != null;
+      } catch (_) {
+        // A parser throw is a corrupt line too (the same
+        // fault isolation parseLinksDetailed applies).
+        parses = false;
+      }
+      if (!parses) found.add(scheme);
+    }
+  }
+
+  scan(body);
+  if (found.isEmpty && !body.contains('://')) {
+    final decoded = b64decode(body);
+    if (decoded != null && decoded != body) scan(decoded);
+  }
+  return found;
 }
 
 /// Why a subscription fetch failed (build 2050, audit C-2):
@@ -426,6 +490,7 @@ Future<SubResult> fetchSubscription(
       suggestedName: result.suggestedName,
       usedFallback: true,
       unsupportedSchemes: result.unsupportedSchemes,
+      corruptSchemes: result.corruptSchemes,
     );
   }
 }
@@ -607,6 +672,7 @@ Future<SubResult> _fetchOnce(
       expireEpochSec: info.$4,
       suggestedName: _decodeTitle(title),
       unsupportedSchemes: unsupportedSchemesInBody(body),
+      corruptSchemes: corruptSupportedSchemesInBody(body),
     );
   } on SubFetchException {
     rethrow;

@@ -128,8 +128,8 @@ void main() {
     test('pubspec is 2.2.0+2119', () {
       expect(
         File('pubspec.yaml').readAsStringSync(),
-        // PIN UPDATED by build 2168: version pin re-pointed 2167 → 2168.
-        contains('version: 2.2.0+2168'),
+        // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
+        contains('version: 2.2.0+2169'),
       );
     });
   });

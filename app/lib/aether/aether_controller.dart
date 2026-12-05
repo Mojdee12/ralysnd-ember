@@ -421,6 +421,21 @@ class AetherController extends ChangeNotifier {
         _storeProtected = false;
       }
       if (!_storeFromNewerVersion) await store.write(_optionsDoc());
+      // Build 2169 (mobile analysis L-1): this write's
+      // outcome is read like every other save's (build
+      // 2071) — until 2168 the stamp's save was the one
+      // unchecked write left in this controller, so a
+      // failed stamp write silently un-stamped the
+      // session the stamp exists to keep honest (2115-R2).
+      if (store.lastWriteError != null) {
+        if (storeError != storeSaveFailedMessage) {
+          storeError = storeSaveFailedMessage;
+          notifyListeners();
+        }
+      } else if (storeError == storeSaveFailedMessage) {
+        storeError = null;
+        notifyListeners();
+      }
     } catch (_) {}
   }
 

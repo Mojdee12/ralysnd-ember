@@ -26,8 +26,8 @@ String _read(String path) => File(path).readAsStringSync();
 void main() {
   group('Build 2167 — manifest', () {
     test('pubspec is build 2167', () {
-      // PIN UPDATED by build 2168: version pin re-pointed 2167 → 2168.
-      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2168'));
+      // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
+      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2169'));
     });
 
     test('WS1: the bridge fetch is the only proof verdict', () {

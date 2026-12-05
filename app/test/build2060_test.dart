@@ -143,7 +143,15 @@ void main() {
       final destroy = kt.indexOf('override fun onDestroy()');
       expect(destroy, isNot(-1));
       final block = kt.substring(destroy, kt.indexOf('super.onDestroy()', destroy));
-      expect(block, contains('worker.shutdown()'));
+      // PIN UPDATED by build 2169: the 2060 housekeeping
+      // contract — onDestroy terminates the worker
+      // executor — is kept and strengthened. shutdown()
+      // ran queued work to completion past the cleanup
+      // (mobile analysis M-1); 2169's StartQueue.destroy()
+      // is terminal and runs FIRST in onDestroy.
+      expect(block, contains('worker.destroy()'));
+      expect(block, contains('actionWorker.destroy()'));
+      expect(block, isNot(contains('worker.shutdown()')));
     });
 
     test('PsiphonVpnService.onDestroy stops the tunnel, not just processes', () {

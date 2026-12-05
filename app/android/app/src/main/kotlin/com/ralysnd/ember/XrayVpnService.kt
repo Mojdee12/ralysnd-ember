@@ -22,7 +22,6 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Locale
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -45,7 +44,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class XrayVpnService : VpnService() {
 
-    private val worker = Executors.newSingleThreadExecutor()
+    // Build 2169 (mobile analysis M-1): the start/watchdog
+    // queue is a StartQueue, not a raw executor — its
+    // destroy() is terminal (queued bodies are DROPPED,
+    // never run to completion on a destroyed service) and
+    // every body re-checks liveness at dequeue. Until 2168
+    // onDestroy's shutdown() let a queued start execute
+    // after the cleanup and spawn orphan processes.
+    private val worker = StartQueue()
     private val stopping = AtomicBoolean(false)
 
     /**
@@ -63,7 +69,11 @@ class XrayVpnService : VpnService() {
      * ends the session for real, and a Resume queued behind
      * a Stop sees `paused == false` and no-ops.
      */
-    private val actionWorker = Executors.newSingleThreadExecutor { r ->
+    // Build 2169 (analysis M-1): a StartQueue like the start
+    // worker — the same terminal-destroy discipline, so a
+    // Resume queued behind a destroy cannot resurrect a
+    // session on a dead service either.
+    private val actionWorker = StartQueue { r ->
         Thread(r, "xray-actions").apply { isDaemon = true }
     }
 
@@ -610,8 +620,20 @@ class XrayVpnService : VpnService() {
                 startInForeground(name)
                 if (config.isEmpty()) {
                     CrashLog.breadcrumb(this, "xray:start-empty-config")
-                    Log.w(TAG, "ACTION_START with an empty config; stopping")
-                    stopSelf()
+                    // Build 2169 (mobile analysis L-7): the
+                    // stop is only for an IDLE service. When
+                    // this instance already hosts a session
+                    // (or a start is in flight), a malformed
+                    // intent must not kill it — refuse the
+                    // intent, keep the session.
+                    if (hostingSessionOrStart()) {
+                        Log.w(TAG, "ACTION_START with an empty config " +
+                            "while a session is hosted; refusing the " +
+                            "intent, keeping the session")
+                    } else {
+                        Log.w(TAG, "ACTION_START with an empty config; stopping")
+                        stopSelf()
+                    }
                     return START_NOT_STICKY
                 }
                 worker.execute {
@@ -679,8 +701,18 @@ class XrayVpnService : VpnService() {
                 startInForeground(name)
                 if (socksPort <= 0 || engine.isEmpty()) {
                     CrashLog.breadcrumb(this, "xray:start-socks-invalid")
-                    Log.w(TAG, "ACTION_START_SOCKS with invalid extras; stopping")
-                    stopSelf()
+                    // Build 2169 (mobile analysis L-7): as in
+                    // the empty-config path above — the stop
+                    // is only for an idle service; a hosted
+                    // session survives a malformed intent.
+                    if (hostingSessionOrStart()) {
+                        Log.w(TAG, "ACTION_START_SOCKS with invalid " +
+                            "extras while a session is hosted; refusing " +
+                            "the intent, keeping the session")
+                    } else {
+                        Log.w(TAG, "ACTION_START_SOCKS with invalid extras; stopping")
+                        stopSelf()
+                    }
                     return START_NOT_STICKY
                 }
                 worker.execute {
@@ -716,6 +748,18 @@ class XrayVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        // Build 2169 (mobile analysis M-1): the queues die
+        // FIRST and terminally. StartQueue.destroy() flips
+        // liveness before dropping the queue, so a start
+        // still queued behind the cleanup below can never
+        // execute on this destroyed service and spawn orphan
+        // core/bridge processes. Until 2168 the queues were
+        // shut down at the END of onDestroy with shutdown(),
+        // whose semantics ran the queued start to completion
+        // AFTER stopProcesses had already reaped the session
+        // it belonged to.
+        worker.destroy()
+        actionWorker.destroy()
         // Build 2123 (P-06): the network watch dies with
         // the service.
         underlyingWatch.stop()
@@ -731,17 +775,34 @@ class XrayVpnService : VpnService() {
         // (Android killed it) — the TUN dies with it, so no
         // hold survives this; the flag clears with the service.
         blackholeHeld = false
-        // Build 2060 (grouped sweep): the single-thread worker
-        // executor outlived the service — shut it down so its
-        // thread (and anything queued on it) does not linger
-        // after the service is gone. Queued tasks still run to
-        // completion; nothing new can be submitted afterwards.
-        worker.shutdown()
-        // Build 2125 (A25-02): the action executor gets the
-        // same treatment.
-        actionWorker.shutdown()
+        // Build 2060 (grouped sweep): the queues were shut
+        // down here so their threads did not linger after
+        // the service was gone — build 2169 moved that to
+        // the terminal destroy() at the TOP of onDestroy
+        // (see StartQueue): queued work is dropped there,
+        // never run to completion past this point.
         super.onDestroy()
     }
+
+    /**
+     * Build 2169 (mobile analysis L-7): true when this
+     * service instance has something an invalid start intent
+     * must not kill — a landed session ([running]), a PAUSED
+     * session (foreground, Resume offered, running == false)
+     * or a kill-switch BLACKHOLE hold (TUN deliberately held
+     * up with running == false — killing it would drop the
+     * TUN and leak traffic direct; adversarial F-2), or
+     * start/watchdog work queued or in flight on the start
+     * queue, or work on the ACTION queue — an in-flight
+     * RESUME runs the whole startTunnel there with paused
+     * already cleared and running not yet set, so it reads
+     * idle without this term (adversarial R2-1). An idle
+     * service returns false, and the invalid intent's
+     * stopSelf() proceeds as before.
+     */
+    private fun hostingSessionOrStart(): Boolean =
+        running || paused || blackholeHeld || worker.busy ||
+            actionWorker.busy
 
     private fun startTunnel(
         configJson: String,
@@ -791,6 +852,16 @@ class XrayVpnService : VpnService() {
         // Build 2068 breadcrumb (control trail): the worker
         // reached the tunnel builder.
         CrashLog.breadcrumb(this, "xray:startTunnel-entered")
+        // Build 2169 (mobile analysis M-1): a start body
+        // that reaches here after onDestroy refuses — the
+        // queue's dequeue recheck is the first line of
+        // defence, this is the second, so no path into the
+        // builder exists on a destroyed service.
+        if (worker.isDestroyed) {
+            CrashLog.breadcrumb(this, "xray:start-after-destroy")
+            Log.w(TAG, "startTunnel on a destroyed service; refusing")
+            return
+        }
         stopping.set(false)
         // Build 2081 (verification V-8): a fresh start (or a
         // Resume through resumeTunnel) clears any held pause,
@@ -1123,6 +1194,20 @@ class XrayVpnService : VpnService() {
             // re-establish path clears it inside
             // establishTun; the reuse path never calls it).
             if (reuseTunNow) blackholeHeld = false
+            // Build 2169 (adversarial F-1): a start that
+            // passed its head guard can still be overtaken
+            // by a stop/destroy while it blocks (the
+            // coreLock rotation hold, the TUN establish,
+            // the handoff accept). If that landed, this
+            // start must not complete: tear down what it
+            // spawned and leave, instead of writing
+            // running = true on a dead service with no
+            // supervisor left to reap the session.
+            if (worker.isDestroyed || stopping.get()) {
+                CrashLog.breadcrumb(this, "xray:start-late-after-stop")
+                stopTunnel()
+                return
+            }
             running = true
             profileName = name
             startedAtMs = System.currentTimeMillis()
@@ -1367,6 +1452,13 @@ class XrayVpnService : VpnService() {
         mtu: Int,
         warpArgs: List<String>,
     ) {
+        // Build 2169 (mobile analysis M-1): destroyed-service
+        // guard, as in startTunnel.
+        if (worker.isDestroyed) {
+            CrashLog.breadcrumb(this, "xray:start-after-destroy")
+            Log.w(TAG, "startWarpTunnel on a destroyed service; refusing")
+            return
+        }
         stopping.set(false)
         xrayProcess = null // No Xray in this mode; watch loop keys off it.
         sessionConfig = ""
@@ -1502,6 +1594,20 @@ class XrayVpnService : VpnService() {
             }
             server.close()
             serverSocket = null
+            // Build 2169 (adversarial F-1): a start that
+            // passed its head guard can still be overtaken
+            // by a stop/destroy while it blocks (the
+            // coreLock rotation hold, the TUN establish,
+            // the handoff accept). If that landed, this
+            // start must not complete: tear down what it
+            // spawned and leave, instead of writing
+            // running = true on a dead service with no
+            // supervisor left to reap the session.
+            if (worker.isDestroyed || stopping.get()) {
+                CrashLog.breadcrumb(this, "xray:start-late-after-stop")
+                stopTunnel()
+                return
+            }
             running = true
             profileName = name
             startedAtMs = System.currentTimeMillis()
@@ -1545,6 +1651,13 @@ class XrayVpnService : VpnService() {
         socksPort: Int,
         engine: String,
     ) {
+        // Build 2169 (mobile analysis M-1): destroyed-service
+        // guard, as in startTunnel.
+        if (worker.isDestroyed) {
+            CrashLog.breadcrumb(this, "xray:start-after-destroy")
+            Log.w(TAG, "startSocksTunnel on a destroyed service; refusing")
+            return
+        }
         stopping.set(false)
         xrayProcess = null // No Xray in this mode; watch loop keys off it.
         sessionConfig = ""
@@ -1684,6 +1797,20 @@ class XrayVpnService : VpnService() {
             }
             server.close()
             serverSocket = null
+            // Build 2169 (adversarial F-1): a start that
+            // passed its head guard can still be overtaken
+            // by a stop/destroy while it blocks (the
+            // coreLock rotation hold, the TUN establish,
+            // the handoff accept). If that landed, this
+            // start must not complete: tear down what it
+            // spawned and leave, instead of writing
+            // running = true on a dead service with no
+            // supervisor left to reap the session.
+            if (worker.isDestroyed || stopping.get()) {
+                CrashLog.breadcrumb(this, "xray:start-late-after-stop")
+                stopTunnel()
+                return
+            }
             running = true
             profileName = name
             startedAtMs = System.currentTimeMillis()
@@ -2773,6 +2900,14 @@ class XrayVpnService : VpnService() {
      * (ACTION_PAUSE handler).
      */
     private fun pauseTunnel() {
+        // Build 2169 (adversarial F-7): the dequeue race
+        // window — a pause body that runs after onDestroy
+        // must not post a Paused notification for a dead
+        // service (its Resume would then start a zombie
+        // instance). Unlike stop (idempotent) and resume
+        // (backstopped by startTunnel's head guard), pause
+        // has no second line of defence, so it checks.
+        if (actionWorker.isDestroyed) return
         if (!running || paused || !canPauseSession()) return
         stopping.set(true)
         stopUnderlay()
@@ -2793,6 +2928,15 @@ class XrayVpnService : VpnService() {
         // Stop completes the teardown.
         if (userStopped) {
             Log.i(TAG, "pause superseded by a user stop; not publishing Paused")
+            return
+        }
+        // Build 2169 (adversarial R2-2): the same recheck
+        // for a DESTROY that landed during the block above
+        // — the head guard (F-7) cannot see it, and
+        // publishing Paused now would post the phantom
+        // notification F-7 exists to prevent.
+        if (actionWorker.isDestroyed) {
+            Log.i(TAG, "pause superseded by service destroy; not publishing Paused")
             return
         }
         paused = true

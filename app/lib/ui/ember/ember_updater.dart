@@ -45,7 +45,17 @@ int? buildFromReleaseTag(String tag) {
   var t = tag.trim();
   if (t.startsWith('v') || t.startsWith('V')) t = t.substring(1);
   final plus = t.lastIndexOf('+');
-  if (plus >= 0) t = t.substring(plus + 1);
+  if (plus >= 0) {
+    // Build 2169 (mobile analysis L-6): the part before
+    // the '+' must be the documented semver core — until
+    // 2168 it was discarded unread, so a tag like
+    // 'junk+3000' parsed as build 3000 against this
+    // function's own contract above.
+    if (!RegExp(r'^\d+\.\d+\.\d+$').hasMatch(t.substring(0, plus))) {
+      return null;
+    }
+    t = t.substring(plus + 1);
+  }
   if (t.isEmpty || t.length > 9) return null;
   return int.tryParse(t);
 }

@@ -104,7 +104,19 @@ class AtomicJsonStore {
   Future<void> _quarantine() async {
     try {
       final corrupt = File('${file.path}.corrupt');
-      if (await corrupt.exists()) await corrupt.delete();
+      if (await corrupt.exists()) {
+        // Build 2169 (mobile analysis L-2): the previous
+        // quarantine is evidence too — the header's promise
+        // is that the evidence survives, and until 2168 the
+        // delete below broke it on the SECOND corruption:
+        // the first damaged file was destroyed unseen.
+        // Rotate it to `.corrupt.1` (only an older `.1`
+        // generation is dropped), so the two most recent
+        // corruption events survive, bounded.
+        final prior = File('${file.path}.corrupt.1');
+        if (await prior.exists()) await prior.delete();
+        await corrupt.rename(prior.path);
+      }
       await file.rename(corrupt.path);
     } catch (_) {
       // Best effort: a torn file the app cannot even move is

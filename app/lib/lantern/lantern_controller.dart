@@ -65,7 +65,17 @@ class LanternController extends ChangeNotifier {
   /// The captured platform error of the last failed start, when
   /// the state itself carries none.
   String? _lastError;
-  String? get lastError => _state.error ?? _lastError;
+  String? get lastError => _state.error ?? _lastError ?? storeError;
+
+  /// Build 2169 (mobile analysis M-2): the options store's
+  /// save outcome, on the build-2071 standard every other
+  /// store-backed controller already keeps (aether /
+  /// openvpn / psiphon): a failed save surfaces here (and
+  /// through [lastError], which the page renders) until a
+  /// save succeeds again. Until 2168 this controller's
+  /// saves were silent — a failed write looked saved and
+  /// quietly reverted on the next launch.
+  String? storeError;
 
   Future<void> Function()? stopOtherEngine;
 
@@ -208,7 +218,8 @@ class LanternController extends ChangeNotifier {
       } else {
         includeKeyInDoc = true;
       }
-      await (await _optionsStore()).write({
+      final store = await _optionsStore();
+      await store.write({
         'privateMode': privateMode,
         if (includeKeyInDoc) 'privateKey': privateKey,
         'privateName': privateName,
@@ -217,6 +228,20 @@ class LanternController extends ChangeNotifier {
         'selectedTag': selectedTag,
         'smartRouting': smartRouting,
       });
+      // Build 2169 (mobile analysis M-2): the build-2071
+      // surfacing standard — the store's write never
+      // throws, so read its outcome: a failure surfaces on
+      // the error surface and stays until a save succeeds.
+      if (store.lastWriteError != null) {
+        if (storeError != storeSaveFailedMessage) {
+          storeError = storeSaveFailedMessage;
+          notifyListeners();
+        }
+      } else if (storeError == storeSaveFailedMessage) {
+        // A save landed: the save-failure complaint clears.
+        storeError = null;
+        notifyListeners();
+      }
     } catch (_) {}
   }
 

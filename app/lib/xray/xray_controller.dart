@@ -4796,6 +4796,31 @@ class XrayController extends ChangeNotifier {
         ok: false,
       );
     }
+    // Build 2169 (mobile analysis L-5): the mirror
+    // accounting — lines whose scheme Ember DOES serve
+    // but which no longer parse. Counted and tallied by
+    // scheme, never quoted (the lines hold credentials);
+    // until 2168 they vanished with no trace and the
+    // profile set shrank silently.
+    if (result.corruptSchemes.isNotEmpty) {
+      final tally = <String, int>{};
+      for (final scheme in result.corruptSchemes) {
+        tally[scheme] = (tally[scheme] ?? 0) + 1;
+      }
+      final parts = tally.entries
+          .map((e) => e.value == 1 ? e.key : '${e.key} ×${e.value}')
+          .join(', ');
+      diagnostics.add(
+        'subscription',
+        '${sub.name}: ${result.corruptSchemes.length} '
+            '${result.corruptSchemes.length == 1 ? 'config line' : 'config lines'} '
+            'could not be read and '
+            '${result.corruptSchemes.length == 1 ? 'was' : 'were'} '
+            'skipped ($parts) — the provider\u2019s copy of '
+            'those configs is damaged.',
+        ok: false,
+      );
+    }
     if (settings.importSafetyFilter) {
       for (final p in fetchedProfiles) {
         for (final w in importSafetyWarnings(p)) {

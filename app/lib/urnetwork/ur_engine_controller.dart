@@ -41,7 +41,17 @@ class UrEngineController extends ChangeNotifier {
   UrState get state => _state;
 
   String? _lastError;
-  String? get lastError => _state.error ?? _lastError;
+  String? get lastError => _state.error ?? _lastError ?? storeError;
+
+  /// Build 2169 (mobile analysis M-2): the options store's
+  /// save outcome, on the build-2071 standard every other
+  /// store-backed controller already keeps (aether /
+  /// openvpn / psiphon): a failed save surfaces here (and
+  /// through [lastError], which the page renders) until a
+  /// save succeeds again. Until 2168 this controller's
+  /// saves were silent — a failed write looked saved and
+  /// quietly reverted on the next launch.
+  String? storeError;
 
   Future<void> Function()? stopOtherEngine;
 
@@ -133,12 +143,27 @@ class UrEngineController extends ChangeNotifier {
 
   Future<void> _persistOptions() async {
     try {
-      await (await _optionsStore()).write({
+      final store = await _optionsStore();
+      await store.write({
         'accountId': accountId,
         'locationId': locationId,
         'locationName': locationName,
         'locationCode': locationCode,
       });
+      // Build 2169 (mobile analysis M-2): the build-2071
+      // surfacing standard — the store's write never
+      // throws, so read its outcome: a failure surfaces on
+      // the error surface and stays until a save succeeds.
+      if (store.lastWriteError != null) {
+        if (storeError != storeSaveFailedMessage) {
+          storeError = storeSaveFailedMessage;
+          notifyListeners();
+        }
+      } else if (storeError == storeSaveFailedMessage) {
+        // A save landed: the save-failure complaint clears.
+        storeError = null;
+        notifyListeners();
+      }
     } catch (_) {}
   }
 
