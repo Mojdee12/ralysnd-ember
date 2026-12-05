@@ -325,9 +325,9 @@ function createSvcRouter(deps) {
  *                 FirefoxVPNTun session observer exists
  *          step 5 AWG/OpenVPN residue enumeration — no service
  *                 enumeration seam exists in the managers
- * deps: { log, sweepOvpnResidue, warpManager, wgManager,
- *         lanternManager, processSeam, corePaths, procManager,
- *         stateDir? , fsImpl? } */
+ * deps: { log, sweepOvpnResidue, openvpnManager, warpManager,
+ *         wgManager, lanternManager, processSeam, corePaths,
+ *         procManager, stateDir? , fsImpl? } */
 function buildConvergeDeps(deps) {
   deps = deps || {};
   const log = deps.log || { log: () => {} };
@@ -371,9 +371,20 @@ function buildConvergeDeps(deps) {
       out.isListening = (port) => deps.proxySeam.isListening(port);
     }
   }
-  /* Step 6 — REAL. */
+  /* Step 6 — REAL. BUILD 2056 CI FIX: when the OpenVPN
+   * manager is wired, the sweep receives the manager's LIVE
+   * staged pw/log files as its keep-set — read when the
+   * sweep RUNS, not when this wiring is built, because
+   * converge runs async and a session may have been staged
+   * in between (the unguarded sweep deleted a live session's
+   * mgmt pw file and the daemon died on start). */
   if (typeof deps.sweepOvpnResidue === 'function') {
-    out.sweepOvpnResidue = () => deps.sweepOvpnResidue();
+    const ovpn = deps.openvpnManager;
+    if (ovpn && typeof ovpn.liveStagedFiles === 'function') {
+      out.sweepOvpnResidue = () => deps.sweepOvpnResidue(undefined, ovpn.liveStagedFiles());
+    } else {
+      out.sweepOvpnResidue = () => deps.sweepOvpnResidue();
+    }
   }
   /* Step 7 — REAL (both halves). */
   if (deps.warpManager && typeof deps.warpManager.converge === 'function') {

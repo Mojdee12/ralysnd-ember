@@ -207,6 +207,23 @@ function sectionConverge() {
   ok(typeof deps.sweepOvpnResidue === 'function' && deps.sweepOvpnResidue() === 1
     && !fs.existsSync(path.join(tmp, 'ember-ovpn-mgmt-deadbeef.pw')),
     'C: step 6 seam is the REAL sweepOvpnResidue (a seeded residue file is actually swept)');
+  /* BUILD 2056 CI FIX: with an OpenVPN manager wired, step 6
+   * passes the manager's live staged files as the sweep's
+   * keep-set — and reads them when the sweep RUNS: the live
+   * set below is populated only AFTER the wiring is built. */
+  const livePw = path.join(tmp, 'ember-ovpn-mgmt-livefeed.pw');
+  fs.writeFileSync(livePw, 'secret');
+  fs.writeFileSync(path.join(tmp, 'ember-ovpn-mgmt-stalefeed.pw'), 'secret');
+  const liveSet = [];
+  const deps2 = buildConvergeDeps({
+    log: { log: () => {} },
+    sweepOvpnResidue: (dir, keep) => sweepOvpnResidue(tmp, keep),
+    openvpnManager: { liveStagedFiles: () => liveSet.slice() },
+  });
+  liveSet.push(livePw);
+  ok(deps2.sweepOvpnResidue() === 1 && fs.existsSync(livePw)
+    && !fs.existsSync(path.join(tmp, 'ember-ovpn-mgmt-stalefeed.pw')),
+    'C: step 6 sweep keeps the manager\'s LIVE staged files (keep-set read at sweep time, not wiring time)');
   const wr = deps.warpConverge();
   ok(warpCalls.length === 1 && wr.swept === 2, 'C: step 7 seam is the REAL WarpManager.converge');
   const wst = deps.wgStoreState();
@@ -246,6 +263,8 @@ function sectionMainPins() {
     'D: SCAN R2-03 — converge writes its own start line on the app-ready path (absent seams announced with it), and a renderer load failure is host-logged, never silent');
   ok(ready.includes('EMBER2050_NO_SYSTEM') || main.includes('NO_SYSTEM'),
     'D: converge is skipped under EMBER2050_NO_SYSTEM=1 (R-36 tier a)');
+  ok(ready.includes('sweepOvpnResidue, openvpnManager, warpManager'),
+    'D: BUILD 2056 — main wires the REAL openvpnManager into buildConvergeDeps so step 6 can keep live staged files');
   ok(main.includes("app.on('before-quit', async (e)") && main.includes('e.preventDefault()')
     && main.includes('await quitSettle.settleForQuit()') && main.includes('quitSettled = true'),
     'D: before-quit is HELD (preventDefault) while settleForQuit runs, then the quit proceeds');

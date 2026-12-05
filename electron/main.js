@@ -1834,7 +1834,7 @@ else {
       hostLog.log('ember-host: converge-on-start: starting (app-ready trigger — not gated on the renderer loading; runs before first paint, not awaited)');
       logAbsentConvergeSeams(hostLog);
       new Converge(buildConvergeDeps({
-        log: hostLog, sweepOvpnResidue, warpManager, wgManager, lanternManager,
+        log: hostLog, sweepOvpnResidue, openvpnManager, warpManager, wgManager, lanternManager,
         processSeam, corePaths, procManager, proxySeam: wininetProxySeam,
       })).runConverge();
     }

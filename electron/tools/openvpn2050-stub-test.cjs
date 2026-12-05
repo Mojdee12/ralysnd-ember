@@ -469,6 +469,42 @@ async function main() {
       'OVPN residue sweep removes only the mgmt pw/log shapes');
   }
 
+  /* ---- BUILD 2056 CI FIX (run 47461244496): converge-on-start
+   * runs async and can land after THIS run's manager staged a
+   * live session — the sweep must keep the live pw/log files
+   * and still collect dead residue, before AND after the
+   * session ends. ---- */
+  {
+    const dir = tmpDir();
+    fs.writeFileSync(path.join(dir, 'ember-ovpn-mgmt-stale.pw'), 'x');
+    const sock = fakeSocket();
+    const mgr = makeMgr({ dial: () => sock, tempDir: dir });
+    await mgr.start({ name: 'live', exe: mgr.corePaths.path('openvpn'), configPath: writeConf(GOOD_CONF) });
+    await sleep(60);
+    const s = mgr.sessions.get('live');
+    const pw = s && s.pwFile, lg = s && s.logFile;
+    ok(!!s && fs.existsSync(pw) && fs.existsSync(lg),
+      'OVPN 2056 a live session stages its pw + log files in %TEMP%');
+    const live = mgr.liveStagedFiles();
+    ok(live.includes(pw) && live.includes(lg),
+      'OVPN 2056 liveStagedFiles() names the live session\'s pw + log files');
+    const swept = sweepOvpnResidue(dir, live);
+    ok(fs.existsSync(pw) && fs.existsSync(lg) &&
+       !fs.existsSync(path.join(dir, 'ember-ovpn-mgmt-stale.pw')) && swept === 1,
+      'OVPN 2056 the wired sweep keeps the live pw + log, sweeps the stale residue, counts only what it swept');
+    await mgr.stop('live');
+    ok(mgr.liveStagedFiles().length === 0 && !fs.existsSync(pw) && !fs.existsSync(lg),
+      'OVPN 2056 session end unlinks the files and empties the live staged set');
+    /* If the formerly-live names somehow remain after the
+     * session ended (the dead-run case), a later sweep DOES
+     * collect them — the M-4 behaviour is unchanged. */
+    fs.writeFileSync(pw, 'x');
+    fs.writeFileSync(lg, 'x');
+    const swept2 = sweepOvpnResidue(dir, mgr.liveStagedFiles());
+    ok(swept2 === 2 && !fs.existsSync(pw) && !fs.existsSync(lg),
+      'OVPN 2056 after session end the same names are dead residue and ARE swept');
+  }
+
   /* ---- duplicate / bad-name guards ---- */
   {
     const mgr = makeMgr({});

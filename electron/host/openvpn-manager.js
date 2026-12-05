@@ -260,15 +260,30 @@ const RESIDUE_PATTERNS = [/^ember-ovpn-mgmt-.*\.pw$/, /^ember-ovpn-mgmt-.*\.stag
   /^ember-ovpn-.*\.log$/, /^ember-ovpn-log-.*\.stage$/];
 /* sweepOvpnPwResidue — delete a dead run's mgmt pw/log
  * residue in %TEMP% (the M-4 crash case). Only ever touches
- * this prefix family. Exposed for converge-on-start. */
-function sweepOvpnResidue(tempDir) {
+ * this prefix family. Exposed for converge-on-start.
+ * BUILD 2056 CI FIX (run 47461244496): converge-on-start
+ * runs ASYNC after host start, so it can land AFTER this
+ * same run's OpenvpnManager has already staged a LIVE
+ * session's pw/log files — the unguarded sweep deleted them
+ * and the daemon died on start ("cannot stat file
+ * '...ember-ovpn-mgmt-<hex>.pw'"). keepPaths is the set of
+ * absolute paths a live session of the CURRENT run owns
+ * (OpenvpnManager.liveStagedFiles(), evaluated by the
+ * caller at sweep time): those are never deleted and never
+ * counted as swept. Everything else in the family is still
+ * collected exactly as before. */
+function sweepOvpnResidue(tempDir, keepPaths) {
   const dir = tempDir || os.tmpdir();
+  const keep = new Set();
+  for (const p of keepPaths || []) { try { keep.add(path.resolve(String(p))); } catch {} }
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return 0; }
   let n = 0;
   for (const name of names) {
     if (RESIDUE_PATTERNS.some((re) => re.test(name))) {
-      try { fs.unlinkSync(path.join(dir, name)); n++; } catch {}
+      const full = path.join(dir, name);
+      if (keep.has(path.resolve(full))) continue;
+      try { fs.unlinkSync(full); n++; } catch {}
     }
   }
   return n;
@@ -300,7 +315,19 @@ class OpenvpnManager {
     this.tailPollMs = b.tailPoll != null ? b.tailPoll : TAIL_POLL_MS;
     this.sessions = new Map();
     this.starting = new Set();
+    /* Absolute paths of the pw/log files staged for THIS
+     * run's sessions, from the moment they are written
+     * (before the session record exists — _startClaimed
+     * awaits proc.start in between) until _finishSessionFiles
+     * removes them at session end. liveStagedFiles() exposes
+     * the set so the converge-on-start residue sweep can
+     * never delete a live session's files (2056 CI fix). */
+    this.stagedFiles = new Set();
   }
+  /* liveStagedFiles — the staged pw/log paths belonging to
+   * sessions this manager currently holds (staged or
+   * running). A snapshot: callers re-read it at sweep time. */
+  liveStagedFiles() { return [...this.stagedFiles]; }
   _log(line) { try { this.log.log(line); } catch {} }
   _emit(ev) { try { this.emit(ev); } catch {} }
 
@@ -431,11 +458,14 @@ class OpenvpnManager {
     let pwFile, logFile;
     try { pwFile = this._writeMgmtPwFile(mgmtPw); }
     catch (e) { throw new Error('stage the management password file: ' + String((e && e.message) || e)); }
+    this.stagedFiles.add(pwFile);
     try { logFile = this._createLogFile(); }
     catch (e) {
       try { fs.unlinkSync(pwFile); } catch {}
+      this.stagedFiles.delete(pwFile);
       throw new Error('stage the daemon log file: ' + String((e && e.message) || e));
     }
+    this.stagedFiles.add(logFile);
     const procName = 'ovpn-' + name;
     const args = [
       '--config', String(params.configPath),
@@ -453,6 +483,8 @@ class OpenvpnManager {
     } catch (e) {
       try { fs.unlinkSync(pwFile); } catch {}
       try { fs.unlinkSync(logFile); } catch {}
+      this.stagedFiles.delete(pwFile);
+      this.stagedFiles.delete(logFile);
       throw e;
     }
     const s = {
@@ -554,8 +586,8 @@ class OpenvpnManager {
    * THEN delete pw + log (S-5 order, everywhere). */
   async _finishSessionFiles(s) {
     if (s.tailDone) { try { await s.tailDone; } catch {} }
-    if (s.pwFile) { try { fs.unlinkSync(s.pwFile); } catch {} s.pwFile = ''; }
-    if (s.logFile) { try { fs.unlinkSync(s.logFile); } catch {} s.logFile = ''; }
+    if (s.pwFile) { try { fs.unlinkSync(s.pwFile); } catch {} this.stagedFiles.delete(s.pwFile); s.pwFile = ''; }
+    if (s.logFile) { try { fs.unlinkSync(s.logFile); } catch {} this.stagedFiles.delete(s.logFile); s.logFile = ''; }
   }
   async _teardown(s, failState, failMsg) {
     await this._stopDaemonOnce(s);
