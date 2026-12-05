@@ -74,16 +74,29 @@ function sectionEntry() {
 }
 
 /* ---------- B. DEV-11: async vs sync ORACLE ---------- */
-/* The ORACLE: the 2049 sync implementation, kept ONLY here. */
+/* The ORACLE: the sync implementation, kept ONLY here.
+ * BUILD 2057 ORACLE CORRECTION (coordinator, recorded in
+ * build2057-progress.md): the oracle's SEMANTICS were updated
+ * to the post-2057 contract the bansos analysis convicted the
+ * old one of violating — M-9 (the IPv6 verdict keys on a probed
+ * ::/0 route NextHop, the PS_V6_ARGS probe, not on the mere
+ * presence of a global IPv6 address) and L-17 (ANY probe
+ * failure takes the 'unknown' path instead of building a key
+ * from empty gateway/SSID). The oracle's PURPOSE is unchanged:
+ * the async path must stay byte-identical to the sync
+ * reference. The repair2057-tun suite carries the M-9/L-17
+ * behaviour locks themselves. */
 function oracleSync(deps) {
-  const { computeAetherNetworkInfo, parseGateway, parseSsid, PS_ARGS, NETSH_ARGS } =
+  const { computeAetherNetworkInfo, parseGateway, parseSsid, parseV6NextHop, PS_ARGS, NETSH_ARGS, PS_V6_ARGS } =
     require(path.join(hostDir, 'aether-network'));
   const ifaces = deps.networkInterfaces();
-  let gateway = '';
-  try { gateway = parseGateway(deps.execFileSync('powershell.exe', PS_ARGS, {})); } catch {}
-  let ssid = '';
-  try { ssid = parseSsid(deps.execFileSync('netsh.exe', NETSH_ARGS, {})); } catch {}
-  return computeAetherNetworkInfo(ifaces, gateway, ssid);
+  let gateway, ssid, v6NextHop;
+  try {
+    gateway = parseGateway(deps.execFileSync('powershell.exe', PS_ARGS, {}));
+    ssid = parseSsid(deps.execFileSync('netsh.exe', NETSH_ARGS, {}));
+    v6NextHop = parseV6NextHop(deps.execFileSync('powershell.exe', PS_V6_ARGS, {}));
+  } catch { return { key: 'unknown', hasIpv6Route: false }; }
+  return computeAetherNetworkInfo(ifaces, gateway, ssid, v6NextHop);
 }
 const FIXTURE_IFACES = {
   Ethernet: [
@@ -96,12 +109,13 @@ const FIXTURE_IFACES = {
   'Ralysnd Ember TUN': [{ address: '10.8.0.2', family: 'IPv4', internal: false }],
 };
 const FIXTURE_PS = '192.168.1.1\r\n';
+const FIXTURE_PS_V6 = '2001:db8::1\r\n';
 const FIXTURE_NETSH = '    Name                   : Wi-Fi\r\n    SSID                   : FixtureNet\r\n    BSSID                  : aa:bb\r\n';
 async function sectionAether() {
   const { createAetherNetworkInfo } = require(path.join(hostDir, 'aether-network'));
   const syncDeps = {
     networkInterfaces: () => FIXTURE_IFACES,
-    execFileSync: (file) => { if (file === 'powershell.exe') return FIXTURE_PS; if (file === 'netsh.exe') return FIXTURE_NETSH; throw new Error('x'); },
+    execFileSync: (file, args) => { if (file === 'powershell.exe') return JSON.stringify(args || []).includes('::/0') ? FIXTURE_PS_V6 : FIXTURE_PS; if (file === 'netsh.exe') return FIXTURE_NETSH; throw new Error('x'); },
   };
   const oracle = oracleSync(syncDeps);
   let execCalls = 0;
@@ -109,7 +123,10 @@ async function sectionAether() {
     networkInterfaces: () => FIXTURE_IFACES,
     execFile: (file, args, opts, cb) => {
       execCalls++;
-      setTimeout(() => cb(null, file === 'powershell.exe' ? FIXTURE_PS : FIXTURE_NETSH), 120);
+      const out = file === 'powershell.exe'
+        ? (JSON.stringify(args || []).includes('::/0') ? FIXTURE_PS_V6 : FIXTURE_PS)
+        : FIXTURE_NETSH;
+      setTimeout(() => cb(null, out), 120);
     },
   };
   const info = createAetherNetworkInfo(asyncDeps);

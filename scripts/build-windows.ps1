@@ -157,6 +157,26 @@ $stubSuites = @(
     # host-stop renders as a stop, never a Failed paint; the
     # problem-class carve-out for host-stop proc.exit lines).
     'repair2056-exitcause-stub-test.cjs',
+    # BUILD 2057 (bansos-analysis fixes): the OpenVPN sanitizer
+    # parity corpus leg (H-1, shared with the Go leg) + the M-2/
+    # M-3/M-4/M-11 and L-1/L-2/L-3/L-19 OpenVPN locks.
+    'repair2057-openvpn-stub-test.cjs',
+    # BUILD 2057: the URnetwork fail-closed JWT (H-2), SOCKS
+    # proof fragmentation (M-5), connect/disconnect honesty
+    # (M-6/M-8) and status consistency (L-4) locks.
+    'repair2057-ur-stub-test.cjs',
+    # BUILD 2057: the Converge empty-whitelist kill-nothing lock
+    # (H-3), journal honesty (M-10), absent-seam (L-18) and
+    # non-numeric-ts (L-20) locks.
+    'repair2057-converge-stub-test.cjs',
+    # BUILD 2057: the MIB_IF_ROW2 counter-offset lock (M-1, with
+    # the fake-koffi fixture), TUN start guard (M-12), sweep
+    # honesty (L-15), integer port (L-16) and the Aether IPv6
+    # route / probe-failure locks (M-9/L-17).
+    'repair2057-tun-stub-test.cjs',
+    # BUILD 2057: the Lantern native-hygiene locks (L-5..L-9)
+    # and the uninstall kill-switch disarm honesty lock (L-14).
+    'repair2057-lantern-stub-test.cjs',
     'repair2055-warp-stub-test.cjs',
     'repair2055-killswitch-stub-test.cjs',
     'repair2055-killswitch-host-stub-test.cjs',
@@ -235,6 +255,23 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Go targeted lock FAILED: TestPingOffPass* in ./internal/service/ (BUILD 2056 WS-A offPass budgets)' }
 } finally { Pop-Location }
 Write-Host 'Go targeted lock OK (TestPingOffPass* in ./internal/service/)'
+
+# --- Go targeted lock: OpenVPN sanitizer corpus (BUILD 2057,
+# H-1, BLOCKING) ---
+# cmd/ember-service stays OUT of the gate above (it carries
+# host-bound smoke tests that predate this gate). But the BUILD
+# 2057 H-1 parity lock — TestOvpnCorpusBlockedDirectives2057,
+# which drives the Go sanitizer over the SAME corpus file the JS
+# leg (repair2057-openvpn-stub-test.cjs) consumes — must fail
+# the build on failure: a JS/Go divergence in the blocked-
+# directive set reopens the nested-config code-exec bypass.
+# This step is its venue: a -run filter over exactly that test.
+Push-Location "$root\core"
+try {
+    go test -count=1 -run 'TestOvpnCorpusBlockedDirectives2057' ./cmd/ember-service/
+    if ($LASTEXITCODE -ne 0) { throw 'Go targeted lock FAILED: TestOvpnCorpusBlockedDirectives2057 in ./cmd/ember-service/ (BUILD 2057 H-1 sanitizer corpus)' }
+} finally { Pop-Location }
+Write-Host 'Go targeted lock OK (TestOvpnCorpusBlockedDirectives2057 in ./cmd/ember-service/)'
 
 # --- Contract suite: RETIRED in BUILD 2050 (R-36) ---
 # The real-payload shell<->service contract gate
