@@ -130,16 +130,21 @@ void main() {
       // shape it pins is unchanged.
       expect(ladder, contains('bringUp('));
       expect(ladder, contains('judgeFirst = true'));
-      expect(ladder, contains('warpProofOutcome()'));
-      expect(ladder, contains('dataProbe()'));
+      // PIN UPDATED (2172 fix3, R3-1): the proof calls now
+      // take the ladder's remaining aggregate budget
+      // (warpProofOutcome(ladderRemainingMs()) /
+      // dataProbe(ladderRemainingMs())); the ordering
+      // property pinned here is unchanged.
+      expect(ladder, contains('warpProofOutcome(ladderRemainingMs())'));
+      expect(ladder, contains('dataProbe(ladderRemainingMs())'));
       expect(
         ladder.indexOf('bringUp('),
-        lessThan(ladder.indexOf('warpProofOutcome()')),
+        lessThan(ladder.indexOf('warpProofOutcome(')),
         reason: 'the judged bring-up runs before the trace verdict',
       );
       expect(
-        ladder.indexOf('warpProofOutcome()'),
-        lessThan(ladder.indexOf('dataProbe()')),
+        ladder.indexOf('warpProofOutcome('),
+        lessThan(ladder.indexOf('dataProbe(')),
         reason: 'the full data proof closes the rung verdict',
       );
       // Every failure path stops the engine.

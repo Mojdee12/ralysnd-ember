@@ -126,8 +126,12 @@ void main() {
         src.indexOf('private fun carrierLabel'),
       );
       final bringAt = ladder.indexOf('bringUp(');
-      final traceAt = ladder.indexOf('warpProofOutcome()');
-      final dataAt = ladder.indexOf('dataProbe()');
+      // PIN UPDATED (2172 fix3, R3-1): the proof calls now
+      // take the ladder's remaining aggregate budget —
+      // indexOf on the call names (the ordering property
+      // pinned here is unchanged).
+      final traceAt = ladder.indexOf('warpProofOutcome(');
+      final dataAt = ladder.indexOf('dataProbe(');
       expect(bringAt, greaterThan(0));
       expect(traceAt, greaterThan(bringAt));
       expect(dataAt, greaterThan(traceAt));
@@ -136,7 +140,9 @@ void main() {
         src.indexOf('private fun bringUp('),
         src.indexOf('private fun finishBringUp'),
       );
-      expect(bringUp, contains('val verdict = judge()'));
+      // PIN UPDATED (2172 fix3, R3-2): the judge now takes
+      // the aggregate deadline (judge(bringUpDeadlineMs)).
+      expect(bringUp, contains('val verdict = judge(bringUpDeadlineMs)'));
       // The three honest outcomes exist and OFF stays fatal.
       expect(src, contains('WarpProof.OFF'));
       expect(ladder, contains('proof == WarpProof.OFF'));
@@ -178,7 +184,9 @@ void main() {
       expect(src, contains('fun engineValidationFresh(): Boolean'));
       final finish = src.substring(
         src.indexOf('private fun finishBringUp'),
-        src.indexOf('private fun judge()'),
+        // PIN UPDATED (2172 fix3, R3-2): judge's signature
+        // now carries the deadline parameter.
+        src.indexOf('private fun judge('),
       );
       expect(finish, contains('validatedAtMs = SystemClock.elapsedRealtime()'));
       // The Dart controller consumes the flag.

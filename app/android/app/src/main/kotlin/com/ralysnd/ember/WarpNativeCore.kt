@@ -41,23 +41,42 @@ object WarpCoreLog {
         java.util.concurrent.ConcurrentHashMap<String, (String) -> Unit>()
 
     /**
-     * Build 2172 fix2 (NB-7): the routing key is a
-     * THREAD-LOCAL slot, set at every WarpJniCore /
-     * WarpNativeCore entry point (bringUp head via setSink,
-     * start / connectMasque / ensureIdentity / identity open
-     * via [bindThread], and by MainActivity's
-     * aetherEnsureIdentity handler for its call). The first
-     * fix routed by one volatile [activeSlot] pointer flipped
-     * by every setSink — including aetherEnsureIdentity on the
-     * shared worker running concurrently with another slot's
-     * bring-up on warpWorker — so lines could still land in
-     * the wrong slot's tail.
+     * Build 2172 fix2 (NB-7) + fix3 (NB-7, honest re-scope):
+     * the routing key is a THREAD-LOCAL slot, set at every
+     * WarpJniCore / WarpNativeCore entry point (bringUp head
+     * via setSink, start / connectMasque / ensureIdentity /
+     * identity open via [bindThread], and by MainActivity's
+     * aetherEnsureIdentity handler for its call). That routes
+     * lines emitted SYNCHRONOUSLY on a caller thread (e.g.
+     * the library-load failure in [WarpNativeCore.loaded]).
+     *
+     * It does NOT — and in this architecture CANNOT — route
+     * the core's own log lines per slot. Evidence (fix3
+     * investigation, build2172-fix3-progress.md): the core
+     * logs via env_logger to the process stderr; warp_jni.c
+     * redirects that ONE stream into ONE pipe and spawns ONE
+     * native pump thread (g_log_thread / pump_core_log,
+     * started at most once per process) which attaches to
+     * the JVM and calls [fromCore] with the raw line. There
+     * is a single libwarp instance in the process — both
+     * slots are handles/jobs inside it — and its log lines
+     * carry no slot, identity or job tag the shim could key
+     * on. The pump thread is native-owned and never runs a
+     * Kotlin entry point, so no [bindThread] can ever reach
+     * it and its threadSlot is permanently null: pump lines
+     * fall back to [activeSlot] (the most recently
+     * registered slot). Per-slot attribution of core lines
+     * would require the core itself to tag lines per
+     * identity/job — an upstream core change. Until then
+     * NB-7 stays open at Low: the two slots' diagnostic log
+     * tails can cross-contaminate. Do not claim otherwise.
      */
     private val threadSlot = ThreadLocal<String?>()
 
-    /** The documented fallback when no thread slot is set
-     *  (e.g. the core's own capture thread, which belongs to
-     *  no caller): the most recently registered slot. */
+    /** The fallback when no thread slot is set — in
+     *  practice the native log-pump thread, which belongs to
+     *  no caller (see the NB-7 note above): the most
+     *  recently registered slot. */
     @Volatile
     var activeSlot: String? = null
 
@@ -94,11 +113,15 @@ object WarpNativeCore {
     fun openIdentity(
         path: String,
         transport: String,
+        // Build 2172 fix3 (R3-1): a caller with an aggregate
+        // (ladder) deadline passes its REMAINING budget; the
+        // identity job then lives within both budgets.
+        deadlineMs: Long = IDENTITY_DEADLINE_MS,
         onJobStarted: (Long) -> Unit = {},
     ): WarpResult<WarpIdentity> =
         runJob(
             nativeIdentityOpen(WarpPayloads.open(path, transport)),
-            deadlineMs = IDENTITY_DEADLINE_MS,
+            deadlineMs = deadlineMs.coerceIn(1L, IDENTITY_DEADLINE_MS),
             jobKind = "identity",
             onJobStarted = onJobStarted,
         ) { result ->
@@ -119,6 +142,10 @@ object WarpNativeCore {
         excluded: Set<String> = emptySet(),
         onRunnersUp: (List<WarpEndpoint>) -> Unit = {},
         onJobStarted: (Long) -> Unit = {},
+        // Build 2172 fix3 (R3-1): the caller's aggregate
+        // (ladder) remaining budget caps the scan budget —
+        // the scan lives within BOTH budgets.
+        budgetCapMs: Long = Long.MAX_VALUE,
     ): WarpResult<WarpEndpoint> {
         // A pinned peer skips the scan entirely, the same way
         // `--peer` does.
@@ -131,8 +158,11 @@ object WarpNativeCore {
         // first pass left over, its deadline shrinks
         // accordingly (before this fix each scanOnce took the
         // full scan-mode table, so a long first pass could
-        // double the scan's cost).
-        val scanBudgetMs = scanDeadlineMs(settings)
+        // double the scan's cost). Build 2172 fix3 (R3-1):
+        // that budget is additionally capped by the caller's
+        // remaining LADDER budget.
+        val scanBudgetMs =
+            minOf(scanDeadlineMs(settings), budgetCapMs).coerceAtLeast(1L)
         val scanStartedMs = SystemClock.elapsedRealtime()
         val first = scanOnce(
             identity, echable(settings), excluded, onRunnersUp, onJobStarted,

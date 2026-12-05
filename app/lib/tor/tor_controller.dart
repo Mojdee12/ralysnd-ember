@@ -277,6 +277,19 @@ class TorController extends ChangeNotifier {
           return; // Proven: the session is up.
         } catch (e) {
           failure = e;
+          // Build 2172 fix3 (R3-8): a death-gate REFUSAL
+          // (STOP_TIMEOUT_ERROR / torStopTimeout) is
+          // TERMINAL for the whole connect, not a per-attempt
+          // failure. Fix2 made _attempt surface it immediately,
+          // but this walk caught it like any failure, stopped,
+          // and advanced — each later attempt re-ran the
+          // native stop+gate (up to 15 s each), so the named
+          // refusal could still take ~60 s to surface. Break
+          // at once: the refusal reaches the caller (and
+          // _lastError) immediately, end-to-end.
+          if (e is StateError && e.message.contains(torStopTimeoutToken)) {
+            break;
+          }
           await TorPlatform.stop();
           if (gen != _startGen) return;
         }

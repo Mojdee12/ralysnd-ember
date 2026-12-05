@@ -323,6 +323,10 @@ class WarpJniSlot(
         context: Context,
         settings: WarpRunSettings,
         gen: Long = -1L,
+        // Build 2172 fix3 (R3-1): the caller's remaining
+        // ladder budget caps the identity job's own deadline
+        // (default: the identity budget alone).
+        openDeadlineMs: Long = WarpNativeCore.IDENTITY_DEADLINE_MS,
     ): WarpResult<WarpIdentity> {
         val effectiveGen = if (gen >= 0) gen else currentGen()
         WarpCoreLog.bindThread(id)
@@ -342,11 +346,29 @@ class WarpJniSlot(
         }
         val myFlight = flight!!
         if (!owner) {
-            // Share the in-flight open: the owner always
-            // counts the latch down (its completion block is
-            // in a finally), so this wait is bounded by the
-            // open's own B-1 deadline.
-            myFlight.done.await()
+            // Share the in-flight open. Build 2172 fix3
+            // (R3-10): the wait is BOUNDED by the identity
+            // budget — it no longer trusts the owner's
+            // finally absolutely. A wedged owner (native
+            // code past runJob's deadline discipline) must
+            // not wedge every waiter with it: on expiry the
+            // waiter clears the flight (so the next caller
+            // retries fresh) and fails with a named error.
+            // The owner's own completion still caches a
+            // successful handle under the lock when it lands.
+            val finished = myFlight.done.await(
+                WarpNativeCore.IDENTITY_DEADLINE_MS,
+                java.util.concurrent.TimeUnit.MILLISECONDS,
+            )
+            if (!finished) {
+                synchronized(lock) {
+                    if (identityFlight === myFlight) identityFlight = null
+                }
+                return WarpResult.Err(
+                    "the identity open did not finish within " +
+                        "${WarpNativeCore.IDENTITY_DEADLINE_MS / 1000}s",
+                )
+            }
             return myFlight.result
                 ?: WarpResult.Err("the identity open ended without a result")
         }
@@ -358,9 +380,19 @@ class WarpJniSlot(
             opened = WarpNativeCore.openIdentity(
                 identityPath(context),
                 settings.transport,
+                deadlineMs = openDeadlineMs,
             ) { job -> trackJob(effectiveGen, job) }
         } catch (e: Exception) {
             opened = WarpResult.Err(e.message ?: e.javaClass.simpleName)
+        } catch (e: Error) {
+            // Build 2172 fix3 (R3-10): a non-Exception Error
+            // is converted to a NAMED Err here at the engine
+            // boundary (the finally below publishes it to the
+            // waiters) — it must not escape as, or be masked
+            // by, a NullPointerException on `opened!!`.
+            opened = WarpResult.Err(
+                "the identity open failed: ${e.javaClass.simpleName}",
+            )
         } finally {
             val result = opened
                 ?: WarpResult.Err("the identity open ended without a result")
@@ -383,7 +415,11 @@ class WarpJniSlot(
             }
             myFlight.done.countDown()
         }
-        return opened!!
+        // Build 2172 fix3 (R3-10): return the FINALLY's
+        // published result, never `opened!!` — on the Error
+        // path the published Err is the honest outcome.
+        return myFlight.result
+            ?: WarpResult.Err("the identity open ended without a result")
     }
 
     // ── settings ─────────────────────────────────────────────
@@ -422,8 +458,25 @@ class WarpJniSlot(
      * with [lastError] set on any failure.
      */
     fun start(context: Context, options: WarpRunOptions): Boolean {
+        // Build 2172 fix3 (R3-7): capture the generation
+        // BEFORE the entry stop, then verify the entry stop
+        // advanced it by EXACTLY one. A user stop landing in
+        // the microscopic window between stop() returning
+        // and the old post-stop capture was adopted as the
+        // walk's OWN generation and every isStale check then
+        // passed despite the stop; now any extra bump in the
+        // window aborts the start as stopped, and any later
+        // stop moves the generation past entryGen.
+        val genBefore = currentGen()
         stop()
         WarpCoreLog.bindThread(id)
+        val entryGen = currentGen()
+        if (entryGen != genBefore + 1) {
+            lastError = "the connect was stopped"
+            stage = "failed"
+            stageLabel = lastError
+            return false
+        }
         if (!WarpNativeCore.loaded) {
             lastError = "the warp core is missing on this device " +
                 "(${WarpNativeCore.loadError ?: "libwarp.so not loaded"})"
@@ -433,10 +486,17 @@ class WarpJniSlot(
             return false
         }
         val settings = settingsFor(options)
+        // Build 2172 fix3 (R3-1): ONE aggregate deadline for
+        // this connect, minted at entry (a single bringUp —
+        // the bring-up budget IS the connect budget here).
+        val deadlineMs =
+            SystemClock.elapsedRealtime() + bringUpBudgetMs(settings)
         return try {
             bringUp(
                 context, settings, judgeFirst = true,
                 winnerPeer = options.winnerPeer,
+                deadlineMs = deadlineMs,
+                expectedGen = entryGen,
             ) == null
         } catch (e: Exception) {
             lastError = e.message ?: e.javaClass.simpleName
@@ -462,17 +522,31 @@ class WarpJniSlot(
      * runs as its own single managed rung.
      */
     fun connectMasque(context: Context, options: WarpRunOptions): Map<String, Any> {
+        // Build 2172 fix3 (R3-7): the generation is captured
+        // BEFORE the entry stop and the entry stop must have
+        // advanced it by EXACTLY one — a user stop landing
+        // in the microscopic window between stop() returning
+        // and the old post-stop capture was adopted as the
+        // ladder's OWN generation (every isStale check then
+        // passed despite the stop). Any extra bump in the
+        // window aborts the walk as stopped; any later stop
+        // moves the generation past ladderGen.
+        val genBefore = currentGen()
         stop()
         WarpCoreLog.bindThread(id)
-        // Build 2172 fix2 (NB-1): the LADDER's generation,
-        // captured at entry (after the entry stop() bumped
-        // it). Every rung boundary compares against THIS —
-        // never a fresh currentGen() — so a user stop landing
+        // Build 2172 fix2 (NB-1): the LADDER's generation.
+        // Every rung boundary compares against THIS — never
+        // a fresh currentGen() — so a user stop landing
         // anywhere in the walk (inside bringUp, or in the
         // proof phase below) ends the walk: no rung advance,
         // no resurrection through a later rung's
         // generation-gated finishBringUp.
         val ladderGen = currentGen()
+        if (ladderGen != genBefore + 1) {
+            lastError = "the connect was stopped"
+            stage = "failed"
+            return mapOf("ok" to false, "error" to lastError)
+        }
         if (!WarpNativeCore.loaded) {
             val error = "the warp core is missing on this device " +
                 "(${WarpNativeCore.loadError ?: "libwarp.so not loaded"})"
@@ -481,6 +555,27 @@ class WarpJniSlot(
             return mapOf("ok" to false, "error" to error)
         }
         val base = settingsFor(options)
+        // Build 2172 fix3 (R3-1): ONE LADDER-LEVEL aggregate
+        // deadline, minted here at the connect's entry and
+        // threaded through EVERY rung — bringUp (candidates,
+        // judges, identity, scan), warpProofOutcome and
+        // dataProbe all consume only the time REMAINING
+        // under it. Fix2's budget was per-bringUp, so a
+        // 3-rung ladder could mint it three times (~36 min
+        // worst case on the single warpWorker thread). The
+        // ladder budget (see ladderBudgetMs): the bring-up
+        // budget (645 s worst, thorough scan) + one proof
+        // phase per rung (3 × (30 s trace + 45 s data
+        // proof)) = 870 s worst case for the WHOLE connect —
+        // that is the final worst-case number.
+        val ladderDeadlineMs =
+            SystemClock.elapsedRealtime() + ladderBudgetMs(base)
+        val ladderExpired =
+            { SystemClock.elapsedRealtime() >= ladderDeadlineMs }
+        val ladderRemainingMs =
+            { (ladderDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(1L) }
+        val ladderTimeoutReason =
+            "the connect exceeded its aggregate budget"
         val rungs: List<Pair<String, WarpRunSettings>> = when {
             base.protocol == "gool" -> listOf("gool" to base)
             base.protocol == "wg" -> listOf("wg" to base)
@@ -497,10 +592,20 @@ class WarpJniSlot(
         }
         var lastDetail = ""
         for ((carrier, settings) in rungs) {
+            // R3-1: no rung starts once the LADDER budget is
+            // spent — the walk stops with the honest timeout
+            // reason instead of minting a fresh budget.
+            if (ladderExpired()) {
+                lastDetail = ladderTimeoutReason
+                teardown()
+                break
+            }
             val failure = try {
                 bringUp(
                     context, settings, judgeFirst = true,
                     winnerPeer = options.winnerPeer,
+                    deadlineMs = ladderDeadlineMs,
+                    expectedGen = ladderGen,
                 )
             } catch (e: Exception) {
                 e.message ?: e.javaClass.simpleName
@@ -518,6 +623,13 @@ class WarpJniSlot(
                 if (failure == "the connect was stopped" || isStale(ladderGen)) {
                     break
                 }
+                // R3-1: a rung that consumed the rest of the
+                // ladder budget ends the walk with the honest
+                // timeout reason, not another rung.
+                if (ladderExpired()) {
+                    lastDetail = ladderTimeoutReason
+                    break
+                }
                 continue
             }
             // NB-1: rung boundary after bringUp — a stop that
@@ -531,7 +643,7 @@ class WarpJniSlot(
             // The rung carries (proxy-ready + judge). The warp
             // trace and the full data proof are this ladder's
             // Connected gate, as they were for the old one.
-            val proof = warpProofOutcome()
+            val proof = warpProofOutcome(ladderRemainingMs())
             // NB-1: rung boundary after warpProofOutcome — a
             // stop during the (up to 30 s) trace walk breaks
             // the ladder; the old code fell through dataProbe
@@ -548,7 +660,7 @@ class WarpJniSlot(
                 teardown()
                 continue
             }
-            val data = dataProbe()
+            val data = dataProbe(ladderRemainingMs())
             // NB-1: rung boundary after dataProbe.
             if (isStale(ladderGen) || !running) {
                 lastDetail = "the connect was stopped"
@@ -607,25 +719,33 @@ class WarpJniSlot(
         settings: WarpRunSettings,
         judgeFirst: Boolean,
         winnerPeer: String? = null,
+        // Build 2172 fix3 (R3-1): the CALLER's aggregate
+        // deadline (elapsedRealtime) — minted ONCE at the
+        // connect's entry (start / connectMasque, the gool
+        // path included) and threaded through every rung.
+        // This bring-up mints NOTHING: every step below
+        // consumes only the time remaining under it.
+        deadlineMs: Long,
+        // Build 2172 fix3 (R3-7): the caller's entry
+        // generation (already window-checked at the entry);
+        // -1 = capture here (no entry check was possible).
+        expectedGen: Long = -1L,
     ): String? {
         // Build 2172 fix (B-2): this bring-up's generation —
         // re-checked after EVERY blocking step below; a stop
         // that lands mid-bring-up bumps the slot generation
         // and this attempt aborts into teardown instead of
         // finishing into Connected.
-        val gen = currentGen()
-        // Build 2172 fix2 (NB-5): ONE aggregate deadline for
-        // the whole bring-up — every candidate attempt, judge
-        // and proof inside this call lives within it, so a
-        // pathological rotation can no longer serialise the
-        // single warpWorker thread for many minutes. The
-        // arithmetic (see bringUpBudgetMs): identity 60 s +
-        // the scan-mode table (45/120/300 s) + at most
-        // BRINGUP_CANDIDATE_ATTEMPTS candidate attempts, each
-        // a tunnel startup (45 s) + a judge (two probe
-        // requests at the 25 s probe ceiling = 50 s).
-        val bringUpDeadlineMs =
-            SystemClock.elapsedRealtime() + bringUpBudgetMs(settings)
+        val gen = if (expectedGen >= 0) expectedGen else currentGen()
+        // Build 2172 fix2 (NB-5) + fix3 (R3-1): the aggregate
+        // deadline is the caller's — every candidate attempt,
+        // judge and proof inside this call lives within the
+        // time REMAINING under it, so a pathological rotation
+        // (or a multi-rung ladder) can no longer serialise
+        // the single warpWorker thread beyond the one
+        // entry-minted budget (see bringUpBudgetMs /
+        // ladderBudgetMs for the arithmetic).
+        val bringUpDeadlineMs = deadlineMs
         val bringUpExpired =
             { SystemClock.elapsedRealtime() >= bringUpDeadlineMs }
         val bringUpRemainingMs =
@@ -691,8 +811,19 @@ class WarpJniSlot(
             // Build 2172 fix (M-1): gool gets the judge too —
             // the same no-data gate the ladder rungs get —
             // before finishBringUp may declare Connected.
+            // Build 2172 fix3 (R3-2): the gool judge gets the
+            // same aggregate-expiry check the candidate path
+            // has, and the judge itself is deadline-threaded.
             if (judgeFirst) {
-                val verdict = judge()
+                if (bringUpExpired()) {
+                    WarpNativeCore.stopTunnel(job)
+                    synchronized(lock) { if (tunnelJob == job) tunnelJob = null }
+                    running = false
+                    lastError = "the bring-up exceeded its aggregate budget"
+                    stage = "failed"
+                    return lastError
+                }
+                val verdict = judge(bringUpDeadlineMs)
                 // B-2: generation re-check after the judge.
                 if (isStale(gen)) {
                     teardown()
@@ -710,7 +841,16 @@ class WarpJniSlot(
             return finishBringUp(settings, gen)
         }
 
-        val opened = openIdentityLocked(context, settings, gen)
+        // R3-1: the identity job consumes only the remaining
+        // aggregate budget (capped by its own 60 s deadline
+        // inside openIdentity).
+        val opened = openIdentityLocked(
+            context, settings, gen,
+            openDeadlineMs = minOf(
+                WarpNativeCore.IDENTITY_DEADLINE_MS,
+                bringUpRemainingMs(),
+            ),
+        )
         // B-2: generation re-check after the blocking
         // identity open.
         if (isStale(gen)) {
@@ -745,6 +885,10 @@ class WarpJniSlot(
             identity, settings, excluded,
             onRunnersUp = { others -> runnersUp.addAll(others) },
             onJobStarted = { job -> trackJob(gen, job) },
+            // R3-1: the scan consumes only the remaining
+            // aggregate budget (on top of NB-5's shared
+            // ECH-retry budget inside the scan itself).
+            budgetCapMs = bringUpRemainingMs(),
         )
         // B-2: generation re-check after the blocking scan.
         if (isStale(gen)) {
@@ -773,6 +917,14 @@ class WarpJniSlot(
                 log("recorded winner $recordedWinner ordered first")
             }
         }
+        // Build 2172 fix3 (R3-1): the candidate count is
+        // CAPPED at the bound the budget arithmetic claims
+        // (BRINGUP_CANDIDATE_ATTEMPTS) — fix2 iterated the
+        // scan's whole also[] list, bounded only by the
+        // loop-head expiry check, so the claimed 3-attempt
+        // bound was not real. The recorded-winner reorder
+        // above runs first, so the cap keeps the winner.
+        candidates = candidates.take(BRINGUP_CANDIDATE_ATTEMPTS.toInt())
         var failure: String? = null
         for ((index, endpoint) in candidates.withIndex()) {
             // B-2: generation re-check before each tunnel
@@ -835,7 +987,7 @@ class WarpJniSlot(
                 break
             }
             if (judgeFirst) {
-                val verdict = judge()
+                val verdict = judge(bringUpDeadlineMs)
                 // B-2: generation re-check after the judge.
                 if (isStale(gen)) {
                     teardown()
@@ -887,6 +1039,25 @@ class WarpJniSlot(
             BRINGUP_CANDIDATE_ATTEMPTS *
             (TUNNEL_STARTUP_MS + JUDGE_BUDGET_MS)
 
+    /**
+     * Build 2172 fix3 (R3-1): the LADDER-level aggregate
+     * budget — the ONE deadline a whole connectMasque walk
+     * (the gool single-rung path included) lives under:
+     *   bring-up budget   bringUpBudgetMs (645 s worst,
+     *                     thorough scan — identity + scan +
+     *                     3 capped candidates)
+     * + proof phases      MAX_PROOF_PHASES (3) × (the trace
+     *                     walk's 30 s + the data proof's
+     *                     45 s ceiling)
+     * Final worst case for one user-facing connect:
+     * 645 + 3 × 75 = 870 s. Every rung, candidate, judge,
+     * proof and probe consumes only the time remaining
+     * under the single deadline minted in connectMasque.
+     */
+    private fun ladderBudgetMs(settings: WarpRunSettings): Long =
+        bringUpBudgetMs(settings) +
+            MAX_PROOF_PHASES * (WARP_PROOF_BUDGET_MS + DATA_PROBE_TOTAL_MS)
+
     private fun finishBringUp(settings: WarpRunSettings, gen: Long): String? {
         // B-2: the final gate — a slot stopped at any point
         // during bring-up NEVER reaches Connected.
@@ -910,12 +1081,25 @@ class WarpJniSlot(
      * = it opened but carried no (or too little) data, and the
      * caller drops it for the next edge/rung.
      */
-    private fun judge(): String? {
+    private fun judge(deadlineMs: Long): String? {
+        // Build 2172 fix3 (R3-2): the judge is DEADLINE-
+        // THREADED — [deadlineMs] is the caller's aggregate
+        // (ladder) deadline, passed into probeRequest /
+        // rawRequest as a TOTAL transfer deadline. Fix2 only
+        // checked the budget before the judge STARTED; a
+        // slow-drip edge (a byte before each per-read socket
+        // timeout) could hold one judge call far beyond its
+        // claimed 50 s, because the 25 s probe ceiling is a
+        // per-READ timeout, not a per-transfer one.
         val started = SystemClock.elapsedRealtime()
         var bytes = 0L
         for (url in JUDGE_URLS) {
+            if (SystemClock.elapsedRealtime() >= deadlineMs) break
             try {
-                val resp = probeRequest("GET", url, null, null, JUDGE_MAX_BODY)
+                val resp = probeRequest(
+                    "GET", url, null, null, JUDGE_MAX_BODY,
+                    deadlineMs = deadlineMs,
+                )
                 if (resp.status == 200) {
                     bytes = resp.body.size.toLong()
                     break
@@ -941,8 +1125,12 @@ class WarpJniSlot(
      *  answered warp=off is fatal, a trace that never lands is
      *  SILENT (the session may connect exit-unverified once
      *  the data proof has passed — the standing 2115 rule). */
-    private fun warpProofOutcome(): WarpProof {
-        val deadline = SystemClock.elapsedRealtime() + 30_000
+    private fun warpProofOutcome(budgetMs: Long = WARP_PROOF_BUDGET_MS): WarpProof {
+        // Build 2172 fix3 (R3-1): the trace walk consumes
+        // only the caller's remaining ladder budget, capped
+        // by its own 30 s shape.
+        val deadline = SystemClock.elapsedRealtime() +
+            minOf(WARP_PROOF_BUDGET_MS, budgetMs.coerceAtLeast(1L))
         var sawOff = false
         while (SystemClock.elapsedRealtime() < deadline) {
             val t = trace()
@@ -1146,9 +1334,18 @@ class WarpJniSlot(
      * judge inside the connect, so a cold re-probe here reports
      * its own verdict plainly (both via* flags false).
      */
-    fun dataProbe(): Map<String, Any> {
+    fun dataProbe(): Map<String, Any> = dataProbe(DATA_PROBE_TOTAL_MS)
+
+    /**
+     * Build 2172 fix3 (R3-1): the budgeted form — the
+     * ladder passes its REMAINING aggregate budget, so the
+     * proof consumes only the time left under the connect's
+     * one deadline (still capped by its own 45 s ceiling).
+     */
+    fun dataProbe(budgetMs: Long): Map<String, Any> {
         val started = System.currentTimeMillis()
-        val deadline = started + DATA_PROBE_TOTAL_MS
+        val deadline = started +
+            minOf(DATA_PROBE_TOTAL_MS, budgetMs.coerceAtLeast(1L))
         fun ms() = System.currentTimeMillis() - started
         val probedEndpoint = server
         val refusalsAtEntry = socksRefusals
@@ -1257,6 +1454,11 @@ class WarpJniSlot(
         body: ByteArray?,
         contentType: String?,
         maxBody: Int,
+        // Build 2172 fix3 (R3-2): an optional TOTAL transfer
+        // deadline (elapsedRealtime; 0 = none) threaded into
+        // rawRequest — the judge passes the ladder deadline
+        // so a slow-drip peer cannot overshoot it.
+        deadlineMs: Long = 0L,
     ): RawHttpResult {
         val u = URL(url)
         val tls = u.protocol == "https"
@@ -1272,6 +1474,7 @@ class WarpJniSlot(
             contentType = contentType,
             ioTimeoutMs = probeIoTimeoutMs(),
             maxBody = maxBody,
+            deadlineMs = deadlineMs,
         )
     }
 
@@ -1463,8 +1666,27 @@ class WarpJniSlot(
         contentType: String?,
         ioTimeoutMs: Int,
         maxBody: Int,
+        // Build 2172 fix3 (R3-2): an optional TOTAL transfer
+        // deadline (elapsedRealtime; 0 = none). When set, the
+        // effective per-read timeout is capped by the time
+        // remaining and every read loop re-arms the socket
+        // timeout against the deadline, so the WHOLE
+        // transfer — not each read — is bounded by it.
+        deadlineMs: Long = 0L,
     ): RawHttpResult {
-        val socket = socksSocket(host, port, ioTimeoutMs)
+        val effectiveIoTimeoutMs = if (deadlineMs > 0L) {
+            val remainingMs = deadlineMs - SystemClock.elapsedRealtime()
+            if (remainingMs <= 0L) {
+                throw SocketTimeoutException(
+                    "the probe exceeded its total transfer deadline",
+                )
+            }
+            minOf(ioTimeoutMs.toLong(), remainingMs)
+                .toInt().coerceAtLeast(1)
+        } else {
+            ioTimeoutMs
+        }
+        val socket = socksSocket(host, port, effectiveIoTimeoutMs)
         try {
             val stream: Socket = if (tls) {
                 val tlsSocket =
@@ -1494,7 +1716,12 @@ class WarpJniSlot(
             out.write(head.toString().toByteArray(Charsets.US_ASCII))
             if (body != null) out.write(body)
             out.flush()
-            return readRawResponse(stream.getInputStream(), maxBody)
+            return readRawResponse(
+                stream.getInputStream(), maxBody,
+                deadlineMs = deadlineMs,
+                socket = stream,
+                ioTimeoutMs = effectiveIoTimeoutMs,
+            )
         } finally {
             try {
                 socket.close()
@@ -1503,13 +1730,46 @@ class WarpJniSlot(
         }
     }
 
+    /**
+     * Build 2172 fix3 (R3-2): re-arms [socket]'s read
+     * timeout against a TOTAL transfer deadline — called
+     * before every read in the response readers below, so
+     * no sequence of individually-in-time reads (a
+     * slow-drip peer) can stretch one transfer past
+     * [deadlineMs]. Throws once the deadline has passed.
+     * A no-op when no deadline was threaded (deadlineMs 0).
+     */
+    private fun armTransferDeadline(
+        socket: Socket?,
+        ioTimeoutMs: Int,
+        deadlineMs: Long,
+    ) {
+        if (deadlineMs <= 0L) return
+        val remainingMs = deadlineMs - SystemClock.elapsedRealtime()
+        if (remainingMs <= 0L) {
+            throw SocketTimeoutException(
+                "the probe exceeded its total transfer deadline",
+            )
+        }
+        if (socket != null) {
+            runCatching {
+                socket.soTimeout = minOf(ioTimeoutMs.toLong(), remainingMs)
+                    .toInt().coerceAtLeast(1)
+            }
+        }
+    }
+
     private fun readRawResponse(
         input: InputStream,
         maxBody: Int,
+        deadlineMs: Long = 0L,
+        socket: Socket? = null,
+        ioTimeoutMs: Int = 0,
     ): RawHttpResult {
         val headBytes = ByteArrayOutputStream()
         var matched = 0 // progress through the CRLFCRLF end mark
         while (headBytes.size() < RAW_HEADER_CAP) {
+            armTransferDeadline(socket, ioTimeoutMs, deadlineMs)
             val b = input.read()
             if (b < 0) break
             headBytes.write(b)
@@ -1548,21 +1808,31 @@ class WarpJniSlot(
         val noBody = status in 100..199 || status == 204 || status == 304
         val body = when {
             noBody -> ByteArray(0)
-            chunked -> readChunked(input, maxBody)
+            chunked -> readChunked(input, maxBody, deadlineMs, socket, ioTimeoutMs)
             contentLength >= 0 ->
-                readN(input, minOf(contentLength, maxBody.toLong()).toInt())
-            else -> readToEnd(input, maxBody)
+                readN(
+                    input, minOf(contentLength, maxBody.toLong()).toInt(),
+                    deadlineMs, socket, ioTimeoutMs,
+                )
+            else -> readToEnd(input, maxBody, deadlineMs, socket, ioTimeoutMs)
         }
         return RawHttpResult(status, contentLength, body)
     }
 
     /** Up to [n] bytes (fewer only at end of stream). */
-    private fun readN(input: InputStream, n: Int): ByteArray {
+    private fun readN(
+        input: InputStream,
+        n: Int,
+        deadlineMs: Long = 0L,
+        socket: Socket? = null,
+        ioTimeoutMs: Int = 0,
+    ): ByteArray {
         if (n <= 0) return ByteArray(0)
         val buf = ByteArrayOutputStream(n)
         val chunk = ByteArray(8192)
         var left = n
         while (left > 0) {
+            armTransferDeadline(socket, ioTimeoutMs, deadlineMs)
             val read = input.read(chunk, 0, minOf(chunk.size, left))
             if (read < 0) break
             buf.write(chunk, 0, read)
@@ -1572,12 +1842,19 @@ class WarpJniSlot(
     }
 
     /** To end of stream, capped at [maxBody] bytes. */
-    private fun readToEnd(input: InputStream, maxBody: Int): ByteArray {
+    private fun readToEnd(
+        input: InputStream,
+        maxBody: Int,
+        deadlineMs: Long = 0L,
+        socket: Socket? = null,
+        ioTimeoutMs: Int = 0,
+    ): ByteArray {
         val buf = ByteArrayOutputStream()
         val chunk = ByteArray(8192)
         while (buf.size() <= maxBody) {
             val want = minOf(chunk.size, maxBody + 1 - buf.size())
             if (want <= 0) break
+            armTransferDeadline(socket, ioTimeoutMs, deadlineMs)
             val read = input.read(chunk, 0, want)
             if (read < 0) break
             buf.write(chunk, 0, read)
@@ -1586,9 +1863,15 @@ class WarpJniSlot(
     }
 
     /** One CRLF-terminated line (the CR is stripped). */
-    private fun readChunkLine(input: InputStream): String {
+    private fun readChunkLine(
+        input: InputStream,
+        deadlineMs: Long = 0L,
+        socket: Socket? = null,
+        ioTimeoutMs: Int = 0,
+    ): String {
         val buf = ByteArrayOutputStream()
         while (buf.size() < RAW_HEADER_CAP) {
+            armTransferDeadline(socket, ioTimeoutMs, deadlineMs)
             val b = input.read()
             if (b < 0 || b == 0x0A) break
             if (b != 0x0D) buf.write(b)
@@ -1599,23 +1882,34 @@ class WarpJniSlot(
     /** A chunked body, stored up to [maxBody] bytes (the
      *  stream is still walked to the terminal chunk, so the
      *  framing stays honest for the caller's length check). */
-    private fun readChunked(input: InputStream, maxBody: Int): ByteArray {
+    private fun readChunked(
+        input: InputStream,
+        maxBody: Int,
+        deadlineMs: Long = 0L,
+        socket: Socket? = null,
+        ioTimeoutMs: Int = 0,
+    ): ByteArray {
         val buf = ByteArrayOutputStream()
         while (true) {
-            val size = readChunkLine(input)
+            val size = readChunkLine(input, deadlineMs, socket, ioTimeoutMs)
                 .split(';').first().trim().toIntOrNull(16)
                 ?: throw IOException(
                     "the answer through the tunnel was malformed",
                 )
             if (size == 0) {
-                while (readChunkLine(input).isNotEmpty()) {
+                while (
+                    readChunkLine(input, deadlineMs, socket, ioTimeoutMs)
+                        .isNotEmpty()
+                ) {
                     // Trailer lines are discarded.
                 }
                 break
             }
             var left = size
             while (left > 0) {
-                val data = readN(input, minOf(left, 8192))
+                val data = readN(
+                    input, minOf(left, 8192), deadlineMs, socket, ioTimeoutMs,
+                )
                 if (data.isEmpty()) {
                     throw IOException(
                         "the answer through the tunnel ended early",
@@ -1630,7 +1924,7 @@ class WarpJniSlot(
                 }
                 left -= data.size
             }
-            readN(input, 2) // the CRLF after each chunk
+            readN(input, 2, deadlineMs, socket, ioTimeoutMs) // the CRLF after each chunk
             if (buf.size() >= maxBody && maxBody > 0) break
         }
         return buf.toByteArray()
@@ -1676,6 +1970,15 @@ class WarpJniSlot(
         // ceiling, PROBE_IO_TIMEOUT_MAX_MS).
         private const val BRINGUP_CANDIDATE_ATTEMPTS = 3L
         private const val JUDGE_BUDGET_MS = 50_000L
+
+        // Build 2172 fix3 (R3-1): the maximum number of
+        // proof phases in one ladder walk (one per rung —
+        // h3/h2/wg; gool and wg-protocol walks have one)
+        // and the trace walk's own budget; both feed the
+        // ladder-level aggregate (see ladderBudgetMs: worst
+        // case 870 s for one whole connect).
+        private const val MAX_PROOF_PHASES = 3L
+        private const val WARP_PROOF_BUDGET_MS = 30_000L
 
         // The judge's bar (Freeport WarpEngine): below this a
         // live-but-slow edge is rotated for a faster one.

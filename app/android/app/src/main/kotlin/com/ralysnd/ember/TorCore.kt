@@ -315,6 +315,42 @@ object TorCore {
         }
     }
 
+    /** The marker's owning instance token, or null when
+     *  the marker is absent or unparseable. (Build 2172
+     *  fix3, R3-6: read for the owner-checked delete in
+     *  [deleteMarkerIfOwned] — the gate itself still keys
+     *  on presence + heartbeat age only.) */
+    fun markerToken(context: Context): String? {
+        val f = markerFile(context)
+        if (!f.exists()) return null
+        return try {
+            f.readText().trim().split(Regex("\\s+"))
+                .firstOrNull()?.ifEmpty { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Build 2172 fix3 (R3-6): deletes the marker ONLY when
+     * it still carries [token] — the deleting instance must
+     * own the file it removes. An unconditional delete
+     * could remove a SUCCESSOR host's fresh marker (its
+     * death-gate evidence) in a cross-process edge.
+     * Returns whether the file was deleted.
+     */
+    fun deleteMarkerIfOwned(context: Context, token: String): Boolean {
+        return try {
+            if (token.isNotEmpty() && markerToken(context) == token) {
+                markerFile(context).delete()
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** The marker's heartbeat age in ms, or null when the
      *  marker is absent or unparseable (both read as "no
      *  live heartbeat" by the gate). */
@@ -537,6 +573,13 @@ class TorHostService : TorService() {
     @Volatile private var lastError = ""
     @Volatile private var stopped = false
 
+    /** Build 2172 fix3 (R3-6): set FIRST in onDestroy —
+     *  the heartbeat checks it before every stamp, so a
+     *  heartbeat write already in flight when onDestroy
+     *  runs can never resurrect the marker after the
+     *  owner-checked delete. */
+    @Volatile private var destroyed = false
+
     /** This instance's marker token (NB-2): written into
      *  the host-alive marker at onCreate and re-stamped by
      *  the heartbeat until onDestroy deletes the marker. */
@@ -551,13 +594,19 @@ class TorHostService : TorService() {
         instanceToken = java.util.UUID.randomUUID().toString()
         TorCore.writeMarker(this, instanceToken)
         heartbeat = Thread {
-            while (!stopped) {
+            while (!stopped && !destroyed) {
                 try {
                     Thread.sleep(2_000)
                 } catch (_: InterruptedException) {
                     break
                 }
                 if (stopped) break
+                // R3-6: re-check the destroyed flag
+                // immediately before each stamp — a stamp
+                // that lands after onDestroy's delete would
+                // resurrect a marker whose heartbeat is
+                // already dead.
+                if (destroyed) break
                 TorCore.writeMarker(this, instanceToken)
             }
         }.apply {
@@ -602,21 +651,27 @@ class TorHostService : TorService() {
     }
 
     override fun onDestroy() {
+        // R3-6: the destroyed flag goes up FIRST — every
+        // heartbeat stamp checks it before writing, so no
+        // in-flight tick can resurrect the marker after the
+        // delete below.
+        destroyed = true
         stopped = true
         phase = "off"
         // NB-2: onDestroy is the ONLY place the host-alive
         // marker is deleted — it is the gate's confirmed-
         // death signal. The heartbeat stops first so no tick
         // can resurrect the marker after this delete.
+        // Build 2172 fix3 (R3-6): the delete is TOKEN-
+        // CHECKED — it removes the file only when it still
+        // carries THIS instance's token, never a successor
+        // host's marker.
         try {
             heartbeat?.interrupt()
         } catch (_: Exception) {
         }
         heartbeat = null
-        try {
-            TorCore.markerFile(this).delete()
-        } catch (_: Exception) {
-        }
+        TorCore.deleteMarkerIfOwned(this, instanceToken)
         publishState()
         // H-5: release on stop/destroy (owner-checked, so a
         // displaced instance's late teardown never clears the

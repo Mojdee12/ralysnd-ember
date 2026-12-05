@@ -93,7 +93,10 @@ void main() {
       expect(bringUp, contains('return "the connect was stopped"'));
       // finishBringUp itself is generation-gated: a stopped
       // slot never reaches Connected.
-      final finish = _region(jc, 'private fun finishBringUp', 'private fun judge()');
+      // PIN UPDATED (2172 fix3, R3-2): judge() now takes the
+      // aggregate deadline (judge(deadlineMs)) — the region
+      // end marker follows the new signature.
+      final finish = _region(jc, 'private fun finishBringUp', 'private fun judge(');
       expect(finish, contains('if (isStale(gen))'));
       expect(finish.indexOf('isStale(gen)'),
           lessThan(finish.indexOf('connectedFlag = true')));
@@ -254,8 +257,12 @@ void main() {
         'if (settings.protocol == "gool")',
         'val opened = openIdentityLocked',
       );
-      expect(gool, contains('val verdict = judge()'));
-      expect(gool.indexOf('judge()'),
+      // PIN UPDATED (2172 fix3, R3-2): the gool judge now
+      // takes the aggregate deadline
+      // (judge(bringUpDeadlineMs)) — it still judges before
+      // finishBringUp, as this test pins.
+      expect(gool, contains('val verdict = judge(bringUpDeadlineMs)'));
+      expect(gool.indexOf('judge(bringUpDeadlineMs)'),
           lessThan(gool.indexOf('finishBringUp(settings, gen)')));
       final readyFail = _region(gool, 'if (readyError != null)', 'server = settings.pinnedPeer');
       expect(readyFail, contains('WarpNativeCore.stopTunnel(job)'));
@@ -350,12 +357,18 @@ void main() {
       // after dataProbe, and on the proof-failure path.
       expect('isStale(ladderGen)'.allMatches(ladder).length,
           greaterThanOrEqualTo(5));
+      // PIN UPDATED (2172 fix3, R3-1): the proof calls now
+      // take the ladder's REMAINING aggregate budget
+      // (warpProofOutcome(ladderRemainingMs()) /
+      // dataProbe(ladderRemainingMs())) — the boundary
+      // discipline this test pins is unchanged.
       final afterProof = _region(
-        ladder, 'val proof = warpProofOutcome()', 'val data = dataProbe()');
+        ladder, 'val proof = warpProofOutcome(ladderRemainingMs())',
+        'val data = dataProbe(ladderRemainingMs())');
       expect(afterProof, contains('if (isStale(ladderGen) || !running)'));
       expect(afterProof, contains('break'));
       final afterData = _region(
-        ladder, 'val data = dataProbe()', 'return mapOf(');
+        ladder, 'val data = dataProbe(ladderRemainingMs())', 'return mapOf(');
       expect(afterData, contains('isStale(ladderGen)'));
       expect(afterData, contains('break'));
       // The proof-phase stop check BREAKS — the exact
@@ -406,8 +419,12 @@ void main() {
       expect(onCreate.indexOf('TorCore.writeMarker'),
           lessThan(onCreate.indexOf('startTransports()')));
       // onDestroy deletes it — the only delete site.
+      // PIN UPDATED (2172 fix3, R3-6): the delete is now
+      // TOKEN-CHECKED (deleteMarkerIfOwned) — onDestroy is
+      // still the only delete site, and it removes the file
+      // only when it still carries this instance's token.
       final onDestroy = _region(tor, 'override fun onDestroy()', 'private fun request()');
-      expect(onDestroy, contains('TorCore.markerFile(this).delete()'));
+      expect(onDestroy, contains('TorCore.deleteMarkerIfOwned(this, instanceToken)'));
       expect('markerFile'.allMatches(tor).length,
           lessThan(10)); // helper + gate + host sites only
       // TorCore.stop() does NOT touch the marker.
@@ -514,7 +531,11 @@ void main() {
     test('the ECH retry shares the scan budget', () {
       final nc = _kt('WarpNativeCore.kt');
       final scan = _region(nc, 'fun scan(', 'fun scanDeadlineMs');
-      expect(scan, contains('val scanBudgetMs = scanDeadlineMs(settings)'));
+      // PIN UPDATED (2172 fix3, R3-1): the scan budget is
+      // now ALSO capped by the caller's remaining ladder
+      // budget (budgetCapMs) — the shared-ECH-budget
+      // property this test pins is unchanged.
+      expect(scan, contains('minOf(scanDeadlineMs(settings), budgetCapMs)'));
       expect(scan, contains('deadlineMs = scanBudgetMs'));
       expect(scan, contains('val remainingMs ='));
       expect(scan, contains('deadlineMs = remainingMs'));
@@ -536,7 +557,11 @@ void main() {
           greaterThan(installEnd));
       // Non-owners await the SAME open; a failed open
       // clears the flight so the next caller retries.
-      expect(open, contains('myFlight.done.await()'));
+      // PIN UPDATED (2172 fix3, R3-10): the waiters' await
+      // is now BOUNDED by the identity budget (a timed
+      // await) — the shared-flight property is unchanged.
+      expect(open, contains('myFlight.done.await('));
+      expect(open, contains('WarpNativeCore.IDENTITY_DEADLINE_MS'));
       expect(open, contains('if (identityFlight === myFlight) identityFlight = null'));
       expect(open, contains('myFlight.done.countDown()'));
     });

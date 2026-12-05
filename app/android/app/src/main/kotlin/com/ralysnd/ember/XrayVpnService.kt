@@ -46,8 +46,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  * (CoreService's prefs), so one app-routing setting governs both engines.
  */
 /**
- * Build 2172 fix2 (NB-3/NB-10): the TUN DNS plan — the ONLY
- * shapes that may reach VpnService.Builder.addDnsServer.
+ * Build 2172 fix2 (NB-3/NB-10) + fix3 (R3-9): the TUN DNS
+ * plan for the SOCKS seam — the shapes that may reach
+ * VpnService.Builder.addDnsServer FROM startSocksTunnel
+ * (the seam Tor routes through, and the warp faces' SOCKS
+ * sessions). Scope, stated exactly (fix3): startTunnel and
+ * startWarpTunnel in this file pass their own dns argument
+ * to addDnsServer WITHOUT this plan — their values are the
+ * Dart-supplied resolver literals of those faces, their
+ * behaviour is unchanged in this round, and this plan does
+ * NOT guard them; a future port-bearing caller must route
+ * through here, not through those seams.
  * A bare IP literal (IPv4, or IPv6 without a port) registers
  * directly: the OS resolver's UDP/53 packets to it ride the
  * TUN as ordinary traffic and the named resolver answers
@@ -55,9 +64,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * value (Tor's "127.0.0.1:<dnsPort>") registers its HOST and
  * names the port a [TorDnsForwarder] must terminate.
  * ANYTHING else — a hostname, a port-bearing hostname, a
- * malformed port — is rejected (plan() returns null) and
- * the start fails loudly with [INVALID_DNS_ERROR] instead
- * of handing addDnsServer a string it cannot use.
+ * malformed port, the unspecified address "::", a
+ * leading-zero IPv4 part — is rejected (plan() returns
+ * null) and the start fails loudly with [INVALID_DNS_ERROR]
+ * instead of handing addDnsServer a string it cannot use.
  */
 object TunDns {
     const val INVALID_DNS_ERROR =
@@ -94,6 +104,10 @@ object TunDns {
         return parts.all { part ->
             part.isNotEmpty() && part.length <= 3 &&
                 part.all { it.isDigit() } &&
+                // Build 2172 fix3 (R3-9): no leading zeros —
+                // "01.2.3.4" is not the documented dotted-quad
+                // shape (and reads as octal to some parsers).
+                (part.length == 1 || !part.startsWith("0")) &&
                 (part.toIntOrNull() ?: 256) <= 255
         }
     }
@@ -103,7 +117,15 @@ object TunDns {
             """|(?:[0-9a-fA-F]{0,4}:)*::(?:[0-9a-fA-F]{0,4}:)*[0-9a-fA-F]{0,4}""",
     )
 
-    fun isIpv6Literal(s: String): Boolean = IPV6_LITERAL.matches(s)
+    fun isIpv6Literal(s: String): Boolean {
+        // Build 2172 fix3 (R3-9): "::" — the unspecified
+        // address — is syntactically an IPv6 literal but is
+        // not a resolver; the compressed arm above matches
+        // it with zero groups on both sides. Reject it (and
+        // only it: "::1", "1::" etc. name real addresses).
+        if (s == "::") return false
+        return IPV6_LITERAL.matches(s)
+    }
 }
 
 /**
@@ -117,14 +139,37 @@ object TunDns {
  * DNSPort + AutomapHostsOnResolve) with a per-query
  * timeout, and Tor's reply is returned to the asker. No
  * query name or content is ever logged (privacy law).
- * Bounded: one listener thread, one short-lived relay
- * thread per query, [QUERY_TIMEOUT_MS] per query.
+ * Bounded: one listener thread and a BOUNDED relay pool
+ * ([RELAY_THREADS] workers, [RELAY_QUEUE] queued) —
+ * build 2172 fix3 (R3-3): fix2 spawned an unbounded thread
+ * per query, so a buggy or malicious app spraying UDP/53
+ * at loopback could exhaust threads/memory in the VPN
+ * process and kill the tunnel this forwarder serves.
+ * Excess queries are DROPPED: a dropped DNS query is
+ * retried by the resolver — silence is correct, thread
+ * exhaustion is not.
  */
 class TorDnsForwarder(private val upstreamPort: Int) {
     @Volatile
     private var running = false
     private var socket: DatagramSocket? = null
     private var thread: Thread? = null
+
+    /** The bounded relay pool (R3-3): a fixed small number
+     *  of workers behind a bounded queue; submissions past
+     *  capacity are rejected by the AbortPolicy and dropped
+     *  by the listener. */
+    private val relayPool = java.util.concurrent.ThreadPoolExecutor(
+        RELAY_THREADS,
+        RELAY_THREADS,
+        0L,
+        java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue(RELAY_QUEUE),
+        { r: Runnable ->
+            Thread(r, "tor-dns-relay").apply { isDaemon = true }
+        },
+        java.util.concurrent.ThreadPoolExecutor.AbortPolicy(),
+    )
 
     /** Binds 127.0.0.1:53 and starts listening. False when
      *  the bind fails — the caller fails the start loudly
@@ -152,8 +197,14 @@ class TorDnsForwarder(private val upstreamPort: Int) {
                 val query = packet.data.copyOf(packet.length)
                 val asker = packet.address
                 val askerPort = packet.port
-                Thread { relay(server, query, asker, askerPort) }
-                    .apply { isDaemon = true; start() }
+                try {
+                    relayPool.execute { relay(server, query, asker, askerPort) }
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    // R3-3: pool + queue saturated — drop the
+                    // query. The resolver retries on its own
+                    // terms; nothing is logged (least of all
+                    // anything about the query).
+                }
             }
         }.apply {
             isDaemon = true
@@ -198,6 +249,9 @@ class TorDnsForwarder(private val upstreamPort: Int) {
         }
         socket = null
         thread = null
+        // R3-3: the pool dies with the forwarder — no relay
+        // worker outlives its session.
+        relayPool.shutdownNow()
     }
 
     companion object {
@@ -205,6 +259,11 @@ class TorDnsForwarder(private val upstreamPort: Int) {
         const val LISTEN_PORT = 53
         const val QUERY_TIMEOUT_MS = 3_000
         const val MAX_DNS_PACKET = 8_192
+
+        /** R3-3: the relay pool's bounds — 4 workers, 16
+         *  queued queries; anything beyond is dropped. */
+        const val RELAY_THREADS = 4
+        const val RELAY_QUEUE = 16
     }
 }
 
@@ -1830,6 +1889,17 @@ class XrayVpnService : VpnService() {
             Log.w(TAG, "startSocksTunnel on a destroyed service; refusing")
             return
         }
+        // Build 2172 fix3 (R3-4): defensively stop any
+        // PREDECESSOR session's Tor DNS forwarder before
+        // this start can bind a new one. A forwarder still
+        // in the field at this point belongs to the previous
+        // session by definition (this start has not created
+        // one yet) — whatever path left it behind (a
+        // kill-switch hold, a raced stop), this start must
+        // never fail with FORWARDER_BIND_ERROR caused by
+        // our own leftover.
+        torDnsForwarder?.stop()
+        torDnsForwarder = null
         stopping.set(false)
         xrayProcess = null // No Xray in this mode; watch loop keys off it.
         sessionConfig = ""
@@ -3024,6 +3094,17 @@ class XrayVpnService : VpnService() {
      * mode — the userspace device owns that fd).
      */
     private fun holdBlackhole(reason: String) {
+        // Build 2172 fix3 (R3-4): the hold releases the Tor
+        // DNS forwarder EXPLICITLY, here, before anything
+        // else — the hold keeps the TUN (that is its point)
+        // but must never keep 127.0.0.1:53 bound, or the
+        // next Tor start fails with FORWARDER_BIND_ERROR
+        // from its OWN predecessor's socket and Tor
+        // full-tunnel becomes unstartable until a manual
+        // disconnect. (stopProcessesLocked below also stops
+        // it; this path does not rely on that funnel.)
+        torDnsForwarder?.stop()
+        torDnsForwarder = null
         stopUnderlay()
         stopProcesses(keepTun = true)
         running = false
