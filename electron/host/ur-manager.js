@@ -203,19 +203,49 @@ function fetchThroughSocks(host, reqPath, timeoutMs) {
     };
     sock.setTimeout(Math.max(1_000, timeoutMs), () => end(false));
     sock.on('error', () => end(false));
+    /* Both SOCKS replies are BUFFERED and parsed whole
+     * before anything else happens (2057 M-5): a reply can
+     * arrive fragmented across TCP chunks, and handing the
+     * socket to TLS with CONNECT-reply bytes still in
+     * flight corrupts the handshake — a healthy session
+     * then reads as "not proven". */
+    let buf = Buffer.alloc(0);
     sock.connect(SOCKS_PORT, '127.0.0.1', () => sock.write(Buffer.from([5, 1, 0])));
     sock.on('data', (d) => {
       try {
+        buf = Buffer.concat([buf, d]);
         if (stage === 0) {
-          if (d.length < 2 || d[0] !== 5 || d[1] !== 0) return end(false);
+          if (buf.length < 2) return;               // the greeting reply itself may fragment
+          if (buf[0] !== 5 || buf[1] !== 0) return end(false);
+          buf = buf.slice(2);
           stage = 1;
           const h = Buffer.from(host, 'ascii');
-          return sock.write(Buffer.concat([Buffer.from([5, 1, 0, 3, h.length]), h, Buffer.from([443 >> 8, 443 & 0xff])]));
+          sock.write(Buffer.concat([Buffer.from([5, 1, 0, 3, h.length]), h, Buffer.from([443 >> 8, 443 & 0xff])]));
+          /* fall through: any bytes already buffered belong
+           * to the CONNECT reply and are parsed below */
         }
         if (stage === 1) {
-          if (d.length < 2 || d[0] !== 5 || d[1] !== 0) return end(false);
+          /* The FULL CONNECT reply: VER/REP/RSV/ATYP + the
+           * bound address (4 B for IPv4, a length-prefixed
+           * name for ATYP 3, 16 B for IPv6) + the bound
+           * port. Wait until every byte of it has arrived. */
+          if (buf.length < 4) return;
+          if (buf[0] !== 5 || buf[1] !== 0) return end(false);
+          let need;
+          if (buf[3] === 1) need = 4 + 4 + 2;
+          else if (buf[3] === 4) need = 4 + 16 + 2;
+          else if (buf[3] === 3) {
+            if (buf.length < 5) return;
+            need = 4 + 1 + buf[4] + 2;
+          } else return end(false);
+          if (buf.length < need) return;
+          const rest = buf.slice(need);
+          buf = Buffer.alloc(0);
           stage = 2;
           sock.removeAllListeners('data');
+          /* Anything past the reply is the TLS stream's —
+           * put it back so the handshake sees it in order. */
+          if (rest.length) sock.unshift(rest);
           secure = tls.connect({ socket: sock, servername: host, rejectUnauthorized: true }, () => {
             secure.write('GET ' + reqPath + ' HTTP/1.1\r\nHost: ' + host + '\r\nConnection: close\r\n\r\n');
           });
@@ -340,7 +370,15 @@ class UrManager {
       this.fs.mkdirSync(d, { recursive: true });
     }
     const serr = this.protector.secureDir(this.accountDir());
-    if (serr) this._log('ember-host: ur: account dir protection failed: ' + String((serr && serr.message) || serr));
+    if (serr) {
+      /* FAIL-CLOSED (2057 H-2), mirroring openvpn-manager's
+       * _stageSecretFile: a dir whose protective DACL could
+       * not be applied must never hold a JWT under inherited
+       * permissions. dirsReady stays false and the failure
+       * surfaces to the caller instead of being logged away. */
+      this._log('ember-host: ur: account dir protection failed: ' + String((serr && serr.message) || serr));
+      throw serr;
+    }
     this.dirsReady = true;
   }
 
@@ -386,7 +424,14 @@ class UrManager {
     const tmp = this.accountFile() + '.tmp';
     this.fs.writeFileSync(tmp, jwt);
     const serr = this.protector.secureFile(tmp);
-    if (serr) this._log('ember-host: ur: account file protection failed: ' + String((serr && serr.message) || serr));
+    if (serr) {
+      /* FAIL-CLOSED (2057 H-2), mirroring _stageSecretFile:
+       * never rename an unprotected staging file into the
+       * account file — drop it and surface the failure. */
+      try { this.fs.unlinkSync(tmp); } catch {}
+      this._log('ember-host: ur: account file protection failed: ' + String((serr && serr.message) || serr));
+      throw serr;
+    }
     this.fs.renameSync(tmp, this.accountFile());
     this.writtenJwt = jwt;
   }
@@ -459,15 +504,21 @@ class UrManager {
     this.reconcileDeath();
     const avail = this.available();
     const connected = this.state === 'connected' && this.proofPassed && this.tileRunning();
+    /* Self-consistency (2057 L-4): when the tile cannot be
+     * confirmed alive (proc.state threw, so reconcileDeath
+     * bailed and tileRunning fell to false), the state word
+     * falls to the SAME fail-safe side as the boolean —
+     * never state:'connected' alongside connected:false. */
+    const stateWord = (this.state === 'connected' && !connected) ? 'failed' : this.state;
     const st = {
       available: avail.ok,
       connected,
       tunneled: connected,
-      state: this.state,
+      state: stateWord,
     };
     if (!avail.ok) st.reason = avail.reason;
     if (connected && this.countryName) st.country = this.countryName;
-    if (this.state === 'failed' && this.lastError) st.lastError = this.lastError;
+    if (stateWord === 'failed' && this.lastError) st.lastError = this.lastError;
     return st;
   }
 
@@ -581,12 +632,28 @@ class UrManager {
         /* A different account than the live session's
          * (2049's L2 discipline): answer from a throwaway
          * account file in the api dir — the live session's
-         * account file is never rewritten under it. */
+         * account file is never rewritten under it.
+         * The alt path is UNIQUE PER LOOKUP (2057 M-7):
+         * account-scoped + a random suffix. The old fixed
+         * account-alt.jwt was written/used/deleted outside
+         * the account lock, so two concurrent lookups for
+         * different accounts overwrote and deleted each
+         * other's file (cross-account JWT use + leak). A
+         * unique path makes each lookup independent without
+         * serialising the lookups themselves — the core
+         * runs inside runApi are already lock-serialised. */
         this.ensureDirs();
-        const tmpFile = path.join(this.apiDir(), 'account-alt.jwt');
+        const tmpFile = path.join(this.apiDir(),
+          'account-alt-' + keyHash(apiKey).slice(0, 12) + '-' + crypto.randomBytes(8).toString('hex') + '.jwt');
         this.fs.writeFileSync(tmpFile, jwt);
         const serr = this.protector.secureFile(tmpFile);
-        if (serr) this._log('ember-host: ur: alt account file protection failed: ' + String((serr && serr.message) || serr));
+        if (serr) {
+          /* Same fail-closed rule as the account file
+           * (2057 H-2): no lookup runs on an unprotected JWT. */
+          try { this.fs.unlinkSync(tmpFile); } catch {}
+          this._log('ember-host: ur: alt account file protection failed: ' + String((serr && serr.message) || serr));
+          throw serr;
+        }
         try { return await this.locationsFor(tmpFile); }
         finally { try { this.fs.unlinkSync(tmpFile); } catch {} }
       }
@@ -650,7 +717,16 @@ class UrManager {
       return;
     }
     if (stale()) return;
-    this.writeAccountFile(jwt);
+    /* Guarded (2057 M-6): a disk/permission/DACL failure
+     * writing the account file fails the ATTEMPT with the
+     * error surfaced — it must never kill runConnect
+     * silently and leave the face in `connecting` forever. */
+    try {
+      this.writeAccountFile(jwt);
+    } catch (e) {
+      if (!stale()) this.failAttempt(gen, e);
+      return;
+    }
 
     /* Resolve the country pick to the core's ConnectLocation
      * JSON (needs the account's own location list). */
@@ -676,8 +752,14 @@ class UrManager {
     }
 
     /* Spawn the tile (serialised with the one-shots: the
-     * account file is settled before the core reads it). */
-    const spawned = await this.withLock(async () => {
+     * account file is settled before the core reads it).
+     * The section itself is guarded (2057 M-6): a throw out
+     * of it (e.g. ensureDirs now failing closed on a DACL
+     * error, H-2) fails the attempt instead of escaping to
+     * connect()'s log-only catch. */
+    let spawned;
+    try {
+      spawned = await this.withLock(async () => {
       if (stale()) return false;
       this.ensureDirs();
       if (this.tileSpawned && this.tileRunning()) {
@@ -709,7 +791,11 @@ class UrManager {
       this.tileSpawned = true;
       this._log('ember-host: ur: tile spawned (attempt ' + gen + ')');
       return true;
-    });
+      });
+    } catch (e) {
+      if (!stale()) this.failAttempt(gen, e);
+      return;
+    }
     if (!spawned) return;   // the spawn section already published any failure
     if (stale()) {          // a disconnect/supersede landed during the spawn — leave nothing running
       try { await this.proc.stop(TILE_PROC); } catch {}
@@ -772,15 +858,29 @@ class UrManager {
   async disconnect() {
     this.attempt++;           // the generation bump: an in-flight attempt can publish nothing after this
     const was = this.state;
+    /* Stop FIRST, and only a successful stop earns the
+     * idle word (2057 M-8, the M-4 honesty pattern): if the
+     * core stop fails, the core may still be alive with its
+     * fronts open — the face must NOT report idle, the
+     * failure is surfaced, and tileSpawned stays set so a
+     * later disconnect can retry the stop. Flags clear
+     * only on success. */
+    let stopErr = null;
+    if (this.tileSpawned || this.tileRunning()) {
+      try { await this.proc.stop(TILE_PROC); } catch (e) { stopErr = e; }
+    }
+    if (stopErr) {
+      this.state = 'failed';
+      this.lastError = 'ur: disconnect could not stop the URnetwork core: ' + String((stopErr && stopErr.message) || stopErr);
+      this._log('ember-host: ur: disconnect FAILED to stop the tile (was ' + was + '): ' + this.lastError);
+      return this.status();
+    }
     this.state = 'idle';
     this.lastError = '';
     this.countryName = '';
     this.requestCountry = '';
     this.listening = false;
     this.proofPassed = false;
-    if (this.tileSpawned || this.tileRunning()) {
-      try { await this.proc.stop(TILE_PROC); } catch {}
-    }
     this.tileSpawned = false;
     if (was !== 'idle') this._log('ember-host: ur: disconnected (was ' + was + ')');
     return this.status();
