@@ -252,8 +252,15 @@ func (s *ovpnSession) cleanupPwFile() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pwFile != "" {
-		_ = os.Remove(s.pwFile)
-		s.pwFile = ""
+		// BUILD 2058 (L-6): only clear the field when the
+		// remove succeeded (or the file is already gone);
+		// otherwise keep the path tracked and log, mirroring
+		// the JS rule fixed in 2057 (openvpn-manager L-2).
+		if err := os.Remove(s.pwFile); err != nil && !os.IsNotExist(err) {
+			log.Printf("ember-service: ovpn could not delete management password file %s: %v — keeping it tracked", s.pwFile, err)
+		} else {
+			s.pwFile = ""
+		}
 	}
 }
 
@@ -333,8 +340,12 @@ func (s *ovpnSession) cleanupLogFile() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.logFile != "" {
-		_ = os.Remove(s.logFile)
-		s.logFile = ""
+		// BUILD 2058 (L-6): as for the password file above.
+		if err := os.Remove(s.logFile); err != nil && !os.IsNotExist(err) {
+			log.Printf("ember-service: ovpn could not delete daemon log file %s: %v — keeping it tracked", s.logFile, err)
+		} else {
+			s.logFile = ""
+		}
 	}
 }
 

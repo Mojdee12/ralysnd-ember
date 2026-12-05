@@ -69,6 +69,15 @@ function createKillswitchRun(opts) {
           if (err) {
             const text = String(stderr || '').replace(/[\r\n]+$/, '');
             if (text) { reject(new Error(text)); return; }
+            /* BUILD 2058 (L-3a): distinguish a signal kill
+             * from an actual timeout. Node's execFile timeout
+             * kill is exactly (err.killed===true, signal
+             * 'SIGTERM'); any other signal death was not the
+             * timeout and is reported as signal-killed. */
+            if (err.signal && !(err.killed && err.signal === 'SIGTERM')) {
+              reject(new Error('ember-killswitch: ' + verb + ' was killed by signal ' + err.signal));
+              return;
+            }
             if (err.killed || err.signal) {
               reject(new Error('ember-killswitch: ' + verb + ' timed out after ' + timeoutMs + ' ms'));
               return;
@@ -81,7 +90,17 @@ function createKillswitchRun(opts) {
             reject(new Error('ember-killswitch: ' + verb + ' printed no result line'));
             return;
           }
-          try { resolve(JSON.parse(line)); } catch {
+          try {
+            const parsed = JSON.parse(line);
+            /* BUILD 2058 (L-3b): the result must be a
+             * non-null object — a bare 'null'/number/string
+             * line is not a helper result. */
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              reject(new Error('ember-killswitch: ' + verb + ' printed an unreadable result: ' + line.trim()));
+              return;
+            }
+            resolve(parsed);
+          } catch {
             reject(new Error('ember-killswitch: ' + verb + ' printed an unreadable result: ' + line.trim()));
           }
         });

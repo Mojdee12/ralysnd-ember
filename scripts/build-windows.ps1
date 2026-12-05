@@ -21,7 +21,7 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2056)
+param([string]$AppVersion, [int]$BuildNumber = 2058)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -177,6 +177,10 @@ $stubSuites = @(
     # BUILD 2057: the Lantern native-hygiene locks (L-5..L-9)
     # and the uninstall kill-switch disarm honesty lock (L-14).
     'repair2057-lantern-stub-test.cjs',
+    # BUILD 2058: the H-1 UR reconnect tile-stop lock, the
+    # M-1/M-2 converge journal locks, the M-3 Lantern dial
+    # budget + L-2 body-cap locks, and the L-3/L-4/L-5/L-7 locks.
+    'repair2058-stub-test.cjs',
     'repair2055-warp-stub-test.cjs',
     'repair2055-killswitch-stub-test.cjs',
     'repair2055-killswitch-host-stub-test.cjs',
@@ -272,6 +276,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Go targeted lock FAILED: TestOvpnCorpusBlockedDirectives2057 in ./cmd/ember-service/ (BUILD 2057 H-1 sanitizer corpus)' }
 } finally { Pop-Location }
 Write-Host 'Go targeted lock OK (TestOvpnCorpusBlockedDirectives2057 in ./cmd/ember-service/)'
+
+# --- Go targeted locks: BUILD 2058 (L-1 + L-6, BLOCKING) ---
+# internal/proxy and cmd/ember-service stay OUT of the gate
+# above for the pre-existing environmental reasons recorded
+# there; the 2058 locks (nil-Pass guard, ovpn cleanup
+# clear-only-on-success) are pure and get their venue here.
+Push-Location "$root\core"
+try {
+    go test -count=1 -run 'TestNewControllerNilPass2058' ./internal/proxy/
+    if ($LASTEXITCODE -ne 0) { throw 'Go targeted lock FAILED: TestNewControllerNilPass2058 in ./internal/proxy/ (BUILD 2058 L-1)' }
+    go test -count=1 -run 'TestOvpnCleanup2058' ./cmd/ember-service/
+    if ($LASTEXITCODE -ne 0) { throw 'Go targeted lock FAILED: TestOvpnCleanup2058* in ./cmd/ember-service/ (BUILD 2058 L-6)' }
+} finally { Pop-Location }
+Write-Host 'Go targeted locks OK (BUILD 2058 L-1 + L-6)'
 
 # --- Contract suite: RETIRED in BUILD 2050 (R-36) ---
 # The real-payload shell<->service contract gate

@@ -209,7 +209,10 @@ class ProcManager {
       for (const rec of this.procs.values()) {
         if (rec.state.running && rec.state.pid > 0) owned.add(rec.state.pid);
       }
-      try { this.reaper.reapExePath(resolved.exePath, owned); } catch {}
+      try { this.reaper.reapExePath(resolved.exePath, owned); } catch (e) {
+        /* BUILD 2058 (L-5): log like the other start-path failures — a swallowed reap failure hid stale-engine evidence. */
+        this._log('ember-service: proc.start name=' + name + ' reap FAILED: ' + String((e && e.message) || e));
+      }
     }
     // ensureSpawnDirs (R-07) — a directory that cannot be
     // created fails the start honestly, here.

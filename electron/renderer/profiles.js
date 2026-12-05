@@ -52,7 +52,7 @@ function parseVless(u) {
   const q = Object.fromEntries(u.searchParams.entries());
   const name = safeName(decodeURIComponent(u.hash.replace(/^#/, '')), 'VLESS ' + u.hostname);
   return {
-    protocol: 'vless', engine: 'v2ray', address: u.hostname, port: Number(u.port) || 443,
+    protocol: 'vless', engine: 'v2ray', address: u.hostname, port: validPort(Number(u.port) || 443, 'VLESS'),
     security: q.security || 'none', name,
     params: {
       uuid, encryption: q.encryption || 'none', flow: q.flow || '',
@@ -65,13 +65,23 @@ function parseVless(u) {
   };
 }
 
+function validPort(port, protocol) {
+  /* BUILD 2058 (L-7): ports must be integers in 1..65535 at
+   * parse time — negative/fractional ports used to save and
+   * only fail at connect. */
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(protocol + ' link has an invalid port');
+  return port;
+}
 function parseVmess(link) {
   const payload = link.slice('vmess://'.length).split('#')[0].split('?')[0];
   let j;
   try { j = JSON.parse(b64DecodeText(payload)); } catch { throw new Error('VMess link is not valid base64 JSON'); }
+  /* BUILD 2058 (L-7): VMess requires non-empty add and id. */
+  if (!j.add || !String(j.add).trim()) throw new Error('VMess link has no server address (add)');
+  if (!j.id || !String(j.id).trim()) throw new Error('VMess link has no UUID (id)');
   const name = safeName(j.ps, 'VMess ' + (j.add || ''));
   return {
-    protocol: 'vmess', engine: 'v2ray', address: j.add || '', port: Number(j.port) || 443,
+    protocol: 'vmess', engine: 'v2ray', address: j.add || '', port: validPort(Number(j.port) || 443, 'VMess'),
     security: j.tls || 'none', name,
     params: {
       uuid: j.id || '', alterId: Number(j.aid) || 0, cipher: j.scy || 'auto',
@@ -88,7 +98,7 @@ function parseTrojan(u) {
   const q = Object.fromEntries(u.searchParams.entries());
   const name = safeName(decodeURIComponent(u.hash.replace(/^#/, '')), 'Trojan ' + u.hostname);
   return {
-    protocol: 'trojan', engine: 'v2ray', address: u.hostname, port: Number(u.port) || 443,
+    protocol: 'trojan', engine: 'v2ray', address: u.hostname, port: validPort(Number(u.port) || 443, 'Trojan'),
     security: q.security || 'tls', name,
     params: {
       password, network: q.type || 'tcp', sni: q.sni || u.hostname, fp: q.fp || '',
@@ -226,6 +236,7 @@ function parseSs(link) {
     host = hp.host; port = hp.port;
   }
   if (!method || !host || !port) throw new Error('Shadowsocks link is incomplete');
+  validPort(port, 'Shadowsocks');
   return {
     protocol: 'ss', engine: 'v2ray', address: host, port, security: 'none',
     name: name || ('Shadowsocks ' + host),

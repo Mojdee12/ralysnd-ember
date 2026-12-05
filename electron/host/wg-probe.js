@@ -206,6 +206,18 @@ const zeroNonce = () => Buffer.alloc(12);
  * bytes (≤1000), <t> 8-byte BE Unix time, <c> 8-byte BE
  * counter, <wt N> wait ms (≤5000, no bytes). Anything else
  * throws. rnd: (n) => Buffer of n random bytes. */
+/* BUILD 2058 (L-4): total caps for the DSL parser.
+ * MAX_DSL_HEX_BYTES (4096) bounds the SUM of all <b> hex
+ * literals in one packet; MAX_DSL_WAIT_MS (30000) bounds the
+ * CUMULATIVE <wt> waits in one packet. Legitimate AWG
+ * signatures are far inside both: signature packets are
+ * small fixed headers (tens of bytes) and per-tag <wt> is
+ * already capped at 5000 ms with only a handful of tags in
+ * real I1-I5/J1-J3 values. Without these, a crafted imported
+ * profile could force a huge allocation or a long
+ * pre-probe wait. */
+const MAX_DSL_HEX_BYTES = 4096;
+const MAX_DSL_WAIT_MS = 30000;
 function buildAwgDslPacket(dsl, opts) {
   opts = opts || {};
   const rnd = opts.randomBytes || ((n) => crypto.randomBytes(n));
@@ -213,6 +225,7 @@ function buildAwgDslPacket(dsl, opts) {
   const nowMs = opts.nowMs != null ? opts.nowMs : Date.now();
   const parts = [];
   let waitBefore = 0;
+  let hexBytesTotal = 0;
   let rest = String(dsl || '').trim();
   if (!rest) throw new Error('empty signature value');
   while (rest.length) {
@@ -229,6 +242,8 @@ function buildAwgDslPacket(dsl, opts) {
       let hex = param.slice(2);
       if (hex.length % 2) hex = '0' + hex;
       if (!/^[0-9a-fA-F]*$/.test(hex)) throw new Error('<b> value is not hex: ' + dsl);
+      hexBytesTotal += hex.length / 2;
+      if (hexBytesTotal > MAX_DSL_HEX_BYTES) throw new Error('<b> hex literals exceed the total ' + MAX_DSL_HEX_BYTES + '-byte cap: ' + dsl);
       parts.push(Buffer.from(hex, 'hex'));
     } else if (name === 'r') {
       const n = parseInt(param, 10);
@@ -248,6 +263,7 @@ function buildAwgDslPacket(dsl, opts) {
       const n = parseInt(param, 10);
       if (!Number.isFinite(n) || n < 0 || n > 5000 || String(n) !== param) throw new Error('<wt> needs up to 5000 ms: ' + dsl);
       waitBefore += n;
+      if (waitBefore > MAX_DSL_WAIT_MS) throw new Error('<wt> waits exceed the cumulative ' + MAX_DSL_WAIT_MS + ' ms cap: ' + dsl);
     } else {
       throw new Error('unknown tag <' + name + '>: ' + dsl);
     }
@@ -674,4 +690,5 @@ module.exports = {
   parseEndpoint, decodeKey,
   PROBE_TIMEOUT_MS, SCAN_CONCURRENCY,
   MAX_JUNK_COUNT, MAX_JUNK_BYTES,
+  MAX_DSL_HEX_BYTES, MAX_DSL_WAIT_MS,
 };

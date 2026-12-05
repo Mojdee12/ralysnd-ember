@@ -122,7 +122,23 @@ class Journal {
       this.data = { version: 1, entries: [] };
       return this.data;
     }
-    if (parsed && Array.isArray(parsed.entries)) { this.data = parsed; return this.data; }
+    if (parsed && Array.isArray(parsed.entries)) {
+      /* BUILD 2058 (M-1): validate entries at load — a
+       * null/non-object entry (or one without string step /
+       * status) would throw later in pending() and silently
+       * skip recovery. Drop invalid entries with a log line. */
+      const valid = [];
+      let dropped = 0;
+      for (const e of parsed.entries) {
+        if (e && typeof e === 'object' && !Array.isArray(e) &&
+            typeof e.step === 'string' && typeof e.status === 'string') valid.push(e);
+        else dropped++;
+      }
+      if (dropped) this._log('ember-host: converge journal: dropped ' + dropped +
+        ' invalid entr' + (dropped === 1 ? 'y' : 'ies') + ' from journal at ' + this.path + ' at load');
+      parsed.entries = valid;
+      this.data = parsed; return this.data;
+    }
     this._log('ember-host: converge journal: journal at ' + this.path +
       ' has an unexpected shape (no entries array) — treated as empty; ' +
       'any pre-change state it held is LOST');
@@ -155,8 +171,13 @@ class Journal {
   }
   settle(entry, status) {
     if (!entry) return false;
+    /* BUILD 2058 (M-2): mirror record()'s rollback — if the
+     * save fails, restore the in-memory status so memory
+     * never claims settled while disk still says pending. */
+    const prev = entry.status;
     entry.status = status;
-    return this._save();
+    if (!this._save()) { entry.status = prev; return false; }
+    return true;
   }
   /* _save() → bool. M-10 (2057): a failed write is LOGGED and
    * reported to the caller — it still never throws (a journal

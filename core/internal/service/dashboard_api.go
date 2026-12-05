@@ -731,10 +731,19 @@ func (d *Daemon) runConnectionTest(engine *proxyEngine, controller *proxy.Contro
 		if again := engine.reserve(); again != nil {
 			result = proxy.RunConnectionTest(again, proxy.ConnectionTestURL, exitCheckTimeout, proxy.ConnectionTestTimeout)
 			engine.releaseFunc()()
+			controller = again // BUILD 2058 (L-8): the retest's session is the one the currency guard must compare against
 		}
 	}
 	if !result.OK {
 		result.ErrorCode = checkedFailure(result.ErrorCode)
+	}
+	// BUILD 2058 (L-8): currency guard — the seam already used
+	// at daemon.go's reconnect check: if the tested engine is
+	// no longer current, or its controller was replaced
+	// mid-test, the result describes a superseded session and
+	// must not be committed to lastTest/exit/lastConnected.
+	if d.currentEngine() != engine || engine.currentController() != controller {
+		return result
 	}
 	exit := result.Exit()
 	d.mu.Lock()

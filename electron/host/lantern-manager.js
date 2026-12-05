@@ -519,16 +519,30 @@ function defaultTransportFactory(deps) {
    * and close of the first dialed socket. Later dials are
    * silent (one socket per send; the renderer polls). */
   let dialLogged = false;
-  const dialPipe = deps.dialPipe || (() => new Promise((resolve, reject) => {
+  const dialPipe = deps.dialPipe || ((timeoutMs) => new Promise((resolve, reject) => {
     const first = !dialLogged;
     dialLogged = true;
     if (first) bc('ember-service: lantern-transport: pipe-connect begin (transport dial, net.connect)');
     const sock = net.connect(PIPE_PATH);
+    /* BUILD 2058 (M-3): the dial shares the request's timeout
+     * budget — net.connect to a wedged daemon's pipe has no
+     * deadline of its own and would hang every Lantern call. */
+    let dialTimer = null;
+    if (timeoutMs > 0) {
+      dialTimer = setTimeout(() => {
+        try { sock.destroy(); } catch {}
+        reject(new Error('the Lantern daemon did not answer: the pipe connect exceeded its ' +
+          Math.round(timeoutMs / 1000) + ' s budget'));
+      }, timeoutMs);
+    }
+    const clearDial = () => { if (dialTimer) { clearTimeout(dialTimer); dialTimer = null; } };
     sock.once('connect', () => {
+      clearDial();
       if (first) bc('ember-service: lantern-transport: pipe-connect ok (transport dial)');
       resolve(sock);
     });
     sock.once('error', (e) => {
+      clearDial();
       if (first) bc('ember-service: lantern-transport: pipe-connect FAILED (transport dial) ' + String((e && e.message) || e));
       reject(e);
     });
@@ -546,7 +560,7 @@ function defaultTransportFactory(deps) {
       const http2 = require('http2');
       if (bcFirst) bc('ember-service: lantern-transport: dial begin');
       let sock;
-      try { sock = await dialPipe(); }
+      try { sock = await dialPipe(req.timeoutMs); }
       catch (e) {
         if (bcFirst) bc('ember-service: lantern-transport: dial FAILED ' + String((e && e.message) || e));
         throw e;
@@ -567,7 +581,25 @@ function defaultTransportFactory(deps) {
               Math.round(req.timeoutMs / 1000) + ' s budget'));
           }, req.timeoutMs);
           stream.on('response', (h) => { status = h[':status'] || 0; });
-          stream.on('data', (c) => chunks.push(c));
+          /* BUILD 2058 (L-2): cap the buffered response body
+           * at 1 MiB (the app's existing 1<<20 pattern, cf.
+           * ur-manager's exchange) — an unbounded Buffer.concat
+           * from a wedged/malicious daemon is a memory risk. */
+          let bodyBytes = 0;
+          let overCap = false;
+          stream.on('data', (c) => {
+            if (overCap) return;   // already rejected: stop buffering entirely
+            bodyBytes += c.length;
+            if (bodyBytes > (1 << 20)) {
+              overCap = true;
+              chunks.length = 0;
+              clearTimeout(timer);
+              try { stream.close(); } catch {}
+              reject(new Error('the Lantern daemon response exceeded the 1 MiB limit'));
+              return;
+            }
+            chunks.push(c);
+          });
           stream.on('end', () => { clearTimeout(timer); resolve({ status, body: Buffer.concat(chunks) }); });
           stream.on('error', (e) => { clearTimeout(timer); reject(e); });
           if (req.body != null) stream.end(req.body);

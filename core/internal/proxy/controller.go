@@ -201,6 +201,9 @@ func NewController(cfg ControllerConfig) (*Controller, error) {
 		})
 	}
 
+	if cfg.Pass == nil {
+		return nil, errors.New("proxy: controller config has no pass (cfg.Pass is nil)")
+	}
 	session, err := factory(cfg.ProxyURL, cfg.Pass.RawToken)
 	if err != nil {
 		return nil, err

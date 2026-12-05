@@ -154,6 +154,16 @@ function exchangeURJWT(apiKey, opts) {
   opts = opts || {};
   const timeoutMs = opts.timeoutMs || EXCHANGE_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
+    /* BUILD 2058 (L-9): an overall wall-clock deadline in
+     * addition to the https socket-inactivity timeout below
+     * — a server that keeps the socket barely active could
+     * otherwise stretch the exchange far past timeoutMs. */
+    let settled = false;
+    const finish = (fn, v) => { if (settled) return; settled = true; clearTimeout(deadline); fn(v); };
+    const deadline = setTimeout(() => {
+      try { req.destroy(new Error('ur: auth-client exchange timed out')); } catch {}
+      finish(reject, new Error('ur: auth-client exchange timed out'));
+    }, timeoutMs);
     const body = JSON.stringify({ description: 'Ralysnd Ember (Windows)', device_spec: 'windows' });
     const req = https.request(API_BASE + '/network/auth-client', {
       method: 'POST',
@@ -170,16 +180,16 @@ function exchangeURJWT(apiKey, opts) {
       res.on('end', () => {
         let out = null;
         try { out = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* handled below */ }
-        if (!out) return reject(new Error('ur: auth-client exchange returned an unreadable response (HTTP ' + res.statusCode + ')'));
-        if (out.error && out.error.message) return reject(new Error('ur: auth-client refused the API key: ' + out.error.message));
+        if (!out) return finish(reject, new Error('ur: auth-client exchange returned an unreadable response (HTTP ' + res.statusCode + ')'));
+        if (out.error && out.error.message) return finish(reject, new Error('ur: auth-client refused the API key: ' + out.error.message));
         if (res.statusCode !== 200 || !out.by_client_jwt) {
-          return reject(new Error('ur: auth-client exchange failed (HTTP ' + res.statusCode + ') — the API key was not accepted'));
+          return finish(reject, new Error('ur: auth-client exchange failed (HTTP ' + res.statusCode + ') — the API key was not accepted'));
         }
-        resolve(out.by_client_jwt);
+        finish(resolve, out.by_client_jwt);
       });
     });
     req.on('timeout', () => req.destroy(new Error('ur: auth-client exchange timed out')));
-    req.on('error', (e) => reject(new Error('ur: auth-client exchange failed: ' + String((e && e.message) || e))));
+    req.on('error', (e) => finish(reject, new Error('ur: auth-client exchange failed: ' + String((e && e.message) || e))));
     req.end(body);
   });
 }
@@ -709,6 +719,28 @@ class UrManager {
 
   async runConnect(gen, apiKey, country) {
     const stale = () => this.attempt !== gen;
+    /* BUILD 2058 (H-1): stop the PREVIOUS session's tile at
+     * attempt start, inside the account lock, BEFORE the
+     * early-failure steps below (JWT exchange, account-file
+     * write, location resolution). Previously those steps
+     * could fail via failAttempt while the old tile kept
+     * carrying traffic under a state that read 'failed'.
+     * A failed stop fails this attempt honestly instead of
+     * leaving the old session running. */
+    if (this.tileSpawned || this.tileRunning()) {
+      let stopErr = null;
+      try {
+        await this.withLock(async () => { await this.proc.stop(TILE_PROC); });
+      } catch (e) { stopErr = e; }
+      if (stopErr) {
+        if (!stale()) this.failAttempt(gen, new Error('ur: reconnect could not stop the previous URnetwork core: ' + String((stopErr && stopErr.message) || stopErr)));
+        return;
+      }
+      this.tileSpawned = false;
+      this.listening = false;
+      this.proofPassed = false;
+    }
+    if (stale()) return;
     let jwt;
     try {
       jwt = await this.jwtFor(apiKey);
