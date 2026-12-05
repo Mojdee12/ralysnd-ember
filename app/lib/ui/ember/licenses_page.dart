@@ -450,6 +450,26 @@ class LicensesPage extends StatelessWidget {
                   },
                 ),
                 (
+                  // Build 2172 fix (L-1): the bundled Lyrebird
+                  // GPL-3.0 text is linked from this entry in
+                  // its own right — it used to be bundled but
+                  // reachable from no page (hidden by a test
+                  // carve-out, now removed).
+                  AppLocalizations.of(context).emberLicensesPageReadTheGpl3,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => _BundledLicenseTextPage(
+                          assetPath: 'assets/licenses/lyrebird-gpl-3.0.txt',
+                          titleText: AppLocalizations.of(
+                            context,
+                          ).emberLicensesPageGnuGpl30,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                (
                   AppLocalizations.of(context).emberLicensesPageSourceGuardianprojectTorAndroid,
                   () {
                     unawaited(AndroidCore.openUrl(_torAndroidSourceUrl));

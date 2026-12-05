@@ -275,12 +275,26 @@ void main() {
     test('lastconn files are deleted before every attempt', () {
       expect(src, contains('it.name.contains("lastconn")'));
       expect(src, contains('fun clearGatewayCache'));
-      // Called on the identity-open path (every attempt
-      // funnels through it) and on the gool path.
+      // PIN UPDATED (2172, F-1 / H-2): the deletion moved
+      // to the HEAD of bringUp — the one funnel every
+      // attempt (both slots, all transports, cached-identity
+      // reconnects included) passes through. The old shape
+      // (identity-open path + gool branch, ≥2 sites) was
+      // exactly the H-2 gap: the cached-identity early
+      // return skipped it on every reconnect.
       expect(
         'clearGatewayCache(context)'.allMatches(src).length,
-        greaterThanOrEqualTo(2),
+        greaterThanOrEqualTo(1),
       );
+      final bringUp = src.substring(
+        src.indexOf('private fun bringUp('),
+        src.indexOf('private fun finishBringUp'),
+      );
+      final head = bringUp.substring(
+        0,
+        bringUp.indexOf('if (settings.protocol == "gool")'),
+      );
+      expect(head, contains('clearGatewayCache(context)'));
     });
 
     test('identity lives under noBackupFilesDir', () {

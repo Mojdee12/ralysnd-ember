@@ -208,9 +208,16 @@ void main() {
     });
 
     test('Aether prober: debug, not trace', () {
-      final kt = _kt('AetherCore.kt');
-      expect(kt, contains('aether::prober=debug'));
-      expect(kt, isNot(contains('aether::prober=trace')));
+      // PIN UPDATED (2172, re-pointed): AetherCore.kt is
+      // retired; the core's logging is set by
+      // WarpNativeCore.prepareLogging (WarpNativeCore.kt),
+      // which defaults to info and never trace — the pin's
+      // intent (the core never runs at trace volume) holds
+      // in the new shape.
+      final kt = _kt('WarpNativeCore.kt');
+      expect(kt, contains('fun prepareLogging(level: String = "info")'));
+      expect(kt, contains('nativeSetEnv("RUST_LOG", "info,warp=\$level")'));
+      expect(kt, isNot(contains('trace')));
     });
   });
 

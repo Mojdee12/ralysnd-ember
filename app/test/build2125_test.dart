@@ -423,7 +423,12 @@ void main() {
         'DnsttCore.reapOrphan(',
         'WstunnelCore.reapOrphan(',
         'EmberWarpCore.reapOrphan(',
-        'AetherCore.reapOrphans(',
+        // PIN UPDATED (2172, AetherCore retired): the JNI
+        // warp driver's birth sweep is WarpJniCore
+        // .reapOrphans (a no-op by design — the in-process
+        // driver spawns no subprocesses — but the call keeps
+        // its shape in EmberApplication, verified there).
+        'WarpJniCore.reapOrphans(',
       ]) {
         expect(app, contains(call), reason: call);
       }

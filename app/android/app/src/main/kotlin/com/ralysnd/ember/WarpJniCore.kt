@@ -78,6 +78,13 @@ data class WarpRunOptions(
     val noize: String = "",
     val keepalive: Int = 25,
     val peer: String? = null,
+    // Build 2172 fix (L-3): the recorded endpoint winner for
+    // this network (the Dart WgEndpointMemory ledger), as a
+    // scan-ORDERING input only — among the fresh scan's
+    // ranked results, the winner's endpoint is tried first.
+    // It never pins or skips the scan (that was the retired
+    // 2164 pin, removed by the 2172 adoption).
+    val winnerPeer: String? = null,
 )
 
 class WarpJniSlot(
@@ -136,6 +143,68 @@ class WarpJniSlot(
     private var tunnelJob: Long? = null
     private var monitorThread: Thread? = null
 
+    // Build 2172 fix (B-2): the slot's generation + in-flight
+    // job discipline. Every stop() bumps [generation] and
+    // cancels [inFlightJob] — whatever phase the bring-up is
+    // in (identity, scan or tunnel) — and bringUp re-checks
+    // its captured generation after EVERY blocking step,
+    // aborting into teardown when stale, so a stopped slot
+    // can never resurrect to Connected. [inFlightJob] is the
+    // handle runJob reports via its onJobStarted callback
+    // (identity/scan jobs) or the tunnel/managed job once
+    // started; guarded by [lock].
+    private val generation = java.util.concurrent.atomic.AtomicLong(0)
+
+    @Volatile
+    private var inFlightJob: Long? = null
+
+    // Build 2116 (B5-9), restored in the 2172 fix: the last
+    // endpoint RTT the scan measured this run, in ms — the
+    // data probe scales its per-request read budget to the
+    // measured path (see probeIoTimeoutMs). Set from the
+    // winning endpoint's scan RTT at selection time.
+    @Volatile
+    var lastRttMs: Int = 0
+        private set
+
+    // Build 2172 fix (H-3): the probe-failure ledger behind
+    // topProbeReason() — the new driver's probe bookkeeping:
+    // every probe helper records its failure reason here
+    // (the retired driver's core-log probe lines have no
+    // equivalent in the JNI shape, so the reasons are the
+    // probe checks' own failure tokens + error text).
+    private val probeReasons = LinkedHashMap<String, Int>()
+
+    private fun recordProbeReason(reason: String) {
+        if (reason.isBlank()) return
+        synchronized(probeReasons) {
+            probeReasons[reason] = (probeReasons[reason] ?: 0) + 1
+        }
+    }
+
+    /** The most common probe-failure reason this run, with
+     *  its count (the retired driver's topProbeReason). */
+    private fun topProbeReason(): String = synchronized(probeReasons) {
+        probeReasons.maxByOrNull { it.value }
+            ?.let { "${it.key} ×${it.value}" } ?: ""
+    }
+
+    private fun currentGen(): Long = generation.get()
+
+    private fun isStale(gen: Long): Boolean = gen != generation.get()
+
+    /** Registers [job] as the slot's in-flight job for
+     *  generation [gen] (runJob's onJobStarted + the tunnel
+     *  starts). A registration from a stale generation is
+     *  cancelled on the spot — its bring-up is already dead. */
+    private fun trackJob(gen: Long, job: Long) {
+        if (gen == generation.get()) {
+            inFlightJob = job
+        } else {
+            WarpNativeCore.cancelJob(job)
+        }
+    }
+
     private val logRing = ArrayDeque<String>()
 
     private fun log(line: String) {
@@ -149,7 +218,11 @@ class WarpJniSlot(
         logRing.takeLast(maxLines)
     }
 
-    fun isConnected(): Boolean = running && connectedFlag
+    /** Connected means: running, connected, and carrying no
+     *  data-plane demotion (build 2080's semantics, restored
+     *  in the 2172 fix, H-3 — the first 2172 port dropped the
+     *  stale term, so a hollow session read Connected). */
+    fun isConnected(): Boolean = running && connectedFlag && !dataPlaneStale
 
     /** The engine validated this run's tunnel end-to-end (the
      *  proxy-ready gate + the judge) and the validation is
@@ -213,29 +286,45 @@ class WarpJniSlot(
         }
     }
 
+    /**
+     * Build 2172 fix (M-2): the check-and-open is FULLY
+     * inside the slot lock — the first 2172 port read
+     * [identity] outside the lock and assigned inside it, so
+     * two concurrent callers could both open identities and
+     * one handle was overwritten unfreed. Holding [lock]
+     * across the (deadline-bounded, B-1) native open makes
+     * the check, the open and the assignment one atomic step;
+     * no handle can be overwritten unfreed. (The name now
+     * tells the truth: the whole body is the locked section.)
+     * [gen] is the caller's bring-up generation: the native
+     * job is tracked as in-flight so stop() can cancel it.
+     */
     private fun openIdentityLocked(
         context: Context,
         settings: WarpRunSettings,
+        gen: Long = -1L,
     ): WarpResult<WarpIdentity> {
-        identity?.let { return WarpResult.Ok(it) }
-        WarpNativeCore.prepareLogging()
-        WarpCoreLog.sink = { line -> log(line) }
-        WarpNativeCore.applyEnvironment(settings)
-        clearGatewayCache(context)
-        val opened = WarpNativeCore.openIdentity(
-            identityPath(context),
-            settings.transport,
-        )
-        if (opened is WarpResult.Ok) {
-            synchronized(lock) { identity = opened.value }
-            log("identity open: ${opened.value.assignedEndpoint}")
-        } else if (opened is WarpResult.Err) {
-            if (WarpJniCore.CONNECT_IP_REFUSED.containsMatchIn(opened.message)) {
-                identityRefused = true
+        val effectiveGen = if (gen >= 0) gen else currentGen()
+        synchronized(lock) {
+            identity?.let { return WarpResult.Ok(it) }
+            WarpNativeCore.prepareLogging()
+            WarpCoreLog.setSink(id) { line -> log(line) }
+            WarpNativeCore.applyEnvironment(settings)
+            val opened = WarpNativeCore.openIdentity(
+                identityPath(context),
+                settings.transport,
+            ) { job -> trackJob(effectiveGen, job) }
+            if (opened is WarpResult.Ok) {
+                identity = opened.value
+                log("identity open: ${opened.value.assignedEndpoint}")
+            } else if (opened is WarpResult.Err) {
+                if (WarpJniCore.CONNECT_IP_REFUSED.containsMatchIn(opened.message)) {
+                    identityRefused = true
+                }
+                log("identity open failed: ${opened.message}")
             }
-            log("identity open failed: ${opened.message}")
+            return opened
         }
-        return opened
     }
 
     // ── settings ─────────────────────────────────────────────
@@ -285,7 +374,10 @@ class WarpJniSlot(
         }
         val settings = settingsFor(options)
         return try {
-            bringUp(context, settings, judgeFirst = true) == null
+            bringUp(
+                context, settings, judgeFirst = true,
+                winnerPeer = options.winnerPeer,
+            ) == null
         } catch (e: Exception) {
             lastError = e.message ?: e.javaClass.simpleName
             stage = "failed"
@@ -336,14 +428,21 @@ class WarpJniSlot(
         var lastDetail = ""
         for ((carrier, settings) in rungs) {
             val failure = try {
-                bringUp(context, settings, judgeFirst = true)
+                bringUp(
+                    context, settings, judgeFirst = true,
+                    winnerPeer = options.winnerPeer,
+                )
             } catch (e: Exception) {
                 e.message ?: e.javaClass.simpleName
             }
             if (failure != null) {
                 lastDetail = failure
                 log("rung $carrier failed: $failure")
-                teardownLocked()
+                teardown()
+                // B-2: a user stop aborts the whole walk —
+                // the ladder must not advance to the next
+                // rung and resurrect a stopped slot.
+                if (failure == "the connect was stopped") break
                 continue
             }
             // The rung carries (proxy-ready + judge). The warp
@@ -352,13 +451,21 @@ class WarpJniSlot(
             val proof = warpProofOutcome()
             if (proof == WarpProof.OFF) {
                 lastDetail = "the exit was not a WARP exit (warp=off)"
-                teardownLocked()
+                teardown()
                 continue
             }
             val data = dataProbe()
             if (data["ok"] != true) {
                 lastDetail = "the rung carried no data (${data["detail"]})"
-                teardownLocked()
+                teardown()
+                continue
+            }
+            // B-2: a user stop that landed during the proof /
+            // data probe must not let the ladder report a
+            // Connected rung for a stopped slot.
+            if (!running || !connectedFlag) {
+                lastDetail = "the connect was stopped"
+                teardown()
                 continue
             }
             return mapOf(
@@ -392,21 +499,36 @@ class WarpJniSlot(
         context: Context,
         settings: WarpRunSettings,
         judgeFirst: Boolean,
+        winnerPeer: String? = null,
     ): String? {
+        // Build 2172 fix (B-2): this bring-up's generation —
+        // re-checked after EVERY blocking step below; a stop
+        // that lands mid-bring-up bumps the slot generation
+        // and this attempt aborts into teardown instead of
+        // finishing into Connected.
+        val gen = currentGen()
         startedAtMs = System.currentTimeMillis()
         lastError = ""
         scanCycleFailed = false
         dataPlaneStale = false
         socksRefusals = 0
+        lastRttMs = 0
+        synchronized(probeReasons) { probeReasons.clear() }
         profile = settings.noize
         stage = "identity"
         stageLabel = "identity"
+        // Build 2172 fix (H-2): *-lastconn.toml is deleted at
+        // the HEAD of EVERY bringUp — both slots, all
+        // transports, cached-identity reconnects included.
+        // (The first 2172 port deleted it only inside
+        // openIdentityLocked's slow path, which the cached-
+        // identity early return skipped on every reconnect.)
+        clearGatewayCache(context)
+        WarpCoreLog.setSink(id) { line -> log(line) }
 
         if (settings.protocol == "gool") {
             WarpNativeCore.prepareLogging()
-            WarpCoreLog.sink = { line -> log(line) }
             WarpNativeCore.applyEnvironment(settings)
-            clearGatewayCache(context)
             stage = "scan"
             stageLabel = "scanning"
             val started = WarpNativeCore.startManaged(settings, dataDir(context).absolutePath)
@@ -417,21 +539,60 @@ class WarpJniSlot(
             }
             val job = (started as WarpResult.Ok).value
             synchronized(lock) { tunnelJob = job }
+            trackJob(gen, job)
             running = true
             stage = "tunnel"
             val readyError = WarpNativeCore.awaitProxyReady(
                 job, socksPort, MANAGED_STARTUP_MS,
             )
+            // B-2: generation re-check after the blocking
+            // proxy-ready wait.
+            if (isStale(gen)) {
+                teardown()
+                return "the connect was stopped"
+            }
             if (readyError != null) {
+                // Build 2172 fix (M-1): the managed job is
+                // stopped on this failure path — it never
+                // leaks holding the SOCKS port until some
+                // later teardown happens to run.
+                WarpNativeCore.stopTunnel(job)
+                synchronized(lock) { if (tunnelJob == job) tunnelJob = null }
+                running = false
                 lastError = readyError
                 stage = "failed"
                 return readyError
             }
             server = settings.pinnedPeer
-            return finishBringUp(settings)
+            // Build 2172 fix (M-1): gool gets the judge too —
+            // the same no-data gate the ladder rungs get —
+            // before finishBringUp may declare Connected.
+            if (judgeFirst) {
+                val verdict = judge()
+                // B-2: generation re-check after the judge.
+                if (isStale(gen)) {
+                    teardown()
+                    return "the connect was stopped"
+                }
+                if (verdict != null) {
+                    WarpNativeCore.stopTunnel(job)
+                    synchronized(lock) { if (tunnelJob == job) tunnelJob = null }
+                    running = false
+                    lastError = verdict
+                    stage = "failed"
+                    return verdict
+                }
+            }
+            return finishBringUp(settings, gen)
         }
 
-        val opened = openIdentityLocked(context, settings)
+        val opened = openIdentityLocked(context, settings, gen)
+        // B-2: generation re-check after the blocking
+        // identity open.
+        if (isStale(gen)) {
+            teardown()
+            return "the connect was stopped"
+        }
         if (opened is WarpResult.Err) {
             lastError = opened.message
             stage = "failed"
@@ -448,9 +609,23 @@ class WarpJniSlot(
 
         stage = "scan"
         stageLabel = "scanning"
+        // Build 2172 fix (M-3): the judge-rotation exclusion
+        // set is threaded INTO the scan — it starts empty on
+        // the first scan of a bring-up and accumulates every
+        // judged-dead edge, so any re-scan inside this
+        // bring-up (the ECH retry in WarpNativeCore.scan)
+        // actually excludes them.
+        val excluded = mutableSetOf<String>()
         val runnersUp = mutableListOf<WarpEndpoint>()
-        val scanned = WarpNativeCore.scan(identity, settings) { others ->
-            runnersUp.addAll(others)
+        val scanned = WarpNativeCore.scan(
+            identity, settings, excluded,
+            onRunnersUp = { others -> runnersUp.addAll(others) },
+            onJobStarted = { job -> trackJob(gen, job) },
+        )
+        // B-2: generation re-check after the blocking scan.
+        if (isStale(gen)) {
+            teardown()
+            return "the connect was stopped"
         }
         if (scanned is WarpResult.Err) {
             scanCycleFailed = true
@@ -459,12 +634,34 @@ class WarpJniSlot(
             return scanned.message
         }
         val winner = (scanned as WarpResult.Ok).value
-        val candidates = (listOf(winner) + runnersUp).distinctBy { it.socket }
-        val excluded = mutableSetOf<String>()
+        // Build 2172 fix (L-3): the recorded endpoint winner
+        // (plan §1.4.3) ORDERS the fresh scan's results — when
+        // it is among them, it is tried first; the scan still
+        // ran fresh and every candidate still faces the
+        // proxy-ready gate + judge.
+        var candidates = (listOf(winner) + runnersUp).distinctBy { it.socket }
+        val recordedWinner = winnerPeer?.trim().orEmpty()
+        if (recordedWinner.isNotEmpty()) {
+            val idx = candidates.indexOfFirst { it.socket == recordedWinner }
+            if (idx > 0) {
+                candidates = listOf(candidates[idx]) +
+                    candidates.filterIndexed { i, _ -> i != idx }
+                log("recorded winner $recordedWinner ordered first")
+            }
+        }
         var failure: String? = null
         for ((index, endpoint) in candidates.withIndex()) {
+            // B-2: generation re-check before each tunnel
+            // attempt of the rotation.
+            if (isStale(gen)) {
+                teardown()
+                return "the connect was stopped"
+            }
             server = endpoint.socket
             rtt = if (endpoint.rttMs > 0) "${endpoint.rttMs}" else ""
+            // B5-9: the scan's measured RTT for the selected
+            // endpoint feeds the probe's read budget.
+            if (endpoint.rttMs > 0) lastRttMs = endpoint.rttMs.toInt()
             stage = "selected"
             stageLabel = "selected ${endpoint.socket}"
             val started = WarpNativeCore.startTunnel(identity, endpoint, settings)
@@ -475,12 +672,19 @@ class WarpJniSlot(
             }
             val job = (started as WarpResult.Ok).value
             synchronized(lock) { tunnelJob = job }
+            trackJob(gen, job)
             running = true
             stage = "tunnel"
             stageLabel = "tunnel"
             val readyError = WarpNativeCore.awaitProxyReady(
                 job, socksPort, TUNNEL_STARTUP_MS,
             )
+            // B-2: generation re-check after the blocking
+            // proxy-ready wait.
+            if (isStale(gen)) {
+                teardown()
+                return "the connect was stopped"
+            }
             if (readyError != null) {
                 failure = readyError
                 WarpNativeCore.stopTunnel(job)
@@ -491,6 +695,11 @@ class WarpJniSlot(
             }
             if (judgeFirst) {
                 val verdict = judge()
+                // B-2: generation re-check after the judge.
+                if (isStale(gen)) {
+                    teardown()
+                    return "the connect was stopped"
+                }
                 if (verdict != null) {
                     // The judge dropped this edge (plan §1.4.2):
                     // a tunnel that carries no data is never
@@ -508,14 +717,20 @@ class WarpJniSlot(
             if (index > 0) {
                 log("settled on runner-up ${endpoint.socket}")
             }
-            return finishBringUp(settings)
+            return finishBringUp(settings, gen)
         }
         lastError = failure ?: "no endpoint carried a connection"
         stage = "failed"
         return lastError
     }
 
-    private fun finishBringUp(settings: WarpRunSettings): String? {
+    private fun finishBringUp(settings: WarpRunSettings, gen: Long): String? {
+        // B-2: the final gate — a slot stopped at any point
+        // during bring-up NEVER reaches Connected.
+        if (isStale(gen)) {
+            teardown()
+            return "the connect was stopped"
+        }
         connectedFlag = true
         validatedAtMs = SystemClock.elapsedRealtime()
         stage = "connected"
@@ -578,16 +793,28 @@ class WarpJniSlot(
     }
 
     /** While running: poll the tunnel job once a second; a job
-     *  that ends on its own ends the session honestly. */
+     *  that ends on its own ends the session honestly.
+     *  Build 2172 fix (M-7): the monitor CAPTURES its job
+     *  handle and its generation, and refuses to act when the
+     *  slot's current job differs (a stale monitor from a
+     *  previous session must never mark a new session — whose
+     *  core handle may even reuse the number — failed). */
     private fun startMonitor() {
         val job = synchronized(lock) { tunnelJob } ?: return
+        val gen = currentGen()
         monitorThread = Thread({
             while (true) {
                 Thread.sleep(1_000)
                 val current = synchronized(lock) { tunnelJob }
                 if (current == null || current != job || !running) break
+                if (isStale(gen)) break
                 val state = runCatching { WarpNativeCore.pollJob(job) }.getOrNull()
                 if (state is WarpJobState.Done) {
+                    // Re-check before acting: the session may
+                    // have been replaced while we polled.
+                    val stillMine = synchronized(lock) { tunnelJob } == job &&
+                        !isStale(gen)
+                    if (!stillMine) break
                     connectedFlag = false
                     running = false
                     stage = if (state.ok) "stopped" else "failed"
@@ -603,13 +830,32 @@ class WarpJniSlot(
 
     // ── stop / state ─────────────────────────────────────────
 
+    /**
+     * A user stop (build 2172 fix, B-2): bump the generation
+     * FIRST, then cancel the CURRENT in-flight job — identity,
+     * scan or tunnel, whatever phase the bring-up is in —
+     * through the native cancel, then tear down. A bring-up
+     * blocked in any step wakes to a cancelled job / a stale
+     * generation and aborts into teardown; it can never finish
+     * into Connected after this call.
+     */
     fun stop() {
-        teardownLocked()
+        generation.incrementAndGet()
+        inFlightJob?.let { WarpNativeCore.cancelJob(it) }
+        teardown()
         stage = "stopped"
         stageLabel = ""
     }
 
-    private fun teardownLocked() {
+    /**
+     * The teardown proper (renamed in the 2172 fix, M-2: the
+     * old name teardownLocked claimed a lock it never took —
+     * the handle snapshot/clear below DOES synchronize on
+     * [lock], and the rest is volatile state + native calls).
+     * Also joins the monitor thread (bounded, M-7) so no
+     * monitor outlives its session.
+     */
+    private fun teardown() {
         val job = synchronized(lock) {
             val j = tunnelJob
             tunnelJob = null
@@ -623,7 +869,17 @@ class WarpJniSlot(
                 WarpNativeCore.awaitProxyClosed(socksPort, PORT_RELEASE_MS)
             }
         }
+        val monitor = monitorThread
         monitorThread = null
+        if (monitor != null && monitor !== Thread.currentThread()) {
+            runCatching {
+                monitor.interrupt()
+                monitor.join(MONITOR_JOIN_MS)
+            }
+        }
+        synchronized(lock) {
+            if (inFlightJob == job) inFlightJob = null
+        }
         running = false
         connectedFlag = false
     }
@@ -646,7 +902,7 @@ class WarpJniSlot(
             "identity" to identityPresent(context),
             "engineValidated" to engineValidationFresh(),
             "identityRefused" to identityRefused,
-            "probeTopReason" to "",
+            "probeTopReason" to topProbeReason(),
             "traceError" to (lastTraceError ?: ""),
             "log" to logTail(60).joinToString("\n"),
         )
@@ -739,15 +995,35 @@ class WarpJniSlot(
             e is SocketTimeoutException || lastFailureWasTimeout -> "TIMEOUT"
             else -> "OTHER"
         }
-        fun fail(reason: String, kind: String): Map<String, Any> = mapOf(
-            "ok" to false,
-            "detail" to reason,
-            "ms" to ms(),
-            "viaEngineValidation" to false,
-            "viaCounterCorroboration" to false,
-            "failureKind" to kind,
-            "probedEndpoint" to probedEndpoint,
-        )
+        fun fail(reason: String, kind: String): Map<String, Any> {
+            // Build 2172 fix (H-3): a post-connect data probe
+            // that FAILS is the new driver's equivalent of the
+            // retired driver's post-CONNECTED data-plane retry
+            // line — the data plane is convicted dead, so the
+            // stale flag is set (isConnected() then reads
+            // false) until a later probe passes and clears it
+            // (the success path below). The failure also feeds
+            // the probe-reason ledger behind probeTopReason.
+            if (running && connectedFlag) {
+                if (!dataPlaneStale) {
+                    log(
+                        "data probe failed after CONNECTED — readiness " +
+                            "withdrawn until the data plane re-proves",
+                    )
+                }
+                dataPlaneStale = true
+            }
+            recordProbeReason(reason.substringBefore(" ["))
+            return mapOf(
+                "ok" to false,
+                "detail" to reason,
+                "ms" to ms(),
+                "viaEngineValidation" to false,
+                "viaCounterCorroboration" to false,
+                "failureKind" to kind,
+                "probedEndpoint" to probedEndpoint,
+            )
+        }
         try {
             if (!probe204(http204Urls, deadline) { lastFailureWasTimeout = it }) {
                 return fail(
@@ -831,8 +1107,25 @@ class WarpJniSlot(
             path = path,
             body = body,
             contentType = contentType,
-            ioTimeoutMs = PROBE_IO_TIMEOUT_MS,
+            ioTimeoutMs = probeIoTimeoutMs(),
             maxBody = maxBody,
+        )
+    }
+
+    /** The per-request read budget for one probe transfer
+     *  (build 2116, B5-9 — restored in the 2172 fix, it was
+     *  lost in the first JNI port): ten times the endpoint
+     *  RTT the scan measured for this run, bounded — a fixed
+     *  budget is wrong in both directions (one dead endpoint
+     *  eats the whole probe on a fast path; a slow path's
+     *  honest transfers starve on a short one). Falls back
+     *  to the standing budget before any RTT is known. */
+    private fun probeIoTimeoutMs(): Int {
+        val rtt = lastRttMs
+        if (rtt <= 0) return PROBE_IO_TIMEOUT_MS
+        return (rtt * 10).coerceIn(
+            PROBE_IO_TIMEOUT_MIN_MS,
+            PROBE_IO_TIMEOUT_MAX_MS,
         )
     }
 
@@ -1189,6 +1482,19 @@ class WarpJniSlot(
         private const val DATA_PROBE_TOTAL_MS = 45_000L
         private const val TRACE_IO_TIMEOUT_MS = 15_000
         private const val PROBE_IO_TIMEOUT_MS = 10_000
+
+        // Build 2116 (B5-9): the probe's RTT-scaled read
+        // budget bounds — 10× the measured RTT, never below
+        // 7.5 s (a fresh gateway's first transfers are slow
+        // beyond the scan's RTT) and never above 25 s (one
+        // dead endpoint must not eat the probe).
+        private const val PROBE_IO_TIMEOUT_MIN_MS = 7_500
+        private const val PROBE_IO_TIMEOUT_MAX_MS = 25_000
+
+        // Build 2172 fix (M-7): the monitor thread is joined
+        // on teardown, bounded so a wedged poll can never
+        // stall a stop.
+        private const val MONITOR_JOIN_MS = 2_000L
         private const val TRACE_MAX_BODY_BYTES = 16_384
         private const val PROBE_ECHO_MAX_BODY_BYTES = 1_048_576
         private const val RAW_HEADER_CAP = 32_768

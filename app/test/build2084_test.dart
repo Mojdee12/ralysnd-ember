@@ -101,7 +101,10 @@ void main() {
     });
 
     test('the permitted hosts are the probe recipe\'s HTTP hosts', () {
-      final kt = ktSrc('AetherCore.kt');
+      // PIN UPDATED (2172, re-pointed): the probe recipe
+      // lives in WarpJniCore.kt (WarpJniSlot's http204Urls)
+      // with the same two hosts in the same order.
+      final kt = ktSrc('WarpJniCore.kt');
       final urls = region(kt, 'private val http204Urls', 'private val https204Urls');
       expect(urls, contains('"http://www.gstatic.com/generate_204"'));
       expect(
@@ -118,7 +121,11 @@ void main() {
 
   group('build 2084 — probe failures carry their exception', () {
     test('the pure formatter appends the error in brackets', () {
-      final kt = ktSrc('AetherCore.kt');
+      // PIN UPDATED (2172, re-pointed): probeFailDetail /
+      // probeErrorText carried over verbatim into
+      // WarpJniCore's companion (the code states the 2084
+      // carry-over in its own comments).
+      final kt = ktSrc('WarpJniCore.kt');
       expect(kt, contains('fun probeFailDetail(reason: String, error: String?)'));
       expect(
         kt,
@@ -129,29 +136,44 @@ void main() {
     });
 
     test('dataProbe folds the recorded error into every fail detail', () {
-      final kt = ktSrc('AetherCore.kt');
+      final kt = ktSrc('WarpJniCore.kt');
       final probe = region(kt, 'fun dataProbe()', 'private fun probeRequest');
       expect(probe, contains('probeFailDetail("http204=no", lastProbeError)'));
       expect(probe, contains('probeFailDetail("https204=no", lastProbeError)'));
       expect(probe, contains('probeFailDetail("down=\$down", lastProbeError)'));
       expect(probe, contains('probeFailDetail("up=0", lastProbeError)'));
-      // The standing wrapper in bringUp is untouched.
-      expect(kt, contains('"data did not pass (\${detail.ifEmpty { "no detail" }})"'));
+      // PIN UPDATED (2172, re-pointed): the old native
+      // bringUp wrapper ("data did not pass (\$detail)") is
+      // gone with the subprocess driver; the caller-facing
+      // wrapper that folds the probe detail into the thrown
+      // line now lives in the Dart controller, untouched.
+      final dart = File('lib/aether/aether_controller.dart')
+          .readAsStringSync();
+      expect(
+        dart,
+        contains(
+          "'the engine answered, but real data did not pass through it'\n      '\${detail.isNotEmpty ? ' (\$detail)' : ''}'",
+        ),
+      );
     });
 
     test('the success detail string is unchanged', () {
-      final kt = ktSrc('AetherCore.kt');
+      final kt = ktSrc('WarpJniCore.kt');
       final probe = region(kt, 'fun dataProbe()', 'private fun probeRequest');
       expect(probe, contains('"detail" to "http=204 https=204 down=\$down " +'));
       expect(probe, contains('"up=\$DATA_PROBE_UP_BYTES"'));
     });
 
     test('no probe helper swallows its exception silently anymore', () {
-      final kt = ktSrc('AetherCore.kt');
+      final kt = ktSrc('WarpJniCore.kt');
       for (final helper in [
         region(kt, 'private fun probe204', 'private fun probeDownload'),
         region(kt, 'private fun probeDownload', 'private fun probeUploadEcho'),
-        region(kt, 'private fun probeUploadEcho', 'private fun topProbeReason'),
+        // PIN UPDATED (2172): the third helper's region
+        // now ends at probeUploadEcho's successor in
+        // WarpJniCore, socksSocket (topProbeReason was an
+        // AetherCore-only helper).
+        region(kt, 'private fun probeUploadEcho', 'private fun socksSocket'),
       ]) {
         expect(helper, isNot(contains('catch (_: Exception)')));
         expect(helper, contains('lastProbeError = probeErrorText(e)'));

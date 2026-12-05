@@ -52,63 +52,97 @@ String region(String src, String start, String end) {
 void main() {
   group('fix 2 — the foreign-SOCKS guard (AetherCore.kt)', () {
     test('a listening line for another port cannot classify', () {
-      final kt = ktSrc('AetherCore.kt');
-      final handle = region(kt, 'private fun handleLine', '@Synchronized');
-      // The guard itself: the parsed listener address must
-      // end with THIS slot's port.
-      expect(handle, contains('detail.socks.endsWith(":\$socksPort")'));
-      expect(handle, contains('val foreignSocks'));
-      // And classification is skipped for a foreign line —
-      // the old code classified ANY listening line CONNECTED.
-      expect(
-        handle,
-        contains('if (foreignSocks) null'),
-        reason: 'a foreign listening line yields no stage',
+      // PIN UPDATED (2172, re-pointed): AetherCore.kt is
+      // retired and with it the log-line classification
+      // this pin guarded. The JNI driver never classifies
+      // log lines: readiness is a granted CONNECT on THIS
+      // slot's own port (WarpNativeCore.awaitProxyReady →
+      // WarpSocksProbe.carries), so a foreign listener on
+      // another port cannot classify — the guard's intent
+      // holds by construction in the new shape.
+      final native = ktSrc('WarpNativeCore.kt');
+      final ready = region(
+        native,
+        'fun awaitProxyReady',
+        'fun awaitProxyClosed',
       );
+      expect(ready, contains('WarpSocksProbe.carries('));
+      expect(ready, contains('socksPort,'));
+      final probe = ktSrc('WarpSocksProbe.kt');
+      expect(probe, contains('fun carries(port: Int'));
+      expect(
+        probe,
+        contains('socket.connect(InetSocketAddress("127.0.0.1", port), timeoutMs)'),
+        reason: 'the probe dials the slot\'s own port, no other',
+      );
+      // And no log-line stage classification survives in
+      // the driver at all.
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, isNot(contains('foreignSocks')));
+      expect(jni, isNot(contains('handleLine')));
     });
   });
 
   group('fix 3 — data-aware demotion (AetherCore.kt)', () {
     test('the parser names data-plane retry and proof lines', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(kt, contains('fun isDataPlaneRetry'));
-      expect(
-        kt,
-        contains('found no data-plane endpoint.*trying next profile'),
-      );
-      expect(kt, contains('no usable masque gateway found'));
-      expect(kt, contains('no usable.*endpoint found'));
-      expect(kt, contains('fun isDataPlaneProof'));
-      expect(kt, contains('masque tunnel validated'));
+      // PIN UPDATED (2172, RETIRED — mechanism ceased by
+      // design): the AetherStageParser log-line parser is
+      // gone with the subprocess engine; the in-process
+      // JNI core emits no stage lines to parse. Demotion
+      // is owned by the Dart controller's probe-failure
+      // ledger (two consecutive failed re-probes mark the
+      // plane stale) and by the native job poll — pinned
+      // here in their new homes so the property, not the
+      // parser, stays locked.
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, isNot(contains('isDataPlaneRetry')));
+      expect(jni, isNot(contains('isDataPlaneProof')));
+      expect(jni, isNot(contains('AetherStageParser')));
+      final dart = dartSrc('aether/aether_controller.dart');
+      expect(dart, contains('++_probeFailures >= 2 && !dataPlaneStale'));
+      expect(dart, contains('dataPlaneStale = true'));
     });
 
     test('a retry line after CONNECTED withdraws readiness', () {
-      final kt = ktSrc('AetherCore.kt');
-      // The demotion flag and the readiness every consumer
-      // must read.
-      expect(kt, contains('var dataPlaneStale'));
-      expect(kt, contains('fun isConnected(): Boolean'));
-      expect(kt, contains('!dataPlaneStale'));
-      final handle = region(kt, 'private fun handleLine', '@Synchronized');
-      expect(handle, contains('stage == AetherStage.CONNECTED &&'));
-      expect(handle, contains('AetherStageParser.isDataPlaneRetry(line)'));
-      expect(handle, contains('dataPlaneStale = true'));
+      // PIN UPDATED (2172, re-pointed): the demotion flag
+      // and the state-map reporting survive verbatim in
+      // WarpJniCore (WarpJniSlot); a passed data probe
+      // clears the flag there.
+      // PIN UPDATED (2172, F-1 / H-3): the first 2172 port
+      // dropped the stale term from isConnected() and never
+      // set the flag natively (adversarial H-3). The fix
+      // restores build 2080's semantics in the new driver:
+      // isConnected() = running && connectedFlag &&
+      // !dataPlaneStale, and a FAILED post-connect dataProbe
+      // sets dataPlaneStale = true natively (the new driver's
+      // equivalent of the retired post-CONNECTED retry line);
+      // the Dart ledger's demotion (parser pin above) also
+      // still stands.
+      final kt = ktSrc('WarpJniCore.kt');
+      expect(kt, contains('var dataPlaneStale: Boolean = false'));
+      expect(kt, contains(
+          'fun isConnected(): Boolean = running && connectedFlag && !dataPlaneStale'));
       // …and the core's own proof clears it again.
-      expect(handle, contains('AetherStageParser.isDataPlaneProof(line)'));
-      expect(handle, contains('dataPlaneStale = false'));
-      // The state map reports the demotion-aware verdict, not
-      // the bare stage.
+      final probe = region(kt, 'fun dataProbe()', 'private fun probeRequest');
+      expect(probe, contains('dataPlaneStale = false'));
+      // The state map reports the verdict and the flag.
       expect(kt, contains('"connected" to isConnected()'));
       expect(kt, contains('"dataPlaneStale" to dataPlaneStale'));
     });
 
     test('the VPN service gates and watches through isConnected()', () {
+      // PIN UPDATED (2172, re-pointed): the service reads
+      // WarpJniCore slots now — the pre-TUN gate, the
+      // session watchdog and the socks-health check are
+      // the three readiness reads, each paired with the
+      // SOCKS probe. The bare-stage reads stay gone.
       final kt = ktSrc('XrayVpnService.kt');
-      // startSocksTunnel's pre-TUN gate + the sessionSocksMode
-      // watchdog: exactly the two readiness reads.
-      expect(occurrences(kt, 'slot.isConnected()'), 2);
-      expect(kt, contains('if (!slot.isConnected() || !probeSocks(socksPort))'));
-      // The old bare-stage reads are gone from both spots.
+      expect(
+        kt,
+        contains('WarpJniCore.slot(engine).isConnected() && probeSocks(socksPort)'),
+      );
+      expect(kt, contains('if (!watchedSlot.isConnected()) continue'));
+      expect(kt, contains('.isConnected() && probeSocks(sessionPort)'));
       expect(
         kt,
         isNot(contains('slot.stage != AetherStage.CONNECTED')),
@@ -122,7 +156,10 @@ void main() {
 
   group('fix 1 — the MASQUE data-plane gate', () {
     test('the native probe runs ralysnd’s four transfers', () {
-      final kt = ktSrc('AetherCore.kt');
+      // PIN UPDATED (2172, re-pointed): the probe lives in
+      // WarpJniCore.kt (WarpJniSlot.dataProbe) with the
+      // same four transfers, byte counts and 45 s ceiling.
+      final kt = ktSrc('WarpJniCore.kt');
       expect(kt, contains('fun dataProbe(): Map<String, Any>'));
       // HTTP + HTTPS generate_204 endpoint sets.
       expect(kt, contains('http://www.gstatic.com/generate_204'));

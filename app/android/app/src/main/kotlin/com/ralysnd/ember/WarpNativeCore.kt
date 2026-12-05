@@ -30,14 +30,28 @@ import java.net.Socket
 
 /** The shim's log sink: core stderr lines land here
  *  (warp_jni.c nativeCaptureLogs -> CoreLog.fromCore upstream).
- *  The driver points [sink] at the active slot's log ring. */
+ *  Build 2172 fix (L-2): the sink is PER SLOT — each slot
+ *  registers its own ring under its id and the core's lines
+ *  go to the slot whose bring-up is currently active
+ *  ([activeSlot], set by the driver at every bring-up head),
+ *  so cfwarp and masque bring-ups no longer overwrite one
+ *  global sink and cross-contaminate each other's log tails. */
 object WarpCoreLog {
+    private val sinks =
+        java.util.concurrent.ConcurrentHashMap<String, (String) -> Unit>()
+
     @Volatile
-    var sink: ((String) -> Unit)? = null
+    var activeSlot: String? = null
+
+    fun setSink(slot: String, sink: (String) -> Unit) {
+        sinks[slot] = sink
+        activeSlot = slot
+    }
 
     @JvmStatic
     fun fromCore(line: String) {
-        sink?.invoke(line)
+        val slot = activeSlot ?: return
+        sinks[slot]?.invoke(line)
     }
 }
 
@@ -52,8 +66,17 @@ object WarpNativeCore {
         return JSONObject(nativeVersion()).optString("version").ifEmpty { null }
     }
 
-    fun openIdentity(path: String, transport: String): WarpResult<WarpIdentity> =
-        runJob(nativeIdentityOpen(WarpPayloads.open(path, transport))) { result ->
+    fun openIdentity(
+        path: String,
+        transport: String,
+        onJobStarted: (Long) -> Unit = {},
+    ): WarpResult<WarpIdentity> =
+        runJob(
+            nativeIdentityOpen(WarpPayloads.open(path, transport)),
+            deadlineMs = IDENTITY_DEADLINE_MS,
+            jobKind = "identity",
+            onJobStarted = onJobStarted,
+        ) { result ->
             val summary = result.getJSONObject("summary")
             WarpIdentity(
                 handle = result.getLong("identity"),
@@ -70,6 +93,7 @@ object WarpNativeCore {
         settings: WarpRunSettings,
         excluded: Set<String> = emptySet(),
         onRunnersUp: (List<WarpEndpoint>) -> Unit = {},
+        onJobStarted: (Long) -> Unit = {},
     ): WarpResult<WarpEndpoint> {
         // A pinned peer skips the scan entirely, the same way
         // `--peer` does.
@@ -77,7 +101,9 @@ object WarpNativeCore {
             return WarpResult.Ok(WarpEndpoint(host, port, rttMs = 0))
         }
 
-        val first = scanOnce(identity, echable(settings), excluded, onRunnersUp)
+        val first = scanOnce(
+            identity, echable(settings), excluded, onRunnersUp, onJobStarted,
+        )
         // A network that blocks the ECH lookup should not cost
         // the whole protocol: go on without ECH, as the desktop
         // app does.
@@ -88,10 +114,23 @@ object WarpNativeCore {
                 settings.copy(fetchEch = false),
                 excluded,
                 onRunnersUp,
+                onJobStarted,
             )
         } else {
             first
         }
+    }
+
+    /** The hard scan deadline for a run, by scan-mode wire
+     *  string — the same table the Dart side bounds the
+     *  MASQUE ladder with (aether_platform's
+     *  masqueScanDeadlineMs: turbo 45 s / balanced 120 s /
+     *  thorough 300 s); the remaining wire modes take the
+     *  thorough bound. */
+    fun scanDeadlineMs(settings: WarpRunSettings): Long = when (settings.scanMode) {
+        "turbo", "swift" -> 45_000L
+        "balanced", "smart" -> 120_000L
+        else -> 300_000L
     }
 
     /** When the ECH key was last found missing; for a while ECH
@@ -114,9 +153,13 @@ object WarpNativeCore {
         settings: WarpRunSettings,
         excluded: Set<String>,
         onRunnersUp: (List<WarpEndpoint>) -> Unit,
+        onJobStarted: (Long) -> Unit = {},
     ): WarpResult<WarpEndpoint> =
         runJob(
             nativeScanStart(identity.handle, WarpPayloads.scan(settings, excluded)),
+            deadlineMs = scanDeadlineMs(settings),
+            jobKind = "scan",
+            onJobStarted = onJobStarted,
         ) { reply ->
             // Older cores send no `also`; the scan then simply
             // has no runners-up.
@@ -226,6 +269,15 @@ object WarpNativeCore {
         nativeJobFree(job)
     }
 
+    /** Cancels a running job WITHOUT freeing it (build 2172
+     *  fix, B-2): a slot's stop() cancels whatever job is in
+     *  flight — identity, scan or tunnel — through here; the
+     *  job's owner (runJob's finally, or the tunnel teardown)
+     *  still frees the handle exactly once. */
+    fun cancelJob(job: Long) {
+        runCatching { nativeJobCancel(job) }
+    }
+
     fun pollJob(job: Long): WarpJobState {
         val reply = JSONObject(nativeJobPoll(job))
         return when {
@@ -255,9 +307,24 @@ object WarpNativeCore {
      * identity and tunnel setup usually finish in well under a
      * second, while a thorough scan can run for a minute and
      * gains nothing from being asked more often.
+     *
+     * Build 2172 fix (B-1): the poll has a HARD DEADLINE,
+     * [deadlineMs] per job type ([jobKind] names it in the
+     * failure). Before this fix the loop exited only when the
+     * core answered — a job that never completes (a stuck scan
+     * on a hostile network, a core-side hang) looped forever
+     * on the platform channel's worker thread and starved
+     * every stop/state call queued behind it. On expiry the
+     * job is cancelled and a failure returned; the finally
+     * still frees the handle. [onJobStarted] hands the handle
+     * to the caller the moment it exists (B-2: the owning slot
+     * tracks it so stop() can cancel the in-flight job).
      */
     private fun <T> runJob(
         startReply: String,
+        deadlineMs: Long,
+        jobKind: String,
+        onJobStarted: (Long) -> Unit = {},
         transform: (JSONObject) -> T,
     ): WarpResult<T> {
         val started = JSONObject(startReply)
@@ -267,7 +334,9 @@ object WarpNativeCore {
             )
         }
         val id = started.getLong("job")
+        onJobStarted(id)
         var interval = 40L
+        val deadline = SystemClock.elapsedRealtime() + deadlineMs
         try {
             while (true) {
                 val polled = JSONObject(nativeJobPoll(id))
@@ -284,6 +353,13 @@ object WarpNativeCore {
                         )
                     }
                 }
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    runCatching { nativeJobCancel(id) }
+                    return WarpResult.Err(
+                        "the $jobKind job did not finish within " +
+                            "${deadlineMs / 1000}s and was cancelled",
+                    )
+                }
                 Thread.sleep(interval)
                 interval = (interval * 3 / 2).coerceAtMost(250)
             }
@@ -299,6 +375,13 @@ object WarpNativeCore {
         @Suppress("UNREACHABLE_CODE")
         return WarpResult.Err("the job ended without a result")
     }
+
+    /** The identity job's hard deadline (B-1): identity_open
+     *  is a registration round trip — a minute is generous;
+     *  the tunnel/managed deadlines live with the driver's
+     *  startup budgets (WarpJniCore's TUNNEL_STARTUP_MS /
+     *  MANAGED_STARTUP_MS, enforced by awaitProxyReady). */
+    private const val IDENTITY_DEADLINE_MS = 60_000L
 
     // --- JNI -----------------------------------------------------
     // Each returns the JSON the C function returned, already

@@ -96,15 +96,32 @@ void main() {
 
   group('wiring pins (source)', () {
     test('AetherCore maps the MASQUE env family + outer peer for mim', () {
+      // PIN UPDATED (2172, RETIRED — mechanism ceased by
+      // design): AETHER_MIM_OUTER_PEER and the whole
+      // AETHER_* env family are gone with AetherCore.kt.
+      // The Freeport core has no MASQUE-in-MASQUE
+      // equivalent: WarpPayloads.transportOf documents
+      // that mim "has no core equivalent and rides the
+      // masque transport" — so mim keeps the MASQUE
+      // family's identity and ladder (the Dart pins below
+      // still lock the picker + ladder walk), and no
+      // outer-peer env is written anywhere.
       final kt = _src(
-        'android/app/src/main/kotlin/com/ralysnd/ember/AetherCore.kt',
+        'android/app/src/main/kotlin/com/ralysnd/ember/WarpPayloads.kt',
       );
-      expect(kt, contains('AETHER_MIM_OUTER_PEER'));
-      expect(kt, contains('o.protocol == "mim") env["AETHER_MIM_OUTER_PEER"]'));
-      // mim rides the carrier ladder's auto resolution.
-      expect(kt, contains('options.protocol == "mim"'));
-      // mim's identity is the MASQUE family's (ensureIdentity).
-      expect(kt, contains('protocol == "mim"'));
+      expect(kt, isNot(contains('AETHER_MIM_OUTER_PEER')));
+      expect(kt, isNot(contains('AETHER_')));
+      final transport = kt.substring(
+        kt.indexOf('fun transportOf('),
+        kt.indexOf('fun protocolArguments('),
+      );
+      expect(transport, contains('"wg", "gool" -> "wg"'));
+      expect(transport, contains('else -> "masque"'));
+      // The doc comment above transportOf (outside the
+      // region) states the mim ruling in the code's own
+      // words.
+      expect(kt, contains('mim (the retired'));
+      expect(kt, contains('has no core\n     *  equivalent and rides the masque transport'));
     });
 
     test('the Dart connect flow walks the ladder for mim', () {
@@ -116,29 +133,37 @@ void main() {
     });
 
     test('both Aether protocol pickers offer mim', () {
+      // PIN UPDATED (2172, H-1): mim is NO LONGER offered —
+      // the JNI core has no MASQUE-in-MASQUE and silently
+      // ran plain MASQUE under that label (adversarial H-1).
+      // Both pickers offer only the three real protocols; a
+      // stored 'mim' displays/selects as MASQUE via the
+      // current-value mapping, and no MASQUE-in-MASQUE label
+      // remains anywhere in the page.
       final p = _src('lib/ui/ember/aether_pages.dart');
-      expect("'masque', 'wg', 'gool', 'mim'".allMatches(p).length, 2);
-      // PIN UPDATED by build 2167 (WS4): 'MASQUE in
-      // MASQUE' is localized now — the switch arm reads it
-      // from the ARB key emberAetherPagesMasqueInMasque
-      // (en text preserved).
-      expect(p, contains("'mim' => l.emberAetherPagesMasqueInMasque"));
+      expect("'masque', 'wg', 'gool', 'mim'".allMatches(p).length, 0);
+      expect("values: const ['masque', 'wg', 'gool']".allMatches(p).length, 2);
+      expect(
+        "current: o.protocol == 'mim' ? 'masque' : o.protocol"
+            .allMatches(p)
+            .length,
+        2,
+      );
+      expect(p, isNot(contains('MasqueInMasque')));
+      expect(p, isNot(contains('TwoNestedMasqueTunnels')));
       // The keepalive row stays hidden for mim on both pages
       // (AETHER_WG_KEEPALIVE is never written for it).
       expect("o.protocol != 'mim'".allMatches(p).length, 2);
     });
 
     test('the EmberWarp settings picker offers mim', () {
+      // PIN UPDATED (2172, H-1): the EmberWarp settings
+      // dropdown no longer offers mim either (same honesty
+      // ruling); a stored 'mim' displays as MASQUE there too.
       final p = _src('lib/ui/ember/warp_settings_page.dart');
-      // PIN UPDATED by build 2167 (WS4): 'MiM (MASQUE over
-      // MASQUE)' is localized now — ARB key
-      // emberWarpSettingsPageMimMasqueOverMasque (en
-      // preserved); the tuple reads it via AppLocalizations.
-      expect(
-        p,
-        contains(
-            "('mim', AppLocalizations.of(context).emberWarpSettingsPageMimMasqueOverMasque)"),
-      );
+      expect(p, isNot(contains('MimMasqueOverMasque')));
+      expect(p, isNot(contains("('mim',")));
+      expect(p, contains("_w.protocol == 'mim' ? 'masque' : _w.protocol"));
     });
   });
 }

@@ -113,6 +113,7 @@ class AetherOptions {
     this.noize = '',
     this.keepalive = 25,
     this.peer,
+    this.winnerPeer,
   });
 
   /// masque | wg | gool | mim (the cfwarp slot always runs wg)
@@ -166,6 +167,15 @@ class AetherOptions {
   /// A pinned endpoint "host:port" (disables the scan's choice)
   final String? peer;
 
+  /// Build 2172 fix (L-3): the recorded endpoint winner for
+  /// this network (the WgEndpointMemory ledger), handed to
+  /// the native driver as a scan-ORDERING input only: among
+  /// the fresh scan's ranked results the winner is tried
+  /// first. Transient — never persisted (toJson omits it),
+  /// never a pin (the scan still runs and every candidate
+  /// still faces the proxy-ready gate + judge).
+  final String? winnerPeer;
+
   Map<String, Object?> toMap(String engine) => {
     'engine': engine,
     'protocol': protocol,
@@ -177,6 +187,8 @@ class AetherOptions {
     'noize': noize,
     'keepalive': keepalive,
     if (peer != null && peer!.isNotEmpty) 'peer': peer,
+    if (winnerPeer != null && winnerPeer!.isNotEmpty)
+      'winnerPeer': winnerPeer,
   };
 
   Map<String, dynamic> toJson() => {
@@ -220,6 +232,7 @@ class AetherOptions {
     int? keepalive,
     String? peer,
     bool clearPeer = false,
+    String? winnerPeer,
   }) => AetherOptions(
     protocol: protocol ?? this.protocol,
     scan: scan ?? this.scan,
@@ -232,6 +245,7 @@ class AetherOptions {
     noize: noize ?? this.noize,
     keepalive: keepalive ?? this.keepalive,
     peer: clearPeer ? null : (peer ?? this.peer),
+    winnerPeer: winnerPeer ?? this.winnerPeer,
   );
 }
 

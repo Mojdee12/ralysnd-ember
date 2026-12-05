@@ -142,6 +142,30 @@ object TorTorrc {
     }
 }
 
+/**
+ * Build 2172 fix (M-5): the Kotlin-side log redactor — the
+ * FIRST layer (the Dart redactTorLogLine stays as the second).
+ * Tor NOTICE/WARN/ERR text routinely names the chosen guard
+ * (IPv4/IPv6 literal) and relay fingerprints (40-hex); plan
+ * §3.5 forbids guard/relay identifiers in any persisted or
+ * displayed log, and state.json is on disk. Every line that
+ * enters the host's ring passes through here BEFORE it can
+ * reach state.json.
+ */
+object TorLogRedact {
+    private val IPV4 = Regex("""\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b""")
+    private val IPV6 = Regex(
+        """\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\b""",
+    )
+    private val FINGERPRINT = Regex("""\b[0-9a-fA-F]{40}\b""")
+
+    fun mask(line: String): String =
+        line
+            .replace(FINGERPRINT, "[fingerprint]")
+            .replace(IPV4, "[address]")
+            .replace(IPV6, "[address]")
+}
+
 /** Main-process facade: writes the start request, starts /
  * stops the :tor host service, reads its published state. */
 object TorCore {
@@ -196,12 +220,79 @@ object TorCore {
      * failure the host publishes; a missing geoip resource
      * alone never blocks the start.
      */
+    /** The named failure when a previous :tor instance does
+     *  not confirm its death in time (B-3): the start is
+     *  REFUSED with this error rather than racing the dying
+     *  instance. */
+    const val STOP_TIMEOUT_ERROR =
+        "torStopTimeout: the previous Tor instance did not stop " +
+            "in time; the start was refused rather than raced"
+
+    /** How long a start waits for the previous instance's
+     *  confirmed death (B-3). */
+    private const val STOP_WAIT_MS = 10_000L
+
+    /**
+     * Build 2172 fix (B-3): waits until the previous :tor
+     * instance is CONFIRMED dead. Death evidence, any of:
+     * the host's own final publish (state.json stopped=true —
+     * written on the ACTION_STOP path and in onDestroy), no
+     * state file at all, or a state file no live monitor has
+     * refreshed for 5 s (the monitor publishes every ~2 s
+     * while alive; a killed process stops refreshing). Only
+     * then may a new start write its request and torrc —
+     * before this fix, start() issued stopService + an
+     * immediate startService, and a surviving instance kept
+     * the OLD torrc/bridges/ports while state reported the
+     * NEW ones (onCreate never re-ran).
+     */
+    fun awaitPreviousStopped(context: Context): Boolean {
+        val deadline = System.currentTimeMillis() + STOP_WAIT_MS
+        while (true) {
+            val f = stateFile(context)
+            val dead = try {
+                if (!f.exists()) {
+                    true
+                } else {
+                    val s = JSONObject(f.readText())
+                    s.optBoolean("stopped", false) ||
+                        System.currentTimeMillis() -
+                        s.optLong("updatedMs", 0L) > 5_000L
+                }
+            } catch (_: Exception) {
+                false
+            }
+            if (dead) return true
+            if (System.currentTimeMillis() >= deadline) return false
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+    }
+
     fun start(
         context: Context,
         transport: String,
         bridgeLines: List<String>,
     ): Map<String, Any?> {
-        stop(context, hard = true)
+        // B-3: deterministic restart — stop the previous
+        // instance and WAIT for its confirmed death before
+        // writing the new request. On timeout the start fails
+        // honestly with STOP_TIMEOUT_ERROR and nothing is
+        // written, so the old session's torrc/bridges/ports
+        // can never be silently inherited by the new attempt.
+        val hadInstance = requestFile(context).exists()
+        stop(context, hard = false)
+        if (hadInstance && !awaitPreviousStopped(context)) {
+            return state(context) + mapOf(
+                "running" to false,
+                "phase" to "error",
+                "error" to STOP_TIMEOUT_ERROR,
+            )
+        }
+        stateFile(context).delete()
         val socksPort = freePort()
         val controlPort = freePort()
         val dnsPort = freePort()
@@ -352,9 +443,18 @@ class TorHostService : TorService() {
             }
             stopped = true
             publishState()
+            // Build 2172 fix (H-5): release the EngineClaim.
+            EngineClaim.release(this, EngineClaim.TOR)
             stopSelf()
             return START_NOT_STICKY
         }
+        // Build 2172 fix (H-5): Tor joins the native
+        // EngineClaim arbitration like every other
+        // own-process engine — claim on start (a different
+        // previous owner is displaced through its own stop
+        // entry point; see EngineClaim.stopEngine's TOR arm,
+        // which a claimant uses to stop US).
+        EngineClaim.claim(this, EngineClaim.TOR)
         return super.onStartCommand(intent, flags, startId)
     }
 
@@ -362,6 +462,10 @@ class TorHostService : TorService() {
         stopped = true
         phase = "off"
         publishState()
+        // H-5: release on stop/destroy (owner-checked, so a
+        // displaced instance's late teardown never clears the
+        // new owner's claim).
+        EngineClaim.release(this, EngineClaim.TOR)
         try {
             monitor?.interrupt()
         } catch (_: Exception) {
@@ -465,7 +569,9 @@ class TorHostService : TorService() {
     }
 
     private fun ring(line: String) {
-        val clean = line.trim()
+        // M-5: mask guard/relay identifiers BEFORE the line
+        // enters the ring (and therefore state.json).
+        val clean = TorLogRedact.mask(line).trim()
         if (clean.isEmpty()) return
         logRing.addLast(clean)
         while (logRing.size > 200) logRing.pollFirst()

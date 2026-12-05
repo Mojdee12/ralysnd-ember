@@ -313,6 +313,11 @@ class AetherController extends ChangeNotifier {
   /// learning feature.
   String _wgNetworkKey = '';
 
+  /// Build 2172 fix (L-3): the recorded endpoint winner for
+  /// the in-flight WG attempt's network (null when none /
+  /// demoted), applied to attemptOptions as winnerPeer.
+  String? _recordedWinnerPeer;
+
   AtomicJsonStore? _wgMemoryStore;
 
   Future<AtomicJsonStore> _wgMemoryAtomicStore() async {
@@ -815,6 +820,7 @@ class AetherController extends ChangeNotifier {
       // network files under 'unknown', and the B2
       // learning opt-in does NOT gate any of this.
       _wgNetworkKey = '';
+      _recordedWinnerPeer = null;
       if (options.protocol == 'wg') {
         try {
           _wgNetworkKey = await warpLearning.networkKey();
@@ -822,6 +828,14 @@ class AetherController extends ChangeNotifier {
           _wgNetworkKey = 'unknown';
         }
         await _loadWgMemory();
+        // Build 2172 fix (L-3): the recorded endpoint winner
+        // for this network, read BEFORE the attempt — it is
+        // handed to the native driver as scan-ordering input
+        // (attemptOptions.winnerPeer below).
+        _recordedWinnerPeer = _wgMemory.winnerFor(
+          _wgNetworkKey,
+          DateTime.now().millisecondsSinceEpoch,
+        );
         if (gen != _connectGen) return;
       }
       // 1. Identity.
@@ -889,14 +903,27 @@ class AetherController extends ChangeNotifier {
       // SKIPS the engine's scan entirely — the exact
       // shortcut the Freeport adoption removes (fresh scan
       // every connect: lastconn deleted natively,
-      // WARP_QUICK_RECONNECT=0). The winner still ORDERS
-      // this attempt — the per-network learning block above
-      // applies the winning run's parameters — and the
-      // proof/refusal ledger in _awaitDataProof still
-      // records and demotes endpoints; it just never
-      // resurrects one without a fresh scan + proof. A
-      // USER-pinned peer (options.peer, set on the page)
+      // WARP_QUICK_RECONNECT=0).
+      // Build 2172 fix (L-3): what ORDERS this attempt is
+      // the ENDPOINT winner (the WgEndpointMemory ledger,
+      // read above into _recordedWinnerPeer): it rides to
+      // the native driver as winnerPeer, and WarpJniCore's
+      // bringUp tries that endpoint FIRST among the fresh
+      // scan's ranked results — ordering only, never a pin,
+      // never a scan skip, and the winner still faces the
+      // proxy-ready gate + judge like every candidate. (The
+      // per-network learning block above is a SEPARATE
+      // winner — the winning run's PARAMETERS — and does not
+      // order endpoints; an earlier draft of this comment
+      // conflated the two.) The proof/refusal ledger in
+      // _awaitDataProof still records and demotes endpoints.
+      // A USER-pinned peer (options.peer, set on the page)
       // is untouched by this change.
+      if (_recordedWinnerPeer != null) {
+        attemptOptions = attemptOptions.copyWith(
+          winnerPeer: _recordedWinnerPeer,
+        );
+      }
       // 2–4. The engine, proven. For MASQUE on 'auto' this
       // is the native carrier ladder (build 2083); every
       // other case runs the Dart-side flow.

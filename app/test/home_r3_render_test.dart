@@ -15,10 +15,19 @@
 // dataDir) carrying the profiles + selection, and the
 // 'app/android' channel answering xrayState / xrayExitInfo.
 //
-// Known wobble: the connected shot's SESSION counter is a
-// live clock — a re-run without --update-goldens can differ
-// from the stored capture by the seconds digit alone
-// (~0.02% of pixels). The composition is what is pinned.
+// G-3 (build 2172): the connected shot's SESSION counter is
+// pinned, not wobbling. _fmtSessionAge reads the REAL
+// DateTime.now() (the fake-async zone fakes timers, not the
+// wall clock), so seeding sinceMs = now − 161 s at fixture
+// setup made the rendered age 161 s + however long the pump
+// loops happened to take in real time — the seconds digit
+// flipped run to run (02:45 ↔ 02:46, 0.02% golden diff).
+// _pumpShell therefore RE-STAMPS sinceMs to now − 161 s after
+// the pump loops, milliseconds before the capture build, and
+// forces one poll tick to re-read it: the captured frame's
+// age is 161 s (02:41) on every run. The connected test also
+// drains the adoption-proof timer before disposal (see its
+// body) so no fake timer is pending at _verifyInvariants.
 import 'dart:convert';
 import 'dart:io';
 
@@ -160,7 +169,11 @@ Future<CoreController> _pumpShell(
     '${tmp.path}/xray/state.json',
   ).writeAsStringSync(jsonEncode(_storeDoc()));
 
-  final sinceMs = DateTime.now().millisecondsSinceEpoch - 161000;
+  // Mutable on purpose (G-3): the connected arm re-stamps this
+  // after the pump loops so the captured session age is pinned
+  // (see the file header). The initial value only has to make
+  // the loading-phase frames read as a live session.
+  var sinceMs = DateTime.now().millisecondsSinceEpoch - 161000;
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(const MethodChannel('app/android'), (
@@ -225,6 +238,21 @@ Future<CoreController> _pumpShell(
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
   }
+  if (connected) {
+    // G-3 clock pin: re-stamp the session start to exactly
+    // 161 s before the REAL now, then advance fake time past
+    // one Xray poll period (2 s) so a poll tick re-reads
+    // xrayState with the new sinceMs and the shell rebuilds.
+    // The build the golden captures runs milliseconds (real
+    // time) after the re-stamp, so _fmtSessionAge computes
+    // 161 s -> "02:41" deterministically, however long the
+    // loops above took. (The re-read also schedules a second
+    // adoption proof for the re-stamped session — the
+    // connected test's drain step runs both proofs out.)
+    sinceMs = DateTime.now().millisecondsSinceEpoch - 161000;
+    await tester.pump(const Duration(milliseconds: 2500));
+    await tester.pump();
+  }
   return core;
 }
 
@@ -237,6 +265,37 @@ void main() {
       find.byType(VpnApp),
       matchesGoldenFile('screenshots/home-r3-connected.png'),
     );
+    // G-3 timer drain: the connected seed makes refreshState
+    // schedule an adoption proof (XrayController.
+    // _scheduleAdoptionProof), whose awaitXrayCarries loop
+    // polls on a 0.8 s Future.delayed until a 12 s deadline —
+    // and the deadline is computed from the REAL
+    // DateTime.now(), while the 0.8 s delay is a FAKE timer.
+    // The bridge proof can never pass against the mock
+    // channel, so the loop only exits once 12 REAL seconds
+    // have passed, however much fake time is pumped. The
+    // proof is fire-and-forget: disposing the tree does NOT
+    // cancel its timer, and the binding's !timersPending
+    // invariant then failed the test whenever the golden
+    // itself matched. So drain BEFORE disposal by
+    // interleaving the two clocks (the _pumpShell pattern):
+    // runAsync lets real time pass (and lets any real async
+    // work in the loop complete), each pump then fires the
+    // next 0.8 s fake delay. 15 s of this covers both proofs
+    // (the original session's, started during _pumpShell, and
+    // the re-stamped session's, started at the clock pin —
+    // at most a few real seconds before this drain). The
+    // proof does not reschedule itself afterwards: a failed
+    // proof only arms _reproofNextAtMs 10 min out, far beyond
+    // the drain, so the tree is quiescent at disposal.
+    final drainWatch = Stopwatch()..start();
+    while (drainWatch.elapsed < const Duration(seconds: 15)) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 400)),
+      );
+      await tester.pump(const Duration(milliseconds: 900));
+    }
+    await tester.pump();
     await tester.pumpWidget(const SizedBox());
     core.dispose();
   });

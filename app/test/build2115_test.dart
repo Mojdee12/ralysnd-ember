@@ -267,8 +267,13 @@ void main() {
   });
 
   group('2115 — native verification transport (pins)', () {
+    // PIN UPDATED (2172, re-pointed): the verification
+    // transport lives in WarpJniCore.kt (WarpJniSlot's raw
+    // SOCKS transport — socksSocket / probeRequest /
+    // recordTraceError all carried over); AetherCore.kt
+    // is retired.
     String kt() => File(
-      'android/app/src/main/kotlin/com/ralysnd/ember/AetherCore.kt',
+      'android/app/src/main/kotlin/com/ralysnd/ember/WarpJniCore.kt',
     ).readAsStringSync();
 
     test('the java.net SOCKS fetch is gone; the raw transport exists', () {
@@ -296,7 +301,8 @@ void main() {
       final pubspec = File('pubspec.yaml').readAsStringSync();
       // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
       // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
-      expect(pubspec, contains('version: 2.2.0+2171'));
+      // PIN UPDATED by build 2172: version pin re-pointed 2171 → 2172.
+      expect(pubspec, contains('version: 2.2.0+2172'));
     });
   });
 }

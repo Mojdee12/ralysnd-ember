@@ -71,9 +71,15 @@ void main() {
       // android:process=":urnetwork" (its gomobile core's
       // own process, same reasoning) — the set is
       // {:psiphon, :lantern, :urnetwork}.
-      expect(occurrences(manifest, 'android:process'), 3,
-          reason: ':psiphon, :lantern and :urnetwork carry '
-              'process attributes');
+      // PIN UPDATED (2172, TorHostService joins with
+      // android:process=":tor" — its gomobile core's own
+      // process, same isolation reasoning; verified against
+      // AndroidManifest.xml, which carries exactly four
+      // android:process attributes) — the set is
+      // {:psiphon, :lantern, :urnetwork, :tor}.
+      expect(occurrences(manifest, 'android:process'), 4,
+          reason: ':psiphon, :lantern, :urnetwork and :tor '
+              'carry process attributes');
     });
   });
 

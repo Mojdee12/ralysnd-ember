@@ -499,8 +499,13 @@ void main() {
     });
 
     test('the stored mode clamp admits 8', () {
+      // PIN UPDATED (2172, Tor mode): the clamp admits 9 —
+      // Tor's mode is storable; SELECTION stays gated by
+      // AppSettings.torEngineEnabled (the gate-off truth
+      // build2172_tor_test pins: a stored 9 with the gate
+      // off cannot be selected).
       final settings = dartSrc('app_settings.dart');
-      expect(settings, contains('v >= 0 && v <= 8 ? v : 0'));
+      expect(settings, contains('v >= 0 && v <= 9 ? v : 0'));
     });
   });
 
@@ -545,7 +550,8 @@ void main() {
         File('pubspec.yaml').readAsStringSync(),
         // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
         // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
-        contains('version: 2.2.0+2171'),
+        // PIN UPDATED by build 2172: version pin re-pointed 2171 → 2172.
+        contains('version: 2.2.0+2172'),
       );
     });
   });

@@ -244,7 +244,13 @@ void main() {
       final shell = File('lib/ui/ember/ember_shell.dart').readAsStringSync();
       // Build 2156 re-point: 11 -> 13 — the URnetwork
       // toggle adds its two branches like every toggle.
-      expect('_offerAlternative(context'.allMatches(shell).length, 13);
+      // PIN UPDATED (2172, 13 -> 15): the Tor toggle adds
+      // its two branches like every toggle — the StateError
+      // branch was missing in the shipped _toggleTor and
+      // was restored by the G-1 code fix (see ember_shell
+      // _toggleTor), so the count is the full two per
+      // toggle including Tor.
+      expect('_offerAlternative(context'.allMatches(shell).length, 15);
     });
   });
 

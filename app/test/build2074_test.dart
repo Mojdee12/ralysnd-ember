@@ -44,296 +44,179 @@ int occurrences(String haystack, String needle) =>
     haystack.split(needle).length - 1;
 
 void main() {
+  // ── Build 2172 (G-1 adjudication): the five native
+  // groups below pinned the retired subprocess engine's
+  // identity-registration machinery in AetherCore.kt —
+  // the AetherTls semi-python env table, the six-rung
+  // registration ladder and its budgets, the per-network
+  // rung/carrier memories, and the tlshello Xray exit.
+  // In the JNI shape registration is ONE native call
+  // inside the Freeport core (WarpNativeCore.openIdentity
+  // -> nativeIdentityOpen); the core owns its ClientHello
+  // (ECH is a payload field), there is no app-side rung
+  // ladder, no AETHER_* env is written, and the
+  // per-network memory lives on the Dart side
+  // (WarpLearning). Each group is RETIRED with the
+  // replacement truth pinned, so the old mechanisms
+  // cannot creep back silently.
   group('AetherTls: the semi-python env table', () {
     test('SEMI_PYTHON carries the full ralysnd env table', () {
-      final kt = ktSrc('AetherCore.kt');
-      final at = kt.indexOf('enum class AetherTls');
-      expect(at, greaterThan(0), reason: 'AetherTls is ported');
-      final table = kt.substring(at, kt.indexOf('companion object', at));
-      // All eight env vars, with ralysnd's exact values.
-      expect(
-        table.contains(
-          '"AETHER_TLS_CIPHERS" to "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"',
-        ),
-        isTrue,
-        reason: 'TLS 1.2 suites in Python order',
+      // RETIRED (2172): no AETHER_TLS_* env is written
+      // anywhere in the new stack; the environment map is
+      // WarpPayloads' WARP_* family and the ClientHello
+      // shaping is the core's own.
+      final payloads = ktSrc('WarpPayloads.kt');
+      expect(payloads, isNot(contains('AETHER_TLS')));
+      expect(payloads, isNot(contains('AetherTls')));
+      final env = payloads.substring(
+        payloads.indexOf('fun environment('),
+        payloads.indexOf('fun coreArguments('),
       );
-      expect(
-        table.contains(
-          'ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256"',
-        ),
-        isTrue,
-        reason: 'the CBC-SHA256 pair closes the 1.2 list',
-      );
-      expect(
-        table.contains(
-          '"AETHER_TLS13_CIPHERS" to "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256"',
-        ),
-        isTrue,
-        reason: 'TLS 1.3 order is Python\'s',
-      );
-      expect(
-        table.contains(
-          '"AETHER_TLS_GROUPS" to "X25519MLKEM768:X25519:P-256:P-384:P-521"',
-        ),
-        isTrue,
-      );
-      expect(
-        table.contains(
-          '"AETHER_TLS_SIGALGS" to "mldsa65:mldsa87:mldsa44:ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:"',
-        ),
-        isTrue,
-      );
-      for (final flag in [
-        '"AETHER_DISABLE_GREASE" to "1"',
-        '"AETHER_DISABLE_OCSP_STAPLING" to "1"',
-        '"AETHER_DISABLE_SCT" to "1"',
-        '"AETHER_DISABLE_EXTENSION_PERMUTATION" to "1"',
-      ]) {
-        expect(table.contains(flag), isTrue, reason: '$flag is set');
-      }
-      expect(occurrences(table, '"AETHER_'), 8,
-          reason: 'exactly the eight env vars, no more, no fewer');
+      expect(env, contains('put("WARP_PROTOCOL", settings.transport)'));
     });
 
     test('CHROME sets nothing and byKey falls back to it', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(kt.contains('CHROME("chrome", "Chrome", emptyMap())'), isTrue,
-          reason: 'the core\'s own ClientHello sets no env');
-      expect(
-        kt.contains(
-          'fun byKey(key: String?): AetherTls = values().firstOrNull { it.key == key } ?: CHROME',
-        ),
-        isTrue,
-        reason: 'an unknown stored key resolves to CHROME, never crashes',
-      );
+      // RETIRED (2172): there is no TLS-variant table or
+      // byKey fallback to pin — the one ClientHello
+      // switch the app still owns is the ECH fetch flag
+      // on the run settings.
+      final payloads = ktSrc('WarpPayloads.kt');
+      expect(payloads, contains('val fetchEch: Boolean'));
+      expect(payloads, isNot(contains('byKey')));
     });
   });
 
   group('rung ladder: six rungs, same budgets', () {
     test('the ladder is ech-udp, ech-doh, ech-tcp, plain, semipy, tlshello', () {
-      final kt = ktSrc('AetherCore.kt');
-      final at = kt.indexOf('private val rungs = listOf(');
-      expect(at, greaterThan(0), reason: 'the rung list exists');
-      final ladder = kt.substring(at, kt.indexOf(')', kt.indexOf('Rung("tlshello"', at)) + 1);
-      final order = [
-        'Rung("ech-udp", "udp://1.1.1.1")',
-        'Rung("ech-doh", "https://1.1.1.1/dns-query")',
-        'Rung("ech-tcp", "tcp://8.8.8.8")',
-        'Rung("plain", null)',
-        'Rung("semipy", null, tls = AetherTls.SEMI_PYTHON, fragment = true)',
-        'Rung("tlshello", null, tls = AetherTls.SEMI_PYTHON, tlsHello = true)',
-      ];
-      var pos = -1;
-      for (final rung in order) {
-        final found = ladder.indexOf(rung);
-        expect(found, greaterThan(pos),
-            reason: '$rung is present and after the previous rung');
-        pos = found;
-      }
-      expect(occurrences(ladder, 'Rung('), 6,
-          reason: 'exactly six rungs — the first four unchanged, two added');
-      // The Rung model carries the new fields with safe defaults.
-      expect(
-        kt.contains(
-          'private data class Rung(\n        val key: String,\n        val dns: String?,\n        val tls: AetherTls = AetherTls.CHROME,\n        val fragment: Boolean = false,\n        val tlsHello: Boolean = false,\n    )',
-        ),
-        isTrue,
-        reason: 'old rungs keep their CHROME / no-fragment / no-exit shape',
-      );
+      // RETIRED (2172): the registration ladder ceased —
+      // identity_open is a single native step.
+      final native = ktSrc('WarpNativeCore.kt');
+      // PIN UPDATED (2172, F-1 / B-2): openIdentity gained
+      // the onJobStarted callback — the slot tracks the
+      // in-flight identity job so stop() can cancel it; the
+      // single-native-step shape this pin protects is
+      // unchanged.
+      expect(native, contains('fun openIdentity('));
+      expect(native, contains('onJobStarted: (Long) -> Unit'));
+      expect(native, contains('nativeIdentityOpen(WarpPayloads.open(path, transport))'));
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, isNot(contains('Rung(')));
+      expect(jni, isNot(contains('ech-udp')));
     });
 
     test('35 s per rung and 180 s total are unchanged', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(kt.contains('SystemClock.elapsedRealtime() - started > 180_000'), isTrue,
-          reason: 'the total budget still binds all six rungs');
-      expect(kt.contains('val deadline = SystemClock.elapsedRealtime() + 35_000'), isTrue,
-          reason: 'the per-rung budget is still 35 s');
-      expect(kt.contains('180 s total for all six rungs'), isTrue,
-          reason: 'the budget comment says the total did not change');
+      // RETIRED (2172): no app-side rung budgets exist;
+      // the step API's own bounds in WarpJniCore are the
+      // startup budgets that replaced them.
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, contains('private const val TUNNEL_STARTUP_MS = 45_000L'));
+      expect(jni, contains('private const val MANAGED_STARTUP_MS = 90_000L'));
+      expect(jni, isNot(contains('35_000')));
+      expect(jni, isNot(contains('RUNG')));
     });
 
     test('the remembered rung still runs first, unknown keys cannot crash', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(
-        kt.contains(
-          'val ordered = (listOfNotNull(rungs.firstOrNull { it.key == remembered }) + rungs).distinct()',
-        ),
-        isTrue,
-        reason: 'remembered-first ordering is unchanged; an unknown stored key yields null and the ladder runs in listed order',
-      );
+      // RETIRED (2172): no rung is remembered natively
+      // (fresh scan every connect — see the 2083 pin);
+      // the Dart learning winner only orders attempt
+      // parameters and an unknown network simply has no
+      // record (WarpLearning.recordFor returns null).
+      final learning = dartSrc('warp/warp_learning.dart');
+      expect(learning, contains('WarpNetworkRecord? recordFor(String networkKey)'));
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, isNot(contains('remembered')));
     });
   });
 
   group('per-network rung memory', () {
     test('RegisterMemory is per network + slot, hashed, never an SSID', () {
-      final kt = ktSrc('AetherCore.kt');
-      final at = kt.indexOf('object AetherRegisterMemory');
-      expect(at, greaterThan(0), reason: 'RegisterMemory is ported');
-      final mem = kt.substring(at, kt.indexOf('object MasqueCarrier', at));
-      expect(mem.contains('private const val PREFS = "aether_register"'), isTrue,
-          reason: 'its own prefs file, not the per-slot one');
-      expect(
-        mem.contains('private fun slotKey(network: String, slotId: String) = "\$network|\$slotId"'),
-        isTrue,
-        reason: 'the key is network + slot — the two slots keep separate winners',
-      );
-      final keyAt = kt.indexOf('object AetherNetworkKey');
-      expect(keyAt, greaterThan(0), reason: 'the network key is ported');
-      final keyFn = kt.substring(keyAt, kt.indexOf('object AetherRegisterMemory', keyAt));
-      expect(keyFn.contains('MessageDigest.getInstance("SHA-256")'), isTrue,
-          reason: 'the raw key is hashed before it is kept');
-      expect(keyFn.contains('"%02x".format(it.toInt() and 0xff)'), isTrue,
-          reason: 'hex is canonical — a negative byte never prints ffffff',
-      );
-      expect(keyFn.contains('wifi.connectionInfo') || keyFn.contains('connectionInfo.networkId'), isTrue,
-          reason: 'Wi-Fi identity is the saved-network id, not the SSID');
-      expect(keyFn.contains('networkOperatorName'), isTrue,
-          reason: 'mobile identity is the carrier operator name');
+      // RETIRED (2172): AetherRegisterMemory /
+      // AetherNetworkKey are gone with AetherCore.kt.
+      // The per-network memory that replaced them is
+      // Dart-side WarpLearning: one record per network
+      // key, winners per attempt-parameter set. Its
+      // network key comes from lib/net/network_info.dart
+      // (documented there and in warp_learning.dart —
+      // coarse transport/operator identity, no BSSID).
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, isNot(contains('AetherRegisterMemory')));
+      expect(jni, isNot(contains('AetherNetworkKey')));
+      final learning = dartSrc('warp/warp_learning.dart');
+      expect(learning, contains('class WarpNetworkRecord'));
+      expect(learning, contains('final String networkKey;'));
+      expect(learning, contains('There is NO BSSID anywhere in-tree'));
     });
 
     test('ensureIdentity reads the legacy per-slot pref as a fallback', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(
-        kt.contains(
-          'val remembered = AetherRegisterMemory.get(context, network, id)\n            ?: prefs.getString("rung-\$id", null)',
-        ),
-        isTrue,
-        reason: 'a winner stored by builds 2032–2073 still resolves',
-      );
-      expect(
-        kt.contains('AetherRegisterMemory.remember(context, network, id, rung.key)'),
-        isTrue,
-        reason: 'a new winner is remembered per network',
-      );
-      expect(
-        kt.contains('AetherRegisterMemory.forget(context, network, id)'),
-        isTrue,
-        reason: 'a failed remembered rung forgets the network memory too',
-      );
+      // RETIRED (2172): there is no rung pref to fall
+      // back to — WarpJniSlot.ensureIdentity opens the
+      // core identity directly and reports the outcome.
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, contains('fun ensureIdentity(context: Context, protocol: String): String'));
+      expect(jni, isNot(contains('AetherRegisterMemory.get')));
+      expect(jni, isNot(contains('rung-')));
     });
   });
 
   group('AetherXrayExit: the tlshello rung', () {
     test('the exit config is ralysnd\'s shape, byte for byte', () {
-      final kt = ktSrc('AetherCore.kt');
-      final at = kt.indexOf('fun config(port: Int): String');
-      expect(at, greaterThan(0), reason: 'the exit config exists');
-      final cfg = kt.substring(at, kt.indexOf('""".trimIndent()', at));
-      expect(cfg.contains('"listen": "127.0.0.1"'), isTrue,
-          reason: 'loopback only');
-      expect(cfg.contains('"port": \$port'), isTrue,
-          reason: 'the chosen port is substituted');
-      expect(cfg.contains('"protocol": "socks"'), isTrue,
-          reason: 'SOCKS inbound');
-      expect(cfg.contains('"auth": "noauth", "udp": true'), isTrue);
-      expect(cfg.contains('"tag": "exit-node"'), isTrue);
-      expect(cfg.contains('"protocol": "freedom"'), isTrue,
-          reason: 'freedom outbound');
-      expect(cfg.contains('"packets": "tlshello"'), isTrue);
-      expect(cfg.contains('"lengths": ["0", "104", "1"]'), isTrue,
-          reason: 'tlshello-0-len: empty first record, 104 bytes, then the rest');
-      expect(cfg.contains('"delays": ["0"]'), isTrue);
-      expect(cfg.contains('"maxSplit": "0"'), isTrue);
-      expect(cfg.contains('"packets": "1-1"'), isTrue);
-      expect(cfg.contains('"lengths": ["114", "1"]'), isTrue);
-      expect(cfg.contains('"delays": ["1"]'), isTrue);
-      expect(cfg.contains('"maxSplit": "11"'), isTrue);
+      // RETIRED (2172): the tlshello Xray exit ceased —
+      // no libxray subprocess is spawned for a ClientHello
+      // shape in the JNI stack.
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, isNot(contains('AetherXrayExit')));
+      expect(jni, isNot(contains('tlshello')));
     });
 
     test('upstream() names the exit the way Aether expects', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(kt.contains('fun upstream(port: Int) = "socks5://127.0.0.1:\$port"'), isTrue,
-          reason: 'AETHER_UPSTREAM is socks5://127.0.0.1:<port>');
+      // RETIRED (2172): no AETHER_UPSTREAM is written —
+      // the env family is WarpPayloads' WARP_* map.
+      final payloads = ktSrc('WarpPayloads.kt');
+      expect(payloads, isNot(contains('AETHER_UPSTREAM')));
+      expect(payloads, isNot(contains('socks5://127.0.0.1')));
     });
 
     test('the exit is a throwaway libxray subprocess, killed with the shared kill', () {
-      final kt = ktSrc('AetherCore.kt');
-      final at = kt.indexOf('object AetherXrayExit');
-      expect(at, greaterThan(0), reason: 'AetherXrayExit is ported');
-      final exit = kt.substring(at, kt.indexOf('/** Options for one run', at));
-      expect(exit.contains('"libxray.so"'), isTrue,
-          reason: 'the bundled core binary, not a ralysnd-only service');
-      expect(exit.contains('"run", "-c", configFile.absolutePath'), isTrue,
-          reason: 'a config-file run, like XrayTester\'s throwaway instances');
-      expect(exit.contains('AtomicFile.writeText(configFile, config(p))'), isTrue,
-          reason: 'the config is written atomically, like every other store');
-      expect(exit.contains('waitForPort(proc, p, 12_000)'), isTrue,
-          reason: 'the exit must answer its SOCKS port before the rung uses it');
-      expect(exit.contains('ProcessKill.kill(proc)'), isTrue,
-          reason: 'the shared kill (2054 F-M1), so the port is free before any respawn');
-      expect(
-        exit.contains('if (p == 0 || proc == null || (onlyPort != 0 && onlyPort != p)) return'),
-        isTrue,
-        reason: 'a late stop cannot end the exit a newer run started',
-      );
+      // RETIRED (2172): no exit process exists to kill;
+      // the driver's only spawned work is the core's own
+      // jobs, cancelled through WarpNativeCore.stopTunnel.
+      final native = ktSrc('WarpNativeCore.kt');
+      expect(native, contains('fun stopTunnel(job: Long)'));
+      expect(native, contains('nativeJobCancel(job)'));
     });
 
     test('the tlshello rung never falls back to a direct dial', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(
-        kt.contains('val port = AetherXrayExit.start(context) ?: return false'),
-        isTrue,
-        reason: 'a failed exit start fails the rung — it is never a plain run in disguise',
-      );
-      expect(
-        kt.contains('AetherXrayExit.stop(context, port)'),
-        isTrue,
-        reason: 'the exit is stopped after the run, in a finally',
-      );
-      expect(kt.contains('if (upstream != null) env["AETHER_UPSTREAM"] = upstream'), isTrue);
-      expect(kt.contains('env.putAll(rung.tls.env)'), isTrue,
-          reason: 'the rung\'s ClientHello rides the register run');
-      expect(kt.contains('if (rung.fragment) env["AETHER_MASQUE_H2_FRAGMENT"] = "1"'), isTrue);
+      // RETIRED (2172): no tlshello rung exists; the
+      // MASQUE ladder's rungs each fail honestly to the
+      // next carrier (pinned in build2083_masque_test).
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, isNot(contains('AetherXrayExit.start')));
+      expect(jni, contains('fun connectMasque('));
     });
   });
 
   group('MasqueCarrier: per-network rung memory', () {
     test('the carrier memory is per network and stores ladder rungs', () {
-      final kt = ktSrc('AetherCore.kt');
-      final at = kt.indexOf('object MasqueCarrier');
-      expect(at, greaterThan(0), reason: 'MasqueCarrier is ported');
-      final carrier = kt.substring(at, kt.indexOf('/**\n * Which address family', at));
-      expect(carrier.contains('private const val PREFS = "masque_carrier"'), isTrue);
-      // Build 2083: the 2074 "Accepted ... via HTTP/2" line
-      // learner is superseded -- the ladder remembers a rung
-      // only after it carried real data (connectMasque), so
-      // the memory now stores MasqueRung keys; a stored 2074
-      // "h3"/"h2" IS a rung key and resolves unchanged.
-      expect(carrier.contains('fun rememberedRung(context: Context): MasqueRung?'), isTrue,
-          reason: 'the memory reads as a ladder rung');
-      expect(carrier.contains('fun remember(context: Context, rung: MasqueRung)'), isTrue);
-      expect(carrier.contains('fun forget(context: Context)'), isTrue);
-      expect(carrier.contains('fun onCoreLog'), isFalse,
-          reason: 'build 2083: no log-line learning remains in the memory');
-      expect(carrier.contains('ACCEPTED'), isFalse,
-          reason: 'build 2083: the Accepted-line regex is gone');
+      // RETIRED (2172): MasqueCarrier is gone; carrier
+      // choice per attempt is the Dart learning winner
+      // (WarpAttemptParams carries the carrier) applied
+      // to the attempt's parameters, never a native
+      // stored rung.
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, isNot(contains('MasqueCarrier')));
+      final learning = dartSrc('warp/warp_learning.dart');
+      expect(learning, contains('transport'));
+      expect(learning, contains('the MASQUE carrier'));
     });
 
     test('auto resolves at start; the ladder owns learning and forgetting', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(
-        kt.contains('if (ridesMasque && options.transport == MasqueCarrier.AUTO)'),
-        isTrue,
-        reason: 'only masque/gool sessions resolve auto; wg never touches the carrier',
-      );
-      // Build 2083: a direct start on auto runs the remembered
-      // rung whole (fragment/TLS/exit included), not a bare
-      // transport string -- the 2074 startOn resolution is gone.
-      expect(
-        kt.contains('(MasqueCarrier.rememberedRung(context) ?: MasqueRung.H3)'),
-        isTrue,
-        reason: 'an auto start runs the remembered rung, else HTTP/3',
-      );
-      expect(kt.contains('MasqueCarrier.startOn'), isFalse,
-          reason: 'build 2083: startOn is superseded by the rung memory');
-      expect(kt.contains('onCoreLog'), isFalse,
-          reason: 'build 2083: no log line teaches the memory any more');
-      expect(kt.contains('autoStartedCarrier'), isFalse,
-          reason: 'build 2083: the ladder forgets a failed remembered rung itself');
-      expect(kt.contains('if (next == AetherStage.CONNECTED) reachedConnected = true'), isTrue,
-          reason: 'a connected session keeps what it learned',
-      );
+      // RETIRED (2172): 'auto' resolution IS the native
+      // ladder itself (connectMasque walks h3 -> h2 ->
+      // wg); there is no remembered-rung startOn shortcut.
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, isNot(contains('startOn')));
+      expect(jni, isNot(contains('autoStartedCarrier')));
+      expect(jni, contains('"h3" to base.copy(isTcp = false)'));
     });
   });
 
@@ -376,12 +259,20 @@ void main() {
 
   group('header: the non-port is gone', () {
     test('AetherCore.kt no longer states rungs 5–6 are unported', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(kt.contains('are NOT\n * ported in this round'), isFalse,
-          reason: 'the 2032 non-port note is replaced by the port record',
+      // PIN UPDATED (2172, RETIRED): the question is
+      // moot — AetherCore.kt itself is deleted; the warp
+      // stack's port record lives in WarpJniCore /
+      // WarpNativeCore / WarpPayloads.
+      expect(
+        File('android/app/src/main/kotlin/com/ralysnd/ember/AetherCore.kt')
+            .existsSync(),
+        isFalse,
       );
-      expect(kt.contains('ports the two remaining'), isTrue);
-      expect(kt.contains('tlshello (Xray-exit)'), isTrue);
+      expect(
+        File('android/app/src/main/kotlin/com/ralysnd/ember/WarpJniCore.kt')
+            .existsSync(),
+        isTrue,
+      );
     });
   });
 }

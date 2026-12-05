@@ -5902,10 +5902,6 @@ class AppLocalizationsFa extends AppLocalizations {
   String get emberWarpSettingsPageMasqueSni => 'SNI MASQUE';
 
   @override
-  String get emberWarpSettingsPageMimMasqueOverMasque =>
-      'MiM (MASQUE روی MASQUE)';
-
-  @override
   String get emberWarpSettingsPageNoIdentityYetThe =>
       'هنوز هویتی نیست: اولین اتصال یکی را به‌صورت ناشناس با Cloudflare ثبت می‌کند.';
 
@@ -8186,9 +8182,6 @@ class AppLocalizationsFa extends AppLocalizations {
   String get emberAetherPagesWarpInWarp => 'WARP در WARP';
 
   @override
-  String get emberAetherPagesMasqueInMasque => 'MASQUE در MASQUE';
-
-  @override
   String get emberAetherPagesCloudflareWarp => 'CLOUDFLARE · WARP';
 
   @override
@@ -8200,10 +8193,6 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get emberAetherPagesCloudflareWarpInWarp =>
       'CLOUDFLARE · WARP IN WARP';
-
-  @override
-  String get emberAetherPagesCloudflareMasqueInMasque =>
-      'CLOUDFLARE · MASQUE IN MASQUE';
 
   @override
   String emberAetherPagesEndpoint(String server, String value) {
@@ -8327,10 +8316,6 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get emberAetherPagesTwoNestedWarpTunnels =>
       'دو تونل WARP تودرتو — درونی خروجی بیرونی را پنهان می‌کند.';
-
-  @override
-  String get emberAetherPagesTwoNestedMasqueTunnels =>
-      'دو تونل MASQUE تودرتو روی یک حامل — یک نشانی خروجی متفاوت.';
 
   @override
   String get emberAetherPagesCloudflareWarpOverMasque =>
@@ -10181,7 +10166,7 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get emberLicensesPageAetherByCluvexstudioAs =>
-      'Aether از CluvexStudio، به‌کارگرفته‌شده در Freeport از mhammaddawudi — هستهٔ WARP و MASQUE ‏(libwarp.so) که از Freeport v3.2.21 کپی شده و درون‌پردازه‌ای از راه API جاب JNI رانده می‌شود. اسکریپت‌های ساخت خود Freeport به hev-socks5-tunnel از heiher نیز به‌عنوان منشأ اشاره می‌کنند؛ خود hev در Ember تازه به‌کار گرفته نشده و هیچ باینری hev تازه‌ای همراه این هسته عرضه نمی‌شود. طبق AGPL، سورس متناظر کامل از پیوندهای زیر در دسترس است و متن کامل مجوز همراه برنامه عرضه می‌شود.';
+      'Aether از CluvexStudio، به‌کارگرفته‌شده در Freeport از mhammaddawudi — هستهٔ WARP و MASQUE ‏(libwarp.so) که از Freeport v3.2.21 کپی شده و درون‌پردازه‌ای از راه API جاب JNI رانده می‌شود. اسکریپت‌های ساخت خود Freeport به hev-socks5-tunnel از heiher نیز به‌عنوان منشأ اشاره می‌کنند؛ خود hev در Ember تازه به‌کار گرفته نشده و هیچ باینری hev تازه‌ای همراه این هسته عرضه نمی‌شود. طبق AGPL، سورس متناظر باینری عرضه‌شده در دایرکتوری engine-provenance مخزن برنامه (سورس بالادستی، پچ‌های Ember و اسکریپت‌های ساخت) و از پیوندهای زیر عرضه می‌شود؛ باینری عرضه‌شده لنگر منشأ است و متن کامل مجوز همراه برنامه عرضه می‌شود.';
 
   @override
   String get emberLicensesPageSourceMhammaddawudiFreeport =>

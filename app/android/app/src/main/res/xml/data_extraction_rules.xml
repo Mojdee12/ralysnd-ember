@@ -44,9 +44,9 @@
          control cookie), the extracted geoip file, and the
          Dart-side tor/ store (custom bridge lines are
          secrets) never ride a backup. -->
-    <exclude domain="file" path="app_TorService/" />
-    <exclude domain="file" path="geoip" />
-    <exclude domain="file" path="tor/" />
+        <exclude domain="file" path="app_TorService/" />
+        <exclude domain="file" path="geoip" />
+        <exclude domain="file" path="tor/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="core/logs/" />
@@ -84,8 +84,8 @@
          control cookie), the extracted geoip file, and the
          Dart-side tor/ store (custom bridge lines are
          secrets) never ride a backup. -->
-    <exclude domain="file" path="app_TorService/" />
-    <exclude domain="file" path="geoip" />
-    <exclude domain="file" path="tor/" />
+        <exclude domain="file" path="app_TorService/" />
+        <exclude domain="file" path="geoip" />
+        <exclude domain="file" path="tor/" />
     </device-transfer>
 </data-extraction-rules>

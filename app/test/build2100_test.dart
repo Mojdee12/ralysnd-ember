@@ -168,7 +168,10 @@ void main() {
       // :awg stays retired.
       // Build 2156 re-point: UrVpnService gained
       // :urnetwork (its gomobile core's own process).
-      expect(processes, [':lantern', ':psiphon', ':urnetwork']);
+      // PIN UPDATED (2172, TorHostService gained :tor —
+      // its gomobile core's own process; verified against
+      // AndroidManifest.xml's actual process set).
+      expect(processes, [':lantern', ':psiphon', ':tor', ':urnetwork']);
       expect(manifest, isNot(contains('android:name=".AwgVpnService"')));
       expect(manifest, contains('android:name=".PsiphonVpnService"'));
     });

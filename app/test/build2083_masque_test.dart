@@ -47,148 +47,221 @@ String dartSrc(String rel) => File('lib/$rel').readAsStringSync();
 void main() {
   group('build 2083 — the ladder order (native source pins)', () {
     test('MasqueRung lists the five rungs in ralysnd order', () {
-      final kt = ktSrc('AetherCore.kt');
-      final at = kt.indexOf('enum class MasqueRung');
-      expect(at, greaterThan(0), reason: 'MasqueRung is ported');
-      final body = kt.substring(at, kt.indexOf('companion object', at));
+      // PIN UPDATED (2172, ladder re-pointed; two rungs
+      // RETIRED by design): the MasqueRung enum is gone
+      // with AetherCore.kt. The Freeport core's ladder —
+      // WarpJniSlot.connectMasque in WarpJniCore.kt —
+      // walks three carriers in order: h3, h2, wg. The
+      // h2frag rung survives as a settings shape (the
+      // H2 carrier with fragmentEnabled, written as
+      // WARP_MASQUE_H2_FRAGMENT); the semipy and tlshello
+      // rungs RETIRE — the core owns its ClientHello and
+      // there is no Xray exit in the JNI shape.
+      final kt = ktSrc('WarpJniCore.kt');
+      final ladder = kt.substring(
+        kt.indexOf('fun connectMasque('),
+        kt.indexOf('private fun carrierLabel'),
+      );
       final keys = [
-        'H3("h3"',
-        'H2("h2"',
-        'H2_FRAGMENT("h2frag"',
-        'H2_SEMI_PYTHON("h2semipy"',
-        'H2_TLSHELLO("h2tlshello"',
+        '"h3" to base.copy(isTcp = false)',
+        '"h2" to base.copy(isTcp = true)',
+        '"wg" to base.copy(',
       ];
       var last = -1;
       for (final k in keys) {
-        final i = body.indexOf(k);
+        final i = ladder.indexOf(k);
         expect(i, greaterThan(last), reason: '$k in ladder order');
         last = i;
       }
-      // The rung shapes: only the fragment rungs fragment;
-      // the last two carry the semi-python ClientHello; only
-      // the last dials through the tlshello exit.
-      expect(body.contains('H2_FRAGMENT("h2frag", "h2", true'), isTrue);
-      expect(body.contains('AetherTls.SEMI_PYTHON'), isTrue);
-      expect(body.contains('tlsHelloExit = true'), isTrue);
+      final payloads = ktSrc('WarpPayloads.kt');
+      expect(
+        payloads,
+        contains(
+          'put("WARP_MASQUE_H2_FRAGMENT", if (settings.isTcp && settings.fragmentEnabled) "1" else "0")',
+        ),
+        reason: 'the fragment shape rides the H2 rung as env',
+      );
+      expect(kt, isNot(contains('AetherTls')));
+      expect(kt, isNot(contains('tlsHelloExit')));
     });
 
     test('the ladder puts the remembered rung first, then the rest', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(
-        kt.contains('(listOfNotNull(remembered) + values()).distinct()'),
-        isTrue,
-        reason: 'ladder(remembered) — ralysnd\'s order function',
+      // PIN UPDATED (2172, RETIRED by design — plan
+      // \u00a71.4.3): the native remembered-rung-first walk is
+      // gone. The Freeport adoption removes the shortcut:
+      // every connect rescans fresh (the core's lastconn
+      // cache is deleted in clearGatewayCache and
+      // WARP_QUICK_RECONNECT is pinned "0"), the Dart
+      // per-network learning winner only ORDERS the
+      // attempt's parameters, and the native ladder walks
+      // its fixed carrier order. The retirement is pinned
+      // here so the old shape cannot creep back.
+      final kt = ktSrc('WarpJniCore.kt');
+      final ladder = kt.substring(
+        kt.indexOf('fun connectMasque('),
+        kt.indexOf('private fun carrierLabel'),
       );
-      expect(kt.contains('fun connectMasque('), isTrue);
-      expect(kt.contains('MasqueRung.ladder(remembered)'), isTrue);
-      // The winner is remembered only after the proofs, and a
-      // remembered rung that fails is forgotten.
-      expect(kt.contains('MasqueCarrier.remember(context, rung)'), isTrue);
-      expect(
-        kt.contains('if (rung == remembered) MasqueCarrier.forget(context)'),
-        isTrue,
-      );
+      expect(ladder, isNot(contains('remembered')));
+      expect(kt, contains('fun clearGatewayCache(context: Context)'));
+      final payloads = ktSrc('WarpPayloads.kt');
+      expect(payloads, contains('put("WARP_QUICK_RECONNECT", "0")'));
+      final dart = dartSrc('aether/aether_controller.dart');
+      expect(dart, contains('the remembered winner no'));
+      expect(dart, contains('longer PINS the attempt'));
+      expect(dart, contains('fresh scan'));
     });
 
     test('a rung is proven by the trace and the data proof before any TUN', () {
-      final kt = ktSrc('AetherCore.kt');
-      final at = kt.indexOf('private fun bringUp(');
-      expect(at, greaterThan(0));
-      final body = kt.substring(at, kt.indexOf('private fun awaitConnected', at));
-      expect(body.contains('awaitConnected(opts.scan)'), isTrue);
-      // Build 2116 (B5-1, DELIBERATE RE-POINT): the proof
-      // ORDER reversed — the data proof now runs FIRST and
-      // the trace is the tri-state warpProofOutcome()
-      // (an answered warp=off still fails the rung; a
-      // silent trace leaves it standing, exit unverified).
-      // The pin's intent is unchanged: both proofs gate
-      // the rung before any TUN. awaitWarpProof() is gone
-      // by design.
-      expect(body.contains('warpProofOutcome()'), isTrue);
-      expect(body.contains('dataProbe()'), isTrue);
+      // PIN UPDATED (2172, re-pointed): the proving moved
+      // to WarpJniSlot.connectMasque — bringUp (with its
+      // through-tunnel judge) runs first, then the
+      // tri-state warpProofOutcome(), then the full
+      // dataProbe(); every failure path tears the rung
+      // down before the next is tried, and no TUN exists
+      // until the Dart side raises it after the verdict.
+      final kt = ktSrc('WarpJniCore.kt');
+      final ladder = kt.substring(
+        kt.indexOf('fun connectMasque('),
+        kt.indexOf('private fun carrierLabel'),
+      );
+      // PIN UPDATED (2172, F-1): the ladder's bringUp call
+      // now also threads the recorded-winner ordering input
+      // (L-3), so the call spans lines; the judged bring-up
+      // shape it pins is unchanged.
+      expect(ladder, contains('bringUp('));
+      expect(ladder, contains('judgeFirst = true'));
+      expect(ladder, contains('warpProofOutcome()'));
+      expect(ladder, contains('dataProbe()'));
       expect(
-        body.indexOf('dataProbe()'),
-        lessThan(body.indexOf('warpProofOutcome()')),
-        reason: 'the data proof runs before the trace verdict (2116)',
+        ladder.indexOf('bringUp('),
+        lessThan(ladder.indexOf('warpProofOutcome()')),
+        reason: 'the judged bring-up runs before the trace verdict',
+      );
+      expect(
+        ladder.indexOf('warpProofOutcome()'),
+        lessThan(ladder.indexOf('dataProbe()')),
+        reason: 'the full data proof closes the rung verdict',
       );
       // Every failure path stops the engine.
-      expect('stopLocked()'.allMatches(body).length, greaterThanOrEqualTo(3));
+      // PIN UPDATED (2172, F-1): teardownLocked was renamed
+      // teardown() (M-2 — the old name claimed a lock it
+      // never took); the failure-path discipline is the same.
+      expect('teardown()'.allMatches(ladder).length,
+          greaterThanOrEqualTo(3));
     });
 
     test('a rung fails after ONE full scan cycle — the latch', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(kt.contains('var scanCycleFailed: Boolean = false'), isTrue);
-      expect(
-        kt.contains(
-          'if (!reachedConnected && AetherStageParser.isDataPlaneRetry(line))',
-        ),
-        isTrue,
-        reason: 'the gateway-failure line latches only before CONNECTED',
+      // PIN UPDATED (2172, re-pointed; log-line latch
+      // retired): scanCycleFailed survives in WarpJniCore
+      // — reset at every bringUp, latched when the core's
+      // scan returns its error (one full scan cycle), and
+      // reported in the state map. The AetherStageParser
+      // log-line latch ceased with the subprocess engine:
+      // the JNI scan is a synchronous call whose Err IS
+      // the cycle-failure signal.
+      final kt = ktSrc('WarpJniCore.kt');
+      expect(kt, contains('var scanCycleFailed: Boolean = false'));
+      final bringUp = kt.substring(
+        kt.indexOf('private fun bringUp('),
+        kt.indexOf('private fun finishBringUp'),
       );
-      expect(kt.contains('scanCycleFailed = false'), isTrue,
-          reason: 'every start() resets the latch');
-      expect(kt.contains('if (scanCycleFailed) return false'), isTrue,
-          reason: 'awaitConnected advances instead of replaying the scan');
+      expect(bringUp, contains('scanCycleFailed = false'));
+      expect(bringUp, contains('scanCycleFailed = true'));
+      expect(kt, contains('"scanCycleFailed" to scanCycleFailed'));
+      expect(kt, isNot(contains('AetherStageParser')));
     });
 
     test('a user stop aborts the walk; internal stops do not', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(kt.contains('if (ladderActive) ladderAbort = true'), isTrue);
-      expect(kt.contains('private fun stopLocked()'), isTrue);
-      expect(kt.contains('if (ladderAbort)'), isTrue,
-          reason: 'the walk and its waits poll the abort');
+      // PIN UPDATED (2172, RETIRED by design): the
+      // ladderAbort flag is gone — the JNI step calls are
+      // synchronous, so there are no in-walk waits left to
+      // poll. A user stop lands at the call boundary: the
+      // Dart connect's generation check right after the
+      // ladder call tears the attempt down instead of
+      // honouring its verdict (and the walk itself is
+      // bounded to three carriers). Pinned in the new
+      // shape so the boundary is the locked contract.
+      final kt = ktSrc('WarpJniCore.kt');
+      expect(kt, isNot(contains('ladderAbort')));
+      final dart = dartSrc('aether/aether_controller.dart');
+      final after = dart.substring(
+        dart.indexOf('final verdict = await AetherPlatform.connectMasque('),
+        dart.indexOf("if (verdict == null || verdict['ok'] != true)"),
+      );
+      expect(after, contains('if (gen != _connectGen)'));
+      expect(after, contains('await _teardownIfOwned(busyToken);'));
     });
   });
 
   group('build 2083 — env writing (native source pins)', () {
     test('AETHER_MASQUE_H2_FRAGMENT is always written for masque/gool', () {
-      final kt = ktSrc('AetherCore.kt');
+      // PIN UPDATED (2172, re-pointed): the env contract
+      // now lives in WarpPayloads.environment — the H2
+      // fragment switch is written BOTH ways on every run
+      // (WARP_MASQUE_H2_FRAGMENT "1"/"0"), never left to
+      // an unset default, exactly the old rule's intent.
+      final kt = ktSrc('WarpPayloads.kt');
       expect(
         kt.contains(
-          'env["AETHER_MASQUE_H2_FRAGMENT"] = if (o.fragment) "1" else "0"',
+          'put("WARP_MASQUE_H2_FRAGMENT", if (settings.isTcp && settings.fragmentEnabled) "1" else "0")',
         ),
         isTrue,
-        reason: 'ralysnd\'s toEnv rule — never an unset default on an H2 rung',
+        reason: 'never an unset default on an H2 rung',
       );
     });
 
     test('AETHER_IP resolves per network via AetherFamily', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(kt.contains('env["AETHER_IP"] = AetherFamily.resolve(o.ip)'), isTrue);
-      expect(kt.contains('object AetherFamily'), isTrue);
-      expect(
-        kt.contains('if (stored == "v6" || stored == "both") return stored'),
-        isTrue,
-        reason: 'an explicit v6/both stands (CfFamily\'s rule)',
-      );
-      expect(kt.contains('if (hasIpv6RouteCached()) "both" else "v4"'), isTrue);
-      expect(kt.contains('2606:4700:4700::1111'), isTrue,
-          reason: 'the route verdict is measured, not assumed');
+      // PIN UPDATED (2172, re-pointed; per-network
+      // resolution RETIRED by design): AetherFamily is
+      // gone — the JNI core takes the user's family pick
+      // as its wire string via WarpPayloads.ipWire
+      // (v6 -> "6", both -> "dual", else "4") and does its
+      // own per-network scan; there is no app-side
+      // measured route verdict (hasIpv6RouteCached /
+      // 2606:4700:4700::1111 probe) left to pin.
+      final kt = ktSrc('WarpPayloads.kt');
+      expect(kt, contains('fun ipWire(emberIp: String): String'));
+      expect(kt, contains('"v6" -> "6"'));
+      expect(kt, contains('"both" -> "dual"'));
+      expect(kt, contains('else -> "4"'));
+      expect(kt, contains('put("WARP_IP", settings.ipVersion)'));
+      expect(kt, isNot(contains('AetherFamily')));
     });
 
     test('the tlshello rung starts the Xray exit and never falls back', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(kt.contains('if (effectiveOptions.tlsHelloExit)'), isTrue);
-      expect(kt.contains('AetherXrayExit.start(context)'), isTrue);
-      expect(kt.contains('env.putAll(o.tls.env)'), isTrue,
-          reason: 'the rung\'s ClientHello rides the tunnel run');
-      expect(
-        kt.contains('if (upstream != null) env["AETHER_UPSTREAM"] = upstream'),
-        isTrue,
-      );
-      expect(kt.contains('private fun stopExit()'), isTrue,
-          reason: 'the exit is stopped with the run');
+      // PIN UPDATED (2172, RETIRED by design): the
+      // tlshello rung and its throwaway Xray exit ceased
+      // with the subprocess engine — the Freeport core
+      // owns its ClientHello (ECH fetch is a settings
+      // field, WarpRunSettings.fetchEch) and no
+      // AetherXrayExit / AETHER_UPSTREAM exists in the
+      // JNI shape. The retirement is pinned so the exit
+      // cannot creep back.
+      final jni = ktSrc('WarpJniCore.kt');
+      expect(jni, isNot(contains('AetherXrayExit')));
+      expect(jni, isNot(contains('tlsHelloExit')));
+      final payloads = ktSrc('WarpPayloads.kt');
+      expect(payloads, isNot(contains('AETHER_UPSTREAM')));
+      expect(payloads, contains('val fetchEch: Boolean'));
     });
 
     test('the budgets are ralysnd\'s table, and the walk is bounded', () {
-      final kt = ktSrc('AetherCore.kt');
-      expect(kt.contains('"turbo" -> 45_000L'), isTrue);
-      expect(kt.contains('"balanced" -> 120_000L'), isTrue);
-      expect(kt.contains('"thorough" -> 300_000L'), isTrue);
-      expect(kt.contains('const val RUNG_HEADROOM_MS = 45_000L'), isTrue);
-      expect(kt.contains('const val PROOF_ALLOWANCE_MS = 135_000L'), isTrue);
-      expect(kt.contains('fun ladderTotalMs(scan: String): Long'), isTrue);
+      // PIN UPDATED (2172, re-pointed): the native
+      // ladderTotalMs table is gone with AetherCore; the
+      // same budget arithmetic survives on the Dart side
+      // (aether_platform.dart) as the platform-call
+      // backstop — turbo 45 s / balanced 120 s /
+      // thorough 300 s per scan, 45 s rung headroom,
+      // 135 s proof allowance.
+      final dart = dartSrc('aether/aether_platform.dart');
+      expect(dart, contains("'turbo' => 45000"));
+      expect(dart, contains("'balanced' => 120000"));
+      expect(dart, contains("'thorough' => 300000"));
+      expect(dart, contains('const int masqueRungHeadroomMs = 45000'));
+      expect(dart, contains('const int masqueProofAllowanceMs = 135000'));
+      expect(dart, contains('Duration masqueAutoConnectTimeout(String scan)'));
     });
+
 
     test('the channel exposes the ladder with auto as the fallback', () {
       final ma = ktSrc('MainActivity.kt');

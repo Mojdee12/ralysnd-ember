@@ -124,6 +124,13 @@ object EngineClaim {
     const val WARP = "warp"
     const val AETHER = "aether"
 
+    // Build 2172 fix (H-5): the Tor engine (TorHostService,
+    // its own :tor process) joins the claim — up to the fix
+    // it never claimed, so a live Tor session (the engine
+    // MOST likely to outlive the UI process) was invisible
+    // to native arbitration.
+    const val TOR = "tor"
+
     private const val FILE_NAME = "engine_claim"
 
     private fun file(context: Context) = File(context.filesDir, FILE_NAME)
@@ -381,6 +388,9 @@ object EngineClaim {
                 Intent(context, UrVpnService::class.java)
                     .setAction(UrVpnService.ACTION_STOP),
             )
+            // H-5: Tor's own stop entry point (the facade the
+            // UI uses) — SIGNAL SHUTDOWN + stopService.
+            TOR -> TorCore.stop(context)
         }
     }
 

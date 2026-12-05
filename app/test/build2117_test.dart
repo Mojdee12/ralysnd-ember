@@ -84,6 +84,12 @@ void main() {
     'emberLicensesPageGnuGpl302',
     'emberLicensesPageMozillaPublicLicense2',
     'emberLicensesPagePublicDomainCc0',
+    // PIN UPDATED (2172, Tor licenses row): a licence
+    // identifier list ("BSD-3-Clause / MIT / BSD-2-Clause
+    // / GNU GPL-3.0") — the same allowlisted class as the
+    // other licence-identifier rows above; the identifiers
+    // are proper nouns in every locale.
+    'emberLicensesPageTorLicenses',
     'emberCfScannerPageCf',
     'emberCfScannerPageSniHost',
     'emberChainBuilderPageEmberwarpWarp',

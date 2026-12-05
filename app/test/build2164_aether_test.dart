@@ -200,21 +200,38 @@ void main() {
     // buildEnv writes the run options' scan string into
     // the AETHER_SCAN env verbatim.
     test('AETHER_SCAN passthrough in AetherCore buildEnv', () {
+      // PIN UPDATED (2172, re-pointed): the env contract
+      // now lives in WarpPayloads.environment
+      // (WarpPayloads.kt) — the scan mode reaches the core
+      // as WARP_SCAN, mapped by WarpPayloads.scanWire
+      // (locked by test/build2172_warp_test.dart).
       final kt = _read(
-        'android/app/src/main/kotlin/com/ralysnd/ember/AetherCore.kt',
+        'android/app/src/main/kotlin/com/ralysnd/ember/WarpPayloads.kt',
       );
-      expect(kt.contains('env["AETHER_SCAN"] = o.scan'), isTrue);
+      expect(kt.contains('put("WARP_SCAN", settings.scanMode)'), isTrue);
+      expect(kt.contains('fun scanWire(emberScan: String, protocol: String)'), isTrue);
     });
 
     // AETHER_PEER env wiring: a pinned peer (where the
     // endpoint memory's winner lands) is handed to the
     // core under both peer env names.
     test('AETHER_PEER env wiring in AetherCore buildEnv', () {
+      // PIN UPDATED (2172, re-pointed): the pinned peer is
+      // handed to the core as WARP_PEER in
+      // WarpPayloads.environment (only when a peer is
+      // pinned — an empty variable would outlive the
+      // session), and as --peer on the managed path. The
+      // second AETHER_WG_PEER name is retired: the
+      // transport is a payload field now, not a separate
+      // WG env family.
       final kt = _read(
-        'android/app/src/main/kotlin/com/ralysnd/ember/AetherCore.kt',
+        'android/app/src/main/kotlin/com/ralysnd/ember/WarpPayloads.kt',
       );
-      expect(kt.contains('env["AETHER_PEER"] = o.peer'), isTrue);
-      expect(kt.contains('env["AETHER_WG_PEER"] = o.peer'), isTrue);
+      expect(
+        kt.contains('if (settings.pinnedPeer.isNotBlank()) {\n            put("WARP_PEER", settings.pinnedPeer.trim())\n        }'),
+        isTrue,
+      );
+      expect(kt.contains('add("--peer"); add(settings.pinnedPeer.trim())'), isTrue);
     });
 
     // All pickers marking scanExplicit: the WARP page's,
@@ -269,23 +286,38 @@ void main() {
     });
 
     test('the native ladder silent branch rejects corroboration too', () {
+      // PIN UPDATED (2172, re-pointed): there is no
+      // native corroboration branch left to reject —
+      // WarpJniSlot.dataProbe (WarpJniCore.kt) hard-codes
+      // viaCounterCorroboration false in every result map
+      // (the JNI core's validation is the in-connect
+      // proxy-ready gate + judge), so a corroborated pass
+      // can never be minted natively; the Dart helpers
+      // above keep rejecting it where it could appear.
       final core = _read(
-        'android/app/src/main/kotlin/com/ralysnd/ember/AetherCore.kt',
+        'android/app/src/main/kotlin/com/ralysnd/ember/WarpJniCore.kt',
       );
       expect(
-        core.contains('verdict["viaCounterCorroboration"] == true'),
-        isTrue,
+        '"viaCounterCorroboration" to false'.allMatches(core).length,
+        2,
       );
+      expect(core.contains('"viaCounterCorroboration" to true'), isFalse);
     });
 
     // Review M-2: every dataProbe result map carries the
     // endpoint captured at probe entry (4 map sites: fail,
     // override pass, corroborated pass, genuine pass).
     test('every dataProbe map carries probedEndpoint', () {
+      // PIN UPDATED (2172, re-pointed): WarpJniSlot
+      // .dataProbe (WarpJniCore.kt) builds exactly two
+      // result maps — the shared fail() map (every failure
+      // return) and the genuine-pass map (the override /
+      // corroborated passes no longer exist natively) —
+      // and both carry the entry endpoint.
       final core = _read(
-        'android/app/src/main/kotlin/com/ralysnd/ember/AetherCore.kt',
+        'android/app/src/main/kotlin/com/ralysnd/ember/WarpJniCore.kt',
       );
-      expect('"probedEndpoint" to probedEndpoint'.allMatches(core).length, 4);
+      expect('"probedEndpoint" to probedEndpoint'.allMatches(core).length, 2);
     });
   });
 

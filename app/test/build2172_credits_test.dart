@@ -96,6 +96,21 @@ void main() {
       final body = en['emberLicensesPageAetherByCluvexstudioAs'] as String;
       expect(body, contains('hev-socks5-tunnel by heiher'));
       expect(body, contains('not newly adopted'));
+      // PIN UPDATED (2172, F-1 / M-6): the AGPL claim is an
+      // OFFER wording now, not a completeness assertion —
+      // the shipped binary is the provenance anchor; source
+      // + patches + build scripts live in the repo's
+      // engine-provenance directory and at the linked
+      // projects. The old "complete corresponding source is
+      // available" sentence must not return.
+      expect(body, contains('is offered in the app repository'));
+      expect(body, contains('engine-provenance directory'));
+      expect(body, contains('the shipped binary is the provenance anchor'));
+      expect(body, isNot(contains('complete corresponding source')));
+      final fa = _arb('fa');
+      final faBody = fa['emberLicensesPageAetherByCluvexstudioAs'] as String;
+      expect(faBody, contains('engine-provenance'));
+      expect(faBody, isNot(contains('سورس متناظر کامل')));
     });
 
     test('tor entry: credit body + source pointer + all text links', () {
@@ -104,7 +119,12 @@ void main() {
       expect(page, contains('emberLicensesPageTorSourcePointer'));
       expect(page, contains('emberTorAboutBody'));
       for (final asset in _torAssets.keys) {
-        if (asset.endsWith('lyrebird-gpl-3.0.txt')) continue;
+        // PIN UPDATED (2172, F-1 / L-1): the lyrebird-gpl
+        // carve-out is REMOVED — the asset is now linked from
+        // the Tor entry (a _BundledLicenseTextPage for
+        // lyrebird-gpl-3.0.txt sits beside the _GplTextPage
+        // link), so every Tor asset must be reachable, no
+        // exemptions.
         expect(page, contains(asset), reason: '$asset wired in the page');
       }
       // GPL-3.0 for Lyrebird goes through the existing GPL page.

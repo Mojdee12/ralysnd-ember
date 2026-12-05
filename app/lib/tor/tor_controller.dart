@@ -105,6 +105,18 @@ class TorController extends ChangeNotifier {
       builtinBridges = const {};
     }
     _state = await TorPlatform.state();
+    // Build 2172 fix (H-5): a live Tor session found at load
+    // (the :tor process outlived this app process) does NOT
+    // restore Connected on stored/reported state alone —
+    // _proven is RE-EARNED: when the platform reports a live
+    // session already at bootstrap 100, the data proof runs
+    // ONCE here and _proven takes its result. Anything less
+    // (not running, bootstrap < 100, proof fails) leaves the
+    // session unproven, exactly as a fresh start would.
+    _proven = false;
+    if (_state.running && _state.bootstrap >= 100 && _state.socksPort > 0) {
+      _proven = await dataProof(_state.socksPort);
+    }
     _loaded = true;
     _syncPoller();
     notifyListeners();
@@ -325,6 +337,10 @@ class TorController extends ChangeNotifier {
             await TorPlatform.setTun(
               on: true,
               socksPort: _state.socksPort,
+              // H-4: the TUN DNS is this session's Tor
+              // DNSPort endpoint (TorPlatform.torTunDns),
+              // never a bare loopback port-53 guess.
+              dnsPort: _state.dnsPort,
               mtu: tunnelMtu(),
               killSwitch: killSwitchEnabled(),
             );

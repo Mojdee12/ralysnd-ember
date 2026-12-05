@@ -1163,6 +1163,24 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       } else {
         await _tor.connect();
       }
+    } on StateError catch (e) {
+      // PIN FIX (2172, G-1 adjudication of build2096_batchF
+      // L8): every other toggle carries this branch — the
+      // controller's StateErrors (TorController.connect
+      // throws them with its own words) reach the user
+      // loudly, not as the generic line. _toggleTor shipped
+      // without it; the branch is restored to the Lantern/UR
+      // shape.
+      if (!context.mounted) return;
+      final message = _tor.lastError ?? e.message;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            message.length > 160 ? '${message.substring(0, 160)}…' : message,
+          ),
+        ),
+      );
+      _offerAlternative(context, 9, message);
     } catch (e) {
       if (context.mounted && _showVpnDenied(context, e)) return;
       if (context.mounted) {

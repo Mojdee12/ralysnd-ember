@@ -90,7 +90,6 @@ String _aetherProtocolLabel(AetherController c, AppLocalizations l) {
   final base = switch (o.protocol) {
     'wg' => l.emberWireguardPagesWireguard,
     'gool' => l.emberAetherPagesWarpInWarp,
-    'mim' => l.emberAetherPagesMasqueInMasque,
     _ => 'MASQUE',
   };
   final carrier =
@@ -182,7 +181,6 @@ class _AetherStatusCard extends StatelessWidget {
             'masque' => AppLocalizations.of(context).emberAetherPagesCloudflareMasque,
             'wg' => AppLocalizations.of(context).emberAetherPagesCloudflareWireguard,
             'gool' => AppLocalizations.of(context).emberAetherPagesCloudflareWarpInWarp,
-            'mim' => AppLocalizations.of(context).emberAetherPagesCloudflareMasqueInMasque,
             _ => 'CLOUDFLARE · ${title.toUpperCase()}',
           };
     final stateWord = on
@@ -957,12 +955,15 @@ class MasqueHomePage extends StatelessWidget {
                     Text(AppLocalizations.of(context).emberAetherPagesProtocol, style: Ember.microLabelOrange),
                     const SizedBox(height: 9),
                     _chipRow(
-                      values: const ['masque', 'wg', 'gool', 'mim'],
-                      current: o.protocol,
+                      // Build 2172 fix (H-1): 'mim' is NOT offered —
+                      // the core has no MASQUE-in-MASQUE; a stored
+                      // 'mim' runs and displays as MASQUE (the
+                      // current mapping above).
+                      values: const ['masque', 'wg', 'gool'],
+                      current: o.protocol == 'mim' ? 'masque' : o.protocol,
                       label: (v) => switch (v) {
                         'wg' => AppLocalizations.of(context).emberWireguardPagesWireguard,
                         'gool' => AppLocalizations.of(context).emberAetherPagesWarpInWarp,
-                        'mim' => AppLocalizations.of(context).emberAetherPagesMasqueInMasque,
                         _ => 'MASQUE',
                       },
                       onPick: locked
@@ -990,8 +991,6 @@ class MasqueHomePage extends StatelessWidget {
                         AppLocalizations.of(context).emberAetherPagesCloudflareWarpOverWireguard,
                       'gool' =>
                         AppLocalizations.of(context).emberAetherPagesTwoNestedWarpTunnels,
-                      'mim' =>
-                        AppLocalizations.of(context).emberAetherPagesTwoNestedMasqueTunnels,
                       _ =>
                         AppLocalizations.of(context).emberAetherPagesCloudflareWarpOverMasque,
                     }, style: Ember.caption),
@@ -1319,12 +1318,15 @@ class AetherOptionsPage extends StatelessWidget {
                         Text(AppLocalizations.of(context).emberAetherPagesProtocol, style: Ember.microLabelOrange),
                         const SizedBox(height: 9),
                         _chipRow(
-                          values: const ['masque', 'wg', 'gool', 'mim'],
-                          current: o.protocol,
+                          // Build 2172 fix (H-1): 'mim' is NOT offered —
+                      // the core has no MASQUE-in-MASQUE; a stored
+                      // 'mim' runs and displays as MASQUE (the
+                      // current mapping above).
+                      values: const ['masque', 'wg', 'gool'],
+                          current: o.protocol == 'mim' ? 'masque' : o.protocol,
                           label: (v) => switch (v) {
                             'wg' => AppLocalizations.of(context).emberWireguardPagesWireguard,
                             'gool' => AppLocalizations.of(context).emberAetherPagesWarpInWarp,
-                            'mim' => AppLocalizations.of(context).emberAetherPagesMasqueInMasque,
                             _ => 'MASQUE',
                           },
                           onPick: locked

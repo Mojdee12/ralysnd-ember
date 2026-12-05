@@ -1450,8 +1450,12 @@ class MainActivity : FlutterActivity() {
                         noize = call.argument<String>("noize") ?: "",
                         keepalive = call.argument<Int>("keepalive") ?: 25,
                         peer = call.argument<String>("peer"),
+                        winnerPeer = call.argument<String>("winnerPeer"),
                     )
-                    inBackground(result) { slot.start(this, options) }
+                    // B-1: the blocking bring-up runs on the
+                    // dedicated warp executor, never the shared
+                    // worker (see warpWorker).
+                    inWarpBackground(result) { slot.start(this, options) }
                 }
                 "aetherConnectMasque" -> {
                     // Build 2083: the MASQUE carrier ladder —
@@ -1474,8 +1478,9 @@ class MainActivity : FlutterActivity() {
                         noize = call.argument<String>("noize") ?: "",
                         keepalive = call.argument<Int>("keepalive") ?: 25,
                         peer = call.argument<String>("peer"),
+                        winnerPeer = call.argument<String>("winnerPeer"),
                     )
-                    inBackground(result) { slot.connectMasque(this, options) }
+                    inWarpBackground(result) { slot.connectMasque(this, options) }
                 }
                 "aetherStop" -> {
                     val slot = WarpJniCore.slot(
@@ -1542,7 +1547,13 @@ class MainActivity : FlutterActivity() {
                     @Suppress("UNCHECKED_CAST")
                     val bridges = (call.argument<List<Any>>("bridges")
                         ?: emptyList()).mapNotNull { it as? String }
-                    inBackground(result) {
+                    // B-1/B-3: TorCore.start now waits
+                    // (bounded) for a previous :tor instance's
+                    // confirmed death — it belongs on the
+                    // dedicated start executor too, so torStop /
+                    // torState on the shared worker can never
+                    // be starved by it.
+                    inWarpBackground(result) {
                         TorCore.start(this, transport, bridges)
                     }
                 }
@@ -2761,11 +2772,38 @@ class MainActivity : FlutterActivity() {
     }
 
     private val worker = Executors.newSingleThreadExecutor()
+
+    // Build 2172 fix (B-1): the warp bring-up calls
+    // (aetherStart / aetherConnectMasque) block until
+    // connected/failed — minutes on a cold connect. On the
+    // shared single-thread [worker] a wedged start starved
+    // EVERY other handler queued behind it, including
+    // aetherStop, aetherState, torStop and torState: the user
+    // could not stop the very session that was wedging. The
+    // long-running warp/tor START calls run on this dedicated
+    // executor instead; stops and state reads stay on
+    // [worker] and can never be starved by a start.
+    private val warpWorker = Executors.newSingleThreadExecutor()
+
     private val main = Handler(Looper.getMainLooper())
 
     /** Runs [work] off the UI thread and answers with its value. */
     private fun inBackground(result: Result, work: () -> Any?) {
         worker.execute {
+            val value = try {
+                work()
+            } catch (e: Exception) {
+                null
+            }
+            main.post { result.success(value) }
+        }
+    }
+
+    /** Like [inBackground] but on the dedicated warp/tor
+     *  start executor (build 2172 fix, B-1) — for the
+     *  long-running start calls only. */
+    private fun inWarpBackground(result: Result, work: () -> Any?) {
+        warpWorker.execute {
             val value = try {
                 work()
             } catch (e: Exception) {

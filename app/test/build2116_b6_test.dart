@@ -112,10 +112,13 @@ void main() {
         'android/app/src/main/kotlin/com/ralysnd/ember/$f',
       ).readAsStringSync();
       expect(kt('MieruCore.kt'), contains('AtomicFile.writeText(configFile'));
-      expect(
-        kt('AetherCore.kt'),
-        contains('AtomicFile.writeText(pidFile(context)'),
-      );
+      // PIN UPDATED (2172, site retired by design):
+      // AetherCore's pid-file site is gone with the
+      // subprocess engine — the JNI warp driver
+      // (WarpJniCore.kt) spawns no subprocess and writes
+      // no pid file, so there is no plain-write site to
+      // make atomic. The remaining sites stand as pinned.
+      expect(kt('WarpJniCore.kt'), isNot(contains('pidFile')));
       expect(
         kt('EmberWarpCore.kt'),
         contains('AtomicFile.writeText(pidFile(context)'),

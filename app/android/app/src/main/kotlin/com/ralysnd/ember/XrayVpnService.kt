@@ -1730,12 +1730,26 @@ class XrayVpnService : VpnService() {
                 fail(StartFailureReason.ESTABLISH_PERMISSION.reason)
                 return
             }
+            // Build 2172 fix (H-4): a DNS value may carry a
+            // port — Tor hands the seam its DNSPort endpoint
+            // ("127.0.0.1:<dnsPort>", TorPlatform.torTunDns)
+            // so full-tunnel name resolution resolves through
+            // Tor's own resolver (torrc DNSPort + Automap),
+            // never port 53 on loopback and never the
+            // underlying network. VpnService.Builder takes a
+            // bare address, so the port is split off here and
+            // the host registered; the full endpoint stays in
+            // sessionDns for the record. Plain addresses (the
+            // WARP faces' DNS) pass through unchanged.
+            val dnsHost = dns.substringBefore(":")
+                .takeIf { dns.contains(":") && it.count { c -> c == '.' } == 3 }
+                ?: dns
             val builder = Builder()
                 .setSession(getString(R.string.app_name))
                 .setMtu(mtu)
                 .addAddress("10.10.14.1", 30)
                 .addRoute("0.0.0.0", 0)
-                .addDnsServer(dns)
+                .addDnsServer(dnsHost)
             if (ipv6) {
                 builder.addAddress("fdfe:dcba:9876::1", 126)
                 builder.addRoute("::", 0)

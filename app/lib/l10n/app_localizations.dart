@@ -10000,12 +10000,6 @@ abstract class AppLocalizations {
   /// **'MASQUE SNI'**
   String get emberWarpSettingsPageMasqueSni;
 
-  /// No description provided for @emberWarpSettingsPageMimMasqueOverMasque.
-  ///
-  /// In en, this message translates to:
-  /// **'MiM (MASQUE over MASQUE)'**
-  String get emberWarpSettingsPageMimMasqueOverMasque;
-
   /// No description provided for @emberWarpSettingsPageNoIdentityYetThe.
   ///
   /// In en, this message translates to:
@@ -13623,12 +13617,6 @@ abstract class AppLocalizations {
   /// **'WARP in WARP'**
   String get emberAetherPagesWarpInWarp;
 
-  /// No description provided for @emberAetherPagesMasqueInMasque.
-  ///
-  /// In en, this message translates to:
-  /// **'MASQUE in MASQUE'**
-  String get emberAetherPagesMasqueInMasque;
-
   /// No description provided for @emberAetherPagesCloudflareWarp.
   ///
   /// In en, this message translates to:
@@ -13652,12 +13640,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'CLOUDFLARE · WARP IN WARP'**
   String get emberAetherPagesCloudflareWarpInWarp;
-
-  /// No description provided for @emberAetherPagesCloudflareMasqueInMasque.
-  ///
-  /// In en, this message translates to:
-  /// **'CLOUDFLARE · MASQUE IN MASQUE'**
-  String get emberAetherPagesCloudflareMasqueInMasque;
 
   /// No description provided for @emberAetherPagesEndpoint.
   ///
@@ -13856,12 +13838,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Two nested WARP tunnels — the inner one hides the outer one’s exit.'**
   String get emberAetherPagesTwoNestedWarpTunnels;
-
-  /// No description provided for @emberAetherPagesTwoNestedMasqueTunnels.
-  ///
-  /// In en, this message translates to:
-  /// **'Two nested MASQUE tunnels on the one carrier — a different exit address.'**
-  String get emberAetherPagesTwoNestedMasqueTunnels;
 
   /// No description provided for @emberAetherPagesCloudflareWarpOverMasque.
   ///
@@ -16816,7 +16792,7 @@ abstract class AppLocalizations {
   /// No description provided for @emberLicensesPageAetherByCluvexstudioAs.
   ///
   /// In en, this message translates to:
-  /// **'Aether by CluvexStudio, as adopted in Freeport by mhammaddawudi — the WARP and MASQUE core (libwarp.so) copied from Freeport v3.2.21 and driven in-process through its JNI job API. Freeport\'s own build scripts also reference hev-socks5-tunnel by heiher as provenance; hev itself is not newly adopted in Ember and no new hev binary ships with this core. Under the AGPL, the complete corresponding source is available at the links below, and the full license text ships with the app.'**
+  /// **'Aether by CluvexStudio, as adopted in Freeport by mhammaddawudi — the WARP and MASQUE core (libwarp.so) copied from Freeport v3.2.21 and driven in-process through its JNI job API. Freeport\'s own build scripts also reference hev-socks5-tunnel by heiher as provenance; hev itself is not newly adopted in Ember and no new hev binary ships with this core. Under the AGPL, the corresponding source for the shipped binary is offered in the app repository\'s engine-provenance directory (the upstream source, Ember\'s patches and the build scripts) and at the links below; the shipped binary is the provenance anchor, and the full license text ships with the app.'**
   String get emberLicensesPageAetherByCluvexstudioAs;
 
   /// No description provided for @emberLicensesPageSourceMhammaddawudiFreeport.

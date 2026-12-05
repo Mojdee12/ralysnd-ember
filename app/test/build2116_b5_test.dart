@@ -23,8 +23,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:firefox_vpn/aether/aether_controller.dart';
 import 'package:firefox_vpn/aether/aether_platform.dart';
 
+// PIN UPDATED (2172, re-pointed): the Kotlin pins read
+// WarpJniCore.kt — AetherCore.kt is retired and the
+// slot's machinery lives in WarpJniSlot there.
 String _kotlin() => File(
-  'android/app/src/main/kotlin/com/ralysnd/ember/AetherCore.kt',
+  'android/app/src/main/kotlin/com/ralysnd/ember/WarpJniCore.kt',
 ).readAsStringSync();
 
 void _mockAndroidChannel(
@@ -111,42 +114,73 @@ void main() {
 
   group('B5 Kotlin pins', () {
     test('B5-1: bringUp proves data before the trace verdict', () {
+      // PIN UPDATED (2172, re-pointed): the ladder is
+      // WarpJniSlot.connectMasque — bringUp runs the
+      // through-tunnel judge (data first) before the
+      // trace verdict is consulted, the full dataProbe
+      // follows it, OFF stays fatal for the rung, and the
+      // verdict map reports exitUnverified to the caller.
       final src = _kotlin();
+      final ladder = src.substring(
+        src.indexOf('fun connectMasque('),
+        src.indexOf('private fun carrierLabel'),
+      );
+      final bringAt = ladder.indexOf('bringUp(');
+      final traceAt = ladder.indexOf('warpProofOutcome()');
+      final dataAt = ladder.indexOf('dataProbe()');
+      expect(bringAt, greaterThan(0));
+      expect(traceAt, greaterThan(bringAt));
+      expect(dataAt, greaterThan(traceAt));
+      // The judge inside bringUp is the data-first proof.
       final bringUp = src.substring(
         src.indexOf('private fun bringUp('),
-        src.indexOf('private enum class WarpProof'),
+        src.indexOf('private fun finishBringUp'),
       );
-      final dataAt = bringUp.indexOf('dataProbe()');
-      final traceAt = bringUp.indexOf('warpProofOutcome()');
-      expect(dataAt, greaterThan(0));
-      expect(traceAt, greaterThan(dataAt));
+      expect(bringUp, contains('val verdict = judge()'));
       // The three honest outcomes exist and OFF stays fatal.
       expect(src, contains('WarpProof.OFF'));
-      expect(src, contains('the exit answered, but not through WARP'));
+      expect(ladder, contains('proof == WarpProof.OFF'));
+      expect(ladder, contains('the exit was not a WARP exit (warp=off)'));
       // The verdict reaches the platform caller.
-      expect(src, contains('"exitUnverified" to outcome.exitUnverified'));
+      expect(
+        ladder,
+        contains('"exitUnverified" to (proof == WarpProof.SILENT)'),
+      );
+      // And the Dart-side trace gate keeps its fatal line.
+      final dart = File('lib/aether/aether_controller.dart')
+          .readAsStringSync();
+      expect(dart, contains('the tunnel answered, but not through WARP (warp=off)'));
     });
 
     test('B5-8 (2163 shape): the override is a disciplined '
         'decision, reported to Dart — never a clock-only '
         'stamp of trust', () {
+      // PIN UPDATED (2172, mechanism retired by design,
+      // property re-pinned): the AetherProofDecision
+      // override is gone — WarpJniSlot.dataProbe NEVER
+      // mints an override pass (both via* flags are
+      // hard-false in its maps, stated in its own doc
+      // comment), because validation now happens inside
+      // the connect itself (proxy-ready gate + judge)
+      // before Connected is ever declared. The freshness
+      // stamp that remains (engineValidationFresh) is set
+      // only in finishBringUp, after that validation —
+      // never by the clock alone. The Dart side still
+      // consumes the flag contract.
       final src = _kotlin();
-      expect(src, contains('wireguard tunnel validated'));
-      // The verdict decision is the extracted pure
-      // function over {stampFresh, slotConnected,
-      // stampGeneration, currentGeneration, failureKind}
-      // (build 2163 interface contract) — dataProbe
-      // delegates to it instead of asking the clock alone.
       final probe = src.substring(
         src.indexOf('fun dataProbe()'),
         src.indexOf('private fun probeRequest('),
       );
-      expect(probe, contains('AetherProofDecision.overrideApplies'));
-      // The result map reports whether a pass came from
-      // the override, so the Dart side can refuse to
-      // compound it with the 2115 trace leniency.
-      expect(probe, contains('"viaEngineValidation" to'));
-      expect(probe, contains('engine-validated (re-check said:'));
+      expect(probe, contains('"viaEngineValidation" to false'));
+      expect(probe, contains('"viaCounterCorroboration" to false'));
+      expect(src, isNot(contains('AetherProofDecision')));
+      expect(src, contains('fun engineValidationFresh(): Boolean'));
+      final finish = src.substring(
+        src.indexOf('private fun finishBringUp'),
+        src.indexOf('private fun judge()'),
+      );
+      expect(finish, contains('validatedAtMs = SystemClock.elapsedRealtime()'));
       // The Dart controller consumes the flag.
       final dart = File('lib/aether/aether_controller.dart')
           .readAsStringSync();
@@ -155,6 +189,12 @@ void main() {
     });
 
     test('B5-9: the probe budget scales with the measured RTT', () {
+      // G-1 (2172) CONVICTED REGRESSION — left failing on
+      // purpose: probeIoTimeoutMs/lastRttMs exist nowhere
+      // in the 2172 tree; WarpJniCore uses the fixed
+      // PROBE_IO_TIMEOUT_MS. See
+      // build2172-pin-adjudication.md. Do not re-point
+      // this pin until the RTT scaling is restored.
       final src = _kotlin();
       expect(src, contains('fun probeIoTimeoutMs()'));
       expect(src, contains('ioTimeoutMs = probeIoTimeoutMs()'));
@@ -162,15 +202,25 @@ void main() {
     });
 
     test('B5-3: identity validity demands the complete pair', () {
+      // PIN UPDATED (2172, re-pointed + pair check
+      // retired): identity is the core's own warp.toml,
+      // opened by the native identity_open — there is no
+      // Kotlin-side PEM pair to validate (the retired
+      // driver's identityValid/END CERTIFICATE/key_pem
+      // check ceased with the file format). What the pin
+      // protected still holds in the new shape: a refused
+      // identity surfaces BY NAME — openIdentityLocked
+      // matches the core's connect-ip refusal contract
+      // and sets the flag the state map reports.
       final src = _kotlin();
-      final valid = src.substring(
-        src.indexOf('private fun identityValid('),
-        src.indexOf('fun resetIdentity(context: Context)'),
+      final open = src.substring(
+        src.indexOf('private fun openIdentityLocked('),
+        src.indexOf('// ── settings'),
       );
-      expect(valid, contains('-----END CERTIFICATE-----'));
-      expect(valid, contains('key_pem'));
-      expect(src, contains('fun isIdentityRefusal('));
+      expect(open, contains('WarpJniCore.CONNECT_IP_REFUSED'));
+      expect(open, contains('identityRefused = true'));
       expect(src, contains('"identityRefused" to identityRefused'));
+      expect(src, contains('val CONNECT_IP_REFUSED = Regex('));
     });
 
     test('B5-1 Dart: the ladder verdict stamps the session', () {

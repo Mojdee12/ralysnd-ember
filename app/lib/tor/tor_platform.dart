@@ -89,22 +89,36 @@ class TorPlatform {
     }
   }
 
+  /// The TUN DNS value for a Tor session (build 2172 fix,
+  /// H-4): Tor's own DNSPort endpoint — `127.0.0.1:<dnsPort>`,
+  /// the port TorCore allocated for THIS run and wrote into
+  /// the torrc as `DNSPort 127.0.0.1:<dnsPort>` (with
+  /// AutomapHostsOnResolve). Name resolution in full-tunnel
+  /// mode goes through Tor's resolver (the DNSPort /
+  /// SOCKS-remote-resolution mechanism — the same SOCKS
+  /// bridge the WARP faces' TUN DNS rides through
+  /// XrayVpnService.startSocksTunnel), never port 53 on
+  /// loopback and never the underlying network. The native
+  /// seam parses the port out of this value and registers
+  /// the host as the TUN's DNS server.
+  static String torTunDns(int dnsPort) => '127.0.0.1:$dnsPort';
+
   /// Raises (or drops) the device TUN against Tor's SOCKS —
   /// the generic XrayVpnService SOCKS mode, VPN consent
-  /// included (the AetherPlatform.setTun shape). The DNS
-  /// handed to the TUN is loopback: names are resolved by
-  /// Tor (its DNSPort / SOCKS remote resolution), never by
-  /// the underlying network (research §3.4).
+  /// included (the AetherPlatform.setTun shape). [dnsPort]
+  /// is the live session's Tor DNSPort (from [TorState]);
+  /// the DNS handed to the TUN is [torTunDns] of it.
   static Future<void> setTun({
     required bool on,
     required int socksPort,
     required int mtu,
+    int dnsPort = 0,
     bool ipv6 = false,
     bool killSwitch = false,
   }) => _channel.invokeMethod<void>('socksTunSetOn', {
     'on': on,
     'name': 'Tor',
-    'dns': '127.0.0.1',
+    'dns': torTunDns(dnsPort),
     'ipv6': ipv6,
     'mtu': mtu,
     'socksPort': socksPort,

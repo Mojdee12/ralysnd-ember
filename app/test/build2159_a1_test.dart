@@ -132,10 +132,21 @@ void main() {
 
     test('the order list carries all nine engines', () {
       final src = _shellSrc();
+      // PIN UPDATED (2172, Tor gate): the const list is now
+      // _homeEngineOrderBase — the nine engines visible with
+      // Tor's DEFAULT-OFF gate (AppSettings.torEngineEnabled)
+      // off. The gated getter appends mode 9 (Tor) only when
+      // the gate is on, so the source carries ten with Tor
+      // gated and the visible list stays nine — the shape
+      // build2172_tor_test pins from the other side.
       expect(
           src,
           contains(
-              'static const _homeEngineOrder = [1, 0, 3, 5, 6, 2, 4, 7, 8];'));
+              'static const _homeEngineOrderBase = [1, 0, 3, 5, 6, 2, 4, 7, 8];'));
+      expect(
+          src,
+          contains(
+              'widget.settings.torEngineEnabled\n      ? const [1, 0, 3, 5, 6, 2, 4, 7, 8, 9]\n      : _homeEngineOrderBase;'));
     });
   });
 

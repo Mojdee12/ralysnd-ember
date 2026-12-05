@@ -272,11 +272,14 @@ class _WarpSettingsPageState extends State<WarpSettingsPage> {
               ),
               children: [
                 _section(AppLocalizations.of(context).sectionConnection, [
-                  _dropdown(AppLocalizations.of(context).transport, _w.protocol,  [
+                  // Build 2172 fix (H-1): 'mim' is NOT offered
+                  // here either — the core has no
+                  // MASQUE-in-MASQUE; a stored 'mim' displays
+                  // (and runs) as MASQUE.
+                  _dropdown(AppLocalizations.of(context).transport, _w.protocol == 'mim' ? 'masque' : _w.protocol,  [
                     ('masque', 'MASQUE'),
                     ('wg', AppLocalizations.of(context).emberWireguardPagesWireguard),
                     ('gool', AppLocalizations.of(context).emberWarpSettingsPageGoolWgOverMasque),
-                    ('mim', AppLocalizations.of(context).emberWarpSettingsPageMimMasqueOverMasque),
                   ], (v) => setState(() => _w.protocol = v)),
                   if (masqueFamily) ...[
                     _dropdown(AppLocalizations.of(context).fieldNetwork, _w.transport,  [

@@ -118,7 +118,11 @@ void main() {
       // gomobile core's own process, mirroring :psiphon).
       // Build 2156 re-point: UrVpnService gained
       // :urnetwork (its gomobile core's own process).
-      expect(processes, [':psiphon', ':lantern', ':urnetwork']);
+      // PIN UPDATED (2172, TorHostService gained :tor —
+      // its gomobile core's own process; the list is in
+      // manifest declaration order, verified against
+      // AndroidManifest.xml).
+      expect(processes, [':psiphon', ':lantern', ':urnetwork', ':tor']);
     });
   });
 
@@ -344,7 +348,8 @@ void main() {
         File('pubspec.yaml').readAsStringSync(),
         // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
         // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
-        contains('version: 2.2.0+2171'),
+        // PIN UPDATED by build 2172: version pin re-pointed 2171 → 2172.
+        contains('version: 2.2.0+2172'),
       );
     });
   });
