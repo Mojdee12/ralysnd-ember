@@ -1211,6 +1211,29 @@ class WarpJniSlot(
             "https://httpbin.org/bytes/262144",
         )
         private const val JUDGE_MAX_BODY = 262_144 + 1
+
+        /** Build 2084, carried over from the retired
+         *  AetherCore (2172): one swallowed probe exception,
+         *  compactly — the class simple-name plus its message
+         *  when it has one ("IOException: Cleartext HTTP
+         *  traffic to www.gstatic.com not permitted"). */
+        fun probeErrorText(e: Exception): String {
+            val msg = e.message?.trim().orEmpty()
+            return if (msg.isEmpty()) {
+                e.javaClass.simpleName
+            } else {
+                "${e.javaClass.simpleName}: $msg"
+            }
+        }
+
+        /** Build 2084, carried over from the retired
+         *  AetherCore (2172): a probe fail detail — the
+         *  standing reason token, with the recorded exception
+         *  appended in brackets when the check died on one.
+         *  No exception (a wrong status code, a short body)
+         *  leaves the detail exactly as it was before. */
+        fun probeFailDetail(reason: String, error: String?): String =
+            if (error.isNullOrBlank()) reason else "$reason [$error]"
     }
 }
 
