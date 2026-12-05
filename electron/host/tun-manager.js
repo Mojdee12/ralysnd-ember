@@ -47,11 +47,17 @@ function bridgeFailureMessage(ps, lastErrorLine) {
 }
 
 /* The Windows adapter-counter read (stats_windows.go's
- * successor). MIB_IF_ROW2: InterfaceIndex at offset 8 (after
- * InterfaceLuid 8 bytes), InOctets at 56, OutOctets at 88 in
- * the x64 layout. Fails soft ({ok:false}) whenever the FFI
- * leg is unavailable — counters are additive evidence, never
- * a state input. */
+ * successor). MIB_IF_ROW2 offsets, pinned authoritatively by
+ * a Go offsetof print against the core's pinned
+ * golang.org/x/sys v0.49.0 windows.MibIfRow2 (BUILD 2057,
+ * M-1): InterfaceIndex at 8 (after InterfaceLuid 8 bytes),
+ * InOctets at 1208, OutOctets at 1280. (The pre-2057 reads at
+ * 56/88 landed inside the Alias string at 28 — the counters
+ * were alias bytes, not octets.) Fails soft ({ok:false})
+ * whenever the FFI leg is unavailable — counters are
+ * additive evidence, never a state input. */
+const IF_ROW2_IN_OCTETS_OFF = 1208;
+const IF_ROW2_OUT_OCTETS_OFF = 1280;
 function win32AdapterBytes(opts) {
   opts = opts || {};
   let lib = null, loadError = null;
@@ -76,8 +82,8 @@ function win32AdapterBytes(opts) {
       row.writeUInt32LE(ifIndex >>> 0, 8);
       const rc = L.GetIfEntry2(row);
       if (rc !== 0) return { up: 0, down: 0, ok: false };
-      const inOctets = row.readBigUInt64LE(56);
-      const outOctets = row.readBigUInt64LE(88);
+      const inOctets = row.readBigUInt64LE(IF_ROW2_IN_OCTETS_OFF);
+      const outOctets = row.readBigUInt64LE(IF_ROW2_OUT_OCTETS_OFF);
       return { up: Number(outOctets), down: Number(inOctets), ok: true };
     } catch { return { up: 0, down: 0, ok: false }; }
   };
@@ -109,7 +115,15 @@ const IF_ROW2_INDEX_OFF = 8;
 const IF_ROW2_ALIAS_OFF = 28;
 const IF_ROW2_DESC_OFF = 542;
 const IF_NAME_CHARS = 257;
-const IF_SWEEP_MAX = 512;
+/* BUILD 2057 (L-15): the sweep cap was 512 — an adapter whose
+ * index sat above it could never be found and read as absent.
+ * Raised to 4096, and a sweep that ends early (an FFI throw
+ * mid-sweep, or the cap reached while adapters still answer)
+ * MARKS its result incomplete (rows.incomplete) and logs it,
+ * so a partial table is never silently a complete one. The
+ * fail-closed direction is kept: a missing adapter still
+ * resolves to "not found", never a guess. */
+const IF_SWEEP_MAX = 4096;
 
 function readIfRowName(row, off) {
   let out = '';
@@ -172,19 +186,42 @@ function win32AdapterTable(opts) {
     } catch (e) { loadError = e; }
     return lib;
   }
+  const sweepMax = Number.isInteger(opts.sweepMax) && opts.sweepMax > 0 ? opts.sweepMax : IF_SWEEP_MAX;
+  const slog = opts.log && typeof opts.log.log === 'function' ? opts.log : null;
   return function adapterTable() {
     const L = load();
     if (!L) return [];
     const rows = [];
+    let lastAnswered = false;
     try {
-      for (let idx = 1; idx <= IF_SWEEP_MAX; idx++) {
+      for (let idx = 1; idx <= sweepMax; idx++) {
         const row = Buffer.alloc(IF_ROW2_SIZE);
         row.writeUInt32LE(idx >>> 0, IF_ROW2_INDEX_OFF);
-        if (L.GetIfEntry2(row) !== 0) continue;
+        if (L.GetIfEntry2(row) !== 0) { lastAnswered = false; continue; }
         const parsed = parseIfRow(row);
+        lastAnswered = !!parsed;
         if (parsed) rows.push(parsed);
       }
-    } catch { return rows; }
+    } catch (e) {
+      /* BUILD 2057 (L-15): a mid-sweep failure returns the
+       * partial table MARKED incomplete (+ logged), never as
+       * if it were the whole table. */
+      rows.incomplete = true;
+      if (slog) {
+        try { slog.log('ember-service: tun adapterTable sweep INCOMPLETE after ' +
+          rows.length + ' rows: ' + String((e && e.message) || e)); } catch {}
+      }
+      return rows;
+    }
+    if (lastAnswered) {
+      /* The cap was reached while adapters still answer —
+       * more may exist above it; say so on the result. */
+      rows.incomplete = true;
+      if (slog) {
+        try { slog.log('ember-service: tun adapterTable sweep hit the index cap (' +
+          sweepMax + ') with adapters still answering — table may be incomplete'); } catch {}
+      }
+    }
     return rows;
   };
 }
@@ -214,6 +251,12 @@ class TunManager {
     this.lastErrorLine = '';
     this.lastStderrLine = '';
     this.gen = 0;
+    /* BUILD 2057 (M-12): the in-flight start guard — the
+     * OpenvpnManager shape (its `starting` set): claimed
+     * synchronously before the first await of start(), so
+     * two concurrent starts can never both pass the held
+     * check and spawn two bridges on one adapter. */
+    this.startInFlight = false;
     if (this.proc && typeof this.proc.addLineHook === 'function') {
       this.proc.addLineHook((name, stream, line) => this.onLine(name, stream, line));
     }
@@ -227,6 +270,25 @@ class TunManager {
    * tunBridge entry, which proc-manager accepts at its edge)
    * or be omitted, in which case the 'tunBridge' KEY is used. */
   async start(params) {
+    /* BUILD 2057 (M-12): claim the in-flight guard FIRST,
+     * synchronously — an async function body runs
+     * synchronously until its first await, so a second
+     * start() issued in the same tick (any name) sees the
+     * claim and is refused by name, instead of both starts
+     * passing the held check below and the first bridge
+     * going untracked. Released in the finally. */
+    if (this.startInFlight) {
+      const attempted = params && params.name;
+      this._log('ember-service: tun.start name=' + attempted + ' REFUSED: tun start already in progress');
+      throw new Error('tun start already in progress');
+    }
+    this.startInFlight = true;
+    try {
+      return await this._startClaimed(params);
+    } finally { this.startInFlight = false; }
+  }
+
+  async _startClaimed(params) {
     const p = params || {};
     const exe = p.exe || 'tunBridge';
     const skip = Array.isArray(p.skip) ? p.skip.slice() : [];
@@ -254,7 +316,10 @@ class TunManager {
       this._log('ember-service: tun.start name=' + p.name + ' REFUSED: bad session name');
       throw new Error('bad session name ' + JSON.stringify(String(p.name || '')));
     }
-    if (!(p.socksPort > 0) || p.socksPort > 65535) {
+    /* BUILD 2057 (L-16): the port must be an INTEGER — a
+     * fractional 1080.5 used to pass `> 0 && <= 65535` and
+     * reach the bridge as 127.0.0.1:1080.5. */
+    if (!Number.isInteger(p.socksPort) || p.socksPort <= 0 || p.socksPort > 65535) {
       this._log('ember-service: tun.start name=' + p.name + ' REFUSED: bad socks port ' + p.socksPort);
       throw new Error('bad socks port ' + p.socksPort);
     }
@@ -433,4 +498,5 @@ class TunManager {
 }
 
 module.exports = { TunManager, bridgeFailureMessage, win32AdapterBytes, NAME_RE,
-  win32AdapterTable, defaultAdapterTable, parseIfRow, findAdapterIndex, IF_SWEEP_MAX };
+  win32AdapterTable, defaultAdapterTable, parseIfRow, findAdapterIndex, IF_SWEEP_MAX,
+  IF_ROW2_IN_OCTETS_OFF, IF_ROW2_OUT_OCTETS_OFF };

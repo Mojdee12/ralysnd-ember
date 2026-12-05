@@ -34,17 +34,41 @@ function parseSsid(out) {
   const m = /^\s*SSID\s*:\s*(.+)$/m.exec(String(out || ''));
   return m ? m[1].trim() : '';
 }
-function compute(ifaces, gateway, ssid) {
-  const names = Object.keys(ifaces || {}).sort();
-  let hasIpv6Route = false;
-  for (const name of names) {
-    for (const a of (ifaces || {})[name] || []) {
-      if (a.internal) continue;
-      const fam = String(a.family || '');
-      if (fam !== 'IPv6' && fam !== '6') continue;
-      const addr = String(a.address || '').toLowerCase();
-      if (!addr || addr.startsWith('fe80') || addr.startsWith('fc') || addr.startsWith('fd') || addr === '::1') continue;
-      hasIpv6Route = true;
+function parseV6NextHop(out) {
+  const s = String(out || '').trim().toLowerCase();
+  /* A Get-NetRoute NextHop for ::/0 is a plain IPv6 address
+   * (possibly zone-suffixed); anything else is no route. */
+  return /^[0-9a-f:]+\.[0-9a-f]+$|^[0-9a-f:]+(%\S+)?$/.test(s) && s.includes(':') ? s : '';
+}
+/* compute(ifaces, gateway, ssid, v6NextHop) — BUILD 2057
+ * (M-9): the IPv6 verdict requires an actual ::/0 DEFAULT
+ * ROUTE, evidenced by the route table's NextHop for ::/0
+ * (the fourth argument, probed by createAetherNetworkInfo
+ * with the same PowerShell Get-NetRoute shape as the IPv4
+ * gateway probe). The pre-2057 code inferred a "route" from
+ * the mere presence of a global IPv6 ADDRESS on any
+ * interface — a machine can hold such an address with no
+ * working v6 route at all. When the fourth argument is
+ * omitted (the fix2050 suite's sync oracle drives compute
+ * directly with three arguments), the legacy address
+ * heuristic is kept so that oracle's shape is unchanged;
+ * the shipped async path ALWAYS passes the probed value. */
+function compute(ifaces, gateway, ssid, v6NextHop) {
+  let hasIpv6Route;
+  if (v6NextHop !== undefined) {
+    hasIpv6Route = !!parseV6NextHop(v6NextHop);
+  } else {
+    hasIpv6Route = false;
+    const names = Object.keys(ifaces || {}).sort();
+    for (const name of names) {
+      for (const a of (ifaces || {})[name] || []) {
+        if (a.internal) continue;
+        const fam = String(a.family || '');
+        if (fam !== 'IPv6' && fam !== '6') continue;
+        const addr = String(a.address || '').toLowerCase();
+        if (!addr || addr.startsWith('fe80') || addr.startsWith('fc') || addr.startsWith('fd') || addr === '::1') continue;
+        hasIpv6Route = true;
+      }
     }
   }
   const raw = aetherNetworkKeyRaw(gateway, aetherKeyInterfaceNames(ifaces), ssid);
@@ -52,13 +76,21 @@ function compute(ifaces, gateway, ssid) {
   return { key, hasIpv6Route };
 }
 const PS_ARGS = ['-NoProfile', '-Command', '(Get-NetRoute -DestinationPrefix "0.0.0.0/0" | Sort-Object RouteMetric | Select-Object -First 1).NextHop'];
+const PS_V6_ARGS = ['-NoProfile', '-Command', '(Get-NetRoute -DestinationPrefix "::/0" | Sort-Object RouteMetric | Select-Object -First 1).NextHop'];
 const NETSH_ARGS = ['wlan', 'show', 'interfaces'];
 
+/* BUILD 2057 (L-17): a probe FAILURE (spawn error, non-zero
+ * exit surfaced as err, timeout) resolves null — NOT ''.
+ * '' is reserved for a probe that SUCCEEDED and genuinely
+ * found nothing, so fetchOnce can tell "this network has no
+ * gateway" apart from "we could not look" and take the
+ * 'unknown' path for the latter, as its own outer catch
+ * always intended. */
 function execFileP(run, file, args, opts) {
   return new Promise((resolve) => {
     try {
-      run(file, args, opts, (err, stdout) => resolve(err ? '' : String(stdout || '')));
-    } catch { resolve(''); }
+      run(file, args, opts, (err, stdout) => resolve(err ? null : String(stdout || '')));
+    } catch { resolve(null); }
   });
 }
 
@@ -74,11 +106,19 @@ function createAetherNetworkInfo(deps) {
   async function fetchOnce() {
     try {
       const ifaces = ifacesFn();
-      const [gwOut, ssidOut] = await Promise.all([
+      const [gwOut, ssidOut, v6Out] = await Promise.all([
         execFileP(run, 'powershell.exe', PS_ARGS, { timeout: 3000, windowsHide: true }),
         execFileP(run, 'netsh.exe', NETSH_ARGS, { timeout: 3000, windowsHide: true }),
+        execFileP(run, 'powershell.exe', PS_V6_ARGS, { timeout: 3000, windowsHide: true }),
       ]);
-      return compute(ifaces, parseGateway(gwOut), parseSsid(ssidOut));
+      /* BUILD 2057 (L-17): ANY probe failure takes the
+       * 'unknown' path — building a key from empty
+       * gateway/SSID would alias a failed lookup onto a
+       * genuinely gateway-less network's key. */
+      if (gwOut === null || ssidOut === null || v6Out === null) {
+        return { key: 'unknown', hasIpv6Route: false };
+      }
+      return compute(ifaces, parseGateway(gwOut), parseSsid(ssidOut), parseV6NextHop(v6Out));
     } catch { return { key: 'unknown', hasIpv6Route: false }; }
   }
   return {
@@ -89,4 +129,4 @@ function createAetherNetworkInfo(deps) {
 module.exports = { createAetherNetworkInfo,
   aetherKeyInterfaceNames, aetherNetworkKeyRaw,
   /* exported for the suite's sync oracle (fixture proof) */
-  computeAetherNetworkInfo: compute, parseGateway, parseSsid, PS_ARGS, NETSH_ARGS };
+  computeAetherNetworkInfo: compute, parseGateway, parseSsid, parseV6NextHop, PS_ARGS, NETSH_ARGS, PS_V6_ARGS };

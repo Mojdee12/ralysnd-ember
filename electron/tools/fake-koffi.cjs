@@ -590,7 +590,13 @@ function createFakeKoffi() {
     },
     CreateFileW() { const h = memAlloc(8, 'handle', { label: 'pipe', pid: state.pipePid }); state.pipeHandles.push(h); return h; },
     GetNamedPipeServerProcessId(api, a) { state.pipePidHandle = ptrValueOf(a[0]); writeU32(a[1], state.pipePid, 'GetNamedPipeServerProcessId'); return true; },
-    GetFileAttributesW() { return state.dirExists ? 0x10 : 0xFFFFFFFF; },
+    /* BUILD 2057 (coordinator integration): like the real API,
+     * GetFileAttributesW WRITES the last-error (0 on success, 2
+     * when the path is missing) — the pre-2057 fake left whatever
+     * an earlier call had set (e.g. the principal probe's 122),
+     * which forced lantern-manager's inspect to treat 122 as a
+     * stale-code class of its own. */
+    GetFileAttributesW() { state.lastError = state.dirExists ? 0 : 2; return state.dirExists ? 0x10 : 0xFFFFFFFF; },
     CreateDirectoryW(api, a) {
       const sa = memOf(a[1]);
       if (sa) {
@@ -744,8 +750,15 @@ function createFakeKoffi() {
     GetIfEntry2(api, a) {
       const t = memOf(a[0]);
       if (!t) return 5;
-      t.buf.writeBigUInt64LE(123456n, 56);   // InOctets at the offset tun-manager reads
-      t.buf.writeBigUInt64LE(654321n, 88);   // OutOctets
+      /* BUILD 2057 (M-1): the REAL MIB_IF_ROW2 offsets,
+       * pinned by a Go offsetof print against the pinned
+       * golang.org/x/sys v0.49.0 windows.MibIfRow2:
+       * InOctets at 1208, OutOctets at 1280. (Pre-2057 this
+       * fixture wrote at 56/88 — inside the Alias string —
+       * the same wrong offsets tun-manager read, so the
+       * suite structurally could not catch the defect.) */
+      t.buf.writeBigUInt64LE(123456n, 1208);   // InOctets
+      t.buf.writeBigUInt64LE(654321n, 1280);   // OutOctets
       return 0;
     },
   };
