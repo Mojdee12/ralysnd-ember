@@ -152,6 +152,25 @@ function createCleanup(deps) {
   const scExe = deps.scExe || defaultScExe(process.env);
   const programData = deps.programData ||
     (process.env.ProgramData || 'C:\\ProgramData');
+  /* BUILD 2057 (L-14): a stat probe distinguishes "missing"
+   * from "could not stat". Only a NOT_FOUND-class error
+   * (ENOENT / ENOTDIR — the code on a real fs error, or the
+   * bare message shape the stub suites throw) means the file
+   * is absent. Every other error (EPERM above all) is
+   * returned to the caller, which logs it and ACTS — the old
+   * shape folded every stat error into "missing", so an
+   * EPERM on the kill-switch helper silently skipped the
+   * disarm while cleanup reported success, and persistent
+   * WFP rules could survive the uninstall. */
+  function statProbe(p) {
+    try { fsx.statSync(p); return { exists: true, missing: false, error: null }; }
+    catch (e) {
+      const msg = String((e && e.message) || e);
+      const missing = !!e && (e.code === 'ENOENT' || e.code === 'ENOTDIR' ||
+        /(^|\b)ENOENT\b/.test(msg) || /(^|\b)ENOTDIR\b/.test(msg));
+      return { exists: false, missing, error: e };
+    }
+  }
   const pollMs = deps.pollMs != null ? deps.pollMs : STOP_POLL_MS;
   const stopTimeoutMs = deps.stopTimeoutMs != null ? deps.stopTimeoutMs : STOP_TIMEOUT_MS;
   const goneTimeoutMs = deps.goneTimeoutMs != null ? deps.goneTimeoutMs : GONE_TIMEOUT_MS;
@@ -240,11 +259,19 @@ function createCleanup(deps) {
       logLine('no install root known — kill switch disarm skipped (no helper path to run)');
       return;
     }
-    let exists = false;
-    try { exists = !!fsx.statSync(helper); } catch { exists = false; }
-    if (!exists) {
+    const probe = statProbe(helper);
+    if (!probe.exists && probe.missing) {
       logLine('no staged ember-killswitch.exe at ' + helper + ' — kill switch disarm skipped (nothing to disarm)');
       return;
+    }
+    if (!probe.exists) {
+      // L-14: stat failed for a reason OTHER than absence —
+      // never a silent skip. Log it loudly and attempt the
+      // disarm anyway: the run's own exit code is the real
+      // verdict, and a failed run aggregates a failure below.
+      logLine('WARNING: could not stat the staged ember-killswitch.exe at ' + helper + ' (' +
+        String((probe.error && probe.error.message) || probe.error) +
+        ') — attempting the kill switch disarm anyway (a silent skip could leave persistent WFP rules armed)');
     }
     const r = await run(helper, ['disarm']);
     if (r.code !== 0) {
@@ -268,11 +295,19 @@ function createCleanup(deps) {
       logLine('no install root known — the "' + OVPN_ADAPTER_NAME + '" adapter, if present, was left in place');
       return;
     }
-    let exists = false;
-    try { exists = !!fsx.statSync(tapctl); } catch { exists = false; }
-    if (!exists) {
+    const probe = statProbe(tapctl);
+    if (!probe.exists && probe.missing) {
       logLine('no staged tapctl.exe at ' + tapctl + ' — the "' + OVPN_ADAPTER_NAME + '" adapter, if present, was left in place');
       return;
+    }
+    if (!probe.exists) {
+      // L-14 (same pattern as the disarm above): a non-absence
+      // stat error is logged, never folded into "missing" —
+      // attempt the delete; its outcome is logged either way
+      // (this duty stays log-but-continue, R-43).
+      logLine('WARNING: could not stat the staged tapctl.exe at ' + tapctl + ' (' +
+        String((probe.error && probe.error.message) || probe.error) +
+        ') — attempting the "' + OVPN_ADAPTER_NAME + '" adapter delete anyway');
     }
     const r = await run(tapctl, ['delete', '--name', OVPN_ADAPTER_NAME]);
     if (r.code !== 0) {

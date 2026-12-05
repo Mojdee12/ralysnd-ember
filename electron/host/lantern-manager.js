@@ -257,8 +257,20 @@ function createWin32DirAdapter(deps) {
     if (!sd) throw new Error('ConvertStringSecurityDescriptor returned no descriptor');
     const ownerOut = [null]; const od = [0];
     const daclOut = [null]; const dd = [0]; const present = [0];
-    if (!L.GetOwner(sd, ownerOut, od) || !ownerOut[0]) throw new Error('the converted descriptor carries no owner');
-    if (!L.GetDacl(sd, present, daclOut, dd) || !present[0] || !daclOut[0]) throw new Error('the converted descriptor carries no DACL');
+    /* BUILD 2057 (L-5): the descriptor is ours from here on —
+     * if GetOwner/GetDacl fail, free it in a finally-shaped
+     * catch before the error propagates, mirroring ownerOf
+     * above (whose finally has always freed its descriptor).
+     * Without this the converted descriptor leaked natively
+     * on every failed sdParts. On success ownership passes
+     * to the caller, whose own finally frees it. */
+    try {
+      if (!L.GetOwner(sd, ownerOut, od) || !ownerOut[0]) throw new Error('the converted descriptor carries no owner');
+      if (!L.GetDacl(sd, present, daclOut, dd) || !present[0] || !daclOut[0]) throw new Error('the converted descriptor carries no DACL');
+    } catch (e) {
+      try { L.LocalFree(sd); } catch {}
+      throw e;
+    }
     return { sd, owner: ownerOut[0], dacl: daclOut[0] };
   }
   return {
@@ -289,7 +301,25 @@ function createWin32DirAdapter(deps) {
     inspect(dir) {
       const L = needLib();
       const attrs = L.GetFileAttributes(dir);
-      if (attrs === 0xFFFFFFFF) return { exists: false };
+      if (attrs === 0xFFFFFFFF) {
+        /* BUILD 2057 (L-6): INVALID_FILE_ATTRIBUTES alone does
+         * not mean "missing" — GetLastError decides. Only the
+         * NOT_FOUND class (2 ERROR_FILE_NOT_FOUND, 3
+         * ERROR_PATH_NOT_FOUND — and 0, the no-code shape the
+         * koffi stub drives for a missing dir) means absent.
+         * Every other failure (5 ERROR_ACCESS_DENIED above
+         * all) surfaces: conflating access-denied with absence
+         * sent prepareDataDir down the create path against a
+         * dir it could not see. (GetFileAttributesW takes no
+         * caller buffer and can never itself produce 122
+         * ERROR_INSUFFICIENT_BUFFER; the real API — and, since
+         * BUILD 2057, the koffi fake — always writes the
+         * last-error for THIS call, so no stale-code class is
+         * needed here.) */
+        const err = L.GetLastError();
+        if (err === 0 || err === 2 || err === 3) return { exists: false };
+        throw new Error('inspect the Lantern data directory ' + dir + ': GetFileAttributes failed (' + err + ')');
+      }
       return {
         exists: true,
         isDir: (attrs & 0x10) !== 0,
@@ -433,13 +463,34 @@ function createWin32Authenticator(deps) {
         bc('ember-service: lantern-auth: open-process ok');
         try {
           bc('ember-service: lantern-auth: query-image begin');
-          const buf = Buffer.alloc(1024 * 2);
-          const sizeOut = [1024];
-          if (!L.QueryImage(proc, 0, buf, sizeOut)) {
-            bc('ember-service: lantern-auth: query-image FAILED win32=' + L.GetLastError());
-            throw new Error('the Lantern pipe server is not the daemon this service started');
+          /* BUILD 2057 (L-7): grow-and-retry on
+           * ERROR_INSUFFICIENT_BUFFER. The old fixed 1024-char
+           * buffer rejected the GENUINE daemon whenever the
+           * install path ran longer than 1024 UTF-16 chars;
+           * QueryFullProcessImageNameW writes the required
+           * size back through the _Inout_ cell, so grow to it
+           * (bounded by a sane cap) and ask again. Any other
+           * failure — or a required size past the cap — keeps
+           * the not-the-daemon verdict. */
+          const MAX_IMAGE_CHARS = 32768;
+          let capChars = 1024;
+          let image = null;
+          for (;;) {
+            const buf = Buffer.alloc(capChars * 2);
+            const sizeOut = [capChars];
+            if (L.QueryImage(proc, 0, buf, sizeOut)) {
+              image = buf.toString('utf16le', 0, sizeOut[0] * 2);
+              break;
+            }
+            const qerr = L.GetLastError();
+            const required = sizeOut[0];
+            if (qerr !== 122 /* ERROR_INSUFFICIENT_BUFFER */ ||
+                !required || required <= capChars || required > MAX_IMAGE_CHARS) {
+              bc('ember-service: lantern-auth: query-image FAILED win32=' + qerr);
+              throw new Error('the Lantern pipe server is not the daemon this service started');
+            }
+            capChars = Math.min(MAX_IMAGE_CHARS, Math.max(required + 1, capChars * 2));
           }
-          const image = buf.toString('utf16le', 0, sizeOut[0] * 2);
           const match = canonical(image) === canonical(exePath);
           bc('ember-service: lantern-auth: query-image ok match=' + match);
           if (!match) {
@@ -584,11 +635,27 @@ function createWin32PrincipalProbe(deps) {
       try { const kf = deps.koffi || require('koffi'); sid = kf.decode(strOut[0], kf.array('char16', 256)); } finally { try { L.LocalFree(strOut[0]); } catch {} }
       const adminSid = Buffer.alloc(68);
       const cb = [68];
-      let elevated = false;
-      if (L.CreateWellKnownSid(26 /* WinBuiltinAdministratorsSid */, null, adminSid, cb)) {
-        const member = [0];
-        if (L.CheckTokenMembership(null, adminSid, member)) elevated = member[0] !== 0;
+      /* BUILD 2057 (L-9): a FAILED probe is not a negative
+       * result. The old shape folded CreateWellKnownSid /
+       * CheckTokenMembership errors into elevated=false —
+       * indistinguishable from "checked, not admin" — and
+       * prepareDataDir then built its principal set (owner +
+       * grantee) on that basis. Fail closed instead: log the
+       * failure loudly and throw, so prepareDataDir never
+       * proceeds on a probe that never ran. */
+      const probeFail = (step) => {
+        const msg = 'read the service process principal: ' + step + ' failed — the elevated-administrator check could not be performed';
+        try { if (deps.log && typeof deps.log.log === 'function') deps.log.log('ember-service: lantern-principal: probe FAILED: ' + msg); } catch {}
+        throw new Error(msg);
+      };
+      if (!L.CreateWellKnownSid(26 /* WinBuiltinAdministratorsSid */, null, adminSid, cb)) {
+        probeFail('CreateWellKnownSid');
       }
+      const member = [0];
+      if (!L.CheckTokenMembership(null, adminSid, member)) {
+        probeFail('CheckTokenMembership');
+      }
+      const elevated = member[0] !== 0;
       return { sid, elevatedAdmin: elevated };
     } finally { try { L.CloseHandle(token); } catch {} }
   };
@@ -837,17 +904,30 @@ class LanternManager {
         : Buffer.from(typeof params.body === 'string' ? params.body : JSON.stringify(params.body), 'utf8');
     }
     let resp;
+    /* BUILD 2057 (L-8): the ceiling timer is CLEARED when the
+     * race settles — the transport send's own timer in
+     * defaultTransportFactory already follows this shape
+     * (setTimeout + clearTimeout on end/error). The old shape
+     * raced this.sleep(capMs), whose timer (up to 300 s on
+     * /vpn/connect) kept running after every settled call,
+     * accumulating timers that could keep the process alive. */
+    let capTimer = null;
+    const capPromise = new Promise((_, reject) => {
+      capTimer = setTimeout(() => {
+        reject(new Error('the Lantern daemon did not answer: the call exceeded the manager budget of ' +
+          Math.round(capMs / 1000) + ' s'));
+      }, capMs);
+    });
     try {
       resp = await Promise.race([
         transport.send({ method, path: p, body: bodyBuf, timeoutMs }),
-        this.sleep(capMs).then(() => {
-          throw new Error('the Lantern daemon did not answer: the call exceeded the manager budget of ' +
-            Math.round(capMs / 1000) + ' s');
-        }),
+        capPromise,
       ]);
     } catch (e) {
       if (String((e && e.message) || e).startsWith('the Lantern daemon did not answer')) throw e;
       throw new Error('the Lantern daemon did not answer: ' + String((e && e.message) || e));
+    } finally {
+      if (capTimer !== null) clearTimeout(capTimer);
     }
     const out = { status: resp.status };
     if (resp.body && resp.body.length) {
