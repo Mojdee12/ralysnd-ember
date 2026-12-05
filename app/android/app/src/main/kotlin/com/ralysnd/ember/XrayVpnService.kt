@@ -19,6 +19,9 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import java.io.File
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Locale
@@ -42,6 +45,169 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Per-app routing reuses the Mozilla service's stored choice
  * (CoreService's prefs), so one app-routing setting governs both engines.
  */
+/**
+ * Build 2172 fix2 (NB-3/NB-10): the TUN DNS plan — the ONLY
+ * shapes that may reach VpnService.Builder.addDnsServer.
+ * A bare IP literal (IPv4, or IPv6 without a port) registers
+ * directly: the OS resolver's UDP/53 packets to it ride the
+ * TUN as ordinary traffic and the named resolver answers
+ * (the warp faces' mechanism). A single-colon host:port
+ * value (Tor's "127.0.0.1:<dnsPort>") registers its HOST and
+ * names the port a [TorDnsForwarder] must terminate.
+ * ANYTHING else — a hostname, a port-bearing hostname, a
+ * malformed port — is rejected (plan() returns null) and
+ * the start fails loudly with [INVALID_DNS_ERROR] instead
+ * of handing addDnsServer a string it cannot use.
+ */
+object TunDns {
+    const val INVALID_DNS_ERROR =
+        "tunDnsInvalid: the TUN DNS value is not a bare IP " +
+            "literal (or an IP-literal host with a port)"
+
+    const val FORWARDER_BIND_ERROR =
+        "torDnsForwarderFailed: the local Tor DNS forwarder " +
+            "could not bind 127.0.0.1:53"
+
+    data class Plan(val host: String, val port: Int?)
+
+    fun plan(dns: String): Plan? {
+        val v = dns.trim()
+        if (v.isEmpty()) return null
+        return when (v.count { it == ':' }) {
+            0 -> if (isIpv4Literal(v)) Plan(v, null) else null
+            1 -> {
+                val host = v.substringBefore(':')
+                val port = v.substringAfter(':').toIntOrNull()
+                if (isIpv4Literal(host) && port != null && port in 1..65535) {
+                    Plan(host, port)
+                } else {
+                    null
+                }
+            }
+            else -> if (isIpv6Literal(v)) Plan(v, null) else null
+        }
+    }
+
+    fun isIpv4Literal(s: String): Boolean {
+        val parts = s.split('.')
+        if (parts.size != 4) return false
+        return parts.all { part ->
+            part.isNotEmpty() && part.length <= 3 &&
+                part.all { it.isDigit() } &&
+                (part.toIntOrNull() ?: 256) <= 255
+        }
+    }
+
+    private val IPV6_LITERAL = Regex(
+        """(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}""" +
+            """|(?:[0-9a-fA-F]{0,4}:)*::(?:[0-9a-fA-F]{0,4}:)*[0-9a-fA-F]{0,4}""",
+    )
+
+    fun isIpv6Literal(s: String): Boolean = IPV6_LITERAL.matches(s)
+}
+
+/**
+ * Build 2172 fix2 (NB-3): the Tor DNS forwarder — the hop
+ * that makes the Tor TUN DNS chain COMPLETE. The TUN names
+ * 127.0.0.1 as its DNS server (a bare IP literal, the only
+ * shape addDnsServer takes); the OS resolver's queries to
+ * 127.0.0.1:53 are delivered to the local stack, where THIS
+ * forwarder listens. Each query datagram is relayed over
+ * UDP to Tor's DNSPort at 127.0.0.1:<upstreamPort> (torrc
+ * DNSPort + AutomapHostsOnResolve) with a per-query
+ * timeout, and Tor's reply is returned to the asker. No
+ * query name or content is ever logged (privacy law).
+ * Bounded: one listener thread, one short-lived relay
+ * thread per query, [QUERY_TIMEOUT_MS] per query.
+ */
+class TorDnsForwarder(private val upstreamPort: Int) {
+    @Volatile
+    private var running = false
+    private var socket: DatagramSocket? = null
+    private var thread: Thread? = null
+
+    /** Binds 127.0.0.1:53 and starts listening. False when
+     *  the bind fails — the caller fails the start loudly
+     *  with TunDns.FORWARDER_BIND_ERROR rather than raising
+     *  a TUN whose DNS goes nowhere. */
+    fun start(): Boolean {
+        val server = try {
+            DatagramSocket(
+                InetSocketAddress(InetAddress.getByName("127.0.0.1"), LISTEN_PORT),
+            )
+        } catch (_: Exception) {
+            return false
+        }
+        socket = server
+        running = true
+        thread = Thread {
+            val buf = ByteArray(MAX_DNS_PACKET)
+            while (running) {
+                val packet = DatagramPacket(buf, buf.size)
+                try {
+                    server.receive(packet)
+                } catch (_: Exception) {
+                    break
+                }
+                val query = packet.data.copyOf(packet.length)
+                val asker = packet.address
+                val askerPort = packet.port
+                Thread { relay(server, query, asker, askerPort) }
+                    .apply { isDaemon = true; start() }
+            }
+        }.apply {
+            isDaemon = true
+            name = "tor-dns-forwarder"
+            start()
+        }
+        return true
+    }
+
+    private fun relay(
+        server: DatagramSocket,
+        query: ByteArray,
+        asker: InetAddress,
+        askerPort: Int,
+    ) {
+        try {
+            DatagramSocket().use { upstream ->
+                upstream.soTimeout = QUERY_TIMEOUT_MS
+                upstream.connect(
+                    InetAddress.getByName("127.0.0.1"), upstreamPort,
+                )
+                upstream.send(DatagramPacket(query, query.size))
+                val replyBuf = ByteArray(MAX_DNS_PACKET)
+                val reply = DatagramPacket(replyBuf, replyBuf.size)
+                upstream.receive(reply)
+                server.send(
+                    DatagramPacket(reply.data, reply.length, asker, askerPort),
+                )
+            }
+        } catch (_: Exception) {
+            // Dropped: the resolver retries or times out on
+            // its own terms. Nothing about the query (least
+            // of all its name) is logged.
+        }
+    }
+
+    fun stop() {
+        running = false
+        try {
+            socket?.close()
+        } catch (_: Exception) {
+        }
+        socket = null
+        thread = null
+    }
+
+    companion object {
+        /** The port the OS resolver queries — DNS is 53. */
+        const val LISTEN_PORT = 53
+        const val QUERY_TIMEOUT_MS = 3_000
+        const val MAX_DNS_PACKET = 8_192
+    }
+}
+
 class XrayVpnService : VpnService() {
 
     // Build 2169 (mobile analysis M-1): the start/watchdog
@@ -179,6 +345,12 @@ class XrayVpnService : VpnService() {
     private var xrayProcess: Process? = null
     @Volatile
     private var tunProcess: Process? = null
+
+    // Build 2172 fix2 (NB-3): the Tor session's DNS
+    // forwarder (127.0.0.1:53 -> Tor's DNSPort), when the
+    // session's DNS value carried a port. Stopped with the
+    // session in stopProcessesLocked.
+    private var torDnsForwarder: TorDnsForwarder? = null
     private var tunPfd: ParcelFileDescriptor? = null
     private var serverSocket: LocalServerSocket? = null
 
@@ -1730,26 +1902,54 @@ class XrayVpnService : VpnService() {
                 fail(StartFailureReason.ESTABLISH_PERMISSION.reason)
                 return
             }
-            // Build 2172 fix (H-4): a DNS value may carry a
-            // port — Tor hands the seam its DNSPort endpoint
-            // ("127.0.0.1:<dnsPort>", TorPlatform.torTunDns)
-            // so full-tunnel name resolution resolves through
-            // Tor's own resolver (torrc DNSPort + Automap),
-            // never port 53 on loopback and never the
-            // underlying network. VpnService.Builder takes a
-            // bare address, so the port is split off here and
-            // the host registered; the full endpoint stays in
-            // sessionDns for the record. Plain addresses (the
-            // WARP faces' DNS) pass through unchanged.
-            val dnsHost = dns.substringBefore(":")
-                .takeIf { dns.contains(":") && it.count { c -> c == '.' } == 3 }
-                ?: dns
+            // Build 2172 fix2 (NB-3/NB-10): the TUN DNS plan.
+            // Only a bare IP literal may reach addDnsServer
+            // (TunDns.plan) — anything else fails this start
+            // LOUDLY with TunDns.INVALID_DNS_ERROR, never a
+            // parsed-and-discarded string. A port-bearing
+            // value (Tor's "127.0.0.1:<dnsPort>",
+            // TorPlatform.torTunDns) registers its host AND
+            // starts the TorDnsForwarder that terminates the
+            // chain: the OS resolver queries 127.0.0.1:53,
+            // the forwarder relays each query over UDP to
+            // 127.0.0.1:<dnsPort> — Tor's DNSPort (torrc
+            // DNSPort + AutomapHostsOnResolve) — and returns
+            // Tor's reply. EVERY hop exists in code; a
+            // forwarder that cannot bind fails the start with
+            // TunDns.FORWARDER_BIND_ERROR instead of raising
+            // a TUN whose DNS silently goes nowhere. Plain
+            // literals (the WARP faces' resolver IPs) pass
+            // through unchanged — their queries ride the TUN
+            // to the named resolver itself.
+            val dnsPlan = TunDns.plan(dns)
+            if (dnsPlan == null) {
+                Log.e(TAG, TunDns.INVALID_DNS_ERROR)
+                CrashLog.breadcrumb(this, "xray:tun-dns-invalid")
+                fail(TunDns.INVALID_DNS_ERROR)
+                return
+            }
+            if (dnsPlan.port != null) {
+                if (dnsPlan.host != "127.0.0.1") {
+                    Log.e(TAG, TunDns.INVALID_DNS_ERROR)
+                    CrashLog.breadcrumb(this, "xray:tun-dns-invalid")
+                    fail(TunDns.INVALID_DNS_ERROR)
+                    return
+                }
+                val forwarder = TorDnsForwarder(dnsPlan.port)
+                if (!forwarder.start()) {
+                    Log.e(TAG, TunDns.FORWARDER_BIND_ERROR)
+                    CrashLog.breadcrumb(this, "xray:tor-dns-forwarder-failed")
+                    fail(TunDns.FORWARDER_BIND_ERROR)
+                    return
+                }
+                torDnsForwarder = forwarder
+            }
             val builder = Builder()
                 .setSession(getString(R.string.app_name))
                 .setMtu(mtu)
                 .addAddress("10.10.14.1", 30)
                 .addRoute("0.0.0.0", 0)
-                .addDnsServer(dnsHost)
+                .addDnsServer(dnsPlan.host)
             if (ipv6) {
                 builder.addAddress("fdfe:dcba:9876::1", 126)
                 builder.addRoute("::", 0)
@@ -3135,6 +3335,10 @@ class XrayVpnService : VpnService() {
         // SOCKS): its running flag is only ever set by a hev
         // start.
         if (HevTunManager.isRunning) HevTunManager.stop()
+        // NB-3: the Tor DNS forwarder dies with its session —
+        // every stop/fail path funnels through here.
+        torDnsForwarder?.stop()
+        torDnsForwarder = null
         tunProcess?.let { ProcessKill.kill(it) }
         tunProcess = null
         xrayProcess?.let { ProcessKill.kill(it) }

@@ -274,6 +274,7 @@ class WarpJniSlot(
      *  provisioning (it creates the WARP identity on first
      *  open). Returns the outcome line for the channel. */
     fun ensureIdentity(context: Context, protocol: String): String {
+        WarpCoreLog.bindThread(id)
         if (!WarpNativeCore.loaded) {
             return "the warp core is missing on this device " +
                 "(${WarpNativeCore.loadError ?: "libwarp.so not loaded"})"
@@ -286,18 +287,37 @@ class WarpJniSlot(
         }
     }
 
+    /** One in-flight identity open (build 2172 fix2, NB-6):
+     *  the owner thread runs the native open and publishes
+     *  the result here; concurrent callers await the latch
+     *  and share the SAME open instead of opening twice. */
+    private class IdentityFlight {
+        val done = java.util.concurrent.CountDownLatch(1)
+
+        @Volatile
+        var result: WarpResult<WarpIdentity>? = null
+    }
+
+    /** The current identity flight, or null. Guarded by
+     *  [lock]; the flight itself is the synchronisation for
+     *  everyone who arrives while it runs. */
+    private var identityFlight: IdentityFlight? = null
+
     /**
-     * Build 2172 fix (M-2): the check-and-open is FULLY
-     * inside the slot lock — the first 2172 port read
-     * [identity] outside the lock and assigned inside it, so
-     * two concurrent callers could both open identities and
-     * one handle was overwritten unfreed. Holding [lock]
-     * across the (deadline-bounded, B-1) native open makes
-     * the check, the open and the assignment one atomic step;
-     * no handle can be overwritten unfreed. (The name now
-     * tells the truth: the whole body is the locked section.)
-     * [gen] is the caller's bring-up generation: the native
-     * job is tracked as in-flight so stop() can cancel it.
+     * Build 2172 fix (M-2) + fix2 (NB-6): SINGLE-FLIGHT
+     * identity open. The slot [lock] is held only to check
+     * the cached handle and check/install the in-flight
+     * [IdentityFlight]; the native open itself runs OUTSIDE
+     * the lock (the first fix held the lock across the whole
+     * up-to-60 s open, so a racing stop()'s teardown blocked
+     * behind it — stop latency was bounded by the open).
+     * Concurrent callers await the same flight's latch and
+     * share its result; no handle can be overwritten unfreed
+     * (only the owner assigns, under the lock, once). A
+     * FAILED open clears the flight, so the next caller
+     * retries with a fresh open. [gen] is the caller's
+     * bring-up generation: the native job is tracked as
+     * in-flight so stop() can cancel it.
      */
     private fun openIdentityLocked(
         context: Context,
@@ -305,26 +325,65 @@ class WarpJniSlot(
         gen: Long = -1L,
     ): WarpResult<WarpIdentity> {
         val effectiveGen = if (gen >= 0) gen else currentGen()
+        WarpCoreLog.bindThread(id)
+        var flight: IdentityFlight? = null
+        var owner = false
         synchronized(lock) {
             identity?.let { return WarpResult.Ok(it) }
+            val existing = identityFlight
+            if (existing != null) {
+                flight = existing
+            } else {
+                val fresh = IdentityFlight()
+                identityFlight = fresh
+                flight = fresh
+                owner = true
+            }
+        }
+        val myFlight = flight!!
+        if (!owner) {
+            // Share the in-flight open: the owner always
+            // counts the latch down (its completion block is
+            // in a finally), so this wait is bounded by the
+            // open's own B-1 deadline.
+            myFlight.done.await()
+            return myFlight.result
+                ?: WarpResult.Err("the identity open ended without a result")
+        }
+        var opened: WarpResult<WarpIdentity>? = null
+        try {
             WarpNativeCore.prepareLogging()
             WarpCoreLog.setSink(id) { line -> log(line) }
             WarpNativeCore.applyEnvironment(settings)
-            val opened = WarpNativeCore.openIdentity(
+            opened = WarpNativeCore.openIdentity(
                 identityPath(context),
                 settings.transport,
             ) { job -> trackJob(effectiveGen, job) }
-            if (opened is WarpResult.Ok) {
-                identity = opened.value
-                log("identity open: ${opened.value.assignedEndpoint}")
-            } else if (opened is WarpResult.Err) {
-                if (WarpJniCore.CONNECT_IP_REFUSED.containsMatchIn(opened.message)) {
-                    identityRefused = true
+        } catch (e: Exception) {
+            opened = WarpResult.Err(e.message ?: e.javaClass.simpleName)
+        } finally {
+            val result = opened
+                ?: WarpResult.Err("the identity open ended without a result")
+            synchronized(lock) {
+                if (result is WarpResult.Ok) {
+                    identity = result.value
+                    log("identity open: ${result.value.assignedEndpoint}")
+                } else if (result is WarpResult.Err) {
+                    if (WarpJniCore.CONNECT_IP_REFUSED.containsMatchIn(result.message)) {
+                        identityRefused = true
+                    }
+                    log("identity open failed: ${result.message}")
                 }
-                log("identity open failed: ${opened.message}")
+                // Clear the flight BEFORE releasing waiters:
+                // a failed open must let the next caller
+                // retry; a successful one is served by the
+                // cached handle above.
+                if (identityFlight === myFlight) identityFlight = null
+                myFlight.result = result
             }
-            return opened
+            myFlight.done.countDown()
         }
+        return opened!!
     }
 
     // ── settings ─────────────────────────────────────────────
@@ -364,6 +423,7 @@ class WarpJniSlot(
      */
     fun start(context: Context, options: WarpRunOptions): Boolean {
         stop()
+        WarpCoreLog.bindThread(id)
         if (!WarpNativeCore.loaded) {
             lastError = "the warp core is missing on this device " +
                 "(${WarpNativeCore.loadError ?: "libwarp.so not loaded"})"
@@ -403,6 +463,16 @@ class WarpJniSlot(
      */
     fun connectMasque(context: Context, options: WarpRunOptions): Map<String, Any> {
         stop()
+        WarpCoreLog.bindThread(id)
+        // Build 2172 fix2 (NB-1): the LADDER's generation,
+        // captured at entry (after the entry stop() bumped
+        // it). Every rung boundary compares against THIS —
+        // never a fresh currentGen() — so a user stop landing
+        // anywhere in the walk (inside bringUp, or in the
+        // proof phase below) ends the walk: no rung advance,
+        // no resurrection through a later rung's
+        // generation-gated finishBringUp.
+        val ladderGen = currentGen()
         if (!WarpNativeCore.loaded) {
             val error = "the warp core is missing on this device " +
                 "(${WarpNativeCore.loadError ?: "libwarp.so not loaded"})"
@@ -439,34 +509,71 @@ class WarpJniSlot(
                 lastDetail = failure
                 log("rung $carrier failed: $failure")
                 teardown()
-                // B-2: a user stop aborts the whole walk —
-                // the ladder must not advance to the next
-                // rung and resurrect a stopped slot.
-                if (failure == "the connect was stopped") break
+                // B-2 + NB-1: a user stop aborts the whole
+                // walk — the ladder must not advance to the
+                // next rung and resurrect a stopped slot. The
+                // check is the LADDER generation (and the
+                // slot-stopped state), not only bringUp's own
+                // stop string.
+                if (failure == "the connect was stopped" || isStale(ladderGen)) {
+                    break
+                }
                 continue
+            }
+            // NB-1: rung boundary after bringUp — a stop that
+            // landed inside bringUp's last step (or between
+            // rungs) breaks the ladder before any proof runs.
+            if (isStale(ladderGen) || !running) {
+                lastDetail = "the connect was stopped"
+                teardown()
+                break
             }
             // The rung carries (proxy-ready + judge). The warp
             // trace and the full data proof are this ladder's
             // Connected gate, as they were for the old one.
             val proof = warpProofOutcome()
+            // NB-1: rung boundary after warpProofOutcome — a
+            // stop during the (up to 30 s) trace walk breaks
+            // the ladder; the old code fell through dataProbe
+            // and CONTINUEd into the next rung, whose bringUp
+            // captured the post-stop generation and could
+            // finish into Connected.
+            if (isStale(ladderGen) || !running) {
+                lastDetail = "the connect was stopped"
+                teardown()
+                break
+            }
             if (proof == WarpProof.OFF) {
                 lastDetail = "the exit was not a WARP exit (warp=off)"
                 teardown()
                 continue
             }
             val data = dataProbe()
+            // NB-1: rung boundary after dataProbe.
+            if (isStale(ladderGen) || !running) {
+                lastDetail = "the connect was stopped"
+                teardown()
+                break
+            }
             if (data["ok"] != true) {
                 lastDetail = "the rung carried no data (${data["detail"]})"
                 teardown()
+                // NB-1: the proof-failure path also breaks on
+                // a stop — never `continue` past a moved
+                // generation.
+                if (isStale(ladderGen)) break
                 continue
             }
-            // B-2: a user stop that landed during the proof /
-            // data probe must not let the ladder report a
-            // Connected rung for a stopped slot.
-            if (!running || !connectedFlag) {
+            // B-2 + NB-1: a user stop that landed during the
+            // proof / data probe must not let the ladder
+            // report a Connected rung for a stopped slot —
+            // BREAK, never continue (the next rung's bringUp
+            // would capture the post-stop generation and its
+            // finishBringUp would pass its gate).
+            if (!running || !connectedFlag || isStale(ladderGen)) {
                 lastDetail = "the connect was stopped"
                 teardown()
-                continue
+                break
             }
             return mapOf(
                 "ok" to true,
@@ -507,6 +614,22 @@ class WarpJniSlot(
         // and this attempt aborts into teardown instead of
         // finishing into Connected.
         val gen = currentGen()
+        // Build 2172 fix2 (NB-5): ONE aggregate deadline for
+        // the whole bring-up — every candidate attempt, judge
+        // and proof inside this call lives within it, so a
+        // pathological rotation can no longer serialise the
+        // single warpWorker thread for many minutes. The
+        // arithmetic (see bringUpBudgetMs): identity 60 s +
+        // the scan-mode table (45/120/300 s) + at most
+        // BRINGUP_CANDIDATE_ATTEMPTS candidate attempts, each
+        // a tunnel startup (45 s) + a judge (two probe
+        // requests at the 25 s probe ceiling = 50 s).
+        val bringUpDeadlineMs =
+            SystemClock.elapsedRealtime() + bringUpBudgetMs(settings)
+        val bringUpExpired =
+            { SystemClock.elapsedRealtime() >= bringUpDeadlineMs }
+        val bringUpRemainingMs =
+            { (bringUpDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(1L) }
         startedAtMs = System.currentTimeMillis()
         lastError = ""
         scanCycleFailed = false
@@ -543,7 +666,8 @@ class WarpJniSlot(
             running = true
             stage = "tunnel"
             val readyError = WarpNativeCore.awaitProxyReady(
-                job, socksPort, MANAGED_STARTUP_MS,
+                job, socksPort,
+                minOf(MANAGED_STARTUP_MS, bringUpRemainingMs()),
             )
             // B-2: generation re-check after the blocking
             // proxy-ready wait.
@@ -657,6 +781,13 @@ class WarpJniSlot(
                 teardown()
                 return "the connect was stopped"
             }
+            // NB-5: the aggregate bring-up deadline bounds
+            // the rotation — no candidate attempt starts once
+            // the whole bring-up's budget is spent.
+            if (bringUpExpired()) {
+                failure = "the bring-up exceeded its aggregate budget"
+                break
+            }
             server = endpoint.socket
             rtt = if (endpoint.rttMs > 0) "${endpoint.rttMs}" else ""
             // B5-9: the scan's measured RTT for the selected
@@ -677,7 +808,8 @@ class WarpJniSlot(
             stage = "tunnel"
             stageLabel = "tunnel"
             val readyError = WarpNativeCore.awaitProxyReady(
-                job, socksPort, TUNNEL_STARTUP_MS,
+                job, socksPort,
+                minOf(TUNNEL_STARTUP_MS, bringUpRemainingMs()),
             )
             // B-2: generation re-check after the blocking
             // proxy-ready wait.
@@ -692,6 +824,15 @@ class WarpJniSlot(
                 running = false
                 excluded += endpoint.socket
                 continue
+            }
+            // NB-5: a judge that starts after the aggregate
+            // deadline would spend outside the budget.
+            if (bringUpExpired()) {
+                failure = "the bring-up exceeded its aggregate budget"
+                WarpNativeCore.stopTunnel(job)
+                synchronized(lock) { if (tunnelJob == job) tunnelJob = null }
+                running = false
+                break
             }
             if (judgeFirst) {
                 val verdict = judge()
@@ -723,6 +864,28 @@ class WarpJniSlot(
         stage = "failed"
         return lastError
     }
+
+    /**
+     * Build 2172 fix2 (NB-5): the aggregate bring-up budget.
+     * Arithmetic, from the existing per-step tables (no new
+     * magic numbers beyond the candidate cap):
+     *   identity open   WarpNativeCore.IDENTITY_DEADLINE_MS (60 s)
+     * + scan            WarpNativeCore.scanDeadlineMs (45/120/300 s
+     *                   by scan mode — the ECH retry SHARES this
+     *                   one budget, see WarpNativeCore.scan)
+     * + candidates      BRINGUP_CANDIDATE_ATTEMPTS (3) ×
+     *                   (TUNNEL_STARTUP_MS 45 s proxy-ready +
+     *                   JUDGE_BUDGET_MS 50 s = two judge probe
+     *                   requests at the 25 s probe ceiling)
+     * Worst case (thorough scan): 60 + 300 + 3×95 = 645 s —
+     * bounded, and every step inside still keeps its own
+     * smaller deadline.
+     */
+    private fun bringUpBudgetMs(settings: WarpRunSettings): Long =
+        WarpNativeCore.IDENTITY_DEADLINE_MS +
+            WarpNativeCore.scanDeadlineMs(settings) +
+            BRINGUP_CANDIDATE_ATTEMPTS *
+            (TUNNEL_STARTUP_MS + JUDGE_BUDGET_MS)
 
     private fun finishBringUp(settings: WarpRunSettings, gen: Long): String? {
         // B-2: the final gate — a slot stopped at any point
@@ -1506,6 +1669,13 @@ class WarpJniSlot(
         private const val TUNNEL_STARTUP_MS = 45_000L
         private const val MANAGED_STARTUP_MS = 90_000L
         private const val PORT_RELEASE_MS = 1_500L
+
+        // Build 2172 fix2 (NB-5): the aggregate bring-up
+        // budget's candidate cap and per-candidate judge
+        // allowance (two probe requests at the 25 s probe
+        // ceiling, PROBE_IO_TIMEOUT_MAX_MS).
+        private const val BRINGUP_CANDIDATE_ATTEMPTS = 3L
+        private const val JUDGE_BUDGET_MS = 50_000L
 
         // The judge's bar (Freeport WarpEngine): below this a
         // live-but-slow edge is rotated for a faster one.

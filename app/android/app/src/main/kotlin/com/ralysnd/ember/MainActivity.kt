@@ -1503,6 +1503,13 @@ class MainActivity : FlutterActivity() {
                         call.argument<String>("engine") ?: "masque",
                     )
                     val protocol = call.argument<String>("protocol") ?: "masque"
+                    // NB-7: bind this thread's core-log routing
+                    // to the slot before the identity call, so
+                    // its lines cannot land in another slot's
+                    // tail (this handler runs on the shared
+                    // worker, concurrently with warpWorker
+                    // bring-ups).
+                    WarpCoreLog.bindThread(slot.id)
                     inBackground(result) { slot.ensureIdentity(this, protocol) }
                 }
                 "aetherResetIdentity" -> {

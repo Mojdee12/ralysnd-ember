@@ -40,17 +40,42 @@ object WarpCoreLog {
     private val sinks =
         java.util.concurrent.ConcurrentHashMap<String, (String) -> Unit>()
 
+    /**
+     * Build 2172 fix2 (NB-7): the routing key is a
+     * THREAD-LOCAL slot, set at every WarpJniCore /
+     * WarpNativeCore entry point (bringUp head via setSink,
+     * start / connectMasque / ensureIdentity / identity open
+     * via [bindThread], and by MainActivity's
+     * aetherEnsureIdentity handler for its call). The first
+     * fix routed by one volatile [activeSlot] pointer flipped
+     * by every setSink — including aetherEnsureIdentity on the
+     * shared worker running concurrently with another slot's
+     * bring-up on warpWorker — so lines could still land in
+     * the wrong slot's tail.
+     */
+    private val threadSlot = ThreadLocal<String?>()
+
+    /** The documented fallback when no thread slot is set
+     *  (e.g. the core's own capture thread, which belongs to
+     *  no caller): the most recently registered slot. */
     @Volatile
     var activeSlot: String? = null
 
     fun setSink(slot: String, sink: (String) -> Unit) {
         sinks[slot] = sink
         activeSlot = slot
+        threadSlot.set(slot)
+    }
+
+    /** Binds the CALLING thread's log routing to [slot]
+     *  without touching the sink registry. */
+    fun bindThread(slot: String) {
+        threadSlot.set(slot)
     }
 
     @JvmStatic
     fun fromCore(line: String) {
-        val slot = activeSlot ?: return
+        val slot = threadSlot.get() ?: activeSlot ?: return
         sinks[slot]?.invoke(line)
     }
 }
@@ -101,21 +126,37 @@ object WarpNativeCore {
             return WarpResult.Ok(WarpEndpoint(host, port, rttMs = 0))
         }
 
+        // Build 2172 fix2 (NB-5): ONE scan budget shared by
+        // both passes — the ECH retry gets only the time the
+        // first pass left over, its deadline shrinks
+        // accordingly (before this fix each scanOnce took the
+        // full scan-mode table, so a long first pass could
+        // double the scan's cost).
+        val scanBudgetMs = scanDeadlineMs(settings)
+        val scanStartedMs = SystemClock.elapsedRealtime()
         val first = scanOnce(
             identity, echable(settings), excluded, onRunnersUp, onJobStarted,
+            deadlineMs = scanBudgetMs,
         )
         // A network that blocks the ECH lookup should not cost
         // the whole protocol: go on without ECH, as the desktop
         // app does.
         return if (first is WarpResult.Err && first.message.contains(NO_ECH_KEY)) {
             echMissingAt = SystemClock.elapsedRealtime()
-            scanOnce(
-                identity,
-                settings.copy(fetchEch = false),
-                excluded,
-                onRunnersUp,
-                onJobStarted,
-            )
+            val remainingMs =
+                scanBudgetMs - (SystemClock.elapsedRealtime() - scanStartedMs)
+            if (remainingMs <= 0L) {
+                first
+            } else {
+                scanOnce(
+                    identity,
+                    settings.copy(fetchEch = false),
+                    excluded,
+                    onRunnersUp,
+                    onJobStarted,
+                    deadlineMs = remainingMs,
+                )
+            }
         } else {
             first
         }
@@ -154,10 +195,11 @@ object WarpNativeCore {
         excluded: Set<String>,
         onRunnersUp: (List<WarpEndpoint>) -> Unit,
         onJobStarted: (Long) -> Unit = {},
+        deadlineMs: Long = scanDeadlineMs(settings),
     ): WarpResult<WarpEndpoint> =
         runJob(
             nativeScanStart(identity.handle, WarpPayloads.scan(settings, excluded)),
-            deadlineMs = scanDeadlineMs(settings),
+            deadlineMs = deadlineMs,
             jobKind = "scan",
             onJobStarted = onJobStarted,
         ) { reply ->
@@ -381,7 +423,7 @@ object WarpNativeCore {
      *  the tunnel/managed deadlines live with the driver's
      *  startup budgets (WarpJniCore's TUNNEL_STARTUP_MS /
      *  MANAGED_STARTUP_MS, enforced by awaitProxyReady). */
-    private const val IDENTITY_DEADLINE_MS = 60_000L
+    const val IDENTITY_DEADLINE_MS = 60_000L
 
     // --- JNI -----------------------------------------------------
     // Each returns the JSON the C function returned, already

@@ -102,24 +102,26 @@ void main() {
 
   group('B-3 Tor deterministic restart (source lock)', () {
     test('start gates on the previous instance confirmed death', () {
+      // PIN UPDATED (2172 fix2, NB-2/NB-9): the gate's
+      // evidence changed from state.json/request-file to
+      // the host-alive marker — the full decision table is
+      // pinned in build2172_fix2 group below. What this pin
+      // protects still holds: a start is refused with the
+      // named error BEFORE any request is written.
       final tor = _kt('TorCore.kt');
-      expect(tor, contains('fun awaitPreviousStopped(context: Context): Boolean'));
+      expect(tor, contains('fun passDeathGate(context: Context): Boolean'));
       expect(tor, contains('STOP_TIMEOUT_ERROR'));
       expect(tor, contains('torStopTimeout'));
       final start = _region(tor, 'fun start(', 'fun stop(');
-      expect(start, contains('if (hadInstance && !awaitPreviousStopped(context))'));
-      // The refusal path returns BEFORE any request is
-      // written: no new request.json, no new service start.
+      expect(start, contains('if (!passDeathGate(context))'));
       expect(
-        start.indexOf('awaitPreviousStopped'),
+        start.indexOf('passDeathGate'),
         lessThan(start.indexOf('AtomicFile.writeText(requestFile(context)')),
       );
       expect(
-        start.indexOf('awaitPreviousStopped'),
+        start.indexOf('passDeathGate'),
         lessThan(start.indexOf('context.startService(intent)')),
       );
-      // Death evidence is the host's own stopped publish.
-      expect(tor, contains('s.optBoolean("stopped", false)'));
     });
   });
 
@@ -182,10 +184,15 @@ void main() {
       final torKt = _kt('TorCore.kt');
       expect(torKt, contains('DNSPort 127.0.0.1:\$dnsPort'));
       expect(torKt, contains('AutomapHostsOnResolve 1'));
-      // The native seam splits the port and registers the host.
+      // PIN UPDATED (2172 fix2, NB-3/NB-10): the native seam
+      // no longer splits-and-discards the port — TunDns.plan
+      // validates the value and the TorDnsForwarder
+      // terminates the port hop. The full hop chain is
+      // pinned in the build2172_fix2 group below.
       final svc = _kt('XrayVpnService.kt');
-      expect(svc, contains('val dnsHost = dns.substringBefore(":")'));
-      expect(svc, contains('.addDnsServer(dnsHost)'));
+      expect(svc, contains('val dnsPlan = TunDns.plan(dns)'));
+      expect(svc, contains('.addDnsServer(dnsPlan.host)'));
+      expect(svc, contains('TorDnsForwarder(dnsPlan.port)'));
     });
   });
 
@@ -255,12 +262,19 @@ void main() {
     });
 
     test('M-2: identity check-and-open is fully inside the lock', () {
+      // PIN UPDATED (2172 fix2, NB-6): the open is now
+      // single-flight — the lock holds only the check /
+      // flight install, the native open runs outside it, and
+      // the owner assigns the handle under the lock once
+      // (identity = result.value). No handle can still be
+      // overwritten unfreed; the NB-6 group below pins the
+      // flight shape.
       final jc = _kt('WarpJniCore.kt');
       final open = _region(jc, 'private fun openIdentityLocked(', '// ── settings');
       expect(open, contains('synchronized(lock) {'));
       expect(open.indexOf('synchronized(lock) {'),
           lessThan(open.indexOf('identity?.let')));
-      expect(open, contains('identity = opened.value'));
+      expect(open, contains('identity = result.value'));
       // No misleading name survives: teardown() is the name.
       expect(jc, contains('private fun teardown()'));
       expect(jc, isNot(contains('private fun teardownLocked()')));
@@ -319,4 +333,261 @@ void main() {
       expect(ring, contains('TorLogRedact.mask(line)'));
     });
   });
+
+  // ── Build 2172 fix2 (F-2): adversarial round 2 locks ──
+  group('build2172_fix2 NB-1 ladder generation break (source locks)', () {
+    test('the ladder captures its generation at entry and BREAKS on a stop', () {
+      final jc = _kt('WarpJniCore.kt');
+      final ladder = _region(jc, 'fun connectMasque(', 'private fun carrierLabel');
+      // Generation captured at entry, after the entry stop.
+      expect(ladder, contains('val ladderGen = currentGen()'));
+      expect(
+        ladder.indexOf('stop()'),
+        lessThan(ladder.indexOf('val ladderGen = currentGen()')),
+      );
+      // Every rung boundary compares against the LADDER
+      // generation: after bringUp, after warpProofOutcome,
+      // after dataProbe, and on the proof-failure path.
+      expect('isStale(ladderGen)'.allMatches(ladder).length,
+          greaterThanOrEqualTo(5));
+      final afterProof = _region(
+        ladder, 'val proof = warpProofOutcome()', 'val data = dataProbe()');
+      expect(afterProof, contains('if (isStale(ladderGen) || !running)'));
+      expect(afterProof, contains('break'));
+      final afterData = _region(
+        ladder, 'val data = dataProbe()', 'return mapOf(');
+      expect(afterData, contains('isStale(ladderGen)'));
+      expect(afterData, contains('break'));
+      // The proof-phase stop check BREAKS — the exact
+      // regression: it must never `continue` into the next
+      // rung (whose finishBringUp would pass its gate with
+      // the post-stop generation).
+      final stopCheck = _region(
+        ladder, 'if (!running || !connectedFlag || isStale(ladderGen))',
+        'return mapOf(');
+      expect(stopCheck, contains('break'));
+      expect(stopCheck, isNot(contains('continue')));
+      // The data-failure path breaks on a moved generation.
+      final dataFail = _region(
+        ladder, 'if (data["ok"] != true)', 'if (!running || !connectedFlag');
+      expect(dataFail, contains('if (isStale(ladderGen)) break'));
+    });
+  });
+
+  group('build2172_fix2 NB-2/NB-9 Tor marker death-gate (source locks)', () {
+    test('gate decision table is a pure function over the marker only', () {
+      final tor = _kt('TorCore.kt');
+      expect(tor, contains('object TorDeathGate'));
+      expect(tor, contains('const val FRESH_MS = 10_000L'));
+      expect(tor, contains('const val WAIT_MS = 15_000L'));
+      final decide = _region(tor, 'fun decide(', 'Main-process facade');
+      // Every row of the table:
+      expect(decide, contains('!markerPresent -> Decision.PROCEED'));
+      expect(decide, contains('heartbeatAgeMs == null -> Decision.PROCEED'));
+      expect(decide, contains('heartbeatAgeMs >= FRESH_MS -> Decision.PROCEED'));
+      expect(decide, contains('else -> Decision.WAIT'));
+      // The gate loop consults ONLY the marker: no state
+      // file, no request file, no stopped publish.
+      final gate = _region(tor, 'fun passDeathGate(', 'fun start(');
+      expect(gate, contains('markerFile(context).exists()'));
+      expect(gate, contains('TorDeathGate.decide(present, age)'));
+      expect(gate, isNot(contains('stateFile')));
+      expect(gate, isNot(contains('requestFile')));
+    });
+
+    test('the host owns the marker; stop() never deletes it', () {
+      final tor = _kt('TorCore.kt');
+      // Marker is NOT the request file and NOT state.json.
+      expect(tor, contains('File(dir(context), "host-alive.marker")'));
+      // Host writes it in onCreate and heartbeats it.
+      final onCreate = _region(tor, 'override fun onCreate()', 'override fun onStartCommand');
+      expect(onCreate, contains('TorCore.writeMarker(this, instanceToken)'));
+      expect(onCreate, contains('Thread.sleep(2_000)'));
+      expect(onCreate.indexOf('TorCore.writeMarker'),
+          lessThan(onCreate.indexOf('startTransports()')));
+      // onDestroy deletes it — the only delete site.
+      final onDestroy = _region(tor, 'override fun onDestroy()', 'private fun request()');
+      expect(onDestroy, contains('TorCore.markerFile(this).delete()'));
+      expect('markerFile'.allMatches(tor).length,
+          lessThan(10)); // helper + gate + host sites only
+      // TorCore.stop() does NOT touch the marker.
+      final stop = _region(tor, 'fun stop(context: Context, hard: Boolean', 'fun state(context: Context)');
+      expect(stop, isNot(contains('markerFile')));
+      expect(stop, contains('requestFile(context).delete()'));
+    });
+  });
+
+  group('build2172_fix2 NB-3/NB-10 Tor DNS forwarder chain (source locks)', () {
+    test('every hop: setTun value -> TunDns plan -> forwarder -> DNSPort', () {
+      // Hop 1 (Dart): the TUN DNS value is the DNSPort
+      // endpoint (behaviour-pinned in the H-4 group above).
+      // Hop 2 (native plan): only bare IP literals reach
+      // addDnsServer; a port-bearing value yields a plan
+      // with the port intact — never discarded.
+      final svc = _kt('XrayVpnService.kt');
+      expect(svc, contains('object TunDns'));
+      expect(svc, contains('fun plan(dns: String): Plan?'));
+      expect(svc, contains('INVALID_DNS_ERROR'));
+      expect(svc, contains('tunDnsInvalid'));
+      // Hop 3: the forwarder is started for a port plan and
+      // registered host goes to the Builder.
+      final seam = _region(svc, 'val dnsPlan = TunDns.plan(dns)', 'val builder = Builder()');
+      expect(seam, contains('TorDnsForwarder(dnsPlan.port)'));
+      expect(seam, contains('fail(TunDns.INVALID_DNS_ERROR)'));
+      expect(seam, contains('fail(TunDns.FORWARDER_BIND_ERROR)'));
+      expect(svc, contains('.addDnsServer(dnsPlan.host)'));
+      // Hop 4: the forwarder listens on 127.0.0.1:53 (the
+      // address the TUN names) and relays over UDP to the
+      // plan's port — Tor's DNSPort — with a per-query
+      // timeout; it is stopped with the session.
+      expect(svc, contains('class TorDnsForwarder'));
+      expect(svc, contains('const val LISTEN_PORT = 53'));
+      expect(svc, contains('upstream.soTimeout = QUERY_TIMEOUT_MS'));
+      expect(svc, contains('const val QUERY_TIMEOUT_MS = 3_000'));
+      final fwd = _region(svc, 'class TorDnsForwarder', 'class XrayVpnService');
+      expect(fwd, contains('upstreamPort'));
+      expect(fwd, contains('DatagramSocket'));
+      // No query content is logged by the forwarder.
+      expect(fwd, isNot(contains('Log.')));
+      final teardown = _region(
+        svc, 'private fun stopProcessesLocked', 'private fun libPath');
+      expect(teardown, contains('torDnsForwarder?.stop()'));
+      // Hop 5: the torrc's DNSPort is the relay target (both
+      // mirrors keep the line).
+      final torKt = _kt('TorCore.kt');
+      expect(torKt, contains('DNSPort 127.0.0.1:\$dnsPort'));
+    });
+
+    test('NB-10: a port-bearing hostname can never reach addDnsServer', () {
+      final svc = _kt('XrayVpnService.kt');
+      final plan = _region(svc, 'fun plan(dns: String): Plan?', 'fun isIpv4Literal');
+      // The single-colon arm demands an IPv4-LITERAL host
+      // and a numeric port in range — a hostname falls to
+      // null and the seam fails loudly (pinned above).
+      expect(plan, contains('if (isIpv4Literal(host) && port != null && port in 1..65535)'));
+      expect(plan, contains('0 -> if (isIpv4Literal(v)) Plan(v, null) else null'));
+      // The old silent fall-through parser is gone.
+      expect(svc, isNot(contains('val dnsHost = dns.substringBefore')));
+    });
+  });
+
+  group('build2172_fix2 NB-4 refusal surfaces end-to-end', () {
+    test('BEHAVIOUR: torStartRefused keys on the named token', () {
+      expect(torStartRefused({'error': torCoreStopTimeoutFixture}), isTrue);
+      expect(torStartRefused({'error': ''}), isFalse);
+      expect(torStartRefused({}), isFalse);
+      expect(torStartRefused({'error': 'some other failure'}), isFalse);
+    });
+
+    test('_attempt checks the setOn return and fails immediately', () {
+      final controller = _dart('lib/tor/tor_controller.dart');
+      final attempt = _region(controller, 'Future<void> _attempt(', 'Future<void> disconnect()');
+      expect(attempt, contains('final startResult = await TorPlatform.setOn('));
+      expect(attempt, contains('if (torStartRefused(startResult))'));
+      expect(attempt, contains("throw StateError(startResult['error'] as String)"));
+      // The refusal check lands BEFORE the budget poll loop.
+      expect(attempt.indexOf('torStartRefused'),
+          lessThan(attempt.indexOf('while (true)')));
+      final platform = _dart('lib/tor/tor_platform.dart');
+      expect(platform, contains("const String torStopTimeoutToken = 'torStopTimeout'"));
+    });
+  });
+
+  group('build2172_fix2 NB-5 aggregate budgets (source locks)', () {
+    test('one bring-up deadline, arithmetic from the existing tables', () {
+      final jc = _kt('WarpJniCore.kt');
+      expect(jc, contains('fun bringUpBudgetMs(settings: WarpRunSettings): Long'));
+      final budget = _region(jc, 'private fun bringUpBudgetMs', 'private fun finishBringUp');
+      expect(budget, contains('WarpNativeCore.IDENTITY_DEADLINE_MS'));
+      expect(budget, contains('WarpNativeCore.scanDeadlineMs(settings)'));
+      expect(budget, contains('BRINGUP_CANDIDATE_ATTEMPTS'));
+      expect(budget, contains('TUNNEL_STARTUP_MS + JUDGE_BUDGET_MS'));
+      // The deadline is threaded: candidate loop head and
+      // both proxy-ready waits shrink to the remaining time.
+      final bringUp = _region(jc, 'private fun bringUp(', 'private fun bringUpBudgetMs');
+      expect(bringUp, contains('if (bringUpExpired())'));
+      expect('minOf(TUNNEL_STARTUP_MS, bringUpRemainingMs())'.allMatches(bringUp).length,
+          greaterThanOrEqualTo(1));
+      expect(bringUp, contains('minOf(MANAGED_STARTUP_MS, bringUpRemainingMs())'));
+    });
+
+    test('the ECH retry shares the scan budget', () {
+      final nc = _kt('WarpNativeCore.kt');
+      final scan = _region(nc, 'fun scan(', 'fun scanDeadlineMs');
+      expect(scan, contains('val scanBudgetMs = scanDeadlineMs(settings)'));
+      expect(scan, contains('deadlineMs = scanBudgetMs'));
+      expect(scan, contains('val remainingMs ='));
+      expect(scan, contains('deadlineMs = remainingMs'));
+      // A spent budget returns the first error, no retry.
+      expect(scan, contains('if (remainingMs <= 0L)'));
+    });
+  });
+
+  group('build2172_fix2 NB-6 single-flight identity open (source locks)', () {
+    test('the lock holds only the check/flight install; the open runs outside', () {
+      final jc = _kt('WarpJniCore.kt');
+      final open = _region(jc, 'private fun openIdentityLocked(', '// ── settings');
+      expect(jc, contains('private class IdentityFlight'));
+      expect(open, contains('identityFlight'));
+      // The native open is NOT inside a synchronized block:
+      // it appears after the flight-install block closes.
+      final installEnd = open.indexOf('val myFlight = flight!!');
+      expect(open.indexOf('WarpNativeCore.openIdentity('),
+          greaterThan(installEnd));
+      // Non-owners await the SAME open; a failed open
+      // clears the flight so the next caller retries.
+      expect(open, contains('myFlight.done.await()'));
+      expect(open, contains('if (identityFlight === myFlight) identityFlight = null'));
+      expect(open, contains('myFlight.done.countDown()'));
+    });
+  });
+
+  group('build2172_fix2 NB-7 ThreadLocal log routing (source locks)', () {
+    test('fromCore routes by the thread slot, with a documented fallback', () {
+      final nc = _kt('WarpNativeCore.kt');
+      expect(nc, contains('private val threadSlot = ThreadLocal<String?>()'));
+      expect(nc, contains('fun bindThread(slot: String)'));
+      final fromCore = _region(nc, 'fun fromCore(line: String)', 'object WarpNativeCore');
+      expect(fromCore, contains('threadSlot.get() ?: activeSlot'));
+      // Entry points bind: slot start/connectMasque/
+      // ensureIdentity/open + MainActivity's handler.
+      final jc = _kt('WarpJniCore.kt');
+      expect('WarpCoreLog.bindThread(id)'.allMatches(jc).length,
+          greaterThanOrEqualTo(3));
+      final ma = _kt('MainActivity.kt');
+      expect(ma, contains('WarpCoreLog.bindThread(slot.id)'));
+    });
+  });
+
+  group('build2172_fix2 NB-8 redactor tightening (source locks)', () {
+    test('IPv6 arms require a shape a timestamp cannot have', () {
+      // Fixture lines the pattern was written against:
+      //   SURVIVES: "Nov 12 12:34:56.789 [notice] Bootstrapped
+      //     100% (done)" — HH:MM:SS is three 1–2-digit groups,
+      //     no "::", no 3–4-digit group → no arm matches.
+      //   MASKED: "guard [2001:db8:85a3::8a2e:370:7334]:443"
+      //     ("::" arm) and "2001:0db8:85a3:0000:0000:8a2e:
+      //     0370:7334" (≥4 groups arm).
+      final tor = _kt('TorCore.kt');
+      final redact = _region(tor, 'object TorLogRedact', 'object TorDeathGate');
+      // Arm (b): at least four colon-separated groups.
+      expect(redact, contains('{1,4}:){3,}'));
+      // Arm (a): a "::" compression.
+      expect(redact, contains('::'));
+      // Arm (c): a 3–4-hex-digit group.
+      expect(redact, contains('[0-9a-fA-F]{3,4}'));
+      // The old over-matching shape is gone.
+      expect(redact, isNot(contains('{0,4}:){2,7}')));
+      // publishState routes lastError through the redactor.
+      final publish = _region(tor, 'private fun publishState', '\n}\n');
+      expect(publish, contains('.put("error", TorLogRedact.mask(lastError))'));
+    });
+  });
 }
+
+/// The STOP_TIMEOUT_ERROR text TorCore answers with (kept
+/// as a fixture constant so the NB-4 behaviour test reads
+/// like the real refusal map).
+const String torCoreStopTimeoutFixture =
+    'torStopTimeout: the previous Tor instance did not stop '
+    'in time; the start was refused rather than raced';

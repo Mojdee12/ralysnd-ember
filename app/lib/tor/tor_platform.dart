@@ -61,6 +61,19 @@ class TorState {
   final bool carriesUdp;
 }
 
+/// The named start-refusal token (build 2172 fix2, NB-4):
+/// TorCore's STOP_TIMEOUT_ERROR carries it when the death
+/// gate refuses a start because the previous :tor instance
+/// did not confirm its death in time.
+const String torStopTimeoutToken = 'torStopTimeout';
+
+/// True when a torSetOn result map is the death-gate
+/// REFUSAL (NB-4): the attempt must fail immediately with
+/// that named reason, not burn its whole bootstrap budget
+/// polling a session that was never started.
+bool torStartRefused(Map<String, dynamic> result) =>
+    (result['error'] as String? ?? '').contains(torStopTimeoutToken);
+
 class TorPlatform {
   static const _channel = MethodChannel('app/android');
 
@@ -90,17 +103,21 @@ class TorPlatform {
   }
 
   /// The TUN DNS value for a Tor session (build 2172 fix,
-  /// H-4): Tor's own DNSPort endpoint — `127.0.0.1:<dnsPort>`,
-  /// the port TorCore allocated for THIS run and wrote into
-  /// the torrc as `DNSPort 127.0.0.1:<dnsPort>` (with
-  /// AutomapHostsOnResolve). Name resolution in full-tunnel
-  /// mode goes through Tor's resolver (the DNSPort /
-  /// SOCKS-remote-resolution mechanism — the same SOCKS
-  /// bridge the WARP faces' TUN DNS rides through
-  /// XrayVpnService.startSocksTunnel), never port 53 on
-  /// loopback and never the underlying network. The native
-  /// seam parses the port out of this value and registers
-  /// the host as the TUN's DNS server.
+  /// H-4; mechanism completed in fix2, NB-3):
+  /// `127.0.0.1:<dnsPort>` — the port TorCore allocated for
+  /// THIS run and wrote into the torrc as
+  /// `DNSPort 127.0.0.1:<dnsPort>` (with
+  /// AutomapHostsOnResolve). The full chain, every hop in
+  /// code: XrayVpnService.startSocksTunnel registers the
+  /// host (127.0.0.1, a bare IP literal — the only shape
+  /// addDnsServer takes) as the TUN's DNS server, so the OS
+  /// resolver queries 127.0.0.1:53; the service's
+  /// TorDnsForwarder listens there and relays each query
+  /// over UDP to the DNSPort endpoint, Tor's DNSPort, and
+  /// returns Tor's reply. Tor is TCP-only, so no UDP flow
+  /// rides its SOCKS — the forwarder IS the DNS path, and
+  /// if it cannot bind the native start fails loudly
+  /// instead of raising a TUN with dead DNS.
   static String torTunDns(int dnsPort) => '127.0.0.1:$dnsPort';
 
   /// Raises (or drops) the device TUN against Tor's SOCKS —

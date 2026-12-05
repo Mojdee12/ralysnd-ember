@@ -154,8 +154,26 @@ object TorTorrc {
  */
 object TorLogRedact {
     private val IPV4 = Regex("""\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b""")
+
+    // Build 2172 fix2 (NB-8): the IPv6 pattern is tightened
+    // so an HH:MM:SS timestamp (three 1–2-digit groups, e.g.
+    // tor's own "12:34:56.789" log prefix) is NOT masked.
+    // A candidate matches only with a shape a timestamp
+    // cannot have — one of:
+    //  (a) a "::" compression (timestamps never double a
+    //      colon),
+    //  (b) at least FOUR colon-separated groups (a timestamp
+    //      has exactly three),
+    //  (c) a 3–4-hex-digit group among the groups (timestamp
+    //      fields are at most 2 digits).
+    // Fixture lines (pinned in build2172_fix_test):
+    //   "Nov 12 12:34:56.789 [notice] Bootstrapped 100%" —
+    //       the timestamp SURVIVES masking;
+    //   "guard [2001:db8:85a3::8a2e:370:7334]:443" — masked.
     private val IPV6 = Regex(
-        """\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\b""",
+        """\b(?:[0-9a-fA-F]{1,4}:){3,}[0-9a-fA-F]{1,4}\b""" +
+            """|\b[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4})*::(?:[0-9a-fA-F]{0,4}:)*[0-9a-fA-F]{0,4}\b""" +
+            """|\b(?:[0-9a-fA-F]{1,4}:){1,}[0-9a-fA-F]{3,4}(?::[0-9a-fA-F]{1,4})*\b""",
     )
     private val FINGERPRINT = Regex("""\b[0-9a-fA-F]{40}\b""")
 
@@ -164,6 +182,40 @@ object TorLogRedact {
             .replace(FINGERPRINT, "[fingerprint]")
             .replace(IPV4, "[address]")
             .replace(IPV6, "[address]")
+}
+
+/**
+ * Build 2172 fix2 (NB-2/NB-9): the Tor death-gate decision,
+ * as a PURE function so the whole table is pinnable: given
+ * only (marker present?, heartbeat age) it decides whether
+ * a new start may proceed or must wait for the previous
+ * host's confirmed death. The table:
+ *   marker absent                     -> PROCEED
+ *   marker present, age null (torn)   -> PROCEED (no live
+ *                                        heartbeat = stale)
+ *   marker present, age >= FRESH_MS   -> PROCEED (stale:
+ *                                        host gone/wedged)
+ *   marker present, age <  FRESH_MS   -> WAIT (host alive)
+ * The bounded wait + refusal live in TorCore.passDeathGate;
+ * state.json plays NO part in any row.
+ */
+object TorDeathGate {
+    /** A heartbeat younger than this means the host lives
+     *  (its heartbeat ticks every ~2 s). */
+    const val FRESH_MS = 10_000L
+
+    /** How long a start waits for a live host's marker to
+     *  disappear before the start is refused. */
+    const val WAIT_MS = 15_000L
+
+    enum class Decision { PROCEED, WAIT }
+
+    fun decide(markerPresent: Boolean, heartbeatAgeMs: Long?): Decision = when {
+        !markerPresent -> Decision.PROCEED
+        heartbeatAgeMs == null -> Decision.PROCEED
+        heartbeatAgeMs >= FRESH_MS -> Decision.PROCEED
+        else -> Decision.WAIT
+    }
 }
 
 /** Main-process facade: writes the start request, starts /
@@ -228,46 +280,100 @@ object TorCore {
         "torStopTimeout: the previous Tor instance did not stop " +
             "in time; the start was refused rather than raced"
 
-    /** How long a start waits for the previous instance's
-     *  confirmed death (B-3). */
-    private const val STOP_WAIT_MS = 10_000L
+    // ── Host liveness marker (build 2172 fix2, NB-2/NB-9) ──
+    //
+    // The death-gate's ONLY evidence is now a marker file
+    // the :tor HOST owns end-to-end: TorHostService writes
+    // it in onCreate (its instance token + a heartbeat
+    // timestamp), a heartbeat thread re-stamps it every
+    // ~2 s from onCreate until onDestroy — independent of
+    // the control connection, so a slow-starting host (the
+    // up-to-30 s control wait publishes nothing) still reads
+    // ALIVE — and onDestroy deletes it. It is NOT the
+    // request file and NOT state.json: TorCore.stop()
+    // deletes the request file on every stop (including the
+    // Dart fallback walk's stop-between-attempts), which is
+    // exactly how the first fix's gate was bypassed, and an
+    // absent state.json proved nothing (a just-started host
+    // deletes it and republishes only once its control
+    // connection is up). stop() must NEVER delete the
+    // marker — only the host's onDestroy does.
+
+    /** The host-alive marker, beside request/state in the
+     *  same noBackupFilesDir/tor/ directory. */
+    fun markerFile(context: Context): File = File(dir(context), "host-alive.marker")
+
+    /** Writes/refreshes the marker: "<token> <heartbeatMs>".
+     *  Called ONLY by TorHostService (onCreate + heartbeat). */
+    fun writeMarker(context: Context, token: String) {
+        try {
+            AtomicFile.writeText(
+                markerFile(context),
+                "$token ${System.currentTimeMillis()}",
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    /** The marker's heartbeat age in ms, or null when the
+     *  marker is absent or unparseable (both read as "no
+     *  live heartbeat" by the gate). */
+    fun markerHeartbeatAgeMs(context: Context): Long? {
+        val f = markerFile(context)
+        if (!f.exists()) return null
+        return try {
+            val stamp = f.readText().trim().split(Regex("\\s+"))
+                .lastOrNull()?.toLongOrNull() ?: return null
+            System.currentTimeMillis() - stamp
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     /**
-     * Build 2172 fix (B-3): waits until the previous :tor
-     * instance is CONFIRMED dead. Death evidence, any of:
-     * the host's own final publish (state.json stopped=true —
-     * written on the ACTION_STOP path and in onDestroy), no
-     * state file at all, or a state file no live monitor has
-     * refreshed for 5 s (the monitor publishes every ~2 s
-     * while alive; a killed process stops refreshing). Only
-     * then may a new start write its request and torrc —
-     * before this fix, start() issued stopService + an
-     * immediate startService, and a surviving instance kept
-     * the OLD torrc/bridges/ports while state reported the
-     * NEW ones (onCreate never re-ran).
+     * Build 2172 fix2 (NB-2/NB-9): the death gate, keyed on
+     * the host marker ONLY. Decision table (the pure
+     * [TorDeathGate.decide]):
+     *  - marker absent → proceed immediately;
+     *  - marker present, heartbeat FRESH (<10 s) → wait for
+     *    the marker to disappear, bounded ~15 s, then REFUSE
+     *    (false — the caller answers STOP_TIMEOUT_ERROR and
+     *    writes nothing);
+     *  - marker present, heartbeat STALE (≥10 s — the host
+     *    process is gone or wedged; its heartbeat thread
+     *    ticks every ~2 s) → proceed (a hygiene stopService
+     *    is issued for the wedged case).
+     * Absent state.json is NEVER consulted — it is not death
+     * evidence in any arm.
      */
-    fun awaitPreviousStopped(context: Context): Boolean {
-        val deadline = System.currentTimeMillis() + STOP_WAIT_MS
+    fun passDeathGate(context: Context): Boolean {
+        val deadline = System.currentTimeMillis() + TorDeathGate.WAIT_MS
         while (true) {
-            val f = stateFile(context)
-            val dead = try {
-                if (!f.exists()) {
-                    true
-                } else {
-                    val s = JSONObject(f.readText())
-                    s.optBoolean("stopped", false) ||
-                        System.currentTimeMillis() -
-                        s.optLong("updatedMs", 0L) > 5_000L
+            val present = markerFile(context).exists()
+            val age = if (present) markerHeartbeatAgeMs(context) else null
+            when (TorDeathGate.decide(present, age)) {
+                TorDeathGate.Decision.PROCEED -> {
+                    if (present) {
+                        // Stale arm: a wedged host may still
+                        // hold the service record — stop it
+                        // for hygiene before the new start.
+                        try {
+                            context.stopService(
+                                Intent(context, TorHostService::class.java),
+                            )
+                        } catch (_: Exception) {
+                        }
+                    }
+                    return true
                 }
-            } catch (_: Exception) {
-                false
-            }
-            if (dead) return true
-            if (System.currentTimeMillis() >= deadline) return false
-            try {
-                Thread.sleep(100)
-            } catch (_: InterruptedException) {
-                return false
+                TorDeathGate.Decision.WAIT -> {
+                    if (System.currentTimeMillis() >= deadline) return false
+                    try {
+                        Thread.sleep(100)
+                    } catch (_: InterruptedException) {
+                        return false
+                    }
+                }
             }
         }
     }
@@ -277,15 +383,20 @@ object TorCore {
         transport: String,
         bridgeLines: List<String>,
     ): Map<String, Any?> {
-        // B-3: deterministic restart — stop the previous
-        // instance and WAIT for its confirmed death before
-        // writing the new request. On timeout the start fails
-        // honestly with STOP_TIMEOUT_ERROR and nothing is
-        // written, so the old session's torrc/bridges/ports
-        // can never be silently inherited by the new attempt.
-        val hadInstance = requestFile(context).exists()
+        // B-3 + NB-2: deterministic restart — stop the
+        // previous instance and pass the MARKER death-gate
+        // (passDeathGate) before writing the new request.
+        // The gate keys on the host's own alive-marker, which
+        // stop() does NOT delete, so it engages on EVERY
+        // restart — including the Dart fallback walk's
+        // stop-between-attempts, which deletes the request
+        // file and bypassed the first fix's gate entirely.
+        // On refusal the start fails honestly with
+        // STOP_TIMEOUT_ERROR and nothing is written, so the
+        // old session's torrc/bridges/ports can never be
+        // silently inherited by the new attempt.
         stop(context, hard = false)
-        if (hadInstance && !awaitPreviousStopped(context)) {
+        if (!passDeathGate(context)) {
             return state(context) + mapOf(
                 "running" to false,
                 "phase" to "error",
@@ -349,6 +460,10 @@ object TorCore {
         }
         requestFile(context).delete()
         if (hard) stateFile(context).delete()
+        // NB-2: the host-alive marker is NEVER deleted here —
+        // it is the death-gate's evidence and only the host's
+        // own onDestroy may remove it. (Deleting it here is
+        // what let a stop-then-start bypass the gate.)
         CrashLog.breadcrumb(context, "tor:stop")
     }
 
@@ -415,13 +530,41 @@ object TorCore {
 class TorHostService : TorService() {
     private var controller: Controller? = null
     private var monitor: Thread? = null
+    private var heartbeat: Thread? = null
     private val logRing = ConcurrentLinkedDeque<String>()
     @Volatile private var bootstrap = 0
     @Volatile private var phase = "starting"
     @Volatile private var lastError = ""
     @Volatile private var stopped = false
 
+    /** This instance's marker token (NB-2): written into
+     *  the host-alive marker at onCreate and re-stamped by
+     *  the heartbeat until onDestroy deletes the marker. */
+    private var instanceToken: String = ""
+
     override fun onCreate() {
+        // NB-2: the host-alive marker is written FIRST, in
+        // onCreate, before any slow work — and the heartbeat
+        // below keeps it fresh independently of the control
+        // connection, so even a host still inside its
+        // up-to-30 s control wait reads ALIVE to the gate.
+        instanceToken = java.util.UUID.randomUUID().toString()
+        TorCore.writeMarker(this, instanceToken)
+        heartbeat = Thread {
+            while (!stopped) {
+                try {
+                    Thread.sleep(2_000)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (stopped) break
+                TorCore.writeMarker(this, instanceToken)
+            }
+        }.apply {
+            isDaemon = true
+            name = "tor-host-heartbeat"
+            start()
+        }
         // IPtProxy BEFORE tor: the transports' SOCKS
         // listeners must exist (with their real ports) before
         // the torrc that names them is written and tor starts.
@@ -461,6 +604,19 @@ class TorHostService : TorService() {
     override fun onDestroy() {
         stopped = true
         phase = "off"
+        // NB-2: onDestroy is the ONLY place the host-alive
+        // marker is deleted — it is the gate's confirmed-
+        // death signal. The heartbeat stops first so no tick
+        // can resurrect the marker after this delete.
+        try {
+            heartbeat?.interrupt()
+        } catch (_: Exception) {
+        }
+        heartbeat = null
+        try {
+            TorCore.markerFile(this).delete()
+        } catch (_: Exception) {
+        }
         publishState()
         // H-5: release on stop/destroy (owner-checked, so a
         // displaced instance's late teardown never clears the
@@ -666,7 +822,12 @@ class TorHostService : TorService() {
             val state = JSONObject()
                 .put("bootstrap", bootstrap)
                 .put("phase", phase)
-                .put("error", lastError)
+                // NB-8: lastError (e.g. IPtProxy failure text)
+                // passes through the SAME redactor as ring()
+                // lines before it enters state.json — it was
+                // an unmasked channel into the file M-5
+                // protects.
+                .put("error", TorLogRedact.mask(lastError))
                 .put("stopped", stopped)
                 .put(
                     "socksPort",

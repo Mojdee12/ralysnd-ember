@@ -305,12 +305,21 @@ class TorController extends ChangeNotifier {
             : 'No $attempt bridge lines are available.',
       );
     }
-    await TorPlatform.setOn(
+    final startResult = await TorPlatform.setOn(
       transport: attempt == 'custom'
           ? (lines.isEmpty ? 'custom' : torBridgeTransport(lines.first))
           : attempt,
       bridges: lines,
     );
+    // Build 2172 fix2 (NB-4): a death-gate REFUSAL in the
+    // setOn result fails this attempt IMMEDIATELY with its
+    // named reason. The first fix discarded the return map
+    // and polled state instead — the refusal never appeared
+    // there, so the attempt burned its full 90–240 s budget
+    // and surfaced a generic "did not bootstrap" mask.
+    if (torStartRefused(startResult)) {
+      throw StateError(startResult['error'] as String);
+    }
     _state = await TorPlatform.state();
     notifyListeners();
     final budget = torAttemptBudget(attempt);
