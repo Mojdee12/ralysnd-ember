@@ -81,19 +81,51 @@ function defaultStateDir(env) {
  * the render loop, not this not-awaited startup pass; MLM's
  * journal writes are likewise direct). */
 class Journal {
-  constructor(filePath, now) {
+  constructor(filePath, now, log) {
     this.path = filePath;
     this.now = now || Date.now;
+    this.log = log || null;   // M-10 (2057): the host log seam — every journal degradation is named there
     this.data = null;      // loaded lazily
     this.dirty = false;
     this.seq = 0;
   }
+  _log(line) {
+    try {
+      if (this.log && typeof this.log.log === 'function') this.log.log(line);
+      else if (typeof this.log === 'function') this.log(line);
+    } catch {}
+  }
   load() {
     if (this.data) return this.data;
+    let raw = null;
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.path, 'utf8'));
-      if (parsed && Array.isArray(parsed.entries)) { this.data = parsed; return this.data; }
-    } catch {}
+      raw = fs.readFileSync(this.path, 'utf8');
+    } catch (e) {
+      /* M-10 (2057): a MISSING journal is the normal first-run
+       * state and stays silent; an UNREADABLE one (permissions,
+       * I/O) is a degradation — the pre-change states it held
+       * are lost, and that loss is named in the host log, never
+       * folded silently into "empty". */
+      if (!e || e.code !== 'ENOENT') {
+        this._log('ember-host: converge journal: journal at ' + this.path +
+          ' is UNREADABLE (' + String((e && e.message) || e) +
+          ') — treated as empty; any pre-change state it held is LOST');
+      }
+      this.data = { version: 1, entries: [] };
+      return this.data;
+    }
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch (e) {
+      this._log('ember-host: converge journal: journal at ' + this.path +
+        ' is CORRUPT (' + String((e && e.message) || e) +
+        ') — treated as empty; any pre-change state it held is LOST');
+      this.data = { version: 1, entries: [] };
+      return this.data;
+    }
+    if (parsed && Array.isArray(parsed.entries)) { this.data = parsed; return this.data; }
+    this._log('ember-host: converge journal: journal at ' + this.path +
+      ' has an unexpected shape (no entries array) — treated as empty; ' +
+      'any pre-change state it held is LOST');
     this.data = { version: 1, entries: [] };
     return this.data;
   }
@@ -101,21 +133,35 @@ class Journal {
   pending(step) {
     return this.load().entries.filter((e) => e.step === step && e.status === 'pending');
   }
-  /* record(step, kind, preState) → entry — THE journal-before-
-   * change write: the entry is persisted (status 'pending')
-   * BEFORE the caller makes the change it describes. */
+  /* record(step, kind, preState) → entry | null — THE journal-
+   * before-change write: the entry is persisted (status
+   * 'pending') BEFORE the caller makes the change it
+   * describes. M-10 (2057): a failed save returns null — the
+   * caller MUST NOT make the change, because the journal-
+   * before-change guarantee does not hold for it. On failure
+   * the in-memory entry is rolled back so memory never claims
+   * a record the disk does not hold. */
   record(step, kind, preState) {
     const data = this.load();
     const entry = { id: (++this.seq) + '-' + this.now(), ts: this.now(),
       step, kind, preState: preState === undefined ? null : preState, status: 'pending' };
     data.entries.push(entry);
-    this._save();
+    if (!this._save()) {
+      const i = data.entries.indexOf(entry);
+      if (i >= 0) data.entries.splice(i, 1);
+      return null;
+    }
     return entry;
   }
   settle(entry, status) {
+    if (!entry) return false;
     entry.status = status;
-    this._save();
+    return this._save();
   }
+  /* _save() → bool. M-10 (2057): a failed write is LOGGED and
+   * reported to the caller — it still never throws (a journal
+   * that cannot be written must not crash startup), but it is
+   * never silent either. */
   _save() {
     try {
       fs.mkdirSync(path.dirname(this.path), { recursive: true });
@@ -123,7 +169,13 @@ class Journal {
       fs.writeFileSync(tmp, JSON.stringify(this.data, null, 1));
       fs.renameSync(tmp, this.path);
       this.dirty = true;
-    } catch { /* a journal that cannot be written must not crash startup */ }
+      return true;
+    } catch (e) {
+      this._log('ember-host: converge journal: journal SAVE FAILED at ' + this.path +
+        ' (' + String((e && e.message) || e) +
+        ') — the journal-before-change guarantee does NOT hold for this entry');
+      return false;
+    }
   }
 }
 
@@ -164,7 +216,7 @@ class Converge {
     this.log = deps.log || { log: () => {} };
     this.now = deps.now || Date.now;
     const jp = deps.journalPath || path.join(deps.stateDir || defaultStateDir(), JOURNAL_FILE);
-    this.journal = new Journal(jp, this.now);
+    this.journal = new Journal(jp, this.now, deps.log);
     this.aetherFreshMs = deps.aetherFreshMs != null ? deps.aetherFreshMs : AETHER_JOURNAL_FRESH_MS;
     this._ran = false;
   }
@@ -224,9 +276,21 @@ class Converge {
     if (!pending.length) { this._skip(rec, 'no pending aether-guard journal entry — nothing to restore'); return; }
     if (!d.restoreAetherGuard) { this._skip(rec, 'no restoreAetherGuard seam exists in this build (skip-and-log)'); return; }
     for (const entry of pending) {
-      if (this.now() - entry.ts > this.aetherFreshMs) {
+      /* L-20 (2057): a non-finite ts (corrupt-but-parseable
+       * journal, e.g. ts:"abc") makes now() - ts NaN and the
+       * stale comparison false — the entry would read as FRESH
+       * and its preState replayed. A non-finite ts is invalid:
+       * the entry is stale, never replayed. */
+      const ts = Number(entry.ts);
+      if (!Number.isFinite(ts)) {
+        this._log('ember-host: converge aether-guard: journal entry has a non-numeric ts (' +
+          String(entry.ts) + ') — treated as stale/invalid, NOT restored');
+        this.journal.settle(entry, 'expired');
+        continue;
+      }
+      if (this.now() - ts > this.aetherFreshMs) {
         this._log('ember-host: converge aether-guard: journal entry from ' +
-          new Date(entry.ts).toISOString() + ' is stale — NOT restored');
+          new Date(ts).toISOString() + ' is stale — NOT restored');
         this.journal.settle(entry, 'expired');
         continue;
       }
@@ -280,9 +344,25 @@ class Converge {
       for (const e of endpoints) {
         if (await d.isListening(e.port)) return;   // still served: not stranded
       }
+    } else {
+      /* L-18 (2057): the liveness test this step's contract
+       * wants cannot run — the release proceeds as before, but
+       * NEVER silently: the absent seam is named in the log. */
+      this._log('ember-host: converge system-proxy: isListening seam ABSENT — ' +
+        'releasing our stranded proxy (' + (proxy.server || endpoints[0].port) +
+        ') WITHOUT the liveness test (no seam exists to prove the port serves nobody)');
     }
     const entry = this.journal.record('system-proxy', 'release-stranded-proxy',
       { enabled: proxy.enabled, server: proxy.server || '', port: endpoints[0].port });
+    if (!entry) {
+      /* M-10 (2057): no durable journal record — the change
+       * must NOT be made (journal-before-change). */
+      rec.error = 'journal record failed — stranded proxy NOT released';
+      this._log('ember-host: converge system-proxy: journal record FAILED — ' +
+        'our stranded proxy (' + (proxy.server || endpoints[0].port) +
+        ') was NOT released (journal-before-change does not hold)');
+      return;
+    }
     /* FIX ROUND 2 (B-5): the release seam is HONEST — a
      * rejected release (or one returned as an Error) leaves
      * the journal entry PENDING (the step-7 pattern) and the
@@ -325,7 +405,11 @@ class Converge {
     const survivors = list.filter((p) => {
       if (!p || p.pid === process.pid || (owned && owned.has(p.pid))) return false;
       const base = String(p.image || '').replace(/\\/g, '/').split('/').pop().toLowerCase();
-      return wanted.size === 0 || wanted.has(base);
+      /* H-3 (2057): an EMPTY wanted list matches NOTHING —
+       * never everything. An empty whitelist means "kill
+       * nothing"; the old `wanted.size === 0 ||` arm inverted
+       * it into "every process is a kill candidate". */
+      return wanted.has(base);
     });
     if (!survivors.length) return;
     for (const s of survivors) {
@@ -359,6 +443,12 @@ class Converge {
     if (!d.tunResidue || !d.clearTunResidue) { this._skip(rec, 'no stranded-TUN observation seam exists in this build (skip-and-log)'); return; }
     for (const item of (await d.tunResidue()) || []) {
       const entry = this.journal.record('tun-residue', 'clear-stranded-tun', item);
+      if (!entry) {
+        /* M-10 (2057): no durable journal record — skip the change. */
+        this._log('ember-host: converge tun-residue: journal record FAILED — stranded TUN session ' +
+          (item.id || item.detail || '') + ' was NOT cleared (journal-before-change does not hold)');
+        continue;
+      }
       await d.clearTunResidue(item);
       this.journal.settle(entry, 'applied');
       rec.changed++;
@@ -376,6 +466,12 @@ class Converge {
       any = true;
       for (const item of (await d.awgResidue()) || []) {
         const entry = this.journal.record('engine-residue', 'clear-awg-residue', item);
+        if (!entry) {
+          /* M-10 (2057): no durable journal record — skip the change. */
+          this._log('ember-host: converge engine-residue: journal record FAILED — AWG residue ' +
+            (item.id || item.detail || '') + ' was NOT cleared (journal-before-change does not hold)');
+          continue;
+        }
         await d.clearAwgResidue(item);
         this.journal.settle(entry, 'applied');
         rec.changed++;
@@ -386,6 +482,12 @@ class Converge {
       any = true;
       for (const item of (await d.ovpnAdapterResidue()) || []) {
         const entry = this.journal.record('engine-residue', 'clear-ovpn-adapter-residue', item);
+        if (!entry) {
+          /* M-10 (2057): no durable journal record — skip the change. */
+          this._log('ember-host: converge engine-residue: journal record FAILED — OpenVPN adapter residue ' +
+            (item.id || item.detail || '') + ' was NOT cleared (journal-before-change does not hold)');
+          continue;
+        }
         await d.clearOvpnAdapterResidue(item);
         this.journal.settle(entry, 'applied');
         rec.changed++;
@@ -426,8 +528,22 @@ class Converge {
     if (d.wgStoreState) {
       any = true;
       const st = await d.wgStoreState();
+      if (st && st.exists && st.known && !st.protected && !d.wgStoreSecure) {
+        /* L-18 (2057): the store IS unprotected and the repair
+         * seam is absent — that skip is named loudly, never
+         * silent: the WG store is left unrepaired. */
+        this._log('ember-host: converge stores: wgStoreSecure seam ABSENT — ' +
+          'the WG store exists and is NOT protected, but no seam exists to re-apply its DACL; ' +
+          'store left UNREPAIRED');
+      }
       if (st && st.exists && st.known && !st.protected && d.wgStoreSecure) {
         const entry = this.journal.record('stores', 'wg-store-dacl-reapply', { protected: false });
+        if (!entry) {
+          /* M-10 (2057): no durable journal record — skip the change. */
+          this._log('ember-host: converge stores: journal record FAILED — WG store DACL was NOT ' +
+            're-applied (journal-before-change does not hold)');
+          return;
+        }
         const err = await d.wgStoreSecure();
         this.journal.settle(entry, err ? 'pending' : 'applied');
         if (err) {
