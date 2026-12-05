@@ -1635,7 +1635,7 @@ class XrayVpnService : VpnService() {
     /**
      * The Aether-engine tunnel (build 2032): startWarpTunnel's TUN
      * half generalized to any local SOCKS port owned by an
-     * [AetherCore] slot. The slot was started and stage-proven
+     * [WarpJniCore] slot. The slot was started and stage-proven
      * (stage CONNECTED) by the Dart side; here a real SOCKS
      * greeting must also answer before the TUN comes up. The
      * watch loop supervises the slot (AetherCore state + greeting)
@@ -1685,11 +1685,23 @@ class XrayVpnService : VpnService() {
             val dir = workDir(this)
             dir.mkdirs()
             sweepOrphans()
-            val slot = AetherCore.slot(engine)
-            // Build 2080: readiness is the slot's demotion-aware
-            // isConnected() — a bare CONNECTED stage can be a
-            // hollow session whose data plane is retrying.
-            if (!slot.isConnected() || !probeSocks(socksPort)) {
+            // Build 2172 (Tor, mode 9): the SOCKS seam also
+            // hosts non-warp engines now. The warp slots keep
+            // their demotion-aware readiness (build 2080: a
+            // bare CONNECTED stage can be a hollow session
+            // whose data plane is retrying); any other engine
+            // (today: "tor") is gated on its SOCKS answering —
+            // its own controller has already proven a
+            // through-tunnel transfer before raising the TUN,
+            // and WarpJniCore.slot() would silently substitute
+            // the masque slot for an unknown id.
+            val isWarpSlot = engine == "cfwarp" || engine == "masque"
+            val ready = if (isWarpSlot) {
+                WarpJniCore.slot(engine).isConnected() && probeSocks(socksPort)
+            } else {
+                probeSocks(socksPort)
+            }
+            if (!ready) {
                 Log.e(TAG, "the $engine engine is not ready for the tunnel")
                 // Build 2164 (diagnosis-round2-2163 §A.4):
                 // no silent start deaths — as in
@@ -1841,7 +1853,12 @@ class XrayVpnService : VpnService() {
             // session-sequence guard below).
             val watchSeq = ++socksSessionSeq
             val watchedEngine = engine
-            Thread {
+            // Build 2172: the data-probe watch below speaks
+            // the warp slots' proof vocabulary; a non-warp
+            // SOCKS engine (Tor) is supervised by the generic
+            // probeSocks health check in the watch loop
+            // instead, so this thread is warp-slots only.
+            if (engine == "cfwarp" || engine == "masque") Thread {
                 var transferFails = 0
                 var alive = true
                 while (alive) {
@@ -1857,7 +1874,7 @@ class XrayVpnService : VpnService() {
                     ) {
                         break
                     }
-                    val watchedSlot = AetherCore.slot(watchedEngine)
+                    val watchedSlot = WarpJniCore.slot(watchedEngine)
                     // Not connected: the watch loop's existing
                     // greeting branch owns that state — skip
                     // the check and do not double-count it.
@@ -2162,14 +2179,27 @@ class XrayVpnService : VpnService() {
                     // its SOCKS port; three failed checks close the
                     // session (fail-closed, same rule as WARP).
                     if (sessionSocksMode) {
-                        val slot = AetherCore.slot(sessionSocksEngine)
-                        // Build 2080: isConnected() is demotion-
-                        // aware — a data-plane retry after
-                        // CONNECTED withdraws readiness, so a
-                        // hollow session now fails this check and
-                        // is closed instead of sitting green.
-                        val healthy = slot.isConnected() &&
+                        // Build 2172: non-warp SOCKS engines
+                        // (Tor) have no WarpJniCore slot —
+                        // slot() would substitute masque — so
+                        // their health is the SOCKS probe alone
+                        // (their controllers re-prove data on
+                        // their own cadence).
+                        val healthy = if (
+                            sessionSocksEngine == "cfwarp" ||
+                            sessionSocksEngine == "masque"
+                        ) {
+                            // Build 2080: isConnected() is
+                            // demotion-aware — a data-plane
+                            // retry after CONNECTED withdraws
+                            // readiness, so a hollow session
+                            // now fails this check and is
+                            // closed instead of sitting green.
+                            WarpJniCore.slot(sessionSocksEngine)
+                                .isConnected() && probeSocks(sessionPort)
+                        } else {
                             probeSocks(sessionPort)
+                        }
                         if (healthy) {
                             socksFails = 0
                         } else if (++socksFails >= 3) {
@@ -2355,7 +2385,16 @@ class XrayVpnService : VpnService() {
         chainUnderlay = false
         if (sessionSocksMode) {
             try {
-                AetherCore.slot(sessionSocksEngine).stop()
+                // Build 2172: only the warp slots are stopped
+                // through WarpJniCore; the Tor engine's stop
+                // goes to its own :tor host service.
+                if (sessionSocksEngine == "cfwarp" ||
+                    sessionSocksEngine == "masque"
+                ) {
+                    WarpJniCore.slot(sessionSocksEngine).stop()
+                } else if (sessionSocksEngine == "tor") {
+                    TorCore.stop(this)
+                }
             } catch (e: Exception) {
                 // Already gone.
             }
@@ -3227,6 +3266,7 @@ class XrayVpnService : VpnService() {
         val engineLabel = when {
             sessionSocksMode -> when (sessionSocksEngine) {
                 "masque" -> "MASQUE"
+                "tor" -> "Tor"
                 else -> "WARP"
             }
             sessionWarpMode -> "EmberWarp"

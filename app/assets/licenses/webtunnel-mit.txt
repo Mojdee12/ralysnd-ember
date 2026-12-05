@@ -1,0 +1,30 @@
+WebTunnel — MIT License
+
+Copyright (c) The Tor Project, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+NOTE (PF-C): Evidence for MIT: Tor anti-censorship team meeting notes
+2022-12-01 record "(Re)license webtunnel as MIT license … we all agree MIT
+is a good license of this project". The exact copyright line in webtunnel
+v0.0.7's LICENSE file could not be re-read firsthand in this pre-flight
+(Tor GitLab raw access returned 403) — verify the copyright holder line
+against the v0.0.7 tag before release and adjust if it names an individual.
+WebTunnel is in practice consumed through Lyrebird/IPtProxy, whose
+aggregate terms (GPL-3.0 for Lyrebird) also apply to the bundle.

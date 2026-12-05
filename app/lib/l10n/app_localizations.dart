@@ -16662,6 +16662,270 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Line {line}: a second entry for \"{name}\" — the first entry wins; delete the duplicate.'**
   String emberRegionhopRelayLineDuplicate(String line, String name);
+
+  /// No description provided for @emberTorName.
+  ///
+  /// In en, this message translates to:
+  /// **'Tor'**
+  String get emberTorName;
+
+  /// No description provided for @emberTorSettingsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Tor engine'**
+  String get emberTorSettingsTitle;
+
+  /// No description provided for @emberTorSettingsSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Show the Tor face in the engine switcher. Off by default — Tor stays hidden until you turn this on.'**
+  String get emberTorSettingsSubtitle;
+
+  /// No description provided for @emberTorTransport.
+  ///
+  /// In en, this message translates to:
+  /// **'Transport'**
+  String get emberTorTransport;
+
+  /// No description provided for @emberTorDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct'**
+  String get emberTorDirect;
+
+  /// No description provided for @emberTorCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom lines'**
+  String get emberTorCustom;
+
+  /// No description provided for @emberTorBootstrap.
+  ///
+  /// In en, this message translates to:
+  /// **'Bootstrap {percent}%'**
+  String emberTorBootstrap(String percent);
+
+  /// No description provided for @emberTorBootstrapDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Bootstrap complete — proving traffic…'**
+  String get emberTorBootstrapDone;
+
+  /// No description provided for @emberTorFullTunnel.
+  ///
+  /// In en, this message translates to:
+  /// **'Full tunnel'**
+  String get emberTorFullTunnel;
+
+  /// No description provided for @emberTorFullTunnelSub.
+  ///
+  /// In en, this message translates to:
+  /// **'Whole device through Tor (TCP only).'**
+  String get emberTorFullTunnelSub;
+
+  /// No description provided for @emberTorProxyOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy only'**
+  String get emberTorProxyOnly;
+
+  /// No description provided for @emberTorProxyOnlySub.
+  ///
+  /// In en, this message translates to:
+  /// **'Only apps using the SOCKS proxy 127.0.0.1:{port}.'**
+  String emberTorProxyOnlySub(String port);
+
+  /// No description provided for @emberTorCustomBridges.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom bridge lines'**
+  String get emberTorCustomBridges;
+
+  /// No description provided for @emberTorCustomBridgesSub.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste lines from @GetBridgesBot (/obfs4, /webtunnel). Stored only on this device; never logged.'**
+  String get emberTorCustomBridgesSub;
+
+  /// No description provided for @emberTorCustomBridgesHint.
+  ///
+  /// In en, this message translates to:
+  /// **'One bridge line per line'**
+  String get emberTorCustomBridgesHint;
+
+  /// No description provided for @emberTorLog.
+  ///
+  /// In en, this message translates to:
+  /// **'Tor log'**
+  String get emberTorLog;
+
+  /// No description provided for @emberTorLogSub.
+  ///
+  /// In en, this message translates to:
+  /// **'Tor\'s own notices, on this device only. Bridge lines are hidden.'**
+  String get emberTorLogSub;
+
+  /// No description provided for @emberTorConnectedVia.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected via {transport}'**
+  String emberTorConnectedVia(String transport);
+
+  /// No description provided for @emberTorUdpNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Tor carries TCP only — UDP apps fall back or fail fast.'**
+  String get emberTorUdpNote;
+
+  /// No description provided for @emberTorAboutBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Tor by The Tor Project; Android packaging tor-android by Guardian Project; pluggable transports via IPtProxy by Guardian Project (Lyrebird and Snowflake by The Tor Project\'s anti-censorship team; Lyrebird builds on obfs4proxy by Yawning Angel).'**
+  String get emberTorAboutBody;
+
+  /// No description provided for @emberTorServersBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Tor picks its own relays — there is no server list to choose from. Bridges are chosen on the Tor home page.'**
+  String get emberTorServersBody;
+
+  /// No description provided for @emberTorNoBridges.
+  ///
+  /// In en, this message translates to:
+  /// **'No bridge lines for this transport yet — add custom lines first.'**
+  String get emberTorNoBridges;
+
+  /// No description provided for @emberTorConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get emberTorConnect;
+
+  /// No description provided for @emberTorDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get emberTorDisconnect;
+
+  /// No description provided for @emberLicensesPageWarpCoreAetherFreeport.
+  ///
+  /// In en, this message translates to:
+  /// **'Warp core (Aether via Freeport)'**
+  String get emberLicensesPageWarpCoreAetherFreeport;
+
+  /// No description provided for @emberLicensesPageAetherByCluvexstudioAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Aether by CluvexStudio, as adopted in Freeport by mhammaddawudi — the WARP and MASQUE core (libwarp.so) copied from Freeport v3.2.21 and driven in-process through its JNI job API. Freeport\'s own build scripts also reference hev-socks5-tunnel by heiher as provenance; hev itself is not newly adopted in Ember and no new hev binary ships with this core. Under the AGPL, the complete corresponding source is available at the links below, and the full license text ships with the app.'**
+  String get emberLicensesPageAetherByCluvexstudioAs;
+
+  /// No description provided for @emberLicensesPageSourceMhammaddawudiFreeport.
+  ///
+  /// In en, this message translates to:
+  /// **'Source: mhammaddawudi/freeport'**
+  String get emberLicensesPageSourceMhammaddawudiFreeport;
+
+  /// No description provided for @emberLicensesPageSourceCluvexstudioAether.
+  ///
+  /// In en, this message translates to:
+  /// **'Source: CluvexStudio/Aether'**
+  String get emberLicensesPageSourceCluvexstudioAether;
+
+  /// No description provided for @emberLicensesPageTor.
+  ///
+  /// In en, this message translates to:
+  /// **'Tor'**
+  String get emberLicensesPageTor;
+
+  /// No description provided for @emberLicensesPageTorLicenses.
+  ///
+  /// In en, this message translates to:
+  /// **'BSD-3-Clause / MIT / BSD-2-Clause / GNU GPL-3.0'**
+  String get emberLicensesPageTorLicenses;
+
+  /// No description provided for @emberLicensesPageTorSourcePointer.
+  ///
+  /// In en, this message translates to:
+  /// **'Corresponding source for the GPL-3.0-covered Lyrebird component is available from the IPtProxy and Lyrebird source repositories linked below, and from this app\'s public engine-provenance record.'**
+  String get emberLicensesPageTorSourcePointer;
+
+  /// No description provided for @emberLicensesPageReadTorBsd3.
+  ///
+  /// In en, this message translates to:
+  /// **'Read the Tor BSD-3-Clause text'**
+  String get emberLicensesPageReadTorBsd3;
+
+  /// No description provided for @emberLicensesPageReadTorComposite.
+  ///
+  /// In en, this message translates to:
+  /// **'Read Tor\'s upstream LICENSE (composite)'**
+  String get emberLicensesPageReadTorComposite;
+
+  /// No description provided for @emberLicensesPageReadIptproxyMit.
+  ///
+  /// In en, this message translates to:
+  /// **'Read the IPtProxy MIT text'**
+  String get emberLicensesPageReadIptproxyMit;
+
+  /// No description provided for @emberLicensesPageReadWebtunnelMit.
+  ///
+  /// In en, this message translates to:
+  /// **'Read the WebTunnel MIT text'**
+  String get emberLicensesPageReadWebtunnelMit;
+
+  /// No description provided for @emberLicensesPageReadSnowflakeBsd3.
+  ///
+  /// In en, this message translates to:
+  /// **'Read the Snowflake BSD-3-Clause text'**
+  String get emberLicensesPageReadSnowflakeBsd3;
+
+  /// No description provided for @emberLicensesPageReadLyrebirdBsd2.
+  ///
+  /// In en, this message translates to:
+  /// **'Read the Lyrebird BSD-2-Clause text'**
+  String get emberLicensesPageReadLyrebirdBsd2;
+
+  /// No description provided for @emberLicensesPageSourceGuardianprojectTorAndroid.
+  ///
+  /// In en, this message translates to:
+  /// **'Source: guardianproject/tor-android'**
+  String get emberLicensesPageSourceGuardianprojectTorAndroid;
+
+  /// No description provided for @emberLicensesPageSourceTladesignzIptproxy.
+  ///
+  /// In en, this message translates to:
+  /// **'Source: tladesignz/IPtProxy'**
+  String get emberLicensesPageSourceTladesignzIptproxy;
+
+  /// No description provided for @emberLicensesPageSourceLyrebird.
+  ///
+  /// In en, this message translates to:
+  /// **'Source: Lyrebird (Tor Project)'**
+  String get emberLicensesPageSourceLyrebird;
+
+  /// No description provided for @emberLicensesPageBsd3ClauseLicense.
+  ///
+  /// In en, this message translates to:
+  /// **'BSD-3-Clause License'**
+  String get emberLicensesPageBsd3ClauseLicense;
+
+  /// No description provided for @emberLicensesPageBsd2ClauseLicense.
+  ///
+  /// In en, this message translates to:
+  /// **'BSD-2-Clause License'**
+  String get emberLicensesPageBsd2ClauseLicense;
+
+  /// No description provided for @emberLicensesPageTorUpstreamLicense.
+  ///
+  /// In en, this message translates to:
+  /// **'Tor upstream LICENSE'**
+  String get emberLicensesPageTorUpstreamLicense;
+
+  /// No description provided for @emberAetherPagesWarpCoreFrom.
+  ///
+  /// In en, this message translates to:
+  /// **'Aether by CluvexStudio, as adopted in Freeport by mhammaddawudi'**
+  String get emberAetherPagesWarpCoreFrom;
 }
 
 class _AppLocalizationsDelegate

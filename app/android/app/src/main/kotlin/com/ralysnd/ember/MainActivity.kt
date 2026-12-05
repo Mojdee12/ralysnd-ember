@@ -1427,17 +1427,20 @@ class MainActivity : FlutterActivity() {
                         null
                     }
                 }
-                // The ralysnd Aether engines (AetherCore.kt, build
-                // 2032): slots "cfwarp" (standalone WARP, SOCKS
-                // 20870) and "masque" (MASQUE / WG / WARP-in-WARP,
-                // SOCKS 20810), taken as they are from the ralysnd
-                // app. The Dart side owns options + flow; this side
-                // owns the process, identity and stage parsing.
+                // The WARP / MASQUE engines (WarpJniCore.kt,
+                // build 2172 — the Freeport warp core over JNI;
+                // before 2172 the subprocess AetherCore): slots
+                // "cfwarp" (standalone WARP, SOCKS 20870) and
+                // "masque" (MASQUE / WG / WARP-in-WARP, SOCKS
+                // 20810). The Dart side owns options + flow; this
+                // side owns the core jobs, identity and proofs.
+                // Method names, arguments and the state map are
+                // the build-2032 contract, unchanged.
                 "aetherStart" -> {
-                    val slot = AetherCore.slot(
+                    val slot = WarpJniCore.slot(
                         call.argument<String>("engine") ?: "masque",
                     )
-                    val options = AetherRunOptions(
+                    val options = WarpRunOptions(
                         protocol = call.argument<String>("protocol") ?: "masque",
                         scan = call.argument<String>("scan") ?: "turbo",
                         ip = call.argument<String>("ip") ?: "v4",
@@ -1458,10 +1461,10 @@ class MainActivity : FlutterActivity() {
                     // Blocking for the whole walk (minutes on a
                     // cold first connect): background, like the
                     // registration ladder.
-                    val slot = AetherCore.slot(
+                    val slot = WarpJniCore.slot(
                         call.argument<String>("engine") ?: "masque",
                     )
-                    val options = AetherRunOptions(
+                    val options = WarpRunOptions(
                         protocol = call.argument<String>("protocol") ?: "masque",
                         scan = call.argument<String>("scan") ?: "turbo",
                         ip = call.argument<String>("ip") ?: "v4",
@@ -1475,7 +1478,7 @@ class MainActivity : FlutterActivity() {
                     inBackground(result) { slot.connectMasque(this, options) }
                 }
                 "aetherStop" -> {
-                    val slot = AetherCore.slot(
+                    val slot = WarpJniCore.slot(
                         call.argument<String>("engine") ?: "masque",
                     )
                     inBackground(result) {
@@ -1484,21 +1487,21 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "aetherState" -> {
-                    val slot = AetherCore.slot(
+                    val slot = WarpJniCore.slot(
                         call.argument<String>("engine") ?: "masque",
                     )
                     inBackground(result) { slot.state(this) }
                 }
                 "aetherEnsureIdentity" -> {
                     // Blocking (the registration ladder): background.
-                    val slot = AetherCore.slot(
+                    val slot = WarpJniCore.slot(
                         call.argument<String>("engine") ?: "masque",
                     )
                     val protocol = call.argument<String>("protocol") ?: "masque"
                     inBackground(result) { slot.ensureIdentity(this, protocol) }
                 }
                 "aetherResetIdentity" -> {
-                    val slot = AetherCore.slot(
+                    val slot = WarpJniCore.slot(
                         call.argument<String>("engine") ?: "masque",
                     )
                     inBackground(result) {
@@ -1509,7 +1512,7 @@ class MainActivity : FlutterActivity() {
                 "aetherTrace" -> {
                     // One Cloudflare trace through the slot's
                     // SOCKS (warp=on is the connect proof).
-                    val slot = AetherCore.slot(
+                    val slot = WarpJniCore.slot(
                         call.argument<String>("engine") ?: "cfwarp",
                     )
                     inBackground(result) { slot.trace() }
@@ -1519,10 +1522,38 @@ class MainActivity : FlutterActivity() {
                     // slot's SOCKS (the CfDataProbe port) — the
                     // MASQUE connect's data-plane gate. Blocking
                     // up to ~45 s: background, like the trace.
-                    val slot = AetherCore.slot(
+                    val slot = WarpJniCore.slot(
                         call.argument<String>("engine") ?: "masque",
                     )
                     inBackground(result) { slot.dataProbe() }
+                }
+                // The Tor engine (build 2172, mode 9, DEFAULT
+                // OFF): Guardian's TorService in the :tor
+                // process (TorCore/TorHostService), IPtProxy
+                // transports in-process. The Dart side owns
+                // the transport fallback walk and the
+                // Connected proof; this side owns the torrc,
+                // the service and the bootstrap state.
+                // Bridge lines arrive as data and are never
+                // logged (plan §3.5).
+                "torSetOn" -> {
+                    val transport = call.argument<String>("transport")
+                        ?: "direct"
+                    @Suppress("UNCHECKED_CAST")
+                    val bridges = (call.argument<List<Any>>("bridges")
+                        ?: emptyList()).mapNotNull { it as? String }
+                    inBackground(result) {
+                        TorCore.start(this, transport, bridges)
+                    }
+                }
+                "torStop" -> {
+                    inBackground(result) {
+                        TorCore.stop(this)
+                        null
+                    }
+                }
+                "torState" -> {
+                    inBackground(result) { TorCore.state(this) }
                 }
                 "socksTunSetOn" -> {
                     // TUN for an Aether slot, VPN consent like

@@ -85,6 +85,11 @@ const _dispositions = <String, (String, List<String>)>{
   ),
   'psiphon': ('members', ['psiphon/state.json']),
   // Files at the filesDir root.
+  // Build 2172: TorCore extracts the tor-android AAR's
+  // geoip database to filesDir/geoip on first Tor start —
+  // a public Tor Project data file, re-extractable from the
+  // AAR on demand, excluded outright in both rules files.
+  'geoip': ('file', []),
   'crash.log': ('file', []), // S-L1
   'crash.log.old': ('file', []), // S-L1 (rotation sibling)
   // EngineClaim's arbitration state (build 2161 sweep): the

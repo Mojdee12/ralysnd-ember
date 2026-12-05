@@ -10101,4 +10101,162 @@ class AppLocalizationsTr extends AppLocalizations {
   String emberRegionhopRelayLineDuplicate(String line, String name) {
     return 'Line $line: a second entry for \"$name\" — the first entry wins; delete the duplicate.';
   }
+
+  @override
+  String get emberTorName => 'Tor';
+
+  @override
+  String get emberTorSettingsTitle => 'Tor engine';
+
+  @override
+  String get emberTorSettingsSubtitle =>
+      'Show the Tor face in the engine switcher. Off by default — Tor stays hidden until you turn this on.';
+
+  @override
+  String get emberTorTransport => 'Transport';
+
+  @override
+  String get emberTorDirect => 'Direct';
+
+  @override
+  String get emberTorCustom => 'Custom lines';
+
+  @override
+  String emberTorBootstrap(String percent) {
+    return 'Bootstrap $percent%';
+  }
+
+  @override
+  String get emberTorBootstrapDone => 'Bootstrap complete — proving traffic…';
+
+  @override
+  String get emberTorFullTunnel => 'Full tunnel';
+
+  @override
+  String get emberTorFullTunnelSub => 'Whole device through Tor (TCP only).';
+
+  @override
+  String get emberTorProxyOnly => 'Proxy only';
+
+  @override
+  String emberTorProxyOnlySub(String port) {
+    return 'Only apps using the SOCKS proxy 127.0.0.1:$port.';
+  }
+
+  @override
+  String get emberTorCustomBridges => 'Custom bridge lines';
+
+  @override
+  String get emberTorCustomBridgesSub =>
+      'Paste lines from @GetBridgesBot (/obfs4, /webtunnel). Stored only on this device; never logged.';
+
+  @override
+  String get emberTorCustomBridgesHint => 'One bridge line per line';
+
+  @override
+  String get emberTorLog => 'Tor log';
+
+  @override
+  String get emberTorLogSub =>
+      'Tor\'s own notices, on this device only. Bridge lines are hidden.';
+
+  @override
+  String emberTorConnectedVia(String transport) {
+    return 'Connected via $transport';
+  }
+
+  @override
+  String get emberTorUdpNote =>
+      'Tor carries TCP only — UDP apps fall back or fail fast.';
+
+  @override
+  String get emberTorAboutBody =>
+      'Tor by The Tor Project; Android packaging tor-android by Guardian Project; pluggable transports via IPtProxy by Guardian Project (Lyrebird and Snowflake by The Tor Project\'s anti-censorship team; Lyrebird builds on obfs4proxy by Yawning Angel).';
+
+  @override
+  String get emberTorServersBody =>
+      'Tor picks its own relays — there is no server list to choose from. Bridges are chosen on the Tor home page.';
+
+  @override
+  String get emberTorNoBridges =>
+      'No bridge lines for this transport yet — add custom lines first.';
+
+  @override
+  String get emberTorConnect => 'Connect';
+
+  @override
+  String get emberTorDisconnect => 'Disconnect';
+
+  @override
+  String get emberLicensesPageWarpCoreAetherFreeport =>
+      'Warp core (Aether via Freeport)';
+
+  @override
+  String get emberLicensesPageAetherByCluvexstudioAs =>
+      'Aether by CluvexStudio, as adopted in Freeport by mhammaddawudi — the WARP and MASQUE core (libwarp.so) copied from Freeport v3.2.21 and driven in-process through its JNI job API. Freeport\'s own build scripts also reference hev-socks5-tunnel by heiher as provenance; hev itself is not newly adopted in Ember and no new hev binary ships with this core. Under the AGPL, the complete corresponding source is available at the links below, and the full license text ships with the app.';
+
+  @override
+  String get emberLicensesPageSourceMhammaddawudiFreeport =>
+      'Source: mhammaddawudi/freeport';
+
+  @override
+  String get emberLicensesPageSourceCluvexstudioAether =>
+      'Source: CluvexStudio/Aether';
+
+  @override
+  String get emberLicensesPageTor => 'Tor';
+
+  @override
+  String get emberLicensesPageTorLicenses =>
+      'BSD-3-Clause / MIT / BSD-2-Clause / GNU GPL-3.0';
+
+  @override
+  String get emberLicensesPageTorSourcePointer =>
+      'Corresponding source for the GPL-3.0-covered Lyrebird component is available from the IPtProxy and Lyrebird source repositories linked below, and from this app\'s public engine-provenance record.';
+
+  @override
+  String get emberLicensesPageReadTorBsd3 => 'Read the Tor BSD-3-Clause text';
+
+  @override
+  String get emberLicensesPageReadTorComposite =>
+      'Read Tor\'s upstream LICENSE (composite)';
+
+  @override
+  String get emberLicensesPageReadIptproxyMit => 'Read the IPtProxy MIT text';
+
+  @override
+  String get emberLicensesPageReadWebtunnelMit => 'Read the WebTunnel MIT text';
+
+  @override
+  String get emberLicensesPageReadSnowflakeBsd3 =>
+      'Read the Snowflake BSD-3-Clause text';
+
+  @override
+  String get emberLicensesPageReadLyrebirdBsd2 =>
+      'Read the Lyrebird BSD-2-Clause text';
+
+  @override
+  String get emberLicensesPageSourceGuardianprojectTorAndroid =>
+      'Source: guardianproject/tor-android';
+
+  @override
+  String get emberLicensesPageSourceTladesignzIptproxy =>
+      'Source: tladesignz/IPtProxy';
+
+  @override
+  String get emberLicensesPageSourceLyrebird =>
+      'Source: Lyrebird (Tor Project)';
+
+  @override
+  String get emberLicensesPageBsd3ClauseLicense => 'BSD-3-Clause License';
+
+  @override
+  String get emberLicensesPageBsd2ClauseLicense => 'BSD-2-Clause License';
+
+  @override
+  String get emberLicensesPageTorUpstreamLicense => 'Tor upstream LICENSE';
+
+  @override
+  String get emberAetherPagesWarpCoreFrom =>
+      'Aether by CluvexStudio, as adopted in Freeport by mhammaddawudi';
 }

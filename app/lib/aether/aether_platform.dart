@@ -1,8 +1,9 @@
 import 'package:flutter/services.dart';
 
-/// The ralysnd Aether engines (build 2032): the owner's own
-/// binary (libaether.so) taken as it is from the ralysnd app,
-/// driven by the Kotlin AetherCore shim. Two slots:
+/// The WARP / MASQUE engines (build 2032; engine swapped in
+/// build 2172): the Freeport warp core (libwarp.so) driven
+/// in-process over JNI by the Kotlin WarpJniCore driver,
+/// behind this same channel surface. Two slots:
 ///  - cfwarp: standalone WARP (WireGuard protocol), SOCKS 20870;
 ///  - masque: MASQUE / WireGuard / WARP-in-WARP, SOCKS 20810.
 /// Stage names are the binary's own vocabulary, parsed natively

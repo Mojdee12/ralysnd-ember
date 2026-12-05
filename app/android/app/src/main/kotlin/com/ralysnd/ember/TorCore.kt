@@ -1,0 +1,575 @@
+package com.ralysnd.ember
+
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import IPtProxy.Controller
+import IPtProxy.IPtProxy
+import IPtProxy.OnTransportEvents
+import java.io.File
+import java.net.ServerSocket
+import java.util.concurrent.ConcurrentLinkedDeque
+import net.freehaven.tor.control.RawEventListener
+import org.json.JSONArray
+import org.json.JSONObject
+import org.torproject.jni.TorService
+
+/**
+ * The Tor engine (build 2172, mode 9, DEFAULT OFF — the face
+ * does not exist until the owner enables it in Settings).
+ *
+ * Shape (plan §3, Orbot-proven): Guardian Project's
+ * tor-android 0.4.9.18.1 AAR provides [TorService] (tor
+ * 0.4.9.18 in-process via JNI — nothing is exec'd, so the
+ * Android 10+ W^X rule is satisfied by construction), and
+ * IPtProxy 5.9.0 (shaded go->tg, see
+ * engine-provenance/tor/README.md) provides the pluggable
+ * transports in-process. Tor runs in its OWN process
+ * (:tor, [TorHostService]) per the Psiphon/Lantern/UR
+ * gomobile-isolation precedent; all main-process interaction
+ * is file-based (request.json in, state.json out), exactly
+ * like PsiphonVpnService's published state file.
+ *
+ * Verified TorService contract (javap on the shipped AAR's
+ * classes.jar; recorded in build2172-tor-progress.md):
+ *  - torrc lives at TorService.getTorrc(context)
+ *    (= getDir("TorService")/torrc); the service's command
+ *    line fixes DataDirectory to that dir's data/ child,
+ *    CacheDirectory to cacheDir/TorService, control to a
+ *    unix ControlSocket in the data dir, and
+ *    CookieAuthentication to 0 for that socket. A torrc
+ *    DataDirectory/CookieAuthentication line cannot override
+ *    command-line values — the torrc below states them for
+ *    the TCP ControlPort listener and for the record.
+ *  - The defaults-torrc the service writes each start puts
+ *    SOCKSPort at 9050 (or auto); OUR torrc SocksPort line
+ *    overrides it, so the SOCKS port is the dynamic loopback
+ *    port allocated per start in [TorCore.start].
+ *  - Control from inside the :tor process uses the service's
+ *    own already-authenticated TorControlConnection
+ *    (getTorControlConnection()): SETEVENTS STATUS_CLIENT,
+ *    GETINFO status/bootstrap-phase, SIGNAL SHUTDOWN.
+ *
+ * Honesty: this side reports bootstrap PROGRESS and the
+ * SOCKS port only. "Connected" is decided on the Dart side
+ * and requires PROGRESS=100 AND a proven through-tunnel
+ * transfer (plan §3.4) — never bootstrap alone.
+ *
+ * Privacy (plan §3.5): bridge lines are SECRETS. They are
+ * carried in request.json (app-private, backup-excluded —
+ * noBackupFilesDir) and in the generated torrc (TorService's
+ * app-private dir, excluded in backup_rules.xml), never in
+ * the state file, never in CrashLog, never in the log ring
+ * beyond tor's own notice lines (which the Dart side
+ * redacts before display; the ring here is bounded and
+ * local-only).
+ */
+
+/** The generated torrc (plan §3.2, research §7.5). The Dart
+ * mirror (lib/tor/tor_torrc.dart buildTorrc) produces the
+ * same lines for the same inputs; both are contract-tested. */
+object TorTorrc {
+    fun build(
+        dataDir: String,
+        socksPort: Int,
+        controlPort: Int,
+        dnsPort: Int,
+        cookieAuthFile: String,
+        pidFile: String,
+        geoipFile: String?,
+        transport: String,
+        pluginPorts: Map<String, Int>,
+        bridgeLines: List<String>,
+    ): String {
+        val b = StringBuilder()
+        b.append("# Ember Tor engine torrc — generated per start (build 2172)\n")
+        b.append("DataDirectory $dataDir\n")
+        b.append("SocksPort 127.0.0.1:$socksPort\n")
+        b.append("ControlPort 127.0.0.1:$controlPort\n")
+        b.append("CookieAuthentication 1\n")
+        b.append("CookieAuthFile $cookieAuthFile\n")
+        b.append("PidFile $pidFile\n")
+        b.append("ClientOnly 1\n")
+        b.append("DormantCanceledByStartup 1\n")
+        b.append("AvoidDiskWrites 1\n")
+        b.append("Log notice stdout\n")
+        if (!geoipFile.isNullOrEmpty()) {
+            b.append("GeoIPFile $geoipFile\n")
+        }
+        // No GeoIPv6File line, ever: geoip6 is not shipped
+        // (plan §3.6, trim record in engine-provenance/tor).
+        b.append("DNSPort 127.0.0.1:$dnsPort\n")
+        b.append("AutomapHostsOnResolve 1\n")
+        b.append("AutomapHostsSuffixes .onion\n")
+        if (transport != "direct" && bridgeLines.isNotEmpty()) {
+            b.append("UseBridges 1\n")
+            val plugins = bridgeLines.map { pluginName(transportOf(it)) }.distinct()
+            for (plugin in plugins) {
+                val port = pluginPorts[plugin] ?: 0
+                if (port > 0) {
+                    b.append("ClientTransportPlugin $plugin socks5 127.0.0.1:$port\n")
+                }
+            }
+            for (line in bridgeLines) {
+                b.append("Bridge $line\n")
+            }
+        }
+        return b.toString()
+    }
+
+    /** The transport token of a bridge line, normalised to
+     * the fallback-order vocabulary (meek_lite groups under
+     * meek; the plugin name stays meek_lite). */
+    fun transportOf(line: String): String {
+        val first = line.trim().split(Regex("\\s+")).firstOrNull()
+            ?.lowercase() ?: ""
+        return when (first) {
+            "meek_lite", "meek-azure" -> "meek"
+            else -> first
+        }
+    }
+
+    fun pluginName(transport: String): String =
+        if (transport == "meek") "meek_lite" else transport
+
+    /** The IPtProxy transport constant for a plugin name. */
+    fun iptProxyTransport(plugin: String): String = when (plugin) {
+        "obfs4" -> IPtProxy.Obfs4
+        "snowflake" -> IPtProxy.Snowflake
+        "webtunnel" -> IPtProxy.Webtunnel
+        "meek_lite" -> IPtProxy.MeekLite
+        else -> plugin
+    }
+}
+
+/** Main-process facade: writes the start request, starts /
+ * stops the :tor host service, reads its published state. */
+object TorCore {
+    private const val TAG = "TorCore"
+
+    /** TCP-only engine (research §3.5): the Dart controller
+     * declares the same fact (TorController.carriesUdp). */
+    const val CARRIES_UDP = false
+
+    fun dir(context: Context): File =
+        File(context.noBackupFilesDir, "tor").apply { mkdirs() }
+
+    fun requestFile(context: Context): File = File(dir(context), "request.json")
+
+    fun stateFile(context: Context): File = File(dir(context), "state.json")
+
+    private fun freePort(): Int = ServerSocket(0).use { it.localPort }
+
+    /** Extracts the AAR's geoip (kept in the trim) to the
+     * path GeoipUtils expects (filesDir/geoip) on first run.
+     * GeoipUtils.overwriteGeoIPFiles is NOT used: it also
+     * copies geoip6, which the trimmed AAR does not carry.
+     * Returns the file, or null when the resource is absent
+     * (x86_64 start path — tor then runs without GeoIP). */
+    private fun ensureGeoip(context: Context): File? {
+        val out = File(context.filesDir, "geoip")
+        if (out.exists() && out.length() > 0) return out
+        val id = context.resources.getIdentifier(
+            "geoip", "raw", context.packageName,
+        )
+        if (id == 0) return null
+        return try {
+            context.resources.openRawResource(id).use { input ->
+                out.outputStream().use { input.copyTo(it) }
+            }
+            if (out.length() > 0) out else null
+        } catch (e: Exception) {
+            Log.w(TAG, "geoip extract failed: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Queues a Tor start. [transport] is direct | webtunnel |
+     * obfs4 | snowflake | meek | custom; [bridgeLines] are
+     * the lines for this attempt (built-in or user-supplied —
+     * never logged). Returns the state map shape torState
+     * answers with, with running=true once the request is
+     * written and the service start is issued. ABI honesty:
+     * on an ABI without libtor.so the service cannot load
+     * its native library and the state file will report the
+     * failure the host publishes; a missing geoip resource
+     * alone never blocks the start.
+     */
+    fun start(
+        context: Context,
+        transport: String,
+        bridgeLines: List<String>,
+    ): Map<String, Any?> {
+        stop(context, hard = true)
+        val socksPort = freePort()
+        val controlPort = freePort()
+        val dnsPort = freePort()
+        val geoip = ensureGeoip(context)
+        val request = JSONObject()
+            .put("transport", transport)
+            .put("socksPort", socksPort)
+            .put("controlPort", controlPort)
+            .put("dnsPort", dnsPort)
+            .put("geoipPath", geoip?.absolutePath ?: "")
+            .put("bridges", JSONArray(bridgeLines))
+            .put("startedMs", System.currentTimeMillis())
+        AtomicFile.writeText(requestFile(context), request.toString())
+        // A stale state from a previous run must not read as
+        // this run's progress.
+        stateFile(context).delete()
+        val intent = Intent(context, TorHostService::class.java)
+            .setAction(TorService.ACTION_START)
+        context.startService(intent)
+        CrashLog.breadcrumb(context, "tor:start:$transport")
+        return state(context) + mapOf(
+            "running" to true,
+            "socksPort" to socksPort,
+            "controlPort" to controlPort,
+            "dnsPort" to dnsPort,
+            "transport" to transport,
+        )
+    }
+
+    /** Stops Tor: SIGNAL SHUTDOWN is attempted by the host
+     * on its ACTION_STOP path; [hard] (a superseding start)
+     * only stops the service. The state file is left to the
+     * host's final publish; readers treat a stopped service
+     * + old file as stopped via the request's absence. */
+    fun stop(context: Context, hard: Boolean = false) {
+        // Only signal a live service: startService on a
+        // stopped service would CREATE it (starting tor)
+        // just to stop it. The request file is the record
+        // that a start was ever issued.
+        val hadRequest = requestFile(context).exists()
+        if (hadRequest) {
+            try {
+                val intent = Intent(context, TorHostService::class.java)
+                    .setAction(TorService.ACTION_STOP)
+                context.startService(intent)
+            } catch (_: Exception) {
+                // Service not running / not startable — the
+                // stopService below is the operative call.
+            }
+        }
+        try {
+            context.stopService(Intent(context, TorHostService::class.java))
+        } catch (_: Exception) {
+        }
+        requestFile(context).delete()
+        if (hard) stateFile(context).delete()
+        CrashLog.breadcrumb(context, "tor:stop")
+    }
+
+    /** The published state (the :tor host's state.json) plus
+     * the live request facts. Missing file = stopped. */
+    fun state(context: Context): Map<String, Any?> {
+        val out = mutableMapOf<String, Any?>(
+            "running" to false,
+            "bootstrap" to 0,
+            "socksPort" to 0,
+            "controlPort" to 0,
+            "dnsPort" to 0,
+            "transport" to "direct",
+            "phase" to "off",
+            "error" to "",
+            "log" to "",
+            "carriesUdp" to CARRIES_UDP,
+        )
+        val req = try {
+            val f = requestFile(context)
+            if (f.exists()) JSONObject(f.readText()) else null
+        } catch (_: Exception) {
+            null
+        }
+        if (req != null) {
+            out["running"] = true
+            out["phase"] = "starting"
+            out["socksPort"] = req.optInt("socksPort", 0)
+            out["controlPort"] = req.optInt("controlPort", 0)
+            out["dnsPort"] = req.optInt("dnsPort", 0)
+            out["transport"] = req.optString("transport", "direct")
+        }
+        try {
+            val f = stateFile(context)
+            if (f.exists()) {
+                val s = JSONObject(f.readText())
+                out["bootstrap"] = s.optInt("bootstrap", 0)
+                val socks = s.optInt("socksPort", 0)
+                if (socks > 0) out["socksPort"] = socks
+                out["phase"] = s.optString("phase", out["phase"] as String)
+                out["error"] = s.optString("error", "")
+                out["log"] = s.optString("log", "")
+                if (s.optBoolean("stopped", false)) {
+                    out["running"] = false
+                    out["phase"] = "off"
+                }
+            }
+        } catch (_: Exception) {
+            // A torn read races the host's atomic write
+            // rarely; the next poll reads the whole file.
+        }
+        return out
+    }
+}
+
+/**
+ * The :tor-process host: Guardian's TorService with the
+ * IPtProxy transports started first and a bootstrap monitor
+ * publishing state.json. Declared in the manifest with
+ * android:process=":tor" (the Psiphon service shape, minus
+ * the VPN permission — this service owns no TUN; the TUN is
+ * XrayVpnService's SOCKS seam, raised by the Dart side).
+ */
+class TorHostService : TorService() {
+    private var controller: Controller? = null
+    private var monitor: Thread? = null
+    private val logRing = ConcurrentLinkedDeque<String>()
+    @Volatile private var bootstrap = 0
+    @Volatile private var phase = "starting"
+    @Volatile private var lastError = ""
+    @Volatile private var stopped = false
+
+    override fun onCreate() {
+        // IPtProxy BEFORE tor: the transports' SOCKS
+        // listeners must exist (with their real ports) before
+        // the torrc that names them is written and tor starts.
+        // A PT failure is recorded, not fatal to the service:
+        // tor's own bootstrap failure for that transport is
+        // the honest surface, and the Dart side falls back to
+        // the next transport in the order.
+        val pluginPorts = startTransports()
+        writeTorrc(pluginPorts)
+        super.onCreate()
+        startMonitor()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == TorService.ACTION_STOP) {
+            try {
+                torControlConnection?.signal("SHUTDOWN")
+            } catch (_: Exception) {
+            }
+            stopped = true
+            publishState()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    override fun onDestroy() {
+        stopped = true
+        phase = "off"
+        publishState()
+        try {
+            monitor?.interrupt()
+        } catch (_: Exception) {
+        }
+        stopTransports()
+        super.onDestroy()
+    }
+
+    private fun request(): JSONObject? = try {
+        val f = TorCore.requestFile(this)
+        if (f.exists()) JSONObject(f.readText()) else null
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun startTransports(): Map<String, Int> {
+        val req = request() ?: return emptyMap()
+        val transport = req.optString("transport", "direct")
+        if (transport == "direct") return emptyMap()
+        val bridges = req.optJSONArray("bridges") ?: return emptyMap()
+        val lines = (0 until bridges.length()).map { bridges.optString(it) }
+        val plugins = lines.map { TorTorrc.pluginName(TorTorrc.transportOf(it)) }
+            .distinct()
+        if (plugins.isEmpty()) return emptyMap()
+        val stateDir = File(TorCore.dir(this), "iptproxy").apply { mkdirs() }
+        val events = object : OnTransportEvents {
+            override fun connected(name: String) {
+                ring("pt connected: $name")
+            }
+
+            override fun error(name: String, e: Exception?) {
+                ring("pt error: $name ${e?.message ?: ""}")
+            }
+
+            override fun stopped(name: String, e: Exception?) {
+                ring("pt stopped: $name")
+            }
+        }
+        val ctl = try {
+            IPtProxy.newController(
+                stateDir.absolutePath, false, false, "", events,
+            )
+        } catch (e: Throwable) {
+            lastError = "IPtProxy controller failed: ${e.message}"
+            Log.e("TorHostService", lastError)
+            return emptyMap()
+        }
+        controller = ctl
+        val ports = mutableMapOf<String, Int>()
+        for (plugin in plugins) {
+            try {
+                // Second argument: the upstream-proxy string
+                // (empty = none) — the shape other IPtProxy
+                // consumers use (start(transport, "")).
+                ctl.start(TorTorrc.iptProxyTransport(plugin), "")
+                val port = ctl.port(TorTorrc.iptProxyTransport(plugin)).toInt()
+                if (port > 0) ports[plugin] = port
+                ring("pt started: $plugin port $port")
+            } catch (e: Throwable) {
+                lastError = "transport $plugin failed: ${e.message}"
+                ring("pt start failed: $plugin ${e.message}")
+            }
+        }
+        return ports
+    }
+
+    private fun stopTransports() {
+        val ctl = controller ?: return
+        controller = null
+        for (plugin in listOf("obfs4", "snowflake", "webtunnel", "meek_lite")) {
+            try {
+                ctl.stop(TorTorrc.iptProxyTransport(plugin))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun writeTorrc(pluginPorts: Map<String, Int>) {
+        val req = request() ?: return
+        val torrc = TorService.getTorrc(this)
+        val dataDir = File(torrc.parentFile, "data").apply { mkdirs() }
+        val bridges = req.optJSONArray("bridges")
+        val lines = if (bridges == null) {
+            emptyList()
+        } else {
+            (0 until bridges.length()).map { bridges.optString(it) }
+        }
+        val text = TorTorrc.build(
+            dataDir = dataDir.absolutePath,
+            socksPort = req.optInt("socksPort", 0),
+            controlPort = req.optInt("controlPort", 0),
+            dnsPort = req.optInt("dnsPort", 0),
+            cookieAuthFile = File(dataDir, "control_auth_cookie").absolutePath,
+            pidFile = File(dataDir, "tor.pid").absolutePath,
+            geoipFile = req.optString("geoipPath", "").ifEmpty { null },
+            transport = req.optString("transport", "direct"),
+            pluginPorts = pluginPorts,
+            bridgeLines = lines,
+        )
+        torrc.writeText(text)
+    }
+
+    private fun ring(line: String) {
+        val clean = line.trim()
+        if (clean.isEmpty()) return
+        logRing.addLast(clean)
+        while (logRing.size > 200) logRing.pollFirst()
+    }
+
+    private fun startMonitor() {
+        monitor = Thread {
+            // Wait for TorService's control thread to bring
+            // the connection up (it watches for the
+            // ControlSocket file itself, up to ~10 s).
+            var conn = torControlConnection
+            var waited = 0
+            while (conn == null && !stopped && waited < 30_000) {
+                try {
+                    Thread.sleep(500)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+                waited += 500
+                conn = torControlConnection
+            }
+            if (conn == null) {
+                phase = "error"
+                lastError = "tor control connection never came up"
+                publishState()
+                return@Thread
+            }
+            try {
+                conn.addRawEventListener(RawEventListener { type, message ->
+                    if (type == "STATUS_CLIENT" &&
+                        message.contains("BOOTSTRAP")
+                    ) {
+                        val m = Regex("PROGRESS=(\\d{1,3})").find(message)
+                        val v = m?.groupValues?.get(1)?.toIntOrNull()
+                        if (v != null) {
+                            bootstrap = v
+                            phase = if (v >= 100) "bootstrapped" else "starting"
+                            publishState()
+                        }
+                    } else if (type == "NOTICE" || type == "WARN" ||
+                        type == "ERR"
+                    ) {
+                        ring("$type $message")
+                    }
+                })
+                conn.setEvents(
+                    listOf("STATUS_CLIENT", "NOTICE", "WARN", "ERR"),
+                )
+            } catch (e: Exception) {
+                ring("control subscribe failed: ${e.message}")
+            }
+            // Poll GETINFO too: the event listener is the
+            // fast path, the poll is the floor truth if an
+            // event was missed before subscription. Early
+            // polls can race the control thread's own
+            // authenticate() (tor answers 514) — tolerate a
+            // few failures; only a sustained failure means
+            // the connection is gone.
+            var failures = 0
+            while (!stopped) {
+                try {
+                    Thread.sleep(2_000)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                try {
+                    val info = conn.getInfo("status/bootstrap-phase")
+                    failures = 0
+                    val m = Regex("PROGRESS=(\\d{1,3})").find(info ?: "")
+                    val v = m?.groupValues?.get(1)?.toIntOrNull()
+                    if (v != null && v != bootstrap) {
+                        bootstrap = v
+                        phase = if (v >= 100) "bootstrapped" else "starting"
+                    }
+                    val socks = socksPort
+                    if (socks > 0) publishState(socks)
+                    else publishState()
+                } catch (_: Exception) {
+                    if (++failures >= 5) break
+                }
+            }
+        }.apply {
+            isDaemon = true
+            name = "tor-bootstrap-monitor"
+            start()
+        }
+    }
+
+    private fun publishState(socks: Int = -1) {
+        try {
+            val req = request()
+            val state = JSONObject()
+                .put("bootstrap", bootstrap)
+                .put("phase", phase)
+                .put("error", lastError)
+                .put("stopped", stopped)
+                .put(
+                    "socksPort",
+                    if (socks > 0) socks else (req?.optInt("socksPort", 0) ?: 0),
+                )
+                .put("log", logRing.joinToString("\n"))
+                .put("updatedMs", System.currentTimeMillis())
+            AtomicFile.writeText(TorCore.stateFile(this), state.toString())
+        } catch (_: Exception) {
+        }
+    }
+}

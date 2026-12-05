@@ -77,6 +77,14 @@ android {
             // patched: AGP's strip would trim bytes the
             // recorded sha256 (057bf715…) is verified against.
             keepDebugSymbols += "**/liburcore.so"
+            // Build 2172 (Tor engine): the tor + IPtProxy
+            // native libs ship as vendored in the trimmed
+            // AARs (engine-provenance/tor) — no strip, so the
+            // packaged bytes stay equal to the recorded
+            // artifacts (the libtgjni.so shade's GNU-hash
+            // rebuild in particular must not be reworked).
+            keepDebugSymbols += "**/libtor.so"
+            keepDebugSymbols += "**/libtgjni.so"
         }
     }
 
@@ -166,6 +174,21 @@ dependencies {
     // Java_go_* exports renamed (see build2156-progress.md).
     // Runs in the :urnetwork process (UrVpnService).
     implementation(files("libs/urnetwork.aar"))
+    // Build 2172 (Tor engine, mode 9, DEFAULT OFF): the pinned
+    // Guardian tor-android 0.4.9.18.1 AAR and the IPtProxy 5.9.0
+    // AAR, both TRIMMED local copies (jni/x86_64 dropped from
+    // both; res/raw/geoip6 dropped from tor-android) and, for
+    // IPtProxy, SHADED go->tg / libgojni.so->libtgjni.so so its
+    // gomobile runtime coexists with the Mozilla core AAR's
+    // identical `go` package (the URnetwork/Psiphon shading
+    // precedent). Full record + reproduction script:
+    // src2/engine-provenance/tor/README.md and
+    // engine-provenance/tor/tools/repack_tor_aars.py. Neither
+    // AAR bundles AndroidX classes (verified by listing), so no
+    // gradle excludes are needed. Runs in the :tor process
+    // (TorHostService).
+    implementation(files("libs/tor-android.aar"))
+    implementation(files("libs/iptproxy.aar"))
     // Build 2123 (S-1): the classes the Psiphon AAR references but
     // does not contain — the wf.* JSON mini-library (extracted
     // byte-faithful from MLM 1.2.46) plus the R8 outline-host shims

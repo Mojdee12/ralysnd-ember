@@ -26,6 +26,12 @@ const _dnsttSourceUrl = 'https://github.com/Mygod/dnstt';
 const _wstunnelSourceUrl = 'https://github.com/erebe/wstunnel';
 const _wgTunnelSourceUrl = 'https://github.com/wgtunnel/android';
 const _wgTunnelCoreSourceUrl = 'https://github.com/wgtunnel/core';
+const _freeportSourceUrl = 'https://github.com/mhammaddawudi/freeport';
+const _cluvexAetherSourceUrl = 'https://github.com/CluvexStudio/Aether';
+const _torAndroidSourceUrl = 'https://github.com/guardianproject/tor-android';
+const _iptProxySourceUrl = 'https://github.com/tladesignz/IPtProxy';
+const _lyrebirdSourceUrl =
+    'https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird';
 
 class LicensesPage extends StatelessWidget {
   const LicensesPage({super.key});
@@ -64,6 +70,41 @@ class LicensesPage extends StatelessWidget {
                   AppLocalizations.of(context).emberLicensesPageSourcePatternihaAether,
                   () {
                     unawaited(AndroidCore.openUrl(_aetherSourceUrl));
+                  },
+                ),
+              ],
+            ),
+            _entry(
+              context,
+              // Build 2172 (W-3): the Freeport-line Warp core
+              // (libwarp.so) that replaced the subprocess
+              // Aether engine in W-1 — additive entry; the
+              // EmberWarp entry above stays untouched (it
+              // credits the other, still-shipped lineage).
+              title:
+                  AppLocalizations.of(context).emberLicensesPageWarpCoreAetherFreeport,
+              license: AppLocalizations.of(context).emberLicensesPageGnuAgpl30,
+              body:
+                  AppLocalizations.of(context).emberLicensesPageAetherByCluvexstudioAs,
+              links: [
+                (
+                  AppLocalizations.of(context).emberLicensesPageReadTheAgpl3,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const _AgplTextPage()),
+                    );
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageSourceMhammaddawudiFreeport,
+                  () {
+                    unawaited(AndroidCore.openUrl(_freeportSourceUrl));
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageSourceCluvexstudioAether,
+                  () {
+                    unawaited(AndroidCore.openUrl(_cluvexAetherSourceUrl));
                   },
                 ),
               ],
@@ -293,6 +334,141 @@ class LicensesPage extends StatelessWidget {
                 ),
               ],
             ),
+            _entry(
+              context,
+              // Build 2172 (W-3): the Tor engine (W-2). Credit
+              // line is pf2172/tor/RESULT.md §3 verbatim (the
+              // same string the Tor About view carries);
+              // licence verdict §2: BSD/MIT full texts are
+              // REQUIRED, Lyrebird is GPL-3.0 for compliance
+              // with a corresponding-source pointer (below).
+              title: AppLocalizations.of(context).emberLicensesPageTor,
+              license: AppLocalizations.of(context).emberLicensesPageTorLicenses,
+              body:
+                  '${AppLocalizations.of(context).emberTorAboutBody}\n\n'
+                  '${AppLocalizations.of(context).emberLicensesPageTorSourcePointer}',
+              links: [
+                (
+                  AppLocalizations.of(context).emberLicensesPageReadTorBsd3,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => _BundledLicenseTextPage(
+                          assetPath: 'assets/licenses/tor-bsd-3-clause.txt',
+                          titleText: AppLocalizations.of(
+                            context,
+                          ).emberLicensesPageBsd3ClauseLicense,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageReadTorComposite,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => _BundledLicenseTextPage(
+                          assetPath:
+                              'assets/licenses/tor-upstream-composite-license.txt',
+                          titleText: AppLocalizations.of(
+                            context,
+                          ).emberLicensesPageTorUpstreamLicense,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageReadIptproxyMit,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => _BundledLicenseTextPage(
+                          assetPath: 'assets/licenses/iptproxy-mit.txt',
+                          titleText: AppLocalizations.of(
+                            context,
+                          ).emberLicensesPageMitLicense,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageReadWebtunnelMit,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => _BundledLicenseTextPage(
+                          assetPath: 'assets/licenses/webtunnel-mit.txt',
+                          titleText: AppLocalizations.of(
+                            context,
+                          ).emberLicensesPageMitLicense,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageReadSnowflakeBsd3,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => _BundledLicenseTextPage(
+                          assetPath:
+                              'assets/licenses/snowflake-bsd-3-clause.txt',
+                          titleText: AppLocalizations.of(
+                            context,
+                          ).emberLicensesPageBsd3ClauseLicense,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageReadLyrebirdBsd2,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => _BundledLicenseTextPage(
+                          assetPath:
+                              'assets/licenses/lyrebird-bsd-2-clause.txt',
+                          titleText: AppLocalizations.of(
+                            context,
+                          ).emberLicensesPageBsd2ClauseLicense,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageReadTheGpl3,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const _GplTextPage()),
+                    );
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageSourceGuardianprojectTorAndroid,
+                  () {
+                    unawaited(AndroidCore.openUrl(_torAndroidSourceUrl));
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageSourceTladesignzIptproxy,
+                  () {
+                    unawaited(AndroidCore.openUrl(_iptProxySourceUrl));
+                  },
+                ),
+                (
+                  AppLocalizations.of(context).emberLicensesPageSourceLyrebird,
+                  () {
+                    unawaited(AndroidCore.openUrl(_lyrebirdSourceUrl));
+                  },
+                ),
+              ],
+            ),
           ],
         ),
       ),
@@ -349,6 +525,76 @@ class LicensesPage extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// A bundled licence text, from an asset under
+/// assets/licenses/ (build 2172, W-3: the Tor bundle's
+/// BSD/MIT texts). Same shape as the dedicated text pages
+/// below: the future is hoisted into state, a failed asset
+/// shows the error state instead of spinning forever.
+class _BundledLicenseTextPage extends StatefulWidget {
+  const _BundledLicenseTextPage({
+    required this.assetPath,
+    required this.titleText,
+  });
+
+  final String assetPath;
+  final String titleText;
+
+  @override
+  State<_BundledLicenseTextPage> createState() =>
+      _BundledLicenseTextPageState();
+}
+
+class _BundledLicenseTextPageState extends State<_BundledLicenseTextPage> {
+  late final Future<String> _text = rootBundle.loadString(widget.assetPath);
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      backgroundColor: Ember.bg,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        foregroundColor: Ember.text,
+        title: Text(widget.titleText, style: Ember.heading),
+      ),
+      body: EmberBackground(
+        child: FutureBuilder<String>(
+          future: _text,
+          builder: (context, snap) {
+            if (snap.hasError) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 32),
+                  child: Text(
+                    AppLocalizations.of(context).emberLicensesPageTheLicenseTextCould,
+                    style: Ember.dimStyle,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              );
+            }
+            if (!snap.hasData) {
+              return const Center(
+                child: CircularProgressIndicator(color: Ember.orange),
+              );
+            }
+            return ListView(
+              padding: EdgeInsets.fromLTRB(18, MediaQuery.of(context).padding.top + kToolbarHeight + 6, 18, 24),
+              children: [
+                SelectableText(
+                  snap.data!,
+                  style: Ember.dimStyle.copyWith(height: 1.5),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
 }
 
 /// The v2fly/geoip data notice, from the bundled asset

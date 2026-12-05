@@ -6362,5 +6362,70 @@
         "type": "String"
       }
     }
-  }
+  },
+  "emberTorName": "Tor",
+  "emberTorSettingsTitle": "Tor engine",
+  "emberTorSettingsSubtitle": "Show the Tor face in the engine switcher. Off by default — Tor stays hidden until you turn this on.",
+  "emberTorTransport": "Transport",
+  "emberTorDirect": "Direct",
+  "emberTorCustom": "Custom lines",
+  "emberTorBootstrap": "Bootstrap {percent}%",
+  "@emberTorBootstrap": {
+    "placeholders": {
+      "percent": {
+        "type": "String"
+      }
+    }
+  },
+  "emberTorBootstrapDone": "Bootstrap complete — proving traffic…",
+  "emberTorFullTunnel": "Full tunnel",
+  "emberTorFullTunnelSub": "Whole device through Tor (TCP only).",
+  "emberTorProxyOnly": "Proxy only",
+  "emberTorProxyOnlySub": "Only apps using the SOCKS proxy 127.0.0.1:{port}.",
+  "@emberTorProxyOnlySub": {
+    "placeholders": {
+      "port": {
+        "type": "String"
+      }
+    }
+  },
+  "emberTorCustomBridges": "Custom bridge lines",
+  "emberTorCustomBridgesSub": "Paste lines from @GetBridgesBot (/obfs4, /webtunnel). Stored only on this device; never logged.",
+  "emberTorCustomBridgesHint": "One bridge line per line",
+  "emberTorLog": "Tor log",
+  "emberTorLogSub": "Tor's own notices, on this device only. Bridge lines are hidden.",
+  "emberTorConnectedVia": "Connected via {transport}",
+  "@emberTorConnectedVia": {
+    "placeholders": {
+      "transport": {
+        "type": "String"
+      }
+    }
+  },
+  "emberTorUdpNote": "Tor carries TCP only — UDP apps fall back or fail fast.",
+  "emberTorAboutBody": "Tor by The Tor Project; Android packaging tor-android by Guardian Project; pluggable transports via IPtProxy by Guardian Project (Lyrebird and Snowflake by The Tor Project's anti-censorship team; Lyrebird builds on obfs4proxy by Yawning Angel).",
+  "emberTorServersBody": "Tor picks its own relays — there is no server list to choose from. Bridges are chosen on the Tor home page.",
+  "emberTorNoBridges": "No bridge lines for this transport yet — add custom lines first.",
+  "emberTorConnect": "Connect",
+  "emberTorDisconnect": "Disconnect",
+  "emberLicensesPageWarpCoreAetherFreeport": "Warp core (Aether via Freeport)",
+  "emberLicensesPageAetherByCluvexstudioAs": "Aether by CluvexStudio, as adopted in Freeport by mhammaddawudi — the WARP and MASQUE core (libwarp.so) copied from Freeport v3.2.21 and driven in-process through its JNI job API. Freeport's own build scripts also reference hev-socks5-tunnel by heiher as provenance; hev itself is not newly adopted in Ember and no new hev binary ships with this core. Under the AGPL, the complete corresponding source is available at the links below, and the full license text ships with the app.",
+  "emberLicensesPageSourceMhammaddawudiFreeport": "Source: mhammaddawudi/freeport",
+  "emberLicensesPageSourceCluvexstudioAether": "Source: CluvexStudio/Aether",
+  "emberLicensesPageTor": "Tor",
+  "emberLicensesPageTorLicenses": "BSD-3-Clause / MIT / BSD-2-Clause / GNU GPL-3.0",
+  "emberLicensesPageTorSourcePointer": "Corresponding source for the GPL-3.0-covered Lyrebird component is available from the IPtProxy and Lyrebird source repositories linked below, and from this app's public engine-provenance record.",
+  "emberLicensesPageReadTorBsd3": "Read the Tor BSD-3-Clause text",
+  "emberLicensesPageReadTorComposite": "Read Tor's upstream LICENSE (composite)",
+  "emberLicensesPageReadIptproxyMit": "Read the IPtProxy MIT text",
+  "emberLicensesPageReadWebtunnelMit": "Read the WebTunnel MIT text",
+  "emberLicensesPageReadSnowflakeBsd3": "Read the Snowflake BSD-3-Clause text",
+  "emberLicensesPageReadLyrebirdBsd2": "Read the Lyrebird BSD-2-Clause text",
+  "emberLicensesPageSourceGuardianprojectTorAndroid": "Source: guardianproject/tor-android",
+  "emberLicensesPageSourceTladesignzIptproxy": "Source: tladesignz/IPtProxy",
+  "emberLicensesPageSourceLyrebird": "Source: Lyrebird (Tor Project)",
+  "emberLicensesPageBsd3ClauseLicense": "BSD-3-Clause License",
+  "emberLicensesPageBsd2ClauseLicense": "BSD-2-Clause License",
+  "emberLicensesPageTorUpstreamLicense": "Tor upstream LICENSE",
+  "emberAetherPagesWarpCoreFrom": "Aether by CluvexStudio, as adopted in Freeport by mhammaddawudi"
 }

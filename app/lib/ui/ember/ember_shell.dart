@@ -25,6 +25,7 @@ import '../../net/network_info.dart';
 import '../../openvpn/openvpn_controller.dart';
 import '../../openvpn/ovpn_link.dart';
 import '../../psiphon/psiphon_controller.dart';
+import '../../tor/tor_controller.dart';
 import '../../urnetwork/ur_engine_controller.dart';
 import '../../xray/fallback_groups.dart';
 import '../../xray/wg_conf.dart';
@@ -49,6 +50,7 @@ import 'map_widgets.dart';
 import 'openvpn_pages.dart';
 import 'profile_country.dart';
 import 'psiphon_pages.dart';
+import 'tor_pages.dart';
 import 'urnetwork_engine_pages.dart';
 import 'wireguard_pages.dart';
 import 'world_map.dart';
@@ -173,6 +175,14 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   // its sign-in — no login UI of its own).
   late final UrEngineController _ur = UrEngineController();
 
+  // Build 2172: the Tor engine (Guardian TorService in the
+  // :tor process + IPtProxy transports). The face is
+  // DEFAULT OFF — the controller exists, but its chip is
+  // only in the switcher when
+  // AppSettings.torEngineEnabled is on, and mode 9 with the
+  // gate off reads as Mozilla (see the mode getter).
+  late final TorController _tor = TorController();
+
   /// The Mozilla bootstrap helper (build 2034): runs the
   /// one-handoff pass fetch before a Mozilla connect when the
   /// region blocks Guardian and no stored pass is valid.
@@ -226,6 +236,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     _warp.setForeground(_foreground);
     _masque.setForeground(_foreground);
     _ur.setForeground(_foreground);
+    _tor.setForeground(_foreground);
     core.setForeground(_foreground);
     core.setEngineFocus(mode == 0);
   }
@@ -286,12 +297,18 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   /// Lantern's 3 had. Build 2032 adds 5 = WireGuard (the Xray
   /// carrier's own section), 6 = WARP and 7 = MASQUE (the
   /// ralysnd Aether engines). Build 2156 adds 8 = URnetwork
-  /// (the SDK engine). A stored value outside 0..8 reads as
-  /// Mozilla here too (AppSettings.load already clamps it),
-  /// never a dead page.
+  /// (the SDK engine). Build 2172 adds 9 = Tor, behind the
+  /// DEFAULT-OFF torEngineEnabled gate. A stored value
+  /// outside 0..9 reads as Mozilla here too
+  /// (AppSettings.load already clamps it), never a dead page.
   int get mode {
     final m = widget.settings.emberMode;
-    return m >= 0 && m <= 8 ? m : 0;
+    // Build 2172: mode 9 (Tor) exists only behind its
+    // DEFAULT-OFF gate — with torEngineEnabled off, a stored
+    // 9 reads as Mozilla, never a dead page, and the chip
+    // list omits Tor entirely (see _homeEngineOrder).
+    if (m == 9 && !widget.settings.torEngineEnabled) return 0;
+    return m >= 0 && m <= 9 ? m : 0;
   }
 
   set mode(int value) => widget.settings.update(emberMode: value);
@@ -358,6 +375,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       await _stopOpenVpn();
       await _stopAether();
       await _stopUr();
+      await _stopTor();
     };
     // Build 2116 (audit AB-04): Mozilla pass boundaries
     // land in the connect journal the Diagnostics export
@@ -450,6 +468,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       await _stopOpenVpn();
       await _stopAether();
       await _stopUr();
+      await _stopTor();
     };
     _lantern.stopOtherEngine = () async {
       await _stopMozilla(cascadeFrom: 'lantern');
@@ -458,6 +477,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       await _stopOpenVpn();
       await _stopAether();
       await _stopUr();
+      await _stopTor();
     };
     _openvpn.stopOtherEngine = () async {
       await _stopMozilla(cascadeFrom: 'openvpn');
@@ -466,6 +486,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       await _stopLantern();
       await _stopAether();
       await _stopUr();
+      await _stopTor();
     };
     _ur.stopOtherEngine = () async {
       await _stopMozilla(cascadeFrom: 'urnetwork');
@@ -474,6 +495,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       await _stopLantern();
       await _stopOpenVpn();
       await _stopAether();
+      await _stopTor();
     };
     // Build 2125 (audit A25-04): the kill switch reaches
     // the OpenVPN TUN start the same way.
@@ -485,6 +507,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       await _stopLantern();
       await _stopOpenVpn();
       await _stopUr();
+      await _stopTor();
       if (_masque.state.running || _masque.tunRunning) {
         await _masque.disconnect();
       }
@@ -496,6 +519,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       await _stopLantern();
       await _stopOpenVpn();
       await _stopUr();
+      await _stopTor();
       if (_warp.state.running || _warp.tunRunning) {
         await _warp.disconnect();
       }
@@ -525,6 +549,20 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     _warp.load();
     _masque.load();
     _ur.load();
+    // Build 2172: Tor reads the global MTU + kill switch at
+    // connect time, like the Aether slots.
+    _tor.tunnelMtu = () => _xray.settings.tunnelMtu;
+    _tor.killSwitchEnabled = () => _xray.settings.killSwitch;
+    _tor.stopOtherEngine = () async {
+      await _stopMozilla(cascadeFrom: 'tor');
+      if (_xray.state.running || _xray.connecting) await _xray.disconnect();
+      await _stopPsiphon();
+      await _stopLantern();
+      await _stopOpenVpn();
+      await _stopAether();
+      await _stopUr();
+    };
+    _tor.load();
     // Build 2065: per-network winner memory, auto-connect
     // triggers and the scheduled-health tick all ride the
     // platform network callback armed here.
@@ -584,6 +622,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     _warp.dispose();
     _masque.dispose();
     _ur.dispose();
+    _tor.dispose();
     super.dispose();
   }
 
@@ -855,6 +894,15 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     }
   }
 
+  /// The Tor engine goes off (build 2172; the other
+  /// engines' hooks pass through here).
+  Future<void> _stopTor() async {
+    // The connecting window counts too (build 2096, H6).
+    if (_tor.state.running || _tor.connecting) {
+      await _tor.disconnect();
+    }
+  }
+
   /// The Mozilla engine's matching hook, used by the home page:
   /// all other engines go off before Mozilla starts.
   Future<void> stopXray() async {
@@ -864,6 +912,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     await _stopOpenVpn();
     await _stopAether();
     await _stopUr();
+    await _stopTor();
   }
 
   // ------------------------------------------------------------ toggles
@@ -1105,6 +1154,36 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     }
   }
 
+  /// The Tor engine's toggle (build 2172): the Lantern/UR
+  /// shape — loud failure with the controller's own words.
+  Future<void> _toggleTor(BuildContext context) async {
+    try {
+      if (_tor.state.running) {
+        await _tor.disconnect();
+      } else {
+        await _tor.connect();
+      }
+    } catch (e) {
+      if (context.mounted && _showVpnDenied(context, e)) return;
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppLocalizations.of(context).startFailed)),
+        );
+        _offerAlternative(context, 9, '$e');
+      }
+    }
+    if (context.mounted && _tor.lastError != null && !_tor.state.running) {
+      final message = _tor.lastError!;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            message.length > 160 ? '${message.substring(0, 160)}…' : message,
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _toggleOpenVpn(BuildContext context) async {
     try {
       if (_openvpn.state.running) {
@@ -1318,6 +1397,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         return _masque.connected;
       case 8:
         return _ur.state.connected;
+      case 9:
+        return _tor.connected;
     }
     return false;
   }
@@ -1377,6 +1458,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       case 8:
         return _ur.connecting ||
             (_ur.state.running && !_ur.state.connected);
+      case 9:
+        return _tor.connecting ||
+            (_tor.state.running && !_tor.connected);
     }
     return false;
   }
@@ -1797,6 +1881,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         return _toggleAether(context, _masque);
       case 8:
         return _toggleUr(context);
+      case 9:
+        return _toggleTor(context);
     }
     return Future<void>.value();
   }
@@ -1812,7 +1898,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       _engineActive(5) ||
       _engineActive(6) ||
       _engineActive(7) ||
-      _engineActive(8);
+      _engineActive(8) ||
+      _engineActive(9);
 
   /// Build 2095 (verification loop, third-pass audit 2.2
   /// shell half): an engine CONNECTING counts for the
@@ -1832,7 +1919,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       _engineConnecting(5) ||
       _engineConnecting(6) ||
       _engineConnecting(7) ||
-      _engineConnecting(8);
+      _engineConnecting(8) ||
+      _engineConnecting(9);
 
   /// Build 2095 (whole-app journey audit #1): the mode whose
   /// engine is actually carrying (or starting) a session, or
@@ -1858,6 +1946,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     if (_engineActive(3) || _engineConnecting(3)) return 3;
     if (_engineActive(4) || _engineConnecting(4)) return 4;
     if (_engineActive(8) || _engineConnecting(8)) return 8;
+    if (_engineActive(9) || _engineConnecting(9)) return 9;
     return null;
   }
 
@@ -1900,6 +1989,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       // Build 2156: the URnetwork engine claims under its
       // EngineClaim name, like the other own-process engines.
       'urnetwork': {8},
+      // Build 2172: the Tor engine claims under its own
+      // EngineClaim name.
+      'tor': {9},
     };
     final family = families[owner];
     if (family == null) {
@@ -1956,6 +2048,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     if (_engineActive(3)) return 'lantern';
     if (_engineActive(4)) return 'openvpn';
     if (_engineActive(8)) return 'urnetwork';
+    if (_engineActive(9)) return 'tor';
     return null;
   }
 
@@ -2025,6 +2118,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     6 => 'WARP',
     7 => 'MASQUE',
     8 => 'URnetwork',
+    9 => 'Tor',
     _ => 'Engine',
   };
 
@@ -2238,6 +2332,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           await _stopAether();
         case 8:
           await _stopUr();
+        case 9:
+          await _stopTor();
       }
     } catch (_) {
       // A failed stop must not wedge the chain; the next engine's
@@ -3233,6 +3329,16 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           connected: state.connected,
           badge: badge,
         );
+      case 9:
+        // Build 2172: Tor exits are the network's own choice
+        // and this layer reads no exit country back — no
+        // pin, no badge; the connected flag alone is real.
+        return (
+          pins: <String>{},
+          selected: null,
+          connected: _tor.connected,
+          badge: null,
+        );
     }
     return home;
   }
@@ -3253,6 +3359,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     // Build 2156: URnetwork gets its own listenable — the
     // wildcard below means MASQUE and must not swallow it.
     8 => _ur,
+    // Build 2172: Tor likewise.
+    9 => _tor,
     _ => _masque,
   };
 
@@ -3625,6 +3733,37 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           microLine: 'URNETWORK',
           onToggle: () => unawaited(_powerToggle(context, mode)),
         );
+      case 9:
+        // Build 2172: the Tor bar — bootstrap progress is
+        // the honest telemetry; Tor reports no exit IP or
+        // counters to this layer, so those cells stay "—"
+        // rather than inventing values.
+        final state = _tor.state;
+        final on = _tor.connected;
+        final busy = _tor.connecting || (state.running && !on);
+        return (
+          on: on,
+          busy: busy,
+          stateWord: on
+              ? AppLocalizations.of(context).emberTorConnectedVia(state.transport)
+              : busy
+              ? 'Connecting…'
+              : AppLocalizations.of(context).emberShellNotConnected,
+          cells: [
+            (
+              label: AppLocalizations.of(context).emberTorTransport.toUpperCase(),
+              value: state.transport,
+            ),
+            (
+              label: 'BOOTSTRAP',
+              value: state.running ? '${latDigits(state.bootstrap)}%' : '—',
+            ),
+            (label: 'UP', value: '—'),
+            (label: 'DOWN', value: '—'),
+          ],
+          microLine: 'TOR',
+          onToggle: () => unawaited(_powerToggle(context, mode)),
+        );
     }
     throw StateError(AppLocalizations.of(context).emberShellUnknownMode((mode).toString()));
   }
@@ -3643,12 +3782,24 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     'MASQUE',
     // Build 2156: the URnetwork engine joins the board.
     'URnetwork',
+    // Build 2172: Tor (mode 9) — present in the name table
+    // always; the ORDER list below is what gates its chip.
+    'Tor',
   ];
 
   /// The samples' engine order for the Home switcher
   /// (pro3 line / pro5 chip row), MASQUE last until build
   /// 2156 appended URnetwork after it.
-  static const _homeEngineOrder = [1, 0, 3, 5, 6, 2, 4, 7, 8];
+  static const _homeEngineOrderBase = [1, 0, 3, 5, 6, 2, 4, 7, 8];
+
+  /// Build 2172: Tor's chip joins the switcher ONLY when
+  /// its DEFAULT-OFF gate is on (AppSettings
+  /// .torEngineEnabled). With the gate off the list is
+  /// exactly the pre-2172 nine, so mode 9 does not appear
+  /// and cannot be selected.
+  List<int> get _homeEngineOrder => widget.settings.torEngineEnabled
+      ? const [1, 0, 3, 5, 6, 2, 4, 7, 8, 9]
+      : _homeEngineOrderBase;
 
   /// Home fidelity round R1 (owner order 2026-11-23, restated
   /// 20:17 — functionality preserved, appearance rebuilt 0–100
@@ -3927,6 +4078,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         _warp,
         _masque,
         _ur,
+        _tor,
       ]),
       builder: (context, _) {
         // R1 (2026-11-23): the Home tab wears the samples'
@@ -3977,6 +4129,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     final warpMode = mode == 6;
     final masqueMode = mode == 7;
     final urMode = mode == 8;
+    final torMode = mode == 9;
     final pages = [
       EmberHome(
         core: core,
@@ -3987,6 +4140,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         warp: _warp,
         masque: _masque,
         ur: _ur,
+        tor: _tor,
         mode: mode,
         onModeChanged: (m) {
           setState(() => mode = m);
@@ -4019,6 +4173,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         AetherServersView(controller: _masque)
       else if (urMode)
         UrServersView(ur: _ur)
+      else if (torMode)
+        TorServersView(tor: _tor)
       else
         EmberServers(
           core: core,
@@ -4042,6 +4198,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         AetherAboutView(controller: _masque)
       else if (urMode)
         UrAboutView(ur: _ur)
+      else if (torMode)
+        TorAboutView(tor: _tor)
       else
         EmberAccounts(
           core: core,

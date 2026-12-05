@@ -92,7 +92,7 @@ class EmberApplication : Application() {
             runCatching { OlcrtcCore.reapOrphan(this) }
             runCatching { WstunnelCore.reapOrphan(this) }
             runCatching { EmberWarpCore.reapOrphan(this) }
-            runCatching { AetherCore.reapOrphans(this) }
+            runCatching { WarpJniCore.reapOrphans(this) }
             // Build 2129 (Leg 3): the Senpai scanner — a
             // killed app's scan must not leak into the next
             // launch (its state file makes the run resumable

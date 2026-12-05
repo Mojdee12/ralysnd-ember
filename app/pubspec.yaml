@@ -2,7 +2,7 @@ name: firefox_vpn
 description: "Cross-platform shell for the Go VPN core"
 publish_to: 'none'
 
-version: 2.2.0+2171
+version: 2.2.0+2172
 
 environment:
   sdk: ^3.13.5
@@ -59,6 +59,11 @@ flutter:
     # (build 2090; removed in 2089, restored byte-exact from
     # pkg2088 — see lib/psiphon/psiphon_sidecar_config.dart).
     - assets/psiphon/
+    # The Tor engine's built-in bridge list (build 2172,
+    # assets/tor/builtin-bridges.json — the Moat builtin
+    # endpoint's list, fetched at pre-flight; Orbot's
+    # build-time shape, refreshed per release).
+    - assets/tor/
     # The offline IP→country tables (build 2129, leg 6):
     # v2fly/geoip-derived range tables, CC BY-SA 4.0 — see
     # assets/licenses/geoip-notice.txt and lib/net/geo_country.dart.

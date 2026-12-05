@@ -1780,6 +1780,16 @@ class AetherAboutView extends StatelessWidget {
               ),
             ),
             Center(child: Text(AppLocalizations.of(context).emberAetherPagesCloudflareWarpFree, style: Ember.caption)),
+            const SizedBox(height: 6),
+            // Build 2172 (W-3, plan §4): the "from project"
+            // credit line for the Freeport-line Warp core.
+            Center(
+              child: Text(
+                AppLocalizations.of(context).emberAetherPagesWarpCoreFrom,
+                style: Ember.caption,
+                textAlign: TextAlign.center,
+              ),
+            ),
             const SizedBox(height: 16),
             MapGlass(
               blur: false,

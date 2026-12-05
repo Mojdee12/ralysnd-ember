@@ -123,7 +123,10 @@ void main() {
       // Build 2159 re-point: the two new pushed pages —
       // the visual rule builder and the effective-JSON
       // viewer — follow the same pattern → 51.
-      expect(count, 51);
+      // Build 2172 re-point (W-3): the shared bundled
+      // licence-text page in licenses_page.dart follows
+      // the same pattern → 52.
+      expect(count, 52);
       expect(_src('ui/browser_signin_page.dart'),
           isNot(contains('extendBodyBehindAppBar')));
       expect(_src('ui/ember/qr_pages.dart'),

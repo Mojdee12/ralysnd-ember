@@ -39,6 +39,14 @@
     <exclude domain="file" path="dnstt/" />
     <exclude domain="file" path="wstunnel/" />
     <exclude domain="file" path="zapret/" />
+        <!-- Build 2172 (Tor engine): the TorService data dir
+         (app_TorService: torrc with bridge lines, tor data,
+         control cookie), the extracted geoip file, and the
+         Dart-side tor/ store (custom bridge lines are
+         secrets) never ride a backup. -->
+    <exclude domain="file" path="app_TorService/" />
+    <exclude domain="file" path="geoip" />
+    <exclude domain="file" path="tor/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="core/logs/" />
@@ -71,5 +79,13 @@
     <exclude domain="file" path="dnstt/" />
     <exclude domain="file" path="wstunnel/" />
     <exclude domain="file" path="zapret/" />
+        <!-- Build 2172 (Tor engine): the TorService data dir
+         (app_TorService: torrc with bridge lines, tor data,
+         control cookie), the extracted geoip file, and the
+         Dart-side tor/ store (custom bridge lines are
+         secrets) never ride a backup. -->
+    <exclude domain="file" path="app_TorService/" />
+    <exclude domain="file" path="geoip" />
+    <exclude domain="file" path="tor/" />
     </device-transfer>
 </data-extraction-rules>

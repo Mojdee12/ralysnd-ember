@@ -295,6 +295,30 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="A VPN that carries the device's traffic through the OpenVPN core." />
         </service>
+        <!-- The Tor engine (build 2172, mode 9, DEFAULT OFF):
+             Guardian's TorService (tor-android AAR) subclassed
+             as TorHostService, running tor + the IPtProxy
+             pluggable transports in-process in their OWN
+             process (:tor) — the Psiphon/Lantern/UR isolation
+             precedent (IPtProxy's gomobile runtime, shaded
+             go->tg, must not share a process with Mozilla's).
+             This service owns NO TUN and is not a VpnService:
+             Tor exposes a local SOCKS only, and the TUN is
+             XrayVpnService's SOCKS seam raised by the Dart
+             side. All main-process interaction is file-based
+             (request.json in, state.json out — see TorCore).
+             The AAR's own org.torproject.jni.TorService
+             declaration merges alongside; Ember never starts
+             it directly. -->
+        <service
+            android:name=".TorHostService"
+            android:process=":tor"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="The Tor engine: tor and its pluggable transports, exposing a local SOCKS port." />
+        </service>
         <!-- The Quick Settings tile that turns the proxy on or off. -->
         <service
             android:name=".QuickTile"

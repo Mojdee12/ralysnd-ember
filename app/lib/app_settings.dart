@@ -127,7 +127,17 @@ class AppSettings extends ChangeNotifier {
   /// The engine the Ember panel shows: 0 = Mozilla, 1 = V2Ray,
   /// 2 = Psiphon, 3 = Lantern (2024: Lantern is back as mode 3; a
   /// stored 4 from the WARP era is clamped to 0 at load).
+  /// Build 2172: 9 = Tor (see [torEngineEnabled]).
   int emberMode = 0;
+
+  /// Build 2172 (Tor face, mode 9): the DEFAULT-OFF gate for
+  /// the whole Tor face, following the dpiLabEnabled pattern
+  /// (a settings bool defaulting false, checked at the gate
+  /// site). Off — the shipped default — the Tor chip does not
+  /// appear in the shell's engine switcher and mode 9 cannot
+  /// be selected; a stored emberMode of 9 with the gate off
+  /// reads as Mozilla in the shell, never a dead page.
+  bool torEngineEnabled = false;
 
   /// The Mozilla bootstrap egress (build 2034): how the core
   /// fetches a Guardian pass when the region blocks it (HTTP 451).
@@ -581,8 +591,11 @@ class AppSettings extends ChangeNotifier {
         // URnetwork joins as mode 8. (The fallback chain below
         // stays 0..7 — the chain editor offers the classic
         // engines only.)
-        emberMode = v >= 0 && v <= 8 ? v : 0;
+        emberMode = v >= 0 && v <= 9 ? v : 0;
       }
+      // Build 2172: absent reads OFF (the 2119 F-10 rule) —
+      // the Tor face exists only when the owner turned it on.
+      torEngineEnabled = j['tor_engine_enabled'] == true;
       if (j['mozilla_bootstrap'] case final String v
           when bootstrapChoices.contains(v)) {
         mozillaBootstrap = v;
@@ -766,6 +779,7 @@ class AppSettings extends ChangeNotifier {
     bool? udpNotice,
     Set<String>? hiddenConnectionColumns,
     int? emberMode,
+    bool? torEngineEnabled,
     String? mozillaBootstrap,
     bool? ember2DefaultsApplied,
     bool? emberEnDefaultApplied,
@@ -825,6 +839,7 @@ class AppSettings extends ChangeNotifier {
     this.syncLastMs = syncLastMs ?? this.syncLastMs;
     this.mozillaBootstrap = mozillaBootstrap ?? this.mozillaBootstrap;
     this.emberMode = emberMode ?? this.emberMode;
+    this.torEngineEnabled = torEngineEnabled ?? this.torEngineEnabled;
     this.transportPinned = transportPinned ?? this.transportPinned;
     this.upstreamConnectionsPinned =
         upstreamConnectionsPinned ?? this.upstreamConnectionsPinned;
@@ -916,6 +931,7 @@ class AppSettings extends ChangeNotifier {
         'udp_notice': udpNotice,
         'hidden_connection_columns': hiddenConnectionColumns.toList(),
         'ember_mode': emberMode,
+        'tor_engine_enabled': torEngineEnabled,
         'mozilla_bootstrap': mozillaBootstrap,
         'ember2_defaults': ember2DefaultsApplied,
         'ember_en_default': emberEnDefaultApplied,

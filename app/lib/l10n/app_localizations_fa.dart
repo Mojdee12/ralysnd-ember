@@ -10088,4 +10088,162 @@ class AppLocalizationsFa extends AppLocalizations {
   String emberRegionhopRelayLineDuplicate(String line, String name) {
     return 'خط $line: ورودی دومی برای «$name» — ورودی اول برنده است؛ تکراری را حذف کنید.';
   }
+
+  @override
+  String get emberTorName => 'تور';
+
+  @override
+  String get emberTorSettingsTitle => 'موتور تور';
+
+  @override
+  String get emberTorSettingsSubtitle =>
+      'نمایش چهرهٔ تور در انتخاب‌گر موتورها. به‌صورت پیش‌فرض خاموش است — تور تا وقتی این را روشن نکنید پنهان می‌ماند.';
+
+  @override
+  String get emberTorTransport => 'ترابری';
+
+  @override
+  String get emberTorDirect => 'مستقیم';
+
+  @override
+  String get emberTorCustom => 'خط‌های سفارشی';
+
+  @override
+  String emberTorBootstrap(String percent) {
+    return 'بوت‌استرپ $percent٪';
+  }
+
+  @override
+  String get emberTorBootstrapDone =>
+      'بوت‌استرپ کامل شد — در حال اثبات ترافیک…';
+
+  @override
+  String get emberTorFullTunnel => 'تونل کامل';
+
+  @override
+  String get emberTorFullTunnelSub => 'کل دستگاه از مسیر تور (فقط TCP).';
+
+  @override
+  String get emberTorProxyOnly => 'فقط پروکسی';
+
+  @override
+  String emberTorProxyOnlySub(String port) {
+    return 'فقط برنامه‌هایی که از پروکسی SOCKS ‏127.0.0.1:$port استفاده می‌کنند.';
+  }
+
+  @override
+  String get emberTorCustomBridges => 'خط‌های پل سفارشی';
+
+  @override
+  String get emberTorCustomBridgesSub =>
+      'خط‌ها را از @GetBridgesBot (/obfs4, /webtunnel) بچسبانید. فقط روی همین دستگاه ذخیره می‌شوند؛ هرگز ثبت نمی‌شوند.';
+
+  @override
+  String get emberTorCustomBridgesHint => 'هر خط پل در یک خط';
+
+  @override
+  String get emberTorLog => 'گزارش تور';
+
+  @override
+  String get emberTorLogSub =>
+      'اعلان‌های خود تور، فقط روی همین دستگاه. خط‌های پل پنهان‌اند.';
+
+  @override
+  String emberTorConnectedVia(String transport) {
+    return 'متصل از راه $transport';
+  }
+
+  @override
+  String get emberTorUdpNote =>
+      'تور فقط TCP حمل می‌کند — برنامه‌های UDP یا برمی‌گردند یا سریع شکست می‌خورند.';
+
+  @override
+  String get emberTorAboutBody =>
+      'تور از پروژهٔ تور؛ بسته‌بندی اندروید tor-android از پروژهٔ گاردین؛ ترابری‌های قابل‌اتصال از راه IPtProxy از پروژهٔ گاردین (Lyrebird و Snowflake از تیم ضدسانسور پروژهٔ تور؛ Lyrebird بر پایهٔ obfs4proxy از Yawning Angel).';
+
+  @override
+  String get emberTorServersBody =>
+      'تور رله‌هایش را خودش انتخاب می‌کند — فهرست سروری برای انتخاب نیست. پل‌ها در صفحهٔ خانهٔ تور انتخاب می‌شوند.';
+
+  @override
+  String get emberTorNoBridges =>
+      'هنوز برای این ترابری خط پلی نیست — اول خط‌های سفارشی اضافه کنید.';
+
+  @override
+  String get emberTorConnect => 'اتصال';
+
+  @override
+  String get emberTorDisconnect => 'قطع اتصال';
+
+  @override
+  String get emberLicensesPageWarpCoreAetherFreeport =>
+      'هستهٔ وارپ (Aether از راه Freeport)';
+
+  @override
+  String get emberLicensesPageAetherByCluvexstudioAs =>
+      'Aether از CluvexStudio، به‌کارگرفته‌شده در Freeport از mhammaddawudi — هستهٔ WARP و MASQUE ‏(libwarp.so) که از Freeport v3.2.21 کپی شده و درون‌پردازه‌ای از راه API جاب JNI رانده می‌شود. اسکریپت‌های ساخت خود Freeport به hev-socks5-tunnel از heiher نیز به‌عنوان منشأ اشاره می‌کنند؛ خود hev در Ember تازه به‌کار گرفته نشده و هیچ باینری hev تازه‌ای همراه این هسته عرضه نمی‌شود. طبق AGPL، سورس متناظر کامل از پیوندهای زیر در دسترس است و متن کامل مجوز همراه برنامه عرضه می‌شود.';
+
+  @override
+  String get emberLicensesPageSourceMhammaddawudiFreeport =>
+      'منبع: mhammaddawudi/freeport';
+
+  @override
+  String get emberLicensesPageSourceCluvexstudioAether =>
+      'منبع: CluvexStudio/Aether';
+
+  @override
+  String get emberLicensesPageTor => 'تور';
+
+  @override
+  String get emberLicensesPageTorLicenses =>
+      'BSD-3-Clause / MIT / BSD-2-Clause / GNU GPL-3.0';
+
+  @override
+  String get emberLicensesPageTorSourcePointer =>
+      'سورس متناظر بخش Lyrebird تحت پوشش GPL-3.0 از مخزن‌های سورس IPtProxy و Lyrebird که در زیر پیوند شده‌اند، و از رکورد عمومی منشأ موتورهای این برنامه در دسترس است.';
+
+  @override
+  String get emberLicensesPageReadTorBsd3 => 'خواندن متن BSD-3-Clause تور';
+
+  @override
+  String get emberLicensesPageReadTorComposite =>
+      'خواندن LICENSE بالادستی تور (ترکیبی)';
+
+  @override
+  String get emberLicensesPageReadIptproxyMit => 'خواندن متن MIT ‏IPtProxy';
+
+  @override
+  String get emberLicensesPageReadWebtunnelMit => 'خواندن متن MIT ‏WebTunnel';
+
+  @override
+  String get emberLicensesPageReadSnowflakeBsd3 =>
+      'خواندن متن BSD-3-Clause ‏Snowflake';
+
+  @override
+  String get emberLicensesPageReadLyrebirdBsd2 =>
+      'خواندن متن BSD-2-Clause ‏Lyrebird';
+
+  @override
+  String get emberLicensesPageSourceGuardianprojectTorAndroid =>
+      'منبع: guardianproject/tor-android';
+
+  @override
+  String get emberLicensesPageSourceTladesignzIptproxy =>
+      'منبع: tladesignz/IPtProxy';
+
+  @override
+  String get emberLicensesPageSourceLyrebird => 'منبع: Lyrebird (پروژهٔ تور)';
+
+  @override
+  String get emberLicensesPageBsd3ClauseLicense => 'مجوز BSD-3-Clause';
+
+  @override
+  String get emberLicensesPageBsd2ClauseLicense => 'مجوز BSD-2-Clause';
+
+  @override
+  String get emberLicensesPageTorUpstreamLicense => 'LICENSE بالادستی تور';
+
+  @override
+  String get emberAetherPagesWarpCoreFrom =>
+      'Aether از CluvexStudio، به‌کارگرفته‌شده در Freeport از mhammaddawudi';
 }

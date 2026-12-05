@@ -692,6 +692,19 @@ class EmberSettings extends StatelessWidget {
                   MaterialPageRoute(builder: (_) => const BatteryReportPage()),
                 ),
               ),
+            // Build 2172 (Tor face, mode 9): the DEFAULT-OFF
+            // gate (AppSettings.torEngineEnabled, the
+            // dpiLabEnabled pattern). Off, the Tor chip never
+            // appears and mode 9 cannot be selected.
+            MapSettingRow(
+              label: AppLocalizations.of(context).emberTorSettingsTitle,
+              subtitle:
+                  AppLocalizations.of(context).emberTorSettingsSubtitle,
+              trailing: MapToggle(
+                value: settings.torEngineEnabled,
+                onChanged: (v) => settings.update(torEngineEnabled: v),
+              ),
+            ),
             MapSettingRow(
               label: l.infoRow,
               trailing: _navChevron,

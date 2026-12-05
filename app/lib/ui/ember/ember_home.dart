@@ -15,6 +15,7 @@ import '../../l10n/app_localizations.dart';
 import '../../openvpn/openvpn_controller.dart';
 import '../../psiphon/psiphon_controller.dart';
 import '../../psiphon/psiphon_platform.dart';
+import '../../tor/tor_controller.dart';
 import '../../urnetwork/ur_engine_controller.dart';
 import '../../xray/xray_controller.dart';
 import '../../xray/xray_models.dart';
@@ -30,6 +31,7 @@ import 'map_widgets.dart';
 import 'quick_presets.dart';
 import 'openvpn_pages.dart';
 import 'psiphon_pages.dart';
+import 'tor_pages.dart';
 import 'urnetwork_engine_pages.dart';
 import 'warp_settings_page.dart';
 import 'wireguard_pages.dart';
@@ -45,6 +47,7 @@ class EmberHome extends StatelessWidget {
     required this.warp,
     required this.masque,
     this.ur,
+    this.tor,
     required this.mode,
     required this.onModeChanged,
     required this.onOpenServers,
@@ -66,6 +69,12 @@ class EmberHome extends StatelessWidget {
   /// controller falls back to the Mozilla home rather than
   /// crashing.
   final UrEngineController? ur;
+
+  /// The Tor engine (build 2172, mode 9, DEFAULT OFF).
+  /// Optional like [ur]: mode 9 without a controller (the
+  /// gate off, or a test constructing EmberHome directly)
+  /// falls back to the Mozilla home rather than a dead page.
+  final TorController? tor;
   final int mode;
   final ValueChanged<int> onModeChanged;
   final VoidCallback onOpenServers;
@@ -105,6 +114,7 @@ class EmberHome extends StatelessWidget {
         6 => warp,
         7 => masque,
         8 => ur ?? core,
+        9 => tor ?? core,
         _ => core,
       },
       builder: (context, _) => switch (mode) {
@@ -126,6 +136,10 @@ class EmberHome extends StatelessWidget {
           ur == null
               ? _MozillaHome(core: core, onOpenAccounts: onOpenAccounts)
               : UrHomePage(ur: ur!),
+        9 =>
+          tor == null
+              ? _MozillaHome(core: core, onOpenAccounts: onOpenAccounts)
+              : TorHomePage(tor: tor!, onPowerTap: onPowerTap),
         _ => _MozillaHome(core: core, onOpenAccounts: onOpenAccounts),
       },
     );

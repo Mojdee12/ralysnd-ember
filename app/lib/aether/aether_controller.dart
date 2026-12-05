@@ -882,24 +882,21 @@ class AetherController extends ChangeNotifier {
         }
         if (gen != _connectGen) return;
       }
-      // Build 2164 (WS-2(b)): pin the remembered winner.
-      // attemptOptions is final now (post-learning); on a
-      // WireGuard-protocol run with no user-pinned peer,
-      // the endpoint this network last PROVED (and has not
-      // since demoted) goes in through the existing peer
-      // pin — the core verifies it and falls back to its
-      // scan if the pin fails.
-      if (attemptOptions.protocol == 'wg' &&
-          (attemptOptions.peer == null || attemptOptions.peer!.isEmpty) &&
-          _wgNetworkKey.isNotEmpty) {
-        final winner = _wgMemory.winnerFor(
-          _wgNetworkKey,
-          DateTime.now().millisecondsSinceEpoch,
-        );
-        if (winner != null) {
-          attemptOptions = attemptOptions.copyWith(peer: winner);
-        }
-      }
+      // Build 2172 (plan §1.4.3): the remembered winner no
+      // longer PINS the attempt. Through build 2171 the
+      // 2164 WS-2(b) block below this comment copied the
+      // winner into attemptOptions.peer, and a pinned peer
+      // SKIPS the engine's scan entirely — the exact
+      // shortcut the Freeport adoption removes (fresh scan
+      // every connect: lastconn deleted natively,
+      // WARP_QUICK_RECONNECT=0). The winner still ORDERS
+      // this attempt — the per-network learning block above
+      // applies the winning run's parameters — and the
+      // proof/refusal ledger in _awaitDataProof still
+      // records and demotes endpoints; it just never
+      // resurrects one without a fresh scan + proof. A
+      // USER-pinned peer (options.peer, set on the page)
+      // is untouched by this change.
       // 2–4. The engine, proven. For MASQUE on 'auto' this
       // is the native carrier ladder (build 2083); every
       // other case runs the Dart-side flow.
