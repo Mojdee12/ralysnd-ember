@@ -604,14 +604,18 @@ func parseTapctlList(out string) []ovpnAdapter {
 // up/down and the other script hooks), hijacks the management
 // channel this driver depends on (management — the service
 // injects its own --management flags after the config, so a
-// config-side one is doubly unwanted), or redirects the
-// daemon's own state (daemon, log, writepid, status, …).
+// config-side one is doubly unwanted), redirects the
+// daemon's own state (daemon, log, writepid, status, …), or
+// pulls in another file this scanner never sees (config —
+// BUILD 2057 H-1: a nested config's plugin/up lines would
+// bypass the scan entirely).
 var ovpnBlockedDirectives = map[string]bool{
 	"plugin":                true,
 	"up":                    true,
 	"down":                  true,
 	"client-connect":        true,
 	"client-disconnect":     true,
+	"config":                true,
 	"script-security":       true,
 	"management":            true,
 	"learn-address":         true,

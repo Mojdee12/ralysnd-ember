@@ -310,9 +310,14 @@ func (m *Manager) resultFile() string         { return filepath.Join(m.dir, "res
 func (m *Manager) takeResult() *Result {
 	data, err := os.ReadFile(m.resultFile())
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			logx.Warn("update: reading the result failed err=%s", logx.Err(err))
+		}
 		return nil
 	}
-	os.Remove(m.resultFile())
+	if err := os.Remove(m.resultFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logx.Warn("update: removing the result failed err=%s", logx.Err(err))
+	}
 	var r Result
 	if err := json.Unmarshal(data, &r); err != nil {
 		logx.Warn("update: unreadable result err=%s", logx.Err(err))
@@ -350,10 +355,17 @@ func (m *Manager) clean() {
 }
 
 // findReady keeps the newest downloaded version that is newer than this
-// one and still checks out, and removes the others.
+// one and still checks out, and removes the others. The walk goes
+// newest to oldest and keeps the first version that PASSES
+// checkPackage (BUILD 2057 L-10): a corrupt newest download must not
+// take a still-valid older one down with it — only versions that fail
+// the check, and ones superseded by the kept one, are removed.
 func (m *Manager) findReady() {
 	entries, err := os.ReadDir(m.dir)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			logx.Warn("update: reading the update folder failed err=%s", logx.Err(err))
+		}
 		return
 	}
 	var newer []string
@@ -363,8 +375,8 @@ func (m *Manager) findReady() {
 		}
 		if version.Newer(e.Name(), m.opts.Current) {
 			newer = append(newer, e.Name())
-		} else {
-			os.RemoveAll(m.versionDir(e.Name()))
+		} else if err := os.RemoveAll(m.versionDir(e.Name())); err != nil {
+			logx.Warn("update: removing version=%s failed err=%s", e.Name(), logx.Err(err))
 		}
 	}
 	slices.SortFunc(newer, func(a, b string) int {
@@ -373,17 +385,21 @@ func (m *Manager) findReady() {
 		}
 		return 1
 	})
-	for i, v := range newer {
-		if i == 0 {
+	kept := false
+	for _, v := range newer {
+		if !kept {
 			if _, err := m.checkPackage(v); err == nil {
 				m.status = Status{State: StateReady, Version: v, Last: m.status.Last}
 				logx.Info("update: version=%s is downloaded", v)
+				kept = true
 				continue
 			} else {
 				logx.Warn("update: the downloaded version=%s does not check out err=%s", v, logx.Err(err))
 			}
 		}
-		os.RemoveAll(m.versionDir(v))
+		if err := os.RemoveAll(m.versionDir(v)); err != nil {
+			logx.Warn("update: removing version=%s failed err=%s", v, logx.Err(err))
+		}
 	}
 }
 
@@ -422,12 +438,15 @@ func (m *Manager) Download(v string) error {
 	m.mu.Lock()
 	switch m.status.State {
 	case StateDownloading, StateInstalling:
-		busy := m.status.Version
+		// BUILD 2057 L-11: capture the state under the lock too —
+		// reading m.status.State after Unlock raced the goroutines
+		// that replace the whole status under the lock.
+		busy, state := m.status.Version, m.status.State
 		m.mu.Unlock()
 		if busy == v {
 			return nil
 		}
-		return fmt.Errorf("version %s is %s", busy, m.status.State)
+		return fmt.Errorf("version %s is %s", busy, state)
 	case StateReady:
 		if m.status.Version == v {
 			m.mu.Unlock()
@@ -464,9 +483,13 @@ func (m *Manager) download(v string) {
 	if entries, err := os.ReadDir(m.dir); err == nil {
 		for _, e := range entries {
 			if e.IsDir() && isVersion(e.Name()) && e.Name() != v {
-				os.RemoveAll(m.versionDir(e.Name()))
+				if err := os.RemoveAll(m.versionDir(e.Name())); err != nil {
+					logx.Warn("update: removing the older version=%s failed err=%s", e.Name(), logx.Err(err))
+				}
 			}
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		logx.Warn("update: reading the update folder failed err=%s", logx.Err(err))
 	}
 	logx.Info("update: version=%s downloaded", v)
 	m.setStatus(func(s *Status) {
