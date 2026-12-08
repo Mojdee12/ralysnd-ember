@@ -34,6 +34,7 @@ import '../../cloudflare/warp_id_relay.dart';
 import '../../core/android_core.dart';
 import '../../gst/gst_relay.dart';
 import '../../l10n/app_localizations.dart';
+import 'cfdoctor_page.dart';
 import 'ember_theme.dart';
 
 Future<void> openCloudflarePage(BuildContext context) =>
@@ -393,6 +394,16 @@ class _CloudflarePageState extends State<CloudflarePage> {
                       style: Ember.body,
                     ),
                   ),
+            ]),
+            // Build 2176: one entry row to the Cloudflare Doctor
+            // (CFNet + CFDoctor diagnosis, user-initiated only).
+            _section(l10n.cfnetDoctorTitle, [
+              _row(
+                context,
+                l10n.cfnetDoctorTitle,
+                l10n.cfnetDoctorSubtitle,
+                onTap: () => openCfDoctorPage(context),
+              ),
             ]),
           ],
         ),

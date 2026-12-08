@@ -68,8 +68,8 @@ String _region(String src, String startMarker, String endMarker) {
 void main() {
   group('Build 2169 — manifest', () {
     test('pubspec is build 2169', () {
-      // PIN UPDATED by build 2175: version pin re-pointed 2174 → 2175.
-      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2175'));
+      // PIN UPDATED by build 2176: version pin re-pointed 2175 → 2176.
+      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2176'));
     });
 
     test('M-1: the StartQueue seam owns the terminal destroy', () {

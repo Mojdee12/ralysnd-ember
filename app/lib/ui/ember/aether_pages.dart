@@ -18,10 +18,12 @@ import '../../warp_country/warp_country.dart';
 import '../../xray/warp_quick_start.dart';
 import '../../xray/xray_controller.dart';
 import 'cf_scanner_page.dart';
+import 'cloudflare_page.dart';
 import 'ember_dialogs.dart';
 import 'ember_format.dart';
 import 'ember_theme.dart';
 import 'map_widgets.dart';
+import 'warp_country_page.dart';
 import 'warp_settings_page.dart';
 
 const _scanModes = ['turbo', 'balanced', 'thorough', 'stealth', 'ironclad'];
@@ -649,6 +651,163 @@ class _WarpQuickStartButtonState extends State<_WarpQuickStartButton> {
   }
 }
 
+/// Build 2176 (Worker E): the Warp country picker on the WARP
+/// engine's MAIN page — the owner is right, it does not belong
+/// buried in Settings. A first-class card (the Settings row's
+/// own pattern: globe icon, "Warp country" label, chevron) that
+/// opens the EXISTING WarpCountryPage — the picker is reused,
+/// never duplicated, Ping-all included. The card shows the
+/// current selection as its subtitle (Auto / Fastest measured /
+/// country code), read once from the plugin store and re-read
+/// when the country page pops back. A store the client cannot
+/// read (no platform side in a test harness) leaves the card a
+/// plain navigation row — the page never fails on it.
+class _WarpCountryCard extends StatefulWidget {
+  const _WarpCountryCard({
+    required this.warp,
+    this.masque,
+    required this.xray,
+  });
+
+  final AetherController warp;
+  final AetherController? masque;
+  final XrayController xray;
+
+  @override
+  State<_WarpCountryCard> createState() => _WarpCountryCardState();
+}
+
+class _WarpCountryCardState extends State<_WarpCountryCard> {
+  /// Null until the store answers (or proves unreadable).
+  String? _selection;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadSelection());
+  }
+
+  Future<void> _loadSelection() async {
+    try {
+      final selection = await WarpCountryClient().getSelection();
+      if (mounted) setState(() => _selection = selection);
+    } catch (_) {
+      // The store is unreadable: no summary, navigation only.
+    }
+  }
+
+  String _summary(AppLocalizations l) {
+    final s = _selection ?? '';
+    if (s.isEmpty) return l.warpCountryAuto;
+    if (s == kWarpCountryFastest) return l.warpCountryFastest;
+    return s;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    return _HairlinePanel(
+      padding: const EdgeInsets.all(16),
+      child: InkWell(
+        onTap: () async {
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => WarpCountryPage(
+                xray: widget.xray,
+                // Build 2176: the same F-2 pattern as
+                // AetherOptionsPage's openWarpSettings call —
+                // this page's own live slot controller goes
+                // through, so a country picked here applies
+                // to the live instance the same session; the
+                // other slot falls back to a local instance
+                // in the country page.
+                cfwarp: widget.warp,
+                masque: widget.masque,
+              ),
+            ),
+          );
+          // The pick may have changed while the page was open;
+          // re-read so the summary is current on return.
+          if (mounted) unawaited(_loadSelection());
+        },
+        borderRadius: MapUi.panelBorder,
+        child: Row(
+          children: [
+            const Icon(
+              Icons.public_rounded,
+              color: Ember.orange,
+              size: 20,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(l.warpCountryTitle, style: Ember.body),
+                  if (_selection != null) ...[
+                    const SizedBox(height: 2),
+                    Text(_summary(l), style: Ember.caption),
+                  ],
+                ],
+              ),
+            ),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: Ember.dim,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Build 2176 (owner order 2026-12-08 ~17:11 — Blocker, alongside
+/// the country picker): the Cloudflare entry on the WARP engine's
+/// MAIN page. The Settings row (warp_settings_page.dart:428)
+/// exists in the shipped source and passes widget tests, yet the
+/// owner reports the "Cloudflare" row is NOWHERE on his phone
+/// (2175 installed, screenshot-confirmed) — his device is the
+/// authority, do not argue it. So the entry lives here too, as a
+/// first-class card in the Settings row's own pattern (cloud icon,
+/// "Cloudflare" label, chevron) opening the EXISTING
+/// CloudflarePage — account add + relay + deployers are reused,
+/// never duplicated. The page builds its own managers and needs
+/// no controller, so the card renders unconditionally; a plain
+/// navigation row, no summary to load, no failure mode.
+class _CloudflareCard extends StatelessWidget {
+  const _CloudflareCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    return _HairlinePanel(
+      padding: const EdgeInsets.all(16),
+      child: InkWell(
+        onTap: () => openCloudflarePage(context),
+        borderRadius: MapUi.panelBorder,
+        child: Row(
+          children: [
+            const Icon(
+              Icons.cloud_rounded,
+              color: Ember.orange,
+              size: 20,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(l.cloudflareTitle, style: Ember.body),
+            ),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: Ember.dim,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class WarpHomePage extends StatelessWidget {
   const WarpHomePage({super.key, required this.warp, this.masque, this.xray});
 
@@ -714,6 +873,27 @@ class WarpHomePage extends StatelessWidget {
                 const SizedBox(height: 12),
                 _AetherUnverifiedExitCard(controller: warp),
               ],
+              // Build 2176 (Worker E): the Warp country picker
+              // as a first-class card on the engine's main page
+              // (owner order — not buried in Settings). The
+              // page needs the Xray controller for the country
+              // page, so direct constructions without one render
+              // no card; the shell always wires it
+              // (ember_home.dart mode 6).
+              if (xray != null) ...[
+                const SizedBox(height: 12),
+                _WarpCountryCard(warp: warp, masque: masque, xray: xray!),
+              ],
+              // Build 2176 (owner order 2026-12-08 ~17:11): the
+              // Cloudflare entry as a first-class card on the
+              // engine's main page, next to the country picker —
+              // the Settings row exists in source and passes
+              // widget tests, but the owner's phone says the row
+              // is nowhere; his phone is the authority. Unlike
+              // the country card this needs no controller, so it
+              // renders unconditionally — it must always be here.
+              const SizedBox(height: 12),
+              const _CloudflareCard(),
               const SizedBox(height: 12),
               // Batch 4: the flat hairline panel (was MapGlass).
               _HairlinePanel(

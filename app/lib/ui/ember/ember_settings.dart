@@ -24,6 +24,7 @@ import 'automation_pages.dart';
 import 'daily_report_page.dart';
 import 'dns_presets_page.dart';
 import 'iran_pages_2147.dart';
+import 'smart_iran_page.dart';
 import '../../platform.dart';
 import '../../psiphon/psiphon_controller.dart';
 import '../../xray/config_builder.dart'
@@ -177,12 +178,23 @@ class EmberSettings extends StatelessWidget {
         // fallback chain (item 5), the auto-connect triggers
         // (item 14) and the read-only filtering probe (item 6).
         MapSettingsPanel(
-          title: AppLocalizations.of(context).emberSettingsAutomationDiagnostics,
+          title: AppLocalizations.of(context)
+              .emberSettingsAutomationDiagnostics,
           children: [
             MapSettingRow(
               label: AppLocalizations.of(context).emberSettingsFallbackChain,
               subtitle: settings.fallbackChainEnabled
-                  ? AppLocalizations.of(context).emberSettingsOn((settings.fallbackChain.map((m) => emberEngineLabel(m, AppLocalizations.of(context))).join(' → ')).toString())
+                  ? AppLocalizations.of(context).emberSettingsOn(
+                      (settings.fallbackChain
+                              .map(
+                                (m) => emberEngineLabel(
+                                  m,
+                                  AppLocalizations.of(context),
+                                ),
+                              )
+                              .join(' → '))
+                          .toString(),
+                    )
                   : AppLocalizations.of(context).emberSettingsOffAFailedConnect,
               trailing: _navChevron,
               onTap: () => Navigator.of(context).push(
@@ -190,6 +202,20 @@ class EmberSettings extends StatelessWidget {
                   builder: (_) => FallbackChainPage(settings: settings),
                 ),
               ),
+            ),
+            // Build 2176 — Smart Iran routing (owner order #3a):
+            // the ported three-layer route (apps / addresses /
+            // names), DEFAULT OFF. The row only opens the page;
+            // the page owns the switch and the per-app choices.
+            // Literal strings until the coordinator's gen-l10n
+            // run lands the staged smartIran* ARB keys.
+            MapSettingRow(
+              label: 'Smart Iran Routing',
+              subtitle: 'Iranian sites and apps go direct, without the VPN (not active yet)',
+              trailing: _navChevron,
+              onTap: () => Navigator.of(
+                context,
+              ).push(MaterialPageRoute(builder: (_) => const SmartIranPage())),
             ),
             MapSettingRow(
               label: AppLocalizations.of(context).emberLabelAutoConnect,
@@ -209,7 +235,10 @@ class EmberSettings extends StatelessWidget {
               label: AppLocalizations.of(context).emberSettingsCustomChains,
               subtitle: settings.chains.isEmpty
                   ? AppLocalizations.of(context).emberSettingsBuildATwoHop
-                  : AppLocalizations.of(context).emberSettingsSavedChain((latDigits(settings.chains.length)).toString(), (settings.chains.length == 1 ? '' : 's').toString()),
+                  : AppLocalizations.of(context).emberSettingsSavedChain(
+                      (latDigits(settings.chains.length)).toString(),
+                      (settings.chains.length == 1 ? '' : 's').toString(),
+                    ),
               trailing: _navChevron,
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
@@ -221,7 +250,8 @@ class EmberSettings extends StatelessWidget {
             // Build 2095 (feature 8): the leak test.
             MapSettingRow(
               label: AppLocalizations.of(context).emberSettingsLeakTest,
-              subtitle: AppLocalizations.of(context).emberSettingsWhatTheOutsideWorld,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsWhatTheOutsideWorld,
               trailing: _navChevron,
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
@@ -239,7 +269,8 @@ class EmberSettings extends StatelessWidget {
             ),
             MapSettingRow(
               label: AppLocalizations.of(context).emberSettingsFilteringProbe,
-              subtitle: AppLocalizations.of(context).emberSettingsHowThisNetworkTreats,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsHowThisNetworkTreats,
               trailing: _navChevron,
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => const FilteringProbePage()),
@@ -253,7 +284,8 @@ class EmberSettings extends StatelessWidget {
             // for one. One entry, every engine, always here.
             MapSettingRow(
               label: AppLocalizations.of(context).navLogs,
-              subtitle: AppLocalizations.of(context).emberSettingsCoreEngineAndCrash,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsCoreEngineAndCrash,
               trailing: _navChevron,
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
@@ -273,32 +305,40 @@ class EmberSettings extends StatelessWidget {
             // lockouts, …) with a shareable digest. DEFAULT
             // OFF (the features law): off records nothing.
             MapSettingRow(
-              label: AppLocalizations.of(context).emberSettingsDailyProblemReport,
+              label: AppLocalizations.of(context)
+                  .emberSettingsDailyProblemReport,
               subtitle: xray.settings.dailyProblemReport
-                  ? AppLocalizations.of(context).emberSettingsOnProblemsAreJournaled
-                  : AppLocalizations.of(context).emberSettingsOffNothingIsRecorded,
+                  ? AppLocalizations.of(context)
+                        .emberSettingsOnProblemsAreJournaled
+                  : AppLocalizations.of(context)
+                        .emberSettingsOffNothingIsRecorded,
               trailing: EmberToggle(
                 value: xray.settings.dailyProblemReport,
-                onChanged: (v) =>
-                    unawaited(xray.setProblemReportEnabled(v)),
+                onChanged: (v) => unawaited(xray.setProblemReportEnabled(v)),
               ),
             ),
             if (xray.settings.dailyProblemReport)
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsTodayu2019sProblemReport,
-                subtitle: xray.problemJournal.countForDay(
-                      DateTime.now(),
-                    ) ==
-                    0
-                    ? AppLocalizations.of(context).emberSettingsNoProblemsRecordedToday
-                    : AppLocalizations.of(context).emberSettingsProblemRecordedToday((latDigits(xray.problemJournal.countForDay(DateTime.now()))).toString(), (xray.problemJournal.countForDay(DateTime.now()) == 1 ? '' : 's').toString()),
+                label: AppLocalizations.of(context)
+                    .emberSettingsTodayu2019sProblemReport,
+                subtitle: xray.problemJournal.countForDay(DateTime.now()) == 0
+                    ? AppLocalizations.of(context)
+                          .emberSettingsNoProblemsRecordedToday
+                    : AppLocalizations.of(
+                        context,
+                      ).emberSettingsProblemRecordedToday(
+                        (latDigits(
+                          xray.problemJournal.countForDay(DateTime.now()),
+                        )).toString(),
+                        (xray.problemJournal.countForDay(DateTime.now()) == 1
+                                ? ''
+                                : 's')
+                            .toString(),
+                      ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (xray.problemJournal.countForDay(
-                          DateTime.now(),
-                        ) >
-                        0)
+                    if (xray.problemJournal.countForDay(DateTime.now()) > 0)
                       Container(
                         width: 8,
                         height: 8,
@@ -330,7 +370,8 @@ class EmberSettings extends StatelessWidget {
             // packets. Applies at the next connect.
             _ChipGroupRow(
               label: AppLocalizations.of(context).emberSettingsTunnelMtu,
-              subtitle: AppLocalizations.of(context).emberSettingsInterfaceMtuForEvery,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsInterfaceMtuForEvery,
               chips: [
                 for (final n in const [1280, 1400, 1420, 1500])
                   EmberChip(
@@ -351,38 +392,44 @@ class EmberSettings extends StatelessWidget {
             ),
           ],
         ),
-            // Build 2095 (feature 7): the per-session
-            // data budget. The shell warns at 80% and
-            // disconnects at the cap.
-            MapSettingRow(
-              label: AppLocalizations.of(context).emberSettingsSessionDataBudget,
-              subtitle: settings.sessionBudgetMb <= 0
-                  ? AppLocalizations.of(context).emberSettingsOffSessionsAreNot
-                  : AppLocalizations.of(context).emberSettingsDisconnectsAtPerSession((latDigits(settings.sessionBudgetMb >= 1024 ? '${settings.sessionBudgetMb ~/ 1024} GB' : '${settings.sessionBudgetMb} MB')).toString()),
-              divider: false,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final (mb, label) in [
-                    (0, AppLocalizations.of(context).emberMozillaBootstrapOff),
-                    (500, '500 MB'),
-                    (1024, '1 GB'),
-                    (2048, '2 GB'),
-                    (5120, '5 GB'),
-                  ])
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: EmberChip(
-                        label: label,
-                        compact: true,
-                        selected: settings.sessionBudgetMb == mb,
-                        onTap: () =>
-                            settings.update(sessionBudgetMb: mb),
-                      ),
+        // Build 2095 (feature 7): the per-session
+        // data budget. The shell warns at 80% and
+        // disconnects at the cap.
+        MapSettingRow(
+          label: AppLocalizations.of(context).emberSettingsSessionDataBudget,
+          subtitle: settings.sessionBudgetMb <= 0
+              ? AppLocalizations.of(context).emberSettingsOffSessionsAreNot
+              : AppLocalizations.of(context)
+                    .emberSettingsDisconnectsAtPerSession(
+                      (latDigits(
+                        settings.sessionBudgetMb >= 1024
+                            ? '${settings.sessionBudgetMb ~/ 1024} GB'
+                            : '${settings.sessionBudgetMb} MB',
+                      )).toString(),
                     ),
-                ],
-              ),
-            ),
+          divider: false,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (mb, label) in [
+                (0, AppLocalizations.of(context).emberMozillaBootstrapOff),
+                (500, '500 MB'),
+                (1024, '1 GB'),
+                (2048, '2 GB'),
+                (5120, '5 GB'),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: EmberChip(
+                    label: label,
+                    compact: true,
+                    selected: settings.sessionBudgetMb == mb,
+                    onTap: () => settings.update(sessionBudgetMb: mb),
+                  ),
+                ),
+            ],
+          ),
+        ),
         const SizedBox(height: 14),
         // Build 2159 (B11): the Assistant section — two
         // independent opt-ins (checks / changes, both
@@ -391,9 +438,10 @@ class EmberSettings extends StatelessWidget {
           title: AppLocalizations.of(context).emberLabelAssistant,
           children: [
             MapSettingRow(
-              label: AppLocalizations.of(context).emberSettingsAssistantAllowChecks,
-              subtitle:
-                  AppLocalizations.of(context).emberSettingsTheAssistantMayRun,
+              label: AppLocalizations.of(context)
+                  .emberSettingsAssistantAllowChecks,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsTheAssistantMayRun,
               trailing: MapToggle(
                 value: settings.assistantReadsAllowed,
                 onChanged: (v) {
@@ -407,9 +455,10 @@ class EmberSettings extends StatelessWidget {
               ),
             ),
             MapSettingRow(
-              label: AppLocalizations.of(context).emberSettingsAssistantAllowChanges,
-              subtitle:
-                  AppLocalizations.of(context).emberSettingsTheAssistantMayAlso,
+              label: AppLocalizations.of(context)
+                  .emberSettingsAssistantAllowChanges,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsTheAssistantMayAlso,
               trailing: MapToggle(
                 value: settings.assistantChangesAllowed,
                 onChanged: (v) {
@@ -419,14 +468,15 @@ class EmberSettings extends StatelessWidget {
               ),
             ),
             MapSettingRow(
-              label: AppLocalizations.of(context).emberSettingsAssistantDiagnostics,
-              subtitle: AppLocalizations.of(context).emberSettingsStagedChecksWithThe,
+              label: AppLocalizations.of(context)
+                  .emberSettingsAssistantDiagnostics,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsStagedChecksWithThe,
               divider: false,
               trailing: _navChevron,
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
-                  builder: (_) =>
-                      AssistantPage(xray: xray, settings: settings),
+                  builder: (_) => AssistantPage(xray: xray, settings: settings),
                 ),
               ),
             ),
@@ -451,9 +501,10 @@ class EmberSettings extends StatelessWidget {
             title: AppLocalizations.of(context).emberSettingsSettingsProtected,
             children: [
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsYourSettingsFileCould,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsTheFileIsStill,
+                label: AppLocalizations.of(context)
+                    .emberSettingsYourSettingsFileCould,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsTheFileIsStill,
                 trailing: const SizedBox.shrink(),
                 divider: false,
               ),
@@ -465,9 +516,10 @@ class EmberSettings extends StatelessWidget {
             title: AppLocalizations.of(context).emberSettingsSettingsRecovered,
             children: [
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsYourSettingsFileWas,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsEmberKeptACopy,
+                label: AppLocalizations.of(context)
+                    .emberSettingsYourSettingsFileWas,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsEmberKeptACopy,
                 trailing: const SizedBox.shrink(),
                 divider: false,
               ),
@@ -484,9 +536,12 @@ class EmberSettings extends StatelessWidget {
             title: AppLocalizations.of(context).emberSettingsSettingsNotSaving,
             children: [
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsChangesCouldNotBe,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsSettingsAreKeptOnly((settings.saveError).toString()),
+                label: AppLocalizations.of(context)
+                    .emberSettingsChangesCouldNotBe,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsSettingsAreKeptOnly(
+                      (settings.saveError).toString(),
+                    ),
                 trailing: const SizedBox.shrink(),
                 divider: false,
               ),
@@ -503,7 +558,8 @@ class EmberSettings extends StatelessWidget {
               label: AppLocalizations.of(context).emberSettingsAppLock,
               subtitle: settings.appLockEnabled
                   ? (settings.appLockBiometric
-                        ? AppLocalizations.of(context).emberSettingsOnPinOrBiometrics
+                        ? AppLocalizations.of(context)
+                              .emberSettingsOnPinOrBiometrics
                         : AppLocalizations.of(context).emberSettingsOnAPinIs)
                   : AppLocalizations.of(context).emberSettingsOffSetAPin,
               trailing: _navChevron,
@@ -520,7 +576,8 @@ class EmberSettings extends StatelessWidget {
               label: AppLocalizations.of(context).emberSettingsCamouflageIcon,
               subtitle: settings.camouflageIcon
                   ? AppLocalizations.of(context).emberSettingsOnTheLauncherShows
-                  : AppLocalizations.of(context).emberSettingsOffTheLauncherShows,
+                  : AppLocalizations.of(context)
+                        .emberSettingsOffTheLauncherShows,
               trailing: MapToggle(
                 value: settings.camouflageIcon,
                 onChanged: (v) {
@@ -533,8 +590,10 @@ class EmberSettings extends StatelessWidget {
             MapSettingRow(
               label: AppLocalizations.of(context).emberSettingsSyncViaGithub,
               subtitle: settings.syncGistId.isNotEmpty
-                  ? AppLocalizations.of(context).emberSettingsSetUpEncryptedBackup
-                  : AppLocalizations.of(context).emberSettingsEncryptedBackupOfYour,
+                  ? AppLocalizations.of(context)
+                        .emberSettingsSetUpEncryptedBackup
+                  : AppLocalizations.of(context)
+                        .emberSettingsEncryptedBackupOfYour,
               divider: false,
               trailing: _navChevron,
               onTap: () => Navigator.of(context).push(
@@ -572,8 +631,10 @@ class EmberSettings extends StatelessWidget {
             // settings — it used to live only in the stock
             // settings page.
             MapSettingRow(
-              label: AppLocalizations.of(context).emberSettingsSpeedInNotification,
-              subtitle: AppLocalizations.of(context).emberSettingsLiveUpDownRates,
+              label: AppLocalizations.of(context)
+                  .emberSettingsSpeedInNotification,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsLiveUpDownRates,
               trailing: ValueListenableBuilder<bool>(
                 valueListenable: AndroidCore.showSpeed,
                 builder: (context, on, _) => MapToggle(
@@ -582,9 +643,10 @@ class EmberSettings extends StatelessWidget {
                     AndroidCore.setShowSpeed(v).catchError((Object e) {
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
-                           SnackBar(
+                          SnackBar(
                             content: Text(
-                              AppLocalizations.of(context).emberSettingsTheNotificationSettingDid,
+                              AppLocalizations.of(context)
+                                  .emberSettingsTheNotificationSettingDid,
                             ),
                           ),
                         );
@@ -599,9 +661,10 @@ class EmberSettings extends StatelessWidget {
             // engine — stated plainly here, since no setting
             // changes them.
             MapSettingRow(
-              label: AppLocalizations.of(context).emberSettingsNotificationActions,
-              subtitle:
-                  AppLocalizations.of(context).emberSettingsFixedPerEngineV2ray,
+              label: AppLocalizations.of(context)
+                  .emberSettingsNotificationActions,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsFixedPerEngineV2ray,
               trailing: const SizedBox.shrink(),
             ),
             // Build 2095 (whole-app journey audit #61): the
@@ -610,17 +673,20 @@ class EmberSettings extends StatelessWidget {
             // in the stock pages.
             MapSettingRow(
               label: AppLocalizations.of(context).emberSettingsUdpNotice,
-              subtitle:
-                  AppLocalizations.of(context).emberSettingsWarnWhenAnApp,
+              subtitle: AppLocalizations.of(context).emberSettingsWarnWhenAnApp,
               trailing: MapToggle(
                 value: settings.udpNotice,
                 onChanged: (v) => settings.update(udpNotice: v),
               ),
             ),
             MapSettingRow(
-              label: AppLocalizations.of(context).emberSettingsConnectionColumns,
-              subtitle:
-                  AppLocalizations.of(context).emberSettingsHiddenTapToChoose((latDigits(settings.hiddenConnectionColumns.length)).toString()),
+              label: AppLocalizations.of(context)
+                  .emberSettingsConnectionColumns,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsHiddenTapToChoose(
+                    (latDigits(settings.hiddenConnectionColumns.length))
+                        .toString(),
+                  ),
               trailing: _navChevron,
               onTap: () => _pickConnectionColumns(context, settings),
             ),
@@ -651,9 +717,10 @@ class EmberSettings extends StatelessWidget {
               // app icon to connect straight to a starred config.
               // The switch publishes or clears the shortcuts on
               // the spot; starring is the per-config opt-in.
-              label: AppLocalizations.of(context).emberSettingsLauncherShortcuts,
-              subtitle:
-                  AppLocalizations.of(context).emberSettingsLongPressTheApp,
+              label: AppLocalizations.of(context)
+                  .emberSettingsLauncherShortcuts,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsLongPressTheApp,
               trailing: MapToggle(
                 value: settings.launcherShortcutsEnabled,
                 onChanged: (v) {
@@ -667,9 +734,10 @@ class EmberSettings extends StatelessWidget {
             // itself is not gated — it is the dialog's primary
             // button since build 2033; only this new offer is.
             MapSettingRow(
-              label: AppLocalizations.of(context).emberSettingsBrowserSignInFallback,
-              subtitle:
-                  AppLocalizations.of(context).emberSettingsWhenAMozillaSign,
+              label: AppLocalizations.of(context)
+                  .emberSettingsBrowserSignInFallback,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsWhenAMozillaSign,
               trailing: MapToggle(
                 value: settings.signinBrowserFallbackOffer,
                 onChanged: (v) =>
@@ -680,9 +748,10 @@ class EmberSettings extends StatelessWidget {
             // happens in the shell's session sampler; the page
             // states its own estimation limits.
             MapSettingRow(
-              label: AppLocalizations.of(context).emberSettingsBatteryUsageReport,
-              subtitle:
-                  AppLocalizations.of(context).emberSettingsAttributeEachSessionS,
+              label: AppLocalizations.of(context)
+                  .emberSettingsBatteryUsageReport,
+              subtitle: AppLocalizations.of(context)
+                  .emberSettingsAttributeEachSessionS,
               trailing: MapToggle(
                 value: settings.batteryReportEnabled,
                 onChanged: (v) => settings.update(batteryReportEnabled: v),
@@ -707,7 +776,7 @@ class EmberSettings extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 18),
-         Center(
+        Center(
           child: Text(
             AppLocalizations.of(context).emberBuiltBy,
             style: TextStyle(fontSize: Ember.fontMicro, color: MapUi.faint),
@@ -774,14 +843,16 @@ class _WireGuardSection extends StatelessWidget {
             MapSettingRow(
               label: 'WireGuard',
               trailing: _valueTrailing(
-                wgSelected?.displayName ?? AppLocalizations.of(context).emberSettingsNoConfigSelected,
+                wgSelected?.displayName ??
+                    AppLocalizations.of(context).emberSettingsNoConfigSelected,
               ),
               onTap: () => Navigator.of(context).push(
                 _emberPageRoute('WireGuard', WireGuardServersView(xray: xray)),
               ),
             ),
             MapSettingRow(
-              label: AppLocalizations.of(context).emberUrnetworkEnginePagesEngine,
+              label: AppLocalizations.of(context)
+                  .emberUrnetworkEnginePagesEngine,
               trailing: _plainValueTrailing(
                 wgSelected == null
                     ? '—'
@@ -850,7 +921,8 @@ class _WarpSection extends StatelessWidget {
           trailing: _valueTrailing(stateWord),
           onTap: () => Navigator.of(context).push(
             _emberPageRoute(
-              AppLocalizations.of(context).emberSettingsSettings((name).toString()),
+              AppLocalizations.of(context)
+                  .emberSettingsSettings((name).toString()),
               c != null
                   ? AetherOptionsPage(controller: c, xray: xray)
                   : WarpSettingsPage(xray: xray, cfwarp: warp, masque: masque),
@@ -869,8 +941,8 @@ class _WarpSection extends StatelessWidget {
         // the V2Ray section. Same switch, same store.
         MapSettingRow(
           label: AppLocalizations.of(context).emberSettingsKillSwitch,
-          subtitle:
-              AppLocalizations.of(context).emberSettingsBlockAllTrafficWhile,
+          subtitle: AppLocalizations.of(context)
+              .emberSettingsBlockAllTrafficWhile,
           trailing: MapToggle(
             value: xray.settings.killSwitch,
             onChanged: (v) async {
@@ -1178,9 +1250,7 @@ class _UrSection extends StatelessWidget {
             trailing: _navChevron,
             divider: false,
             onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => UrLogsPage(ur: controller),
-              ),
+              MaterialPageRoute(builder: (_) => UrLogsPage(ur: controller)),
             ),
           ),
         ],
@@ -1272,9 +1342,7 @@ class _RoutingListsRowState extends State<_RoutingListsRow> {
   Future<void> _retry() async {
     setState(() => _updating = true);
     try {
-      final info = await widget.core.call(
-        (api) => api.updateRoutingLists(),
-      );
+      final info = await widget.core.call((api) => api.updateRoutingLists());
       if (mounted) setState(() => _info = info);
     } catch (_) {
       // A failed retry re-reads the state; the row stays
@@ -1293,8 +1361,7 @@ class _RoutingListsRowState extends State<_RoutingListsRow> {
     }
     return MapSettingRow(
       label: AppLocalizations.of(context).emberSettingsRoutingLists,
-      subtitle:
-          AppLocalizations.of(context).emberSettingsNotDownloadedYetUntil,
+      subtitle: AppLocalizations.of(context).emberSettingsNotDownloadedYetUntil,
       trailing: _updating
           ? const SizedBox.square(
               dimension: 18,
@@ -1302,7 +1369,7 @@ class _RoutingListsRowState extends State<_RoutingListsRow> {
             )
           : TextButton(
               onPressed: () => unawaited(_retry()),
-              child:  Text(AppLocalizations.of(context).emberSettingsRetry),
+              child: Text(AppLocalizations.of(context).emberSettingsRetry),
             ),
     );
   }
@@ -1424,7 +1491,10 @@ class _MozillaSectionState extends State<_MozillaSection> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              AppLocalizations.of(context).emberSettingsTheCoreDidNot((text.length > 140 ? '${text.substring(0, 140)}\u2026' : text).toString()),
+              AppLocalizations.of(context).emberSettingsTheCoreDidNot(
+                (text.length > 140 ? '${text.substring(0, 140)}\u2026' : text)
+                    .toString(),
+              ),
             ),
             duration: const Duration(seconds: 5),
           ),
@@ -1445,7 +1515,10 @@ class _MozillaSectionState extends State<_MozillaSection> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              AppLocalizations.of(context).emberSettingsTheConnectionModeDid((text.length > 140 ? '${text.substring(0, 140)}\u2026' : text).toString()),
+              AppLocalizations.of(context).emberSettingsTheConnectionModeDid(
+                (text.length > 140 ? '${text.substring(0, 140)}\u2026' : text)
+                    .toString(),
+              ),
             ),
             duration: const Duration(seconds: 5),
           ),
@@ -1474,7 +1547,8 @@ class _MozillaSectionState extends State<_MozillaSection> {
                 label: AppLocalizations.of(context).emberSettingsGuardianPass,
                 subtitle: b.donor == 'off'
                     ? AppLocalizations.of(context).emberSettingsOffSetADonor
-                    : AppLocalizations.of(context).emberSettingsFetchedThroughAnotherEngine,
+                    : AppLocalizations.of(context)
+                          .emberSettingsFetchedThroughAnotherEngine,
                 trailing: b.donor == 'off'
                     ? const SizedBox.shrink()
                     : EmberButton(
@@ -1490,9 +1564,13 @@ class _MozillaSectionState extends State<_MozillaSection> {
                                     SnackBar(
                                       content: Text(
                                         verdict.proceed
-                                            ? AppLocalizations.of(context).emberSettingsTheGuardianPassIs
+                                            ? AppLocalizations.of(
+                                                context,
+                                              ).emberSettingsTheGuardianPassIs
                                             : verdict.message ??
-                                                  AppLocalizations.of(context).emberSettingsThePassCouldNot,
+                                                  AppLocalizations.of(
+                                                    context,
+                                                  ).emberSettingsThePassCouldNot,
                                       ),
                                     ),
                                   );
@@ -1566,17 +1644,17 @@ class _MozillaSectionState extends State<_MozillaSection> {
               onChanged: _busy || _doh == null
                   ? null
                   : (v) => _edit((config) {
-                    final dns = config['dns'];
-                    if (dns is Map<String, Object?>) {
-                      dns['servers'] = v
-                          ? [
-                              'https://1.1.1.1/dns-query',
-                              'https://8.8.8.8/dns-query',
-                              'https://9.9.9.9/dns-query',
-                            ]
-                          : ['1.1.1.1', '8.8.8.8'];
-                    }
-                  }),
+                      final dns = config['dns'];
+                      if (dns is Map<String, Object?>) {
+                        dns['servers'] = v
+                            ? [
+                                'https://1.1.1.1/dns-query',
+                                'https://8.8.8.8/dns-query',
+                                'https://9.9.9.9/dns-query',
+                              ]
+                            : ['1.1.1.1', '8.8.8.8'];
+                      }
+                    }),
             ),
           ),
         ),
@@ -1649,7 +1727,8 @@ class _MozillaSectionState extends State<_MozillaSection> {
           Padding(
             padding: const EdgeInsets.only(bottom: 7),
             child: Text(
-              AppLocalizations.of(context).emberSettingsExperimentalMozillaSServers,
+              AppLocalizations.of(context)
+                  .emberSettingsExperimentalMozillaSServers,
               style: TextStyle(fontSize: Ember.fontSmall, color: MapUi.dim),
             ),
           ),
@@ -1709,8 +1788,7 @@ class _MozillaSectionState extends State<_MozillaSection> {
         // strikes before the location moves on, as before.
         MapSettingRow(
           label: AppLocalizations.of(context).emberSettingsFastFailover,
-          subtitle:
-              AppLocalizations.of(context).emberSettingsOnAFailedConnect,
+          subtitle: AppLocalizations.of(context).emberSettingsOnAFailedConnect,
           trailing: Opacity(
             opacity: _fastFailover == null ? 0.5 : 1,
             child: MapToggle(
@@ -1892,15 +1970,16 @@ class _XraySection extends StatelessWidget {
         if (p.serviceId != pick.serviceId) p,
       pick,
     ];
-    s.serviceExceptionsJson = jsonEncode([
-      for (final p in picks) p.toJson(),
-    ]);
+    s.serviceExceptionsJson = jsonEncode([for (final p in picks) p.toJson()]);
     await _saveSection();
   }
 
   /// Build 2159 (B12): one catalogue row — the service name,
   /// a Proxy/Direct chip pair, and its on/off toggle.
-  MapSettingRow _serviceExceptionRow(BuildContext context, ServiceException entry) {
+  MapSettingRow _serviceExceptionRow(
+    BuildContext context,
+    ServiceException entry,
+  ) {
     final pick = _servicePick(entry.id);
     return MapSettingRow(
       label: entry.name,
@@ -1986,10 +2065,11 @@ class _XraySection extends StatelessWidget {
       context: context,
       builder: (dialogContext) => AlertDialog(
         scrollable: true,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Text(
+          AppLocalizations.of(context).emberSettingsImportRuleSetFrom,
+          style: Ember.heading,
         ),
-        title: Text(AppLocalizations.of(context).emberSettingsImportRuleSetFrom, style: Ember.heading),
         content: TextField(
           controller: controller,
           autofocus: true,
@@ -2031,15 +2111,20 @@ class _XraySection extends StatelessWidget {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
           ),
-          title: Text(AppLocalizations.of(context).emberSettingsRuleSetImport, style: Ember.heading),
+          title: Text(
+            AppLocalizations.of(context).emberSettingsRuleSetImport,
+            style: Ember.heading,
+          ),
           content: Text(
-            AppLocalizations.of(context).emberSettingsTheRuleSetCould((e is FormatException ? e.message : e).toString()),
+            AppLocalizations.of(context).emberSettingsTheRuleSetCould(
+              (e is FormatException ? e.message : e).toString(),
+            ),
             style: Ember.dimStyle,
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child:  Text(
+              child: Text(
                 AppLocalizations.of(context).emberShellOk,
                 style: TextStyle(color: Ember.orange),
               ),
@@ -2056,18 +2141,32 @@ class _XraySection extends StatelessWidget {
       context: context,
       builder: (dialogContext) => AlertDialog(
         scrollable: true,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Text(
+          AppLocalizations.of(context).emberSettingsRuleSetImport,
+          style: Ember.heading,
         ),
-        title: Text(AppLocalizations.of(context).emberSettingsRuleSetImport, style: Ember.heading),
         content: Text(
-          AppLocalizations.of(context).emberSettingsImportedEntriesFromRule((result.convertedValues).toString(), (result.convertedEntries).toString(), (result.skipped.isEmpty ? '' : AppLocalizations.of(context).emberSettingsSkippedRules((result.skipped.length).toString(), result.skipped.map((sk) => '• $sk').join('\n'))).toString()),
+          AppLocalizations.of(context).emberSettingsImportedEntriesFromRule(
+            (result.convertedValues).toString(),
+            (result.convertedEntries).toString(),
+            (result.skipped.isEmpty
+                    ? ''
+                    : AppLocalizations.of(context).emberSettingsSkippedRules(
+                        (result.skipped.length).toString(),
+                        result.skipped.map((sk) => '• $sk').join('\n'),
+                      ))
+                .toString(),
+          ),
           style: Ember.dimStyle,
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
-            child:  Text(AppLocalizations.of(context).emberShellOk, style: TextStyle(color: Ember.orange)),
+            child: Text(
+              AppLocalizations.of(context).emberShellOk,
+              style: TextStyle(color: Ember.orange),
+            ),
           ),
         ],
       ),
@@ -2109,7 +2208,9 @@ class _XraySection extends StatelessWidget {
                               RoutingPreset.global => l.presetGlobal,
                               RoutingPreset.bypassLan => l.presetBypassLan,
                               RoutingPreset.bypassIran => l.presetBypassIran,
-                              RoutingPreset.bypassChina => AppLocalizations.of(context).emberSettingsBypassChina,
+                              RoutingPreset.bypassChina => AppLocalizations.of(
+                                context,
+                              ).emberSettingsBypassChina,
                               RoutingPreset.directAll => l.presetDirectAll,
                             },
                             selected: s.routingPreset == preset,
@@ -2147,9 +2248,21 @@ class _XraySection extends StatelessWidget {
                       // at phone widths; the section's own
                       // title carries the verb's context.)
                       options: [
-                        ('IPIfNonMatch', AppLocalizations.of(context).emberSettingsIfNoMatch, null),
-                        ('AsIs', AppLocalizations.of(context).emberSettingsAsIs, null),
-                        ('IPOnDemand', AppLocalizations.of(context).emberSettingsOnDemand, null),
+                        (
+                          'IPIfNonMatch',
+                          AppLocalizations.of(context).emberSettingsIfNoMatch,
+                          null,
+                        ),
+                        (
+                          'AsIs',
+                          AppLocalizations.of(context).emberSettingsAsIs,
+                          null,
+                        ),
+                        (
+                          'IPOnDemand',
+                          AppLocalizations.of(context).emberSettingsOnDemand,
+                          null,
+                        ),
                       ],
                       onChanged: (v) async {
                         s.domainStrategy = v;
@@ -2203,7 +2316,8 @@ class _XraySection extends StatelessWidget {
               // hardcoded http+tls+quic into destOverride.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsSniffHttp,
-                subtitle: AppLocalizations.of(context).emberSettingsDestinationOverrideForHttp,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsDestinationOverrideForHttp,
                 trailing: MapToggle(
                   value: s.sniffHttp,
                   onChanged: !s.sniffing
@@ -2216,7 +2330,8 @@ class _XraySection extends StatelessWidget {
               ),
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsSniffTls,
-                subtitle: AppLocalizations.of(context).emberSettingsDestinationOverrideForTls,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsDestinationOverrideForTls,
                 trailing: MapToggle(
                   value: s.sniffTls,
                   onChanged: !s.sniffing
@@ -2229,7 +2344,8 @@ class _XraySection extends StatelessWidget {
               ),
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsSniffQuic,
-                subtitle: AppLocalizations.of(context).emberSettingsDestinationOverrideForQuic,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsDestinationOverrideForQuic,
                 trailing: MapToggle(
                   value: s.sniffQuic,
                   onChanged: !s.sniffing
@@ -2253,8 +2369,8 @@ class _XraySection extends StatelessWidget {
                 // subtitle say so instead of implying a
                 // QUIC-only filter. Behaviour unchanged.
                 label: AppLocalizations.of(context).emberSettingsBlockQuicAllUdp,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsDropsEveryUdpPacket,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsDropsEveryUdpPacket,
                 // Build 2118: last row of the Sniffing panel
                 // after the split — no divider under it.
                 divider: false,
@@ -2288,9 +2404,10 @@ class _XraySection extends StatelessWidget {
               // changes; on, the Sudoku engine (Hiddify's
               // sing-box fork, its own binary) serves it.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsSudokuHiddifyEngine,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsServesSudokuProfilesThrough,
+                label: AppLocalizations.of(context)
+                    .emberSettingsSudokuHiddifyEngine,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsServesSudokuProfilesThrough,
                 trailing: MapToggle(
                   value: s.sudokuEnabled,
                   onChanged: (v) async {
@@ -2305,9 +2422,10 @@ class _XraySection extends StatelessWidget {
               // exists; on, the entry below opens the page.
               // The toggle itself makes no network calls.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsRegionhopServerPsiphonExits,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsYourOwnServeru2019sPsiphon,
+                label: AppLocalizations.of(context)
+                    .emberSettingsRegionhopServerPsiphonExits,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsYourOwnServeru2019sPsiphon,
                 trailing: MapToggle(
                   value: s.regionHopEnabled,
                   onChanged: (v) async {
@@ -2321,7 +2439,8 @@ class _XraySection extends StatelessWidget {
                   label: 'RegionHop',
                   subtitle: s.regionHopPanelUrl.isEmpty
                       ? AppLocalizations.of(context).emberSettingsSetUpThePanel
-                      : AppLocalizations.of(context).emberSettingsPanelLocationsExitsAnd,
+                      : AppLocalizations.of(context)
+                            .emberSettingsPanelLocationsExitsAnd,
                   trailing: _navChevron,
                   onTap: () => openRegionHop(context, xray),
                 ),
@@ -2335,15 +2454,18 @@ class _XraySection extends StatelessWidget {
               MapSettingRow(
                 label: 'URnetwork',
                 subtitle: xray.urAccounts.isEmpty
-                    ? AppLocalizations.of(context).emberSettingsResidentialExitsAddAn
-                    : AppLocalizations.of(context).emberSettingsAccountsHostedProxiesAnd,
+                    ? AppLocalizations.of(context)
+                          .emberSettingsResidentialExitsAddAn
+                    : AppLocalizations.of(context)
+                          .emberSettingsAccountsHostedProxiesAnd,
                 trailing: _navChevron,
                 onTap: () => openUrNetwork(context, xray),
               ),
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsShadowtlsFrontingShadowsocks,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsServesShadowsocksConfigsWhose,
+                label: AppLocalizations.of(context)
+                    .emberSettingsShadowtlsFrontingShadowsocks,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsServesShadowsocksConfigsWhose,
                 trailing: MapToggle(
                   value: s.shadowTlsFronting,
                   onChanged: (v) async {
@@ -2354,9 +2476,10 @@ class _XraySection extends StatelessWidget {
               ),
               // Build 2126 (D1).
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsGeckoPacketSizesHysteria2,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsAppliesThePacketSize,
+                label: AppLocalizations.of(context)
+                    .emberSettingsGeckoPacketSizesHysteria2,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsAppliesThePacketSize,
                 trailing: MapToggle(
                   value: s.geckoPacketSizes,
                   onChanged: (v) async {
@@ -2367,9 +2490,10 @@ class _XraySection extends StatelessWidget {
               ),
               // Build 2126 (D6).
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsNoiseDecoyHysteria2,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsSendsRandomDecoyPackets,
+                label: AppLocalizations.of(context)
+                    .emberSettingsNoiseDecoyHysteria2,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsSendsRandomDecoyPackets,
                 trailing: MapToggle(
                   value: s.hy2NoiseDecoy,
                   onChanged: (v) async {
@@ -2380,9 +2504,10 @@ class _XraySection extends StatelessWidget {
               ),
               // Build 2126 (D8).
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsTlsFragmentationSingBox,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsSplitsTheTlsHello,
+                label: AppLocalizations.of(context)
+                    .emberSettingsTlsFragmentationSingBox,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsSplitsTheTlsHello,
                 trailing: MapToggle(
                   value: s.sidecarTlsFragment,
                   onChanged: (v) async {
@@ -2393,9 +2518,10 @@ class _XraySection extends StatelessWidget {
               ),
               // Build 2127 (H3): per-route SNI spoofing.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsSniSpoofingSingBox,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsForTheDomainsIn,
+                label: AppLocalizations.of(context)
+                    .emberSettingsSniSpoofingSingBox,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsForTheDomainsIn,
                 trailing: MapToggle(
                   value: s.sniSpoofEnabled,
                   onChanged: (v) async {
@@ -2406,14 +2532,15 @@ class _XraySection extends StatelessWidget {
               ),
               if (s.sniSpoofEnabled)
                 MapSettingRow(
-                  label: AppLocalizations.of(context).emberSettingsSniSpoofingRules,
-                  subtitle:
-                      AppLocalizations.of(context).emberSettingsRule((s.sniSpoofRules.length).toString(), (s.sniSpoofRules.length == 1 ? '' : 's').toString()),
+                  label: AppLocalizations.of(context)
+                      .emberSettingsSniSpoofingRules,
+                  subtitle: AppLocalizations.of(context).emberSettingsRule(
+                    (s.sniSpoofRules.length).toString(),
+                    (s.sniSpoofRules.length == 1 ? '' : 's').toString(),
+                  ),
                   trailing: _navChevron,
                   onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => SniSpoofPage(xray: xray),
-                    ),
+                    MaterialPageRoute(builder: (_) => SniSpoofPage(xray: xray)),
                   ),
                 ),
               // Batch 5 (fidelity rollout, pro7-dns sample):
@@ -2437,8 +2564,8 @@ class _XraySection extends StatelessWidget {
                 // Build 2095 (V2Ray journey audit #27, second
                 // half): the row names the protocols mux
                 // applies to — it used to read as global.
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsAppliesToVlessVmess((l.muxSub).toString()),
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsAppliesToVlessVmess((l.muxSub).toString()),
                 trailing: MapToggle(
                   value: s.muxEnabled,
                   onChanged: (v) async {
@@ -2452,8 +2579,10 @@ class _XraySection extends StatelessWidget {
               // now a chip row, shown with the mux toggle.
               if (s.muxEnabled) ...[
                 _ChipGroupRow(
-                  label: AppLocalizations.of(context).emberSettingsMuxConcurrency,
-                  subtitle: AppLocalizations.of(context).emberSettingsConcurrentStreamsPerConnection,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsMuxConcurrency,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsConcurrentStreamsPerConnection,
                   chips: [
                     for (final n in const [1, 2, 4, 8, 16])
                       EmberChip(
@@ -2472,8 +2601,10 @@ class _XraySection extends StatelessWidget {
               // throwaway cores the funnel's real stage runs at
               // once. Higher is faster and heavier.
               _ChipGroupRow(
-                label: AppLocalizations.of(context).emberSettingsTestAllParallelism,
-                subtitle: AppLocalizations.of(context).emberSettingsCoresTestingAtOnce,
+                label: AppLocalizations.of(context)
+                    .emberSettingsTestAllParallelism,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsCoresTestingAtOnce,
                 chips: [
                   for (final n in const [2, 4, 6, 8])
                     EmberChip(
@@ -2496,8 +2627,10 @@ class _XraySection extends StatelessWidget {
               // before; shorter fails slow configs faster,
               // longer gives them more time to answer.
               _ChipGroupRow(
-                label: AppLocalizations.of(context).emberSettingsDelayTestTimeout,
-                subtitle: AppLocalizations.of(context).emberSettingsHowLongEachTest,
+                label: AppLocalizations.of(context)
+                    .emberSettingsDelayTestTimeout,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsHowLongEachTest,
                 chips: [
                   for (final n in const [3, 5, 8, 10, 15, 20])
                     EmberChip(
@@ -2526,9 +2659,10 @@ class _XraySection extends StatelessWidget {
               // toggle it modifies.
               if (s.fragmentEnabled)
                 MapSettingRow(
-                  label: AppLocalizations.of(context).emberSettingsFragmentViaFinalmask,
-                  subtitle:
-                      AppLocalizations.of(context).emberSettingsAppliesTheFragmentSplit,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsFragmentViaFinalmask,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsAppliesTheFragmentSplit,
                   trailing: MapToggle(
                     value: s.fragmentViaFinalmask,
                     onChanged: (v) async {
@@ -2542,8 +2676,10 @@ class _XraySection extends StatelessWidget {
               // row — now chip rows, shown with the fragment toggle.
               if (s.fragmentEnabled) ...[
                 _ChipGroupRow(
-                  label: AppLocalizations.of(context).emberSettingsFragmentPackets,
-                  subtitle: AppLocalizations.of(context).emberSettingsWhichPacketsToSplit,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsFragmentPackets,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsWhichPacketsToSplit,
                   chips: [
                     for (final p in const ['tlshello', '1-1', '1-3', '1-5'])
                       EmberChip(
@@ -2558,8 +2694,10 @@ class _XraySection extends StatelessWidget {
                   ],
                 ),
                 _ChipGroupRow(
-                  label: AppLocalizations.of(context).emberSettingsFragmentLength,
-                  subtitle: AppLocalizations.of(context).emberSettingsSplitLengthInBytes,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsFragmentLength,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsSplitLengthInBytes,
                   chips: [
                     for (final n in const [50, 100, 200, 500])
                       EmberChip(
@@ -2574,8 +2712,10 @@ class _XraySection extends StatelessWidget {
                   ],
                 ),
                 _ChipGroupRow(
-                  label: AppLocalizations.of(context).emberSettingsFragmentInterval,
-                  subtitle: AppLocalizations.of(context).emberSettingsDelayBetweenFragmentsMs,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsFragmentInterval,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsDelayBetweenFragmentsMs,
                   chips: [
                     for (final n in const [10, 20, 50, 100])
                       EmberChip(
@@ -2594,9 +2734,10 @@ class _XraySection extends StatelessWidget {
               // geometry — the fragment chain's fixed cuts
               // become ranges around the values above.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsRandomizedFragmentGeometry,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsTheFragmentLengthAnd,
+                label: AppLocalizations.of(context)
+                    .emberSettingsRandomizedFragmentGeometry,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsTheFragmentLengthAnd,
                 trailing: MapToggle(
                   value: s.fragmentRandomGeometry,
                   onChanged: (v) async {
@@ -2614,7 +2755,8 @@ class _XraySection extends StatelessWidget {
               // the group move is for sessions that die.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsFallbackGroups,
-                subtitle: AppLocalizations.of(context).emberSettingsIfAConnectedConfig,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsIfAConnectedConfig,
                 divider: false,
                 trailing: MapToggle(
                   value: s.adaptiveFailover,
@@ -2626,9 +2768,10 @@ class _XraySection extends StatelessWidget {
               ),
               // Build 2136 (item 14): auto-fastest group.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsAutoFastestGroup,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsAConnectStartsFrom,
+                label: AppLocalizations.of(context)
+                    .emberSettingsAutoFastestGroup,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsAConnectStartsFrom,
                 trailing: MapToggle(
                   value: s.autoFastestGroup,
                   onChanged: (v) async {
@@ -2641,9 +2784,10 @@ class _XraySection extends StatelessWidget {
               // beside the other automatic-selection settings
               // (fallback groups, auto-fastest). Default OFF.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsDynamicProtocolSelection,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsAutomaticPicksPreferThe,
+                label: AppLocalizations.of(context)
+                    .emberSettingsDynamicProtocolSelection,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsAutomaticPicksPreferThe,
                 trailing: MapToggle(
                   value: s.dynamicProtocolSelection,
                   onChanged: (v) async {
@@ -2659,8 +2803,8 @@ class _XraySection extends StatelessWidget {
               // OFF.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsWarpPerNetworkLearning,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsWarpAndMasqueConnects,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsWarpAndMasqueConnects,
                 trailing: MapToggle(
                   value: s.warpPerNetworkLearning,
                   onChanged: (v) async {
@@ -2674,8 +2818,7 @@ class _XraySection extends StatelessWidget {
               // while this is on. Default OFF.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsWarpDeepSearch,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsWhenAWarpOr,
+                subtitle: AppLocalizations.of(context).emberSettingsWhenAWarpOr,
                 trailing: MapToggle(
                   value: s.warpDeepSearchEnabled,
                   onChanged: (v) async {
@@ -2688,8 +2831,8 @@ class _XraySection extends StatelessWidget {
               // Default OFF — groups build exactly as before.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsSelfHealingBalancerPools,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsBalancerGroupsQuarantineMembers,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsBalancerGroupsQuarantineMembers,
                 trailing: MapToggle(
                   value: s.balancerPoolEnabled,
                   onChanged: (v) async {
@@ -2701,9 +2844,10 @@ class _XraySection extends StatelessWidget {
               // Build 2159 (B13): conflict warnings — a plain
               // row in this section. Default OFF.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsConflictWarnings,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsBeforeAV2rayConnect,
+                label: AppLocalizations.of(context)
+                    .emberSettingsConflictWarnings,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsBeforeAV2rayConnect,
                 trailing: MapToggle(
                   value: s.conflictWarningsEnabled,
                   onChanged: (v) async {
@@ -2715,8 +2859,8 @@ class _XraySection extends StatelessWidget {
               // Build 2136 (item 1): stop on sleep.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsStopVpnWhenThe,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsDisconnectsTheRunningEngine,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsDisconnectsTheRunningEngine,
                 trailing: MapToggle(
                   value: s.stopVpnOnSleep,
                   onChanged: (v) async {
@@ -2732,7 +2876,8 @@ class _XraySection extends StatelessWidget {
               // — shapes first, then the group failover.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsStallWatchdog,
-                subtitle: AppLocalizations.of(context).emberSettingsIfTheTunnelFreezes,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsIfTheTunnelFreezes,
                 trailing: MapToggle(
                   value: s.stallWatchdog,
                   onChanged: (v) async {
@@ -2751,7 +2896,8 @@ class _XraySection extends StatelessWidget {
               // features law's default-off rule.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsConnectedButBlockedAlert,
-                subtitle: AppLocalizations.of(context).emberSettingsJournalAPlainWarning,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsJournalAPlainWarning,
                 trailing: MapToggle(
                   value: s.blockedAlert,
                   onChanged: (v) async {
@@ -2770,7 +2916,8 @@ class _XraySection extends StatelessWidget {
               // like every session argument.
               _ChipGroupRow(
                 label: AppLocalizations.of(context).emberSettingsTunnelBridge,
-                subtitle: AppLocalizations.of(context).emberSettingsHowTunnelPacketsReach,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsHowTunnelPacketsReach,
                 chips: [
                   EmberChip(
                     label: 'Hev',
@@ -2797,9 +2944,10 @@ class _XraySection extends StatelessWidget {
               // above. Default OFF: off, every reconnect
               // builds a fresh interface, as before.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsReuseTunOnReconnect,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsAnAutomaticReconnectReuses,
+                label: AppLocalizations.of(context)
+                    .emberSettingsReuseTunOnReconnect,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsAnAutomaticReconnectReuses,
                 trailing: MapToggle(
                   value: s.tunReuseOnReconnect,
                   onChanged: (v) async {
@@ -2815,11 +2963,14 @@ class _XraySection extends StatelessWidget {
               // OFF (the features law); the pick applies at
               // the next connect, like the bridge above.
               _ChipGroupRow(
-                label: AppLocalizations.of(context).emberSettingsByedpiDesyncHop,
-                subtitle: AppLocalizations.of(context).emberSettingsDialThroughTheByedpi,
+                label: AppLocalizations.of(context)
+                    .emberSettingsByedpiDesyncHop,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsDialThroughTheByedpi,
                 chips: [
                   EmberChip(
-                    label: AppLocalizations.of(context).emberMozillaBootstrapOff,
+                    label: AppLocalizations.of(context)
+                        .emberMozillaBootstrapOff,
                     compact: true,
                     selected: s.byedpiHop.isEmpty,
                     onTap: () => xray.setByedpiHop(''),
@@ -2839,8 +2990,10 @@ class _XraySection extends StatelessWidget {
               // the first that answers is tried first, instead
               // of one slow timeout after another.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsSmartDialRacing,
-                subtitle: AppLocalizations.of(context).emberSettingsRaceTheFallbackGroup,
+                label: AppLocalizations.of(context)
+                    .emberSettingsSmartDialRacing,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsRaceTheFallbackGroup,
                 divider: false,
                 trailing: MapToggle(
                   value: s.smartDialRacing,
@@ -2857,7 +3010,8 @@ class _XraySection extends StatelessWidget {
               // observed exit country is listed. A manual tap
               // still connects any config.
               _ListRow(
-                label: AppLocalizations.of(context).emberSettingsExcludedExitCountries,
+                label: AppLocalizations.of(context)
+                    .emberSettingsExcludedExitCountries,
                 values: s.excludedCountries,
                 onChanged: (v) async {
                   s.excludedCountries = v
@@ -2880,8 +3034,10 @@ class _XraySection extends StatelessWidget {
               // the transport; a running tunnel keeps the
               // preset it started with.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsRoutingByNetworkType,
-                subtitle: AppLocalizations.of(context).emberSettingsUseADifferentRouting,
+                label: AppLocalizations.of(context)
+                    .emberSettingsRoutingByNetworkType,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsUseADifferentRouting,
                 divider: false,
                 trailing: MapToggle(
                   value: s.routingByNetwork,
@@ -2895,16 +3051,27 @@ class _XraySection extends StatelessWidget {
               if (s.routingByNetwork) ...[
                 _ChipGroupRow(
                   label: AppLocalizations.of(context).emberSettingsOnWiFi,
-                  subtitle: AppLocalizations.of(context).emberSettingsRoutingPresetForWi,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsRoutingPresetForWi,
                   chips: [
                     for (final preset in RoutingPreset.values)
                       EmberChip(
                         label: switch (preset) {
-                          RoutingPreset.global => AppLocalizations.of(context).presetGlobal,
-                          RoutingPreset.bypassLan => AppLocalizations.of(context).emberSettingsBypassLan,
-                          RoutingPreset.bypassIran => AppLocalizations.of(context).emberSettingsBypassIran,
-                          RoutingPreset.bypassChina => AppLocalizations.of(context).emberSettingsBypassChina,
-                          RoutingPreset.directAll => AppLocalizations.of(context).emberSettingsDirectAll,
+                          RoutingPreset.global => AppLocalizations.of(
+                            context,
+                          ).presetGlobal,
+                          RoutingPreset.bypassLan => AppLocalizations.of(
+                            context,
+                          ).emberSettingsBypassLan,
+                          RoutingPreset.bypassIran => AppLocalizations.of(
+                            context,
+                          ).emberSettingsBypassIran,
+                          RoutingPreset.bypassChina => AppLocalizations.of(
+                            context,
+                          ).emberSettingsBypassChina,
+                          RoutingPreset.directAll => AppLocalizations.of(
+                            context,
+                          ).emberSettingsDirectAll,
                         },
                         compact: true,
                         selected: s.routingPresetWifi == preset,
@@ -2918,17 +3085,28 @@ class _XraySection extends StatelessWidget {
                 ),
                 _ChipGroupRow(
                   label: AppLocalizations.of(context).emberSettingsOnMobileData,
-                  subtitle: AppLocalizations.of(context).emberSettingsRoutingPresetForMobile,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsRoutingPresetForMobile,
                   divider: false,
                   chips: [
                     for (final preset in RoutingPreset.values)
                       EmberChip(
                         label: switch (preset) {
-                          RoutingPreset.global => AppLocalizations.of(context).presetGlobal,
-                          RoutingPreset.bypassLan => AppLocalizations.of(context).emberSettingsBypassLan,
-                          RoutingPreset.bypassIran => AppLocalizations.of(context).emberSettingsBypassIran,
-                          RoutingPreset.bypassChina => AppLocalizations.of(context).emberSettingsBypassChina,
-                          RoutingPreset.directAll => AppLocalizations.of(context).emberSettingsDirectAll,
+                          RoutingPreset.global => AppLocalizations.of(
+                            context,
+                          ).presetGlobal,
+                          RoutingPreset.bypassLan => AppLocalizations.of(
+                            context,
+                          ).emberSettingsBypassLan,
+                          RoutingPreset.bypassIran => AppLocalizations.of(
+                            context,
+                          ).emberSettingsBypassIran,
+                          RoutingPreset.bypassChina => AppLocalizations.of(
+                            context,
+                          ).emberSettingsBypassChina,
+                          RoutingPreset.directAll => AppLocalizations.of(
+                            context,
+                          ).emberSettingsDirectAll,
                         },
                         compact: true,
                         selected: s.routingPresetMobile == preset,
@@ -2947,7 +3125,8 @@ class _XraySection extends StatelessWidget {
               // peer this profile carries.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsUseAllPeersOf,
-                subtitle: AppLocalizations.of(context).emberSettingsWhenAConfFile,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsWhenAConfFile,
                 divider: false,
                 trailing: MapToggle(
                   value: s.wgUseAllPeers,
@@ -2969,7 +3148,8 @@ class _XraySection extends StatelessWidget {
               // tunnel as a blackhole while it waits (2063).
               MapSettingRow(
                 label: AppLocalizations.of(context).emberLabelAutoReconnect,
-                subtitle: AppLocalizations.of(context).emberSettingsIfTheTunnelDrops,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsIfTheTunnelDrops,
                 divider: false,
                 trailing: MapToggle(
                   value: s.autoReconnect,
@@ -2985,8 +3165,10 @@ class _XraySection extends StatelessWidget {
               ),
               if (s.autoReconnect) ...[
                 _ChipGroupRow(
-                  label: AppLocalizations.of(context).emberSettingsReconnectDelay,
-                  subtitle: AppLocalizations.of(context).emberSettingsWaitBetweenTheDrop,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsReconnectDelay,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsWaitBetweenTheDrop,
                   chips: [
                     for (final n in const [5, 10, 20, 30])
                       EmberChip(
@@ -3002,8 +3184,10 @@ class _XraySection extends StatelessWidget {
                   ],
                 ),
                 _ChipGroupRow(
-                  label: AppLocalizations.of(context).emberSettingsReconnectAttempts,
-                  subtitle: AppLocalizations.of(context).emberSettingsTriesBeforeGivingUp,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsReconnectAttempts,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsTriesBeforeGivingUp,
                   divider: false,
                   chips: [
                     for (final n in const [3, 5, 10])
@@ -3036,7 +3220,8 @@ class _XraySection extends StatelessWidget {
               // can block — this switch cannot.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsKillSwitch,
-                subtitle: AppLocalizations.of(context).emberSettingsBlockAllTrafficWhile2,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsBlockAllTrafficWhile2,
                 trailing: MapToggle(
                   value: s.killSwitch,
                   onChanged: (v) async {
@@ -3068,8 +3253,10 @@ class _XraySection extends StatelessWidget {
               // from the rotation set. A profile with its own
               // fingerprint is never overridden.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsRotateTlsFingerprint,
-                subtitle: AppLocalizations.of(context).emberSettingsADifferentBrowserFingerprint,
+                label: AppLocalizations.of(context)
+                    .emberSettingsRotateTlsFingerprint,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsADifferentBrowserFingerprint,
                 trailing: MapToggle(
                   value: s.rotateTlsFingerprint,
                   onChanged: (v) async {
@@ -3088,8 +3275,10 @@ class _XraySection extends StatelessWidget {
               // cache, and an unshipped dependency helps no one;
               // see BUILD-LOG 2065.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsScheduledConfigHealthTest,
-                subtitle: AppLocalizations.of(context).emberSettingsReTestEveryConfig,
+                label: AppLocalizations.of(context)
+                    .emberSettingsScheduledConfigHealthTest,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsReTestEveryConfig,
                 trailing: MapToggle(
                   value: s.subHealthEnabled,
                   onChanged: (v) async {
@@ -3101,8 +3290,10 @@ class _XraySection extends StatelessWidget {
               ),
               if (s.subHealthEnabled)
                 _ChipGroupRow(
-                  label: AppLocalizations.of(context).emberSettingsHealthTestInterval,
-                  subtitle: AppLocalizations.of(context).emberSettingsHowOftenTheScheduled,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsHealthTestInterval,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsHowOftenTheScheduled,
                   divider: false,
                   chips: [
                     for (final n in const [6, 12, 24])
@@ -3148,7 +3339,8 @@ class _XraySection extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Text(
-                  AppLocalizations.of(context).emberSettingsAppliesAtNextConnect,
+                  AppLocalizations.of(context)
+                      .emberSettingsAppliesAtNextConnect,
                   style: Ember.caption,
                 ),
               ),
@@ -3180,10 +3372,7 @@ class _XraySection extends StatelessWidget {
                 ('Google DoH', 'https://dns.google/dns-query'),
                 ('Google DoH +one', 'https+one://dns.google/dns-query'),
                 ('Cloudflare DoH', 'https://cloudflare-dns.com/dns-query'),
-                (
-                  'Cloudflare +one',
-                  'https+one://cloudflare-dns.com/dns-query',
-                ),
+                ('Cloudflare +one', 'https+one://cloudflare-dns.com/dns-query'),
                 ('Quad9 DoH', 'https://dns.quad9.net/dns-query'),
               ])
                 _DnsProviderRow(
@@ -3205,7 +3394,8 @@ class _XraySection extends StatelessWidget {
               // nothing, and no default moves.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsAllDnsPresets,
-                subtitle: AppLocalizations.of(context).emberSettingsGlobalAndIranianResolvers,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsGlobalAndIranianResolvers,
                 trailing: _navChevron,
                 onTap: () async {
                   final picked = await Navigator.of(context).push<String>(
@@ -3285,7 +3475,7 @@ class _XraySection extends StatelessWidget {
                     ),
                     const SizedBox(height: 7),
                     Text(
-                                            // Build 2056 named the 2049 built-in
+                      // Build 2056 named the 2049 built-in
                       // fallback here when it rode the default
                       // shape; build 2101 removes that fallback
                       // (owner order 2026-11-18 — v2rayNG's
@@ -3298,18 +3488,32 @@ class _XraySection extends StatelessWidget {
                       // "never the local one" line must not be
                       // claimed for DoQ.
                       AppLocalizations.of(context).emberSettingsResolutionOrder(
-                        (primaryResolver(s)).toString(),
-                        (s.dnsGroup
-                            ? AppLocalizations.of(context).emberSettingsDnsGroupPrefix(dnsGroupMembers.map((m) => resolverUnderTransport(m, s.remoteDnsProto)).join(' → '))
-                            : s.dnsFallback
-                            ? ' → ${resolverUnderTransport(s.fallbackDns.trim(), s.remoteDnsProto)}'
-                            : '').toString(),
-                      ) +
-                      (s.remoteDnsProto == 'doq'
-                          ? AppLocalizations.of(context).emberSettingsDnsDoqSuffix
-                          : s.remoteDnsProto == 'dnscrypt'
-                          ? AppLocalizations.of(context).emberSettingsDnsCryptSuffix
-                          : AppLocalizations.of(context).emberSettingsDnsProviderSuffix),
+                            (primaryResolver(s)).toString(),
+                            (s.dnsGroup
+                                    ? AppLocalizations.of(context)
+                                          .emberSettingsDnsGroupPrefix(
+                                            dnsGroupMembers
+                                                .map(
+                                                  (m) => resolverUnderTransport(
+                                                    m,
+                                                    s.remoteDnsProto,
+                                                  ),
+                                                )
+                                                .join(' → '),
+                                          )
+                                    : s.dnsFallback
+                                    ? ' → ${resolverUnderTransport(s.fallbackDns.trim(), s.remoteDnsProto)}'
+                                    : '')
+                                .toString(),
+                          ) +
+                          (s.remoteDnsProto == 'doq'
+                              ? AppLocalizations.of(context)
+                                    .emberSettingsDnsDoqSuffix
+                              : s.remoteDnsProto == 'dnscrypt'
+                              ? AppLocalizations.of(context)
+                                    .emberSettingsDnsCryptSuffix
+                              : AppLocalizations.of(context)
+                                    .emberSettingsDnsProviderSuffix),
                       style: Ember.caption,
                     ),
                   ],
@@ -3333,7 +3537,8 @@ class _XraySection extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 6, bottom: 2),
                 child: Text(
-                  AppLocalizations.of(context).emberSettingsAppliesToWireguardLantern,
+                  AppLocalizations.of(context)
+                      .emberSettingsAppliesToWireguardLantern,
                   style: Ember.caption,
                 ),
               ),
@@ -3341,8 +3546,10 @@ class _XraySection extends StatelessWidget {
               // for the local field — a tap fills it with the
               // preset's first address.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsLocalDnsPresets,
-                subtitle: AppLocalizations.of(context).emberSettingsGlobalAndIranianResolvers2,
+                label: AppLocalizations.of(context)
+                    .emberSettingsLocalDnsPresets,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsGlobalAndIranianResolvers2,
                 trailing: _navChevron,
                 onTap: () async {
                   final picked = await Navigator.of(context).push<String>(
@@ -3365,8 +3572,10 @@ class _XraySection extends StatelessWidget {
               // remote resolver becomes AdGuard's filtering
               // DoH — ads and trackers fail at resolution.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsBlockAdsTrackers,
-                subtitle: AppLocalizations.of(context).emberSettingsResolveThroughAdguardS,
+                label: AppLocalizations.of(context)
+                    .emberSettingsBlockAdsTrackers,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsResolveThroughAdguardS,
                 trailing: MapToggle(
                   value: s.adBlockDoh,
                   onChanged: (v) async {
@@ -3385,7 +3594,8 @@ class _XraySection extends StatelessWidget {
               // while on (the builder says so too).
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsDnsGroup,
-                subtitle: AppLocalizations.of(context).emberSettingsGoogleCloudflareAndQuad9,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsGoogleCloudflareAndQuad9,
                 trailing: MapToggle(
                   value: s.dnsGroup,
                   onChanged: (v) async {
@@ -3402,8 +3612,10 @@ class _XraySection extends StatelessWidget {
               // per-resolver timeouts have no field in the
               // core's DNS schema and are not offered.)
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsDisableDnsCache,
-                subtitle: AppLocalizations.of(context).emberSettingsTheCoreReResolves,
+                label: AppLocalizations.of(context)
+                    .emberSettingsDisableDnsCache,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsTheCoreReResolves,
                 trailing: MapToggle(
                   value: s.dnsCacheDisabled,
                   onChanged: (v) async {
@@ -3419,7 +3631,8 @@ class _XraySection extends StatelessWidget {
               // ad-block filter's answers.
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsDnsFallback,
-                subtitle: AppLocalizations.of(context).emberSettingsUsedOnlyWhenThe,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsUsedOnlyWhenThe,
                 trailing: MapToggle(
                   value: s.dnsFallback,
                   onChanged: (v) async {
@@ -3483,7 +3696,8 @@ class _XraySection extends StatelessWidget {
                   // named reason instead of breaking every connect
                   // with a generic start failure.
                   final problem = port == null
-                      ? AppLocalizations.of(context).emberSettingsEnterAPortNumber
+                      ? AppLocalizations.of(context)
+                            .emberSettingsEnterAPortNumber
                       : validateXrayPorts(
                           socksPort: port,
                           httpPort: s.httpPort,
@@ -3511,7 +3725,8 @@ class _XraySection extends StatelessWidget {
                 onSubmit: (v) async {
                   final port = int.tryParse(v);
                   final problem = port == null
-                      ? AppLocalizations.of(context).emberSettingsEnterAPortNumber
+                      ? AppLocalizations.of(context)
+                            .emberSettingsEnterAPortNumber
                       : validateXrayPorts(
                           socksPort: s.socksPort,
                           httpPort: port,
@@ -3542,8 +3757,10 @@ class _XraySection extends StatelessWidget {
             title: AppLocalizations.of(context).emberSettingsLanSharing,
             children: [
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsShareOnLocalNetwork,
-                subtitle: AppLocalizations.of(context).emberSettingsOtherDevicesOnYour,
+                label: AppLocalizations.of(context)
+                    .emberSettingsShareOnLocalNetwork,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsOtherDevicesOnYour,
                 trailing: MapToggle(
                   value: s.lanShareEnabled,
                   onChanged: (v) async {
@@ -3560,8 +3777,10 @@ class _XraySection extends StatelessWidget {
                 ),
                 const Divider(color: MapUi.line, height: 1),
                 MapSettingRow(
-                  label: AppLocalizations.of(context).emberSettingsRequireUsernameAndPassword,
-                  subtitle: AppLocalizations.of(context).emberSettingsOtherDevicesMustLog,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsRequireUsernameAndPassword,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsOtherDevicesMustLog,
                   trailing: MapToggle(
                     value: s.lanShareAuth,
                     onChanged: (v) async {
@@ -3579,8 +3798,11 @@ class _XraySection extends StatelessWidget {
                       if (v.isEmpty) {
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                             SnackBar(
-                              content: Text(AppLocalizations.of(context).emberSettingsEnterAUsername),
+                            SnackBar(
+                              content: Text(
+                                AppLocalizations.of(context)
+                                    .emberSettingsEnterAUsername,
+                              ),
                               duration: Duration(seconds: 6),
                             ),
                           );
@@ -3600,8 +3822,11 @@ class _XraySection extends StatelessWidget {
                       if (v.isEmpty) {
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                             SnackBar(
-                              content: Text(AppLocalizations.of(context).emberSettingsEnterAPassword),
+                            SnackBar(
+                              content: Text(
+                                AppLocalizations.of(context)
+                                    .emberSettingsEnterAPassword,
+                              ),
                               duration: Duration(seconds: 6),
                             ),
                           );
@@ -3625,7 +3850,8 @@ class _XraySection extends StatelessWidget {
                   Padding(
                     padding: EdgeInsets.symmetric(vertical: 8),
                     child: Text(
-                      AppLocalizations.of(context).emberSettingsEnterAUsernameAnd2,
+                      AppLocalizations.of(context)
+                          .emberSettingsEnterAUsernameAnd2,
                       style: Ember.caption,
                     ),
                   ),
@@ -3640,9 +3866,10 @@ class _XraySection extends StatelessWidget {
             title: AppLocalizations.of(context).emberSettingsLocalProxy,
             children: [
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsDedicatedBrowserPort,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsAFixedHttpProxy((s.browserPort).toString()),
+                label: AppLocalizations.of(context)
+                    .emberSettingsDedicatedBrowserPort,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsAFixedHttpProxy((s.browserPort).toString()),
                 trailing: MapToggle(
                   value: s.browserPortEnabled,
                   onChanged: (v) async {
@@ -3662,9 +3889,10 @@ class _XraySection extends StatelessWidget {
                     if (port == null || port < 1024 || port > 65535) {
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
-                           SnackBar(
+                          SnackBar(
                             content: Text(
-                              AppLocalizations.of(context).emberSettingsEnterAPortBetween,
+                              AppLocalizations.of(context)
+                                  .emberSettingsEnterAPortBetween,
                             ),
                             duration: Duration(seconds: 6),
                           ),
@@ -3679,8 +3907,10 @@ class _XraySection extends StatelessWidget {
               ],
               const Divider(color: MapUi.line, height: 1),
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsRequireALoginOn,
-                subtitle: AppLocalizations.of(context).emberSettingsTheLocalSocksAnd,
+                label: AppLocalizations.of(context)
+                    .emberSettingsRequireALoginOn,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsTheLocalSocksAnd,
                 trailing: MapToggle(
                   value: s.localProxyAuth,
                   onChanged: (v) async {
@@ -3713,7 +3943,8 @@ class _XraySection extends StatelessWidget {
                   Padding(
                     padding: EdgeInsets.symmetric(vertical: 8),
                     child: Text(
-                      AppLocalizations.of(context).emberSettingsEnterAUsernameAnd,
+                      AppLocalizations.of(context)
+                          .emberSettingsEnterAUsernameAnd,
                       style: Ember.caption,
                     ),
                   ),
@@ -3771,9 +4002,10 @@ class _XraySection extends StatelessWidget {
             title: AppLocalizations.of(context).emberSettingsVisualRules,
             children: [
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsVisualRuleBuilder,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsBuildRoutingRulesAs,
+                label: AppLocalizations.of(context)
+                    .emberSettingsVisualRuleBuilder,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsBuildRoutingRulesAs,
                 trailing: MapToggle(
                   value: s.visualRulesEnabled,
                   onChanged: (v) async {
@@ -3785,23 +4017,34 @@ class _XraySection extends StatelessWidget {
               if (s.visualRulesEnabled) ...[
                 for (final rule in _builderRuleSet().rules)
                   MapSettingRow(
-                    label: rule.name.isEmpty ? AppLocalizations.of(context).emberSettingsUnnamedRule : rule.name,
-                    subtitle:
-                        AppLocalizations.of(context).emberSettingsSendsMatchesTo((rule.outboundTag).toString(), (rule.enabled ? '' : AppLocalizations.of(context).emberSettingsOffSuffix).toString()),
+                    label: rule.name.isEmpty
+                        ? AppLocalizations.of(context).emberSettingsUnnamedRule
+                        : rule.name,
+                    subtitle: AppLocalizations.of(context)
+                        .emberSettingsSendsMatchesTo(
+                          (rule.outboundTag).toString(),
+                          (rule.enabled
+                                  ? ''
+                                  : AppLocalizations.of(context)
+                                        .emberSettingsOffSuffix)
+                              .toString(),
+                        ),
                     trailing: _navChevron,
                     onTap: () => _openBuilderRule(context, rule),
                   ),
                 MapSettingRow(
                   label: AppLocalizations.of(context).emberSettingsAddRule,
-                  subtitle: AppLocalizations.of(context).emberSettingsANewRuleIn,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsANewRuleIn,
                   trailing: _navChevron,
                   onTap: () => _openBuilderRule(context, null),
                 ),
               ],
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsPerServiceExceptions,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsOneTapRoutingExceptions,
+                label: AppLocalizations.of(context)
+                    .emberSettingsPerServiceExceptions,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsOneTapRoutingExceptions,
                 divider: false,
                 trailing: MapToggle(
                   value: s.serviceExceptionsEnabled,
@@ -3818,9 +4061,10 @@ class _XraySection extends StatelessWidget {
               // visible only behind its own gate.
               if (s.rulesetImportEnabled)
                 MapSettingRow(
-                  label: AppLocalizations.of(context).emberSettingsImportRuleSetFrom,
-                  subtitle:
-                      AppLocalizations.of(context).emberSettingsFetchARemoteRule,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsImportRuleSetFrom,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsFetchARemoteRule,
                   trailing: _navChevron,
                   divider: false,
                   onTap: () => _importRuleset(context),
@@ -3845,8 +4089,10 @@ class _XraySection extends StatelessWidget {
               // sweep): the hours value lived in the model with no
               // UI row — now a chip row in the Subscriptions panel.
               _ChipGroupRow(
-                label: AppLocalizations.of(context).emberSettingsSubscriptionRefresh,
-                subtitle: AppLocalizations.of(context).emberSettingsHoursBetweenAutomaticSubscription,
+                label: AppLocalizations.of(context)
+                    .emberSettingsSubscriptionRefresh,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsHoursBetweenAutomaticSubscription,
                 chips: [
                   for (final n in const [6, 12, 24, 48, 72])
                     EmberChip(
@@ -3864,9 +4110,10 @@ class _XraySection extends StatelessWidget {
               // HWID switch — default OFF; while off, fetches
               // send exactly build 2133's headers.
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsDeviceHwidHeader,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsSendThisDeviceS,
+                label: AppLocalizations.of(context)
+                    .emberSettingsDeviceHwidHeader,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsSendThisDeviceS,
                 trailing: MapToggle(
                   value: s.subHwidEnabled,
                   onChanged: (v) async {
@@ -3882,7 +4129,8 @@ class _XraySection extends StatelessWidget {
                 MapSettingRow(
                   label: AppLocalizations.of(context).emberSettingsDeviceId,
                   subtitle: s.deviceHwid.isEmpty
-                      ? AppLocalizations.of(context).emberSettingsCreatedOnTheNext
+                      ? AppLocalizations.of(context)
+                            .emberSettingsCreatedOnTheNext
                       : s.deviceHwid,
                   trailing: const Icon(
                     Icons.copy_rounded,
@@ -3897,16 +4145,21 @@ class _XraySection extends StatelessWidget {
                           );
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                               SnackBar(
-                                content: Text(AppLocalizations.of(context).emberSettingsDeviceIdCopied),
+                              SnackBar(
+                                content: Text(
+                                  AppLocalizations.of(context)
+                                      .emberSettingsDeviceIdCopied,
+                                ),
                               ),
                             );
                           }
                         },
                 ),
                 MapSettingRow(
-                  label: AppLocalizations.of(context).emberSettingsRegenerateDeviceId,
-                  subtitle: AppLocalizations.of(context).emberSettingsPanelsWillSeeA,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsRegenerateDeviceId,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsPanelsWillSeeA,
                   trailing: const Icon(
                     Icons.refresh_rounded,
                     size: 18,
@@ -3949,8 +4202,8 @@ class _XraySection extends StatelessWidget {
             children: [
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsTrafficHistory,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsRecordEachConfigS,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsRecordEachConfigS,
                 trailing: MapToggle(
                   value: s.trafficHistoryEnabled,
                   onChanged: (v) async {
@@ -3962,7 +4215,8 @@ class _XraySection extends StatelessWidget {
               if (s.trafficHistoryEnabled)
                 MapSettingRow(
                   label: AppLocalizations.of(context).emberSettingsTrafficChart,
-                  subtitle: AppLocalizations.of(context).emberSettingsWhatEachConfigMoved,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsWhatEachConfigMoved,
                   trailing: _navChevron,
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(
@@ -3972,8 +4226,8 @@ class _XraySection extends StatelessWidget {
                 ),
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsSmartGroups,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsGatherConfigsIntoGroups,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsGatherConfigsIntoGroups,
                 trailing: MapToggle(
                   value: s.smartGroupsEnabled,
                   onChanged: (v) async {
@@ -3984,9 +4238,12 @@ class _XraySection extends StatelessWidget {
               ),
               if (s.smartGroupsEnabled)
                 MapSettingRow(
-                  label: AppLocalizations.of(context).emberSettingsSmartGroupRules,
-                  subtitle:
-                      AppLocalizations.of(context).emberSettingsRule((s.smartGroupRules.length).toString(), (s.smartGroupRules.length == 1 ? '' : 's').toString()),
+                  label: AppLocalizations.of(context)
+                      .emberSettingsSmartGroupRules,
+                  subtitle: AppLocalizations.of(context).emberSettingsRule(
+                    (s.smartGroupRules.length).toString(),
+                    (s.smartGroupRules.length == 1 ? '' : 's').toString(),
+                  ),
                   trailing: _navChevron,
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(
@@ -3995,9 +4252,10 @@ class _XraySection extends StatelessWidget {
                   ),
                 ),
               MapSettingRow(
-                label: AppLocalizations.of(context).emberSettingsProviderDnsForServers,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsResolveASubscriptionS,
+                label: AppLocalizations.of(context)
+                    .emberSettingsProviderDnsForServers,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsResolveASubscriptionS,
                 trailing: MapToggle(
                   value: s.providerDnsEnabled,
                   onChanged: (v) async {
@@ -4019,8 +4277,8 @@ class _XraySection extends StatelessWidget {
             children: [
               MapSettingRow(
                 label: AppLocalizations.of(context).emberSettingsDpiStrategyLab,
-                subtitle:
-                    AppLocalizations.of(context).emberSettingsTestWhichEvasionStrategy,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsTestWhichEvasionStrategy,
                 trailing: MapToggle(
                   value: s.dpiLabEnabled,
                   onChanged: (v) async {
@@ -4032,13 +4290,13 @@ class _XraySection extends StatelessWidget {
               ),
               if (s.dpiLabEnabled)
                 MapSettingRow(
-                  label: AppLocalizations.of(context).emberSettingsOpenTheStrategyLab,
-                  subtitle: AppLocalizations.of(context).emberSettingsRunDiscoverySeeRemembered,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsOpenTheStrategyLab,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsRunDiscoverySeeRemembered,
                   trailing: _navChevron,
                   onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => DpiLabPage(xray: xray),
-                    ),
+                    MaterialPageRoute(builder: (_) => DpiLabPage(xray: xray)),
                   ),
                   divider: true,
                 ),
@@ -4048,8 +4306,8 @@ class _XraySection extends StatelessWidget {
               if (s.dpiLabEnabled)
                 MapSettingRow(
                   label: AppLocalizations.of(context).emberSettingsSenpaiScanner,
-                  subtitle:
-                      AppLocalizations.of(context).emberSettingsDiscoverWorkingEndpointsWith,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsDiscoverWorkingEndpointsWith,
                   trailing: MapToggle(
                     value: s.senpaiEnabled,
                     onChanged: (v) async {
@@ -4061,13 +4319,13 @@ class _XraySection extends StatelessWidget {
                 ),
               if (s.dpiLabEnabled && s.senpaiEnabled)
                 MapSettingRow(
-                  label: AppLocalizations.of(context).emberSettingsOpenTheSenpaiScanner,
-                  subtitle: AppLocalizations.of(context).emberSettingsScanResumeImportTop,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsOpenTheSenpaiScanner,
+                  subtitle: AppLocalizations.of(context)
+                      .emberSettingsScanResumeImportTop,
                   trailing: _navChevron,
                   onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => SenpaiPage(xray: xray),
-                    ),
+                    MaterialPageRoute(builder: (_) => SenpaiPage(xray: xray)),
                   ),
                   divider: false,
                 ),
@@ -4126,8 +4384,13 @@ class _XraySection extends StatelessWidget {
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 24),
                   child: Text(
-                    xray.storeError ?? AppLocalizations.of(context).emberSettingsTheBackupCouldNot,
-                    style: const TextStyle(color: Ember.dim, fontSize: Ember.fontBody),
+                    xray.storeError ??
+                        AppLocalizations.of(context)
+                            .emberSettingsTheBackupCouldNot,
+                    style: const TextStyle(
+                      color: Ember.dim,
+                      fontSize: Ember.fontBody,
+                    ),
                   ),
                 );
               }
@@ -4167,9 +4430,10 @@ class _XraySection extends StatelessWidget {
                   const SizedBox(height: 14),
                   Row(
                     children: [
-                       Expanded(
+                      Expanded(
                         child: Text(
-                          AppLocalizations.of(context).emberSettingsProfilesInside,
+                          AppLocalizations.of(context)
+                              .emberSettingsProfilesInside,
                           style: TextStyle(
                             fontSize: Ember.fontBody,
                             color: MapUi.text,
@@ -4189,9 +4453,10 @@ class _XraySection extends StatelessWidget {
                   const Divider(color: MapUi.line, height: 18, thickness: 1),
                   Row(
                     children: [
-                       Expanded(
+                      Expanded(
                         child: Text(
-                          AppLocalizations.of(context).emberSettingsSubscriptionsInside,
+                          AppLocalizations.of(context)
+                              .emberSettingsSubscriptionsInside,
                           style: TextStyle(
                             fontSize: Ember.fontBody,
                             color: MapUi.text,
@@ -4237,8 +4502,10 @@ class _XraySection extends StatelessWidget {
                             SnackBar(
                               content: Text(
                                 saved
-                                    ? AppLocalizations.of(context).emberSettingsBackupSavedToA
-                                    : AppLocalizations.of(context).emberSettingsSaveCancelled,
+                                    ? AppLocalizations.of(context)
+                                          .emberSettingsBackupSavedToA
+                                    : AppLocalizations.of(context)
+                                          .emberSettingsSaveCancelled,
                               ),
                             ),
                           );
@@ -4253,7 +4520,7 @@ class _XraySection extends StatelessWidget {
                           borderRadius: BorderRadius.circular(999),
                           border: Border.all(color: MapUi.lineStrong),
                         ),
-                        child:  Text(
+                        child: Text(
                           AppLocalizations.of(context).emberSettingsSaveToFile,
                           style: TextStyle(
                             fontSize: Ember.fontBody,
@@ -4283,9 +4550,13 @@ class _XraySection extends StatelessWidget {
                   // backup dialog too — up to 2118 this
                   // surface showed the data with no word
                   // about what is NOT in it.
-                   Text(
-                    AppLocalizations.of(context).emberSettingsWhatNeverTravelsIn,
-                    style: TextStyle(color: Ember.dim, fontSize: Ember.fontSmall),
+                  Text(
+                    AppLocalizations.of(context)
+                        .emberSettingsWhatNeverTravelsIn,
+                    style: TextStyle(
+                      color: Ember.dim,
+                      fontSize: Ember.fontSmall,
+                    ),
                   ),
                 ],
               );
@@ -4307,13 +4578,14 @@ class _XraySection extends StatelessWidget {
                   : () async {
                       await XrayPlatform.shareText(
                         snap.data!,
-                        title: AppLocalizations.of(context).emberSettingsEmberBackup,
+                        title: AppLocalizations.of(context)
+                            .emberSettingsEmberBackup,
                       );
                       if (dialogContext.mounted) {
                         Navigator.of(dialogContext).pop();
                       }
                     },
-              child:  Text(AppLocalizations.of(context).emberSettingsShare),
+              child: Text(AppLocalizations.of(context).emberSettingsShare),
             ),
           ),
           FutureBuilder<String?>(
@@ -4361,7 +4633,10 @@ class _XraySection extends StatelessWidget {
                   ),
                 );
               },
-              child:  Text(AppLocalizations.of(context).emberSettingsTransferToAnotherDevice),
+              child: Text(
+                AppLocalizations.of(context)
+                    .emberSettingsTransferToAnotherDevice,
+              ),
             ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
@@ -4427,7 +4702,10 @@ class _XraySection extends StatelessWidget {
                           ),
                         );
                       },
-                child:  Text(AppLocalizations.of(context).emberSettingsReceiveFromAnotherDevice),
+                child: Text(
+                  AppLocalizations.of(context)
+                      .emberSettingsReceiveFromAnotherDevice,
+                ),
               ),
             TextButton(
               onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
@@ -4455,8 +4733,7 @@ class _XraySection extends StatelessWidget {
                       // that is a failed restore, reported
                       // as one, not an uncaught error.
                       var settingsFailed = false;
-                      if (result?.appSettingsJson != null &&
-                          settings != null) {
+                      if (result?.appSettingsJson != null && settings != null) {
                         try {
                           await settings!.applyRestoredSettings(
                             result!.appSettingsJson!,
@@ -4493,16 +4770,23 @@ class _XraySection extends StatelessWidget {
                               result == null || settingsFailed
                                   ? l.restoreFailed
                                   : result.skipped > 0
-                                  ? AppLocalizations.of(context).emberSettingsDamagedSkippedFull(
+                                  ? AppLocalizations.of(
+                                      context,
+                                    ).emberSettingsDamagedSkippedFull(
                                       (l.restoreOk).toString(),
                                       (result.skipped).toString(),
                                       (result.skipped == 1
-                                              ? AppLocalizations.of(context).emberSettingsEntryWas
-                                              : AppLocalizations.of(context).emberSettingsEntriesWere)
+                                              ? AppLocalizations.of(context)
+                                                    .emberSettingsEntryWas
+                                              : AppLocalizations.of(context)
+                                                    .emberSettingsEntriesWere)
                                           .toString(),
                                       // Build 2095 (audit 4a-3):
                                       // transform notes ride along.
-                                      (result.notes.isEmpty ? '' : ' ${result.notes.join(' ')}').toString(),
+                                      (result.notes.isEmpty
+                                              ? ''
+                                              : ' ${result.notes.join(' ')}')
+                                          .toString(),
                                       // Build 2125 (A25-07):
                                       // unapplied engine
                                       // sections are named.
@@ -4512,9 +4796,23 @@ class _XraySection extends StatelessWidget {
                                           .toString(),
                                     )
                                   : result.notes.isNotEmpty
-                                  ? AppLocalizations.of(context).emberSettingsText((l.restoreOk).toString(), (result.notes.join(' ')).toString(), (engineFailures.isEmpty ? '' : ' ${AppLocalizations.of(context).emberSettingsSectionsNotApplied(engineFailures.join(', '))}').toString())
+                                  ? AppLocalizations.of(
+                                      context,
+                                    ).emberSettingsText(
+                                      (l.restoreOk).toString(),
+                                      (result.notes.join(' ')).toString(),
+                                      (engineFailures.isEmpty
+                                              ? ''
+                                              : ' ${AppLocalizations.of(context).emberSettingsSectionsNotApplied(engineFailures.join(', '))}')
+                                          .toString(),
+                                    )
                                   : engineFailures.isNotEmpty
-                                  ? AppLocalizations.of(context).emberSettingsTheseSectionsCouldNot((l.restoreOk).toString(), (engineFailures.join(', ')).toString())
+                                  ? AppLocalizations.of(context)
+                                        .emberSettingsTheseSectionsCouldNot(
+                                          (l.restoreOk).toString(),
+                                          (engineFailures.join(', '))
+                                              .toString(),
+                                        )
                                   : l.restoreOk,
                             ),
                           ),
@@ -4575,7 +4873,10 @@ class _LanShareAddressesState extends State<_LanShareAddresses> {
     if (!_done) {
       return Padding(
         padding: EdgeInsets.symmetric(vertical: 8),
-        child: Text(AppLocalizations.of(context).emberSettingsFindingTheLocalAddress, style: Ember.caption),
+        child: Text(
+          AppLocalizations.of(context).emberSettingsFindingTheLocalAddress,
+          style: Ember.caption,
+        ),
       );
     }
     final address = _address;
@@ -4622,8 +4923,13 @@ class _LanAddressRow extends StatelessWidget {
           onPressed: () async {
             await Clipboard.setData(ClipboardData(text: url));
             if (context.mounted) {
-              ScaffoldMessenger.of(context)
-                  .showSnackBar( SnackBar(content: Text(AppLocalizations.of(context).emberSettingsCopied)));
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    AppLocalizations.of(context).emberSettingsCopied,
+                  ),
+                ),
+              );
             }
           },
         ),
@@ -4692,8 +4998,9 @@ class _DnsProviderRow extends StatelessWidget {
                                 color: Ember.orange,
                                 borderRadius: BorderRadius.circular(999),
                               ),
-                              child:  Text(
-                                AppLocalizations.of(context).emberSettingsSelected,
+                              child: Text(
+                                AppLocalizations.of(context)
+                                    .emberSettingsSelected,
                                 style: TextStyle(
                                   fontSize: Ember.fontMicro,
                                   fontWeight: FontWeight.w700,
@@ -4921,7 +5228,10 @@ class _HostsRow extends StatelessWidget {
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(24),
               ),
-              title: Text(AppLocalizations.of(context).emberSettingsCustomDnsHosts, style: Ember.heading),
+              title: Text(
+                AppLocalizations.of(context).emberSettingsCustomDnsHosts,
+                style: Ember.heading,
+              ),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -4963,8 +5273,11 @@ class _HostsRow extends StatelessWidget {
                     final parsed = parseDnsHostsText(controller.text);
                     if (parsed.invalidLines.isNotEmpty) {
                       setDialogState(() {
-                        error =
-                            AppLocalizations.of(context).emberSettingsCheckTheseLines((parsed.invalidLines.take(3).join(', ')).toString());
+                        error = AppLocalizations.of(context)
+                            .emberSettingsCheckTheseLines(
+                              (parsed.invalidLines.take(3).join(', '))
+                                  .toString(),
+                            );
                       });
                       return;
                     }
@@ -4985,7 +5298,12 @@ class _HostsRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 13),
       child: Row(
         children: [
-          Expanded(child: Text(AppLocalizations.of(context).emberSettingsCustomDnsHosts, style: Ember.body)),
+          Expanded(
+            child: Text(
+              AppLocalizations.of(context).emberSettingsCustomDnsHosts,
+              style: Ember.body,
+            ),
+          ),
           MapValueChip(text: latDigits(hosts.length)),
         ],
       ),
@@ -5027,13 +5345,17 @@ class _MixinsRow extends StatelessWidget {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(24),
                 ),
-                title: Text(AppLocalizations.of(context).emberSettingsConfigMixins, style: Ember.heading),
+                title: Text(
+                  AppLocalizations.of(context).emberSettingsConfigMixins,
+                  style: Ember.heading,
+                ),
                 content: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      AppLocalizations.of(context).emberSettingsYourOwnJsonMerged,
+                      AppLocalizations.of(context)
+                          .emberSettingsYourOwnJsonMerged,
                       style: Ember.caption,
                     ),
                     const SizedBox(height: 8),
@@ -5068,7 +5390,7 @@ class _MixinsRow extends StatelessWidget {
                   ),
                   TextButton(
                     onPressed: () => Navigator.of(dialogContext).pop(''),
-                    child:  Text(
+                    child: Text(
                       AppLocalizations.of(context).emberSettingsClear,
                       style: TextStyle(color: Ember.dim),
                     ),
@@ -5100,9 +5422,17 @@ class _MixinsRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 13),
         child: Row(
           children: [
-            Expanded(child: Text(AppLocalizations.of(context).emberSettingsConfigMixins, style: Ember.body)),
+            Expanded(
+              child: Text(
+                AppLocalizations.of(context).emberSettingsConfigMixins,
+                style: Ember.body,
+              ),
+            ),
             MapValueChip(
-              text: keyCount == 0 ? AppLocalizations.of(context).emberMozillaBootstrapOff : AppLocalizations.of(context).emberSettingsKeys((latDigits(keyCount)).toString()),
+              text: keyCount == 0
+                  ? AppLocalizations.of(context).emberMozillaBootstrapOff
+                  : AppLocalizations.of(context)
+                        .emberSettingsKeys((latDigits(keyCount)).toString()),
             ),
           ],
         ),
@@ -5133,7 +5463,10 @@ Future<void> _pickConnectionColumns(
     context: context,
     builder: (dialogContext) => AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      title: Text(AppLocalizations.of(context).emberSettingsConnectionColumns, style: Ember.heading),
+      title: Text(
+        AppLocalizations.of(context).emberSettingsConnectionColumns,
+        style: Ember.heading,
+      ),
       content: StatefulBuilder(
         builder: (context, setLocal) => Column(
           mainAxisSize: MainAxisSize.min,
@@ -5159,7 +5492,10 @@ Future<void> _pickConnectionColumns(
       actions: [
         TextButton(
           onPressed: () => Navigator.of(dialogContext).pop(false),
-          child:  Text(AppLocalizations.of(context).emberShellCancel, style: TextStyle(color: Ember.dim)),
+          child: Text(
+            AppLocalizations.of(context).emberShellCancel,
+            style: TextStyle(color: Ember.dim),
+          ),
         ),
         EmberButton(
           label: AppLocalizations.of(context).save,
@@ -5205,21 +5541,33 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
       builder: (context, _) {
         final u = updater;
         final stateLine = switch (u.state) {
-          EmberUpdateState.idle => AppLocalizations.of(context).emberSettingsNotCheckedYet,
-          EmberUpdateState.checking => AppLocalizations.of(context).emberSettingsCheckingGithub,
-          EmberUpdateState.upToDate => AppLocalizations.of(context).emberInfoLatestBuild,
+          EmberUpdateState.idle => AppLocalizations.of(
+            context,
+          ).emberSettingsNotCheckedYet,
+          EmberUpdateState.checking => AppLocalizations.of(
+            context,
+          ).emberSettingsCheckingGithub,
+          EmberUpdateState.upToDate => AppLocalizations.of(
+            context,
+          ).emberInfoLatestBuild,
           EmberUpdateState.available =>
-            AppLocalizations.of(context).emberInfoUpdateAvailable((latDigits('${u.release!.build}')).toString()),
+            AppLocalizations.of(context).emberInfoUpdateAvailable(
+              (latDigits('${u.release!.build}')).toString(),
+            ),
           EmberUpdateState.downloading =>
-            AppLocalizations.of(context).emberSettingsDownloading((latDigits('${(u.progress * 100).round()}')).toString()),
+            AppLocalizations.of(context).emberSettingsDownloading(
+              (latDigits('${(u.progress * 100).round()}')).toString(),
+            ),
           // Build 2119 (audit F-11): a download the feed
           // gave no checksum for is offered as what it
           // is — unverified — not with the same words as
           // a verified one.
           EmberUpdateState.downloaded =>
             u.downloadedVerified
-                ? AppLocalizations.of(context).emberSettingsDownloadedReadyToInstall2
-                : AppLocalizations.of(context).emberSettingsDownloadedReadyToInstall,
+                ? AppLocalizations.of(context)
+                      .emberSettingsDownloadedReadyToInstall2
+                : AppLocalizations.of(context)
+                      .emberSettingsDownloadedReadyToInstall,
           EmberUpdateState.error => u.errorText,
           // Build 2125 (audit A25-52 / P-56): an
           // unresolvable own-build reads as what it is —
@@ -5231,8 +5579,9 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
           // is named, with the reason it is not offered as
           // an update — it can still be downloaded and
           // installed by hand from the block below.
-          EmberUpdateState.uncomparable =>
-            AppLocalizations.of(context).emberSettingsReleaseIsPublishedBut((u.release!.tag).toString()),
+          EmberUpdateState.uncomparable => AppLocalizations.of(
+            context,
+          ).emberSettingsReleaseIsPublishedBut((u.release!.tag).toString()),
         };
         return MapSettingsPanel(
           title: AppLocalizations.of(context).emberSettingsAppUpdates,
@@ -5252,7 +5601,8 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          AppLocalizations.of(context).emberSettingsCurrentVersion,
+                          AppLocalizations.of(context)
+                              .emberSettingsCurrentVersion,
                           style: const TextStyle(
                             fontSize: Ember.fontBody,
                             fontWeight: FontWeight.w500,
@@ -5261,7 +5611,11 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          AppLocalizations.of(context).emberSettingsRalysndEmberBuild((appVersion).toString(), (latDigits(appBuildNumber)).toString()),
+                          AppLocalizations.of(context)
+                              .emberSettingsRalysndEmberBuild(
+                                (appVersion).toString(),
+                                (latDigits(appBuildNumber)).toString(),
+                              ),
                           style: const TextStyle(
                             fontSize: Ember.fontMicro,
                             color: MapUi.dim,
@@ -5282,8 +5636,10 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
             MapSettingRow(
               label: AppLocalizations.of(context).emberSettingsUpdateChannel,
               subtitle: u.settings.updateChannel == 'beta'
-                  ? AppLocalizations.of(context).emberSettingsBetaNewestReleaseIncluding
-                  : AppLocalizations.of(context).emberSettingsStableTheLatestFinished,
+                  ? AppLocalizations.of(context)
+                        .emberSettingsBetaNewestReleaseIncluding
+                  : AppLocalizations.of(context)
+                        .emberSettingsStableTheLatestFinished,
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -5324,7 +5680,10 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
               // same busy gate.
               trailing: TextButton(
                 onPressed: u.busy ? null : () => u.check(manual: true),
-                child: Text(AppLocalizations.of(context).emberCheck, style: Ember.microLabelOrange),
+                child: Text(
+                  AppLocalizations.of(context).emberCheck,
+                  style: Ember.microLabelOrange,
+                ),
               ),
             ),
             if ((u.state == EmberUpdateState.available ||
@@ -5356,7 +5715,11 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              _notesExpanded ? AppLocalizations.of(context).emberSettingsShowLess : AppLocalizations.of(context).emberSettingsShowMore,
+                              _notesExpanded
+                                  ? AppLocalizations.of(context)
+                                        .emberSettingsShowLess
+                                  : AppLocalizations.of(context)
+                                        .emberSettingsShowMore,
                               style: Ember.caption.copyWith(
                                 color: Ember.orange,
                               ),
@@ -5379,10 +5742,15 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
                       // earlier process or an errored
                       // attempt read plain "Download" while
                       // the tap still resumed.
-                      label: (u.progress > 0 && u.progress < 1) ||
+                      label:
+                          (u.progress > 0 && u.progress < 1) ||
                               u.resumableBytes > 0
-                          ? AppLocalizations.of(context).emberSettingsResumeDownload
-                          : AppLocalizations.of(context).emberSettingsDownloadWithSize(fmtBytes(u.release!.apkSize)),
+                          ? AppLocalizations.of(context)
+                                .emberSettingsResumeDownload
+                          : AppLocalizations.of(context)
+                                .emberSettingsDownloadWithSize(
+                                  fmtBytes(u.release!.apkSize),
+                                ),
                       icon: Icons.download_rounded,
                       onTap: () => u.download(),
                     ),
@@ -5407,7 +5775,8 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: EmberButton(
-                  label: AppLocalizations.of(context).emberSettingsCancelDownload,
+                  label: AppLocalizations.of(context)
+                      .emberSettingsCancelDownload,
                   onTap: () => u.cancelDownload(),
                 ),
               ),
@@ -5427,7 +5796,8 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
                       ? 'Opening…'
                       : u.downloadedVerified
                       ? AppLocalizations.of(context).tunInstall
-                      : AppLocalizations.of(context).emberSettingsInstallUnverified,
+                      : AppLocalizations.of(context)
+                            .emberSettingsInstallUnverified,
                   icon: Icons.system_update_rounded,
                   // Build 2092 (item 29): guarded — repeated
                   // taps no longer stack installer intents.
@@ -5465,12 +5835,10 @@ class _IranFeatures2147Panel extends StatefulWidget {
   const _IranFeatures2147Panel({required this.xray});
   final XrayController xray;
   @override
-  State<_IranFeatures2147Panel> createState() =>
-      _IranFeatures2147PanelState();
+  State<_IranFeatures2147Panel> createState() => _IranFeatures2147PanelState();
 }
 
-class _IranFeatures2147PanelState
-    extends State<_IranFeatures2147Panel> {
+class _IranFeatures2147PanelState extends State<_IranFeatures2147Panel> {
   bool _sweeping = false;
   String _sweepNote = '';
 
@@ -5496,18 +5864,19 @@ class _IranFeatures2147PanelState
           controller: controller,
           keyboardType: TextInputType.number,
           autofocus: true,
-          decoration: InputDecoration(hintText: AppLocalizations.of(context).emberLabelNumber),
+          decoration: InputDecoration(
+            hintText: AppLocalizations.of(context).emberLabelNumber,
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child:  Text(AppLocalizations.of(context).emberSettingsCancel),
+            child: Text(AppLocalizations.of(context).emberSettingsCancel),
           ),
           TextButton(
-            onPressed: () => Navigator.of(
-              context,
-            ).pop(int.tryParse(controller.text.trim())),
-            child:  Text(AppLocalizations.of(context).emberSettingsSave),
+            onPressed: () =>
+                Navigator.of(context).pop(int.tryParse(controller.text.trim())),
+            child: Text(AppLocalizations.of(context).emberSettingsSave),
           ),
         ],
       ),
@@ -5554,7 +5923,8 @@ class _IranFeatures2147PanelState
         // a failed fetch retries over the other transport
         // and explains the failure in plain words.
         _toggle(
-          AppLocalizations.of(context).emberSettingsResilientSubscriptionDownload,
+          AppLocalizations.of(context)
+              .emberSettingsResilientSubscriptionDownload,
           AppLocalizations.of(context).emberSettingsAFailedSubscriptionFetch,
           s.subResilientDownload,
           (v) => s.subResilientDownload = v,
@@ -5564,7 +5934,8 @@ class _IranFeatures2147PanelState
         // fetched profiles' server names are resolved and
         // the answers kept for the connect.
         _toggle(
-          AppLocalizations.of(context).emberSettingsPreResolveSubscriptionServers,
+          AppLocalizations.of(context)
+              .emberSettingsPreResolveSubscriptionServers,
           AppLocalizations.of(context).emberSettingsAfterASubscriptionUpdate,
           s.subPreresolve,
           (v) => s.subPreresolve = v,
@@ -5646,7 +6017,8 @@ class _IranFeatures2147PanelState
         // member when it answers again.
         for (final sub in xray.subscriptions)
           _toggle(
-            AppLocalizations.of(context).emberSettingsPriorityFailover((sub.name).toString()),
+            AppLocalizations.of(context)
+                .emberSettingsPriorityFailover((sub.name).toString()),
             AppLocalizations.of(context).emberSettingsThisGroupConnectsIn,
             s.priorityFailoverGroupIds.contains(sub.id),
             (v) {
@@ -5662,7 +6034,9 @@ class _IranFeatures2147PanelState
         _toggle(
           AppLocalizations.of(context).emberSettingsAutoMtuDiscovery,
           s.autoMtuFound > 0
-              ? AppLocalizations.of(context).emberSettingsProbesThePathBefore2((s.autoMtuFound).toString())
+              ? AppLocalizations.of(
+                  context,
+                ).emberSettingsProbesThePathBefore2((s.autoMtuFound).toString())
               : AppLocalizations.of(context).emberSettingsProbesThePathBefore,
           s.autoMtu,
           (v) => s.autoMtu = v,
@@ -5687,10 +6061,14 @@ class _IranFeatures2147PanelState
         ),
         MapSettingRow(
           label: AppLocalizations.of(context).emberSettingsStallFailoverWindow,
-          subtitle: AppLocalizations.of(context).emberSettingsSecondsWithoutDownlinkBefore((s.stallFailoverSeconds).toString()),
+          subtitle: AppLocalizations.of(context)
+              .emberSettingsSecondsWithoutDownlinkBefore(
+                (s.stallFailoverSeconds).toString(),
+              ),
           trailing: _navChevron,
           onTap: () => _editInt(
-            AppLocalizations.of(context).emberSettingsStallFailoverWindowSeconds,
+            AppLocalizations.of(context)
+                .emberSettingsStallFailoverWindowSeconds,
             s.stallFailoverSeconds,
             (v) => s.stallFailoverSeconds = v < 5 ? 5 : v,
           ),
@@ -5708,11 +6086,15 @@ class _IranFeatures2147PanelState
           (v) => s.scheduledTests = v,
         ),
         MapSettingRow(
-          label: AppLocalizations.of(context).emberSettingsScheduledTestInterval,
-          subtitle: AppLocalizations.of(context).emberSettingsEveryMinutes((s.scheduledTestIntervalMin).toString()),
+          label: AppLocalizations.of(context)
+              .emberSettingsScheduledTestInterval,
+          subtitle: AppLocalizations.of(
+            context,
+          ).emberSettingsEveryMinutes((s.scheduledTestIntervalMin).toString()),
           trailing: _navChevron,
           onTap: () => _editInt(
-            AppLocalizations.of(context).emberSettingsScheduledTestIntervalMinutes,
+            AppLocalizations.of(context)
+                .emberSettingsScheduledTestIntervalMinutes,
             s.scheduledTestIntervalMin,
             (v) => s.scheduledTestIntervalMin = v < 5 ? 5 : v,
           ),
@@ -5733,12 +6115,12 @@ class _IranFeatures2147PanelState
           label: AppLocalizations.of(context).emberSettingsQuarantineList,
           subtitle: xray.quarantinedProfiles.isEmpty
               ? AppLocalizations.of(context).emberSettingsNothingQuarantined
-              : AppLocalizations.of(context).emberSettingsConfigSCutRestore((xray.quarantinedProfiles.length).toString()),
+              : AppLocalizations.of(context).emberSettingsConfigSCutRestore(
+                  (xray.quarantinedProfiles.length).toString(),
+                ),
           trailing: _navChevron,
           onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => QuarantinePage2147(xray: xray),
-            ),
+            MaterialPageRoute(builder: (_) => QuarantinePage2147(xray: xray)),
           ),
         ),
         _toggle(
@@ -5749,7 +6131,10 @@ class _IranFeatures2147PanelState
         ),
         MapSettingRow(
           label: AppLocalizations.of(context).emberSettingsSweepCutThreshold,
-          subtitle: AppLocalizations.of(context).emberSettingsCutAfterConsecutiveUnanswered((s.pingSweepFailStrikes).toString()),
+          subtitle: AppLocalizations.of(context)
+              .emberSettingsCutAfterConsecutiveUnanswered(
+                (s.pingSweepFailStrikes).toString(),
+              ),
           trailing: _navChevron,
           onTap: () => _editInt(
             AppLocalizations.of(context).emberSettingsSweepCutThresholdSweeps,
@@ -5773,8 +6158,12 @@ class _IranFeatures2147PanelState
                   if (mounted) {
                     setState(() {
                       _sweeping = false;
-                      _sweepNote =
-                          AppLocalizations.of(context).emberSettingsTestedAnsweredCut((r.tested).toString(), (r.answered).toString(), (r.cut).toString());
+                      _sweepNote = AppLocalizations.of(context)
+                          .emberSettingsTestedAnsweredCut(
+                            (r.tested).toString(),
+                            (r.answered).toString(),
+                            (r.cut).toString(),
+                          );
                     });
                   }
                 },
@@ -5788,13 +6177,12 @@ class _IranFeatures2147PanelState
         if (s.sniScanEnabled)
           MapSettingRow(
             label: AppLocalizations.of(context).emberSettingsRunSniScan,
-            subtitle: AppLocalizations.of(context).emberSettingsFindsWhichFrontsThis,
+            subtitle: AppLocalizations.of(context)
+                .emberSettingsFindsWhichFrontsThis,
             trailing: _navChevron,
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => const SniScanPage2147(),
-              ),
-            ),
+            onTap: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const SniScanPage2147())),
           ),
         MapSettingRow(
           label: AppLocalizations.of(context).emberSettingsGuidedDiagnosis,
@@ -5802,9 +6190,7 @@ class _IranFeatures2147PanelState
           divider: false,
           trailing: _navChevron,
           onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => DiagnosisPage2147(xray: xray),
-            ),
+            MaterialPageRoute(builder: (_) => DiagnosisPage2147(xray: xray)),
           ),
         ),
       ],

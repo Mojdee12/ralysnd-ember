@@ -139,8 +139,8 @@ void main() {
           // together).
           // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
           // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
-          // PIN UPDATED by build 2175: version pin re-pointed 2174 → 2175.
-          'version: 2.2.0+2175',
+          // PIN UPDATED by build 2176: version pin re-pointed 2175 → 2176.
+          'version: 2.2.0+2176',
         ),
         isTrue,
         reason: 'pubspec carries the real build this ships as',

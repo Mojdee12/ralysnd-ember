@@ -94,12 +94,12 @@ class LicensesPage extends StatelessWidget {
               // Warp identity relay, Warp ladder, panel + worker
               // deployers, GST relay (donor Ralysnd (MLM),
               // GPL-3.0; engine-copy ruling — credited by
-              // name). CFNet/Doctor is NOT in this build —
-              // deferred, see build2175-deferred-cfnet/.
-              title: 'Cloudflare components (Warp relay, deployers)',
+              // name). Build 2176: CFNet + CFDoctor now ported
+              // too (diagnosis-only; no connect-path effect).
+              title: 'Cloudflare components (Warp relay, deployers, CFNet/Doctor)',
               license: 'GNU GPL-3.0',
               body:
-                  'Warp identity relay, Warp ladder, Cloudflare panel/worker deployers and GST relay, ported from Ralysnd (MLM), GPL-3.0.',
+                  'Warp identity relay, Warp ladder, Cloudflare panel/worker deployers, GST relay, CFNet + CFDoctor (diagnosis only), ported from Ralysnd (MLM), GPL-3.0.',
               links: [
                 (
                   AppLocalizations.of(context).emberLicensesPageReadTheGpl3,
