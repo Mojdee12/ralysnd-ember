@@ -37,6 +37,7 @@ import 'package:pointycastle/digests/sha256.dart';
 import '../cloudflare/cloud_account.dart';
 import '../cloudflare/cloud_accounts.dart';
 import '../cloudflare/cloudflare_http.dart';
+import '../cloudflare/plugin_cloudflare_http.dart';
 import '../cloudflare/warp_id_relay.dart' show generateSafeWorkerName;
 import 'cf_workers.dart';
 import 'panel_registry.dart';
@@ -113,7 +114,14 @@ String sha256Hex(String text) {
 /// Gozargah). Every fetch is size-capped — an uncapped `main`
 /// fetch is never done.
 class GithubFetcher {
-  GithubFetcher({CloudflareHttp? http}) : _http = http ?? DartCloudflareHttp();
+  // Build 2178: GitHub fetches go through the routed transport too
+  // (the Kotlin route tries every resolved address with a split
+  // ClientHello) — the donor fetches through its tunnel-aware
+  // client (`StoreNet` via `UpdateNet`), and the direct-only
+  // default left Gozargah/Spider/Nova/Netra dying on filtered lines
+  // before any Cloudflare call ran. The tunnel-proxy half itself is
+  // Kotlin-only and stays out of Dart's reach (see the build log).
+  GithubFetcher({CloudflareHttp? http}) : _http = http ?? PluginCloudflareHttp();
 
   final CloudflareHttp _http;
 
@@ -231,7 +239,7 @@ class DeployerContext {
     this.loadAsset,
     PanelHttpFunction? panelHttp,
     this.claimRetryDelay = const Duration(seconds: 3),
-  })  : http = http ?? DartCloudflareHttp(),
+  })  : http = http ?? PluginCloudflareHttp(),
         workers = workers ?? CfWorkers(http: http),
         github = github ?? GithubFetcher(http: http),
         panelHttp = panelHttp ?? _defaultPanelHttp,
@@ -265,6 +273,19 @@ class DeployerContext {
 
   Future<String> workerUrl(String script) async {
     final sub = await workers.subdomain(account);
+    return 'https://$script.$sub.workers.dev';
+  }
+
+  /// The worker's URL, creating the account's workers.dev subdomain
+  /// first when it has none — what the donor does for the MLM,
+  /// Nahan, BPB, Edge, SubGen, DNS and Edge Gateway deploys (each
+  /// creates the subdomain inline, or through
+  /// `CfWorkers.ensureSubdomain`). The panels that go through the
+  /// donor's `CfWorkers.subdomain` (Spider, Nova, Netra, Gozargah)
+  /// and the Relay/Gemini/Pool deploys (the donor returns
+  /// `ERR_ACCOUNT_HAS_SUBDOMAIN` there) keep [workerUrl]'s throw.
+  Future<String> ensureWorkerUrl(String script) async {
+    final sub = await workers.ensureSubdomain(account);
     return 'https://$script.$sub.workers.dev';
   }
 
@@ -305,6 +326,40 @@ String _randomLowerAlnum(int n) {
   const abc = 'abcdefghijklmnopqrstuvwxyz0123456789';
   final rnd = Random.secure();
   return List.generate(n, (_) => abc[rnd.nextInt(abc.length)]).join();
+}
+
+/// Create the D1 database [name], or — when Cloudflare refuses
+/// because the account is at its 10-database free cap — the donor's
+/// message naming the databases that use the cap
+/// (`MlmDeployer`/`NahanDeployer`: "Your Cloudflare account has
+/// reached its D1 database limit … Delete one you don't need at
+/// dash.cloudflare.com -> Workers & Pages -> D1, then try deploying
+/// again."), instead of the bare create error. Any other failure is
+/// rethrown unchanged.
+Future<String> _d1WithQuotaGuidance(
+  DeployerContext ctx,
+  String name,
+  String ownerLabel,
+) async {
+  try {
+    return await ctx.workers.d1(ctx.account, name);
+  } on StateError catch (e) {
+    final msg = e.message.toLowerCase();
+    if (msg.contains('system limit reached') ||
+        msg.contains('databases per account')) {
+      final names = await ctx.workers.d1Names(ctx.account);
+      throw StateError(
+        // Build 2178 (review L2): "none of the existing ones
+        // belong to $ownerLabel" is the donor's own assertion
+        // (`MlmDeployer.kt:179-182`) — quoted verbatim, not a
+        // verified fact; the list below lets the owner judge.
+        "Your Cloudflare account has reached its D1 database limit (max 10 on the Free plan), and none of the existing ones belong to $ownerLabel, so a new one can't be created.\n\n"
+        "Existing databases on this account:\n${names.map((n) => '- $n').join('\n')}\n\n"
+        'Delete one you don\'t need at dash.cloudflare.com -> Workers & Pages -> D1, then try deploying again.',
+      );
+    }
+    rethrow;
+  }
 }
 
 /// The shared deploy shape: find the previous deploy in the registry
@@ -421,9 +476,14 @@ class MlmPanelDeployer extends PanelDeployer {
     }
     final script = scriptName(account);
     final code = await ctx.asset('assets/cloudflare/mlm_worker.js');
+    // Build 2178: the created name carries the `mlm_db_` prefix the
+    // lookup above searches (donor `MlmDeployer`: `mlm_db_ + UUID(6)`)
+    // — the old `$script-db` name never matched the prefix, so every
+    // failed deploy orphaned a database and walked the account to
+    // its 10-D1 free cap, after which no D1 deploy could succeed.
     final dbId = account.mlmDbId ??
         await ctx.workers.d1IdByNamePrefix(account, 'mlm_db_') ??
-        await ctx.workers.d1(account, '$script-db');
+        await _d1WithQuotaGuidance(ctx, 'mlm_db_${_randomHex(3)}', 'Ralysnd');
     final cur = account.mlmAdminPassword;
     final admin = (cur != null && cur.isNotEmpty && cur != 'admin')
         ? cur
@@ -467,7 +527,7 @@ class MlmPanelDeployer extends PanelDeployer {
       );
     }
     await ctx.workers.enableWorkersDev(account, script);
-    final url = await ctx.workerUrl(script);
+    final url = await ctx.ensureWorkerUrl(script);
     return _finish(ctx, account, script, url,
         d1Id: dbId,
         adminPassword: admin,
@@ -512,9 +572,14 @@ class NahanPanelDeployer extends PanelDeployer {
     }
     final script = scriptName(account);
     final code = await ctx.asset('assets/cloudflare/nahan_worker.js');
+    // Build 2178: the created name carries the `nhn_db_` prefix the
+    // lookup above searches (donor `NahanDeployer`: `nhn_db_ + UUID(6)`)
+    // — the old `$script-db` name never matched it, so every failed
+    // Nahan deploy orphaned a database and walked the account to its
+    // 10-D1 free cap, after which Nahan could never deploy again.
     final dbId = account.nahanDbId ??
         await ctx.workers.d1IdByNamePrefix(account, 'nhn_db_') ??
-        await ctx.workers.d1(account, '$script-db');
+        await _d1WithQuotaGuidance(ctx, 'nhn_db_${_randomHex(3)}', 'Nahan');
     await ctx.workers.upload(
       account,
       script,
@@ -523,7 +588,7 @@ class NahanPanelDeployer extends PanelDeployer {
       compatibilityDate: '2024-03-03',
     );
     await ctx.workers.enableWorkersDev(account, script);
-    final url = await ctx.workerUrl(script);
+    final url = await ctx.ensureWorkerUrl(script);
     final masterKey =
         (account.nahanMasterKey?.isNotEmpty ?? false) ? account.nahanMasterKey! : 'admin';
     final apiRoute = account.nahanApiRoute.isNotEmpty ? account.nahanApiRoute : 'sync';
@@ -575,7 +640,7 @@ class SubGenPanelDeployer extends PanelDeployer {
       mainModule: 'sub_worker.js',
     );
     await ctx.workers.enableWorkersDev(account, script);
-    final url = await ctx.workerUrl(script);
+    final url = await ctx.ensureWorkerUrl(script);
     return _finish(ctx, account, script, url,
         kvId: kvId,
         stamp: (a) => a.copyWith(subgenVersion: version, subgenKvId: kvId));
@@ -628,7 +693,7 @@ class EdgeGatewayDeployer extends PanelDeployer {
       [CfWorkers.secretBinding('UUID', uuid)],
     );
     await ctx.workers.enableWorkersDev(account, script);
-    final url = await ctx.workerUrl(script);
+    final url = await ctx.ensureWorkerUrl(script);
     return _finish(ctx, account, script, url,
         uuid: uuid,
         stamp: (a) => a.copyWith(
@@ -803,7 +868,8 @@ class NovaPanelDeployer extends PanelDeployer {
         "Nova's code does not match the developer's own SHA-256; not installed.",
       );
     }
-    final d1 = account.novaDbId ?? await ctx.workers.d1(account, '$script-db');
+    final d1 = account.novaDbId ??
+        await _d1WithQuotaGuidance(ctx, '$script-db', 'Nova');
     final kv = account.novaKvId ?? await ctx.workers.kv(account, '$script-kv');
     await ctx.workers.upload(
       account,
@@ -1045,7 +1111,8 @@ class GozargahPanelDeployer extends PanelDeployer {
     if (!looksLikeGozargah(code)) {
       throw StateError('The code received is not Gozargah.');
     }
-    final d1 = account.gozargahDbId ?? await ctx.workers.d1(account, '$script-db');
+    final d1 = account.gozargahDbId ??
+        await _d1WithQuotaGuidance(ctx, '$script-db', 'Gozargah');
     await ctx.workers.upload(
       account,
       script,
@@ -1171,7 +1238,11 @@ class BpbDeployer extends PanelDeployer {
       );
     }
     final script = scriptName(account);
-    final sub = await ctx.workers.subdomain(account);
+    // Build 2178: the subdomain is created when the account has
+    // none (donor `CloudManager.deployWorker` creates it inline, up
+    // to 3 tries) — the old throw here failed the whole BPB deploy
+    // on any account without one.
+    final sub = await ctx.workers.ensureSubdomain(account);
     final mainDomain = '$script.$sub.workers.dev';
     final workerScript = await ctx.asset('assets/cloudflare/worker.js');
     final keep = account.workerUrl?.isNotEmpty ?? false;
@@ -1286,7 +1357,7 @@ class EdgDeployer extends PanelDeployer {
       compatibilityDate: '2025-11-04',
     );
     await ctx.workers.enableWorkersDev(account, script);
-    final url = await ctx.workerUrl(script);
+    final url = await ctx.ensureWorkerUrl(script);
     return _finish(ctx, account, script, url,
         kvId: kvId,
         uuid: uuid,
@@ -1334,7 +1405,7 @@ class DnsWorkerDeployer extends PanelDeployer {
       compatibilityDate: '2024-03-03',
     );
     await ctx.workers.enableWorkersDev(account, script);
-    final url = await ctx.workerUrl(script);
+    final url = await ctx.ensureWorkerUrl(script);
     return _finish(ctx, account, script, url,
         kvId: kvId,
         stamp: (a) => a.copyWith(
@@ -1427,6 +1498,12 @@ class GeminiExitDeployer extends PanelDeployer {
         ? [create, keep]
         : [keep, create];
     var uploaded = false;
+    // Build 2178: the last refusal is kept — the old code threw a
+    // bare 'Could not upload the Gemini exit worker.' and the real
+    // Cloudflare answer (a migration conflict, a scope refusal, a
+    // rate limit) never reached the UI, so the deploy looked like a
+    // silent nothing.
+    String? lastError;
     for (final migration in attempts) {
       try {
         await ctx.workers.upload(
@@ -1439,12 +1516,17 @@ class GeminiExitDeployer extends PanelDeployer {
         );
         uploaded = true;
         break;
-      } on CloudflareApiException {
+      } on CloudflareApiException catch (e) {
+        lastError = e.message;
         continue;
       }
     }
     if (!uploaded) {
-      throw StateError('Could not upload the Gemini exit worker.');
+      throw StateError(
+        lastError == null
+            ? 'Could not upload the Gemini exit worker.'
+            : 'Could not upload the Gemini exit worker ($lastError).',
+      );
     }
     await ctx.workers.enableWorkersDev(account, script);
     final url = await ctx.workerUrl(script);

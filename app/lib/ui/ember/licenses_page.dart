@@ -98,10 +98,13 @@ class LicensesPage extends StatelessWidget {
               // too (diagnosis-only; no connect-path effect).
               // Build 2177: panel config fetch, Cloud groups,
               // clean-IP combine, Arena panel race now ported too.
+              // Build 2178: Config Studio client (MLM in the race)
+              // and the usage failure breakdown (CfUsage
+              // failures/hourly) now ported too.
               title: 'Cloudflare components (Warp relay, deployers, CFNet/Doctor)',
               license: 'GNU GPL-3.0',
               body:
-                  'Warp identity relay, Warp ladder, Cloudflare panel/worker deployers, GST relay, CFNet + CFDoctor (diagnosis only), panel config fetch, Cloud groups, clean-IP combine, Arena panel race, ported from Ralysnd (MLM), GPL-3.0.',
+                  'Warp identity relay, Warp ladder, Cloudflare panel/worker deployers, GST relay, CFNet + CFDoctor (diagnosis only), panel config fetch, Cloud groups, clean-IP combine, Arena panel race, Config Studio client, usage failure breakdown, ported from Ralysnd (MLM), GPL-3.0.',
               links: [
                 (
                   AppLocalizations.of(context).emberLicensesPageReadTheGpl3,

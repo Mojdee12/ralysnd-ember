@@ -9,6 +9,7 @@
 /// `CloudflareApi.kt` (HttpsURLConnection) for the native route.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
@@ -70,6 +71,49 @@ int? cfErrorCode(String? body) {
   return null;
 }
 
+/// Retry [attempt] on transient transport failures (a dropped
+/// connection, a timeout) — but only for idempotent methods
+/// (GET/PUT/DELETE/HEAD/OPTIONS). A POST retried after a timeout
+/// that landed after the server committed would duplicate the
+/// resource: a second `POST /users` fails `username_taken` even
+/// though the user was created, a second `POST /configs` creates a
+/// duplicate config (review H2 — the donor warns Studio config
+/// creation "takes longer than the old limit"). The deploy path's
+/// calls are idempotent by construction (create-or-find by
+/// title/name, same-name upload, enable), so a retry never
+/// duplicates a resource there. API refusals ([CloudflareApiException])
+/// and any other error are never retried.
+/// [delay] is injectable so tests run it at zero delay.
+Future<T> withTransportRetry<T>(
+  Future<T> Function() attempt, {
+  String? method,
+  int maxAttempts = 3,
+  Duration Function(int attempt)? delay,
+}) async {
+  final waitFor = delay ?? ((n) => Duration(milliseconds: 500 * n));
+  final attempts = maxAttempts < 1 ? 1 : maxAttempts;
+  final idempotent = method == null ||
+      const {'GET', 'PUT', 'DELETE', 'HEAD', 'OPTIONS'}
+          .contains(method.toUpperCase());
+  Object? lastError;
+  for (var n = 1; n <= attempts; n++) {
+    try {
+      return await attempt();
+    } on SocketException catch (e) {
+      lastError = e;
+    } on TimeoutException catch (e) {
+      lastError = e;
+    } on HttpException catch (e) {
+      lastError = e;
+    }
+    // A non-idempotent call runs exactly once: a retry could
+    // duplicate what the first attempt already committed.
+    if (!idempotent || n >= attempts) break;
+    await Future.delayed(waitFor(n));
+  }
+  throw lastError!;
+}
+
 /// The minimal HTTP surface the Cloudflare code needs, so tests can
 /// substitute a fake without a network.
 abstract interface class CloudflareHttp {
@@ -94,9 +138,12 @@ abstract interface class CloudflareHttp {
 /// (short-lived, closed after each request — the donor does the same
 /// with its per-call OkHttp clients on the deploy path).
 class DartCloudflareHttp implements CloudflareHttp {
-  DartCloudflareHttp({HttpClient? client}) : _client = client;
+  DartCloudflareHttp({HttpClient? client, this._retryDelay}) : _client = client;
 
   final HttpClient? _client;
+
+  /// Delay between transport retries (zero in tests).
+  final Duration Function(int attempt)? _retryDelay;
 
   HttpClient _newClient() => _client ?? HttpClient();
 
@@ -111,15 +158,21 @@ class DartCloudflareHttp implements CloudflareHttp {
     final client = _newClient();
     final owned = _client == null;
     try {
-      final req = await client.openUrl(method, url).timeout(timeout);
-      headers?.forEach(req.headers.set);
-      if (body != null) {
-        req.headers.contentType = ContentType.json;
-        req.write(body);
-      }
-      final resp = await req.close().timeout(timeout);
-      final text = await resp.transform(utf8.decoder).join().timeout(timeout);
-      return (status: resp.statusCode, body: text);
+      return await withTransportRetry(
+        () async {
+          final req = await client.openUrl(method, url).timeout(timeout);
+          headers?.forEach(req.headers.set);
+          if (body != null) {
+            req.headers.contentType = ContentType.json;
+            req.write(body);
+          }
+          final resp = await req.close().timeout(timeout);
+          final text = await resp.transform(utf8.decoder).join().timeout(timeout);
+          return (status: resp.statusCode, body: text);
+        },
+        method: method,
+        delay: _retryDelay,
+      );
     } finally {
       if (owned) client.close(force: true);
     }
@@ -137,13 +190,19 @@ class DartCloudflareHttp implements CloudflareHttp {
     final client = _newClient();
     final owned = _client == null;
     try {
-      final req = await client.openUrl('PUT', url).timeout(timeout);
-      headers.forEach(req.headers.set);
-      req.headers.set('Content-Type', built.contentType);
-      req.add(built.bytes);
-      final resp = await req.close().timeout(timeout);
-      final text = await resp.transform(utf8.decoder).join().timeout(timeout);
-      return (status: resp.statusCode, body: text);
+      return await withTransportRetry(
+        () async {
+          final req = await client.openUrl('PUT', url).timeout(timeout);
+          headers.forEach(req.headers.set);
+          req.headers.set('Content-Type', built.contentType);
+          req.add(built.bytes);
+          final resp = await req.close().timeout(timeout);
+          final text = await resp.transform(utf8.decoder).join().timeout(timeout);
+          return (status: resp.statusCode, body: text);
+        },
+        method: 'PUT',
+        delay: _retryDelay,
+      );
     } finally {
       if (owned) client.close(force: true);
     }

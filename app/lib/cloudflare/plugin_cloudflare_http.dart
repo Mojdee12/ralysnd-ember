@@ -15,6 +15,7 @@
 /// as before, direct.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -57,6 +58,17 @@ class PluginCloudflareHttp implements CloudflareHttp {
         body: m['body'] as String? ?? '',
       );
     } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      // Build 2178: the Kotlin route itself could not reach the host
+      // (its `result.error` path) — that is a transport failure, not
+      // an API answer, so the direct transport gets its turn rather
+      // than the deploy dying on a route the other transport might
+      // carry. An API refusal still comes back as a status + body
+      // through the Ok path above, never here.
+      return null;
+    } on TimeoutException {
+      // The Kotlin side hung past its deadline; direct gets a turn.
       return null;
     }
   }

@@ -111,6 +111,7 @@ class _ArenaPageState extends State<ArenaPage> {
   bool _fullRace = false;
   bool _starting = false;
   bool _connecting = false;
+  bool _userCancelled = false;
   bool _winnerSaved = false;
   bool _copied = false;
   String? _connectError;
@@ -142,6 +143,7 @@ class _ArenaPageState extends State<ArenaPage> {
       _starting = true;
       _session = null;
       _error = null;
+      _userCancelled = false;
       _winnerSaved = false;
       _copied = false;
       _connectError = null;
@@ -194,7 +196,11 @@ class _ArenaPageState extends State<ArenaPage> {
           lastWinner: lastWinner,
           measure: _measurer.measure,
           speed: _measurer.speed,
-          tcpOpen: (ip) => _measurer.tcpOpen(ip, 443),
+          tcpOpen: (ip) => _measurer.tcpOpen(
+            ip,
+            443,
+            timeoutMs: ArenaCleanIp.tcpTimeoutMs,
+          ),
           onStep: onStep,
         ),
         onState: (s) {
@@ -212,7 +218,22 @@ class _ArenaPageState extends State<ArenaPage> {
         lastWinner: lastWinner,
         rememberCleanIp: (ip) => _store.remember(network, ip),
       );
-      if (session == null || !mounted) return;
+      if (!mounted) return;
+      if (session == null) {
+        // Build 2178: the engine's own failure used to die here
+        // in silence — `start` returns null on its error path and
+        // the page showed nothing, so a race that failed looked
+        // exactly like a race that never ran. The real error goes
+        // on the screen now (a user Stop is the only quiet case).
+        if (!_userCancelled) {
+          setState(() {
+            _error = engine.state.error ??
+                'The race ended with no result — no panel produced '
+                    'a result.';
+          });
+        }
+        return;
+      }
       await _store.add(session);
       final history = await _store.history().catchError(
             (_) => <ArenaSession>[],
@@ -235,6 +256,7 @@ class _ArenaPageState extends State<ArenaPage> {
   }
 
   void _stop() {
+    _userCancelled = true;
     _engine?.cancel();
   }
 
@@ -439,6 +461,10 @@ class _ArenaPageState extends State<ArenaPage> {
           if (e.fail != null) ...[
             const SizedBox(height: 2),
             Text(e.fail!.label, style: Ember.caption),
+          ],
+          if (e.failDetail != null && e.failDetail != lane.note) ...[
+            const SizedBox(height: 2),
+            Text(e.failDetail!, style: Ember.caption),
           ],
           if (numbers.isNotEmpty) ...[
             const SizedBox(height: 4),

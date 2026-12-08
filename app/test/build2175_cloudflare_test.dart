@@ -1569,7 +1569,7 @@ void main() {
     test('put then get round-trips through the fake KV', () async {
       const base = 'https://api.cloudflare.com/client/v4/accounts/acct-1';
       final fake = FakeCloudflareHttp({
-        '$base/storage/kv/namespaces?per_page=100': (200,
+        '$base/storage/kv/namespaces?per_page=100&page=1': (200,
             '{"success":true,"result":[{"title":"mlmvpn-panels","id":"ns-1"}]}'),
       }, apiFallbacks: true);
       final registry = PanelRegistry(workers: CfWorkers(http: fake), http: fake);
@@ -1592,7 +1592,7 @@ void main() {
       const recordJson =
           '{"v":1,"code":"SPD","script":"abc-spd","url":"https://abc-spd.testsub.workers.dev","kv":"kv-9","d1":null,"s":{"token":"tok-9"},"by":"windows","at":123}';
       final liveFake = FakeCloudflareHttp({
-        '$base/storage/kv/namespaces?per_page=100': (200,
+        '$base/storage/kv/namespaces?per_page=100&page=1': (200,
             '{"success":true,"result":[{"title":"mlmvpn-panels","id":"ns-1"}]}'),
         '$base/workers/scripts/abc-spd/settings': (200, '{"success":true}'),
       }, apiFallbacks: true);
@@ -1603,7 +1603,7 @@ void main() {
       expect(live?.secrets['token'], 'tok-9');
 
       final goneFake = FakeCloudflareHttp({
-        '$base/storage/kv/namespaces?per_page=100': (200,
+        '$base/storage/kv/namespaces?per_page=100&page=1': (200,
             '{"success":true,"result":[{"title":"mlmvpn-panels","id":"ns-1"}]}'),
         '$base/workers/scripts/abc-spd/settings': (404, '{"success":false}'),
       }, apiFallbacks: true);
@@ -1883,8 +1883,8 @@ Map<String, Object> _cfAnswers() {
     '$base/workers/subdomain': (200, '{"success":true,"result":{"subdomain":"testsub"}}'),
     '$base/storage/kv/namespaces': (200, '{"success":true,"result":{"id":"kv-1"}}'),
     '$base/d1/database': (200, '{"success":true,"result":{"uuid":"d1-1"}}'),
-    '$base/storage/kv/namespaces?per_page=100': (200, '{"success":true,"result":[]}'),
-    '$base/d1/database?per_page=100': (200, '{"success":true,"result":[]}'),
+    '$base/storage/kv/namespaces?per_page=100&page=1': (200, '{"success":true,"result":[]}'),
+    '$base/d1/database?per_page=100&page=1': (200, '{"success":true,"result":[]}'),
   };
 }
 

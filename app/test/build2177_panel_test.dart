@@ -662,8 +662,15 @@ class _FragmentMeasurer implements ArenaMeasurer {
   }
 
   @override
-  Future<int> tcpOpen(String host, int port) async => 5;
+  Future<int> tcpOpen(String host, int port, {int timeoutMs = 3000}) async =>
+      5;
 
   @override
-  Future<bool> tlsAnswers(String host, int port, String sni) async => true;
+  Future<bool> tlsAnswers(
+    String host,
+    int port,
+    String sni, {
+    String security = 'tls',
+  }) async =>
+      true;
 }

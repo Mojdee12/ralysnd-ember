@@ -167,12 +167,13 @@ void main() {
     expect(got.reason, 'Config fetch failed.');
   });
 
-  test('MLM stays OUT: Config Studio API is not in this build', () async {
+  test('MLM without a worker URL stays OUT (build 2178: Studio and '
+      'legacy routes live in arena_studio.dart)', () async {
     final fetcher = PanelCandidatesFetcher(
       panelFetcher: PanelConfigFetcher(retryDelay: Duration.zero),
     );
     final got = await fetcher.fetch(_account(), 'MLM');
     expect(got.hasLinks, isFalse);
-    expect(got.reason, contains('Config Studio'));
+    expect(got.reason, contains('No MLM worker'));
   });
 }

@@ -49,6 +49,16 @@ class ArenaCleanIp {
   static const int realParallel = 5;
   static const int speedPool = 2;
 
+  /// Build 2178: the clean-IP TCP sweep runs [tcpParallel] at a
+  /// time (donor `ArenaCleanIp.choose`: `Semaphore(16)`), each
+  /// probe capped at [tcpTimeoutMs] (donor
+  /// `QuickScanner.tcpOpen(ip, 443, 1_200)`). The 2177 port swept
+  /// the pool strictly one by one at 3_000 ms — up to ~150 s of
+  /// silence on a filtered line. Callers bind the timeout into
+  /// the [tcpOpen] they pass (see `ArenaPage`).
+  static const int tcpParallel = 16;
+  static const int tcpTimeoutMs = 1200;
+
   static const List<String> cfRanges = [
     '104.16.0.0/13',
     '104.24.0.0/14',
@@ -160,9 +170,23 @@ class ArenaCleanIp {
 
     onStep?.call('Pinging ${pool.length} Cloudflare IPs…');
     final answered = <({String ip, int ms})>[];
-    for (final ip in pool) {
-      final ms = await tcpOpen(ip);
-      if (ms >= 0) answered.add((ip: ip, ms: ms));
+    // Build 2178: [tcpParallel] at a time, like the donor — the
+    // 2177 sequential sweep is the single longest silence in
+    // the race on a filtered line.
+    for (var i = 0; i < pool.length; i += tcpParallel) {
+      final batch = pool.sublist(
+        i,
+        (i + tcpParallel).clamp(0, pool.length),
+      );
+      final batchResults = await Future.wait(
+        batch.map((ip) async {
+          final ms = await tcpOpen(ip);
+          return (ip: ip, ms: ms);
+        }),
+      );
+      answered.addAll(
+        batchResults.where((r) => r.ms >= 0),
+      );
     }
     answered.sort((a, b) => a.ms.compareTo(b.ms));
     final answeredIps = answered.map((e) => e.ip).toList();

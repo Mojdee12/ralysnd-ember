@@ -76,12 +76,26 @@ class _CloudflarePageState extends State<CloudflarePage> {
   String? _deployStep;
   int _relayVersion = 0;
   List<Map<String, dynamic>> _usage = [];
+  // Build 2178: the per-(script, status) breakdown behind the
+  // usage line (donor CfUsage.failures) — what the error count is.
+  List<CfFailure> _failures = [];
+  // Build 2178 (review M3): the per-hour requests by status behind
+  // the breakdown (donor CfUsage.hourly) — WHEN a failure started
+  // is half the diagnosis. One summary line only, not a table.
+  List<({String hour, Map<String, int> byStatus})> _hourly = [];
   bool _loadingUsage = false;
   // Build 2177 (W-A): which deployer detail is open, and which
   // panel is fetching configs (one at a time — the donor rows
   // disable themselves while busy).
   String? _expandedEngine;
   String? _fetchingCode;
+  // Build 2178: the last deploy failure per engine, shown inside
+  // that engine's detail row. A deploy that Cloudflare refused used
+  // to leave only the transient top banner — scrolled away, the row
+  // just showed no URL and the failure looked like a silent
+  // nothing. The real API error now stays on the row that failed
+  // until the next attempt or a success.
+  final Map<String, String> _deployErrors = {};
 
   @override
   void initState() {
@@ -150,6 +164,26 @@ class _CloudflarePageState extends State<CloudflarePage> {
       if (mounted) setState(() => _usage = []);
     } finally {
       if (mounted) setState(() => _loadingUsage = false);
+    }
+    // Build 2178: the breakdown over the SAME 7 days the usage line
+    // covers, so it explains the errors shown — the donor's
+    // failures() default is 6 hours, which would under-report them.
+    // Best-effort and independent: a missing breakdown never fails
+    // the usage line.
+    try {
+      final breakdown = await CfUsage().failures(account, hours: 24 * 7);
+      if (mounted) setState(() => _failures = breakdown);
+    } catch (_) {
+      if (mounted) setState(() => _failures = []);
+    }
+    // Build 2178 (review M3): the hourly shape behind the
+    // breakdown — WHEN the errors happened. Best-effort like the
+    // breakdown; a missing hourly never fails the usage line.
+    try {
+      final hours = await CfUsage().hourly(account);
+      if (mounted) setState(() => _hourly = hours);
+    } catch (_) {
+      if (mounted) setState(() => _hourly = []);
     }
   }
 
@@ -263,6 +297,7 @@ class _CloudflarePageState extends State<CloudflarePage> {
     setState(() {
       _busy = true;
       _error = null;
+      _deployErrors.remove(deployer.engine);
     });
     try {
       final ctx = DeployerContext(
@@ -271,11 +306,22 @@ class _CloudflarePageState extends State<CloudflarePage> {
         loadAsset: (path) => DefaultAssetBundle.of(context).loadString(path),
       );
       await deployer.deploy(ctx);
+      _deployErrors.remove(deployer.engine);
       await _refresh();
     } on CloudflareApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _deployErrors[deployer.engine] = e.message;
+        });
+      }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _deployErrors[deployer.engine] = e.toString();
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -473,7 +519,7 @@ class _CloudflarePageState extends State<CloudflarePage> {
               else if (_usage.isEmpty)
                 Text(l10n.cloudflareNoUsage, style: Ember.body)
               else
-                for (final row in _usage)
+                for (final row in _usage) ...[
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 2),
                     child: Text(
@@ -481,6 +527,60 @@ class _CloudflarePageState extends State<CloudflarePage> {
                       style: Ember.body,
                     ),
                   ),
+                  // Build 2178: the error breakdown (donor
+                  // CfUsage.failures) — the aggregate line cannot
+                  // say what class the errors are. Only non-success
+                  // statuses are shown; a script with no errors
+                  // gets no breakdown line.
+                  for (final f in _failures.where(
+                    (f) =>
+                        f.script == row['scriptName'] &&
+                        (f.status != 'success' || f.errors > 0),
+                  ))
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12, bottom: 2),
+                      child: Text(
+                        '${f.status}: ${f.requests} requests, '
+                        '${f.errors} errors · ${f.subrequests} '
+                        'subrequests · CPU p99 '
+                        '${f.cpuP99.toStringAsFixed(1)} ms',
+                        style: Ember.caption,
+                      ),
+                    ),
+                ],
+              // Build 2178 (review M3): the hourly summary (donor
+              // CfUsage.hourly) — WHEN the errors happened. One
+              // line: total non-success requests in the last 24
+              // hours and the worst hour. Shown only when the
+              // hourly data has any non-success request.
+              if (_hourly.isNotEmpty)
+                Builder(
+                  builder: (context) {
+                    var total = 0;
+                    var worstHour = '';
+                    var worst = 0;
+                    for (final h in _hourly) {
+                      var hourErr = 0;
+                      h.byStatus.forEach((status, n) {
+                        if (status != 'success') hourErr += n;
+                      });
+                      total += hourErr;
+                      if (hourErr > worst) {
+                        worst = hourErr;
+                        worstHour = h.hour;
+                      }
+                    }
+                    if (total <= 0) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        'Errors in the last 24 hours: $total '
+                        '(worst hour $worstHour: $worst)',
+                        style: Ember.caption,
+                      ),
+                    );
+                  },
+                ),
             ]),
             // Build 2176: one entry row to the Cloudflare Doctor
             // (CFNet + CFDoctor diagnosis, user-initiated only).
@@ -598,6 +698,17 @@ class _CloudflarePageState extends State<CloudflarePage> {
                           : 'Install on Cloudflare',
                     ),
                   ),
+                  // Build 2178: the last deploy failure, on the row
+                  // that failed — the real Cloudflare error, kept
+                  // until the next attempt or a success.
+                  if (_deployErrors[deployer.engine] != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        _deployErrors[deployer.engine]!,
+                        style: Ember.body,
+                      ),
+                    ),
                   if (installed && code != null) ...[
                     const Divider(height: 1),
                     InkWell(

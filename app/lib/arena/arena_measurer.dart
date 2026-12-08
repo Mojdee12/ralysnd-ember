@@ -21,6 +21,8 @@
 /// built, measures as "no answer" — never as a number.
 library;
 
+import 'dart:async';
+
 import '../net/service_check.dart';
 import '../xray/config_builder.dart';
 import '../xray/link_parser.dart';
@@ -58,7 +60,7 @@ class XrayArenaMeasurer implements ArenaMeasurer {
         config,
         rounds: 1,
         timeoutMs: settings.delayTestTimeoutMs,
-      );
+      ).timeout(_measureCap);
       final ms = (r['ms'] as num?)?.toInt();
       return ms != null && ms > 0 ? ms : null;
     } catch (_) {
@@ -71,7 +73,10 @@ class XrayArenaMeasurer implements ArenaMeasurer {
     final config = _testConfig(uri);
     if (config == null) return null;
     try {
-      final m = await XrayPlatform.serviceCheck(config, [arenaReachHost]);
+      final m = await XrayPlatform.serviceCheck(
+        config,
+        [arenaReachHost],
+      ).timeout(_reachCap);
       final result = ServiceCheckResult.fromMap(
         m,
         const [ServiceCheckTarget(arenaReachHost, 'Cloudflare')],
@@ -89,7 +94,9 @@ class XrayArenaMeasurer implements ArenaMeasurer {
     final config = _testConfig(uri);
     if (config == null) return null;
     try {
-      final bytesPerSec = await XrayPlatform.speedTest(config);
+      final bytesPerSec = await XrayPlatform.speedTest(config).timeout(
+        _speedCap,
+      );
       if (bytesPerSec <= 0) return null;
       return bytesPerSec * 8 / 1000000;
     } catch (_) {
@@ -98,10 +105,28 @@ class XrayArenaMeasurer implements ArenaMeasurer {
   }
 
   @override
-  Future<int> tcpOpen(String host, int port) =>
-      DartArenaProbes.tcpOpen(host, port);
+  Future<int> tcpOpen(String host, int port, {int timeoutMs = 3000}) =>
+      DartArenaProbes.tcpOpen(host, port, timeoutMs: timeoutMs);
 
   @override
-  Future<bool> tlsAnswers(String host, int port, String sni) =>
-      DartArenaProbes.tlsAnswers(host, port, sni);
+  Future<bool> tlsAnswers(
+    String host,
+    int port,
+    String sni, {
+    String security = 'tls',
+  }) =>
+      DartArenaProbes.tlsAnswers(host, port, sni, security: security);
+
+  /// Build 2178: a Dart-side cap on every throwaway-core call, so
+  /// a hung platform channel can never freeze the race forever
+  /// with no error — the 2177 port awaited the native side
+  /// unbounded. Each cap sits above the native side's own worst
+  /// case (`XrayTester`: measure ~12 s port wait + the request
+  /// timeout, reach ~12 s + 20 s, speed ~12 s + the 8 s window),
+  /// so a live call is never cut short — only a dead one is.
+  Duration get _measureCap => Duration(
+        milliseconds: settings.delayTestTimeoutMs + 15000,
+      );
+  static const Duration _reachCap = Duration(seconds: 45);
+  static const Duration _speedCap = Duration(seconds: 45);
 }

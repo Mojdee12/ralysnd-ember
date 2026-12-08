@@ -12,10 +12,19 @@ import 'dart:convert';
 import '../cloudflare/cloud_account.dart';
 import '../cloudflare/cloud_auth.dart';
 import '../cloudflare/cloudflare_http.dart';
+import '../cloudflare/plugin_cloudflare_http.dart';
 import '../cloudflare/warp_id_relay.dart' show generateSafeSubdomain;
 
 class CfWorkers {
-  CfWorkers({CloudflareHttp? http}) : _http = http ?? DartCloudflareHttp();
+  // Build 2178: the deploy path goes through the Kotlin healthy-first
+  // route (WorkerRoute: ordered addresses, split ClientHello, tunnel
+  // fallback) exactly like the identity relay already does — the
+  // plain direct transport is only the fallback when the plugin has
+  // no such method (tests, desktop). The donor routes every deploy
+  // call through its routed client the same way; the direct-only
+  // default is what left deploys dying on filtered lines while the
+  // relay (plugin route) worked.
+  CfWorkers({CloudflareHttp? http}) : _http = http ?? PluginCloudflareHttp();
 
   final CloudflareHttp _http;
 
@@ -106,6 +115,12 @@ class CfWorkers {
     String failure,
   ) async {
     final headers = _headers(account);
+    // Build 2178: the create error is kept — the old code threw a
+    // bare "Could not create …" and the real answer (a quota limit,
+    // a scope refusal, an already-exists) never reached the UI, so a
+    // deploy that Cloudflare had refused looked like a silent
+    // nothing. The donor's createOrFind reports HTTP code + message.
+    String? createError;
     try {
       final r = await cloudflareJson(
         _http,
@@ -116,26 +131,27 @@ class CfWorkers {
       );
       final id = (r['result'] as Map<String, dynamic>?)?[idField] as String?;
       if (id != null && id.isNotEmpty) return id;
-    } on CloudflareApiException {
+    } on CloudflareApiException catch (e) {
       // Made by an earlier, interrupted deploy: find it by name
       // rather than fail.
+      createError = e.message;
     }
-    final list = await cloudflareJson(
-      _http,
-      'GET',
-      Uri.parse('${_api(account)}/$path?per_page=100'),
-      headers: headers,
-    );
-    final arr = list['result'];
-    if (arr is List) {
-      for (final item in arr) {
-        if (item is Map<String, dynamic> && item[key] == value) {
-          final id = item[idField] as String?;
-          if (id != null && id.isNotEmpty) return id;
-        }
+    // Build 2178: the list is paginated (donor BPB lists pages 1..20,
+    // donor PanelRegistry.namespace the same) — a single first page
+    // missed an existing namespace on any account past 100 of them,
+    // and the deploy then died reporting the create error as if it
+    // were the failure.
+    for (final item in await _listResults(account, path)) {
+      if (item[key] == value) {
+        final id = item[idField] as String?;
+        if (id != null && id.isNotEmpty) return id;
       }
     }
-    throw StateError('$failure for "$value".');
+    throw StateError(
+      createError == null
+          ? '$failure for "$value".'
+          : '$failure for "$value" ($createError).',
+    );
   }
 
   static Map<String, dynamic> kvBinding(String name, String id) =>
@@ -159,25 +175,41 @@ class CfWorkers {
   /// The JSON-decoded `result` list of a Cloudflare list endpoint, or
   /// an empty list when the call fails (callers treat "not listed" as
   /// "not found" and create).
+  ///
+  /// Build 2178: paginated, pages 1..20 at 100 a page (donor
+  /// `PanelRegistry.namespace` and the BPB KV list) — the old single
+  /// first page missed anything past 100 namespaces/databases, so a
+  /// namespace the account already had read as missing and the
+  /// deploy died on its own create error. A short page is the last
+  /// page, as in the donor.
   Future<List<Map<String, dynamic>>> _listResults(
     CloudAccount account,
     String path,
   ) async {
-    try {
-      final list = await cloudflareJson(
-        _http,
-        'GET',
-        Uri.parse('${_api(account)}/$path?per_page=100'),
-        headers: _headers(account),
-      );
-      final arr = list['result'];
-      if (arr is List) {
-        return [for (final item in arr) if (item is Map<String, dynamic>) item];
+    final out = <Map<String, dynamic>>[];
+    for (var page = 1; page <= 20; page++) {
+      List<Map<String, dynamic>> items;
+      try {
+        final list = await cloudflareJson(
+          _http,
+          'GET',
+          Uri.parse('${_api(account)}/$path?per_page=100&page=$page'),
+          headers: _headers(account),
+        );
+        final arr = list['result'];
+        if (arr is! List) return out;
+        items = [
+          for (final item in arr)
+            if (item is Map<String, dynamic>) item
+        ];
+      } on CloudflareApiException {
+        // Not listed: the caller creates.
+        return out;
       }
-    } on CloudflareApiException {
-      // Not listed: the caller creates.
+      out.addAll(items);
+      if (items.length < 100) break;
     }
-    return [];
+    return out;
   }
 
   /// The id of the KV namespace titled [title], or null when the
@@ -222,6 +254,19 @@ class CfWorkers {
       }
     }
     return null;
+  }
+
+  /// Every D1 database name on the account (the quota message's
+  /// list, donor `MlmDeployer`/`NahanDeployer`: when the account is
+  /// at its 10-database free cap, the user is told what is using
+  /// it instead of a bare create error).
+  Future<List<String>> d1Names(CloudAccount account) async {
+    final out = <String>[];
+    for (final item in await _listResults(account, 'd1/database')) {
+      final name = item['name'] as String?;
+      if (name?.isNotEmpty == true) out.add(name!);
+    }
+    return out;
   }
 
   /// Whether a Worker named [script] is on the account (donor

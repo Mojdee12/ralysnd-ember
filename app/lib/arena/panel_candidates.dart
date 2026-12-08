@@ -23,19 +23,16 @@
 /// NOT ported — each needs a panel API client that does not exist
 /// in Dart yet, so the race marks the panel OUT with the reason
 /// instead of inventing configs (see the build log, BLOCKED):
-///   - MLM: Config Studio user + subscription (Studio API).
+///   - (none: MLM was ported in build 2178 — see
+///     `arena_studio.dart` — and SPD/GZG/NVA delegate to
+///     W-A's `PanelConfigFetcher`.)
 ///
 /// The donor's `AntiDpi` SNI camouflage is NOT applied to fetched
 /// links (no Dart equivalent); configs race exactly as the panel
 /// served them.
 ///
-/// Coordinator fix (build 2177, after W-PANELTEST landed): SPD, GZG
-/// and NVA are no longer OUT — they delegate to W-A's
-/// [PanelConfigFetcher] (login + users + sub fetch for GZG/NVA,
-/// Bearer users list for SPD; the Nova MD5 token runs on
-/// pointycastle, already a dependency). The "no MD5" note in the
-/// earlier draft of this comment was wrong. The multi-user 403
-/// fallback for NHN (settings + per-user nodes) is still not ported.
+/// The multi-user 403 fallback for NHN (settings + per-user
+/// nodes) is still not ported.
 library;
 
 import 'dart:convert';
@@ -45,6 +42,8 @@ import '../cloudflare/cloud_auth.dart';
 import '../cloudflare/cloudflare_http.dart';
 import '../cloudflare/panel_config_fetch.dart';
 import '../cloudflare/panel_registry.dart';
+import '../cloudflare/plugin_cloudflare_http.dart';
+import 'arena_studio.dart';
 
 /// What one panel gave the race: its configs, or why it gave none.
 class PanelCandidates {
@@ -88,21 +87,36 @@ String arenaPanelName(String code) {
 /// counts as installed when the account carries its worker URL (or
 /// a live registry record for it); anything else is skipped, never
 /// installed by the race — the race measures, it never deploys.
+///
+/// Build 2178 (review H1): the transport defaults to the routed
+/// one (`PluginCloudflareHttp`) — the donor routes every panel
+/// fetch through its routed client, and direct works only
+/// intermittently on a filtered line. The registry and the MLM
+/// client take the same default when no `http` is given.
 class PanelCandidatesFetcher {
   PanelCandidatesFetcher({
     CloudflareHttp? http,
     PanelRegistry? registry,
     PanelConfigFetcher? panelFetcher,
-  })  : _http = http ?? DartCloudflareHttp(),
+    MlmArenaLinks? mlmLinks,
+  })  : _http = http ?? PluginCloudflareHttp(),
         _registry = registry ?? PanelRegistry(http: http),
-        _panelFetcher = panelFetcher ?? PanelConfigFetcher();
+        _panelFetcher = panelFetcher ?? PanelConfigFetcher(),
+        _mlmLinks = mlmLinks ?? MlmArenaLinks(http: http);
 
   final CloudflareHttp _http;
+
+  /// Test hook: the transport this fetcher defaults to.
+  CloudflareHttp get http => _http;
   final PanelRegistry _registry;
 
   /// W-A's per-panel fetch (login + users + sub for GZG/NVA, Bearer
   /// users list for SPD). Injected for tests; the race never deploys.
   final PanelConfigFetcher _panelFetcher;
+
+  /// MLM's Config Studio / legacy-panel fetch (build 2178).
+  /// Injected for tests; the race never deploys.
+  final MlmArenaLinks _mlmLinks;
 
   /// The installed panels on [account], in lineup order.
   List<({String code, String name})> installed(CloudAccount account) {
@@ -133,12 +147,7 @@ class PanelCandidatesFetcher {
       case 'NTR':
         return _netra(account);
       case 'MLM':
-        return const PanelCandidates(
-          code: 'MLM',
-          name: 'MLM',
-          links: [],
-          reason: 'Needs the Config Studio API, not in this build.',
-        );
+        return _mlm(account);
       case 'SPD':
         return _viaPanelFetcher(account, 'SPD', 'Spider');
       case 'GZG':
@@ -152,6 +161,32 @@ class PanelCandidatesFetcher {
           links: const [],
           reason: 'Unknown panel.',
         );
+    }
+  }
+
+  /// MLM via the Config Studio / legacy-panel client (build
+  /// 2178, donor `ArenaStudio` + `ArenaPanels.MLM.candidates`).
+  /// A throw or an empty list marks the panel OUT with a
+  /// plain-words reason — the race never crashes on one panel.
+  Future<PanelCandidates> _mlm(CloudAccount account) async {
+    try {
+      final got = await _mlmLinks.fetch(account);
+      if (got.links.isEmpty) {
+        return PanelCandidates(
+          code: 'MLM',
+          name: 'MLM',
+          links: const [],
+          reason: got.reason ?? 'No configs came back.',
+        );
+      }
+      return PanelCandidates(code: 'MLM', name: 'MLM', links: got.links);
+    } catch (_) {
+      return const PanelCandidates(
+        code: 'MLM',
+        name: 'MLM',
+        links: [],
+        reason: 'Config fetch failed.',
+      );
     }
   }
 

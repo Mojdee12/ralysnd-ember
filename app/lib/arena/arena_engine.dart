@@ -51,24 +51,48 @@ abstract class ArenaMeasurer {
   Future<double?> speed(String uri);
 
   /// TCP-connect milliseconds to [host]:[port], -1 when it never
-  /// answered.
-  Future<int> tcpOpen(String host, int port);
+  /// answered. [timeoutMs] is the connect timeout (donor
+  /// `QuickScanner.tcpOpen`: 1_200 ms for the clean-IP pool,
+  /// 3_000 ms for qualifying).
+  Future<int> tcpOpen(String host, int port, {int timeoutMs = 3000});
 
   /// True when a TLS handshake to [host]:[port] with SNI [sni]
-  /// answers.
-  Future<bool> tlsAnswers(String host, int port, String sni);
+  /// answers. [security] is the config's stream security
+  /// (donor `QuickScanner.tlsAnswers`): anything but `tls`
+  /// (REALITY above all — it presents no ordinary certificate
+  /// to an ordinary client) passes untouched, as does an
+  /// empty SNI.
+  Future<bool> tlsAnswers(
+    String host,
+    int port,
+    String sni, {
+    String security = 'tls',
+  });
 }
 
 /// The Dart-side TCP/TLS probes (donor `QuickScanner`): plain
 /// dart:io, no core involved.
+///
+/// Build 2178 root cause: the 2177 port ran these at a fixed
+/// 3_000 ms and — worse — called them strictly one after another
+/// (see [ArenaCleanIp.choose] and [ArenaEngine._qualify]).
+/// The donor probes the clean-IP pool 16 at a time with a 1_200 ms
+/// timeout and qualifies with three Xray instances at once; on a
+/// filtered line, where nearly every probe times out, the serial
+/// port took ~20 minutes of frozen UI and the owner (rightly)
+/// reported the race "does nothing".
 class DartArenaProbes {
-  static Future<int> tcpOpen(String host, int port) async {
+  static Future<int> tcpOpen(
+    String host,
+    int port, {
+    int timeoutMs = 3000,
+  }) async {
     final started = DateTime.now();
     try {
       final socket = await Socket.connect(
         host,
         port,
-        timeout: const Duration(milliseconds: 3000),
+        timeout: Duration(milliseconds: timeoutMs),
       );
       socket.destroy();
       return DateTime.now().difference(started).inMilliseconds;
@@ -80,25 +104,45 @@ class DartArenaProbes {
   static Future<bool> tlsAnswers(
     String host,
     int port,
-    String sni,
-  ) async {
+    String sni, {
+    String security = 'tls',
+  }) async {
+    // Donor `QuickScanner.tlsAnswers` (build 2178 fix): REALITY
+    // does not present an ordinary certificate to an ordinary
+    // client, so a plain handshake proves nothing either way —
+    // let those through untouched. The 2177 port handshook
+    // every config, so every REALITY panel died here with
+    // "TLS handshake refused" before any real request was tried.
+    if (security != 'tls') return true;
+    // Build 2178 (review M2): the donor's server name is
+    // `sni.ifEmpty { wsHost }.ifEmpty { address }` — an empty SNI
+    // alone does not mean "no name to check". The caller passes the
+    // fallback name; this guard only fires for a genuinely empty
+    // name (the address was already checked non-empty by the
+    // caller), so it is unreachable in practice.
+    if (sni.isEmpty) return true;
+    // Build 2178: the handshake itself is capped at 3_000 ms,
+    // like the donor's `raw.soTimeout = TLS_TIMEOUT_MS` — the
+    // 2177 port awaited `SecureSocket.secure` unbounded, so a
+    // server that accepts TCP and then stays silent hung the
+    // qualify step forever with no error.
+    Socket? socket;
     try {
-      final socket = await Socket.connect(
+      socket = await Socket.connect(
         host,
         port,
         timeout: const Duration(milliseconds: 3000),
       );
-      try {
-        final secure = await SecureSocket.secure(socket, host: sni);
-        await secure.close();
-        return true;
-      } catch (_) {
-        try {
-          socket.destroy();
-        } catch (_) {}
-        return false;
-      }
+      final secure = await SecureSocket.secure(
+        socket,
+        host: sni,
+      ).timeout(const Duration(milliseconds: 3000));
+      await secure.close();
+      return true;
     } catch (_) {
+      try {
+        socket?.destroy();
+      } catch (_) {}
       return false;
     }
   }
@@ -389,44 +433,80 @@ class ArenaEngine {
 
   /// Each panel's configs, through its own fetcher. A failed fetch
   /// is tried once more before the panel is out.
+  ///
+  /// Build 2178: the panels fetch in parallel (each fetch is
+  /// independent — the donor's sequential order was incidental,
+  /// and its per-panel work is the same). The 2177 serial loop
+  /// cost up to 7 panels × 2 tries × 15 s = 210 s on a filtered
+  /// line before qualifying even started.
   Future<void> _gatherConfigs(CloudAccount account) async {
     _setPhase(ArenaPhase.configs, 0);
     final ready = _state.lanes;
-    for (var i = 0; i < ready.length; i++) {
-      if (_cancelled) return;
-      final p = ready[i];
-      _setPhase(ArenaPhase.configs, i / ready.length);
+    if (ready.isEmpty) return;
+    var done = 0;
+    await Future.wait([
+      for (final p in ready)
+        _gatherOne(account, p).then((_) {
+          done++;
+          _setPhase(ArenaPhase.configs, done / ready.length);
+        }),
+    ]);
+    _setPhase(ArenaPhase.configs, 1);
+  }
+
+  Future<void> _gatherOne(
+    CloudAccount account,
+    ArenaLaneState p,
+  ) async {
+    if (_cancelled) return;
+    _updateLane(
+      p.panelId,
+      (l) => l.copyWith(note: 'Getting configs…'),
+    );
+    // A throwing fetch takes its panel out, never the race
+    // (donor `gatherConfigs`: `runCatching` per panel). The donor
+    // retries a failed fetch once too (`ArenaEngine.kt:193-201`:
+    // retry when the result is null or empty — a throw yields null,
+    // so it is retried): one retry total, whether the first attempt
+    // threw or came back empty (review M1 — the 2178 shape retried
+    // empty lists only).
+    PanelCandidates? got;
+    try {
+      got = await _fetcher.fetch(account, p.panelId);
+    } catch (_) {
+      got = null;
+    }
+    if (got == null || got.links.isEmpty) {
       _updateLane(
         p.panelId,
-        (l) => l.copyWith(note: 'Getting configs…'),
+        (l) => l.copyWith(note: 'Retrying…'),
       );
-      var got = await _fetcher.fetch(account, p.panelId);
-      if (got.links.isEmpty) {
-        _updateLane(
-          p.panelId,
-          (l) => l.copyWith(note: 'Retrying…'),
-        );
+      try {
         got = await _fetcher.fetch(account, p.panelId);
-      }
-      if (got.links.isEmpty) {
-        _out(
-          p.panelId,
-          ArenaFail.noConfig,
-          got.reason ?? 'Gave no config.',
-        );
-      } else {
-        _pending[p.panelId] = got.links;
-        _updateLane(
-          p.panelId,
-          (l) => l.copyWith(
-            lane: ArenaLane.ready,
-            note: '${got.links.length} configs',
-            entry: l.entry.copyWith(candidates: got.links.length),
-          ),
-        );
+      } catch (_) {
+        got = null;
       }
     }
-    _setPhase(ArenaPhase.configs, 1);
+    if (got == null || got.links.isEmpty) {
+      _out(
+        p.panelId,
+        ArenaFail.noConfig,
+        got?.reason ?? 'Config fetch failed.',
+      );
+    } else {
+      // A local for the closure below: promotion of `got` does not
+      // survive into a closure.
+      final links = got.links;
+      _pending[p.panelId] = links;
+      _updateLane(
+        p.panelId,
+        (l) => l.copyWith(
+          lane: ArenaLane.ready,
+          note: '${links.length} configs',
+          entry: l.entry.copyWith(candidates: links.length),
+        ),
+      );
+    }
   }
 
   bool _ownAddresses() {
@@ -487,17 +567,43 @@ class ArenaEngine {
     // every IP looks dead: each panel's first pick is tried on its
     // own address first. BPB's config is the base when it works;
     // otherwise the quickest that does.
+    //
+    // Build 2178: the donor tries these in parallel (`async` +
+    // `awaitAll`, 8_000 ms each); the 2177 port tried them one by
+    // one with no progress at all, so the screen sat frozen on
+    // "Finding a clean IP…" for up to ~2 minutes on a dead line.
+    _emit(
+      ArenaRaceState(
+        phase: ArenaPhase.cleanIp,
+        mode: _state.mode,
+        lanes: _state.lanes,
+        progress: _state.progress,
+        cleanIp: _state.cleanIp,
+        cleanNote: 'Choosing a test config…',
+      ),
+    );
     String? sample;
     final measured = <({String id, String uri, int ms})>[];
-    for (final entry in _pending.entries) {
-      if (entry.value.isEmpty) continue;
-      final first = pick(entry.value).first;
-      final ms = await _measurer.measure(first);
-      if (ms != null && ms > 0) {
-        measured.add((id: entry.key, uri: first, ms: ms));
-      }
-      if (_cancelled) return;
-    }
+    final tries = [
+      for (final entry in _pending.entries)
+        if (entry.value.isNotEmpty)
+          (id: entry.key, uri: pick(entry.value).first),
+    ];
+    final measuredResults = await Future.wait([
+      for (final t in tries)
+        () async {
+          try {
+            final ms = await _measurer.measure(t.uri);
+            return ms != null && ms > 0
+                ? (id: t.id, uri: t.uri, ms: ms)
+                : null;
+          } catch (_) {
+            return null;
+          }
+        }(),
+    ]);
+    measured.addAll(measuredResults.whereType<({String id, String uri, int ms})>());
+    if (_cancelled) return;
     measured.sort((a, b) {
       if ((a.id == 'BPB') != (b.id == 'BPB')) {
         return a.id == 'BPB' ? -1 : 1;
@@ -579,14 +685,27 @@ class ArenaEngine {
   }
 
   /// Parse → TCP → TLS with the config's own name → one real
-  /// request through the throwaway core.
+  /// request through the throwaway core. The TLS step follows
+  /// the donor (`QuickScanner.tlsAnswers`): a REALITY config is
+  /// never handshook — it passes straight to the real request.
   Future<(int? ms, ArenaFail? fail)> _qualifyOne(String uri) async {
     final c = parseLink(uri);
     if (c == null || c.address.isEmpty) return (null, ArenaFail.invalid);
     if (await _measurer.tcpOpen(c.address, c.port) < 0) {
       return (null, ArenaFail.unreachable);
     }
-    if (!await _measurer.tlsAnswers(c.address, c.port, c.sni)) {
+    // Build 2178 (review M2): the TLS server name follows the donor
+    // (`QuickScanner.kt:183`): SNI, else the WS host, else the
+    // address — a TLS config with no `sni` parameter but a WS host
+    // is handshook against the WS host, not skipped.
+    final serverName =
+        c.sni.isEmpty ? (c.host.isEmpty ? c.address : c.host) : c.sni;
+    if (!await _measurer.tlsAnswers(
+      c.address,
+      c.port,
+      serverName,
+      security: c.security,
+    )) {
       return (null, ArenaFail.tlsRefused);
     }
     final ms = await _measurer.measure(uri);
@@ -594,25 +713,62 @@ class ArenaEngine {
     return (ms, null);
   }
 
+  /// Build 2178: the donor qualifies with at most three Xray
+  /// instances at once (`Semaphore(3)` over every candidate of
+  /// every lane). The 2177 port qualified strictly one candidate
+  /// after another — up to 21 × (3 s TCP + 3 s TLS + ~20 s
+  /// throwaway-core request) ≈ 9 minutes on a dead line.
   Future<void> _qualify() async {
     _setPhase(ArenaPhase.qualify, 0);
     final lanes = _state.lanes
         .where((l) => l.lane == ArenaLane.ready && _pending[l.panelId] != null)
         .toList();
-    var done = 0;
+    if (lanes.isEmpty) return;
     for (final l in lanes) {
       if (_cancelled) return;
       _updateLane(
         l.panelId,
         (lane) => lane.copyWith(note: 'Qualifying…'),
       );
-      final results = <(String uri, int? ms, ArenaFail? fail)>[];
-      for (final u in _pending[l.panelId]!) {
-        final r = await _qualifyOne(u);
-        results.add((u, r.$1, r.$2));
-        if (_cancelled) return;
+    }
+    // Every (lane, candidate) pair, three at a time.
+    final jobs = <({String id, String uri})>[
+      for (final l in lanes)
+        for (final u in _pending[l.panelId]!) (id: l.panelId, uri: u),
+    ];
+    final results = <String, List<(String, int?, ArenaFail?)>>{
+      for (final l in lanes) l.panelId: [],
+    };
+    const concurrency = 3;
+    for (var i = 0; i < jobs.length; i += concurrency) {
+      if (_cancelled) return;
+      final batch = jobs.sublist(
+        i,
+        (i + concurrency).clamp(0, jobs.length),
+      );
+      final batchResults = await Future.wait([
+        for (final job in batch)
+          () async {
+            try {
+              final r = await _qualifyOne(job.uri);
+              return (job.uri, r.$1, r.$2);
+            } catch (_) {
+              return (job.uri, null, ArenaFail.noResponse);
+            }
+          }(),
+      ]);
+      for (var j = 0; j < batch.length; j++) {
+        results[batch[j].id]!.add(batchResults[j]);
       }
-      final ok = results.where((r) => r.$2 != null).toList();
+      _setPhase(
+        ArenaPhase.qualify,
+        (i + batch.length) / jobs.length,
+      );
+    }
+    for (final l in lanes) {
+      if (_cancelled) return;
+      final laneResults = results[l.panelId]!;
+      final ok = laneResults.where((r) => r.$2 != null).toList();
       if (ok.isNotEmpty) {
         ok.sort((a, b) => a.$2!.compareTo(b.$2!));
         final best = ok.first;
@@ -630,7 +786,7 @@ class ArenaEngine {
       } else {
         // The furthest any candidate got says the most: a TLS
         // refusal beats "unreachable".
-        final fails = results.map((r) => r.$3).whereType<ArenaFail>().toList();
+        final fails = laneResults.map((r) => r.$3).whereType<ArenaFail>().toList();
         final fail = fails.isEmpty
             ? ArenaFail.noResponse
             : fails.reduce(
@@ -638,8 +794,6 @@ class ArenaEngine {
               );
         _out(l.panelId, fail, null);
       }
-      done++;
-      _setPhase(ArenaPhase.qualify, done / lanes.length);
     }
   }
 

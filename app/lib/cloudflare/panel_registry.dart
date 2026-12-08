@@ -40,6 +40,7 @@ import 'dart:io';
 import '../cloudflare/cloud_account.dart';
 import '../cloudflare/cloud_auth.dart';
 import '../cloudflare/cloudflare_http.dart';
+import '../cloudflare/plugin_cloudflare_http.dart';
 import 'cf_workers.dart';
 
 /// One route candidate for a Workers host.
@@ -155,9 +156,13 @@ class PanelRecord {
 /// so every deployer finds the panel a previous run already deployed
 /// instead of making a second copy.
 class PanelRegistry {
+  // Build 2178: the registry reads/writes go through the routed
+  // transport like every other deploy call (see CfWorkers) — the
+  // direct-only default left the `live()` pre-check dying on
+  // filtered lines before a deploy even started.
   PanelRegistry({CfWorkers? workers, CloudflareHttp? http})
       : _workers = workers ?? CfWorkers(http: http),
-        _http = http ?? DartCloudflareHttp();
+        _http = http ?? PluginCloudflareHttp();
 
   final CfWorkers _workers;
   final CloudflareHttp _http;
