@@ -366,8 +366,8 @@ void main() {
       // it names the build the tree currently ships as).
       // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
       // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
-      // PIN UPDATED by build 2176: version pin re-pointed 2175 → 2176.
-      expect(pubspec, contains('version: 2.2.0+2176'));
+      // PIN UPDATED by build 2177: version pin re-pointed 2176 → 2177.
+      expect(pubspec, contains('version: 2.2.0+2177'));
     });
   });
 }

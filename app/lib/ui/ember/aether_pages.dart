@@ -775,8 +775,14 @@ class _WarpCountryCardState extends State<_WarpCountryCard> {
 /// never duplicated. The page builds its own managers and needs
 /// no controller, so the card renders unconditionally; a plain
 /// navigation row, no summary to load, no failure mode.
+/// Build 2177 (W-B): the card threads the Xray controller when
+/// one is in scope, so the group page's "Send to V2Ray" works
+/// from this entry point too; without one the card still renders
+/// and only that section hides.
 class _CloudflareCard extends StatelessWidget {
-  const _CloudflareCard();
+  const _CloudflareCard({this.xray});
+
+  final XrayController? xray;
 
   @override
   Widget build(BuildContext context) {
@@ -784,7 +790,7 @@ class _CloudflareCard extends StatelessWidget {
     return _HairlinePanel(
       padding: const EdgeInsets.all(16),
       child: InkWell(
-        onTap: () => openCloudflarePage(context),
+        onTap: () => openCloudflarePage(context, xray: xray),
         borderRadius: MapUi.panelBorder,
         child: Row(
           children: [
@@ -893,7 +899,7 @@ class WarpHomePage extends StatelessWidget {
               // the country card this needs no controller, so it
               // renders unconditionally — it must always be here.
               const SizedBox(height: 12),
-              const _CloudflareCard(),
+              _CloudflareCard(xray: xray),
               const SizedBox(height: 12),
               // Batch 4: the flat hairline panel (was MapGlass).
               _HairlinePanel(

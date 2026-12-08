@@ -10234,6 +10234,83 @@ class AppLocalizationsFa extends AppLocalizations {
   String get cloudflareUpdateAvailable => 'به‌روزرسانی موجود است';
 
   @override
+  String get cloudGroupReceivedConfigs => 'کانفیگ‌های دریافتی';
+
+  @override
+  String cloudGroupShowAll(int count) {
+    return 'همه ($count)';
+  }
+
+  @override
+  String get cloudGroupShowLess => 'کمتر';
+
+  @override
+  String get cloudGroupFooter =>
+      'هر گروه را باز کنید تا به V2Ray بفرستید، با آی‌پی تمیز ترکیب کنید یا حذفش کنید. عدد کنار هر ردیف، تعداد کانفیگ‌های آن گروه است.';
+
+  @override
+  String get cloudGroupConfigs => 'کانفیگ‌ها';
+
+  @override
+  String get cloudGroupSpeedBoost => 'افزایش سرعت';
+
+  @override
+  String get cloudGroupCombine => 'ترکیب با آی‌پی ثابت';
+
+  @override
+  String get cloudGroupCombineSubtitle =>
+      'پیدا کردن آی‌پی تمیز و سوار کردن این کانفیگ‌ها رویش';
+
+  @override
+  String get cloudGroupCombineFooter =>
+      'این کانفیگ‌ها از هر آدرسی که کلادفلر همان لحظه بدهد بیرون می‌روند. ترکیب یعنی اول آی‌پی‌های تمیز را پیدا کنیم و بعد همین کانفیگ‌ها را روی آن‌ها سوار کنیم — معمولاً چند برابر سریع‌تر. دستیار قدم‌به‌قدم همراهتان می‌آید و خودش ترکیب و تست و انتقال را انجام می‌دهد.';
+
+  @override
+  String get cloudGroupConnectionPage => 'صفحهٔ اتصال';
+
+  @override
+  String cloudGroupMoveToV2Ray(int count) {
+    return 'انتقال $count کانفیگ به صفحهٔ اتصال';
+  }
+
+  @override
+  String get cloudGroupAllOnConnectionPage => 'همه در صفحهٔ اتصال هستند';
+
+  @override
+  String cloudGroupSentResult(int sent, int already) {
+    return '$sent تا ارسال شد، $already تا از قبل بود';
+  }
+
+  @override
+  String cloudGroupSentResultBad(int sent, int already, int bad) {
+    return '$sent تا ارسال شد، $already تا از قبل بود، $bad تا خوانا نبود';
+  }
+
+  @override
+  String get cloudGroupCopyAll => 'کپی همه';
+
+  @override
+  String get cloudGroupCopied => 'کپی شد';
+
+  @override
+  String cloudGroupAndMore(int count) {
+    return 'و $count کانفیگ دیگر.';
+  }
+
+  @override
+  String get cloudGroupDelete => 'حذف این گروه';
+
+  @override
+  String get cloudGroupDeleteConfirm => 'مطمئنید؟ برای حذف دوباره بزنید';
+
+  @override
+  String get cloudGroupDeleteFooter =>
+      'حذف گروه فقط این فهرست را پاک می‌کند. کانفیگ‌هایی که قبلاً به صفحهٔ اتصال منتقل کرده‌اید سر جایشان می‌مانند.';
+
+  @override
+  String get cloudGroupManage => 'مدیریت';
+
+  @override
   String get cfnetDoctorTitle => 'دکتر کلادفلر';
 
   @override

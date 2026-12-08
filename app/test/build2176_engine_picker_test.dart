@@ -186,6 +186,16 @@ void main() {
       expect(find.text('Ping all'), findsOneWidget);
       await tester.tap(find.text('Ping all'));
       await tester.pump();
+      // Build 2177: the tap provisions the probe identity first,
+      // which reads the relay prefs through real file I/O — that
+      // never completes under the testWidgets FakeAsync zone, so
+      // drain the real event loop before the result pumps (same
+      // drain as build2177_warp_ping_test.dart test (b)). No
+      // assertion below changed: the canned ping values must still
+      // show after the tap.
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 500)),
+      );
       await tester.pump(const Duration(seconds: 2));
       await tester.pump(const Duration(milliseconds: 100));
       // The canned DE probe from the ping run, shown on the

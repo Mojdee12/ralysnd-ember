@@ -28,22 +28,36 @@ import '../../atomic_json_store.dart';
 import '../../cloudflare/cf_usage.dart';
 import '../../cloudflare/cloud_account.dart';
 import '../../cloudflare/cloud_accounts.dart';
+import '../../cloudflare/cloud_groups.dart';
 import '../../cloudflare/cloudflare_http.dart';
+import '../../cloudflare/combine_flow.dart';
 import '../../cloudflare/deployers.dart';
+import '../../cloudflare/panel_config_fetch.dart';
 import '../../cloudflare/warp_id_relay.dart';
 import '../../core/android_core.dart';
 import '../../gst/gst_relay.dart';
 import '../../l10n/app_localizations.dart';
+import '../../xray/xray_controller.dart';
 import 'cfdoctor_page.dart';
+import 'arena_page.dart';
+import 'cloud_group_page.dart';
+import 'cloud_received_module.dart';
 import 'ember_theme.dart';
 
-Future<void> openCloudflarePage(BuildContext context) =>
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const CloudflarePage()),
-    );
+Future<void> openCloudflarePage(
+  BuildContext context, {
+  XrayController? xray,
+}) => Navigator.of(context).push(
+  MaterialPageRoute(builder: (_) => CloudflarePage(xray: xray)),
+);
 
 class CloudflarePage extends StatefulWidget {
-  const CloudflarePage({super.key});
+  const CloudflarePage({super.key, this.xray});
+
+  /// The V2Ray controller, threaded from the entry point that has
+  /// one (WARP settings / WARP home). Null hides the group page's
+  /// "Send to V2Ray" section — never a dead button.
+  final XrayController? xray;
 
   @override
   State<CloudflarePage> createState() => _CloudflarePageState();
@@ -52,7 +66,9 @@ class CloudflarePage extends StatefulWidget {
 class _CloudflarePageState extends State<CloudflarePage> {
   final _accounts = CloudAccounts();
   final _relay = WarpIdRelay();
+  final _groupStore = CloudGroupStore();
   List<CloudAccount> _list = [];
+  List<CloudGroup> _groups = [];
   CloudAccount? _selected;
   bool _busy = false;
   String? _error;
@@ -61,6 +77,11 @@ class _CloudflarePageState extends State<CloudflarePage> {
   int _relayVersion = 0;
   List<Map<String, dynamic>> _usage = [];
   bool _loadingUsage = false;
+  // Build 2177 (W-A): which deployer detail is open, and which
+  // panel is fetching configs (one at a time — the donor rows
+  // disable themselves while busy).
+  String? _expandedEngine;
+  String? _fetchingCode;
 
   @override
   void initState() {
@@ -70,6 +91,7 @@ class _CloudflarePageState extends State<CloudflarePage> {
 
   Future<void> _refresh() async {
     final list = await _accounts.load();
+    final groups = await _groupStore.load();
     // B1: the relay address WITHOUT the sealed key — `base()`
     // returns `url/<32-hex-key>` and must never reach a build
     // path (the donor's screens never display it, ANR #870).
@@ -78,6 +100,7 @@ class _CloudflarePageState extends State<CloudflarePage> {
     if (!mounted) return;
     setState(() {
       _list = list;
+      _groups = groups;
       _selected = list.isEmpty
           ? null
           : (list.firstWhere(
@@ -258,6 +281,70 @@ class _CloudflarePageState extends State<CloudflarePage> {
     }
   }
 
+  // Build 2177 (W-A): "Get configs" for an installed panel.
+  //
+  // Donor `PanelRows` (PanelRows.kt): busy label while fetching,
+  // file via `PanelConfigs.file`, toast "N configs received" on
+  // success, "No configs came back." on empty, the error on
+  // failure, and `onGroupsUpdated` after filing. No combine offer
+  // is made here (the coordinator wires it after W-C lands).
+  // Not-installed panels get no fetch row — the donor shows
+  // Install instead, and the deploy button below already covers it.
+  // BPB and the gateway codes have no row: the gateway fetch is
+  // BLOCKED (see `PanelConfigFetcher.fetchGatewayConfigs`).
+  static const Map<String, String> _fetchablePanels = <String, String>{
+    'SPIDER': 'SPD',
+    'NOVA': 'NVA',
+    'NETRA': 'NTR',
+    'GOZARGAH': 'GZG',
+  };
+
+  Future<void> _fetchConfigs(String code) async {
+    final account = _selected;
+    if (account == null || _fetchingCode != null) return;
+    setState(() => _fetchingCode = code);
+    try {
+      final links = await PanelConfigFetcher().fetchPanelConfigs(account, code);
+      final group = await filePanelGroup(
+        _groupStore,
+        accountId: account.id,
+        engine: code,
+        label: panelTitles[code] ?? code,
+        links: links,
+      );
+      if (!mounted) return;
+      if (group == null) {
+        _toast('No configs came back.');
+      } else {
+        _toast('${links.length} configs received');
+        // _refresh reloads the groups W-B's received module shows.
+        await _refresh();
+        // Build 2177 (coordinator wiring): donor `CombineCoach.offer` —
+        // the offer appears where the configs arrived. The flow's own
+        // dialog asks first; nothing is built unless the user says yes.
+        // xray is required by the flow (testDelay); without it there is
+        // no offer, silently.
+        final xray = widget.xray;
+        if (mounted && xray != null) {
+          await openCombineFlow(context, group, xray: xray);
+        }
+      }
+    } catch (e) {
+      if (mounted) _toast(_fetchErrorText(e));
+    } finally {
+      if (mounted) setState(() => _fetchingCode = null);
+    }
+  }
+
+  String _fetchErrorText(Object e) =>
+      e is StateError ? e.message : e.toString();
+
+  void _toast(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(text)),
+    );
+  }
+
   Future<void> _deployGst() async {
     final account = _selected;
     if (account == null) return;
@@ -405,22 +492,155 @@ class _CloudflarePageState extends State<CloudflarePage> {
                 onTap: () => openCfDoctorPage(context),
               ),
             ]),
+            // Build 2177 (coordinator wiring, W-PANELTEST): the panel
+            // race (donor Arena) — every installed panel on ONE clean
+            // IP, the best one wins. User-initiated only; the page
+            // degrades to copy-winner when xray is null. Strings are
+            // hardcoded English like the Arena page itself (l10n gap,
+            // recorded in the progress file).
+            _section('Panel race', [
+              _row(
+                context,
+                'Panel race',
+                'Every panel on one clean IP — the best one wins.',
+                onTap: () => openArenaPage(context, xray: widget.xray),
+              ),
+            ]),
+            // Build 2177 (W-B): the Received-configs module, at
+            // the page bottom. It hides itself when there are no
+            // groups. The combine callback is NOT wired here:
+            // W-C owns the combine flow and the coordinator wires
+            // it — passing null hides the button rather than
+            // shipping a dead one.
+            CloudReceivedModule(
+              accounts: _list,
+              groups: _groups,
+              onOpenGroup: _openGroup,
+            ),
           ],
         ),
       ),
     );
   }
 
+  Future<void> _openGroup(String groupId) async {
+    CloudGroup? group;
+    for (final g in _groups) {
+      if (g.id == groupId) {
+        group = g;
+        break;
+      }
+    }
+    if (group == null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => CloudGroupPage(
+          group: group!,
+          xray: widget.xray,
+          store: _groupStore,
+          onDeleted: _refresh,
+          // Build 2177 (coordinator wiring): W-C's combine flow. Hidden
+          // entirely when xray is null — never a dead button.
+          onCombine: widget.xray == null
+              ? null
+              : () => openCombineFlow(context, group!, xray: widget.xray!),
+        ),
+      ),
+    );
+    if (mounted) await _refresh();
+  }
+
+  // Build 2177 (W-A): a deployer row expands to its detail — the
+  // deploy/update button, and (installed fetchable panels only)
+  // the "Get configs" row. Tapping the header toggles the detail;
+  // deploying is the button inside, never the header tap.
   Widget _deployerRow(BuildContext context, PanelDeployer deployer) {
     final account = _selected!;
     final url = PanelBuild.workerUrl(account, deployer.engine);
     final stale = PanelBuild.isStale(account, deployer.engine);
-    return _row(
-      context,
-      deployer.engine,
-      url,
-      trailing: stale ? AppLocalizations.of(context).cloudflareUpdateAvailable : null,
-      onTap: _busy ? null : () => _deploy(deployer),
+    final installed = url != null && url.isNotEmpty;
+    final expanded = _expandedEngine == deployer.engine;
+    final code = _fetchablePanels[deployer.engine];
+    final fetching = code != null && _fetchingCode == code;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _row(
+            context,
+            deployer.engine,
+            url,
+            trailing: stale
+                ? AppLocalizations.of(context).cloudflareUpdateAvailable
+                : null,
+            onTap: () => setState(() {
+              _expandedEngine = expanded ? null : deployer.engine;
+            }),
+          ),
+          if (expanded)
+            Container(
+              margin: const EdgeInsets.only(top: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              decoration: BoxDecoration(
+                color: Ember.field,
+                borderRadius: BorderRadius.circular(Ember.radiusControl),
+                border: Border.all(color: MapUi.line),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextButton(
+                    onPressed: _busy ? null : () => _deploy(deployer),
+                    child: Text(
+                      installed
+                          ? 'Update on Cloudflare'
+                          : 'Install on Cloudflare',
+                    ),
+                  ),
+                  if (installed && code != null) ...[
+                    const Divider(height: 1),
+                    InkWell(
+                      onTap: (fetching || _busy)
+                          ? null
+                          : () => _fetchConfigs(code),
+                      borderRadius:
+                          BorderRadius.circular(Ember.radiusControl),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.download_rounded,
+                              color: Ember.dim,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                fetching
+                                    ? 'Getting the configs…'
+                                    : 'Get configs',
+                                style: Ember.body,
+                              ),
+                            ),
+                            if (fetching)
+                              const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 

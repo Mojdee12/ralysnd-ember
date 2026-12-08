@@ -6409,6 +6409,71 @@
   "cloudflareUsage": "Usage",
   "cloudflareNoUsage": "No usage in the last 7 days.",
   "cloudflareUpdateAvailable": "Update available",
+  "cloudGroupReceivedConfigs": "Received configs",
+  "cloudGroupShowAll": "All ({count})",
+  "@cloudGroupShowAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "cloudGroupShowLess": "Show less",
+  "cloudGroupFooter": "Open a group to send it to V2Ray, combine it with a clean IP, or delete it. The number on each row is how many configs it holds.",
+  "cloudGroupConfigs": "Configs",
+  "cloudGroupSpeedBoost": "Speed boost",
+  "cloudGroupCombine": "Combine with a fixed IP",
+  "cloudGroupCombineSubtitle": "Find a clean IP and ride these configs on it",
+  "cloudGroupCombineFooter": "These configs leave through whatever address Cloudflare hands out at that moment. Combining means first finding clean IPs and then riding these same configs on them — usually several times faster. The step-by-step assistant comes with you and does the combining, testing and transferring itself.",
+  "cloudGroupConnectionPage": "Connection page",
+  "cloudGroupMoveToV2Ray": "Move {count} configs to the connection page",
+  "@cloudGroupMoveToV2Ray": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "cloudGroupAllOnConnectionPage": "All of them are on the connection page",
+  "cloudGroupSentResult": "{sent} sent, {already} already there",
+  "@cloudGroupSentResult": {
+    "placeholders": {
+      "sent": {
+        "type": "int"
+      },
+      "already": {
+        "type": "int"
+      }
+    }
+  },
+  "cloudGroupSentResultBad": "{sent} sent, {already} already there, {bad} could not be read",
+  "@cloudGroupSentResultBad": {
+    "placeholders": {
+      "sent": {
+        "type": "int"
+      },
+      "already": {
+        "type": "int"
+      },
+      "bad": {
+        "type": "int"
+      }
+    }
+  },
+  "cloudGroupCopyAll": "Copy all",
+  "cloudGroupCopied": "Copied",
+  "cloudGroupAndMore": "and {count} more configs.",
+  "@cloudGroupAndMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "cloudGroupDelete": "Delete this group",
+  "cloudGroupDeleteConfirm": "Are you sure? Tap again to delete",
+  "cloudGroupDeleteFooter": "Deleting the group only clears this list. Configs you have already moved to the connection page stay where they are.",
+  "cloudGroupManage": "Manage",
   "cfnetDoctorTitle": "Cloudflare Doctor",
   "cfnetDoctorSubtitle": "Find where the line to Cloudflare breaks.",
   "cfnetDiagnosisOnly": "Diagnosis only — nothing here changes a connection. The strategy learning stays off.",

@@ -10255,6 +10255,84 @@ class AppLocalizationsFr extends AppLocalizations {
   String get cloudflareUpdateAvailable => 'Update available';
 
   @override
+  String get cloudGroupReceivedConfigs => 'Received configs';
+
+  @override
+  String cloudGroupShowAll(int count) {
+    return 'All ($count)';
+  }
+
+  @override
+  String get cloudGroupShowLess => 'Show less';
+
+  @override
+  String get cloudGroupFooter =>
+      'Open a group to send it to V2Ray, combine it with a clean IP, or delete it. The number on each row is how many configs it holds.';
+
+  @override
+  String get cloudGroupConfigs => 'Configs';
+
+  @override
+  String get cloudGroupSpeedBoost => 'Speed boost';
+
+  @override
+  String get cloudGroupCombine => 'Combine with a fixed IP';
+
+  @override
+  String get cloudGroupCombineSubtitle =>
+      'Find a clean IP and ride these configs on it';
+
+  @override
+  String get cloudGroupCombineFooter =>
+      'These configs leave through whatever address Cloudflare hands out at that moment. Combining means first finding clean IPs and then riding these same configs on them — usually several times faster. The step-by-step assistant comes with you and does the combining, testing and transferring itself.';
+
+  @override
+  String get cloudGroupConnectionPage => 'Connection page';
+
+  @override
+  String cloudGroupMoveToV2Ray(int count) {
+    return 'Move $count configs to the connection page';
+  }
+
+  @override
+  String get cloudGroupAllOnConnectionPage =>
+      'All of them are on the connection page';
+
+  @override
+  String cloudGroupSentResult(int sent, int already) {
+    return '$sent sent, $already already there';
+  }
+
+  @override
+  String cloudGroupSentResultBad(int sent, int already, int bad) {
+    return '$sent sent, $already already there, $bad could not be read';
+  }
+
+  @override
+  String get cloudGroupCopyAll => 'Copy all';
+
+  @override
+  String get cloudGroupCopied => 'Copied';
+
+  @override
+  String cloudGroupAndMore(int count) {
+    return 'and $count more configs.';
+  }
+
+  @override
+  String get cloudGroupDelete => 'Delete this group';
+
+  @override
+  String get cloudGroupDeleteConfirm => 'Are you sure? Tap again to delete';
+
+  @override
+  String get cloudGroupDeleteFooter =>
+      'Deleting the group only clears this list. Configs you have already moved to the connection page stay where they are.';
+
+  @override
+  String get cloudGroupManage => 'Manage';
+
+  @override
   String get cfnetDoctorTitle => 'Cloudflare Doctor';
 
   @override

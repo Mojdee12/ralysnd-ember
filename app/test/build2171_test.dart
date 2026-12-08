@@ -35,8 +35,8 @@ Profile _p(String id, String sub, {String country = '', int delayMs = -1}) =>
 void main() {
   group('Build 2171 — manifest', () {
     test('pubspec is build 2171', () {
-      // PIN UPDATED by build 2176: version pin re-pointed 2175 → 2176.
-      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2176'));
+      // PIN UPDATED by build 2177: version pin re-pointed 2176 → 2177.
+      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2177'));
     });
   });
 

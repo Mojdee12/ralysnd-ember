@@ -198,8 +198,8 @@ void main() {
   test('pubspec is 2.2.0+2126', () {
     // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
     // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
-    // PIN UPDATED by build 2176: version pin re-pointed 2175 → 2176.
-    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2176'));
+    // PIN UPDATED by build 2177: version pin re-pointed 2176 → 2177.
+    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2177'));
   });
 
   test('brand panel is back to the pre-2118 compact footprint', () {

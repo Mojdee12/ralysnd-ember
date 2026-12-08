@@ -425,7 +425,8 @@ class _WarpSettingsPageState extends State<WarpSettingsPage> {
                   Padding(
                     padding: const EdgeInsets.only(top: 11, bottom: 11),
                     child: InkWell(
-                      onTap: () => openCloudflarePage(context),
+                      onTap: () =>
+                          openCloudflarePage(context, xray: widget.xray),
                       borderRadius: BorderRadius.circular(
                         Ember.radiusControl,
                       ),

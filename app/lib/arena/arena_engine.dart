@@ -1,0 +1,749 @@
+/// Build 2177: the race director — a Dart port of the donor's
+/// `engines/arena/ArenaEngine.kt` (same phases, same rounds, same
+/// fairness rules), with every measurement behind the injected
+/// [ArenaMeasurer] so the race is testable without a device.
+///
+/// Fairness, as far as a phone allows: every round goes round-robin
+/// (A, B, C, A, B, C …) so a dip in the network lands on everybody
+/// instead of on whoever happened to be measured during it; the
+/// throughput round is strictly one at a time; at most three
+/// candidates are qualified per panel.
+///
+/// The rounds (donor `ArenaEngine`):
+///   CONFIGS  — each panel's configs, through its own fetcher.
+///   CLEAN_IP — one clean IP, measured now, put on every
+///              competitor's config so the race compares panels,
+///              not the addresses each one hands out.
+///   QUALIFY  — parse → TCP → TLS → one real request through the
+///              throwaway core; the fastest candidate races.
+///   LATENCY  — 3 samples, round-robin.
+///   REACH    — one Cloudflare-hosted page through the config.
+///   SPEED    — Full only: the same download for everybody, one
+///              after another.
+///   STABILITY— Full only: 6 samples, 3 s apart.
+///
+/// The race never deploys or installs: a panel that is not already
+/// on the account is not in the race at all.
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import '../cloudflare/cloud_account.dart';
+import '../xray/link_parser.dart';
+import 'arena_clean_ip.dart';
+import 'arena_models.dart';
+import 'panel_candidates.dart';
+
+/// Everything the race measures, behind one seam so tests can
+/// substitute a fake without a device or a core.
+abstract class ArenaMeasurer {
+  /// Milliseconds for one real request through the config [uri],
+  /// null when it never answered.
+  Future<int?> measure(String uri);
+
+  /// Milliseconds for a Cloudflare-hosted page through the config
+  /// [uri], null when it never answered.
+  Future<int?> reach(String uri);
+
+  /// Download Mbit/s through the config [uri], null when the
+  /// download never finished.
+  Future<double?> speed(String uri);
+
+  /// TCP-connect milliseconds to [host]:[port], -1 when it never
+  /// answered.
+  Future<int> tcpOpen(String host, int port);
+
+  /// True when a TLS handshake to [host]:[port] with SNI [sni]
+  /// answers.
+  Future<bool> tlsAnswers(String host, int port, String sni);
+}
+
+/// The Dart-side TCP/TLS probes (donor `QuickScanner`): plain
+/// dart:io, no core involved.
+class DartArenaProbes {
+  static Future<int> tcpOpen(String host, int port) async {
+    final started = DateTime.now();
+    try {
+      final socket = await Socket.connect(
+        host,
+        port,
+        timeout: const Duration(milliseconds: 3000),
+      );
+      socket.destroy();
+      return DateTime.now().difference(started).inMilliseconds;
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  static Future<bool> tlsAnswers(
+    String host,
+    int port,
+    String sni,
+  ) async {
+    try {
+      final socket = await Socket.connect(
+        host,
+        port,
+        timeout: const Duration(milliseconds: 3000),
+      );
+      try {
+        final secure = await SecureSocket.secure(socket, host: sni);
+        await secure.close();
+        return true;
+      } catch (_) {
+        try {
+          socket.destroy();
+        } catch (_) {}
+        return false;
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+enum ArenaPhase {
+  idle,
+  configs,
+  cleanIp,
+  qualify,
+  latency,
+  reach,
+  speed,
+  stability,
+  done,
+}
+
+enum ArenaLane { waiting, ready, racing, out, finished }
+
+/// One competitor's live row.
+class ArenaLaneState {
+  const ArenaLaneState({
+    required this.panelId,
+    required this.name,
+    required this.lane,
+    this.note,
+    required this.entry,
+  });
+
+  final String panelId;
+  final String name;
+  final ArenaLane lane;
+  final String? note;
+  final ArenaEntry entry;
+
+  ArenaLaneState copyWith({
+    ArenaLane? lane,
+    String? note,
+    ArenaEntry? entry,
+    bool clearNote = false,
+  }) =>
+      ArenaLaneState(
+        panelId: panelId,
+        name: name,
+        lane: lane ?? this.lane,
+        note: clearNote ? null : (note ?? this.note),
+        entry: entry ?? this.entry,
+      );
+}
+
+/// The live state the screen draws.
+class ArenaRaceState {
+  const ArenaRaceState({
+    this.phase = ArenaPhase.idle,
+    this.mode = ArenaMode.quick,
+    this.lanes = const [],
+    this.progress = 0,
+    this.session,
+    this.error,
+    this.cleanIp,
+    this.cleanNote,
+  });
+
+  final ArenaPhase phase;
+  final ArenaMode mode;
+  final List<ArenaLaneState> lanes;
+
+  /// 0..1 within the current phase.
+  final double progress;
+  final ArenaSession? session;
+  final String? error;
+
+  /// The one clean IP every config races on, once chosen.
+  final CleanIpPick? cleanIp;
+
+  /// What the clean-IP step is doing, or why it found none.
+  final String? cleanNote;
+
+  bool get running =>
+      phase != ArenaPhase.idle && phase != ArenaPhase.done;
+}
+
+typedef CleanIpChooser = Future<CleanIpPick?> Function({
+  required String sampleUri,
+  required List<String> extra,
+  String? lastWinner,
+  void Function(String step)? onStep,
+});
+
+/// The race. One run at a time; [cancel] stops it between steps.
+class ArenaEngine {
+  ArenaEngine({
+    required this._fetcher,
+    required this._measurer,
+    required this._chooseCleanIp,
+    this.onState,
+    this.stabilityGapMs = stabilityGapMsDefault,
+  });
+
+  static const int maxCandidates = 3;
+  static const int latencySamples = 3;
+  static const int stabilitySamples = 6;
+  static const int stabilityGapMsDefault = 3000;
+
+  final PanelCandidatesFetcher _fetcher;
+  final ArenaMeasurer _measurer;
+  final CleanIpChooser _chooseCleanIp;
+  final void Function(ArenaRaceState state)? onState;
+
+  /// The gap between stability samples (donor: 3 s). Tests pass 0.
+  final int stabilityGapMs;
+
+  ArenaRaceState _state = const ArenaRaceState();
+  ArenaRaceState get state => _state;
+
+  bool _cancelled = false;
+  bool _running = false;
+
+  final Map<String, List<String>> _pending = {};
+  final Map<String, List<String>> _originals = {};
+
+  void _emit(ArenaRaceState next) {
+    _state = next;
+    onState?.call(next);
+  }
+
+  void _updateLane(String id, ArenaLaneState Function(ArenaLaneState) f) {
+    _emit(
+      ArenaRaceState(
+        phase: _state.phase,
+        mode: _state.mode,
+        lanes: [
+          for (final l in _state.lanes)
+            if (l.panelId == id) f(l) else l,
+        ],
+        progress: _state.progress,
+        session: _state.session,
+        error: _state.error,
+        cleanIp: _state.cleanIp,
+        cleanNote: _state.cleanNote,
+      ),
+    );
+  }
+
+  void _setPhase(ArenaPhase phase, double progress) {
+    _emit(
+      ArenaRaceState(
+        phase: phase,
+        mode: _state.mode,
+        lanes: _state.lanes,
+        progress: progress,
+        session: _state.session,
+        error: _state.error,
+        cleanIp: _state.cleanIp,
+        cleanNote: _state.cleanNote,
+      ),
+    );
+  }
+
+  void _out(String id, ArenaFail fail, String? detail) {
+    _updateLane(
+      id,
+      (l) => l.copyWith(
+        lane: ArenaLane.out,
+        note: detail ?? fail.label,
+        entry: l.entry.copyWith(fail: fail, failDetail: detail),
+      ),
+    );
+  }
+
+  List<ArenaLaneState> _racing() => _state.lanes
+      .where((l) => l.lane == ArenaLane.racing || l.lane == ArenaLane.ready)
+      .toList();
+
+  /// Starts a race over [panels] on [account]; [lastWinner] is the
+  /// IP that won the last race on this network, if any.
+  /// [rememberCleanIp] stores the chosen clean IP for the next race.
+  Future<ArenaSession?> start({
+    required CloudAccount account,
+    required List<({String code, String name})> panels,
+    required ArenaMode mode,
+    required ArenaNetwork network,
+    String? lastWinner,
+    Future<void> Function(String ip)? rememberCleanIp,
+  }) async {
+    if (_running) return null;
+    _running = true;
+    _cancelled = false;
+    _pending.clear();
+    _originals.clear();
+    final started = DateTime.now().millisecondsSinceEpoch;
+    _emit(
+      ArenaRaceState(
+        phase: ArenaPhase.configs,
+        mode: mode,
+        lanes: [
+          for (final p in panels)
+            ArenaLaneState(
+              panelId: p.code,
+              name: p.name,
+              lane: ArenaLane.waiting,
+              entry: ArenaEntry(panelId: p.code, name: p.name),
+            ),
+        ],
+      ),
+    );
+    try {
+      await _gatherConfigs(account);
+      if (_cancelled) return null;
+      await _fairEntry(lastWinner: lastWinner);
+      if (_cancelled) return null;
+      await _qualify();
+      if (_cancelled) return null;
+      // The clean IP carried nobody: rather than an empty race,
+      // everyone requalifies on their own addresses — still the
+      // same rule for all — and the screen says so.
+      if (_state.cleanIp != null && _racing().isEmpty && _ownAddresses()) {
+        await _qualify();
+        if (_cancelled) return null;
+      }
+      await _roundLatency();
+      if (_cancelled) return null;
+      await _roundReach();
+      if (_cancelled) return null;
+      if (mode == ArenaMode.full) {
+        await _roundSpeed();
+        if (_cancelled) return null;
+        await _roundStability();
+        if (_cancelled) return null;
+      }
+      final session = ArenaSession(
+        id: 'arena-$started',
+        startedAt: started,
+        finishedAt: DateTime.now().millisecondsSinceEpoch,
+        mode: mode,
+        network: network,
+        entries: [for (final l in _state.lanes) l.entry],
+        cleanIp: _state.cleanIp?.ip,
+      );
+      final cleanIp = _state.cleanIp;
+      if (cleanIp != null) {
+        await rememberCleanIp?.call(cleanIp.ip);
+      }
+      _emit(
+        ArenaRaceState(
+          phase: ArenaPhase.done,
+          mode: mode,
+          lanes: [
+            for (final l in _state.lanes)
+              if (l.lane == ArenaLane.racing)
+                l.copyWith(lane: ArenaLane.finished)
+              else
+                l,
+          ],
+          progress: 1,
+          session: session,
+          cleanIp: cleanIp,
+          cleanNote: _state.cleanNote,
+        ),
+      );
+      return session;
+    } catch (e) {
+      _emit(
+        ArenaRaceState(
+          phase: ArenaPhase.done,
+          mode: mode,
+          lanes: _state.lanes,
+          progress: 1,
+          error: e.toString(),
+          cleanIp: _state.cleanIp,
+          cleanNote: _state.cleanNote,
+        ),
+      );
+      return null;
+    } finally {
+      _running = false;
+    }
+  }
+
+  void cancel() {
+    _cancelled = true;
+  }
+
+  void reset() {
+    if (_running) return;
+    _emit(const ArenaRaceState());
+  }
+
+  /// Each panel's configs, through its own fetcher. A failed fetch
+  /// is tried once more before the panel is out.
+  Future<void> _gatherConfigs(CloudAccount account) async {
+    _setPhase(ArenaPhase.configs, 0);
+    final ready = _state.lanes;
+    for (var i = 0; i < ready.length; i++) {
+      if (_cancelled) return;
+      final p = ready[i];
+      _setPhase(ArenaPhase.configs, i / ready.length);
+      _updateLane(
+        p.panelId,
+        (l) => l.copyWith(note: 'Getting configs…'),
+      );
+      var got = await _fetcher.fetch(account, p.panelId);
+      if (got.links.isEmpty) {
+        _updateLane(
+          p.panelId,
+          (l) => l.copyWith(note: 'Retrying…'),
+        );
+        got = await _fetcher.fetch(account, p.panelId);
+      }
+      if (got.links.isEmpty) {
+        _out(
+          p.panelId,
+          ArenaFail.noConfig,
+          got.reason ?? 'Gave no config.',
+        );
+      } else {
+        _pending[p.panelId] = got.links;
+        _updateLane(
+          p.panelId,
+          (l) => l.copyWith(
+            lane: ArenaLane.ready,
+            note: '${got.links.length} configs',
+            entry: l.entry.copyWith(candidates: got.links.length),
+          ),
+        );
+      }
+    }
+    _setPhase(ArenaPhase.configs, 1);
+  }
+
+  bool _ownAddresses() {
+    final retry = _state.lanes
+        .where(
+          (l) =>
+              l.lane == ArenaLane.out &&
+              _originals[l.panelId] != null &&
+              (l.entry.fail == ArenaFail.unreachable ||
+                  l.entry.fail == ArenaFail.tlsRefused ||
+                  l.entry.fail == ArenaFail.noResponse),
+        )
+        .toList();
+    if (retry.isEmpty) return false;
+    for (final l in retry) {
+      _pending[l.panelId] = pick(_originals[l.panelId]!);
+      _updateLane(
+        l.panelId,
+        (lane) => lane.copyWith(
+          lane: ArenaLane.ready,
+          clearNote: true,
+          entry: lane.entry.copyWith(clearFail: true),
+        ),
+      );
+    }
+    _emit(
+      ArenaRaceState(
+        phase: _state.phase,
+        mode: _state.mode,
+        lanes: _state.lanes,
+        progress: _state.progress,
+        cleanIp: null,
+        cleanNote:
+            'No config answered on the clean IP; everyone races on their own address.',
+      ),
+    );
+    return true;
+  }
+
+  /// «آی‌پی تمیز یکسان» — a fixed step of every race: one clean IP,
+  /// measured now for stability and speed, put on every
+  /// competitor's config so the race compares panels, not the
+  /// addresses each one hands out. Then each panel's three
+  /// candidates are picked from its configs as they will actually
+  /// race. No IP that passes every handshake means each panel
+  /// races on its own addresses, and the screen says so.
+  Future<void> _fairEntry({String? lastWinner}) async {
+    _emit(
+      ArenaRaceState(
+        phase: ArenaPhase.cleanIp,
+        mode: _state.mode,
+        lanes: _state.lanes,
+        progress: 0,
+        cleanNote: 'Finding a clean IP…',
+      ),
+    );
+    // The config the IP is measured through must itself work, or
+    // every IP looks dead: each panel's first pick is tried on its
+    // own address first. BPB's config is the base when it works;
+    // otherwise the quickest that does.
+    String? sample;
+    final measured = <({String id, String uri, int ms})>[];
+    for (final entry in _pending.entries) {
+      if (entry.value.isEmpty) continue;
+      final first = pick(entry.value).first;
+      final ms = await _measurer.measure(first);
+      if (ms != null && ms > 0) {
+        measured.add((id: entry.key, uri: first, ms: ms));
+      }
+      if (_cancelled) return;
+    }
+    measured.sort((a, b) {
+      if ((a.id == 'BPB') != (b.id == 'BPB')) {
+        return a.id == 'BPB' ? -1 : 1;
+      }
+      return a.ms.compareTo(b.ms);
+    });
+    sample = measured.isEmpty ? null : measured.first.uri;
+
+    CleanIpPick? chosen;
+    if (sample != null) {
+      final extra = _pending.values
+          .expand((list) => list)
+          .map((uri) => parseLink(uri)?.address)
+          .whereType<String>()
+          .where((a) => a.isNotEmpty)
+          .toSet()
+          .toList();
+      chosen = await _chooseCleanIp(
+        sampleUri: sample,
+        extra: extra,
+        lastWinner: lastWinner,
+        onStep: (step) {
+          _emit(
+            ArenaRaceState(
+              phase: ArenaPhase.cleanIp,
+              mode: _state.mode,
+              lanes: _state.lanes,
+              progress: _state.progress,
+              cleanIp: _state.cleanIp,
+              cleanNote: step,
+            ),
+          );
+        },
+      );
+    }
+    _originals.clear();
+    _originals.addAll(_pending);
+    for (final k in _pending.keys.toList()) {
+      final list = _pending[k] ?? const [];
+      _pending[k] = pick(
+        chosen != null
+            ? list.map((u) => ArenaCleanIp.onto(u, chosen!.ip)).toList()
+            : list,
+      );
+    }
+    _emit(
+      ArenaRaceState(
+        phase: ArenaPhase.cleanIp,
+        mode: _state.mode,
+        lanes: _state.lanes,
+        progress: 1,
+        cleanIp: chosen,
+        cleanNote: chosen == null
+            ? 'No clean IP held steady; each panel races on its own address.'
+            : null,
+      ),
+    );
+  }
+
+  /// Up to three candidates, the plain TLS-on-443 ones first: the
+  /// panel's most typical config.
+  static List<String> pick(List<String> configs) {
+    final parsed = <({String uri, int port, bool tls})>[];
+    for (final u in configs) {
+      final p = parseLink(u);
+      if (p == null) continue;
+      parsed.add(
+        (uri: u, port: p.port, tls: p.security == 'tls'),
+      );
+    }
+    parsed.sort((a, b) {
+      final aScore = (a.port == 443 ? 0 : 1) + (a.tls ? 0 : 2);
+      final bScore = (b.port == 443 ? 0 : 1) + (b.tls ? 0 : 2);
+      return aScore.compareTo(bScore);
+    });
+    final out = parsed.map((e) => e.uri).toSet().take(maxCandidates).toList();
+    if (out.isNotEmpty) return out;
+    return configs.take(maxCandidates).toList();
+  }
+
+  /// Parse → TCP → TLS with the config's own name → one real
+  /// request through the throwaway core.
+  Future<(int? ms, ArenaFail? fail)> _qualifyOne(String uri) async {
+    final c = parseLink(uri);
+    if (c == null || c.address.isEmpty) return (null, ArenaFail.invalid);
+    if (await _measurer.tcpOpen(c.address, c.port) < 0) {
+      return (null, ArenaFail.unreachable);
+    }
+    if (!await _measurer.tlsAnswers(c.address, c.port, c.sni)) {
+      return (null, ArenaFail.tlsRefused);
+    }
+    final ms = await _measurer.measure(uri);
+    if (ms == null || ms <= 0) return (null, ArenaFail.noResponse);
+    return (ms, null);
+  }
+
+  Future<void> _qualify() async {
+    _setPhase(ArenaPhase.qualify, 0);
+    final lanes = _state.lanes
+        .where((l) => l.lane == ArenaLane.ready && _pending[l.panelId] != null)
+        .toList();
+    var done = 0;
+    for (final l in lanes) {
+      if (_cancelled) return;
+      _updateLane(
+        l.panelId,
+        (lane) => lane.copyWith(note: 'Qualifying…'),
+      );
+      final results = <(String uri, int? ms, ArenaFail? fail)>[];
+      for (final u in _pending[l.panelId]!) {
+        final r = await _qualifyOne(u);
+        results.add((u, r.$1, r.$2));
+        if (_cancelled) return;
+      }
+      final ok = results.where((r) => r.$2 != null).toList();
+      if (ok.isNotEmpty) {
+        ok.sort((a, b) => a.$2!.compareTo(b.$2!));
+        final best = ok.first;
+        _updateLane(
+          l.panelId,
+          (lane) => lane.copyWith(
+            lane: ArenaLane.racing,
+            clearNote: true,
+            entry: lane.entry.copyWith(
+              uri: best.$1,
+              qualifyMs: best.$2,
+            ),
+          ),
+        );
+      } else {
+        // The furthest any candidate got says the most: a TLS
+        // refusal beats "unreachable".
+        final fails = results.map((r) => r.$3).whereType<ArenaFail>().toList();
+        final fail = fails.isEmpty
+            ? ArenaFail.noResponse
+            : fails.reduce(
+                (a, b) => a.index > b.index ? a : b,
+              );
+        _out(l.panelId, fail, null);
+      }
+      done++;
+      _setPhase(ArenaPhase.qualify, done / lanes.length);
+    }
+  }
+
+  /// [samples] rounds of one measurement per racer, round-robin.
+  Future<void> _roundRobin(
+    ArenaPhase phase,
+    int samples, {
+    int gapMs = 0,
+    required Future<void> Function(ArenaEntry entry) measure,
+  }) async {
+    _setPhase(phase, 0);
+    final ids = _racing().map((l) => l.panelId).toList();
+    if (ids.isEmpty) return;
+    final total = samples * ids.length;
+    var n = 0;
+    for (var k = 0; k < samples; k++) {
+      for (final id in ids) {
+        if (_cancelled) return;
+        final entry =
+            _state.lanes.firstWhere((l) => l.panelId == id).entry;
+        await measure(entry);
+        n++;
+        _setPhase(phase, n / total);
+      }
+      if (gapMs > 0 && k < samples - 1) {
+        await Future.delayed(Duration(milliseconds: gapMs));
+      }
+    }
+  }
+
+  Future<void> _roundLatency() => _roundRobin(
+        ArenaPhase.latency,
+        latencySamples,
+        measure: (e) async {
+          final ms = await _measurer.measure(e.uri!);
+          _updateLane(
+            e.panelId,
+            (l) => l.copyWith(
+              entry: l.entry.copyWith(
+                latency: [
+                  ...l.entry.latency,
+                  ArenaSample(
+                    DateTime.now().millisecondsSinceEpoch,
+                    ms != null && ms > 0 ? ms : null,
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+
+  /// A Cloudflare-hosted page through the config: a Worker without
+  /// a relay cannot open these.
+  Future<void> _roundReach() => _roundRobin(
+        ArenaPhase.reach,
+        1,
+        measure: (e) async {
+          final ms = await _measurer.reach(e.uri!);
+          _updateLane(
+            e.panelId,
+            (l) => l.copyWith(
+              entry: l.entry.copyWith(
+                reachTried: true,
+                reachMs: ms != null && ms > 0 ? ms : null,
+              ),
+            ),
+          );
+        },
+      );
+
+  /// The same download for everybody, strictly one after another.
+  Future<void> _roundSpeed() => _roundRobin(
+        ArenaPhase.speed,
+        1,
+        measure: (e) async {
+          final mbps = await _measurer.speed(e.uri!);
+          _updateLane(
+            e.panelId,
+            (l) => l.copyWith(entry: l.entry.copyWith(mbps: mbps)),
+          );
+        },
+      );
+
+  Future<void> _roundStability() => _roundRobin(
+        ArenaPhase.stability,
+        stabilitySamples,
+        gapMs: stabilityGapMs,
+        measure: (e) async {
+          final ms = await _measurer.measure(e.uri!);
+          _updateLane(
+            e.panelId,
+            (l) => l.copyWith(
+              entry: l.entry.copyWith(
+                stability: [
+                  ...l.entry.stability,
+                  ArenaSample(
+                    DateTime.now().millisecondsSinceEpoch,
+                    ms != null && ms > 0 ? ms : null,
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+}

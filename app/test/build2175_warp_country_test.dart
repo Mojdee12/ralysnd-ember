@@ -135,6 +135,28 @@ void main() {
 
     testWidgets('page state shows the canned probe after Ping all',
         (tester) async {
+      // Build 2177: Ping-all provisions the probe identity first,
+      // which needs `dataDir` — seed a valid lane-0 identity so
+      // the page takes the sync reuse path (no registration, no
+      // real I/O under the FakeAsync zone). Without the mock the
+      // unanswered channel call hangs the provisioning step.
+      final messenger = TestDefaultBinaryMessengerBinding.instance
+          .defaultBinaryMessenger;
+      final temp = Directory.systemTemp.createTempSync('warp2175-c5');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      const android = MethodChannel('app/android');
+      messenger.setMockMethodCallHandler(android, (call) async {
+        if (call.method == 'dataDir') return '${temp.path}/aether';
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(android, null));
+      final lane0 = File('${temp.path}/no_backup/warp/probe0/tunnel.toml');
+      lane0.parent.createSync(recursive: true);
+      lane0.writeAsStringSync('device_id = '
+          '"11111111-2222-3333-4444-555555555555"\n'
+          'access_token = "seeded-token"\n'
+          'wg_private_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="\n'
+          'wg_peer_public_key = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="\n');
       final fake = _FakeClient();
       await tester.pumpWidget(
         MaterialApp(

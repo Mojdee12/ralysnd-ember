@@ -16939,6 +16939,132 @@ abstract class AppLocalizations {
   /// **'Update available'**
   String get cloudflareUpdateAvailable;
 
+  /// No description provided for @cloudGroupReceivedConfigs.
+  ///
+  /// In en, this message translates to:
+  /// **'Received configs'**
+  String get cloudGroupReceivedConfigs;
+
+  /// No description provided for @cloudGroupShowAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All ({count})'**
+  String cloudGroupShowAll(int count);
+
+  /// No description provided for @cloudGroupShowLess.
+  ///
+  /// In en, this message translates to:
+  /// **'Show less'**
+  String get cloudGroupShowLess;
+
+  /// No description provided for @cloudGroupFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Open a group to send it to V2Ray, combine it with a clean IP, or delete it. The number on each row is how many configs it holds.'**
+  String get cloudGroupFooter;
+
+  /// No description provided for @cloudGroupConfigs.
+  ///
+  /// In en, this message translates to:
+  /// **'Configs'**
+  String get cloudGroupConfigs;
+
+  /// No description provided for @cloudGroupSpeedBoost.
+  ///
+  /// In en, this message translates to:
+  /// **'Speed boost'**
+  String get cloudGroupSpeedBoost;
+
+  /// No description provided for @cloudGroupCombine.
+  ///
+  /// In en, this message translates to:
+  /// **'Combine with a fixed IP'**
+  String get cloudGroupCombine;
+
+  /// No description provided for @cloudGroupCombineSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Find a clean IP and ride these configs on it'**
+  String get cloudGroupCombineSubtitle;
+
+  /// No description provided for @cloudGroupCombineFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'These configs leave through whatever address Cloudflare hands out at that moment. Combining means first finding clean IPs and then riding these same configs on them — usually several times faster. The step-by-step assistant comes with you and does the combining, testing and transferring itself.'**
+  String get cloudGroupCombineFooter;
+
+  /// No description provided for @cloudGroupConnectionPage.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection page'**
+  String get cloudGroupConnectionPage;
+
+  /// No description provided for @cloudGroupMoveToV2Ray.
+  ///
+  /// In en, this message translates to:
+  /// **'Move {count} configs to the connection page'**
+  String cloudGroupMoveToV2Ray(int count);
+
+  /// No description provided for @cloudGroupAllOnConnectionPage.
+  ///
+  /// In en, this message translates to:
+  /// **'All of them are on the connection page'**
+  String get cloudGroupAllOnConnectionPage;
+
+  /// No description provided for @cloudGroupSentResult.
+  ///
+  /// In en, this message translates to:
+  /// **'{sent} sent, {already} already there'**
+  String cloudGroupSentResult(int sent, int already);
+
+  /// No description provided for @cloudGroupSentResultBad.
+  ///
+  /// In en, this message translates to:
+  /// **'{sent} sent, {already} already there, {bad} could not be read'**
+  String cloudGroupSentResultBad(int sent, int already, int bad);
+
+  /// No description provided for @cloudGroupCopyAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy all'**
+  String get cloudGroupCopyAll;
+
+  /// No description provided for @cloudGroupCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied'**
+  String get cloudGroupCopied;
+
+  /// No description provided for @cloudGroupAndMore.
+  ///
+  /// In en, this message translates to:
+  /// **'and {count} more configs.'**
+  String cloudGroupAndMore(int count);
+
+  /// No description provided for @cloudGroupDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this group'**
+  String get cloudGroupDelete;
+
+  /// No description provided for @cloudGroupDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Are you sure? Tap again to delete'**
+  String get cloudGroupDeleteConfirm;
+
+  /// No description provided for @cloudGroupDeleteFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Deleting the group only clears this list. Configs you have already moved to the connection page stay where they are.'**
+  String get cloudGroupDeleteFooter;
+
+  /// No description provided for @cloudGroupManage.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage'**
+  String get cloudGroupManage;
+
   /// No description provided for @cfnetDoctorTitle.
   ///
   /// In en, this message translates to:

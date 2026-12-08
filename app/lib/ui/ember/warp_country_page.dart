@@ -25,8 +25,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../aether/aether_controller.dart';
+import '../../cloudflare/warp_id_relay.dart';
 import '../../l10n/app_localizations.dart';
 import '../../warp_country/warp_country.dart';
+import '../../warp_country/warp_probe_identity.dart';
 import '../../xray/xray_controller.dart';
 import 'ember_theme.dart';
 
@@ -43,7 +45,9 @@ class WarpCountryPage extends StatefulWidget {
     this.cfwarp,
     this.masque,
     WarpCountryClient? client,
-  }) : _client = client;
+    WarpIdRelay? relay,
+  })  : _client = client,
+        _relay = relay;
 
   final XrayController xray;
 
@@ -58,6 +62,10 @@ class WarpCountryPage extends StatefulWidget {
   final AetherController? masque;
   final WarpCountryClient? _client;
 
+  /// The relay that provisions the probe's own identity (build
+  /// 2177). Null means a default instance; tests inject a fake.
+  final WarpIdRelay? _relay;
+
   @override
   State<WarpCountryPage> createState() => _WarpCountryPageState();
 }
@@ -65,6 +73,7 @@ class WarpCountryPage extends StatefulWidget {
 class _WarpCountryPageState extends State<WarpCountryPage> {
   late final WarpCountryClient _client =
       widget._client ?? WarpCountryClient();
+  late final WarpIdRelay _relay = widget._relay ?? WarpIdRelay();
 
   bool _loading = true;
   String? _error;
@@ -79,6 +88,10 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
   int _pingStartedAtMs = 0;
   Timer? _pollTimer;
   String? _applyNote;
+
+  /// The last ping failure, shown instead of a silent no-ping
+  /// (build 2177: the 2176 defect swallowed every probe error).
+  String? _pingError;
 
   @override
   void initState() {
@@ -177,7 +190,29 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
       _pingTotal = _allGateways.length;
       _pingStartedAtMs = DateTime.now().millisecondsSinceEpoch;
       _applyNote = null;
+      _pingError = null;
     });
+    // Build 2177: the probe lanes need their own WARP identity
+    // before ANY gateway is measured — the Kotlin probe aborts the
+    // whole run on `identity` (the 2176 defect: Ping-all returned
+    // no ping at all), and its only source was the filtered ECH
+    // ladder. Provision it here, through the donor's working
+    // routes, so a missing identity can never silently produce a
+    // ping with no results.
+    //
+    // A provisioning failure is recorded, not fatal: the Kotlin
+    // gate still enforces the identity, so a failed provision
+    // plus no identity still ends in the same readable `identity`
+    // error — while an identity that is already there (or a
+    // probe that measures anyway) is never suppressed by a
+    // provisioning error. The recorded error surfaces below
+    // only when the probe produced nothing.
+    String? provisionError;
+    try {
+      await ensureWarpProbeIdentity(relay: _relay);
+    } catch (e) {
+      provisionError = e is StateError ? e.message : e.toString();
+    }
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       await _refreshProbes();
@@ -191,18 +226,47 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
       if (!mounted) return;
       if (e.code == 'no_ipv6') {
         setState(() => _hasIpv6 = false);
+      } else {
+        // Build 2177: a probe failure is shown, never swallowed —
+        // the 2176 defect read as "no ping at all" because every
+        // error but no_ipv6 vanished here.
+        setState(() => _pingError = _pingErrorText(e));
       }
-    } catch (_) {
-      // The poll already showed what landed; the run just ended.
+    } catch (e) {
+      // The poll already showed what landed; the run just ended —
+      // but the reason is still shown.
+      if (mounted) setState(() => _pingError = e.toString());
     } finally {
       _pollTimer?.cancel();
       _pollTimer = null;
       if (mounted) {
         await _refreshProbes();
         _updatePingProgress();
-        setState(() => _pinging = false);
+        setState(() {
+          _pinging = false;
+          // Build 2177: a provisioning failure surfaces only
+          // when the probe produced nothing and no probe error
+          // was already set — a measured ping wins over it.
+          if (_pingError == null &&
+              provisionError != null &&
+              _probes.isEmpty) {
+            _pingError = provisionError;
+          }
+        });
       }
     }
+  }
+
+  /// A readable line for a probe [PlatformException]: the Kotlin
+  /// probe reports bare codes (`identity`, `no_ipv6`) with no
+  /// message.
+  String _pingErrorText(PlatformException e) {
+    if (e.code == 'identity') {
+      return 'The Warp ping identity could not be made — Ping-all '
+          'needs one before it can measure. Check the connection '
+          'and try again.';
+    }
+    return (e.message?.isNotEmpty == true) ? e.message! : e.code;
   }
 
   Future<void> _cancelPing() async {
@@ -482,6 +546,15 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
                           onTap: disabled
                               ? null
                               : () => unawaited(_pingAll()),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (_pingError != null && !_pinging) ...[
+                        GlassCard(
+                          child: Text(
+                            _pingError!,
+                            style: Ember.dimStyle,
+                          ),
                         ),
                         const SizedBox(height: 12),
                       ],

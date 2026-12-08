@@ -452,13 +452,16 @@ class WarpIdRelay {
   /// same shape): WG needs device_id + wg_private_key; MASQUE needs
   /// device_id + a complete cert/key PEM pair.
   static bool identityFileValid(String text, {required bool masque}) {
-    if (!RegExp(r'(?m)^device_id = "\S+"').hasMatch(text)) return false;
+    if (!RegExp(r'^device_id = "\S+"', multiLine: true).hasMatch(text)) {
+      return false;
+    }
     if (!masque) {
-      return RegExp(r'(?m)^wg_private_key = "\S+"').hasMatch(text);
+      return RegExp(r'^wg_private_key = "\S+"', multiLine: true)
+          .hasMatch(text);
     }
     return text.contains('-----BEGIN CERTIFICATE-----') &&
         text.contains('-----END CERTIFICATE-----') &&
-        RegExp(r'(?m)^key_pem = "').hasMatch(text) &&
+        RegExp(r'^key_pem = "', multiLine: true).hasMatch(text) &&
         text.contains('PRIVATE KEY-----') &&
         text.contains('-----END');
   }
@@ -830,7 +833,10 @@ class WarpIdRelay {
         final file = File('${dir.path}/tunnel.toml');
         if (await file.exists()) {
           final toml = await file.readAsString();
-          final id = RegExp(r'(?m)^device_id = "([^"]+)"').firstMatch(toml)?.group(1) ?? '';
+          final id = RegExp(r'^device_id = "([^"]+)"', multiLine: true)
+              .firstMatch(toml)
+              ?.group(1) ??
+          '';
           if (id.isNotEmpty && identityFileValid(toml, masque: false)) {
             return StandaloneIdentity(toml: toml, deviceId: id, via: 'ech');
           }
@@ -892,8 +898,10 @@ class WarpIdRelay {
       await for (final f in dir.list()) {
         if (f is File && f.path.endsWith('.toml')) {
           final text = await f.readAsString();
-          if (RegExp(r'(?m)^\s*(?:access_token|wg_private_key|key_pem|private_key)\s*=')
-              .hasMatch(text)) {
+          if (RegExp(
+            r'^\s*(?:access_token|wg_private_key|key_pem|private_key)\s*=',
+            multiLine: true,
+          ).hasMatch(text)) {
             await SecretStore.store(
               'warp_identity_${slot}_${f.uri.pathSegments.last}',
               text,
