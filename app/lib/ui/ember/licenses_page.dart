@@ -70,6 +70,49 @@ class LicensesPage extends StatelessWidget {
             ),
             _entry(
               context,
+              // Build 2175: the ported Warp country list and
+              // per-country ping (donor Ralysnd (MLM), GPL-3.0;
+              // engine-copy ruling — credited by name).
+              title: 'Warp country list and per-country ping',
+              license: 'GNU GPL-3.0',
+              body:
+                  'Warp country list and per-country ping, ported from Ralysnd (MLM), GPL-3.0.',
+              links: [
+                (
+                  AppLocalizations.of(context).emberLicensesPageReadTheGpl3,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const _GplTextPage()),
+                    );
+                  },
+                ),
+              ],
+            ),
+            _entry(
+              context,
+              // Build 2175: the ported Cloudflare components —
+              // Warp identity relay, Warp ladder, panel + worker
+              // deployers, GST relay (donor Ralysnd (MLM),
+              // GPL-3.0; engine-copy ruling — credited by
+              // name). CFNet/Doctor is NOT in this build —
+              // deferred, see build2175-deferred-cfnet/.
+              title: 'Cloudflare components (Warp relay, deployers)',
+              license: 'GNU GPL-3.0',
+              body:
+                  'Warp identity relay, Warp ladder, Cloudflare panel/worker deployers and GST relay, ported from Ralysnd (MLM), GPL-3.0.',
+              links: [
+                (
+                  AppLocalizations.of(context).emberLicensesPageReadTheGpl3,
+                  () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const _GplTextPage()),
+                    );
+                  },
+                ),
+              ],
+            ),
+            _entry(
+              context,
               title: AppLocalizations.of(context).emberLicensesPagePsiphonCore,
               license: AppLocalizations.of(context).emberLicensesPageGnuGpl30,
               body:

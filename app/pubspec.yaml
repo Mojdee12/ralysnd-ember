@@ -2,7 +2,7 @@ name: firefox_vpn
 description: "Cross-platform shell for the Go VPN core"
 publish_to: 'none'
 
-version: 2.2.0+2174
+version: 2.2.0+2175
 
 environment:
   sdk: ^3.13.5
@@ -64,6 +64,12 @@ flutter:
     # assets/licenses/geoip-notice.txt and lib/net/geo_country.dart.
     # ~15.5 MB for both families.
     - assets/geoip/
+    # The Cloudflare Worker scripts (build 2175): the WARP
+    # identity relay worker plus the panel/worker deployers'
+    # scripts. WarpIdRelay.deploy reads warp_id_worker.js
+    # from here at runtime — without this entry the scripts
+    # do not bundle and deploy fails.
+    - assets/cloudflare/
 
   fonts:
     # Vazirmatn (SIL Open Font License 1.1, assets/fonts/OFL.txt) for Persian.

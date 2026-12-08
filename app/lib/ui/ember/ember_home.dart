@@ -111,6 +111,8 @@ class EmberHome extends StatelessWidget {
         0 => _MozillaHome(core: core, onOpenAccounts: onOpenAccounts),
         1 => _V2rayHome(
           xray: xray,
+          cfwarp: warp,
+          masque: masque,
           onOpenServers: onOpenServers,
           onOpenAccounts: onOpenAccounts,
           stopOtherEngine: stopOtherEngine,
@@ -305,6 +307,8 @@ class _MozillaHome extends StatelessWidget {
 class _V2rayHome extends StatelessWidget {
   const _V2rayHome({
     required this.xray,
+    required this.cfwarp,
+    required this.masque,
     required this.onOpenServers,
     required this.onOpenAccounts,
     required this.stopOtherEngine,
@@ -312,6 +316,12 @@ class _V2rayHome extends StatelessWidget {
   });
 
   final XrayController xray;
+
+  /// Build 2175 (F-2): the live Aether controllers, threaded
+  /// to the Warp card so the Warp settings page forwards
+  /// them to the country page.
+  final AetherController cfwarp;
+  final AetherController masque;
   final VoidCallback onOpenServers;
   final VoidCallback onOpenAccounts;
   final Future<void> Function() stopOtherEngine;
@@ -970,7 +980,7 @@ class _V2rayHome extends StatelessWidget {
         const SizedBox(height: 12),
         _UnderlayCard(xray: xray),
         const SizedBox(height: 12),
-        _WarpCard(xray: xray),
+        _WarpCard(xray: xray, cfwarp: cfwarp, masque: masque),
         const SizedBox(height: 12),
         _ConnectionCheckCard(xray: xray),
           ],
@@ -1244,9 +1254,15 @@ class _UnderlayCard extends StatelessWidget {
 /// action appears here (the ONLY renewal path — normal
 /// connects never re-register silently).
 class _WarpCard extends StatelessWidget {
-  const _WarpCard({required this.xray});
+  const _WarpCard({required this.xray, required this.cfwarp, required this.masque});
 
   final XrayController xray;
+
+  /// Build 2175 (F-2): the live Aether controllers, so the
+  /// Warp settings page forwards them to the country page
+  /// and a picked country applies to the same session.
+  final AetherController cfwarp;
+  final AetherController masque;
 
   @override
   Widget build(BuildContext context) {
@@ -1281,7 +1297,12 @@ class _WarpCard extends StatelessWidget {
               MapActionPill(
                 icon: Icons.settings_rounded,
                 label: AppLocalizations.of(context).navSettings,
-                onTap: () => openWarpSettings(context, xray),
+                onTap: () => openWarpSettings(
+                  context,
+                  xray,
+                  cfwarp: cfwarp,
+                  masque: masque,
+                ),
               ),
               const SizedBox(width: 7),
               MapActionPill(

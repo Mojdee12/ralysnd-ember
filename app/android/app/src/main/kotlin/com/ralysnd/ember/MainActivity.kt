@@ -551,6 +551,15 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Build 2175 (owner amendment (b)): manual registration of the
+        // app-local WarpCountryPlugin — `flutter pub get` does NOT
+        // auto-register an app-local plugin under Flutter 3.47.7 (the
+        // tool's `isPlugin` early return skips the whole plugin-list
+        // refresh; see build2175-progress.md, bridge gate). Wiring
+        // only; no engine logic. Do NOT re-add a `flutter: plugin:`
+        // block to pubspec.yaml — it reclassifies the app itself as
+        // a plugin project.
+        flutterEngine.plugins.add(WarpCountryPlugin())
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app/android")
         appChannel = channel
         registerNetworkCallback()

@@ -26,6 +26,7 @@ import '../../openvpn/openvpn_controller.dart';
 import '../../openvpn/ovpn_link.dart';
 import '../../psiphon/psiphon_controller.dart';
 import '../../urnetwork/ur_engine_controller.dart';
+import '../../warp_country/warp_country.dart';
 import '../../xray/fallback_groups.dart';
 import '../../xray/wg_conf.dart';
 import '../../xray/xray_controller.dart';
@@ -409,6 +410,14 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         () => _xray.settings.warpDeepSearchEnabled;
     _masque.warpDeepSearchEnabled =
         () => _xray.settings.warpDeepSearchEnabled;
+    // Build 2175 fix C (H3 + M4): the Aether slots' connect-failure
+    // demotion and ladder family fold reach the country plugin the
+    // same callback way — the controller cannot import the country
+    // client without cycling the import.
+    _warp.onConnectFailure = _demoteWarpCountryPeer;
+    _masque.onConnectFailure = _demoteWarpCountryPeer;
+    _warp.warpHasIpv6Route = () => WarpCountryClient().hasIpv6Route();
+    _masque.warpHasIpv6Route = () => WarpCountryClient().hasIpv6Route();
     // Build 2125 (audit A25-15 / P-22): the Aether TUN
     // starts take the user's tunnel DNS and IPv6 choices
     // from the same Xray settings, like the MTU and the
@@ -1197,6 +1206,27 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         _offerAlternative(context, 5, '$e');
       }
     }
+  }
+
+  /// Build 2175 fix C (H3): a failed Aether connect demotes the
+  /// country peer that was in force (donor reportOutcome /
+  /// `fail_<key>`). The controller calls this with the attempted
+  /// peer; the gate lives here — only a stored non-Auto selection
+  /// counts as "a country peer in force" (see
+  /// [warpConnectFailureEndpoint]). Best-effort throughout: the
+  /// plugin no-ops for an endpoint that belongs to no gateway,
+  /// and a missing plugin is not an error.
+  Future<void> _demoteWarpCountryPeer(String peer) async {
+    try {
+      final client = WarpCountryClient();
+      final selection = await client.getSelection();
+      final endpoint = warpConnectFailureEndpoint(
+        peer: peer,
+        selection: selection,
+      );
+      if (endpoint == null) return;
+      await recordWarpConnectFailure(client: client, endpoint: endpoint);
+    } catch (_) {}
   }
 
   Future<void> _toggleAether(

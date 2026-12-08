@@ -6362,5 +6362,36 @@
         "type": "String"
       }
     }
-  }
+  },
+  "warpCountryTitle": "Warp country",
+  "warpCountryAuto": "Auto (nearest)",
+  "warpCountryFastest": "Fastest measured",
+  "warpCountryPingAll": "Ping all",
+  "warpCountryPinging": "Pinging…",
+  "warpCountryNotMeasured": "Not measured",
+  "warpCountryDead": "Dead",
+  "warpCountryNoIpv6": "This network has no IPv6 route, so NAT64 Warp exits cannot be measured or used here.",
+  "warpCountryExit": "Exit",
+  "warpCountryCustomGateway": "Custom gateway",
+  "warpCountrySelected": "Selected",
+  "cloudflareTitle": "Cloudflare",
+  "cloudflareAccounts": "Accounts",
+  "cloudflareNoAccount": "No account added yet.",
+  "cloudflareAddAccount": "Add account",
+  "cloudflareEmail": "Email",
+  "cloudflareApiToken": "API token",
+  "cloudflareAddAccountHint": "Enter your Cloudflare account's API token or Global API Key. The token is stored sealed and is never shown.",
+  "cloudflareScheme": "Auth scheme",
+  "cloudflareUnknown": "Unknown",
+  "cloudflareVerified": "Verified",
+  "cloudflareUnverified": "Unverified",
+  "cloudflareRelayTitle": "Warp identity relay",
+  "cloudflareRelayNotDeployed": "Relay not deployed yet.",
+  "cloudflareVersion": "Version",
+  "cloudflareDeployRelay": "Deploy relay",
+  "cloudflareDeployers": "Deployers",
+  "cloudflareNeedAccount": "Add an account first to deploy.",
+  "cloudflareUsage": "Usage",
+  "cloudflareNoUsage": "No usage in the last 7 days.",
+  "cloudflareUpdateAvailable": "Update available"
 }

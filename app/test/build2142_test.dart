@@ -460,8 +460,8 @@ void main() {
         File('pubspec.yaml').readAsStringSync(),
         // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
         // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
-        // PIN UPDATED by build 2174: version pin re-pointed 2171 → 2174.
-        contains('version: 2.2.0+2174'),
+        // PIN UPDATED by build 2175: version pin re-pointed 2174 → 2175.
+        contains('version: 2.2.0+2175'),
       );
     });
   });

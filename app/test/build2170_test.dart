@@ -66,8 +66,8 @@ String _region(String src, String startMarker, String endMarker) {
 void main() {
   group('Build 2170 — manifest', () {
     test('pubspec is build 2170', () {
-      // PIN UPDATED by build 2174: version pin re-pointed 2171 → 2174.
-      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2174'));
+      // PIN UPDATED by build 2175: version pin re-pointed 2174 → 2175.
+      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2175'));
     });
 
     test('WS-1 F1: updateSubscription owns the attempt stamps', () {

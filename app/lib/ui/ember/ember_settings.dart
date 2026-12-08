@@ -155,9 +155,13 @@ class EmberSettings extends StatelessWidget {
         else if (wgMode)
           _WireGuardSection(xray: xray)
         else if (warpMode)
-          _WarpSection(xray: xray, name: 'WARP', controller: warp)
+          _WarpSection(xray: xray,
+            name: 'WARP', controller: warp,
+            warp: warp, masque: masque)
         else if (masqueMode)
-          _WarpSection(xray: xray, name: 'MASQUE', controller: masque)
+          _WarpSection(xray: xray,
+            name: 'MASQUE', controller: masque,
+            warp: warp, masque: masque)
         else if (urMode)
           _UrSection(ur: ur)
         else
@@ -808,15 +812,24 @@ class _WireGuardSection extends StatelessWidget {
 /// the row opens THAT slot's own options page — it used to
 /// open WarpSettingsPage (the EmberWarp profile) in both
 /// modes, silently editing a different engine's slot.
+///
+/// Build 2175 (F-2): the section also carries the shell's live
+/// slot controllers, so the no-controller fallback still opens
+/// the settings page with them — a country picked from there
+/// applies to the live instances, not only to local ones.
 class _WarpSection extends StatelessWidget {
   const _WarpSection({
     required this.xray,
     required this.name,
     required this.controller,
+    this.warp,
+    this.masque,
   });
   final XrayController xray;
   final String name;
   final AetherController? controller;
+  final AetherController? warp;
+  final AetherController? masque;
 
   @override
   Widget build(BuildContext context) {
@@ -840,7 +853,7 @@ class _WarpSection extends StatelessWidget {
               AppLocalizations.of(context).emberSettingsSettings((name).toString()),
               c != null
                   ? AetherOptionsPage(controller: c, xray: xray)
-                  : WarpSettingsPage(xray: xray),
+                  : WarpSettingsPage(xray: xray, cfwarp: warp, masque: masque),
             ),
           ),
         ),

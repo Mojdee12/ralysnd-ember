@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../atomic_json_store.dart';
+import '../cloudflare/warp_id_relay.dart';
+import '../cloudflare/warp_ladder.dart';
 import '../core/poll_policy.dart';
 import '../core/android_core.dart';
 import '../warp/warp_learning.dart';
@@ -243,6 +245,21 @@ class AetherController extends ChangeNotifier {
   bool Function() warpPerNetworkLearning = () => false;
   bool Function() warpDeepSearchEnabled = () => false;
 
+  /// Build 2175 fix C (H3): invoked (best-effort) with the peer in
+  /// force when a connect throws. The shell wires it to the country
+  /// demotion (recordWarpConnectFailure, only when a country peer
+  /// was in force — the gate lives there, not here, because this
+  /// controller cannot import the country client without cycling
+  /// the import). Unwired it is null; the connect path never
+  /// depends on it.
+  Future<void> Function(String peer)? onConnectFailure;
+
+  /// Build 2175 fix C (M4): whether the current network has an
+  /// IPv6 route (donor WarpLadder.network's family fold). The shell
+  /// wires it to WarpCountryClient.hasIpv6Route; unwired or
+  /// unknown reads as v4, the donor's own else-branch.
+  Future<bool?> Function()? warpHasIpv6Route;
+
   /// Build 2159 (B2): the learning runtime this slot records
   /// into. One shared instance is fine — the store is one
   /// file for both slots.
@@ -261,6 +278,36 @@ class AetherController extends ChangeNotifier {
   bool _deepSearchTried = false;
   String _attemptNetworkKey = '';
   WarpAttemptParams? _attemptParams;
+  // Build 2175 (component 3), fixed in build 2175 fix C (H1):
+  // the protocol this attempt ACTUALLY ran — the pick's result,
+  // or the requested protocol when the pick keeps it — recorded
+  // on EVERY connect (null only when the user pinned a peer,
+  // which stops the ladder by the donor's rule). Before the fix
+  // it was set only when the pick switched protocol, so the
+  // normal path never recorded anything and no outcome was
+  // ever learned. The outcome recorder marks it blocked /
+  // working on this network.
+  String? _ladderAttemptedProtocol;
+
+  // Build 2175 fix C (H1): whether this attempt's protocol
+  // CARRIED DATA — a genuine data proof, never TUN-up (the
+  // donor's markWorks gate is received bytes: WarpLadder.kt
+  // via TunnelVpnService.kt:5003-5009). Reset per connect; set
+  // by the data proof (Dart path) or the native ladder's own
+  // verdict (MASQUE path, whose proof precedes any TUN).
+  bool _ladderDataProven = false;
+
+  // Build 2175 fix C (M4): this attempt's ladder network key —
+  // the hashed + family-folded key (warpLadderNetworkKey),
+  // computed once per connect so the pick and the outcome
+  // record file under the same key.
+  String _ladderNetworkKey = '';
+
+  // Build 2175 fix C (H3): the peer this connect actually
+  // attempted — the configured peer at connect start (a country
+  // peer when one is in force), updated if the WG winner pin
+  // replaces it. The connect-failure hook reports it.
+  String _attemptPeer = '';
   DateTime? _connectStartedAt;
 
   Timer? _poller;
@@ -801,6 +848,14 @@ class AetherController extends ChangeNotifier {
     _deepSearchTried = false;
     _attemptParams = null;
     _attemptNetworkKey = '';
+    _ladderAttemptedProtocol = null;
+    // Build 2175 fix C (H1/H3/M4): a fresh attempt clears the
+    // last attempt's ladder bookkeeping; the peer in force at
+    // connect start is the attempt's peer unless a later pin
+    // replaces it.
+    _ladderDataProven = false;
+    _ladderNetworkKey = '';
+    _attemptPeer = options.peer ?? '';
     _connectStartedAt = DateTime.now();
     notifyListeners();
     try {
@@ -824,8 +879,65 @@ class AetherController extends ChangeNotifier {
         await _loadWgMemory();
         if (gen != _connectGen) return;
       }
+      // Build 2175 fix C (H1 + M4): the ladder pick runs on EVERY
+      // connect, not only when the identity is missing — the
+      // attempt's protocol is recorded here (the ACTUALLY
+      // attempted protocol: the pick's result, or the requested
+      // one when the pick keeps it), so a failed connect can
+      // mark it blocked and a data-proven one can clear it. A
+      // user-pinned peer stops the ladder (donor rule) and
+      // leaves the record null. The network key is the hashed +
+      // family-folded key (M4): the pick and the outcome record
+      // share it, so neither can file under a different key.
+      try {
+        if (options.peer == null || options.peer!.isEmpty) {
+          _ladderNetworkKey = await _deriveLadderKey();
+          final ladder = WarpLadder(networkKey: _ladderNetworkKey);
+          if (await ladder.allClosedRecently(options.protocol)) {
+            throw StateError(
+              'all WARP protocols were recently blocked on this network; try again later',
+            );
+          }
+          final picked = await ladder.pick(options.protocol);
+          if (picked != options.protocol) {
+            options = options.copyWith(protocol: picked);
+          }
+          _ladderAttemptedProtocol = options.protocol;
+        } else {
+          _ladderAttemptedProtocol = null;
+          _ladderNetworkKey = '';
+        }
+      } on StateError {
+        rethrow;
+      } catch (_) {
+        _ladderAttemptedProtocol = null;
+        _ladderNetworkKey = '';
+      }
       // 1. Identity.
       if (!_engine.identity) {
+        // Build 2175 (component 2): the Warp identity relay runs
+        // first, before the core's own ensureIdentity — when the
+        // owner deployed a relay on his Cloudflare account, the
+        // identity is provisioned through it (or restored from the
+        // sealed copy) instead of the bare API. Fail-soft: a relay
+        // failure leaves the core's own registration exactly as
+        // today.
+        try {
+          await WarpIdRelay().ensureForSlot(slot, options.protocol);
+        } on StateError catch (e) {
+          // Build 2175 fix H9: `ensureForSlot` already ran the ECH
+          // ladder and proved the line filtered (`IDENTITY_BLOCKED|`
+          // — the donor throws BLOCKED and stops, WarpIdRelay.kt
+          // :280-296). Swallowing it here and calling the core's
+          // own `ensureIdentity` again burned a second full
+          // registration ladder (up to 180 s) for the same verdict.
+          // Let the verdict propagate as the readable message
+          // instead — `connect()` records it in `_lastError` and
+          // rethrows, so the user sees why instead of a generic
+          // failure after minutes.
+          final readable = identityBlockedReadable(e.message);
+          if (readable != null) throw StateError(readable);
+        } catch (_) {}
         final outcome = await AetherPlatform.ensureIdentity(
           slot,
           options.protocol,
@@ -900,6 +1012,10 @@ class AetherController extends ChangeNotifier {
           attemptOptions = attemptOptions.copyWith(peer: winner);
         }
       }
+      // Build 2175 fix C (H3): the peer actually attempted from
+      // here on (the winner pin above may have replaced the
+      // configured peer) — the connect-failure hook reports it.
+      _attemptPeer = attemptOptions.peer ?? '';
       // 2–4. The engine, proven. For MASQUE on 'auto' this
       // is the native carrier ladder (build 2083); every
       // other case runs the Dart-side flow.
@@ -945,6 +1061,12 @@ class AetherController extends ChangeNotifier {
         // exit-unverified, exactly like the Dart flow's
         // silent-trace outcome.
         exitUnverified = verdict['exitUnverified'] == true;
+        // Build 2175 fix C (H1): the native ladder's verdict
+        // is itself the data proof — each rung is proven by
+        // the warp trace and the data proof before any TUN
+        // exists (see the ladder comment above) — so this
+        // protocol carried data on this network.
+        _ladderDataProven = true;
       } else {
         // 2. The engine to its CONNECTED stage.
         final started = await AetherPlatform.start(slot, attemptOptions);
@@ -966,6 +1088,14 @@ class AetherController extends ChangeNotifier {
           gen,
           wgFace: attemptOptions.protocol == 'wg',
         );
+        // Build 2175 fix C (H1): the data proof is what the
+        // ladder learns from — a GENUINE pass (this app's own
+        // transfers, not the engine-validation override or the
+        // counter corroboration) is the only thing that may
+        // clear a block (donor markWorks = "carried data").
+        // An overridden pass proves nothing about the
+        // protocol, so it records no outcome either way.
+        _ladderDataProven = !dataProofViaOverride;
         // 4. The WARP proof: the trace through the tunnel
         // verifies the exit — warp=on for BOTH slots (build
         // 2080). MASQUE used to fetch the trace here for the
@@ -1055,6 +1185,21 @@ class AetherController extends ChangeNotifier {
       return;
     } catch (e) {
       _lastError = e is StateError ? e.message : '$e';
+      // Build 2175 fix C (H3): a failed connect demotes the
+      // country peer that was in force, through the shell-wired
+      // hook (the gate — selection non-empty — lives on the
+      // shell side, in warpConnectFailureEndpoint). Best-effort:
+      // a hook failure never changes the connect's own verdict.
+      // A superseded connect never reaches this catch (it
+      // returns through the _AetherSuperseded clause above),
+      // so a user's own disconnect is never counted as a
+      // gateway failure.
+      final failedPeer = _attemptPeer;
+      if (failedPeer.isNotEmpty) {
+        try {
+          await onConnectFailure?.call(failedPeer);
+        } catch (_) {}
+      }
       // Build 2159 (B2): record the failed attempt, then —
       // when the deep-search opt-in is on and the policy
       // says offer — surface the offer state the aether
@@ -1366,8 +1511,37 @@ class AetherController extends ChangeNotifier {
       }
     } finally {
       if (identical(_busyToken, busyToken)) _busyToken = null;
+      // Build 2175 (component 2): seal this slot's identities on
+      // disconnect, best-effort — the sealed copy is what the
+      // relay restores from on the next connect.
+      try {
+        await WarpIdRelay().sealSlotIdentities(slot);
+      } catch (_) {}
       await refresh();
     }
+  }
+
+  /// Build 2175 fix C (M4): this attempt's ladder network key —
+  /// the raw network key hashed (SHA-256, first 16 hex — donor
+  /// NetworkProfile.hashKey) with the IPv6 family folded in
+  /// (donor WarpLadder.network: `|v6` / `|v4`). Best-effort: an
+  /// unidentifiable network files under 'unknown', an unknown
+  /// family as v4 (the donor's else-branch). The raw SSID /
+  /// operator never reaches the store.
+  Future<String> _deriveLadderKey() async {
+    String raw;
+    try {
+      raw = _wgNetworkKey.isNotEmpty
+          ? _wgNetworkKey
+          : await warpLearning.networkKey();
+    } catch (_) {
+      raw = 'unknown';
+    }
+    var hasV6 = false;
+    try {
+      hasV6 = await warpHasIpv6Route?.call() ?? false;
+    } catch (_) {}
+    return warpLadderNetworkKey(raw, hasIpv6: hasV6);
   }
 
   /// Build 2159 (B2): records this connect attempt's outcome
@@ -1375,6 +1549,25 @@ class AetherController extends ChangeNotifier {
   /// it. Best-effort — a store failure never reaches the
   /// connect's own verdict.
   Future<void> _recordAttemptOutcome(bool success) async {
+    // Build 2175 fix C (H1): the ladder learns from this attempt —
+    // but ONLY on the donor's terms (TunnelVpnService.kt:5003-5009
+    // and 5396-5398): markWorks means "carried data" (a genuine
+    // data proof this connect, never TUN-up — the 2026-11-26
+    // connected-but-dead class must not clear a block), and
+    // markBlocked means "failed without carrying data". A success
+    // with no data proof clears nothing; a failure after data
+    // passed clears the block instead of setting it.
+    final ladderProtocol = _ladderAttemptedProtocol;
+    if (ladderProtocol != null && _ladderNetworkKey.isNotEmpty) {
+      try {
+        final ladder = WarpLadder(networkKey: _ladderNetworkKey);
+        if (_ladderDataProven) {
+          await ladder.markWorks(ladderProtocol);
+        } else if (!success) {
+          await ladder.markBlocked(ladderProtocol);
+        }
+      } catch (_) {}
+    }
     final params = _attemptParams;
     if (params == null || _attemptNetworkKey.isEmpty) return;
     try {

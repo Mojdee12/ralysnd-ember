@@ -74,8 +74,7 @@ import 'app_localizations_zh.dart';
 /// be consistent with the languages listed in the AppLocalizations.supportedLocales
 /// property.
 abstract class AppLocalizations {
-  AppLocalizations(String locale)
-    : localeName = intl.Intl.canonicalizedLocale(locale.toString());
+  AppLocalizations(String locale) : localeName = intl.Intl.canonicalizedLocale(locale.toString());
 
   final String localeName;
 
@@ -83,8 +82,7 @@ abstract class AppLocalizations {
     return Localizations.of<AppLocalizations>(context, AppLocalizations)!;
   }
 
-  static const LocalizationsDelegate<AppLocalizations> delegate =
-      _AppLocalizationsDelegate();
+  static const LocalizationsDelegate<AppLocalizations> delegate = _AppLocalizationsDelegate();
 
   /// A list of this localizations delegate along with the default localizations
   /// delegates.
@@ -96,13 +94,12 @@ abstract class AppLocalizations {
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
   /// of delegates is preferred or required.
-  static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
-      <LocalizationsDelegate<dynamic>>[
-        delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-      ];
+  static const List<LocalizationsDelegate<dynamic>> localizationsDelegates = <LocalizationsDelegate<dynamic>>[
+    delegate,
+    GlobalMaterialLocalizations.delegate,
+    GlobalCupertinoLocalizations.delegate,
+    GlobalWidgetsLocalizations.delegate,
+  ];
 
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
@@ -120,7 +117,7 @@ abstract class AppLocalizations {
     Locale('tr'),
     Locale('vi'),
     Locale('zh'),
-    Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+    Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant')
   ];
 
   /// No description provided for @appTitle.
@@ -3787,11 +3784,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{versionRow} {latDigits} • Build {latDigits2}'**
-  String emberInfoVersionBuild(
-    String versionRow,
-    String latDigits,
-    String latDigits2,
-  );
+  String emberInfoVersionBuild(String versionRow, String latDigits, String latDigits2);
 
   /// No description provided for @emberView.
   ///
@@ -4649,9 +4642,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Cut after {pingSweepFailStrikes} consecutive unanswered sweeps'**
-  String emberSettingsCutAfterConsecutiveUnanswered(
-    String pingSweepFailStrikes,
-  );
+  String emberSettingsCutAfterConsecutiveUnanswered(String pingSweepFailStrikes);
 
   /// No description provided for @emberSettingsDailyProblemReport.
   ///
@@ -4663,11 +4654,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{restoreOk} {skipped} damaged {value} skipped.'**
-  String emberSettingsDamagedSkipped(
-    String restoreOk,
-    String skipped,
-    String value,
-  );
+  String emberSettingsDamagedSkipped(String restoreOk, String skipped, String value);
 
   /// No description provided for @emberSettingsDedicatedBrowserPort.
   ///
@@ -5153,11 +5140,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Imported {convertedValues} entries from {convertedEntries} rule(s).{value}'**
-  String emberSettingsImportedEntriesFromRule(
-    String convertedValues,
-    String convertedEntries,
-    String value,
-  );
+  String emberSettingsImportedEntriesFromRule(String convertedValues, String convertedEntries, String value);
 
   /// No description provided for @emberSettingsInstallUnverified.
   ///
@@ -6117,11 +6100,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{tested} tested · {answered} answered · {cut} cut'**
-  String emberSettingsTestedAnsweredCut(
-    String tested,
-    String answered,
-    String cut,
-  );
+  String emberSettingsTestedAnsweredCut(String tested, String answered, String cut);
 
   /// No description provided for @emberSettingsText.
   ///
@@ -6637,12 +6616,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Fallback chain: trying {_engineLabel} ({latDigits} of {latDigits2}) — {value}'**
-  String emberShellFallbackChainTryingOf(
-    String _engineLabel,
-    String latDigits,
-    String latDigits2,
-    String value,
-  );
+  String emberShellFallbackChainTryingOf(String _engineLabel, String latDigits, String latDigits2, String value);
 
   /// No description provided for @emberShellHomeIran.
   ///
@@ -6930,25 +6904,13 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{value} · {value2} {value3} · {value4} — per ipwho.is{_cachedAgeSuffix}'**
-  String emberHomeQualityLine(
-    String value,
-    String value2,
-    String value3,
-    String value4,
-    String _cachedAgeSuffix,
-  );
+  String emberHomeQualityLine(String value, String value2, String value3, String value4, String _cachedAgeSuffix);
 
   /// No description provided for @emberSettingsDamagedSkippedFull.
   ///
   /// In en, this message translates to:
   /// **'{restoreOk} {skipped} damaged {value} skipped.{value2}{value3}'**
-  String emberSettingsDamagedSkippedFull(
-    String restoreOk,
-    String skipped,
-    String value,
-    String value2,
-    String value3,
-  );
+  String emberSettingsDamagedSkippedFull(String restoreOk, String skipped, String value, String value2, String value3);
 
   /// No description provided for @emberSettingsEntryWas.
   ///
@@ -7470,11 +7432,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{label} must be between {min} and {max}.'**
-  String emberProfileEditorMustBeBetweenAnd(
-    String label,
-    String min,
-    String max,
-  );
+  String emberProfileEditorMustBeBetweenAnd(String label, String min, String max);
 
   /// No description provided for @emberProfileEditorMuxThisConfig.
   ///
@@ -7570,13 +7528,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Per-server ping through this config · tested {value}-{two}-{two2} {two3}:{two4}'**
-  String emberProfileEditorPerServerPingThrough(
-    String value,
-    String two,
-    String two2,
-    String two3,
-    String two4,
-  );
+  String emberProfileEditorPerServerPingThrough(String value, String two, String two2, String two3, String two4);
 
   /// No description provided for @emberProfileEditorPinCurrentCertificate.
   ///
@@ -7996,12 +7948,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{speedTest}: {value}Down {fmtRate}{value2}'**
-  String emberProfileRowDown(
-    String speedTest,
-    String value,
-    String fmtRate,
-    String value2,
-  );
+  String emberProfileRowDown(String speedTest, String value, String fmtRate, String value2);
 
   /// No description provided for @emberProfileRowExpiresIn.
   ///
@@ -8277,11 +8224,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Ping sweep: {tested} tested · {answered} answered · {cut} cut to quarantine'**
-  String emberServersPingSweepTestedAnswered(
-    String tested,
-    String answered,
-    String cut,
-  );
+  String emberServersPingSweepTestedAnswered(String tested, String answered, String cut);
 
   /// No description provided for @emberServersPingThisGroup.
   ///
@@ -8857,10 +8800,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Import failed — {ovpnImportErrorText}{ovpnImportErrorText2}'**
-  String emberOpenvpnPagesImportFailed(
-    String ovpnImportErrorText,
-    String ovpnImportErrorText2,
-  );
+  String emberOpenvpnPagesImportFailed(String ovpnImportErrorText, String ovpnImportErrorText2);
 
   /// No description provided for @emberOpenvpnPagesImportPaste.
   ///
@@ -9778,11 +9718,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{label} · {urFormatBytes} left{value}'**
-  String emberUrnetworkPageLeft(
-    String label,
-    String urFormatBytes,
-    String value,
-  );
+  String emberUrnetworkPageLeft(String label, String urFormatBytes, String value);
 
   /// No description provided for @emberUrnetworkPageNewHostedProxy.
   ///
@@ -10346,13 +10282,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Imported {latDigits} config{value}{value2}{value3}{value4}'**
-  String emberWireguardPagesImportedConfig(
-    String latDigits,
-    String value,
-    String value2,
-    String value3,
-    String value4,
-  );
+  String emberWireguardPagesImportedConfig(String latDigits, String value, String value2, String value3, String value4);
 
   /// No description provided for @emberWireguardPagesImportedConfig2.
   ///
@@ -10556,19 +10486,13 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{latDigits} WireGuard config{value} in the store'**
-  String emberWireguardPagesWireguardConfigInThe(
-    String latDigits,
-    String value,
-  );
+  String emberWireguardPagesWireguardConfigInThe(String latDigits, String value);
 
   /// No description provided for @emberWireguardPagesWireguardConfigPickOne.
   ///
   /// In en, this message translates to:
   /// **'{latDigits} WireGuard config{value} — pick one in the configurations panel.'**
-  String emberWireguardPagesWireguardConfigPickOne(
-    String latDigits,
-    String value,
-  );
+  String emberWireguardPagesWireguardConfigPickOne(String latDigits, String value);
 
   /// No description provided for @emberWireguardPagesWireguardConfigurations.
   ///
@@ -10748,10 +10672,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'\"{value}\" is the active config — it stays even though it is outside the fastest {latDigits}.'**
-  String emberFastestPruneSheetIsTheActiveConfig(
-    String value,
-    String latDigits,
-  );
+  String emberFastestPruneSheetIsTheActiveConfig(String value, String latDigits);
 
   /// No description provided for @emberFastestPruneSheetKeepOnlyTheFastest.
   ///
@@ -10775,20 +10696,13 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Only {latDigits} configs in this scope — already within the fastest {latDigits2}.'**
-  String emberFastestPruneSheetOnlyConfigsInThis(
-    String latDigits,
-    String latDigits2,
-  );
+  String emberFastestPruneSheetOnlyConfigsInThis(String latDigits, String latDigits2);
 
   /// No description provided for @emberFastestPruneSheetOnlyOfConfigsHave.
   ///
   /// In en, this message translates to:
   /// **'Only {latDigits} of {latDigits2} configs have test results — the fastest {latDigits3} cannot be picked from that alone. Run Test All to measure the rest first.'**
-  String emberFastestPruneSheetOnlyOfConfigsHave(
-    String latDigits,
-    String latDigits2,
-    String latDigits3,
-  );
+  String emberFastestPruneSheetOnlyOfConfigsHave(String latDigits, String latDigits2, String latDigits3);
 
   /// No description provided for @emberFastestPruneSheetOnlyTestedConfigsCan.
   ///
@@ -11340,13 +11254,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Transferred: {profiles} configs, {subscriptions} subscriptions{value}{value2}{value3}'**
-  String emberPairingTransferredConfigsSubscriptions(
-    String profiles,
-    String subscriptions,
-    String value,
-    String value2,
-    String value3,
-  );
+  String emberPairingTransferredConfigsSubscriptions(String profiles, String subscriptions, String value, String value2, String value3);
 
   /// No description provided for @emberPairingUseAPasswordOf.
   ///
@@ -11418,11 +11326,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Subscription \"{name}\" added ({configs} config{value})'**
-  String emberQrPagesSubscriptionAddedConfig(
-    String name,
-    String configs,
-    String value,
-  );
+  String emberQrPagesSubscriptionAddedConfig(String name, String configs, String value);
 
   /// No description provided for @emberQrPagesThatPasswordDidNot.
   ///
@@ -11920,10 +11824,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Tests {labTicked} of {length} strategies — unticked ones keep their saved results.'**
-  String emberDpiLabPageTestsOfStrategiesUnticked(
-    String labTicked,
-    String length,
-  );
+  String emberDpiLabPageTestsOfStrategiesUnticked(String labTicked, String length);
 
   /// No description provided for @emberDpiLabPageStrategiesOnThisNetwork.
   ///
@@ -11959,15 +11860,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{detail} Confirmed with a real check: YouTube loaded through the tunnel in {realMs} ms{value}. The quick test answered in {ms} ms (probes {p0} / {p1} / {p2} ms) — the quick test alone never confirms a strategy.'**
-  String emberDpiLabPageConfirmedWithAReal(
-    String detail,
-    String realMs,
-    String value,
-    String ms,
-    String p0,
-    String p1,
-    String p2,
-  );
+  String emberDpiLabPageConfirmedWithAReal(String detail, String realMs, String value, String ms, String p0, String p1, String p2);
 
   /// No description provided for @emberDpiLabPageRememberedForConnectsOn.
   ///
@@ -12033,11 +11926,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{length} community strateg{value} installed{value2}. Listed above; used only while the Lab is on.'**
-  String emberDpiLabPageCommunityStrategInstalledListed(
-    String length,
-    String value,
-    String value2,
-  );
+  String emberDpiLabPageCommunityStrategInstalledListed(String length, String value, String value2);
 
   /// No description provided for @emberDpiLabPageFindWorkingEndpointsOn.
   ///
@@ -12139,13 +12028,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Imported {length} profile{value}: Ember real-checked: {working} working{value2}{value3}. Checked with real test connections through the tunnel.'**
-  String emberSenpaiPageImportedProfileEmberReal(
-    String length,
-    String value,
-    String working,
-    String value2,
-    String value3,
-  );
+  String emberSenpaiPageImportedProfileEmberReal(String length, String value, String working, String value2, String value3);
 
   /// No description provided for @emberSenpaiPageOffByDefaultWhen.
   ///
@@ -12259,16 +12142,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Stage: {stage}{value} · tested {tested}/{total} · healthy {healthy} · results {rowsTotal}{value2}{value3}'**
-  String emberSenpaiPageStageTestedHealthyResults(
-    String stage,
-    String value,
-    String tested,
-    String total,
-    String healthy,
-    String rowsTotal,
-    String value2,
-    String value3,
-  );
+  String emberSenpaiPageStageTestedHealthyResults(String stage, String value, String tested, String total, String healthy, String rowsTotal, String value2, String value3);
 
   /// No description provided for @emberSenpaiPageTheScannerBinaryIs.
   ///
@@ -12574,10 +12448,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Chain applied: {value} under {name} — connect from Home.'**
-  String emberChainBuilderPageChainAppliedUnderConnect(
-    String value,
-    String name,
-  );
+  String emberChainBuilderPageChainAppliedUnderConnect(String value, String name);
 
   /// No description provided for @emberChainBuilderPageAChainSendsYour.
   ///
@@ -14029,11 +13900,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Scanning tries {_scanLabel} mode over {value}{value2}.'**
-  String emberAetherPagesScanningTriesModeOver(
-    String _scanLabel,
-    String value,
-    String value2,
-  );
+  String emberAetherPagesScanningTriesModeOver(String _scanLabel, String value, String value2);
 
   /// No description provided for @emberAetherPagesScanNow.
   ///
@@ -14213,11 +14080,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{sessions} session{value} · {formatBatteryDuration} connected'**
-  String emberBatteryReportSessionConnected(
-    String sessions,
-    String value,
-    String formatBatteryDuration,
-  );
+  String emberBatteryReportSessionConnected(String sessions, String value, String formatBatteryDuration);
 
   /// No description provided for @emberBatteryReportBatteryLevelWasNot.
   ///
@@ -14235,20 +14098,13 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Battery drained in these windows: {drainedPct}%{value}'**
-  String emberBatteryReportBatteryDrainedInThese(
-    String drainedPct,
-    String value,
-  );
+  String emberBatteryReportBatteryDrainedInThese(String drainedPct, String value);
 
   /// No description provided for @emberDailyReportPageProblemsRecordedTodayThe.
   ///
   /// In en, this message translates to:
   /// **'Problems recorded today ({year}-{value}-{value2}). The journal keeps a rolling 7 days and never records addresses, links or credentials — only what kind of problem, on which named config, and why.'**
-  String emberDailyReportPageProblemsRecordedTodayThe(
-    String year,
-    String value,
-    String value2,
-  );
+  String emberDailyReportPageProblemsRecordedTodayThe(String year, String value, String value2);
 
   /// No description provided for @emberDailyReportPageSendProblemReport.
   ///
@@ -14440,11 +14296,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{fmtGigabytes} of {fmtGigabytes2} used{value}'**
-  String emberAccountsOfUsed(
-    String fmtGigabytes,
-    String fmtGigabytes2,
-    String value,
-  );
+  String emberAccountsOfUsed(String fmtGigabytes, String fmtGigabytes2, String value);
 
   /// No description provided for @emberAccountsARefreshOfThis.
   ///
@@ -14582,12 +14434,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{fmtBytes} of {fmtBytes2} used · {fmtBytes3} left{value}'**
-  String emberAccountsOfUsedLeft(
-    String fmtBytes,
-    String fmtBytes2,
-    String fmtBytes3,
-    String value,
-  );
+  String emberAccountsOfUsedLeft(String fmtBytes, String fmtBytes2, String fmtBytes3, String value);
 
   /// No description provided for @emberAccountsRunningLowRenewOr.
   ///
@@ -15175,12 +15022,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{label} · {ms} ms · through {profile} · {age}'**
-  String emberDpiLabPageCandidateLine(
-    String label,
-    String ms,
-    String profile,
-    String age,
-  );
+  String emberDpiLabPageCandidateLine(String label, String ms, String profile, String age);
 
   /// No description provided for @emberDpiLabPageUpdatedSuffix.
   ///
@@ -15492,12 +15334,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'{year}/{month}/{day} {formatTime}'**
-  String emberFormatText7(
-    String year,
-    String month,
-    String day,
-    String formatTime,
-  );
+  String emberFormatText7(String year, String month, String day, String formatTime);
 
   /// No description provided for @emberLogsPageClearTheLogLines.
   ///
@@ -16662,10 +16499,195 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Line {line}: a second entry for \"{name}\" — the first entry wins; delete the duplicate.'**
   String emberRegionhopRelayLineDuplicate(String line, String name);
+
+  /// No description provided for @warpCountryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Warp country'**
+  String get warpCountryTitle;
+
+  /// No description provided for @warpCountryAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto (nearest)'**
+  String get warpCountryAuto;
+
+  /// No description provided for @warpCountryFastest.
+  ///
+  /// In en, this message translates to:
+  /// **'Fastest measured'**
+  String get warpCountryFastest;
+
+  /// No description provided for @warpCountryPingAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Ping all'**
+  String get warpCountryPingAll;
+
+  /// No description provided for @warpCountryPinging.
+  ///
+  /// In en, this message translates to:
+  /// **'Pinging…'**
+  String get warpCountryPinging;
+
+  /// No description provided for @warpCountryNotMeasured.
+  ///
+  /// In en, this message translates to:
+  /// **'Not measured'**
+  String get warpCountryNotMeasured;
+
+  /// No description provided for @warpCountryDead.
+  ///
+  /// In en, this message translates to:
+  /// **'Dead'**
+  String get warpCountryDead;
+
+  /// No description provided for @warpCountryNoIpv6.
+  ///
+  /// In en, this message translates to:
+  /// **'This network has no IPv6 route, so NAT64 Warp exits cannot be measured or used here.'**
+  String get warpCountryNoIpv6;
+
+  /// No description provided for @warpCountryExit.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit'**
+  String get warpCountryExit;
+
+  /// No description provided for @warpCountryCustomGateway.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom gateway'**
+  String get warpCountryCustomGateway;
+
+  /// No description provided for @warpCountrySelected.
+  ///
+  /// In en, this message translates to:
+  /// **'Selected'**
+  String get warpCountrySelected;
+
+  /// No description provided for @cloudflareTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloudflare'**
+  String get cloudflareTitle;
+
+  /// No description provided for @cloudflareAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts'**
+  String get cloudflareAccounts;
+
+  /// No description provided for @cloudflareNoAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'No account added yet.'**
+  String get cloudflareNoAccount;
+
+  /// No description provided for @cloudflareAddAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Add account'**
+  String get cloudflareAddAccount;
+
+  /// No description provided for @cloudflareEmail.
+  ///
+  /// In en, this message translates to:
+  /// **'Email'**
+  String get cloudflareEmail;
+
+  /// No description provided for @cloudflareApiToken.
+  ///
+  /// In en, this message translates to:
+  /// **'API token'**
+  String get cloudflareApiToken;
+
+  /// No description provided for @cloudflareAddAccountHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your Cloudflare account\'s API token or Global API Key. The token is stored sealed and is never shown.'**
+  String get cloudflareAddAccountHint;
+
+  /// No description provided for @cloudflareScheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Auth scheme'**
+  String get cloudflareScheme;
+
+  /// No description provided for @cloudflareUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown'**
+  String get cloudflareUnknown;
+
+  /// No description provided for @cloudflareVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'Verified'**
+  String get cloudflareVerified;
+
+  /// No description provided for @cloudflareUnverified.
+  ///
+  /// In en, this message translates to:
+  /// **'Unverified'**
+  String get cloudflareUnverified;
+
+  /// No description provided for @cloudflareRelayTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Warp identity relay'**
+  String get cloudflareRelayTitle;
+
+  /// No description provided for @cloudflareRelayNotDeployed.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay not deployed yet.'**
+  String get cloudflareRelayNotDeployed;
+
+  /// No description provided for @cloudflareVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Version'**
+  String get cloudflareVersion;
+
+  /// No description provided for @cloudflareDeployRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Deploy relay'**
+  String get cloudflareDeployRelay;
+
+  /// No description provided for @cloudflareDeployers.
+  ///
+  /// In en, this message translates to:
+  /// **'Deployers'**
+  String get cloudflareDeployers;
+
+  /// No description provided for @cloudflareNeedAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Add an account first to deploy.'**
+  String get cloudflareNeedAccount;
+
+  /// No description provided for @cloudflareUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Usage'**
+  String get cloudflareUsage;
+
+  /// No description provided for @cloudflareNoUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'No usage in the last 7 days.'**
+  String get cloudflareNoUsage;
+
+  /// No description provided for @cloudflareUpdateAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available'**
+  String get cloudflareUpdateAvailable;
 }
 
-class _AppLocalizationsDelegate
-    extends LocalizationsDelegate<AppLocalizations> {
+class _AppLocalizationsDelegate extends LocalizationsDelegate<AppLocalizations> {
   const _AppLocalizationsDelegate();
 
   @override
@@ -16674,76 +16696,46 @@ class _AppLocalizationsDelegate
   }
 
   @override
-  bool isSupported(Locale locale) => <String>[
-    'ar',
-    'az',
-    'bn',
-    'en',
-    'es',
-    'fa',
-    'fr',
-    'hu',
-    'id',
-    'pt',
-    'ru',
-    'tr',
-    'vi',
-    'zh',
-  ].contains(locale.languageCode);
+  bool isSupported(Locale locale) => <String>['ar', 'az', 'bn', 'en', 'es', 'fa', 'fr', 'hu', 'id', 'pt', 'ru', 'tr', 'vi', 'zh'].contains(locale.languageCode);
 
   @override
   bool shouldReload(_AppLocalizationsDelegate old) => false;
 }
 
 AppLocalizations lookupAppLocalizations(Locale locale) {
+
   // Lookup logic when language+script codes are specified.
   switch (locale.languageCode) {
-    case 'zh':
-      {
-        switch (locale.scriptCode) {
-          case 'Hant':
-            return AppLocalizationsZhHant();
-        }
-        break;
-      }
+    case 'zh': {
+  switch (locale.scriptCode) {
+    case 'Hant': return AppLocalizationsZhHant();
+   }
+  break;
+   }
   }
 
   // Lookup logic when only language code is specified.
   switch (locale.languageCode) {
-    case 'ar':
-      return AppLocalizationsAr();
-    case 'az':
-      return AppLocalizationsAz();
-    case 'bn':
-      return AppLocalizationsBn();
-    case 'en':
-      return AppLocalizationsEn();
-    case 'es':
-      return AppLocalizationsEs();
-    case 'fa':
-      return AppLocalizationsFa();
-    case 'fr':
-      return AppLocalizationsFr();
-    case 'hu':
-      return AppLocalizationsHu();
-    case 'id':
-      return AppLocalizationsId();
-    case 'pt':
-      return AppLocalizationsPt();
-    case 'ru':
-      return AppLocalizationsRu();
-    case 'tr':
-      return AppLocalizationsTr();
-    case 'vi':
-      return AppLocalizationsVi();
-    case 'zh':
-      return AppLocalizationsZh();
+    case 'ar': return AppLocalizationsAr();
+    case 'az': return AppLocalizationsAz();
+    case 'bn': return AppLocalizationsBn();
+    case 'en': return AppLocalizationsEn();
+    case 'es': return AppLocalizationsEs();
+    case 'fa': return AppLocalizationsFa();
+    case 'fr': return AppLocalizationsFr();
+    case 'hu': return AppLocalizationsHu();
+    case 'id': return AppLocalizationsId();
+    case 'pt': return AppLocalizationsPt();
+    case 'ru': return AppLocalizationsRu();
+    case 'tr': return AppLocalizationsTr();
+    case 'vi': return AppLocalizationsVi();
+    case 'zh': return AppLocalizationsZh();
   }
 
   throw FlutterError(
     'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
     'an issue with the localizations generation tool. Please file an issue '
     'on GitHub with a reproducible sample app and the gen-l10n configuration '
-    'that was used.',
+    'that was used.'
   );
 }

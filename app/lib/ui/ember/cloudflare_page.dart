@@ -1,0 +1,470 @@
+/// Build 2175 (components 2, 6, 7): the Cloud tab — Ember's own
+/// face (clean-room: no donor UI is copied) over the ported
+/// Cloudflare account flow.
+///
+/// One screen, in order:
+///   1. Accounts — add one (email + API token / Global API Key),
+///      the add-time probe proving which scheme the credential
+///      proves, and the account's verification state. The token
+///      is sealed the moment it is saved and is never shown.
+///   2. Warp identity relay — deploy / redeploy the relay worker
+///      on the selected account, and its URL + version.
+///   3. Deployers — the panel and worker deployers (MLM, Nahan,
+///      BPB, EDG, SubGen, Edge Gateway, Spider, Nova, Netra,
+///      Gozargah, DNS, VPN Gate relay, Gemini exit, MLM pool,
+///      GST relay), each with its deployed URL / stale state.
+///   4. Usage — the last 7 days of Workers invocations per script.
+///
+/// Every deploy needs an account; without one the deploy buttons
+/// say so instead of failing silently.
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../../atomic_json_store.dart';
+import '../../cloudflare/cf_usage.dart';
+import '../../cloudflare/cloud_account.dart';
+import '../../cloudflare/cloud_accounts.dart';
+import '../../cloudflare/cloudflare_http.dart';
+import '../../cloudflare/deployers.dart';
+import '../../cloudflare/warp_id_relay.dart';
+import '../../core/android_core.dart';
+import '../../gst/gst_relay.dart';
+import '../../l10n/app_localizations.dart';
+import 'ember_theme.dart';
+
+Future<void> openCloudflarePage(BuildContext context) =>
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const CloudflarePage()),
+    );
+
+class CloudflarePage extends StatefulWidget {
+  const CloudflarePage({super.key});
+
+  @override
+  State<CloudflarePage> createState() => _CloudflarePageState();
+}
+
+class _CloudflarePageState extends State<CloudflarePage> {
+  final _accounts = CloudAccounts();
+  final _relay = WarpIdRelay();
+  List<CloudAccount> _list = [];
+  CloudAccount? _selected;
+  bool _busy = false;
+  String? _error;
+  String? _relayUrl;
+  String? _deployStep;
+  int _relayVersion = 0;
+  List<Map<String, dynamic>> _usage = [];
+  bool _loadingUsage = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final list = await _accounts.load();
+    // B1: the relay address WITHOUT the sealed key — `base()`
+    // returns `url/<32-hex-key>` and must never reach a build
+    // path (the donor's screens never display it, ANR #870).
+    final url = await _relay.relayUrl().catchError((_) => null);
+    final version = await _relay.deployedVersion();
+    if (!mounted) return;
+    setState(() {
+      _list = list;
+      _selected = list.isEmpty
+          ? null
+          : (list.firstWhere(
+              (a) => a.accountId == _selected?.accountId,
+              orElse: () => list.first,
+            ));
+      _relayUrl = url;
+      _relayVersion = version;
+    });
+    if (_selected != null) {
+      _loadUsage();
+      // H8: the account's verification state is a live probe, not
+      // a stored flag — refresh it on page load (and after add,
+      // which also lands here via _refresh).
+      unawaited(_checkAccountStatus(_selected!));
+    }
+  }
+
+  /// H8: probe the selected account's subdomain (which proves
+  /// verification) and refresh the rendered label from the saved
+  /// account. Best-effort: a failed probe leaves the last known
+  /// state rather than failing the page load.
+  Future<void> _checkAccountStatus(CloudAccount account) async {
+    try {
+      await _accounts.checkAccountStatus(account);
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    final list = await _accounts.load();
+    if (!mounted) return;
+    setState(() {
+      _list = list;
+      final fresh = list.where((a) => a.accountId == account.accountId);
+      if (fresh.isNotEmpty) _selected = fresh.first;
+    });
+  }
+
+  Future<void> _loadUsage() async {
+    final account = _selected;
+    if (account == null) return;
+    setState(() => _loadingUsage = true);
+    try {
+      final rows = await CfUsage().workersUsage(account, days: 7);
+      if (mounted) setState(() => _usage = rows);
+    } catch (_) {
+      if (mounted) setState(() => _usage = []);
+    } finally {
+      if (mounted) setState(() => _loadingUsage = false);
+    }
+  }
+
+  Future<void> _addAccount() async {
+    final email = TextEditingController();
+    final token = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(AppLocalizations.of(context).cloudflareAddAccount),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: InputDecoration(
+                labelText: AppLocalizations.of(context).cloudflareEmail,
+              ),
+            ),
+            TextField(
+              controller: token,
+              obscureText: true,
+              decoration: InputDecoration(
+                labelText: AppLocalizations.of(context).cloudflareApiToken,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              AppLocalizations.of(context).cloudflareAddAccountHint,
+              style: Ember.caption,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(AppLocalizations.of(context).cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(AppLocalizations.of(context).addAccount),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final added = await _accounts.addAccount(
+        token.text.trim(),
+        email.text.trim(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _selected = added;
+        _busy = false;
+      });
+      await _refresh();
+    } on CloudflareApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = e.message;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = e.toString();
+        });
+      }
+    }
+  }
+
+  Future<void> _deployRelay() async {
+    final account = _selected;
+    if (account == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _deployStep = null;
+    });
+    // M6: deploy progress is visible — the relay reports its
+    // steps through `onStep` and the page renders the current one.
+    final result = await _relay.deploy(
+      account,
+      onStep: (step) {
+        if (mounted) setState(() => _deployStep = step);
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _deployStep = null;
+    });
+    if (!result.ok) {
+      setState(() => _error = result.message);
+      return;
+    }
+    await _refresh();
+  }
+
+  Future<void> _deploy(PanelDeployer deployer) async {
+    final account = _selected;
+    if (account == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final ctx = DeployerContext(
+        account: account,
+        saveAccount: (a) => _accounts.update(a),
+        loadAsset: (path) => DefaultAssetBundle.of(context).loadString(path),
+      );
+      await deployer.deploy(ctx);
+      await _refresh();
+    } on CloudflareApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _deployGst() async {
+    final account = _selected;
+    if (account == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await deployGstRelayWorker(
+        account,
+        prefs: GstRelayPrefs(await _gstStore()),
+        loadAsset: (path) => DefaultAssetBundle.of(context).loadString(path),
+        saveAccount: (a) => _accounts.update(a),
+      );
+      await _refresh();
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  // The GST relay prefs live beside the relay's own prefs file
+  // (`filesDir/warp/gst_relay.json`).
+  Future<AtomicJsonStore> _gstStore() async {
+    final filesDir = File(await AndroidCore.dataDir()).parent.path;
+    return AtomicJsonStore(File('$filesDir/warp/gst_relay.json'));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(l10n.cloudflareTitle, style: Ember.heading),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        foregroundColor: Ember.text,
+      ),
+      body: EmberBackground(
+        child: ListView(
+          padding: EdgeInsets.fromLTRB(
+            18,
+            MediaQuery.of(context).padding.top + kToolbarHeight + 6,
+            18,
+            24,
+          ),
+          children: [
+            if (_error != null)
+              Container(
+                padding: const EdgeInsets.all(12),
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: Ember.field,
+                  borderRadius: BorderRadius.circular(Ember.radiusControl),
+                  border: Border.all(color: Ember.orange),
+                ),
+                child: Text(_error!, style: Ember.body),
+              ),
+            _section(l10n.cloudflareAccounts, [
+              if (_list.isEmpty)
+                Text(l10n.cloudflareNoAccount, style: Ember.body)
+              else
+                DropdownButton<CloudAccount>(
+                  value: _selected,
+                  isExpanded: true,
+                  items: [
+                    for (final a in _list)
+                      DropdownMenuItem(value: a, child: Text('${a.name} — ${a.accountId}')),
+                  ],
+                  onChanged: (a) {
+                    setState(() => _selected = a);
+                    _loadUsage();
+                  },
+                ),
+              const SizedBox(height: 8),
+              FilledButton(
+                onPressed: _busy ? null : _addAccount,
+                child: Text(l10n.cloudflareAddAccount),
+              ),
+              if (_selected != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    '${l10n.cloudflareScheme}: ${_selected!.authScheme ?? l10n.cloudflareUnknown} · '
+                    '${_selected!.isEmailVerified ? l10n.cloudflareVerified : l10n.cloudflareUnverified}',
+                    style: Ember.caption,
+                  ),
+                ),
+            ]),
+            _section(l10n.cloudflareRelayTitle, [
+              Text(
+                _relayUrl ?? l10n.cloudflareRelayNotDeployed,
+                style: Ember.body,
+              ),
+              if (_relayUrl != null)
+                Text('${l10n.cloudflareVersion}: $_relayVersion', style: Ember.caption),
+              if (_deployStep != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(_deployStep!, style: Ember.caption),
+                ),
+              const SizedBox(height: 8),
+              FilledButton(
+                onPressed: (_busy || _selected == null) ? null : _deployRelay,
+                child: Text(l10n.cloudflareDeployRelay),
+              ),
+            ]),
+            _section(l10n.cloudflareDeployers, [
+              if (_selected == null)
+                Text(l10n.cloudflareNeedAccount, style: Ember.body)
+              else ...[
+                for (final make in allDeployers)
+                  _deployerRow(context, make()),
+                _row(
+                  context,
+                  'GST relay',
+                  _selected!.gstRelayWorkerUrl,
+                  onTap: _busy ? null : _deployGst,
+                ),
+              ],
+            ]),
+            _section(l10n.cloudflareUsage, [
+              if (_loadingUsage)
+                const LinearProgressIndicator()
+              else if (_usage.isEmpty)
+                Text(l10n.cloudflareNoUsage, style: Ember.body)
+              else
+                for (final row in _usage)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      '${row['scriptName']}: ${row['requests']} requests, ${row['errors']} errors',
+                      style: Ember.body,
+                    ),
+                  ),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _deployerRow(BuildContext context, PanelDeployer deployer) {
+    final account = _selected!;
+    final url = PanelBuild.workerUrl(account, deployer.engine);
+    final stale = PanelBuild.isStale(account, deployer.engine);
+    return _row(
+      context,
+      deployer.engine,
+      url,
+      trailing: stale ? AppLocalizations.of(context).cloudflareUpdateAvailable : null,
+      onTap: _busy ? null : () => _deploy(deployer),
+    );
+  }
+
+  Widget _row(
+    BuildContext context,
+    String title,
+    String? url, {
+    String? trailing,
+    VoidCallback? onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(Ember.radiusControl),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: Ember.field,
+            borderRadius: BorderRadius.circular(Ember.radiusControl),
+            border: Border.all(color: MapUi.line),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: Ember.body),
+                    if (url != null && url.isNotEmpty)
+                      Text(url, style: Ember.caption),
+                    if (trailing != null)
+                      Text(trailing, style: Ember.caption),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, color: Ember.dim),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _section(String title, List<Widget> children) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: Ember.heading),
+          const SizedBox(height: 8),
+          ...children,
+        ],
+      ),
+    );
+  }
+}

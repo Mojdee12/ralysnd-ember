@@ -11,20 +11,42 @@ import '../../l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../aether/aether_controller.dart';
 import '../../xray/warp_args.dart';
 import '../../xray/xray_controller.dart';
 import '../../xray/xray_models.dart';
 import 'ember_dialogs.dart';
 import 'ember_theme.dart';
+import 'cloudflare_page.dart';
 import 'map_widgets.dart';
+import 'warp_country_page.dart';
 
-Future<void> openWarpSettings(BuildContext context, XrayController xray) =>
-    Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => WarpSettingsPage(xray: xray)));
+Future<void> openWarpSettings(
+  BuildContext context,
+  XrayController xray, {
+  AetherController? cfwarp,
+  AetherController? masque,
+}) =>
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => WarpSettingsPage(
+          xray: xray,
+          cfwarp: cfwarp,
+          masque: masque,
+        ),
+      ),
+    );
 
 class WarpSettingsPage extends StatefulWidget {
-  const WarpSettingsPage({super.key, required this.xray});
+  const WarpSettingsPage({super.key, required this.xray, this.cfwarp, this.masque});
   final XrayController xray;
+
+  /// The shell's live slot controllers when the caller has them
+  /// (build 2175): forwarded to the Warp country page so a picked
+  /// country applies to the live instances. Null when the caller
+  /// has none — the country page falls back to local instances.
+  final AetherController? cfwarp;
+  final AetherController? masque;
 
   @override
   State<WarpSettingsPage> createState() => _WarpSettingsPageState();
@@ -340,7 +362,108 @@ class _WarpSettingsPageState extends State<WarpSettingsPage> {
                     AppLocalizations.of(context).emberWarpSettingsPagePinningSetsTheGateway,
                     style: Ember.caption,
                   ),
+                  // Build 2175: one row opening the Warp country
+                  // picker (navigation only — the country page
+                  // owns the selection and the peer application).
+                  // The expert peer field above stays as-is.
+                  Padding(
+                    padding: const EdgeInsets.only(top: 11, bottom: 11),
+                    child: InkWell(
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => WarpCountryPage(
+                            xray: widget.xray,
+                            cfwarp: widget.cfwarp,
+                            masque: widget.masque,
+                          ),
+                        ),
+                      ),
+                      borderRadius: BorderRadius.circular(
+                        Ember.radiusControl,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Ember.field,
+                          borderRadius: BorderRadius.circular(
+                            Ember.radiusControl,
+                          ),
+                          border: Border.all(color: MapUi.line),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.public_rounded,
+                              color: Ember.orange,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                AppLocalizations.of(context).warpCountryTitle,
+                                style: Ember.body,
+                              ),
+                            ),
+                            const Icon(
+                              Icons.chevron_right_rounded,
+                              color: Ember.dim,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                   _text('exitLoc', AppLocalizations.of(context).emberWarpSettingsPageExitLocationEmptyAny),
+                  // Build 2175: one row opening the Cloudflare
+                  // page (account add + WARP identity relay
+                  // deploy/status) — the in-app account flow's
+                  // only entry point. Navigation only; the page
+                  // owns the account and relay state.
+                  Padding(
+                    padding: const EdgeInsets.only(top: 11, bottom: 11),
+                    child: InkWell(
+                      onTap: () => openCloudflarePage(context),
+                      borderRadius: BorderRadius.circular(
+                        Ember.radiusControl,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Ember.field,
+                          borderRadius: BorderRadius.circular(
+                            Ember.radiusControl,
+                          ),
+                          border: Border.all(color: MapUi.line),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.cloud_rounded,
+                              color: Ember.orange,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                AppLocalizations.of(context).cloudflareTitle,
+                                style: Ember.body,
+                              ),
+                            ),
+                            const Icon(
+                              Icons.chevron_right_rounded,
+                              color: Ember.dim,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                   _text('dns', AppLocalizations.of(context).emberWarpSettingsPageInTunnelDnsEmpty),
                 ]),
                 _section(AppLocalizations.of(context).emberLabelPrivacy, [

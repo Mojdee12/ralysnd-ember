@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 
 import '../../aether/aether_controller.dart';
 import '../../aether/aether_platform.dart';
+import '../../warp_country/warp_country.dart';
 import '../../xray/warp_quick_start.dart';
 import '../../xray/xray_controller.dart';
 import 'cf_scanner_page.dart';
@@ -600,6 +601,24 @@ class _WarpQuickStartButtonState extends State<_WarpQuickStartButton> {
                         masque: widget.masque,
                         xray: widget.xray,
                       );
+                      // Build 2175 fix C (H2): the quick-start pins
+                      // each slot's scan winner as `peer`,
+                      // overwriting a country peer (spec §3.2) —
+                      // re-apply the stored country right after
+                      // the run. Auto is a no-op inside the
+                      // re-apply (the quick-start pins stand); a
+                      // resolution failure is reported, not
+                      // swallowed, so the user sees the country
+                      // did not come back.
+                      try {
+                        await reapplyCountryAfterQuickStart(
+                          cfwarp: widget.warp,
+                          masque: widget.masque,
+                          xray: widget.xray,
+                        );
+                      } catch (e) {
+                        notes.add('Country could not be re-applied: $e');
+                      }
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
@@ -1571,7 +1590,17 @@ class AetherOptionsPage extends StatelessWidget {
                       MapActionPill(
                         icon: Icons.settings_rounded,
                         label: AppLocalizations.of(context).emberAetherPagesOpenEmberwarpSettings,
-                        onTap: () => openWarpSettings(context, xray),
+                        onTap: () => openWarpSettings(
+                          context,
+                          xray,
+                          // Build 2175 (F-2): this page's own live
+                          // slot controller goes through, so a
+                          // country picked here applies to the live
+                          // instance; the other slot falls back to
+                          // a local instance in the country page.
+                          cfwarp: controller.isWarp ? controller : null,
+                          masque: controller.isWarp ? null : controller,
+                        ),
                       ),
                     ],
                   ),

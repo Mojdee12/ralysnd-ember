@@ -1,6 +1,5 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
-
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -31,12 +30,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get stateWaiting => 'অপেক্ষা করছে';
 
   @override
-  String get waitingForAccount =>
-      'সংযোগ করতে অ্যাকাউন্ট পাতায় একটি Firefox Account যোগ করুন।';
+  String get waitingForAccount => 'সংযোগ করতে অ্যাকাউন্ট পাতায় একটি Firefox Account যোগ করুন।';
 
   @override
-  String get waitingForEnabledAccount =>
-      'সব অ্যাকাউন্ট বন্ধ আছে। অ্যাকাউন্ট পাতা থেকে একটি চালু করুন।';
+  String get waitingForEnabledAccount => 'সব অ্যাকাউন্ট বন্ধ আছে। অ্যাকাউন্ট পাতা থেকে একটি চালু করুন।';
 
   @override
   String get stateError => 'ত্রুটি';
@@ -172,8 +169,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get createAccountTitle => 'Firefox Account নেই?';
 
   @override
-  String get createAccountHint =>
-      'accounts.firefox.com-এ বিনামূল্যে একটি তৈরি করুন, তারপর এখানে ফিরে “অ্যাকাউন্ট যোগ করুন” চাপুন।';
+  String get createAccountHint => 'accounts.firefox.com-এ বিনামূল্যে একটি তৈরি করুন, তারপর এখানে ফিরে “অ্যাকাউন্ট যোগ করুন” চাপুন।';
 
   @override
   String get moveUp => 'উপরে সরান';
@@ -219,16 +215,13 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get reasonQuotaExhausted =>
-      'এই মাসের ডেটা শেষ; মাসিক রিসেটের পর আবার ব্যবহার হবে।';
+  String get reasonQuotaExhausted => 'এই মাসের ডেটা শেষ; মাসিক রিসেটের পর আবার ব্যবহার হবে।';
 
   @override
-  String get reasonSignInRequired =>
-      'এই অ্যাকাউন্ট ব্যবহার করতে আবার সাইন ইন করুন।';
+  String get reasonSignInRequired => 'এই অ্যাকাউন্ট ব্যবহার করতে আবার সাইন ইন করুন।';
 
   @override
-  String get reasonSignInConfirm =>
-      'Mozilla সাইন-ইন নিশ্চিত করতে বলছে: «আবার সাইন ইন করুন» চাপুন (শুধু কোড লাগবে)।';
+  String get reasonSignInConfirm => 'Mozilla সাইন-ইন নিশ্চিত করতে বলছে: «আবার সাইন ইন করুন» চাপুন (শুধু কোড লাগবে)।';
 
   @override
   String reasonSignInFailed(String detail) {
@@ -246,8 +239,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get reasonNotEntitled =>
-      'Mozilla এই অ্যাকাউন্টটি গ্রহণ করেনি; পরে আবার চেষ্টা হবে।';
+  String get reasonNotEntitled => 'Mozilla এই অ্যাকাউন্টটি গ্রহণ করেনি; পরে আবার চেষ্টা হবে।';
 
   @override
   String get more => 'আরও';
@@ -360,8 +352,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get signInNoAccount => 'এই ইমেইলে কোনো Firefox Account নেই।';
 
   @override
-  String get signInNoAccountHint =>
-      'ইমেইলটি দেখুন, অথবা এই ইমেইল দিয়ে Mozilla-র সাইটে একটি বিনামূল্যের Firefox Account তৈরি করুন, ইনবক্স থেকে নিশ্চিত করুন, তারপর এখানে যোগ করুন।';
+  String get signInNoAccountHint => 'ইমেইলটি দেখুন, অথবা এই ইমেইল দিয়ে Mozilla-র সাইটে একটি বিনামূল্যের Firefox Account তৈরি করুন, ইনবক্স থেকে নিশ্চিত করুন, তারপর এখানে যোগ করুন।';
 
   @override
   String get createAccountButton => 'Firefox Account তৈরি করুন';
@@ -370,38 +361,31 @@ class AppLocalizationsBn extends AppLocalizations {
   String get signInWrongPassword => 'পাসওয়ার্ড ভুল।';
 
   @override
-  String get signInNoPassword =>
-      'এই অ্যাকাউন্টের কোনো পাসওয়ার্ড নেই: এটি Google বা Apple দিয়ে সাইন ইন করে তৈরি। একটি পাসওয়ার্ড সেট করুন, তারপর সেটি দিয়ে এখানে সাইন ইন করুন।';
+  String get signInNoPassword => 'এই অ্যাকাউন্টের কোনো পাসওয়ার্ড নেই: এটি Google বা Apple দিয়ে সাইন ইন করে তৈরি। একটি পাসওয়ার্ড সেট করুন, তারপর সেটি দিয়ে এখানে সাইন ইন করুন।';
 
   @override
   String get setPasswordButton => 'পাসওয়ার্ড সেট করুন';
 
   @override
-  String get signInTooManyAttempts =>
-      'অনেকবার চেষ্টা হয়েছে। কিছুক্ষণ অপেক্ষা করে আবার চেষ্টা করুন।';
+  String get signInTooManyAttempts => 'অনেকবার চেষ্টা হয়েছে। কিছুক্ষণ অপেক্ষা করে আবার চেষ্টা করুন।';
 
   @override
-  String get signInUnblockRejected =>
-      'আনব্লক কোড গৃহীত হয়নি। Mozilla-র সর্বশেষ ইমেইলের কোডটি ব্যবহার করুন।';
+  String get signInUnblockRejected => 'আনব্লক কোড গৃহীত হয়নি। Mozilla-র সর্বশেষ ইমেইলের কোডটি ব্যবহার করুন।';
 
   @override
-  String get signInWrongCode =>
-      'কোড ভুল বা মেয়াদোত্তীর্ণ। Mozilla-র সর্বশেষ ইমেইলের কোডটি ব্যবহার করুন; নতুন কোড পাঠালে পুরোনোটি আর কাজ করে না।';
+  String get signInWrongCode => 'কোড ভুল বা মেয়াদোত্তীর্ণ। Mozilla-র সর্বশেষ ইমেইলের কোডটি ব্যবহার করুন; নতুন কোড পাঠালে পুরোনোটি আর কাজ করে না।';
 
   @override
-  String get signInWrongTotp =>
-      'কোড ভুল। অথেনটিকেটর অ্যাপ এখন যে কোড দেখাচ্ছে সেটি লিখুন।';
+  String get signInWrongTotp => 'কোড ভুল। অথেনটিকেটর অ্যাপ এখন যে কোড দেখাচ্ছে সেটি লিখুন।';
 
   @override
-  String get signInTooManyCodes =>
-      'অনেকগুলো ভুল কোড। আবার শুরু থেকে সাইন ইন করুন।';
+  String get signInTooManyCodes => 'অনেকগুলো ভুল কোড। আবার শুরু থেকে সাইন ইন করুন।';
 
   @override
   String get signInTimedOut => 'সাইন ইনে অনেক সময় লেগেছে। আবার শুরু করুন।';
 
   @override
-  String get signInNetwork =>
-      'Mozilla-তে পৌঁছানো যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।';
+  String get signInNetwork => 'Mozilla-তে পৌঁছানো যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।';
 
   @override
   String get coreConnecting => 'কোরের সাথে সংযোগ হচ্ছে…';
@@ -432,8 +416,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get errNotAnswering => 'কোর সাড়া দিচ্ছে না।';
 
   @override
-  String get errRefused =>
-      'কোর এই অ্যাপকে সংযোগ করতে দিচ্ছে না; সম্ভবত এটি অ্যাপের অন্য কোনো কপির কোর।';
+  String get errRefused => 'কোর এই অ্যাপকে সংযোগ করতে দিচ্ছে না; সম্ভবত এটি অ্যাপের অন্য কোনো কপির কোর।';
 
   @override
   String get settingsTitle => 'সেটিংস';
@@ -487,8 +470,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get routingDirect => 'দেশি সাইটে সরাসরি সংযোগ';
 
   @override
-  String get routingDirectHint =>
-      'নির্বাচিত দেশের সাইট ও IP VPN ছাড়া সরাসরি খোলে, তাই দ্রুত লোড হয় এবং ডেটা বাঁচে।';
+  String get routingDirectHint => 'নির্বাচিত দেশের সাইট ও IP VPN ছাড়া সরাসরি খোলে, তাই দ্রুত লোড হয় এবং ডেটা বাঁচে।';
 
   @override
   String get region => 'দেশ';
@@ -527,15 +509,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get openFolder => 'ফোল্ডার খুলুন';
 
   @override
-  String get unofficialNote =>
-      'এটি অফিসিয়াল ক্লায়েন্ট নয়। Mozilla-র সাথে এর কোনো সম্পর্ক নেই।';
+  String get unofficialNote => 'এটি অফিসিয়াল ক্লায়েন্ট নয়। Mozilla-র সাথে এর কোনো সম্পর্ক নেই।';
 
   @override
   String get closeTitle => 'উইন্ডো বন্ধ করবেন?';
 
   @override
-  String get closeBody =>
-      'ট্রে-তে থাকলে VPN চালু থাকে। অ্যাপ বন্ধ করলে VPN-ও বন্ধ হয়ে যাবে।';
+  String get closeBody => 'ট্রে-তে থাকলে VPN চালু থাকে। অ্যাপ বন্ধ করলে VPN-ও বন্ধ হয়ে যাবে।';
 
   @override
   String get rememberChoice => 'আমার পছন্দ মনে রাখুন';
@@ -580,8 +560,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get portChangeBody =>
-      'অ্যাপগুলো এই পোর্টে সংযোগ করে। 1024 থেকে 65535-এর মধ্যে একটি বেছে নিন।';
+  String get portChangeBody => 'অ্যাপগুলো এই পোর্টে সংযোগ করে। 1024 থেকে 65535-এর মধ্যে একটি বেছে নিন।';
 
   @override
   String get portLabel => 'পোর্ট';
@@ -608,8 +587,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get welcomeTitle => 'স্বাগতম';
 
   @override
-  String get welcomeBody =>
-      'আপনার ভাষা ও দেশ বেছে নিন। আপনার দেশের সাইটগুলো VPN ছাড়া সরাসরি খুলবে, তাই দ্রুত লোড হবে এবং ডেটা বাঁচবে।';
+  String get welcomeBody => 'আপনার ভাষা ও দেশ বেছে নিন। আপনার দেশের সাইটগুলো VPN ছাড়া সরাসরি খুলবে, তাই দ্রুত লোড হবে এবং ডেটা বাঁচবে।';
 
   @override
   String get start => 'শুরু';
@@ -645,8 +623,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get noticeCommand =>
-      'একটি অ্যাপ UDP ব্যবহার করতে চেয়েছে (গেম, ভয়েস ও ভিডিও কল)। Mozilla-র প্রক্সি শুধু TCP সমর্থন করে, তাই এই ট্রাফিক যেতে পারে না।';
+  String get noticeCommand => 'একটি অ্যাপ UDP ব্যবহার করতে চেয়েছে (গেম, ভয়েস ও ভিডিও কল)। Mozilla-র প্রক্সি শুধু TCP সমর্থন করে, তাই এই ট্রাফিক যেতে পারে না।';
 
   @override
   String noticeTimes(int count, String time) {
@@ -666,8 +643,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get modeRecommendedHint => 'Mozilla আপনার জন্য লোকেশন বেছে নেয়।';
 
   @override
-  String get modeFastestHint =>
-      'প্রতিবার সংযোগের সময় সবচেয়ে কম ডিলের লোকেশন।';
+  String get modeFastestHint => 'প্রতিবার সংযোগের সময় সবচেয়ে কম ডিলের লোকেশন।';
 
   @override
   String get testDelay => 'আসল ডিলে পরীক্ষা করুন';
@@ -692,8 +668,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get noServers =>
-      'এখনও কোনো সার্ভার নেই। কোর Mozilla-র সাথে সংযুক্ত হলে এখানে দেখা যাবে।';
+  String get noServers => 'এখনও কোনো সার্ভার নেই। কোর Mozilla-র সাথে সংযুক্ত হলে এখানে দেখা যাবে।';
 
   @override
   String get levelAll => 'সব';
@@ -723,8 +698,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get switchThreshold => 'অ্যাকাউন্ট বদলের সীমা';
 
   @override
-  String get switchThresholdHint =>
-      'ডেটার এই অংশ খরচ হলে পরের অ্যাকাউন্টে চলে যায়।';
+  String get switchThresholdHint => 'ডেটার এই অংশ খরচ হলে পরের অ্যাকাউন্টে চলে যায়।';
 
   @override
   String get sectionDns => 'DNS';
@@ -742,8 +716,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get dnsCustom => 'কাস্টম';
 
   @override
-  String get dnsCustomHint =>
-      'প্রতি লাইনে একটি: https://…/dns-query, tls://…, অথবা একটি IP ঠিকানা।';
+  String get dnsCustomHint => 'প্রতি লাইনে একটি: https://…/dns-query, tls://…, অথবা একটি IP ঠিকানা।';
 
   @override
   String get dnsFallback => 'প্রয়োজনে সিস্টেম DNS ব্যবহার করুন';
@@ -764,8 +737,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get directRules => 'সরাসরি';
 
   @override
-  String get directRulesHint =>
-      'এই তালিকার সাইট ও ঠিকানাগুলো VPN ছাড়া, সরাসরি আপনার নিজের ইন্টারনেটে খোলে। বেছে নেওয়া দেশের নিয়মগুলো আগে থেকেই এখানে আছে: লাইন যোগ, বদল বা মুছতে পারেন। অন্য দেশ বেছে নিলে সেগুলো সেই দেশের নিয়মে বদলে যায়।';
+  String get directRulesHint => 'এই তালিকার সাইট ও ঠিকানাগুলো VPN ছাড়া, সরাসরি আপনার নিজের ইন্টারনেটে খোলে। বেছে নেওয়া দেশের নিয়মগুলো আগে থেকেই এখানে আছে: লাইন যোগ, বদল বা মুছতে পারেন। অন্য দেশ বেছে নিলে সেগুলো সেই দেশের নিয়মে বদলে যায়।';
 
   @override
   String get restoreRegionRules => 'দেশের নিয়ম ফিরিয়ে আনুন';
@@ -774,8 +746,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get blockRules => 'ব্লক';
 
   @override
-  String get blockRulesHint =>
-      'এই তালিকার সাইট ও ঠিকানাগুলো একেবারেই খোলে না, সরাসরিও না, VPN দিয়েও না: বিজ্ঞাপন বা যেসব সাইট কখনো খুলতে চান না সেগুলোর জন্য।';
+  String get blockRulesHint => 'এই তালিকার সাইট ও ঠিকানাগুলো একেবারেই খোলে না, সরাসরিও না, VPN দিয়েও না: বিজ্ঞাপন বা যেসব সাইট কখনো খুলতে চান না সেগুলোর জন্য।';
 
   @override
   String get rulesTitle => 'নিয়ম';
@@ -851,8 +822,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get proxyPassword => 'প্রক্সি পাসওয়ার্ড';
 
   @override
-  String get proxyLoginHint =>
-      'প্রক্সি ব্যবহার করতে অ্যাপগুলোকে এই ইউজারনেম ও পাসওয়ার্ড দিতে হবে। পাসওয়ার্ড ছাড়া চালাতে দুটোই খালি রাখুন।';
+  String get proxyLoginHint => 'প্রক্সি ব্যবহার করতে অ্যাপগুলোকে এই ইউজারনেম ও পাসওয়ার্ড দিতে হবে। পাসওয়ার্ড ছাড়া চালাতে দুটোই খালি রাখুন।';
 
   @override
   String get loginBothOrNone => 'দুটোই পূরণ করুন, অথবা দুটোই খালি রাখুন।';
@@ -915,8 +885,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get notifySignInTitle => 'সাইন-ইন দরকার';
 
   @override
-  String get notifySignInBody =>
-      'একটি অ্যাকাউন্টে আবার সাইন ইন করা দরকার। অ্যাকাউন্ট পাতায় যান।';
+  String get notifySignInBody => 'একটি অ্যাকাউন্টে আবার সাইন ইন করা দরকার। অ্যাকাউন্ট পাতায় যান।';
 
   @override
   String get navAbout => 'সম্পর্কে';
@@ -986,8 +955,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get autoUpdate => 'স্বয়ংক্রিয়ভাবে আপডেট করুন';
 
   @override
-  String get autoUpdateHint =>
-      'নতুন সংস্করণ ব্যাকগ্রাউন্ডে ডাউনলোড হয় এবং পরের বার অ্যাপ খুললে ইনস্টল হয়।';
+  String get autoUpdateHint => 'নতুন সংস্করণ ব্যাকগ্রাউন্ডে ডাউনলোড হয় এবং পরের বার অ্যাপ খুললে ইনস্টল হয়।';
 
   @override
   String get repoNotSet => 'GitHub রিপোজিটরি এখনও সেট করা হয়নি।';
@@ -1045,8 +1013,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get connectedTo => 'সংযুক্ত:';
 
   @override
-  String get vpnNotAllowed =>
-      'VPN-এর জন্য আপনার অনুমতি দরকার। বোতামটি আবার ট্যাপ করে অনুমতি দিন।';
+  String get vpnNotAllowed => 'VPN-এর জন্য আপনার অনুমতি দরকার। বোতামটি আবার ট্যাপ করে অনুমতি দিন।';
 
   @override
   String get dataUsedTitle => 'ব্যবহৃত ডেটা';
@@ -1058,16 +1025,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get connectRetrying => 'সংযোগ করা যায়নি। ইন্টারনেট পরীক্ষা করুন।';
 
   @override
-  String get failUnreachable =>
-      'এই ইন্টারনেটে Mozilla-র সার্ভার ব্লক করা আছে। অন্য ইন্টারনেট সংযোগ চেষ্টা করুন।';
+  String get failUnreachable => 'এই ইন্টারনেটে Mozilla-র সার্ভার ব্লক করা আছে। অন্য ইন্টারনেট সংযোগ চেষ্টা করুন।';
 
   @override
-  String get failRefused =>
-      'Mozilla-র সার্ভার সংযোগ প্রত্যাখ্যান করেছে। কয়েক মিনিট পরে আবার চেষ্টা করুন।';
+  String get failRefused => 'Mozilla-র সার্ভার সংযোগ প্রত্যাখ্যান করেছে। কয়েক মিনিট পরে আবার চেষ্টা করুন।';
 
   @override
-  String get failLocationRefused =>
-      'এই দেশটি আপনার অ্যাকাউন্টের জন্য খোলা নয়। অন্য দেশ বেছে নিন।';
+  String get failLocationRefused => 'এই দেশটি আপনার অ্যাকাউন্টের জন্য খোলা নয়। অন্য দেশ বেছে নিন।';
 
   @override
   String get useRecommendedLocation => 'প্রস্তাবিত লোকেশন ব্যবহার করুন';
@@ -1078,37 +1042,31 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get failSignIn =>
-      'এই অ্যাকাউন্টের সাইন-ইনের মেয়াদ শেষ। অ্যাকাউন্ট পাতা থেকে আবার সাইন ইন করুন।';
+  String get failSignIn => 'এই অ্যাকাউন্টের সাইন-ইনের মেয়াদ শেষ। অ্যাকাউন্ট পাতা থেকে আবার সাইন ইন করুন।';
 
   @override
   String get failQuota => 'এই মাসের ডেটা শেষ। আরেকটি অ্যাকাউন্ট যোগ করুন।';
 
   @override
-  String get failNotEntitled =>
-      'Mozilla এই অ্যাকাউন্টকে VPN ব্যবহার করতে দেয় না। আরেকটি অ্যাকাউন্ট যোগ করুন।';
+  String get failNotEntitled => 'Mozilla এই অ্যাকাউন্টকে VPN ব্যবহার করতে দেয় না। আরেকটি অ্যাকাউন্ট যোগ করুন।';
 
   @override
   String get failRegion => 'আপনার দেশে Mozilla তার পরিষেবা দেয় না।';
 
   @override
-  String get failServer =>
-      'Mozilla-র পরিষেবায় সাময়িক সমস্যা হয়েছে। অ্যাপ নিজেই আবার চেষ্টা করবে।';
+  String get failServer => 'Mozilla-র পরিষেবায় সাময়িক সমস্যা হয়েছে। অ্যাপ নিজেই আবার চেষ্টা করবে।';
 
   @override
-  String get failNoAccount =>
-      'কোনো অ্যাকাউন্ট প্রস্তুত নেই। অ্যাকাউন্ট পাতা খুলুন।';
+  String get failNoAccount => 'কোনো অ্যাকাউন্ট প্রস্তুত নেই। অ্যাকাউন্ট পাতা খুলুন।';
 
   @override
-  String get failTestSite =>
-      'সার্ভারে সংযুক্ত হয়েছে, কিন্তু সাইট খুলছে না। অন্য দেশ চেষ্টা করুন।';
+  String get failTestSite => 'সার্ভারে সংযুক্ত হয়েছে, কিন্তু সাইট খুলছে না। অন্য দেশ চেষ্টা করুন।';
 
   @override
   String get failOther => 'সংযোগ করা যায়নি। আবার চেষ্টা করুন।';
 
   @override
-  String get failNoInternet =>
-      'ইন্টারনেট নেই। Wi-Fi বা মোবাইল ডেটা পরীক্ষা করুন।';
+  String get failNoInternet => 'ইন্টারনেট নেই। Wi-Fi বা মোবাইল ডেটা পরীক্ষা করুন।';
 
   @override
   String get waitingForNetwork => 'ইন্টারনেট সংযোগের অপেক্ষায়…';
@@ -1128,12 +1086,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get appModeInclude => 'শুধু নির্বাচিত অ্যাপ VPN-এ';
 
   @override
-  String get appModeExcludeHint =>
-      'নির্বাচিত অ্যাপগুলো VPN ছাড়া সরাসরি সংযোগ করে: যেমন বিদেশি ঠিকানা প্রত্যাখ্যান করে এমন ব্যাংকিং অ্যাপ।';
+  String get appModeExcludeHint => 'নির্বাচিত অ্যাপগুলো VPN ছাড়া সরাসরি সংযোগ করে: যেমন বিদেশি ঠিকানা প্রত্যাখ্যান করে এমন ব্যাংকিং অ্যাপ।';
 
   @override
-  String get appModeIncludeHint =>
-      'শুধু নির্বাচিত অ্যাপগুলো VPN দিয়ে যায়; বাকিগুলো সরাসরি সংযোগ করে।';
+  String get appModeIncludeHint => 'শুধু নির্বাচিত অ্যাপগুলো VPN দিয়ে যায়; বাকিগুলো সরাসরি সংযোগ করে।';
 
   @override
   String fromRegionList(String region) {
@@ -1147,16 +1103,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get connectionMode => 'সংযোগ মোড';
 
   @override
-  String get modeProxyHint =>
-      'শুধু যেসব অ্যাপে প্রক্সি সেট করা আছে সেগুলোই এর মধ্য দিয়ে যায়।';
+  String get modeProxyHint => 'শুধু যেসব অ্যাপে প্রক্সি সেট করা আছে সেগুলোই এর মধ্য দিয়ে যায়।';
 
   @override
-  String get modeSystemProxyHint =>
-      'Windows ও বেশিরভাগ অ্যাপ প্রক্সি দিয়ে যায়।';
+  String get modeSystemProxyHint => 'Windows ও বেশিরভাগ অ্যাপ প্রক্সি দিয়ে যায়।';
 
   @override
-  String get modeSystemProxyHintOther =>
-      'ব্রাউজার ও বেশিরভাগ অ্যাপ প্রক্সি দিয়ে যায়।';
+  String get modeSystemProxyHintOther => 'ব্রাউজার ও বেশিরভাগ অ্যাপ প্রক্সি দিয়ে যায়।';
 
   @override
   String get suggestedApps => 'প্রস্তাবিত অ্যাপ';
@@ -1206,8 +1159,7 @@ class AppLocalizationsBn extends AppLocalizations {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other:
-          'আপনার নেটওয়ার্কের DNS $countটি নামের জন্য একটি ফিল্টারিং ঠিকানা দিয়েছে। এই অ্যাপ সেই উত্তরগুলো ব্যবহার করে না।',
+      other: 'আপনার নেটওয়ার্কের DNS $countটি নামের জন্য একটি ফিল্টারিং ঠিকানা দিয়েছে। এই অ্যাপ সেই উত্তরগুলো ব্যবহার করে না।',
       one: 'আপনার নেটওয়ার্কের DNS 1টি নামের জন্য একটি ফিল্টারিং ঠিকানা দিয়েছে। এই অ্যাপ সেই উত্তর ব্যবহার করে না।',
     );
     return '$_temp0';
@@ -1250,8 +1202,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get modeProxyOnly => 'শুধু প্রক্সি';
 
   @override
-  String get noNetwork =>
-      'ইন্টারনেট সংযোগ নেই। Wi-Fi বা মোবাইল ডেটা চালু করুন।';
+  String get noNetwork => 'ইন্টারনেট সংযোগ নেই। Wi-Fi বা মোবাইল ডেটা চালু করুন।';
 
   @override
   String get blockAds => 'বিজ্ঞাপন ব্লক করুন';
@@ -1262,8 +1213,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get systemProxyTakenOff =>
-      'অন্য একটি প্রোগ্রাম সিস্টেম প্রক্সি বন্ধ করে দিয়েছে, তাই ট্রাফিক VPN দিয়ে যাচ্ছে না।';
+  String get systemProxyTakenOff => 'অন্য একটি প্রোগ্রাম সিস্টেম প্রক্সি বন্ধ করে দিয়েছে, তাই ট্রাফিক VPN দিয়ে যাচ্ছে না।';
 
   @override
   String get setSystemProxyAgain => 'আবার সেট করুন';
@@ -1289,8 +1239,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get tunInstallWaiting => 'TUN সার্ভিস ইনস্টল করার অনুমতির অপেক্ষা…';
 
   @override
-  String get tunInstallCancelled =>
-      'TUN মোডের জন্য একবার অ্যাডমিনিস্ট্রেটর অনুমতি লাগে। অনুমতি দেওয়া হয়নি, তাই মোড বদলায়নি।';
+  String get tunInstallCancelled => 'TUN মোডের জন্য একবার অ্যাডমিনিস্ট্রেটর অনুমতি লাগে। অনুমতি দেওয়া হয়নি, তাই মোড বদলায়নি।';
 
   @override
   String tunInstallFailed(String error) {
@@ -1313,12 +1262,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get tunMissing => 'TUN সার্ভিস ইনস্টল করা নেই।';
 
   @override
-  String get tunOutdated =>
-      'TUN সার্ভিস এই অ্যাপের চেয়ে পুরোনো। TUN মোড ব্যবহার করতে এটি আবার ইনস্টল করুন।';
+  String get tunOutdated => 'TUN সার্ভিস এই অ্যাপের চেয়ে পুরোনো। TUN মোড ব্যবহার করতে এটি আবার ইনস্টল করুন।';
 
   @override
-  String get tunAppOutdated =>
-      'TUN সার্ভিস এই অ্যাপের চেয়ে নতুন। TUN মোড ব্যবহার করতে অ্যাপটি আপডেট করুন।';
+  String get tunAppOutdated => 'TUN সার্ভিস এই অ্যাপের চেয়ে নতুন। TUN মোড ব্যবহার করতে অ্যাপটি আপডেট করুন।';
 
   @override
   String get tunBusy => 'Firefox VPN-এর অন্য একটি কপি TUN মোড ব্যবহার করছে।';
@@ -1336,15 +1283,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get removeTunService => 'TUN সার্ভিস সরান';
 
   @override
-  String get removeTunServiceHint =>
-      'TUN মোড যে সিস্টেম সার্ভিস ব্যবহার করে তা সরিয়ে দেয়। আবার TUN বেছে নিলে এটি আবার ইনস্টল হয়।';
+  String get removeTunServiceHint => 'TUN মোড যে সিস্টেম সার্ভিস ব্যবহার করে তা সরিয়ে দেয়। আবার TUN বেছে নিলে এটি আবার ইনস্টল হয়।';
 
   @override
   String get tunServiceRemoved => 'TUN সার্ভিস সরানো হয়েছে।';
 
   @override
-  String get tunInstallPrompt =>
-      'Firefox VPN TUN মোডের জন্য সার্ভিসটি ইনস্টল করতে চায়।';
+  String get tunInstallPrompt => 'Firefox VPN TUN মোডের জন্য সার্ভিসটি ইনস্টল করতে চায়।';
 
   @override
   String get tunRemovePrompt => 'Firefox VPN TUN মোডের সার্ভিসটি সরাতে চায়।';
@@ -1361,8 +1306,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get tunPrograms => 'VPN এড়িয়ে চলা প্রোগ্রাম';
 
   @override
-  String get tunProgramsHint =>
-      'এগুলো Mozilla দিয়ে নয়, সরাসরি সংযোগ করে। শুধু VPN ছাড়া চলে এমন প্রোগ্রামের জন্য।';
+  String get tunProgramsHint => 'এগুলো Mozilla দিয়ে নয়, সরাসরি সংযোগ করে। শুধু VPN ছাড়া চলে এমন প্রোগ্রামের জন্য।';
 
   @override
   String get tunProgramsEmpty => 'এখনও কোনো প্রোগ্রাম নেই।';
@@ -1414,8 +1358,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get addProgramName => 'নাম লিখুন…';
 
   @override
-  String get programNameHint =>
-      'প্রোগ্রামের ফাইলের নাম, যেমন steam.exe; * মানে যেকোনো লেখা (steam* মানে Steam-এর সব প্রোগ্রাম)।';
+  String get programNameHint => 'প্রোগ্রামের ফাইলের নাম, যেমন steam.exe; * মানে যেকোনো লেখা (steam* মানে Steam-এর সব প্রোগ্রাম)।';
 
   @override
   String get runningProgramsEmpty => 'আর কোনো প্রোগ্রাম চলছে না।';
@@ -1688,8 +1631,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get languageRow => 'Language';
 
   @override
-  String get licenseNote =>
-      'Open source under GPLv3; based on the Firefox VPN client by armanlife. The Xray engine is Xray-core (MPL-2.0) with a tun2socks bridge.';
+  String get licenseNote => 'Open source under GPLv3; based on the Firefox VPN client by armanlife. The Xray engine is Xray-core (MPL-2.0) with a tun2socks bridge.';
 
   @override
   String get linkCopied => 'Link copied';
@@ -1728,8 +1670,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get noProfileSelected => 'Choose a config first';
 
   @override
-  String get noProfilesYet =>
-      'No configs yet. Paste links, scan a QR code or add a subscription.';
+  String get noProfilesYet => 'No configs yet. Paste links, scan a QR code or add a subscription.';
 
   @override
   String get noServersFound => 'No servers found';
@@ -1747,8 +1688,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get optimalChip => 'Optimal';
 
   @override
-  String get pasteHint =>
-      'One or more share links (vless, vmess, trojan, ss, wireguard, hysteria2, tuic), a subscription link (https://…), or a whole subscription body.';
+  String get pasteHint => 'One or more share links (vless, vmess, trojan, ss, wireguard, hysteria2, tuic), a subscription link (https://…), or a whole subscription body.';
 
   @override
   String get perAppProxy => 'Per-app routing';
@@ -1862,8 +1802,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get shareQr => 'Show QR code';
 
   @override
-  String get shareQrHint =>
-      'Scan this code in another app to import the config';
+  String get shareQrHint => 'Scan this code in another app to import the config';
 
   @override
   String get signInNeeded => 'Sign-in needed';
@@ -1878,8 +1817,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get smartRouting => 'Smart routing';
 
   @override
-  String get smartRoutingSub =>
-      'Regional sites go direct; when on, it saves quota';
+  String get smartRoutingSub => 'Regional sites go direct; when on, it saves quota';
 
   @override
   String get sniffing => 'Sniffing';
@@ -1929,8 +1867,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get testAllDelays => 'Test all delays';
 
   @override
-  String get tuicNote =>
-      'TUIC is saved and can be shared, but the Xray core has no TUIC outbound, so it cannot connect yet.';
+  String get tuicNote => 'TUIC is saved and can be shared, but the Xray core has no TUIC outbound, so it cannot connect yet.';
 
   @override
   String get unsupportedProtocol => 'Core does not support this protocol';
@@ -2015,15 +1952,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get psiphonConnectionMode => 'Connection mode';
 
   @override
-  String get psiphonNextConnectHint =>
-      'Changes apply the next time you connect.';
+  String get psiphonNextConnectHint => 'Changes apply the next time you connect.';
 
   @override
   String get psiphonUpstreamProxy => 'Upstream proxy';
 
   @override
-  String get psiphonUpstreamHint =>
-      'Psiphon connects through this proxy first (optional). A URL like http://user:pass@host:port or socks5://host:port.';
+  String get psiphonUpstreamHint => 'Psiphon connects through this proxy first (optional). A URL like http://user:pass@host:port or socks5://host:port.';
 
   @override
   String get psiphonTransports => 'Transports';
@@ -2032,8 +1967,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get psiphonTransportsAuto => 'Automatic';
 
   @override
-  String get psiphonNoAccount =>
-      'No account needed — Psiphon is free and anonymous.';
+  String get psiphonNoAccount => 'No account needed — Psiphon is free and anonymous.';
 
   @override
   String get psiphonLogs => 'Psiphon logs';
@@ -2045,12 +1979,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get lanternAutoFree => 'Automatic (Free)';
 
   @override
-  String get lanternFreeHint =>
-      'The free plan picks the server automatically — there is no server choice on the free plan.';
+  String get lanternFreeHint => 'The free plan picks the server automatically — there is no server choice on the free plan.';
 
   @override
-  String get lanternNoAccount =>
-      'No account needed — Lantern\'s free plan works without sign-up.';
+  String get lanternNoAccount => 'No account needed — Lantern\'s free plan works without sign-up.';
 
   @override
   String get lanternLogs => 'Lantern logs';
@@ -2093,11 +2025,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String emberInfoVersionBuild(
-    String versionRow,
-    String latDigits,
-    String latDigits2,
-  ) {
+  String emberInfoVersionBuild(String versionRow, String latDigits, String latDigits2) {
     return '$versionRow $latDigits • Build $latDigits2';
   }
 
@@ -2110,8 +2038,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberHomeAConnectionFailedRun =>
-      'A connection failed. Run the DPI Strategy Lab to test which strategy carries traffic on this network.';
+  String get emberHomeAConnectionFailedRun => 'A connection failed. Run the DPI Strategy Lab to test which strategy carries traffic on this network.';
 
   @override
   String emberHomeAmneziawgHandshakeSAgo(String latDigits) {
@@ -2119,8 +2046,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberHomeAmneziawgWaitingForHandshake =>
-      'AmneziaWG · waiting for handshake…';
+  String get emberHomeAmneziawgWaitingForHandshake => 'AmneziaWG · waiting for handshake…';
 
   @override
   String get emberHomeCheckAgain => 'Check again';
@@ -2129,12 +2055,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberHomeCheckExitIpQuality => 'Check exit-IP quality';
 
   @override
-  String get emberHomeChecksTheSelectedServer =>
-      'Checks the selected server stage by stage and says what it finds, in plain language.';
+  String get emberHomeChecksTheSelectedServer => 'Checks the selected server stage by stage and says what it finds, in plain language.';
 
   @override
-  String get emberHomeCloudflareRefusedTheSaved =>
-      'Cloudflare refused the saved WARP identity.';
+  String get emberHomeCloudflareRefusedTheSaved => 'Cloudflare refused the saved WARP identity.';
 
   @override
   String get emberHomeConnect => 'CONNECT';
@@ -2143,12 +2067,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberHomeConnected => 'Connected';
 
   @override
-  String get emberHomeConnectedTheRunningConfig =>
-      'Connected — the running config is not in the list';
+  String get emberHomeConnectedTheRunningConfig => 'Connected — the running config is not in the list';
 
   @override
-  String get emberHomeConnectedThisSessionRuns =>
-      'Connected — this session runs over WARP.';
+  String get emberHomeConnectedThisSessionRuns => 'Connected — this session runs over WARP.';
 
   @override
   String get emberHomeConnecting => 'CONNECTING';
@@ -2162,8 +2084,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberHomeCouldNotCheckThe =>
-      'Could not check the exit IP — the lookup service did not answer.';
+  String get emberHomeCouldNotCheckThe => 'Could not check the exit IP — the lookup service did not answer.';
 
   @override
   String get emberHomeDatacenterIp => 'Datacenter IP';
@@ -2232,8 +2153,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberHomeNoWarpIdentityYet =>
-      'No WARP identity yet — the first connect registers one (free and anonymous).';
+  String get emberHomeNoWarpIdentityYet => 'No WARP identity yet — the first connect registers one (free and anonymous).';
 
   @override
   String get emberHomeNotDelayTestedYet => 'Not delay-tested yet';
@@ -2266,8 +2186,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberHomeSession2 => 'Session';
 
   @override
-  String get emberHomeSignInWithA =>
-      'Sign in with a Firefox account in Account to use Mozilla. If Mozilla is blocked in this region, tap Prepare now in Account to fetch its pass through another engine first — the tunnel itself then connects directly.';
+  String get emberHomeSignInWithA => 'Sign in with a Firefox account in Account to use Mozilla. If Mozilla is blocked in this region, tap Prepare now in Account to fetch its pass through another engine first — the tunnel itself then connects directly.';
 
   @override
   String get emberHomeStartingMozilla => 'Starting Mozilla…';
@@ -2283,19 +2202,16 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberHomeTheEmberwarpSessionCould =>
-      'The EmberWarp session could not start.';
+  String get emberHomeTheEmberwarpSessionCould => 'The EmberWarp session could not start.';
 
   @override
   String get emberHomeTheMozillaCoreIs => 'The Mozilla core is still loading.';
 
   @override
-  String get emberHomeTheMozillaCoreStopped =>
-      'The Mozilla core stopped responding. Retry, or pick another engine above.';
+  String get emberHomeTheMozillaCoreStopped => 'The Mozilla core stopped responding. Retry, or pick another engine above.';
 
   @override
-  String get emberHomeTheSavedIdentityIs =>
-      'The saved identity is dead. Renewing registers a fresh one — nothing else changes.';
+  String get emberHomeTheSavedIdentityIs => 'The saved identity is dead. Renewing registers a fresh one — nothing else changes.';
 
   @override
   String emberHomeThisSessionIsRunning(String value) {
@@ -2303,8 +2219,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberHomeThisSessionLeavesThrough =>
-      'This session leaves through EmberWarp after the proxy — sites see a WARP exit.';
+  String get emberHomeThisSessionLeavesThrough => 'This session leaves through EmberWarp after the proxy — sites see a WARP exit.';
 
   @override
   String get emberHomeTraffic => 'TRAFFIC';
@@ -2319,32 +2234,25 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberHomeV2raySelectedConfig => 'V2RAY · SELECTED CONFIG';
 
   @override
-  String get emberHomeV2raySessionsConnectDirectly =>
-      'V2Ray sessions connect directly.';
+  String get emberHomeV2raySessionsConnectDirectly => 'V2Ray sessions connect directly.';
 
   @override
-  String get emberHomeV2raySessionsLeaveThrough =>
-      'V2Ray sessions leave through the proxy itself.';
+  String get emberHomeV2raySessionsLeaveThrough => 'V2Ray sessions leave through the proxy itself.';
 
   @override
-  String get emberHomeV2raySessionsWillConnect =>
-      'V2Ray sessions will connect through a DNS tunnel (DNSTT) underneath — it needs your dnstt-server running at the other end.';
+  String get emberHomeV2raySessionsWillConnect => 'V2Ray sessions will connect through a DNS tunnel (DNSTT) underneath — it needs your dnstt-server running at the other end.';
 
   @override
-  String get emberHomeV2raySessionsWillConnect2 =>
-      'V2Ray sessions will connect through a Psiphon tunnel underneath.';
+  String get emberHomeV2raySessionsWillConnect2 => 'V2Ray sessions will connect through a Psiphon tunnel underneath.';
 
   @override
-  String get emberHomeV2raySessionsWillConnect3 =>
-      'V2Ray sessions will connect through a WebRTC video-call tunnel (OLCRTC) underneath — it needs your olcrtc server in the same call room at the other end.';
+  String get emberHomeV2raySessionsWillConnect3 => 'V2Ray sessions will connect through a WebRTC video-call tunnel (OLCRTC) underneath — it needs your olcrtc server in the same call room at the other end.';
 
   @override
-  String get emberHomeV2raySessionsWillConnect4 =>
-      'V2Ray sessions will connect through the EmberWarp core underneath.';
+  String get emberHomeV2raySessionsWillConnect4 => 'V2Ray sessions will connect through the EmberWarp core underneath.';
 
   @override
-  String get emberHomeV2raySessionsWillConnect5 =>
-      'V2Ray sessions will connect through the proxy first, then leave through the EmberWarp core — extra security: the sites see a WARP exit, the proxy only sees WARP traffic.';
+  String get emberHomeV2raySessionsWillConnect5 => 'V2Ray sessions will connect through the proxy first, then leave through the EmberWarp core — extra security: the sites see a WARP exit, the proxy only sees WARP traffic.';
 
   @override
   String get emberHomeViaMieru => 'via Mieru';
@@ -2353,28 +2261,22 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberHomeViaSingBox => 'via sing-box';
 
   @override
-  String get emberHomeWalksTheLiveTunnel =>
-      'Walks the live tunnel stage by stage and says what it finds, in plain language.';
+  String get emberHomeWalksTheLiveTunnel => 'Walks the live tunnel stage by stage and says what it finds, in plain language.';
 
   @override
-  String get emberHomeWarpThroughCloudflareS =>
-      'WARP through Cloudflare’s MASQUE / WireGuard gateways.';
+  String get emberHomeWarpThroughCloudflareS => 'WARP through Cloudflare’s MASQUE / WireGuard gateways.';
 
   @override
-  String get emberSettingsAConfigThatFails =>
-      'A config that fails 3 times on this network is badged and skipped by automatic picks until restored';
+  String get emberSettingsAConfigThatFails => 'A config that fails 3 times on this network is badged and skipped by automatic picks until restored';
 
   @override
-  String get emberSettingsAConnectStartsFrom =>
-      'A connect starts from the fastest tested member of the config\'s group instead of the tapped one; failover still walks the group if it fails. Off: the tapped config starts, as before.';
+  String get emberSettingsAConnectStartsFrom => 'A connect starts from the fastest tested member of the config\'s group instead of the tapped one; failover still walks the group if it fails. Off: the tapped config starts, as before.';
 
   @override
-  String get emberSettingsADifferentBrowserFingerprint =>
-      'A different browser fingerprint (Chrome, Firefox, Safari, iOS) on each new connection, for configs that do not set their own';
+  String get emberSettingsADifferentBrowserFingerprint => 'A different browser fingerprint (Chrome, Firefox, Safari, iOS) on each new connection, for configs that do not set their own';
 
   @override
-  String get emberSettingsAFailedSubscriptionFetch =>
-      'A failed subscription fetch retries over the other transport and explains the failure in plain words';
+  String get emberSettingsAFailedSubscriptionFetch => 'A failed subscription fetch retries over the other transport and explains the failure in plain words';
 
   @override
   String emberSettingsAFixedHttpProxy(String browserPort) {
@@ -2385,19 +2287,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsANewRuleIn => 'A new rule in the visual builder';
 
   @override
-  String get emberSettingsASingleDelayTest =>
-      'A single delay test also measures a second round while the test connection is still open, and the server list shows that warm value beside the cold one';
+  String get emberSettingsASingleDelayTest => 'A single delay test also measures a second round while the test connection is still open, and the server list shows that warm value beside the cold one';
 
   @override
-  String get emberSettingsAccountsHostedProxiesAnd =>
-      'Accounts, hosted proxies and balances';
+  String get emberSettingsAccountsHostedProxiesAnd => 'Accounts, hosted proxies and balances';
 
   @override
   String get emberSettingsAddRule => 'Add rule';
 
   @override
-  String get emberSettingsAfterASubscriptionUpdate =>
-      'After a subscription update, its servers\' names are resolved right away and the answers kept, so a name that stops resolving is spotted at update time, not at connect time';
+  String get emberSettingsAfterASubscriptionUpdate => 'After a subscription update, its servers\' names are resolved right away and the answers kept, so a name that stops resolving is spotted at update time, not at connect time';
 
   @override
   String get emberSettingsAllApps => 'All apps';
@@ -2406,8 +2305,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsAllDnsPresets => 'All DNS presets';
 
   @override
-  String get emberSettingsAnyoneOnYourWi =>
-      'Anyone on your Wi-Fi can use the tunnel.';
+  String get emberSettingsAnyoneOnYourWi => 'Anyone on your Wi-Fi can use the tunnel.';
 
   @override
   String get emberSettingsAppLock => 'App lock';
@@ -2419,12 +2317,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsAppliesAtNextConnect => 'Applies at next connect.';
 
   @override
-  String get emberSettingsAppliesTheFragmentSplit =>
-      'Applies the fragment split inside the connection (FinalMask) instead of through a chained dialer — the newer core mechanism. Off: the chained dialer, as before.';
+  String get emberSettingsAppliesTheFragmentSplit => 'Applies the fragment split inside the connection (FinalMask) instead of through a chained dialer — the newer core mechanism. Off: the chained dialer, as before.';
 
   @override
-  String get emberSettingsAppliesThePacketSize =>
-      'Applies the packet-size band a gecko config carries in its link (gecko min/max packet size) through the sing-box engine. Off: gecko configs connect without the size band, as before.';
+  String get emberSettingsAppliesThePacketSize => 'Applies the packet-size band a gecko config carries in its link (gecko min/max packet size) through the sing-box engine. Off: gecko configs connect without the size band, as before.';
 
   @override
   String emberSettingsAppliesToVlessVmess(String muxSub) {
@@ -2432,8 +2328,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsAppliesToWireguardLantern =>
-      'Applies to WireGuard, Lantern and Psiphon tunnels. The V2Ray core uses the remote DNS above.';
+  String get emberSettingsAppliesToWireguardLantern => 'Applies to WireGuard, Lantern and Psiphon tunnels. The V2Ray core uses the remote DNS above.';
 
   @override
   String get emberSettingsAsIs => 'As is';
@@ -2448,8 +2343,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsAssistantDiagnostics => 'Assistant diagnostics';
 
   @override
-  String get emberSettingsAttributeEachSessionS =>
-      'Attribute each session\'s battery drain to the engine that was connected (an estimate)';
+  String get emberSettingsAttributeEachSessionS => 'Attribute each session\'s battery drain to the engine that was connected (an estimate)';
 
   @override
   String get emberSettingsAutoFastestGroup => 'Auto-fastest group';
@@ -2458,8 +2352,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsAutoMtuDiscovery => 'Auto MTU discovery';
 
   @override
-  String get emberSettingsAutomaticPicksPreferThe =>
-      'Automatic picks prefer the protocol shape this network answers, learned from past connects. Off: picks are protocol-blind, as before.';
+  String get emberSettingsAutomaticPicksPreferThe => 'Automatic picks prefer the protocol shape this network answers, learned from past connects. Off: picks are protocol-blind, as before.';
 
   @override
   String get emberSettingsAutomationDiagnostics => 'Automation & diagnostics';
@@ -2468,8 +2361,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsBackupSavedToA => 'Backup saved to a file';
 
   @override
-  String get emberSettingsBalancerGroupsQuarantineMembers =>
-      'Balancer groups quarantine members that keep failing and promote reserves in their place. Off: groups are built exactly as before.';
+  String get emberSettingsBalancerGroupsQuarantineMembers => 'Balancer groups quarantine members that keep failing and promote reserves in their place. Off: groups are built exactly as before.';
 
   @override
   String get emberSettingsBatteryReport => 'Battery report';
@@ -2478,23 +2370,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsBatteryUsageReport => 'Battery usage report';
 
   @override
-  String get emberSettingsBeforeAV2rayConnect =>
-      'Before a V2Ray connect, warn about other VPN or filtering apps and VPN setups that can interfere with the tunnel. The warning never blocks the connect.';
+  String get emberSettingsBeforeAV2rayConnect => 'Before a V2Ray connect, warn about other VPN or filtering apps and VPN setups that can interfere with the tunnel. The warning never blocks the connect.';
 
   @override
-  String get emberSettingsBetaNewestReleaseIncluding =>
-      'Beta — newest release, including pre-releases';
+  String get emberSettingsBetaNewestReleaseIncluding => 'Beta — newest release, including pre-releases';
 
   @override
   String get emberSettingsBlockAdsTrackers => 'Block ads & trackers';
 
   @override
-  String get emberSettingsBlockAllTrafficWhile =>
-      'Block all traffic while the tunnel is down, including the auto-reconnect wait. Psiphon, Lantern and OpenVPN sessions are covered too (build 2125), URnetwork sessions since build 2156; Mozilla and AmneziaWG are not.';
+  String get emberSettingsBlockAllTrafficWhile => 'Block all traffic while the tunnel is down, including the auto-reconnect wait. Psiphon, Lantern and OpenVPN sessions are covered too (build 2125), URnetwork sessions since build 2156; Mozilla and AmneziaWG are not.';
 
   @override
-  String get emberSettingsBlockAllTrafficWhile2 =>
-      'Block all traffic while the tunnel is down, including the auto-reconnect wait.';
+  String get emberSettingsBlockAllTrafficWhile2 => 'Block all traffic while the tunnel is down, including the auto-reconnect wait.';
 
   @override
   String get emberSettingsBlockQuicAllUdp => 'Block QUIC (all UDP/443)';
@@ -2506,12 +2394,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsBrowserSignInFallback => 'Browser sign-in fallback';
 
   @override
-  String get emberSettingsBuildATwoHop =>
-      'Build a two-hop route: an underlay engine under one of your configs';
+  String get emberSettingsBuildATwoHop => 'Build a two-hop route: an underlay engine under one of your configs';
 
   @override
-  String get emberSettingsBuildRoutingRulesAs =>
-      'Build routing rules as condition cards instead of raw lists';
+  String get emberSettingsBuildRoutingRulesAs => 'Build routing rules as condition cards instead of raw lists';
 
   @override
   String get emberSettingsByedpiDesyncHop => 'ByeDPI desync hop';
@@ -2535,8 +2421,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsCancelDownload => 'Cancel download';
 
   @override
-  String get emberSettingsChangesCouldNotBe =>
-      'Changes could not be saved to disk';
+  String get emberSettingsChangesCouldNotBe => 'Changes could not be saved to disk';
 
   @override
   String emberSettingsCheckTheseLines(String value) {
@@ -2550,8 +2435,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsClear => 'Clear';
 
   @override
-  String get emberSettingsConcurrentStreamsPerConnection =>
-      'Concurrent streams per connection';
+  String get emberSettingsConcurrentStreamsPerConnection => 'Concurrent streams per connection';
 
   @override
   String get emberSettingsConfigMixins => 'Config mixins';
@@ -2565,12 +2449,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsConflictWarnings => 'Conflict warnings';
 
   @override
-  String get emberSettingsConnectToWiFi =>
-      'Connect to Wi-Fi to see the address.';
+  String get emberSettingsConnectToWiFi => 'Connect to Wi-Fi to see the address.';
 
   @override
-  String get emberSettingsConnectedButBlockedAlert =>
-      'Connected-but-blocked alert';
+  String get emberSettingsConnectedButBlockedAlert => 'Connected-but-blocked alert';
 
   @override
   String get emberSettingsConnectionColumns => 'Connection columns';
@@ -2582,8 +2464,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsCoreCrashAutoRecovery => 'Core crash auto-recovery';
 
   @override
-  String get emberSettingsCoreEngineAndCrash =>
-      'Core, engine and crash logs for every engine';
+  String get emberSettingsCoreEngineAndCrash => 'Core, engine and crash logs for every engine';
 
   @override
   String get emberSettingsCoreSettings => 'Core settings';
@@ -2592,8 +2473,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsCoresTestingAtOnce => 'Cores testing at once';
 
   @override
-  String get emberSettingsCouldNotBeRead =>
-      'Could not be read from the core — tap to retry';
+  String get emberSettingsCouldNotBeRead => 'Could not be read from the core — tap to retry';
 
   @override
   String get emberSettingsCreatedOnTheNext => 'Created on the next fetch';
@@ -2608,9 +2488,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsCustomDnsHosts => 'Custom DNS hosts';
 
   @override
-  String emberSettingsCutAfterConsecutiveUnanswered(
-    String pingSweepFailStrikes,
-  ) {
+  String emberSettingsCutAfterConsecutiveUnanswered(String pingSweepFailStrikes) {
     return 'Cut after $pingSweepFailStrikes consecutive unanswered sweeps';
   }
 
@@ -2618,11 +2496,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsDailyProblemReport => 'Daily problem report';
 
   @override
-  String emberSettingsDamagedSkipped(
-    String restoreOk,
-    String skipped,
-    String value,
-  ) {
+  String emberSettingsDamagedSkipped(String restoreOk, String skipped, String value) {
     return '$restoreOk $skipped damaged $value skipped.';
   }
 
@@ -2630,31 +2504,25 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsDedicatedBrowserPort => 'Dedicated browser port';
 
   @override
-  String get emberSettingsDelayBetweenFragmentsMs =>
-      'Delay between fragments (ms)';
+  String get emberSettingsDelayBetweenFragmentsMs => 'Delay between fragments (ms)';
 
   @override
   String get emberSettingsDelayTestTimeout => 'Delay test timeout';
 
   @override
-  String get emberSettingsDelayTestsEveryConfig =>
-      'Delay-tests every config once, right now';
+  String get emberSettingsDelayTestsEveryConfig => 'Delay-tests every config once, right now';
 
   @override
-  String get emberSettingsDelayTestsTheStarred =>
-      'Delay-tests the starred configs on an interval so dead favourites are visible before you need them';
+  String get emberSettingsDelayTestsTheStarred => 'Delay-tests the starred configs on an interval so dead favourites are visible before you need them';
 
   @override
-  String get emberSettingsDestinationOverrideForHttp =>
-      'Destination override for HTTP traffic';
+  String get emberSettingsDestinationOverrideForHttp => 'Destination override for HTTP traffic';
 
   @override
-  String get emberSettingsDestinationOverrideForQuic =>
-      'Destination override for QUIC traffic';
+  String get emberSettingsDestinationOverrideForQuic => 'Destination override for QUIC traffic';
 
   @override
-  String get emberSettingsDestinationOverrideForTls =>
-      'Destination override for TLS (SNI)';
+  String get emberSettingsDestinationOverrideForTls => 'Destination override for TLS (SNI)';
 
   @override
   String get emberSettingsDeviceHwidHeader => 'Device HWID header';
@@ -2669,8 +2537,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsDiagnosticsPullByQr => 'Diagnostics pull by QR';
 
   @override
-  String get emberSettingsDialThroughTheByedpi =>
-      'Dial through the ByeDPI desync proxy in front of the proxy server — the DPI Lab’s zap strategies, picked by hand. Applies at next connect.';
+  String get emberSettingsDialThroughTheByedpi => 'Dial through the ByeDPI desync proxy in front of the proxy server — the DPI Lab’s zap strategies, picked by hand. Applies at next connect.';
 
   @override
   String get emberSettingsDisableDnsCache => 'Disable DNS cache';
@@ -2681,12 +2548,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsDisconnectsTheRunningEngine =>
-      'Disconnects the running engine when the device sleeps, instead of holding the tunnel overnight. Acts while the app process is alive. Off: sleep behaviour is unchanged.';
+  String get emberSettingsDisconnectsTheRunningEngine => 'Disconnects the running engine when the device sleeps, instead of holding the tunnel overnight. Acts while the app process is alive. Off: sleep behaviour is unchanged.';
 
   @override
-  String get emberSettingsDiscoverWorkingEndpointsWith =>
-      'Discover working endpoints with the SenPaiScanner engine; import the top results as profiles';
+  String get emberSettingsDiscoverWorkingEndpointsWith => 'Discover working endpoints with the SenPaiScanner engine; import the top results as profiles';
 
   @override
   String get emberSettingsDnsFallback => 'DNS fallback';
@@ -2695,16 +2560,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsDnsGroup => 'DNS group';
 
   @override
-  String get emberSettingsDnsTcpTlsFirst =>
-      'DNS → TCP → TLS → first request, with the remedy for the first failed rung';
+  String get emberSettingsDnsTcpTlsFirst => 'DNS → TCP → TLS → first request, with the remedy for the first failed rung';
 
   @override
-  String get emberSettingsDownloadedReadyToInstall =>
-      'Downloaded — ready to install · UNVERIFIED (the feed published no checksum)';
+  String get emberSettingsDownloadedReadyToInstall => 'Downloaded — ready to install · UNVERIFIED (the feed published no checksum)';
 
   @override
-  String get emberSettingsDownloadedReadyToInstall2 =>
-      'Downloaded — ready to install · checksum verified';
+  String get emberSettingsDownloadedReadyToInstall2 => 'Downloaded — ready to install · checksum verified';
 
   @override
   String emberSettingsDownloading(String latDigits) {
@@ -2718,27 +2580,22 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsDpiStrategyLab => 'DPI Strategy Lab';
 
   @override
-  String get emberSettingsDropsEveryUdpPacket =>
-      'Drops every UDP packet to port 443, QUIC or not, so apps fall back to TCP. V2Ray sessions only — it does not cover DNS-over-QUIC, which resolves on the local endpoint (build 2125, audit A25-35).';
+  String get emberSettingsDropsEveryUdpPacket => 'Drops every UDP packet to port 443, QUIC or not, so apps fall back to TCP. V2Ray sessions only — it does not cover DNS-over-QUIC, which resolves on the local endpoint (build 2125, audit A25-35).';
 
   @override
-  String get emberSettingsDynamicProtocolSelection =>
-      'Dynamic protocol selection';
+  String get emberSettingsDynamicProtocolSelection => 'Dynamic protocol selection';
 
   @override
   String get emberSettingsEmberBackup => 'Ember backup';
 
   @override
-  String get emberSettingsEmberKeptACopy =>
-      'Ember kept a copy of the damaged file and started from defaults. Your app lock PIN and GitHub sync sign-in did not survive — set them up again here.';
+  String get emberSettingsEmberKeptACopy => 'Ember kept a copy of the damaged file and started from defaults. Your app lock PIN and GitHub sync sign-in did not survive — set them up again here.';
 
   @override
-  String get emberSettingsEnablesTheScanPage =>
-      'Enables the scan page: real TLS handshakes to candidate fronts, ranked by answer time';
+  String get emberSettingsEnablesTheScanPage => 'Enables the scan page: real TLS handshakes to candidate fronts, ranked by answer time';
 
   @override
-  String get emberSettingsEncryptedBackupOfYour =>
-      'Encrypted backup of your configs in your own GitHub';
+  String get emberSettingsEncryptedBackupOfYour => 'Encrypted backup of your configs in your own GitHub';
 
   @override
   String get emberSettingsEngineLogs => 'Engine logs';
@@ -2747,8 +2604,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsEnterAPassword => 'Enter a password.';
 
   @override
-  String get emberSettingsEnterAPortBetween =>
-      'Enter a port between 1024 and 65535.';
+  String get emberSettingsEnterAPortBetween => 'Enter a port between 1024 and 65535.';
 
   @override
   String get emberSettingsEnterAPortNumber => 'Enter a port number.';
@@ -2757,12 +2613,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsEnterAUsername => 'Enter a username.';
 
   @override
-  String get emberSettingsEnterAUsernameAnd =>
-      'Enter a username and password — until then the local proxies have no login.';
+  String get emberSettingsEnterAUsernameAnd => 'Enter a username and password — until then the local proxies have no login.';
 
   @override
-  String get emberSettingsEnterAUsernameAnd2 =>
-      'Enter a username and password — until then the shared proxy has no login.';
+  String get emberSettingsEnterAUsernameAnd2 => 'Enter a username and password — until then the shared proxy has no login.';
 
   @override
   String emberSettingsEveryMinutes(String scheduledTestIntervalMin) {
@@ -2776,8 +2630,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsExitMonitor => 'Exit monitor';
 
   @override
-  String get emberSettingsExperimentalMozillaSServers =>
-      'Experimental: Mozilla\'s servers may not accept HTTP/1.1. If the connection fails, switch back to HTTP/2.';
+  String get emberSettingsExperimentalMozillaSServers => 'Experimental: Mozilla\'s servers may not accept HTTP/1.1. If the connection fails, switch back to HTTP/2.';
 
   @override
   String get emberSettingsFallbackChain => 'Fallback chain';
@@ -2792,34 +2645,28 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsFastFailover => 'Fast failover';
 
   @override
-  String get emberSettingsFetchARemoteRule =>
-      'Fetch a remote rule-set and merge it into the custom rule lists above';
+  String get emberSettingsFetchARemoteRule => 'Fetch a remote rule-set and merge it into the custom rule lists above';
 
   @override
   String get emberSettingsFetchViaTunnel => 'Fetch via tunnel';
 
   @override
-  String get emberSettingsFetchedThroughAnotherEngine =>
-      'Fetched through another engine; tap Prepare to refresh it';
+  String get emberSettingsFetchedThroughAnotherEngine => 'Fetched through another engine; tap Prepare to refresh it';
 
   @override
   String get emberSettingsFilteringProbe => 'Filtering probe';
 
   @override
-  String get emberSettingsFindingTheLocalAddress =>
-      'Finding the local address…';
+  String get emberSettingsFindingTheLocalAddress => 'Finding the local address…';
 
   @override
-  String get emberSettingsFindsWhichFrontsThis =>
-      'Finds which fronts this network lets through';
+  String get emberSettingsFindsWhichFrontsThis => 'Finds which fronts this network lets through';
 
   @override
-  String get emberSettingsFixedPerEngineV2ray =>
-      'Fixed per engine: V2Ray and WARP offer Pause and Switch server; Psiphon, Lantern and OpenVPN offer Disconnect.';
+  String get emberSettingsFixedPerEngineV2ray => 'Fixed per engine: V2Ray and WARP offer Pause and Switch server; Psiphon, Lantern and OpenVPN offer Disconnect.';
 
   @override
-  String get emberSettingsForTheDomainsIn =>
-      'For the domains in your rules, the sing-box engine shows a filter a fake TLS hello with a decoy name before the real handshake. Off: no fake hellos, as before.';
+  String get emberSettingsForTheDomainsIn => 'For the domains in your rules, the sing-box engine shows a filter a fake TLS hello with a decoy name before the real handshake. Off: no fake hellos, as before.';
 
   @override
   String get emberSettingsFragmentInterval => 'Fragment interval';
@@ -2834,24 +2681,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsFragmentViaFinalmask => 'Fragment via FinalMask';
 
   @override
-  String get emberSettingsGatherConfigsIntoGroups =>
-      'Gather configs into groups by your own rules (protocol, name, latency, …)';
+  String get emberSettingsGatherConfigsIntoGroups => 'Gather configs into groups by your own rules (protocol, name, latency, …)';
 
   @override
-  String get emberSettingsGeckoPacketSizesHysteria2 =>
-      'Gecko packet sizes (Hysteria2)';
+  String get emberSettingsGeckoPacketSizesHysteria2 => 'Gecko packet sizes (Hysteria2)';
 
   @override
-  String get emberSettingsGlobalAndIranianResolvers =>
-      'Global and Iranian resolvers — fills the remote DNS field';
+  String get emberSettingsGlobalAndIranianResolvers => 'Global and Iranian resolvers — fills the remote DNS field';
 
   @override
-  String get emberSettingsGlobalAndIranianResolvers2 =>
-      'Global and Iranian resolvers — fills the local DNS field';
+  String get emberSettingsGlobalAndIranianResolvers2 => 'Global and Iranian resolvers — fills the local DNS field';
 
   @override
-  String get emberSettingsGoogleCloudflareAndQuad9 =>
-      'Google, Cloudflare and Quad9 asked in turn; the working one sticks';
+  String get emberSettingsGoogleCloudflareAndQuad9 => 'Google, Cloudflare and Quad9 asked in turn; the working one sticks';
 
   @override
   String get emberSettingsGuardianPass => 'Guardian pass';
@@ -2868,47 +2710,37 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsHoursBetweenAutomaticSubscription =>
-      'Hours between automatic subscription updates';
+  String get emberSettingsHoursBetweenAutomaticSubscription => 'Hours between automatic subscription updates';
 
   @override
-  String get emberSettingsHowLongEachTest =>
-      'How long each test request waits for an answer';
+  String get emberSettingsHowLongEachTest => 'How long each test request waits for an answer';
 
   @override
-  String get emberSettingsHowOftenTheScheduled =>
-      'How often the scheduled test may run';
+  String get emberSettingsHowOftenTheScheduled => 'How often the scheduled test may run';
 
   @override
-  String get emberSettingsHowThisNetworkTreats =>
-      'How this network treats UDP, DNS and TLS names';
+  String get emberSettingsHowThisNetworkTreats => 'How this network treats UDP, DNS and TLS names';
 
   @override
-  String get emberSettingsHowTunnelPacketsReach =>
-      'How tunnel packets reach the V2Ray core. Hev is the new bridge; Legacy tunlink is the pre-2155 one. Applies at next connect.';
+  String get emberSettingsHowTunnelPacketsReach => 'How tunnel packets reach the V2Ray core. Hev is the new bridge; Legacy tunlink is the pre-2155 one. Applies at next connect.';
 
   @override
-  String get emberSettingsIfAConnectedConfig =>
-      'If a connected config dies, move to the next in its group automatically — a manual connect always tries exactly the config you picked';
+  String get emberSettingsIfAConnectedConfig => 'If a connected config dies, move to the next in its group automatically — a manual connect always tries exactly the config you picked';
 
   @override
-  String get emberSettingsIfASidecarEngine =>
-      'If a sidecar engine (sing-box, Mieru, Sudoku) stops mid-session, restart just that engine once — the tunnel stays up — before falling back to reconnecting the whole session';
+  String get emberSettingsIfASidecarEngine => 'If a sidecar engine (sing-box, Mieru, Sudoku) stops mid-session, restart just that engine once — the tunnel stays up — before falling back to reconnecting the whole session';
 
   @override
   String get emberSettingsIfNoMatch => 'If no match';
 
   @override
-  String get emberSettingsIfTheTunnelDrops =>
-      'If the tunnel drops by itself, reconnect automatically. A manual disconnect never reconnects.';
+  String get emberSettingsIfTheTunnelDrops => 'If the tunnel drops by itself, reconnect automatically. A manual disconnect never reconnects.';
 
   @override
-  String get emberSettingsIfTheTunnelFreezes =>
-      'If the tunnel freezes, switch shapes and then configs automatically';
+  String get emberSettingsIfTheTunnelFreezes => 'If the tunnel freezes, switch shapes and then configs automatically';
 
   @override
-  String get emberSettingsIfTheV2rayCore =>
-      'If the V2Ray core itself crashes mid-session, restart it in place (up to the restart budget) instead of closing the VPN at once; when it cannot be revived the session still closes and says why';
+  String get emberSettingsIfTheV2rayCore => 'If the V2Ray core itself crashes mid-session, restart it in place (up to the restart budget) instead of closing the VPN at once; when it cannot be revived the session still closes and says why';
 
   @override
   String get emberSettingsImportRuleSetFrom => 'Import rule-set from URL';
@@ -2917,11 +2749,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsImportSafetyFilter => 'Import safety filter';
 
   @override
-  String emberSettingsImportedEntriesFromRule(
-    String convertedValues,
-    String convertedEntries,
-    String value,
-  ) {
+  String emberSettingsImportedEntriesFromRule(String convertedValues, String convertedEntries, String value) {
     return 'Imported $convertedValues entries from $convertedEntries rule(s).$value';
   }
 
@@ -2929,27 +2757,22 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsInstallUnverified => 'Install — UNVERIFIED';
 
   @override
-  String get emberSettingsInterfaceMtuForEvery =>
-      'Interface MTU for every engine — smaller values help on networks that fragment packets. Applies at next connect.';
+  String get emberSettingsInterfaceMtuForEvery => 'Interface MTU for every engine — smaller values help on networks that fragment packets. Applies at next connect.';
 
   @override
-  String get emberSettingsIpVersionForMozilla =>
-      'IP version for Mozilla servers';
+  String get emberSettingsIpVersionForMozilla => 'IP version for Mozilla servers';
 
   @override
   String get emberSettingsIranFeatures2147 => 'Iran features (2147)';
 
   @override
-  String get emberSettingsIsoCountryCodesE =>
-      'ISO country codes (e.g. IR, CN, RU). Automatic selection skips configs that exit there; tapping one yourself still connects it.';
+  String get emberSettingsIsoCountryCodesE => 'ISO country codes (e.g. IR, CN, RU). Automatic selection skips configs that exit there; tapping one yourself still connects it.';
 
   @override
-  String get emberSettingsJournalAPlainWarning =>
-      'Journal a plain warning when a connected session carries no traffic';
+  String get emberSettingsJournalAPlainWarning => 'Journal a plain warning when a connected session carries no traffic';
 
   @override
-  String get emberSettingsKeepAReadingOf =>
-      'Keep a reading of your direct address while no session runs, and warn if a connected session\'s exit turns out to be that same address — the sign traffic is escaping the tunnel';
+  String get emberSettingsKeepAReadingOf => 'Keep a reading of your direct address while no session runs, and warn if a connected session\'s exit turns out to be that same address — the sign traffic is escaping the tunnel';
 
   @override
   String emberSettingsKeys(String latDigits) {
@@ -2975,8 +2798,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsLegacyTunlink => 'Legacy tunlink';
 
   @override
-  String get emberSettingsLiveUpDownRates =>
-      'Live up/down rates in the VPN notification';
+  String get emberSettingsLiveUpDownRates => 'Live up/down rates in the VPN notification';
 
   @override
   String get emberSettingsLocalDnsPresets => 'Local DNS presets';
@@ -2985,22 +2807,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsLocalProxy => 'Local proxy';
 
   @override
-  String get emberSettingsLongPressTheApp =>
-      'Long-press the app icon to connect straight to a starred config';
+  String get emberSettingsLongPressTheApp => 'Long-press the app icon to connect straight to a starred config';
 
   @override
   String get emberSettingsMuxConcurrency => 'Mux concurrency';
 
   @override
-  String get emberSettingsNamesUnsupportedProtocolsAt =>
-      'Names unsupported protocols at import and warns about local endpoints and tracker-shaped link payloads. Warns — never blocks';
+  String get emberSettingsNamesUnsupportedProtocolsAt => 'Names unsupported protocols at import and warns about local endpoints and tracker-shaped link payloads. Warns — never blocks';
 
   @override
   String get emberSettingsNoConfigSelected => 'No config selected';
 
   @override
-  String get emberSettingsNoProblemsRecordedToday =>
-      'No problems recorded today';
+  String get emberSettingsNoProblemsRecordedToday => 'No problems recorded today';
 
   @override
   String get emberSettingsNoiseDecoyHysteria2 => 'Noise decoy (Hysteria2)';
@@ -3009,8 +2828,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsNotCheckedYet => 'Not checked yet';
 
   @override
-  String get emberSettingsNotDownloadedYetUntil =>
-      'Not downloaded yet — until they arrive, every destination rides the proxy. The app retries automatically.';
+  String get emberSettingsNotDownloadedYetUntil => 'Not downloaded yet — until they arrive, every destination rides the proxy. The app retries automatically.';
 
   @override
   String get emberSettingsNothingQuarantined => 'Nothing quarantined';
@@ -3019,8 +2837,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsNotificationActions => 'Notification actions';
 
   @override
-  String get emberSettingsOffAFailedConnect =>
-      'Off — a failed connect stays failed';
+  String get emberSettingsOffAFailedConnect => 'Off — a failed connect stays failed';
 
   @override
   String get emberSettingsOffNothingIsRecorded => 'Off — nothing is recorded';
@@ -3029,15 +2846,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsOffSessionsAreNot => 'Off — sessions are not capped';
 
   @override
-  String get emberSettingsOffSetADonor =>
-      'Off — set a donor in Account to fetch the pass';
+  String get emberSettingsOffSetADonor => 'Off — set a donor in Account to fetch the pass';
 
   @override
   String get emberSettingsOffSetAPin => 'Off — set a PIN to gate the app';
 
   @override
-  String get emberSettingsOffTheLauncherShows =>
-      'Off — the launcher shows the Ember icon';
+  String get emberSettingsOffTheLauncherShows => 'Off — the launcher shows the Ember icon';
 
   @override
   String emberSettingsOn(String value) {
@@ -3045,15 +2860,13 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsOnAFailedConnect =>
-      'On a failed connect, try the next server in the same location right away';
+  String get emberSettingsOnAFailedConnect => 'On a failed connect, try the next server in the same location right away';
 
   @override
   String get emberSettingsOnAPinIs => 'On — a PIN is asked when the app opens';
 
   @override
-  String get emberSettingsOnBootUntrustedWi =>
-      'On — boot, untrusted Wi-Fi, network change';
+  String get emberSettingsOnBootUntrustedWi => 'On — boot, untrusted Wi-Fi, network change';
 
   @override
   String get emberSettingsOnDemand => 'On demand';
@@ -3062,27 +2875,22 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsOnMobileData => 'On mobile data';
 
   @override
-  String get emberSettingsOnPinOrBiometrics =>
-      'On — PIN or biometrics asked when the app opens';
+  String get emberSettingsOnPinOrBiometrics => 'On — PIN or biometrics asked when the app opens';
 
   @override
-  String get emberSettingsOnProblemsAreJournaled =>
-      'On — problems are journaled for the daily digest';
+  String get emberSettingsOnProblemsAreJournaled => 'On — problems are journaled for the daily digest';
 
   @override
-  String get emberSettingsOnTheLauncherShows =>
-      'On — the launcher shows a plain \"Notes\" icon';
+  String get emberSettingsOnTheLauncherShows => 'On — the launcher shows a plain \"Notes\" icon';
 
   @override
   String get emberSettingsOnWiFi => 'On Wi-Fi';
 
   @override
-  String get emberSettingsOnePerLineName =>
-      'One per line: name = IP. Answered by the tunnel’s DNS before any resolver is asked.';
+  String get emberSettingsOnePerLineName => 'One per line: name = IP. Answered by the tunnel’s DNS before any resolver is asked.';
 
   @override
-  String get emberSettingsOneTapRoutingExceptions =>
-      'One-tap routing exceptions for known services';
+  String get emberSettingsOneTapRoutingExceptions => 'One-tap routing exceptions for known services';
 
   @override
   String get emberSettingsOpenTheSenpaiScanner => 'Open the Senpai scanner';
@@ -3091,16 +2899,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsOpenTheStrategyLab => 'Open the Strategy Lab';
 
   @override
-  String get emberSettingsOtherDevicesMustLog =>
-      'Other devices must log in to use the tunnel';
+  String get emberSettingsOtherDevicesMustLog => 'Other devices must log in to use the tunnel';
 
   @override
-  String get emberSettingsOtherDevicesOnYour =>
-      'Other devices on your Wi-Fi can use this tunnel as a proxy. Applies at next connect.';
+  String get emberSettingsOtherDevicesOnYour => 'Other devices on your Wi-Fi can use this tunnel as a proxy. Applies at next connect.';
 
   @override
-  String get emberSettingsPanelLocationsExitsAnd =>
-      'Panel locations, exits and connect';
+  String get emberSettingsPanelLocationsExitsAnd => 'Panel locations, exits and connect';
 
   @override
   String get emberSettingsPanelsWillSeeA => 'Panels will see a new device';
@@ -3112,8 +2917,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsPingSweepAutoCut => 'Ping sweep & auto-cut';
 
   @override
-  String get emberSettingsPreResolveSubscriptionServers =>
-      'Pre-resolve subscription servers';
+  String get emberSettingsPreResolveSubscriptionServers => 'Pre-resolve subscription servers';
 
   @override
   String emberSettingsPriorityFailover(String name) {
@@ -3124,12 +2928,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsPrivacySync => 'Privacy & sync';
 
   @override
-  String get emberSettingsProbesLabCandidatesFour =>
-      'Probes Lab candidates four at a time instead of one by one — faster, and the cores contend';
+  String get emberSettingsProbesLabCandidatesFour => 'Probes Lab candidates four at a time instead of one by one — faster, and the cores contend';
 
   @override
-  String get emberSettingsProbesThePathBefore =>
-      'Probes the path before connecting and uses the largest MTU that answers';
+  String get emberSettingsProbesThePathBefore => 'Probes the path before connecting and uses the largest MTU that answers';
 
   @override
   String emberSettingsProbesThePathBefore2(String autoMtuFound) {
@@ -3151,8 +2953,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsQuarantineList => 'Quarantine list';
 
   @override
-  String get emberSettingsRaceTheFallbackGroup =>
-      'Race the fallback group\'s endpoints in parallel and dial the first that answers';
+  String get emberSettingsRaceTheFallbackGroup => 'Race the fallback group\'s endpoints in parallel and dial the first that answers';
 
   @override
   String emberSettingsRalysndEmberBuild(String appVersion, String latDigits) {
@@ -3160,20 +2961,16 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsRandomizedFragmentGeometry =>
-      'Randomized fragment geometry';
+  String get emberSettingsRandomizedFragmentGeometry => 'Randomized fragment geometry';
 
   @override
-  String get emberSettingsReChecksTheExit =>
-      'Re-checks the exit every minute while connected and journals a mid-session exit move';
+  String get emberSettingsReChecksTheExit => 'Re-checks the exit every minute while connected and journals a mid-session exit move';
 
   @override
-  String get emberSettingsReTestEveryConfig =>
-      'Re-test every config with the real delay test on a schedule while the app runs';
+  String get emberSettingsReTestEveryConfig => 'Re-test every config with the real delay test on a schedule while the app runs';
 
   @override
-  String get emberSettingsReceiveFromAnotherDevice =>
-      'Receive from another device';
+  String get emberSettingsReceiveFromAnotherDevice => 'Receive from another device';
 
   @override
   String get emberSettingsReconnectAttempts => 'Reconnect attempts';
@@ -3182,15 +2979,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsReconnectDelay => 'Reconnect delay';
 
   @override
-  String get emberSettingsRecordEachConfigS =>
-      'Record each config\'s traffic by the hour, for the chart below';
+  String get emberSettingsRecordEachConfigS => 'Record each config\'s traffic by the hour, for the chart below';
 
   @override
   String get emberSettingsRegenerateDeviceId => 'Regenerate device ID';
 
   @override
-  String get emberSettingsRegionhopServerPsiphonExits =>
-      'RegionHop (server Psiphon exits)';
+  String get emberSettingsRegionhopServerPsiphonExits => 'RegionHop (server Psiphon exits)';
 
   @override
   String emberSettingsReleaseIsPublishedBut(String value) {
@@ -3201,16 +2996,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsRequireALoginOn => 'Require a login on this device';
 
   @override
-  String get emberSettingsRequireUsernameAndPassword =>
-      'Require username and password';
+  String get emberSettingsRequireUsernameAndPassword => 'Require username and password';
 
   @override
-  String get emberSettingsResidentialExitsAddAn =>
-      'Residential exits — add an account';
+  String get emberSettingsResidentialExitsAddAn => 'Residential exits — add an account';
 
   @override
-  String get emberSettingsResilientSubscriptionDownload =>
-      'Resilient subscription download';
+  String get emberSettingsResilientSubscriptionDownload => 'Resilient subscription download';
 
   @override
   String emberSettingsResolutionOrder(String primaryResolver, String value) {
@@ -3218,12 +3010,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsResolveASubscriptionS =>
-      'Resolve a subscription\'s server names through the DNS set on that subscription (in its editor), not the network\'s resolver';
+  String get emberSettingsResolveASubscriptionS => 'Resolve a subscription\'s server names through the DNS set on that subscription (in its editor), not the network\'s resolver';
 
   @override
-  String get emberSettingsResolveThroughAdguardS =>
-      'Resolve through AdGuard’s filtering DNS';
+  String get emberSettingsResolveThroughAdguardS => 'Resolve through AdGuard’s filtering DNS';
 
   @override
   String get emberSettingsResumeDownload => 'Resume download';
@@ -3244,12 +3034,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsRoutingLists => 'Routing lists';
 
   @override
-  String get emberSettingsRoutingPresetForMobile =>
-      'Routing preset for mobile networks';
+  String get emberSettingsRoutingPresetForMobile => 'Routing preset for mobile networks';
 
   @override
-  String get emberSettingsRoutingPresetForWi =>
-      'Routing preset for Wi-Fi networks';
+  String get emberSettingsRoutingPresetForWi => 'Routing preset for Wi-Fi networks';
 
   @override
   String emberSettingsRule(String length, String value) {
@@ -3260,8 +3048,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsRuleSetImport => 'Rule-set import';
 
   @override
-  String get emberSettingsRunDiscoverySeeRemembered =>
-      'Run discovery, see remembered networks';
+  String get emberSettingsRunDiscoverySeeRemembered => 'Run discovery, see remembered networks';
 
   @override
   String get emberSettingsRunPingSweepNow => 'Run ping sweep now';
@@ -3284,27 +3071,22 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsScanResumeImportTop =>
-      'Scan, resume, import top results';
+  String get emberSettingsScanResumeImportTop => 'Scan, resume, import top results';
 
   @override
-  String get emberSettingsScheduledConfigHealthTest =>
-      'Scheduled config health test';
+  String get emberSettingsScheduledConfigHealthTest => 'Scheduled config health test';
 
   @override
   String get emberSettingsScheduledTestInterval => 'Scheduled test interval';
 
   @override
-  String get emberSettingsScheduledTestIntervalMinutes =>
-      'Scheduled test interval (minutes)';
+  String get emberSettingsScheduledTestIntervalMinutes => 'Scheduled test interval (minutes)';
 
   @override
   String get emberSettingsScheduledTests => 'Scheduled tests';
 
   @override
-  String emberSettingsSecondsWithoutDownlinkBefore(
-    String stallFailoverSeconds,
-  ) {
+  String emberSettingsSecondsWithoutDownlinkBefore(String stallFailoverSeconds) {
     return '$stallFailoverSeconds seconds without downlink before the move';
   }
 
@@ -3315,12 +3097,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsSelectedOnly => 'Selected only';
 
   @override
-  String get emberSettingsSelfHealingBalancerPools =>
-      'Self-healing balancer pools';
+  String get emberSettingsSelfHealingBalancerPools => 'Self-healing balancer pools';
 
   @override
-  String get emberSettingsSendThisDeviceS =>
-      'Send this device\'s stable ID (x-hwid) when fetching subscriptions — some panels require it';
+  String get emberSettingsSendThisDeviceS => 'Send this device\'s stable ID (x-hwid) when fetching subscriptions — some panels require it';
 
   @override
   String emberSettingsSendsMatchesTo(String outboundTag, String value) {
@@ -3328,30 +3108,25 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsSendsRandomDecoyPackets =>
-      'Sends random decoy packets on the Hysteria2 socket just before the real handshake, so a filter\'s first read is noise. Off: no decoy packets, as before.';
+  String get emberSettingsSendsRandomDecoyPackets => 'Sends random decoy packets on the Hysteria2 socket just before the real handshake, so a filter\'s first read is noise. Off: no decoy packets, as before.';
 
   @override
   String get emberSettingsSenpaiScanner => 'Senpai scanner';
 
   @override
-  String get emberSettingsServesShadowsocksConfigsWhose =>
-      'Serves Shadowsocks configs whose link carries a shadow-tls plugin through the sing-box engine, with the TLS front applied (TCP only — ShadowTLS cannot relay UDP). Off: those configs connect without the plugin, as before.';
+  String get emberSettingsServesShadowsocksConfigsWhose => 'Serves Shadowsocks configs whose link carries a shadow-tls plugin through the sing-box engine, with the TLS front applied (TCP only — ShadowTLS cannot relay UDP). Off: those configs connect without the plugin, as before.';
 
   @override
-  String get emberSettingsServesSshConfigsThrough =>
-      'Serves ssh:// configs through the sidecar (TCP only). Off: an SSH config refuses in plain words';
+  String get emberSettingsServesSshConfigsThrough => 'Serves ssh:// configs through the sidecar (TCP only). Off: an SSH config refuses in plain words';
 
   @override
-  String get emberSettingsServesSudokuProfilesThrough =>
-      'Serves Sudoku profiles through the bundled Sudoku engine. Sudoku exists only in Hiddify\'s sing-box fork, so it rides its own engine binary. Off: a Sudoku profile will not connect.';
+  String get emberSettingsServesSudokuProfilesThrough => 'Serves Sudoku profiles through the bundled Sudoku engine. Sudoku exists only in Hiddify\'s sing-box fork, so it rides its own engine binary. Off: a Sudoku profile will not connect.';
 
   @override
   String get emberSettingsSessionDataBudget => 'Session data budget';
 
   @override
-  String get emberSettingsSetUpEncryptedBackup =>
-      'Set up — encrypted backup in your own gist';
+  String get emberSettingsSetUpEncryptedBackup => 'Set up — encrypted backup in your own gist';
 
   @override
   String get emberSettingsSetUpThePanel => 'Set up the panel connection';
@@ -3376,8 +3151,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsSettingsRecovered => 'Settings recovered';
 
   @override
-  String get emberSettingsShadowtlsFrontingShadowsocks =>
-      'ShadowTLS fronting (Shadowsocks)';
+  String get emberSettingsShadowtlsFrontingShadowsocks => 'ShadowTLS fronting (Shadowsocks)';
 
   @override
   String get emberSettingsShare => 'Share';
@@ -3407,8 +3181,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsSniSpoofingRules => 'SNI spoofing rules';
 
   @override
-  String get emberSettingsSniSpoofingSingBox =>
-      'SNI spoofing (sing-box engine)';
+  String get emberSettingsSniSpoofingSingBox => 'SNI spoofing (sing-box engine)';
 
   @override
   String get emberSettingsSniffHttp => 'Sniff HTTP';
@@ -3426,19 +3199,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsSplitLengthInBytes => 'Split length in bytes';
 
   @override
-  String get emberSettingsSplitsTheTlsHello =>
-      'Splits the TLS hello across fragments on handshakes the sing-box engine terminates (TUIC, AnyTLS, Snell, Naive and diverted configs). Off: those hellos travel whole, as before.';
+  String get emberSettingsSplitsTheTlsHello => 'Splits the TLS hello across fragments on handshakes the sing-box engine terminates (TUIC, AnyTLS, Snell, Naive and diverted configs). Off: those hellos travel whole, as before.';
 
   @override
   String get emberSettingsSshEngine => 'SSH engine';
 
   @override
-  String get emberSettingsStableTheLatestFinished =>
-      'Stable — the latest finished release';
+  String get emberSettingsStableTheLatestFinished => 'Stable — the latest finished release';
 
   @override
-  String get emberSettingsStagedChecksWithThe =>
-      'Staged checks with the remedy for the first failed step';
+  String get emberSettingsStagedChecksWithThe => 'Staged checks with the remedy for the first failed step';
 
   @override
   String get emberSettingsStallFailover => 'Stall failover';
@@ -3447,15 +3217,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsStallFailoverWindow => 'Stall failover window';
 
   @override
-  String get emberSettingsStallFailoverWindowSeconds =>
-      'Stall failover window (seconds)';
+  String get emberSettingsStallFailoverWindowSeconds => 'Stall failover window (seconds)';
 
   @override
   String get emberSettingsStallWatchdog => 'Stall watchdog';
 
   @override
-  String get emberSettingsStopVpnWhenThe =>
-      'Stop VPN when the screen turns off';
+  String get emberSettingsStopVpnWhenThe => 'Stop VPN when the screen turns off';
 
   @override
   String get emberSettingsStunNatTest => 'STUN / NAT test';
@@ -3464,8 +3232,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsSubscriptionRefresh => 'Subscription refresh';
 
   @override
-  String get emberSettingsSubscriptionRefreshesTheApp =>
-      'Subscription refreshes, the app update check and RegionHop panel calls ride the running tunnel instead of the open network';
+  String get emberSettingsSubscriptionRefreshesTheApp => 'Subscription refreshes, the app update check and RegionHop panel calls ride the running tunnel instead of the open network';
 
   @override
   String get emberSettingsSubscriptionsInside => 'Subscriptions inside';
@@ -3477,12 +3244,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsSweepCutThreshold => 'Sweep cut threshold';
 
   @override
-  String get emberSettingsSweepCutThresholdSweeps =>
-      'Sweep cut threshold (sweeps)';
+  String get emberSettingsSweepCutThresholdSweeps => 'Sweep cut threshold (sweeps)';
 
   @override
-  String get emberSettingsSweepsADelayTest =>
-      'Sweeps a delay test over every config (hourly while on); configs that keep not answering are cut to the quarantine list — restorable, never deleted';
+  String get emberSettingsSweepsADelayTest => 'Sweeps a delay test over every config (hourly while on); configs that keep not answering are cut to the quarantine list — restorable, never deleted';
 
   @override
   String get emberSettingsSyncViaGithub => 'Sync via GitHub';
@@ -3491,15 +3256,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsTestAllParallelism => 'Test All parallelism';
 
   @override
-  String get emberSettingsTestWhichEvasionStrategy =>
-      'Test which evasion strategy carries traffic on this network, remember the winner per network, and dial it first there';
+  String get emberSettingsTestWhichEvasionStrategy => 'Test which evasion strategy carries traffic on this network, remember the winner per network, and dial it first there';
 
   @override
-  String emberSettingsTestedAnsweredCut(
-    String tested,
-    String answered,
-    String cut,
-  ) {
+  String emberSettingsTestedAnsweredCut(String tested, String answered, String cut) {
     return '$tested tested · $answered answered · $cut cut';
   }
 
@@ -3512,16 +3272,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsThatIsNotAn => 'That is not an http(s) URL.';
 
   @override
-  String get emberSettingsTheAssistantMayAlso =>
-      'The assistant may also act on what it finds (for example switch the exit) — off, it only reports';
+  String get emberSettingsTheAssistantMayAlso => 'The assistant may also act on what it finds (for example switch the exit) — off, it only reports';
 
   @override
-  String get emberSettingsTheAssistantMayRun =>
-      'The assistant may run read-only diagnostics (DNS, TCP, TLS and exit checks)';
+  String get emberSettingsTheAssistantMayRun => 'The assistant may run read-only diagnostics (DNS, TCP, TLS and exit checks)';
 
   @override
-  String get emberSettingsTheBackupCouldNot =>
-      'The backup could not be created.';
+  String get emberSettingsTheBackupCouldNot => 'The backup could not be created.';
 
   @override
   String emberSettingsTheConnectionModeDid(String value) {
@@ -3534,35 +3291,28 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsTheCoreReResolves =>
-      'The core re-resolves every name instead of serving its cache';
+  String get emberSettingsTheCoreReResolves => 'The core re-resolves every name instead of serving its cache';
 
   @override
-  String get emberSettingsTheFileIsStill =>
-      'The file is still there, so Ember is not overwriting it — your settings are safe, but changes will not be saved until the app restarts and can read the file.';
+  String get emberSettingsTheFileIsStill => 'The file is still there, so Ember is not overwriting it — your settings are safe, but changes will not be saved until the app restarts and can read the file.';
 
   @override
-  String get emberSettingsTheFragmentLengthAnd =>
-      'The fragment length and interval above become ranges (half to double); the core picks a fresh cut per connection. Off: the fixed values are used, as before.';
+  String get emberSettingsTheFragmentLengthAnd => 'The fragment length and interval above become ranges (half to double); the core picks a fresh cut per connection. Off: the fixed values are used, as before.';
 
   @override
   String get emberSettingsTheGuardianPassIs => 'The Guardian pass is ready';
 
   @override
-  String get emberSettingsTheGuidedConnectionCheck =>
-      'The guided connection check also asks two public STUN servers for the mapped address through a throwaway core and classifies the NAT (cone, symmetric, or UDP-blocked)';
+  String get emberSettingsTheGuidedConnectionCheck => 'The guided connection check also asks two public STUN servers for the mapped address through a throwaway core and classifies the NAT (cone, symmetric, or UDP-blocked)';
 
   @override
-  String get emberSettingsTheLocalSocksAnd =>
-      'The local SOCKS and HTTP proxies ask for a username and password. The LAN sharing login above stays separate.';
+  String get emberSettingsTheLocalSocksAnd => 'The local SOCKS and HTTP proxies ask for a username and password. The LAN sharing login above stays separate.';
 
   @override
-  String get emberSettingsTheLogsPageOffers =>
-      'The Logs page offers a row that serves the problem report (never raw logs) on this network behind a one-time QR code, only while its dialog is open';
+  String get emberSettingsTheLogsPageOffers => 'The Logs page offers a row that serves the problem report (never raw logs) on this network behind a one-time QR code, only while its dialog is open';
 
   @override
-  String get emberSettingsTheNotificationSettingDid =>
-      'The notification setting did not change';
+  String get emberSettingsTheNotificationSettingDid => 'The notification setting did not change';
 
   @override
   String get emberSettingsThePassCouldNot => 'The pass could not be fetched';
@@ -3578,8 +3328,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsTheWarpPageOffers =>
-      'The WARP page offers a Quick start button that registers both WARP slots, scans their endpoints and pins the winners in one go';
+  String get emberSettingsTheWarpPageOffers => 'The WARP page offers a Quick start button that registers both WARP slots, scans their endpoints and pins the winners in one go';
 
   @override
   String emberSettingsTheseSectionsCouldNot(String restoreOk, String value) {
@@ -3587,12 +3336,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsThisGroupConnectsIn =>
-      'This group connects in list order — the first listed member that connects is used — and a running session moves back to an earlier member when it recovers';
+  String get emberSettingsThisGroupConnectsIn => 'This group connects in list order — the first listed member that connects is used — and a running session moves back to an earlier member when it recovers';
 
   @override
-  String get emberSettingsTlsFragmentationSingBox =>
-      'TLS fragmentation (sing-box engine)';
+  String get emberSettingsTlsFragmentationSingBox => 'TLS fragmentation (sing-box engine)';
 
   @override
   String get emberSettingsTodayu2019sProblemReport => 'Today’s problem report';
@@ -3607,12 +3354,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsTrafficHistory => 'Traffic history';
 
   @override
-  String get emberSettingsTransferToAnotherDevice =>
-      'Transfer to another device';
+  String get emberSettingsTransferToAnotherDevice => 'Transfer to another device';
 
   @override
-  String get emberSettingsTriesBeforeGivingUp =>
-      'Tries before giving up and waiting for you';
+  String get emberSettingsTriesBeforeGivingUp => 'Tries before giving up and waiting for you';
 
   @override
   String get emberSettingsTunnelBridge => 'Tunnel bridge';
@@ -3630,16 +3375,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsUpdateChannel => 'Update channel';
 
   @override
-  String get emberSettingsUseADifferentRouting =>
-      'Use a different routing preset on Wi-Fi and on mobile data';
+  String get emberSettingsUseADifferentRouting => 'Use a different routing preset on Wi-Fi and on mobile data';
 
   @override
-  String get emberSettingsUseAllPeersOf =>
-      'Use all peers of a WireGuard config';
+  String get emberSettingsUseAllPeersOf => 'Use all peers of a WireGuard config';
 
   @override
-  String get emberSettingsUsedOnlyWhenThe =>
-      'Used only when the main resolver fails';
+  String get emberSettingsUsedOnlyWhenThe => 'Used only when the main resolver fails';
 
   @override
   String get emberSettingsV4Only => 'V4 only';
@@ -3657,15 +3399,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsVisualRules => 'Visual rules';
 
   @override
-  String get emberSettingsWaitBetweenTheDrop =>
-      'Wait between the drop and the next try';
+  String get emberSettingsWaitBetweenTheDrop => 'Wait between the drop and the next try';
 
   @override
   String get emberSettingsWarmLatencyTest => 'Warm latency test';
 
   @override
-  String get emberSettingsWarnWhenAnApp =>
-      'Warn when an app is picked that cannot use the tunnel’s UDP';
+  String get emberSettingsWarnWhenAnApp => 'Warn when an app is picked that cannot use the tunnel’s UDP';
 
   @override
   String get emberSettingsWarpDeepSearch => 'WARP deep search';
@@ -3677,54 +3417,43 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsWarpQuickStart => 'WARP quick start';
 
   @override
-  String get emberSettingsWhatEachConfigMoved =>
-      'What each config moved, by the hour';
+  String get emberSettingsWhatEachConfigMoved => 'What each config moved, by the hour';
 
   @override
-  String get emberSettingsWhatNeverTravelsIn =>
-      'What never travels in this backup: OpenVPN usernames and passwords (they stay in this device\'s own vault), your Mozilla account, pass and core settings, Aether identity and scan results, the Lantern server list, the selected OpenVPN profile, traffic history, the battery log and the GitHub token.';
+  String get emberSettingsWhatNeverTravelsIn => 'What never travels in this backup: OpenVPN usernames and passwords (they stay in this device\'s own vault), your Mozilla account, pass and core settings, Aether identity and scan results, the Lantern server list, the selected OpenVPN profile, traffic history, the battery log and the GitHub token.';
 
   @override
-  String get emberSettingsWhatTheOutsideWorld =>
-      'What the outside world sees while you are connected';
+  String get emberSettingsWhatTheOutsideWorld => 'What the outside world sees while you are connected';
 
   @override
-  String get emberSettingsWhenAConfFile =>
-      'When a .conf file has several peers, connect with every peer in it';
+  String get emberSettingsWhenAConfFile => 'When a .conf file has several peers, connect with every peer in it';
 
   @override
-  String get emberSettingsWhenAMozillaSign =>
-      'When a Mozilla sign-in is refused, offer signing in with the browser on the failure screen';
+  String get emberSettingsWhenAMozillaSign => 'When a Mozilla sign-in is refused, offer signing in with the browser on the failure screen';
 
   @override
-  String get emberSettingsWhenNothingHasProven =>
-      'When nothing has proven itself on this network yet, a connect first races up to four connection methods (shapes and Lab candidates) through test cores and dials the first that answers and holds; Zapret and sidecar methods never race';
+  String get emberSettingsWhenNothingHasProven => 'When nothing has proven itself on this network yet, a connect first races up to four connection methods (shapes and Lab candidates) through test cores and dials the first that answers and holds; Zapret and sidecar methods never race';
 
   @override
   String get emberSettingsWhichPacketsToSplit => 'Which packets to split';
 
   @override
-  String get emberSettingsWhileOnADropped =>
-      'While on, a dropped or failed tunnel blocks all traffic until it reconnects or you disconnect. This covers every engine: V2Ray/WARP, Psiphon, Lantern, OpenVPN, Mozilla, AmneziaWG and URnetwork.';
+  String get emberSettingsWhileOnADropped => 'While on, a dropped or failed tunnel blocks all traffic until it reconnects or you disconnect. This covers every engine: V2Ray/WARP, Psiphon, Lantern, OpenVPN, Mozilla, AmneziaWG and URnetwork.';
 
   @override
   String get emberSettingsWhitelistSniScan => 'Whitelist SNI scan';
 
   @override
-  String get emberSettingsYourOwnJsonMerged =>
-      'Your own JSON, merged into the tunnel config last. Maps merge, lists are added, other values replace. Applies at next connect.';
+  String get emberSettingsYourOwnJsonMerged => 'Your own JSON, merged into the tunnel config last. Maps merge, lists are added, other values replace. Applies at next connect.';
 
   @override
-  String get emberSettingsYourOwnServeru2019sPsiphon =>
-      'Your own server’s Psiphon exits, managed from its panel and reached through authenticated relays on the same box. Off: the app never contacts the panel.';
+  String get emberSettingsYourOwnServeru2019sPsiphon => 'Your own server’s Psiphon exits, managed from its panel and reached through authenticated relays on the same box. Off: the app never contacts the panel.';
 
   @override
-  String get emberSettingsYourSettingsFileCould =>
-      'Your settings file could not be read';
+  String get emberSettingsYourSettingsFileCould => 'Your settings file could not be read';
 
   @override
-  String get emberSettingsYourSettingsFileWas =>
-      'Your settings file was damaged';
+  String get emberSettingsYourSettingsFileWas => 'Your settings file was damaged';
 
   @override
   String get emberShellAccount => 'Account';
@@ -3733,8 +3462,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberShellActiveConfig => 'ACTIVE CONFIG';
 
   @override
-  String get emberShellAnActionQueuedBehind =>
-      'An action queued behind the lock was skipped — the config you opened comes first.';
+  String get emberShellAnActionQueuedBehind => 'An action queued behind the lock was skipped — the config you opened comes first.';
 
   @override
   String get emberShellBack => 'BACK';
@@ -3769,8 +3497,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberShellConnectedViaUrnetwork => 'Connected via URnetwork';
 
   @override
-  String get emberShellCouldNotDownloadThat =>
-      'Could not download that OpenVPN profile';
+  String get emberShellCouldNotDownloadThat => 'Could not download that OpenVPN profile';
 
   @override
   String emberShellDataBudgetOfMb(String fmtBytes, String latDigits) {
@@ -3778,8 +3505,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberShellDataBudgetReachedDisconnecting =>
-      'Data budget reached — disconnecting.';
+  String get emberShellDataBudgetReachedDisconnecting => 'Data budget reached — disconnecting.';
 
   @override
   String get emberShellEmber => 'EMBER';
@@ -3788,8 +3514,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberShellEmergencyConnect => 'Emergency connect';
 
   @override
-  String get emberShellEmergencyConnectNeedsEvery =>
-      'Emergency connect needs every engine off — disconnect the running one first.';
+  String get emberShellEmergencyConnectNeedsEvery => 'Emergency connect needs every engine off — disconnect the running one first.';
 
   @override
   String emberShellExit(String regionName) {
@@ -3813,16 +3538,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberShellFallbackChainEveryEngine =>
-      'Fallback chain: every engine failed on this network';
+  String get emberShellFallbackChainEveryEngine => 'Fallback chain: every engine failed on this network';
 
   @override
-  String emberShellFallbackChainTryingOf(
-    String _engineLabel,
-    String latDigits,
-    String latDigits2,
-    String value,
-  ) {
+  String emberShellFallbackChainTryingOf(String _engineLabel, String latDigits, String latDigits2, String value) {
     return 'Fallback chain: trying $_engineLabel ($latDigits of $latDigits2) — $value';
   }
 
@@ -3848,12 +3567,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberShellMozillaPassRefreshedBefore =>
-      'Mozilla pass refreshed before connecting — the stored pass was close to expiry.';
+  String get emberShellMozillaPassRefreshedBefore => 'Mozilla pass refreshed before connecting — the stored pass was close to expiry.';
 
   @override
-  String get emberShellNoEngineConnectedCheck =>
-      'No engine connected — check your configs and the network.';
+  String get emberShellNoEngineConnectedCheck => 'No engine connected — check your configs and the network.';
 
   @override
   String get emberShellNoInternetConnection => 'No internet connection';
@@ -3903,24 +3620,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberShellResumeNow => 'Resume now';
 
   @override
-  String get emberShellSelectAWireguardConfig =>
-      'Select a WireGuard config first';
+  String get emberShellSelectAWireguardConfig => 'Select a WireGuard config first';
 
   @override
-  String get emberShellServerSwitchingIsNot =>
-      'Server switching is not available for this session';
+  String get emberShellServerSwitchingIsNot => 'Server switching is not available for this session';
 
   @override
-  String get emberShellSshIsOffEnable =>
-      'SSH is off — enable it in Settings to connect this profile.';
+  String get emberShellSshIsOffEnable => 'SSH is off — enable it in Settings to connect this profile.';
 
   @override
-  String get emberShellSudokuIsOffEnable =>
-      'Sudoku is off — enable it in Settings to connect this profile.';
+  String get emberShellSudokuIsOffEnable => 'Sudoku is off — enable it in Settings to connect this profile.';
 
   @override
-  String get emberShellThatLinkIsNot =>
-      'That link is not an OpenVPN profile link';
+  String get emberShellThatLinkIsNot => 'That link is not an OpenVPN profile link';
 
   @override
   String emberShellTheDataBudgetCannot(String value) {
@@ -3928,20 +3640,16 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberShellTheZapretDesyncProxy =>
-      'The Zapret desync proxy could not start — this connection needs it (a DPI Lab strategy won on this network).';
+  String get emberShellTheZapretDesyncProxy => 'The Zapret desync proxy could not start — this connection needs it (a DPI Lab strategy won on this network).';
 
   @override
-  String get emberShellThisConfigIsQuarantined =>
-      'This config is quarantined — restore it from the quarantine list in Settings to connect it again.';
+  String get emberShellThisConfigIsQuarantined => 'This config is quarantined — restore it from the quarantine list in Settings to connect it again.';
 
   @override
-  String get emberShellThisConfigUsesThe =>
-      'This config uses the network gateway as its server address, but this network has no default gateway.';
+  String get emberShellThisConfigUsesThe => 'This config uses the network gateway as its server address, but this network has no default gateway.';
 
   @override
-  String get emberShellThisFailureLooksLike =>
-      'This failure looks like blocking — another engine may pass.';
+  String get emberShellThisFailureLooksLike => 'This failure looks like blocking — another engine may pass.';
 
   @override
   String emberShellTryingPsiphonIsSkipped(String value) {
@@ -3957,8 +3665,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberShellDisconnect => 'DISCONNECT';
 
   @override
-  String get emberSettingsAnAutomaticReconnectReuses =>
-      'An automatic reconnect reuses the tunnel interface instead of tearing it down and building a new one';
+  String get emberSettingsAnAutomaticReconnectReuses => 'An automatic reconnect reuses the tunnel interface instead of tearing it down and building a new one';
 
   @override
   String get emberSettingsDirectAll => 'Direct all';
@@ -3967,28 +3674,22 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsParallelMethodRacing => 'Parallel method racing';
 
   @override
-  String get emberSettingsWarpAndMasqueConnects =>
-      'WARP and MASQUE connects remember which parameters worked on each network and try them first there. Off: every connect starts from the stored settings, as before.';
+  String get emberSettingsWarpAndMasqueConnects => 'WARP and MASQUE connects remember which parameters worked on each network and try them first there. Off: every connect starts from the stored settings, as before.';
 
   @override
-  String get emberSettingsWhenAWarpOr =>
-      'When a WARP or MASQUE search finds no working endpoint, offer a longer, deeper search. Off: a failed search just reports the failure.';
+  String get emberSettingsWhenAWarpOr => 'When a WARP or MASQUE search finds no working endpoint, offer a longer, deeper search. Off: a failed search just reports the failure.';
 
   @override
-  String get emberSettingsWhenTheDownlinkStops =>
-      'When the downlink stops moving, move the session to the next config in its group instead of only changing shape';
+  String get emberSettingsWhenTheDownlinkStops => 'When the downlink stops moving, move the session to the next config in its group instead of only changing shape';
 
   @override
-  String get emberSettingsDnsDoqSuffix =>
-      ' • DoQ is local-egress: its queries leave the device directly, not through the tunnel';
+  String get emberSettingsDnsDoqSuffix => ' • DoQ is local-egress: its queries leave the device directly, not through the tunnel';
 
   @override
-  String get emberSettingsDnsCryptSuffix =>
-      ' • DNSCrypt runs through the app\'s local dnscrypt-proxy (127.0.0.1:20530); its signed resolver list downloads on first use';
+  String get emberSettingsDnsCryptSuffix => ' • DNSCrypt runs through the app\'s local dnscrypt-proxy (127.0.0.1:20530); its signed resolver list downloads on first use';
 
   @override
-  String get emberSettingsDnsProviderSuffix =>
-      ' • server names resolve through the provider DNS, never the local one';
+  String get emberSettingsDnsProviderSuffix => ' • server names resolve through the provider DNS, never the local one';
 
   @override
   String emberSettingsDnsGroupPrefix(String members) {
@@ -4004,24 +3705,12 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberHomeAnUnderlayTunnel => 'an underlay tunnel';
 
   @override
-  String emberHomeQualityLine(
-    String value,
-    String value2,
-    String value3,
-    String value4,
-    String _cachedAgeSuffix,
-  ) {
+  String emberHomeQualityLine(String value, String value2, String value3, String value4, String _cachedAgeSuffix) {
     return '$value · $value2 $value3 · $value4 — per ipwho.is$_cachedAgeSuffix';
   }
 
   @override
-  String emberSettingsDamagedSkippedFull(
-    String restoreOk,
-    String skipped,
-    String value,
-    String value2,
-    String value3,
-  ) {
+  String emberSettingsDamagedSkippedFull(String restoreOk, String skipped, String value, String value2, String value3) {
     return '$restoreOk $skipped damaged $value skipped.$value2$value3';
   }
 
@@ -4048,23 +3737,19 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberProfileEditor64HexCharactersPer =>
-      '64 hex characters per pin, comma-separated for several — the server cert must match one';
+  String get emberProfileEditor64HexCharactersPer => '64 hex characters per pin, comma-separated for several — the server cert must match one';
 
   @override
-  String get emberProfileEditorARequestByName =>
-      'A request by name crossed this config — its DNS resolves inside the tunnel.';
+  String get emberProfileEditorARequestByName => 'A request by name crossed this config — its DNS resolves inside the tunnel.';
 
   @override
-  String get emberProfileEditorAWireguardConfigNeeds =>
-      'A WireGuard config needs its private key, the peer public key and the peer endpoint.';
+  String get emberProfileEditorAWireguardConfigNeeds => 'A WireGuard config needs its private key, the peer public key and the peer endpoint.';
 
   @override
   String get emberProfileEditorAddressMode => 'Address mode';
 
   @override
-  String get emberProfileEditorAddressTheCurrentNetwork =>
-      'Address: the current network\'s gateway is used, with this profile\'s port below. Warning: if this profile has a SOCKS username and password, they will be sent to that gateway host — only use this mode on networks you trust.';
+  String get emberProfileEditorAddressTheCurrentNetwork => 'Address: the current network\'s gateway is used, with this profile\'s port below. Warning: if this profile has a SOCKS username and password, they will be sent to that gateway host — only use this mode on networks you trust.';
 
   @override
   String get emberProfileEditorAeadMethod => 'AEAD method';
@@ -4082,15 +3767,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorAlterId0None => 'Alter ID (0 = none)';
 
   @override
-  String get emberProfileEditorAnytlsConnectsThroughThe =>
-      'AnyTLS connects through the sing-box engine built into the app.';
+  String get emberProfileEditorAnytlsConnectsThroughThe => 'AnyTLS connects through the sing-box engine built into the app.';
 
   @override
   String get emberProfileEditorAuthKey => 'Auth key';
 
   @override
-  String get emberProfileEditorAuthorityEmptyServerName =>
-      'Authority (empty = server name)';
+  String get emberProfileEditorAuthorityEmptyServerName => 'Authority (empty = server name)';
 
   @override
   String get emberProfileEditorBbrAggressive => 'BBR — Aggressive';
@@ -4102,16 +3785,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorBbrStandard => 'BBR — Standard';
 
   @override
-  String get emberProfileEditorCertificateCheckCannotBe =>
-      'Certificate check cannot be skipped — the core removed that option. To trust a specific certificate, set its SHA-256 pin above.';
+  String get emberProfileEditorCertificateCheckCannotBe => 'Certificate check cannot be skipped — the core removed that option. To trust a specific certificate, set its SHA-256 pin above.';
 
   @override
-  String get emberProfileEditorCertificatePinMustBe =>
-      'Certificate pin must be one or more SHA-256 hashes (64 hex characters each, comma-separated for several) — fix it or clear the field.';
+  String get emberProfileEditorCertificatePinMustBe => 'Certificate pin must be one or more SHA-256 hashes (64 hex characters each, comma-separated for several) — fix it or clear the field.';
 
   @override
-  String get emberProfileEditorCertificatePinSha256 =>
-      'Certificate pin (SHA-256; empty = off)';
+  String get emberProfileEditorCertificatePinSha256 => 'Certificate pin (SHA-256; empty = off)';
 
   @override
   String get emberProfileEditorCheckDns => 'Check DNS';
@@ -4123,19 +3803,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorCipherSuites => 'Cipher suites';
 
   @override
-  String get emberProfileEditorCipherSuitesIanaNames =>
-      'Cipher suites (IANA names, colon-separated)';
+  String get emberProfileEditorCipherSuitesIanaNames => 'Cipher suites (IANA names, colon-separated)';
 
   @override
-  String get emberProfileEditorConfigValidationUnavailable =>
-      'config validation unavailable';
+  String get emberProfileEditorConfigValidationUnavailable => 'config validation unavailable';
 
   @override
   String get emberProfileEditorCongestionControl => 'Congestion control';
 
   @override
-  String get emberProfileEditorConnectedViaThisNode =>
-      'Connected via this node';
+  String get emberProfileEditorConnectedViaThisNode => 'Connected via this node';
 
   @override
   String emberProfileEditorCoreRejectedTheShaped(String rejection) {
@@ -4149,8 +3826,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorDefaultBbrStandard => 'Default (BBR standard)';
 
   @override
-  String get emberProfileEditorDefaultChacha20Poly1305 =>
-      'Default (chacha20-poly1305)';
+  String get emberProfileEditorDefaultChacha20Poly1305 => 'Default (chacha20-poly1305)';
 
   @override
   String get emberProfileEditorDefaultLegacy => 'Default (legacy)';
@@ -4159,12 +3835,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorDefaultOn => 'Default (on)';
 
   @override
-  String get emberProfileEditorDefaultPreferEntropy =>
-      'Default (prefer_entropy)';
+  String get emberProfileEditorDefaultPreferEntropy => 'Default (prefer_entropy)';
 
   @override
-  String get emberProfileEditorDialModeAppendsOne =>
-      'Dial mode appends one urgent byte per leading write (oob.<byte>,…; “_” leaves that write untouched). Both fields are checked by the core before they can be saved.';
+  String get emberProfileEditorDialModeAppendsOne => 'Dial mode appends one urgent byte per leading write (oob.<byte>,…; “_” leaves that write untouched). Both fields are checked by the core before they can be saved.';
 
   @override
   String get emberProfileEditorDialModeExactText => 'Dial mode (exact text)';
@@ -4173,45 +3847,37 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorDnsServers => 'DNS servers';
 
   @override
-  String get emberProfileEditorDnsStoredWithThe =>
-      'DNS (stored with the config)';
+  String get emberProfileEditorDnsStoredWithThe => 'DNS (stored with the config)';
 
   @override
   String get emberProfileEditorDownloadSpeed => 'Download speed';
 
   @override
-  String get emberProfileEditorEchConfigListFrom =>
-      'ECH config list (from the link’s ech parameter)';
+  String get emberProfileEditorEchConfigListFrom => 'ECH config list (from the link’s ech parameter)';
 
   @override
-  String get emberProfileEditorEchConfigListHides =>
-      'ECH config list (hides the SNI; empty = off)';
+  String get emberProfileEditorEchConfigListHides => 'ECH config list (hides the SNI; empty = off)';
 
   @override
-  String get emberProfileEditorEchEncryptedClienthello =>
-      'ECH (encrypted ClientHello)';
+  String get emberProfileEditorEchEncryptedClienthello => 'ECH (encrypted ClientHello)';
 
   @override
   String get emberProfileEditorEffectiveJson => 'Effective JSON';
 
   @override
-  String get emberProfileEditorEmptyUsernameAndPassword =>
-      'Empty username and password = no authentication.';
+  String get emberProfileEditorEmptyUsernameAndPassword => 'Empty username and password = no authentication.';
 
   @override
-  String get emberProfileEditorExceptionJ1J3Are =>
-      'Exception: J1–J3 are NOT applied — this engine does not support them. They are kept in the profile and written back on export (other clients can use them), but a profile whose only AmneziaWG values are J1–J3 connects as plain WireGuard.';
+  String get emberProfileEditorExceptionJ1J3Are => 'Exception: J1–J3 are NOT applied — this engine does not support them. They are kept in the profile and written back on export (other clients can use them), but a profile whose only AmneziaWG values are J1–J3 connects as plain WireGuard.';
 
   @override
-  String get emberProfileEditorFallbackEndpointsHostPort =>
-      'Fallback endpoints (host:port, comma-separated)';
+  String get emberProfileEditorFallbackEndpointsHostPort => 'Fallback endpoints (host:port, comma-separated)';
 
   @override
   String get emberProfileEditorFinalmaskJson => 'Finalmask (JSON)';
 
   @override
-  String get emberProfileEditorFinalmaskTransportsMkcp =>
-      'FinalMask transports (mKCP)';
+  String get emberProfileEditorFinalmaskTransportsMkcp => 'FinalMask transports (mKCP)';
 
   @override
   String get emberProfileEditorFingerprintUtls => 'Fingerprint (uTLS)';
@@ -4220,31 +3886,25 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorFixedAddress => 'Fixed address';
 
   @override
-  String get emberProfileEditorFromThisConfigu2019sGenerated =>
-      'From this config’s generated core config — what the core will use, in order.';
+  String get emberProfileEditorFromThisConfigu2019sGenerated => 'From this config’s generated core config — what the core will use, in order.';
 
   @override
-  String get emberProfileEditorH1InitPacketMagic =>
-      'H1 — init packet magic header';
+  String get emberProfileEditorH1InitPacketMagic => 'H1 — init packet magic header';
 
   @override
-  String get emberProfileEditorH2ResponsePacketMagic =>
-      'H2 — response packet magic header';
+  String get emberProfileEditorH2ResponsePacketMagic => 'H2 — response packet magic header';
 
   @override
-  String get emberProfileEditorH3UnderloadPacketMagic =>
-      'H3 — underload packet magic header';
+  String get emberProfileEditorH3UnderloadPacketMagic => 'H3 — underload packet magic header';
 
   @override
-  String get emberProfileEditorH4TransportPacketMagic =>
-      'H4 — transport packet magic header';
+  String get emberProfileEditorH4TransportPacketMagic => 'H4 — transport packet magic header';
 
   @override
   String get emberProfileEditorHostKeyPinSha256 => 'Host key pin (SHA256:…)';
 
   @override
-  String get emberProfileEditorHowTheQuicHandshake =>
-      'How the QUIC handshake shares the link. Conservative is steadier on lossy mobile data; aggressive pushes harder on clean links; Reno is the plain transport default.';
+  String get emberProfileEditorHowTheQuicHandshake => 'How the QUIC handshake shares the link. Conservative is steadier on lossy mobile data; aggressive pushes harder on clean links; Reno is the plain transport default.';
 
   @override
   String get emberProfileEditorHttpCamouflage => 'HTTP camouflage';
@@ -4253,24 +3913,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorHttpMask => 'HTTP mask';
 
   @override
-  String get emberProfileEditorI1SignaturePacketBefore =>
-      'I1 — signature packet before the handshake';
+  String get emberProfileEditorI1SignaturePacketBefore => 'I1 — signature packet before the handshake';
 
   @override
-  String get emberProfileEditorI2SignaturePacketResponse =>
-      'I2 — signature packet (response side)';
+  String get emberProfileEditorI2SignaturePacketResponse => 'I2 — signature packet (response side)';
 
   @override
-  String get emberProfileEditorI3SignaturePacketUnderload =>
-      'I3 — signature packet (underload)';
+  String get emberProfileEditorI3SignaturePacketUnderload => 'I3 — signature packet (underload)';
 
   @override
-  String get emberProfileEditorI4SignaturePacketTransport =>
-      'I4 — signature packet (transport)';
+  String get emberProfileEditorI4SignaturePacketTransport => 'I4 — signature packet (transport)';
 
   @override
-  String get emberProfileEditorI5SignaturePacketExtra =>
-      'I5 — signature packet (extra)';
+  String get emberProfileEditorI5SignaturePacketExtra => 'I5 — signature packet (extra)';
 
   @override
   String emberProfileEditorIsRequired(String label) {
@@ -4278,39 +3933,31 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberProfileEditorJ1ControlledJunkPacket =>
-      'J1 — controlled junk packet';
+  String get emberProfileEditorJ1ControlledJunkPacket => 'J1 — controlled junk packet';
 
   @override
-  String get emberProfileEditorJ2ControlledJunkPacket =>
-      'J2 — controlled junk packet';
+  String get emberProfileEditorJ2ControlledJunkPacket => 'J2 — controlled junk packet';
 
   @override
-  String get emberProfileEditorJ3ControlledJunkPacket =>
-      'J3 — controlled junk packet';
+  String get emberProfileEditorJ3ControlledJunkPacket => 'J3 — controlled junk packet';
 
   @override
-  String get emberProfileEditorJcJunkPacketsBefore =>
-      'Jc — junk packets before the handshake';
+  String get emberProfileEditorJcJunkPacketsBefore => 'Jc — junk packets before the handshake';
 
   @override
-  String get emberProfileEditorJmaxLargestJunkPacket =>
-      'Jmax — largest junk packet (bytes)';
+  String get emberProfileEditorJmaxLargestJunkPacket => 'Jmax — largest junk packet (bytes)';
 
   @override
-  String get emberProfileEditorJminSmallestJunkPacket =>
-      'Jmin — smallest junk packet (bytes)';
+  String get emberProfileEditorJminSmallestJunkPacket => 'Jmin — smallest junk packet (bytes)';
 
   @override
   String get emberProfileEditorKeyPassphrase => 'Key passphrase';
 
   @override
-  String get emberProfileEditorKeyPasswordOrKeypair =>
-      'Key (password or keypair)';
+  String get emberProfileEditorKeyPasswordOrKeypair => 'Key (password or keypair)';
 
   @override
-  String get emberProfileEditorLeaveSniEmptyTo =>
-      'Leave SNI empty to use the server address. The connection is HTTPS-shaped by design.';
+  String get emberProfileEditorLeaveSniEmptyTo => 'Leave SNI empty to use the server address. The connection is HTTPS-shaped by design.';
 
   @override
   String get emberProfileEditorMaskHost => 'Mask host';
@@ -4328,8 +3975,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorMixedCaseSni => 'Mixed-case SNI';
 
   @override
-  String get emberProfileEditorMlkem768x25519plusNative0rttFrom =>
-      'mlkem768x25519plus.native.0rtt.… — from the link; empty = none';
+  String get emberProfileEditorMlkem768x25519plusNative0rttFrom => 'mlkem768x25519plus.native.0rtt.… — from the link; empty = none';
 
   @override
   String emberProfileEditorMustBeAWhole(String label) {
@@ -4337,11 +3983,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String emberProfileEditorMustBeBetweenAnd(
-    String label,
-    String min,
-    String max,
-  ) {
+  String emberProfileEditorMustBeBetweenAnd(String label, String min, String max) {
     return '$label must be between $min and $max.';
   }
 
@@ -4349,23 +3991,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorMuxThisConfig => 'Mux (this config)';
 
   @override
-  String get emberProfileEditorNaiveproxyViaSingBox =>
-      'NaiveProxy (via sing-box)';
+  String get emberProfileEditorNaiveproxyViaSingBox => 'NaiveProxy (via sing-box)';
 
   @override
   String get emberProfileEditorNetworkGateway => 'Network gateway';
 
   @override
-  String get emberProfileEditorNoEncryptionThisConnection =>
-      'No encryption: this connection is visible to the network — anyone on the path can read it. The patched core accepts such profiles only because some servers still use them.';
+  String get emberProfileEditorNoEncryptionThisConnection => 'No encryption: this connection is visible to the network — anyone on the path can read it. The patched core accepts such profiles only because some servers still use them.';
 
   @override
-  String get emberProfileEditorNoServerIsNeeded =>
-      'No server is needed: the key joins this device to your tailnet, and the tunnel exits through the exit node you pick in Tailscale. The key is stored with the profile.';
+  String get emberProfileEditorNoServerIsNeeded => 'No server is needed: the key joins this device to your tailnet, and the tunnel exits through the exit node you pick in Tailscale. The key is stored with the profile.';
 
   @override
-  String get emberProfileEditorNoneInTheGenerated =>
-      'None in the generated config.';
+  String get emberProfileEditorNoneInTheGenerated => 'None in the generated config.';
 
   @override
   String get emberProfileEditorNotTested => 'Not tested';
@@ -4380,8 +4018,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorOnForThisConfig => 'On for this config';
 
   @override
-  String get emberProfileEditorOpenconnectViaSingBox =>
-      'OpenConnect (via sing-box)';
+  String get emberProfileEditorOpenconnectViaSingBox => 'OpenConnect (via sing-box)';
 
   @override
   String get emberProfileEditorPacketUp => 'Packet up';
@@ -4396,27 +4033,18 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorPatchedCore => 'Patched core';
 
   @override
-  String emberProfileEditorPerServerPingThrough(
-    String value,
-    String two,
-    String two2,
-    String two3,
-    String two4,
-  ) {
+  String emberProfileEditorPerServerPingThrough(String value, String two, String two2, String two3, String two4) {
     return 'Per-server ping through this config · tested $value-$two-$two2 $two3:$two4';
   }
 
   @override
-  String get emberProfileEditorPinCurrentCertificate =>
-      'PIN CURRENT CERTIFICATE';
+  String get emberProfileEditorPinCurrentCertificate => 'PIN CURRENT CERTIFICATE';
 
   @override
-  String get emberProfileEditorPortMustBeBetween =>
-      'Port must be between 1 and 65535.';
+  String get emberProfileEditorPortMustBeBetween => 'Port must be between 1 and 65535.';
 
   @override
-  String get emberProfileEditorPqVerifyKeyPqv =>
-      'PQ verify key (pqv; empty = off)';
+  String get emberProfileEditorPqVerifyKeyPqv => 'PQ verify key (pqv; empty = off)';
 
   @override
   String get emberProfileEditorPrivateKeyPem => 'Private key (PEM)';
@@ -4428,42 +4056,34 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorQuicKey => 'QUIC key';
 
   @override
-  String get emberProfileEditorQuicSecurityNoneAes =>
-      'QUIC security (none / aes-128-gcm / chacha20-poly1305)';
+  String get emberProfileEditorQuicSecurityNoneAes => 'QUIC security (none / aes-128-gcm / chacha20-poly1305)';
 
   @override
   String get emberProfileEditorRunSpeedTest => 'Run speed test';
 
   @override
-  String get emberProfileEditorS1HandshakeInitPadding =>
-      'S1 — handshake init padding (bytes)';
+  String get emberProfileEditorS1HandshakeInitPadding => 'S1 — handshake init padding (bytes)';
 
   @override
-  String get emberProfileEditorS2HandshakeResponsePadding =>
-      'S2 — handshake response padding (bytes)';
+  String get emberProfileEditorS2HandshakeResponsePadding => 'S2 — handshake response padding (bytes)';
 
   @override
-  String get emberProfileEditorS3CookieReplyPadding =>
-      'S3 — cookie reply padding (bytes)';
+  String get emberProfileEditorS3CookieReplyPadding => 'S3 — cookie reply padding (bytes)';
 
   @override
-  String get emberProfileEditorS4DataPacketPadding =>
-      'S4 — data packet padding (bytes)';
+  String get emberProfileEditorS4DataPacketPadding => 'S4 — data packet padding (bytes)';
 
   @override
   String get emberProfileEditorSaveTheNodeTo => 'Save the node to connect it';
 
   @override
-  String get emberProfileEditorSelectedNotConnected =>
-      'Selected — not connected';
+  String get emberProfileEditorSelectedNotConnected => 'Selected — not connected';
 
   @override
-  String get emberProfileEditorServedByTheBundled =>
-      'Served by the bundled Mieru client. The username and password are in the basic section above.';
+  String get emberProfileEditorServedByTheBundled => 'Served by the bundled Mieru client. The username and password are in the basic section above.';
 
   @override
-  String get emberProfileEditorServedByTheBundled2 =>
-      'Served by the bundled Sudoku engine (Hiddify\'s sing-box fork) when the Sudoku switch in Settings is on. The key is in the basic section above.';
+  String get emberProfileEditorServedByTheBundled2 => 'Served by the bundled Sudoku engine (Hiddify\'s sing-box fork) when the Sudoku switch in Settings is on. The key is in the basic section above.';
 
   @override
   String emberProfileEditorServerNameYourLabel(String name) {
@@ -4471,8 +4091,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberProfileEditorShapedConfigsAreChecked =>
-      'Shaped configs are checked by the core before they can be saved.';
+  String get emberProfileEditorShapedConfigsAreChecked => 'Shaped configs are checked by the core before they can be saved.';
 
   @override
   String get emberProfileEditorShareAsQrLink => 'Share as QR / link';
@@ -4484,8 +4103,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorSnellViaSingBox => 'Snell (via sing-box)';
 
   @override
-  String get emberProfileEditorSshTunnelsTcpOnly =>
-      'SSH tunnels TCP only — UDP traffic is not carried. A password or a private key is required; the host key pin is optional but recommended.';
+  String get emberProfileEditorSshTunnelsTcpOnly => 'SSH tunnels TCP only — UDP traffic is not carried. A password or a private key is required; the host key pin is optional but recommended.';
 
   @override
   String get emberProfileEditorSshViaSingBox => 'SSH (via sing-box)';
@@ -4500,8 +4118,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorTableType => 'Table type';
 
   @override
-  String get emberProfileEditorTailscaleViaSingBox =>
-      'Tailscale (via sing-box)';
+  String get emberProfileEditorTailscaleViaSingBox => 'Tailscale (via sing-box)';
 
   @override
   String get emberProfileEditorTcpHeaderType => 'TCP header type';
@@ -4521,51 +4138,40 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberProfileEditorTheCheckSendsOne =>
-      'The check sends one request by name through a test core of this config. The full leak test for the connected config is in Settings.';
+  String get emberProfileEditorTheCheckSendsOne => 'The check sends one request by name through a test core of this config. The full leak test for the connected config is in Settings.';
 
   @override
-  String get emberProfileEditorTheCoreRejectedThis =>
-      'The core rejected this config — the shaping details are in the diagnostics log.';
+  String get emberProfileEditorTheCoreRejectedThis => 'The core rejected this config — the shaping details are in the diagnostics log.';
 
   @override
-  String get emberProfileEditorTheDnsAboveTravels =>
-      'The DNS above travels with this config; the tunnel itself uses the DNS from Settings.';
+  String get emberProfileEditorTheDnsAboveTravels => 'The DNS above travels with this config; the tunnel itself uses the DNS from Settings.';
 
   @override
-  String get emberProfileEditorTheFinalmaskMustBe =>
-      'The finalmask must be a JSON object.';
+  String get emberProfileEditorTheFinalmaskMustBe => 'The finalmask must be a JSON object.';
 
   @override
-  String get emberProfileEditorTheServerAndPort =>
-      'The server and port are in the basic section above, with the username and password. AnyConnect / ocserv servers are the usual targets.';
+  String get emberProfileEditorTheServerAndPort => 'The server and port are in the basic section above, with the username and password. AnyConnect / ocserv servers are the usual targets.';
 
   @override
-  String get emberProfileEditorTheServerDidNot =>
-      'The server did not present a certificate — check the address and port.';
+  String get emberProfileEditorTheServerDidNot => 'The server did not present a certificate — check the address and port.';
 
   @override
-  String get emberProfileEditorTheseShapeTheWireguard =>
-      'These shape the WireGuard handshake so it does not match the plain protocol signature. They are applied by the AmneziaWG engine on connect and written back on export. The server must be an AmneziaWG server with matching values — against a plain WireGuard server, leave them empty; if the obfuscated tunnel cannot reach the server, Ember falls back to plain WireGuard.';
+  String get emberProfileEditorTheseShapeTheWireguard => 'These shape the WireGuard handshake so it does not match the plain protocol signature. They are applied by the AmneziaWG engine on connect and written back on export. The server must be an AmneziaWG server with matching values — against a plain WireGuard server, leave them empty; if the obfuscated tunnel cannot reach the server, Ember falls back to plain WireGuard.';
 
   @override
-  String get emberProfileEditorThisPluginIsNot =>
-      'This plugin is not applied — the core has no plugin support. The profile connects without it.';
+  String get emberProfileEditorThisPluginIsNot => 'This plugin is not applied — the core has no plugin support. The profile connects without it.';
 
   @override
-  String get emberProfileEditorThisProfileHasNo =>
-      'This profile has no encryption. Turn on “Allow unencrypted” in the Security section to save it.';
+  String get emberProfileEditorThisProfileHasNo => 'This profile has no encryption. Turn on “Allow unencrypted” in the Security section to save it.';
 
   @override
   String get emberProfileEditorTlsFragmentation => 'TLS fragmentation';
 
   @override
-  String get emberProfileEditorTlsShapingNeedsSecurity =>
-      'TLS shaping needs security set to TLS. TCP noise below works with any security.';
+  String get emberProfileEditorTlsShapingNeedsSecurity => 'TLS shaping needs security set to TLS. TCP noise below works with any security.';
 
   @override
-  String get emberProfileEditorTuicConnectsThroughThe =>
-      'TUIC connects through the sing-box engine built into the app.';
+  String get emberProfileEditorTuicConnectsThroughThe => 'TUIC connects through the sing-box engine built into the app.';
 
   @override
   String get emberProfileEditorUnfilterSniShape => 'Unfilter SNI shape';
@@ -4577,24 +4183,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorUseTheGlobalSetting => 'Use the global setting';
 
   @override
-  String get emberProfileEditorVersion4IsWhat =>
-      'Version 4 is what the bundled engine accepts; version 5 is refused by it.';
+  String get emberProfileEditorVersion4IsWhat => 'Version 4 is what the bundled engine accepts; version 5 is refused by it.';
 
   @override
-  String get emberProfileEditorVlessEncryptionMlkem768Empty =>
-      'VLESS encryption (mlkem768…; empty = none)';
+  String get emberProfileEditorVlessEncryptionMlkem768Empty => 'VLESS encryption (mlkem768…; empty = none)';
 
   @override
-  String get emberProfileEditorVlessEncryptionMustLook =>
-      'VLESS encryption must look like mlkem768x25519plus.native.0rtt.… — fix it or clear the field.';
+  String get emberProfileEditorVlessEncryptionMustLook => 'VLESS encryption must look like mlkem768x25519plus.native.0rtt.… — fix it or clear the field.';
 
   @override
-  String get emberProfileEditorXdnsNeedsADomain =>
-      'XDNS needs a domain whose NS records point at an XDNS-capable server. XICMP is experimental: many kernels and carriers drop echo payloads, so a profile can pass every check and still carry nothing — if it connects but nothing loads, turn it off.';
+  String get emberProfileEditorXdnsNeedsADomain => 'XDNS needs a domain whose NS records point at an XDNS-capable server. XICMP is experimental: many kernels and carriers drop echo payloads, so a profile can pass every check and still carry nothing — if it connects but nothing loads, turn it off.';
 
   @override
-  String get emberProfileEditorXdnsResolverHostOr =>
-      'XDNS resolver (host or host:port)';
+  String get emberProfileEditorXdnsResolverHostOr => 'XDNS resolver (host or host:port)';
 
   @override
   String get emberProfileEditorXdnsTunnelDomain => 'XDNS tunnel domain';
@@ -4606,8 +4207,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileEditorXicmpDatagramMode => 'XICMP datagram mode';
 
   @override
-  String get emberProfileEditorYourOwnLabelFor =>
-      'Your own label for this config — it survives subscription refreshes. The server name stays on the share link.';
+  String get emberProfileEditorYourOwnLabelFor => 'Your own label for this config — it survives subscription refreshes. The server name stays on the share link.';
 
   @override
   String get emberProfileRow1Day => '1 day';
@@ -4651,12 +4251,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileRowDisconnect => 'Disconnect';
 
   @override
-  String emberProfileRowDown(
-    String speedTest,
-    String value,
-    String fmtRate,
-    String value2,
-  ) {
+  String emberProfileRowDown(String speedTest, String value, String fmtRate, String value2) {
     return '$speedTest: ${value}Down $fmtRate$value2';
   }
 
@@ -4680,8 +4275,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileRowProtectedLink => 'Protected link';
 
   @override
-  String get emberProfileRowProtectedLinkCopiedIt =>
-      'Protected link copied — it clears itself in a minute.';
+  String get emberProfileRowProtectedLinkCopiedIt => 'Protected link copied — it clears itself in a minute.';
 
   @override
   String get emberProfileRowRemoveFromFavorites => 'Remove from favorites';
@@ -4710,8 +4304,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileRowTcpConnectFailed => 'TCP connect failed';
 
   @override
-  String get emberProfileRowTcpConnectFailedThe =>
-      'TCP connect failed — the endpoint did not answer.';
+  String get emberProfileRowTcpConnectFailedThe => 'TCP connect failed — the endpoint did not answer.';
 
   @override
   String emberProfileRowTcpConnectMs(String latDigits) {
@@ -4727,21 +4320,15 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberProfileRowTcpPing => 'TCP ping';
 
   @override
-  String emberProfileRowText(
-    String delayTest,
-    String latDigits,
-    String msUnit,
-  ) {
+  String emberProfileRowText(String delayTest, String latDigits, String msUnit) {
     return '$delayTest: $latDigits $msUnit';
   }
 
   @override
-  String get emberProfileRowTheLinkIsEncrypted =>
-      'The link is encrypted with this password and carries an expiry. Share the password separately.';
+  String get emberProfileRowTheLinkIsEncrypted => 'The link is encrypted with this password and carries an expiry. Share the password separately.';
 
   @override
-  String get emberProfileRowTheTunnelDidNot =>
-      'The tunnel did not start — check the core logs';
+  String get emberProfileRowTheTunnelDidNot => 'The tunnel did not start — check the core logs';
 
   @override
   String get emberProfileRowUnknown => 'Unknown';
@@ -4752,8 +4339,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberServers1SubscriptionCouldNot =>
-      '1 subscription could not refresh automatically — its list may be out of date.';
+  String get emberServers1SubscriptionCouldNot => '1 subscription could not refresh automatically — its list may be out of date.';
 
   @override
   String get emberServersAdd => 'Add';
@@ -4780,8 +4366,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberServersCloudflareEndpoints => 'Cloudflare endpoints';
 
   @override
-  String get emberServersConfigsFromASubscription =>
-      'Configs from a subscription can come back on its next refresh; hand-added configs are gone for good.';
+  String get emberServersConfigsFromASubscription => 'Configs from a subscription can come back on its next refresh; hand-added configs are gone for good.';
 
   @override
   String get emberServersCouldNotLoadLocations => 'Could not load locations.';
@@ -4795,8 +4380,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberServersEveryConfigWhoseLast =>
-      'Every config whose last delay test failed will be removed. Configs that were never tested stay.';
+  String get emberServersEveryConfigWhoseLast => 'Every config whose last delay test failed will be removed. Configs that were never tested stay.';
 
   @override
   String get emberServersFailed => 'Failed';
@@ -4823,11 +4407,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberServersPingSweepAllConfigs => 'Ping sweep — all configs';
 
   @override
-  String emberServersPingSweepTestedAnswered(
-    String tested,
-    String answered,
-    String cut,
-  ) {
+  String emberServersPingSweepTestedAnswered(String tested, String answered, String cut) {
     return 'Ping sweep: $tested tested · $answered answered · $cut cut to quarantine';
   }
 
@@ -4889,8 +4469,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberServersTheSelectedConfigsAre =>
-      'The selected configs are removed. A config that is connected is disconnected first.';
+  String get emberServersTheSelectedConfigsAre => 'The selected configs are removed. A config that is connected is disconnected first.';
 
   @override
   String get emberServersUnknownExit => 'Unknown exit';
@@ -4912,37 +4491,31 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLanternPagesAddYourLanternServer => 'Add your Lantern server';
 
   @override
-  String get emberLanternPagesDeleteTheSavedLantern =>
-      'Delete the saved Lantern logs?';
+  String get emberLanternPagesDeleteTheSavedLantern => 'Delete the saved Lantern logs?';
 
   @override
   String get emberLanternPagesLantern => 'Lantern';
 
   @override
-  String get emberLanternPagesLanternChoosesTheFastest =>
-      'Lantern chooses the fastest exit itself.';
+  String get emberLanternPagesLanternChoosesTheFastest => 'Lantern chooses the fastest exit itself.';
 
   @override
   String get emberLanternPagesLanternLogs => 'Lantern logs';
 
   @override
-  String get emberLanternPagesLanternSendsTheServices =>
-      'Lantern sends the services on its own list direct, outside the tunnel.';
+  String get emberLanternPagesLanternSendsTheServices => 'Lantern sends the services on its own list direct, outside the tunnel.';
 
   @override
-  String get emberLanternPagesNoAccountLanternConnects =>
-      'No account — Lantern connects anonymously.';
+  String get emberLanternPagesNoAccountLanternConnects => 'No account — Lantern connects anonymously.';
 
   @override
   String get emberLanternPagesNoListCachedYet => 'No list cached yet.';
 
   @override
-  String get emberLanternPagesNoServerKeyYet =>
-      'No server key yet — paste the lantern:// link your server manager prints.';
+  String get emberLanternPagesNoServerKeyYet => 'No server key yet — paste the lantern:// link your server manager prints.';
 
   @override
-  String get emberLanternPagesNoServerListYet =>
-      'No server list yet — the core fetches one when it connects, or fetch it now.';
+  String get emberLanternPagesNoServerListYet => 'No server list yet — the core fetches one when it connects, or fetch it now.';
 
   @override
   String get emberLanternPagesNotConnected => 'NOT CONNECTED';
@@ -4951,8 +4524,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLanternPagesPasteKey => 'Paste key';
 
   @override
-  String get emberLanternPagesPasteTheLanternKey =>
-      'Paste the lantern:// key your server manager prints. It is registered with the Lantern core as your private server — not added to the V2Ray configs.';
+  String get emberLanternPagesPasteTheLanternKey => 'Paste the lantern:// key your server manager prints. It is registered with the Lantern core as your private server — not added to the V2Ray configs.';
 
   @override
   String get emberLanternPagesPrivateServer => 'PRIVATE SERVER';
@@ -5007,32 +4579,25 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLanternPagesSmartRouting => 'Smart routing';
 
   @override
-  String get emberLanternPagesThatTextCarriesNo =>
-      'That text carries no lantern:// private-server key.';
+  String get emberLanternPagesThatTextCarriesNo => 'That text carries no lantern:// private-server key.';
 
   @override
-  String get emberLanternPagesTheCoreChoosesThe =>
-      'The core chooses the fastest exit';
+  String get emberLanternPagesTheCoreChoosesThe => 'The core chooses the fastest exit';
 
   @override
-  String get emberLanternPagesTheEngineReportedAn =>
-      'The engine reported an error — the detail is in the engine logs.';
+  String get emberLanternPagesTheEngineReportedAn => 'The engine reported an error — the detail is in the engine logs.';
 
   @override
-  String get emberLanternPagesTheLanternCoreIs =>
-      'The Lantern core is not included in this build (it ships for arm64 phones).';
+  String get emberLanternPagesTheLanternCoreIs => 'The Lantern core is not included in this build (it ships for arm64 phones).';
 
   @override
-  String get emberLanternPagesTheLanternEngineFailed =>
-      'The Lantern engine failed to start';
+  String get emberLanternPagesTheLanternEngineFailed => 'The Lantern engine failed to start';
 
   @override
-  String get emberLanternPagesTheListHasNot =>
-      'The list has not arrived yet — try again in a moment';
+  String get emberLanternPagesTheListHasNot => 'The list has not arrived yet — try again in a moment';
 
   @override
-  String get emberLanternPagesYourOwnServerIn =>
-      'Your own server — in Private mode it is registered with the Lantern core itself before connecting, and the connection is pinned to it. Its country shows here after the first registration.';
+  String get emberLanternPagesYourOwnServerIn => 'Your own server — in Private mode it is registered with the Lantern core itself before connecting, and the connection is pinned to it. Its country shows here after the first registration.';
 
   @override
   String emberLanternPagesYourOwnServerRegistered(String privateName) {
@@ -5051,8 +4616,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberMozillaBootstrapBootstrapVia2 => 'Bootstrap via';
 
   @override
-  String get emberMozillaBootstrapBootstrapViaCloudflareRelay =>
-      'Bootstrap via Cloudflare relay on next connect';
+  String get emberMozillaBootstrapBootstrapViaCloudflareRelay => 'Bootstrap via Cloudflare relay on next connect';
 
   @override
   String emberMozillaBootstrapBootstrapViaCouldNot(String donorName) {
@@ -5081,23 +4645,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberMozillaBootstrapControlPlaneRelay => 'Control-plane relay';
 
   @override
-  String get emberMozillaBootstrapKeySavedTypeTo =>
-      'Key saved — type to replace it';
+  String get emberMozillaBootstrapKeySavedTypeTo => 'Key saved — type to replace it';
 
   @override
-  String get emberMozillaBootstrapNoV2rayConfigIs =>
-      'No V2Ray config is selected to bootstrap through.';
+  String get emberMozillaBootstrapNoV2rayConfigIs => 'No V2Ray config is selected to bootstrap through.';
 
   @override
-  String get emberMozillaBootstrapOnlyMozillaSignIn =>
-      'Only Mozilla sign-in and pass requests cross the relay — never tunnel traffic.';
+  String get emberMozillaBootstrapOnlyMozillaSignIn => 'Only Mozilla sign-in and pass requests cross the relay — never tunnel traffic.';
 
   @override
   String get emberMozillaBootstrapPassReady => 'Pass ready';
 
   @override
-  String get emberMozillaBootstrapPassReadyU2014Mozilla =>
-      'Pass ready — Mozilla can connect directly now.';
+  String get emberMozillaBootstrapPassReadyU2014Mozilla => 'Pass ready — Mozilla can connect directly now.';
 
   @override
   String get emberMozillaBootstrapPrepareNow => 'Prepare now';
@@ -5115,16 +4675,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberMozillaBootstrapSaveRelay => 'Save relay';
 
   @override
-  String get emberMozillaBootstrapTheRelayCouldNot =>
-      'The relay could not be saved — check the URL and key.';
+  String get emberMozillaBootstrapTheRelayCouldNot => 'The relay could not be saved — check the URL and key.';
 
   @override
-  String get emberMozillaBootstrapTheRelayKeySecret =>
-      'The RELAY_KEY secret of your Worker';
+  String get emberMozillaBootstrapTheRelayKeySecret => 'The RELAY_KEY secret of your Worker';
 
   @override
-  String get emberMozillaBootstrapWhenMozillaIsBlocked =>
-      'When Mozilla is blocked in this region (HTTP 451), one sign-in handoff through another route fetches the pass Mozilla needs; the tunnel itself always connects directly.';
+  String get emberMozillaBootstrapWhenMozillaIsBlocked => 'When Mozilla is blocked in this region (HTTP 451), one sign-in handoff through another route fetches the pass Mozilla needs; the tunnel itself always connects directly.';
 
   @override
   String get emberOpenvpnPagesAuthFailed => 'auth failed';
@@ -5142,16 +4699,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberOpenvpnPagesClearLogs2 => 'Clear logs?';
 
   @override
-  String get emberOpenvpnPagesCouldNotSaveThe =>
-      'Could not save the credentials on this device';
+  String get emberOpenvpnPagesCouldNotSaveThe => 'Could not save the credentials on this device';
 
   @override
-  String get emberOpenvpnPagesCouldNotSaveThe2 =>
-      'Could not save the credentials';
+  String get emberOpenvpnPagesCouldNotSaveThe2 => 'Could not save the credentials';
 
   @override
-  String get emberOpenvpnPagesCredentialsAreKeptIn =>
-      'Credentials are kept in the system keystore and never leave the device.';
+  String get emberOpenvpnPagesCredentialsAreKeptIn => 'Credentials are kept in the system keystore and never leave the device.';
 
   @override
   String emberOpenvpnPagesCredentialsSavedFor(String name) {
@@ -5159,15 +4713,13 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberOpenvpnPagesCredentialsSavedOnThis =>
-      'Credentials saved on this device (keystore).';
+  String get emberOpenvpnPagesCredentialsSavedOnThis => 'Credentials saved on this device (keystore).';
 
   @override
   String get emberOpenvpnPagesDeleteProfile => 'Delete profile';
 
   @override
-  String get emberOpenvpnPagesDeleteTheSavedOpenvpn =>
-      'Delete the saved OpenVPN logs?';
+  String get emberOpenvpnPagesDeleteTheSavedOpenvpn => 'Delete the saved OpenVPN logs?';
 
   @override
   String emberOpenvpnPagesDeleteThisCannotBe(String name) {
@@ -5186,14 +4738,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberOpenvpnPagesImportAOvpnFile =>
-      'Import a .ovpn file from storage, or paste one. The profile lands in this engine’s list, selected and ready to connect.';
+  String get emberOpenvpnPagesImportAOvpnFile => 'Import a .ovpn file from storage, or paste one. The profile lands in this engine’s list, selected and ready to connect.';
 
   @override
-  String emberOpenvpnPagesImportFailed(
-    String ovpnImportErrorText,
-    String ovpnImportErrorText2,
-  ) {
+  String emberOpenvpnPagesImportFailed(String ovpnImportErrorText, String ovpnImportErrorText2) {
     return 'Import failed — $ovpnImportErrorText$ovpnImportErrorText2';
   }
 
@@ -5216,8 +4764,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberOpenvpnPagesIpv6IsNotCaptured =>
-      'IPv6 is not captured by this session — IPv6 traffic stays outside the tunnel and keeps your current IP address.';
+  String get emberOpenvpnPagesIpv6IsNotCaptured => 'IPv6 is not captured by this session — IPv6 traffic stays outside the tunnel and keeps your current IP address.';
 
   @override
   String emberOpenvpnPagesItStoppedAtStage(String lastStage) {
@@ -5225,12 +4772,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberOpenvpnPagesKillSwitchHoldingThe =>
-      'Kill switch holding: the session dropped, and its tunnel is being held so traffic stays blocked instead of going direct. Reconnect or disconnect to clear it.';
+  String get emberOpenvpnPagesKillSwitchHoldingThe => 'Kill switch holding: the session dropped, and its tunnel is being held so traffic stays blocked instead of going direct. Reconnect or disconnect to clear it.';
 
   @override
-  String get emberOpenvpnPagesLastSessionEndedUnexpectedly =>
-      'Last session ended unexpectedly';
+  String get emberOpenvpnPagesLastSessionEndedUnexpectedly => 'Last session ended unexpectedly';
 
   @override
   String emberOpenvpnPagesLastSessionStage(String lastStage, String value) {
@@ -5241,19 +4786,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberOpenvpnPagesMeasureLatency => 'Measure latency';
 
   @override
-  String get emberOpenvpnPagesNoProfileMatchesThe =>
-      'No profile matches the search.';
+  String get emberOpenvpnPagesNoProfileMatchesThe => 'No profile matches the search.';
 
   @override
   String get emberOpenvpnPagesNoProfileSelected => 'No profile selected.';
 
   @override
-  String get emberOpenvpnPagesNoProfilesYetImport =>
-      'No profiles yet — import a .ovpn file to get started.';
+  String get emberOpenvpnPagesNoProfilesYetImport => 'No profiles yet — import a .ovpn file to get started.';
 
   @override
-  String get emberOpenvpnPagesNoSavedCredentialsFor =>
-      'No saved credentials for this profile.';
+  String get emberOpenvpnPagesNoSavedCredentialsFor => 'No saved credentials for this profile.';
 
   @override
   String emberOpenvpnPagesNotHonouredOnA(String value) {
@@ -5264,8 +4806,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberOpenvpnPagesOpenvpn => 'OpenVPN';
 
   @override
-  String get emberOpenvpnPagesOpenvpnHereIsA =>
-      'OpenVPN here is a plain client for your own .ovpn profiles — manage them and their saved credentials in the Servers tab.';
+  String get emberOpenvpnPagesOpenvpnHereIsA => 'OpenVPN here is a plain client for your own .ovpn profiles — manage them and their saved credentials in the Servers tab.';
 
   @override
   String get emberOpenvpnPagesOpenvpnLogs => 'OpenVPN logs';
@@ -5294,15 +4835,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberOpenvpnPagesRenameProfile => 'Rename profile';
 
   @override
-  String get emberOpenvpnPagesSaveOnThisDevice =>
-      'Save on this device (keystore)';
+  String get emberOpenvpnPagesSaveOnThisDevice => 'Save on this device (keystore)';
 
   @override
   String get emberOpenvpnPagesSavedCredentials => 'Saved credentials';
 
   @override
-  String get emberOpenvpnPagesSavedCredentialsCouldNot =>
-      'Saved credentials could not be read on this device. Set them again to replace the entry.';
+  String get emberOpenvpnPagesSavedCredentialsCouldNot => 'Saved credentials could not be read on this device. Set them again to replace the entry.';
 
   @override
   String emberOpenvpnPagesSavedCredentialsRemovedFor(String name) {
@@ -5322,31 +4861,25 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberOpenvpnPagesStatus => 'Status';
 
   @override
-  String get emberOpenvpnPagesThatProfileCouldNot =>
-      'that profile could not be imported';
+  String get emberOpenvpnPagesThatProfileCouldNot => 'that profile could not be imported';
 
   @override
-  String get emberOpenvpnPagesThatTextIsNot =>
-      'that text is not an OpenVPN client profile';
+  String get emberOpenvpnPagesThatTextIsNot => 'that text is not an OpenVPN client profile';
 
   @override
   String get emberOpenvpnPagesTheCoreRejectedIt => 'the core rejected it';
 
   @override
-  String get emberOpenvpnPagesTheLogsCouldNot =>
-      'The logs could not be loaded.';
+  String get emberOpenvpnPagesTheLogsCouldNot => 'The logs could not be loaded.';
 
   @override
-  String get emberOpenvpnPagesTheOpenvpnCoreIs =>
-      'The OpenVPN core is not included in this build (it ships for arm64 phones).';
+  String get emberOpenvpnPagesTheOpenvpnCoreIs => 'The OpenVPN core is not included in this build (it ships for arm64 phones).';
 
   @override
-  String get emberOpenvpnPagesTheOpenvpnEngineFailed =>
-      'The OpenVPN engine failed';
+  String get emberOpenvpnPagesTheOpenvpnEngineFailed => 'The OpenVPN engine failed';
 
   @override
-  String get emberOpenvpnPagesTheSavedCredentialsCould =>
-      'The saved credentials could not be read on this device — enter them again to replace them.';
+  String get emberOpenvpnPagesTheSavedCredentialsCould => 'The saved credentials could not be read on this device — enter them again to replace them.';
 
   @override
   String emberOpenvpnPagesTheSavedCredentialsFor(String name) {
@@ -5354,15 +4887,13 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberOpenvpnPagesTheServerRejectedThe =>
-      'The server rejected the saved password';
+  String get emberOpenvpnPagesTheServerRejectedThe => 'The server rejected the saved password';
 
   @override
   String get emberOpenvpnPagesUsernameEmail => 'Username / email';
 
   @override
-  String get emberOpenvpnPagesYourOwnOvpnProfiles =>
-      'Your own .ovpn profiles — import one, tap to select, connect from Home. Long-press a profile to manage its saved credentials.';
+  String get emberOpenvpnPagesYourOwnOvpnProfiles => 'Your own .ovpn profiles — import one, tap to select, connect from Home. Long-press a profile to manage its saved credentials.';
 
   @override
   String get emberOpenvpnPagesYourOwnProfiles => 'Your own profiles';
@@ -5374,8 +4905,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberPsiphonPagesAddCustomEdge => 'Add custom edge';
 
   @override
-  String get emberPsiphonPagesAggressiveTunnelEstablishmentAttempts =>
-      'Aggressive tunnel establishment attempts';
+  String get emberPsiphonPagesAggressiveTunnelEstablishmentAttempts => 'Aggressive tunnel establishment attempts';
 
   @override
   String get emberPsiphonPagesBridgeMode => 'Bridge mode';
@@ -5390,8 +4920,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberPsiphonPagesCdnFronting => 'CDN fronting';
 
   @override
-  String get emberPsiphonPagesChainThroughTheUpstream =>
-      'Chain through the upstream proxy set below';
+  String get emberPsiphonPagesChainThroughTheUpstream => 'Chain through the upstream proxy set below';
 
   @override
   String get emberPsiphonPagesConnectionMethod => 'Connection method';
@@ -5400,8 +4929,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberPsiphonPagesConnectionStrategy => 'Connection strategy';
 
   @override
-  String get emberPsiphonPagesCustomEdgesAreTest =>
-      'Custom edges are test-only';
+  String get emberPsiphonPagesCustomEdgesAreTest => 'Custom edges are test-only';
 
   @override
   String emberPsiphonPagesCustomTestOnlySni(String value) {
@@ -5409,15 +4937,13 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberPsiphonPagesDeleteTheSavedPsiphon =>
-      'Delete the saved Psiphon logs?';
+  String get emberPsiphonPagesDeleteTheSavedPsiphon => 'Delete the saved Psiphon logs?';
 
   @override
   String get emberPsiphonPagesDisableTimeouts => 'Disable timeouts';
 
   @override
-  String get emberPsiphonPagesEachEntryIsTested =>
-      'Each entry is tested with a real TCP + TLS handshake; the number is that handshake\'s latency. Only built-in Akamai/Fastly edges feed the core — custom edges are a test-only watchlist.';
+  String get emberPsiphonPagesEachEntryIsTested => 'Each entry is tested with a real TCP + TLS handshake; the number is that handshake\'s latency. Only built-in Akamai/Fastly edges feed the core — custom edges are a test-only watchlist.';
 
   @override
   String emberPsiphonPagesEdges(String latDigits) {
@@ -5428,19 +4954,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberPsiphonPagesEnginePsiphon => 'ENGINE · PSIPHON';
 
   @override
-  String get emberPsiphonPagesEveryProtocolDirectNo =>
-      'Every protocol, direct — no fronting, no in-proxy';
+  String get emberPsiphonPagesEveryProtocolDirectNo => 'Every protocol, direct — no fronting, no in-proxy';
 
   @override
   String get emberPsiphonPagesExitRegion => 'Exit Region';
 
   @override
-  String get emberPsiphonPagesFeedTheFastestReachable =>
-      'Feed the fastest reachable edges to the core';
+  String get emberPsiphonPagesFeedTheFastestReachable => 'Feed the fastest reachable edges to the core';
 
   @override
-  String get emberPsiphonPagesFrontedMeekAimedAt =>
-      'Fronted meek aimed at the tested clean edge IPs';
+  String get emberPsiphonPagesFrontedMeekAimedAt => 'Fronted meek aimed at the tested clean edge IPs';
 
   @override
   String get emberPsiphonPagesIpOrHostname => 'IP or hostname';
@@ -5451,19 +4974,16 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberPsiphonPagesMeekThroughCdnFront =>
-      'Meek through CDN front domains, with scanned + tested edges';
+  String get emberPsiphonPagesMeekThroughCdnFront => 'Meek through CDN front domains, with scanned + tested edges';
 
   @override
   String get emberPsiphonPagesNoBridges => 'No bridges';
 
   @override
-  String get emberPsiphonPagesNoEdgesYetThe =>
-      'No edges yet — the built-in list loads with the engine, or add a custom edge below.';
+  String get emberPsiphonPagesNoEdgesYetThe => 'No edges yet — the built-in list loads with the engine, or add a custom edge below.';
 
   @override
-  String get emberPsiphonPagesOnlyThroughYourPaired =>
-      'Only through your paired personal Conduit station';
+  String get emberPsiphonPagesOnlyThroughYourPaired => 'Only through your paired personal Conduit station';
 
   @override
   String emberPsiphonPagesPaired(String value) {
@@ -5471,26 +4991,22 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberPsiphonPagesPasteAFriendS =>
-      'Paste a friend\'s psiphon://pair/ link to use their private Conduit station.';
+  String get emberPsiphonPagesPasteAFriendS => 'Paste a friend\'s psiphon://pair/ link to use their private Conduit station.';
 
   @override
-  String get emberPsiphonPagesPersonalConduitPairing =>
-      'Personal Conduit pairing';
+  String get emberPsiphonPagesPersonalConduitPairing => 'Personal Conduit pairing';
 
   @override
   String get emberPsiphonPagesPinThisEdge => 'Pin this edge';
 
   @override
-  String get emberPsiphonPagesProbeTheEdgeList =>
-      'Probe the edge list with a TLS handshake at connect, so fresh results feed the core';
+  String get emberPsiphonPagesProbeTheEdgeList => 'Probe the edge list with a TLS handshake at connect, so fresh results feed the core';
 
   @override
   String get emberPsiphonPagesPsiphon => 'Psiphon';
 
   @override
-  String get emberPsiphonPagesPublicShirokhorshidServerSet =>
-      'Public Shirokhorshid server set instead of the built-in one';
+  String get emberPsiphonPagesPublicShirokhorshidServerSet => 'Public Shirokhorshid server set instead of the built-in one';
 
   @override
   String get emberPsiphonPagesRemoveEdge => 'Remove edge?';
@@ -5507,19 +5023,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberPsiphonPagesSavePairing => 'Save pairing';
 
   @override
-  String get emberPsiphonPagesScanCdnEdgesBefore =>
-      'Scan CDN edges before connecting';
+  String get emberPsiphonPagesScanCdnEdgesBefore => 'Scan CDN edges before connecting';
 
   @override
-  String get emberPsiphonPagesScannedTestedEdgesCarry =>
-      'Scanned + tested edges carry the fronted rung';
+  String get emberPsiphonPagesScannedTestedEdgesCarry => 'Scanned + tested edges carry the fronted rung';
 
   @override
   String get emberPsiphonPagesShiroBootstrap => 'Shiro bootstrap';
 
   @override
-  String get emberPsiphonPagesSlowerAttemptsFewerEarly =>
-      'Slower attempts, fewer early give-ups';
+  String get emberPsiphonPagesSlowerAttemptsFewerEarly => 'Slower attempts, fewer early give-ups';
 
   @override
   String emberPsiphonPagesSni(String value, String value2) {
@@ -5541,20 +5054,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberPsiphonPagesTestAll => 'Test all';
 
   @override
-  String get emberPsiphonPagesThisIsNotA =>
-      'This is not a Conduit pairing link — it starts with psiphon://pair/';
+  String get emberPsiphonPagesThisIsNotA => 'This is not a Conduit pairing link — it starts with psiphon://pair/';
 
   @override
-  String get emberPsiphonPagesTriesEachMethodIn =>
-      'Tries each method in order; the winner on this network goes first next time';
+  String get emberPsiphonPagesTriesEachMethodIn => 'Tries each method in order; the winner on this network goes first next time';
 
   @override
-  String get emberPsiphonPagesTunnelThroughOtherUsers =>
-      'Tunnel through other users\' Conduit stations (WebRTC)';
+  String get emberPsiphonPagesTunnelThroughOtherUsers => 'Tunnel through other users\' Conduit stations (WebRTC)';
 
   @override
-  String get emberPsiphonPagesUseFastestAutomatically =>
-      'Use fastest automatically';
+  String get emberPsiphonPagesUseFastestAutomatically => 'Use fastest automatically';
 
   @override
   String get emberRegionhopPageBridgeCredentials => 'Bridge credentials';
@@ -5592,12 +5101,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberRegionhopPageNoExitMeasuredYet => 'No exit measured yet';
 
   @override
-  String get emberRegionhopPageNoLocationsOnThis =>
-      'No locations on this panel yet — add them in the web panel.';
+  String get emberRegionhopPageNoLocationsOnThis => 'No locations on this panel yet — add them in the web panel.';
 
   @override
-  String get emberRegionhopPageOneLinePerLocation =>
-      'One line per location: name port user password';
+  String get emberRegionhopPageOneLinePerLocation => 'One line per location: name port user password';
 
   @override
   String emberRegionhopPagePanel(String latDigits, String value) {
@@ -5620,20 +5127,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberRegionhopPageRegionhop => 'RegionHop';
 
   @override
-  String get emberRegionhopPageRegionhopIsYourOwn =>
-      'RegionHop is your own server’s Psiphon exits: each location is a tunnel on the server, reached through an authenticated relay on the same box. Nothing here contacts the panel until you tap Connect.';
+  String get emberRegionhopPageRegionhopIsYourOwn => 'RegionHop is your own server’s Psiphon exits: each location is a tunnel on the server, reached through an authenticated relay on the same box. Nothing here contacts the panel until you tap Connect.';
 
   @override
-  String get emberRegionhopPageSelfHostedPsiphonPanel =>
-      'Self-hosted Psiphon panel';
+  String get emberRegionhopPageSelfHostedPsiphonPanel => 'Self-hosted Psiphon panel';
 
   @override
-  String get emberRegionhopPageTheFullPanelAddress =>
-      'The full panel address, including its path';
+  String get emberRegionhopPageTheFullPanelAddress => 'The full panel address, including its path';
 
   @override
-  String get emberRegionhopPageThePanelReportedToo =>
-      'the panel reported too many login attempts';
+  String get emberRegionhopPageThePanelReportedToo => 'the panel reported too many login attempts';
 
   @override
   String emberRegionhopPageTheTunnelIsUp(String name) {
@@ -5646,16 +5149,13 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberUrnetworkEnginePagesAppliesToTheNext =>
-      'Applies to the next connect';
+  String get emberUrnetworkEnginePagesAppliesToTheNext => 'Applies to the next connect';
 
   @override
-  String get emberUrnetworkEnginePagesBestAvailableIsThe =>
-      'Best Available is the default';
+  String get emberUrnetworkEnginePagesBestAvailableIsThe => 'Best Available is the default';
 
   @override
-  String get emberUrnetworkEnginePagesBestAvailableUrnetworkPicks =>
-      'Best Available — URnetwork picks the strongest exit itself.';
+  String get emberUrnetworkEnginePagesBestAvailableUrnetworkPicks => 'Best Available — URnetwork picks the strongest exit itself.';
 
   @override
   String emberUrnetworkEnginePagesConnected(String value) {
@@ -5668,8 +5168,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberUrnetworkEnginePagesDeleteTheSavedUrnetwork =>
-      'Delete the saved URnetwork logs?';
+  String get emberUrnetworkEnginePagesDeleteTheSavedUrnetwork => 'Delete the saved URnetwork logs?';
 
   @override
   String get emberUrnetworkEnginePagesEngine => 'Engine';
@@ -5691,23 +5190,19 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberUrnetworkEnginePagesLocationBestAvailable =>
-      'Location: Best Available';
+  String get emberUrnetworkEnginePagesLocationBestAvailable => 'Location: Best Available';
 
   @override
-  String get emberUrnetworkEnginePagesNoAccountYetAccounts =>
-      'No account yet. Accounts and hosted proxies live on the URnetwork page in Settings.';
+  String get emberUrnetworkEnginePagesNoAccountYetAccounts => 'No account yet. Accounts and hosted proxies live on the URnetwork page in Settings.';
 
   @override
   String get emberUrnetworkEnginePagesNoLogsYet => 'No logs yet.';
 
   @override
-  String get emberUrnetworkEnginePagesNoUrnetworkAccountAdd =>
-      'No URnetwork account — add one under Settings → URnetwork.';
+  String get emberUrnetworkEnginePagesNoUrnetworkAccountAdd => 'No URnetwork account — add one under Settings → URnetwork.';
 
   @override
-  String get emberUrnetworkEnginePagesNoUrnetworkAccountYet =>
-      'No URnetwork account yet — add one under Settings → URnetwork.';
+  String get emberUrnetworkEnginePagesNoUrnetworkAccountYet => 'No URnetwork account yet — add one under Settings → URnetwork.';
 
   @override
   String emberUrnetworkEnginePagesProviders(String latDigits) {
@@ -5715,16 +5210,13 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberUrnetworkEnginePagesTheStrongestExitChosen =>
-      'The strongest exit, chosen by URnetwork';
+  String get emberUrnetworkEnginePagesTheStrongestExitChosen => 'The strongest exit, chosen by URnetwork';
 
   @override
-  String get emberUrnetworkEnginePagesTheUrnetworkCoreIs =>
-      'The URnetwork core is not included in this build (it ships for arm64 phones).';
+  String get emberUrnetworkEnginePagesTheUrnetworkCoreIs => 'The URnetwork core is not included in this build (it ships for arm64 phones).';
 
   @override
-  String get emberUrnetworkEnginePagesTheUrnetworkEngineFailed =>
-      'The URnetwork engine failed to start';
+  String get emberUrnetworkEnginePagesTheUrnetworkEngineFailed => 'The URnetwork engine failed to start';
 
   @override
   String get emberUrnetworkEnginePagesUrnetworkLogs => 'URnetwork logs';
@@ -5736,8 +5228,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberUrnetworkPageAddProxy => 'Add proxy';
 
   @override
-  String get emberUrnetworkPageAnyProviderOnThe =>
-      'Any provider on the network';
+  String get emberUrnetworkPageAnyProviderOnThe => 'Any provider on the network';
 
   @override
   String get emberUrnetworkPageApiKey => 'API key';
@@ -5762,8 +5253,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberUrnetworkPageDeleteProxy => 'Delete proxy';
 
   @override
-  String get emberUrnetworkPageDeleteThisHostedProxy =>
-      'Delete this hosted proxy from the account? Its profiles are removed and the proxy stops working everywhere it was used.';
+  String get emberUrnetworkPageDeleteThisHostedProxy => 'Delete this hosted proxy from the account? Its profiles are removed and the proxy stops working everywhere it was used.';
 
   @override
   String get emberUrnetworkPageExitReplacing => 'exit replacing';
@@ -5772,11 +5262,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberUrnetworkPageLabelOptional => 'Label (optional)';
 
   @override
-  String emberUrnetworkPageLeft(
-    String label,
-    String urFormatBytes,
-    String value,
-  ) {
+  String emberUrnetworkPageLeft(String label, String urFormatBytes, String value) {
     return '$label · $urFormatBytes left$value';
   }
 
@@ -5787,19 +5273,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberUrnetworkPageNoConfigsYet => 'No configs yet';
 
   @override
-  String get emberUrnetworkPageNoHostedProxiesOn =>
-      'No hosted proxies on this account yet — add one to get its configs.';
+  String get emberUrnetworkPageNoHostedProxiesOn => 'No hosted proxies on this account yet — add one to get its configs.';
 
   @override
-  String get emberUrnetworkPageNoUrnetworkAccountsYet =>
-      'No URnetwork accounts yet. Add an account with its API key and its hosted proxies appear as configs, named by their exit country.';
+  String get emberUrnetworkPageNoUrnetworkAccountsYet => 'No URnetwork accounts yet. Add an account with its API key and its hosted proxies appear as configs, named by their exit country.';
 
   @override
   String get emberUrnetworkPageNotRefreshedYet => 'Not refreshed yet';
 
   @override
-  String get emberUrnetworkPageOneProvideru2019sExitYours =>
-      'One provider’s exit, yours alone, reporting its country. Off: a shared exit in the country.';
+  String get emberUrnetworkPageOneProvideru2019sExitYours => 'One provider’s exit, yours alone, reporting its country. Off: a shared exit in the country.';
 
   @override
   String emberUrnetworkPageProviders(String providerCount) {
@@ -5820,15 +5303,13 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberUrnetworkPageResidentialExitsFromYour =>
-      'Residential exits from your URnetwork accounts';
+  String get emberUrnetworkPageResidentialExitsFromYour => 'Residential exits from your URnetwork accounts';
 
   @override
   String get emberUrnetworkPageSharedExit => 'Shared exit';
 
   @override
-  String get emberUrnetworkPageTheKeyIsStored =>
-      'The key is stored in the device vault only — never in the app’s settings or backups.';
+  String get emberUrnetworkPageTheKeyIsStored => 'The key is stored in the device vault only — never in the app’s settings or backups.';
 
   @override
   String get emberUrnetworkPageUniqueExit => 'unique exit';
@@ -5843,19 +5324,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberUrnetworkPageUrnetwork => 'URnetwork';
 
   @override
-  String get emberUrnetworkPageUrnetworkAnsweredInAn =>
-      'URnetwork answered in an unexpected way.';
+  String get emberUrnetworkPageUrnetworkAnsweredInAn => 'URnetwork answered in an unexpected way.';
 
   @override
   String get emberUrnetworkPageWaitingForAnExit => 'waiting for an exit';
 
   @override
-  String get emberWarpSettingsPageAFreshWarpIdentity =>
-      'A fresh WARP identity is saved.';
+  String get emberWarpSettingsPageAFreshWarpIdentity => 'A fresh WARP identity is saved.';
 
   @override
-  String get emberWarpSettingsPageAWarpIdentityIs =>
-      'A WARP identity is saved on this device. It is never re-registered silently — only the Renew button below replaces it.';
+  String get emberWarpSettingsPageAWarpIdentityIs => 'A WARP identity is saved on this device. It is never re-registered silently — only the Renew button below replaces it.';
 
   @override
   String get emberWarpSettingsPageChainExitShaping => 'Chain exit shaping';
@@ -5864,26 +5342,22 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWarpSettingsPageCoreLogTail => 'Core log (tail)';
 
   @override
-  String get emberWarpSettingsPageEchLookupResolverDoh =>
-      'ECH lookup resolver (DoH)';
+  String get emberWarpSettingsPageEchLookupResolverDoh => 'ECH lookup resolver (DoH)';
 
   @override
   String get emberWarpSettingsPageEmberwarpSettings => 'EmberWarp settings';
 
   @override
-  String get emberWarpSettingsPageExitDialModeExact =>
-      'Exit dial mode (exact text)';
+  String get emberWarpSettingsPageExitDialModeExact => 'Exit dial mode (exact text)';
 
   @override
   String get emberWarpSettingsPageExitFinalmaskJson => 'Exit finalmask (JSON)';
 
   @override
-  String get emberWarpSettingsPageExitLocationEmptyAny =>
-      'Exit location (empty = any)';
+  String get emberWarpSettingsPageExitLocationEmptyAny => 'Exit location (empty = any)';
 
   @override
-  String get emberWarpSettingsPageFragmentTheFirstFlight =>
-      'Fragment the first flight (H2)';
+  String get emberWarpSettingsPageFragmentTheFirstFlight => 'Fragment the first flight (H2)';
 
   @override
   String get emberWarpSettingsPageGatewayScan => 'Gateway scan';
@@ -5895,8 +5369,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWarpSettingsPageHttp2Tcp => 'HTTP/2 (TCP)';
 
   @override
-  String get emberWarpSettingsPageInTunnelDnsEmpty =>
-      'In-tunnel DNS (empty = core default)';
+  String get emberWarpSettingsPageInTunnelDnsEmpty => 'In-tunnel DNS (empty = core default)';
 
   @override
   String get emberWarpSettingsPageIpVersion => 'IP version';
@@ -5908,20 +5381,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWarpSettingsPageMasqueSni => 'MASQUE SNI';
 
   @override
-  String get emberWarpSettingsPageMimMasqueOverMasque =>
-      'MiM (MASQUE over MASQUE)';
+  String get emberWarpSettingsPageMimMasqueOverMasque => 'MiM (MASQUE over MASQUE)';
 
   @override
-  String get emberWarpSettingsPageNoIdentityYetThe =>
-      'No identity yet: the first connect registers one anonymously with Cloudflare.';
+  String get emberWarpSettingsPageNoIdentityYetThe => 'No identity yet: the first connect registers one anonymously with Cloudflare.';
 
   @override
-  String get emberWarpSettingsPagePinnedGatewayHostPort =>
-      'Pinned gateway (host:port, empty = scan)';
+  String get emberWarpSettingsPagePinnedGatewayHostPort => 'Pinned gateway (host:port, empty = scan)';
 
   @override
-  String get emberWarpSettingsPagePinningSetsTheGateway =>
-      'Pinning sets the gateway above; clearing it hands the search back to the core scan.';
+  String get emberWarpSettingsPagePinningSetsTheGateway => 'Pinning sets the gateway above; clearing it hands the search back to the core scan.';
 
   @override
   String get emberWarpSettingsPageQuicH3 => 'QUIC (H3)';
@@ -5933,24 +5402,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWarpSettingsPageResetIdentity2 => 'Reset identity?';
 
   @override
-  String get emberWarpSettingsPageTheRenewalDidNot =>
-      'The renewal did not complete — check the connection and try again.';
+  String get emberWarpSettingsPageTheRenewalDidNot => 'The renewal did not complete — check the connection and try again.';
 
   @override
-  String get emberWarpSettingsPageTheSavedWarpIdentity =>
-      'The saved WARP identity is discarded. The next connect registers a fresh one.';
+  String get emberWarpSettingsPageTheSavedWarpIdentity => 'The saved WARP identity is discarded. The next connect registers a fresh one.';
 
   @override
-  String get emberWarpSettingsPageTheUnderlayEveryV2ray =>
-      'The underlay every V2Ray session dials through. Applies to the next session.';
+  String get emberWarpSettingsPageTheUnderlayEveryV2ray => 'The underlay every V2Ray session dials through. Applies to the next session.';
 
   @override
-  String get emberWarpSettingsPageTheseTwoShapeThe =>
-      'These two shape the exit hop when EmberWarp runs as the V2Ray underlay: the exit-node is the hop that really dials. In standalone EmberWarp mode there is no Xray in the path, so they rest.';
+  String get emberWarpSettingsPageTheseTwoShapeThe => 'These two shape the exit hop when EmberWarp runs as the V2Ray underlay: the exit-node is the hop that really dials. In standalone EmberWarp mode there is no Xray in the path, so they rest.';
 
   @override
-  String get emberWarpSettingsPageWithEchOnThe =>
-      'With ECH on, the gateway lookup always uses an encrypted resolver — never plain DNS.';
+  String get emberWarpSettingsPageWithEchOnThe => 'With ECH on, the gateway lookup always uses an encrypted resolver — never plain DNS.';
 
   @override
   String get emberWgScanPageConnecting => 'Connecting…';
@@ -5961,12 +5425,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberWgScanPageDisconnectBeforeScanningThe =>
-      'Disconnect before scanning — the probes must travel directly, not through the running tunnel.';
+  String get emberWgScanPageDisconnectBeforeScanningThe => 'Disconnect before scanning — the probes must travel directly, not through the running tunnel.';
 
   @override
-  String get emberWgScanPageEndpointScanningProbesCloudflare =>
-      'Endpoint scanning probes Cloudflare WARP endpoints — this config’s peer is not a WARP peer, so a scan could never find an answer for it.';
+  String get emberWgScanPageEndpointScanningProbesCloudflare => 'Endpoint scanning probes Cloudflare WARP endpoints — this config’s peer is not a WARP peer, so a scan could never find an answer for it.';
 
   @override
   String emberWgScanPageHandshakeMs(String latDigits) {
@@ -5974,8 +5436,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberWgScanPageNoEndpointAnsweredThe =>
-      'No endpoint answered the handshake. The network may be filtering WireGuard, or the sampled endpoints are down.';
+  String get emberWgScanPageNoEndpointAnsweredThe => 'No endpoint answered the handshake. The network may be filtering WireGuard, or the sampled endpoints are down.';
 
   @override
   String emberWgScanPageProbedOfEndpoints(String latDigits, String latDigits2) {
@@ -5992,20 +5453,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWgScanPageStartScan => 'Start scan';
 
   @override
-  String get emberWgScanPageThatEndpointAnsweredThe =>
-      'That endpoint answered the scan but the tunnel did not start — check the core logs.';
+  String get emberWgScanPageThatEndpointAnsweredThe => 'That endpoint answered the scan but the tunnel did not start — check the core logs.';
 
   @override
-  String get emberWgScanPageTheScanCouldNot =>
-      'The scan could not run. Try again.';
+  String get emberWgScanPageTheScanCouldNot => 'The scan could not run. Try again.';
 
   @override
-  String get emberWgScanPageTheScanSamplesEndpoints =>
-      'The scan samples endpoints from Cloudflare’s WARP ranges and probes each with a real WireGuard handshake using this config’s own keys and AmneziaWG parameters. Only endpoints that answer the handshake are listed, with the handshake time.';
+  String get emberWgScanPageTheScanSamplesEndpoints => 'The scan samples endpoints from Cloudflare’s WARP ranges and probes each with a real WireGuard handshake using this config’s own keys and AmneziaWG parameters. Only endpoints that answer the handshake are listed, with the handshake time.';
 
   @override
-  String get emberWgScanPageThisConfigu2019sKeysOr =>
-      'This config’s keys or AmneziaWG values could not be used for a handshake probe. Check the config in the editor first.';
+  String get emberWgScanPageThisConfigu2019sKeysOr => 'This config’s keys or AmneziaWG values could not be used for a handshake probe. Check the config in the editor first.';
 
   @override
   String emberWgScanPageWorkingEndpointTapOne(String latDigits, String value) {
@@ -6022,16 +5479,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWireguardPagesAmneziawg20 => 'AmneziaWG 2.0';
 
   @override
-  String get emberWireguardPagesAmneziawgFailedRunningPlain =>
-      'AmneziaWG failed — running plain WireGuard';
+  String get emberWireguardPagesAmneziawgFailedRunningPlain => 'AmneziaWG failed — running plain WireGuard';
 
   @override
-  String get emberWireguardPagesAmneziawgRunsObfuscated =>
-      'AmneziaWG — runs obfuscated';
+  String get emberWireguardPagesAmneziawgRunsObfuscated => 'AmneziaWG — runs obfuscated';
 
   @override
-  String get emberWireguardPagesAppsAllAppsUse =>
-      'Apps: all apps use this tunnel';
+  String get emberWireguardPagesAppsAllAppsUse => 'Apps: all apps use this tunnel';
 
   @override
   String emberWireguardPagesAppsAppsBypassThis(String latDigits) {
@@ -6047,8 +5501,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWireguardPagesBringYourOwnConfig => 'Bring your own config';
 
   @override
-  String get emberWireguardPagesCarriesThePeeru2019sUdp =>
-      'Carries the peer’s UDP inside a WebSocket tunnel (wstunnel) — for networks where the WireGuard endpoint is blocked but a ws/wss endpoint passes. A wstunnel server must run at the other end; it dials the real peer. Applies to WireGuard configs on the V2Ray engine; AmneziaWG-engine sessions are not wrapped.';
+  String get emberWireguardPagesCarriesThePeeru2019sUdp => 'Carries the peer’s UDP inside a WebSocket tunnel (wstunnel) — for networks where the WireGuard endpoint is blocked but a ws/wss endpoint passes. A wstunnel server must run at the other end; it dials the real peer. Applies to WireGuard configs on the V2Ray engine; AmneziaWG-engine sessions are not wrapped.';
 
   @override
   String get emberWireguardPagesConfigFileSaved => 'Config file saved';
@@ -6059,19 +5512,16 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberWireguardPagesCopyAConfFileu2019s =>
-      'Copy a .conf file’s text first, then tap import';
+  String get emberWireguardPagesCopyAConfFileu2019s => 'Copy a .conf file’s text first, then tap import';
 
   @override
-  String get emberWireguardPagesCopyAWireguardLink =>
-      'Copy a wireguard:// link first, then tap import';
+  String get emberWireguardPagesCopyAWireguardLink => 'Copy a wireguard:// link first, then tap import';
 
   @override
   String get emberWireguardPagesCouldNotReadThat => 'Could not read that file';
 
   @override
-  String get emberWireguardPagesCouldNotReadThe =>
-      'Could not read the clipboard';
+  String get emberWireguardPagesCouldNotReadThe => 'Could not read the clipboard';
 
   @override
   String emberWireguardPagesDelete(String displayName) {
@@ -6087,8 +5537,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWireguardPagesEngineWireguard => 'ENGINE · WIREGUARD';
 
   @override
-  String get emberWireguardPagesEnterTheWstunnelServer =>
-      'Enter the wstunnel server URL.';
+  String get emberWireguardPagesEnterTheWstunnelServer => 'Enter the wstunnel server URL.';
 
   @override
   String emberWireguardPagesExit(String value) {
@@ -6104,8 +5553,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWireguardPagesExitUnverified => 'Exit: unverified';
 
   @override
-  String get emberWireguardPagesExitVerifiedThroughThe =>
-      'Exit verified through the tunnel';
+  String get emberWireguardPagesExitVerifiedThroughThe => 'Exit verified through the tunnel';
 
   @override
   String get emberWireguardPagesExportConf => 'Export .conf';
@@ -6128,13 +5576,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWireguardPagesImportFile => 'Import file';
 
   @override
-  String emberWireguardPagesImportedConfig(
-    String latDigits,
-    String value,
-    String value2,
-    String value3,
-    String value4,
-  ) {
+  String emberWireguardPagesImportedConfig(String latDigits, String value, String value2, String value3, String value4) {
     return 'Imported $latDigits config$value$value2$value3$value4';
   }
 
@@ -6144,8 +5586,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberWireguardPagesJ1J3NotSupported =>
-      'J1–J3 not supported by this engine — ignored';
+  String get emberWireguardPagesJ1J3NotSupported => 'J1–J3 not supported by this engine — ignored';
 
   @override
   String get emberWireguardPagesLastHandshake => 'LAST HANDSHAKE';
@@ -6154,31 +5595,25 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWireguardPagesLinkCopied => 'Link copied';
 
   @override
-  String get emberWireguardPagesNameForTheImported =>
-      'Name for the imported config';
+  String get emberWireguardPagesNameForTheImported => 'Name for the imported config';
 
   @override
-  String get emberWireguardPagesNoHandshakeYetThe =>
-      'No handshake yet — the peer has not answered.';
+  String get emberWireguardPagesNoHandshakeYetThe => 'No handshake yet — the peer has not answered.';
 
   @override
-  String get emberWireguardPagesNoPeerOfThis =>
-      'No peer of this config carried traffic — the endpoints may be filtered or down';
+  String get emberWireguardPagesNoPeerOfThis => 'No peer of this config carried traffic — the endpoints may be filtered or down';
 
   @override
   String get emberWireguardPagesNoResponseYet => 'No response yet';
 
   @override
-  String get emberWireguardPagesNoWireguardConfigsYet =>
-      'No WireGuard configs yet — import a .conf file or a wireguard:// link in the configurations panel.';
+  String get emberWireguardPagesNoWireguardConfigsYet => 'No WireGuard configs yet — import a .conf file or a wireguard:// link in the configurations panel.';
 
   @override
-  String get emberWireguardPagesNothingHereYetImport =>
-      'Nothing here yet. Import a .conf file from storage, or paste its text; several peers in one file become a fallback group.';
+  String get emberWireguardPagesNothingHereYetImport => 'Nothing here yet. Import a .conf file from storage, or paste its text; several peers in one file become a fallback group.';
 
   @override
-  String get emberWireguardPagesNothingImportableInThe =>
-      'Nothing importable in the clipboard';
+  String get emberWireguardPagesNothingImportableInThe => 'Nothing importable in the clipboard';
 
   @override
   String get emberWireguardPagesPasteConf => 'Paste .conf';
@@ -6209,50 +5644,40 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWireguardPagesSaveUrl => 'Save URL';
 
   @override
-  String get emberWireguardPagesScanCloudflareWarpEndpoints =>
-      'Scan Cloudflare WARP endpoints with this config’s own handshake.';
+  String get emberWireguardPagesScanCloudflareWarpEndpoints => 'Scan Cloudflare WARP endpoints with this config’s own handshake.';
 
   @override
   String get emberWireguardPagesScanQr => 'Scan QR';
 
   @override
-  String get emberWireguardPagesSelectAWireguardConfig =>
-      'Select a WireGuard config first, then scan for its fastest endpoint.';
+  String get emberWireguardPagesSelectAWireguardConfig => 'Select a WireGuard config first, then scan for its fastest endpoint.';
 
   @override
-  String get emberWireguardPagesSessionsForwardThroughThis =>
-      'Sessions forward through this server.';
+  String get emberWireguardPagesSessionsForwardThroughThis => 'Sessions forward through this server.';
 
   @override
-  String get emberWireguardPagesThatFileIsNot =>
-      'That file is not a valid WireGuard config';
+  String get emberWireguardPagesThatFileIsNot => 'That file is not a valid WireGuard config';
 
   @override
-  String get emberWireguardPagesThatFileIsToo =>
-      'That file is too large to import (256 KB max)';
+  String get emberWireguardPagesThatFileIsToo => 'That file is too large to import (256 KB max)';
 
   @override
-  String get emberWireguardPagesThatTextIsNot =>
-      'That text is not a WireGuard config — no [Interface] section';
+  String get emberWireguardPagesThatTextIsNot => 'That text is not a WireGuard config — no [Interface] section';
 
   @override
-  String get emberWireguardPagesTheUrlMustStart =>
-      'The URL must start with ws:// or wss:// — nothing was saved.';
+  String get emberWireguardPagesTheUrlMustStart => 'The URL must start with ws:// or wss:// — nothing was saved.';
 
   @override
-  String get emberWireguardPagesTheUrlMustStart2 =>
-      'The URL must start with ws:// or wss://.';
+  String get emberWireguardPagesTheUrlMustStart2 => 'The URL must start with ws:// or wss://.';
 
   @override
-  String get emberWireguardPagesThisRemovesTheConfig =>
-      'This removes the config and its stored traffic totals. If it is connected, it is disconnected first.';
+  String get emberWireguardPagesThisRemovesTheConfig => 'This removes the config and its stored traffic totals. If it is connected, it is disconnected first.';
 
   @override
   String get emberWireguardPagesTrafficIsFlowing => 'Traffic is flowing';
 
   @override
-  String get emberWireguardPagesTunnelIsUpBut =>
-      'Tunnel is up, but the peer has not answered yet — no traffic has flowed and the exit is unverified.';
+  String get emberWireguardPagesTunnelIsUpBut => 'Tunnel is up, but the peer has not answered yet — no traffic has flowed and the exit is unverified.';
 
   @override
   String emberWireguardPagesTunnelUp(String displayName) {
@@ -6263,39 +5688,29 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWireguardPagesWireguard => 'WireGuard';
 
   @override
-  String emberWireguardPagesWireguardConfigInThe(
-    String latDigits,
-    String value,
-  ) {
+  String emberWireguardPagesWireguardConfigInThe(String latDigits, String value) {
     return '$latDigits WireGuard config$value in the store';
   }
 
   @override
-  String emberWireguardPagesWireguardConfigPickOne(
-    String latDigits,
-    String value,
-  ) {
+  String emberWireguardPagesWireguardConfigPickOne(String latDigits, String value) {
     return '$latDigits WireGuard config$value — pick one in the configurations panel.';
   }
 
   @override
-  String get emberWireguardPagesWireguardConfigurations =>
-      'WireGuard configurations';
+  String get emberWireguardPagesWireguardConfigurations => 'WireGuard configurations';
 
   @override
-  String get emberWireguardPagesWireguardOverWebsocket =>
-      'WireGuard over WebSocket';
+  String get emberWireguardPagesWireguardOverWebsocket => 'WireGuard over WebSocket';
 
   @override
-  String get emberWireguardPagesWireguardRidesTheV2ray =>
-      'WireGuard rides the V2Ray engine’s core as an outbound — the same tunnel, stats and routing as every other config. A config with several peers tries them in order until one carries traffic (peer fallback). A config with AmneziaWG parameters runs on Ember’s AmneziaWG engine instead, with the obfuscation applied for real; a peer the obfuscated tunnel cannot reach falls back to plain WireGuard.';
+  String get emberWireguardPagesWireguardRidesTheV2ray => 'WireGuard rides the V2Ray engine’s core as an outbound — the same tunnel, stats and routing as every other config. A config with several peers tries them in order until one carries traffic (peer fallback). A config with AmneziaWG parameters runs on Ember’s AmneziaWG engine instead, with the obfuscation applied for real; a peer the obfuscated tunnel cannot reach falls back to plain WireGuard.';
 
   @override
   String get emberWireguardPagesWstunnelServerUrl => 'wstunnel server URL';
 
   @override
-  String get emberWireguardPagesYourOwnConfigsNo =>
-      'Your own configs, no account';
+  String get emberWireguardPagesYourOwnConfigsNo => 'Your own configs, no account';
 
   @override
   String get emberMozillaBootstrapOff => 'Off';
@@ -6304,24 +5719,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberMozillaBootstrapDirect => 'Direct';
 
   @override
-  String get emberPsiphonPagesAutoFrontedAndPlain =>
-      'Auto — fronted and plain rungs alternate';
+  String get emberPsiphonPagesAutoFrontedAndPlain => 'Auto — fronted and plain rungs alternate';
 
   @override
-  String get emberPsiphonPagesBridgesOnlyNoPlain =>
-      'Bridges only — no plain direct rung';
+  String get emberPsiphonPagesBridgesOnlyNoPlain => 'Bridges only — no plain direct rung';
 
   @override
-  String get emberPsiphonPagesNoBridgesDirectAnd =>
-      'No bridges — direct and relayed only';
+  String get emberPsiphonPagesNoBridgesDirectAnd => 'No bridges — direct and relayed only';
 
   @override
-  String get emberWireguardPagesImportNoteAwg =>
-      ' — AmneziaWG parameters found: runs with AmneziaWG obfuscation (falls back to plain WireGuard if the obfuscated tunnel cannot reach the server)';
+  String get emberWireguardPagesImportNoteAwg => ' — AmneziaWG parameters found: runs with AmneziaWG obfuscation (falls back to plain WireGuard if the obfuscated tunnel cannot reach the server)';
 
   @override
-  String get emberWireguardPagesImportNoteJ =>
-      ' — note: J1–J3 parameters are not supported by this engine and are ignored';
+  String get emberWireguardPagesImportNoteJ => ' — note: J1–J3 parameters are not supported by this engine and are ignored';
 
   @override
   String emberWireguardPagesImportNoteFamily(String familyNote) {
@@ -6385,20 +5795,15 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String emberFastestPruneSheetIsTheActiveConfig(
-    String value,
-    String latDigits,
-  ) {
+  String emberFastestPruneSheetIsTheActiveConfig(String value, String latDigits) {
     return '\"$value\" is the active config — it stays even though it is outside the fastest $latDigits.';
   }
 
   @override
-  String get emberFastestPruneSheetKeepOnlyTheFastest =>
-      'Keep only the fastest';
+  String get emberFastestPruneSheetKeepOnlyTheFastest => 'Keep only the fastest';
 
   @override
-  String get emberFastestPruneSheetNoTestResultsYet =>
-      'No test results yet in this scope — run Test All to measure every config first. Pruning without results would delete configs blind.';
+  String get emberFastestPruneSheetNoTestResultsYet => 'No test results yet in this scope — run Test All to measure every config first. Pruning without results would delete configs blind.';
 
   @override
   String emberFastestPruneSheetOfThemNeverTested(String latDigits) {
@@ -6406,19 +5811,12 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String emberFastestPruneSheetOnlyConfigsInThis(
-    String latDigits,
-    String latDigits2,
-  ) {
+  String emberFastestPruneSheetOnlyConfigsInThis(String latDigits, String latDigits2) {
     return 'Only $latDigits configs in this scope — already within the fastest $latDigits2.';
   }
 
   @override
-  String emberFastestPruneSheetOnlyOfConfigsHave(
-    String latDigits,
-    String latDigits2,
-    String latDigits3,
-  ) {
+  String emberFastestPruneSheetOnlyOfConfigsHave(String latDigits, String latDigits2, String latDigits3) {
     return 'Only $latDigits of $latDigits2 configs have test results — the fastest $latDigits3 cannot be picked from that alone. Run Test All to measure the rest first.';
   }
 
@@ -6441,8 +5839,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberLeakTestPageCannotBeMeasuredFrom =>
-      'Cannot be measured from the app: only the resolver knows where it answers from. What the app controls is WHICH resolver is used (above).';
+  String get emberLeakTestPageCannotBeMeasuredFrom => 'Cannot be measured from the app: only the resolver knows where it answers from. What the app controls is WHICH resolver is used (above).';
 
   @override
   String emberLeakTestPageCheckWhetherThisResolver(String dnsEndpoint) {
@@ -6450,8 +5847,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberLeakTestPageCouldNotBeRead =>
-      'Could not be read for this engine yet — give the session a few seconds.';
+  String get emberLeakTestPageCouldNotBeRead => 'Could not be read for this engine yet — give the session a few seconds.';
 
   @override
   String get emberLeakTestPageDnsCountryVsExit => 'DNS country vs exit country';
@@ -6463,8 +5859,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLeakTestPageEncryptDiagnostics => 'Encrypt diagnostics';
 
   @override
-  String get emberLeakTestPageEncryptedDiagnosticsCopiedThe =>
-      'Encrypted diagnostics copied — the password is the only way back in; Ember does not keep it.';
+  String get emberLeakTestPageEncryptedDiagnosticsCopiedThe => 'Encrypted diagnostics copied — the password is the only way back in; Ember does not keep it.';
 
   @override
   String get emberLeakTestPageExitCountry => 'Exit country';
@@ -6485,8 +5880,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLeakTestPageNotReadYet => 'Not read yet.';
 
   @override
-  String get emberLeakTestPageNothingIsConnectedConnect =>
-      'Nothing is connected — connect first, then run the test.';
+  String get emberLeakTestPageNothingIsConnectedConnect => 'Nothing is connected — connect first, then run the test.';
 
   @override
   String get emberLeakTestPageRepeatThePassword => 'Repeat the password';
@@ -6503,8 +5897,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberLeakTestPageTheInAppWebrtc =>
-      'The in-app WebRTC probe gathered no ICE host candidates — WebRTC exposes no local address from inside the app right now.';
+  String get emberLeakTestPageTheInAppWebrtc => 'The in-app WebRTC probe gathered no ICE host candidates — WebRTC exposes no local address from inside the app right now.';
 
   @override
   String emberLeakTestPageTheInAppWebrtc2(String length, String value) {
@@ -6512,12 +5905,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberLeakTestPageThePasswordsDoNot =>
-      'The passwords do not match.';
+  String get emberLeakTestPageThePasswordsDoNot => 'The passwords do not match.';
 
   @override
-  String get emberLeakTestPageThisEngineManagesIts =>
-      'This engine manages its own DNS; the app cannot see which resolver answers.';
+  String get emberLeakTestPageThisEngineManagesIts => 'This engine manages its own DNS; the app cannot see which resolver answers.';
 
   @override
   String emberLeakTestPageThisSessionIsConfigured(String dnsEndpoint) {
@@ -6531,12 +5922,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLeakTestPageWebrtcInAppProbe => 'WebRTC (in-app probe)';
 
   @override
-  String get emberLeakTestPageWebrtcLivesInBrowsers =>
-      'WebRTC lives in browsers and calling apps, not in the tunnel — the app cannot measure it. While connected, a browser leak-test page shows what WebRTC reveals; with the VPN up it should show the exit IP, not your real one.';
+  String get emberLeakTestPageWebrtcLivesInBrowsers => 'WebRTC lives in browsers and calling apps, not in the tunnel — the app cannot measure it. While connected, a browser leak-test page shows what WebRTC reveals; with the VPN up it should show the exit IP, not your real one.';
 
   @override
-  String get emberLeakTestPageWhatTheOutsideWorld =>
-      'What the outside world sees while you are connected — and what no app can measure from the phone itself.';
+  String get emberLeakTestPageWhatTheOutsideWorld => 'What the outside world sees while you are connected — and what no app can measure from the phone itself.';
 
   @override
   String get emberLicensesPageCcBySa4 => 'CC BY-SA 4.0';
@@ -6551,8 +5940,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLicensesPageGeoipDataNotice => 'GeoIP data notice';
 
   @override
-  String get emberLicensesPageGnuAfferoGeneralPublic =>
-      'GNU Affero General Public License 3.0';
+  String get emberLicensesPageGnuAfferoGeneralPublic => 'GNU Affero General Public License 3.0';
 
   @override
   String get emberLicensesPageGnuAgpl30 => 'GNU AGPL-3.0';
@@ -6567,12 +5955,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLicensesPageMitLicense => 'MIT License';
 
   @override
-  String get emberLicensesPageMozillaPublicLicense2 =>
-      'Mozilla Public License 2.0';
+  String get emberLicensesPageMozillaPublicLicense2 => 'Mozilla Public License 2.0';
 
   @override
-  String get emberLicensesPageOfflineCountryDataV2fly =>
-      'Offline country data (v2fly/geoip)';
+  String get emberLicensesPageOfflineCountryDataV2fly => 'Offline country data (v2fly/geoip)';
 
   @override
   String get emberLicensesPageOpenvpn3Core => 'OpenVPN3 core';
@@ -6599,41 +5985,34 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLicensesPageReadTheMitText => 'Read the MIT text';
 
   @override
-  String get emberLicensesPageShirokhorshidBootstrap =>
-      'Shirokhorshid bootstrap';
+  String get emberLicensesPageShirokhorshidBootstrap => 'Shirokhorshid bootstrap';
 
   @override
   String get emberLicensesPageSourceErebeWstunnel => 'Source: erebe/wstunnel';
 
   @override
-  String get emberLicensesPageSourceMatinsenpaiSenpaiscanner =>
-      'Source: matinsenpai/senpaiscanner';
+  String get emberLicensesPageSourceMatinsenpaiSenpaiscanner => 'Source: matinsenpai/senpaiscanner';
 
   @override
   String get emberLicensesPageSourceMygodDnstt => 'Source: Mygod/dnstt';
 
   @override
-  String get emberLicensesPageSourceOpenvpnOpenvpn3 =>
-      'Source: OpenVPN/openvpn3';
+  String get emberLicensesPageSourceOpenvpnOpenvpn3 => 'Source: OpenVPN/openvpn3';
 
   @override
-  String get emberLicensesPageSourcePatternihaAether =>
-      'Source: patterniha/Aether';
+  String get emberLicensesPageSourcePatternihaAether => 'Source: patterniha/Aether';
 
   @override
-  String get emberLicensesPageSourcePsiphonLabsPsiphon =>
-      'Source: Psiphon-Labs/psiphon-tunnel-core';
+  String get emberLicensesPageSourcePsiphonLabsPsiphon => 'Source: Psiphon-Labs/psiphon-tunnel-core';
 
   @override
-  String get emberLicensesPageSourceShirokhorshidShirokhorshidAndroid =>
-      'Source: shirokhorshid/shirokhorshid-android';
+  String get emberLicensesPageSourceShirokhorshidShirokhorshidAndroid => 'Source: shirokhorshid/shirokhorshid-android';
 
   @override
   String get emberLicensesPageSourceV2flyGeoip => 'Source: v2fly/geoip';
 
   @override
-  String get emberLicensesPageSourceWgtunnelAndroid =>
-      'Source: wgtunnel/android';
+  String get emberLicensesPageSourceWgtunnelAndroid => 'Source: wgtunnel/android';
 
   @override
   String get emberLicensesPageSourceWgtunnelCore => 'Source: wgtunnel/core';
@@ -6642,52 +6021,40 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLicensesPageSourceXtlsXrayCore => 'Source: XTLS/Xray-core';
 
   @override
-  String get emberLicensesPageTheAmneziawgEngineThe =>
-      'The AmneziaWG engine: the tunnel backend, its Android JNI bridge and its config parser, from the WG Tunnel project by Zane Schepke and contributors. Its tunnel library is built on amneziawg-go by the Amnezia VPN team (MIT License), its config parser embeds a Curve25519 implementation (Apache License 2.0), and the backend links hev-socks5-tunnel, Copyright (c) hev and contributors (MIT License), per the core’s NOTICE file.';
+  String get emberLicensesPageTheAmneziawgEngineThe => 'The AmneziaWG engine: the tunnel backend, its Android JNI bridge and its config parser, from the WG Tunnel project by Zane Schepke and contributors. Its tunnel library is built on amneziawg-go by the Amnezia VPN team (MIT License), its config parser embeds a Curve25519 implementation (Apache License 2.0), and the backend links hev-socks5-tunnel, Copyright (c) hev and contributors (MIT License), per the core’s NOTICE file.';
 
   @override
-  String get emberLicensesPageTheDnsttUnderlayu2019sTunnel =>
-      'The DNSTT underlay’s tunnel client, by David Fifield and contributors — DNS tunnel transport for the V2Ray chain.';
+  String get emberLicensesPageTheDnsttUnderlayu2019sTunnel => 'The DNSTT underlay’s tunnel client, by David Fifield and contributors — DNS tunnel transport for the V2Ray chain.';
 
   @override
-  String get emberLicensesPageTheLicenseTextCould =>
-      'The license text could not be loaded.';
+  String get emberLicensesPageTheLicenseTextCould => 'The license text could not be loaded.';
 
   @override
-  String get emberLicensesPageTheNoticeTextCould =>
-      'The notice text could not be loaded.';
+  String get emberLicensesPageTheNoticeTextCould => 'The notice text could not be loaded.';
 
   @override
-  String get emberLicensesPageTheOfflineCountryTables =>
-      'The offline country tables the app consults when an exit lookup cannot name a country: adapted from the v2fly/geoip release 202610050438 — country ranges converted to sorted, merged IP ranges, with private, test and unspecified groups omitted. The v2fly project also credits free IP geolocation data by DB-IP (CC BY 4.0).';
+  String get emberLicensesPageTheOfflineCountryTables => 'The offline country tables the app consults when an exit lookup cannot name a country: adapted from the v2fly/geoip release 202610050438 — country ranges converted to sorted, merged IP ranges, with private, test and unspecified groups omitted. The v2fly project also credits free IP geolocation data by DB-IP (CC BY 4.0).';
 
   @override
-  String get emberLicensesPageTheOpenvpnEngineS =>
-      'The OpenVPN engine’s protocol core.';
+  String get emberLicensesPageTheOpenvpnEngineS => 'The OpenVPN engine’s protocol core.';
 
   @override
-  String get emberLicensesPageTheOptionalShiroBootstrap =>
-      'The optional Shiro bootstrap in Psiphon settings: the public partner bootstrap from the Shirokhorshid project (Shirokhorshid/MehrON) — identity set, embedded server list and fronting overrides, used only when the toggle is on.';
+  String get emberLicensesPageTheOptionalShiroBootstrap => 'The optional Shiro bootstrap in Psiphon settings: the public partner bootstrap from the Shirokhorshid project (Shirokhorshid/MehrON) — identity set, embedded server list and fronting overrides, used only when the toggle is on.';
 
   @override
-  String get emberLicensesPageThePsiphonEngineu2019sTunnel =>
-      'The Psiphon engine’s tunnel core (psiphon-tunnel-core, by Psiphon Inc. and contributors), run through its Android host library.';
+  String get emberLicensesPageThePsiphonEngineu2019sTunnel => 'The Psiphon engine’s tunnel core (psiphon-tunnel-core, by Psiphon Inc. and contributors), run through its Android host library.';
 
   @override
-  String get emberLicensesPageTheSenpaiEndpointScanner =>
-      'The Senpai endpoint scanner in the DPI Lab, by matinsenpai and contributors — the binary ships unmodified from the LML release, under the MIT License.';
+  String get emberLicensesPageTheSenpaiEndpointScanner => 'The Senpai endpoint scanner in the DPI Lab, by matinsenpai and contributors — the binary ships unmodified from the LML release, under the MIT License.';
 
   @override
-  String get emberLicensesPageTheV2rayEngineWith =>
-      'The V2Ray engine, with the dialMode / Finalmask / +one patches from the patterniha fork of XTLS/Xray-core.';
+  String get emberLicensesPageTheV2rayEngineWith => 'The V2Ray engine, with the dialMode / Finalmask / +one patches from the patterniha fork of XTLS/Xray-core.';
 
   @override
-  String get emberLicensesPageTheWarpEngineIs =>
-      'The WARP engine is built from the Aether client by patterniha (source at commit d58f9d5), renamed as its trademark policy requires. Under the AGPL, the complete corresponding source is available at the link below, and the full license text ships with the app.';
+  String get emberLicensesPageTheWarpEngineIs => 'The WARP engine is built from the Aether client by patterniha (source at commit d58f9d5), renamed as its trademark policy requires. Under the AGPL, the complete corresponding source is available at the link below, and the full license text ships with the app.';
 
   @override
-  String get emberLicensesPageTheWireguardOverWebsocket =>
-      'The WireGuard-over-WebSocket forwarder, by erebe and contributors.';
+  String get emberLicensesPageTheWireguardOverWebsocket => 'The WireGuard-over-WebSocket forwarder, by erebe and contributors.';
 
   @override
   String get emberLicensesPageWgTunnelBackend => 'WG Tunnel backend';
@@ -6699,12 +6066,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLicensesPageXrayCorePatched => 'Xray core (patched)';
 
   @override
-  String get emberPairingAllCodesReceivedEnter =>
-      'All codes received — enter the password.';
+  String get emberPairingAllCodesReceivedEnter => 'All codes received — enter the password.';
 
   @override
-  String get emberPairingClearedPointTheCamera =>
-      'Cleared — point the camera at the transfer codes.';
+  String get emberPairingClearedPointTheCamera => 'Cleared — point the camera at the transfer codes.';
 
   @override
   String emberPairingCodeOfScanThem(String value, String length) {
@@ -6723,12 +6088,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberPairingNoTransferCodeFound =>
-      'No transfer code found in that image.';
+  String get emberPairingNoTransferCodeFound => 'No transfer code found in that image.';
 
   @override
-  String get emberPairingPointTheCameraAt =>
-      'Point the camera at the transfer codes.';
+  String get emberPairingPointTheCameraAt => 'Point the camera at the transfer codes.';
 
   @override
   String get emberPairingSendToAnotherDevice => 'Send to another device';
@@ -6742,38 +6105,27 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberPairingThatPayloadIsNot =>
-      'That payload is not an Ember backup.';
+  String get emberPairingThatPayloadIsNot => 'That payload is not an Ember backup.';
 
   @override
-  String get emberPairingTheSavedDataCould =>
-      'The saved data could not be read, so there is nothing to send.';
+  String get emberPairingTheSavedDataCould => 'The saved data could not be read, so there is nothing to send.';
 
   @override
   String get emberPairingTransferPassword => 'Transfer password';
 
   @override
-  String emberPairingTransferredConfigsSubscriptions(
-    String profiles,
-    String subscriptions,
-    String value,
-    String value2,
-    String value3,
-  ) {
+  String emberPairingTransferredConfigsSubscriptions(String profiles, String subscriptions, String value, String value2, String value3) {
     return 'Transferred: $profiles configs, $subscriptions subscriptions$value$value2$value3';
   }
 
   @override
-  String get emberPairingUseAPasswordOf =>
-      'Use a password of at least 4 characters.';
+  String get emberPairingUseAPasswordOf => 'Use a password of at least 4 characters.';
 
   @override
-  String get emberPairingWrongPasswordOrThe =>
-      'Wrong password, or the codes are damaged.';
+  String get emberPairingWrongPasswordOrThe => 'Wrong password, or the codes are damaged.';
 
   @override
-  String get emberPairingYourConfigsAndSubscriptions =>
-      'Your configs and subscriptions are sealed with a password only you know — the QR codes alone reveal nothing. On the other device: Settings → Restore → Receive from another device.';
+  String get emberPairingYourConfigsAndSubscriptions => 'Your configs and subscriptions are sealed with a password only you know — the QR codes alone reveal nothing. On the other device: Settings → Restore → Receive from another device.';
 
   @override
   String get emberQrPagesCouldNotImportThat => 'Could not import that text.';
@@ -6793,37 +6145,27 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberQrPagesNoQrCodeFound => 'No QR code found in that image';
 
   @override
-  String get emberQrPagesNoteThisLinkWas =>
-      'Note: this link was past its expiry — imported anyway (expiry is advisory).';
+  String get emberQrPagesNoteThisLinkWas => 'Note: this link was past its expiry — imported anyway (expiry is advisory).';
 
   @override
-  String get emberQrPagesPointTheCameraAt =>
-      'Point the camera at a QR code — a config link or a subscription URL.';
+  String get emberQrPagesPointTheCameraAt => 'Point the camera at a QR code — a config link or a subscription URL.';
 
   @override
-  String get emberQrPagesScanWithEmberOn =>
-      'Scan with Ember on another device to add this subscription there.';
+  String get emberQrPagesScanWithEmberOn => 'Scan with Ember on another device to add this subscription there.';
 
   @override
-  String emberQrPagesSubscriptionAddedConfig(
-    String name,
-    String configs,
-    String value,
-  ) {
+  String emberQrPagesSubscriptionAddedConfig(String name, String configs, String value) {
     return 'Subscription \"$name\" added ($configs config$value)';
   }
 
   @override
-  String get emberQrPagesThatPasswordDidNot =>
-      'That password did not open the protected link.';
+  String get emberQrPagesThatPasswordDidNot => 'That password did not open the protected link.';
 
   @override
-  String get emberQrPagesThisShareLinkIs =>
-      'This share link is protected with a password.';
+  String get emberQrPagesThisShareLinkIs => 'This share link is protected with a password.';
 
   @override
-  String get emberQrPagesThisSubscriptionAddressUses =>
-      'This subscription address uses plain http, not https. The address itself is a private key, and anyone on the network path could read it and the configs it returns, or replace them. Add it only if you trust this network.';
+  String get emberQrPagesThisSubscriptionAddressUses => 'This subscription address uses plain http, not https. The address itself is a private key, and anyone on the network path could read it and the configs it returns, or replace them. Add it only if you trust this network.';
 
   @override
   String get emberQrPagesTorchOff => 'Torch off';
@@ -6846,8 +6188,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberRecycleBinPageNothingHereConfigsYou =>
-      'Nothing here. Configs you delete from a subscription wait here until you restore or permanently delete them.';
+  String get emberRecycleBinPageNothingHereConfigsYou => 'Nothing here. Configs you delete from a subscription wait here until you restore or permanently delete them.';
 
   @override
   String get emberRecycleBinPageRecentlyDeleted => 'Recently deleted';
@@ -6856,8 +6197,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberRecycleBinPageRestore => 'Restore';
 
   @override
-  String get emberRecycleBinPageRestoringAConfigBrings =>
-      'Restoring a config brings it straight back. Entries deleted before this build return the next time their subscription refreshes.';
+  String get emberRecycleBinPageRestoringAConfigBrings => 'Restoring a config brings it straight back. Entries deleted before this build return the next time their subscription refreshes.';
 
   @override
   String emberRecycleBinPageWillLeaveThisList(String label, String name) {
@@ -6868,8 +6208,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberRuleBuilderPageSave => 'Save';
 
   @override
-  String get emberSmartGroupsPageASmartGroupGathers =>
-      'A smart group gathers the configs a rule matches into one section of the config list. A config keeps its subscription too — the group is a second home, not a move.';
+  String get emberSmartGroupsPageASmartGroupGathers => 'A smart group gathers the configs a rule matches into one section of the config list. A config keeps its subscription too — the group is a second home, not a move.';
 
   @override
   String emberSmartGroupsPageConfig(String _memberCount, String _memberCount2) {
@@ -6880,12 +6219,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSmartGroupsPageGroupNameOptional => 'Group name (optional)';
 
   @override
-  String get emberSmartGroupsPageNoRulesYetAdd =>
-      'No rules yet. Add one — for example, all VLESS configs, or every config under 150 ms.';
+  String get emberSmartGroupsPageNoRulesYetAdd => 'No rules yet. Add one — for example, all VLESS configs, or every config under 150 ms.';
 
   @override
-  String get emberSmartGroupsPageProtocolVlessVmessTrojan =>
-      'Protocol (vless, vmess, trojan, …)';
+  String get emberSmartGroupsPageProtocolVlessVmessTrojan => 'Protocol (vless, vmess, trojan, …)';
 
   @override
   String get emberSmartGroupsPageTextToMatch => 'Text to match';
@@ -6914,24 +6251,18 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberTrafficHistoryPageNothingRecordedYetTraffic =>
-      'Nothing recorded yet. Traffic is recorded while the Traffic history switch is on and a session moves data; older sessions were never recorded.';
+  String get emberTrafficHistoryPageNothingRecordedYetTraffic => 'Nothing recorded yet. Traffic is recorded while the Traffic history switch is on and a session moves data; older sessions were never recorded.';
 
   @override
-  String emberTrafficHistoryPageUpDown(
-    String formatBytes,
-    String formatBytes2,
-  ) {
+  String emberTrafficHistoryPageUpDown(String formatBytes, String formatBytes2) {
     return 'Up $formatBytes · Down $formatBytes2';
   }
 
   @override
-  String get emberXrayLogsPageAppliesOnTheNext =>
-      'Applies on the next connect.';
+  String get emberXrayLogsPageAppliesOnTheNext => 'Applies on the next connect.';
 
   @override
-  String get emberXrayLogsPageClearAllCoreLogs =>
-      'Clear all core logs? This cannot be undone.';
+  String get emberXrayLogsPageClearAllCoreLogs => 'Clear all core logs? This cannot be undone.';
 
   @override
   String get emberXrayLogsPageCoreLogLevel => 'Core log level';
@@ -6943,8 +6274,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberXrayLogsPageNoLogsYet => 'No logs yet';
 
   @override
-  String get emberXrayLogsPageNoTargetFoundIn =>
-      'No target found in that line.';
+  String get emberXrayLogsPageNoTargetFoundIn => 'No target found in that line.';
 
   @override
   String get emberXrayLogsPagePasteALogLine => 'Paste a log line';
@@ -6953,16 +6283,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberXrayLogsPageRuleFromLogLine => 'Rule from log line';
 
   @override
-  String get emberXrayLogsPageRuleSavedVisualRules =>
-      'Rule saved. Visual rules are off — enable them in Settings to apply it.';
+  String get emberXrayLogsPageRuleSavedVisualRules => 'Rule saved. Visual rules are off — enable them in Settings to apply it.';
 
   @override
-  String get emberXrayLogsPageScrollLongLinesSideways =>
-      'Scroll long lines sideways';
+  String get emberXrayLogsPageScrollLongLinesSideways => 'Scroll long lines sideways';
 
   @override
-  String get emberXrayLogsPageTheLogsCouldNot =>
-      'The logs could not be read. Try Refresh.';
+  String get emberXrayLogsPageTheLogsCouldNot => 'The logs could not be read. Try Refresh.';
 
   @override
   String get emberXrayLogsPageWrapLines => 'Wrap lines';
@@ -6971,50 +6298,40 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDpiLabPageChooseAConfig => 'Choose a config';
 
   @override
-  String get emberDpiLabPageTheRunWasStopped =>
-      'The run was stopped before the first test.';
+  String get emberDpiLabPageTheRunWasStopped => 'The run was stopped before the first test.';
 
   @override
-  String get emberDpiLabPageTheRunDidNot =>
-      'The run did not start — the Lab may be off, or another Lab run may still be finishing.';
+  String get emberDpiLabPageTheRunDidNot => 'The run did not start — the Lab may be off, or another Lab run may still be finishing.';
 
   @override
   String get emberDpiLabPageTheLabRunCould => 'The Lab run could not finish.';
 
   @override
-  String get emberDpiLabPageTheWinnerCouldNot =>
-      'The winner could not be saved.';
+  String get emberDpiLabPageTheWinnerCouldNot => 'The winner could not be saved.';
 
   @override
-  String get emberDpiLabPageNothingWasRememberedThe =>
-      'Nothing was remembered — the win could not be recorded for this network.';
+  String get emberDpiLabPageNothingWasRememberedThe => 'Nothing was remembered — the win could not be recorded for this network.';
 
   @override
   String get emberDpiLabPageThatPickCouldNot => 'That pick could not be saved.';
 
   @override
-  String get emberDpiLabPageNothingWasFiledThe =>
-      'Nothing was filed — the pick could not be recorded for this network.';
+  String get emberDpiLabPageNothingWasFiledThe => 'Nothing was filed — the pick could not be recorded for this network.';
 
   @override
-  String get emberDpiLabPageThatConfigIsNo =>
-      'That config is no longer in your list — pick another config to connect.';
+  String get emberDpiLabPageThatConfigIsNo => 'That config is no longer in your list — pick another config to connect.';
 
   @override
-  String get emberDpiLabPageAConnectionIsAlready =>
-      'A connection is already in progress.';
+  String get emberDpiLabPageAConnectionIsAlready => 'A connection is already in progress.';
 
   @override
-  String get emberDpiLabPageASessionIsPaused =>
-      'A session is paused — resume or disconnect it first, then connect.';
+  String get emberDpiLabPageASessionIsPaused => 'A session is paused — resume or disconnect it first, then connect.';
 
   @override
-  String get emberDpiLabPageAlreadyConnectedToThis =>
-      'Already connected to this config — the remembered strategy applies from the next connect.';
+  String get emberDpiLabPageAlreadyConnectedToThis => 'Already connected to this config — the remembered strategy applies from the next connect.';
 
   @override
-  String get emberDpiLabPageAnotherEngineSessionIs =>
-      'Another engine session is live — disconnect it first, then connect.';
+  String get emberDpiLabPageAnotherEngineSessionIs => 'Another engine session is live — disconnect it first, then connect.';
 
   @override
   String emberDpiLabPageConnectFailed(String value) {
@@ -7022,8 +6339,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberDpiLabPageTheConnectionWasCancelled =>
-      'The connection was cancelled.';
+  String get emberDpiLabPageTheConnectionWasCancelled => 'The connection was cancelled.';
 
   @override
   String get emberDpiLabPageJustNow => 'just now';
@@ -7047,8 +6363,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDpiLabPageStrategyLab => '‹ STRATEGY LAB';
 
   @override
-  String get emberDpiLabPageTestResultsForThe =>
-      'Test results for the selected config';
+  String get emberDpiLabPageTestResultsForThe => 'Test results for the selected config';
 
   @override
   String emberDpiLabPageTarget(String label, String address, String latDigits) {
@@ -7067,33 +6382,25 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberDpiLabPageASessionIsLive =>
-      'A session is live — discovery uses throwaway test cores and never touches it.';
+  String get emberDpiLabPageASessionIsLive => 'A session is live — discovery uses throwaway test cores and never touches it.';
 
   @override
-  String get emberDpiLabPageABulkDelayTest =>
-      'A bulk delay test is running — Lab tests queue behind it and may take longer.';
+  String get emberDpiLabPageABulkDelayTest => 'A bulk delay test is running — Lab tests queue behind it and may take longer.';
 
   @override
   String get emberDpiLabPageConfigToTest => 'Config to test';
 
   @override
-  String get emberDpiLabPageNoConfigTheLab =>
-      'No config the Lab can test. Its strategies shape the Xray core\'s TLS layer: WireGuard, Hysteria2 and QUIC configs build their own connection layer (QUIC is removed from the core), and sidecar-engine configs are dialed by their own engines — none of those can be shaped or graded honestly here.';
+  String get emberDpiLabPageNoConfigTheLab => 'No config the Lab can test. Its strategies shape the Xray core\'s TLS layer: WireGuard, Hysteria2 and QUIC configs build their own connection layer (QUIC is removed from the core), and sidecar-engine configs are dialed by their own engines — none of those can be shaped or graded honestly here.';
 
   @override
-  String get emberDpiLabPageTestsRunOneAt =>
-      'Tests run one at a time — Stop takes effect after the current test finishes (up to ~15 s).';
+  String get emberDpiLabPageTestsRunOneAt => 'Tests run one at a time — Stop takes effect after the current test finishes (up to ~15 s).';
 
   @override
-  String get emberDpiLabPageThePreviousConfigIs =>
-      'The previous config is no longer available — pick another.';
+  String get emberDpiLabPageThePreviousConfigIs => 'The previous config is no longer available — pick another.';
 
   @override
-  String emberDpiLabPageConfigNotListedWireguard(
-    String excluded,
-    String value,
-  ) {
+  String emberDpiLabPageConfigNotListedWireguard(String excluded, String value) {
     return '$excluded config$value not listed: WireGuard, Hysteria2, QUIC and sidecar-engine configs, which the Lab cannot shape.';
   }
 
@@ -7110,8 +6417,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDpiLabPageTestOnlyThis => 'Test only this';
 
   @override
-  String get emberDpiLabPageSoloNoTrafficHeading =>
-      'This strategy carried no traffic';
+  String get emberDpiLabPageSoloNoTrafficHeading => 'This strategy carried no traffic';
 
   @override
   String emberDpiLabPageSoloNoTrafficBody(String label) {
@@ -7119,8 +6425,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberDpiLabPageTickAtLeastOne =>
-      'Tick at least one strategy below to run.';
+  String get emberDpiLabPageTickAtLeastOne => 'Tick at least one strategy below to run.';
 
   @override
   String emberDpiLabPageTestsAllStrategiesBelow(String length) {
@@ -7128,24 +6433,18 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String emberDpiLabPageTestsOfStrategiesUnticked(
-    String labTicked,
-    String length,
-  ) {
+  String emberDpiLabPageTestsOfStrategiesUnticked(String labTicked, String length) {
     return 'Tests $labTicked of $length strategies — unticked ones keep their saved results.';
   }
 
   @override
-  String get emberDpiLabPageStrategiesOnThisNetwork =>
-      'Strategies on this network';
+  String get emberDpiLabPageStrategiesOnThisNetwork => 'Strategies on this network';
 
   @override
-  String get emberDpiLabPageTickTheStrategiesA =>
-      'Tick the strategies a run tests. A result stays saved for this config until its strategy is re-tested.';
+  String get emberDpiLabPageTickTheStrategiesA => 'Tick the strategies a run tests. A result stays saved for this config until its strategy is re-tested.';
 
   @override
-  String get emberDpiLabPageTheZapretEngineRows =>
-      'The “Zapret engine” rows run the real Zapret desync engine (ciadpi) as a local proxy. Its packet-forging techniques — bad-checksum fakes, sequence overlap, RST injection, IP fragmentation and QUIC splitting — need root on Android and are not included.';
+  String get emberDpiLabPageTheZapretEngineRows => 'The “Zapret engine” rows run the real Zapret desync engine (ciadpi) as a local proxy. Its packet-forging techniques — bad-checksum fakes, sequence overlap, RST injection, IP fragmentation and QUIC splitting — need root on Android and are not included.';
 
   @override
   String get emberDpiLabPageNoEvasionNeededHere => 'No evasion needed here';
@@ -7156,15 +6455,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String emberDpiLabPageConfirmedWithAReal(
-    String detail,
-    String realMs,
-    String value,
-    String ms,
-    String p0,
-    String p1,
-    String p2,
-  ) {
+  String emberDpiLabPageConfirmedWithAReal(String detail, String realMs, String value, String ms, String p0, String p1, String p2) {
     return '$detail Confirmed with a real check: YouTube loaded through the tunnel in $realMs ms$value. The quick test answered in $ms ms (probes $p0 / $p1 / $p2 ms) — the quick test alone never confirms a strategy.';
   }
 
@@ -7180,16 +6471,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDpiLabPageRunStopped => 'Run stopped';
 
   @override
-  String get emberDpiLabPageNoStrategyCarriedTraffic =>
-      'No strategy carried traffic';
+  String get emberDpiLabPageNoStrategyCarriedTraffic => 'No strategy carried traffic';
 
   @override
-  String get emberDpiLabPageTheRunWasStopped2 =>
-      'The run was stopped before every strategy was tested, so this is not a verdict on the untested ones. Nothing tested before the stop passed the real check.';
+  String get emberDpiLabPageTheRunWasStopped2 => 'The run was stopped before every strategy was tested, so this is not a verdict on the untested ones. Nothing tested before the stop passed the real check.';
 
   @override
-  String get emberDpiLabPageNothingTestedHerePassed =>
-      'Nothing tested here passed the real check on this network. A strategy that answers and then freezes is listed above as exactly that — it is not remembered as a winner. The server may be down, or this network may block the server\'s address itself, which no handshake shape can fix. A strategy above that answered can still be filed from its row as your own pick — recorded as a pick, not as a win.';
+  String get emberDpiLabPageNothingTestedHerePassed => 'Nothing tested here passed the real check on this network. A strategy that answers and then freezes is listed above as exactly that — it is not remembered as a winner. The server may be down, or this network may block the server\'s address itself, which no handshake shape can fix. A strategy above that answered can still be filed from its row as your own pick — recorded as a pick, not as a win.';
 
   @override
   String get emberDpiLabPageRememberedNetworks => 'Remembered networks';
@@ -7201,21 +6489,15 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDpiLabPageStrategyUpdates => 'Strategy updates';
 
   @override
-  String get emberDpiLabPageNoCommunityStrategiesInstalled =>
-      'No community strategies installed yet. New strategies can arrive from the community feed — no app update needed — and join the list above.';
+  String get emberDpiLabPageNoCommunityStrategiesInstalled => 'No community strategies installed yet. New strategies can arrive from the community feed — no app update needed — and join the list above.';
 
   @override
-  String emberDpiLabPageCommunityStrategInstalledListed(
-    String length,
-    String value,
-    String value2,
-  ) {
+  String emberDpiLabPageCommunityStrategInstalledListed(String length, String value, String value2) {
     return '$length community strateg$value installed$value2. Listed above; used only while the Lab is on.';
   }
 
   @override
-  String get emberDpiLabPageFindWorkingEndpointsOn =>
-      'Find working endpoints on this network with the SenPaiScanner engine (its own Xray core, anti-DPI probes, neighbour scan). Top results import as ordinary profiles through a template you pick, and are re-checked with the real check — YouTube through the tunnel — before they are shown as working.';
+  String get emberDpiLabPageFindWorkingEndpointsOn => 'Find working endpoints on this network with the SenPaiScanner engine (its own Xray core, anti-DPI probes, neighbour scan). Top results import as ordinary profiles through a template you pick, and are re-checked with the real check — YouTube through the tunnel — before they are shown as working.';
 
   @override
   String emberDpiLabPageWorksMs(String realMs) {
@@ -7223,20 +6505,16 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberDpiLabPageFailedTheRealCheck =>
-      'Failed the real check — YouTube did not load';
+  String get emberDpiLabPageFailedTheRealCheck => 'Failed the real check — YouTube did not load';
 
   @override
-  String get emberDpiLabPageAnsweredTheRealCheck =>
-      'Answered — the real check could not run';
+  String get emberDpiLabPageAnsweredTheRealCheck => 'Answered — the real check could not run';
 
   @override
-  String get emberDpiLabPageAnswersThenTheSession =>
-      'Answers, then the session freezes';
+  String get emberDpiLabPageAnswersThenTheSession => 'Answers, then the session freezes';
 
   @override
-  String get emberDpiLabPageAnswersConfirmationCouldNot =>
-      'Answers — confirmation could not run';
+  String get emberDpiLabPageAnswersConfirmationCouldNot => 'Answers — confirmation could not run';
 
   @override
   String get emberDpiLabPageNotInThisRun => 'Not in this run';
@@ -7256,12 +6534,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSenpaiPageTheScannerIsNot => 'The scanner is not available.';
 
   @override
-  String get emberSenpaiPageScanFirstThereIs =>
-      'Scan first — there is nothing to speed-test.';
+  String get emberSenpaiPageScanFirstThereIs => 'Scan first — there is nothing to speed-test.';
 
   @override
-  String get emberSenpaiPageTheScannerDidNot =>
-      'The scanner did not start — see its state below.';
+  String get emberSenpaiPageTheScannerDidNot => 'The scanner did not start — see its state below.';
 
   @override
   String emberSenpaiPageSenpai(String endpoint) {
@@ -7269,8 +6545,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSenpaiPageNothingWasImportedThe =>
-      'Nothing was imported — the generated links did not parse.';
+  String get emberSenpaiPageNothingWasImportedThe => 'Nothing was imported — the generated links did not parse.';
 
   @override
   String emberSenpaiPageImportedProfileNowRunning(String added, String value) {
@@ -7278,19 +6553,12 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String emberSenpaiPageImportedProfileEmberReal(
-    String length,
-    String value,
-    String working,
-    String value2,
-    String value3,
-  ) {
+  String emberSenpaiPageImportedProfileEmberReal(String length, String value, String working, String value2, String value3) {
     return 'Imported $length profile$value: Ember real-checked: $working working$value2$value3. Checked with real test connections through the tunnel.';
   }
 
   @override
-  String get emberSenpaiPageOffByDefaultWhen =>
-      'Off by default. When on, the SenPaiScanner engine scans this network for answering endpoints (public IP sources, neighbour scan, anti-DPI probes with its own Xray core). A long scan lives with the app: if the app is killed mid-scan, the scan’s saved state makes it resumable here — it never dies silently.';
+  String get emberSenpaiPageOffByDefaultWhen => 'Off by default. When on, the SenPaiScanner engine scans this network for answering endpoints (public IP sources, neighbour scan, anti-DPI probes with its own Xray core). A long scan lives with the app: if the app is killed mid-scan, the scan’s saved state makes it resumable here — it never dies silently.';
 
   @override
   String get emberSenpaiPageScan => 'Scan';
@@ -7305,8 +6573,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSenpaiPagePortsCommaSeparated => 'Ports (comma separated)';
 
   @override
-  String get emberSenpaiPageTargetsOptionalOnePer =>
-      'Targets (optional, one per line)';
+  String get emberSenpaiPageTargetsOptionalOnePer => 'Targets (optional, one per line)';
 
   @override
   String get emberSenpaiPageTopResultsToKeep => 'Top results to keep';
@@ -7327,12 +6594,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSenpaiPageNeighbourScan => 'Neighbour scan';
 
   @override
-  String get emberSenpaiPageDirectOnlyTargetsRequired =>
-      'Direct only (targets required)';
+  String get emberSenpaiPageDirectOnlyTargetsRequired => 'Direct only (targets required)';
 
   @override
-  String get emberSenpaiPageAntiDpiProbesFinalmask =>
-      'Anti-DPI probes (finalmask + uTLS shaping)';
+  String get emberSenpaiPageAntiDpiProbesFinalmask => 'Anti-DPI probes (finalmask + uTLS shaping)';
 
   @override
   String get emberSenpaiPageSpeedTestResults => 'Speed-test results';
@@ -7347,36 +6612,24 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSenpaiPageCheckingAddresses => 'checking addresses';
 
   @override
-  String emberSenpaiPageStageTestedHealthyResults(
-    String stage,
-    String value,
-    String tested,
-    String total,
-    String healthy,
-    String rowsTotal,
-    String value2,
-    String value3,
-  ) {
+  String emberSenpaiPageStageTestedHealthyResults(String stage, String value, String tested, String total, String healthy, String rowsTotal, String value2, String value3) {
     return 'Stage: $stage$value · tested $tested/$total · healthy $healthy · results $rowsTotal$value2$value3';
   }
 
   @override
-  String get emberSenpaiPageTheScannerBinaryIs =>
-      'The scanner binary is not available in this build.';
+  String get emberSenpaiPageTheScannerBinaryIs => 'The scanner binary is not available in this build.';
 
   @override
   String get emberSenpaiPageResults => 'Results';
 
   @override
-  String get emberSenpaiPageMeasuredByTheScanneru2019s =>
-      'Measured by the scanner’s own Xray — candidates, not verdicts. Import re-checks them with Ember’s real check.';
+  String get emberSenpaiPageMeasuredByTheScanneru2019s => 'Measured by the scanner’s own Xray — candidates, not verdicts. Import re-checks them with Ember’s real check.';
 
   @override
   String get emberSenpaiPageImportAsProfilesOf => 'Import as profiles of';
 
   @override
-  String get emberSenpaiPageNoTlsVlessVmess =>
-      'No TLS VLESS/VMess/Trojan profile to use as a template yet — import or create one first.';
+  String get emberSenpaiPageNoTlsVlessVmess => 'No TLS VLESS/VMess/Trojan profile to use as a template yet — import or create one first.';
 
   @override
   String get emberSenpaiPageImportTopResults => 'Import top results';
@@ -7396,8 +6649,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSenpaiPageRealCheckFailed => 'Real check: failed';
 
   @override
-  String get emberCfScannerPageTheHostDidNot =>
-      'The host did not resolve over DoH; probing the curated edges with its name as SNI.';
+  String get emberCfScannerPageTheHostDidNot => 'The host did not resolve over DoH; probing the curated edges with its name as SNI.';
 
   @override
   String emberCfScannerPageProbingItsResolvedAddresses(String latDigits) {
@@ -7405,8 +6657,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberCfScannerPageTheScanFailedCheck =>
-      'The scan failed — check the connection and try again.';
+  String get emberCfScannerPageTheScanFailedCheck => 'The scan failed — check the connection and try again.';
 
   @override
   String emberCfScannerPageNoEdgeAnsweredFor(String host) {
@@ -7430,8 +6681,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberCfScannerPageAsTheEmberwarpGateway =>
-      'As the EmberWarp gateway';
+  String get emberCfScannerPageAsTheEmberwarpGateway => 'As the EmberWarp gateway';
 
   @override
   String emberCfScannerPagePinsTheEmberwarpGateway(String ip) {
@@ -7447,8 +6697,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberCfScannerPageCreateANewConfig =>
-      'Create a new config with this address';
+  String get emberCfScannerPageCreateANewConfig => 'Create a new config with this address';
 
   @override
   String emberCfScannerPageOpensTheEditorWith(String ip) {
@@ -7456,8 +6705,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberCfScannerPageAsTheAddressOf =>
-      'As the address of a config (SNI and Host stay as they are):';
+  String get emberCfScannerPageAsTheAddressOf => 'As the address of a config (SNI and Host stay as they are):';
 
   @override
   String emberCfScannerPageEndpointPinnedTo2408(String value, String ip) {
@@ -7488,8 +6736,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberCfScannerPageCloudflareCleanIp => 'Cloudflare clean IP';
 
   @override
-  String get emberCfScannerPageFindsCloudflareEdgeIps =>
-      'Finds Cloudflare edge IPs that answer from this network, for your own Cloudflare-fronted configs. An edge answers when it takes a TLS handshake for the host and replies to a HEAD request.';
+  String get emberCfScannerPageFindsCloudflareEdgeIps => 'Finds Cloudflare edge IPs that answer from this network, for your own Cloudflare-fronted configs. An edge answers when it takes a TLS handshake for the host and replies to a HEAD request.';
 
   @override
   String get emberCfScannerPageSniHost => 'SNI / HOST';
@@ -7501,15 +6748,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberCfScannerPageResults => 'RESULTS';
 
   @override
-  String get emberCfScannerPageNoAnsweringEdgesOn =>
-      'No answering edges on this network.';
+  String get emberCfScannerPageNoAnsweringEdgesOn => 'No answering edges on this network.';
 
   @override
   String get emberCfScannerPageNoEdgeIpsTested => 'No edge IPs tested yet';
 
   @override
-  String get emberCfScannerPageTapOneToUse =>
-      'Tap one to use it as a profile\'s address. Only the address changes — the SNI and Host stay as they are.';
+  String get emberCfScannerPageTapOneToUse => 'Tap one to use it as a profile\'s address. Only the address changes — the SNI and Host stay as they are.';
 
   @override
   String get emberChainBuilderPageEmberwarpWarp => 'EmberWarp (WARP)';
@@ -7518,53 +6763,42 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberChainBuilderPageDnsttDnsTunnel => 'DNSTT (DNS tunnel)';
 
   @override
-  String get emberChainBuilderPageOlcrtcVideoCallTunnel =>
-      'OLCRTC (video-call tunnel)';
+  String get emberChainBuilderPageOlcrtcVideoCallTunnel => 'OLCRTC (video-call tunnel)';
 
   @override
   String get emberChainBuilderPageGiveTheChainA => 'Give the chain a name.';
 
   @override
-  String get emberChainBuilderPageTheFirstHopMust =>
-      'The first hop must be an engine (EmberWarp, Psiphon, DNSTT or OLCRTC) — a config cannot carry another config in this machinery.';
+  String get emberChainBuilderPageTheFirstHopMust => 'The first hop must be an engine (EmberWarp, Psiphon, DNSTT or OLCRTC) — a config cannot carry another config in this machinery.';
 
   @override
   String get emberChainBuilderPagePickTheExitConfig => 'Pick the exit config.';
 
   @override
-  String get emberChainBuilderPageThatConfigIsServed =>
-      'That config is served by the sidecar core — a chain underlay cannot carry it. Pick a config the Xray core serves directly.';
+  String get emberChainBuilderPageThatConfigIsServed => 'That config is served by the sidecar core — a chain underlay cannot carry it. Pick a config the Xray core serves directly.';
 
   @override
-  String get emberChainBuilderPageThatConfigDependsOn =>
-      'That config depends on UDP (WireGuard / QUIC / KCP) — the Psiphon hop cannot carry UDP, so the chain would connect and then silently drop its traffic.';
+  String get emberChainBuilderPageThatConfigDependsOn => 'That config depends on UDP (WireGuard / QUIC / KCP) — the Psiphon hop cannot carry UDP, so the chain would connect and then silently drop its traffic.';
 
   @override
-  String get emberChainBuilderPageThatWireguardConfigAlready =>
-      'That WireGuard config already tunnels over a websocket (wstunnel) — stacking the underlay under it is not supported.';
+  String get emberChainBuilderPageThatWireguardConfigAlready => 'That WireGuard config already tunnels over a websocket (wstunnel) — stacking the underlay under it is not supported.';
 
   @override
   String get emberChainBuilderPageChainSaved => 'Chain saved';
 
   @override
-  String get emberChainBuilderPageTheExitConfigNo =>
-      'The exit config no longer exists — delete this chain.';
+  String get emberChainBuilderPageTheExitConfigNo => 'The exit config no longer exists — delete this chain.';
 
   @override
-  String get emberChainBuilderPageChainAppliedForThe =>
-      'Chain applied for the next session — the running session is not chained. Reconnect to use it.';
+  String get emberChainBuilderPageChainAppliedForThe => 'Chain applied for the next session — the running session is not chained. Reconnect to use it.';
 
   @override
-  String emberChainBuilderPageChainAppliedUnderConnect(
-    String value,
-    String name,
-  ) {
+  String emberChainBuilderPageChainAppliedUnderConnect(String value, String name) {
     return 'Chain applied: $value under $name — connect from Home.';
   }
 
   @override
-  String get emberChainBuilderPageAChainSendsYour =>
-      'A chain sends your traffic through an underlay engine first, then out of the exit config. The first hop must be an engine — the cores cannot stack one config under another.';
+  String get emberChainBuilderPageAChainSendsYour => 'A chain sends your traffic through an underlay engine first, then out of the exit config. The first hop must be an engine — the cores cannot stack one config under another.';
 
   @override
   String get emberChainBuilderPageNewChain => 'New chain';
@@ -7573,8 +6807,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberChainBuilderPageChainName => 'Chain name';
 
   @override
-  String get emberChainBuilderPageFirstHopUnderlayEngine =>
-      'First hop (underlay engine)';
+  String get emberChainBuilderPageFirstHopUnderlayEngine => 'First hop (underlay engine)';
 
   @override
   String get emberChainBuilderPageExitConfig => 'Exit config';
@@ -7601,23 +6834,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberRuleBuilderPageSendMatchesTo => 'Send matches to';
 
   @override
-  String get emberRuleBuilderPageThisRuleTargetsBypass =>
-      'This rule targets Bypass WARP, but the WARP overlay is off, so the rule is inactive and is not sent to the core.';
+  String get emberRuleBuilderPageThisRuleTargetsBypass => 'This rule targets Bypass WARP, but the WARP overlay is off, so the rule is inactive and is not sent to the core.';
 
   @override
-  String get emberRuleBuilderPageBlockHttpsSvcbLookups =>
-      'Block HTTPS/SVCB lookups';
+  String get emberRuleBuilderPageBlockHttpsSvcbLookups => 'Block HTTPS/SVCB lookups';
 
   @override
-  String get emberRuleBuilderPageNotSupportedByThe =>
-      'Not supported by the Xray core yet — HTTPS/SVCB queries cannot be filtered per rule.';
+  String get emberRuleBuilderPageNotSupportedByThe => 'Not supported by the Xray core yet — HTTPS/SVCB queries cannot be filtered per rule.';
 
   @override
   String get emberRuleBuilderPageCompiledRules => 'Compiled rules';
 
   @override
-  String get emberRuleBuilderPageNoConditionsYetThis =>
-      'No conditions yet — this rule matches nothing.';
+  String get emberRuleBuilderPageNoConditionsYetThis => 'No conditions yet — this rule matches nothing.';
 
   @override
   String get emberRuleBuilderPageAllAnd => 'All (AND)';
@@ -7641,32 +6870,25 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDnsPresetsPageDnsPresets => 'DNS presets';
 
   @override
-  String get emberDnsPresetsPageTapAPresetTo =>
-      'Tap a preset to fill the remote DNS field. Providers with a published DoH address fill that URL; the rest fill both addresses. Nothing changes until you tap, and the field itself stays editable for your own value.';
+  String get emberDnsPresetsPageTapAPresetTo => 'Tap a preset to fill the remote DNS field. Providers with a published DoH address fill that URL; the rest fill both addresses. Nothing changes until you tap, and the field itself stays editable for your own value.';
 
   @override
-  String get emberDnsPresetsPageTapAPresetTo2 =>
-      'Tap a preset to fill the local DNS field with its first address. Nothing changes until you tap, and the field itself stays editable for your own value.';
+  String get emberDnsPresetsPageTapAPresetTo2 => 'Tap a preset to fill the local DNS field with its first address. Nothing changes until you tap, and the field itself stays editable for your own value.';
 
   @override
-  String get emberDnsPresetsPageProbedThroughTheCurrent =>
-      'Probed through the current connection.';
+  String get emberDnsPresetsPageProbedThroughTheCurrent => 'Probed through the current connection.';
 
   @override
-  String get emberDnsPresetsPageProbedDirectlyNoConnection =>
-      'Probed directly — no connection is up.';
+  String get emberDnsPresetsPageProbedDirectlyNoConnection => 'Probed directly — no connection is up.';
 
   @override
-  String get emberDnsPresetsPageAntiSanctionsResolversRun =>
-      'Anti-sanctions resolvers run from inside Iran. They answer on Iranian networks; the private 10.202 addresses never answer from abroad.';
+  String get emberDnsPresetsPageAntiSanctionsResolversRun => 'Anti-sanctions resolvers run from inside Iran. They answer on Iranian networks; the private 10.202 addresses never answer from abroad.';
 
   @override
-  String get emberDnsttSettingsPageFillInTheResolver =>
-      'Fill in the resolver, the tunnel domain and a valid server public key (64 hex digits) first.';
+  String get emberDnsttSettingsPageFillInTheResolver => 'Fill in the resolver, the tunnel domain and a valid server public key (64 hex digits) first.';
 
   @override
-  String get emberDnsttSettingsPageTheDnsttClientIs =>
-      'The DNSTT client is not available in this build.';
+  String get emberDnsttSettingsPageTheDnsttClientIs => 'The DNSTT client is not available in this build.';
 
   @override
   String emberDnsttSettingsPageClientRunningListeningOn(String latDigits) {
@@ -7677,12 +6899,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDnsttSettingsPageClientIsStarting => 'Client is starting…';
 
   @override
-  String get emberDnsttSettingsPageClientStoppedUnexpectedly =>
-      'Client stopped unexpectedly.';
+  String get emberDnsttSettingsPageClientStoppedUnexpectedly => 'Client stopped unexpectedly.';
 
   @override
-  String get emberDnsttSettingsPageClientIsNotRunning =>
-      'Client is not running. It starts with the next V2Ray session while DNSTT is the underlay.';
+  String get emberDnsttSettingsPageClientIsNotRunning => 'Client is not running. It starts with the next V2Ray session while DNSTT is the underlay.';
 
   @override
   String get emberDnsttSettingsPageHowDnsttWorks => 'How DNSTT works';
@@ -7711,20 +6931,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDnsttSettingsPageServerPublicKey => 'Server public key';
 
   @override
-  String get emberDnsttSettingsPage64HexDigitsFrom =>
-      '64 hex digits, from dnstt-server -gen-key';
+  String get emberDnsttSettingsPage64HexDigitsFrom => '64 hex digits, from dnstt-server -gen-key';
 
   @override
-  String get emberDnsttSettingsPageThePublicKeyIs =>
-      'The public key is required — the client refuses to start without it.';
+  String get emberDnsttSettingsPageThePublicKeyIs => 'The public key is required — the client refuses to start without it.';
 
   @override
-  String get emberDnsttSettingsPagePublicKeyLooksValid =>
-      'Public key looks valid.';
+  String get emberDnsttSettingsPagePublicKeyLooksValid => 'Public key looks valid.';
 
   @override
-  String get emberDnsttSettingsPageNotAValidKey =>
-      'Not a valid key yet: it must be exactly 64 hex digits.';
+  String get emberDnsttSettingsPageNotAValidKey => 'Not a valid key yet: it must be exactly 64 hex digits.';
 
   @override
   String get emberDnsttSettingsPageClientLogCopied => 'Client log copied';
@@ -7733,20 +6949,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDnsttSettingsPageCopy => 'Copy';
 
   @override
-  String get emberDnsttSettingsPageReadyTheNextV2ray =>
-      'Ready: the next V2Ray session with the DNSTT underlay will start this client.';
+  String get emberDnsttSettingsPageReadyTheNextV2ray => 'Ready: the next V2Ray session with the DNSTT underlay will start this client.';
 
   @override
-  String get emberDnsttSettingsPageFillInAllThree =>
-      'Fill in all three server fields to use the DNSTT underlay.';
+  String get emberDnsttSettingsPageFillInAllThree => 'Fill in all three server fields to use the DNSTT underlay.';
 
   @override
-  String get emberSniSpoofPageForADomainIn =>
-      'For a domain in this list, the sing-box engine sends a fake TLS hello with the decoy name before the real handshake, so a filter that reads the name sees the decoy. The rule covers the domain and its subdomains. It applies to configs the sing-box engine serves (TUIC, AnyTLS, Snell, Naive and diverted configs).';
+  String get emberSniSpoofPageForADomainIn => 'For a domain in this list, the sing-box engine sends a fake TLS hello with the decoy name before the real handshake, so a filter that reads the name sees the decoy. The rule covers the domain and its subdomains. It applies to configs the sing-box engine serves (TUIC, AnyTLS, Snell, Naive and diverted configs).';
 
   @override
-  String get emberSniSpoofPageNoRulesYetAdd =>
-      'No rules yet. Add one — a domain a filter blocks by name, and a harmless name to show it instead.';
+  String get emberSniSpoofPageNoRulesYetAdd => 'No rules yet. Add one — a domain a filter blocks by name, and a harmless name to show it instead.';
 
   @override
   String get emberSniSpoofPageCoreDefaultMethod => 'Core default method';
@@ -7760,46 +6972,37 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSniSpoofPageDomainEGExample => 'Domain (e.g. example.com)';
 
   @override
-  String get emberSniSpoofPageDecoyNameEG =>
-      'Decoy name (e.g. cdn.example.net)';
+  String get emberSniSpoofPageDecoyNameEG => 'Decoy name (e.g. cdn.example.net)';
 
   @override
   String get emberSniSpoofPageCoreDefault => 'Core default';
 
   @override
-  String get emberOlcrtcSettingsPageThatIsNotA =>
-      'That is not a complete olcrtc:// link — it needs a provider, a transport, a room and the 64-hex key.';
+  String get emberOlcrtcSettingsPageThatIsNotA => 'That is not a complete olcrtc:// link — it needs a provider, a transport, a room and the 64-hex key.';
 
   @override
-  String get emberOlcrtcSettingsPageLinkAppliedReviewAnd =>
-      'Link applied — review and save.';
+  String get emberOlcrtcSettingsPageLinkAppliedReviewAnd => 'Link applied — review and save.';
 
   @override
-  String get emberOlcrtcSettingsPageFillInTheRoom =>
-      'Fill in the room and a valid key first.';
+  String get emberOlcrtcSettingsPageFillInTheRoom => 'Fill in the room and a valid key first.';
 
   @override
   String get emberOlcrtcSettingsPageOlcrtcLinkCopied => 'olcrtc:// link copied';
 
   @override
-  String get emberOlcrtcSettingsPageFillInTheRoom2 =>
-      'Fill in the room and a valid shared key (64 hex digits) first.';
+  String get emberOlcrtcSettingsPageFillInTheRoom2 => 'Fill in the room and a valid shared key (64 hex digits) first.';
 
   @override
-  String get emberOlcrtcSettingsPageFullRoomUrlE =>
-      'Full room URL, e.g. https://meet.jit.si/myroom';
+  String get emberOlcrtcSettingsPageFullRoomUrlE => 'Full room URL, e.g. https://meet.jit.si/myroom';
 
   @override
-  String get emberOlcrtcSettingsPageRoomIdOrLink =>
-      'Room ID or link from Telemost';
+  String get emberOlcrtcSettingsPageRoomIdOrLink => 'Room ID or link from Telemost';
 
   @override
-  String get emberOlcrtcSettingsPageRoomIdFromWbstream =>
-      'Room ID from WBStream';
+  String get emberOlcrtcSettingsPageRoomIdFromWbstream => 'Room ID from WBStream';
 
   @override
-  String get emberOlcrtcSettingsPageTheOlcrtcClientIs =>
-      'The OLCRTC client is not available in this build.';
+  String get emberOlcrtcSettingsPageTheOlcrtcClientIs => 'The OLCRTC client is not available in this build.';
 
   @override
   String emberOlcrtcSettingsPageClientRunningTheCall(String latDigits) {
@@ -7807,12 +7010,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberOlcrtcSettingsPageClientIsStartingJoining =>
-      'Client is starting (joining the call)…';
+  String get emberOlcrtcSettingsPageClientIsStartingJoining => 'Client is starting (joining the call)…';
 
   @override
-  String get emberOlcrtcSettingsPageClientIsNotRunning =>
-      'Client is not running. It starts with the next V2Ray session while OLCRTC is the underlay.';
+  String get emberOlcrtcSettingsPageClientIsNotRunning => 'Client is not running. It starts with the next V2Ray session while OLCRTC is the underlay.';
 
   @override
   String get emberOlcrtcSettingsPageHowOlcrtcWorks => 'How OLCRTC works';
@@ -7829,8 +7030,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberOlcrtcSettingsPageOlcrtcLink => 'olcrtc:// link';
 
   @override
-  String get emberOlcrtcSettingsPagePasteALinkTo =>
-      'Paste a link to fill the form below';
+  String get emberOlcrtcSettingsPagePasteALinkTo => 'Paste a link to fill the form below';
 
   @override
   String get emberOlcrtcSettingsPageApplyLink => 'Apply link';
@@ -7839,8 +7039,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberOlcrtcSettingsPageCopyMyLink => 'Copy my link';
 
   @override
-  String get emberOlcrtcSettingsPageCopyBuildsTheLink =>
-      'Copy builds the link from the values in this form.';
+  String get emberOlcrtcSettingsPageCopyBuildsTheLink => 'Copy builds the link from the values in this form.';
 
   @override
   String get emberOlcrtcSettingsPageYandexTelemost => 'Yandex Telemost';
@@ -7855,35 +7054,28 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberOlcrtcSettingsPageSeiVideoChannel => 'SEI video channel';
 
   @override
-  String get emberOlcrtcSettingsPageVideoChannelQrTile =>
-      'Video channel (QR/tile)';
+  String get emberOlcrtcSettingsPageVideoChannelQrTile => 'Video channel (QR/tile)';
 
   @override
   String get emberOlcrtcSettingsPageSharedKey => 'Shared key';
 
   @override
-  String get emberOlcrtcSettingsPage64HexDigitsSame =>
-      '64 hex digits, same as the server';
+  String get emberOlcrtcSettingsPage64HexDigitsSame => '64 hex digits, same as the server';
 
   @override
-  String get emberOlcrtcSettingsPageTheSharedKeyIs =>
-      'The shared key is required — the client refuses to start without it. Generate one with: openssl rand -hex 32';
+  String get emberOlcrtcSettingsPageTheSharedKeyIs => 'The shared key is required — the client refuses to start without it. Generate one with: openssl rand -hex 32';
 
   @override
-  String get emberOlcrtcSettingsPageSharedKeyLooksValid =>
-      'Shared key looks valid.';
+  String get emberOlcrtcSettingsPageSharedKeyLooksValid => 'Shared key looks valid.';
 
   @override
-  String get emberOlcrtcSettingsPageProviderTokenOptional =>
-      'Provider token (optional)';
+  String get emberOlcrtcSettingsPageProviderTokenOptional => 'Provider token (optional)';
 
   @override
-  String get emberOlcrtcSettingsPageOnlyForAccountsThat =>
-      'Only for accounts that issue one (WBStream)';
+  String get emberOlcrtcSettingsPageOnlyForAccountsThat => 'Only for accounts that issue one (WBStream)';
 
   @override
-  String get emberOlcrtcSettingsPageResolverForTheCall =>
-      'Resolver for the call service';
+  String get emberOlcrtcSettingsPageResolverForTheCall => 'Resolver for the call service';
 
   @override
   String get emberOlcrtcSettingsPageVp8Channel => 'VP8 channel';
@@ -7892,73 +7084,58 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberOlcrtcSettingsPageFpsBlankDefault => 'FPS (blank = default)';
 
   @override
-  String get emberOlcrtcSettingsPageFramesPerTickBlank =>
-      'Frames per tick (blank = default)';
+  String get emberOlcrtcSettingsPageFramesPerTickBlank => 'Frames per tick (blank = default)';
 
   @override
   String get emberOlcrtcSettingsPageSeiChannel => 'SEI channel';
 
   @override
-  String get emberOlcrtcSettingsPageFragmentSizeBytesBlank =>
-      'Fragment size, bytes (blank = default)';
+  String get emberOlcrtcSettingsPageFragmentSizeBytesBlank => 'Fragment size, bytes (blank = default)';
 
   @override
-  String get emberOlcrtcSettingsPageAckTimeoutMsBlank =>
-      'ACK timeout, ms (blank = default)';
+  String get emberOlcrtcSettingsPageAckTimeoutMsBlank => 'ACK timeout, ms (blank = default)';
 
   @override
   String get emberOlcrtcSettingsPageVideoChannel => 'Video channel';
 
   @override
-  String get emberOlcrtcSettingsPageWidthPxBlankDefault =>
-      'Width, px (blank = default)';
+  String get emberOlcrtcSettingsPageWidthPxBlankDefault => 'Width, px (blank = default)';
 
   @override
-  String get emberOlcrtcSettingsPageHeightPxBlankDefault =>
-      'Height, px (blank = default)';
+  String get emberOlcrtcSettingsPageHeightPxBlankDefault => 'Height, px (blank = default)';
 
   @override
-  String get emberOlcrtcSettingsPageCodecQrcodeOrTile =>
-      'Codec: qrcode or tile (blank = default)';
+  String get emberOlcrtcSettingsPageCodecQrcodeOrTile => 'Codec: qrcode or tile (blank = default)';
 
   @override
-  String get emberOlcrtcSettingsPageQrFragmentSizeBlank =>
-      'QR fragment size (blank = default)';
+  String get emberOlcrtcSettingsPageQrFragmentSizeBlank => 'QR fragment size (blank = default)';
 
   @override
-  String get emberOlcrtcSettingsPageQrRecoveryLowMedium =>
-      'QR recovery: low/medium/high/highest';
+  String get emberOlcrtcSettingsPageQrRecoveryLowMedium => 'QR recovery: low/medium/high/highest';
 
   @override
-  String get emberOlcrtcSettingsPageTileSizePxTile =>
-      'Tile size, px (tile only)';
+  String get emberOlcrtcSettingsPageTileSizePxTile => 'Tile size, px (tile only)';
 
   @override
-  String get emberOlcrtcSettingsPageTileParityTileOnly =>
-      'Tile parity % (tile only)';
+  String get emberOlcrtcSettingsPageTileParityTileOnly => 'Tile parity % (tile only)';
 
   @override
-  String get emberOlcrtcSettingsPageReadyTheNextV2ray =>
-      'Ready: the next V2Ray session with the OLCRTC underlay will start this client.';
+  String get emberOlcrtcSettingsPageReadyTheNextV2ray => 'Ready: the next V2Ray session with the OLCRTC underlay will start this client.';
 
   @override
-  String get emberOlcrtcSettingsPageFillInTheRoom3 =>
-      'Fill in the room and the shared key to use the OLCRTC underlay.';
+  String get emberOlcrtcSettingsPageFillInTheRoom3 => 'Fill in the room and the shared key to use the OLCRTC underlay.';
 
   @override
-  String get emberIranPages2147ConfigsCutByThe =>
-      'Configs cut by the quarantine rule or the ping sweep live here — disabled, never deleted. Restoring one clears its strike count; it can connect again immediately.';
+  String get emberIranPages2147ConfigsCutByThe => 'Configs cut by the quarantine rule or the ping sweep live here — disabled, never deleted. Restoring one clears its strike count; it can connect again immediately.';
 
   @override
-  String get emberIranPages2147NothingIsQuarantined =>
-      'Nothing is quarantined.';
+  String get emberIranPages2147NothingIsQuarantined => 'Nothing is quarantined.';
 
   @override
   String get emberIranPages2147Restore => 'RESTORE';
 
   @override
-  String get emberIranPages2147TlsHandshakeCompleted =>
-      'TLS handshake completed';
+  String get emberIranPages2147TlsHandshakeCompleted => 'TLS handshake completed';
 
   @override
   String emberIranPages2147NoAnswer(String value) {
@@ -7979,8 +7156,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberIranPages2147OnWhitelistStyleFiltering =>
-      'On whitelist-style filtering, only approved names pass. This scan tries a real TLS handshake with each candidate front FROM this network and ranks the ones that answer.';
+  String get emberIranPages2147OnWhitelistStyleFiltering => 'On whitelist-style filtering, only approved names pass. This scan tries a real TLS handshake with each candidate front FROM this network and ranks the ones that answer.';
 
   @override
   String get emberIranPages2147RunScan => 'RUN SCAN';
@@ -7997,8 +7173,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberIranPages2147RealRequest => 'real request';
 
   @override
-  String get emberIranPages2147DnsResolvesTheServer =>
-      'DNS resolves the server name';
+  String get emberIranPages2147DnsResolvesTheServer => 'DNS resolves the server name';
 
   @override
   String emberIranPages2147DidNotResolve(String address) {
@@ -8011,12 +7186,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberIranPages2147WalksTheRunningTunnel =>
-      'Walks the running tunnel rung by rung and names the remedy for the first rung that fails.';
+  String get emberIranPages2147WalksTheRunningTunnel => 'Walks the running tunnel rung by rung and names the remedy for the first rung that fails.';
 
   @override
-  String get emberIranPages2147WalksTheSelectedConfig =>
-      'Walks the selected config rung by rung — DNS, TCP, TLS, first request — and names the remedy for the first rung that fails.';
+  String get emberIranPages2147WalksTheSelectedConfig => 'Walks the selected config rung by rung — DNS, TCP, TLS, first request — and names the remedy for the first rung that fails.';
 
   @override
   String get emberIranPages2147RunDiagnosis => 'RUN DIAGNOSIS';
@@ -8032,19 +7205,16 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberAutomationPagesAtLeastOneEngine =>
-      'At least one engine must stay in the chain.';
+  String get emberAutomationPagesAtLeastOneEngine => 'At least one engine must stay in the chain.';
 
   @override
   String get emberAutomationPagesCrossEngineFallback => 'Cross-engine fallback';
 
   @override
-  String get emberAutomationPagesWhenTheSelectedEngine =>
-      'When the selected engine cannot connect, try the next engine in this order automatically';
+  String get emberAutomationPagesWhenTheSelectedEngine => 'When the selected engine cannot connect, try the next engine in this order automatically';
 
   @override
-  String get emberAutomationPagesTheChainOnlyAdvances =>
-      'The chain only advances when a connect FAILS. A tunnel that connects and later drops is handled by auto-reconnect and the kill switch, not by the chain. Each engine gets its own bounded try; the run stops at the first engine that connects.';
+  String get emberAutomationPagesTheChainOnlyAdvances => 'The chain only advances when a connect FAILS. A tunnel that connects and later drops is handled by auto-reconnect and the kill switch, not by the chain. Each engine gets its own bounded try; the run stops at the first engine that connects.';
 
   @override
   String get emberAutomationPagesMoveUp => 'Move up';
@@ -8056,44 +7226,37 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAutomationPagesEnginesInTheChain => 'Engines in the chain';
 
   @override
-  String get emberAutomationPagesConnectByItselfWhen =>
-      'Connect by itself when a trigger fires below';
+  String get emberAutomationPagesConnectByItselfWhen => 'Connect by itself when a trigger fires below';
 
   @override
   String get emberAutomationPagesAfterAReboot => 'After a reboot';
 
   @override
-  String get emberAutomationPagesConnectsWhenTheApp =>
-      'Connects when the app next runs after the phone restarts (Android cannot start a VPN before that)';
+  String get emberAutomationPagesConnectsWhenTheApp => 'Connects when the app next runs after the phone restarts (Android cannot start a VPN before that)';
 
   @override
   String get emberAutomationPagesOnUntrustedWiFi => 'On untrusted Wi-Fi';
 
   @override
-  String get emberAutomationPagesAWiFiNetwork =>
-      'A Wi-Fi network not in the trusted list below counts as untrusted; a network whose name Android does not expose counts as untrusted too';
+  String get emberAutomationPagesAWiFiNetwork => 'A Wi-Fi network not in the trusted list below counts as untrusted; a network whose name Android does not expose counts as untrusted too';
 
   @override
   String get emberAutomationPagesOnNetworkChange => 'On network change';
 
   @override
-  String get emberAutomationPagesWhenThePhoneMoves =>
-      'When the phone moves to a different network and nothing is connected. Suppressed on trusted Wi-Fi; mobile-data changes count too.';
+  String get emberAutomationPagesWhenThePhoneMoves => 'When the phone moves to a different network and nothing is connected. Suppressed on trusted Wi-Fi; mobile-data changes count too.';
 
   @override
-  String get emberAutomationPagesTrustedWiFiNetworks =>
-      'Trusted Wi-Fi networks';
+  String get emberAutomationPagesTrustedWiFiNetworks => 'Trusted Wi-Fi networks';
 
   @override
   String get emberAutomationPagesWiFiNameSsid => 'Wi-Fi name (SSID)';
 
   @override
-  String get emberAutomationPagesTheChecksCouldNot =>
-      'The checks could not run on this network.';
+  String get emberAutomationPagesTheChecksCouldNot => 'The checks could not run on this network.';
 
   @override
-  String get emberAutomationPagesMeasuresHowThisNetwork =>
-      'Measures how this network treats traffic: UDP, DNS answers, TLS names (SNI) and IPv6. Read-only — nothing is changed.';
+  String get emberAutomationPagesMeasuresHowThisNetwork => 'Measures how this network treats traffic: UDP, DNS answers, TLS names (SNI) and IPv6. Read-only — nothing is changed.';
 
   @override
   String get emberAutomationPagesRetryChecks => 'Retry checks';
@@ -8113,8 +7276,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAppLockWrongPinTryAgain => 'Wrong PIN — try again';
 
   @override
-  String get emberAppLockEnterYourPin4 =>
-      'Enter your PIN (4–6 digits) to continue';
+  String get emberAppLockEnterYourPin4 => 'Enter your PIN (4–6 digits) to continue';
 
   @override
   String get emberAppLockConfirmPin => 'Confirm PIN';
@@ -8128,23 +7290,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAppLockUseFingerprintOrFace => 'Use fingerprint or face';
 
   @override
-  String get emberAppLockBiometricDidnTMatch =>
-      'Biometric didn\'t match — enter your PIN';
+  String get emberAppLockBiometricDidnTMatch => 'Biometric didn\'t match — enter your PIN';
 
   @override
-  String get emberAppLockIfYouForgetThe =>
-      'If you forget the PIN, reinstalling the app clears it — your configs live in the app data and are removed with it.';
+  String get emberAppLockIfYouForgetThe => 'If you forget the PIN, reinstalling the app clears it — your configs live in the app data and are removed with it.';
 
   @override
-  String get emberAppLockTheCurrentPinIs =>
-      'The current PIN is wrong — too many attempts; wait for the lock cooldown to pass.';
+  String get emberAppLockTheCurrentPinIs => 'The current PIN is wrong — too many attempts; wait for the lock cooldown to pass.';
 
   @override
   String get emberAppLockTheCurrentPinIs2 => 'The current PIN is wrong.';
 
   @override
-  String get emberAppLockAPinAskedWhen =>
-      'A PIN asked when the app opens. It keeps casual hands out of the app — it is not a vault: anyone with the phone and enough time can clear the app\'s data and start over. Only the PIN\'s hash is stored, never the PIN. Fingerprint or face unlock is available below once a PIN is set — the PIN always still works if biometrics fail.';
+  String get emberAppLockAPinAskedWhen => 'A PIN asked when the app opens. It keeps casual hands out of the app — it is not a vault: anyone with the phone and enough time can clear the app\'s data and start over. Only the PIN\'s hash is stored, never the PIN. Fingerprint or face unlock is available below once a PIN is set — the PIN always still works if biometrics fail.';
 
   @override
   String get emberAppLockCurrentPin => 'Current PIN';
@@ -8162,15 +7320,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAppLockSetPin => 'Set PIN';
 
   @override
-  String get emberAppLockTooManyWrongPins2 =>
-      'Too many wrong PINs — wait for the lock cooldown to pass.';
+  String get emberAppLockTooManyWrongPins2 => 'Too many wrong PINs — wait for the lock cooldown to pass.';
 
   @override
   String get emberAppLockAPinIs4 => 'A PIN is 4 to 6 digits, digits only.';
 
   @override
-  String get emberAppLockPinSetItIs =>
-      'PIN set. It is asked when the app opens.';
+  String get emberAppLockPinSetItIs => 'PIN set. It is asked when the app opens.';
 
   @override
   String get emberAppLockRemovePin => 'Remove PIN';
@@ -8185,12 +7341,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAppLockCheckingThisDevice => 'Checking this device…';
 
   @override
-  String get emberAppLockFingerprintOrFaceInstead =>
-      'Fingerprint or face instead of the PIN when the app opens. The PIN always still works.';
+  String get emberAppLockFingerprintOrFaceInstead => 'Fingerprint or face instead of the PIN when the app opens. The PIN always still works.';
 
   @override
-  String get emberAppLockBiometricsArenTAvailable =>
-      'Biometrics aren\'t available on this device — set up a fingerprint or face in Android Settings first.';
+  String get emberAppLockBiometricsArenTAvailable => 'Biometrics aren\'t available on this device — set up a fingerprint or face in Android Settings first.';
 
   @override
   String get emberAetherPagesWarpInWarp => 'WARP in WARP';
@@ -8208,12 +7362,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAetherPagesCloudflareWireguard => 'CLOUDFLARE · WIREGUARD';
 
   @override
-  String get emberAetherPagesCloudflareWarpInWarp =>
-      'CLOUDFLARE · WARP IN WARP';
+  String get emberAetherPagesCloudflareWarpInWarp => 'CLOUDFLARE · WARP IN WARP';
 
   @override
-  String get emberAetherPagesCloudflareMasqueInMasque =>
-      'CLOUDFLARE · MASQUE IN MASQUE';
+  String get emberAetherPagesCloudflareMasqueInMasque => 'CLOUDFLARE · MASQUE IN MASQUE';
 
   @override
   String emberAetherPagesEndpoint(String server, String value) {
@@ -8221,12 +7373,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberAetherPagesIdentityReadyTheEngine =>
-      'Identity ready — the engine scans and picks an endpoint when it connects.';
+  String get emberAetherPagesIdentityReadyTheEngine => 'Identity ready — the engine scans and picks an endpoint when it connects.';
 
   @override
-  String get emberAetherPagesNoIdentityYetThe =>
-      'No identity yet — the first connect registers one (free and anonymous).';
+  String get emberAetherPagesNoIdentityYetThe => 'No identity yet — the first connect registers one (free and anonymous).';
 
   @override
   String emberAetherPagesObfuscation(String profile) {
@@ -8239,8 +7389,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberAetherPagesTheEngineStillReports =>
-      'The engine still reports this session up, but repeated checks through it are failing — the tunnel may have stopped carrying traffic.';
+  String get emberAetherPagesTheEngineStillReports => 'The engine still reports this session up, but repeated checks through it are failing — the tunnel may have stopped carrying traffic.';
 
   @override
   String get emberAetherPagesDeepSearch => 'Deep search';
@@ -8252,8 +7401,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAetherPagesWarp => 'WARP ?';
 
   @override
-  String get emberAetherPagesTheTunnelIsCarrying =>
-      'The tunnel is carrying your traffic, but the exit check did not answer, so the exit is not confirmed as WARP.';
+  String get emberAetherPagesTheTunnelIsCarrying => 'The tunnel is carrying your traffic, but the exit check did not answer, so the exit is not confirmed as WARP.';
 
   @override
   String emberAetherPagesLastCheck(String error) {
@@ -8261,15 +7409,13 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberAetherPagesTheEngineReportedAn =>
-      'The engine reported an error — the detail is in the engine log.';
+  String get emberAetherPagesTheEngineReportedAn => 'The engine reported an error — the detail is in the engine log.';
 
   @override
   String get emberAetherPagesShowAll => 'Show all';
 
   @override
-  String get emberAetherPagesRegisterBothWarpSlots =>
-      'Register both WARP slots, scan their endpoints and pin the winners in one go.';
+  String get emberAetherPagesRegisterBothWarpSlots => 'Register both WARP slots, scan their endpoints and pin the winners in one go.';
 
   @override
   String get emberAetherPagesQuickStartRunning => 'Quick start running…';
@@ -8287,8 +7433,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAetherPagesCloudflareWarp2 => 'Cloudflare WARP';
 
   @override
-  String get emberAetherPagesWarpRunsOverWireguard =>
-      'WARP runs over WireGuard — there is no carrier transport to choose for this slot.';
+  String get emberAetherPagesWarpRunsOverWireguard => 'WARP runs over WireGuard — there is no carrier transport to choose for this slot.';
 
   @override
   String get emberAetherPagesScanProfile => 'Scan profile';
@@ -8319,42 +7464,34 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAetherPagesPinScannedEndpoint => 'Pin scanned endpoint';
 
   @override
-  String get emberAetherPagesTheRegisteredWarpIdentity =>
-      'The registered WARP identity is discarded. The next connect registers a fresh one.';
+  String get emberAetherPagesTheRegisteredWarpIdentity => 'The registered WARP identity is discarded. The next connect registers a fresh one.';
 
   @override
-  String get emberAetherPagesIdentityClearedTheNext =>
-      'Identity cleared — the next connect registers a fresh one';
+  String get emberAetherPagesIdentityClearedTheNext => 'Identity cleared — the next connect registers a fresh one';
 
   @override
   String get emberAetherPagesProtocol => 'Protocol';
 
   @override
-  String get emberAetherPagesCloudflareWarpOverWireguard =>
-      'Cloudflare WARP over WireGuard, scanned endpoints.';
+  String get emberAetherPagesCloudflareWarpOverWireguard => 'Cloudflare WARP over WireGuard, scanned endpoints.';
 
   @override
-  String get emberAetherPagesTwoNestedWarpTunnels =>
-      'Two nested WARP tunnels — the inner one hides the outer one’s exit.';
+  String get emberAetherPagesTwoNestedWarpTunnels => 'Two nested WARP tunnels — the inner one hides the outer one’s exit.';
 
   @override
-  String get emberAetherPagesTwoNestedMasqueTunnels =>
-      'Two nested MASQUE tunnels on the one carrier — a different exit address.';
+  String get emberAetherPagesTwoNestedMasqueTunnels => 'Two nested MASQUE tunnels on the one carrier — a different exit address.';
 
   @override
-  String get emberAetherPagesCloudflareWarpOverMasque =>
-      'Cloudflare WARP over MASQUE (HTTP/3 or HTTP/2), with the firewall noise profile.';
+  String get emberAetherPagesCloudflareWarpOverMasque => 'Cloudflare WARP over MASQUE (HTTP/3 or HTTP/2), with the firewall noise profile.';
 
   @override
   String get emberAetherPagesTransport => 'Transport';
 
   @override
-  String get emberAetherPagesRemembersTheCarrierThat =>
-      'Remembers the carrier that worked on this network — HTTP/2 where that is what connected, HTTP/3 otherwise.';
+  String get emberAetherPagesRemembersTheCarrierThat => 'Remembers the carrier that worked on this network — HTTP/2 where that is what connected, HTTP/3 otherwise.';
 
   @override
-  String get emberAetherPagesFragmentTheHttp2 =>
-      'Fragment the HTTP/2 handshake';
+  String get emberAetherPagesFragmentTheHttp2 => 'Fragment the HTTP/2 handshake';
 
   @override
   String get emberAetherPagesKeepaliveSeconds => 'Keepalive (seconds)';
@@ -8366,20 +7503,16 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAetherPagesResetIdentities2 => 'Reset identities?';
 
   @override
-  String get emberAetherPagesTheRegisteredIdentitiesAre =>
-      'The registered identities are discarded. The next connect registers fresh ones.';
+  String get emberAetherPagesTheRegisteredIdentitiesAre => 'The registered identities are discarded. The next connect registers fresh ones.';
 
   @override
-  String get emberAetherPagesIdentitiesClearedTheNext =>
-      'Identities cleared — the next connect registers fresh ones';
+  String get emberAetherPagesIdentitiesClearedTheNext => 'Identities cleared — the next connect registers fresh ones';
 
   @override
-  String get emberAetherPagesEchEncryptedClientHello =>
-      'ECH (Encrypted Client Hello)';
+  String get emberAetherPagesEchEncryptedClientHello => 'ECH (Encrypted Client Hello)';
 
   @override
-  String get emberAetherPagesHandedToTheEngine =>
-      'Handed to the engine as-is. Leave empty for the engine default.';
+  String get emberAetherPagesHandedToTheEngine => 'Handed to the engine as-is. Leave empty for the engine default.';
 
   @override
   String get emberAetherPagesEngineDefault => 'Engine default';
@@ -8391,8 +7524,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAetherPagesMasqueOptions => 'MASQUE options';
 
   @override
-  String get emberAetherPagesFragmentAppliesWhenA =>
-      'Fragment applies when a fixed HTTP/2 transport is chosen — Auto walks its own ladder.';
+  String get emberAetherPagesFragmentAppliesWhenA => 'Fragment applies when a fixed HTTP/2 transport is chosen — Auto walks its own ladder.';
 
   @override
   String get emberAetherPagesCustomValueSet => 'Custom value set';
@@ -8404,8 +7536,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAetherPagesCleanIpScanner => 'Clean-IP scanner';
 
   @override
-  String get emberAetherPagesFindACloudflareEdge =>
-      'Find a Cloudflare edge that answers from this network and pin it as this engine\'s endpoint.';
+  String get emberAetherPagesFindACloudflareEdge => 'Find a Cloudflare edge that answers from this network and pin it as this engine\'s endpoint.';
 
   @override
   String get emberAetherPagesOpenTheCfScanner => 'Open the CF scanner';
@@ -8414,8 +7545,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAetherPagesEmberwarpProfile => 'EmberWarp profile';
 
   @override
-  String get emberAetherPagesADifferentSlotThe =>
-      'A different slot: the standalone EmberWarp card and the V2Ray underlay. Its settings live on their own page.';
+  String get emberAetherPagesADifferentSlotThe => 'A different slot: the standalone EmberWarp card and the V2Ray underlay. Its settings live on their own page.';
 
   @override
   String get emberAetherPagesOpenEmberwarpSettings => 'Open EmberWarp settings';
@@ -8434,15 +7564,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberAetherPagesNoEndpointYetThe =>
-      'No endpoint yet — the engine scans Cloudflare’s edge when it connects, and keeps the fastest that carries traffic.';
+  String get emberAetherPagesNoEndpointYetThe => 'No endpoint yet — the engine scans Cloudflare’s edge when it connects, and keeps the fastest that carries traffic.';
 
   @override
-  String emberAetherPagesScanningTriesModeOver(
-    String _scanLabel,
-    String value,
-    String value2,
-  ) {
+  String emberAetherPagesScanningTriesModeOver(String _scanLabel, String value, String value2) {
     return 'Scanning tries $_scanLabel mode over $value$value2.';
   }
 
@@ -8455,12 +7580,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberAetherPagesDisconnectBeforeScanning =>
-      'disconnect before scanning';
+  String get emberAetherPagesDisconnectBeforeScanning => 'disconnect before scanning';
 
   @override
-  String get emberAetherPagesDisconnectBeforeScanning2 =>
-      'Disconnect before scanning';
+  String get emberAetherPagesDisconnectBeforeScanning2 => 'Disconnect before scanning';
 
   @override
   String get emberAetherPagesPinThisEndpoint => 'Pin this endpoint';
@@ -8472,16 +7595,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAetherPagesCloudflareWarpFree => 'Cloudflare WARP • free';
 
   @override
-  String get emberAetherPagesNoAccountTheEngine =>
-      'No account — the engine registers an anonymous WARP identity on this device and keeps it. The identity lives on this device only: it cannot be exported or transferred, and a new device registers a fresh one.';
+  String get emberAetherPagesNoAccountTheEngine => 'No account — the engine registers an anonymous WARP identity on this device and keeps it. The identity lives on this device only: it cannot be exported or transferred, and a new device registers a fresh one.';
 
   @override
-  String get emberAetherPagesIdentityRegisteredOnThis =>
-      'Identity: registered on this device';
+  String get emberAetherPagesIdentityRegisteredOnThis => 'Identity: registered on this device';
 
   @override
-  String get emberAetherPagesIdentityNotRegisteredYet =>
-      'Identity: not registered yet';
+  String get emberAetherPagesIdentityNotRegisteredYet => 'Identity: not registered yet';
 
   @override
   String emberAetherPagesExit(String value, String value2, String value3) {
@@ -8489,20 +7609,16 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberAssistantPageAssistantReadsAreOn =>
-      'Assistant reads are ON: an assistant may run the checks below.';
+  String get emberAssistantPageAssistantReadsAreOn => 'Assistant reads are ON: an assistant may run the checks below.';
 
   @override
-  String get emberAssistantPageAssistantReadsAreOff =>
-      'Assistant reads are OFF: an assistant cannot check anything. Turn on \"Assistant can check\" in Settings to allow it.';
+  String get emberAssistantPageAssistantReadsAreOff => 'Assistant reads are OFF: an assistant cannot check anything. Turn on \"Assistant can check\" in Settings to allow it.';
 
   @override
-  String get emberAssistantPageAssistantChangesAreOn =>
-      'Assistant changes are ON: an assistant may switch the exit.';
+  String get emberAssistantPageAssistantChangesAreOn => 'Assistant changes are ON: an assistant may switch the exit.';
 
   @override
-  String get emberAssistantPageAssistantChangesAreOff =>
-      'Assistant changes are OFF: an assistant cannot switch the exit. Turn on \"Assistant can switch exits\" in Settings to allow it.';
+  String get emberAssistantPageAssistantChangesAreOff => 'Assistant changes are OFF: an assistant cannot switch the exit. Turn on \"Assistant can switch exits\" in Settings to allow it.';
 
   @override
   String get emberAssistantPageHostToCheck => 'Host to check';
@@ -8548,28 +7664,21 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberBatteryReportBatteryUsage => 'Battery usage';
 
   @override
-  String get emberBatteryReportAndroidDoesNotTell =>
-      'Android does not tell an app how much battery the app itself used. What this report measures is the device\'s battery level when each session started and ended — since Ember runs one engine at a time, that drain is attributed to the engine that was connected. The screen, other apps and the radios share the same window, so treat these numbers as an estimate for comparing engines, not a meter reading.';
+  String get emberBatteryReportAndroidDoesNotTell => 'Android does not tell an app how much battery the app itself used. What this report measures is the device\'s battery level when each session started and ended — since Ember runs one engine at a time, that drain is attributed to the engine that was connected. The screen, other apps and the radios share the same window, so treat these numbers as an estimate for comparing engines, not a meter reading.';
 
   @override
-  String get emberBatteryReportNoSessionsRecordedYet =>
-      'No sessions recorded yet. Sessions of 30 seconds or longer are recorded while this report is on.';
+  String get emberBatteryReportNoSessionsRecordedYet => 'No sessions recorded yet. Sessions of 30 seconds or longer are recorded while this report is on.';
 
   @override
   String get emberBatteryReportClearHistory => 'Clear history';
 
   @override
-  String emberBatteryReportSessionConnected(
-    String sessions,
-    String value,
-    String formatBatteryDuration,
-  ) {
+  String emberBatteryReportSessionConnected(String sessions, String value, String formatBatteryDuration) {
     return '$sessions session$value · $formatBatteryDuration connected';
   }
 
   @override
-  String get emberBatteryReportBatteryLevelWasNot =>
-      'Battery level was not readable for these sessions.';
+  String get emberBatteryReportBatteryLevelWasNot => 'Battery level was not readable for these sessions.';
 
   @override
   String emberBatteryReportBatteryGainedInThese(String value, String value2) {
@@ -8577,19 +7686,12 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String emberBatteryReportBatteryDrainedInThese(
-    String drainedPct,
-    String value,
-  ) {
+  String emberBatteryReportBatteryDrainedInThese(String drainedPct, String value) {
     return 'Battery drained in these windows: $drainedPct%$value';
   }
 
   @override
-  String emberDailyReportPageProblemsRecordedTodayThe(
-    String year,
-    String value,
-    String value2,
-  ) {
+  String emberDailyReportPageProblemsRecordedTodayThe(String year, String value, String value2) {
     return 'Problems recorded today ($year-$value-$value2). The journal keeps a rolling 7 days and never records addresses, links or credentials — only what kind of problem, on which named config, and why.';
   }
 
@@ -8600,23 +7702,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDailyReportPageEmberProblemReport => 'Ember problem report';
 
   @override
-  String get emberDailyReportPageNoProblemsRecordedToday =>
-      'No problems recorded today.';
+  String get emberDailyReportPageNoProblemsRecordedToday => 'No problems recorded today.';
 
   @override
   String get emberDailyReportPageShareReport => 'Share report';
 
   @override
-  String get emberDailyReportPageEmberDailyProblemReport =>
-      'Ember daily problem report';
+  String get emberDailyReportPageEmberDailyProblemReport => 'Ember daily problem report';
 
   @override
-  String get emberDailyReportPageChasingAProblemRight =>
-      'Chasing a problem right now? Collect detailed logs for 10 minutes: the core log level goes to debug (from the next connect) while the journal records, then send the report above.';
+  String get emberDailyReportPageChasingAProblemRight => 'Chasing a problem right now? Collect detailed logs for 10 minutes: the core log level goes to debug (from the next connect) while the journal records, then send the report above.';
 
   @override
-  String get emberDailyReportPageCollectDetailedLogsFor =>
-      'Collect detailed logs for 10 minutes';
+  String get emberDailyReportPageCollectDetailedLogsFor => 'Collect detailed logs for 10 minutes';
 
   @override
   String emberDailyReportPageDetailedLoggingOnLeft(String mmss) {
@@ -8627,26 +7725,22 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDailyReportPageSendReportNow => 'Send report now';
 
   @override
-  String get emberDiagnosticsQrDialogNoLocalNetworkAddress =>
-      'No local network address was found.';
+  String get emberDiagnosticsQrDialogNoLocalNetworkAddress => 'No local network address was found.';
 
   @override
-  String get emberDiagnosticsQrDialogTheDiagnosticsServerCould =>
-      'The diagnostics server could not start.';
+  String get emberDiagnosticsQrDialogTheDiagnosticsServerCould => 'The diagnostics server could not start.';
 
   @override
   String get emberDiagnosticsQrDialogPullDiagnostics => 'Pull diagnostics';
 
   @override
-  String get emberDiagnosticsQrDialogScanThisCodeFrom =>
-      'Scan this code from another device on the same network to pull the problem report. The report includes your profile names and failure reasons (never raw logs, addresses or passwords), and it is shared over the local network in clear text while this dialog is open — for at most 4 downloads or 10 minutes.';
+  String get emberDiagnosticsQrDialogScanThisCodeFrom => 'Scan this code from another device on the same network to pull the problem report. The report includes your profile names and failure reasons (never raw logs, addresses or passwords), and it is shared over the local network in clear text while this dialog is open — for at most 4 downloads or 10 minutes.';
 
   @override
   String get emberDiagnosticsQrDialogClose => 'Close';
 
   @override
-  String get emberEffectiveJsonPageWhatTheCoreActually =>
-      'What the core actually runs for this profile, diffed against what is stored.';
+  String get emberEffectiveJsonPageWhatTheCoreActually => 'What the core actually runs for this profile, diffed against what is stored.';
 
   @override
   String get emberEffectiveJsonPageChangesNone => 'Changes: none';
@@ -8657,8 +7751,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberEffectiveJsonPageTheEffectiveConfigMatches =>
-      'The effective config matches the stored JSON field for field.';
+  String get emberEffectiveJsonPageTheEffectiveConfigMatches => 'The effective config matches the stored JSON field for field.';
 
   @override
   String get emberEffectiveJsonPageEffectiveConfig => 'Effective config';
@@ -8682,12 +7775,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberAccountsAccountsAreSavedBut =>
-      'Accounts are saved, but all are turned off';
+  String get emberAccountsAccountsAreSavedBut => 'Accounts are saved, but all are turned off';
 
   @override
-  String get emberAccountsTheMozillaCoreIs =>
-      'The Mozilla core is not ready yet — try again in a moment.';
+  String get emberAccountsTheMozillaCoreIs => 'The Mozilla core is not ready yet — try again in a moment.';
 
   @override
   String get emberAccountsTurnedOff => 'Turned off';
@@ -8704,24 +7795,18 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAccountsTurnOn => 'Turn on';
 
   @override
-  String get emberAccountsQuotaNotReadYet =>
-      'Quota not read yet — refresh it from the ⋯ menu.';
+  String get emberAccountsQuotaNotReadYet => 'Quota not read yet — refresh it from the ⋯ menu.';
 
   @override
   String get emberAccountsUnlimitedPlan => 'Unlimited plan';
 
   @override
-  String emberAccountsOfUsed(
-    String fmtGigabytes,
-    String fmtGigabytes2,
-    String value,
-  ) {
+  String emberAccountsOfUsed(String fmtGigabytes, String fmtGigabytes2, String value) {
     return '$fmtGigabytes of $fmtGigabytes2 used$value';
   }
 
   @override
-  String get emberAccountsARefreshOfThis =>
-      'A refresh of this subscription can bring removed configs back.';
+  String get emberAccountsARefreshOfThis => 'A refresh of this subscription can bring removed configs back.';
 
   @override
   String emberAccountsRemovedConfig(String latDigits, String value) {
@@ -8737,8 +7822,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAccountsSubscriptionUrlCopied => 'Subscription URL copied';
 
   @override
-  String get emberAccountsThisGroupHasNo =>
-      'This group has no configs to export';
+  String get emberAccountsThisGroupHasNo => 'This group has no configs to export';
 
   @override
   String emberAccountsExportedToTheClipboard(String latDigits, String value) {
@@ -8797,14 +7881,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAccountsExportThisGroup => 'Export this group…';
 
   @override
-  String get emberAccountsNoWorkingNodesEvery =>
-      'No working nodes — every tested config failed';
+  String get emberAccountsNoWorkingNodesEvery => 'No working nodes — every tested config failed';
 
   @override
-  String emberAccountsOfTestedNodesWorking(
-    String latDigits,
-    String latDigits2,
-  ) {
+  String emberAccountsOfTestedNodesWorking(String latDigits, String latDigits2) {
     return '$latDigits of $latDigits2 tested nodes working';
   }
 
@@ -8812,18 +7892,12 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAccountsExpiresToday => 'Expires today';
 
   @override
-  String emberAccountsOfUsedLeft(
-    String fmtBytes,
-    String fmtBytes2,
-    String fmtBytes3,
-    String value,
-  ) {
+  String emberAccountsOfUsedLeft(String fmtBytes, String fmtBytes2, String fmtBytes3, String value) {
     return '$fmtBytes of $fmtBytes2 used · $fmtBytes3 left$value';
   }
 
   @override
-  String get emberAccountsRunningLowRenewOr =>
-      'Running low — renew or switch before it runs out.';
+  String get emberAccountsRunningLowRenewOr => 'Running low — renew or switch before it runs out.';
 
   @override
   String emberAccountsExpires(String value) {
@@ -8840,8 +7914,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAccountsBalancer => 'Balancer';
 
   @override
-  String get emberAccountsThisSubscriptionAddressUses =>
-      'This subscription address uses plain http, not https. The address itself is a private key, and anyone on the network path — including the carrier — could read it and the configs it returns, or replace them. Add it only if you trust the network you are on.';
+  String get emberAccountsThisSubscriptionAddressUses => 'This subscription address uses plain http, not https. The address itself is a private key, and anyone on the network path — including the carrier — could read it and the configs it returns, or replace them. Add it only if you trust the network you are on.';
 
   @override
   String get emberAccountsEditSubscription => 'Edit subscription';
@@ -8853,24 +7926,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAccountsAdvancedU25be => 'Advanced ▾';
 
   @override
-  String get emberAccountsDeviceIdHwidOnly =>
-      'Device ID (HWID) — only if the panel asks for one';
+  String get emberAccountsDeviceIdHwidOnly => 'Device ID (HWID) — only if the panel asks for one';
 
   @override
-  String get emberAccountsFallbackUrlTriedWhen =>
-      'Fallback URL — tried when the main one fails';
+  String get emberAccountsFallbackUrlTriedWhen => 'Fallback URL — tried when the main one fails';
 
   @override
-  String get emberAccountsExtraHeadersOnePer =>
-      'Extra headers — one per line, Name: value';
+  String get emberAccountsExtraHeadersOnePer => 'Extra headers — one per line, Name: value';
 
   @override
-  String get emberAccountsCertificatePinSha256 =>
-      'Certificate pin (SHA-256) — optional';
+  String get emberAccountsCertificatePinSha256 => 'Certificate pin (SHA-256) — optional';
 
   @override
-  String get emberAccountsProviderDnsForThis =>
-      'Provider DNS — for this subscription\'s server names (optional)';
+  String get emberAccountsProviderDnsForThis => 'Provider DNS — for this subscription\'s server names (optional)';
 
   @override
   String emberAccountsCertificateSha256(String offeredPin) {
@@ -8878,8 +7946,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberAccountsTrustThisCertificateAnd =>
-      'Trust this certificate and retry';
+  String get emberAccountsTrustThisCertificateAnd => 'Trust this certificate and retry';
 
   @override
   String get emberAccountsSubscriptionUpdated => 'Subscription updated';
@@ -8888,8 +7955,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAccountsFreeVerifiedPoolsV2go => 'Free verified pools (v2go)';
 
   @override
-  String get emberAccountsPublicConfigsTheV2go =>
-      'Public configs the v2go project live-tests every hour and republishes only while they carry traffic. The servers belong to unknown third parties — fine for getting online, never for anything private. Tap one to fill the form; nothing is added until you confirm.';
+  String get emberAccountsPublicConfigsTheV2go => 'Public configs the v2go project live-tests every hour and republishes only while they carry traffic. The servers belong to unknown third parties — fine for getting online, never for anything private. Tap one to fill the form; nothing is added until you confirm.';
 
   @override
   String get emberAccountsV2goU2014 => 'v2go — ';
@@ -8898,8 +7964,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAccountsSaveChanges => 'Save changes';
 
   @override
-  String get emberAccountsEnterTheSubscriptionUrl =>
-      'Enter the subscription URL first.';
+  String get emberAccountsEnterTheSubscriptionUrl => 'Enter the subscription URL first.';
 
   @override
   String get emberLogsPageLogs => 'Logs';
@@ -8908,12 +7973,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLogsPageV2rayWireguard => 'V2Ray & WireGuard';
 
   @override
-  String get emberLogsPageCoreLogTunnelLog =>
-      'Core log, tunnel log and the native crash record';
+  String get emberLogsPageCoreLogTunnelLog => 'Core log, tunnel log and the native crash record';
 
   @override
-  String get emberLogsPageSessionLogAndConnection =>
-      'Session log and connection trail';
+  String get emberLogsPageSessionLogAndConnection => 'Session log and connection trail';
 
   @override
   String get emberLogsPageCoreLog => 'Core log';
@@ -8925,27 +7988,22 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberLogsPagePullDiagnosticsByQr => 'Pull diagnostics by QR code';
 
   @override
-  String get emberLogsPageServeTheProblemReport =>
-      'Serve the problem report on this network behind a one-time code — no raw logs';
+  String get emberLogsPageServeTheProblemReport => 'Serve the problem report on this network behind a one-time code — no raw logs';
 
   @override
-  String get emberLogsPageIfTheAppOr =>
-      'If the app or an engine misbehaves, the V2Ray & WireGuard log is the first place to look — it ends with the native crash record whenever one was written.';
+  String get emberLogsPageIfTheAppOr => 'If the app or an engine misbehaves, the V2Ray & WireGuard log is the first place to look — it ends with the native crash record whenever one was written.';
 
   @override
   String get emberSyncPsiphonSettings => 'Psiphon settings';
 
   @override
-  String get emberSyncTheSyncResponseIs =>
-      'The sync response is too large to accept safely.';
+  String get emberSyncTheSyncResponseIs => 'The sync response is too large to accept safely.';
 
   @override
-  String get emberSyncGithubRejectedTheToken =>
-      'GitHub rejected the token. Check it is a personal access token with the \"gist\" scope.';
+  String get emberSyncGithubRejectedTheToken => 'GitHub rejected the token. Check it is a personal access token with the \"gist\" scope.';
 
   @override
-  String get emberSyncTheSyncGistWas =>
-      'The sync gist was not found. Push from the device that has your configs first.';
+  String get emberSyncTheSyncGistWas => 'The sync gist was not found. Push from the device that has your configs first.';
 
   @override
   String emberSyncGithubAnsweredWithAn(String status) {
@@ -8956,42 +8014,34 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSyncPasteAGithubToken => 'Paste a GitHub token first.';
 
   @override
-  String get emberSyncRalysndEmberEncryptedConfig =>
-      'Ralysnd Ember — encrypted config sync';
+  String get emberSyncRalysndEmberEncryptedConfig => 'Ralysnd Ember — encrypted config sync';
 
   @override
-  String get emberSyncCouldNotReachGithub =>
-      'Could not reach GitHub. Check the connection and try again.';
+  String get emberSyncCouldNotReachGithub => 'Could not reach GitHub. Check the connection and try again.';
 
   @override
-  String get emberSyncNoSyncGistIs =>
-      'No sync gist is set on this device yet. Push from another device first, or paste its gist id below.';
+  String get emberSyncNoSyncGistIs => 'No sync gist is set on this device yet. Push from another device first, or paste its gist id below.';
 
   @override
   String get emberSyncTheGistHoldsNo => 'The gist holds no Ember backup file.';
 
   @override
-  String get emberSyncTheBackupCouldNot =>
-      'The backup could not be opened — the sync password is wrong, or the file is damaged.';
+  String get emberSyncTheBackupCouldNot => 'The backup could not be opened — the sync password is wrong, or the file is damaged.';
 
   @override
-  String get emberSyncSomethingWentWrongTry =>
-      'Something went wrong. Try again.';
+  String get emberSyncSomethingWentWrongTry => 'Something went wrong. Try again.';
 
   @override
-  String get emberSyncYourConfigsSubscriptionsAnd =>
-      'Your configs, subscriptions and V2Ray settings, encrypted with a password only you know, stored in a secret gist in your own GitHub account. Push from one device, pull on another. The password is never stored; the token is kept in this device\'s secure keystore vault (build 2116) and sent only to api.github.com.';
+  String get emberSyncYourConfigsSubscriptionsAnd => 'Your configs, subscriptions and V2Ray settings, encrypted with a password only you know, stored in a secret gist in your own GitHub account. Push from one device, pull on another. The password is never stored; the token is kept in this device\'s secure keystore vault (build 2116) and sent only to api.github.com.';
 
   @override
-  String get emberSyncOpenvpnProfilesPsiphonSettings =>
-      'OpenVPN profiles, Psiphon settings and WARP/MASQUE options travel too. What never travels: OpenVPN usernames and passwords (they stay in each device\'s own vault), your Mozilla account, pass and core settings, Aether identity and scan results, the Lantern server list, the selected OpenVPN profile, traffic history, the battery log and the GitHub token.';
+  String get emberSyncOpenvpnProfilesPsiphonSettings => 'OpenVPN profiles, Psiphon settings and WARP/MASQUE options travel too. What never travels: OpenVPN usernames and passwords (they stay in each device\'s own vault), your Mozilla account, pass and core settings, Aether identity and scan results, the Lantern server list, the selected OpenVPN profile, traffic history, the battery log and the GitHub token.';
 
   @override
   String get emberSyncGithubTokenGistScope => 'GitHub token (gist scope)';
 
   @override
-  String get emberSyncTheSecureVaultRefused =>
-      'The secure vault refused this token — it is not saved and will be gone at the next launch. Paste it again.';
+  String get emberSyncTheSecureVaultRefused => 'The secure vault refused this token — it is not saved and will be gone at the next launch. Paste it again.';
 
   @override
   String get emberSyncGistIdSetBy => 'Gist id (set by the first push)';
@@ -9012,12 +8062,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSyncEnterASyncPassword => 'Enter a sync password first.';
 
   @override
-  String get emberSyncTheSavedDataCould =>
-      'The saved data could not be read, so nothing was pushed.';
+  String get emberSyncTheSavedDataCould => 'The saved data could not be read, so nothing was pushed.';
 
   @override
-  String get emberSyncPushedYourOtherDevices =>
-      'Pushed. Your other devices can pull now.';
+  String get emberSyncPushedYourOtherDevices => 'Pushed. Your other devices can pull now.';
 
   @override
   String get emberSyncPullFromGithub => 'Pull from GitHub';
@@ -9026,8 +8074,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSyncReplaceThisDeviceS => 'Replace this device\'s configs?';
 
   @override
-  String get emberSyncPullingReplacesTheConfigs =>
-      'Pulling replaces the configs, subscriptions and V2Ray settings on this device with the synced copy.';
+  String get emberSyncPullingReplacesTheConfigs => 'Pulling replaces the configs, subscriptions and V2Ray settings on this device with the synced copy.';
 
   @override
   String get emberSyncPulledAndRestored => 'Pulled and restored.';
@@ -9038,8 +8085,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSyncTheSyncedFileIs =>
-      'The synced file is not a backup this build can read.';
+  String get emberSyncTheSyncedFileIs => 'The synced file is not a backup this build can read.';
 
   @override
   String emberSyncLastSync(String _syncStamp) {
@@ -9060,24 +8106,19 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberUpdaterNotFound => 'Not Found';
 
   @override
-  String get emberUpdaterNoUpdateInformationCame =>
-      'No update information came back from GitHub. Try again later.';
+  String get emberUpdaterNoUpdateInformationCame => 'No update information came back from GitHub. Try again later.';
 
   @override
-  String get emberUpdaterThisAppSOwn =>
-      'This app\'s own build number could not be read, so the check cannot say whether an update exists.';
+  String get emberUpdaterThisAppSOwn => 'This app\'s own build number could not be read, so the check cannot say whether an update exists.';
 
   @override
-  String get emberUpdaterCouldNotReachGithub =>
-      'Could not reach GitHub. Check your connection and try again.';
+  String get emberUpdaterCouldNotReachGithub => 'Could not reach GitHub. Check your connection and try again.';
 
   @override
-  String get emberUpdaterGithubTookTooLong =>
-      'GitHub took too long to answer. Try again.';
+  String get emberUpdaterGithubTookTooLong => 'GitHub took too long to answer. Try again.';
 
   @override
-  String get emberUpdaterTheUpdateCheckFailed =>
-      'The update check failed. Try again.';
+  String get emberUpdaterTheUpdateCheckFailed => 'The update check failed. Try again.';
 
   @override
   String get emberUpdaterFeedAnsweredWithAn => 'feed answered with an error';
@@ -9086,52 +8127,40 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberUpdaterFeedResponseTooLarge => 'feed response too large';
 
   @override
-  String get emberUpdaterTheDownloadAddressWas =>
-      'the download address was refused';
+  String get emberUpdaterTheDownloadAddressWas => 'the download address was refused';
 
   @override
-  String get emberUpdaterDownloadAnsweredWithAn =>
-      'download answered with an error';
+  String get emberUpdaterDownloadAnsweredWithAn => 'download answered with an error';
 
   @override
-  String get emberUpdaterTheUpdateSDownload =>
-      'The update\'s download address was not a GitHub address, so it was refused.';
+  String get emberUpdaterTheUpdateSDownload => 'The update\'s download address was not a GitHub address, so it was refused.';
 
   @override
-  String get emberUpdaterTheDownloadGrewPast =>
-      'The download grew past the release\'s size and was discarded.';
+  String get emberUpdaterTheDownloadGrewPast => 'The download grew past the release\'s size and was discarded.';
 
   @override
-  String get emberUpdaterTheDownloadWasIncomplete =>
-      'The download was incomplete — the part already fetched is kept, and Download will resume it.';
+  String get emberUpdaterTheDownloadWasIncomplete => 'The download was incomplete — the part already fetched is kept, and Download will resume it.';
 
   @override
-  String get emberUpdaterTheDownloadedUpdateDid =>
-      'The downloaded update did not match the checksum the feed published for it, so it was discarded. Try again.';
+  String get emberUpdaterTheDownloadedUpdateDid => 'The downloaded update did not match the checksum the feed published for it, so it was discarded. Try again.';
 
   @override
-  String get emberUpdaterTheDownloadedUpdateWas =>
-      'The downloaded update was not signed with this app\'s release key, so it was discarded. It did not come from this app\'s releases.';
+  String get emberUpdaterTheDownloadedUpdateWas => 'The downloaded update was not signed with this app\'s release key, so it was discarded. It did not come from this app\'s releases.';
 
   @override
-  String get emberUpdaterTheDownloadWasInterrupted =>
-      'The download was interrupted. Check your connection and try again — the part already fetched is kept, and Download will resume it.';
+  String get emberUpdaterTheDownloadWasInterrupted => 'The download was interrupted. Check your connection and try again — the part already fetched is kept, and Download will resume it.';
 
   @override
-  String get emberUpdaterTheDownloadStalledAnd =>
-      'The download stalled and was stopped. The part already fetched is kept, and Download will resume it.';
+  String get emberUpdaterTheDownloadStalledAnd => 'The download stalled and was stopped. The part already fetched is kept, and Download will resume it.';
 
   @override
-  String get emberUpdaterTheDownloadFailedThe =>
-      'The download failed. The part already fetched is kept, and Download will resume it.';
+  String get emberUpdaterTheDownloadFailedThe => 'The download failed. The part already fetched is kept, and Download will resume it.';
 
   @override
-  String get emberUpdaterTheDownloadedFileNo =>
-      'The downloaded file no longer matches the checksum the feed published for it, so it was discarded instead of installed. Download it again.';
+  String get emberUpdaterTheDownloadedFileNo => 'The downloaded file no longer matches the checksum the feed published for it, so it was discarded instead of installed. Download it again.';
 
   @override
-  String get emberUpdaterAndroidCouldNotOpen =>
-      'Android could not open the installer. The downloaded file is kept — try again.';
+  String get emberUpdaterAndroidCouldNotOpen => 'Android could not open the installer. The downloaded file is kept — try again.';
 
   @override
   String get emberEmergencyTryAV2rayConfig => 'Try a V2Ray config';
@@ -9146,8 +8175,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSmartGroupsPageServerContains => 'Server contains';
 
   @override
-  String get emberSmartGroupsPageSubscriptionNameContains =>
-      'Subscription name contains';
+  String get emberSmartGroupsPageSubscriptionNameContains => 'Subscription name contains';
 
   @override
   String get emberSmartGroupsPageLatencyAtMostMs => 'Latency at most (ms)';
@@ -9162,12 +8190,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberAutomationVerdictDifferent => 'Different';
 
   @override
-  String get emberDpiLabPageIntroShort =>
-      'On a filtered network, the TLS handshake shape decides whether a config connects. The Lab tests your ticked strategies with quick probes; only the real check confirms one.';
+  String get emberDpiLabPageIntroShort => 'On a filtered network, the TLS handshake shape decides whether a config connects. The Lab tests your ticked strategies with quick probes; only the real check confirms one.';
 
   @override
-  String get emberDpiLabPageIntroFull =>
-      'On a filtered network, a config\'s TLS handshake shape can decide whether it connects. The Lab tests the strategies you tick with quick probes on this network — none of the ticked ones skipped, even after one works — and a strategy is confirmed only by the real check: YouTube loading through the tunnel. Any that answered can be remembered for this network. Without TLS, only Stock, TCP noise and the Zapret engine\'s byte-level modes apply.';
+  String get emberDpiLabPageIntroFull => 'On a filtered network, a config\'s TLS handshake shape can decide whether it connects. The Lab tests the strategies you tick with quick probes on this network — none of the ticked ones skipped, even after one works — and a strategy is confirmed only by the real check: YouTube loading through the tunnel. Any that answered can be remembered for this network. Without TLS, only Stock, TCP noise and the Zapret engine\'s byte-level modes apply.';
 
   @override
   String get emberDpiLabPageSeeDiagnostics => 'see Diagnostics';
@@ -9178,12 +8204,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String emberDpiLabPageCandidateLine(
-    String label,
-    String ms,
-    String profile,
-    String age,
-  ) {
+  String emberDpiLabPageCandidateLine(String label, String ms, String profile, String age) {
     return '$label · $ms ms · through $profile · $age';
   }
 
@@ -9285,8 +8306,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberOlcrtcSettingsPageDnsHint =>
-      'e.g. 8.8.8.8:53 — used by the client itself';
+  String get emberOlcrtcSettingsPageDnsHint => 'e.g. 8.8.8.8:53 — used by the client itself';
 
   @override
   String emberPairingSkippedSuffix(String count) {
@@ -9302,8 +8322,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberChainBuilderPageConfigGone => '(config gone)';
 
   @override
-  String get emberDnsttSettingsPageDelegatedHint =>
-      'e.g. t.example.com (delegated to your server)';
+  String get emberDnsttSettingsPageDelegatedHint => 'e.g. t.example.com (delegated to your server)';
 
   @override
   String get emberAboutPageGithub => 'GitHub';
@@ -9327,8 +8346,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberBrowserSigninPageSignInWithMozilla => 'Sign in with Mozilla';
 
   @override
-  String get emberBrowserSigninPageTheSignInPage =>
-      'The sign-in page could not be loaded. Check the connection and try again.';
+  String get emberBrowserSigninPageTheSignInPage => 'The sign-in page could not be loaded. Check the connection and try again.';
 
   @override
   String emberBypassAppsPageNoAppsMatch(String q) {
@@ -9336,8 +8354,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberBypassAppsPageTheInstalledAppsCould =>
-      'The installed apps could not be loaded.';
+  String get emberBypassAppsPageTheInstalledAppsCould => 'The installed apps could not be loaded.';
 
   @override
   String emberConnectionsViewDownUp(String formatBytes, String formatBytes2) {
@@ -9415,12 +8432,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String emberFormatText7(
-    String year,
-    String month,
-    String day,
-    String formatTime,
-  ) {
+  String emberFormatText7(String year, String month, String day, String formatTime) {
     return '$year/$month/$day $formatTime';
   }
 
@@ -9503,8 +8515,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberQuickPresetsNoPeerOfThat =>
-      'No peer of that config carried traffic.';
+  String get emberQuickPresetsNoPeerOfThat => 'No peer of that config carried traffic.';
 
   @override
   String get emberQuickPresetsOneTapNoList => 'One tap, no list digging.';
@@ -9513,8 +8524,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberQuickPresetsQuickConnect => 'Quick connect';
 
   @override
-  String get emberQuickPresetsThatConfigCouldNot =>
-      'That config could not start — trying another is safe.';
+  String get emberQuickPresetsThatConfigCouldNot => 'That config could not start — trying another is safe.';
 
   @override
   String emberSandboxTestSheet3Probes(String latDigits) {
@@ -9535,8 +8545,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberServiceCheckSheetIsolatedTestTheLive =>
-      'Isolated test — the live tunnel is untouched.';
+  String get emberServiceCheckSheetIsolatedTestTheLive => 'Isolated test — the live tunnel is untouched.';
 
   @override
   String emberServiceCheckSheetMs(String latDigits, String latDigits2) {
@@ -9547,12 +8556,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberServiceCheckSheetNoAnswer => 'No answer';
 
   @override
-  String get emberServiceCheckSheetNoServicesWereChecked =>
-      'No services were checked.';
+  String get emberServiceCheckSheetNoServicesWereChecked => 'No services were checked.';
 
   @override
-  String get emberServiceCheckSheetServicesThroughThisNode =>
-      'Services through this node';
+  String get emberServiceCheckSheetServicesThroughThisNode => 'Services through this node';
 
   @override
   String get emberSettingsPageHidePassword => 'Hide password';
@@ -9591,8 +8598,7 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSettingsPageTheSettingsCouldNot =>
-      'The settings could not be loaded.';
+  String get emberSettingsPageTheSettingsCouldNot => 'The settings could not be loaded.';
 
   @override
   String emberSigninDialogEmberSignInFailed(String message) {
@@ -9600,12 +8606,10 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberSigninDialogFinishTheSignIn =>
-      'Finish the sign-in on Mozilla’s page in the browser window.';
+  String get emberSigninDialogFinishTheSignIn => 'Finish the sign-in on Mozilla’s page in the browser window.';
 
   @override
-  String get emberSigninDialogMozillaSPageAsks =>
-      'Mozilla’s page asks for everything, including any security code — nothing is typed here.';
+  String get emberSigninDialogMozillaSPageAsks => 'Mozilla’s page asks for everything, including any security code — nothing is typed here.';
 
   @override
   String get emberSigninDialogOpenTheSignIn => 'Open the sign-in page';
@@ -9617,8 +8621,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSigninDialogSignInWithBrowser => 'Sign in with browser';
 
   @override
-  String get emberSigninDialogSignInWithBrowser2 =>
-      'Sign in with browser instead';
+  String get emberSigninDialogSignInWithBrowser2 => 'Sign in with browser instead';
 
   @override
   String emberWorldMapText(String text, String value) {
@@ -9635,8 +8638,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWidgetsBahasaIndonesia => 'Bahasa Indonesia';
 
   @override
-  String get emberSettingsPageCloudflareDnsOverTls =>
-      'Cloudflare (DNS over TLS)';
+  String get emberSettingsPageCloudflareDnsOverTls => 'Cloudflare (DNS over TLS)';
 
   @override
   String get emberQuickPresetsNoConfigIsSelected => 'No config is selected.';
@@ -9645,12 +8647,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberWidgetsPortuguSBrasil => 'Português (Brasil)';
 
   @override
-  String get emberQuickPresetsThatConfigCannotRun =>
-      'That config cannot run on this build.';
+  String get emberQuickPresetsThatConfigCannotRun => 'That config cannot run on this build.';
 
   @override
-  String get emberQuickPresetsThatConfigNeedsThe =>
-      'That config needs the network gateway, and this network has none.';
+  String get emberQuickPresetsThatConfigNeedsThe => 'That config needs the network gateway, and this network has none.';
 
   @override
   String get emberWidgetsTiNgViT => 'Tiếng Việt';
@@ -9949,8 +8949,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDailyReportProblemCoreStartFailure => 'Core start failure';
 
   @override
-  String get emberDailyReportProblemPreviousSessionCrash =>
-      'Previous session ended abruptly';
+  String get emberDailyReportProblemPreviousSessionCrash => 'Previous session ended abruptly';
 
   @override
   String get emberDailyReportProblemImportRejection => 'Import rejected';
@@ -9959,8 +8958,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberDailyReportProblemSidecarFailure => 'Sidecar start failure';
 
   @override
-  String get emberDailyReportProblemRegionhopLockout =>
-      'RegionHop panel lockout';
+  String get emberDailyReportProblemRegionhopLockout => 'RegionHop panel lockout';
 
   @override
   String get emberDailyReportProblemLeakWarning => 'Possible traffic leak';
@@ -9982,16 +8980,13 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberFilteringProbeUdpBlocked =>
-      'No answer to a UDP DNS query — UDP is filtered or dropped on this network, so UDP-based tunnels struggle here.';
+  String get emberFilteringProbeUdpBlocked => 'No answer to a UDP DNS query — UDP is filtered or dropped on this network, so UDP-based tunnels struggle here.';
 
   @override
-  String get emberFilteringProbeDnsInconclusive =>
-      'One of the two lookups failed, so the answers cannot be compared on this network.';
+  String get emberFilteringProbeDnsInconclusive => 'One of the two lookups failed, so the answers cannot be compared on this network.';
 
   @override
-  String get emberFilteringProbeDnsOk =>
-      'The system resolver and a clean DoH resolver agree on www.google.com.';
+  String get emberFilteringProbeDnsOk => 'The system resolver and a clean DoH resolver agree on www.google.com.';
 
   @override
   String emberFilteringProbeDnsDifferent(String addresses) {
@@ -10009,31 +9004,25 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
-  String get emberFilteringProbeIpv6Present =>
-      'This device has a routable IPv6 address on this network.';
+  String get emberFilteringProbeIpv6Present => 'This device has a routable IPv6 address on this network.';
 
   @override
-  String get emberFilteringProbeIpv6Absent =>
-      'No routable IPv6 address on this network — IPv4 only, which is what the tunnels assume.';
+  String get emberFilteringProbeIpv6Absent => 'No routable IPv6 address on this network — IPv4 only, which is what the tunnels assume.';
 
   @override
   String get emberAutomationVerdictInconclusive => 'Inconclusive';
 
   @override
-  String get emberWireguardUncoveredIpv6OnlyNote =>
-      'IPv6-only profile — IPv4 traffic stays outside the tunnel and keeps your current IP address.';
+  String get emberWireguardUncoveredIpv6OnlyNote => 'IPv6-only profile — IPv4 traffic stays outside the tunnel and keeps your current IP address.';
 
   @override
-  String get emberWireguardUncoveredIpv4OnlyNote =>
-      'IPv4-only profile — IPv6 traffic stays outside the tunnel and keeps your current IP address.';
+  String get emberWireguardUncoveredIpv4OnlyNote => 'IPv4-only profile — IPv6 traffic stays outside the tunnel and keeps your current IP address.';
 
   @override
-  String get emberWireguardUncoveredIpv6OnlyChip =>
-      'IPv6-only — IPv4 stays outside';
+  String get emberWireguardUncoveredIpv6OnlyChip => 'IPv6-only — IPv4 stays outside';
 
   @override
-  String get emberWireguardUncoveredIpv4OnlyChip =>
-      'IPv4-only — IPv6 stays outside';
+  String get emberWireguardUncoveredIpv4OnlyChip => 'IPv4-only — IPv6 stays outside';
 
   @override
   String get emberRegionhopConnecting => 'Connecting';
@@ -10045,43 +9034,34 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberRegionhopStopped => 'Stopped';
 
   @override
-  String get emberRegionhopErrorUnreachable =>
-      'Panel unreachable — check the server and the panel URL.';
+  String get emberRegionhopErrorUnreachable => 'Panel unreachable — check the server and the panel URL.';
 
   @override
-  String get emberRegionhopErrorNotFound =>
-      'Panel not found at this address — paste the full panel URL, including its path.';
+  String get emberRegionhopErrorNotFound => 'Panel not found at this address — paste the full panel URL, including its path.';
 
   @override
-  String get emberRegionhopErrorLoginFailed =>
-      'Panel login failed — check the password.';
+  String get emberRegionhopErrorLoginFailed => 'Panel login failed — check the password.';
 
   @override
-  String get emberRegionhopErrorLockout =>
-      'Too many failed logins — the panel locks for 5 minutes. Wait, then try once.';
+  String get emberRegionhopErrorLockout => 'Too many failed logins — the panel locks for 5 minutes. Wait, then try once.';
 
   @override
-  String get emberRegionhopErrorBadResponse =>
-      'The panel answered in an unexpected way.';
+  String get emberRegionhopErrorBadResponse => 'The panel answered in an unexpected way.';
 
   @override
-  String get emberRegionhopBlockNoBridge =>
-      'Bridge not set up for this location — paste its credentials line.';
+  String get emberRegionhopBlockNoBridge => 'Bridge not set up for this location — paste its credentials line.';
 
   @override
-  String get emberRegionhopBlockPortMismatch =>
-      'Bridge credentials don\'t match the panel\'s port for this location — paste the line from the latest setup.';
+  String get emberRegionhopBlockPortMismatch => 'Bridge credentials don\'t match the panel\'s port for this location — paste the line from the latest setup.';
 
   @override
   String get emberRegionhopBlockConnecting => 'Tunnel is still connecting…';
 
   @override
-  String get emberRegionhopBlockFailed =>
-      'Tunnel failed — Start it to try again.';
+  String get emberRegionhopBlockFailed => 'Tunnel failed — Start it to try again.';
 
   @override
-  String get emberRegionhopBlockStopped =>
-      'Tunnel is stopped — Start it first.';
+  String get emberRegionhopBlockStopped => 'Tunnel is stopped — Start it first.';
 
   @override
   String emberRegionhopRelayLineShape(String line) {
@@ -10097,4 +9077,97 @@ class AppLocalizationsBn extends AppLocalizations {
   String emberRegionhopRelayLineDuplicate(String line, String name) {
     return 'Line $line: a second entry for \"$name\" — the first entry wins; delete the duplicate.';
   }
+
+  @override
+  String get warpCountryTitle => 'Warp country';
+
+  @override
+  String get warpCountryAuto => 'Auto (nearest)';
+
+  @override
+  String get warpCountryFastest => 'Fastest measured';
+
+  @override
+  String get warpCountryPingAll => 'Ping all';
+
+  @override
+  String get warpCountryPinging => 'Pinging…';
+
+  @override
+  String get warpCountryNotMeasured => 'Not measured';
+
+  @override
+  String get warpCountryDead => 'Dead';
+
+  @override
+  String get warpCountryNoIpv6 => 'This network has no IPv6 route, so NAT64 Warp exits cannot be measured or used here.';
+
+  @override
+  String get warpCountryExit => 'Exit';
+
+  @override
+  String get warpCountryCustomGateway => 'Custom gateway';
+
+  @override
+  String get warpCountrySelected => 'Selected';
+
+  @override
+  String get cloudflareTitle => 'Cloudflare';
+
+  @override
+  String get cloudflareAccounts => 'Accounts';
+
+  @override
+  String get cloudflareNoAccount => 'No account added yet.';
+
+  @override
+  String get cloudflareAddAccount => 'Add account';
+
+  @override
+  String get cloudflareEmail => 'Email';
+
+  @override
+  String get cloudflareApiToken => 'API token';
+
+  @override
+  String get cloudflareAddAccountHint => 'Enter your Cloudflare account\'s API token or Global API Key. The token is stored sealed and is never shown.';
+
+  @override
+  String get cloudflareScheme => 'Auth scheme';
+
+  @override
+  String get cloudflareUnknown => 'Unknown';
+
+  @override
+  String get cloudflareVerified => 'Verified';
+
+  @override
+  String get cloudflareUnverified => 'Unverified';
+
+  @override
+  String get cloudflareRelayTitle => 'Warp identity relay';
+
+  @override
+  String get cloudflareRelayNotDeployed => 'Relay not deployed yet.';
+
+  @override
+  String get cloudflareVersion => 'Version';
+
+  @override
+  String get cloudflareDeployRelay => 'Deploy relay';
+
+  @override
+  String get cloudflareDeployers => 'Deployers';
+
+  @override
+  String get cloudflareNeedAccount => 'Add an account first to deploy.';
+
+  @override
+  String get cloudflareUsage => 'Usage';
+
+  @override
+  String get cloudflareNoUsage => 'No usage in the last 7 days.';
+
+  @override
+  String get cloudflareUpdateAvailable => 'Update available';
 }
