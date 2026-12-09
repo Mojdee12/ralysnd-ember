@@ -843,7 +843,32 @@ test('T1 proc — v2ray start/feed/stop via the real renderer + real host', asyn
     '?encryption=none&security=tls&sni=example.invalid#ContractTest';
   const profile = EP.parseLink(link);
   ok(profile && profile.protocol === 'vless', 'parseLink(vless) yields a vless profile');
-  const config = EP.buildXrayConfig(profile, { socksPort: XRAY_SOCKS_PORT });
+  /* bypass-lan (CI run 48414202703): the fed config must route
+   * the loopback relay target to freedom. Under the old default
+   * 'global' preset the catch-all rule sent EVERYTHING to the
+   * VLESS proxy outbound (example.invalid:443), so the real
+   * xray dialed 127.0.0.1:18099 through the proxy and the relay
+   * could never answer (35.5 s, both attempts unanswered) — a
+   * test-design bug, not a slow runner. bypass-lan adds the
+   * geoip:private → direct rule BEFORE the proxy catch-all, so
+   * the relay goes through the freedom outbound while
+   * non-private traffic still takes the proxy path (the fed
+   * config keeps its real-user preset shape). geoip.dat is
+   * staged beside xray.exe (fetch-windows-sidecars.ps1 +
+   * build-windows.ps1 copy the whole sidecars\xray folder),
+   * and Xray-core on Windows resolves geo data from the
+   * executable's directory (common/platform/windows.go
+   * GetAssetLocation), so no geoip lookup can fail for a
+   * missing file here — and if it did, config load would fail
+   * at startup, loud, before Connected. direct-all was
+   * considered and rejected: it deletes the proxy catch-all
+   * entirely, so the fed config would never select the proxy
+   * outbound — T1 is the config-fidelity leg, startRealXray
+   * is the net-probe leg that owns direct-all. The preset is
+   * part of the fed config in BOTH modes (one config for the
+   * whole test); the fake xray ignores routing, so its leg is
+   * unaffected. Pinned by teardown lock L4. */
+  const config = EP.buildXrayConfig(profile, { socksPort: XRAY_SOCKS_PORT, routingPreset: 'bypass-lan' });
   const configText = JSON.stringify(config, null, 1);
   ok(config.inbounds.some((i) => i.port === XRAY_SOCKS_PORT && i.protocol === 'socks'), 'config has SOCKS 10808 inbound');
   await EC.controllers.v2ray.start([], configText);
@@ -853,9 +878,15 @@ test('T1 proc — v2ray start/feed/stop via the real renderer + real host', asyn
       /* No stdin capture file exists for a real xray — the
        * config-fidelity proof is the live relay instead: a
        * SOCKS5 CONNECT through the engine's own SOCKS
-       * inbound to the suite's target answers end to end,
-       * which only happens if the fed config's SOCKS inbound
-       * + freedom outbound are live. */
+       * inbound to the suite's loopback target answers end to
+       * end, which only happens if the fed config's SOCKS
+       * inbound + freedom outbound are live. That claim is
+       * true ONLY because the feed carries routingPreset
+       * 'bypass-lan' (see above): its geoip:private → direct
+       * rule sends 127.0.0.1 to freedom before the proxy
+       * catch-all. Under the default 'global' preset the
+       * relay was dialed through the VLESS proxy and could
+       * never answer (CI run 48414202703). */
       const relayed = await socks5GetVia('127.0.0.1', XRAY_SOCKS_PORT, '127.0.0.1', XRAY_TARGET_PORT, '/');
       ok(relayed.includes('ember-contract-ok'), 'real xray relays a SOCKS CONNECT to the target (config live): ' + JSON.stringify(relayed.slice(0, 120)));
     } else {

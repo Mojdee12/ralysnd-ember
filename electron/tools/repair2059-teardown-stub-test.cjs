@@ -2,7 +2,7 @@
 /* BUILD 2059 Phase 2 defense — teardown regression locks
  * (CI run 48367580715: the runner died twice with "the hosted
  * runner lost communication", Build step ~48 min, 0 artifacts).
- * Two locks, both provable on Linux:
+ * Four locks, all provable on Linux:
  *  L1 — T5's arm-window finally disarms when an assertion
  *        throws mid-window (CONTRACT_T5_THROW_AFTER_ARM=1 makes
  *        the suite throw after a successful v2ray arm against
@@ -23,15 +23,28 @@
  *        with the sockets destroyed. The stop() call is raced
  *        against a 10 s watchdog so a pre-fix hang FAILS the
  *        lock fast instead of hanging the lock run.
- *  L3 — T1 relay proof (CI run 48408445059: real xray reached
- *        Connected but the SOCKS CONNECT did not answer in 5 s
- *        on the cold runner). Source lock on
- *        http-api-contract-suite.cjs: the relay timeout is
- *        15000 ms, exactly one retry exists, and the retry fires
- *        on timeout ONLY (greeting/CONNECT refusals stay loud
- *        and immediate). Source-text only — the end-to-end
- *        proof is Windows-CI-only (cold runner) and not
- *        Linux-provable; the fake xray answers instantly.
+ *  L4 — T1 feed routes the loopback relay target to direct
+ *        (CI run 48414202703: the real xray reached Connected
+ *        but the relay never answered — the fed config's
+ *        default 'global' preset sent 127.0.0.1:18099 through
+ *        the VLESS proxy outbound). Two pins: (a) a source pin
+ *        — T1's buildXrayConfig call carries routingPreset
+ *        'bypass-lan'; (b) a config pin — the preset is READ
+ *        OUT OF the T1 call site (never hardcoded, so a
+ *        reverted feed fails the config checks too) and the
+ *        builder output for it has a geoip:private → direct
+ *        rule BEFORE the proxy catch-all, and a first-match
+ *        walk over the emitted rules sends a private
+ *        destination (127.0.0.1) to 'direct'. HONEST LIMIT: this proves the
+ *        CONFIG, not that a real xray honors it at runtime —
+ *        the fake xray serves the relay itself and bypasses
+ *        routing, so no Linux leg can prove the runtime path;
+ *        the runtime proof is the relay itself on Windows CI.
+ *        The lock's discriminating power is shown by the
+ *        default-preset control: the same builder WITHOUT the
+ *        preset emits no private → direct rule (the old feed),
+ *        and the revert-prove (feed restored to the old call)
+ *        must fail L4.
  * Run: node electron/tools/repair2059-teardown-stub-test.cjs
  * (wired into scripts/build-windows.ps1 $stubSuites, 52 total). */
 const { spawnSync } = require('child_process');
@@ -142,10 +155,88 @@ function lockL3() {
     'T1 call-site signature unchanged (socks5GetVia wrapper keeps the old name/args)');
 }
 
+function lockL4() {
+  console.log('--- L4 T1 feed routes the loopback relay target to direct (bypass-lan) ---');
+  const suiteSrc = fs.readFileSync(path.join(__dirname, 'http-api-contract-suite.cjs'), 'utf8');
+  /* Anchor every pin to the T1 test block: the suite has a
+   * SECOND buildXrayConfig call in startRealXray (direct-all)
+   * — an unanchored search would read that one instead. */
+  const t1Start = suiteSrc.indexOf("test('T1 proc");
+  check(t1Start !== -1, 'lockL4: T1 test block found in the suite');
+  const t1Src = t1Start === -1 ? '' : suiteSrc.slice(t1Start);
+  /* (a) Source pin: T1's fed-config call carries the preset.
+   * A later edit that drops the preset (or "simplifies" the
+   * feed back to the default) fails this pin even though the
+   * builder itself is untouched. */
+  check(/const config = EP\.buildXrayConfig\(profile, \{ socksPort: XRAY_SOCKS_PORT, routingPreset: 'bypass-lan' \}\);/.test(t1Src),
+    "T1 feed carries routingPreset 'bypass-lan' (pre-fix: no preset — default 'global')");
+  check(/geoip:private → direct/.test(t1Src) && /bypass-lan/.test(t1Src),
+    'T1 comment records why the preset is there (geoip:private → direct before the proxy catch-all)');
+  /* (b) Config pin: read the preset T1 ACTUALLY feeds out of
+   * the suite source (never a hardcoded preset — a hardcoded
+   * value would keep passing after the feed was reverted),
+   * build the config exactly as T1 does, and walk the emitted
+   * routing rules in order, Xray first-match semantics, for
+   * a SOCKS-inbound flow to a private destination
+   * (127.0.0.1). Assumption, documented: 127.0.0.1 is a
+   * member of Xray's published geoip:private set
+   * (127.0.0.0/8 is in the private list, same set v2rayNG's
+   * bypass-lan uses) — the lock asserts the RULE exists and
+   * wins first-match; the runtime proof that a real xray
+   * resolves the set is the relay on Windows CI. */
+  global.window = {};
+  eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'profiles.js'), 'utf8'));
+  const EP = global.window.EmberProfiles;
+  const link = 'vless://11111111-2222-3333-4444-555555555555@example.invalid:443' +
+    '?encryption=none&security=tls&sni=example.invalid#ContractTest';
+  const profile = EP.parseLink(link);
+  check(profile && profile.protocol === 'vless', 'lockL4: parseLink(vless) yields a vless profile');
+  const feedMatch = t1Src.match(/const config = EP\.buildXrayConfig\(profile, \{ socksPort: XRAY_SOCKS_PORT(?:, routingPreset: '([a-z-]+)')? \}\);/);
+  check(feedMatch !== null, 'lockL4: T1 feed call site has the expected shape (preset read from the call, never hardcoded)');
+  const fedPreset = feedMatch && feedMatch[1];
+  check(fedPreset === 'bypass-lan', "lockL4: T1 feed preset reads as 'bypass-lan' (got '" + fedPreset + "')");
+  const config = EP.buildXrayConfig(profile, { socksPort: 10808, ...(fedPreset ? { routingPreset: fedPreset } : {}) });
+  const rules = (config.routing && config.routing.rules) || [];
+  const privateIdx = rules.findIndex((r) => r.outboundTag === 'direct' &&
+    Array.isArray(r.ip) && r.ip.indexOf('geoip:private') !== -1);
+  check(privateIdx !== -1, 'fed config has a geoip:private → direct rule');
+  const catchAllIdx = rules.findIndex((r) => r.outboundTag === 'proxy' && r.network === 'tcp,udp');
+  check(catchAllIdx !== -1, 'fed config keeps the proxy catch-all (non-private traffic still takes the proxy path)');
+  check(privateIdx !== -1 && catchAllIdx !== -1 && privateIdx < catchAllIdx,
+    'private → direct rule precedes the proxy catch-all (first-match wins for 127.0.0.1)');
+  check(!rules.some((r) => Array.isArray(r.ip) && r.ip.indexOf('geoip:private') !== -1 && r.outboundTag !== 'direct'),
+    'no rule sends geoip:private anywhere but direct');
+  /* First-match walk for the relay flow: inboundTag
+   * socks-in, destination 127.0.0.1 (private), TCP. A rule
+   * matches the flow when every constraint it carries is
+   * satisfied (no constraint = matches); domain rules never
+   * match an IP destination. The metrics rule is
+   * inboundTag-gated (never matches a SOCKS flow); the
+   * geoip:private rule is the first rule that can match. */
+  let firstMatch = null;
+  for (const r of rules) {
+    if (Array.isArray(r.inboundTag) && r.inboundTag.indexOf('socks-in') === -1) continue;
+    if (Array.isArray(r.domain)) continue;
+    if (Array.isArray(r.ip) && r.ip.indexOf('geoip:private') === -1) continue;
+    if (typeof r.network === 'string' && r.network.indexOf('tcp') === -1) continue;
+    firstMatch = r.outboundTag;
+    break;
+  }
+  check(firstMatch === 'direct', 'first-match walk sends the 127.0.0.1 relay flow to direct (got ' + firstMatch + ')');
+  /* Control: the OLD feed (no preset — default 'global')
+   * emits no private → direct rule, which is exactly why
+   * the relay could never answer on run 48414202703. */
+  const oldConfig = EP.buildXrayConfig(profile, { socksPort: 10808 });
+  const oldRules = (oldConfig.routing && oldConfig.routing.rules) || [];
+  check(!oldRules.some((r) => Array.isArray(r.ip) && r.ip.indexOf('geoip:private') !== -1),
+    'control: default-preset config has NO geoip:private rule (the old feed — relay went to the proxy)');
+}
+
 (async () => {
   await lockL1();
   await lockL2();
   lockL3();
+  lockL4();
   console.log(failures === 0 ? 'repair2059-teardown: all locks PASS' : 'repair2059-teardown: ' + failures + ' lock(s) FAILED');
   process.exit(failures === 0 ? 0 : 1);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
