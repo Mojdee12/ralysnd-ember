@@ -23,6 +23,14 @@ env:
 jobs:
   build:
     runs-on: windows-latest # VS 2022 + Windows SDK included
+    # GLM second opinion (2026-12-09 ~23:59, glm-5.4) on the
+    # 48367580715 runner losses: without a ceiling a hang holds
+    # the runner in a zombie state until something else kills
+    # it. 120 min is well under GitHub's 360-min default and
+    # above the per-step ceilings below (15+20+10+25+20+15=105)
+    # plus ~7 min setup, so the workflow timeout never races a
+    # step timeout — a hang fails loudly with logs intact.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
 
@@ -48,8 +56,29 @@ jobs:
         shell: pwsh
         run: ./scripts/fetch-windows-sidecars.ps1
 
+      # BUILD 2059 (Phase 2, observability split): the build used to be
+      # ONE giant pwsh step, so a runner death (run 48367580715, twice:
+      # "The hosted runner lost communication with the server", Build
+      # ~48 min, 0 artifacts, logs unrecoverable) destroyed every
+      # section's logs + timings. Six separate steps preserve the
+      # completed sections and pinpoint the death section. Each step
+      # runs one -Stage slice of scripts/build-windows.ps1 in the
+      # original order; the stages share the runner's dist/ tree.
+      # Per-step timeout-minutes (GLM second opinion 2026-12-09):
+      # without them splitting only preserves logs — a hang must
+      # also become a diagnosable step failure. Ceilings are
+      # Phase 1 timings x~3 (locks: 51 suites ~5m + Go ~1m +
+      # npm install; contract: SLOW suite ~3m; tier-b: ~1m;
+      # package: cores + zip + Inno ~5m; smoke: ~1m), generous
+      # on purpose — they catch hangs, not slow machines.
+      - name: Locks
+        shell: pwsh
+        timeout-minutes: 15
+        run: ./scripts/build-windows.ps1 -Stage Locks
+
       - name: Build
         shell: pwsh
+        timeout-minutes: 20
         env:
           FIREFOX_VPN_SIGNING_KEY: ${{ secrets.FIREFOX_VPN_SIGNING_KEY }}
           # The real RegionHop defaults reach the build the
@@ -58,8 +87,50 @@ jobs:
           # for the build and restores afterwards. Without
           # the secret the build carries the placeholder and
           # the RegionHop page says so honestly.
+          # (2026-12-09 trace: no consumer of this variable
+          # was found anywhere in the Windows tree — it rides
+          # on the Build step, the electron-build stage, until
+          # a consumer is named; see the stage split note.)
           EMBER_REGIONHOP_DEFAULTS_B64: ${{ secrets.EMBER_REGIONHOP_DEFAULTS_B64 }}
-        run: ./scripts/build-windows.ps1
+        run: ./scripts/build-windows.ps1 -Stage Build
+
+      - name: ContractSuite
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./scripts/build-windows.ps1 -Stage ContractSuite
+
+      - name: TierB
+        shell: pwsh
+        timeout-minutes: 25
+        run: ./scripts/build-windows.ps1 -Stage TierB
+
+      - name: Package
+        shell: pwsh
+        timeout-minutes: 20
+        run: ./scripts/build-windows.ps1 -Stage Package
+
+      - name: Smoke
+        shell: pwsh
+        timeout-minutes: 15
+        run: ./scripts/build-windows.ps1 -Stage Smoke
+
+      # Diagnostics dump (GLM second opinion 2026-12-09): runs
+      # even when an earlier step failed or timed out, so a hang
+      # leaves process / WFP-filter / socket state behind. It
+      # cannot run on a runner that already lost communication —
+      # that is what the split steps + timeouts above are for —
+      # but on a step-level timeout it is the data the 48367580715
+      # attempts lacked. Best-effort by construction: nothing
+      # here throws, so the dump never fails the build itself.
+      - name: Diagnostics
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host '--- Diagnostics (best-effort; never throws) ---'
+          try { Get-Process | Sort-Object CPU -Descending | Select-Object -First 15 Id, ProcessName, CPU, WorkingSet | Format-Table -AutoSize | Out-String | Write-Host } catch { Write-Host "Get-Process failed: $_" }
+          try { netsh wfp show filters | Select-Object -First 80 | Write-Host } catch { Write-Host "netsh wfp failed: $_" }
+          try { netstat -ano | Select-Object -First 60 | Write-Host } catch { Write-Host "netstat failed: $_" }
+          try { Get-PSDrive C | Format-Table Used, Free | Out-String | Write-Host } catch { Write-Host "disk check failed: $_" }
 
       - uses: actions/upload-artifact@v7
         with:

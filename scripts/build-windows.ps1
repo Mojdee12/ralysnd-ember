@@ -21,7 +21,12 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2059)
+# BUILD 2059 (Phase 2, observability split): -Stage runs one slice of
+# the pipeline so a CI runner death preserves the completed steps'
+# logs + timings and pinpoints the death section. Full runs every
+# section in the original order (the local full-run behaviour).
+param([string]$AppVersion, [int]$BuildNumber = 2059,
+    [ValidateSet('Full', 'Locks', 'Build', 'ContractSuite', 'TierB', 'Package', 'Smoke')][string]$Stage = 'Full')
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -29,7 +34,17 @@ $pkg = Get-Content "$root\electron\package.json" -Raw | ConvertFrom-Json
 $version = $pkg.version
 if ($AppVersion) { $version = $AppVersion }
 $out = "$root\dist\Ralysnd-Ember-$version"
-if (Test-Path $out) { throw "$out already exists; bump the version in electron\package.json" }
+# The $out-exists refusal fires only for the stages that CREATE $out
+# (Full / Build). Later stages take $out as their INPUT — a
+# ContractSuite / TierB / Package / Smoke invocation must not throw
+# on the tree the Build stage just produced.
+if (($Stage -eq 'Full' -or $Stage -eq 'Build') -and (Test-Path $out)) { throw "$out already exists; bump the version in electron\package.json" }
+# The artifact names are pure functions of $version, so they are
+# defined here for every stage: the Smoke stage locates the
+# installer by $setupName, and the Package stage re-assigns the
+# identical values below.
+$zip = "$root\dist\Ralysnd-Ember-$version-Windows-x64.zip"
+$setupName = "Ralysnd-Ember-$version-Windows-Setup-x64"
 
 # Inno Setup's compiler: ISCC on the PATH, else its usual places.
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
@@ -41,6 +56,8 @@ if (-not $iscc) { throw 'Inno Setup 6 is needed for the installer (winget instal
 
 New-Item -ItemType Directory -Force "$root\dist" | Out-Null
 
+# --- STAGE: Locks (sections 1-4: npm install + stub suites + Go locks) ---
+if ($Stage -in 'Full', 'Locks') {
 # --- Electron dependency install (CI FIX 3, BUILD 2050) ---
 # This block used to live in "The Electron shell" section
 # below, AFTER the stub regression lock — on a fresh CI
@@ -79,7 +96,7 @@ try {
 # this list: it builds its own fixtures and runs as its own
 # blocking gate immediately after the loop (see "HTTP-API
 # contract suite" below) — putting it in $stubSuites would
-# break the 51-count assertion and hide it among the stub
+# break the 52-count assertion and hide it among the stub
 # locks. (BUILD 2059: the probe2044 trio — probe2044.js /
 # probe2044-stub.cjs / run-probe2044.sh — was deleted with the
 # engine cut; the stub spoke the retired v1 service protocol
@@ -168,7 +185,11 @@ $stubSuites = @(
     'rowclick-stub-test.cjs',
     'singbox-stub-test.cjs',
     'updater-stub-test.cjs',
-    'watcher-stub-test.cjs'
+    'watcher-stub-test.cjs',
+    # BUILD 2059 (Phase 2 defense, CI run 48367580715): the
+    # teardown regression locks — T5 arm-window finally (L1)
+    # and httpApi.stop() vs stalled sockets (L2).
+    'repair2059-teardown-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {
@@ -251,6 +272,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Go targeted lock FAILED: TestNewControllerNilPass2058 in ./internal/proxy/ (BUILD 2058 L-1)' }
 } finally { Pop-Location }
 Write-Host 'Go targeted lock OK (BUILD 2058 L-1)'
+} # end STAGE Locks
 
 # --- Contract suite: RETIRED in BUILD 2050 (R-36), REBORN in BUILD 2059 Phase 2 ---
 # The real-payload shell<->service contract gate
@@ -274,6 +296,8 @@ Write-Host 'Go targeted lock OK (BUILD 2058 L-1)'
 # staged (see "R-36 harness tier-(b)" below). No engine may
 # be declared migrated until its leg runs.
 
+# --- STAGE: Build (sections 5-8: shell + cores + sidecars + dep audit) ---
+if ($Stage -in 'Full', 'Build') {
 # --- The Electron shell ---
 # (Dependencies were installed before the regression locks
 # above — CI FIX 3; this step only runs the build.)
@@ -387,7 +411,10 @@ foreach ($sc in @(
 & node "$root\electron\tools\depaudit2052.cjs" $out
 if ($LASTEXITCODE -ne 0) { throw 'BUILD 2052 dep-audit FAILED: a shipped binary imports a DLL that is neither a Windows system DLL nor shipped beside it (see violations above)' }
 Write-Host 'BUILD 2052 dep-audit OK (every shipped binary starts on a clean machine)'
+} # end STAGE Build
 
+# --- STAGE: ContractSuite (section 9: HTTP-API contract suite T1-T20) ---
+if ($Stage -in 'Full', 'ContractSuite') {
 # --- HTTP-API contract suite (BUILD 2059 Phase 2, BLOCKING) ---
 # The real-payload shell<->host contract gate, successor to the
 # retired pipe contract suite (see "Contract suite" below):
@@ -409,7 +436,7 @@ Write-Host 'BUILD 2052 dep-audit OK (every shipped binary starts on a clean mach
 # CONTRACT_SUITE_SLOW=1 runs the 120 s long-poll leg too (M2:
 # it never ran in CI before because no step set the flag —
 # this step is that step). It is deliberately NOT in
-# $stubSuites: that list's count assertion stays 51, and this
+# $stubSuites: that list's count assertion stays 52, and this
 # gate has its own step and failure message. A red suite fails
 # the build — a lock that only runs when a human remembers it
 # is not a lock.
@@ -420,7 +447,10 @@ $env:CONTRACT_SUITE_SLOW = '1'
 node $contractSuite
 if ($LASTEXITCODE -ne 0) { throw 'HTTP-API contract suite FAILED (electron/tools/http-api-contract-suite.cjs, T1–T20)' }
 Write-Host 'HTTP-API contract suite OK (T1–T20)'
+} # end STAGE ContractSuite
 
+# --- STAGE: TierB (section 10: R-36 harness tier-(b) real-machine legs) ---
+if ($Stage -in 'Full', 'TierB') {
 # --- R-36 harness tier-(b): real-machine legs (BUILD 2050, WS-F, BLOCKING) ---
 # The packaged elevated host's machine-touching proofs, on
 # this (disposable, elevated) runner only — the same
@@ -438,6 +468,7 @@ if (-not $elevatedTierB) {
     if ($LASTEXITCODE -ne 0) { throw 'R-36 harness tier-(b) FAILED' }
     Write-Host 'R-36 harness tier-(b) OK (Job Object, Lantern repair + h2c, TUN, GetIfEntry2)'
 }
+} # end STAGE TierB
 
 # --- Service smoke + ciprobe TUN/matrix legs: RETIRED (S-1) ---
 # Every leg that lived here drove a retired verb (console /
@@ -449,6 +480,8 @@ if (-not $elevatedTierB) {
 # and the install/upgrade leg by the install-over-2049 smoke
 # below, which exercises the S2.8 sequence end-to-end.
 
+# --- STAGE: Package (section 11: zip + installer) ---
+if ($Stage -in 'Full', 'Package') {
 # --- Zip + installer from a clean copy ---
 $stage = "$root\dist\.stage-$version"
 $app = "$stage\Ralysnd Ember"
@@ -464,7 +497,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'the installer did not build' }
 } finally { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
 
+# The "Built ..." summary lives inside the Package stage: it
+# references $zip/$setupName, which the Package stage defines.
+Write-Host "Built $out"
+foreach ($f in $zip, "$root\dist\$setupName.exe") {
+    Write-Host ("Built {0} ({1:N1} MB)" -f $f, ((Get-Item $f).Length / 1MB))
+}
+} # end STAGE Package
 
+
+# --- STAGE: Smoke (section 12: install-over-2049 smoke) ---
+if ($Stage -in 'Full', 'Smoke') {
 # --- Install-over-2049 smoke (BUILD 2050, S-1 REWRITE, BLOCKING) ---
 # Exercises the study S2.8 sequence as far as the CI runner
 # allows: a seeded 2049 PER-USER install (HKCU uninstall entry
@@ -610,11 +653,7 @@ if (-not $elevated2050) {
         Remove-Item $smokeHklm -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-
-Write-Host "Built $out"
-foreach ($f in $zip, "$root\dist\$setupName.exe") {
-    Write-Host ("Built {0} ({1:N1} MB)" -f $f, ((Get-Item $f).Length / 1MB))
-}
+} # end STAGE Smoke
 
 # FIX 15 (BUILD 2050): terminate with an unambiguous success
 # code. CI run 21 (46623009831) was GREEN IN SUBSTANCE —
@@ -627,17 +666,19 @@ foreach ($f in $zip, "$root\dist\$setupName.exe") {
 # sc.exe query absence assertions EXPECT 1060 (registration
 # gone — the last native call in the smoke's try body), and
 # the smoke finally's best-effort firefox-vpn-tun.exe
-# uninstall is deliberately unchecked. The statements after
-# the smoke are cmdlets only (Write-Host / Get-Item), which
-# never reset the variable. Every failure path in this
+# uninstall is deliberately unchecked. (The "Built ..." summary
+# lines that used to sit after the smoke now live inside the
+# Package stage, so nothing but this exit statement follows
+# the stage blocks.) Every failure path in this
 # script THROWS (there is no Write-Error or return-style
 # soft failure on the build path), so reaching this line is
 # success by construction and saying so cannot mask a real
 # failure. The explicit exit statement is safe in the one
-# place this script is invoked from: the workflow's Build
-# step (.github/workflows/windows.yml, shell pwsh) runs
-# ./scripts/build-windows.ps1 as the step's sole statement,
-# so terminating the pwsh host here ends only that step,
+# place this script is invoked from: each of the workflow's
+# six stage steps (.github/workflows/windows.yml, shell pwsh)
+# runs ./scripts/build-windows.ps1 -Stage <Name> as the step's
+# sole statement, so terminating the pwsh host here ends only
+# that step,
 # with the success code it has earned. The by-design 1060
 # assertions above are untouched — they are assertions, not
 # errors. Shape pinned by installer2050 §I (FIX15).

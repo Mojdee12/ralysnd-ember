@@ -75,6 +75,11 @@ const OUTPUT_BATCH_MS = 400; // MLM's BATCH_INTERVAL_MS
 const SIGNIN_LONGPOLL_MS = 120000;
 const KEEP_ALIVE_TIMEOUT_MS = 5000;
 const HEADERS_TIMEOUT_MS = 60000;
+/* stop() teardown bound (BUILD 2059 Phase 2 defense, CI run
+ * 48367580715): 5 s — the same scale as KEEP_ALIVE_TIMEOUT_MS,
+ * so stop() never waits longer than the server's own
+ * idle-connection lifetime to close. */
+const STOP_TEARDOWN_TIMEOUT_MS = 5000;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -720,7 +725,31 @@ function createHttpApi(deps) {
     const s = server;
     server = null;
     port = 0;
-    await new Promise((r) => { try { s.close(r); } catch { r(); } });
+    /* Teardown guard (BUILD 2059 Phase 2 defense, CI run
+     * 48367580715): server.close() waits for every connection
+     * with a request in progress, so one stalled client
+     * (partial headers — measured hanging >=30 s unpatched;
+     * or an in-flight long-poll/SSE, up to 120–300 s) stalls
+     * stop() indefinitely. closeAllConnections() (Node 18.2+,
+     * guarded for absence) destroys every open socket first,
+     * and the close is raced against STOP_TEARDOWN_TIMEOUT_MS,
+     * which force-closes whatever is left — so stop() ALWAYS
+     * resolves promptly. An idle keep-alive socket does not
+     * stall close() (measured 1 ms) but leaks undestroyed;
+     * closeAllConnections() fixes that leak too. The WS
+     * clients above are destroyed first, as before; start(),
+     * routing and all other behaviour are unchanged. */
+    try { if (typeof s.closeAllConnections === 'function') s.closeAllConnections(); } catch {}
+    await Promise.race([
+      new Promise((r) => { try { s.close(r); } catch { r(); } }),
+      new Promise((r) => {
+        const t = setTimeout(() => {
+          try { if (typeof s.closeAllConnections === 'function') s.closeAllConnections(); } catch {}
+          r();
+        }, STOP_TEARDOWN_TIMEOUT_MS);
+        if (typeof t.unref === 'function') t.unref();
+      }),
+    ]);
     try { fs.unlinkSync(portFilePath); } catch {}
   }
 

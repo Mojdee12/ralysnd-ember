@@ -996,9 +996,19 @@ test('T5 killswitch — state/arm/disarm ordering (renderer order)', async (rec)
   const armMoz = await api('POST', '/api/killswitch/arm', { engine: 'mozilla' });
   if (REAL_BINARIES) {
     if (armMoz.json.ok) {
-      eq(armMoz.json.result.armed, true, 'killswitch.arm mozilla arms when the FirefoxVPNTun adapter is present');
-      ok(Number.isInteger(armMoz.json.result.ifIndex) && armMoz.json.result.ifIndex > 0, 'mozilla arm carries a real ifIndex');
-      await api('POST', '/api/killswitch/disarm', {});
+      /* Arm window (BUILD 2059 Phase 2 defense, CI run
+       * 48367580715): the disarm runs in a finally, so an
+       * assertion throwing after a successful arm can never
+       * leak the arm — on a Windows runner a leaked arm is
+       * the PERSISTENT WFP block-all filter left live. The
+       * disarm is best-effort: it must never mask the
+       * original assertion error. */
+      try {
+        eq(armMoz.json.result.armed, true, 'killswitch.arm mozilla arms when the FirefoxVPNTun adapter is present');
+        ok(Number.isInteger(armMoz.json.result.ifIndex) && armMoz.json.result.ifIndex > 0, 'mozilla arm carries a real ifIndex');
+      } finally {
+        await api('POST', '/api/killswitch/disarm', {}).catch(() => {});
+      }
     } else {
       match(/adapter|FirefoxVPNTun|interface/i, armMoz.json.error || '', 'mozilla arm refusal names the missing adapter');
       noteCi(rec, 'killswitch.arm mozilla refused on this runner (no FirefoxVPNTun adapter): ' + (armMoz.json.error || ''));
@@ -1031,20 +1041,40 @@ test('T5 killswitch — state/arm/disarm ordering (renderer order)', async (rec)
   }
   const arm = await api('POST', '/api/killswitch/arm', { engine: 'v2ray' });
   eq(arm.json.ok, true, 'killswitch.arm v2ray succeeds once the TUN is up: ' + JSON.stringify(arm.json).slice(0, 200));
-  eq(arm.json.result.armed, true, 'arm result is armed');
-  if (REAL_BINARIES) {
-    ok(Number.isInteger(arm.json.result.ifIndex) && arm.json.result.ifIndex > 0, 'arm result carries the real TUN ifIndex');
-  } else {
-    eq(arm.json.result.ifIndex, 1, 'arm result carries the TUN ifIndex');
+  /* Arm window (BUILD 2059 Phase 2 defense, CI run
+   * 48367580715): everything after a successful arm runs
+   * inside try/finally, so the disarm + TUN stop run even if
+   * an assertion after the arm throws — a leaked arm on a
+   * Windows runner leaves the PERSISTENT WFP block-all
+   * filter live. The finally legs are best-effort: they must
+   * never mask the original throw. */
+  try {
+    eq(arm.json.result.armed, true, 'arm result is armed');
+    /* Lock seam: the teardown-disarm lock
+     * (repair2059-teardown-stub-test.cjs) sets
+     * CONTRACT_T5_THROW_AFTER_ARM=1 to prove this finally
+     * disarms when an assertion throws mid-window. The
+     * fixture arms for real on Linux (KS state file), so
+     * the lock is provable here, not only on Windows CI. */
+    if (process.env.CONTRACT_T5_THROW_AFTER_ARM === '1') {
+      throw new Error('CONTRACT_T5_THROW_AFTER_ARM: injected throw after a successful v2ray arm');
+    }
+    if (REAL_BINARIES) {
+      ok(Number.isInteger(arm.json.result.ifIndex) && arm.json.result.ifIndex > 0, 'arm result carries the real TUN ifIndex');
+    } else {
+      eq(arm.json.result.ifIndex, 1, 'arm result carries the TUN ifIndex');
+    }
+    const s1 = await api('GET', '/api/killswitch/state');
+    eq(s1.json.result.armed, true, 'killswitch.state confirms armed');
+    const dis = await api('POST', '/api/killswitch/disarm', {});
+    eq(dis.json.ok, true, 'killswitch.disarm succeeds');
+    eq(dis.json.result.armed, false, 'disarm result is disarmed');
+    const s2 = await api('GET', '/api/killswitch/state');
+    eq(s2.json.result.armed, false, 'killswitch.state confirms disarmed');
+  } finally {
+    await api('POST', '/api/killswitch/disarm', {}).catch(() => {});
+    await api('POST', '/api/tun/stop', {}).catch(() => {});
   }
-  const s1 = await api('GET', '/api/killswitch/state');
-  eq(s1.json.result.armed, true, 'killswitch.state confirms armed');
-  const dis = await api('POST', '/api/killswitch/disarm', {});
-  eq(dis.json.ok, true, 'killswitch.disarm succeeds');
-  eq(dis.json.result.armed, false, 'disarm result is disarmed');
-  const s2 = await api('GET', '/api/killswitch/state');
-  eq(s2.json.result.armed, false, 'killswitch.state confirms disarmed');
-  await api('POST', '/api/tun/stop', {});
   if (!IS_WIN) noteCi(rec, 'real ember-killswitch.exe WFP rules + Mozilla arm via FirefoxVPNTun (Windows)');
 });
 
@@ -2316,6 +2346,35 @@ async function eaddrinuseFallbackCheck() {
   return rec;
 }
 
+/* Belt-and-braces suite-teardown disarm (BUILD 2059 Phase 2
+ * defense, CI run 48367580715): T5's try/finally covers the
+ * arm window inside the test, but a timed-out test's abandoned
+ * promise or any other path that leaves the arm live would
+ * outlive the suite — on a Windows runner a leaked arm is the
+ * PERSISTENT WFP block-all filter left live, killing the
+ * runner's GitHub heartbeats while the loopback suite keeps
+ * passing. So disarm here, while the API is still live and
+ * BEFORE httpApi.stop(), then verify the state reads disarmed.
+ * Best-effort and never fatal: on Linux the mozilla arm always
+ * refuses and the v2ray arm is already disarmed by T5, so this
+ * is a no-op success; a disarm/state error here must never mask
+ * the test results. The log line names whether anything was
+ * armed — the teardown-disarm lock
+ * (repair2059-teardown-stub-test.cjs) asserts on it. */
+async function teardownKillswitchDisarm() {
+  try {
+    const before = await api('GET', '/api/killswitch/state');
+    const wasArmed = !!(before.json && before.json.ok && before.json.result && before.json.result.armed);
+    await api('POST', '/api/killswitch/disarm', {});
+    const after = await api('GET', '/api/killswitch/state');
+    const armed = !!(after.json && after.json.ok && after.json.result && after.json.result.armed);
+    console.log('ember-http-contract: teardown killswitch disarm — state ' +
+      (armed ? 'STILL ARMED (disarm did not take)' : 'disarmed') + ' (was armed: ' + wasArmed + ')');
+  } catch (e) {
+    console.log('ember-http-contract: teardown killswitch disarm — skipped (best-effort): ' + ((e && e.message) || e));
+  }
+}
+
 /* ---------- runner ---------- */
 /* Per-test timeout (T13 hang fix, 2026-12-09): one hung test
  * used to stall the whole run until the outer timeout killed
@@ -2364,7 +2423,10 @@ async function main() {
       ' ' + rec.name + ' (' + rec.ms + ' ms)' + note);
     if (rec.status === 'fail') console.log('  ' + String(rec.error).split('\n').slice(0, 6).join('\n  '));
   }
-  /* Teardown: stop any procs the tests left running, then the servers. */
+  /* Teardown: belt-and-braces killswitch disarm FIRST (while the
+   * API is still live), then stop any procs the tests left
+   * running, then the servers. */
+  await teardownKillswitchDisarm();
   try { await procManager.stopAll(); } catch {}
   try { await httpApi.stop(); } catch {}
   try { await closeFakeCore(); } catch {}
