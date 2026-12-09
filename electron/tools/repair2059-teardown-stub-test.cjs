@@ -9,7 +9,11 @@
  *        the fake killswitch fixture, which arms for real on
  *        Linux — KS state file). Asserts T5 fails AND the
  *        suite-teardown disarm finds the state already
- *        disarmed (was armed: false).
+ *        disarmed (was armed: false). SKIPS on Windows (run
+ *        48405040596): the inner suite runs on node-shebang
+ *        fixtures, which cannot spawn there (B1) — the Windows
+ *        venue for T5's finally is the real T5 in the
+ *        ContractSuite stage.
  *  L2 — httpApi.stop() resolves promptly with a connection
  *        mid-request (partial headers) open, and destroys an
  *        idle keep-alive socket. Pre-fix probes (Node v24.22.1):
@@ -20,8 +24,7 @@
  *        against a 10 s watchdog so a pre-fix hang FAILS the
  *        lock fast instead of hanging the lock run.
  * Run: node electron/tools/repair2059-teardown-stub-test.cjs
- * (NOT yet in scripts/build-windows.ps1 $stubSuites — the
- * coordinator wires it in and bumps the 51-count assertion.) */
+ * (wired into scripts/build-windows.ps1 $stubSuites, 52 total). */
 const { spawnSync } = require('child_process');
 const net = require('net');
 const fs = require('fs');
@@ -38,6 +41,21 @@ function check(cond, label) {
 
 async function lockL1() {
   console.log('--- L1 T5 arm-window finally disarms on mid-window throw ---');
+  /* Windows SKIP (run 48405040596, firsthand): the inner suite
+   * runs on node-shebang fixtures, which cannot spawn on
+   * Windows (B1: CreateProcess ERROR_BAD_EXE_FORMAT 193) — the
+   * inner run failed T1/T2/T4/T5/T7/T10/T15 for fixture reasons,
+   * T5 failed before ever reaching the arm, the injected throw
+   * never fired, and the failure count was not 1. So L1's
+   * assertions are Linux-only by construction. SKIP here; the
+   * Windows venue for T5's finally is the real T5 in the
+   * ContractSuite stage (real binaries), and the teardown
+   * disarm line appears in that run too. */
+  if (process.platform === 'win32') {
+    console.log('SKIP L1 on Windows — fixture suite cannot run here (B1); Linux-proven, Windows arm path covered by real T5 in the ContractSuite stage');
+    return;
+  }
+  const before = failures;
   const r = spawnSync(process.execPath,
     [path.join(__dirname, 'http-api-contract-suite.cjs')],
     { env: { ...process.env, CONTRACT_T5_THROW_AFTER_ARM: '1' }, encoding: 'utf8', timeout: 420000 });
@@ -48,6 +66,14 @@ async function lockL1() {
   check(/teardown killswitch disarm — state disarmed \(was armed: false\)/.test(out),
     'teardown disarm finds the state already disarmed — T5 finally did its job (was armed: false)');
   check(/1 failed/.test(out), 'exactly one failure in the run');
+  if (failures > before) {
+    /* Dump the inner suite's evidence so a future failure is
+     * diagnosable from the CI log: run 48405040596 hid it
+     * because the spawn output was captured but never printed. */
+    console.log('--- inner suite evidence (FAIL lines + summary) ---');
+    const lines = out.split(/\r?\n/).filter((l) => /FAIL |failed,|passed,/.test(l));
+    console.log(lines.slice(-15).join('\n') || '(no FAIL/summary lines in inner output)');
+  }
 }
 
 async function lockL2() {
