@@ -3,10 +3,17 @@
 # repo root (uploaded by hand), so the workflow unzips it first.
 # Native Gradle build: assembleRelease, debug-sign, upload the APK, create a
 # NON-latest release tagged arena-v1.0.0. Never dispatched by the worker track.
+#
+# Trigger note: GitHub's workflow_dispatch API resolves the workflow on the
+# DEFAULT branch, where this file does not exist, so dispatch 404s. The push
+# trigger below makes the run start from the branch itself (workflow_dispatch
+# is kept for manual re-runs once the file is discoverable).
 name: arena-android
 
 on:
   workflow_dispatch:
+  push:
+    branches: [arena-v1]
 
 jobs:
   build:
