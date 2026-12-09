@@ -128,7 +128,15 @@ jobs:
         run: |
           Write-Host '--- Diagnostics (best-effort; never throws) ---'
           try { Get-Process | Sort-Object CPU -Descending | Select-Object -First 15 Id, ProcessName, CPU, WorkingSet | Format-Table -AutoSize | Out-String | Write-Host } catch { Write-Host "Get-Process failed: $_" }
-          try { netsh wfp show filters | Select-Object -First 80 | Write-Host } catch { Write-Host "netsh wfp failed: $_" }
+          try {
+            # netsh wfp show filters writes filters.xml into the
+            # working directory instead of stdout, so the pipe
+            # above only ever captured "Data collection successful"
+            # — dump the file itself into the log (best-effort).
+            netsh wfp show filters | Out-Null
+            $filterFile = @('filters.xml', (Join-Path $env:TEMP 'filters.xml')) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+            if ($filterFile) { Write-Host "--- WFP filters ($filterFile, first 200 lines) ---"; Get-Content $filterFile -TotalCount 200 | Write-Host } else { Write-Host 'filters.xml not found (cwd or $env:TEMP) — only "Data collection successful" was printed' }
+          } catch { Write-Host "netsh wfp failed: $_" }
           try { netstat -ano | Select-Object -First 60 | Write-Host } catch { Write-Host "netstat failed: $_" }
           try { Get-PSDrive C | Format-Table Used, Free | Out-String | Write-Host } catch { Write-Host "disk check failed: $_" }
 

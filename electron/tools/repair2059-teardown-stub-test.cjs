@@ -23,6 +23,15 @@
  *        with the sockets destroyed. The stop() call is raced
  *        against a 10 s watchdog so a pre-fix hang FAILS the
  *        lock fast instead of hanging the lock run.
+ *  L3 — T1 relay proof (CI run 48408445059: real xray reached
+ *        Connected but the SOCKS CONNECT did not answer in 5 s
+ *        on the cold runner). Source lock on
+ *        http-api-contract-suite.cjs: the relay timeout is
+ *        15000 ms, exactly one retry exists, and the retry fires
+ *        on timeout ONLY (greeting/CONNECT refusals stay loud
+ *        and immediate). Source-text only — the end-to-end
+ *        proof is Windows-CI-only (cold runner) and not
+ *        Linux-provable; the fake xray answers instantly.
  * Run: node electron/tools/repair2059-teardown-stub-test.cjs
  * (wired into scripts/build-windows.ps1 $stubSuites, 52 total). */
 const { spawnSync } = require('child_process');
@@ -117,9 +126,26 @@ async function lockL2() {
   try { stalled.destroy(); } catch {}
 }
 
+function lockL3() {
+  console.log('--- L3 T1 relay timeout 15000 ms + one retry on timeout only ---');
+  const src = fs.readFileSync(path.join(__dirname, 'http-api-contract-suite.cjs'), 'utf8');
+  check(/const SOCKS5_RELAY_TIMEOUT_MS = 15000;/.test(src), 'relay timeout constant is 15000 ms (pre-fix: hardcoded 5000)');
+  check(/const SOCKS5_RELAY_MAX_ATTEMPTS = 2;/.test(src), 'max attempts is 2 — exactly one retry');
+  check(/SOCKS5 relay timed out after ' \+ SOCKS5_RELAY_TIMEOUT_MS \+ ' ms/.test(src),
+    'timeout error message names the 15000 ms constant (stays accurate if the constant moves)');
+  check(!/SOCKS5 relay timed out after 5000 ms/.test(src), 'no stale 5000 ms timeout message remains');
+  check(/isTimeout = e && typeof e\.message === 'string' && e\.message\.indexOf\('SOCKS5 relay timed out'\) === 0/.test(src),
+    'retry decision keys on the timeout error only');
+  check(/if \(!isTimeout \|\| attempt === SOCKS5_RELAY_MAX_ATTEMPTS\) throw e;/.test(src),
+    'non-timeout errors (greeting/CONNECT refusal) propagate immediately, unretried');
+  check(/function socks5GetVia\(socksHost, socksPort, targetHost, targetPort, reqPath\)/.test(src),
+    'T1 call-site signature unchanged (socks5GetVia wrapper keeps the old name/args)');
+}
+
 (async () => {
   await lockL1();
   await lockL2();
+  lockL3();
   console.log(failures === 0 ? 'repair2059-teardown: all locks PASS' : 'repair2059-teardown: ' + failures + ' lock(s) FAILED');
   process.exit(failures === 0 ? 0 : 1);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });

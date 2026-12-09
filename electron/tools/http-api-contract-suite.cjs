@@ -119,6 +119,15 @@ const KS_STATE = path.join(TMP, 'killswitch-state.json');
 const FAKE_CORE_PORTS = [10820, 10821, 10822, 10823];
 const XRAY_SOCKS_PORT = 10808;
 const XRAY_TARGET_PORT = 18099;
+/* T1 relay proof (run 48408445059): the real xray reached
+ * Connected but its SOCKS CONNECT did not answer in 5 s on
+ * the cold Windows runner. 15 s + exactly one retry on
+ * timeout ONLY — greeting/CONNECT refusals are real failures
+ * and stay loud and immediate. Windows-CI-only; not
+ * Linux-provable end to end (the Linux venue is the fake
+ * xray, which answers instantly). */
+const SOCKS5_RELAY_TIMEOUT_MS = 15000;
+const SOCKS5_RELAY_MAX_ATTEMPTS = 2;
 const DNS_PORT = 53;
 for (const d of [APP_ROOT, USER_DATA, PROGRAM_DATA,
   path.join(APP_ROOT, 'core'), path.join(APP_ROOT, 'xray'), path.join(APP_ROOT, 'lantern')]) {
@@ -231,7 +240,7 @@ else if (verb === 'arm') {
   if (!n) { process.stderr.write('interfaceIndex must be a positive integer, got ' + process.argv[i + 1] + '\\n'); process.exit(1); }
   const programs = [];
   for (let j = 0; j < process.argv.length; j++) if (process.argv[j] === '--program') programs.push(process.argv[j + 1]);
-  const s = { armed: true, ifIndex: n, programs };
+  const s = { armed: true, interfaceIndex: n, programs };
   write(s); console.log(JSON.stringify(s));
 } else { process.stderr.write('unknown verb ' + verb + '\\n'); process.exit(1); }
 `;
@@ -457,15 +466,16 @@ async function stopRelayTarget() {
   await new Promise((r) => { try { relayTarget.close(r); } catch { r(); } });
   relayTarget = null;
 }
-/* socks5GetVia — a minimal SOCKS5 CONNECT client: greeting,
+/* socks5GetViaOnce — a minimal SOCKS5 CONNECT client: greeting,
  * CONNECT to targetHost:targetPort, then a plain HTTP GET.
  * Returns the response text. Proves a live SOCKS relay end
- * to end (the T1 real-mode config-fidelity proof). */
-function socks5GetVia(socksHost, socksPort, targetHost, targetPort, reqPath) {
+ * to end (the T1 real-mode config-fidelity proof). One
+ * attempt only; socks5GetVia below owns the retry policy. */
+function socks5GetViaOnce(socksHost, socksPort, targetHost, targetPort, reqPath) {
   return new Promise((resolve, reject) => {
     let done = false;
     const finish = (fn, v) => { if (!done) { done = true; try { sock.destroy(); } catch {} fn(v); } };
-    const timer = setTimeout(() => finish(reject, new Error('SOCKS5 relay timed out after 5000 ms')), 5000);
+    const timer = setTimeout(() => finish(reject, new Error('SOCKS5 relay timed out after ' + SOCKS5_RELAY_TIMEOUT_MS + ' ms')), SOCKS5_RELAY_TIMEOUT_MS);
     const sock = net.connect({ host: socksHost, port: socksPort });
     let stage = 0;
     let buf = Buffer.alloc(0);
@@ -499,6 +509,22 @@ function socks5GetVia(socksHost, socksPort, targetHost, targetPort, reqPath) {
     sock.on('close', () => { clearTimeout(timer); if (stage === 2) finish(resolve, buf.toString('utf8')); });
     sock.write(Buffer.from([5, 1, 0]));
   });
+}
+/* socks5GetVia — the T1 call site's entry point (same
+ * signature as before). Exactly one retry, on timeout ONLY:
+ * a timeout on the cold runner is a slow relay, not a broken
+ * one; a greeting rejection or CONNECT refusal is a real
+ * failure and propagates immediately, unretried. A timeout on
+ * the final attempt propagates with the timeout error, loud. */
+async function socks5GetVia(socksHost, socksPort, targetHost, targetPort, reqPath) {
+  for (let attempt = 1; attempt <= SOCKS5_RELAY_MAX_ATTEMPTS; attempt++) {
+    try {
+      return await socks5GetViaOnce(socksHost, socksPort, targetHost, targetPort, reqPath);
+    } catch (e) {
+      const isTimeout = e && typeof e.message === 'string' && e.message.indexOf('SOCKS5 relay timed out') === 0;
+      if (!isTimeout || attempt === SOCKS5_RELAY_MAX_ATTEMPTS) throw e;
+    }
+  }
 }
 /* startRealXray — start the REAL xray with a config FILE
  * (T7/T10 real mode). The fixture legs start xray with
@@ -1005,7 +1031,7 @@ test('T5 killswitch — state/arm/disarm ordering (renderer order)', async (rec)
        * original assertion error. */
       try {
         eq(armMoz.json.result.armed, true, 'killswitch.arm mozilla arms when the FirefoxVPNTun adapter is present');
-        ok(Number.isInteger(armMoz.json.result.ifIndex) && armMoz.json.result.ifIndex > 0, 'mozilla arm carries a real ifIndex');
+        ok(Number.isInteger(armMoz.json.result.interfaceIndex) && armMoz.json.result.interfaceIndex > 0, 'mozilla arm carries a real ifIndex');
       } finally {
         await api('POST', '/api/killswitch/disarm', {}).catch(() => {});
       }
@@ -1060,9 +1086,9 @@ test('T5 killswitch — state/arm/disarm ordering (renderer order)', async (rec)
       throw new Error('CONTRACT_T5_THROW_AFTER_ARM: injected throw after a successful v2ray arm');
     }
     if (REAL_BINARIES) {
-      ok(Number.isInteger(arm.json.result.ifIndex) && arm.json.result.ifIndex > 0, 'arm result carries the real TUN ifIndex');
+      ok(Number.isInteger(arm.json.result.interfaceIndex) && arm.json.result.interfaceIndex > 0, 'arm result carries the real TUN ifIndex');
     } else {
-      eq(arm.json.result.ifIndex, 1, 'arm result carries the TUN ifIndex');
+      eq(arm.json.result.interfaceIndex, 1, 'arm result carries the TUN ifIndex');
     }
     const s1 = await api('GET', '/api/killswitch/state');
     eq(s1.json.result.armed, true, 'killswitch.state confirms armed');
@@ -1396,7 +1422,7 @@ test('T12 meta + updater + shell.open + dialog routes + engine-configs', async (
   const meta = await api('GET', '/api/meta');
   eq(meta.json.ok, true, 'meta answers');
   eq(meta.json.result.version, '2.2.0-test', 'meta version is the fixture version');
-  eq(meta.json.result.platform, 'linux', 'meta platform is the real platform');
+  eq(meta.json.result.platform, process.platform, 'meta platform is the real platform');
   eq(meta.json.result.shoot, false, 'meta shoot is false');
   ok(String(meta.json.result.engineDirs.core).endsWith('core'), 'meta engineDirs.core is a real path');
   eq(meta.json.result.userData, USER_DATA, 'meta userData is the fixture dir');
