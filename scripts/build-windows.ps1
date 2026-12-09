@@ -260,7 +260,7 @@ Write-Host 'Go targeted lock OK (BUILD 2058 L-1)'
 # per the 2050 gate. Its successor runs BLOCKING after the
 # sidecar staging + dep audit (see "HTTP-API contract suite"
 # below): electron/tools/http-api-contract-suite.cjs
-# (T1–T19), the same real-payload discipline against the live
+# (T1–T20), the same real-payload discipline against the live
 # HTTP API + WS push channel (contract-suite.cjs is now its
 # delegating entry point; run-contract-suite.sh just runs it).
 # BUILD 2050 (WS-F): the R-36 harness gate. Tier (a) — the
@@ -391,7 +391,7 @@ Write-Host 'BUILD 2052 dep-audit OK (every shipped binary starts on a clean mach
 # --- HTTP-API contract suite (BUILD 2059 Phase 2, BLOCKING) ---
 # The real-payload shell<->host contract gate, successor to the
 # retired pipe contract suite (see "Contract suite" below):
-# electron/tools/http-api-contract-suite.cjs (T1–T19) drives the
+# electron/tools/http-api-contract-suite.cjs (T1–T20) drives the
 # REAL renderer code against the REAL host over the REAL HTTP
 # API + WS push channel, on loopback.
 #
@@ -418,8 +418,8 @@ if (-not (Test-Path $contractSuite)) { throw "HTTP-API contract suite missing on
 $env:CONTRACT_INSTALL_ROOT = $out
 $env:CONTRACT_SUITE_SLOW = '1'
 node $contractSuite
-if ($LASTEXITCODE -ne 0) { throw 'HTTP-API contract suite FAILED (electron/tools/http-api-contract-suite.cjs, T1–T19)' }
-Write-Host 'HTTP-API contract suite OK (T1–T19)'
+if ($LASTEXITCODE -ne 0) { throw 'HTTP-API contract suite FAILED (electron/tools/http-api-contract-suite.cjs, T1–T20)' }
+Write-Host 'HTTP-API contract suite OK (T1–T20)'
 
 # --- R-36 harness tier-(b): real-machine legs (BUILD 2050, WS-F, BLOCKING) ---
 # The packaged elevated host's machine-touching proofs, on

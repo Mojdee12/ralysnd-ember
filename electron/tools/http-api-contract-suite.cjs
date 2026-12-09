@@ -1,5 +1,5 @@
 'use strict';
-/* BUILD 2059 Phase 2 — HTTP-API contract suite (R-HTTP §5, T1–T19).
+/* BUILD 2059 Phase 2 — HTTP-API contract suite (R-HTTP §5, T1–T20).
  *
  * The gate the release-verification rule demands: every test drives
  * the RENDERER'S ACTUAL HTTP call (method + path + body, copied from
@@ -57,6 +57,7 @@ const net = require('net');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { createHttpApi } = require('../host/http-api');
+const { EMBER_HTTP_API_PORT } = require('../host/converge');
 const { HostLog, readServiceLogTail } = require('../host/host-log');
 const { createCorePaths } = require('../host/core-paths');
 const { createJobBackend } = require('../host/job-object');
@@ -2270,6 +2271,51 @@ test('T19 app.js boot + wrappers — DOM-stubbed boot against the live host', as
   if (!IS_WIN) noteCi(rec, 'app.js paint itself (render() against a real DOM) is proven by the packaged app, not this stub — the stub proves the code paths and the host calls');
 });
 
+/* ---------- T20 — EADDRINUSE fallback (CI run 48362800615) ---------- */
+/* With the preferred port held by another listener, the real
+ * createHttpApi must fall back to a random loopback port AND
+ * the port file must read back with that fallback port, and
+ * GET / must answer on it. Runs as a post-teardown phase in
+ * main(), when the shared host has released the preferred
+ * port — it cannot run as a T1–T19 test, which all share the
+ * one live host. This proves the fallback path end to end on
+ * Linux instead of only on Windows CI: in run 48362800615
+ * the fallback itself worked (the server logged its random
+ * port) but the suite read the port file from the wrong
+ * directory and got null, so the fallback was never proven. */
+async function eaddrinuseFallbackCheck() {
+  const rec = { name: 'T20 EADDRINUSE fallback — preferred port held, server falls back and the port file reads back', status: 'pass', ms: 0, notes: [], error: null };
+  const s0 = Date.now();
+  const holder = net.createServer();
+  const portFile = path.join(TMP, 't20-ember2059-api.json');
+  let api2 = null;
+  try {
+    await new Promise((resolve, reject) => {
+      holder.once('error', reject);
+      holder.once('listening', resolve);
+      holder.listen(EMBER_HTTP_API_PORT, '127.0.0.1');
+    });
+    api2 = createHttpApi({ log: { log: () => {} }, rendererDir: path.join(ROOT, 'renderer'), portFilePath: portFile });
+    const started = await api2.start();
+    ok(started.port !== 0 && started.port !== EMBER_HTTP_API_PORT,
+      'fallback port is a real random port, not the held preferred port (got ' + started.port + ')');
+    const info = JSON.parse(fs.readFileSync(portFile, 'utf8'));
+    eq(info.port, started.port, 'the port file reads back with the fallback port');
+    eq(info.host, '127.0.0.1', 'the port file carries the loopback host');
+    const idx = await fetch('http://127.0.0.1:' + started.port + '/');
+    ok(idx.status === 200, 'GET / answers on the fallback port (status ' + idx.status + ')');
+    const idxText = await idx.text();
+    ok(/window\.__EMBER_API_TOKEN__="[0-9a-f]+"/.test(idxText), 'the fallback server injects the API token');
+  } catch (e) {
+    rec.status = 'fail'; rec.error = (e && e.stack) || String(e);
+  } finally {
+    try { if (api2) await api2.stop(); } catch {}
+    try { await new Promise((r) => holder.close(r)); } catch {}
+  }
+  rec.ms = Date.now() - s0;
+  return rec;
+}
+
 /* ---------- runner ---------- */
 /* Per-test timeout (T13 hang fix, 2026-12-09): one hung test
  * used to stall the whole run until the outer timeout killed
@@ -2325,6 +2371,12 @@ async function main() {
   try { await stopRelayTarget(); } catch {}
   try { await new Promise((r) => dnsServer && dnsServer.close(r)); } catch {}
   try { global.fetch = realFetch; } catch {}
+  /* T20 runs after teardown, when the shared host has
+   * released the preferred port (see its header). */
+  const t20 = await eaddrinuseFallbackCheck();
+  results.push(t20);
+  console.log((t20.status === 'pass' ? 'PASS' : 'FAIL') + ' ' + t20.name + ' (' + t20.ms + ' ms)');
+  if (t20.status === 'fail') { fails++; console.log('  ' + String(t20.error).split('\n').slice(0, 6).join('\n  ')); }
   if (OLD_PROGRAM_DATA === undefined) delete process.env.ProgramData; else process.env.ProgramData = OLD_PROGRAM_DATA;
   const passed = results.filter((r) => r.status === 'pass').length;
   console.log('ember-http-contract: ' + passed + ' passed, ' + ciOnlyCount + ' CI-only, ' + fails + ' failed, ' +

@@ -81,6 +81,7 @@ function sliceOf(hay, from, to) {
 /* =================================================================
  * PART 1 — LogsController over the REAL host event stream
  * ================================================================= */
+let part1Host = null; // the P1 stub host — part3 asserts it was stopped (CI 48362800615)
 async function part1() {
   const P1 = { eventCb: null, ws: null };
   /* BUILD 2059 (R-HTTP): the preload bridge is gone — the real
@@ -106,6 +107,7 @@ async function part1() {
     writeEngineConfig: async name => 'C:\\ud\\engine-configs\\' + name,
     mozillaDashboard: async () => ({ status: 200, json: { state: 'ready' }, text: '' }),
   });
+  part1Host = host1;
   class CtlWS {
     constructor(url) { this.url = url; this.readyState = 1; this.onopen = null; this.onmessage = null; this.onclose = null; this.onerror = null; P1.ws = this; }
     send() {} close() {} addEventListener() {} removeEventListener() {}
@@ -149,9 +151,15 @@ async function part1() {
     'P1 Logs: ring buffer caps at 500 lines, oldest dropped', String(L.lines('xray').length));
   L.clear();
   /* The stub host's globals (fetch wrapper, never-opening WS)
-   * are done here — restore the real ones so part3's live
-   * WebSocket client is a real socket, not the suite fakes. */
-  host1.restore();
+   * are done here — STOP it, not just restore(): restore()
+   * only swaps the globals back, the server keeps listening
+   * on the preferred port 35281, and part3's real main.js
+   * then hits EADDRINUSE and falls back to a random port
+   * (CI run 48362800615). stop() closes the server AND
+   * restores the globals, so part3's live WebSocket client
+   * is a real socket, not the suite fakes, and main.js can
+   * bind 35281. */
+  await host1.stop();
   return EC;
 }
 
@@ -731,6 +739,17 @@ async function part2(EC) {
  * shortcut broadcast.
  * ================================================================= */
 async function part3() {
+  /* CI run 48362800615 lock: part1's stub host must be STOPPED
+   * before the real main.js starts (restore() alone leaves its
+   * listener on 35281 and main.js falls back to a random port).
+   * Assert the stop directly: a bind probe cannot tell our own
+   * leaked listener from a legitimate outside holder of the
+   * port, and an outside holder is correctly handled by the
+   * fallback path below. A leak fails here instead of silently
+   * testing the fallback path. */
+  ok(part1Host !== null && part1Host.stopped === true,
+    'P3 precondition: part1 stopped its stub host before main.js starts (no leaked 35281 listener)');
+  if (!part1Host || part1Host.stopped !== true) return;
   const Module = require('module');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2048i-'));
   fs.writeFileSync(path.join(tmp, 'ember-state.json'), JSON.stringify({
@@ -817,15 +836,30 @@ async function part3() {
   try { require(path.join(__dirname, '..', 'main.js')); } finally { Module._load = origLoad; }
   resolveReady();
   await sleep(50);
-  /* The port file lands next to the host log (os.tmpdir() +
-   * 'Ralysnd Ember' by default) — poll briefly for it. */
-  const portFile = path.join(os.tmpdir(), 'Ralysnd Ember', 'ember2059-api.json');
+  /* The port file lands next to the host log — main.js:305
+   * writes it beside hostLog.filePath, and host-log.js's
+   * defaultLogPath puts that log under %ProgramData% on
+   * Windows (os.tmpdir() only on non-Windows dev hosts).
+   * Derive the path from the SAME function main.js uses: a
+   * hardcoded tmpdir path reads a file main.js never writes
+   * on Windows (CI run 48362800615: the server wrote
+   * C:\ProgramData\Ralysnd Ember\ember2059-api.json while
+   * this poll read %TEMP%\Ralysnd Ember\ember2059-api.json
+   * and got null). Poll briefly for it. */
+  const { defaultLogPath } = require('../host/host-log');
+  const portFile = path.join(path.dirname(defaultLogPath(process.env)), 'ember2059-api.json');
   let portInfo = null;
   for (let i = 0; i < 50 && !portInfo; i++) {
     try { portInfo = JSON.parse(fs.readFileSync(portFile, 'utf8')); } catch {}
     if (!portInfo) await sleep(100);
   }
   ok(!!portInfo && !!portInfo.port, 'P3 Misc: the real main.js loaded under the electron stub; the HTTP API server wrote its port file', JSON.stringify(portInfo));
+  /* A missing port file is a recorded FAIL, not a harness
+   * crash: without this guard a null portInfo throws
+   * TypeError at the next line and the suite dies with
+   * HARNESS ERROR instead of a clean failure (CI run
+   * 48362800615). */
+  if (!portInfo || !portInfo.port) return;
   const base = 'http://127.0.0.1:' + portInfo.port;
   const indexRes = await fetch(base + '/');
   const indexText = await indexRes.text();
@@ -942,6 +976,19 @@ function part4() {
     'P4 Bridges (2050 R-04): no svc:install route remains — the retired flow is gone from the HTTP API too');
   ok(/dnsProbe/.test(mainSrc),
     'P4 Bridges: main wires dnsProbe (SOCKS5 DNS probe) into the HTTP API');
+  /* CI run 48362800615 locks: the P3 port-file path must be
+   * derived from host-log defaultLogPath — the same function
+   * main.js uses — never a hardcoded tmpdir path (on Windows
+   * the log + port file live under %ProgramData%, and the
+   * tmpdir read returned null); and part1 must STOP its stub
+   * host, because restore() alone leaves 35281 bound and
+   * main.js falls back to a random port. */
+  const selfSrc = fs.readFileSync(__filename, 'utf8');
+  ok(/defaultLogPath\(process\.env\)/.test(selfSrc) &&
+     !/path\.join\(os\.tmpdir\(\), 'Ralysnd Ember', 'ember2059-api\.json'\)/.test(selfSrc),
+    'P4 CI-48362800615: the P3 port-file path is derived from defaultLogPath(process.env), never a hardcoded tmpdir path');
+  ok(/await host1\.stop\(\)/.test(selfSrc),
+    'P4 CI-48362800615: part1 stops its stub host (restore() alone leaves 35281 bound)');
   const inspSlice = sliceOf(appSrc, 'function renderInspector()', 'function wireServersPage');
   ok(!/trafficSession && trafficSession\.profileId === p\.id/.test(inspSlice)
     && inspSlice.includes('liveProfileSession(p)'),

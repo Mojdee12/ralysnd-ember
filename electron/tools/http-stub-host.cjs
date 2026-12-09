@@ -204,7 +204,8 @@ async function startStubHost(opts) {
     if (realWebSocket) global.WebSocket = realWebSocket;
     else delete global.WebSocket;
   }
-  return { api, port, base, token, calls, svcCalls, storeData, stop, restore };
+  return { api, port, base, token, calls, svcCalls, storeData, stop, restore,
+    get stopped() { return stopped; } };
 }
 
 module.exports = { startStubHost };
