@@ -483,9 +483,9 @@ if (-not $elevatedTierB) {
 # --- STAGE: Package (section 11: zip + installer) ---
 if ($Stage -in 'Full', 'Package') {
 # --- Zip + installer from a clean copy ---
-$stage = "$root\dist\.stage-$version"
-$app = "$stage\Ralysnd Ember"
-Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+$stageDir = "$root\dist\.stage-$version"
+$app = "$stageDir\Ralysnd Ember"
+Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $app | Out-Null
 Get-ChildItem $out -Force | Where-Object { $_.Name -notin 'user-data', 'portable' } | Copy-Item -Destination $app -Recurse
 try {
@@ -495,7 +495,7 @@ try {
     $setupName = "Ralysnd-Ember-$version-Windows-Setup-x64"
     & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$app" "/DOutputDir=$root\dist" "/DOutputName=$setupName" "$root\app\windows\installer\firefox-vpn.iss"
     if ($LASTEXITCODE -ne 0) { throw 'the installer did not build' }
-} finally { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
+} finally { Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue }
 
 # The "Built ..." summary lives inside the Package stage: it
 # references $zip/$setupName, which the Package stage defines.

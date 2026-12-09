@@ -2,7 +2,7 @@
 /* BUILD 2059 Phase 2 defense — teardown regression locks
  * (CI run 48367580715: the runner died twice with "the hosted
  * runner lost communication", Build step ~48 min, 0 artifacts).
- * Four locks, all provable on Linux:
+ * Five locks, all provable on Linux:
  *  L1 — T5's arm-window finally disarms when an assertion
  *        throws mid-window (CONTRACT_T5_THROW_AFTER_ARM=1 makes
  *        the suite throw after a successful v2ray arm against
@@ -45,6 +45,20 @@
  *        preset emits no private → direct rule (the old feed),
  *        and the revert-prove (feed restored to the old call)
  *        must fail L4.
+ *  L5 — Package stage staging-dir variable is $stageDir,
+ *        never $stage (CI run 48422824527: ContractSuite 20/20
+ *        but Package died in 1 s — the round-1 split's -Stage
+ *        parameter ValidateSet collides case-insensitively
+ *        with the pre-existing $stage staging-dir variable,
+ *        so the path assignment was re-validated and failed).
+ *        Source pin: exactly four $stageDir uses (assign +
+ *        $app + two Remove-Item), no bare $stage assignment,
+ *        every remaining $stage-prefixed token is the $Stage
+ *        parameter itself, and the ValidateSet is intact.
+ *        HONEST LIMIT: PowerShell validation is Windows-only
+ *        (no pwsh on the Linux VM) — this lock proves the
+ *        source shape; the runtime proof is the Package stage
+ *        on Windows CI.
  * Run: node electron/tools/repair2059-teardown-stub-test.cjs
  * (wired into scripts/build-windows.ps1 $stubSuites, 52 total). */
 const { spawnSync } = require('child_process');
@@ -232,11 +246,40 @@ function lockL4() {
     'control: default-preset config has NO geoip:private rule (the old feed — relay went to the proxy)');
 }
 
+function lockL5() {
+  console.log('--- L5 Package staging-dir is $stageDir, never $stage (ValidateSet collision) ---');
+  const ps = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'build-windows.ps1'), 'utf8');
+  /* (a) Exactly four $stageDir uses: the assignment, the $app
+   * path, and the two Remove-Item cleanups (before + finally). */
+  const dirUses = ps.match(/\$stageDir/g) || [];
+  check(dirUses.length === 4, '$stageDir occurs exactly 4 times (assign + $app + 2 cleanups; got ' + dirUses.length + ')');
+  check(/^\$stageDir = "\$root\\dist\\\.stage-\$version"$/m.test(ps),
+    '$stageDir assignment is the staging path ($root\\dist\\.stage-$version)');
+  /* (b) No bare $stage assignment anywhere — PowerShell
+   * variables are case-insensitive, so a lowercase $stage
+   * assignment would be re-validated against the -Stage
+   * ValidateSet and fail exactly like run 48422824527. */
+  const bareAssign = ps.split(/\r?\n/).some((l) => /^\s*\$stage\s*=/i.test(l));
+  check(!bareAssign, 'no bare $stage assignment remains in the script');
+  /* (c) Every remaining $stage-prefixed token is the $Stage
+   * parameter itself (capital S): the declaration plus the
+   * stage-gate reads. Any other $stage* token (e.g. a
+   * re-introduced $stage variable, or $stageFoo) fails. */
+  const rest = ps.replace(/\$stageDir/g, '');
+  const others = rest.match(/\$stage/gi) || [];
+  const nonParam = others.filter((m) => m !== '$Stage');
+  check(others.length >= 1 && nonParam.length === 0,
+    'every remaining $stage token is the $Stage parameter (' + others.length + ' uses, ' + nonParam.length + ' non-parameter)');
+  check(/\[ValidateSet\('Full', 'Locks', 'Build', 'ContractSuite', 'TierB', 'Package', 'Smoke'\)\]\[string\]\$Stage = 'Full'/.test(ps),
+    'the -Stage parameter with its ValidateSet is intact (the fix renamed the variable, not the parameter)');
+}
+
 (async () => {
   await lockL1();
   await lockL2();
   lockL3();
   lockL4();
+  lockL5();
   console.log(failures === 0 ? 'repair2059-teardown: all locks PASS' : 'repair2059-teardown: ' + failures + ' lock(s) FAILED');
   process.exit(failures === 0 ? 0 : 1);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
