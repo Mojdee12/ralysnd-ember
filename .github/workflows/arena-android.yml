@@ -16,6 +16,12 @@
 # longer exists ("Failed to find package 'tools'", exit code 1).
 name: arena-android
 
+# Release creation needs write: the repo's default workflow permissions are
+# "read" (verified 2026-12-09), so without this the `gh release create` step
+# fails with HTTP 403 "Resource not accessible by integration" (run 5).
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
   push:
