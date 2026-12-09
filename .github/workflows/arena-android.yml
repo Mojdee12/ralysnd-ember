@@ -1,0 +1,58 @@
+# Arena — standalone Cloudflare config-test app (Build 2180, second app).
+# Variant for manual upload: the tree arrives as arena-kotlin-app.zip at the
+# repo root (uploaded by hand), so the workflow unzips it first.
+# Native Gradle build: assembleRelease, debug-sign, upload the APK, create a
+# NON-latest release tagged arena-v1.0.0. Never dispatched by the worker track.
+name: arena-android
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip Arena tree
+        run: |
+          test -f arena-kotlin-app.zip || { echo "arena-kotlin-app.zip missing"; exit 1; }
+          unzip -q arena-kotlin-app.zip
+          test -d arena-kotlin-app || { echo "arena-kotlin-app dir missing after unzip"; exit 1; }
+          test -f arena-kotlin-app/gradlew || { echo "gradlew missing after unzip"; exit 1; }
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Restore debug keystore
+        run: |
+          echo "$EMBER_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+        env:
+          EMBER_KEYSTORE_B64: ${{ secrets.EMBER_KEYSTORE_B64 }}
+
+      - name: Assemble release (debug-signed)
+        working-directory: arena-kotlin-app
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arena-v1.0.0
+          path: arena-kotlin-app/app/build/outputs/apk/release/app-release.apk
+
+      - name: Create release (never latest)
+        run: |
+          gh release create arena-v1.0.0 \
+            arena-kotlin-app/app/build/outputs/apk/release/app-release.apk \
+            --title "Arena 1.0.0" \
+            --notes "Standalone Cloudflare config-test app. Races your panel workers for a clean IP and exports the winner for Ember." \
+            --latest=false
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
