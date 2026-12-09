@@ -75,11 +75,12 @@ try {
 # EXPLICITLY below (no globbing — a suite that is not listed
 # here does not run, and a listed suite that is missing or
 # skipped fails the build via the count assertion after the
-# loop). contract-suite.cjs is deliberately NOT in this
-# list: it is env-gated (needs the fixture built by
-# run-contract-suite.sh) and runs as its own blocking gate
-# below — running it here would double-run it without its
-# fixture. (BUILD 2059: the probe2044 trio — probe2044.js /
+# loop). http-api-contract-suite.cjs is deliberately NOT in
+# this list: it builds its own fixtures and runs as its own
+# blocking gate immediately after the loop (see "HTTP-API
+# contract suite" below) — putting it in $stubSuites would
+# break the 51-count assertion and hide it among the stub
+# locks. (BUILD 2059: the probe2044 trio — probe2044.js /
 # probe2044-stub.cjs / run-probe2044.sh — was deleted with the
 # engine cut; the stub spoke the retired v1 service protocol
 # and its driver was rotted beyond its ovpn fake.)
@@ -251,14 +252,17 @@ try {
 } finally { Pop-Location }
 Write-Host 'Go targeted lock OK (BUILD 2058 L-1)'
 
-# --- Contract suite: RETIRED in BUILD 2050 (R-36) ---
+# --- Contract suite: RETIRED in BUILD 2050 (R-36), REBORN in BUILD 2059 Phase 2 ---
 # The real-payload shell<->service contract gate
 # (run-contract-suite.sh + contract-suite.cjs) proved the
 # named-pipe transport; the pipe dies with the service (R-01),
-# so the suite retires with it — adapted, not weakened, per
-# the 2050 gate: its successor is the R-36 host matrix harness
-# driving the packaged elevated host through the test-control
-# surface (study S2.9, tiers a/b).
+# so the pipe suite retired with it — adapted, not weakened,
+# per the 2050 gate. Its successor runs BLOCKING after the
+# sidecar staging + dep audit (see "HTTP-API contract suite"
+# below): electron/tools/http-api-contract-suite.cjs
+# (T1–T19), the same real-payload discipline against the live
+# HTTP API + WS push channel (contract-suite.cjs is now its
+# delegating entry point; run-contract-suite.sh just runs it).
 # BUILD 2050 (WS-F): the R-36 harness gate. Tier (a) — the
 # NO_SYSTEM drive-surface suites — runs in the stub list
 # above (harness2050-stub-test.cjs, BLOCKING like every lock
@@ -383,6 +387,39 @@ foreach ($sc in @(
 & node "$root\electron\tools\depaudit2052.cjs" $out
 if ($LASTEXITCODE -ne 0) { throw 'BUILD 2052 dep-audit FAILED: a shipped binary imports a DLL that is neither a Windows system DLL nor shipped beside it (see violations above)' }
 Write-Host 'BUILD 2052 dep-audit OK (every shipped binary starts on a clean machine)'
+
+# --- HTTP-API contract suite (BUILD 2059 Phase 2, BLOCKING) ---
+# The real-payload shell<->host contract gate, successor to the
+# retired pipe contract suite (see "Contract suite" below):
+# electron/tools/http-api-contract-suite.cjs (T1–T19) drives the
+# REAL renderer code against the REAL host over the REAL HTTP
+# API + WS push channel, on loopback.
+#
+# POSITION MATTERS (B1, 2026-12-09): the suite resolves the
+# engine binaries from CONTRACT_INSTALL_ROOT — the real
+# xray.exe / ember-tun-bridge.exe / ember-killswitch.exe /
+# lanternd.exe the sidecar staging above placed in $out — so
+# it CANNOT run in the pre-build locks (no $out exists there
+# yet, and proc-manager spawns them with plain spawn/no
+# shell:true, so a node-shebang fixture named *.exe fails
+# Windows CreateProcess with ERROR_BAD_EXE_FORMAT 193). It
+# runs HERE, after sidecar staging and the dep audit, with
+# $out as the install root. An earlier invocation would only
+# test fixtures and would fail every engine leg on Windows.
+# CONTRACT_SUITE_SLOW=1 runs the 120 s long-poll leg too (M2:
+# it never ran in CI before because no step set the flag —
+# this step is that step). It is deliberately NOT in
+# $stubSuites: that list's count assertion stays 51, and this
+# gate has its own step and failure message. A red suite fails
+# the build — a lock that only runs when a human remembers it
+# is not a lock.
+$contractSuite = "$root\electron\tools\http-api-contract-suite.cjs"
+if (-not (Test-Path $contractSuite)) { throw "HTTP-API contract suite missing on disk: $contractSuite" }
+$env:CONTRACT_INSTALL_ROOT = $out
+$env:CONTRACT_SUITE_SLOW = '1'
+node $contractSuite
+if ($LASTEXITCODE -ne 0) { throw 'HTTP-API contract suite FAILED (electron/tools/http-api-contract-suite.cjs, T1–T19)' }
+Write-Host 'HTTP-API contract suite OK (T1–T19)'
 
 # --- R-36 harness tier-(b): real-machine legs (BUILD 2050, WS-F, BLOCKING) ---
 # The packaged elevated host's machine-touching proofs, on

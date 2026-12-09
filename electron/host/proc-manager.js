@@ -176,6 +176,16 @@ class ProcManager {
       this._log('ember-service: proc.start name=' + spec.name + ' REFUSED: bad process name');
       throw new Error('bad process name ' + JSON.stringify(String(spec.name || '')));
     }
+    /* BUILD 2059 Phase 2 (T18 lock A1): stdin is a BOOLEAN —
+     * the 2041 defect was a string stdin (config text sent as
+     * the stdin value). A non-boolean stdin is refused here,
+     * at the manager, so every transport (HTTP, test-control)
+     * gets the same refusal instead of a truthy string
+     * silently becoming a stdin pipe. */
+    if (spec.stdin !== undefined && typeof spec.stdin !== 'boolean') {
+      this._log('ember-service: proc.start name=' + spec.name + ' REFUSED: stdin must be a boolean');
+      throw new Error('stdin must be a boolean, got ' + typeof spec.stdin);
+    }
     let resolved;
     try { resolved = this._resolveExe(spec); }
     catch (e) {
@@ -351,6 +361,12 @@ class ProcManager {
   states() { return [...this.procs.values()].map((r) => Object.assign({}, r.state)); }
 
   async write(name, line) {
+    /* BUILD 2059 Phase 2 (T18 lock): a proc.write without a
+     * string line is refused — the old shape wrote
+     * String(undefined) + '\n', i.e. the literal text
+     * "undefined" into the engine's stdin. An empty string
+     * is a valid (blank) line; anything non-string is not. */
+    if (typeof line !== 'string') throw new Error('proc.write needs a string line, got ' + typeof line);
     const rec = this.procs.get(String(name));
     if (!rec || !rec.state.running) throw new Error(String(name) + ' is not running');
     await new Promise((resolve, reject) => {

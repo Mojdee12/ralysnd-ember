@@ -234,9 +234,15 @@ function sectionMainPins() {
     ok(mgrLiteral === 'managers: { tun: tunManager, lantern: lanternManager }',
       'D: the router\'s manager set is exactly { tun, lantern } (the 3-engine cut, verbatim)', mgrLiteral);
   }
-  const preload = fs.readFileSync(path.join(electronDir, 'preload.js'), 'utf8');
-  ok(!preload.includes('serviceStatus') && !preload.includes('installService'),
-    'D: preload no longer exposes the retired svc:status / svc:install bridges');
+  /* BUILD 2059 (R-HTTP): preload.js is DELETED entirely — the
+   * retired svc:status / svc:install bridges have no surface
+   * left at all; assert the file is gone and no route revives
+   * them in the HTTP API. */
+  const httpApi = fs.readFileSync(path.join(electronDir, 'host', 'http-api.js'), 'utf8');
+  ok(!fs.existsSync(path.join(electronDir, 'preload.js')),
+    'D: preload.js is gone entirely (the bridge file is deleted, not emptied)');
+  ok(!/serviceStatus/.test(httpApi) && !/installService/.test(httpApi) && !/svc:status/.test(httpApi) && !/svc:install/.test(httpApi),
+    'D: the HTTP API exposes no retired svc:status / svc:install route');
   const app = fs.readFileSync(path.join(electronDir, 'renderer', 'app.js'), 'utf8');
   ok(!app.includes('window.ember.serviceStatus') && !app.includes('installService'),
     'D: the renderer no longer calls the retired service bridges');

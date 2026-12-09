@@ -8,7 +8,7 @@
  * svc:install flow are retired; there is no second process).
  * Also here: the persistent store, the safeStorage secret
  * vault and the updater guard. */
-const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, shell, nativeImage, screen, dialog, session, globalShortcut } = require('electron');
+const { app, BrowserWindow, Tray, Menu, safeStorage, shell, nativeImage, screen, dialog, session, globalShortcut } = require('electron');
 const net = require('net');
 const os = require('os');
 const crypto = require('crypto');
@@ -33,6 +33,7 @@ const { createCorePaths } = require('./host/core-paths');
 const { createJobBackend } = require('./host/job-object');
 const { createReaper, createProcessSeam } = require('./host/reap');
 const { createTestControl, isTestMode } = require('./host/test-control');
+const { createHttpApi } = require('./host/http-api');
 const { createBoundary, installUncaughtPolicy } = require('./host/manager-boundary');
 const { ProcManager } = require('./host/proc-manager');
 const { TunManager } = require('./host/tun-manager');
@@ -97,10 +98,17 @@ function probeJobBackend() {
     hostLog.log('ember-host: kill-on-host-death backend probe FAILED: ' + String((e && e.message) || e));
   }
 }
-/* The ONE svc:event sink: manager/proc events reach the
- * renderer over the same forwarding the pipe era used, minus
- * the pipe (R-33). */
-const emitSvcEvent = (ev) => { if (win && !win.isDestroyed()) win.webContents.send('svc:event', ev); };
+/* BUILD 2059 Phase 2: the ONE svc:event sink is now the HTTP
+ * API server's WS broadcast (host/http-api.js) — manager/proc
+ * events reach the renderer over the single /ws push channel
+ * as the same {v:1, event, data} envelopes (R-33). The emit
+ * call sites in the managers do NOT change; only this sink
+ * does. wsBroadcast is set once the server starts in
+ * whenReady; events emitted before then have no client and
+ * are dropped. */
+let wsBroadcast = null;
+let httpApiPort = 0;
+const emitSvcEvent = (ev) => { try { if (typeof wsBroadcast === 'function') wsBroadcast(ev); } catch {} };
 /* BUILD 2050 (WS-B §5 item 3): the Mozilla drain-before-exit
  * gate sits at proc-manager's emit sink — a mozilla proc.exit
  * is delivered only after the log tailer's final drain, so
@@ -280,6 +288,39 @@ const testControl = createTestControl({
    * test-control REQUIRES a key before dispatch reaches this
    * wiring — there is no whole-store return anymore. */
   stateValue: (key) => loadState()[key],
+});
+
+/* BUILD 2059 Phase 2: the shipped HTTP API server (host/
+ * http-api.js) — the transport edge that replaces the preload
+ * bridge. It is a SEPARATE listener from the test-control
+ * surface (D-10): separate port, separate token, and its
+ * route table is closed — it never dispatches arbitrary
+ * method strings. Created here (no listener yet); started
+ * in whenReady, before createWindow. Every route dispatches
+ * to the SAME hostCall / manager / inline-handler code the
+ * IPC handlers used — transport swap only. */
+const httpApi = createHttpApi({
+  log: hostLog,
+  rendererDir: path.join(__dirname, 'renderer'),
+  portFilePath: path.join(path.dirname(hostLog.filePath), 'ember2059-api.json'),
+  hostCall,
+  tcpPing: tcpPingProbe, fetchText: fetchTextNet,
+  mozillaDashboard, mozillaDashboardStream,
+  mozillaValidate: httpLocalValidate,
+  speedTest: speedTestNet, dnsProbe: dnsProbeNet,
+  saveTextFile, saveDailyReport,
+  applyShortcutRoute, storeGet, storeSet,
+  secretGet, secretSet, secretHas, secretDelete,
+  checkUpdates, shellOpen, meta: appMeta, setProtection,
+  backupExport, backupImport, writeEngineConfig,
+  prepareMozillaData, mozillaRecordedListen, mozillaAdoptRecordedListen,
+  mozillaCurrentBase: mozillaApiBase, mozillaClearSignInStorage, prepareLanternData,
+  startSignInView: startMozillaSignInView,
+  closeSignInViewById: closeMozillaSignInViewById,
+  currentSignInViewId: () => mozillaSignInViewId,
+  waitSignInResult: waitMozillaSignInResult,
+  windowMinimize, windowMaximizeToggle, windowClose, windowIsMaximized,
+  windowStateSnapshot: () => (win && !win.isDestroyed() ? { maximized: win.isMaximized() } : null),
 });
 
 /* ---------- paths ----------
@@ -583,17 +624,18 @@ function createWindow() {
     minWidth: Math.min(1100, width), minHeight: Math.min(700, height),
     // Frameless (owner requirement C — unified custom top bar): the
     // renderer draws the titlebar; window control goes through the
-    // win:* IPC handlers below.
+    // /api/window/* HTTP routes (host/http-api.js).
     frame: false,
     backgroundColor: '#050607', title: 'Ralysnd Ember', autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.center();
   /* Maximized-state changes for the renderer's maximize/restore
    * glyph swap: 'win:maximized' carries the new boolean state. */
   const sendMaximized = () => {
-    if (win && !win.isDestroyed()) win.webContents.send('win:maximized', win.isMaximized());
+    if (win && !win.isDestroyed()) {
+      emitSvcEvent({ v: 1, event: 'win.maximized', data: { maximized: win.isMaximized() } });
+    }
   };
   win.on('maximize', sendMaximized);
   win.on('unmaximize', sendMaximized);
@@ -608,8 +650,28 @@ function createWindow() {
     const st = (loadState().settings) || {};
     if (!quitting && tray && st.closeToTray) { e.preventDefault(); win.hide(); }
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'),
-    { hash: SHOOT ? '/home' : '' });
+  /* BUILD 2059 Phase 2: the renderer loads over loopback from
+   * the HTTP API server (MLM main.js:162 shape) — 127.0.0.1,
+   * never localhost — after the server's listen resolves
+   * (whenReady starts the server before createWindow). The
+   * shoot hash rides as the URL fragment, as loadFile's hash
+   * did. A failed main-frame load retries, bounded at 10
+   * attempts (MLM main.js:180-196 shape); the failure is
+   * host-logged on every attempt, and converge-on-start is
+   * not gated on the renderer either way. */
+  const apiUrl = 'http://127.0.0.1:' + httpApiPort + '/' + (SHOOT ? '#/home' : '');
+  let loadAttempts = 0;
+  win.webContents.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
+    if (isMainFrame === false) return;
+    loadAttempts += 1;
+    if (loadAttempts < 10) {
+      hostLog.log('ember-host: renderer main-frame load FAILED (' + code + ' ' + desc + ') — retry ' + loadAttempts + '/10 (converge-on-start is not gated on the renderer and runs on the app-ready trigger regardless)');
+      setTimeout(() => { if (win && !win.isDestroyed()) win.loadURL(apiUrl).catch(() => {}); }, 500);
+    } else {
+      hostLog.log('ember-host: renderer main-frame load FAILED after 10 attempts (' + code + ' ' + desc + ') — the window stays blank; the HTTP API server is on 127.0.0.1:' + httpApiPort);
+    }
+  });
+  win.loadURL(apiUrl).catch(() => {});
   win.on('closed', () => { win = null; });
 }
 function refreshTray() {
@@ -623,18 +685,15 @@ function refreshTray() {
   ]));
 }
 
-/* ---------- IPC ---------- */
-ipcMain.handle('svc:call', (_e, method, params) => {
-  if (typeof method === 'string' && method.startsWith('proc.')) return procCall(method, params);
-  if (method === 'shell.log') { hostLog.shell(params && params.line); return { logged: true }; }
-  /* BUILD 2056 (WS-C, C2): same shell.logTail routing as hostCall. */
-  if (method === 'shell.logTail') return readServiceLogTail(hostLog.filePath);
-  return svcRouter(method, params);
-});
+/* ---------- HTTP route handlers (BUILD 2059 Phase 2) ----------
+ * The ipcMain edge is DELETED: these are plain functions now,
+ * called by the HTTP API server (host/http-api.js) — the same
+ * code the IPC handlers ran, reached over fetch() instead of
+ * ipcRenderer.invoke(). Their names are the http-api deps. */
 /* TCP reachability probe for the renderer's Servers test buttons and
  * SOCKS readiness checks: {host, port, timeoutMs} →
  * {ok:true, ms} | {ok:false, error}. */
-ipcMain.handle('net:tcpPing', (_e, opts) => new Promise((resolve) => {
+function tcpPingProbe(opts) { return new Promise((resolve) => {
   const host = String((opts && opts.host) || '');
   const port = Number(opts && opts.port);
   const timeoutMs = Math.min(Math.max(Number(opts && opts.timeoutMs) || 5000, 100), 30000);
@@ -649,12 +708,13 @@ ipcMain.handle('net:tcpPing', (_e, opts) => new Promise((resolve) => {
   sock.setTimeout(timeoutMs, () => finish({ ok: false, error: `TCP connect to ${host}:${port} timed out after ${timeoutMs} ms.` }));
   sock.once('connect', () => finish({ ok: true, ms: Date.now() - started }));
   sock.once('error', e => finish({ ok: false, error: String(e.message || e) }));
-}));
+});
+}
 /* Subscription fetch for the renderer (2042): renderer fetch() is bound
  * by CORS, which subscription hosts do not grant; the main process is
  * not. GET only, bounded size and time. {url} → {ok:true, text} |
  * {ok:false, error}. */
-ipcMain.handle('net:fetchText', async (_e, opts) => {
+async function fetchTextNet(opts) {
   const url = String((opts && opts.url) || '');
   if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'net:fetchText needs an http(s) URL.' };
   try {
@@ -680,8 +740,8 @@ ipcMain.handle('net:fetchText', async (_e, opts) => {
     if (text.length > 8 * 1024 * 1024) return { ok: false, error: 'Subscription body too large.' };
     return { ok: true, text };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
-});
-/* ---------- UI-S-B2 loopback + diagnostics IPC ---------- */
+}
+/* ---------- UI-S-B2 loopback + diagnostics ---------- */
 /* Mozilla core dashboard API (UI-S-B2 task 1): the running
  * firefox-vpn-core serves http://127.0.0.1:10820 (core/internal/
  * service/dashboard.go; BUILD 2048 fix-round F: the port may be
@@ -819,7 +879,7 @@ function httpLocalFetchInit(opts, method, signal) {
     body: sendBody !== undefined ? JSON.stringify(sendBody) : undefined,
   };
 }
-ipcMain.handle('net:httpLocal', async (_e, opts) => {
+async function mozillaDashboard(opts) {
   const v = httpLocalValidate(opts, 'net:httpLocal', true);
   if (v.refusal) return v.refusal;
   try {
@@ -832,7 +892,7 @@ ipcMain.handle('net:httpLocal', async (_e, opts) => {
     try { json = JSON.parse(text); } catch { /* non-JSON body — json stays null */ }
     return { status: res.status, json, text: json === null ? text.slice(0, 500) : undefined };
   } catch (e) { return { status: 0, error: String(e.message || e) }; }
-});
+}
 /* BUILD 2055 (WS1): the STREAMING sibling of net:httpLocal —
  * the Mozilla ping's NDJSON answer (one line per location as
  * it completes) cannot ride httpLocal, which buffers the
@@ -842,15 +902,14 @@ ipcMain.handle('net:httpLocal', async (_e, opts) => {
  * httpLocal shape) with NO lines emitted — the ping's 409
  * pass-state refusal is a whole answer, not a stream. On 200
  * the body is read incrementally and each complete line is
- * pushed to the requesting renderer on
- * 'net:httpLocalStream:line' as {id, line}; the invoke
+ * handed to the caller's onLine callback (the HTTP route
+ * turns each line into one SSE data: event); the call
  * resolves {status:200, streamed:true} when the body ends.
  * On fetch/abort error it resolves {status:0, error}; lines
  * already sent stay sent. */
-ipcMain.handle('net:httpLocalStream', async (event, opts) => {
+async function mozillaDashboardStream(opts, onLine) {
   const v = httpLocalValidate(opts, 'net:httpLocalStream', false);
   if (v.refusal) return v.refusal;
-  const id = String((opts && opts.id) || '');
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), httpLocalTimeoutMs(opts));
   try {
@@ -864,7 +923,7 @@ ipcMain.handle('net:httpLocalStream', async (event, opts) => {
     }
     const sendLine = line => {
       if (!line) return;
-      try { event.sender.send('net:httpLocalStream:line', { id, line }); } catch { /* renderer gone — the read continues to its end */ }
+      try { onLine(line); } catch { /* no consumer — the read continues to its end */ }
     };
     if (!res.body || typeof res.body.getReader !== 'function') {
       /* No incremental body (should not happen on this
@@ -897,7 +956,7 @@ ipcMain.handle('net:httpLocalStream', async (event, opts) => {
     clearTimeout(timer);
     return { status: 0, error: String(e.message || e) };
   }
-});
+}
 /* Speed test through a live SOCKS port (UI-S-B2 task 3a): download
  * the URL through socks5://127.0.0.1:<socksPort> counting bytes +
  * elapsed. FIX-ADV H1: the measurement runs on a THROWAWAY
@@ -908,7 +967,7 @@ ipcMain.handle('net:httpLocalStream', async (event, opts) => {
  * per-URL result as if it were the configured rules, freezing
  * one PAC decision as a global static rule) and overlapping
  * tests cannot corrupt anything shared. */
-ipcMain.handle('net:speedTest', async (_e, opts) => {
+async function speedTestNet(opts) {
   const port = Number(opts && opts.socksPort);
   const url = String((opts && opts.url) || '');
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, error: 'net:speedTest needs a valid socksPort.' };
@@ -928,13 +987,13 @@ ipcMain.handle('net:speedTest', async (_e, opts) => {
     const ms = Date.now() - started;
     return { ok: true, bytes, ms, mbps: ms > 0 ? (bytes * 8 / (ms / 1000) / 1e6) : 0 };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
-});
+}
 /* Through-proxy DNS probe (UI-S-B2 task 3c): manual SOCKS5 TCP
  * connect through the live proxy to <dnsServer>:53, then a minimal
  * DNS-over-TCP A query for example.com. Resolves {ok:true, ms}
  * with ms = time to the first response byte, after validating the
  * response transaction id; anything else is an honest error. */
-ipcMain.handle('net:dnsProbe', (_e, opts) => new Promise((resolve) => {
+function dnsProbeNet(opts) { return new Promise((resolve) => {
   const socksHost = String((opts && opts.socksHost) || '127.0.0.1');
   const socksPort = Number(opts && opts.socksPort);
   const dnsServer = String((opts && opts.dnsServer) || '');
@@ -978,20 +1037,21 @@ ipcMain.handle('net:dnsProbe', (_e, opts) => new Promise((resolve) => {
       return finish({ ok: true, ms: Date.now() - started });
     }
   });
-}));
+});
+}
 /* Problem-report files (UI-S-B2 task 6): saveTextFile asks where;
  * saveDailyReport writes userData/reports/<date>.txt silently and
  * returns the path. Content is renderer-built and secret-free by
  * construction (see app.js buildProblemReport). */
-ipcMain.handle('ember:saveTextFile', async (_e, opts) => {
+async function saveTextFile(opts) {
   const name = String((opts && opts.suggestedName) || 'ember-report.txt').replace(/[\\/:*?"<>|]/g, '_');
   const r = await dialog.showSaveDialog(win, { title: 'Save problem report', defaultPath: name,
     filters: [{ name: 'Text', extensions: ['txt'] }] });
   if (r.canceled || !r.filePath) return { ok: false, cancelled: true };
   try { fs.writeFileSync(r.filePath, String((opts && opts.text) || '')); return { ok: true, path: r.filePath }; }
   catch (e) { return { ok: false, error: String(e.message || e) }; }
-});
-ipcMain.handle('ember:saveDailyReport', (_e, opts) => {
+}
+function saveDailyReport(opts) {
   const date = String((opts && opts.date) || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, error: 'ember:saveDailyReport needs a YYYY-MM-DD date.' };
   try {
@@ -1001,7 +1061,7 @@ ipcMain.handle('ember:saveDailyReport', (_e, opts) => {
     fs.writeFileSync(f, String((opts && opts.text) || ''));
     return { ok: true, path: f };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
-});
+}
 /* Global shortcut (UI-S-B2 task 9, the QS-tile substitute):
  * settings.globalShortcut (DEFAULT OFF) registers Ctrl+Alt+E,
  * which asks the renderer to toggle-connect the selected engine.
@@ -1015,7 +1075,7 @@ function applyShortcut() {
       shortcutRegistered = globalShortcut.register('CommandOrControl+Alt+E', () => {
         if (win && !win.isDestroyed()) {
           if (!win.isVisible()) win.show();
-          win.webContents.send('app:shortcutToggle');
+          emitSvcEvent({ v: 1, event: 'app.shortcutToggle', data: {} });
         }
       });
     } else if (!on && shortcutRegistered) {
@@ -1024,14 +1084,14 @@ function applyShortcut() {
     }
   } catch { /* headless CI — the shortcut is optional */ }
 }
-ipcMain.handle('ember:applyShortcut', (_e, opts) => {
+function applyShortcutRoute(opts) {
   const s = loadState();
   s.settings = Object.assign({}, s.settings, { globalShortcut: !!(opts && opts.on) });
   saveState(); applyShortcut();
   return shortcutRegistered;
-});
-ipcMain.handle('store:get', (_e, key) => { const s = loadState(); return key ? s[key] : s; });
-ipcMain.handle('store:set', (_e, key, value) => {
+}
+function storeGet(key) { const s = loadState(); return key ? s[key] : s; }
+function storeSet(key, value) {
   // BUILD 2045 (scan F-5): shoot mode's demo seeding is
   // in-memory only in the renderer; this is the hard backstop —
   // in shoot mode the profile list and the selected profile
@@ -1041,12 +1101,8 @@ ipcMain.handle('store:set', (_e, key, value) => {
   const s = loadState(); s[key] = value; saveState();
   applySettingsSideEffects();   // startOnBoot / closeToTray take effect on save
   return true;
-});
-ipcMain.handle('secret:get', (_e, key) => secretGet(key));
-ipcMain.handle('secret:set', (_e, key, value) => { secretSet(key, value); return true; });
-ipcMain.handle('secret:has', (_e, key) => secretGet(key) != null);
-ipcMain.handle('secret:delete', (_e, key) => { secretDelete(key); return true; });
-ipcMain.handle('updater:check', () => checkUpdates());
+}
+function secretHas(key) { return secretGet(key) != null; }
 /* ---------- window controls (owner requirement C) ----------
  * The frameless window's minimize / maximize / close, driven by the
  * renderer's custom top bar. 'win:maximizeToggle' still returns
@@ -1057,14 +1113,14 @@ ipcMain.handle('updater:check', () => checkUpdates());
  * stale glyph). NOTE: 'win:close' goes
  * through the normal window 'close' path, so settings.closeToTray
  * still hides to the tray instead of quitting when enabled. */
-ipcMain.handle('win:minimize', () => { if (win && !win.isDestroyed()) win.minimize(); return true; });
-ipcMain.handle('win:maximizeToggle', () => {
+function windowMinimize() { if (win && !win.isDestroyed()) win.minimize(); return true; }
+function windowMaximizeToggle() {
   if (!win || win.isDestroyed()) return false;
   if (win.isMaximized()) win.unmaximize(); else win.maximize();
   return win.isMaximized();
-});
-ipcMain.handle('win:close', () => { if (win && !win.isDestroyed()) win.close(); return true; });
-ipcMain.handle('win:isMaximized', () => !!(win && !win.isDestroyed() && win.isMaximized()));
+}
+function windowClose() { if (win && !win.isDestroyed()) win.close(); return true; }
+function windowIsMaximized() { return !!(win && !win.isDestroyed() && win.isMaximized()); }
 /* ---------- backup / restore (2042 Phase 3) ----------
  * Export writes the FULL store JSON (the same document the store
  * persists) to a user-chosen file. Import reads + parses a chosen
@@ -1072,7 +1128,7 @@ ipcMain.handle('win:isMaximized', () => !!(win && !win.isDestroyed() && win.isMa
  * are the renderer's job (it owns the store shape). App lock needs
  * NO main-process support: the PIN hash is renderer data, storable
  * through the existing store:set / secret:set bridges. */
-ipcMain.handle('ember:backupExport', async () => {
+async function backupExport() {
   const r = await dialog.showSaveDialog(win, {
     title: 'Export Ember backup', defaultPath: 'ember-backup.json',
     filters: [{ name: 'Ember backup', extensions: ['json'] }],
@@ -1082,8 +1138,8 @@ ipcMain.handle('ember:backupExport', async () => {
     fs.writeFileSync(r.filePath, JSON.stringify(loadState(), null, 1));
     return { ok: true, path: r.filePath };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
-});
-ipcMain.handle('ember:backupImport', async () => {
+}
+async function backupImport() {
   const r = await dialog.showOpenDialog(win, {
     title: 'Import Ember backup', properties: ['openFile'],
     filters: [{ name: 'Ember backup', extensions: ['json'] }],
@@ -1093,7 +1149,7 @@ ipcMain.handle('ember:backupImport', async () => {
     const data = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'));
     return { ok: true, data };
   } catch (e) { return { ok: false, error: 'Backup file is not valid JSON: ' + String(e.message || e) }; }
-});
+}
 /* Engine config delivery (repair 2042, SINGBOX): sing-box reads its
  * config from a file (no stdin mode), so the renderer hands the
  * generated JSON here; it is written under
@@ -1102,7 +1158,7 @@ ipcMain.handle('ember:backupImport', async () => {
  * filename (no separators, no traversal), `text` a string under a
  * 1 MiB cap. Invalid input throws — the renderer's invoke rejects
  * with the reason, never a silent partial write. */
-ipcMain.handle('ember:writeEngineConfig', (_e, opts) => {
+function writeEngineConfig(opts) {
   const name = String((opts && opts.name) || '');
   const text = opts && opts.text;
   if (!name || name !== path.basename(name) || name === '.' || name === '..' ||
@@ -1118,7 +1174,7 @@ ipcMain.handle('ember:writeEngineConfig', (_e, opts) => {
   fs.writeFileSync(tmp, text);
   fs.renameSync(tmp, file);
   return file;
-});
+}
 /* Mozilla dashboard port helpers (BUILD 2048 fix-round F) —
  * ports.dart / core_process.dart's _moveApi, ported: the old
  * host bind-tested the dashboard port before starting the
@@ -1223,7 +1279,7 @@ async function mozillaProbeListen(listen) {
  * process's own dashboard calls use the ACTUAL port. When
  * every candidate is taken the prepare fails honestly rather
  * than spawning a core whose dashboard can never bind. */
-ipcMain.handle('ember:prepareMozillaData', async () => {
+async function prepareMozillaData() {
   try {
     const dir = mozillaDataDir();
     fs.mkdirSync(dir, { recursive: true });
@@ -1277,11 +1333,10 @@ ipcMain.handle('ember:prepareMozillaData', async () => {
     currentMozillaListen = chosen;
     return { ok: true, dataDir: dir, listen: chosen };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
-});
+}
 /* Read-only recorded-listen bridge (S-2 residual, above):
  * returns config.json's dashboard.listen or null. PURE since
  * G5 (N2) — reading it changes nothing in this process. */
-ipcMain.handle('ember:mozillaRecordedListen', () => mozillaRecordedListen());
 /* BUILD 2048 G5 (N2): recorded-listen ADOPTION, in main —
  * where the state it settles actually lives. Reads the
  * recorded listen, probes it with the core's local token
@@ -1293,30 +1348,29 @@ ipcMain.handle('ember:mozillaRecordedListen', () => mozillaRecordedListen());
  * or nothing answering there). The renderer's
  * _adoptableRunningCore drives adoption through this verb;
  * its own dashboardBase follows the returned base. */
-ipcMain.handle('ember:mozillaAdoptRecordedListen', async () => {
+async function mozillaAdoptRecordedListen() {
   const recorded = mozillaRecordedListen();
   if (!recorded) return { ok: false, base: mozillaApiBase() };
   if (!await mozillaProbeListen(recorded)) return { ok: false, base: mozillaApiBase() };
   currentMozillaListen = recorded;
   return { ok: true, listen: recorded, base: mozillaApiBase() };
-});
+}
 /* BUILD 2048 G5 (M3): main's ACTUAL current dashboard base —
  * the base net:httpLocal will use for the next call. The
  * sign-in flow pins against this at pin-check time, not
  * against a renderer-side variable that routes nothing. */
-ipcMain.handle('ember:mozillaCurrentBase', () => mozillaApiBase());
 /* BUILD 2048 G5 (L5): Mozilla sign-out clears the sign-in
  * view's dedicated session partition from main (FxA cookies
  * must not outlive the account they signed in). Fixed
  * partition name, no renderer input. */
-ipcMain.handle('ember:mozillaClearSignInStorage', async () => {
+async function mozillaClearSignInStorage() {
   try {
     const ses = session.fromPartition('ember-mozilla-signin');
     if (!ses || typeof ses.clearStorageData !== 'function') return false;
     await ses.clearStorageData();
     return true;
   } catch { return false; }
-});
+}
 /* Lantern data-dir path (BUILD 2047, item 7; BUILD 2048, item 1):
  * radiance's own default data location is %ProgramData%\Lantern —
  * NOT the user-writable install tree's user-data\lantern, whose
@@ -1331,11 +1385,11 @@ ipcMain.handle('ember:mozillaClearSignInStorage', async () => {
  * data dir now belong to the SYSTEM service, which creates /
  * repairs it inside lantern.start; the renderer passes the path
  * returned here to lanternd as --data-path / --log-path. */
-ipcMain.handle('ember:prepareLanternData', () => {
+function prepareLanternData() {
   const base = process.env.ProgramData || 'C:\\ProgramData';
   const dir = path.join(base, 'Lantern');
   return { ok: true, dataDir: dir };
-});
+}
 /* BUILD 2048E (Mozilla in-app sign-in view — arman contract,
  * mozilla-flow-contract-2026-11-30.md §2 Step 2 + G6): the FxA
  * authorize URL is opened in an APP-CONTROLLED window, because
@@ -1392,6 +1446,48 @@ let mozillaSignInSettle = null;
  * can never close the newer flow's window. */
 let mozillaSignInViewSeq = 0;
 let mozillaSignInViewId = null;
+/* BUILD 2059 Phase 2 (P-3): settled sign-in results, kept
+ * for the long-poll fallback route (GET
+ * /api/mozilla/signin-view/:viewId/result) — a flow whose WS
+ * is down can still learn its result. recordMozillaSignInResult
+ * is the single settle point: it records, wakes long-poll
+ * waiters, and broadcasts the WS event. The map keeps only
+ * the most recent 8 settled views. */
+const mozillaSignInSettled = new Map(); // viewId -> result (null | {code,state,error} | {superseded:true})
+const mozillaSignInWaiters = new Map(); // viewId -> Set<resolve>
+function recordMozillaSignInResult(viewId, result) {
+  mozillaSignInSettled.set(viewId, result);
+  while (mozillaSignInSettled.size > 8) {
+    mozillaSignInSettled.delete(mozillaSignInSettled.keys().next().value);
+  }
+  const waiters = mozillaSignInWaiters.get(viewId);
+  if (waiters) {
+    mozillaSignInWaiters.delete(viewId);
+    for (const resolve of waiters) { try { resolve({ settled: true, result }); } catch {} }
+  }
+  emitSvcEvent({ v: 1, event: 'mozilla.signinView', data: { viewId, result } });
+}
+/* Long-poll waiter: resolves {settled:true, result} when the
+ * view settles, {settled:false} after the timeout (the caller
+ * re-polls), or {settled:false, unknown:true} when no live
+ * view and no settled result carry this id. */
+function waitMozillaSignInResult(viewId, timeoutMs) {
+  if (mozillaSignInSettled.has(viewId)) {
+    return Promise.resolve({ settled: true, result: mozillaSignInSettled.get(viewId) });
+  }
+  if (mozillaSignInViewId !== viewId) return Promise.resolve({ settled: false, unknown: true });
+  const timeout = Math.min(Math.max(Number(timeoutMs) || 120000, 1000), 300000);
+  return new Promise((resolve) => {
+    const remove = () => {
+      const set = mozillaSignInWaiters.get(viewId);
+      if (set) { set.delete(wrapped); if (!set.size) mozillaSignInWaiters.delete(viewId); }
+    };
+    const timer = setTimeout(() => { remove(); resolve({ settled: false }); }, timeout);
+    const wrapped = (v) => { clearTimeout(timer); remove(); resolve(v); };
+    if (!mozillaSignInWaiters.has(viewId)) mozillaSignInWaiters.set(viewId, new Set());
+    mozillaSignInWaiters.get(viewId).add(wrapped);
+  });
+}
 function closeMozillaSignInView(outcome) {
   const w = mozillaSignInWin;
   mozillaSignInWin = null;
@@ -1412,16 +1508,36 @@ function closeMozillaSignInView(outcome) {
  * superseded flow and the window now belongs to a newer one.
  * A close with no id keeps the legacy behaviour (the direct
  * main-side callers and older bridges). */
-ipcMain.handle('ember:mozillaSignInViewClose', (_e, viewId) => {
-  if (typeof viewId === 'number' && mozillaSignInViewId !== null && viewId !== mozillaSignInViewId) return false;
+function closeMozillaSignInViewById(viewId) {
+  /* BUILD 2059 Phase 2 (T13 lock): a numbered id that is not
+   * the CURRENT view's id is a no-op returning false — including
+   * when NO view is open (mozillaSignInViewId null). The old
+   * guard required the current id to be non-null first, so a
+   * stale close after the view had already closed reported
+   * closed:true for a window that no longer existed. The
+   * renderer ignores the return (best-effort close), so this
+   * changes no flow behaviour — only the honesty of the answer. */
+  if (typeof viewId === 'number' && viewId !== mozillaSignInViewId) return false;
   closeMozillaSignInView(null);
   return true;
-});
+}
 /* BUILD 2048 (A-6): the current sign-in window's id (null when
  * no window is open) — the renderer reads it right after it
  * starts its view invoke and stores it as its flow identity. */
-ipcMain.handle('ember:mozillaSignInViewId', () => mozillaSignInViewId);
-ipcMain.handle('ember:mozillaSignInView', async (_e, url) => {
+/* BUILD 2059 Phase 2 (P-3): the sign-in view over HTTP.
+ * startMozillaSignInView(url) opens the app-controlled FxA
+ * window and returns {viewId} IMMEDIATELY — the result
+ * ({code, state, error} / null / {superseded:true}) is NOT
+ * the return value anymore: it settles through
+ * recordMozillaSignInResult (recorded for the long-poll
+ * route, broadcast over the WS push channel). A gate
+ * refusal now THROWS (the HTTP route turns it into an
+ * {ok:false} envelope) instead of returning null. The gate,
+ * the dedicated-partition window, the success intercept and
+ * the supersede semantics are unchanged — only the settle
+ * transport moved (the old ipcMain.handle resolved a
+ * long-lived promise). */
+function startMozillaSignInView(url) {
   /* BUILD 2053 (M1): the gate is the shared predicate —
    * https + accounts.firefox.com, no path condition (the core
    * issues /authorization?…; the pre-2053 /oauth/authorize
@@ -1429,114 +1545,114 @@ ipcMain.handle('ember:mozillaSignInView', async (_e, url) => {
   if (!isMozillaSignInUrl(url)) {
     hostLog.log('ember-host: mozilla sign-in view refused a non-FxA URL: ' +
       String(url || '').slice(0, 120));
-    return null;
+    throw new Error('mozilla sign-in view refused a non-FxA URL');
   }
-  /* G5 (N1): a second invoke while a window exists SUPERSEDES
+  /* G5 (N1): a second call while a window exists SUPERSEDES
    * it — the existing window is closed first (its pending
-   * invoke resolves {superseded:true}, NEVER null-as-cancel:
+   * flow settles {superseded:true}, NEVER null-as-cancel:
    * the pre-G5 shape focused the old window and returned null,
    * which the new flow read as "user closed the view" and
    * cancelled a sign-in the user never touched) — and a FRESH
-   * window opens for the new invoke below. */
+   * window opens for the new call below. */
   if (mozillaSignInWin) closeMozillaSignInView({ superseded: true });
-  return await new Promise(resolve => {
-    let settled = false;
-    /* BUILD 2048 (A-6): this window's identity — object settle
-     * results carry it back to the invoker ({...result, viewId})
-     * so the flow can name its own window on close. */
-    const viewId = ++mozillaSignInViewSeq;
-    const done = v => {
-      if (settled) return;
-      settled = true;
-      resolve(v && typeof v === 'object' ? { ...v, viewId } : v);
-    };
-    const w = new BrowserWindow({
-      width: 520, height: 720, title: 'Sign in with Mozilla',
-      autoHideMenuBar: true, parent: win || undefined, modal: false,
-      /* L5: a dedicated session partition — FxA cookies never
-       * mix with the app window's default session. The verified
-       * properties are unchanged: sandboxed, isolated, no Node,
-       * nothing injected. */
-      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, partition: 'ember-mozilla-signin' },
-    });
-    mozillaSignInWin = w;
-    mozillaSignInSettle = done;
-    mozillaSignInViewId = viewId;
-    const settleWith = out => {
-      if (mozillaSignInWin === w) mozillaSignInWin = null;
-      if (mozillaSignInSettle === done) mozillaSignInSettle = null;
-      if (mozillaSignInViewId === viewId) mozillaSignInViewId = null;
-      done(out);
-      try { w.close(); } catch { /* already gone */ }
-    };
-    /* BUILD 2053 (M3): old-host guard shape — navigation is
-     * ALLOWED; the guard intercepts ONLY the success prefix
-     * (cancel that navigation, hand {code, state, error} to
-     * the flow). The pre-2053 origin-confinement preventDefault
-     * (any non-FxA-origin main-frame navigation denied) was
-     * stricter than the old WebView2 ever was and could kill a
-     * real FxA redirect chain mid-flow; it is removed. */
-    const guard = (e, navUrl) => {
-      const hit = mozillaSignInSuccessResult(navUrl);
-      if (hit) {
-        if (e && typeof e.preventDefault === 'function') e.preventDefault();
-        settleWith(hit);
-        return;
-      }
-    };
-    w.webContents.on('will-navigate', guard);
-    w.webContents.on('will-redirect', guard);
-    /* B1: an SPA transition to the success URL fires no
-     * will-navigate/will-redirect — watch in-page navigations
-     * too, or that transition hangs the flow forever. */
-    w.webContents.on('did-navigate-in-page', (_e, navUrl) => {
-      const hit = mozillaSignInSuccessResult(navUrl);
-      if (hit) settleWith(hit);
-    });
-    /* H1: the view opens no new windows, ever. BUILD 2053
-     * (M3): the denial is LOGGED through the host log — a
-     * silent denial is a diagnosability gap. */
-    if (typeof w.webContents.setWindowOpenHandler === 'function') {
-      w.webContents.setWindowOpenHandler(({ url: popupUrl }) => {
-        hostLog.log('ember-host: mozilla sign-in view denied a new-window request: ' +
-          String(popupUrl || '').slice(0, 120));
-        return { action: 'deny' };
-      });
-    }
-    w.on('closed', () => {
-      if (mozillaSignInWin === w) mozillaSignInWin = null;
-      if (mozillaSignInSettle === done) mozillaSignInSettle = null;
-      if (mozillaSignInViewId === viewId) mozillaSignInViewId = null;
-      done(null);
-    });
-    /* BUILD 2054 (F3): a main-frame load failure is logged
-     * with its Chromium error code the moment it happens —
-     * code + description only, never the URL (the URL
-     * carries OAuth state; the gate already proved its host
-     * is accounts.firefox.com). The loadURL catch below
-     * remains the settle path; this line is the evidence
-     * that distinguishes a routing failure (ERR_FAILED
-     * while the tunnel is up) from a user close. */
-    w.webContents.on('did-fail-load', (_e, errorCode, errorDescription, _validatedURL, isMainFrame) => {
-      if (!isMainFrame) return;
-      hostLog.log('ember-host: mozilla sign-in view did-fail-load: ' +
-        String(errorDescription || '') + ' (' + String(errorCode) + ')');
-    });
-    /* BUILD 2053 (M3): a loadURL rejection still settles the
-     * view as a user-close (null) — but it is LOGGED first;
-     * pre-2053 it was silent, so a failed load was
-     * indistinguishable from a user close in the log. */
-    w.loadURL(url).catch((e) => {
-      hostLog.log('ember-host: mozilla sign-in view loadURL failed: ' + String((e && e.message) || e));
-      settleWith(null);
-    });
+  let settled = false;
+  /* BUILD 2048 (A-6): this window's identity — the settle
+   * result carries it (WS data + long-poll both return
+   * {viewId, result}) so the flow can name its own window
+   * on close. */
+  const viewId = ++mozillaSignInViewSeq;
+  const settleResult = (outcome) => {
+    if (settled) return;
+    settled = true;
+    recordMozillaSignInResult(viewId, outcome === undefined ? null : outcome);
+  };
+  const w = new BrowserWindow({
+    width: 520, height: 720, title: 'Sign in with Mozilla',
+    autoHideMenuBar: true, parent: win || undefined, modal: false,
+    /* L5: a dedicated session partition — FxA cookies never
+     * mix with the app window's default session. The verified
+     * properties are unchanged: sandboxed, isolated, no Node,
+     * nothing injected. */
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, partition: 'ember-mozilla-signin' },
   });
-});
+  mozillaSignInWin = w;
+  mozillaSignInSettle = settleResult;
+  mozillaSignInViewId = viewId;
+  const settleWith = out => {
+    if (mozillaSignInWin === w) mozillaSignInWin = null;
+    if (mozillaSignInSettle === settleResult) mozillaSignInSettle = null;
+    if (mozillaSignInViewId === viewId) mozillaSignInViewId = null;
+    settleResult(out);
+    try { w.close(); } catch { /* already gone */ }
+  };
+  /* BUILD 2053 (M3): old-host guard shape — navigation is
+   * ALLOWED; the guard intercepts ONLY the success prefix
+   * (cancel that navigation, hand {code, state, error} to
+   * the flow). The pre-2053 origin-confinement preventDefault
+   * (any non-FxA-origin main-frame navigation denied) was
+   * stricter than the old WebView2 ever was and could kill a
+   * real FxA redirect chain mid-flow; it is removed. */
+  const guard = (e, navUrl) => {
+    const hit = mozillaSignInSuccessResult(navUrl);
+    if (hit) {
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      settleWith(hit);
+      return;
+    }
+  };
+  w.webContents.on('will-navigate', guard);
+  w.webContents.on('will-redirect', guard);
+  /* B1: an SPA transition to the success URL fires no
+   * will-navigate/will-redirect — watch in-page navigations
+   * too, or that transition hangs the flow forever. */
+  w.webContents.on('did-navigate-in-page', (_e, navUrl) => {
+    const hit = mozillaSignInSuccessResult(navUrl);
+    if (hit) settleWith(hit);
+  });
+  /* H1: the view opens no new windows, ever. BUILD 2053
+   * (M3): the denial is LOGGED through the host log — a
+   * silent denial is a diagnosability gap. */
+  if (typeof w.webContents.setWindowOpenHandler === 'function') {
+    w.webContents.setWindowOpenHandler(({ url: popupUrl }) => {
+      hostLog.log('ember-host: mozilla sign-in view denied a new-window request: ' +
+        String(popupUrl || '').slice(0, 120));
+      return { action: 'deny' };
+    });
+  }
+  w.on('closed', () => {
+    if (mozillaSignInWin === w) mozillaSignInWin = null;
+    if (mozillaSignInSettle === settleResult) mozillaSignInSettle = null;
+    if (mozillaSignInViewId === viewId) mozillaSignInViewId = null;
+    settleResult(null);
+  });
+  /* BUILD 2054 (F3): a main-frame load failure is logged
+   * with its Chromium error code the moment it happens —
+   * code + description only, never the URL (the URL
+   * carries OAuth state; the gate already proved its host
+   * is accounts.firefox.com). The loadURL catch below
+   * remains the settle path; this line is the evidence
+   * that distinguishes a routing failure (ERR_FAILED
+   * while the tunnel is up) from a user close. */
+  w.webContents.on('did-fail-load', (_e, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+    if (!isMainFrame) return;
+    hostLog.log('ember-host: mozilla sign-in view did-fail-load: ' +
+      String(errorDescription || '') + ' (' + String(errorCode) + ')');
+  });
+  /* BUILD 2053 (M3): a loadURL rejection still settles the
+   * view as a user-close (null) — but it is LOGGED first;
+   * pre-2053 it was silent, so a failed load was
+   * indistinguishable from a user close in the log. */
+  w.loadURL(url).catch((e) => {
+    hostLog.log('ember-host: mozilla sign-in view loadURL failed: ' + String((e && e.message) || e));
+    settleWith(null);
+  });
+  return { viewId };
+}
 /* FIX ROUND 1 (M3): resolves a BOOLEAN — true = the URL was
  * handed to the OS browser, false = refused/failed — so callers
  * (mozillaSignIn) can surface an honest error instead of
  * claiming success on a silent no-op. */
-ipcMain.handle('shell:open', async (_e, url) => {
+async function shellOpen(url) {
   try {
     if (typeof url === 'string' && /^https:\/\//.test(url)) { await shell.openExternal(url); return true; }
     /* BUILD 2044 (F2): the Mozilla sign-in link is the ONE http URL
@@ -1552,11 +1668,13 @@ ipcMain.handle('shell:open', async (_e, url) => {
     }
   } catch { /* fall through to refusal */ }
   return false;
-});
-ipcMain.handle('app:meta', () => ({ version: app.getVersion(), shoot: SHOOT, platform: process.platform,
-  appRoot: appRoot(), userData: app.getPath('userData'),
-  engineDirs: Object.fromEntries(ENGINE_FOLDERS.map(f => [f, engineDir(f)])) }));
-ipcMain.on('app:protection', (_e, word) => { protectionWord = String(word || 'Not protected'); refreshTray(); });
+}
+function appMeta() {
+  return { version: app.getVersion(), shoot: SHOOT, platform: process.platform,
+    appRoot: appRoot(), userData: app.getPath('userData'),
+    engineDirs: Object.fromEntries(ENGINE_FOLDERS.map(f => [f, engineDir(f)])) };
+}
+function setProtection(word) { protectionWord = String(word || 'Not protected'); refreshTray(); return true; }
 
 /* ---------- lifecycle ---------- */
 /* BUILD 2050 (R-42, spec §2.2 edge iv) + FIX ROUND 1 (B-2):
@@ -1593,6 +1711,13 @@ else {
   app.on('before-quit', async (e) => {
     quitting = true;
     try { globalShortcut.unregisterAll(); } catch {}
+    /* BUILD 2059 Phase 2 scan-to-zero F3: the HTTP API server is
+     * never otherwise stopped in main (process exit closes its
+     * listener) — remove its port file here so a stale
+     * ember2059-api.json never points diagnostics at a dead port
+     * after a clean quit. Best-effort; the file is rewritten on
+     * the next launch either way. */
+    try { fs.unlinkSync(httpApi.portFile); } catch {}
     if (quitSettled) return;
     if (NO_SYSTEM) { logNoSystem('the quit settle (before-quit held settle)'); return; }
     e.preventDefault();
@@ -1603,12 +1728,32 @@ else {
   /* Session-end (Windows shutdown / logoff): before-quit
    * never fires, so the synchronous settle runs here. */
   app.on('session-end', () => {
+    /* BUILD 2059 Phase 2 scan-to-zero F3: same port-file removal
+     * as before-quit (sync here — the session-end settle is
+     * synchronous and the process dies right after). */
+    try { fs.unlinkSync(httpApi.portFile); } catch {}
     if (NO_SYSTEM) { logNoSystem('the quit settle (session-end sync settle)'); return; }
     quitSettle.syncSettle();
   });
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     loadState(); applySettingsSideEffects();
     try { screen.on('display-metrics-changed', clampWindowToItsDisplay); } catch {}
+    /* BUILD 2059 Phase 2: the HTTP API server starts on the
+     * app-ready lifecycle (same trigger as converge), never
+     * gated on renderer load and never on the
+     * --uninstall-cleanup path (that path never reaches
+     * launch()). A listen failure fails LOUDLY — a window
+     * with no API server would be blank with no error. */
+    try {
+      const started = await httpApi.start();
+      httpApiPort = started.port;
+      wsBroadcast = httpApi.broadcast;
+    } catch (e) {
+      hostLog.log('ember-host: FATAL: HTTP API server failed to start: ' +
+        String((e && e.message) || e) + ' — quitting (a window with no API server would load nothing)');
+      app.quit();
+      return;
+    }
     createWindow();
     /* BUILD 2050 (R-40, WS-B §5 item 4): converge-on-start
      * repairs what a previous run left behind. Skipped entirely
@@ -1631,20 +1776,6 @@ else {
         log: hostLog, lanternManager,
         processSeam, corePaths, procManager, proxySeam: wininetProxySeam,
       })).runConverge();
-    }
-    if (win) {
-      /* Logging-only handler: registration is defensive (a
-       * failure here must never take the launch down with it)
-       * but never silent — a failed registration is itself
-       * host-logged. */
-      try {
-        win.webContents.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
-          if (isMainFrame === false) return;
-          hostLog.log('ember-host: renderer main-frame load FAILED (' + code + ' ' + desc + ') — converge-on-start is not gated on the renderer and runs on the app-ready trigger regardless');
-        });
-      } catch (e) {
-        hostLog.log('ember-host: did-fail-load handler registration FAILED: ' + String((e && e.message) || e));
-      }
     }
     /* R-36: the test-control surface opens only under
      * EMBER2050_TEST=1 — in the shipped configuration

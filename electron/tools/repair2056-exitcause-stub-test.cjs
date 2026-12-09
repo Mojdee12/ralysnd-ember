@@ -195,23 +195,37 @@ async function sectionProcManager() {
 }
 
 /* ================= B. the renderer handler ================= */
-let eventCb = null;
+/* BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * renderer drives the REAL HTTP API server (shared
+ * http-stub-host.cjs); proc events travel the REAL push path
+ * via a controllable WebSocket fake. Section D records verbs
+ * at the hostCall seam instead of monkey-patching a bridge. */
+const { startStubHost } = require('./http-stub-host.cjs');
+let svc = null; // the controllers' svc, assigned once the host is up
+let wsInstance = null;
+const DCalls = []; // section D verb log, fed by the hostCall wrapper
+async function startHost() {
+  await startStubHost({
+    hostCall: async (method, params) => { DCalls.push(method); return svcStub(method, params); },
+    meta: async () => ({ userData: 'C:\\ud' }),
+    storeGet: async (k) => (storeStub.has(k) ? storeStub.get(k) : null),
+    storeSet: async (k, v) => { storeStub.set(k, v); },
+    tcpPing: async () => ({ ok: true, ms: 1 }),
+    fetchText: async () => ({ ok: true, text: 'x' }),
+  });
+  class CtlWS {
+    constructor(url) { this.url = url; this.readyState = 1; this.onopen = null; this.onmessage = null; this.onclose = null; this.onerror = null; wsInstance = this; }
+    send() {} close() {} addEventListener() {} removeEventListener() {}
+  }
+  CtlWS.CONNECTING = 0; CtlWS.OPEN = 1; CtlWS.CLOSING = 2; CtlWS.CLOSED = 3;
+  global.WebSocket = CtlWS;
+}
+const firePush = (event, data) => { wsInstance.onmessage({ data: JSON.stringify({ v: 1, event, data }) }); };
 async function svcStub() { return { ok: true }; }
 const storeStub = new Map();
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: {},
-  ember: {
-    call: svcStub,
-    meta: async () => ({ userData: 'C:\\ud' }),
-    store: {
-      get: async (k) => (storeStub.has(k) ? storeStub.get(k) : null),
-      set: async (k, v) => { storeStub.set(k, v); },
-    },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
-    fetchText: async () => ({ ok: true, text: 'x' }),
-    onEvent: (cb) => { eventCb = cb; },
-  },
 };
 eval(ctlSrc);
 const EC = global.window.EmberControllers;
@@ -220,7 +234,7 @@ function sectionRenderer() {
   console.log('B. wireServiceEvents: cause rendering + painting');
   ok(!!EC && typeof EC.wireServiceEvents === 'function', 'harness: controllers loaded');
   EC.wireServiceEvents();
-  ok(typeof eventCb === 'function', 'harness: the event subscription is wired');
+  ok(!!wsInstance && typeof wsInstance.onmessage === 'function', 'harness: the event subscription is wired');
   const v2 = EC.controllers.v2ray;
   const xrayLines = () => EC.logs.lines('xray').map((e) => e.line);
   const xrayProblems = () => EC.logs.problemLines('xray').map((e) => e.line);
@@ -229,7 +243,7 @@ function sectionRenderer() {
   // (i) Host stop: the named stopped line, NO "[exit code -1]",
   // NO Failed paint, and the line is not problem-class.
   armV2ray();
-  eventCb({ event: 'proc.exit', data: { name: 'xray', code: -1, cause: 'host-stop', signal: 'SIGTERM' } });
+  firePush('proc.exit', { name: 'xray', code: -1, cause: 'host-stop', signal: 'SIGTERM' });
   ok(xrayLines().includes('[stopped by the host]'),
     'B(i): a host-stop exit pushes "[stopped by the host]"');
   ok(!xrayLines().includes('[exit code -1]'),
@@ -243,7 +257,7 @@ function sectionRenderer() {
   // (ii) Signal death: names the signal, paints Failed as
   // today, and IS problem-class.
   armV2ray();
-  eventCb({ event: 'proc.exit', data: { name: 'xray', code: -1, cause: 'signal', signal: 'SIGTERM' } });
+  firePush('proc.exit', { name: 'xray', code: -1, cause: 'signal', signal: 'SIGTERM' });
   ok(xrayLines().includes('[exit: terminated by signal SIGTERM]'),
     'B(ii): a signal death pushes "[exit: terminated by signal SIGTERM]"');
   ok(EC.engineState.get('v2ray') === 'Failed',
@@ -253,18 +267,18 @@ function sectionRenderer() {
 
   // (iii) Numeric exits render + paint exactly as before.
   armV2ray();
-  eventCb({ event: 'proc.exit', data: { name: 'xray', code: 0, cause: 'exit', signal: null } });
+  firePush('proc.exit', { name: 'xray', code: 0, cause: 'exit', signal: null });
   ok(xrayLines().includes('[exit code 0]') && EC.engineState.get('v2ray') === 'Idle',
     'B(iii): close(0) renders "[exit code 0]" and paints Idle');
   armV2ray();
-  eventCb({ event: 'proc.exit', data: { name: 'xray', code: 3, cause: 'exit', signal: null } });
+  firePush('proc.exit', { name: 'xray', code: 3, cause: 'exit', signal: null });
   ok(xrayLines().includes('[exit code 3]') && EC.engineState.get('v2ray') === 'Failed',
     'B(iii): close(3) renders "[exit code 3]" and paints Failed');
 
   // (iv) A causeless event (an older host) takes the numeric
   // path unchanged — "[exit code -1]" + Failed, as 2055 did.
   armV2ray();
-  eventCb({ event: 'proc.exit', data: { name: 'xray', code: -1 } });
+  firePush('proc.exit', { name: 'xray', code: -1 });
   ok(xrayLines().filter((l) => l === '[exit code -1]').length === 1 &&
      EC.engineState.get('v2ray') === 'Failed',
     'B(iv): a causeless code -1 renders "[exit code -1]" and paints Failed (pre-2056 behaviour)');
@@ -274,11 +288,11 @@ function sectionRenderer() {
   const lant = EC.controllers.lantern;
   lant.daemonRunning = true;
   EC.engineState.set('lantern', 'Connected');
-  eventCb({ event: 'proc.exit', data: { name: 'lanternd', code: -1, cause: 'host-stop', signal: 'SIGTERM' } });
+  firePush('proc.exit', { name: 'lanternd', code: -1, cause: 'host-stop', signal: 'SIGTERM' });
   ok(lant.daemonRunning === false && EC.engineState.get('lantern') === 'Connected',
     'B(v): a lanternd host stop clears daemonRunning and does NOT paint Failed');
   lant.daemonRunning = true;
-  eventCb({ event: 'proc.exit', data: { name: 'lanternd', code: 1, cause: 'exit', signal: null } });
+  firePush('proc.exit', { name: 'lanternd', code: 1, cause: 'exit', signal: null });
   ok(lant.daemonRunning === false && EC.engineState.get('lantern') === 'Failed',
     'B(v): a lanternd death still paints Failed (2048 behaviour kept)');
 }
@@ -323,10 +337,11 @@ function sectionProblemClass() {
  * feedConfig to prove the verb's start-path caller exists. */
 async function sectionMozillaStopOrder() {
   console.log('D. L2: MozillaController.stop verb order (renderer-side fix)');
-  const calls = [];
-  const realCall = global.window.ember.call;
-  global.window.ember.call = async (method, params) => { calls.push(method); return { ok: true }; };
+  /* BUILD 2059: verbs are recorded at the hostCall seam
+   * (DCalls, fed by startHost's wrapper) — no bridge to patch. */
+  const calls = DCalls;
   try {
+    DCalls.length = 0;
     const moz = EC.controllers.mozilla;
     await moz.stop();
     ok(calls.includes('proc.stop'),
@@ -340,13 +355,15 @@ async function sectionMozillaStopOrder() {
       'D: feedConfig still closes stdin as the config-fed START flow — the verb\u2019s non-stop caller, on record',
       JSON.stringify(calls));
   } finally {
-    global.window.ember.call = realCall;
+    DCalls.length = 0;
   }
 }
 
 (async () => {
   try {
     await sectionProcManager();
+    await startHost();
+    svc = EC.svc;
     sectionRenderer();
     sectionProblemClass();
     await sectionMozillaStopOrder();

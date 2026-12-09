@@ -41,15 +41,25 @@
  * Loads the REAL renderer/controllers.js under a window stub
  * (the repair2048d shape) with a fake core behind httpLocal, and
  * source-locks the app.js Mozilla page wiring.
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — Part A
+ * drives the REAL HTTP API server (shared http-stub-host.cjs)
+ * with the fake core behind its mozillaDashboard /
+ * mozillaDashboardStream deps; the flow always opens the
+ * in-app view, so the view-open assertions read the
+ * startSignInView dep (S.viewUrls), not a system-browser
+ * openExternal. The main-side locks read the real host
+ * functions (main-blocks.cjs) + the HTTP route table.
  * Run: node electron/tools/repair2048e-stub-test.cjs */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
+const { loadMainBlocks } = require('./main-blocks.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
-const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
+const httpApiSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'http-api.js'), 'utf8').replace(/\r\n/g, '\n');
 /* BUILD 2053 RE-PIN (M1): the sign-in view gate + success
  * intercept moved out of main.js into the pure shared module
  * electron/signin-view-gate.cjs — the source locks below assert
@@ -72,12 +82,13 @@ function sliceOf(hay, from, to) {
 
 /* ---------------- fake core + stub state ---------------- */
 const S = {
-  calls: [], httpCalls: [], openedUrls: [],
+  calls: [], httpCalls: [], openedUrls: [], viewUrls: [],
   mozRunning: false,
   signInStep: 'need_browser', signInPolls: 0, advanceAfterPolls: Infinity,
   signInError: '', signInMessage: "Sign in on Mozilla's page",
   browserAnswer: null,
   pingError409: '',
+  viewSeq: 0, currentViewId: null, viewSettled: {},
 };
 const AUTH_URL = 'https://accounts.firefox.com/oauth/authorize?client_id=a2270f727f45f648&state=ST8';
 
@@ -145,26 +156,49 @@ async function svcImpl(method, params) {
   }
 }
 
+/* The fake core as http-api deps. The ping stream routes
+ * through the same fake and streams its locations as NDJSON
+ * lines ending with {"done":true}; a non-200 answer returns
+ * whole, untouched. The sign-in view dep answers {viewId}
+ * and never settles on its own — the poll owns the verdict. */
+async function streamAnswer(opts, onLine) {
+  S.httpCalls.push([opts.method, opts.path, opts.body, opts.timeoutMs]);
+  const r = await httpLocalImpl(opts.method, opts.path, opts.body, opts.timeoutMs);
+  if (!r || r.status !== 200) return r;
+  const locs = (r.json && r.json.locations) || [];
+  for (const loc of locs) onLine(JSON.stringify(loc));
+  onLine(JSON.stringify({ done: true }));
+  return { status: 200, streamed: true };
+}
+
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { tunMode: true },
-  ember: {
-    call: svcImpl,
+};
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async () => null, set: async () => {} },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
     speedTest: async () => ({ ok: true, bytes: 1, ms: 1 }),
     fetchText: async () => ({ ok: true, text: 'x' }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
     mozillaRecordedListen: async () => null,
-    httpLocal: httpLocalImpl,
-    openExternal: async url => { S.openedUrls.push(url); return true; },
-    onEvent: () => {},
-  },
-};
+    mozillaDashboard: async (opts) => httpLocalImpl(opts.method, opts.path, opts.body, opts.timeoutMs),
+    mozillaDashboardStream: streamAnswer,
+    startSignInView: (url) => { S.viewUrls.push(url); S.currentViewId = ++S.viewSeq; return { viewId: S.currentViewId }; },
+    currentSignInViewId: () => S.currentViewId,
+    closeSignInViewById: (id) => { if (id === S.currentViewId) S.currentViewId = null; S.viewSettled[id] = null; return true; },
+    waitSignInResult: async (viewId) => {
+      if (viewId in S.viewSettled) return { settled: true, result: S.viewSettled[viewId] };
+      return { pending: true };
+    },
+  });
+}
 
 (async () => {
+  await startHost();
   eval(ctrlSrc);
   const EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers && EC.controllers.mozilla, 'controllers load under the stub');
@@ -183,11 +217,13 @@ global.window = {
   ok(typeof moz.signInStartBrowser === 'function' && typeof moz.pollSignIn === 'undefined' &&
      typeof moz.mozillaSignInFlow === 'function',
     'MozillaController exposes signInStartBrowser / mozillaSignInFlow (pollSignIn deleted, G5/N5)');
-  S.signInStep = 'need_browser'; S.signInPolls = 0; S.advanceAfterPolls = 3; S.openedUrls = []; S.httpCalls = [];
+  S.signInStep = 'need_browser'; S.signInPolls = 0; S.advanceAfterPolls = 3; S.viewUrls = []; S.httpCalls = [];
   let flowErr = null, flowState = null;
   try {
+    /* BUILD 2059: the flow always opens the in-app view — no
+     * openExternal is consulted any more; the view dep records
+     * the auth_url it was opened with. */
     flowState = await moz.mozillaSignInFlow({
-      openExternal: global.window.ember.openExternal,
       intervalMs: 5, timeoutMs: 5000,
     });
   } catch (e) { flowErr = e; }
@@ -195,8 +231,8 @@ global.window = {
   const startCall = S.httpCalls.find(c => c[0] === 'POST' && c[1] === '/api/signin');
   ok(!!startCall && startCall[2] && startCall[2].browser === true,
     'sign-in link requested from the core API: POST /api/signin {browser:true}', JSON.stringify(startCall));
-  ok(S.openedUrls.length === 1 && S.openedUrls[0] === AUTH_URL,
-    'the core\'s auth_url is opened in the system browser via openExternal', JSON.stringify(S.openedUrls));
+  ok(S.viewUrls.length === 1 && S.viewUrls[0] === AUTH_URL,
+    'the core\'s auth_url is opened in the app-controlled sign-in view', JSON.stringify(S.viewUrls));
   ok(S.signInPolls >= 3 && !!flowState && flowState.step === 'done' && flowState.account_id === 'acc1',
     'the app polls GET /api/signin/{id} until the core reports done (verified in-app)',
     'polls=' + S.signInPolls + ' state=' + JSON.stringify(flowState));
@@ -253,18 +289,22 @@ global.window = {
   /* ---------- 5. in-app ping via the core API + fastest-first sort ---------- */
   ok(typeof moz.pingLocations === 'function', 'MozillaController.pingLocations exists');
   S.httpCalls = [];
-  const pinged = await moz.pingLocations(['NL', 'DE', 'US']);
+  /* BUILD 2059: the ping streams now — the per-location rows
+   * arrive through the onPing callback, not a batch payload;
+   * the stream's {"done":true} line is the run's result. */
+  const pingSeen = [];
+  const pinged = await moz.pingLocations(['NL', 'DE', 'US'], rec => pingSeen.push(rec));
   const pingCall = S.httpCalls.find(c => c[1] === '/api/locations/ping');
   ok(!!pingCall && pingCall[0] === 'POST' && JSON.stringify(pingCall[2] && pingCall[2].codes) === '["NL","DE","US"]',
     'ping drives POST /api/locations/ping {codes} (the old host\'s core-API mechanism)', JSON.stringify(pingCall));
   ok(!!pingCall && Number(pingCall[3]) >= 120000,
     'ping is given the old host\'s long (150 s-class) timeout, not the 30 s bridge default', String(pingCall && pingCall[3]));
   const byCode = {};
-  for (const l of (pinged && pinged.locations) || []) byCode[l.code] = EC.mozillaLocationPing(l);
+  for (const l of pingSeen) byCode[l.code] = EC.mozillaLocationPing(l);
   ok(byCode.DE && byCode.DE.ms === 42 && byCode.NL && byCode.NL.ms === 87 &&
      byCode.US && byCode.US.ms === 0 && /no answer/.test(byCode.US.error || ''),
-    'per-server ping values populate from the API payload (ms + failure words)', JSON.stringify(byCode));
-  const sorted = EC.sortMozillaLocationsByPing((pinged && pinged.locations) || []);
+    'per-server ping values populate from the streamed rows (ms + failure words)', JSON.stringify(byCode));
+  const sorted = EC.sortMozillaLocationsByPing(pingSeen);
   ok(sorted.map(l => l.code).join(',') === 'DE,NL,US',
     'after a ping run rows sort fastest-first, failed last (sortedLocationsByPing)', sorted.map(l => l.code).join(','));
 
@@ -322,9 +362,24 @@ global.window = {
     'the typed answer drives POST /api/signin/{id} {value}', JSON.stringify(S.signInAnswerBody));
   S.needCodeFlow = false; S.signInStep = 'need_browser';
 
-  /* ---------- main: the app-controlled sign-in view (G6) ---------- */
-  const viewHandler = sliceOf(mainSrc, "ipcMain.handle('ember:mozillaSignInView'", "ipcMain.handle('shell:open'");
-  ok(viewHandler.length > 200, 'main: ember:mozillaSignInView handler exists', 'len=' + viewHandler.length);
+  /* ---------- main: the app-controlled sign-in view (G6) ----------
+   * BUILD 2059 (R-HTTP): the ipcMain handler is gone — the view
+   * is main's startMozillaSignInView, extracted by
+   * main-blocks.cjs and exposed as POST /api/mozilla/signin-view. */
+  const gate = require(path.join(__dirname, '..', 'signin-view-gate.cjs'));
+  const B = loadMainBlocks(mainSrc, {
+    app: { getPath: () => require('os').tmpdir() },
+    BrowserWindow: class { constructor(o) { this.opts = o; this.webContents = { on() {}, setWindowOpenHandler() {} }; } loadURL() { return Promise.resolve(); } close() {} isDestroyed() { return false; } on() {} },
+    session: { fromPartition: () => ({ clearStorageData: async () => true }) },
+    hostLog: { log: () => {} },
+    fetch: async () => ({ status: 200, ok: true, text: async () => '{}' }),
+    net: require('net'), fs, path,
+    isMozillaSignInUrl: gate.isMozillaSignInUrl,
+    mozillaSignInSuccessResult: gate.mozillaSignInSuccessResult,
+    emitSvcEvent: () => {}, win: null,
+  });
+  const viewHandler = sliceOf(mainSrc, 'let mozillaSignInWin = null;', 'async function shellOpen(url)');
+  ok(viewHandler.length > 200, 'main: startMozillaSignInView block exists', 'len=' + viewHandler.length);
   /* BUILD 2048J change (flagged): H1 strengthened the intercept
    * prefix to the FULL contract prefix incl. the client id, held
    * in the MOZILLA_SIGNIN_SUCCESS_PREFIX const above the handler —
@@ -353,11 +408,16 @@ global.window = {
      /u\.protocol === 'https:'/.test(gateSrc) && /u\.hostname === 'accounts\.firefox\.com'/.test(gateSrc) &&
      !/preload/.test(viewHandler),
     'main: the view opens only https accounts.firefox.com URLs (shared M1 gate, no path condition) and carries no preload');
-  ok(/mozillaSignInView:\s*\(url\)/.test(preloadSrc),
-    'preload: mozillaSignInView bridge forwards the authorize URL');
+  ok(/apiPost\('\/api\/mozilla\/signin-view'/.test(ctrlSrc),
+    'renderer: mozillaSignInView opens the view through POST /api/mozilla/signin-view (no bridge)');
+  /* The extracted view block executes: opening the view returns
+   * {viewId} and the window loads the auth_url. */
+  const v = B.startMozillaSignInView(AUTH_URL);
+  ok(typeof v.viewId === 'number',
+    'main: startMozillaSignInView returns {viewId} for the core auth_url', JSON.stringify(v));
 
-  /* ---------- main/preload: the long-timeout bridge the ping needs ---------- */
-  const httpLocalSlice = sliceOf(mainSrc, "ipcMain.handle('net:httpLocal'", "ipcMain.handle('net:speedTest'");
+  /* ---------- main: the long-timeout dashboard call the ping needs ---------- */
+  const httpLocalSlice = sliceOf(mainSrc, 'async function mozillaDashboard(opts)', '/* BUILD 2055 (WS1)');
   /* BUILD 2055 RE-PIN: the timeout classes moved into the
    * SHARED httpLocalTimeoutMs helper (net:httpLocal and the
    * new net:httpLocalStream both use it — the ping's 150 s
@@ -368,9 +428,10 @@ global.window = {
   const timeoutHelper = sliceOf(mainSrc, 'function httpLocalTimeoutMs', 'function httpLocalFetchInit');
   ok(/150000/.test(timeoutHelper) && /10000/.test(timeoutHelper) &&
      /httpLocalTimeoutMs\(opts\)/.test(httpLocalSlice),
-    'main: net:httpLocal honours a per-call timeoutMs clamped to the 150 s class (ping window; shared httpLocalTimeoutMs, BUILD 2055)');
-  ok(/httpLocal:\s*\(method, path, body, timeoutMs\)/.test(preloadSrc),
-    'preload: httpLocal forwards the timeoutMs argument');
+    'main: mozillaDashboard honours a per-call timeoutMs clamped to the 150 s class (ping window; shared httpLocalTimeoutMs, BUILD 2055)');
+  ok(/timeoutMs/.test(sliceOf(ctrlSrc, 'async function apiDashboardStream', 'async pingLocations')) &&
+     /timeoutMs/.test(sliceOf(ctrlSrc, 'async api(', 'async guardianStatus')),
+    'renderer: the stream + dashboard calls carry the caller\'s timeoutMs through the HTTP body (no bridge)');
 
   /* ---------- app.js: the Mozilla page is the in-app flow, not the dashboard ---------- */
   const signInFn = sliceOf(appSrc, 'async function mozillaSignIn()', 'function paintMozillaSignInVerify()');

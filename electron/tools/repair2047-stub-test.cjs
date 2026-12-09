@@ -23,7 +23,9 @@ const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const cssSrc = fs.readFileSync(path.join(rendererDir, 'app.css'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
-const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
+/* BUILD 2059 (R-HTTP): preload.js is DELETED — the Lantern
+ * data-dir lock below reads the HTTP route table instead. */
+const httpApiSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'http-api.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let failures = 0, count = 0;
 function check(name, cond, extra) {
@@ -189,12 +191,17 @@ check('Quarantine list row opens the Servers list, not a mislabelled toggle',
   check('speed-test scratch port collides with NO engine/bridge port',
     !!portMatch && !taken.has(Number(portMatch[1])), [...taken].join(','));
 
-  /* ================= 6 — Lantern data dir ================= */
-  check('main exposes ember:prepareLanternData with the ProgramData default',
-    mainSrc.includes("ipcMain.handle('ember:prepareLanternData'") && mainSrc.includes('process.env.ProgramData'));
-  check('preload bridges prepareLanternData', preloadSrc.includes('prepareLanternData'));
-  check('LanternEngine.startDaemon uses the bridge, not userDataJoin(\'lantern\')',
-    ctrlSrc.includes('prepareLanternData') && !ctrlSrc.includes("userDataJoin('lantern')"));
+  /* ================= 6 — Lantern data dir =================
+   * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+   * data dir is GET /api/lantern/data-dir on the HTTP API,
+   * served by main's prepareLanternData dep. */
+  check('http-api exposes GET /api/lantern/data-dir and main wires prepareLanternData into createHttpApi',
+    /method: 'GET', pattern: \['api', 'lantern', 'data-dir'\]/.test(httpApiSrc) &&
+    /prepareLanternData,/.test(mainSrc));
+  check('main prepareLanternData defaults to %ProgramData%\\Lantern',
+    sliceOf(mainSrc, 'function prepareLanternData()', '/* BUILD 2048E').includes('process.env.ProgramData'));
+  check('LanternEngine.startDaemon uses the HTTP route, not userDataJoin(\'lantern\')',
+    ctrlSrc.includes("apiGet('/api/lantern/data-dir')") && !ctrlSrc.includes("userDataJoin('lantern')"));
   check('LanternEngine surfaces a bridge failure honestly',
     sliceOf(ctrlSrc, 'async startDaemon()', 'async stopDaemon()').includes('Lantern data dir could not be prepared'));
 
@@ -246,10 +253,14 @@ check('Quarantine list row opens the Servers list, not a mislabelled toggle',
         // adversarial fix H2): the mock's stop always lands.
         async stopVerified() { await this.stop(); return true; },
       };
-      const window = { ember: { speedTest: async () => {
+      /* BUILD 2059 (R-HTTP): the scan fetches through the
+       * HTTP API now — apiPost('/api/net/speed-test', ...)
+       * (app.js:2568+); the harness stubs that local, not a
+       * deleted window.ember.speedTest bridge. */
+      const apiPost = async (path, body) => {
         seq.push('fetch:' + BYEDPI.strategy);
         return BYEDPI.strategy === 'zap-fake' ? { ok: false, error: 'fetch reset by peer' } : { ok: true, bytes: 1000, ms: 3 };
-      } } };
+      };
       const results = await eval(scanChunk + '\n;scanDpiStrategies(null)');
       R11.results = results; R11.seq = seq;
       R11.endState = [BYEDPI.running, BYEDPI.strategy];

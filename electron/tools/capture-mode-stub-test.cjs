@@ -21,6 +21,7 @@
  * Exit code is the gate: 0 = all green. */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 
@@ -37,20 +38,23 @@ const ok = (cond, name) => {
   global.window = {
     __appRoot: 'C:\\fixture',
     __emberSettings: {},
-    ember: {
-      call: async (method, params) => {
-        calls.push({ method, params });
-        if (method === 'proc.state') return { running: true };
-        if (method === 'tun.state') return { state: tunState, message: 'stub bridge ' + tunState };
-        return {};
-      },
-      fetchText: async () => ({ ok: false, text: '' }),
-      tcpPing: async () => ({ ok: true }),
-      onEvent: () => {},
-      meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
-      store: { get: async () => null, set: async () => {} },
-    },
   };
+  /* BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+   * renderer reaches the host only through fetch() to the real
+   * HTTP API server. The suite drives that server (shared
+   * http-stub-host.cjs): hostCall receives exactly the
+   * (method, params) the old window.ember.call stub saw, so
+   * the calls record — and every assertion on it — is
+   * unchanged. */
+  const host = await startStubHost({
+    hostCall: async (method, params) => {
+      calls.push({ method, params });
+      if (method === 'proc.state') return { running: true };
+      if (method === 'tun.state') return { state: tunState, message: 'stub bridge ' + tunState };
+      return {};
+    },
+    meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
+  });
   eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   const EC = global.window.EmberControllers;
   ok(!!EC && !!EC.controllers.v2ray && typeof EC.captureProxyMode === 'function',
@@ -121,5 +125,6 @@ const ok = (cond, name) => {
     'tun: stop issues tun.stop + proc.stop');
 
   console.log(fails ? ('\n' + fails + ' FAILURES') : '\nALL CAPTURE-MODE STUB TESTS PASS');
+  await host.stop();
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.error('stub harness error:', e); process.exit(1); });

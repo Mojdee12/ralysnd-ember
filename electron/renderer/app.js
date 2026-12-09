@@ -9,7 +9,28 @@
  *
  * Repair 2042: every visible control is either wired to a real action,
  * or disabled with a stated reason (.dis + title). No dead controls. */
-const { controllers: CTRLS, engineState, wireServiceEvents, isConnectedWord, reconcile } = window.EmberControllers;
+const { controllers: CTRLS, engineState, wireServiceEvents, isConnectedWord, reconcile,
+  svc, apiGet, apiPost, apiPut, subscribePush, mozillaSignInView, openExternalUrl } = window.EmberControllers;
+
+/* ---------- BUILD 2059 (R-HTTP): store / secrets over HTTP ----------
+ * Thin wrappers over the shared fetch helper (controllers.js):
+ * store keys ride the path, values ride {value} (K1–K3); secrets
+ * ride /api/secrets/:key (K4–K6 — the renderer reads vault values
+ * back in live flows: lanAuthPass for the Xray config build,
+ * appLockPinHash for the PIN check; pins §5.3). */
+async function storeSet(key, value) { return apiPut('/api/store/' + encodeURIComponent(key), { value }); }
+async function storeGet(key) {
+  return (key === undefined || key === null)
+    ? apiGet('/api/store')
+    : apiGet('/api/store/' + encodeURIComponent(key));
+}
+async function secretsGet(key) { return apiGet('/api/secrets/' + encodeURIComponent(key)); }
+async function secretsHas(key) {
+  const r = await apiGet('/api/secrets/' + encodeURIComponent(key) + '/exists');
+  return typeof r === 'boolean' ? r : !!(r && r.exists);
+}
+async function secretsSet(key, value) { return apiPut('/api/secrets/' + encodeURIComponent(key), { value }); }
+
 const LOGS = window.EmberControllers.logs;
 const BYEDPI = window.EmberControllers.byedpi;
 const ZAPRET_STRATEGIES = window.EmberControllers.ZAPRET_STRATEGIES || [];
@@ -68,9 +89,9 @@ async function persistSetting(key, value) {
   store.settings = store.settings || {};
   store.settings[key] = value;
   window.__emberSettings = store.settings;
-  await window.ember.store.set('settings', store.settings);
+  await storeSet('settings', store.settings);
 }
-async function persistProfiles() { await window.ember.store.set('profiles', store.profiles || []); }
+async function persistProfiles() { await storeSet('profiles', store.profiles || []); }
 
 /* ---------- BUILD 2055 (WS3, P-1): the kill-switch driver ----------
  * settings.killSwitch (default OFF — the owner's default-OFF law)
@@ -118,7 +139,7 @@ function killSwitchAnyCoveredLive() {
  * the chain link but never breaks the chain for later calls. */
 let killSwitchChain = Promise.resolve();
 function killSwitchCall(method, params) {
-  const run = killSwitchChain.then(() => window.ember.call(method, params));
+  const run = killSwitchChain.then(() => svc(method, params));
   killSwitchChain = run.then(() => {}, () => {});
   return run;
 }
@@ -255,7 +276,7 @@ async function addProfiles(list) {
   store.profiles = [...(store.profiles || []), ...list];
   if (!store.selectedProfileId && list.length) {
     store.selectedProfileId = list[0].id;
-    await window.ember.store.set('selectedProfileId', store.selectedProfileId);
+    await storeSet('selectedProfileId', store.selectedProfileId);
   }
   await persistProfiles();
   if (currentScreen === 'servers') renderServersPage();
@@ -288,17 +309,11 @@ function normalizeSubscription(s) {
   return s;
 }
 async function fetchSubscriptionBody(url, hwid) {
-  // Prefer the main-process fetch (no CORS limit on subscription hosts);
-  // fall back to renderer fetch if the bridge is unavailable.
-  if (window.ember.fetchText) {
-    const headers = hwid ? { 'x-hwid': hwid } : undefined;
-    const r = await window.ember.fetchText(url, headers);
-    if (!r.ok) throw new Error('Subscription fetch failed: ' + r.error);
-    return r.text;
-  }
-  const res = await fetch(url, { headers: hwid ? { 'x-hwid': hwid } : {} });
-  if (!res.ok) throw new Error('Subscription fetch failed: HTTP ' + res.status);
-  return res.text();
+  // The main-process fetch (no CORS limit on subscription hosts).
+  const headers = hwid ? { 'x-hwid': hwid } : undefined;
+  const r = await apiPost('/api/net/fetch-text', { url, headers });
+  if (!r.ok) throw new Error('Subscription fetch failed: ' + r.error);
+  return r.text;
 }
 async function importSubscription(url, existing) {
   const sub = existing ? normalizeSubscription(existing)
@@ -315,7 +330,7 @@ async function importSubscription(url, existing) {
   await addProfiles(profiles);
   sub.updatedAt = Date.now(); sub.lastFetchedAt = Date.now();
   if (!existing) store.subscriptions = [...(store.subscriptions || []), sub];
-  await window.ember.store.set('subscriptions', store.subscriptions);
+  await storeSet('subscriptions', store.subscriptions);
   return profiles.length + ' config(s) imported from the subscription';
 }
 /* Boot refresh (task 5): when subscriptionAutoUpdate is on,
@@ -624,7 +639,9 @@ function render() {
    * dismissEmberDialog is scoped to that prompt's kind; generic
    * prompts/confirms survive the re-render. */
   dismissEmberDialog();
-  stopUrPolling(); // UR polling lives only while its page is shown (task 10)
+  // (BUILD 2059 Phase 2 scan-to-zero F1: the stopUrPolling() call
+  // died here — UR polling died with the UR engine in Phase 1
+  // and the call made every render() throw ReferenceError.)
   stopMozillaStatusPolling(); // BUILD 2049 (D6): the Mozilla status refresh lives only while its page is shown
   // BUILD 2047 (item 3): capture scroll/focus BEFORE the swap.
   const savedScroll = captureScrollState();
@@ -733,7 +750,7 @@ function refreshRailStates() {
     item.title = (ENGINE_LABEL[eng] || eng) + ' — ' + word;
   });
   const live = engineState.anyLive();
-  window.ember.setProtection(live ? 'Protected' : 'Not protected');
+  apiPost('/api/protection', { word: live ? 'Protected' : 'Not protected' }).catch(() => {}); // P-6: fire-and-forget, never depends on a reply
 }
 
 /* ---------- honest page painting (Round-1 F5: the fiction purge) ----------
@@ -971,7 +988,7 @@ async function startV2rayDonorFace() {
     throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
   }
   const lanPass = settingGet('lanSharing')
-    ? await window.ember.secrets.get('lanAuthPass').catch(() => null) : null;
+    ? await secretsGet('lanAuthPass').catch(() => null) : null;
   let hop = null;
   if (settingGet('byedpiHop') === true) {
     await BYEDPI.startForHop();
@@ -1193,7 +1210,7 @@ function wireRail() {
     if (!eng) return;
     item.style.cursor = 'pointer';
     item.onclick = async () => {
-      await window.ember.store.set('selectedEngine', eng); store.selectedEngine = eng;
+      await storeSet('selectedEngine', eng); store.selectedEngine = eng;
       // On Settings the engine pick only re-renders the page: the
       // engine section follows the selected engine (task UI-S-B1-4).
       if (currentScreen === 'settings') { render(); return; }
@@ -1310,14 +1327,14 @@ function toggleBinding(label, ctx) {
  * on exactly when a LAN username is set AND the vault holds the LAN
  * password ('lanAuthPass'). Turning it off clears both. */
 async function wireLanAuthToggle(tgl) {
-  const hasPass = await window.ember.secrets.has('lanAuthPass').catch(() => false);
+  const hasPass = await secretsHas('lanAuthPass').catch(() => false);
   const on = !!(settingGet('lanAuthUser') && hasPass);
   tgl.classList.toggle('on', on);
   tgl.style.cursor = 'pointer';
   tgl.onclick = async () => {
     try {
       if (tgl.classList.contains('on')) {
-        await window.ember.secrets.set('lanAuthPass', '');
+        await secretsSet('lanAuthPass', '');
         await persistSetting('lanAuthUser', '');
         tgl.classList.remove('on');
         showSvcNote('LAN proxy auth off — username and password cleared.');
@@ -1328,7 +1345,7 @@ async function wireLanAuthToggle(tgl) {
         const pass = await emberPrompt('LAN proxy password (stored in the encrypted vault):', '', 'password');
         if (!pass) return;
         await persistSetting('lanAuthUser', user.trim());
-        await window.ember.secrets.set('lanAuthPass', pass);
+        await secretsSet('lanAuthPass', pass);
         tgl.classList.add('on');
         showSvcNote('LAN proxy auth on — applies on the next V2Ray connect.');
         render();
@@ -1434,7 +1451,7 @@ async function pingProfileInto(p, el) {
   if (!p) { showSvcError(new Error('No profile selected to ping.')); return; }
   const old = el.textContent;
   el.textContent = 'Pinging…';
-  const r = await window.ember.tcpPing(p.address, p.port, 3000).catch(e => ({ ok: false, error: String(e.message || e) }));
+  const r = await apiPost('/api/net/tcp-ping', { host: p.address, port: p.port, timeoutMs: 3000 }).catch(e => ({ ok: false, error: String(e.message || e) }));
   el.textContent = r.ok ? 'Ping · ' + r.ms + ' ms' : 'Ping · failed';
   if (r.ok) { p.ping = r.ms; await persistProfiles(); }
   setTimeout(() => { el.textContent = old; }, 4000);
@@ -1551,16 +1568,15 @@ function wireWindowControls() {
   const min = document.getElementById('win-min');
   const max = document.getElementById('win-max');
   const close = document.getElementById('win-close');
-  if (min) min.onclick = () => { if (window.ember.minimize) window.ember.minimize().catch(() => {}); };
-  if (close) close.onclick = () => { if (window.ember.closeWindow) window.ember.closeWindow().catch(() => {}); };
+  if (min) min.onclick = () => { apiPost('/api/window/minimize', {}).catch(() => {}); };
+  if (close) close.onclick = () => { apiPost('/api/window/close', {}).catch(() => {}); };
   if (max) max.onclick = () => {
-    if (!window.ember.maximizeToggle) return;
     // FIX-ADV L5: the glyph is written ONLY by the
-    // 'win:maximized' event push (see boot's onMaximizedChange
-    // wiring) — the toggle's invoke result must not also write
-    // it: two writers race, and a stale result landing after
-    // the event paints the wrong glyph.
-    window.ember.maximizeToggle().catch(() => {});
+    // 'win:maximized' push (see boot's subscribePush wiring)
+    // — the toggle's result must not also write it: two
+    // writers race, and a stale result landing after the
+    // event paints the wrong glyph.
+    apiPost('/api/window/maximize-toggle', {}).catch(() => {});
   };
 }
 
@@ -1640,7 +1656,7 @@ async function pingAllProfiles() {
   for (const p of store.profiles || []) {
     EP.normalizeProfile(p);
     if (p.lastPingMs === undefined) { p.lastPingMs = null; p.failStreak = 0; p.quarantined = false; }
-    const r = await window.ember.tcpPing(p.address, p.port, 3000).catch(() => ({ ok: false }));
+    const r = await apiPost('/api/net/tcp-ping', { host: p.address, port: p.port, timeoutMs: 3000 }).catch(() => ({ ok: false }));
     p.ping = r.ok ? r.ms : null;
     p.lastPingMs = r.ok ? r.ms : null;
     if (r.ok) p.failStreak = 0;
@@ -1786,11 +1802,10 @@ async function mozillaSignIn() {
       // The contract path (G6): Mozilla's page opens in the
       // app-controlled sign-in view; main intercepts the success
       // navigation and the flow hands code+state to the core.
-      openSignInView: (typeof window.ember.mozillaSignInView === 'function')
-        ? url => window.ember.mozillaSignInView(url) : undefined,
+      openSignInView: url => mozillaSignInView(url),
       // Fallback only (no view bridge): system browser + the
       // paste hand-back painted by paintMozillaSignInVerify.
-      openExternal: url => window.ember.openExternal(url),
+      openExternal: url => openExternalUrl(url),
       // Intermediate need_* steps are answered in-app: the core's
       // own message is the prompt; the typed value goes back via
       // POST /api/signin/{id} {value}. BUILD 2048J (H4): a
@@ -1814,7 +1829,7 @@ async function mozillaSignIn() {
     return st;
   })();
   mozillaSignInFlight = p;
-  mozillaSignInUsesView = typeof window.ember.mozillaSignInView === 'function';
+  mozillaSignInUsesView = true; // the HTTP sign-in view helper is always present
   /* BUILD 2048 G5 (L4): a flow starting NOW re-evaluates the
    * disabled state of an already-painted paste-verify box —
    * the box may have been painted by an earlier need_browser
@@ -2176,7 +2191,7 @@ async function mozillaDashboardLink() {
   const url = await CTRLS.mozilla.sessionLink();
   // FIX ROUND 1 (M3): shell:open returns a boolean — a refused
   // open must surface honestly, never claim success.
-  const opened = await window.ember.openExternal(url);
+  const opened = await openExternalUrl(url);
   if (!opened) throw new Error('The dashboard link could not be opened in your browser.');
   showSvcNote('Core web dashboard opened (diagnostics) — the link works once and expires in 15 minutes. Sign-in and locations live in the app.');
 }
@@ -2326,18 +2341,18 @@ function wireEngineSection() {
 /* ---------- app lock PIN (task 5) ----------
  * The PIN itself is never stored: its SHA-256 hex digest lives in
  * the safeStorage vault under the secret key 'appLockPinHash'
- * (window.ember.secrets). settings.appLock (bool) arms the lock. */
+ * (the vault). settings.appLock (bool) arms the lock. */
 const APP_LOCK_PIN_KEY = 'appLockPinHash';
 async function sha256Hex(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 async function setPinFlow() {
-  const has = await window.ember.secrets.has(APP_LOCK_PIN_KEY).catch(() => false);
+  const has = await secretsHas(APP_LOCK_PIN_KEY).catch(() => false);
   if (has) {
     const cur = await emberPrompt('Current PIN:', '', 'password');
     if (cur == null) return false;
-    if (await sha256Hex(cur) !== await window.ember.secrets.get(APP_LOCK_PIN_KEY)) {
+    if (await sha256Hex(cur) !== await secretsGet(APP_LOCK_PIN_KEY)) {
       showSvcError(new Error('Wrong current PIN.')); return false;
     }
   }
@@ -2346,7 +2361,7 @@ async function setPinFlow() {
   if (p1.length < 4) { showSvcError(new Error('PIN must be at least 4 characters.')); return false; }
   const p2 = await emberPrompt('Confirm the new PIN:', '', 'password');
   if (p2 !== p1) { showSvcError(new Error('PINs do not match.')); return false; }
-  await window.ember.secrets.set(APP_LOCK_PIN_KEY, await sha256Hex(p1));
+  await secretsSet(APP_LOCK_PIN_KEY, await sha256Hex(p1));
   showSvcNote('App-lock PIN set.');
   return true;
 }
@@ -2357,7 +2372,7 @@ async function wireAppLockRows() {
   if (!row) return;
   const val = row.querySelector('.val');
   const paint = async () => {
-    const has = await window.ember.secrets.has(APP_LOCK_PIN_KEY).catch(() => false);
+    const has = await secretsHas(APP_LOCK_PIN_KEY).catch(() => false);
     if (val) val.textContent = settingGet('appLock') && has ? 'On ›' : (has ? 'Off ›' : 'Set PIN ›');
     const setLbl = document.getElementById('pin-set-val');
     if (setLbl) setLbl.textContent = has ? 'Change ›' : 'Set ›';
@@ -2367,7 +2382,7 @@ async function wireAppLockRows() {
     val.onclick = async e => {
       if (e && e.stopPropagation) e.stopPropagation();
       try {
-        const has = await window.ember.secrets.has(APP_LOCK_PIN_KEY).catch(() => false);
+        const has = await secretsHas(APP_LOCK_PIN_KEY).catch(() => false);
         if (!settingGet('appLock')) {
           if (!has && !(await setPinFlow())) { await paint(); return; }
           await persistSetting('appLock', true);
@@ -2375,7 +2390,7 @@ async function wireAppLockRows() {
         } else {
           const pin = await emberPrompt('Enter your PIN to turn off the app lock:', '', 'password');
           if (pin == null) return;
-          if (await sha256Hex(pin) !== await window.ember.secrets.get(APP_LOCK_PIN_KEY)) {
+          if (await sha256Hex(pin) !== await secretsGet(APP_LOCK_PIN_KEY)) {
             showSvcError(new Error('Wrong PIN.')); return;
           }
           await persistSetting('appLock', false);
@@ -2405,14 +2420,14 @@ async function wireAppLockRows() {
     remVal.onclick = async e => {
       if (e && e.stopPropagation) e.stopPropagation();
       try {
-        const has = await window.ember.secrets.has(APP_LOCK_PIN_KEY).catch(() => false);
+        const has = await secretsHas(APP_LOCK_PIN_KEY).catch(() => false);
         if (!has) { showSvcNote('No app-lock PIN is set.'); return; }
         const pin = await emberPrompt('Enter your PIN to remove it:', '', 'password');
         if (pin == null) return;
-        if (await sha256Hex(pin) !== await window.ember.secrets.get(APP_LOCK_PIN_KEY)) {
+        if (await sha256Hex(pin) !== await secretsGet(APP_LOCK_PIN_KEY)) {
           showSvcError(new Error('Wrong PIN.')); return;
         }
-        await window.ember.secrets.set(APP_LOCK_PIN_KEY, '');
+        await secretsSet(APP_LOCK_PIN_KEY, '');
         await persistSetting('appLock', false);
         showSvcNote('App-lock PIN removed; app lock off.');
         render();
@@ -2429,9 +2444,9 @@ async function wireAppLockRows() {
 async function appLockGate() {
   if (meta.shoot) return; // screenshot mode never locks
   if (!settingGet('appLock')) return;
-  const has = await window.ember.secrets.has(APP_LOCK_PIN_KEY).catch(() => false);
+  const has = await secretsHas(APP_LOCK_PIN_KEY).catch(() => false);
   if (!has) return;
-  const hash = await window.ember.secrets.get(APP_LOCK_PIN_KEY).catch(() => null);
+  const hash = await secretsGet(APP_LOCK_PIN_KEY).catch(() => null);
   if (!hash) return;
   await new Promise(resolve => {
     const wrap = document.createElement('div');
@@ -2455,7 +2470,7 @@ async function appLockGate() {
 
 /* ---------- backup / restore (task 6) ---------- */
 async function exportBackup() {
-  const r = await window.ember.backupExport();
+  const r = await apiPost('/api/backup/export', {});
   if (!r || r.cancelled) return;
   if (!r.ok) throw new Error(r.error || 'Backup export failed.');
   // FIX-ADV M1 — honesty, both directions: the file is a
@@ -2488,7 +2503,7 @@ function backupProfileValid(p) {
     || (typeof p.configText === 'string' && !!p.configText);
 }
 async function importBackup() {
-  const r = await window.ember.backupImport();
+  const r = await apiPost('/api/backup/import', {});
   if (!r || r.cancelled) return;
   if (!r.ok) throw new Error(r.error || 'Backup import failed.');
   const d = r.data;
@@ -2527,8 +2542,8 @@ async function importBackup() {
     }
   }
   if (!(await emberConfirm('Replace ALL Ember data (settings, profiles, subscriptions) with this backup?'))) return;
-  for (const k of Object.keys(clean)) await window.ember.store.set(k, clean[k]);
-  store = await window.ember.store.get();
+  for (const k of Object.keys(clean)) await storeSet(k, clean[k]);
+  store = await storeGet();
   window.__emberSettings = store.settings || {};
   render();
   showSvcNote('Backup imported — ' + profiles.length + ' profile(s) imported, ' + dropped + ' invalid entr' + (dropped === 1 ? 'y' : 'ies') + ' dropped.');
@@ -2556,9 +2571,6 @@ async function scanDpiStrategies(onLine) {
   if (BYEDPI.hopOwned) {
     throw new Error('ciadpi is currently the V2Ray ByeDPI hop — disconnect V2Ray before running the strategy scan.');
   }
-  if (!window.ember || typeof window.ember.speedTest !== 'function') {
-    throw new Error('speedTest bridge unavailable — cannot run a real fetch through ciadpi.');
-  }
   const wasRunning = BYEDPI.running;
   const prevStrategy = BYEDPI.strategy;
   const results = [];
@@ -2583,7 +2595,7 @@ async function scanDpiStrategies(onLine) {
           throw new Error('ciadpi did not stop — scan aborted rather than risk a false result for this strategy');
         }
         await BYEDPI.start(s.id); // start() itself waits for the SOCKS to answer
-        const fr = await window.ember.speedTest({ socksPort: BYEDPI.socksPort, url: DPI_SCAN_URL })
+        const fr = await apiPost('/api/net/speed-test', { socksPort: BYEDPI.socksPort, url: DPI_SCAN_URL })
           .catch(e => ({ ok: false, error: String(e.message || e) }));
         r = fr && fr.ok
           ? { ok: true, ms: Date.now() - t0 }
@@ -2958,7 +2970,7 @@ function wireSettingsPage() {
       // FIX-ROUND3: makeToggle already bound the whole row to
       // t.onclick AT CLICK TIME, so this wrap (with the
       // applyShortcut follow-up) is what row clicks run too.
-      t.onclick = async () => { await orig(); if (window.ember.applyShortcut) await window.ember.applyShortcut(settingGet('globalShortcut') === true).catch(() => {}); };
+      t.onclick = async () => { await orig(); await apiPost('/api/shortcut', { on: settingGet('globalShortcut') === true }).catch(() => {}); };
     }
     else if (/tunnel mtu/.test(l)) dis('No MTU consumer exists: Xray has no MTU knob and the host tun.start contract carries no MTU field.');
     else if (/fallback chain/.test(l)) dis('No fallback-chain engine exists on Windows yet.');
@@ -3001,7 +3013,6 @@ function wireSettingsPage() {
     else if (/delay test timeout/.test(l)) dis('The ping timeout is fixed at 3 s in this build.');
     else if (/health test interval/.test(l)) dis('Scheduled health tests are not implemented on Windows yet.');
     else if (/reconnect delay|reconnect attempts/.test(l)) dis('Auto-reconnect is not implemented on Windows yet.');
-    else if (/routing by network type/.test(l)) dis('Android concept — Windows has no per-network-type routing here.');
     else if (/^username$/.test(l)) {
       val.textContent = (settingGet('lanAuthUser') || 'Not set') + ' ›';
       go(async () => {
@@ -3013,11 +3024,11 @@ function wireSettingsPage() {
       });
     }
     else if (/^password$/.test(l)) {
-      window.ember.secrets.has('lanAuthPass').then(h => { val.textContent = h ? 'Set ›' : 'Not set ›'; }).catch(() => {});
+      secretsHas('lanAuthPass').then(h => { val.textContent = h ? 'Set ›' : 'Not set ›'; }).catch(() => {});
       go(async () => {
         const p = await emberPrompt('LAN proxy password (stored only in the encrypted vault):', '', 'password');
         if (p == null) return;
-        await window.ember.secrets.set('lanAuthPass', p);
+        await secretsSet('lanAuthPass', p);
         val.textContent = p ? 'Set ›' : 'Not set ›';
         showSvcNote('LAN password ' + (p ? 'saved to the vault' : 'cleared') + ' — applies on the next V2Ray connect.');
       });
@@ -3215,7 +3226,7 @@ async function buildProblemReport() {
    * at all. A failed tail read degrades to a named line in this
    * section, never a failed report. */
   let shellTail = null, shellTailError = null;
-  try { shellTail = await window.ember.call('shell.logTail', {}); }
+  try { shellTail = await svc('shell.logTail', {}); }
   catch (e) { shellTailError = e; }
   if (shellTail && !shellTail.error) {
     pushReportLogSection(lines, 'Shell / service log', shellTail.problems || [], shellTail.recent || []);
@@ -3236,8 +3247,7 @@ async function buildProblemReport() {
   return lines.join('\n');
 }
 async function saveProblemReport() {
-  if (!window.ember.saveTextFile) throw new Error('saveTextFile bridge unavailable.');
-  const r = await window.ember.saveTextFile('ember-problem-report.txt', await buildProblemReport());
+  const r = await apiPost('/api/reports/save-text', { suggestedName: 'ember-problem-report.txt', text: await buildProblemReport() });
   if (!r || r.cancelled) return;
   if (!r.ok) throw new Error(r.error || 'Saving the problem report failed.');
   showSvcNote('Problem report saved to ' + r.path + '.');
@@ -3247,13 +3257,12 @@ async function saveProblemReport() {
  * (store.lastDailyReportDate is the bookkeeping). */
 async function maybeDailyReport() {
   if (settingGet('dailyProblemReport') !== true) return;
-  if (!window.ember.saveDailyReport) return;
   const today = new Date().toISOString().slice(0, 10);
   if (store.lastDailyReportDate === today) return;
-  const r = await window.ember.saveDailyReport(today, await buildProblemReport()).catch(() => null);
+  const r = await apiPost('/api/reports/daily', { date: today, text: await buildProblemReport() }).catch(() => null);
   if (r && r.ok) {
     store.lastDailyReportDate = today;
-    await window.ember.store.set('lastDailyReportDate', today);
+    await storeSet('lastDailyReportDate', today);
   }
 }
 
@@ -3279,11 +3288,10 @@ const SPEED_TEST_URL = 'https://speed.cloudflare.com/__down?bytes=2000000';
  * 10809 is none of them. */
 const SPEED_TEST_PORT = 10809;
 async function speedTestProfile(p) {
-  if (!window.ember.speedTest) throw new Error('speedTest bridge unavailable.');
   const live = liveProfileSession(p);
   if (live) {
     const port = (live.ctrl && live.ctrl.cfg && live.ctrl.cfg.socksPort) || settingGet('socksPort');
-    return window.ember.speedTest({ socksPort: port, url: SPEED_TEST_URL });
+    return apiPost('/api/net/speed-test', { socksPort: port, url: SPEED_TEST_URL });
   }
   if (!['vless', 'vmess', 'trojan', 'ss', 'socks'].includes(p.protocol)) {
     throw new Error('Speed test runs on the Xray engine — "' + p.name + '" (' + p.protocol + ') cannot be speed-tested.');
@@ -3299,13 +3307,13 @@ async function speedTestProfile(p) {
   });
   const name = 'xray-speedtest';
   try {
-    await window.ember.call('proc.start', { name, exe: exePath('xray', 'xray.exe'),
+    await svc('proc.start', { name, exe: exePath('xray', 'xray.exe'),
       args: ['run', '-config', 'stdin:'], stdin: true });
     await window.EmberControllers.feedConfig(name, JSON.stringify(cfg, null, 1));
     await window.EmberControllers.waitSocksAnswer(SPEED_TEST_PORT, 15000);
-    return await window.ember.speedTest({ socksPort: SPEED_TEST_PORT, url: SPEED_TEST_URL });
+    return await apiPost('/api/net/speed-test', { socksPort: SPEED_TEST_PORT, url: SPEED_TEST_URL });
   } finally {
-    try { await window.ember.call('proc.stop', { name }); } catch {}
+    try { await svc('proc.stop', { name }); } catch {}
   }
 }
 /* ---------- DNS ping (per-config, Android 2149 discipline) ----------
@@ -3322,12 +3330,11 @@ async function speedTestProfile(p) {
  * instance to ride, so for them (when not live) the inspector
  * keeps the button disabled with the true reason. */
 async function dnsPingProfile(p, dnsChain) {
-  if (!window.ember.dnsProbe) throw new Error('DNS ping bridge unavailable.');
   const dnsServer = (dnsChain || []).find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s)) || '8.8.8.8';
   const live = liveProfileSession(p);
   if (live) {
     const port = (live.ctrl && live.ctrl.cfg && live.ctrl.cfg.socksPort) || settingGet('socksPort');
-    const r = await window.ember.dnsProbe({ socksHost: '127.0.0.1', socksPort: port, dnsServer })
+    const r = await apiPost('/api/net/dns-probe', { socksHost: '127.0.0.1', socksPort: port, dnsServer })
       .catch(e => ({ ok: false, error: String(e.message || e) }));
     return { r, dnsServer };
   }
@@ -3345,15 +3352,15 @@ async function dnsPingProfile(p, dnsChain) {
   });
   const name = 'xray-speedtest';
   try {
-    await window.ember.call('proc.start', { name, exe: exePath('xray', 'xray.exe'),
+    await svc('proc.start', { name, exe: exePath('xray', 'xray.exe'),
       args: ['run', '-config', 'stdin:'], stdin: true });
     await window.EmberControllers.feedConfig(name, JSON.stringify(cfg, null, 1));
     await window.EmberControllers.waitSocksAnswer(SPEED_TEST_PORT, 15000);
-    const r = await window.ember.dnsProbe({ socksHost: '127.0.0.1', socksPort: SPEED_TEST_PORT, dnsServer })
+    const r = await apiPost('/api/net/dns-probe', { socksHost: '127.0.0.1', socksPort: SPEED_TEST_PORT, dnsServer })
       .catch(e => ({ ok: false, error: String(e.message || e) }));
     return { r, dnsServer };
   } finally {
-    try { await window.ember.call('proc.stop', { name }); } catch {}
+    try { await svc('proc.stop', { name }); } catch {}
   }
 }
 function speedResultText(r) {
@@ -3397,7 +3404,7 @@ function renderServersPage() {
     row.style.cursor = 'pointer';
     row.onclick = async () => {
       store.selectedProfileId = p.id;
-      await window.ember.store.set('selectedProfileId', p.id);
+      await storeSet('selectedProfileId', p.id);
       renderServersPage();
     };
     const kebab = row.querySelector('.kebab');
@@ -3424,7 +3431,7 @@ function renderServersPage() {
             store.profiles = (store.profiles || []).filter(x => x.id !== p.id);
             if (store.selectedProfileId === p.id) {
               store.selectedProfileId = store.profiles.length ? store.profiles[0].id : null;
-              await window.ember.store.set('selectedProfileId', store.selectedProfileId);
+              await storeSet('selectedProfileId', store.selectedProfileId);
             }
             await persistProfiles(); renderServersPage();
           } },
@@ -3505,7 +3512,7 @@ function renderInspector() {
   const cb = insp.querySelector('.connectbtn');
   cb.style.cursor = 'pointer';
   cb.onclick = async () => {
-    if (p.engine) { await window.ember.store.set('selectedEngine', p.engine); store.selectedEngine = p.engine; }
+    if (p.engine) { await storeSet('selectedEngine', p.engine); store.selectedEngine = p.engine; }
     toggleConnect(p.engine || 'v2ray');
   };
   const pingBtn = insp.querySelector('#insp-ping');
@@ -3682,7 +3689,7 @@ async function endTrafficSession() {
  *       into trafficSession.down (a boot-adopted session has no
  *       trafficSession, so it falls back to the connected
  *       profile's persisted downBytes growth);
- *   (b) window.ember.dnsProbe through the live SOCKS
+ *   (b) POST /api/net/dns-probe through the live SOCKS
  *       (127.0.0.1:<socksPort>) to the current remote DNS server
  *       — the same bridge and server pick as the Servers
  *       inspector's DNS ping.
@@ -3785,8 +3792,7 @@ const blockedWatcher = {
     // as a failure (the old hard-coded 8.8.8.8 fallback could
     // false-alarm a healthy DoH tunnel).
     let probeOk = true;
-    if (toggleOn && connectedMs >= BLOCKED_MIN_CONNECTED_MS && growth <= BLOCKED_DOWNLINK_EPSILON
-        && window.ember && typeof window.ember.dnsProbe === 'function') {
+    if (toggleOn && connectedMs >= BLOCKED_MIN_CONNECTED_MS && growth <= BLOCKED_DOWNLINK_EPSILON) {
       const chain = EP.resolveDnsServers({
         dnsPreset: settingGet('dnsPreset'), dnsTransport: settingGet('dnsTransport'),
         remoteDns: settingGet('remoteDns'), localDns: settingGet('localDns'),
@@ -3794,7 +3800,7 @@ const blockedWatcher = {
       const dnsServer = chain.find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s));
       if (dnsServer) {
         const c = CTRLS[eng];
-        const r = await window.ember.dnsProbe({ socksHost: '127.0.0.1',
+        const r = await apiPost('/api/net/dns-probe', { socksHost: '127.0.0.1',
           socksPort: (c && c.cfg && c.cfg.socksPort) || settingGet('socksPort'),
           dnsServer }).catch(() => ({ ok: false }));
         probeOk = !!(r && r.ok);
@@ -3915,7 +3921,7 @@ function showEmergencyAlternatives(engine, err) {
     const best = candidates.find(p => !p.quarantined);
     if (!best) { showSvcNote('Every candidate is quarantined — restore one on the Servers page.'); return; }
     store.selectedProfileId = best.id;
-    await window.ember.store.set('selectedProfileId', best.id);
+    await storeSet('selectedProfileId', best.id);
     showSvcNote('Trying next best config: ' + best.name);
     await toggleConnect(engine);
   });
@@ -3966,7 +3972,7 @@ function telemetryEvery(fn, ms) {
 
 function shellLog(line) {
   try {
-    const p = window.ember && window.ember.call && window.ember.call('shell.log', { line: String(line) });
+    const p = svc('shell.log', { line: String(line) });
     if (p && typeof p.catch === 'function') p.catch(() => {});
   } catch { /* instrumentation only */ }
 }
@@ -4045,7 +4051,10 @@ async function toggleConnect(engine) {
   // cancel applies only while Connecting.)
   const entryWord = String(engineState.get(engine) || '').trim().toLowerCase();
   if (entryWord === 'stopping') {
-    showSvcNote(engineLabel(engine) + ' is already stopping — wait for it to finish.');
+    /* BUILD 2059 Phase 2 scan-to-zero F2: engineLabel() never
+     * existed (not even in 2058) — the file's own idiom is
+     * (ENGINE_LABEL[engine] || engine). */
+    showSvcNote((ENGINE_LABEL[engine] || engine) + ' is already stopping — wait for it to finish.');
     shellLog('shell toggleConnect engine=' + engine + ' ignored: already stopping');
     return;
   }
@@ -4124,7 +4133,7 @@ async function toggleConnect(engine) {
         }
         // LAN auth password comes from the vault, never the store.
         const lanPass = settingGet('lanSharing')
-          ? await window.ember.secrets.get('lanAuthPass').catch(() => null) : null;
+          ? await secretsGet('lanAuthPass').catch(() => null) : null;
         // ByeDPI hop (task 8): start ciadpi for the hop BEFORE
         // building the config that chains through it; torn down
         // on disconnect and on any connect failure below.
@@ -4303,8 +4312,8 @@ async function checkUpdate() {
   // service note bar.
   let r;
   try {
-    r = await window.ember.updater.check();
-    if (!r) throw new Error('the updater bridge returned no answer');
+    r = await apiPost('/api/updater/check', {});
+    if (!r) throw new Error('the updater returned no answer');
   } catch (e) {
     const msg = 'Update check failed: ' + (e && e.message ? e.message : String(e));
     if (word) word.textContent = msg;
@@ -4313,7 +4322,7 @@ async function checkUpdate() {
   }
   if (r.available) {
     if (word) word.textContent = `Version ${r.version} is available (${r.name}).`;
-    if (await emberConfirm(`Ralysnd Ember ${r.version} is available. Open the download page?`)) window.ember.openExternal(r.url);
+    if (await emberConfirm(`Ralysnd Ember ${r.version} is available. Open the download page?`)) openExternalUrl(r.url);
   } else if (word) word.textContent = r.reason || 'You are up to date.';
   // The Settings "Check for updates" row shows the outcome too.
   document.querySelectorAll('#app .srow').forEach(row => {
@@ -4325,8 +4334,8 @@ async function checkUpdate() {
 
 async function boot() {
   templates = await (await fetch('templates.json')).json();
-  meta = await window.ember.meta();
-  store = await window.ember.store.get();
+  meta = await apiGet('/api/meta');
+  store = await storeGet();
   window.__emberSettings = store.settings || {};
   window.__appRoot = meta.appRoot || null;
   if (meta.shoot && !(store.profiles || []).length) {
@@ -4386,7 +4395,7 @@ async function boot() {
     // differs-guard keeps it loop-free and disconnect changes nothing.
     if (eng && isConnectedWord(word) && store.selectedEngine !== eng) {
       store.selectedEngine = eng;
-      window.ember.store.set('selectedEngine', eng);
+      storeSet('selectedEngine', eng);
     }
     // BUILD 2044 (F5 fidelity): the Home corner SESSION clock —
     // start on the transition into Connected, clear on the way
@@ -4432,14 +4441,12 @@ async function boot() {
     refreshServiceBar();
   };
   // Maximize glyph follows main-process window state pushes.
-  if (window.ember.onMaximizedChange) window.ember.onMaximizedChange(m => setMaxGlyph(!!m));
+  subscribePush('win.maximized', d => setMaxGlyph(!!((d && typeof d === 'object') ? d.maximized : d)));
   // Global shortcut (UI-S-B2 task 9): main sends app:shortcutToggle
   // when Ctrl+Alt+E is registered (settings.globalShortcut) — it
   // toggle-connects the currently selected engine, same path as
   // the pill.
-  if (window.ember.onShortcutToggle) {
-    window.ember.onShortcutToggle(() => { toggleConnect(store.selectedEngine || 'mozilla'); });
-  }
+  subscribePush('app.shortcutToggle', () => { toggleConnect(store.selectedEngine || 'mozilla'); });
   // App lock gate: blocks before the first render when armed.
   await appLockGate();
   render();

@@ -23,6 +23,7 @@
  * (the probe2044 shape). Run: node electron/tools/repair2048c-stub-test.cjs */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
@@ -70,26 +71,36 @@ async function svcImpl(method, params) {
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { tunMode: true },
-  ember: {
-    call: svcImpl,
-    meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async () => null, set: async () => {} },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
-    /* Plain proof fetch: Mozilla start() proves traffic through
-     * the core proxy via speedTest — a plain success answers it
-     * (the old probeAware URL families were the aether D6 probe's,
-     * deleted with EmberWarp). */
-    speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
-    prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
-    prepareMozillaData: async () => { S.prepMozCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }; },
-    httpLocal: async () => ({ status: 200, json: { state: 'ready' }, text: '' }),
-    onEvent: () => {},
-  },
 };
+/* BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * renderer reaches the host only through fetch() to the real
+ * HTTP API server. The suite drives that server (shared
+ * http-stub-host.cjs): hostCall receives exactly the
+ * (method, params) the old window.ember.call stub saw, and
+ * each old bridge function moves to the matching http-api dep
+ * (same signature, same canned answer). The canned dashboard
+ * status names a live upstream session, so the traffic proof
+ * returns on its evidence instead of running its 45 s window
+ * (the lock under test is the adoption/spawn shape, not the
+ * proof's patience). The host starts inside the async harness
+ * below, before controllers.js is eval'd. */
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcImpl,
+    meta: async () => ({ userData: 'C:\\ud' }),
+    speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
+    prepareMozillaData: async () => { S.prepMozCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }; },
+    mozillaDashboard: async () => ({ status: 200,
+      json: { state: 'ready', proxy: { upstream: 'muc139.phi.network.mozilla.com' }, pass: { accepting: true }, traffic: { up: 0, down: 0 } },
+      text: '' }),
+  });
+}
 
 function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c) c.tunRaised = false; } if (word) EC.engineState.set(word, 'Idle'); }
 
 (async () => {
+  await startHost();
   eval(ctrlSrc);
   EC = global.window.EmberControllers;
   ok(!!EC && typeof EC.reconcile === 'function', 'controllers load under the stub; reconcile exported');
@@ -150,5 +161,6 @@ function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c
 
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');
+  await host.stop();
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.log('HARNESS ERROR: ' + (e && e.stack || e)); process.exit(1); });

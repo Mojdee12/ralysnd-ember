@@ -2,6 +2,19 @@
 /* BUILD 2055 tier-(b) leg (xvii): the 2055 contracts against
  * the REAL shipped binaries on the real machine.
  *
+ * BUILD 2059 Phase 2 — KEEP DECISION (recorded 2026-12-09):
+ * this leg is kept AS-IS, no rewrite. It never used the
+ * retired transport: it drives the core directly over raw
+ * HTTP (Part 1, rawPing/rawStatus — the core's own API, not
+ * a shell bridge), the kill-switch helper directly via
+ * execFile (Part 2), and the packaged host's service.log file
+ * directly (Part 3). There is no window.ember.call, no
+ * window.ember.httpLocal re-implementation, no svcCall bridge
+ * and no pipe client anywhere in it — nothing the HTTP-API
+ * migration retires. The HTTP-API contract suite (T1–T18)
+ * covers the shell<->host surface this leg never touched.
+ * Rewriting it would only re-spell direct binary calls.
+ *
  * Part 1 (WS1, real core): the shipped firefox-vpn-core.exe
  * with a FRESH data dir (no account) answers
  * POST /api/locations/ping with a whole-JSON HTTP 409 whose

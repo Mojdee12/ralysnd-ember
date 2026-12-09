@@ -294,7 +294,19 @@ class Converge {
     }
     let notePort = null;
     if (typeof d.proxyNotePort === 'function') notePort = await d.proxyNotePort();
-    const block = Array.isArray(d.knownSocksPorts) ? d.knownSocksPorts.map(Number) : [];
+    /* M4: the ownership block is the SOCKS list WITHOUT the
+     * HTTP API port. 35281 stays in EMBER_KNOWN_SOCKS_PORTS
+     * (the fixed-port inventory, above) but it is NOT a
+     * SOCKS endpoint — it is MLM's proven preferred port,
+     * shared with MLM's own loopback HTTP server, so a
+     * system proxy aimed at 127.0.0.1:35281 proves nothing
+     * about Ember ownership: it may be MLM's stranded shape,
+     * and without the liveness seam the release would proceed
+     * on SOCKS evidence alone. Step 2 leaves a 35281 proxy
+     * exactly as found; the HTTP API port is never released
+     * by this step. */
+    const block = (Array.isArray(d.knownSocksPorts) ? d.knownSocksPorts.map(Number) : [])
+      .filter((p) => p !== EMBER_HTTP_API_PORT);
     const ours = endpoints.every((e) => LOOPBACK_HOSTS.has(e.host) &&
       ((notePort != null && Number(notePort) === e.port) || block.includes(e.port)));
     if (!ours) {
@@ -485,9 +497,23 @@ class Converge {
 /* Ember's known local SOCKS endpoints — the fixed port block
  * (study §2.7): fronts + second block + UR CLI. A WinINET proxy
  * pointing at 127.0.0.1:<one of these> is Ember's own stranded
- * shape; anything else is foreign. */
+ * shape; anything else is foreign.
+ * BUILD 2059 Phase 2: 35281 joins the block as the HTTP API
+ * server's preferred port (main-process loopback, 127.0.0.1
+ * only; MLM's proven preferred port; EADDRINUSE → port-0
+ * fallback; actual port in the port file) — it is NOT a SOCKS
+ * endpoint, but it lives in this one fixed-port inventory so
+ * the block stays the single place a port's ownership is
+ * recorded. M4: it stays in THIS inventory (the port-block
+ * entry is untouched), but converge step 2's SOCKS-ownership
+ * test filters it out below — 35281 is MLM's proven port
+ * too, shared with MLM's own loopback server, so a system
+ * proxy aimed at it is never released as "ours" on the
+ * SOCKS evidence alone (see _stepSystemProxy). No other
+ * allocation moves. */
+const EMBER_HTTP_API_PORT = 35281;
 const EMBER_KNOWN_SOCKS_PORTS = [10808, 10809, 10810, 10811, 11811, 10812,
-  20810, 20862, 20864, 20890, 20891];
+  20810, 20862, 20864, 20890, 20891, EMBER_HTTP_API_PORT];
 
 /* The loopback hosts of the Ember shape (fix round 2, B-5
  * residue): a block port on any other host — a corporate
@@ -533,4 +559,4 @@ function parseProxyEndpoints(server) {
 }
 
 module.exports = { Converge, Journal, JOURNAL_FILE, defaultStateDir,
-  EMBER_KNOWN_SOCKS_PORTS, LOOPBACK_HOSTS, parseProxyEndpoints };
+  EMBER_KNOWN_SOCKS_PORTS, EMBER_HTTP_API_PORT, LOOPBACK_HOSTS, parseProxyEndpoints };

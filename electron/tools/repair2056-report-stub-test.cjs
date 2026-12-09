@@ -130,7 +130,30 @@ function sectionHostTail() {
 
 /* ================= B. the real builder path (C1/C3/C5) ================= */
 let tailMode = 'real';   // 'real' | 'throw' | 'missing'
-let eventCb = null;
+/* BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * builder's svc calls travel the REAL HTTP API server (shared
+ * http-stub-host.cjs); proc events travel the REAL push path
+ * via a controllable WebSocket fake. */
+const { startStubHost } = require('./http-stub-host.cjs');
+let svc = null; // the controllers' svc, assigned once the host is up
+let wsInstance = null;
+async function startHost() {
+  await startStubHost({
+    hostCall: svcStub,
+    meta: async () => ({ userData: 'C:\\ud' }),
+    storeGet: async (k) => (storeStub.has(k) ? storeStub.get(k) : null),
+    storeSet: async (k, v) => { storeStub.set(k, v); },
+    tcpPing: async () => ({ ok: true, ms: 1 }),
+    fetchText: async () => ({ ok: true, text: 'x' }),
+  });
+  class CtlWS {
+    constructor(url) { this.url = url; this.readyState = 1; this.onopen = null; this.onmessage = null; this.onclose = null; this.onerror = null; wsInstance = this; }
+    send() {} close() {} addEventListener() {} removeEventListener() {}
+  }
+  CtlWS.CONNECTING = 0; CtlWS.OPEN = 1; CtlWS.CLOSING = 2; CtlWS.CLOSED = 3;
+  global.WebSocket = CtlWS;
+}
+const firePush = (event, data) => { wsInstance.onmessage({ data: JSON.stringify({ v: 1, event, data }) }); };
 async function svcStub(method) {
   if (method === 'shell.log') return { logged: true };
   if (method === 'shell.logTail') {
@@ -144,17 +167,6 @@ const storeStub = new Map();
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: {},
-  ember: {
-    call: svcStub,
-    meta: async () => ({ userData: 'C:\\ud' }),
-    store: {
-      get: async (k) => (storeStub.has(k) ? storeStub.get(k) : null),
-      set: async (k, v) => { storeStub.set(k, v); },
-    },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
-    fetchText: async () => ({ ok: true, text: 'x' }),
-    onEvent: (cb) => { eventCb = cb; },
-  },
 };
 eval(ctlSrc);
 const EC = global.window.EmberControllers;
@@ -205,8 +217,8 @@ async function sectionReport() {
   ok(!!F && typeof F.buildProblemReport === 'function', 'harness: the real buildProblemReport loaded');
   if (!F) return;
   EC.wireServiceEvents();
-  ok(!!EC && !!EC.logs && typeof eventCb === 'function', 'harness: controllers + the event subscription loaded');
-  const feed = (name, line) => eventCb({ event: 'proc.output', data: { name, line } });
+  ok(!!EC && !!EC.logs && !!wsInstance && typeof wsInstance.onmessage === 'function', 'harness: controllers + the event subscription loaded');
+  const feed = (name, line) => firePush('proc.output', { name, line });
 
   // xray: problem marker first, then 600 access lines (the
   // general ring holds 500 — the marker is evicted from it and
@@ -219,7 +231,7 @@ async function sectionReport() {
   feed('mozilla', 'mozilla general line, all quiet');
   feed('lanternd', LANT_PROBLEM + ' daemon connection denied by peer');
   feed('tun-xray', TUN_PROBLEM + ' bridge failed to start');
-  eventCb({ event: 'proc.exit', data: { name: 'tun-xray', code: -1 } });
+  firePush('proc.exit', { name: 'tun-xray', code: -1 });
 
   const report = await F.buildProblemReport();
 
@@ -291,8 +303,14 @@ async function sectionReport() {
 /* ================= C. routing pins (C2/C5) ================= */
 function sectionPins() {
   console.log('C. source pins: the verb routing and the one builder');
+  /* BUILD 2059: the second dispatch site (svc:call) is gone —
+   * the HTTP route GET /api/shell/log-tail dispatches to the
+   * SAME hostCall('shell.logTail') in main. */
   const routes = mainSrc.split("method === 'shell.logTail'").length - 1;
-  ok(routes === 2, 'C: main.js routes shell.logTail in BOTH dispatch sites (hostCall + svc:call)', 'got ' + routes);
+  const httpApiSrc = fs.readFileSync(path.join(hostDir, 'http-api.js'), 'utf8');
+  ok(routes === 1 && /pattern: \['api', 'shell', 'log-tail'\]/.test(httpApiSrc) &&
+     httpApiSrc.includes("needFn('hostCall')('shell.logTail'"),
+    'C: main.js routes shell.logTail in hostCall AND the HTTP route dispatches to it (one reader, one dispatch)', 'got ' + routes);
   ok(mainSrc.includes('readServiceLogTail(hostLog.filePath)'),
     'C: both routes call the real host reader over the live service.log path');
   const awaits = appSrc.split('await buildProblemReport()').length - 1;
@@ -303,6 +321,8 @@ function sectionPins() {
 (async () => {
   try {
     sectionHostTail();
+    await startHost();
+    svc = EC.svc;
     await sectionReport();
     sectionPins();
   } catch (e) {

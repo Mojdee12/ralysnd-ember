@@ -340,6 +340,7 @@ const SYNC_IO_DISPOSITIONS = [
   ['main.js', 'renameSync', '#4/#5/#8/#9', 'the tmp+rename half of the store/vault/config/staging writes above'],
   ['main.js', 'mkdirSync', '#4/#8/#9/#17', 'directory creation paired with the dispositioned writes above (store, Mozilla data dir, reports, engine-configs)'],
   ['main.js', 'copyFileSync', '#8', 'Mozilla prepare: backup of an unparseable config.json before refusing — once per prepare'],
+  ['main.js', 'unlinkSync', '#22', 'port-file removal on quit (before-quit + session-end, BUILD 2059 Phase 2 scan-to-zero F3) — the main.js half of the #22 port-file lifecycle; session-end is sync-only so async cannot run there, and the quit path is never a connect path'],
   ['main.js', 'existsSync', '#10 + scope', 'tray-icon candidate probe at launch — not a per-call leg'],
   /* host/converge.js — audit site #12 */
   ['host/converge.js', 'readFileSync', '#12', 'converge journal load — startup-only pass, never a connect path'],
@@ -383,6 +384,12 @@ const SYNC_IO_DISPOSITIONS = [
   /* host/uninstall-cleanup.js — scope exclusion, #17/#18 analogue */
   ['host/uninstall-cleanup.js', 'statSync', 'scope (#17 analogue)', 'uninstall cleanup only: tapctl existence probe on the explicit uninstall path, never a connect path'],
   ['host/uninstall-cleanup.js', 'rmSync', 'scope (#17 analogue)', 'uninstall cleanup only: data-folder deletion when --delete-data was explicitly requested'],
+  /* host/http-api.js — audit site #22 (BUILD 2059 R-HTTP) */
+  ['host/http-api.js', 'statSync', '#22', 'static renderer-file handler: the isFile check before serving a renderer asset — a handful of stats per window open, never per poll'],
+  ['host/http-api.js', 'readFileSync', '#22', 'static renderer-file handler: serving the renderer\'s own small local files fresh per window open (an updated renderer must never be served stale from a cache)'],
+  ['host/http-api.js', 'mkdirSync', '#22', 'port-file directory creation, once per process start'],
+  ['host/http-api.js', 'writeFileSync', '#22', 'port-file write, once per process start — must be on disk before the window opens (durability-before-open, cf. #4)'],
+  ['host/http-api.js', 'unlinkSync', '#22', 'port-file removal, once per server shutdown'],
 ];
 function sectionSyncIo() {
   console.log('I. sync-IO caches on the Mozilla-token + vault paths (scan F-09)');

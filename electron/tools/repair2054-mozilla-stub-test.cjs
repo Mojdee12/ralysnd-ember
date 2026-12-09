@@ -41,9 +41,17 @@
  *      ERR_FAILED); other engines' sessions do not; main.js
  *      passes appExeName and the view's did-fail-load line
  *      logs the error only, never the URL.
- * Exit code is the gate: 0 = all green. */
+ * Exit code is the gate: 0 = all green.
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * suite drives the REAL HTTP API server (shared
+ * http-stub-host.cjs); svc verbs ride hostCall unchanged, the
+ * stub core is the mozillaDashboard dep, and the ping stream
+ * is the mozillaDashboardStream dep (it converts the core's
+ * batch {locations} / {results} answer into NDJSON lines
+ * ending with the {"done":true} line the ping gate needs). */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const electronDir = path.join(__dirname, '..');
@@ -132,27 +140,43 @@ function resetSvc() {
 }
 
 global.window = {
-  ember: {
-    svc: (m, p) => svcImpl(m, p),
-    call: (m, p) => svcImpl(m, p),
-    httpLocal: (method, p, body) => httpLocalImpl(method, p, body),
-    tcpPing: async () => ({ ok: true, ms: 1 }),
-    speedTest: async (url) => { S.speedTestCalls.push(url); return { ok: true, ms: 5, bytes: 1000, url }; },
-    store: { get: async () => undefined, set: async () => ({ ok: true }) },
-    onSvcEvent: () => {},
-  },
   __emberSettings: {},
   addEventListener: () => {},
   setTimeout, clearTimeout,
 };
 global.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } };
 global.window.dispatchEvent = () => {};
-eval(ctlSrc);
-const EC = global.window.EmberControllers;
-const CTRLS = EC.controllers;
-const moz = CTRLS.mozilla;
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcImpl,
+    meta: async () => ({ userData: 'C:\\ud' }),
+    speedTest: async (url) => { S.speedTestCalls.push(url); return { ok: true, ms: 5, bytes: 1000, url }; },
+    fetchText: async () => ({ ok: true, text: 'x' }),
+    prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
+    mozillaDashboard: async (opts) => httpLocalImpl(opts.method, opts.path, opts.body),
+    mozillaDashboardStream: async (opts, onLine) => {
+      const r = await httpLocalImpl(opts.method, opts.path, opts.body);
+      if (!r || r.status !== 200) return r;
+      const locs = (r.json && r.json.locations) || [];
+      for (const loc of locs) onLine(JSON.stringify(loc));
+      const results = (r.json && r.json.results) || null;
+      if (results) for (const [code, ms] of Object.entries(results)) onLine(JSON.stringify({ code, ping_ms: ms }));
+      onLine(JSON.stringify({ done: true }));
+      return { status: 200, streamed: true };
+    },
+    storeGet: async () => undefined,
+    storeSet: async () => ({ ok: true }),
+  });
+}
+let EC = null, CTRLS = null, moz = null;
 
 (async () => {
+  await startHost();
+  eval(ctlSrc);
+  EC = global.window.EmberControllers;
+  CTRLS = EC.controllers;
+  moz = CTRLS.mozilla;
   ok(!!EC && !!moz, 'harness: controllers load under the stub');
   moz.donorWaitMs = 2500;
 

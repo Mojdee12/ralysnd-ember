@@ -43,17 +43,32 @@
  *       signInCancel's stale "this route only" comment fixed.
  * Part A: real controllers.js under a window stub whose
  * bridges model main's state. Part B: real emberDialog under
- * a DOM stub + app.js source locks. Part D: real main.js
- * under an electron stub, handlers executed.
+ * a DOM stub + app.js source locks. Part D: the REAL main.js
+ * host functions (dashboard validator + adopt + sign-in view,
+ * extracted by main-blocks.cjs) under stubs, with the HTTP
+ * route table locked as the contract that exposes them.
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — Part A
+ * drives the REAL HTTP API server (shared http-stub-host.cjs)
+ * with the fake core behind its mozillaDashboard dep; the
+ * adopt verb, the current-base getter, the view verbs and the
+ * clear-storage verb are http-api deps (same semantics as
+ * main's real verbs, whose own locks live in Part D). The
+ * flow now ALWAYS opens the in-app view, so N1's view stub
+ * opens the REAL view helper (EC.mozillaSignInView) and the
+ * G5-1 refused-open case is a failing startSignInView dep.
  * Run: node electron/tools/repair2048l-stub-test.cjs */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const net = require('net');
+const { startStubHost } = require('./http-stub-host.cjs');
+const { loadMainBlocks } = require('./main-blocks.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+const httpApiSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'http-api.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -86,7 +101,7 @@ const S = {
   viewCloseCalls: 0, storageClears: 0,
   mode: 'advance', advanceAfter: 3, polls: 0, signInPosts: 0, deletes: [],
   answers: [], browserAnswers: [], answered: false, statusConnectFailure: '', statusWakeError: '',
-  lastState: null,
+  lastState: null, viewSeq: 0, currentViewId: null, viewSettled: {}, viewOpenFails: false,
 };
 function resetCore() {
   S.httpCalls = []; S.polls = 0; S.signInPosts = 0; S.deletes = [];
@@ -96,6 +111,11 @@ function resetCore() {
   S.mainBase = 'http://127.0.0.1:10820'; S.adoptSucceeds = false;
   S.viewCloseCalls = 0; S.storageClears = 0;
   S.statusConnectFailure = ''; S.statusWakeError = '';
+  /* BUILD 2059: viewSeq is deliberately NOT reset — view ids
+   * are unique per suite run (as in real main.js), so a late
+   * settle-close from the previous flow can never poison the
+   * next test's view (same id, pre-settled). */
+  S.currentViewId = null; S.viewSettled = {}; S.viewOpenFails = false;
 }
 async function httpLocalImpl(method, p, body) {
   S.httpCalls.push([method, p, body]);
@@ -152,6 +172,23 @@ async function httpLocalImpl(method, p, body) {
   if (method === 'POST' && p === '/api/bootstrap/prepare') return j(200, { ok: true });
   return j(404, { error: 'unknown route ' + p });
 }
+/* The fake core as http-api deps. The adopt verb models main:
+ * it probes the recorded listen (adoptSucceeds) and re-aims
+ * the suite's main base ONLY on success; the recorded READ is
+ * pure. The sign-in view dep answers {viewId} and never
+ * settles on its own — the poll owns the verdict; closing a
+ * view settles it (null) so the renderer's long-poll ends. */
+function dashboardAnswer(method, p, body, timeoutMs) {
+  return httpLocalImpl(method, p, body);
+}
+function adoptAnswer() {
+  if (S.adoptSucceeds && S.recorded) {
+    S.livePort = Number(String(S.recorded).split(':').pop());
+    S.mainBase = 'http://' + S.recorded;
+    return { ok: true, listen: S.recorded, base: S.mainBase };
+  }
+  return { ok: false, base: S.mainBase };
+}
 async function svcImpl(method, params) {
   S.calls.push([method, params]);
   switch (method) {
@@ -165,38 +202,35 @@ async function svcImpl(method, params) {
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { tunMode: true },
-  ember: {
-    call: svcImpl,
+};
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async () => null, set: async () => {} },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
     speedTest: async () => ({ ok: true, bytes: 1, ms: 1 }),
     fetchText: async () => ({ ok: true, text: 'x' }),
-    prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => { S.prepCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:' + S.corePort }; },
-    /* The recorded READ: returns the listen, mutates NOTHING
-     * (the delete-the-side-effect model of main after N2). */
     mozillaRecordedListen: async () => S.recorded,
-    /* The ADOPT verb: main probes; only on success does the
-     * core become reachable (livePort follows main's base). */
-    mozillaAdoptRecordedListen: async () => {
-      if (S.adoptSucceeds && S.recorded) {
-        S.livePort = Number(String(S.recorded).split(':').pop());
-        S.mainBase = 'http://' + S.recorded;
-        return { ok: true, listen: S.recorded, base: S.mainBase };
-      }
-      return { ok: false, base: S.mainBase };
-    },
-    mozillaCurrentBase: async () => S.mainBase,
-    mozillaSignInViewClose: async () => { S.viewCloseCalls++; return true; },
+    mozillaAdoptRecordedListen: async () => adoptAnswer(),
+    mozillaCurrentBase: () => S.mainBase,
     mozillaClearSignInStorage: async () => { S.storageClears++; return true; },
-    httpLocal: httpLocalImpl,
-    openExternal: async () => true,
-    onEvent: () => {},
-  },
-};
+    mozillaDashboard: async (opts) => dashboardAnswer(opts.method, opts.path, opts.body, opts.timeoutMs),
+    startSignInView: () => {
+      if (S.viewOpenFails) throw new Error('The sign-in view could not be opened');
+      S.currentViewId = ++S.viewSeq; return { viewId: S.currentViewId };
+    },
+    currentSignInViewId: () => S.currentViewId,
+    closeSignInViewById: (id) => { S.viewCloseCalls++; if (id === S.currentViewId) S.currentViewId = null; S.viewSettled[id] = null; return true; },
+    waitSignInResult: async (viewId) => {
+      if (viewId in S.viewSettled) return { settled: true, result: S.viewSettled[viewId] };
+      return { pending: true };
+    },
+  });
+}
 
 (async () => {
+  await startHost();
   eval(ctrlSrc);
   const EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers && EC.controllers.mozilla, 'A: controllers load under the stub');
@@ -250,14 +284,19 @@ global.window = {
   ok(S.deletes.length === 0, 'M3: the pin failure sends NO core session DELETE (BUILD 2053 M4)', 'deletes=' + S.deletes.length);
 
   /* ---------- N1 (renderer side): every settle path closes the view ---------- */
-  const viewStub = () => new Promise(() => {}); // a view that stays open until closed by the flow
+  /* BUILD 2059: the flow always opens the in-app view — N1's
+   * view stub opens the REAL view helper, whose long-poll
+   * stays pending until the flow's settle closes it. */
+  const viewStub = (url) => EC.mozillaSignInView(url); // a view that stays open until closed by the flow
   resetCore(); resetMoz(); S.mode = 'advance'; S.advanceAfter = 3;
   const rOk = await raceTimeout(moz.mozillaSignInFlow({ openSignInView: viewStub, intervalMs: 10, timeoutMs: 5000 }), 3000);
+  await sleep(50); // BUILD 2059: the settle close is a fire-and-forget HTTP POST — let it land before asserting
   ok(rOk.settled && !rOk.err && S.viewCloseCalls >= 1,
     'N1: poll-success settle closes the sign-in view', 'closes=' + S.viewCloseCalls + ' err=' + (rOk.err && rOk.err.message));
 
   resetCore(); resetMoz(); S.mode = 'stay';
   const rDl = await raceTimeout(moz.mozillaSignInFlow({ openSignInView: viewStub, intervalMs: 10, timeoutMs: 250 }), 2500);
+  await sleep(50); // BUILD 2059: see rOk — drain the fire-and-forget settle close
   ok(rDl.settled && !!rDl.err && S.viewCloseCalls >= 1,
     'N1: the deadline settle closes the sign-in view', 'closes=' + S.viewCloseCalls);
 
@@ -270,11 +309,13 @@ global.window = {
   await sleep(120);
   await moz.abandonSignInFlow();
   const rCancel = await raceTimeout(flowCancel, 2500);
+  await sleep(50); // BUILD 2059: drain BOTH closes (abandon + finally) before asserting
   ok(rCancel.settled && !!rCancel.err && /cancel/i.test(rCancel.err.message) && S.viewCloseCalls >= 1,
     'N1: cancel (stop / page-leave path) closes the sign-in view', 'closes=' + S.viewCloseCalls);
 
   resetCore(); resetMoz(); S.mode = 'failed';
   const rFail = await raceTimeout(moz.mozillaSignInFlow({ openSignInView: viewStub, intervalMs: 10, timeoutMs: 5000 }), 3000);
+  await sleep(50); // BUILD 2059: drain the fire-and-forget settle close
   ok(rFail.settled && !!rFail.err && /access_denied/.test(rFail.err.message) && S.viewCloseCalls >= 1,
     'N1: a terminal failed step closes the sign-in view', 'closes=' + S.viewCloseCalls + ' err=' + (rFail.err && rFail.err.message));
 
@@ -303,12 +344,15 @@ global.window = {
     'N4: a missing auth_url sends NO session DELETE before the flow fails (BUILD 2053 M4)',
     (rN.err && rN.err.message) + ' deletes=' + S.deletes.length);
 
-  /* G5-1 (confirmation re-review): the external-fallback OPEN failures
-   * DELETE the session too — N4's class on the no-view branch. */
-  resetCore(); resetMoz(); S.mode = 'happy';
-  const rO1 = await raceTimeout(moz.mozillaSignInFlow({ openExternal: async () => false, intervalMs: 10, timeoutMs: 5000 }), 3000);
+  /* G5-1 (confirmation re-review): the view-open failure
+   * class — BUILD 2059: the flow always opens the in-app
+   * view, so a refused open is a failing startSignInView dep,
+   * not a refused external browser. The flow still fails
+   * with the host's words and sends NO session DELETE. */
+  resetCore(); resetMoz(); S.mode = 'happy'; S.viewOpenFails = true;
+  const rO1 = await raceTimeout(moz.mozillaSignInFlow({ intervalMs: 10, timeoutMs: 5000 }), 3000);
   ok(rO1.settled && !!rO1.err && /could not be opened/.test(rO1.err.message) && S.deletes.length === 0,
-    'G5-1: a refused external open sends NO session DELETE before the flow fails (BUILD 2053 M4)',
+    'G5-1: a refused view open sends NO session DELETE before the flow fails (BUILD 2053 M4)',
     (rO1.err && rO1.err.message) + ' deletes=' + S.deletes.length);
 
   /* The no-bridge throw (openExternal absent) is the same guard shape;
@@ -411,16 +455,13 @@ global.window = {
   ok(/if \(mozillaSignInFlight && mozillaSignInUsesView\) return;/.test(verifyFn),
     'L4: the paste box\'s click guard reads the LIVE flight state, not the creation-time snapshot');
 
-  /* ================= Part D — real main.js under an electron stub ================= */
+  /* ================= Part D — real main.js host functions + HTTP routes ================= */
   {
-    const Module = require('module');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2048l-'));
     fs.writeFileSync(path.join(tmp, 'config.json'), JSON.stringify({ dashboard: { listen: '127.0.0.1:10829' } }));
-    const handlers = {};
     const fetchCalls = [];
     let probe29 = false; // whether anything answers at the recorded listen 10829
-    const origFetch = global.fetch;
-    global.fetch = (url, opts) => {
+    const fakeFetch = (url, opts) => {
       fetchCalls.push([String(url), opts || {}]);
       if (String(url).includes(':10829') && !probe29) return Promise.reject(new Error('fetch failed (ECONNREFUSED)'));
       return Promise.resolve({ status: 200, ok: true, text: async () => '{}' });
@@ -448,116 +489,102 @@ global.window = {
       isVisible() { return true; } show() {} hide() {} minimize() {} maximize() {} unmaximize() {}
     }
     FakeBW.instances = [];
-    class FakeTray { setToolTip() {} setContextMenu() {} }
     const clearedPartitions = [];
-    const electronStub = {
-      app: {
-        isPackaged: false,
-        commandLine: { appendSwitch() {} },
-        setPath() {}, getPath: () => tmp, getVersion: () => '2.2.0',
-        setLoginItemSettings() {},
-        requestSingleInstanceLock: () => true,
-        on() {}, whenReady: () => new Promise(() => {}), quit() {},
-      },
+    const gate = require(path.join(__dirname, '..', 'signin-view-gate.cjs'));
+    const B = loadMainBlocks(mainSrc, {
+      app: { getPath: () => tmp },
       BrowserWindow: FakeBW,
-      Tray: FakeTray,
-      Menu: { buildFromTemplate: t => t },
-      ipcMain: { handle: (n, f) => { handlers[n] = f; }, on: () => {} },
-      safeStorage: { isEncryptionAvailable: () => true, encryptString: s => Buffer.from(String(s)), decryptString: b => Buffer.from(b).toString() },
-      shell: { openExternal: async () => {} },
-      nativeImage: { createFromPath: () => ({ isEmpty: () => true, resize: () => ({}) }), createEmpty: () => ({}) },
-      screen: { getDisplayNearestPoint: () => ({ workAreaSize: { width: 1600, height: 1000 } }),
-        getPrimaryDisplay: () => ({ workAreaSize: { width: 1600, height: 1000 } }),
-        getCursorScreenPoint: () => ({ x: 0, y: 0 }),
-        getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }), on() {} },
-      dialog: { showSaveDialog: async () => ({ canceled: true }), showOpenDialog: async () => ({ canceled: true }) },
       session: { fromPartition: name => ({ webRequest: { onBeforeRequest() {} },
         clearStorageData: async () => { clearedPartitions.push(name); } }) },
-      globalShortcut: { register: () => true, unregister() {}, unregisterAll() {} },
+      hostLog: { log: () => {} },
+      fetch: fakeFetch, net, fs, path,
+      isMozillaSignInUrl: gate.isMozillaSignInUrl,
+      mozillaSignInSuccessResult: gate.mozillaSignInSuccessResult,
+      emitSvcEvent: () => {}, win: null,
+    });
+    /* Settled-result probe: 'unsettled' if nothing settles
+     * within 60 ms, else the recorded result. */
+    const probeSettled = async (viewId) => {
+      const r = await Promise.race([
+        B.waitMozillaSignInResult(viewId, 1000).then(x => x.settled ? x.result : 'unsettled'),
+        sleep(60).then(() => 'unsettled'),
+      ]);
+      return r;
     };
-    const origLoad = Module._load;
-    Module._load = function (req, ...rest) { return req === 'electron' ? electronStub : origLoad.call(this, req, ...rest); };
-    let mainLoaded = true;
-    try { require(path.join(__dirname, '..', 'main.js')); } catch (e) { mainLoaded = false; ok(false, 'D: the real main.js loads under the electron stub', String(e && e.stack || e)); }
-    finally { Module._load = origLoad; }
-    if (mainLoaded) {
-      ok(!!handlers['ember:mozillaSignInViewClose'] && !!handlers['ember:mozillaAdoptRecordedListen'] &&
-         !!handlers['ember:mozillaCurrentBase'] && !!handlers['ember:mozillaClearSignInStorage'],
-        'D: main.js registers the view-close / adopt / current-base / clear-storage bridge verbs');
+    /* The HTTP route table exposes the host functions — the
+     * ipcMain handlers are gone, the routes are the contract. */
+    ok(/method: 'POST', pattern: \['api', 'mozilla', 'dashboard'\]/.test(httpApiSrc) &&
+       /method: 'POST', pattern: \['api', 'mozilla', 'signin-view'\]/.test(httpApiSrc) &&
+       /method: 'POST', pattern: \['api', 'mozilla', 'signin-view', ':viewId', 'close'\]/.test(httpApiSrc) &&
+       /method: 'GET', pattern: \['api', 'mozilla', 'signin-view', ':viewId', 'result'\]/.test(httpApiSrc) &&
+       /method: 'GET', pattern: \['api', 'mozilla', 'current-base'\]/.test(httpApiSrc) &&
+       /method: 'GET', pattern: \['api', 'mozilla', 'recorded-listen'\]/.test(httpApiSrc) &&
+       /method: 'POST', pattern: \['api', 'mozilla', 'adopt-recorded-listen'\]/.test(httpApiSrc),
+      'D: http-api exposes the dashboard / sign-in view / current-base / recorded-listen / adopt routes');
+    ok(/mozillaDashboard, mozillaDashboardStream,/.test(mainSrc) &&
+       /mozillaRecordedListen, mozillaAdoptRecordedListen,/.test(mainSrc) &&
+       /mozillaCurrentBase: mozillaApiBase, mozillaClearSignInStorage/.test(mainSrc) &&
+       /startSignInView: startMozillaSignInView,/.test(mainSrc) &&
+       /closeSignInViewById: closeMozillaSignInViewById,/.test(mainSrc) &&
+       /waitSignInResult: waitMozillaSignInResult,/.test(mainSrc),
+      'D: main.js wires the dashboard + adopt + view + clear-storage deps into createHttpApi');
 
-      /* ----- C8: the httpLocal refusal names DELETE ----- */
-      const putRes = await handlers['net:httpLocal'](null, { method: 'PUT', path: '/api/status' });
-      ok(putRes.status === 0 && /DELETE/.test(putRes.error || ''),
-        'C8: the net:httpLocal method refusal names DELETE (DELETE exists now)', JSON.stringify(putRes));
+    /* ----- C8: the httpLocal refusal names DELETE ----- */
+    const putRes = await B.mozillaDashboard({ method: 'PUT', path: '/api/status' });
+    ok(putRes.status === 0 && /DELETE/.test(putRes.error || ''),
+      'C8: the mozillaDashboard method refusal names DELETE (DELETE exists now)', JSON.stringify(putRes));
 
-      /* ----- N1: invoke-twice supersedes, never null-as-cancel ----- */
-      const viewHandler = handlers['ember:mozillaSignInView'];
-      let s1 = false, v1 = '__unset__';
-      const vp1 = viewHandler(null, AUTH_URL).then(v => { s1 = true; v1 = v; });
-      await sleep(30);
-      const w1 = FakeBW.instances[FakeBW.instances.length - 1];
-      ok(!!w1 && w1.loadedUrl === AUTH_URL, 'N1: the first invoke opens the sign-in window', w1 && w1.loadedUrl);
-      let s2 = false, v2 = '__unset__';
-      const vp2 = viewHandler(null, AUTH_URL).then(v => { s2 = true; v2 = v; });
-      await sleep(30);
-      const w2 = FakeBW.instances[FakeBW.instances.length - 1];
-      ok(s1 && !!v1 && v1.superseded === true,
-        'N1: the superseded invoke resolves with the distinct {superseded} outcome — never null-as-cancel', JSON.stringify(v1));
-      ok(!!w2 && w2 !== w1 && w2.loadedUrl === AUTH_URL && w1.closedFlag && !s2,
-        'N1: the second invoke gets a FRESH live window (the old one is closed, the new flow is pending)',
-        'instances=' + FakeBW.instances.length + ' s2=' + s2);
-      /* ----- N1: the close verb settles the pending invoke as user-close ----- */
-      if (typeof handlers['ember:mozillaSignInViewClose'] === 'function') {
-        await handlers['ember:mozillaSignInViewClose']();
-        await raceTimeout(vp2, 1000);
-        ok(s2 && v2 === null && w2.closedFlag,
-          'N1: ember:mozillaSignInViewClose closes the window and settles its pending invoke (null)',
-          's2=' + s2 + ' v2=' + JSON.stringify(v2) + ' closed=' + w2.closedFlag);
-      }
+    /* ----- N1: invoke-twice supersedes, never null-as-cancel ----- */
+    const view1 = B.startMozillaSignInView(AUTH_URL);
+    await sleep(30);
+    const w1 = FakeBW.instances[FakeBW.instances.length - 1];
+    ok(typeof view1.viewId === 'number' && !!w1 && w1.loadedUrl === AUTH_URL, 'N1: the first invoke opens the sign-in window', JSON.stringify(view1) + ' ' + (w1 && w1.loadedUrl));
+    const view2 = B.startMozillaSignInView(AUTH_URL);
+    await sleep(30);
+    const w2 = FakeBW.instances[FakeBW.instances.length - 1];
+    const val1 = await B.waitMozillaSignInResult(view1.viewId, 1000);
+    ok(val1.settled === true && val1.result && val1.result.superseded === true,
+      'N1: the superseded invoke settles with the distinct {superseded} outcome — never null-as-cancel', JSON.stringify(val1));
+    ok(!!w2 && w2 !== w1 && w2.loadedUrl === AUTH_URL && w1.closedFlag && (await probeSettled(view2.viewId)) === 'unsettled',
+      'N1: the second invoke gets a FRESH live window (the old one is closed, the new flow is pending)',
+      'instances=' + FakeBW.instances.length);
+    /* ----- N1: the close verb settles the pending invoke as user-close ----- */
+    B.closeMozillaSignInViewById(view2.viewId);
+    const val2 = await B.waitMozillaSignInResult(view2.viewId, 1000);
+    ok(val2.settled === true && val2.result === null && w2.closedFlag,
+      'N1: closeMozillaSignInViewById closes the window and settles its pending invoke (null)',
+      'result=' + JSON.stringify(val2.result) + ' closed=' + w2.closedFlag);
 
-      /* ----- N2: the recorded READ has no side effect on main's base ----- */
-      const rec = await handlers['ember:mozillaRecordedListen']();
-      ok(rec === '127.0.0.1:10829', 'N2: the recorded read still returns config.json\'s listen verbatim', String(rec));
-      fetchCalls.length = 0;
-      await handlers['net:httpLocal'](null, { method: 'GET', path: '/api/status' });
-      ok(fetchCalls.length === 1 && fetchCalls[0][0] === 'http://127.0.0.1:10820/api/status',
-        'N2: after the recorded read, main\'s base is UNCHANGED (delete-the-side-effect)', JSON.stringify(fetchCalls.map(c => c[0])));
+    /* ----- N2: the recorded READ has no side effect on main's base ----- */
+    const rec = B.mozillaRecordedListen();
+    ok(rec === '127.0.0.1:10829', 'N2: the recorded read still returns config.json\'s listen verbatim', String(rec));
+    ok(B.mozillaCurrentBase() === 'http://127.0.0.1:10820',
+      'N2: after the recorded read, main\'s base is UNCHANGED (delete-the-side-effect)', B.mozillaCurrentBase());
 
-      /* ----- N2: a failed adopt probe leaves main's base unchanged ----- */
-      probe29 = false;
-      const adoptFail = typeof handlers['ember:mozillaAdoptRecordedListen'] === 'function'
-        ? await handlers['ember:mozillaAdoptRecordedListen']() : null;
-      ok(!!adoptFail && adoptFail.ok === false,
-        'N2: the adopt verb reports failure when the recorded listen does not answer', JSON.stringify(adoptFail));
-      fetchCalls.length = 0;
-      await handlers['net:httpLocal'](null, { method: 'GET', path: '/api/status' });
-      ok(fetchCalls.length === 1 && fetchCalls[0][0] === 'http://127.0.0.1:10820/api/status',
-        'N2: a failed adoption leaves main\'s base unchanged', JSON.stringify(fetchCalls.map(c => c[0])));
-      const baseNow = typeof handlers['ember:mozillaCurrentBase'] === 'function'
-        ? await handlers['ember:mozillaCurrentBase']() : '__missing__';
-      ok(baseNow === 'http://127.0.0.1:10820', 'M3: the current-base getter reports main\'s actual base', String(baseNow));
+    /* ----- N2: a failed adopt probe leaves main's base unchanged ----- */
+    probe29 = false;
+    const adoptFail = await B.mozillaAdoptRecordedListen();
+    ok(!!adoptFail && adoptFail.ok === false,
+      'N2: the adopt verb reports failure when the recorded listen does not answer', JSON.stringify(adoptFail));
+    ok(B.mozillaCurrentBase() === 'http://127.0.0.1:10820',
+      'N2: a failed adoption leaves main\'s base unchanged', B.mozillaCurrentBase());
+    ok(B.mozillaCurrentBase() === 'http://127.0.0.1:10820', 'M3: the current-base getter reports main\'s actual base', B.mozillaCurrentBase());
 
-      /* ----- N2: a successful adopt probe re-aims main's base ----- */
-      probe29 = true;
-      const adoptOk = typeof handlers['ember:mozillaAdoptRecordedListen'] === 'function'
-        ? await handlers['ember:mozillaAdoptRecordedListen']() : null;
-      ok(!!adoptOk && adoptOk.ok === true && adoptOk.base === 'http://127.0.0.1:10829',
-        'N2: a successful adoption returns the base it settled on', JSON.stringify(adoptOk));
-      fetchCalls.length = 0;
-      await handlers['net:httpLocal'](null, { method: 'GET', path: '/api/status' });
-      ok(fetchCalls.length === 1 && fetchCalls[0][0] === 'http://127.0.0.1:10829/api/status',
-        'N2: after adoption, net:httpLocal actually reaches the recorded listen', JSON.stringify(fetchCalls.map(c => c[0])));
+    /* ----- N2: a successful adopt probe re-aims main's base ----- */
+    probe29 = true;
+    const adoptOk = await B.mozillaAdoptRecordedListen();
+    ok(!!adoptOk && adoptOk.ok === true && adoptOk.base === 'http://127.0.0.1:10829',
+      'N2: a successful adoption returns the base it settled on', JSON.stringify(adoptOk));
+    ok(B.mozillaCurrentBase() === 'http://127.0.0.1:10829',
+      'N2: after adoption, main\'s base IS the recorded listen', B.mozillaCurrentBase());
 
-      /* ----- L5: sign-out storage clear targets the sign-in partition ----- */
-      if (typeof handlers['ember:mozillaClearSignInStorage'] === 'function') {
-        const clr = await handlers['ember:mozillaClearSignInStorage']();
-        ok(clr === true && clearedPartitions.includes('ember-mozilla-signin'),
-          'L5: the clear-storage verb clears the ember-mozilla-signin partition', JSON.stringify(clearedPartitions));
-      }
-    }
-    global.fetch = origFetch;
+    /* ----- L5: sign-out storage clear targets the sign-in partition ----- */
+    const clr = await B.mozillaClearSignInStorage();
+    ok(clr === true && clearedPartitions.includes('ember-mozilla-signin'),
+      'L5: the clear-storage verb clears the ember-mozilla-signin partition', JSON.stringify(clearedPartitions));
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
   }
+
 
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');

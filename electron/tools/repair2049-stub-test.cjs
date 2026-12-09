@@ -14,9 +14,14 @@
  * {socks} (a BARE prepare is never sent), and stops the donor
  * in finally; generation-cancel with the self-cascade
  * exemption; relay via /api/bootstrap/relay + {relay:true}.
- * Exit code is the gate: 0 = all green. */
+ * Exit code is the gate: 0 = all green.
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * suite drives the REAL HTTP API server (shared
+ * http-stub-host.cjs); svc verbs ride hostCall unchanged and
+ * the scripted core is the mozillaDashboard dep. */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 
@@ -86,29 +91,35 @@ async function svcStub(method, params) {
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { mozillaBootstrap: 'v2ray' },
-  ember: {
-    call: svcStub,
-    meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async () => null, set: async () => {} },
-    tcpPing: async () => ({ ok: S.donorUp, ms: 1 }),
-    httpLocal,
-    prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
-    onEvent: () => {},
-  },
 };
-eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
-const EC = global.window.EmberControllers;
-EC.controllers.v2ray = donor; // the fake donor controller (the real Xray face is shadowed for this suite, as psiphon was before the cut)
-const moz = EC.controllers.mozilla;
-moz.donorPollMs = 40;
-/* BUILD 2059: the v2ray donor starts through the production
- * donorStartHook seam (app.js hands it through; _startDonor
- * throws 'no donor start hook' without one). The hook starts
- * the fake donor controller and returns it as the active face
- * — the same shape the shipped hook returns. */
-moz.donorStartHook = async (d) => { const c = EC.controllers[d]; await c.start(); return c; };
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcStub,
+    meta: async () => ({ userData: 'C:\\ud' }),
+    tcpPing: async () => ({ ok: S.donorUp, ms: 1 }),
+    speedTest: async () => ({ ok: true, bytes: 1000, ms: 1 }),
+    fetchText: async () => ({ ok: true, text: 'x' }),
+    mozillaDashboard: async (opts) => httpLocal(opts.method, opts.path, opts.body),
+    prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
+  });
+}
+let EC = null, moz = null;
 
 (async () => {
+  await startHost();
+  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
+  EC = global.window.EmberControllers;
+  EC.controllers.v2ray = donor; // the fake donor controller (the real Xray face is shadowed for this suite, as psiphon was before the cut)
+  moz = EC.controllers.mozilla;
+  moz.donorPollMs = 40;
+  /* BUILD 2059: the v2ray donor starts through the production
+   * donorStartHook seam (app.js hands it through; _startDonor
+   * throws 'no donor start hook' without one). The hook starts
+   * the fake donor controller and returns it as the active face
+   * — the same shape the shipped hook returns. */
+  moz.donorStartHook = async (d) => { const c = EC.controllers[d]; await c.start(); return c; };
+
   ok(!!EC && !!moz && typeof moz.prepareIfNeeded === 'function', 'harness: controllers load; prepareIfNeeded exists');
 
   /* ---------- ordering lock: donor start → prepare {socks} → donor stop ---------- */

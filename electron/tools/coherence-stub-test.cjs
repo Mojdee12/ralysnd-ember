@@ -89,7 +89,7 @@ check('adoption only fires when the selection differs (loop/redundancy guard)',
 check('adoption updates the in-memory selection',
   /store\.selectedEngine = eng;/.test(listenerChunk));
 check('adoption persists the selection',
-  listenerChunk.includes("window.ember.store.set('selectedEngine', eng);"));
+  listenerChunk.includes("storeSet('selectedEngine', eng);"));
 check('adoption runs BEFORE the rail/connect-bar refresh (home paints the adopted engine in the same pass)',
   listenerChunk.indexOf('store.selectedEngine = eng;') > -1 &&
   listenerChunk.indexOf('store.selectedEngine = eng;') < listenerChunk.indexOf('refreshRailStates();'));
@@ -113,7 +113,10 @@ const R = {}; // results filled by the driver inside the eval scope
   const esc = s => String(s == null ? '' : s);
   const store = { selectedEngine: 'lantern' };
   const persistCalls = [];
-  const window = { ember: { store: { set: (k, v) => { persistCalls.push([k, v]); return Promise.resolve(); } } } };
+  /* BUILD 2059 (R-HTTP): persistence is the free storeSet
+   * helper (PUT /api/store/<key>), not window.ember.store. */
+  const window = {};
+  async function storeSet(k, v) { persistCalls.push([k, v]); return true; }
   const engineOf = s => (ENGINES.includes(s) ? s : (s === 'home' || s === 'home-connected' ? store.selectedEngine : null));
   const sessionStartByEngine = {}; // module-level in app.js (Home SESSION clock)
   const refreshCounts = { rail: 0, bar: 0 };
@@ -195,7 +198,7 @@ check('harness: suffix cache is keyed by screen (mozilla kept its own)',
   R.cachedMozilla === 'signed in.' && R.heroBackOnV2ray === '<b>disconnected</b> — 3 config(s) on this machine.',
   R.heroBackOnV2ray);
 check('harness: Connected transition adopted the connected engine into store.selectedEngine', R.adopted === 'v2ray');
-check('harness: adoption persisted selectedEngine via window.ember.store.set',
+check('harness: adoption persisted selectedEngine via storeSet (PUT /api/store/selectedEngine)',
   JSON.stringify(R.persistOnConnect) === JSON.stringify([['selectedEngine', 'v2ray']]), JSON.stringify(R.persistOnConnect));
 check('harness: listener still refreshed rail + connect bar', JSON.stringify(R.refreshed) === JSON.stringify([1, 1]));
 check('harness: listener re-composed the hero sentence to the connected word with the cached suffix',

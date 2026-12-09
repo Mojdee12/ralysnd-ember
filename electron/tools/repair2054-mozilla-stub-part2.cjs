@@ -299,9 +299,12 @@ module.exports = async (ctx) => {
     'F1b: the panel CSS gives the panel block width and a flex header (no one-word-per-line squeeze)');
   ok(/appExeName: path\.basename\(process\.execPath\)/.test(mainSrc),
     'F3: main.js constructs the TunManager with the app executable name');
-  const dfIdx = mainSrc.indexOf("on('did-fail-load'");
-  const dfBlock = dfIdx >= 0 ? mainSrc.slice(dfIdx, dfIdx + 700) : '';
-  ok(dfIdx >= 0 && /errorDescription/.test(dfBlock) && !/validatedURL/.test(dfBlock.split('hostLog.log')[1] || ''),
+  /* BUILD 2059: indexOf finds the APP window's did-fail-load
+   * first (line ~664) — the lock is the SIGN-IN VIEW's
+   * handler, located by its own log line. */
+  const dfLogIdx = mainSrc.indexOf("hostLog.log('ember-host: mozilla sign-in view did-fail-load:");
+  const dfBlock = dfLogIdx >= 0 ? mainSrc.slice(Math.max(0, dfLogIdx - 400), dfLogIdx + 400) : '';
+  ok(dfLogIdx >= 0 && /errorDescription/.test(dfBlock) && !/validatedURL/.test(dfBlock.split('hostLog.log')[1] || ''),
     'F3: the sign-in view logs load failures with the error only — the URL is never logged (privacy law)');
 
   console.log('--- part 2 done');

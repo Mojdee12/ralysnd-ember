@@ -24,16 +24,26 @@
  *        generic emberPrompt survives dismissEmberDialog() (the
  *        render() path); a kind:'signin' prompt is dismissed.
  *   A-10 extractRail is deleted from app.js (zero callers).
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — Parts
+ * B/C drive the REAL HTTP API server (shared http-stub-host.cjs)
+ * with the fake core behind its mozillaDashboard dep; the
+ * current-base getter, the view-close verb and the view-id
+ * getter are http-api deps. A-6's main-side locks execute the
+ * REAL main.js host functions (main-blocks.cjs) under stubs.
  * Run: node electron/tools/repair2048m-stub-test.cjs */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const net = require('net');
+const { startStubHost } = require('./http-stub-host.cjs');
+const { loadMainBlocks } = require('./main-blocks.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const cssSrc = fs.readFileSync(path.join(rendererDir, 'app.css'), 'utf8').replace(/\r\n/g, '\n');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+const httpApiSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'http-api.js'), 'utf8').replace(/\r\n/g, '\n');
 const tpl = JSON.parse(fs.readFileSync(path.join(rendererDir, 'templates.json'), 'utf8').replace(/\r\n/g, '\n'));
 /* The A-4 lock compares app.css against the APPROVED Center Stage home
  * sample. The sample's home is windows-parity/renders/ — outside this
@@ -88,6 +98,22 @@ function sliceOf(hay, from, to) {
 /* ================= A-10 — extractRail deleted ================= */
 ok(!/function extractRail\(/.test(appSrc),
   'A-10: extractRail() is deleted from app.js (zero callers, the rail it extracted no longer exists)');
+
+/* BUILD 2059 Phase 2 scan-to-zero locks (F1/F2): the renderer's
+ * bare calls must all resolve — node --check is syntax-only and
+ * the A-5 harness used to stub the missing name away. F1:
+ * stopUrPolling() died with the UR engine in Phase 1 but its
+ * render() call survived, throwing on every render. F2:
+ * engineLabel() was never defined (not even in 2058); the
+ * toggleConnect "already stopping" path threw on it — the file's
+ * own idiom is (ENGINE_LABEL[engine] || engine). The test strips
+ * comments first: the fix comments name the dead identifiers on
+ * purpose, and only a live CALL is a failure. */
+const appSrcCode = appSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+ok(!/stopUrPolling\s*\(/.test(appSrcCode),
+  'SCAN2059-F1: stopUrPolling is gone from app.js (UR polling died with the UR engine; render() must not call it)');
+ok(!/engineLabel\s*\(/.test(appSrcCode),
+  'SCAN2059-F2: engineLabel() is gone from app.js (never defined; use (ENGINE_LABEL[engine] || engine))');
 
 /* ================= A-5 — the shipped frame, through the real render() ================= */
 {
@@ -152,7 +178,14 @@ ok(!/function extractRail\(/.test(appSrc),
       querySelectorAll: () => [],
     };
     function route() { return location.hash.replace('#/', '') || 'home'; }
-    function stopUrPolling() {}
+    /* BUILD 2059 Phase 2 scan-to-zero lock (F1): NO stopUrPolling
+     * stub here — the real render() must not call it. It was the
+     * UR engine's poll stopper; Phase 1 deleted its definition
+     * with UrEngineController but left the call in render(), so
+     * every render threw ReferenceError and boot failed. If this
+     * suite's render() throws on an undefined name, the lock
+     * caught a resurrected dead call — restore the stub NEVER;
+     * delete the call instead. */
     function captureScrollState() { return {}; }
     function restoreScrollState() {}
     function fitStage() {}
@@ -208,32 +241,34 @@ async function httpLocalImpl(method, p) {
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { tunMode: true },
-  ember: {
-    call: async method => (method === 'proc.state' ? { running: true } : { ok: true }),
+};
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: async (method) => (method === 'proc.state' ? { running: true } : { ok: true }),
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async () => null, set: async () => {} },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
     speedTest: async () => ({ ok: true, bytes: 1, ms: 1 }),
     fetchText: async () => ({ ok: true, text: 'x' }),
-    prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
     mozillaRecordedListen: async () => null,
     mozillaAdoptRecordedListen: async () => ({ ok: false }),
-    mozillaCurrentBase: async () => {
+    /* The current-base getter: throws after the first call
+     * when the A-7 flag is set (the getter-failure case). */
+    mozillaCurrentBase: () => {
       S.currentBaseCalls++;
       if (S.throwBaseAfterFirst && S.currentBaseCalls > 1) throw new Error('IPC blew up');
       return 'http://127.0.0.1:10820';
     },
-    mozillaSignInViewClose: async id => { S.viewCloseArgs.push(id); return true; },
-    mozillaSignInViewId: async () => 42,
     mozillaClearSignInStorage: async () => true,
-    httpLocal: httpLocalImpl,
-    openExternal: async () => true,
-    onEvent: () => {},
-  },
-};
+    mozillaDashboard: async (opts) => httpLocalImpl(opts.method, opts.path),
+    startSignInView: () => ({ viewId: 42 }),
+    currentSignInViewId: () => 42,
+    closeSignInViewById: (id) => { S.viewCloseArgs.push(id); return true; },
+  });
+}
 
 (async () => {
+  await startHost();
 /* ================= A-9 — dismissal scoped to the sign-in kind ================= */
 {
   class El {
@@ -277,6 +312,7 @@ global.window = {
 
   /* ---------- A-6 (renderer side): the close names the flow's view id ---------- */
   moz._closeSignInView(7);
+  await sleep(50); // BUILD 2059: the close is a fire-and-forget HTTP POST — let it land before asserting
   ok(S.viewCloseArgs.length === 1 && S.viewCloseArgs[0] === 7,
     'A-6: _closeSignInView passes the flow\'s view id through to the bridge verb', JSON.stringify(S.viewCloseArgs));
   S.viewCloseArgs = [];
@@ -290,6 +326,7 @@ global.window = {
   await sleep(150);
   if (closeViewA6) closeViewA6(null);
   const rA6 = await raceTimeout(flowA6, 2500);
+  await sleep(50); // BUILD 2059: the settle close is a fire-and-forget HTTP POST — let it land before asserting
   ok(rA6.settled && !!rA6.err && /closed/i.test(rA6.err.message) &&
      S.viewCloseArgs.length >= 1 && S.viewCloseArgs.every(a => a === 42),
     'A-6: the flow learns its view id from main (mozillaSignInViewId) and every settle close names THAT id (42)',
@@ -310,11 +347,9 @@ global.window = {
   ok(S.deletes.length === 0, 'A-7: the unverifiable pin sends NO core session DELETE (BUILD 2053 M4)', 'deletes=' + S.deletes.length);
   S.throwBaseAfterFirst = false;
 
-  /* ================= A-6 — the REAL main handlers ================= */
+  /* ================= A-6 — the REAL main host functions ================= */
   {
-    const Module = require('module');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2048m-'));
-    const handlers = {};
     class FakeWebContents {
       constructor() { this.handlers = {}; }
       on(ev, fn) { this.handlers[ev] = fn; }
@@ -338,79 +373,70 @@ global.window = {
       isVisible() { return true; } show() {} hide() {} minimize() {} maximize() {} unmaximize() {}
     }
     FakeBW.instances = [];
-    class FakeTray { setToolTip() {} setContextMenu() {} }
-    const electronStub = {
-      app: {
-        isPackaged: false,
-        commandLine: { appendSwitch() {} },
-        setPath() {}, getPath: () => tmp, getVersion: () => '2.2.0',
-        setLoginItemSettings() {},
-        requestSingleInstanceLock: () => true,
-        on() {}, whenReady: () => new Promise(() => {}), quit() {},
-      },
+    const gate = require(path.join(__dirname, '..', 'signin-view-gate.cjs'));
+    const B = loadMainBlocks(mainSrc, {
+      app: { getPath: () => tmp },
       BrowserWindow: FakeBW,
-      Tray: FakeTray,
-      Menu: { buildFromTemplate: t => t },
-      ipcMain: { handle: (n, f) => { handlers[n] = f; }, on: () => {} },
-      safeStorage: { isEncryptionAvailable: () => true, encryptString: s => Buffer.from(String(s)), decryptString: b => Buffer.from(b).toString() },
-      shell: { openExternal: async () => {} },
-      nativeImage: { createFromPath: () => ({ isEmpty: () => true, resize: () => ({}) }), createEmpty: () => ({}) },
-      screen: { getDisplayNearestPoint: () => ({ workAreaSize: { width: 1600, height: 1000 } }),
-        getPrimaryDisplay: () => ({ workAreaSize: { width: 1600, height: 1000 } }),
-        getCursorScreenPoint: () => ({ x: 0, y: 0 }),
-        getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }), on() {} },
-      dialog: { showSaveDialog: async () => ({ canceled: true }), showOpenDialog: async () => ({ canceled: true }) },
       session: { fromPartition: () => ({ webRequest: { onBeforeRequest() {} }, clearStorageData: async () => {} }) },
-      globalShortcut: { register: () => true, unregister() {}, unregisterAll() {} },
+      hostLog: { log: () => {} },
+      fetch: async () => ({ status: 200, ok: true, text: async () => '{}' }), net, fs, path,
+      isMozillaSignInUrl: gate.isMozillaSignInUrl,
+      mozillaSignInSuccessResult: gate.mozillaSignInSuccessResult,
+      emitSvcEvent: () => {}, win: null,
+    });
+    /* Settled-result probe: 'unsettled' if nothing settles
+     * within 60 ms, else the recorded result. */
+    const probeSettled = async (viewId) => {
+      const r = await Promise.race([
+        B.waitMozillaSignInResult(viewId, 1000).then(x => x.settled ? x.result : 'unsettled'),
+        sleep(60).then(() => 'unsettled'),
+      ]);
+      return r;
     };
-    const origLoad = Module._load;
-    Module._load = function (req, ...rest) { return req === 'electron' ? electronStub : origLoad.call(this, req, ...rest); };
-    let mainLoaded = true;
-    try { require(path.join(__dirname, '..', 'main.js')); } catch (e) { mainLoaded = false; ok(false, 'A-6: the real main.js loads under the electron stub', String(e && e.stack || e)); }
-    finally { Module._load = origLoad; }
-    if (mainLoaded) {
-      ok(typeof handlers['ember:mozillaSignInViewId'] === 'function' &&
-         typeof handlers['ember:mozillaSignInViewClose'] === 'function',
-        'A-6: main registers the view-id getter and the id-carrying close verb');
-      const viewHandler = handlers['ember:mozillaSignInView'];
-      const idHandler = handlers['ember:mozillaSignInViewId'];
-      const closeHandler = handlers['ember:mozillaSignInViewClose'];
+    ok(/method: 'POST', pattern: \['api', 'mozilla', 'signin-view'\]/.test(httpApiSrc) &&
+       /method: 'POST', pattern: \['api', 'mozilla', 'signin-view', ':viewId', 'close'\]/.test(httpApiSrc) &&
+       /method: 'GET', pattern: \['api', 'mozilla', 'signin-view', 'current'\]/.test(httpApiSrc) &&
+       /method: 'GET', pattern: \['api', 'mozilla', 'signin-view', ':viewId', 'result'\]/.test(httpApiSrc),
+      'A-6: http-api exposes the sign-in view open / close-by-id / current-id / result routes');
+    ok(/startSignInView: startMozillaSignInView,/.test(mainSrc) &&
+       /closeSignInViewById: closeMozillaSignInViewById,/.test(mainSrc) &&
+       /currentSignInViewId: \(\) => mozillaSignInViewId,/.test(mainSrc),
+      'A-6: main.js wires the view open / close-by-id / current-id deps into createHttpApi');
 
-      let s1 = false, v1 = null;
-      const vp1 = viewHandler(null, AUTH_URL).then(v => { s1 = true; v1 = v; });
-      await sleep(30);
-      const w1 = FakeBW.instances[FakeBW.instances.length - 1];
-      const id1 = await idHandler();
-      ok(!!w1 && typeof id1 === 'number',
-        'A-6: the first invoke registers a per-window id', 'id1=' + id1);
+    const view1 = B.startMozillaSignInView(AUTH_URL);
+    await sleep(30);
+    const w1 = FakeBW.instances[FakeBW.instances.length - 1];
+    const id1 = B.mozillaSignInViewId();
+    ok(typeof view1.viewId === 'number' && !!w1 && typeof id1 === 'number' && id1 === view1.viewId,
+      'A-6: the first invoke registers a per-window id', 'id1=' + id1);
 
-      let s2 = false, v2 = '__unset__';
-      const vp2 = viewHandler(null, AUTH_URL).then(v => { s2 = true; v2 = v; });
-      await sleep(30);
-      const w2 = FakeBW.instances[FakeBW.instances.length - 1];
-      const id2 = await idHandler();
-      ok(s1 && !!v1 && v1.superseded === true && v1.viewId === id1,
-        'A-6: the superseded invoke\'s settle result carries ITS window id', JSON.stringify(v1));
-      ok(!!w2 && w2 !== w1 && typeof id2 === 'number' && id2 !== id1,
-        'A-6: the successor window registers a NEW id', 'id1=' + id1 + ' id2=' + id2);
+    const view2 = B.startMozillaSignInView(AUTH_URL);
+    await sleep(30);
+    const w2 = FakeBW.instances[FakeBW.instances.length - 1];
+    const id2 = B.mozillaSignInViewId();
+    const val1 = await B.waitMozillaSignInResult(id1, 1000);
+    ok(val1.settled === true && val1.result && val1.result.superseded === true,
+      'A-6: the superseded invoke settles with the distinct {superseded} outcome — never null-as-cancel', JSON.stringify(val1));
+    ok(!!w2 && w2 !== w1 && typeof id2 === 'number' && id2 !== id1 && (await probeSettled(id2)) === 'unsettled',
+      'A-6: the successor window registers a NEW id and its invoke stays pending (the supersede result is recorded under the OLD id only)',
+      'id1=' + id1 + ' id2=' + id2);
 
-      /* The stale flow settles late and calls its finally-close with id1. */
-      const staleRes = await closeHandler(null, id1);
-      await sleep(20);
-      ok(staleRes === false && !w2.closedFlag && !s2,
-        'A-6: a STALE close (superseded flow\'s id) is a no-op — the successor\'s window stays open and its invoke stays pending',
-        'res=' + staleRes + ' closed=' + w2.closedFlag + ' s2=' + s2);
+    /* The stale flow settles late and calls its finally-close with id1. */
+    const staleRes = B.closeMozillaSignInViewById(id1);
+    await sleep(20);
+    ok(staleRes === false && !w2.closedFlag && (await probeSettled(id2)) === 'unsettled',
+      'A-6: a STALE close (superseded flow\'s id) is a no-op — the successor\'s window stays open and its invoke stays pending',
+      'res=' + staleRes + ' closed=' + w2.closedFlag);
 
-      const matchRes = await closeHandler(null, id2);
-      await raceTimeout(vp2, 1000);
-      ok(matchRes === true && w2.closedFlag && s2 && v2 === null,
-        'A-6: the MATCHING close closes the successor\'s window and settles its invoke (null)',
-        'res=' + matchRes + ' closed=' + w2.closedFlag + ' v2=' + JSON.stringify(v2));
-      ok((await idHandler()) === null, 'A-6: after the close, no current window id remains');
-      await vp1;
-    }
+    const matchRes = B.closeMozillaSignInViewById(id2);
+    const val2 = await B.waitMozillaSignInResult(id2, 1000);
+    ok(matchRes === true && w2.closedFlag && val2.settled === true && val2.result === null,
+      'A-6: the MATCHING close closes the successor\'s window and settles its invoke (null)',
+      'res=' + matchRes + ' closed=' + w2.closedFlag + ' result=' + JSON.stringify(val2.result));
+    ok(B.mozillaSignInViewId() === null, 'A-6: after the close, no current window id remains');
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
   }
+
 
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');

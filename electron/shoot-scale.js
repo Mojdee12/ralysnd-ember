@@ -11,13 +11,20 @@
  *   - .krow label blocks (.t) must have real width.
  * Writes PNGs + a JSON verdict to
  * ~/workspace/ember-app/windows-parity/scalefix/. Exit code 1
- * when any audit fails. */
-const { app, BrowserWindow, ipcMain } = require('electron');
+ * when any audit fails.
+ *
+ * BUILD 2059 Phase 2: the preload bridge is DELETED — the window
+ * loads the renderer from the real HTTP API server over loopback
+ * (shoot-http.cjs starts it with canned deps), mirroring
+ * main.js createWindow; there is no preload and no ipcMain
+ * surface left in this harness. */
+const { app, BrowserWindow } = require('electron');
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { startShootHttpApi } = require('./shoot-http.cjs');
 
 const UD = fs.mkdtempSync(path.join(os.tmpdir(), 'ember-scale-'));
 app.setPath('userData', UD);
@@ -38,23 +45,6 @@ const STORE = {
   settings: {},
 };
 fs.writeFileSync(path.join(UD, 'ember-state.json'), JSON.stringify(STORE));
-
-function registerHarnessIpc() {
-  const f = () => path.join(app.getPath('userData'), 'ember-state.json');
-  ipcMain.handle('app:meta', () => ({ version: '2.2.0', shoot: true, platform: process.platform, appRoot: path.join(__dirname, '..') }));
-  ipcMain.handle('store:get', (_e, key) => { let s = {}; try { s = JSON.parse(fs.readFileSync(f(), 'utf8')); } catch {} return key ? s[key] : s; });
-  ipcMain.handle('store:set', () => true);
-  ipcMain.handle('secret:get', () => null);
-  ipcMain.handle('secret:set', () => true);
-  ipcMain.handle('secret:has', () => false);
-  ipcMain.handle('svc:call', () => Promise.reject(new Error('Ember service unreachable')));
-  ipcMain.handle('svc:status', () => ({ state: 'absent', error: 'not in shoot mode' }));
-  ipcMain.handle('svc:install', () => ({ ok: false, code: null, message: 'not in shoot mode' }));
-  ipcMain.handle('net:tcpPing', () => ({ ok: false, error: 'not in shoot mode' }));
-  ipcMain.handle('updater:check', () => ({ available: false, reason: 'not checked in shoot mode' }));
-  ipcMain.handle('shell:open', () => true);
-  ipcMain.on('app:protection', () => {});
-}
 
 const OUT = path.join(__dirname, '..', '..', 'windows-parity', 'scalefix');
 const SCREENS = ['home', 'home-connected', 'v2ray', 'mozilla', 'lantern',
@@ -109,14 +99,15 @@ const AUDIT = `(() => {
 })()`;
 
 app.whenReady().then(async () => {
-  registerHarnessIpc();
+  const { api, port, setWin } = await startShootHttpApi({ userDataDir: UD, initialStore: STORE });
   fs.mkdirSync(OUT, { recursive: true });
   const verdict = {};
   let failures = 0;
   for (const [w, h] of SIZES) {
     const win = new BrowserWindow({ width: w, height: h, useContentSize: true, show: false, backgroundColor: '#050607',
-      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
-    await win.loadFile(path.join(__dirname, 'renderer', 'index.html'), { hash: '/home' });
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+    setWin(win);
+    await win.loadURL('http://127.0.0.1:' + port + '/#/home');
     await sleep(1100);
     verdict[w + 'x' + h] = {};
     for (const s of SCREENS) {
@@ -141,5 +132,6 @@ app.whenReady().then(async () => {
   }
   fs.writeFileSync(path.join(OUT, 'verdict.json'), JSON.stringify(verdict, null, 2));
   console.log('SCALE AUDIT failures:', failures);
+  await api.stop();
   app.exit(failures ? 1 : 0);
 });

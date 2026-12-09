@@ -31,9 +31,14 @@
  *
  * Loads the REAL renderer/controllers.js under a window stub
  * (the repair2048e/f shape) and source-locks app.js wiring.
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * suite drives the REAL HTTP API server (shared
+ * http-stub-host.cjs) with the fake core behind its
+ * mozillaDashboard dep; svc verbs ride hostCall unchanged.
  * Run: node electron/tools/repair2048g-stub-test.cjs */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
@@ -77,7 +82,11 @@ const S = {
   fetchSocks: { ok: true, bytes: 1000, ms: 5 },
   lanternSelected: null, lanternDisconnected: false,
   mozAccounts: [{ id: 'acc1', email: 'a@example.com' }, { id: 'acc2', email: 'b@example.com' }],
-  mozStatus: { state: { phase: 'on' }, active_account: { email: 'a@example.com' }, pass_expires_at: 1999999999 },
+  mozStatus: { state: { phase: 'on' }, active_account: { email: 'a@example.com' }, pass_expires_at: 1999999999,
+    /* BUILD 2059: a named live upstream, so the traffic proof
+     * returns on evidence instead of running its 45 s window
+     * (accepting defaults true — see mozillaSessionEvidence). */
+    proxy: { upstream: 'nl-01' } },
   mozStatusError: '',
   storeData: {},
 };
@@ -134,25 +143,22 @@ let EC = null;
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { tunMode: true },
-  ember: {
-    call: svcImpl,
+};
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async k => (k in S.storeData ? S.storeData[k] : null), set: async (k, v) => { S.storeData[k] = v; } },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
     speedTest: async opts => probeAware(opts, S.fetchSocks),
     fetchText: async () => ({ ok: true, text: 'x' }),
-    prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
     mozillaRecordedListen: async () => null,
-    writeEngineConfig: async name => 'C:\\ud\\engine-configs\\' + name,
-    httpLocal: httpLocalImpl,
-    openExternal: async () => true,
-    secrets: { set: async (k, v) => { S.secretSets.push([k, v]); }, get: async () => null, has: async () => false },
-    onEvent: () => {},
-  },
-};
+    mozillaDashboard: async (opts) => httpLocalImpl(opts.method, opts.path, opts.body),
+  });
+}
 
 (async () => {
+  await startHost();
   eval(ctrlSrc);
   EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers, 'controllers load under the stub');
@@ -219,7 +225,7 @@ global.window = {
      S.httpCalls.some(c => c[0] === 'POST' && c[1] === '/api/session/link'),
     'G-MOZ-DASHBOARD-LINK: sessionLink drives POST /api/session/link and returns base + one-shot path', link);
   const dashFn = sliceOf(appSrc, 'async function mozillaDashboardLink()', 'async function mozillaSignOut()');
-  ok(/ensureCoreRunning\(\)/.test(dashFn) && /sessionLink\(\)/.test(dashFn) && /openExternal\(url\)/.test(dashFn) &&
+  ok(/ensureCoreRunning\(\)/.test(dashFn) && /sessionLink\(\)/.test(dashFn) && /openExternalUrl\(url\)/.test(dashFn) &&
      /if \(!opened\) throw/.test(dashFn) && /diagnostics/.test(dashFn),
     'G-MOZ-DASHBOARD-OPEN: the Settings Open row ensures the core, opens the session link externally, and a refused open throws');
 

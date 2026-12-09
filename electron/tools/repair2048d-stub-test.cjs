@@ -19,15 +19,24 @@
  * Loads the REAL renderer/controllers.js under a window stub
  * (the probe2044 / repair2048c shape) and extracts main.js's
  * Mozilla port-helpers chunk for the read-only bridge lock.
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * controllers drive the REAL HTTP API server (shared
+ * http-stub-host.cjs); the recorded-listen read is GET
+ * /api/mozilla/recorded-listen and adoption is POST
+ * /api/mozilla/adopt-recorded-listen, both modelled by deps
+ * that emulate main (pure read; adopt probes + re-aims only
+ * on success).
  * Run: node electron/tools/repair2048d-stub-test.cjs */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const net = require('net');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+const httpApiSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'http-api.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -73,48 +82,67 @@ async function svcImpl(method, params) {
   }
 }
 
-global.window = {
-  __appRoot: 'C:\\app',
-  __emberSettings: { tunMode: true },
-  ember: {
-    call: svcImpl,
+/* The fake core behind the REAL HTTP API server (started in
+ * the IIFE, before controllers load). The dashboard dep answers
+ * only when main's base (S.dashboardLivePort) is the port the
+ * stub core actually answers on; the StatusView carries a live
+ * upstream + accepting pass + growing traffic so the 2054
+ * traffic proof returns fast. The recorded-listen read is PURE
+ * (BUILD 2048 G5/N2); the adopt verb emulates main — it reads
+ * the recorded listen, probes it, and re-aims main's base ONLY
+ * on success. */
+let mozTraffic = 0;
+async function startHost() {
+  await startStubHost({
+    hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async () => null, set: async () => {} },
+    storeGet: async () => null,
+    storeSet: async () => {},
     tcpPing: async () => ({ ok: true, ms: 1 }),
-    /* Plain proof fetch: Mozilla start() proves traffic through
-     * the core proxy via speedTest. */
     speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => { S.prepMozCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10822' }; },
-    /* The read-only recorded-listen bridge (main.js
-     * ember:mozillaRecordedListen): returns config.json's
-     * dashboard.listen; main then aims its own dashboard calls
-     * at that listen (its local token travels with them, as in
-     * guardianStatus). NO bind test, NO move, NO write. */
-    mozillaRecordedListen: async () => {
+    mozillaRecordedListen: async () => { S.recordedCalls++; return S.recordedListen; },
+    mozillaAdoptRecordedListen: async () => {
       S.recordedCalls++;
-      if (S.recordedListen) {
-        const p = Number(String(S.recordedListen).split(':').pop());
-        if (Number.isInteger(p)) S.dashboardLivePort = p;
-      }
-      return S.recordedListen;
+      const rec = S.recordedListen;
+      if (typeof rec !== 'string') return { ok: false };
+      const p = Number(String(rec).split(':').pop());
+      if (p === S.corePort) { S.dashboardLivePort = p; return { ok: true, base: 'http://' + rec }; }
+      return { ok: false };
     },
-    httpLocal: async () => (S.dashboardLivePort === S.corePort
-      ? { status: 200, json: { state: 'ready' }, text: '' }
-      : { status: 0, error: 'dashboard unreachable', json: null }),
-    onEvent: () => {},
-  },
+    mozillaDashboard: async (opts) => {
+      if (opts.path === '/api/status') {
+        if (S.dashboardLivePort !== S.corePort) return { status: 0, error: 'dashboard unreachable', json: null };
+        mozTraffic += 500;
+        return { status: 200, json: {
+          accounts: { total: 1 }, active_account: { id: 'a1' },
+          pass_expires_at: Math.floor(Date.now() / 1000) + 3600,
+          proxy: { upstream: 'muc139.phi.network.mozilla.com' },
+          pass: { accepting: true, reason: '', last_error: '' },
+          traffic: { up: mozTraffic, down: mozTraffic * 2, direct_up: 0, direct_down: 0 },
+        } };
+      }
+      return { status: 200, json: { path: '/app/login/abc123' } };
+    },
+  });
+}
+
+global.window = {
+  __appRoot: 'C:\\app',
+  __emberSettings: { tunMode: true },
 };
 
 function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c) c.tunRaised = false; } if (word) EC.engineState.set(word, 'Idle'); }
 
 (async () => {
   /* ================= main: the read-only bridge ================= */
-  const recHandler = sliceOf(mainSrc, "ipcMain.handle('ember:mozillaRecordedListen'", '/* Lantern data-dir');
-  ok(recHandler.length > 40, 'main: ember:mozillaRecordedListen IPC handler exists', 'len=' + recHandler.length);
-  ok(/mozillaRecordedListen/.test(recHandler), 'main: the handler is backed by the mozillaRecordedListen reader');
+  ok(/pattern: \['api', 'mozilla', 'recorded-listen'\]/.test(httpApiSrc) &&
+     /pattern: \['api', 'mozilla', 'adopt-recorded-listen'\]/.test(httpApiSrc) &&
+     /mozillaRecordedListen, mozillaAdoptRecordedListen,/.test(mainSrc),
+    'main: GET /api/mozilla/recorded-listen + POST /api/mozilla/adopt-recorded-listen are HTTP routes wired to main\'s reader + adopt verb');
   const helpersChunk = sliceOf(mainSrc, '/* Mozilla dashboard port helpers (BUILD 2048 fix-round F)',
-    "ipcMain.handle('ember:prepareMozillaData'");
+    '/* Mozilla data-dir preparation');
   const readerSlice = sliceOf(helpersChunk, 'function mozillaRecordedListen', '/* Mozilla data-dir preparation');
   ok(readerSlice.length > 80, 'main: mozillaRecordedListen reader extracted from the port-helpers chunk', 'len=' + readerSlice.length);
   ok(/readFileSync/.test(readerSlice) && /config\.json/.test(readerSlice) && /dashboard/.test(readerSlice),
@@ -163,6 +191,7 @@ function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c
   try { fs.rmSync(MH.dir, { recursive: true, force: true }); } catch {}
 
   /* ================= controllers load ================= */
+  await startHost();
   eval(ctrlSrc);
   EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers && EC.controllers.mozilla, 'controllers load under the stub');

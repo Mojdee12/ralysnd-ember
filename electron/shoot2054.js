@@ -10,13 +10,23 @@
  *   - clicking Ping all in the REAL renderer renders results.
  * Writes PNGs + a JSON verdict to
  * ~/workspace/ember-app/windows-parity/shoot2054/. Exit 1 on
- * any failure. */
-const { app, BrowserWindow, ipcMain } = require('electron');
+ * any failure.
+ *
+ * BUILD 2059 Phase 2: the preload bridge is DELETED — the window
+ * loads the renderer from the real HTTP API server over loopback
+ * (shoot-http.cjs starts it), mirroring main.js createWindow.
+ * The canned core that used to ride net:httpLocal now rides the
+ * mozillaDashboard / mozillaDashboardStream http-api deps: the
+ * ping answers as NDJSON stream lines ({code, ping_ms}) exactly
+ * as the real core streams them, and the batch leg returns the
+ * locations array the renderer's fallback consumer reads. */
+const { app, BrowserWindow } = require('electron');
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { startShootHttpApi } = require('./shoot-http.cjs');
 
 const UD = fs.mkdtempSync(path.join(os.tmpdir(), 'ember-shoot2054-'));
 app.setPath('userData', UD);
@@ -28,43 +38,46 @@ fs.writeFileSync(path.join(UD, 'ember-state.json'), JSON.stringify(STORE));
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const cannedPing = {};
-function registerHarnessIpc() {
-  const f = () => path.join(app.getPath('userData'), 'ember-state.json');
-  ipcMain.handle('app:meta', () => ({ version: '2.2.0', shoot: true, platform: process.platform, appRoot: path.join(__dirname, '..') }));
-  ipcMain.handle('store:get', (_e, key) => { let s = {}; try { s = JSON.parse(fs.readFileSync(f(), 'utf8')); } catch {} return key ? s[key] : s; });
-  ipcMain.handle('store:set', () => true);
-  ipcMain.handle('secret:get', () => null);
-  ipcMain.handle('secret:set', () => true);
-  ipcMain.handle('secret:has', () => false);
-  ipcMain.handle('svc:call', () => ({ ok: true, running: false, state: 'down' }));
-  ipcMain.handle('svc:status', () => ({ state: 'absent', error: 'not in shoot mode' }));
-  ipcMain.handle('svc:install', () => ({ ok: false, code: null, message: 'not in shoot mode' }));
-  ipcMain.handle('net:tcpPing', () => ({ ok: false, error: 'not in shoot mode' }));
-  ipcMain.handle('net:httpLocal', (_e, req) => {
-    const p = (req && req.path) || '';
-    const method = (req && req.method) || 'GET';
-    if (p === '/api/status') return { status: 200, json: {
-      accounts: { total: 1 }, active_account: { id: 'a1', email_masked: 'ku****@gmail.com' },
-      pass_expires_at: nowSec() + 3600,
-      proxy: { upstream: 'muc139.phi.network.mozilla.com' },
-      pass: { accepting: true, reason: '', last_error: '' },
-      traffic: { up: 0, down: 0, direct_up: 0, direct_down: 0 },
-    }, text: '' };
-    if (p === '/api/locations') return { status: 200, json: { locations: [
-      { code: 'DE', name: 'Germany', servers: ['a', 'b', 'c'], ping_ms: cannedPing.DE || 0 },
-      { code: 'NL', name: 'Netherlands', servers: ['a', 'b'], ping_ms: cannedPing.NL || 0 },
-      { code: 'US', name: 'United States', servers: ['a'], ping_ms: cannedPing.US || 0 },
+/* The canned core, as http-api deps. mozillaDashboard answers
+ * the batch calls (/api/status, /api/locations, and the
+ * /api/locations/ping batch leg with the locations array the
+ * renderer's fallback consumer reads); mozillaDashboardStream
+ * streams one {code, ping_ms} NDJSON line per location, as the
+ * real core does, and merges the measurements into cannedPing
+ * so the fresh GET /api/locations after the run shows them. */
+function cannedMozillaDashboard(opts) {
+  const p = (opts && opts.path) || '';
+  const method = (opts && opts.method) || 'GET';
+  if (p === '/api/status') return { status: 200, json: {
+    accounts: { total: 1 }, active_account: { id: 'a1', email_masked: 'ku****@gmail.com' },
+    pass_expires_at: nowSec() + 3600,
+    proxy: { upstream: 'muc139.phi.network.mozilla.com' },
+    pass: { accepting: true, reason: '', last_error: '' },
+    traffic: { up: 0, down: 0, direct_up: 0, direct_down: 0 },
+  }, text: '' };
+  if (p === '/api/locations') return { status: 200, json: { locations: [
+    { code: 'DE', name: 'Germany', servers: ['a', 'b', 'c'], ping_ms: cannedPing.DE || 0 },
+    { code: 'NL', name: 'Netherlands', servers: ['a', 'b'], ping_ms: cannedPing.NL || 0 },
+    { code: 'US', name: 'United States', servers: ['a'], ping_ms: cannedPing.US || 0 },
+  ] }, text: '' };
+  if (p === '/api/locations/ping' && method === 'POST') {
+    Object.assign(cannedPing, { DE: 12, NL: 34, US: 56 });
+    return { status: 200, json: { locations: [
+      { code: 'DE', ping_ms: 12 }, { code: 'NL', ping_ms: 34 }, { code: 'US', ping_ms: 56 },
     ] }, text: '' };
-    if (p === '/api/locations/ping' && method === 'POST') {
-      Object.assign(cannedPing, { DE: 12, NL: 34, US: 56 });
-      return { status: 200, json: { results: { DE: 12, NL: 34, US: 56 } }, text: '' };
-    }
-    return { status: 200, json: {}, text: '' };
-  });
-  ipcMain.handle('ember:prepareMozillaData', () => ({ ok: true, dataDir: UD, listen: '127.0.0.1:10820' }));
-  ipcMain.handle('updater:check', () => ({ available: false, reason: 'not checked in shoot mode' }));
-  ipcMain.handle('shell:open', () => true);
-  ipcMain.on('app:protection', () => {});
+  }
+  return { status: 200, json: {}, text: '' };
+}
+async function cannedMozillaDashboardStream(opts, onLine) {
+  const codes = ((opts && opts.body && opts.body.codes) || ['DE', 'NL', 'US']);
+  const ms = { DE: 12, NL: 34, US: 56 };
+  for (const code of codes) {
+    const m = ms[code];
+    if (m === undefined) continue;
+    cannedPing[code] = m;
+    onLine(JSON.stringify({ code, ping_ms: m }));
+  }
+  return { status: 200, streamed: true };
 }
 
 const OUT = path.join(__dirname, '..', '..', 'windows-parity', 'shoot2054');
@@ -112,14 +125,21 @@ const AUDIT = `(() => {
 })()`;
 
 app.whenReady().then(async () => {
-  registerHarnessIpc();
+  const { api, port, setWin } = await startShootHttpApi({
+    userDataDir: UD,
+    initialStore: STORE,
+    hostCall: async () => ({ ok: true, running: false, state: 'down' }),
+    mozillaDashboard: cannedMozillaDashboard,
+    mozillaDashboardStream: cannedMozillaDashboardStream,
+  });
   fs.mkdirSync(OUT, { recursive: true });
   const verdict = {};
   let failures = 0;
   for (const [w, h] of SIZES) {
     const win = new BrowserWindow({ width: w, height: h, useContentSize: true, show: false, backgroundColor: '#050607',
-      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
-    await win.loadFile(path.join(__dirname, 'renderer', 'index.html'), { hash: '/mozilla' });
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+    setWin(win);
+    await win.loadURL('http://127.0.0.1:' + port + '/#/mozilla');
     await sleep(2800);   // the 2 s status poll paints the panel
     const audit = await win.webContents.executeJavaScript(AUDIT);
     verdict[w + 'x' + h] = audit;
@@ -139,5 +159,6 @@ app.whenReady().then(async () => {
   }
   fs.writeFileSync(path.join(OUT, 'verdict.json'), JSON.stringify(verdict, null, 2));
   console.log(failures ? 'shoot2054: FAILURES=' + failures : 'shoot2054: all green');
+  await api.stop();
   app.exit(failures ? 1 : 0);
 });

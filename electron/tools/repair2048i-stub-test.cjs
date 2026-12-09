@@ -59,7 +59,9 @@ const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const profilesSrc = fs.readFileSync(path.join(rendererDir, 'profiles.js'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
-const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
+const preloadSrc = null; // BUILD 2059 (R-HTTP): preload.js is DELETED — see part4
+const httpApiSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'http-api.js'), 'utf8').replace(/\r\n/g, '\n');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -79,26 +81,38 @@ function sliceOf(hay, from, to) {
 /* =================================================================
  * PART 1 — LogsController over the REAL host event stream
  * ================================================================= */
-function part1() {
-  const P1 = { eventCb: null };
+async function part1() {
+  const P1 = { eventCb: null, ws: null };
+  /* BUILD 2059 (R-HTTP): the preload bridge is gone — the real
+   * HTTP API server answers the controllers' calls, and the push
+   * channel is a controllable WebSocket fake installed over the
+   * stub host's never-opening one, so events travel the REAL
+   * __wsDispatch path. P1.eventCb keeps its old call shape and
+   * dispatches through that socket. */
   global.window = {
     __appRoot: 'C:\\app',
     __emberSettings: { tunMode: true },
-    ember: {
-      call: async () => ({ ok: true }),
-      meta: async () => ({ userData: 'C:\\ud' }),
-      store: { get: async () => null, set: async () => {} },
-      tcpPing: async () => ({ ok: true, ms: 1 }),
-      speedTest: async () => ({ ok: true, bytes: 1, ms: 1 }),
-      fetchText: async () => ({ ok: true, text: 'x' }),
-      prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
-      prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
-      mozillaRecordedListen: async () => null,
-      writeEngineConfig: async name => 'C:\\ud\\engine-configs\\' + name,
-      httpLocal: async () => ({ status: 200, json: { state: 'ready' }, text: '' }),
-      onEvent: cb => { P1.eventCb = cb; },
-    },
   };
+  const host1 = await startStubHost({
+    meta: async () => ({ userData: 'C:\\ud' }),
+    storeGet: async () => null,
+    storeSet: async () => {},
+    tcpPing: async () => ({ ok: true, ms: 1 }),
+    speedTest: async () => ({ ok: true, bytes: 1, ms: 1 }),
+    fetchText: async () => ({ ok: true, text: 'x' }),
+    prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
+    prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
+    mozillaRecordedListen: async () => null,
+    writeEngineConfig: async name => 'C:\\ud\\engine-configs\\' + name,
+    mozillaDashboard: async () => ({ status: 200, json: { state: 'ready' }, text: '' }),
+  });
+  class CtlWS {
+    constructor(url) { this.url = url; this.readyState = 1; this.onopen = null; this.onmessage = null; this.onclose = null; this.onerror = null; P1.ws = this; }
+    send() {} close() {} addEventListener() {} removeEventListener() {}
+  }
+  CtlWS.CONNECTING = 0; CtlWS.OPEN = 1; CtlWS.CLOSING = 2; CtlWS.CLOSED = 3;
+  global.WebSocket = CtlWS;
+  P1.eventCb = msg => { P1.ws.onmessage({ data: JSON.stringify({ v: 1, event: msg.event, data: msg.data }) }); };
   eval(ctrlSrc);
   const EC = global.window.EmberControllers;
   ok(!!EC && !!EC.logs, 'P1 Logs: controllers load; LogsController exposed');
@@ -134,6 +148,10 @@ function part1() {
   ok(L.lines('xray').length === 500 && L.lines('xray')[0].line === 'line 5',
     'P1 Logs: ring buffer caps at 500 lines, oldest dropped', String(L.lines('xray').length));
   L.clear();
+  /* The stub host's globals (fetch wrapper, never-opening WS)
+   * are done here — restore the real ones so part3's live
+   * WebSocket client is a real socket, not the suite fakes. */
+  host1.restore();
   return EC;
 }
 
@@ -224,24 +242,9 @@ async function part2(EC) {
       exePath: (a, b) => 'C:\\engines\\' + b,
     },
     EmberQr: { decodeFromFile: async () => null },
-    ember: {
-      store: {
-        get: async () => ({}),
-        set: async (k, v) => { calls.push(['store.set', k, v]); },
-      },
-      secrets: { get: async () => null, set: async () => {}, has: async () => false },
-      fetchText: async (url, headers) => { calls.push(['fetchText', url, headers]); return fetchPlan.fn(url, headers); },
-      tcpPing: async (host, port) => { calls.push(['tcpPing', host, port]); return { ok: true, ms: 33 }; },
-      speedTest: async opts => { calls.push(['speedTest', opts]); return { ok: true, mbps: 12.5, bytes: 2000000, ms: 1300 }; },
-      dnsProbe: async opts => { calls.push(['dnsProbe', opts]); return dnsPlan.fn(opts); },
-      call: async (m, p) => { calls.push(['svc', m, p]); return { ok: true }; },
-      updater: { check: async () => { calls.push(['updater.check']); return updPlan.fn(); } },
-      openExternal: url => { calls.push(['openExternal', url]); },
-      minimize: async () => { calls.push(['win.minimize']); },
-      maximizeToggle: async () => { calls.push(['win.maximizeToggle']); },
-      closeWindow: async () => { calls.push(['win.close']); },
-      getPathForFile: () => '',
-    },
+    /* BUILD 2059 (R-HTTP): no window.ember — the chunks call the
+     * renderer's free HTTP helpers, stubbed in the prelude. */
+    getPathForFile: () => '',
   };
   const window = windowStub, document = documentStub, location = { hash: '' };
   eval(profilesSrc); // sets window.EmberProfiles (the real EP)
@@ -299,6 +302,46 @@ async function part2(EC) {
     let refreshServiceBar = async () => { calls.push(['refreshServiceBar']); };
     let showSvcNote = t => { calls.push(['note', String(t)]); };
     let showSvcError = e => { calls.push(['error', String((e && e.message) || e)]); };
+    /* BUILD 2059 (R-HTTP): the renderer's free HTTP helpers, with
+     * the old window.ember call shapes recorded so the driver's
+     * assertions read unchanged. */
+    async function storeSet(k, v) { calls.push(['store.set', k, v]); store[k] = v; return true; }
+    async function storeGet(k) { return k === undefined ? store : store[k]; }
+    async function secretsGet(k) { return null; }
+    async function secretsSet(k, v) { return true; }
+    async function secretsHas(k) { return false; }
+    async function fetchText(url, headers) { calls.push(['fetchText', url, headers]); return fetchPlan.fn(url, headers); }
+    async function tcpPing(host, port) { calls.push(['tcpPing', host, port]); return { ok: true, ms: 33 }; }
+    async function speedTest(opts) { calls.push(['speedTest', opts]); return { ok: true, mbps: 12.5, bytes: 2000000, ms: 1300 }; }
+    async function dnsProbe(opts) { calls.push(['dnsProbe', opts]); return dnsPlan.fn(opts); }
+    async function svc(m, p) { calls.push(['svc', m, p]); return { ok: true }; }
+    async function apiPost(url, body) {
+      const b = body || {};
+      if (url === '/api/net/fetch-text') { calls.push(['fetchText', b.url, b.headers]); return fetchPlan.fn(b.url, b.headers); }
+      if (url === '/api/net/tcp-ping') { calls.push(['tcpPing', b.host, b.port]); return { ok: true, ms: 33 }; }
+      if (url === '/api/net/speed-test') { calls.push(['speedTest', b]); return { ok: true, mbps: 12.5, bytes: 2000000, ms: 1300 }; }
+      if (url === '/api/net/dns-probe') { calls.push(['dnsProbe', b]); return dnsPlan.fn(b); }
+      if (url === '/api/updater/check') { calls.push(['updater.check']); return updPlan.fn(); }
+      if (url === '/api/shell/open') { calls.push(['openExternal', b.url]); return true; }
+      if (url === '/api/window/minimize') { calls.push(['win.minimize']); return true; }
+      if (url === '/api/window/maximize-toggle') { calls.push(['win.maximizeToggle']); return true; }
+      if (url === '/api/window/close') { calls.push(['win.close']); return true; }
+      return { ok: true };
+    }
+    async function apiGet(url) {
+      if (url === '/api/store') return store;
+      if (url.startsWith('/api/store/')) return store[decodeURIComponent(url.slice('/api/store/'.length))];
+      return null;
+    }
+    async function apiPut(url, body) {
+      if (url.startsWith('/api/store/')) { const k = decodeURIComponent(url.slice('/api/store/'.length)); return storeSet(k, body && body.value); }
+      if (url.startsWith('/api/secrets/')) return true;
+      return true;
+    }
+    async function apiDelete(url) { return true; }
+    function subscribePush(event, fn) { return () => {}; }
+    async function openExternalUrl(url) { calls.push(['openExternal', url]); return true; }
+    async function mozillaSignInView(url) { return { viewId: 1 }; }
   `;
 
   const driver = `
@@ -588,7 +631,7 @@ async function part2(EC) {
     wireWindowControls();
     await wMin.onclick(); await wClose.onclick(); await wMax.onclick();
     t2(has(c => c[0] === 'win.minimize') && has(c => c[0] === 'win.close') && has(c => c[0] === 'win.maximizeToggle'),
-      'Window controls: min / close / maximize each invoke their preload bridge');
+      'Window controls: min / close / maximize each POST their window route');
     setMaxGlyph(true);
     t2(wMax.title === 'Restore' && wMax.innerHTML !== 'MAXGLYPH', 'Maximize glyph: the win:maximized push swaps the glyph to Restore');
     setMaxGlyph(false);
@@ -655,8 +698,8 @@ async function part2(EC) {
     t2(updWord.textContent.includes('Update check failed') && has(c => c[0] === 'note' && /Update check failed/.test(c[1])),
       'Account Check for updates: a bridge failure is VISIBLE (word + note), never silent');
     calls.length = 0;
-    t2(typeof window.ember.installService === 'undefined' && !document._byId['svcinstall'],
-      'Account Install service (2050 R-04): the svc:install flow is retired — no bridge on window.ember, no Install button in the bar');
+    t2(typeof installService === 'undefined' && !/install/.test(httpApiSrc) && !document._byId['svcinstall'],
+      'Account Install service (2050 R-04): the svc:install flow is retired — no bridge, no HTTP route, no Install button in the bar');
   })();
   `;
   /* The Servers-page chunk calls pingProfileInto, which lives
@@ -678,6 +721,15 @@ async function part2(EC) {
  * PART 3 — the REAL main.js under a stubbed 'electron' module:
  * window IPC, closeToTray, tray, shortcut, backup/save dialogs
  * ================================================================= */
+/* =================================================================
+ * PART 3 — the REAL main.js under a stubbed 'electron' module:
+ * window controls, closeToTray, tray, shortcut, backup/save
+ * dialogs — all driven through the REAL HTTP API server main
+ * starts on ready (BUILD 2059 R-HTTP: the ipcMain edge is
+ * deleted; the same main functions answer HTTP routes now).
+ * A real WebSocket client watches the push channel for the
+ * shortcut broadcast.
+ * ================================================================= */
 async function part3() {
   const Module = require('module');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2048i-'));
@@ -687,8 +739,8 @@ async function part3() {
     subscriptions: [], selectedProfileId: 'bk1',
     settings: { closeToTray: true, globalShortcut: false, startOnBoot: false },
   }));
-  const mcalls = { loginItem: null, quit: false, tooltip: '', menu: null, shortcutReg: [], shortcutUnreg: [], wcSend: [] };
-  const handlers = {}, onHandlers = {}, appHandlers = {};
+  const mcalls = { loginItem: null, quit: false, tooltip: '', menu: null, shortcutReg: [], shortcutUnreg: [] };
+  const appHandlers = {};
   const dialogPlan = { save: async () => ({ canceled: true }), open: async () => ({ canceled: true }) };
   let resolveReady;
   const readyP = new Promise(r => { resolveReady = r; });
@@ -697,11 +749,12 @@ async function part3() {
       this._h = {}; this._max = false;
       this.minCalls = 0; this.hideCalls = 0; this.showCalls = 0; this.focusCalls = 0;
       const self = this;
-      this.webContents = { send: (...a) => mcalls.wcSend.push(a), once: () => {}, on: () => {} };
+      this.webContents = { send: (...a) => {}, once: () => {}, on: () => {} };
       FakeBW.last = self;
     }
     on(ev, fn) { this._h[ev] = fn; }
     center() {} loadFile() {}
+    loadURL() { return Promise.resolve(); }
     isDestroyed() { return false; }
     isVisible() { return true; }
     isMaximized() { return this._max; }
@@ -733,7 +786,7 @@ async function part3() {
     BrowserWindow: FakeBW,
     Tray: FakeTray,
     Menu: { buildFromTemplate: t => t },
-    ipcMain: { handle: (n, f) => { handlers[n] = f; }, on: (n, f) => { onHandlers[n] = f; } },
+    ipcMain: { handle: () => {}, on: () => {} },
     safeStorage: {
       isEncryptionAvailable: () => true,
       encryptString: s => Buffer.from(String(s)),
@@ -762,82 +815,110 @@ async function part3() {
   const origLoad = Module._load;
   Module._load = function (req, ...rest) { return req === 'electron' ? electronStub : origLoad.call(this, req, ...rest); };
   try { require(path.join(__dirname, '..', 'main.js')); } finally { Module._load = origLoad; }
-  ok(!!handlers['win:minimize'] && !!handlers['svc:call'], 'P3 Misc: the real main.js loaded under the electron stub; IPC handlers registered');
   resolveReady();
-  await sleep(30);
+  await sleep(50);
+  /* The port file lands next to the host log (os.tmpdir() +
+   * 'Ralysnd Ember' by default) — poll briefly for it. */
+  const portFile = path.join(os.tmpdir(), 'Ralysnd Ember', 'ember2059-api.json');
+  let portInfo = null;
+  for (let i = 0; i < 50 && !portInfo; i++) {
+    try { portInfo = JSON.parse(fs.readFileSync(portFile, 'utf8')); } catch {}
+    if (!portInfo) await sleep(100);
+  }
+  ok(!!portInfo && !!portInfo.port, 'P3 Misc: the real main.js loaded under the electron stub; the HTTP API server wrote its port file', JSON.stringify(portInfo));
+  const base = 'http://127.0.0.1:' + portInfo.port;
+  const indexRes = await fetch(base + '/');
+  const indexText = await indexRes.text();
+  const tm = /window\.__EMBER_API_TOKEN__="([0-9a-f]+)"/.exec(indexText);
+  const token = tm ? tm[1] : '';
+  ok(!!token, 'P3 Misc: GET / embeds the API token for the renderer');
+  const api = async (method, p, body) => {
+    const r = await fetch(base + p, { method,
+      headers: { 'x-ember-api-token': token, Origin: base, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    return r.json().catch(() => null);
+  };
   const win = FakeBW.last;
   ok(!!win && !!FakeTray.last, 'P3 Misc: window + tray created on ready');
   ok(mcalls.tooltip === 'Ralysnd Ember — Not protected',
     'P3 Tray: initial tooltip carries the protection word', mcalls.tooltip);
-  // Window IPC
-  handlers['win:minimize']();
-  ok(win.minCalls === 1, 'P3 Window: win:minimize IPC minimizes the window');
-  const r1 = handlers['win:maximizeToggle']();
-  ok(r1 === true && win.isMaximized(), 'P3 Window: win:maximizeToggle maximizes and returns the new state');
-  const r2 = handlers['win:maximizeToggle']();
-  ok(r2 === false && !win.isMaximized(), 'P3 Window: a second toggle restores');
-  ok(handlers['win:isMaximized']() === false, 'P3 Window: win:isMaximized reports the live state');
+  // Window routes
+  await api('POST', '/api/window/minimize', {});
+  ok(win.minCalls === 1, 'P3 Window: POST /api/window/minimize minimizes the window');
+  const r1 = await api('POST', '/api/window/maximize-toggle', {});
+  ok(r1 && r1.ok === true && r1.result && r1.result.maximized === true && win.isMaximized(), 'P3 Window: maximize-toggle maximizes and returns the new state', JSON.stringify(r1));
+  const r2 = await api('POST', '/api/window/maximize-toggle', {});
+  ok(r2 && r2.result && r2.result.maximized === false && !win.isMaximized(), 'P3 Window: a second toggle restores');
+  const rMax = await api('GET', '/api/window/maximized');
+  ok(rMax && rMax.result && rMax.result.maximized === false, 'P3 Window: GET /api/window/maximized reports the live state');
   // closeToTray interception (settings seeded closeToTray:true, tray exists)
-  handlers['win:close']();
+  await api('POST', '/api/window/close', {});
   ok(win._prevented === true && win.hideCalls === 1 && mcalls.quit === false,
-    'P3 Window: win:close with closeToTray hides to the tray instead of quitting');
+    'P3 Window: POST /api/window/close with closeToTray hides to the tray instead of quitting');
   // Tray menu: Show / protection push / Quit
   const showItem = mcalls.menu.find(i => i.label === 'Show');
   showItem.click();
   ok(win.showCalls >= 1 && win.focusCalls >= 1, 'P3 Tray: Show brings the window back (show + focus)');
-  onHandlers['app:protection'](null, 'Protected');
-  ok(mcalls.tooltip === 'Ralysnd Ember — Protected'
+  const prot = await api('POST', '/api/protection', { word: 'Protected' });
+  ok(prot && prot.ok === true && mcalls.tooltip === 'Ralysnd Ember — Protected'
     && mcalls.menu[0].label === 'Ralysnd Ember — Protected' && mcalls.menu[0].enabled === false,
-    'P3 Tray: the protection push repaints tooltip + the disabled header item');
-  // Settings side effects through the real store:set handler
-  handlers['store:set'](null, 'settings', { closeToTray: true, globalShortcut: true, startOnBoot: true });
+    'P3 Tray: the protection word repaints tooltip + the disabled header item', JSON.stringify(prot));
+  // Settings side effects through the real store route
+  await api('PUT', '/api/store/settings', { value: { closeToTray: true, globalShortcut: true, startOnBoot: true } });
   ok(mcalls.loginItem && mcalls.loginItem.openAtLogin === true,
     'P3 Settings side effect: startOnBoot reaches app.setLoginItemSettings');
   ok(mcalls.shortcutReg.length === 1 && mcalls.shortcutReg[0][0] === 'CommandOrControl+Alt+E',
     'P3 Shortcut: globalShortcut ON registers Ctrl+Alt+E');
-  mcalls.wcSend.length = 0;
+  // Watch the push channel for the shortcut broadcast.
+  const wsMsgs = [];
+  const ws = new WebSocket(base.replace('http', 'ws') + '/ws?token=' + token);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; setTimeout(() => rej(new Error('ws open timeout')), 5000); });
+  ws.onmessage = ev => { try { wsMsgs.push(JSON.parse(ev.data)); } catch {} };
+  await sleep(30);
   mcalls.shortcutReg[0][1]();
-  ok(mcalls.wcSend.some(a => a[0] === 'app:shortcutToggle'),
-    'P3 Shortcut: pressing it pushes app:shortcutToggle to the renderer (toggleConnect lives there)');
-  handlers['store:set'](null, 'settings', { closeToTray: true, globalShortcut: false, startOnBoot: false });
+  await sleep(150);
+  ok(wsMsgs.some(m => (m.event || m.type) === 'app.shortcutToggle'),
+    'P3 Shortcut: pressing it broadcasts app.shortcutToggle to the renderer (toggleConnect lives there)', JSON.stringify(wsMsgs));
+  try { ws.close(); } catch {}
+  await api('PUT', '/api/store/settings', { value: { closeToTray: true, globalShortcut: false, startOnBoot: false } });
   ok(mcalls.shortcutUnreg.includes('CommandOrControl+Alt+E') && mcalls.loginItem.openAtLogin === false,
     'P3 Shortcut: globalShortcut OFF unregisters; startOnBoot OFF clears the login item');
   // Backup export/import through the real dialogs
   const savePath = path.join(tmp, 'out-backup.json');
   dialogPlan.save = async () => ({ canceled: false, filePath: savePath });
-  const exp = await handlers['ember:backupExport']();
+  const exp = await api('POST', '/api/backup/export', {});
   let exported = null;
   try { exported = JSON.parse(fs.readFileSync(savePath, 'utf8')); } catch {}
-  ok(exp.ok === true && !!exported && exported.profiles[0].id === 'bk1',
-    'P3 Pickers: backup export writes the full state JSON to the chosen path');
+  ok(exp && exp.result && exp.result.ok === true && !!exported && exported.profiles[0].id === 'bk1',
+    'P3 Pickers: backup export writes the full state JSON to the chosen path', JSON.stringify(exp));
   const impPath = path.join(tmp, 'in-backup.json');
   fs.writeFileSync(impPath, JSON.stringify({ profiles: [{ id: 'bk2' }], settings: {} }));
   dialogPlan.open = async () => ({ canceled: false, filePaths: [impPath] });
-  const imp = await handlers['ember:backupImport']();
-  ok(imp.ok === true && imp.data.profiles[0].id === 'bk2',
-    'P3 Pickers: backup import reads + parses the chosen file for the renderer to validate');
+  const imp = await api('POST', '/api/backup/import', {});
+  ok(imp && imp.result && imp.result.ok === true && imp.result.data.profiles[0].id === 'bk2',
+    'P3 Pickers: backup import reads + parses the chosen file for the renderer to validate', JSON.stringify(imp));
   fs.writeFileSync(impPath, 'this is not json');
-  const impBad = await handlers['ember:backupImport']();
-  ok(impBad.ok === false && /not valid JSON/.test(impBad.error || ''),
-    'P3 Pickers: a corrupt backup file is refused with the parse reason');
+  const impBad = await api('POST', '/api/backup/import', {});
+  ok(impBad && impBad.result && impBad.result.ok === false && /not valid JSON/.test(impBad.result.error || ''),
+    'P3 Pickers: a corrupt backup file is refused with the parse reason', JSON.stringify(impBad));
   dialogPlan.open = async () => ({ canceled: true });
-  const impCancel = await handlers['ember:backupImport']();
-  ok(impCancel.ok === false && impCancel.cancelled === true,
-    'P3 Pickers: cancelling the open dialog reports cancelled, not an error');
+  const impCancel = await api('POST', '/api/backup/import', {});
+  ok(impCancel && impCancel.result && impCancel.result.ok === false && impCancel.result.cancelled === true,
+    'P3 Pickers: cancelling the open dialog reports cancelled, not an error', JSON.stringify(impCancel));
   // Problem-report save dialog + daily report writer
   const repPath = path.join(tmp, 'report.txt');
   dialogPlan.save = async () => ({ canceled: false, filePath: repPath });
-  const sv = await handlers['ember:saveTextFile'](null, { suggestedName: 'ember-report.txt', text: 'REPORT BODY' });
-  ok(sv.ok === true && fs.readFileSync(repPath, 'utf8') === 'REPORT BODY',
-    'P3 Pickers: saveTextFile writes the report to the user-chosen path');
+  const sv = await api('POST', '/api/reports/save-text', { suggestedName: 'ember-report.txt', text: 'REPORT BODY' });
+  ok(sv && sv.result && sv.result.ok === true && fs.readFileSync(repPath, 'utf8') === 'REPORT BODY',
+    'P3 Pickers: saveTextFile writes the report to the user-chosen path', JSON.stringify(sv));
   dialogPlan.save = async () => ({ canceled: true });
-  const svCancel = await handlers['ember:saveTextFile'](null, { suggestedName: 'x.txt', text: 'y' });
-  ok(svCancel.ok === false && svCancel.cancelled === true, 'P3 Pickers: cancelling the save dialog reports cancelled');
-  const daily = handlers['ember:saveDailyReport'](null, { date: '2026-11-30', text: 'daily body' });
-  ok(daily.ok === true && fs.readFileSync(path.join(tmp, 'reports', '2026-11-30.txt'), 'utf8') === 'daily body',
-    'P3 Misc: saveDailyReport writes userData/reports/<date>.txt');
-  const dailyBad = handlers['ember:saveDailyReport'](null, { date: '30-11-2026', text: 'x' });
-  ok(dailyBad.ok === false, 'P3 Misc: saveDailyReport refuses a non-YYYY-MM-DD date');
+  const svCancel = await api('POST', '/api/reports/save-text', { suggestedName: 'x.txt', text: 'y' });
+  ok(svCancel && svCancel.result && svCancel.result.ok === false && svCancel.result.cancelled === true, 'P3 Pickers: cancelling the save dialog reports cancelled', JSON.stringify(svCancel));
+  const daily = await api('POST', '/api/reports/daily', { date: '2026-11-30', text: 'daily body' });
+  ok(daily && daily.result && daily.result.ok === true && fs.readFileSync(path.join(tmp, 'reports', '2026-11-30.txt'), 'utf8') === 'daily body',
+    'P3 Misc: saveDailyReport writes userData/reports/<date>.txt', JSON.stringify(daily));
+  const dailyBad = await api('POST', '/api/reports/daily', { date: '30-11-2026', text: 'x' });
+  ok(dailyBad && dailyBad.result && dailyBad.result.ok === false, 'P3 Misc: saveDailyReport refuses a non-YYYY-MM-DD date', JSON.stringify(dailyBad));
   // Quit last (flips the internal quitting flag)
   const quitItem = mcalls.menu.find(i => i.label === 'Quit');
   quitItem.click();
@@ -854,12 +935,13 @@ function part4() {
     'P4 Account (2050 R-04): no [data-action=install-service] binding remains — the Install flow is retired');
   ok(!appSrc.includes("getElementById('svcinstall')"),
     'P4 Account/service bar (2050 R-04): no svcinstall button is wired anywhere in app.js');
-  ok(preloadSrc.includes("dnsProbe: (opts) => ipcRenderer.invoke('net:dnsProbe', opts)"),
-    'P4 Bridges: preload exposes net:dnsProbe (inspector DNS ping + blocked watcher)');
-  ok(!preloadSrc.includes('installService') && !preloadSrc.includes('svc:install'),
-    'P4 Bridges (2050 R-04): preload no longer exposes the retired svc:install');
-  ok(mainSrc.includes("ipcMain.handle('net:dnsProbe'"),
-    'P4 Bridges: main handles net:dnsProbe (SOCKS5 DNS probe)');
+  ok(/pattern: \['api', 'net', 'dns-probe'\]/.test(httpApiSrc) &&
+     /apiPost\('\/api\/net\/dns-probe'/.test(appSrc),
+    'P4 Bridges: POST /api/net/dns-probe exists and the inspector DNS ping calls it (inspector DNS ping + blocked watcher)');
+  ok(!/install/.test(httpApiSrc) && !appSrc.includes('installService'),
+    'P4 Bridges (2050 R-04): no svc:install route remains — the retired flow is gone from the HTTP API too');
+  ok(/dnsProbe/.test(mainSrc),
+    'P4 Bridges: main wires dnsProbe (SOCKS5 DNS probe) into the HTTP API');
   const inspSlice = sliceOf(appSrc, 'function renderInspector()', 'function wireServersPage');
   ok(!/trafficSession && trafficSession\.profileId === p\.id/.test(inspSlice)
     && inspSlice.includes('liveProfileSession(p)'),
@@ -871,7 +953,7 @@ function part4() {
 }
 
 (async () => {
-  const EC = part1();
+  const EC = await part1();
   await part2(EC);
   await part3();
   part4();

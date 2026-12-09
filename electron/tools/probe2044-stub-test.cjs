@@ -32,6 +32,7 @@
  * Exit code is the gate: 0 = all green. */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 
@@ -45,28 +46,36 @@ const ok = (cond, name) => {
 (async () => {
   const calls = [];
   let procStateFn = () => ({ running: true });
+  /* BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+   * renderer reaches the host only through fetch() to the real
+   * HTTP API server. The suite drives that server (shared
+   * http-stub-host.cjs): hostCall receives exactly the
+   * (method, params) the old window.ember.call stub saw, and
+   * the dashboard leg is a mutable canned function so the
+   * sessionLink legs below can re-point it mid-test. */
   global.window = {
     __appRoot: 'C:\\fixture',
     __emberSettings: {},
-    ember: {
-      call: async (method, params) => {
-        calls.push({ method, params });
-        if (method === 'proc.state') return procStateFn(params);
-        if (method === 'tun.state') return { state: 'up' };
-        return {};
-      },
-      /* Plain proof fetch: Mozilla start() proves traffic through
-       * the core proxy via speedTest (the old URL-aware shapes
-       * were the aether D6 probe's, deleted with EmberWarp). */
-      fetchText: async () => ({ ok: true, text: 'x' }),
-      tcpPing: async () => ({ ok: true }),
-      speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
-      onEvent: () => {},
-      meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
-      store: { get: async () => null, set: async () => {} },
-      prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\fixture\\ud' }),
-    },
   };
+  /* The dashboard leg starts UNANSWERED: in the old suite
+   * window.ember.httpLocal was simply absent until §6, so a
+   * running proc.state could never be adopted (guardianStatus
+   * threw) and start() took the prepare+spawn path. The HTTP
+   * equivalent is a throwing dashboard dep — the adopt probe
+   * fails, the spawn path runs, and the traffic proof returns
+   * at once on its fetch leg (fetchOk with no status). §6
+   * re-points this function to the 403/200 sequence. */
+  let httpLocalFn = async () => { throw new Error('Mozilla core dashboard unreachable (the core may not be running).'); };
+  const host = await startStubHost({
+    hostCall: async (method, params) => {
+      calls.push({ method, params });
+      if (method === 'proc.state') return procStateFn(params);
+      if (method === 'tun.state') return { state: 'up' };
+      return {};
+    },
+    mozillaDashboard: (opts) => httpLocalFn(opts),
+    meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
+  });
   eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   const EC = global.window.EmberControllers;
   ok(!!EC && typeof EC.waitProcRunning === 'function',
@@ -100,7 +109,7 @@ const ok = (cond, name) => {
 
   // ---- 6. FIX ROUND 1 (M2): sessionLink rides a 403, then succeeds ----
   let linkCalls = 0;
-  global.window.ember.httpLocal = async () => {
+  httpLocalFn = async () => {
     linkCalls++;
     if (linkCalls === 1) {
       return { status: 403, json: { error: 'only the app on this device can make a sign-in link' }, text: '' };
@@ -111,7 +120,7 @@ const ok = (cond, name) => {
   ok(link === 'http://127.0.0.1:10820/app/login/abc123' && linkCalls === 2,
     'mozilla sessionLink: 403 (stale token) retried within the window, sign-in completes');
   linkCalls = 0;
-  global.window.ember.httpLocal = async () => {
+  httpLocalFn = async () => {
     linkCalls++;
     return { status: 500, json: { error: 'boom' }, text: '' };
   };
@@ -161,5 +170,6 @@ const ok = (cond, name) => {
 
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');
+  await host.stop();
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.error('FATAL', e); process.exit(1); });

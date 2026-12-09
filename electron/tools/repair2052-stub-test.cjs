@@ -26,10 +26,17 @@
  *       byte-pinned (scalefix ruling: the shipped asset IS the
  *       route2 sample's — no deviation); build script
  *       carries the dep-audit gate + BuildNumber 2059.
- * Run: node electron/tools/repair2052-stub-test.cjs */
+ * Run: node electron/tools/repair2052-stub-test.cjs
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * suite drives the REAL HTTP API server (shared
+ * http-stub-host.cjs); svc verbs ride hostCall unchanged, the
+ * Lantern data-dir verb is the prepareLanternData dep, and
+ * the mutable Mozilla dashboard fake is the mozillaDashboard
+ * dep (S.httpLocalImpl, re-pointed per test). */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const toolsDir = __dirname;
 const rendererDir = path.join(toolsDir, '..', 'renderer');
@@ -91,25 +98,30 @@ function resetS() {
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { mozillaBootstrap: 'off' },
-  ember: {
-    call: svcStub,
+};
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcStub,
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: {
-      get: async (k) => (S.store.has(k) ? S.store.get(k) : null),
-      set: async (k, v) => { S.store.set(k, v); },
-    },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
-    httpLocal: async (m, p, b, t) => (S.httpLocalImpl ? S.httpLocalImpl(m, p, b, t) : { status: 200, json: {}, text: '' }),
+    speedTest: async () => ({ ok: true, bytes: 1000, ms: 1 }),
+    fetchText: async () => ({ ok: true, text: 'x' }),
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ld' }),
-    onEvent: () => {},
-  },
-};
-eval(ctlSrc);
-const EC = global.window.EmberControllers;
-const CTRLS = EC.controllers;
+    mozillaDashboard: async (opts) => (S.httpLocalImpl
+      ? S.httpLocalImpl(opts.method, opts.path, opts.body, opts.timeoutMs)
+      : { status: 200, json: {}, text: '' }),
+    storeGet: async (k) => (S.store.has(k) ? S.store.get(k) : null),
+    storeSet: async (k, v) => { S.store.set(k, v); },
+  });
+}
+let EC = null, CTRLS = null;
 
 (async () => {
+  await startHost();
+  eval(ctlSrc);
+  EC = global.window.EmberControllers;
+  CTRLS = EC.controllers;
   ok(!!EC && !!CTRLS, 'harness: controllers load');
 
   /* ================= W1 — dep audit (kept) ================= */
@@ -229,12 +241,16 @@ const CTRLS = EC.controllers;
     S.httpLocalImpl = async () => ({ status: 200, json: { state: { phase: 'off' } }, text: '' });
     const moz = CTRLS.mozilla;
     await moz.api('GET', '/api/status');
+    /* BUILD 2059: shellLogSvc is fire-and-forget — the log
+     * POST lands after api() returns; let it arrive. */
+    await sleep(150);
     ok(S.shellLogs.some(l => l === 'shell mozilla api GET /api/status -> 200'),
       'W5: a Mozilla api() call lands in service.log (method + path + status)', JSON.stringify(S.shellLogs));
     ok(!S.shellLogs.some(l => /x-local-token|local-api/i.test(l)), 'W5: the trail never carries the token');
     S.httpLocalImpl = async () => ({ status: 401, json: { error: 'dashboard login' }, text: '' });
     let e401 = null;
     try { await moz.api('POST', '/api/signin', { browser: true }); } catch (e) { e401 = e; }
+    await sleep(150);
     ok(!!e401 && S.shellLogs.some(l => /POST \/api\/signin -> 401/.test(l)),
       'W5: a failed sign-in call is logged with its status before the error surfaces');
   }

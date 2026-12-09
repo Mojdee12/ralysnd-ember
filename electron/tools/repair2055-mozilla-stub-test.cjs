@@ -33,6 +33,7 @@
  * Exit code is the gate: 0 = all green. */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8');
@@ -174,7 +175,8 @@ const BASE_LOCS = [
 const S = {
   httpCalls: [], streamCalls: [],
   measured: {},            // code -> {ping_ms, ping_error} — the core's merged measurement, served by GET
-  streamImpl: null,        // per-test httpLocalStream behaviour
+  streamImpl: null,        // per-test stream behaviour
+  streamDisabled: false,   // (iv): the stream fetch fails — the batch fallback owns the run
 };
 function freshStatus() {
   return {
@@ -214,17 +216,43 @@ async function httpLocalStreamImpl(method, p, body, timeoutMs, onLine) {
   return S.streamImpl(method, p, body, timeoutMs, onLine);
 }
 
-global.window = {
-  ember: {
-    svc: (m, p) => svcImpl(m, p),
-    call: (m, p) => svcImpl(m, p),
-    httpLocal: (method, p, body) => httpLocalImpl(method, p, body),
-    httpLocalStream: (method, p, body, t, onLine) => httpLocalStreamImpl(method, p, body, t, onLine),
+/* BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * fake core answers behind the REAL HTTP API server (started
+ * in the IIFE, before the tests). The stream dep routes through
+ * the per-test S.streamImpl; S.streamDisabled models "no
+ * stream on the bridge" by failing the stream fetch, so
+ * pingLocations falls back to the batch POST exactly as the
+ * old delete-httpLocalStream case did. */
+async function startHost() {
+  await startStubHost({
+    hostCall: svcImpl,
+    meta: async () => ({ userData: 'C:\\ud' }),
+    storeGet: async () => undefined,
+    storeSet: async () => ({ ok: true }),
     tcpPing: async () => ({ ok: true, ms: 1 }),
     speedTest: async () => ({ ok: true, ms: 5, bytes: 1000 }),
-    store: { get: async () => undefined, set: async () => ({ ok: true }) },
-    onSvcEvent: () => {},
-  },
+    fetchText: async () => ({ ok: true, text: 'x' }),
+    mozillaDashboard: async (opts) => httpLocalImpl(opts.method, opts.path, opts.body),
+    mozillaDashboardStream: async (opts, onLine) => {
+      S.streamCalls.push([opts.method, opts.path, opts.body, opts.timeoutMs]);
+      if (!S.streamImpl) throw new Error('no streamImpl set by the test');
+      return S.streamImpl(opts.method, opts.path, opts.body, opts.timeoutMs, onLine);
+    },
+  });
+  /* Fail the stream fetch itself while disabled — the route
+   * would otherwise swallow a dep throw into a {status:0}
+   * SSE event, which pingLocations throws instead of falling
+   * back to the batch POST. */
+  const suiteFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    if (S.streamDisabled && String(url).includes('/api/mozilla/dashboard-stream')) {
+      throw new Error('Ember host unreachable for /api/mozilla/dashboard-stream (fixture: no stream on the bridge)');
+    }
+    return suiteFetch(url, init);
+  };
+}
+
+global.window = {
   __emberSettings: {},
   addEventListener: () => {},
   setTimeout, clearTimeout,
@@ -237,6 +265,7 @@ const CTRLS = EC.controllers;
 const moz = CTRLS.mozilla;
 
 (async () => {
+  await startHost();
   ok(!!EC && !!moz, 'harness: controllers load under the stub');
 
   /* ---------------- eval scope for the real app.js painter ---------------- */
@@ -288,7 +317,10 @@ const moz = CTRLS.mozilla;
     const de = { code: 'DE', name: 'Germany', city: 'Berlin', server: 'de1.example', recommended: true, ping_ms: 42 };
     S.measured.DE = { ping_ms: 42, ping_error: '' };       // the core merges as it measures
     onLine(JSON.stringify(de));
-    /* SNAPSHOT: DE has landed, the done line has NOT been sent. */
+    /* SNAPSHOT: DE has landed, the done line has NOT been sent.
+     * BUILD 2059: the line crosses a real SSE hop now, so the
+     * snapshot waits a tick for the renderer to paint it. */
+    await sleep(15);
     snap.deRowAfterDeLine = rowText('DE');
     snap.nlRowAfterDeLine = rowText('NL');
     snap.doneSentAtDeSnapshot = !!snap.doneSent;
@@ -296,6 +328,7 @@ const moz = CTRLS.mozilla;
     const nl = { code: 'NL', name: 'Netherlands', city: 'Amsterdam', server: 'nl1.example', error: NL_ERR };
     S.measured.NL = { ping_ms: 0, ping_error: NL_ERR };
     onLine(JSON.stringify(nl));
+    await sleep(15);   // same SSE drain before the NL snapshot
     snap.nlRowAfterNlLine = rowText('NL');                  // before done, before the GET refresh
     await sleep(15);
     snap.doneSent = true;
@@ -466,7 +499,9 @@ const moz = CTRLS.mozilla;
     'streams=' + S.streamCalls.length);
 
   /* ================= (iv): the batch fallback ================= */
-  delete global.window.ember.httpLocalStream;
+  /* BUILD 2059: no stream on the bridge = the stream fetch
+   * itself fails (the old delete-httpLocalStream case). */
+  S.streamDisabled = true;
   S.measured = {};
   await F.paintMozillaLocations();                        // repaint: rows back to "—"
   ok(/—/.test(rowText('DE') || ''), '(iv) repaint before the fallback run is unmeasured', rowText('DE'));

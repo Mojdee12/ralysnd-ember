@@ -53,13 +53,14 @@
 const fs = require('fs');
 const path = require('path');
 const { webcrypto } = require('crypto');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const profSrc = fs.readFileSync(path.join(rendererDir, 'profiles.js'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
-const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
+const httpApiSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'http-api.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -171,18 +172,20 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
 
   /* ================= B. real controllers: ByeDPI ================= */
   const calls = [];
+  /* BUILD 2059 (R-HTTP): the preload bridge is gone — the real
+   * HTTP API server answers the controllers' calls. */
   global.window = {
     __appRoot: 'C:\\fixture',
     __emberSettings: { dpiLabEnabled: false },
-    ember: {
-      call: async (method, params) => { calls.push([method, params]); if (method === 'proc.state') return { running: true }; return { ok: true }; },
-      tcpPing: async () => ({ ok: true, ms: 1 }),
-      fetchText: async () => ({ ok: false, text: '' }),
-      onEvent: () => {},
-      meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
-      store: { get: async () => null, set: async () => {} },
-    },
   };
+  await startStubHost({
+    hostCall: async (method, params) => { calls.push([method, params]); if (method === 'proc.state') return { running: true }; return { ok: true }; },
+    tcpPing: async () => ({ ok: true, ms: 1 }),
+    fetchText: async () => ({ ok: false, text: '' }),
+    meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
+    storeGet: async () => null,
+    storeSet: async () => {},
+  });
   eval(ctrlSrc);
   const EC = global.window.EmberControllers;
   ok(!!EC && !!EC.byedpi, 'B: controllers.js loads under the stub');
@@ -284,22 +287,37 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     const fetchCalls = [];
     const saveDailyCalls = [], saveTextCalls = [];
     let backupImportData = null;
-    const window = { __lastSvcState: 'running', ember: {
-      store: { set: async (k, v) => { storeSets.push([k, v]); store[k] = v; },
-               get: async () => store },
-      secrets: { get: async k => (secretsMap.has(k) ? secretsMap.get(k) : null),
-                 set: async (k, v) => { secretsMap.set(k, v); },
-                 has: async k => secretsMap.has(k) && !!secretsMap.get(k) },
-      fetchText: async (url, headers) => { fetchCalls.push([url, headers]); return { ok: true, text: R.subBody || '' }; },
-      tcpPing: async () => ({ ok: false }),
-      saveTextFile: async (name, text) => { saveTextCalls.push([name, text]); return { ok: true, path: 'C:\\reports\\' + name }; },
-      saveDailyReport: async (date, text) => { saveDailyCalls.push([date, text]); return { ok: true, path: 'C:\\reports\\' + date + '.txt' }; },
-      backupExport: async () => ({ ok: true, path: 'C:\\backup.json' }),
-      backupImport: async () => ({ ok: true, data: backupImportData }),
-      speedTest: async opts => { R.scanFetches = R.scanFetches || []; R.scanFetches.push(opts);
-        if (R.cancelOnFetch) dpiScanCancelRequested = true;
-        return R.scanResult || { ok: true, bytes: 1000, ms: 3 }; },
-    } };
+    /* BUILD 2059 (R-HTTP): the extracted chunks now call the
+     * renderer's free HTTP helpers (apiPost/apiGet/svc/storeSet/
+     * storeGet/secretsGet/secretsSet), not window.ember.*. */
+    const window = { __lastSvcState: 'running', __emberSettings: {}, EmberControllers: EC };
+    async function storeSet(k, v) { storeSets.push([k, v]); store[k] = v; return true; }
+    async function storeGet(k) { return k === undefined ? store : store[k]; }
+    async function secretsGet(k) { return secretsMap.has(k) ? secretsMap.get(k) : null; }
+    async function secretsSet(k, v) { secretsMap.set(k, v); return true; }
+    async function secretsHas(k) { return secretsMap.has(k) && !!secretsMap.get(k); }
+    let apiPost = async (url, body) => {
+      if (url === '/api/net/fetch-text') { fetchCalls.push([body && body.url, body && body.headers]); return { ok: true, text: R.subBody || '' }; }
+      if (url === '/api/net/tcp-ping') return { ok: false };
+      if (url === '/api/net/speed-test') return { ok: true, bytes: 1000, ms: 3 };
+      if (url === '/api/reports/save-text') { saveTextCalls.push([body && body.suggestedName, body && body.text]); return { ok: true, path: 'C:\\reports\\' + (body && body.suggestedName) }; }
+      if (url === '/api/reports/daily') { saveDailyCalls.push([body && body.date, body && body.text]); return { ok: true, path: 'C:\\reports\\' + (body && body.date) + '.txt' }; }
+      if (url === '/api/backup/export') return { ok: true, path: 'C:\\backup.json' };
+      if (url === '/api/backup/import') return { ok: true, data: backupImportData };
+      if (url === '/api/shortcut') return { registered: true };
+      return { ok: true };
+    };
+    async function apiGet(url) {
+      if (url === '/api/store') return store;
+      if (url.startsWith('/api/store/')) return store[decodeURIComponent(url.slice('/api/store/'.length))];
+      if (url.endsWith('/exists')) return { exists: secretsMap.has(decodeURIComponent(url.slice('/api/secrets/'.length, -'/exists'.length))) };
+      if (url.startsWith('/api/secrets/')) return secretsMap.get(decodeURIComponent(url.slice('/api/secrets/'.length))) || null;
+      return null;
+    }
+    async function svc(method, params) {
+      if (method === 'shell.logTail') return { problems: [], recent: [{ ts: 1, line: 'hello log' }] };
+      return { ok: true };
+    }
     /* EP is the REAL profiles.js export captured in part A (outer scope). */
     const ZAPRET_STRATEGIES = [{ id: 'zap-split', label: 'SNI split' }, { id: 'zap-fake', label: 'Fake first packet' }];
     const scanSeq = [];
@@ -312,11 +330,18 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
         contains: c => s.has(c), add: c => s.add(c), remove: c => s.delete(c) }, onclick: null }; };
 
     const driver = `
-      /* Re-point the speedTest stub at THIS eval scope so the scan
-       * driver can raise the chunk's own dpiScanCancelRequested. */
-      window.ember.speedTest = async opts => { R.scanFetches = R.scanFetches || []; R.scanFetches.push(opts);
-        if (R.cancelOnFetch) dpiScanCancelRequested = true;
-        return R.scanResult || { ok: true, bytes: 1000, ms: 3 }; };
+      /* Re-point the speed-test route at THIS eval scope so the
+       * scan driver can raise the chunk's own
+       * dpiScanCancelRequested between strategies. */
+      const origApiPost = apiPost;
+      apiPost = async (url, body) => {
+        if (url === '/api/net/speed-test') {
+          R.scanFetches = R.scanFetches || []; R.scanFetches.push(body);
+          if (R.cancelOnFetch) dpiScanCancelRequested = true;
+          return R.scanResult || { ok: true, bytes: 1000, ms: 3 };
+        }
+        return origApiPost(url, body);
+      };
       R.out = {};
       /* --- toggleBinding: key bindings + FIX locks --- */
       R.out.tb = {
@@ -560,7 +585,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
 
   /* ================= D. extracted real main.js functions ================= */
   const sideFxChunk = sliceOf(mainSrc, 'function applySettingsSideEffects() {', '/* ---------- window / tray');
-  const shortcutChunk = sliceOf(mainSrc, 'let shortcutRegistered = false;', "ipcMain.handle('ember:applyShortcut'");
+  const shortcutChunk = sliceOf(mainSrc, 'let shortcutRegistered = false;', 'function storeGet(key) {');
   ok(sideFxChunk.length > 40 && shortcutChunk.length > 40, 'D: extracted main.js side-effect chunks');
   const D = {};
   await (async function harnessD() {
@@ -586,6 +611,9 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     };
     const win = { isDestroyed: () => false, isVisible: () => false, show: () => { D.winShown = true; },
       webContents: { send: m => sentMsgs.push(m) } };
+    /* BUILD 2059 (R-HTTP): the shortcut press no longer sends
+     * over a window channel — main broadcasts the push event. */
+    function emitSvcEvent(e) { sentMsgs.push(e.event); }
     const driver2 = `
       fakeState = { settings: { globalShortcut: true } };
       applyShortcut(); applyShortcut();
@@ -605,8 +633,8 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     'D Start on boot: startOnBoot=false maps to openAtLogin:false (the toggle\u2019s OFF effect in main)');
   ok(D.regCount === 1 && D.regAccel === 'CommandOrControl+Alt+E',
     'D Global shortcut: ON registers Ctrl+Alt+E exactly once (re-applying settings does not double-register)');
-  ok(JSON.stringify(D.sentAfterPress) === JSON.stringify(['app:shortcutToggle']) && D.winShownAfterPress === true,
-    'D Global shortcut: pressing it shows the window and sends app:shortcutToggle (the renderer half is locked in E)');
+  ok(JSON.stringify(D.sentAfterPress) === JSON.stringify(['app.shortcutToggle']) && D.winShownAfterPress === true,
+    'D Global shortcut: pressing it shows the window and broadcasts app.shortcutToggle (the renderer half is locked in E)');
   ok(JSON.stringify(D.unregCalls) === JSON.stringify(['CommandOrControl+Alt+E']) && D.regAfterOff === 0,
     'D Global shortcut: OFF unregisters Ctrl+Alt+E');
 
@@ -618,24 +646,26 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   ok(wireSettings.length > 100 && toggleConnectSrc.length > 100 && appLockRowsSrc.length > 100 && dpiCardSrc.length > 100,
     'E: extracted wiring slices (wireSettingsPage / toggleConnect / wireAppLockRows / wireDpiLabCard)');
   // Start on boot / Close to tray reach main on EVERY store save.
-  ok(sliceOf(mainSrc, "ipcMain.handle('store:set'", "ipcMain.handle('secret:get'").includes('applySettingsSideEffects();'),
-    'E Start on boot + Close to tray: main re-applies settings side effects on every store:set (persisted value -> main effect, no restart needed)');
+  ok(sliceOf(mainSrc, 'function storeSet(key, value)', 'function secretHas').includes('applySettingsSideEffects();'),
+    'E Start on boot + Close to tray: main re-applies settings side effects on every storeSet (persisted value -> main effect, no restart needed)');
   ok(/if \(!quitting && tray && st\.closeToTray\) \{ e\.preventDefault\(\); win\.hide\(\); \}/.test(mainSrc) &&
      sliceOf(mainSrc, "win.on('close'", "win.loadFile").includes('loadState().settings'),
     'E Close to tray: the window close handler reads the persisted closeToTray and hides instead of quitting (tray present, not quitting)');
   // Launcher shortcuts row: renderer half of the global shortcut.
   ok(wireSettings.includes("makeToggle(val, 'globalShortcut')") &&
-     wireSettings.includes('window.ember.applyShortcut(settingGet(\'globalShortcut\') === true)'),
-    'E Launcher shortcuts: the row is a live globalShortcut toggle whose flip calls the ember:applyShortcut bridge immediately');
-  ok(preloadSrc.includes("applyShortcut: (on) => ipcRenderer.invoke('ember:applyShortcut', { on })") &&
-     preloadSrc.includes("onShortcutToggle: (cb) => { ipcRenderer.on('app:shortcutToggle'"),
-    'E Global shortcut: preload bridges applyShortcut out and app:shortcutToggle in');
-  ok(appSrc.includes("window.ember.onShortcutToggle(() => { toggleConnect(store.selectedEngine || 'mozilla'); })"),
-    'E Global shortcut: the renderer answers app:shortcutToggle by toggle-connecting the selected engine');
-  ok(sliceOf(mainSrc, "ipcMain.handle('ember:applyShortcut'", "ipcMain.handle('store:get'").includes('applyShortcut();'),
-    'E Global shortcut: the ember:applyShortcut IPC persists the flag and re-applies registration in main');
+     /apiPost\('\/api\/shortcut', \{ on: settingGet\('globalShortcut'\) === true \}\)/.test(appSrc),
+    'E Launcher shortcuts: the row is a live globalShortcut toggle whose flip POSTs /api/shortcut immediately');
+  ok(/pattern: \['api', 'shortcut'\]/.test(httpApiSrc) &&
+     /applyShortcutRoute/.test(httpApiSrc) &&
+     /subscribePush\('app\.shortcutToggle'/.test(appSrc),
+    'E Global shortcut: POST /api/shortcut routes to applyShortcutRoute in main, and the renderer subscribes to the app.shortcutToggle push event');
+  ok(/subscribePush\('app\.shortcutToggle', \(\) => \{ toggleConnect\(store\.selectedEngine \|\| 'mozilla'\); \}\)/.test(appSrc),
+    'E Global shortcut: the renderer answers app.shortcutToggle by toggle-connecting the selected engine');
+  ok(sliceOf(mainSrc, 'function applyShortcutRoute(opts)', 'function storeGet').includes('saveState();') &&
+     sliceOf(mainSrc, 'function applyShortcutRoute(opts)', 'function storeGet').includes('applyShortcut();'),
+    'E Global shortcut: applyShortcutRoute persists the flag and re-applies registration in main');
   // toggleConnect plumbing for the §6/§7 consumers.
-  ok(toggleConnectSrc.includes("await window.ember.secrets.get('lanAuthPass')") &&
+  ok(toggleConnectSrc.includes("await secretsGet('lanAuthPass')") &&
      toggleConnectSrc.includes("lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null") &&
      toggleConnectSrc.includes('lanSharing: settingGet(\'lanSharing\')'),
     'E LAN auth chain: toggleConnect reads the password from the vault ONLY, pairs it with settings.lanAuthUser, and passes lanAuth+lanSharing into buildXrayConfig (emitted auth proven in A)');
@@ -650,13 +680,13 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     'E Config chain: toggleConnect passes the persisted remoteDns/localDns/fakeDns/domainStrategy/sniffing settings into the builders (fields proven in A)');
   // LAN username / password rows.
   ok(wireSettings.includes("await persistSetting('lanAuthUser', u.trim());") &&
-     wireSettings.includes("await window.ember.secrets.set('lanAuthPass', p);"),
+     wireSettings.includes("await secretsSet('lanAuthPass', p);"),
     'E LAN rows: Username persists settings.lanAuthUser; Password writes ONLY the vault secret lanAuthPass');
   // App Lock rows (arm / disarm) — the PIN flows themselves are proven in C.
   ok(appLockRowsSrc.includes('if (!has && !(await setPinFlow())) { await paint(); return; }') &&
      appLockRowsSrc.includes("await persistSetting('appLock', true);") &&
      appLockRowsSrc.includes("await persistSetting('appLock', false);") &&
-     appLockRowsSrc.includes("await window.ember.secrets.set(APP_LOCK_PIN_KEY, '');"),
+     appLockRowsSrc.includes("await secretsSet(APP_LOCK_PIN_KEY, '');"),
     'E App Lock rows: arm requires a PIN (setPinFlow first), disarm requires PIN verification, Remove PIN clears the vault hash AND disarms');
   ok(/appLockGate\(\)/.test(appSrc) && sliceOf(appSrc, 'async function boot()', '').includes('appLockGate'),
     'E App Lock: boot() runs appLockGate (the gate proven in C is on the real boot path)');
@@ -702,14 +732,16 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   ok(!appSrc.includes('There is no account sign-in in the Windows shell yet'),
     'E FIX F1: the STALE browser-fallback wording is gone from app.js entirely');
   // Daily report bridge chain (renderer half proven in C).
-  ok(preloadSrc.includes("saveDailyReport: (date, text) => ipcRenderer.invoke('ember:saveDailyReport', { date, text })") &&
-     sliceOf(mainSrc, "ipcMain.handle('ember:saveDailyReport'", "/* Global shortcut").includes("path.join(dir, date + '.txt')"),
-    'E Daily report: preload + main write userData/reports/<date>.txt (the once/day gating is proven in C)');
+  ok(/apiPost\('\/api\/reports\/daily'/.test(appSrc) &&
+     /pattern: \['api', 'reports', 'daily'\]/.test(httpApiSrc) &&
+     sliceOf(mainSrc, 'function saveDailyReport', '/* Global shortcut').includes("path.join(dir, date + '.txt')"),
+    'E Daily report: the renderer POSTs /api/reports/daily and main writes userData/reports/<date>.txt (the once/day gating is proven in C)');
   ok(!sliceOf(appSrc, 'function buildProblemReport()', 'async function saveProblemReport').includes('secrets.'),
     'E Problem report: buildProblemReport never reads the vault — vault-held secrets (PIN hash, LAN password) cannot leak into a report by construction');
-  ok(preloadSrc.includes("saveTextFile: (suggestedName, text) => ipcRenderer.invoke('ember:saveTextFile'") &&
-     preloadSrc.includes('backupExport: () => ipcRenderer.invoke') && preloadSrc.includes('backupImport: () => ipcRenderer.invoke'),
-    'E Bridges: saveTextFile / backupExport / backupImport are exposed by preload (their renderer consumers are proven in C)');
+  ok(/pattern: \['api', 'reports', 'save-text'\]/.test(httpApiSrc) &&
+     /pattern: \['api', 'backup', 'export'\]/.test(httpApiSrc) &&
+     /pattern: \['api', 'backup', 'import'\]/.test(httpApiSrc),
+    'E Routes: save-text / backup export / backup import are HTTP routes (their renderer consumers are proven in C)');
 
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');

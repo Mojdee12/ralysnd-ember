@@ -12,9 +12,15 @@
  * "no VPN status" on every poll — the exact 2048 device
  * failure. The fake here returns the true shape, so the lock
  * only passes with the fixed parser.
- * Exit code is the gate: 0 = all green. */
+ * Exit code is the gate: 0 = all green.
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * suite drives the REAL HTTP API server (shared
+ * http-stub-host.cjs); svc verbs ride hostCall unchanged, the
+ * Lantern data-dir verb is the prepareLanternData dep, and
+ * the Mozilla dashboard fake is the mozillaDashboard dep. */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 
@@ -89,21 +95,22 @@ function resetLan() {
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: {},
-  ember: {
-    call: svcImpl,
+};
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async k => (k in S.storeData ? S.storeData[k] : null), set: async (k, v) => { S.storeData[k] = v; } },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
     speedTest: async () => ({ ok: true, bytes: 1000, ms: 1 }),
     fetchText: async () => (S.fetchOk ? { ok: true, text: 'x' } : { ok: false, error: 'HTTP 503' }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
-    httpLocal: async () => ({ status: 200, json: { state: { phase: 'off' } }, text: '' }),
-    onEvent: () => {},
-  },
-};
-eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
-const EC = global.window.EmberControllers;
+    mozillaDashboard: async () => ({ status: 200, json: { state: { phase: 'off' } }, text: '' }),
+    storeGet: async (k) => (k in S.storeData ? S.storeData[k] : null),
+    storeSet: async (k, v) => { S.storeData[k] = v; },
+  });
+}
+let EC = null;
 const word = e => EC.engineState.get(e);
 function newLantern() {
   const lan = new EC.controllers.lantern.constructor();
@@ -133,6 +140,9 @@ const funnelSrc = [
 const notices = { notes: [], errors: [], dialogs: [] };
 
 (async () => {
+  await startHost();
+  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
+  EC = global.window.EmberControllers;
   ok(!!EC && typeof EC.lanternStatusWord === 'function' && typeof EC.readRealState === 'function',
     'harness: controllers load; lanternStatusWord + readRealState exported');
   ok(EC.lanternStatusWord('connected') === 'connected' &&

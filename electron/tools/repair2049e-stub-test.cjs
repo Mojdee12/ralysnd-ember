@@ -24,9 +24,14 @@
  *  Lows single-flight flights survived stop(); Lantern
  *       status() never refreshed the cached _vpnWord; a manual
  *       Prepare with donor 'off' + a stale pass claimed success.
- * Exit code is the gate: 0 = all green. */
+ * Exit code is the gate: 0 = all green.
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * suite drives the REAL HTTP API server (shared
+ * http-stub-host.cjs); svc verbs ride hostCall unchanged and
+ * the scripted core is the mozillaDashboard dep. */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const electronDir = path.join(__dirname, '..');
@@ -119,26 +124,24 @@ function speedTestFake(opts) {
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { mozillaBootstrap: 'relay' },
-  ember: {
-    call: svcImpl,
+};
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async k => (k in S.storeData ? S.storeData[k] : null), set: async (k, v) => { S.storeData[k] = v; } },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
     speedTest: async opts => speedTestFake(opts),
     fetchText: async () => ({ ok: true, text: 'x' }),
-    writeEngineConfig: async name => 'C:\\ud\\engine-configs\\' + name,
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
-    httpLocal,
-    secrets: { get: async () => null },
-    onEvent: () => {},
-  },
-};
-eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
-const EC = global.window.EmberControllers;
+    mozillaDashboard: async (opts) => httpLocal(opts.method, opts.path, opts.body),
+    storeGet: async k => (k in S.storeData ? S.storeData[k] : null),
+    storeSet: async (k, v) => { S.storeData[k] = v; },
+  });
+}
+let EC = null;
 const word = e => EC.engineState.get(e);
-const moz = EC.controllers.mozilla;
-moz.donorPollMs = 40;
+let moz = null;
 
 function resetSvc() {
   S.calls = []; S.order = []; S.procStateFn = null; S.procStartHangFor = null;
@@ -161,6 +164,11 @@ function extractFn(src, marker) {
 }
 
 (async () => {
+  await startHost();
+  eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
+  EC = global.window.EmberControllers;
+  moz = EC.controllers.mozilla;
+  moz.donorPollMs = 40;
   ok(!!EC && !!moz, 'harness: controllers load under the stub');
 
   /* ================= B-1: prepare with a STOPPED core starts it ================= */

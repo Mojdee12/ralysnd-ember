@@ -6,9 +6,7 @@
     },
     "files": [
       "main.js",
-      "preload.js",
       "signin-view-gate.cjs",
-      "wg-scan-candidates.cjs",
       "host/**",
       "renderer/**",
       "node_modules/jsqr/dist/jsQR.js",

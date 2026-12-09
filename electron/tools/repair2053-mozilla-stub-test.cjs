@@ -38,9 +38,15 @@
  * 2052 worktree's electron/tools/ and it runs against the
  * 2052 sources (M1 fails there by construction: the gate
  * module does not exist on 2052).
- * Run: node electron/tools/repair2053-mozilla-stub-test.cjs */
+ * Run: node electron/tools/repair2053-mozilla-stub-test.cjs
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * suite drives the REAL HTTP API server (shared
+ * http-stub-host.cjs); svc verbs ride hostCall unchanged and
+ * the stub core is the mozillaDashboard dep (S.httpLocalImpl,
+ * re-pointed per test). */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const toolsDir = __dirname;
 const electronDir = path.join(toolsDir, '..');
@@ -109,24 +115,29 @@ function resetStubCore(mode) { resetS(); S.httpLocalImpl = stubCore(mode); }
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { mozillaBootstrap: 'off' },
-  ember: {
-    call: svcStub,
-    meta: async () => ({ userData: 'C:\\ud' }),
-    store: {
-      get: async (k) => (S.store.has(k) ? S.store.get(k) : null),
-      set: async (k, v) => { S.store.set(k, v); },
-    },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
-    httpLocal: async (m, p, b, t) => (S.httpLocalImpl ? S.httpLocalImpl(m, p, b, t) : { status: 200, json: {}, text: '' }),
-    prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
-    onEvent: () => {},
-  },
 };
-eval(ctlSrc);
-const EC = global.window.EmberControllers;
-const CTRLS = EC && EC.controllers;
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcStub,
+    meta: async () => ({ userData: 'C:\\ud' }),
+    speedTest: async () => ({ ok: true, bytes: 1000, ms: 1 }),
+    fetchText: async () => ({ ok: true, text: 'x' }),
+    mozillaDashboard: async (opts) => (S.httpLocalImpl
+      ? S.httpLocalImpl(opts.method, opts.path, opts.body, opts.timeoutMs)
+      : { status: 200, json: {}, text: '' }),
+    prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
+    storeGet: async (k) => (S.store.has(k) ? S.store.get(k) : null),
+    storeSet: async (k, v) => { S.store.set(k, v); },
+  });
+}
+let EC = null, CTRLS = null;
 
 (async () => {
+  await startHost();
+  eval(ctlSrc);
+  EC = global.window.EmberControllers;
+  CTRLS = EC && EC.controllers;
   ok(!!EC && !!CTRLS && !!CTRLS.mozilla, 'harness: controllers load');
   const moz = CTRLS.mozilla;
 

@@ -452,15 +452,21 @@ function sectionBoundary() {
 /* ================= F. transport edge + elevation (R-33, §2.2, §2.4) ================= */
 function sectionEdges() {
   const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
-  const svcCall = /ipcMain\.handle\('svc:call'[\s\S]*?\}\);/.exec(main);
-  ok(!!svcCall && svcCall[0].includes("method.startsWith('proc.')") && svcCall[0].includes('procCall(method, params)'),
-    'F: svc:call routes the proc.* family to the in-process proc-manager');
-  ok(!!svcCall && !svcCall[0].includes('service.call') && !main.includes('class ServiceClient'),
-    'F: no pipe fallback remains after WS-E — svc:call is fully in-process (R-01/R-04 retirement)');
+  /* BUILD 2059 (R-HTTP): the ipcMain svc:call edge is deleted —
+   * the same routing lives in main's hostCall (reached over the
+   * HTTP /api/proc/* routes) and events forward over the WS
+   * broadcast instead of win.webContents.send('svc:event'). */
+  const hostCallFn = main.slice(main.indexOf('async function hostCall(method, params)'));
+  ok(hostCallFn.includes("method.startsWith('proc.')") && hostCallFn.includes('procCall(method, params)'),
+    'F: hostCall routes the proc.* family to the in-process proc-manager');
+  ok(!main.includes('service.call') && !main.includes('class ServiceClient'),
+    'F: no pipe fallback remains after WS-E — the host call path is fully in-process (R-01/R-04 retirement)');
   ok(main.includes("method === 'shell.log'") && main.includes('hostLog.shell'),
     'F: shell.log is a direct host-log write in main (R-32)');
-  ok(main.includes("event: 'proc.exit'") === false && main.includes("win.webContents.send('svc:event', ev)"),
-    'F: events still forward over svc:event (R-33)');
+  const httpApi = fs.readFileSync(path.join(electronDir, 'host', 'http-api.js'), 'utf8');
+  ok(main.includes('wsBroadcast = httpApi.broadcast') && main.includes('emitSvcEvent') &&
+     httpApi.includes('function broadcast(ev)'),
+    'F: events still forward to the renderer — emitSvcEvent hands the envelope to the HTTP API broadcast over /ws (R-33)');
   /* FIX ROUND 1 (B-2): the text-order pins that masked the
    * fall-through are REPLACED by behavioural subprocess checks
    * against the real entry branch (host/main-entry.js via

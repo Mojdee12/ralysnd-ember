@@ -16,15 +16,24 @@
  *  6  Burn rule: the bar button lights (.lit) ONLY for the proven
  *     'Connected' word; Connecting stays animated/partial
  *
- * Run: node electron/tools/repair2048-stub-test.cjs */
+ * Run: node electron/tools/repair2048-stub-test.cjs
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * controllers harness drives the REAL HTTP API server (shared
+ * http-stub-host.cjs); svc verbs ride hostCall, the Lantern
+ * data-dir is the prepareLanternData dep, and proc.exit
+ * arrives through the WS subscription registry (__wsSubs),
+ * not a deleted window.ember.onEvent handler. */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
-const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
+/* BUILD 2059 (R-HTTP): preload.js is DELETED — the data-dir
+ * lock reads the HTTP route table instead. */
+const httpApiSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'http-api.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let failures = 0, count = 0;
 function check(name, cond, extra) {
@@ -44,16 +53,20 @@ function cls() {
     remove: c => s.delete(c), contains: c => s.has(c), _s: s };
 }
 
-/* ================= 1 — Lantern bridge is pure ================= */
-const lanternHandler = sliceOf(mainSrc, "ipcMain.handle('ember:prepareLanternData'", '/* BUILD 2048E (Mozilla in-app sign-in view');
-check('prepareLanternData handler extracted', lanternHandler.length > 40);
+/* ================= 1 — Lantern data-dir is pure =================
+ * BUILD 2059 (R-HTTP): the ipcMain handler is gone — the dep
+ * is main's plain prepareLanternData function, exposed as
+ * GET /api/lantern/data-dir on the HTTP API. */
+const lanternHandler = sliceOf(mainSrc, 'function prepareLanternData()', '/* BUILD 2048E (Mozilla in-app sign-in view');
+check('prepareLanternData function extracted', lanternHandler.length > 40);
 check('prepareLanternData performs NO filesystem writes (no mkdir/write/rename/copy)',
   !/mkdirSync|writeFileSync|renameSync|copyFileSync|rmSync/.test(lanternHandler), lanternHandler.slice(0, 200));
 check('prepareLanternData still returns {ok:true, dataDir} for %ProgramData%\\Lantern',
   lanternHandler.includes('dataDir') && lanternHandler.includes('ProgramData'));
 check('prepareLanternData comment assigns preparation/ownership to the SYSTEM service',
   /SYSTEM service/.test(sliceOf(mainSrc, '/* Lantern data-dir', '/* BUILD 2048E (Mozilla in-app sign-in view')));
-check('preload bridge shape unchanged (prepareLanternData)', preloadSrc.includes('prepareLanternData'));
+check('http-api exposes GET /api/lantern/data-dir (the renderer reaches prepareLanternData through it)',
+  /method: 'GET', pattern: \['api', 'lantern', 'data-dir'\]/.test(httpApiSrc));
 
 /* ================= controllers harness ================= */
 const chunks = [
@@ -101,6 +114,17 @@ async function harness() {
       onEvent: (cb) => { window.__evHandler = cb; },
     },
   };
+  /* BUILD 2059: the chunks' apiFetch/svc() go over HTTP now —
+   * start the real host and hand the token to the harness's
+   * local window (the chunks resolve `window` to it). */
+  const host = await startStubHost({
+    hostCall: svcImpl,
+    meta: async () => ({ userData: 'C:\\ud' }),
+    speedTest: async () => ({ ok: true, bytes: 1000, ms: 1 }),
+    fetchText: async () => ({ ok: true, text: 'x' }),
+    prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
+  });
+  window.__EMBER_API_TOKEN__ = host.token;
   const driver = `
     engineState.on((e, w) => words.push(e + ':' + w));
     window.__emberSettings = { tunMode: true };
@@ -117,7 +141,9 @@ async function harness() {
     R.lantAdoptNoSpawn = !calls.some(c => c[0] === 'lantern.start') && lant.daemonRunning === true;
     engineState.set('lantern', 'Connected');
     wireServiceEvents();
-    window.__evHandler({ event: 'proc.exit', data: { name: 'lanternd', code: 1 } });
+    /* BUILD 2059: proc.exit arrives over the WS push channel
+     * — fire the registered proc.exit subscribers directly. */
+    for (const fn of Array.from((__wsSubs.get('proc.exit') || []))) fn({ name: 'lanternd', code: 1 });
     R.lantFlagCleared = lant.daemonRunning === false;
     R.lantWordAfterExit = engineState.get('lantern');
   `;

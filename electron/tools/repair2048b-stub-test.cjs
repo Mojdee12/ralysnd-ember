@@ -22,10 +22,17 @@
  *     returns the chosen listen; net:httpLocal + shell:open +
  *     the renderer's session link all use the ACTUAL port.
  *
- * Run: node electron/tools/repair2048b-stub-test.cjs */
+ * Run: node electron/tools/repair2048b-stub-test.cjs
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * main-side locks read the real host functions (prepareMozillaData
+ * / mozillaDashboard / shellOpen) and the controllers harness
+ * drives the REAL HTTP API server (shared http-stub-host.cjs)
+ * with the fake core behind its mozillaDashboard dep, using the
+ * EC.controllers.mozilla singleton. */
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
@@ -72,19 +79,19 @@ check('Mozilla sessionLink builds the URL from the prepared dashboard base, not 
   /this\.dashboardBase/.test(sliceOf(ctrlSrc, 'async sessionLink()', '/* Start ONLY the core process')));
 
 /* ================= static: main port move ================= */
-const prepHandler = sliceOf(mainSrc, "ipcMain.handle('ember:prepareMozillaData'", '/* Lantern data-dir');
+const prepHandler = sliceOf(mainSrc, 'async function prepareMozillaData()', '/* Lantern data-dir');
 check('prepareMozillaData uses the port-move chooser', prepHandler.includes('mozillaChooseListen'), prepHandler.slice(0, 300));
 check('prepareMozillaData returns the chosen listen address', /listen:/.test(prepHandler) || /listen,/.test(prepHandler));
-const httpLocalSlice = sliceOf(mainSrc, "ipcMain.handle('net:httpLocal'", "ipcMain.handle('net:speedTest'");
-check('net:httpLocal fetches via the DYNAMIC mozilla base (prepared port), not the hard-coded const',
+const httpLocalSlice = sliceOf(mainSrc, 'async function mozillaDashboard(opts)', '/* BUILD 2055 (WS1)');
+check('mozillaDashboard fetches via the DYNAMIC mozilla base (prepared port), not the hard-coded const',
   httpLocalSlice.includes('mozillaApiBase()'), httpLocalSlice.slice(0, 300));
-const shellOpenSlice = sliceOf(mainSrc, "ipcMain.handle('shell:open'", "ipcMain.handle('app:meta'");
-check('shell:open sign-in link check uses the DYNAMIC dashboard port',
+const shellOpenSlice = sliceOf(mainSrc, 'async function shellOpen(url)', 'function appMeta()');
+check('shellOpen sign-in link check uses the DYNAMIC dashboard port',
   /mozillaDashboardPort\(\)/.test(shellOpenSlice), shellOpenSlice.slice(0, 300));
 
 /* ================= main port helpers (behavioural) ================= */
 const helpersChunk = sliceOf(mainSrc, '/* Mozilla dashboard port helpers (BUILD 2048 fix-round F)',
-  "ipcMain.handle('ember:prepareMozillaData'");
+  '/* Mozilla data-dir preparation');
 const MH = {};
 (async () => {
   try {
@@ -121,106 +128,88 @@ const MH = {};
   check('mozillaPortIsFree: a released port reads free', MH.realFree === true, String(MH.realFree));
 
   /* ================= controllers harness ================= */
-  const chunks = [
-    sliceOf(ctrlSrc, 'function exePath', 'const TUN_EXE') + "const TUN_EXE = 'ember-tun-bridge.exe';",
-    sliceOf(ctrlSrc, 'const STAGES', 'class EngineState'),
-    sliceOf(ctrlSrc, 'class EngineState', 'class ProcEngine'),
-    sliceOf(ctrlSrc, 'class ProcEngine', '/* sing-box second core'),
-    sliceOf(ctrlSrc, 'class MozillaController', '/* ---------- V2Ray traffic accounting poller'),
-    /* The region between the sing-box marker and MozillaController
-     * holds SingboxEngine, LanternEngine and the Mozilla helper
-     * functions/consts (mozillaStatusFailure, the MOZILLA_*
-     * consts) the class chunk calls — all of them were missing
-     * from the harness (stale since before the cut, verified
-     * against HEAD). Sliced verbatim from the live source. */
-    sliceOf(ctrlSrc, '/* sing-box second core', 'class MozillaController'),
-  ];
-  check('all controller chunks extracted', chunks.every(s => s.length > 60),
-    chunks.map(s => s.length).join(','));
   const R = {};
-  if (chunks.every(s => s.length > 60)) {
-    try {
-      const calls = [];
-      let mozRunning = false;
-      let mozTraffic = 0;
-      const svcImpl = async (method, params) => {
-        calls.push([method, params]);
-        switch (method) {
-          case 'shell.log': return { ok: true };
-          case 'proc.start':
-            if (params.name === 'mozilla') mozRunning = true;
-            return { ok: true };
-          case 'proc.state':
-            if (params.name === 'mozilla') return { running: mozRunning };
-            return { running: true };
-          case 'proc.stop':
-            if (params.name === 'mozilla') mozRunning = false;
-            return { ok: true };
-          case 'proc.close-stdin': return { ok: true };
-          case 'tun.start': return { ok: true };
-          case 'tun.state': return { state: 'up' };
-          default: return { ok: true };
+  try {
+    const calls = [];
+    let mozRunning = false;
+    let mozTraffic = 0;
+    const svcImpl = async (method, params) => {
+      calls.push([method, params]);
+      switch (method) {
+        case 'shell.log': return { ok: true };
+        case 'proc.start':
+          if (params.name === 'mozilla') mozRunning = true;
+          return { ok: true };
+        case 'proc.state':
+          if (params.name === 'mozilla') return { running: mozRunning };
+          return { running: true };
+        case 'proc.stop':
+          if (params.name === 'mozilla') mozRunning = false;
+          return { ok: true };
+        case 'proc.close-stdin': return { ok: true };
+        case 'tun.start': return { ok: true };
+        case 'tun.state': return { state: 'up' };
+        default: return { ok: true };
+      }
+    };
+    /* BUILD 2059 (R-HTTP): the full controllers.js under the
+     * REAL HTTP API server; the fake core answers behind the
+     * mozillaDashboard dep. */
+    global.window = { __appRoot: 'C:\\app', __emberSettings: {} };
+    await startStubHost({
+      hostCall: svcImpl,
+      meta: async () => ({ userData: 'C:\\ud' }),
+      storeGet: async () => null,
+      storeSet: async () => {},
+      tcpPing: async () => ({ ok: true, ms: 1 }),
+      speedTest: async () => ({ ok: true, bytes: 10, ms: 1 }),
+      fetchText: async () => ({ ok: true, text: 'x' }),
+      prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
+      /* BUILD 2054 fixture update: /api/status answers the
+       * REAL StatusView shape (the fields the shipped core
+       * carries — traffic routed counters, pass.accepting,
+       * proxy.upstream). The 2054 traffic proof reads them on
+       * every Mozilla start; the pre-2054 universal {path}
+       * answer modelled a core holding no session, which the
+       * proof now honestly refuses. Counters grow per read —
+       * a healthy core's session carries bytes. */
+      mozillaDashboard: async (opts) => {
+        if (opts.path === '/api/status') {
+          mozTraffic += 500;
+          return { status: 200, json: {
+            accounts: { total: 1 }, active_account: { id: 'a1' },
+            pass_expires_at: Math.floor(Date.now() / 1000) + 3600,
+            proxy: { upstream: 'muc139.phi.network.mozilla.com' },
+            pass: { accepting: true, reason: '', last_error: '' },
+            traffic: { up: mozTraffic, down: mozTraffic * 2, direct_up: 0, direct_down: 0 },
+          } };
         }
-      };
-      const window = {
-        __appRoot: 'C:\\app',
-        __emberSettings: {},
-        ember: {
-          call: svcImpl,
-          meta: async () => ({ userData: 'C:\\ud' }),
-          store: { get: async () => null, set: async () => {} },
-          tcpPing: async () => ({ ok: true, ms: 1 }),
-          speedTest: async () => ({ ok: true, bytes: 10, ms: 1 }),
-          fetchText: async () => ({ ok: true, text: 'x' }),
-          prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
-          /* BUILD 2054 fixture update: /api/status answers the
-           * REAL StatusView shape (the fields the shipped core
-           * carries — traffic routed counters, pass.accepting,
-           * proxy.upstream; harness2054 leg A1 pins them on the
-           * binary). The 2054 traffic proof reads them on every
-           * Mozilla start; the pre-2054 universal {path} answer
-           * modelled a core holding no session, which the proof
-           * now honestly refuses. Counters grow per read — a
-           * healthy core's session carries bytes. */
-          httpLocal: async (method, p) => {
-            if (p === '/api/status') {
-              mozTraffic += 500;
-              return { status: 200, json: {
-                accounts: { total: 1 }, active_account: { id: 'a1' },
-                pass_expires_at: Math.floor(Date.now() / 1000) + 3600,
-                proxy: { upstream: 'muc139.phi.network.mozilla.com' },
-                pass: { accepting: true, reason: '', last_error: '' },
-                traffic: { up: mozTraffic, down: mozTraffic * 2, direct_up: 0, direct_down: 0 },
-              } };
-            }
-            return { status: 200, json: { path: '/app/login/abc123' } };
-          },
-          onEvent: () => {},
-        },
-      };
-      const driver = `
-        /* --- mozilla spawn shape --- */
-        const moz = new MozillaController();
-        await moz.start([], null, { proxyMode: true });
-        const mStart = calls.find(c => c[0] === 'proc.start' && c[1].name === 'mozilla');
-        R.mozStart = mStart ? mStart[1] : null;
-        R.mozBase = moz.dashboardBase;
-        R.mozLink = await moz.sessionLink();
-        calls.length = 0;
-        await moz.stop();
-        R.mozStopOrder = calls.map(c => c[0]);
-        /* ensureCoreRunning spawn shape */
-        const moz2 = new MozillaController();
-        calls.length = 0;
-        await moz2.ensureCoreRunning();
-        const eStart = calls.find(c => c[0] === 'proc.start' && c[1].name === 'mozilla');
-        R.mozEnsureStart = eStart ? eStart[1] : null;
-        R.mozEnsureBase = moz2.dashboardBase;
-      `;
-      const controllers = {};
-      await eval('(async () => {' + chunks.join('\n') + '\n' + driver + '\n})()');
-    } catch (e) { check('controllers harness ran', false, String(e && e.stack || e)); }
-  }
+        return { status: 200, json: { path: '/app/login/abc123' } };
+      },
+    });
+    eval(ctrlSrc);
+    const EC = global.window.EmberControllers;
+    check('controllers load under the stub', !!EC && !!EC.controllers && !!EC.controllers.mozilla);
+    const moz = EC.controllers.mozilla;
+    /* --- mozilla spawn shape --- */
+    await moz.start([], null, { proxyMode: true });
+    const mStart = calls.find(c => c[0] === 'proc.start' && c[1].name === 'mozilla');
+    R.mozStart = mStart ? mStart[1] : null;
+    R.mozBase = moz.dashboardBase;
+    R.mozLink = await moz.sessionLink();
+    calls.length = 0;
+    await moz.stop();
+    R.mozStopOrder = calls.map(c => c[0]);
+    /* ensureCoreRunning spawn shape — fresh-instance semantics
+     * on the singleton: reset the prepared-session markers. */
+    moz.dashboardBase = 'http://127.0.0.1:10820';
+    moz._corePreparedSession = false;
+    calls.length = 0;
+    await moz.ensureCoreRunning();
+    const eStart = calls.find(c => c[0] === 'proc.start' && c[1].name === 'mozilla');
+    R.mozEnsureStart = eStart ? eStart[1] : null;
+    R.mozEnsureBase = moz.dashboardBase;
+  } catch (e) { check('controllers harness ran', false, String(e && e.stack || e)); }
 
   check('mozilla proc.start carries stdin:true (real pipe for watchParent)',
     !!R.mozStart && R.mozStart.stdin === true, JSON.stringify(R.mozStart));

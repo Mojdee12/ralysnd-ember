@@ -109,21 +109,37 @@ function resetS() {
 }
 const ksCalls = (m) => S.calls.filter((c) => c.method === m);
 
-let eventHandler = null;
+/* BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * kill-switch driver calls go through the REAL HTTP API server
+ * (shared http-stub-host.cjs); the app.js chunks resolve the
+ * free storeSet helper + the controllers' svc (assigned after
+ * the host starts). The proc.exit dispatch in (iv) travels the
+ * REAL push path via a controllable WebSocket fake. */
+const { startStubHost } = require('./http-stub-host.cjs');
+let svc = null; // the controllers' svc, assigned once the host is up
+let wsInstance = null;
+async function storeSet(k, v) { S.storeSets.push({ k, v }); return true; }
+async function startHost() {
+  await startStubHost({
+    hostCall: svcStub,
+    meta: async () => ({ userData: 'C:\\ud' }),
+    storeGet: async (k) => (k === undefined ? store : store[k]),
+    storeSet,
+    tcpPing: async () => ({ ok: true, ms: 1 }),
+    fetchText: async () => ({ ok: true, text: 'x' }),
+  });
+  class CtlWS {
+    constructor(url) { this.url = url; this.readyState = 1; this.onopen = null; this.onmessage = null; this.onclose = null; this.onerror = null; wsInstance = this; }
+    send() {} close() {} addEventListener() {} removeEventListener() {}
+  }
+  CtlWS.CONNECTING = 0; CtlWS.OPEN = 1; CtlWS.CLOSING = 2; CtlWS.CLOSED = 3;
+  global.WebSocket = CtlWS;
+}
+const firePush = (event, data) => { wsInstance.onmessage({ data: JSON.stringify({ v: 1, event, data }) }); };
+
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: {},
-  ember: {
-    call: svcStub,
-    meta: async () => ({ userData: 'C:\\ud' }),
-    store: {
-      get: async () => null,
-      set: async (k, v) => { S.storeSets.push({ k, v }); },
-    },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
-    fetchText: async () => ({ ok: true, text: 'x' }),
-    onEvent: (fn) => { eventHandler = fn; },
-  },
 };
 eval(ctlSrc);
 const EC = global.window.EmberControllers;
@@ -172,6 +188,8 @@ check(!!F, 'harness: the real kill-switch driver loaded');
 check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + wireServiceEvents)');
 
 (async () => {
+  await startHost();
+  svc = EC.svc;
   if (!F || !CTRLS) { console.log('---'); console.log(count + ' checks, ' + fails + ' failures'); process.exit(1); }
   const drainWords = () => { for (const e of ['v2ray', 'mozilla', 'lantern']) engineState.set(e, 'Idle'); };
 
@@ -281,20 +299,24 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
     resetS(); resetP(); drainWords();
     store = { settings: { killSwitch: true }, profiles: [] };
     EC.wireServiceEvents();
-    check(typeof eventHandler === 'function', '(iv) the real wireServiceEvents subscribed');
+    check(!!wsInstance && typeof wsInstance.onmessage === 'function', '(iv) the real wireServiceEvents subscribed (push socket created)');
     CTRLS.v2ray.running = true;
     engineState.set('v2ray', 'Connected');
     await F.killSwitchArm('v2ray');           // the session armed the switch
     check(ksCalls('killswitch.arm').length === 1, '(iv) setup: the live session armed the switch');
     resetS();
-    eventHandler({ event: 'proc.exit', data: { name: 'xray', code: 1 } });   // unexpected death
+    firePush('proc.exit', { name: 'xray', code: 1 });   // unexpected death
     await sleep(10);
     check(engineState.get('v2ray') === 'Failed',
       '(iv) the proc-exit handling stamps the dead engine Failed', engineState.get('v2ray'));
     check(ksCalls('killswitch.disarm').length === 0,
       '(iv) unexpected proc death does NOT disarm — protection holds (the point of the feature)',
       JSON.stringify(S.calls));
-    check(!/killswitch/i.test(ctlSrc),
+    /* BUILD 2059: controllers.js now maps the killswitch.*
+     * verbs to HTTP routes in svc() (transport only) — the
+     * lock is that the proc-exit HANDLER still never disarms. */
+    const handleSlice = ctlSrc.slice(ctlSrc.indexOf('const handleSvcEvent = ev => {'));
+    check(!/killswitch/i.test(handleSlice),
       '(iv) controllers.js (the proc-exit path) contains no killswitch call at all');
     CTRLS.v2ray.running = false;
   }
@@ -306,6 +328,9 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
     await F.killSwitchReconcileOnBoot();
     check(ksCalls('killswitch.state').length === 1 && ksCalls('killswitch.disarm').length === 1,
       '(v) armed at start with no live covered session → stale switch released', JSON.stringify(S.calls));
+    /* BUILD 2059: shellLog is fire-and-forget over HTTP — the
+     * round-trip lands a tick after reconcile returns. */
+    await sleep(50);
     const logs = S.calls.filter((c) => c.method === 'shell.log').map((c) => String(c.params && c.params.line));
     check(logs.some((l) => /stale kill switch left armed by a previous session/.test(l)),
       '(v) the stale release leaves its log line', JSON.stringify(logs));
@@ -320,6 +345,7 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
     try { await F.killSwitchReconcileOnBoot(); } catch (e) { threw = e; }
     check(!threw && ksCalls('killswitch.disarm').length === 0,
       '(v) a state error never throws out of reconcile (startup is not blocked)', threw && threw.message);
+    await sleep(50);
     const logs2 = S.calls.filter((c) => c.method === 'shell.log').map((c) => String(c.params && c.params.line));
     check(logs2.some((l) => /state check failed/.test(l)),
       '(v) the state error is logged', JSON.stringify(logs2));
@@ -403,9 +429,11 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
 
     /* W7 routing lock: every killswitch service call in the
      * driver goes through killSwitchCall (the one chain); no
-     * direct window.ember.call('killswitch.…') bypass remains. */
-    check(!/window\.ember\.call\('killswitch\./.test(appSrc),
-      '(viii/W7) no killswitch service call bypasses the serialized chain');
+     * direct svc('killswitch.…') call in code bypasses it (the
+     * only mentions are the header comment naming the contract). */
+    const svcKsLines = appSrc.split('\n').filter((l) => l.includes("svc('killswitch."));
+    check(svcKsLines.every((l) => /^\s*\*/.test(l)),
+      '(viii/W7) no killswitch service call bypasses the serialized chain', JSON.stringify(svcKsLines));
     check((appSrc.match(/killSwitchCall\('killswitch\./g) || []).length === 4,
       '(viii/W7) all four driver service calls (arm, disarm, state, reconcile-disarm) route through killSwitchCall',
       String((appSrc.match(/killSwitchCall\('killswitch\./g) || []).length));

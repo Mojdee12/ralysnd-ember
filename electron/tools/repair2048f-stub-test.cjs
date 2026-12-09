@@ -32,6 +32,7 @@
  * Run: node electron/tools/repair2048f-stub-test.cjs */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
@@ -105,25 +106,36 @@ async function svcImpl(method, params) {
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { tunMode: true },
-  ember: {
-    call: svcImpl,
+};
+/* BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * renderer reaches the host only through fetch() to the real
+ * HTTP API server. The suite drives that server (shared
+ * http-stub-host.cjs): hostCall receives exactly the
+ * (method, params) the old window.ember.call stub saw, and
+ * each old bridge function moves to the matching http-api dep
+ * (same signature, same canned answer). The host starts
+ * inside the async harness below, before controllers.js is
+ * eval'd. */
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcImpl,
+    storeData: S.storeData,
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async k => (k in S.storeData ? S.storeData[k] : null), set: async (k, v) => { S.storeData[k] = v; } },
     tcpPing: async () => ({ ok: true, ms: 1 }),
-    speedTest: async opts => probeAware(opts, S.speedTestFn ? S.speedTestFn(opts) : S.fetchSocks),
+    speedTest: async (opts) => probeAware(opts, S.speedTestFn ? S.speedTestFn(opts) : S.fetchSocks),
     fetchText: async () => ({ ok: true, text: 'x' }),
-    prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
     mozillaRecordedListen: async () => null,
-    writeEngineConfig: async name => 'C:\\ud\\engine-configs\\' + name,
-    httpLocal: async () => ({ status: 200, json: { state: 'ready' }, text: '' }),
-    onEvent: () => {},
-  },
-};
+    writeEngineConfig: (body) => 'C:\\ud\\engine-configs\\' + (typeof body === 'string' ? body : ((body && body.name) || 'config')),
+    mozillaDashboard: async () => ({ status: 200, json: { state: 'ready' }, text: '' }),
+  });
+}
 
 function resetWord(e) { EC.engineState.set(e, 'Idle'); }
 
 (async () => {
+  await startHost();
   eval(ctrlSrc);
   EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers, 'controllers load under the stub');
@@ -210,5 +222,6 @@ function resetWord(e) { EC.engineState.set(e, 'Idle'); }
 
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');
+  await host.stop();
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.log('HARNESS ERROR: ' + (e && e.stack || e)); process.exit(1); });

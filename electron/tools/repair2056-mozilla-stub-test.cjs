@@ -39,6 +39,7 @@
  * Exit code is the gate: 0 = all green. */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8');
@@ -215,17 +216,29 @@ async function httpLocalStreamImpl(method, p, body, timeoutMs, onLine) {
   return S.streamImpl(method, p, body, timeoutMs, onLine);
 }
 
-global.window = {
-  ember: {
-    svc: (m, p) => svcImpl(m, p),
-    call: (m, p) => svcImpl(m, p),
-    httpLocal: (method, p, body) => httpLocalImpl(method, p, body),
-    httpLocalStream: (method, p, body, t, onLine) => httpLocalStreamImpl(method, p, body, t, onLine),
+/* BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+ * fake core answers behind the REAL HTTP API server (started
+ * in the IIFE, before the tests). */
+async function startHost() {
+  await startStubHost({
+    hostCall: svcImpl,
+    meta: async () => ({ userData: 'C:\\ud' }),
+    storeGet: async () => undefined,
+    storeSet: async () => ({ ok: true }),
     tcpPing: async () => ({ ok: true, ms: 1 }),
     speedTest: async () => ({ ok: true, ms: 5, bytes: 1000 }),
-    store: { get: async () => undefined, set: async () => ({ ok: true }) },
-    onSvcEvent: () => {},
-  },
+    fetchText: async () => ({ ok: true, text: 'x' }),
+    mozillaDashboard: async (opts) => httpLocalImpl(opts.method, opts.path, opts.body),
+    mozillaDashboardStream: async (opts, onLine) => {
+      S.streamCalls.push([opts.method, opts.path, opts.body, opts.timeoutMs]);
+      S.order.push('pingPOST');
+      if (!S.streamImpl) throw new Error('no streamImpl set by the test');
+      return S.streamImpl(opts.method, opts.path, opts.body, opts.timeoutMs, onLine);
+    },
+  });
+}
+
+global.window = {
   __emberSettings: {},
   addEventListener: () => {},
   setTimeout, clearTimeout,
@@ -238,6 +251,7 @@ const CTRLS = EC.controllers;
 const moz = CTRLS.mozilla;
 
 (async () => {
+  await startHost();
   ok(!!EC && !!moz, 'harness: controllers load under the stub');
 
   /* ---------------- eval scope for the real app.js painter ---------------- */

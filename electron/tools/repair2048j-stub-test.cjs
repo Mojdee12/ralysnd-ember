@@ -50,18 +50,32 @@
  * Part A loads the REAL renderer/controllers.js under a window
  * stub with a scripted fake core. Part B evaluates app.js's real
  * emberDialog under a DOM stub. Part C source-locks app.js
- * wiring. Part D loads the REAL main.js under an electron stub
- * and EXECUTES the sign-in-window + httpLocal + prepare handlers.
+ * wiring. Part D executes the REAL main.js host functions
+ * (dashboard validator + prepare + sign-in view, extracted by
+ * main-blocks.cjs) under stubs and locks the HTTP route table
+ * that exposes them.
+ * BUILD 2059 (R-HTTP): the preload bridge is DELETED — Part A
+ * drives the REAL HTTP API server (shared http-stub-host.cjs)
+ * with the fake core behind its mozillaDashboard /
+ * mozillaDashboardStream deps; the adopt verb and the sign-in
+ * view are emulated as http-api deps (same semantics as main's
+ * real verbs, whose own locks live in Part D). The flow now
+ * ALWAYS opens the in-app view (the renderer worker's default),
+ * so the suite's startSignInView dep answers {viewId} and
+ * never settles on its own — the poll owns the verdict.
  * Run: node electron/tools/repair2048j-stub-test.cjs */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const net = require('net');
+const { startStubHost } = require('./http-stub-host.cjs');
+const { loadMainBlocks } = require('./main-blocks.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+const httpApiSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'http-api.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -92,13 +106,18 @@ const S = {
   corePort: 10820, livePort: 10820, recorded: null,
   mode: 'advance', advanceAfter: 3, polls: 0, signInPosts: 0, deletes: [],
   answers: [], browserAnswers: [], statusFails: false, ping401: false,
-  lastState: null,
+  lastState: null, mainBase: 'http://127.0.0.1:10820', viewSeq: 0, currentViewId: null, viewSettled: {},
 };
 function resetCore() {
   S.httpCalls = []; S.polls = 0; S.signInPosts = 0; S.deletes = [];
   S.answers = []; S.browserAnswers = []; S.mode = 'advance'; S.advanceAfter = 3;
   S.statusFails = false; S.ping401 = false; S.lastState = null;
   S.corePort = 10820; S.livePort = 10820; S.recorded = null; S.mozRunning = true;
+  /* BUILD 2059: viewSeq is deliberately NOT reset — view ids
+   * are unique per suite run (as in real main.js), so a late
+   * settle-close from the previous flow can never poison the
+   * next test's view (same id, pre-settled). See repair2048l. */
+  S.mainBase = 'http://127.0.0.1:10820'; S.currentViewId = null; S.viewSettled = {};
 }
 async function httpLocalImpl(method, p, body, timeoutMs) {
   S.httpCalls.push([method, p, body, timeoutMs]);
@@ -148,6 +167,17 @@ async function httpLocalImpl(method, p, body, timeoutMs) {
   if (method === 'POST' && p === '/api/bootstrap/prepare') return j(200, { ok: true });
   return j(404, { error: 'unknown route ' + p });
 }
+/* The fake core, as http-api deps. mozillaDashboard answers the
+ * batch calls (the old httpLocal shape, same [method, path,
+ * body, timeoutMs] record); mozillaDashboardStream routes a
+ * ping through the same fake and streams its locations as
+ * NDJSON lines, returning a non-200 whole answer untouched.
+ * The adopt verb emulates main's mozillaAdoptRecordedListen:
+ * it probes the recorded listen against the live core port and
+ * re-aims the suite's main base ONLY on success. The sign-in
+ * view dep answers {viewId} at once and never settles on its
+ * own — the poll owns the verdict (the flow always opens the
+ * in-app view now). */
 async function svcImpl(method, params) {
   S.calls.push([method, params]);
   switch (method) {
@@ -158,29 +188,63 @@ async function svcImpl(method, params) {
     default: return { ok: true };
   }
 }
+function dashboardAnswer(method, p, body, timeoutMs) {
+  S.httpCalls.push([method, p, body, timeoutMs]);
+  return httpLocalImpl(method, p, body, timeoutMs);
+}
+async function streamAnswer(opts, onLine) {
+  S.httpCalls.push([opts.method, opts.path, opts.body, opts.timeoutMs]);
+  const r = await httpLocalImpl(opts.method, opts.path, opts.body, opts.timeoutMs);
+  if (!r || r.status !== 200) return r;
+  const locs = (r.json && r.json.locations) || [];
+  for (const loc of locs) onLine(JSON.stringify(loc));
+  /* The core's own stream ends with its {"done":true} line
+   * (pingLocations treats a stream without it as truncated) —
+   * the batch fake emits it after the location rows. */
+  onLine(JSON.stringify({ done: true }));
+  return { status: 200, streamed: true };
+}
+function adoptAnswer() {
+  S.recordedCalls = (S.recordedCalls || 0) + 1;
+  if (!S.recorded) return { ok: false, base: S.mainBase };
+  const p = Number(String(S.recorded).split(':').pop());
+  if (p === S.corePort) {
+    S.livePort = p;
+    S.mainBase = 'http://' + S.recorded;
+    return { ok: true, listen: S.recorded, base: S.mainBase };
+  }
+  return { ok: false, base: S.mainBase };
+}
+
 global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: { tunMode: true },
-  ember: {
-    call: svcImpl,
+};
+let host = null;
+async function startHost() {
+  host = await startStubHost({
+    hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async () => null, set: async () => {} },
-    tcpPing: async () => ({ ok: true, ms: 1 }),
     speedTest: async () => ({ ok: true, bytes: 1, ms: 1 }),
     fetchText: async () => ({ ok: true, text: 'x' }),
-    prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => { S.prepCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:' + S.corePort }; },
-    mozillaRecordedListen: async () => {
-      if (S.recorded) S.livePort = Number(String(S.recorded).split(':').pop());
-      return S.recorded;
+    mozillaRecordedListen: async () => S.recorded,
+    mozillaAdoptRecordedListen: async () => adoptAnswer(),
+    mozillaCurrentBase: () => S.mainBase,
+    mozillaDashboard: async (opts) => dashboardAnswer(opts.method, opts.path, opts.body, opts.timeoutMs),
+    mozillaDashboardStream: streamAnswer,
+    startSignInView: () => { S.currentViewId = ++S.viewSeq; return { viewId: S.currentViewId }; },
+    currentSignInViewId: () => S.currentViewId,
+    closeSignInViewById: (id) => { if (id === S.currentViewId) S.currentViewId = null; S.viewSettled[id] = null; return true; },
+    waitSignInResult: async (viewId) => {
+      if (viewId in S.viewSettled) return { settled: true, result: S.viewSettled[viewId] };
+      return { pending: true };
     },
-    httpLocal: httpLocalImpl,
-    openExternal: async () => true,
-    onEvent: () => {},
-  },
-};
+  });
+}
 
 (async () => {
+  await startHost();
   eval(ctrlSrc);
   const EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers && EC.controllers.mozilla, 'A: controllers load under the stub');
@@ -273,6 +337,7 @@ global.window = {
 
   resetCore(); resetMoz(); S.mode = 'stay'; S.mozRunning = true;
   const flowP5 = moz.mozillaSignInFlow({ openSignInView: () => new Promise(() => {}), intervalMs: 10, timeoutMs: 30000 });
+  flowP5.catch(() => {}); // BUILD 2059: stop() abandons this flow before raceTimeout attaches — without this the rejection is unhandled and crashes the process under load
   await sleep(120);
   await moz.stop().catch(() => {});
   const r5 = await raceTimeout(flowP5, 2500);
@@ -327,7 +392,7 @@ global.window = {
   resetCore(); resetMoz(); S.mode = 'advance'; S.advanceAfter = 100000;
   const flowP9 = moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 10, timeoutMs: 6000 });
   await sleep(120);
-  moz.dashboardBase = 'http://127.0.0.1:10999'; // a prepare/port-move re-aims the base mid-flow
+  moz.dashboardBase = 'http://127.0.0.1:10999'; S.mainBase = 'http://127.0.0.1:10999'; // BUILD 2059: the pin reads MAIN's base via /api/mozilla/current-base — re-aim main, not only the renderer variable
   const r9 = await raceTimeout(flowP9, 3000);
   ok(r9.settled && !!r9.err && /listen|moved|changed/i.test(r9.err.message),
     'M3: when the dashboard listen changes under a live sign-in, the flow fails honestly instead of polling a dead port',
@@ -448,16 +513,13 @@ global.window = {
   ok(/re-verified|re-proved|re-proof/i.test(locPaint),
     'M5: the location pick reports the re-proof outcome when the engine was Connected');
 
-  /* ================= Part D — real main.js under an electron stub ================= */
+  /* ================= Part D — real main.js host functions + HTTP routes ================= */
   {
-    const Module = require('module');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2048j-'));
     fs.writeFileSync(path.join(tmp, 'config.json'), JSON.stringify({ dashboard: { listen: '127.0.0.1:10820' } }));
-    const handlers = {};
     const fetchCalls = [];
     let fetchMode = 'ok';
-    const origFetch = global.fetch;
-    global.fetch = (url, opts) => {
+    const fakeFetch = (url, opts) => {
       fetchCalls.push([String(url), opts || {}]);
       if (fetchMode === 'hang') {
         return new Promise((_, reject) => {
@@ -490,151 +552,155 @@ global.window = {
       isVisible() { return true; } show() {} hide() {} minimize() {} maximize() {} unmaximize() {}
     }
     FakeBW.instances = [];
-    class FakeTray { setToolTip() {} setContextMenu() {} }
-    const electronStub = {
-      app: {
-        isPackaged: false,
-        commandLine: { appendSwitch() {} },
-        setPath() {}, getPath: () => tmp, getVersion: () => '2.2.0',
-        setLoginItemSettings() {},
-        requestSingleInstanceLock: () => true,
-        on() {}, whenReady: () => new Promise(() => {}), quit() {},
-      },
+    const gate = require(path.join(__dirname, '..', 'signin-view-gate.cjs'));
+    const svcEvents = [];
+    const B = loadMainBlocks(mainSrc, {
+      app: { getPath: () => tmp },
       BrowserWindow: FakeBW,
-      Tray: FakeTray,
-      Menu: { buildFromTemplate: t => t },
-      ipcMain: { handle: (n, f) => { handlers[n] = f; }, on: () => {} },
-      safeStorage: { isEncryptionAvailable: () => true, encryptString: s => Buffer.from(String(s)), decryptString: b => Buffer.from(b).toString() },
-      shell: { openExternal: async () => {} },
-      nativeImage: { createFromPath: () => ({ isEmpty: () => true, resize: () => ({}) }), createEmpty: () => ({}) },
-      screen: { getDisplayNearestPoint: () => ({ workAreaSize: { width: 1600, height: 1000 } }),
-        getPrimaryDisplay: () => ({ workAreaSize: { width: 1600, height: 1000 } }),
-        getCursorScreenPoint: () => ({ x: 0, y: 0 }),
-        getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }), on() {} },
-      dialog: { showSaveDialog: async () => ({ canceled: true }), showOpenDialog: async () => ({ canceled: true }) },
-      session: { fromPartition: () => ({ webRequest: { onBeforeRequest() {} } }) },
-      globalShortcut: { register: () => true, unregister() {}, unregisterAll() {} },
+      session: { fromPartition: () => ({ clearStorageData: async () => true }) },
+      hostLog: { log: () => {} },
+      fetch: fakeFetch, net, fs, path,
+      isMozillaSignInUrl: gate.isMozillaSignInUrl,
+      mozillaSignInSuccessResult: gate.mozillaSignInSuccessResult,
+      emitSvcEvent: (ev) => svcEvents.push(ev), win: null,
+    });
+    /* Settled-result probe: 'unsettled' if nothing settles
+     * within 60 ms, else the recorded result. (The waiter it
+     * registers is woken or times out on its own.) */
+    const probeSettled = async (viewId) => {
+      const r = await Promise.race([
+        B.waitMozillaSignInResult(viewId, 1000).then(x => x.settled ? x.result : 'unsettled'),
+        sleep(60).then(() => 'unsettled'),
+      ]);
+      return r;
     };
-    const origLoad = Module._load;
-    Module._load = function (req, ...rest) { return req === 'electron' ? electronStub : origLoad.call(this, req, ...rest); };
-    let mainLoaded = true;
-    try { require(path.join(__dirname, '..', 'main.js')); } catch (e) { mainLoaded = false; ok(false, 'D: the real main.js loads under the electron stub', String(e && e.stack || e)); }
-    finally { Module._load = origLoad; }
-    if (mainLoaded) {
-      ok(!!handlers['ember:mozillaSignInView'] && !!handlers['net:httpLocal'] && !!handlers['ember:prepareMozillaData'],
-        'D: main.js registers the sign-in view / httpLocal / prepare handlers');
+    /* The HTTP route table exposes the host functions — the
+     * ipcMain handlers are gone, the routes are the contract. */
+    ok(/method: 'POST', pattern: \['api', 'mozilla', 'dashboard'\]/.test(httpApiSrc) &&
+       /method: 'POST', pattern: \['api', 'mozilla', 'dashboard-stream'\], sse: true/.test(httpApiSrc) &&
+       /method: 'POST', pattern: \['api', 'mozilla', 'prepare-data'\]/.test(httpApiSrc) &&
+       /method: 'GET', pattern: \['api', 'mozilla', 'recorded-listen'\]/.test(httpApiSrc) &&
+       /method: 'POST', pattern: \['api', 'mozilla', 'adopt-recorded-listen'\]/.test(httpApiSrc) &&
+       /method: 'GET', pattern: \['api', 'mozilla', 'current-base'\]/.test(httpApiSrc) &&
+       /method: 'POST', pattern: \['api', 'mozilla', 'signin-view'\]/.test(httpApiSrc) &&
+       /method: 'POST', pattern: \['api', 'mozilla', 'signin-view', ':viewId', 'close'\]/.test(httpApiSrc) &&
+       /method: 'GET', pattern: \['api', 'mozilla', 'signin-view', ':viewId', 'result'\]/.test(httpApiSrc),
+      'D: http-api exposes the dashboard / stream / prepare / recorded-listen / adopt / current-base / sign-in view routes');
+    ok(/mozillaDashboard, mozillaDashboardStream,/.test(mainSrc) &&
+       /prepareMozillaData, mozillaRecordedListen, mozillaAdoptRecordedListen,/.test(mainSrc) &&
+       /startSignInView: startMozillaSignInView,/.test(mainSrc) &&
+       /waitSignInResult: waitMozillaSignInResult,/.test(mainSrc),
+      'D: main.js wires the dashboard + prepare + sign-in deps into createHttpApi');
 
-      /* ----- M1: DELETE scoped to the signin + account routes ----- */
-      fetchCalls.length = 0;
-      const delOk = await handlers['net:httpLocal'](null, { method: 'DELETE', path: '/api/signin/sess1' });
-      ok(delOk.status === 200 && fetchCalls.length === 1 && fetchCalls[0][1].method === 'DELETE',
-        'M1: net:httpLocal allows DELETE for the signin session route', JSON.stringify(delOk));
-      fetchCalls.length = 0;
-      // Coordinator addendum (G4 flag): the shell's Sign out (G1) drives
-      // DELETE /api/accounts/{id} — the core's own removeAccount — through
-      // this same bridge; the allowance covers exactly that route too,
-      // or Sign out would be refused by the real main while the renderer
-      // stub in repair2048g let it pass.
-      const delAcct = await handlers['net:httpLocal'](null, { method: 'DELETE', path: '/api/accounts/acc1' });
-      ok(delAcct.status === 200 && fetchCalls.length === 1 && fetchCalls[0][1].method === 'DELETE',
-        'M1+: net:httpLocal allows DELETE for the account route (Sign out reaches the core)', JSON.stringify(delAcct));
-      fetchCalls.length = 0;
-      const delOther = await handlers['net:httpLocal'](null, { method: 'DELETE', path: '/api/status' });
-      ok(delOther.status === 0 && fetchCalls.length === 0,
-        'M1: DELETE stays scoped — arbitrary /api paths are refused', JSON.stringify(delOther));
+    /* ----- M1: DELETE scoped to the signin + account routes ----- */
+    fetchCalls.length = 0;
+    const delOk = await B.mozillaDashboard({ method: 'DELETE', path: '/api/signin/sess1' });
+    ok(delOk.status === 200 && fetchCalls.length === 1 && fetchCalls[0][1].method === 'DELETE',
+      'M1: mozillaDashboard allows DELETE for the signin session route', JSON.stringify(delOk));
+    fetchCalls.length = 0;
+    // Coordinator addendum (G4 flag): the shell's Sign out (G1) drives
+    // DELETE /api/accounts/{id} — the core's own removeAccount — through
+    // this same dashboard call; the allowance covers exactly that route too,
+    // or Sign out would be refused by the real main while the renderer
+    // stub in repair2048g let it pass.
+    const delAcct = await B.mozillaDashboard({ method: 'DELETE', path: '/api/accounts/acc1' });
+    ok(delAcct.status === 200 && fetchCalls.length === 1 && fetchCalls[0][1].method === 'DELETE',
+      'M1+: mozillaDashboard allows DELETE for the account route (Sign out reaches the core)', JSON.stringify(delAcct));
+    fetchCalls.length = 0;
+    const delOther = await B.mozillaDashboard({ method: 'DELETE', path: '/api/status' });
+    ok(delOther.status === 0 && fetchCalls.length === 0,
+      'M1: DELETE stays scoped — arbitrary /api paths are refused', JSON.stringify(delOther));
 
-      /* ----- L1: a renderer-asked timeout is honoured as asked ----- */
-      fetchMode = 'hang';
-      const t0 = Date.now();
-      const hangRes = await handlers['net:httpLocal'](null, { method: 'GET', path: '/api/status', timeoutMs: 60 });
-      const hangElapsed = Date.now() - t0;
-      fetchMode = 'ok';
-      ok(hangRes.status === 0 && hangElapsed < 900,
-        'L1: httpLocal honours a renderer-asked 60 ms timeout as asked (no global 1 s floor masquerading as per-call design)',
-        'elapsed=' + hangElapsed + 'ms status=' + hangRes.status);
-      /* BUILD 2055 RE-PIN: the default lives in the shared
-       * httpLocalTimeoutMs helper (both bridges use it). */
-      ok(/10000/.test(sliceOf(mainSrc, 'function httpLocalTimeoutMs', 'function httpLocalFetchInit')),
-        'L1: the httpLocal default is the contract\'s 10 s normal class (shared httpLocalTimeoutMs, BUILD 2055)');
+    /* ----- L1: a renderer-asked timeout is honoured as asked ----- */
+    fetchMode = 'hang';
+    const t0 = Date.now();
+    const hangRes = await B.mozillaDashboard({ method: 'GET', path: '/api/status', timeoutMs: 60 });
+    const hangElapsed = Date.now() - t0;
+    fetchMode = 'ok';
+    ok(hangRes.status === 0 && hangElapsed < 900,
+      'L1: mozillaDashboard honours a renderer-asked 60 ms timeout as asked (no global 1 s floor masquerading as per-call design)',
+      'elapsed=' + hangElapsed + 'ms status=' + hangRes.status);
+    /* BUILD 2055 RE-PIN: the default lives in the shared
+     * httpLocalTimeoutMs helper (both bridges use it). */
+    ok(/10000/.test(sliceOf(mainSrc, 'function httpLocalTimeoutMs', 'function httpLocalFetchInit')),
+      'L1: the httpLocal default is the contract\'s 10 s normal class (shared httpLocalTimeoutMs, BUILD 2055)');
 
-      /* ----- M3: prepare never port-moves a live core ----- */
-      const srv = net.createServer();
-      await new Promise(r => srv.listen(10820, '127.0.0.1', r));
-      const cfgBefore = fs.readFileSync(path.join(tmp, 'config.json'), 'utf8');
-      const prep = await handlers['ember:prepareMozillaData']();
-      srv.close();
-      ok(!!prep && prep.ok === true && prep.listen === '127.0.0.1:10820' &&
-         fs.readFileSync(path.join(tmp, 'config.json'), 'utf8') === cfgBefore,
-        'M3: prepare with a dashboard answering at the configured listen keeps it (adoption rule — no port move under a live core)',
-        JSON.stringify(prep));
+    /* ----- M3: prepare never port-moves a live core ----- */
+    const srv = net.createServer();
+    await new Promise(r => srv.listen(10820, '127.0.0.1', r));
+    const cfgBefore = fs.readFileSync(path.join(tmp, 'config.json'), 'utf8');
+    const prep = await B.prepareMozillaData();
+    srv.close();
+    ok(!!prep && prep.ok === true && prep.listen === '127.0.0.1:10820' &&
+       fs.readFileSync(path.join(tmp, 'config.json'), 'utf8') === cfgBefore,
+      'M3: prepare with a dashboard answering at the configured listen keeps it (adoption rule — no port move under a live core)',
+      JSON.stringify(prep));
 
-      /* ----- B1/H1/L5: the sign-in window, executed ----- */
-      const viewHandler = handlers['ember:mozillaSignInView'];
-      let settled1 = false, val1;
-      const vp1 = viewHandler(null, AUTH_URL).then(v => { settled1 = true; val1 = v; });
-      await sleep(30);
-      const w1 = FakeBW.instances[FakeBW.instances.length - 1];
-      ok(!!w1 && w1.loadedUrl === AUTH_URL, 'D/B1: the sign-in window loads the core auth_url', w1 && w1.loadedUrl);
-      const wp = (w1 && w1.opts.webPreferences) || {};
-      ok(wp.sandbox === true && wp.contextIsolation === true && wp.nodeIntegration === false && !('preload' in wp),
-        'D: the sign-in window keeps the verified-good properties (sandbox, contextIsolation, no Node, no preload)', JSON.stringify(wp));
-      ok(typeof wp.partition === 'string' && wp.partition.length > 0,
-        'L5: the sign-in window uses a dedicated session partition', String(wp.partition));
-      const mkEv = () => ({ prevented: false, preventDefault() { this.prevented = true; } });
-      // Foreign main-frame navigation: BUILD 2053 RE-PIN (M3) —
-      // the guard intercepts ONLY the success prefix now; the
-      // pre-2053 origin-confinement preventDefault was removed
-      // (stricter than the old host's WebView guard, it could
-      // kill a real FxA redirect chain mid-flow). The preserved
-      // intent: a foreign navigation neither settles the flow
-      // nor closes the window.
-      let ev = mkEv();
-      w1.webContents.handlers['will-navigate'](ev, 'https://evil.example/phish');
-      ok(ev.prevented === false && !settled1 && !w1.closedFlag,
-        'H1: a foreign main-frame navigation is NOT intercepted (success-prefix-only guard, BUILD 2053 M3) — the flow stays unsettled and the window stays open');
-      // Another client's success URL: NOT intercepted (full client-id prefix).
-      ev = mkEv();
-      w1.webContents.handlers['will-navigate'](ev, 'https://accounts.firefox.com/oauth/success/ZZZ999?code=x&state=y');
-      ok(ev.prevented === false && !settled1,
-        'H1: a DIFFERENT client\'s success URL is not intercepted (client-id prefix enforced)');
-      // FxA's own pages: allowed.
-      ev = mkEv();
-      w1.webContents.handlers['will-navigate'](ev, 'https://accounts.firefox.com/legal/terms');
-      ok(ev.prevented === false && !settled1, 'H1: accounts.firefox.com pages remain reachable in the view');
-      // window.open: denied.
-      const openRes = typeof w1.webContents.openHandler === 'function'
-        ? w1.webContents.openHandler({ url: 'https://evil.example/' }) : null;
-      ok(!!openRes && openRes.action === 'deny', 'H1: window.open from the sign-in view is denied', JSON.stringify(openRes));
-      // SPA transition to OUR success URL: intercepted via did-navigate-in-page.
-      const spaHandler = w1.webContents.handlers['did-navigate-in-page'];
-      ok(typeof spaHandler === 'function', 'B1: the view registers did-navigate-in-page (SPA transitions are watched)');
-      if (spaHandler) spaHandler(mkEv(), 'https://accounts.firefox.com/oauth/success/a2270f727f45f648?code=C9&state=S9');
-      await raceTimeout(vp1, 1000);
-      ok(settled1 && !!val1 && val1.code === 'C9' && val1.state === 'S9' && w1.closedFlag,
-        'B1: an SPA (in-page) transition to the success URL is intercepted and resolves {code, state}',
-        JSON.stringify(val1));
-      // will-redirect success interception still works.
-      let settled2 = false, val2;
-      const vp2 = viewHandler(null, AUTH_URL).then(v => { settled2 = true; val2 = v; });
-      await sleep(30);
-      const w2 = FakeBW.instances[FakeBW.instances.length - 1];
-      ev = mkEv();
-      w2.webContents.handlers['will-redirect'](ev, 'https://accounts.firefox.com/oauth/success/a2270f727f45f648?code=CR&state=SR');
-      await raceTimeout(vp2, 1000);
-      ok(settled2 && ev.prevented === true && !!val2 && val2.code === 'CR',
-        'B1: a server redirect to the success URL is still intercepted and cancelled', JSON.stringify(val2));
-      // User closes the view with no success: resolves null (the cancel path).
-      let settled3 = false, val3 = '__unset__';
-      const vp3 = viewHandler(null, AUTH_URL).then(v => { settled3 = true; val3 = v; });
-      await sleep(30);
-      const w3 = FakeBW.instances[FakeBW.instances.length - 1];
-      w3.close();
-      await raceTimeout(vp3, 1000);
-      ok(settled3 && val3 === null, 'B1/M1: closing the sign-in view without success settles the flow (null -> cancel path)');
-    }
-    global.fetch = origFetch;
+    /* ----- B1/H1/L5: the sign-in window, executed ----- */
+    const view1 = B.startMozillaSignInView(AUTH_URL);
+    await sleep(30);
+    const w1 = FakeBW.instances[FakeBW.instances.length - 1];
+    ok(typeof view1.viewId === 'number' && !!w1 && w1.loadedUrl === AUTH_URL, 'D/B1: startMozillaSignInView returns {viewId} and loads the core auth_url', JSON.stringify(view1) + ' ' + (w1 && w1.loadedUrl));
+    const wp = (w1 && w1.opts.webPreferences) || {};
+    ok(wp.sandbox === true && wp.contextIsolation === true && wp.nodeIntegration === false && !('preload' in wp),
+      'D: the sign-in window keeps the verified-good properties (sandbox, contextIsolation, no Node, no preload)', JSON.stringify(wp));
+    ok(typeof wp.partition === 'string' && wp.partition.length > 0,
+      'L5: the sign-in window uses a dedicated session partition', String(wp.partition));
+    const mkEv = () => ({ prevented: false, preventDefault() { this.prevented = true; } });
+    // Foreign main-frame navigation: BUILD 2053 RE-PIN (M3) —
+    // the guard intercepts ONLY the success prefix now; the
+    // pre-2053 origin-confinement preventDefault was removed
+    // (stricter than the old host's WebView guard, it could
+    // kill a real FxA redirect chain mid-flow). The preserved
+    // intent: a foreign navigation neither settles the flow
+    // nor closes the window.
+    let ev = mkEv();
+    w1.webContents.handlers['will-navigate'](ev, 'https://evil.example/phish');
+    ok(ev.prevented === false && (await probeSettled(view1.viewId)) === 'unsettled' && !w1.closedFlag,
+      'H1: a foreign main-frame navigation is NOT intercepted (success-prefix-only guard, BUILD 2053 M3) — the flow stays unsettled and the window stays open');
+    // Another client's success URL: NOT intercepted (full client-id prefix).
+    ev = mkEv();
+    w1.webContents.handlers['will-navigate'](ev, 'https://accounts.firefox.com/oauth/success/ZZZ999?code=x&state=y');
+    ok(ev.prevented === false && (await probeSettled(view1.viewId)) === 'unsettled',
+      'H1: a DIFFERENT client\'s success URL is not intercepted (client-id prefix enforced)');
+    // FxA's own pages: allowed.
+    ev = mkEv();
+    w1.webContents.handlers['will-navigate'](ev, 'https://accounts.firefox.com/legal/terms');
+    ok(ev.prevented === false && (await probeSettled(view1.viewId)) === 'unsettled', 'H1: accounts.firefox.com pages remain reachable in the view');
+    // window.open: denied.
+    const openRes = typeof w1.webContents.openHandler === 'function'
+      ? w1.webContents.openHandler({ url: 'https://evil.example/' }) : null;
+    ok(!!openRes && openRes.action === 'deny', 'H1: window.open from the sign-in view is denied', JSON.stringify(openRes));
+    // SPA transition to OUR success URL: intercepted via did-navigate-in-page.
+    const spaHandler = w1.webContents.handlers['did-navigate-in-page'];
+    ok(typeof spaHandler === 'function', 'B1: the view registers did-navigate-in-page (SPA transitions are watched)');
+    if (spaHandler) spaHandler(mkEv(), 'https://accounts.firefox.com/oauth/success/a2270f727f45f648?code=C9&state=S9');
+    const val1 = await B.waitMozillaSignInResult(view1.viewId, 1000);
+    ok(val1.settled === true && val1.result && val1.result.code === 'C9' && val1.result.state === 'S9' && w1.closedFlag,
+      'B1: an SPA (in-page) transition to the success URL is intercepted and records {code, state} (long-poll/waiter settles, window closes)',
+      JSON.stringify(val1));
+    // will-redirect success interception still works.
+    const view2 = B.startMozillaSignInView(AUTH_URL);
+    await sleep(30);
+    const w2 = FakeBW.instances[FakeBW.instances.length - 1];
+    ev = mkEv();
+    w2.webContents.handlers['will-redirect'](ev, 'https://accounts.firefox.com/oauth/success/a2270f727f45f648?code=CR&state=SR');
+    const val2 = await B.waitMozillaSignInResult(view2.viewId, 1000);
+    ok(val2.settled === true && ev.prevented === true && val2.result && val2.result.code === 'CR',
+      'B1: a server redirect to the success URL is still intercepted and cancelled', JSON.stringify(val2));
+    // User closes the view with no success: settles null (the cancel path).
+    const view3 = B.startMozillaSignInView(AUTH_URL);
+    await sleep(30);
+    const w3 = FakeBW.instances[FakeBW.instances.length - 1];
+    w3.close();
+    const val3 = await B.waitMozillaSignInResult(view3.viewId, 1000);
+    ok(val3.settled === true && val3.result === null, 'B1/M1: closing the sign-in view without success settles the flow (null -> cancel path)', JSON.stringify(val3));
+    // A settled view also broadcasts the svc event (WS push surface).
+    ok(svcEvents.some(e => e && e.event === 'mozilla.signinView' && e.data && e.data.viewId === view1.viewId),
+      'D: a settled sign-in view broadcasts mozilla.signinView (push surface)');
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
   }
+
 
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');

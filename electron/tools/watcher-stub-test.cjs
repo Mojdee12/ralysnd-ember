@@ -17,6 +17,7 @@
  * Exit code is the gate: 0 = all green. */
 const fs = require('fs');
 const path = require('path');
+const { startStubHost } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
@@ -97,17 +98,17 @@ ok(r.s === 1.5 && r.left === 840 && r.top === 405,
   global.window = {
     __appRoot: 'C:\\fixture',
     __emberSettings: {},
-    ember: {
-      call: async (method, params) => {
-        calls.push({ method, params });
-        return {};
-      },
-      fetchText: async () => ({ ok: true, text: totalsText }),
-      tcpPing: async () => ({ ok: true }),
-      onEvent: () => {},
-      meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
-    },
   };
+  /* BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
+   * poller's fetch-text call travels the REAL HTTP API server. */
+  await startStubHost({
+    hostCall: async (method, params) => { calls.push({ method, params }); return {}; },
+    meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
+    storeGet: async () => undefined,
+    storeSet: async () => ({ ok: true }),
+    tcpPing: async () => ({ ok: true }),
+    fetchText: async () => ({ ok: true, text: totalsText }),
+  });
   eval(fs.readFileSync(path.join(rendererDir, 'profiles.js'), 'utf8').replace(/\r\n/g, '\n'));
   eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   const EC = global.window.EmberControllers;

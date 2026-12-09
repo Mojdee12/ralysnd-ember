@@ -4,8 +4,9 @@
  * backends in win-work/app/lib (xray/psiphon/openvpn/warp/lantern platform
  * _windows.dart); process + TUN ownership belongs to the Ember host —
  * this app's own elevated main process (BUILD 2050: the Go service and
- * its named pipe are retired) — reached through window.ember.call
- * (in-process svc:call IPC, the pipe verbs' names/shapes unchanged).
+ * its named pipe are retired) — reached through the HTTP API
+ * (svc() in this file: one fetch() route per verb, the pipe verbs'
+ * names/shapes unchanged).
  * The host is the single source of truth: no fake connected states.
  *
  * Repair 2042 changes:
@@ -14,7 +15,7 @@
  *    proc.close-stdin{name}. Config text is never sent as `stdin`.
  *  - H-6: 'Connected' is earned, never assumed from a spawn. After the
  *    stdin close, proc.state must show the child running AND, for
- *    SOCKS-serving engines, window.ember.tcpPing(127.0.0.1, socksPort)
+ *    SOCKS-serving engines, POST /api/net/tcp-ping (127.0.0.1, socksPort)
  *    must answer within ~15 s. Mozilla is verified by proc.state only.
  *  - WireGuard + WARP run on the service's wg.* driver
  *    (wg.start{name, confText} / wg.stop{name} / wg.state{name}); a
@@ -62,7 +63,7 @@ function dirPath(folder) {
   return root.replace(/[\\/]+$/, '') + sep + folder;
 }
 let __metaCache = null;
-async function appMeta() { if (!__metaCache) __metaCache = await window.ember.meta(); return __metaCache; }
+async function appMeta() { if (!__metaCache) __metaCache = await apiGet('/api/meta'); return __metaCache; }
 // Engine-private data (daemon state, usque's config.json with
 // its device key) lives under the app's userData, never beside
 // the binaries.
@@ -73,6 +74,362 @@ async function userDataJoin() {
   return [base, ...Array.from(arguments)].join(sep);
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* ---------- BUILD 2059 (R-HTTP): the HTTP transport ----------
+ * The preload bridge is retired: the renderer reaches the host
+ * over same-origin fetch() against the main-process HTTP API
+ * (R-HTTP §2.2 route table) and one WebSocket push channel
+ * (/ws, §2.6). One shared helper unwraps the always-200
+ * envelope {ok:true, result} | {ok:false, error}: a !ok body
+ * throws the error string. The token is
+ * window.__EMBER_API_TOKEN__ (injected by the server into
+ * index.html) and rides as the x-ember-api-token header on EVERY
+ * /api call. */
+function emberApiToken() {
+  return (typeof window !== 'undefined' && window.__EMBER_API_TOKEN__) || '';
+}
+function emberApiTimeoutSignal(timeoutMs) {
+  if (!timeoutMs) return undefined;
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(timeoutMs);
+  }
+  return undefined;
+}
+async function apiFetch(path, opts) {
+  const o = opts || {};
+  const init = { method: o.method || 'GET', headers: { 'x-ember-api-token': emberApiToken() } };
+  if (o.body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = typeof o.body === 'string' ? o.body : JSON.stringify(o.body);
+  }
+  const signal = emberApiTimeoutSignal(o.timeoutMs);
+  if (signal) init.signal = signal;
+  let res;
+  try {
+    res = await fetch(path, init);
+  } catch (e) {
+    const err = new Error('Ember host unreachable for ' + path + ': ' + (e && e.message ? e.message : String(e)));
+    err.code = 'HOST_UNREACHABLE';
+    throw err;
+  }
+  if (res.status === 204) return undefined; // e.g. POST /api/protection: no reply, by design
+  let body = null;
+  try { body = await res.json(); } catch { body = null; }
+  if (!body || body.ok !== true) {
+    throw new Error((body && body.error) || ('Ember host error for ' + path + ' (HTTP ' + res.status + ')'));
+  }
+  return body.result;
+}
+async function apiGet(path, timeoutMs) { return apiFetch(path, { method: 'GET', timeoutMs }); }
+async function apiPost(path, body, timeoutMs) { return apiFetch(path, { method: 'POST', body: body === undefined ? {} : body, timeoutMs }); }
+async function apiPut(path, body) { return apiFetch(path, { method: 'PUT', body: body === undefined ? {} : body }); }
+async function apiDelete(path) { return apiFetch(path, { method: 'DELETE' }); }
+/* POST /api/shell/open (L2): returns the bare bool the old
+ * shell:open invoke returned (a refused open is false). */
+async function openExternalUrl(url) {
+  const r = await apiPost('/api/shell/open', { url });
+  return typeof r === 'boolean' ? r : !!(r && r.opened);
+}
+/* ---------- BUILD 2059 (R-HTTP §2.5 P-2): the dashboard stream ----------
+ * POST /api/mozilla/dashboard-stream answers SSE, one data: event
+ * per NDJSON line, in order, incremental, then a final answer as
+ * a DISTINCT event type (`event: final`, M5). A non-200 answer is
+ * a whole answer in exactly one `event: final`. Each fetch is its
+ * own stream — per-request identity (pins L7) is inherent, no
+ * shared channel id is needed.
+ * WHOLE-ANSWER DISCRIMINATOR (host framing, M5): the event TYPE
+ * decides — a `final` event is the whole/final answer, every
+ * other data event is a stream line handed to onLine. No payload
+ * field is ever sniffed (the old numeric `status` sniff is
+ * retired: a location line could one day carry one).
+ * H1: a validation refusal arrives as a JSON envelope on HTTP
+ * 200 with content-type application/json, NOT text/event-stream
+ * — the reader checks the Content-Type FIRST and parses such a
+ * body as the whole answer (reported as a 400 whole answer so
+ * callers treat it as the refusal it is, never as a stream),
+ * instead of reading it as SSE and returning a fake-success
+ * {status:200, streamed:true} with zero locations painted. */
+async function apiDashboardStream(method, path, body, timeoutMs, onLine) {
+  let res;
+  try {
+    res = await fetch('/api/mozilla/dashboard-stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-ember-api-token': emberApiToken() },
+      body: JSON.stringify({ method, path, body: body === undefined ? {} : body, timeoutMs }),
+      signal: emberApiTimeoutSignal(timeoutMs),
+    });
+  } catch (e) {
+    const err = new Error('Ember host unreachable for /api/mozilla/dashboard-stream: ' + (e && e.message ? e.message : String(e)));
+    err.code = 'HOST_UNREACHABLE';
+    throw err;
+  }
+  if (res.status !== 200) {
+    let json = null, text = '';
+    try { text = await res.text(); try { json = JSON.parse(text); } catch { /* text only */ } } catch { /* unreadable */ }
+    return { status: res.status, json, text };
+  }
+  /* H1: not an SSE body — the host refused the request before
+   * any stream (a JSON envelope on HTTP 200). Parse it as the
+   * whole answer, never as SSE: reading it as SSE skips every
+   * non-data: line and returns a fake {status:200,
+   * streamed:true} with no error and no locations. */
+  const contentType = (res.headers && typeof res.headers.get === 'function')
+    ? String(res.headers.get('content-type') || '') : '';
+  if (!/text\/event-stream/i.test(contentType)) {
+    let text = '';
+    try { text = await res.text(); } catch { /* unreadable */ }
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { parsed = null; }
+    /* A host-side validation refusal ({ok:false, error}) — or
+     * the same refusal inside the envelope's result
+     * ({ok:true, result:{status:0, error}}) — has no core
+     * status to carry. Report it as a 400 whole answer, the
+     * shape every caller already treats as a refusal with
+     * the host's own words. */
+    if (parsed && typeof parsed === 'object') {
+      if (parsed.ok === false) return { status: 400, json: parsed, text };
+      const r = parsed.result;
+      if (r && typeof r === 'object' && typeof r.status === 'number' && typeof r.error === 'string') {
+        return { status: 400, json: r, text };
+      }
+    }
+    return { status: 200, json: parsed, text };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  let finalAnswer = null;
+  /* SSE event assembly (M5): lines accumulate until a blank
+   * line; an event's type comes from its `event:` line
+   * (default 'message'), its payload from its `data:` lines.
+   * A `final` event ends the read with the whole answer. */
+  let eventType = 'message';
+  let eventData = [];
+  const flushEvent = () => {
+    if (!eventData.length && eventType === 'message') { eventType = 'message'; return; }
+    const payload = eventData.join('\n');
+    eventData = [];
+    const type = eventType;
+    eventType = 'message';
+    if (type === 'final') {
+      try { finalAnswer = JSON.parse(payload); } catch { finalAnswer = { status: 0, error: payload }; }
+      return;
+    }
+    if (typeof onLine === 'function') onLine(payload);
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const raw = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!raw) { flushEvent(); continue; }
+      if (raw.startsWith('event:')) eventType = raw.slice(6).trim() || 'message';
+      else if (raw.startsWith('data:')) eventData.push(raw.slice(5).trim());
+      /* Any other SSE field (id:, retry:, :) is ignored. */
+    }
+    if (finalAnswer) break;
+  }
+  if (!finalAnswer && (eventData.length || eventType !== 'message')) flushEvent();
+  if (finalAnswer) return finalAnswer;
+  return { status: 200, streamed: true };
+}
+/* ---------- BUILD 2059 (R-HTTP §2.6, P-5): the single push channel ----------
+ * One WebSocket to /ws?token=<token>; messages are the existing
+ * {v:1, event, data} envelopes (a {type, ...} shape is accepted
+ * too, for the sign-in result message). Reconnect-on-drop with
+ * backoff; on reconnect the engine states are fully re-read
+ * (OQ-12) so a dropped socket can never leave a stale Connected.
+ * tun.state arrives over this socket but the renderer does NOT
+ * trust it — it is still polled (waitTunUp), as before. */
+const __wsSubs = new Map(); // event -> Set<fn>
+const __wsDropListeners = new Set();
+let __ws = null;
+let __wsWanted = false;
+let __wsReconnectTimer = null;
+let __wsReconnectDelayMs = 1000;
+let __wsWasOpen = false;
+function __wsUrl() {
+  const proto = (typeof location !== 'undefined' && location.protocol === 'https:') ? 'wss:' : 'ws:';
+  const host = (typeof location !== 'undefined' && location.host) ? location.host : '127.0.0.1:35281';
+  return proto + '//' + host + '/ws?token=' + encodeURIComponent(emberApiToken());
+}
+function __wsNotifyDrop() { for (const fn of Array.from(__wsDropListeners)) { try { fn(); } catch { /* listener-only */ } } }
+function __wsDispatch(msg) {
+  if (!msg || typeof msg !== 'object') return;
+  const type = msg.event || msg.type;
+  if (!type) return;
+  const data = msg.data !== undefined ? msg.data : msg;
+  const subs = __wsSubs.get(type);
+  if (!subs) return;
+  for (const fn of Array.from(subs)) { try { fn(data); } catch { /* a subscriber must never take the socket down */ } }
+}
+function __wsConnect() {
+  if (!__wsWanted || __ws) return;
+  if (typeof WebSocket === 'undefined') return;
+  let sock;
+  try { sock = new WebSocket(__wsUrl()); } catch { __wsScheduleReconnect(); return; }
+  __ws = sock;
+  sock.onopen = () => {
+    __wsReconnectDelayMs = 1000;
+    const wasDrop = __wsWasOpen;
+    __wsWasOpen = true;
+    if (wasDrop) __wsRereadEngineStates();
+  };
+  sock.onmessage = ev => {
+    let msg = null;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    __wsDispatch(msg);
+  };
+  const onGone = () => {
+    if (__ws !== sock) return;
+    __ws = null;
+    const wasOpen = __wsWasOpen;
+    __wsWasOpen = false;
+    if (wasOpen) __wsNotifyDrop();
+    __wsScheduleReconnect();
+  };
+  sock.onclose = onGone;
+  sock.onerror = () => { try { sock.close(); } catch { /* already gone */ } };
+}
+function __wsScheduleReconnect() {
+  if (!__wsWanted || __wsReconnectTimer || __ws) return;
+  __wsReconnectTimer = setTimeout(() => {
+    __wsReconnectTimer = null;
+    __wsConnect();
+  }, __wsReconnectDelayMs);
+  __wsReconnectDelayMs = Math.min(__wsReconnectDelayMs * 2, 5000);
+}
+/* OQ-12: after a drop, re-read every engine's real state from its
+ * own proof surface and demote a stale Connected — never promote
+ * from here (boot adoption owns that). */
+async function __wsRereadEngineStates() {
+  for (const eng of ['v2ray', 'mozilla', 'lantern']) {
+    try {
+      const real = await readRealState(eng);
+      if (!real || !real.word) continue;
+      if (isConnectedWord(engineState.get(eng)) && !isConnectedWord(real.word)) {
+        if (eng === 'lantern' && controllers.lantern) controllers.lantern.daemonRunning = false;
+        engineState.set(eng, real.word);
+      }
+    } catch { /* a failed re-read leaves the word alone — the next poll owns it */ }
+  }
+}
+function subscribePush(event, fn) {
+  if (!__wsSubs.has(event)) __wsSubs.set(event, new Set());
+  __wsSubs.get(event).add(fn);
+  __wsWanted = true;
+  __wsConnect();
+  return () => {
+    const s = __wsSubs.get(event);
+    if (s) s.delete(fn);
+  };
+}
+function onWsDrop(fn) { __wsDropListeners.add(fn); return () => __wsDropListeners.delete(fn); }
+function isWsOpen() { return !!(__ws && __ws.readyState === WebSocket.OPEN); }
+/* ---------- BUILD 2059 (R-HTTP §2.5 P-3): the Mozilla sign-in view ----------
+ * POST /api/mozilla/signin-view {url} returns {viewId} at once;
+ * the result ({code, state, error} / null on user close /
+ * {superseded:true}) arrives over the WS as
+ * {type:'mozilla.signinView', viewId, result} (or the {v:1,
+ * event, data} envelope form). Fallback when the WS is down (or
+ * drops mid-wait): long-poll GET
+ * /api/mozilla/signin-view/:viewId/result until it carries a
+ * settled result (a {pending:true} body means "still waiting").
+ * The view id is tracked so the flow's settle close can name its
+ * own window (pins L10). */
+let __currentSignInViewId = null;
+function mozillaSignInViewId() { return __currentSignInViewId; }
+async function __longPollSignInViewResult(viewId) {
+  const deadline = Date.now() + MOZILLA_SIGNIN_TIMEOUT_MS;
+  for (;;) {
+    let res = null;
+    let transportDown = false;
+    try { res = await apiGet('/api/mozilla/signin-view/' + encodeURIComponent(viewId) + '/result'); }
+    /* H4: a TRANSPORT failure (the Ember host did not answer)
+     * is retried until the deadline — the old code resolved
+     * null on ANY throw, so a transient host blip read as
+     * "the user closed the view". Any other failure (an
+     * envelope refusal, e.g. an unknown/expired view id)
+     * still resolves null at once: retrying a dead view for
+     * fifteen minutes would be worse than the old behaviour. */
+    catch (e) {
+      if (e && e.code === 'HOST_UNREACHABLE') transportDown = true;
+      else return null;
+    }
+    if (transportDown) {
+      if (Date.now() >= deadline) return null;
+      await sleep(Math.min(1000, Math.max(0, deadline - Date.now())));
+      continue;
+    }
+    if (res && typeof res === 'object' && res.pending === true) {
+      if (Date.now() >= deadline) return null;
+      await sleep(Math.min(1000, Math.max(0, deadline - Date.now())));
+      continue;
+    }
+    return res;
+  }
+}
+async function mozillaSignInView(url) {
+  const res = await apiPost('/api/mozilla/signin-view', { url });
+  const viewId = (res && typeof res === 'object') ? res.viewId : res;
+  if (typeof viewId !== 'number') throw new Error('The Mozilla sign-in view did not return a view id.');
+  __currentSignInViewId = viewId;
+  return await new Promise(resolve => {
+    let done = false;
+    let unsub = null, unsubDrop = null;
+    const finish = v => {
+      if (done) return;
+      done = true;
+      if (unsub) unsub();
+      if (unsubDrop) unsubDrop();
+      if (__currentSignInViewId === viewId) __currentSignInViewId = null;
+      resolve(v);
+    };
+    /* H4: the settle can land BETWEEN the POST's return and
+     * this subscribe — a supersede push emitted before any
+     * subscriber exists is dispatched to nobody and lost
+     * forever, and the promise below would never resolve.
+     * After subscribing, re-check the CURRENT view id: if
+     * this view is no longer current (superseded, or closed
+     * while the subscribe was in flight), the settle is
+     * already recorded — fall through to the long-poll,
+     * which answers a settled view at once. A failed
+     * re-check stays on the WS: the push may still arrive. */
+    /* The long-poll answers the ROUTE shape {viewId, result}
+     * (or {viewId, pending:true} while waiting) — the flow
+     * consumes the BARE result (viewResult.superseded,
+     * !viewResult on user close), exactly as the WS path
+     * resolves it. Unwrap here, on every long-poll call
+     * site: resolving the wrapper would read a supersede as
+     * "not superseded" and a user close as a success-shaped
+     * object. */
+    const finishLongPoll = (r) => finish(r && typeof r === 'object' && 'result' in r ? r.result : r);
+    const fallBackToLongPoll = () => {
+      if (unsub) { unsub(); unsub = null; }
+      if (unsubDrop) { unsubDrop(); unsubDrop = null; }
+      __longPollSignInViewResult(viewId).then(finishLongPoll);
+    };
+    if (isWsOpen()) {
+      unsub = subscribePush('mozilla.signinView', data => {
+        const d = (data && typeof data === 'object') ? data : {};
+        if (d.viewId === viewId) finish('result' in d ? d.result : d);
+      });
+      unsubDrop = onWsDrop(() => {
+        if (unsub) { unsub(); unsub = null; }
+        __longPollSignInViewResult(viewId).then(finishLongPoll);
+      });
+      apiGet('/api/mozilla/signin-view/current').then(cur => {
+        if (done) return;
+        if (cur && typeof cur === 'object' && cur.viewId !== viewId) fallBackToLongPoll();
+      }).catch(() => { /* re-check failed: stay on the WS */ });
+    } else {
+      __longPollSignInViewResult(viewId).then(finishLongPoll);
+    }
+  });
+}
 
 // Exact flags live in this one config object (engine-build doc contract).
 // folder = the engine folder beside the app exe; exe = the binary inside it.
@@ -127,10 +484,7 @@ class ConnectGeneration {
  * own SOCKS, via the SAME speedTest bridge. */
 const SOCKS_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
 async function fetchThroughSocksProof(socksPort, label) {
-  if (!window.ember || typeof window.ember.speedTest !== 'function') {
-    throw new Error('speedTest bridge unavailable — cannot prove the ' + label + ' tunnel with a real fetch.');
-  }
-  const r = await window.ember.speedTest({ socksPort, url: SOCKS_PROOF_URL })
+  const r = await apiPost('/api/net/speed-test', { socksPort, url: SOCKS_PROOF_URL })
     .catch(e => ({ ok: false, error: String(e.message || e) }));
   if (!r || !r.ok) {
     throw new Error(label + ' reported its tunnel up, but a real HTTPS fetch through its SOCKS (127.0.0.1:' +
@@ -160,7 +514,32 @@ class EngineState {
 }
 const engineState = new EngineState();
 
-async function svc(method, params) { return window.ember.call(method, params); }
+/* The svc:call family over HTTP (R-HTTP §2.2 A/B/F/H/I): one route
+ * per verb — never a generic /api/call. */
+async function svc(method, params) {
+  const p = params || {};
+  switch (method) {
+    case 'proc.start': return apiPost('/api/proc/start', p);
+    case 'proc.stop': return apiPost('/api/proc/stop', p);
+    case 'proc.state': return apiGet('/api/proc/' + encodeURIComponent(p.name) + '/state');
+    case 'proc.states': return apiGet('/api/proc/states');
+    case 'proc.write': return apiPost('/api/proc/' + encodeURIComponent(p.name) + '/stdin', { line: p.line });
+    case 'proc.close-stdin': return apiPost('/api/proc/' + encodeURIComponent(p.name) + '/stdin-close', {});
+    case 'tun.start': return apiPost('/api/tun/start', p);
+    case 'tun.stop': return apiPost('/api/tun/stop', p);
+    case 'tun.state': return apiGet('/api/tun/state');
+    case 'lantern.start': return apiPost('/api/lantern/start', p);
+    case 'lantern.stop': return apiPost('/api/lantern/stop', p);
+    case 'lantern.state': return apiGet('/api/lantern/state');
+    case 'lantern.call': return apiPost('/api/lantern/call', p);
+    case 'killswitch.arm': return apiPost('/api/killswitch/arm', p);
+    case 'killswitch.disarm': return apiPost('/api/killswitch/disarm', p);
+    case 'killswitch.state': return apiGet('/api/killswitch/state');
+    case 'shell.log': return apiPost('/api/shell/log', p);
+    case 'shell.logTail': return apiGet('/api/shell/log-tail');
+    default: throw new Error('Unknown service method: ' + method);
+  }
+}
 
 /* Capture mode (FIX-ROUND4): the single source is the canonical
  * settings object app.js publishes as window.__emberSettings —
@@ -220,16 +599,13 @@ async function waitProcRunning(name, timeoutMs) {
 
 /* Poll the loopback SOCKS port until something accepts a TCP
  * connection there. Uses the main-process bridge
- * window.ember.tcpPing(host, port, timeoutMs) → {ok, ms|error}. */
+ * POST /api/net/tcp-ping {host, port, timeoutMs} → {ok, ms|error}. */
 async function waitSocksAnswer(port, timeoutMs) {
-  if (!window.ember || typeof window.ember.tcpPing !== 'function') {
-    throw new Error('tcpPing bridge unavailable — cannot verify the SOCKS port');
-  }
   const deadline = Date.now() + timeoutMs;
   let lastErr = 'no answer';
   let firstOkAt = 0;
   while (Date.now() < deadline) {
-    const r = await window.ember.tcpPing('127.0.0.1', port, 1500).catch(e => ({ ok: false, error: String(e.message || e) }));
+    const r = await apiPost('/api/net/tcp-ping', { host: '127.0.0.1', port, timeoutMs: 1500 }).catch(e => ({ ok: false, error: String(e.message || e) }));
     if (r && r.ok) {
       // BUILD 2044 dwell (same shape as waitProcRunning): one
       // answered ping can come from a child that is already dying;
@@ -437,10 +813,8 @@ class ProcEngine {
 class SingboxEngine extends ProcEngine {
   constructor() { super('v2ray', ENGINE_CFG.singbox); }
   async startWithConfig(configText, opts) {
-    if (!window.ember || typeof window.ember.writeEngineConfig !== 'function') {
-      throw new Error('writeEngineConfig bridge unavailable — cannot deliver the sing-box config file.');
-    }
-    const configPath = await window.ember.writeEngineConfig('singbox-config.json', String(configText));
+    const written = await apiPost('/api/engine-configs', { name: 'singbox-config.json', text: String(configText) });
+    const configPath = typeof written === 'string' ? written : (written && written.path);
     if (!configPath) throw new Error('The sing-box config file was not written.');
     // Forward the caller's opts (proxyMode included) alongside the
     // config path ProcEngine's argsFn needs (FIX-ROUND4).
@@ -566,10 +940,7 @@ class LanternEngine {
     // the SYSTEM service inside lantern.start. A bridge failure
     // surfaces honestly — the daemon is never spawned against
     // an unprepared dir.
-    if (!window.ember || typeof window.ember.prepareLanternData !== 'function') {
-      throw new Error('prepareLanternData bridge unavailable — cannot prepare the Lantern data dir.');
-    }
-    const prep = await window.ember.prepareLanternData();
+    const prep = await apiGet('/api/lantern/data-dir');
     if (!prep || !prep.ok || !prep.dataDir) {
       throw new Error('Lantern data dir could not be prepared: ' + ((prep && prep.error) || 'unknown error'));
     }
@@ -768,7 +1139,7 @@ function safeJson(s) { try { return JSON.parse(s); } catch { return s; } }
 
 /* ---------- Logs (2042 Phase 3) ----------
  * The shell's ONLY log source is the host event stream the main
- * process forwards (window.ember.onEvent): the host emits
+ * process forwards (the /ws push channel): the host emits
  * proc.output {name, line} for every child it spawns (proc-manager),
  * proc.exit and ovpn.state. There is no other log
  * plumbing — no engine writes a log file the shell can read, and
@@ -1206,9 +1577,9 @@ class MozillaController extends ProcEngine {
      * on failure main's base is unchanged. This side follows
      * the base main settled on, then confirms with its own
      * guardianStatus before calling the core ours. */
-    if (window.ember && typeof window.ember.mozillaAdoptRecordedListen === 'function') {
+    {
       let res = null;
-      try { res = await window.ember.mozillaAdoptRecordedListen(); } catch { res = null; }
+      try { res = await apiPost('/api/mozilla/adopt-recorded-listen', {}); } catch { res = null; }
       if (!res || !res.ok || typeof res.base !== 'string') return false;
       if (res.base === this.dashboardBase) return false; // already probed above
       this.dashboardBase = res.base;
@@ -1219,9 +1590,8 @@ class MozillaController extends ProcEngine {
      * pre-G5 read-and-probe path over ember:mozillaRecordedListen. */
     let recorded = null;
     try {
-      if (window.ember && typeof window.ember.mozillaRecordedListen === 'function') {
-        recorded = await window.ember.mozillaRecordedListen();
-      }
+      const rr = await apiGet('/api/mozilla/recorded-listen');
+      recorded = typeof rr === 'string' ? rr : (rr && rr.listen);
     } catch { recorded = null; }
     if (typeof recorded !== 'string' || !/^127\.0\.0\.1:\d+$/.test(recorded)) return false;
     if ('http://' + recorded === this.dashboardBase) return false; // already probed above
@@ -1345,10 +1715,7 @@ class MozillaController extends ProcEngine {
       this.running = true; engineState.set(this.engine, 'Connected');
       return;
     }
-    if (!window.ember || typeof window.ember.prepareMozillaData !== 'function') {
-      throw new Error('prepareMozillaData bridge unavailable — cannot prepare the Mozilla core data dir.');
-    }
-    const prep = await window.ember.prepareMozillaData();
+    const prep = await apiPost('/api/mozilla/prepare-data', {});
     if (!prep || !prep.ok || !prep.dataDir) {
       throw new Error('Mozilla core data dir could not be prepared: ' + ((prep && prep.error) || 'unknown error'));
     }
@@ -1357,9 +1724,6 @@ class MozillaController extends ProcEngine {
     return super.start([], null, this.mozillaSpawnOpts(opts));
   }
   async api(method, path, body, timeoutMs, label) {
-    if (!window.ember || typeof window.ember.httpLocal !== 'function') {
-      throw new Error('httpLocal bridge unavailable — cannot reach the Mozilla core dashboard.');
-    }
     /* L1: an unnamed timeout is the contract's normal class,
      * applied HERE per call — not a bridge-side global clamp. */
     /* BUILD 2053 (Mozilla, M2): the old host's CoreApi._json
@@ -1374,8 +1738,21 @@ class MozillaController extends ProcEngine {
      * issues HEAD, and now none can trip over the default. */
     const BODY_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
     const sendBody = body === undefined && BODY_METHODS.includes(String(method).toUpperCase()) ? {} : body;
-    const r = await window.ember.httpLocal(method, path, sendBody,
-      timeoutMs != null ? timeoutMs : MOZILLA_API_TIMEOUT_MS);
+    let r;
+    try {
+      r = await apiPost('/api/mozilla/dashboard',
+        { method, path, body: sendBody, timeoutMs: timeoutMs != null ? timeoutMs : MOZILLA_API_TIMEOUT_MS });
+    } catch (e) {
+      /* A fetch-level failure (host down / aborted) is the old
+       * status:0 answer — the core may not be running. An
+       * envelope rejection (a host-side refusal) rethrows.
+       * L2: a dead EMBER HOST is not a dead Mozilla core — the
+       * old message blamed the core for a fetch the host never
+       * answered, sending the owner to restart a core that was
+       * never reached. The host's own failure names the host. */
+      if (e && e.code === 'HOST_UNREACHABLE') throw new Error('Ember host unreachable for the Mozilla dashboard (the app host did not answer) — the Mozilla core was never reached.');
+      throw e;
+    }
     /* BUILD 2052 (W5): the diagnosable trail — the 2043 lesson
      * is that SILENCE is the defect. Every Mozilla core API
      * call lands in service.log with method + path + status
@@ -1654,8 +2031,8 @@ class MozillaController extends ProcEngine {
     while (Date.now() < deadline) {
       if (gen !== this._bootstrapGen) return false;
       const reportedUp = !!c && (c.running === true || isConnectedWord(engineState.get(c.engine)));
-      if (reportedUp && window.ember && typeof window.ember.tcpPing === 'function') {
-        const r = await window.ember.tcpPing('127.0.0.1', port, 2000)
+      if (reportedUp) {
+        const r = await apiPost('/api/net/tcp-ping', { host: '127.0.0.1', port, timeoutMs: 2000 })
           .catch(e => ({ ok: false, error: String(e.message || e) }));
         if (r && r.ok) return true;
       }
@@ -1856,9 +2233,7 @@ class MozillaController extends ProcEngine {
      * signed this account in must not outlive it. Best-effort:
      * the accounts are already removed core-side. */
     try {
-      if (window.ember && typeof window.ember.mozillaClearSignInStorage === 'function') {
-        await window.ember.mozillaClearSignInStorage();
-      }
+      await apiPost('/api/mozilla/clear-signin-storage', {});
     } catch { /* best-effort */ }
     return removed;
   }
@@ -1964,11 +2339,16 @@ class MozillaController extends ProcEngine {
    * injected view stub) the close is sent without one and main
    * applies its legacy behaviour. */
   _closeSignInView(viewId) {
+    /* BUILD 2059 (R-HTTP P-3): the close names the flow's view id
+     * (POST /api/mozilla/signin-view/:viewId/close). With no id
+     * known it falls back to the id the view helper tracked for
+     * the live view; with neither it is a no-op — the view
+     * settles on its own when the user closes it. */
     try {
-      if (window.ember && typeof window.ember.mozillaSignInViewClose === 'function') {
-        const r = window.ember.mozillaSignInViewClose(viewId);
-        if (r && typeof r.catch === 'function') r.catch(() => {});
-      }
+      const id = (typeof viewId === 'number') ? viewId : mozillaSignInViewId();
+      if (typeof id !== 'number') return;
+      const r = apiPost('/api/mozilla/signin-view/' + encodeURIComponent(id) + '/close', {});
+      if (r && typeof r.catch === 'function') r.catch(() => {});
     } catch { /* best-effort */ }
   }
   /* BUILD 2053 (Mozilla, M4): the cancel semantics are SPLIT,
@@ -2086,8 +2466,10 @@ class MozillaController extends ProcEngine {
      * listen-unverifiable error. (BUILD 2053, M4: that failure
      * settles the flow locally — no core DELETE; see the pin
      * check in the poll loop.) */
-    const mainBaseGetter = (window.ember && typeof window.ember.mozillaCurrentBase === 'function')
-      ? () => window.ember.mozillaCurrentBase() : null;
+    const mainBaseGetter = async () => {
+      const r = await apiGet('/api/mozilla/current-base');
+      return typeof r === 'string' ? r : (r && r.base);
+    };
     const mainBaseNow = async () => {
       if (mainBaseGetter) {
         let b = null;
@@ -2123,9 +2505,7 @@ class MozillaController extends ProcEngine {
          * bound ends the abandoned session). Supersedes the
          * pre-2053 G5 (N4) delete-on-hand-off-failure shape. */
         if (!url) { throw new Error(current.message || 'The core returned no sign-in link.'); }
-        const openSignInView = o.openSignInView ||
-          (window.ember && typeof window.ember.mozillaSignInView === 'function'
-            ? u => window.ember.mozillaSignInView(u) : null);
+        const openSignInView = o.openSignInView || (u => mozillaSignInView(u));
         if (openSignInView) {
           Promise.resolve().then(() => openSignInView(url)).then(
             r => { viewSettled = true; viewResult = r; },
@@ -2138,16 +2518,13 @@ class MozillaController extends ProcEngine {
            * second source. A missing getter (legacy bridge /
            * injected stub) leaves the id unknown and the close
            * falls back to main's legacy no-id behaviour. */
-          if (window.ember && typeof window.ember.mozillaSignInViewId === 'function') {
-            try {
-              const vid = await window.ember.mozillaSignInViewId();
-              if (typeof vid === 'number') ctx.viewId = vid;
-            } catch { /* id unknown — legacy close */ }
-          }
+          try {
+            const rr = await apiGet('/api/mozilla/signin-view/current');
+            const vid = (typeof rr === 'number') ? rr : (rr && rr.viewId);
+            if (typeof vid === 'number') ctx.viewId = vid;
+          } catch { /* id unknown — the close falls back to the helper-tracked id */ }
         } else {
-          const openExternal = o.openExternal ||
-            (window.ember && typeof window.ember.openExternal === 'function'
-              ? u => window.ember.openExternal(u) : null);
+          const openExternal = o.openExternal || (u => openExternalUrl(u));
           /* BUILD 2053 (M4): a bridge/open failure is not a
            * deliberate user act — settle locally, no DELETE. */
           if (!openExternal) { throw new Error('No sign-in view or browser bridge available — cannot open Mozilla\'s sign-in page.'); }
@@ -2331,17 +2708,11 @@ class MozillaController extends ProcEngine {
    * locations through onPing in order. */
   async pingLocations(codes, onPing) {
     const body = { codes: codes || [] };
-    if (!window.ember || typeof window.ember.httpLocalStream !== 'function') {
-      const res = await this.api('POST', '/api/locations/ping', body, MOZILLA_PING_TIMEOUT_MS, 'Ping');
-      if (typeof onPing === 'function') {
-        const list = Array.isArray(res) ? res : ((res && res.locations) || []);
-        for (const rec of list) { if (rec && rec.code) onPing(rec); }
-      }
-      return res;
-    }
     let done = null;
     let measured = 0;
-    const r = await window.ember.httpLocalStream('POST', '/api/locations/ping', body, MOZILLA_PING_TIMEOUT_MS, line => {
+    let r;
+    try {
+      r = await apiDashboardStream('POST', '/api/locations/ping', body, MOZILLA_PING_TIMEOUT_MS, line => {
       let rec = null;
       try { rec = JSON.parse(line); } catch { return; /* a partial/garbled line is skipped, never fatal */ }
       if (!rec) return;
@@ -2350,7 +2721,21 @@ class MozillaController extends ProcEngine {
         measured++;
         if (typeof onPing === 'function') onPing(rec);
       }
-    });
+      });
+    } catch (e) {
+      /* The stream failed before delivering any line: fall back
+       * to the batch POST (R-HTTP P-2), feeding its locations
+       * through onPing in order, exactly as the old fallback
+       * did. A failure AFTER lines landed rethrows — the batch
+       * would double-deliver the rows already painted. */
+      if (measured > 0 || done) throw e;
+      const res = await this.api('POST', '/api/locations/ping', body, MOZILLA_PING_TIMEOUT_MS, 'Ping');
+      if (typeof onPing === 'function') {
+        const list = Array.isArray(res) ? res : ((res && res.locations) || []);
+        for (const rec of list) { if (rec && rec.code) onPing(rec); }
+      }
+      return res;
+    }
     /* The diagnosable trail, same as api() (2052 W5): the ping
      * call lands in service.log with its final status. */
     shellLogSvc('shell mozilla api POST /api/locations/ping -> ' + (r ? r.status : 'no-answer'));
@@ -2396,10 +2781,7 @@ class MozillaController extends ProcEngine {
       if (await this._adoptableRunningCore()) return;
       throw new Error('The Mozilla core is running, but its dashboard did not answer on the session or recorded listen — stop the Mozilla engine and try again.');
     }
-    if (!window.ember || typeof window.ember.prepareMozillaData !== 'function') {
-      throw new Error('prepareMozillaData bridge unavailable — cannot prepare the Mozilla core data dir.');
-    }
-    const prep = await window.ember.prepareMozillaData();
+    const prep = await apiPost('/api/mozilla/prepare-data', {});
     if (!prep || !prep.ok || !prep.dataDir) {
       throw new Error('Mozilla core data dir could not be prepared: ' + ((prep && prep.error) || 'unknown error'));
     }
@@ -2451,8 +2833,7 @@ const trafficPoller = {
     return found ? { up, down } : null;
   },
   async tick() {
-    if (!window.ember || typeof window.ember.fetchText !== 'function') return;
-    const r = await window.ember.fetchText('http://127.0.0.1:49201/debug/vars').catch(() => null);
+    const r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:49201/debug/vars' }).catch(() => null);
     if (!r || !r.ok) return;
     const totals = this.parseTotals(r.text);
     if (!totals) return;
@@ -2700,7 +3081,12 @@ async function reconcile(opts) {
 // LogsController ring buffer (the buffer is fed HERE, by this one
 // existing subscription — see the LogsController comment).
 function wireServiceEvents() {
-  window.ember.onEvent(ev => {
+  /* BUILD 2059 (R-HTTP P-5): the host event stream arrives over
+   * the single /ws socket now — proc.output / proc.exit are WS
+   * subscriptions on it; the handler body below is unchanged.
+   * tun.state arrives over the same socket but the renderer does
+   * NOT subscribe to it: it is still polled (waitTunUp). */
+  const handleSvcEvent = ev => {
     if (!ev || !ev.event) return;
     if (ev.event === 'proc.output') {
       if (ev.data) logs.push(ev.data.name || 'proc', ev.data.line);
@@ -2755,9 +3141,13 @@ function wireServiceEvents() {
      * problem report's service snapshot and boot reconciliation;
      * both now take the host truth directly). A stray event of
      * that name lands nowhere, by design. */
-  });
+  };
+  subscribePush('proc.output', data => handleSvcEvent({ event: 'proc.output', data }));
+  subscribePush('proc.exit', data => handleSvcEvent({ event: 'proc.exit', data }));
 }
 window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, isConnectedWord, reconcile, captureProxyMode, exePath, dirPath, feedConfig, waitProcRunning, waitSocksAnswer, waitTunUp, ProcEngine,
+  /* BUILD 2059 (R-HTTP): the shared HTTP transport + push channel. */
+  apiGet, apiPost, apiPut, apiDelete, svc, subscribePush, onWsDrop, isWsOpen, mozillaSignInView, mozillaSignInViewId, __longPollSignInViewResult, openExternalUrl, apiDashboardStream,
   /* BUILD 2049: Item 1 (Mozilla bootstrap predicate), Item 4 (the real-state
    * re-read + the Lantern wire-shape parser). */
   MOZILLA_FRESH_PASS_MARGIN_MS, mozillaPassFreshEnough, lanternStatusWord, lanternPaintWord, readRealState,
