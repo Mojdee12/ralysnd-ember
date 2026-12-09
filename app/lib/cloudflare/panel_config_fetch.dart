@@ -37,6 +37,7 @@ import 'package:pointycastle/digests/md5.dart';
 
 import 'cloud_account.dart';
 import 'cloud_groups.dart';
+import '../arena/panel_error.dart';
 
 /// One panel HTTP answer. [setCookies] holds every `Set-Cookie`
 /// header's `name=value` part (donor Nova joins all of them; donor
@@ -497,7 +498,14 @@ class PanelConfigFetcher {
     final o = _jsonObject(body);
     final err = o?['error'];
     if (err is String && err.isNotEmpty) throw StateError(err);
-    throw StateError('HTTP $status');
+    // Build 2179 review L-4: the body is the diagnosis (a 500
+    // from a broken worker names its fault there) — carry it
+    // sanitised on the error, so the race can show it instead
+    // of a bare status. The Cloud tab shows the same words.
+    final detail = sanitizePanelErrorBody(body);
+    throw StateError(
+      detail.isEmpty ? 'HTTP $status' : 'HTTP $status: $detail',
+    );
   }
 
   String _trimUrl(String url) =>

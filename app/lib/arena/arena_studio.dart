@@ -56,6 +56,7 @@ import 'package:pointycastle/digests/sha256.dart';
 import '../cloudflare/cloud_account.dart';
 import '../cloudflare/cloudflare_http.dart';
 import '../cloudflare/plugin_cloudflare_http.dart';
+import 'panel_error.dart';
 
 /// The arena user, shared with the donor
 /// (`ArenaPanels.ARENA_USER`).
@@ -83,12 +84,27 @@ const String arenaStudioTrojanTemplate =
 
 /// What one MLM fetch returned, or why it gave nothing.
 class MlmArenaResult {
-  const MlmArenaResult({required this.links, this.reason});
+  const MlmArenaResult({
+    required this.links,
+    this.reason,
+    this.detail,
+    this.workerBroken = false,
+  });
 
   final List<String> links;
 
   /// Plain-words reason when [links] is empty.
   final String? reason;
+
+  /// The panel's own error words when it answered with one (the
+  /// response body, sanitised — see `sanitizePanelErrorBody`).
+  final String? detail;
+
+  /// Build 2179: the panel answered HTTP 500 — its deployed
+  /// worker failed (no D1 binding on the worker the race hit),
+  /// so the race offers a redeploy instead of leaving the lane
+  /// OUT with no path forward.
+  final bool workerBroken;
 
   bool get hasLinks => links.isNotEmpty;
 }
@@ -96,9 +112,15 @@ class MlmArenaResult {
 /// A plain-words failure from either MLM route, already worded
 /// for the race screen.
 class MlmArenaException implements Exception {
-  MlmArenaException(this.message);
+  MlmArenaException(this.message, {this.detail, this.workerBroken = false});
 
   final String message;
+
+  /// The panel's own error words, when it sent any.
+  final String? detail;
+
+  /// True when the panel answered HTTP 500 (broken worker).
+  final bool workerBroken;
 
   @override
   String toString() => message;
@@ -149,7 +171,12 @@ class MlmArenaLinks {
         reason: 'MLM is not deployed as a full panel on this account.',
       );
     } on MlmArenaException catch (e) {
-      return MlmArenaResult(links: const [], reason: e.message);
+      return MlmArenaResult(
+        links: const [],
+        reason: e.message,
+        detail: e.detail,
+        workerBroken: e.workerBroken,
+      );
     } catch (_) {
       return const MlmArenaResult(
         links: [],
@@ -380,7 +407,11 @@ class MlmArenaLinks {
       timeout: _timeout,
     );
     if (r.status < 200 || r.status >= 300) {
-      throw MlmArenaException('Config Studio: http_${r.status}.');
+      throw MlmArenaException(
+        'Config Studio: http_${r.status}.',
+        detail: sanitizePanelErrorBody(r.body),
+        workerBroken: panelHttpIsBrokenWorker(r.status),
+      );
     }
     return subscriptionLinks(r.body);
   }
@@ -400,6 +431,7 @@ class MlmArenaLinks {
   ) async {
     Map<String, dynamic> parsed;
     int status;
+    String rawBody = '';
     try {
       final r = await _http.request(
         method,
@@ -409,6 +441,7 @@ class MlmArenaLinks {
         timeout: _timeout,
       );
       status = r.status;
+      rawBody = r.body;
       try {
         final decoded = jsonDecode(r.body);
         parsed = decoded is Map<String, dynamic> ? decoded : const {};
@@ -427,8 +460,18 @@ class MlmArenaLinks {
       final code = error is Map<String, dynamic>
           ? error['code'] as String?
           : null;
+      // Build 2179: when the engine sent no JSON code, its body
+      // IS the diagnosis — a worker with no D1 binding answers
+      // every Studio call with HTTP 500 and the plain-text
+      // `Database binding not found…`, and the 2178 shape threw
+      // that away for a bare `http_500`.
+      final detail = code == null && rawBody.trim().isNotEmpty
+          ? sanitizePanelErrorBody(rawBody)
+          : null;
       throw MlmArenaException(
         'Config Studio: ${code ?? 'http_$status'}.',
+        detail: detail,
+        workerBroken: panelHttpIsBrokenWorker(status),
       );
     }
     return parsed;
@@ -458,8 +501,15 @@ class MlmArenaLinks {
         timeout: _timeout,
       );
       if (r.status < 200 || r.status >= 300) {
+        // Build 2179: this is the call the owner's race failed
+        // on — the worker answers HTTP 500 with the plain-text
+        // `Database binding not found…` when it was uploaded with
+        // no D1 binding (donor `worker-src/studio/03-entry.js`).
+        // The 2178 shape threw the body away for a bare status.
         throw MlmArenaException(
           'The MLM panel answered HTTP ${r.status}.',
+          detail: sanitizePanelErrorBody(r.body),
+          workerBroken: panelHttpIsBrokenWorker(r.status),
         );
       }
       final decoded = jsonDecode(r.body);
@@ -495,6 +545,8 @@ class MlmArenaLinks {
       if (r.status < 200 || r.status >= 300) {
         throw MlmArenaException(
           'The MLM panel answered HTTP ${r.status}.',
+          detail: sanitizePanelErrorBody(r.body),
+          workerBroken: panelHttpIsBrokenWorker(r.status),
         );
       }
       final links = legacyLinks(r.body);

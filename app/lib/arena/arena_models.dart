@@ -62,6 +62,7 @@ class ArenaEntry {
     this.candidates = 0,
     this.fail,
     this.failDetail,
+    this.workerBroken = false,
     this.qualifyMs,
     this.latency = const [],
     this.reachMs,
@@ -79,6 +80,11 @@ class ArenaEntry {
   final int candidates;
   final ArenaFail? fail;
   final String? failDetail;
+
+  /// Build 2179: the panel answered HTTP 500 — its deployed
+  /// worker failed (no D1 binding / stale deploy), so the race
+  /// screen offers a redeploy for it.
+  final bool workerBroken;
   final int? qualifyMs;
   final List<ArenaSample> latency;
 
@@ -135,6 +141,7 @@ class ArenaEntry {
     int? candidates,
     ArenaFail? fail,
     String? failDetail,
+    bool? workerBroken,
     int? qualifyMs,
     List<ArenaSample>? latency,
     int? reachMs,
@@ -150,6 +157,7 @@ class ArenaEntry {
         candidates: candidates ?? this.candidates,
         fail: clearFail ? null : (fail ?? this.fail),
         failDetail: clearFail ? null : (failDetail ?? this.failDetail),
+        workerBroken: workerBroken ?? this.workerBroken,
         qualifyMs: qualifyMs ?? this.qualifyMs,
         latency: latency ?? this.latency,
         reachMs: reachMs ?? this.reachMs,
@@ -165,6 +173,7 @@ class ArenaEntry {
         'cand': candidates,
         'fail': fail?.name ?? '',
         'failDetail': failDetail ?? '',
+        'wb': workerBroken,
         'q': qualifyMs ?? -1,
         'lat': latency.map((s) => s.toJson()).toList(),
         'reach': reachMs ?? -1,
@@ -212,6 +221,7 @@ class ArenaEntry {
       candidates: (j['cand'] as num?)?.toInt() ?? 0,
       fail: failOf(j['fail'] as String? ?? ''),
       failDetail: nonEmpty(j['failDetail']),
+      workerBroken: j['wb'] as bool? ?? false,
       qualifyMs: posInt(j['q']),
       latency: samples(j['lat']),
       reachMs: posInt(j['reach']),

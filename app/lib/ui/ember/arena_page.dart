@@ -3,8 +3,11 @@
 /// engine (`lib/arena/`).
 ///
 /// What it does, in order:
-///   1. Takes the selected account's installed panels and races
-///      them on ONE clean IP — the donor's «میدان کانفیگ» rule:
+///   1. Takes the selected account's panels — all eight,
+///      installing the missing ones in the prep phase after
+///      confirmation (donor `ArenaEngine.plan` / `prepare`) —
+///      and races them on ONE clean IP — the donor's
+///      «میدان کانفیگ» rule:
 ///      the race compares panels, not the addresses each one
 ///      hands out.
 ///   2. Shows every lane live (qualify → latency → reach, plus
@@ -41,6 +44,11 @@
 ///      there has no controller in scope; leave the call as-is.
 ///      The Arena page opened from there degrades to "Copy winner
 ///      config" instead of "Save winner & connect".
+///
+/// Build 2179: a lane whose panel answered HTTP 500 shows the
+/// panel's own error words and offers a redeploy of that panel
+/// (MLM / Nahan, through the 2178 deployers) — the redeploy is
+/// user-tapped, rebinds the panel's D1 database, deletes nothing.
 library;
 
 import 'package:flutter/material.dart';
@@ -54,6 +62,8 @@ import '../../arena/arena_store.dart';
 import '../../arena/panel_candidates.dart';
 import '../../cloudflare/cloud_account.dart';
 import '../../cloudflare/cloud_accounts.dart';
+import '../../cloudflare/cloudflare_http.dart';
+import '../../cloudflare/deployers.dart';
 import '../../warp/warp_learning_runtime.dart';
 import '../../xray/link_parser.dart';
 import '../../xray/xray_controller.dart';
@@ -65,8 +75,79 @@ Future<void> openArenaPage(
   XrayController? xray,
 }) =>
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => ArenaPage(xray: xray)),
+      MaterialPageRoute(
+        builder: (context) => ArenaPage(
+          xray: xray,
+          installer: _deployerInstaller(
+            CloudAccounts(),
+            DefaultAssetBundle.of(context).loadString,
+          ),
+        ),
+      ),
     );
+
+/// The 2178 deployer that installs panel [code] as a full panel,
+/// or null when no deployer exists (never a fake install).
+PanelDeployer? arenaPanelDeployerFor(String code) {
+  switch (code) {
+    case 'BPB':
+      return BpbDeployer();
+    case 'EDG':
+      return EdgDeployer();
+    case 'NHN':
+      return NahanPanelDeployer();
+    case 'MLM':
+      return MlmPanelDeployer();
+    case 'SPD':
+      return SpiderPanelDeployer();
+    case 'NTR':
+      return NetraPanelDeployer();
+    case 'GZG':
+      return GozargahPanelDeployer();
+    case 'NVA':
+      return NovaPanelDeployer();
+    default:
+      return null;
+  }
+}
+
+/// The race's prep installer: the donor's `ArenaPanel.install`
+/// as a FULL panel install through the 2178 deployers. The
+/// gateway row the donor prefers for a panel that is not a full
+/// panel yet (`EdgeGateway.deploy` for BPB, `connectPanel` for
+/// the rest) has no Dart client, so such a panel is installed
+/// as a full panel instead. Returns the failure's words (null
+/// on success) and the saved account, so the race fetches
+/// against the new worker URL. Nothing here runs on page open —
+/// only the prep phase, after the user confirms it.
+ArenaPanelInstaller _deployerInstaller(
+  CloudAccounts accounts,
+  Future<String> Function(String path) loadAsset,
+) =>
+    (account, code, onStep) async {
+      final deployer = arenaPanelDeployerFor(code);
+      if (deployer == null) {
+        return (error: 'No installer for $code.', account: null);
+      }
+      CloudAccount? saved;
+      try {
+        await deployer.deploy(
+          DeployerContext(
+            account: account,
+            saveAccount: (a) async {
+              saved = a;
+              await accounts.update(a);
+            },
+            loadAsset: loadAsset,
+          ),
+        );
+        return (error: null, account: saved ?? account);
+      } on CloudflareApiException catch (e) {
+        return (error: e.message, account: null);
+      } catch (e) {
+        return (error: e.toString(), account: null);
+      }
+    };
 
 class ArenaPage extends StatefulWidget {
   const ArenaPage({
@@ -77,6 +158,10 @@ class ArenaPage extends StatefulWidget {
     this.measurer,
     this.store,
     this.networkKey,
+    this.redeployPanel,
+    this.hasIpv6Route,
+    this.installer,
+    this.chooseCleanIp,
   });
 
   /// The live controller when the caller has one. Without it the
@@ -90,9 +175,39 @@ class ArenaPage extends StatefulWidget {
   final ArenaMeasurer? measurer;
   final ArenaStore? store;
 
+  /// Injected for tests; the page redeploys a broken worker
+  /// through the 2178 deployers by default (build 2179: a panel
+  /// whose worker answered HTTP 500 is offered a redeploy on its
+  /// lane, never silently redeployed). Returns null on success,
+  /// the error to show on failure.
+  final Future<String?> Function(CloudAccount account, String code)?
+      redeployPanel;
+
   /// The network key for the run (defaults to the tree's own
   /// `WarpLearningRuntime.networkKey()`; 'unknown' when it throws).
   final Future<String> Function()? networkKey;
+
+  /// Build 2179: injected for tests; the IPv6-route check the
+  /// clean-IP pool uses (defaults to
+  /// `ArenaCleanIp.hasIpv6RouteCached` — the donor's
+  /// `CfFamily.hasIpv6RouteCached`). A line with no v6 route
+  /// samples IPv4 only, exactly as the donor does.
+  final Future<bool> Function()? hasIpv6Route;
+
+  /// Build 2179: the prep installer, injected for tests; the
+  /// production page builds the deployer installer in
+  /// `openArenaPage`. Null means no prep installs: missing
+  /// panels show as OUT lanes with their real reason instead of
+  /// being installed — the 2178 behaviour.
+  final ArenaPanelInstaller? installer;
+
+  /// Build 2179: the clean-IP chooser, injected for tests; the
+  /// production page uses the real `ArenaCleanIp.choose` sweep.
+  /// Without this seam a page test that races a working panel
+  /// runs the live sweep (minutes of real TCP probes) instead
+  /// of the race — the first widget test here hung 6:54 on it
+  /// before the seam existed.
+  final CleanIpChooser? chooseCleanIp;
 
   @override
   State<ArenaPage> createState() => _ArenaPageState();
@@ -106,6 +221,7 @@ class _ArenaPageState extends State<ArenaPage> {
   ArenaEngine? _engine;
   ArenaRaceState _state = const ArenaRaceState();
   ArenaSession? _session;
+  CloudAccount? _account;
   String? _lastWinner;
   String? _error;
   bool _fullRace = false;
@@ -115,6 +231,29 @@ class _ArenaPageState extends State<ArenaPage> {
   bool _winnerSaved = false;
   bool _copied = false;
   String? _connectError;
+
+  /// Build 2179: redeploy state per panel code — the panels
+  /// whose deployed worker answered HTTP 500 (MLM, Nahan).
+  final Set<String> _redeploying = {};
+  final Set<String> _redeployed = {};
+  final Map<String, String> _redeployErrors = {};
+
+  /// The panels the race can redeploy from a lane (their 2178
+  /// deployers re-upload the current bundle and rebind the
+  /// panel's D1 database, reused — nothing is deleted). Every
+  /// panel whose fetch can answer HTTP 500 is here except Edge:
+  /// Edge builds its links locally and cannot 500 (review L-4 —
+  /// Spider / Gozargah / Nova gained the 500 surfacing in 2179,
+  /// BPB / Netra already had it).
+  static const Set<String> _redeployablePanels = {
+    'MLM',
+    'NHN',
+    'BPB',
+    'NTR',
+    'SPD',
+    'GZG',
+    'NVA',
+  };
 
   @override
   void initState() {
@@ -147,6 +286,9 @@ class _ArenaPageState extends State<ArenaPage> {
       _winnerSaved = false;
       _copied = false;
       _connectError = null;
+      _redeploying.clear();
+      _redeployed.clear();
+      _redeployErrors.clear();
     });
     try {
       final network = await (widget.networkKey?.call() ??
@@ -167,42 +309,76 @@ class _ArenaPageState extends State<ArenaPage> {
         return;
       }
       final account = accounts.first;
-      final panels = _fetcher.installed(account);
-      if (panels.isEmpty) {
-        if (mounted) {
-          setState(() {
-            _starting = false;
-            _error = 'No panels installed on this account — deploy one '
-                'from the Cloudflare page first.';
-          });
+      _account = account;
+      // Build 2179: the race's list is the local record plus the
+      // shared registry's live records — a panel another app
+      // installed on this account races too. The donor races ALL
+      // (`ArenaPanels.ALL`): a panel that is not installed is NOT
+      // skipped, it is installed in the prep phase after the
+      // user confirms it — never silently, never faked.
+      final installed = await _fetcher.installedAsync(account);
+      final installedIds = installed.map((p) => p.code).toSet();
+      final installer = widget.installer;
+      final missing = arenaPanelLineup
+          .where((p) => !installedIds.contains(p.code))
+          .toList();
+      if (installer != null && missing.isNotEmpty) {
+        if (!mounted) return;
+        final go = await _confirmPrep(missing);
+        if (go != true) {
+          if (mounted) {
+            setState(() => _starting = false);
+          }
+          return;
         }
-        return;
       }
       final lastWinner = await _store.lastWinner(network).catchError(
             (_) => null,
           );
+      // Build 2179: the clean-IP pool is BOTH families when this
+      // line has an IPv6 route (donor `CfFamily` — IPv4 alone
+      // cannot hold on a line where it carries no tunnel data),
+      // and IPv6 goes first when the stored verdict says IPv4
+      // is dead here and IPv6 alive. Whatever the real test
+      // learns about the families is recorded for the next race.
+      final includeV6 =
+          await (widget.hasIpv6Route?.call() ??
+                  ArenaCleanIp.hasIpv6RouteCached())
+              .catchError((_) => false);
+      final preferV6 = await _store.preferV6(network).catchError(
+            (_) => false,
+          );
+      // Build 2179: the real sweep, used unless a test injected
+      // its own chooser.
+      Future<CleanIpPick?> defaultChooseCleanIp({
+        required String sampleUri,
+        required List<String> extra,
+        String? lastWinner,
+        void Function(String step)? onStep,
+      }) =>
+          ArenaCleanIp.choose(
+        sampleUri: sampleUri,
+        extra: extra,
+        lastWinner: lastWinner,
+        measure: _measurer.measure,
+        speed: _measurer.speed,
+        tcpOpen: (ip) => _measurer.tcpOpen(
+          ip,
+          443,
+          timeoutMs: ArenaCleanIp.tcpTimeoutMs,
+        ),
+        onStep: onStep,
+        includeV6: includeV6,
+        preferV6: preferV6,
+        onFamilyVerdict: ({required bool? v4, required bool? v6}) {
+          _store.recordFamily(network, v4: v4, v6: v6);
+        },
+      );
       final engine = ArenaEngine(
         fetcher: _fetcher,
         measurer: _measurer,
-        chooseCleanIp: ({
-          required String sampleUri,
-          required List<String> extra,
-          String? lastWinner,
-          void Function(String step)? onStep,
-        }) =>
-            ArenaCleanIp.choose(
-          sampleUri: sampleUri,
-          extra: extra,
-          lastWinner: lastWinner,
-          measure: _measurer.measure,
-          speed: _measurer.speed,
-          tcpOpen: (ip) => _measurer.tcpOpen(
-            ip,
-            443,
-            timeoutMs: ArenaCleanIp.tcpTimeoutMs,
-          ),
-          onStep: onStep,
-        ),
+        installer: installer,
+        chooseCleanIp: widget.chooseCleanIp ?? defaultChooseCleanIp,
         onState: (s) {
           if (mounted) setState(() => _state = s);
         },
@@ -212,7 +388,8 @@ class _ArenaPageState extends State<ArenaPage> {
       setState(() => _starting = false);
       final session = await engine.start(
         account: account,
-        panels: panels,
+        panels: arenaPanelLineup,
+        installedIds: installedIds,
         mode: _fullRace ? ArenaMode.full : ArenaMode.quick,
         network: ArenaNetwork(kind: network),
         lastWinner: lastWinner,
@@ -255,9 +432,118 @@ class _ArenaPageState extends State<ArenaPage> {
     }
   }
 
+  /// Build 2179: the donor's one confirmation (`ArenaScreen`
+  /// `Confirm`): the prep plan for this race — which panels the
+  /// race will install — before anything is deployed. Installed
+  /// panels are Ready and are not listed; nothing deploys
+  /// without the tap on "Prepare and start".
+  Future<bool?> _confirmPrep(
+    List<({String code, String name})> missing,
+  ) {
+    return showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Preparation', style: Ember.heading),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'For this race, the race will install:',
+              style: Ember.body,
+            ),
+            const SizedBox(height: 8),
+            for (final p in missing)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text('${p.name} — Install', style: Ember.body),
+              ),
+            const SizedBox(height: 8),
+            Text(
+              'Everything goes on your own Cloudflare account. '
+              'A panel that fails to install sits out and the '
+              'others go on.',
+              style: Ember.caption,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Prepare and start'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _stop() {
     _userCancelled = true;
     _engine?.cancel();
+  }
+
+  /// Build 2179: redeploy one broken-worker's panel, only when
+  /// the user taps its lane button. The redeploy re-uploads the
+  /// current bundle with the fixed 2178 deployer and rebinds the
+  /// panel's D1 database (reused — the panel's users and data
+  /// stay); nothing is deleted, nothing deploys on its own. A
+  /// Studio-managed MLM refuses here on purpose (the deployer
+  /// throws: deploy it from Studio, not here).
+  Future<void> _redeploy(String code) async {
+    final account = _account;
+    if (account == null || _redeploying.contains(code)) return;
+    setState(() {
+      _redeploying.add(code);
+      _redeployErrors.remove(code);
+    });
+    final error = await (widget.redeployPanel?.call(account, code) ??
+        _defaultRedeploy(account, code));
+    if (!mounted) return;
+    setState(() {
+      _redeploying.remove(code);
+      if (error == null) {
+        _redeployed.add(code);
+      } else {
+        _redeployErrors[code] = error;
+      }
+    });
+  }
+
+  Future<String?> _defaultRedeploy(
+    CloudAccount account,
+    String code,
+  ) async {
+    final PanelDeployer? deployer = switch (code) {
+      'MLM' => MlmPanelDeployer(),
+      'NHN' => NahanPanelDeployer(),
+      'BPB' => BpbDeployer(),
+      'NTR' => NetraPanelDeployer(),
+      'SPD' => SpiderPanelDeployer(),
+      'GZG' => GozargahPanelDeployer(),
+      'NVA' => NovaPanelDeployer(),
+      _ => null,
+    };
+    if (deployer == null) {
+      return 'This panel cannot be redeployed from here.';
+    }
+    try {
+      final ctx = DeployerContext(
+        account: account,
+        saveAccount: (a) => _accounts.update(a),
+        loadAsset: (path) =>
+            DefaultAssetBundle.of(context).loadString(path),
+      );
+      await deployer.deploy(ctx);
+      return null;
+    } on CloudflareApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return e.toString();
+    }
   }
 
   ArenaEntry? get _winnerEntry {
@@ -466,6 +752,36 @@ class _ArenaPageState extends State<ArenaPage> {
             const SizedBox(height: 2),
             Text(e.failDetail!, style: Ember.caption),
           ],
+          // Build 2179: a lane whose worker answered HTTP 500 is
+          // not a dead end — its deployed worker is broken (no D1
+          // binding / stale deploy), and the fix is a redeploy
+          // the user taps here. Never silent, never a delete.
+          if (e.workerBroken &&
+              _redeployablePanels.contains(lane.panelId)) ...[
+            const SizedBox(height: 8),
+            if (_redeployed.contains(lane.panelId))
+              Text(
+                'Redeployed — run the race again.',
+                style: Ember.caption,
+              )
+            else
+              OutlinedButton(
+                onPressed: (_state.running ||
+                        _starting ||
+                        _redeploying.contains(lane.panelId))
+                    ? null
+                    : () => _redeploy(lane.panelId),
+                child: Text(
+                  _redeploying.contains(lane.panelId)
+                      ? 'Redeploying…'
+                      : 'Redeploy ${lane.name}',
+                ),
+              ),
+            if (_redeployErrors[lane.panelId] != null) ...[
+              const SizedBox(height: 2),
+              Text(_redeployErrors[lane.panelId]!, style: Ember.caption),
+            ],
+          ],
           if (numbers.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(numbers.join(' · '), style: Ember.caption),
@@ -585,6 +901,8 @@ class _ArenaPageState extends State<ArenaPage> {
     switch (phase) {
       case ArenaPhase.idle:
         return 'Idle';
+      case ArenaPhase.preparing:
+        return 'Preparing';
       case ArenaPhase.configs:
         return 'Getting configs';
       case ArenaPhase.cleanIp:
@@ -608,6 +926,8 @@ class _ArenaPageState extends State<ArenaPage> {
     switch (lane) {
       case ArenaLane.waiting:
         return 'Waiting';
+      case ArenaLane.pit:
+        return 'Installing';
       case ArenaLane.ready:
         return 'Ready';
       case ArenaLane.racing:

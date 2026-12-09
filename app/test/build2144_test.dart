@@ -25,8 +25,8 @@ void main() {
       expect(File('pubspec.yaml').readAsStringSync(),
           // PIN UPDATED by build 2169: version pin re-pointed 2168 → 2169.
           // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
-          // PIN UPDATED by build 2178: version pin re-pointed 2177 → 2178.
-          contains('version: 2.2.0+2178'));
+          // PIN UPDATED by build 2179: version pin re-pointed 2178 → 2179.
+          contains('version: 2.2.0+2179'));
     });
 
     test('ground is the samples near-black #050607', () {

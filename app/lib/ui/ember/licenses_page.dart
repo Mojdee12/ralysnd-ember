@@ -5,6 +5,7 @@
 /// from patterniha/Aether at commit d58f9d5 (AGPL-3.0);
 /// "Aether" is its authors' trademark, which is why the
 /// engine carries Ember's own name everywhere in the app.
+library;
 
 import 'dart:async';
 import '../../l10n/app_localizations.dart';
@@ -101,10 +102,13 @@ class LicensesPage extends StatelessWidget {
               // Build 2178: Config Studio client (MLM in the race)
               // and the usage failure breakdown (CfUsage
               // failures/hourly) now ported too.
+              // Build 2179: Arena race repair — panel error
+              // surfacing + redeploy, IPv6 clean-IP pool
+              // (CfFamily), registry enumeration + install-as-prep.
               title: 'Cloudflare components (Warp relay, deployers, CFNet/Doctor)',
               license: 'GNU GPL-3.0',
               body:
-                  'Warp identity relay, Warp ladder, Cloudflare panel/worker deployers, GST relay, CFNet + CFDoctor (diagnosis only), panel config fetch, Cloud groups, clean-IP combine, Arena panel race, Config Studio client, usage failure breakdown, ported from Ralysnd (MLM), GPL-3.0.',
+                  'Warp identity relay, Warp ladder, Cloudflare panel/worker deployers, GST relay, CFNet + CFDoctor (diagnosis only), panel config fetch, Cloud groups, clean-IP combine, Arena panel race, Config Studio client, usage failure breakdown, panel error surfacing + redeploy, IPv6 clean-IP pool, registry enumeration + install-as-prep, ported from Ralysnd (MLM), GPL-3.0.',
               links: [
                 (
                   AppLocalizations.of(context).emberLicensesPageReadTheGpl3,

@@ -365,18 +365,13 @@ void main() {
   });
 
   group('2178 page shows what failed (regression lock)', () {
-    late Directory pageDir;
-    setUpAll(() async {
-      pageDir = await Directory.systemTemp.createTemp('arena2178page');
-    });
-    tearDownAll(() async {
-      await pageDir.delete(recursive: true);
-    });
-
-    ArenaStore store(String name) => ArenaStore(
-          file: Future.value(File('${pageDir.path}/$name.json')),
-        );
-
+    // Build 2179: the store is in-memory ([_MemoryStore]) — the
+    // real [ArenaStore] does file I/O, and awaiting real dart:io
+    // in a widget test's fake-async zone stalls `_run` after
+    // the engine returns (the session is never set). The v6
+    // check and the clean-IP sweep are injected too: the real
+    // ones do live socket I/O that never completes in fake
+    // async, so the race never starts.
     CloudAccount bpbAccount() => CloudAccount(
           id: 'a1',
           token: 't',
@@ -414,8 +409,10 @@ void main() {
             accounts: _FakeAccounts([bpbAccount()]),
             fetcher: PanelCandidatesFetcher(http: http),
             measurer: _CountingMeasurer(failMeasureAfter: 4),
-            store: store('err'),
+            store: _MemoryStore(),
+            chooseCleanIp: _cleanIpPick,
             networkKey: () async => 'test-net',
+            hasIpv6Route: () async => false,
           ),
         ),
       );
@@ -439,8 +436,9 @@ void main() {
             accounts: _FakeAccounts([bpbAccount()]),
             fetcher: PanelCandidatesFetcher(http: http),
             measurer: measurer,
-            store: store('detail'),
+            store: _MemoryStore(),
             networkKey: () async => 'test-net',
+            hasIpv6Route: () async => false,
           ),
         ),
       );
@@ -1340,6 +1338,39 @@ class _RecordingHttp implements CloudflareHttp {
 /// A measurer that answers from the config's remark and tracks
 /// how many probes run at once, which securities the TLS check
 /// saw, and which TCP timeouts the page asked for.
+/// Build 2179: an in-memory [ArenaStore] for the page tests (see
+/// the group comment above).
+class _MemoryStore extends ArenaStore {
+  String? _winner;
+  final List<ArenaSession> _sessions = [];
+
+  @override
+  Future<String?> lastWinner(String network) async => _winner;
+
+  @override
+  Future<void> remember(String network, String ip) async {
+    _winner = ip;
+  }
+
+  @override
+  Future<bool> preferV6(String network) async => false;
+
+  @override
+  Future<void> add(ArenaSession session) async {
+    _sessions.insert(0, session);
+  }
+
+  @override
+  Future<List<ArenaSession>> history() async => List.of(_sessions);
+
+  @override
+  Future<void> recordFamily(
+    String network, {
+    bool? v4,
+    bool? v6,
+  }) async {}
+}
+
 class _CountingMeasurer implements ArenaMeasurer {
   _CountingMeasurer({
     this.tcpDelay = Duration.zero,

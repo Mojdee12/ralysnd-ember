@@ -150,6 +150,7 @@ class DartArenaProbes {
 
 enum ArenaPhase {
   idle,
+  preparing,
   configs,
   cleanIp,
   qualify,
@@ -160,7 +161,7 @@ enum ArenaPhase {
   done,
 }
 
-enum ArenaLane { waiting, ready, racing, out, finished }
+enum ArenaLane { waiting, pit, ready, racing, out, finished }
 
 /// One competitor's live row.
 class ArenaLaneState {
@@ -232,6 +233,22 @@ typedef CleanIpChooser = Future<CleanIpPick?> Function({
   void Function(String step)? onStep,
 });
 
+/// Installs panel [code] on [account] — the donor's
+/// `ArenaPanel.install`, as a seam so the engine is testable
+/// without a Cloudflare account. Returns the failure's
+/// plain-words message (null on success) and the account as it
+/// stands after the install, so the fetch that follows sees the
+/// new worker URL. [onStep] reports live progress for the lane;
+/// the Dart deployers have no step callback, so the real
+/// installer leaves it uncalled and the engine's own
+/// 'Installing…' note stands.
+typedef ArenaPanelInstaller = Future<({String? error, CloudAccount? account})>
+    Function(
+  CloudAccount account,
+  String code,
+  void Function(String step) onStep,
+);
+
 /// The race. One run at a time; [cancel] stops it between steps.
 class ArenaEngine {
   ArenaEngine({
@@ -239,6 +256,7 @@ class ArenaEngine {
     required this._measurer,
     required this._chooseCleanIp,
     this.onState,
+    this._installer,
     this.stabilityGapMs = stabilityGapMsDefault,
   });
 
@@ -252,11 +270,23 @@ class ArenaEngine {
   final CleanIpChooser _chooseCleanIp;
   final void Function(ArenaRaceState state)? onState;
 
+  /// The prep installer (donor `ArenaPanel.install`), or null
+  /// when this race never installs: with no installer there is
+  /// no prep phase at all and every given panel is raced as
+  /// given — the 2178 behaviour, kept for callers without one.
+  final ArenaPanelInstaller? _installer;
+
   /// The gap between stability samples (donor: 3 s). Tests pass 0.
   final int stabilityGapMs;
 
   ArenaRaceState _state = const ArenaRaceState();
   ArenaRaceState get state => _state;
+
+  /// The account the race runs against: the one `start` was
+  /// given, replaced after each successful prep install by the
+  /// account the installer saved (new worker URL on it), so the
+  /// fetch that follows sees the installed panel.
+  late CloudAccount _account;
 
   bool _cancelled = false;
   bool _running = false;
@@ -302,13 +332,28 @@ class ArenaEngine {
     );
   }
 
-  void _out(String id, ArenaFail fail, String? detail) {
+  /// Build 2179: [note] is the short reason on the lane, [detail]
+  /// the panel's own error words when it sent any (shown under
+  /// the note), and [workerBroken] marks a panel whose deployed
+  /// worker answered HTTP 500 — the screen offers a redeploy
+  /// for it instead of leaving the lane OUT with no path forward.
+  void _out(
+    String id,
+    ArenaFail fail,
+    String? note, {
+    String? detail,
+    bool workerBroken = false,
+  }) {
     _updateLane(
       id,
       (l) => l.copyWith(
         lane: ArenaLane.out,
-        note: detail ?? fail.label,
-        entry: l.entry.copyWith(fail: fail, failDetail: detail),
+        note: note ?? fail.label,
+        entry: l.entry.copyWith(
+          fail: fail,
+          failDetail: detail ?? note,
+          workerBroken: workerBroken,
+        ),
       ),
     );
   }
@@ -320,11 +365,18 @@ class ArenaEngine {
   /// Starts a race over [panels] on [account]; [lastWinner] is the
   /// IP that won the last race on this network, if any.
   /// [rememberCleanIp] stores the chosen clean IP for the next race.
+  ///
+  /// [panels] is the whole lineup (donor `ArenaPanels.ALL`): a
+  /// panel in [installedIds] is raced as is, any other is
+  /// installed first by [ArenaEngine.installer] when there is
+  /// one — the donor's `plan()` / `prepare()`. With no installer
+  /// there is no prep and every given panel is raced as given.
   Future<ArenaSession?> start({
     required CloudAccount account,
     required List<({String code, String name})> panels,
     required ArenaMode mode,
     required ArenaNetwork network,
+    Set<String> installedIds = const {},
     String? lastWinner,
     Future<void> Function(String ip)? rememberCleanIp,
   }) async {
@@ -333,10 +385,13 @@ class ArenaEngine {
     _cancelled = false;
     _pending.clear();
     _originals.clear();
+    _account = account;
     final started = DateTime.now().millisecondsSinceEpoch;
     _emit(
       ArenaRaceState(
-        phase: ArenaPhase.configs,
+        phase: _installer != null
+            ? ArenaPhase.preparing
+            : ArenaPhase.configs,
         mode: mode,
         lanes: [
           for (final p in panels)
@@ -350,7 +405,11 @@ class ArenaEngine {
       ),
     );
     try {
-      await _gatherConfigs(account);
+      if (_installer != null) {
+        await _prepare(installedIds);
+        if (_cancelled) return null;
+      }
+      await _gatherConfigs(_account);
       if (_cancelled) return null;
       await _fairEntry(lastWinner: lastWinner);
       if (_cancelled) return null;
@@ -431,6 +490,56 @@ class ArenaEngine {
     _emit(const ArenaRaceState());
   }
 
+  /// Donor `ArenaEngine.prepare`: install what is missing, leave
+  /// the rest alone. One panel at a time, in lane order, each
+  /// install's steps on its lane; a failed install takes that
+  /// panel OUT (`notInstalled`, the installer's own words),
+  /// never the race — a panel that fails to install sits out
+  /// and the others go on (donor `Confirm` footer). A panel
+  /// that installs joins the race on the account the installer
+  /// saved, so its fetch sees the new worker URL.
+  Future<void> _prepare(Set<String> installedIds) async {
+    final installer = _installer;
+    if (installer == null) return;
+    _setPhase(ArenaPhase.preparing, 0);
+    final ids = [for (final l in _state.lanes) l.panelId];
+    for (var i = 0; i < ids.length; i++) {
+      if (_cancelled) return;
+      final id = ids[i];
+      _setPhase(ArenaPhase.preparing, i / ids.length);
+      if (installedIds.contains(id)) {
+        _updateLane(
+          id,
+          (l) => l.copyWith(lane: ArenaLane.ready),
+        );
+        continue;
+      }
+      _updateLane(
+        id,
+        (l) => l.copyWith(lane: ArenaLane.pit, note: 'Installing…'),
+      );
+      final result = await installer(
+        _account,
+        id,
+        (step) => _updateLane(
+          id,
+          (l) => l.copyWith(note: step),
+        ),
+      );
+      if (_cancelled) return;
+      if (result.error != null) {
+        _out(id, ArenaFail.notInstalled, result.error);
+      } else {
+        if (result.account != null) _account = result.account!;
+        _updateLane(
+          id,
+          (l) => l.copyWith(lane: ArenaLane.ready, note: 'Installed'),
+        );
+      }
+    }
+    _setPhase(ArenaPhase.preparing, 1);
+  }
+
   /// Each panel's configs, through its own fetcher. A failed fetch
   /// is tried once more before the panel is out.
   ///
@@ -441,7 +550,10 @@ class ArenaEngine {
   /// line before qualifying even started.
   Future<void> _gatherConfigs(CloudAccount account) async {
     _setPhase(ArenaPhase.configs, 0);
-    final ready = _state.lanes;
+    // Build 2179: prep may already have taken a panel OUT (a
+    // failed install) — it is not fetched, it stays out.
+    final ready =
+        _state.lanes.where((l) => l.lane != ArenaLane.out).toList();
     if (ready.isEmpty) return;
     var done = 0;
     await Future.wait([
@@ -492,6 +604,8 @@ class ArenaEngine {
         p.panelId,
         ArenaFail.noConfig,
         got?.reason ?? 'Config fetch failed.',
+        detail: got?.detail,
+        workerBroken: got?.workerBroken ?? false,
       );
     } else {
       // A local for the closure below: promotion of `got` does not

@@ -76,6 +76,70 @@ class ArenaStore {
     await _save();
   }
 
+  /// Build 2179: the donor's `CfFamily` verdict, per network —
+  /// which Cloudflare address family carried real tunnel traffic
+  /// here, measured by the clean-IP real test (`ArenaCleanIp`
+  /// reports it through `onFamilyVerdict`). The donor keeps the
+  /// verdict for [familyVerdictTtlMs] (20 minutes) and shares it:
+  /// the scanner sets it, and the arena reads it. A `null` side
+  /// means that family was not measured — it is never recorded
+  /// as dead, and an old value for it is kept, not cleared.
+  static const int familyVerdictTtlMs = 20 * 60 * 1000;
+
+  Future<Map<String, dynamic>> _families() async {
+    await _load();
+    final families = _doc['families'];
+    if (families is Map<String, dynamic>) {
+      return Map<String, dynamic>.from(families);
+    }
+    return <String, dynamic>{};
+  }
+
+  /// The fresh verdict for [network], or nulls when there is
+  /// none (or it expired).
+  Future<({bool? v4, bool? v6})> familyVerdict(String network) async {
+    final families = await _families();
+    final entry = families[network];
+    if (entry is! Map<String, dynamic>) return (v4: null, v6: null);
+    final at = (entry['at'] as num?)?.toInt() ?? 0;
+    if (DateTime.now().millisecondsSinceEpoch - at >= familyVerdictTtlMs) {
+      return (v4: null, v6: null);
+    }
+    return (
+      v4: entry['v4'] as bool?,
+      v6: entry['v6'] as bool?,
+    );
+  }
+
+  /// Record a measured verdict for [network], merging with the
+  /// stored one (a `null` side keeps its old value).
+  Future<void> recordFamily(
+    String network, {
+    bool? v4,
+    bool? v6,
+  }) async {
+    final families = await _families();
+    final old = families[network];
+    final oldMap = old is Map<String, dynamic>
+        ? Map<String, dynamic>.from(old)
+        : <String, dynamic>{};
+    families[network] = {
+      'v4': v4 ?? oldMap['v4'],
+      'v6': v6 ?? oldMap['v6'],
+      'at': DateTime.now().millisecondsSinceEpoch,
+    };
+    _doc['families'] = families;
+    await _save();
+  }
+
+  /// Build 2179: the donor's `CfFamily.preferV6` — true when
+  /// IPv4 is measured dead and IPv6 measured alive on this
+  /// network, while the verdict is fresh.
+  Future<bool> preferV6(String network) async {
+    final verdict = await familyVerdict(network);
+    return verdict.v4 == false && verdict.v6 == true;
+  }
+
   /// File [session] at the head of the history (newest first,
   /// last 10 kept). The clean IP itself is remembered at choice
   /// time (see [remember]), not here.

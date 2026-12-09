@@ -27,6 +27,19 @@
 ///     `arena_studio.dart` — and SPD/GZG/NVA delegate to
 ///     W-A's `PanelConfigFetcher`.)
 ///
+/// Build 2179: "installed" is the LOCAL record OR the shared
+/// panel registry. A panel another app installed on this account
+/// (the donor, Windows) lives in the registry (`PanelRegistry`,
+/// one record per panel code, shared across apps) but not in the
+/// local account JSON — the 2178 race never looked there, so it
+/// raced only the panels Ember itself had deployed.
+/// `installed()` is the local record only; `installedAsync()`
+/// unions it with the registry's live records, and every fetch
+/// resolves its URL + secrets the same way. A registry read that
+/// fails or times out leaves the panel out — exactly the old
+/// behaviour. The gateway is still OUT (no Dart
+/// `EdgeGateway.linksOf` client — see the build log, BLOCKED).
+///
 /// The donor's `AntiDpi` SNI camouflage is NOT applied to fetched
 /// links (no Dart equivalent); configs race exactly as the panel
 /// served them.
@@ -44,6 +57,7 @@ import '../cloudflare/panel_config_fetch.dart';
 import '../cloudflare/panel_registry.dart';
 import '../cloudflare/plugin_cloudflare_http.dart';
 import 'arena_studio.dart';
+import 'panel_error.dart';
 
 /// What one panel gave the race: its configs, or why it gave none.
 class PanelCandidates {
@@ -52,6 +66,8 @@ class PanelCandidates {
     required this.name,
     required this.links,
     this.reason,
+    this.detail,
+    this.workerBroken = false,
   });
 
   final String code;
@@ -60,6 +76,18 @@ class PanelCandidates {
 
   /// Plain-words reason when [links] is empty.
   final String? reason;
+
+  /// The panel's own error words when it answered with one (the
+  /// subscription body, sanitised — see `sanitizePanelErrorBody`).
+  /// Shown on the lane next to [reason]; null when the panel said
+  /// nothing beyond its status.
+  final String? detail;
+
+  /// Build 2179: the panel answered HTTP 500 — its deployed
+  /// worker failed (MLM: no D1 binding; Nahan: a stale or crashing
+  /// deploy), so the race offers a redeploy instead of leaving
+  /// the lane OUT with no path forward.
+  final bool workerBroken;
 
   bool get hasLinks => links.isNotEmpty;
 }
@@ -118,7 +146,10 @@ class PanelCandidatesFetcher {
   /// Injected for tests; the race never deploys.
   final MlmArenaLinks _mlmLinks;
 
-  /// The installed panels on [account], in lineup order.
+  /// The installed panels on [account], in lineup order, from the
+  /// local record only — a panel another app installed on this
+  /// account is not here. `installedAsync()` is the race's list:
+  /// this plus the shared registry's live records.
   List<({String code, String name})> installed(CloudAccount account) {
     bool has(String? url) => url != null && url.isNotEmpty;
     return [
@@ -131,6 +162,186 @@ class PanelCandidatesFetcher {
       if (has(account.gozargahWorkerUrl)) (code: 'GZG', name: 'Gozargah'),
       if (has(account.novaWorkerUrl)) (code: 'NVA', name: 'Nova'),
     ];
+  }
+
+  /// The installed panels on [account], in lineup order — the
+  /// local record first, then the shared panel registry for
+  /// anything the local record does not name (donor
+  /// `ArenaPanels.installed`: the panel's own install record,
+  /// which the donor hydrates from the registry via
+  /// `*Panel.sync` — `NetraPanel.sync`, same rule for the rest).
+  ///
+  /// A registry read that fails or times out leaves the panel
+  /// out — exactly what `installed()` does — it never fails the
+  /// race. The gateway is still not consulted: a panel connected
+  /// only through the central Worker has no Dart client (see the
+  /// build log, BLOCKED).
+  Future<List<({String code, String name})>> installedAsync(
+    CloudAccount account,
+  ) async {
+    _registryCache.clear();
+    final local = installed(account);
+    final have = local.map((p) => p.code).toSet();
+    final missing = arenaPanelLineup
+        .where((p) => !have.contains(p.code))
+        .toList();
+    if (missing.isEmpty) return local;
+    final live = await Future.wait([
+      for (final p in missing)
+        _liveRecord(account, p.code).then((r) => r != null),
+    ]);
+    final liveSet = <String>{
+      for (var i = 0; i < missing.length; i++)
+        if (live[i]) missing[i].code,
+    };
+    return [
+      for (final p in arenaPanelLineup)
+        if (have.contains(p.code) || liveSet.contains(p.code)) p,
+    ];
+  }
+
+  /// One registry read, capped: the live record for [code], or
+  /// null when there is none or the read fails or times out.
+  /// Cached per account + code for one race's enumeration and
+  /// fetch, so the two share a single read; `installedAsync`
+  /// clears the cache, so the next race re-reads.
+  static const Duration registryTimeout = Duration(seconds: 20);
+
+  final Map<String, PanelRecord?> _registryCache = {};
+
+  Future<PanelRecord?> _liveRecord(
+    CloudAccount account,
+    String code,
+  ) async {
+    final key = '${account.accountId}:$code';
+    if (_registryCache.containsKey(key)) return _registryCache[key];
+    PanelRecord? record;
+    try {
+      record = await _registry.live(account, code).timeout(registryTimeout);
+    } catch (_) {
+      record = null;
+    }
+    _registryCache[key] = record;
+    return record;
+  }
+
+  /// Whether the local record already has everything [code]'s
+  /// fetch needs — then no registry read happens at all. A local
+  /// URL alone is not enough: BPB needs its subscription path,
+  /// EDG its UUID, Netra its subscription path, Spider its token,
+  /// Gozargah its panel path + subscription path + password, Nova
+  /// its password. MLM is ready when its worker URL is set and
+  /// the fetch has a branch — Studio-managed, or `mlmStatus`
+  /// `deployed` for the legacy panel.
+  bool _localReady(CloudAccount account, String code) {
+    bool has(String? v) => v != null && v.isNotEmpty;
+    switch (code) {
+      case 'BPB':
+        return has(account.workerUrl) && has(account.subPath);
+      case 'EDG':
+        return has(account.edgWorkerUrl) && has(account.edgUuid);
+      case 'NHN':
+        return has(account.nahanWorkerUrl);
+      case 'MLM':
+        return has(account.mlmWorkerUrl) &&
+            (account.isStudioManaged ||
+                account.mlmStatus.toLowerCase() == 'deployed');
+      case 'SPD':
+        return has(account.spiderWorkerUrl) &&
+            has(account.spiderPanelToken);
+      case 'NTR':
+        return has(account.netraWorkerUrl) && has(account.netraSubPath);
+      case 'GZG':
+        return has(account.gozargahWorkerUrl) &&
+            has(account.gozargahPanelPath) &&
+            has(account.gozargahSubPath) &&
+            has(account.gozargahAdminPassword);
+      case 'NVA':
+        return has(account.novaWorkerUrl) &&
+            has(account.novaAdminPassword);
+      default:
+        return false;
+    }
+  }
+
+  /// The account [code]'s fetch runs against: the local record
+  /// when it is ready, else the local record filled from the
+  /// panel's live registry record (donor `PanelRegistry.live`,
+  /// adopted by every deployer via `_live`). Only empty fields
+  /// are filled — a local deploy is never overridden by a record.
+  /// A live record proves the panel is deployed, so an MLM
+  /// record also stamps `mlmStatus` `deployed` on the effective
+  /// copy (never saved back), which is what takes the legacy
+  /// branch in `MlmArenaLinks`.
+  Future<CloudAccount> _effectiveAccount(
+    CloudAccount account,
+    String code,
+  ) async {
+    if (_localReady(account, code)) return account;
+    final record = await _liveRecord(account, code);
+    if (record == null || record.url.isEmpty) return account;
+    final s = record.secrets;
+    String? sec(String k) {
+      final v = s[k];
+      return (v == null || v.isEmpty) ? null : v;
+    }
+
+    String? or(String? local, String? fallback) =>
+        (local != null && local.isNotEmpty) ? local : fallback;
+    switch (code) {
+      case 'BPB':
+        return account.copyWith(
+          workerUrl: or(account.workerUrl, record.url),
+          subPath: or(account.subPath, sec('subPath')),
+        );
+      case 'EDG':
+        return account.copyWith(
+          edgWorkerUrl: or(account.edgWorkerUrl, record.url),
+          edgUuid: or(account.edgUuid, sec('uuid')),
+        );
+      case 'NHN':
+        // The local route is the constructor default ('sync')
+        // when the URL is empty, so the record's route wins
+        // when it has one.
+        return account.copyWith(
+          nahanWorkerUrl: or(account.nahanWorkerUrl, record.url),
+          nahanApiRoute: sec('apiRoute') ?? account.nahanApiRoute,
+        );
+      case 'MLM':
+        return account.copyWith(
+          mlmWorkerUrl: or(account.mlmWorkerUrl, record.url),
+          mlmAdminPassword:
+              or(account.mlmAdminPassword, sec('password')),
+          mlmStatus: 'deployed',
+        );
+      case 'SPD':
+        return account.copyWith(
+          spiderWorkerUrl: or(account.spiderWorkerUrl, record.url),
+          spiderPanelToken: or(account.spiderPanelToken, sec('token')),
+        );
+      case 'NTR':
+        return account.copyWith(
+          netraWorkerUrl: or(account.netraWorkerUrl, record.url),
+          netraSubPath: or(account.netraSubPath, sec('subPath')),
+        );
+      case 'GZG':
+        return account.copyWith(
+          gozargahWorkerUrl: or(account.gozargahWorkerUrl, record.url),
+          gozargahPanelPath:
+              or(account.gozargahPanelPath, sec('panelPath')),
+          gozargahSubPath: or(account.gozargahSubPath, sec('subPath')),
+          gozargahAdminPassword:
+              or(account.gozargahAdminPassword, sec('password')),
+        );
+      case 'NVA':
+        return account.copyWith(
+          novaWorkerUrl: or(account.novaWorkerUrl, record.url),
+          novaAdminPassword:
+              or(account.novaAdminPassword, sec('password')),
+        );
+      default:
+        return account;
+    }
   }
 
   Future<PanelCandidates> fetch(
@@ -169,6 +380,7 @@ class PanelCandidatesFetcher {
   /// A throw or an empty list marks the panel OUT with a
   /// plain-words reason — the race never crashes on one panel.
   Future<PanelCandidates> _mlm(CloudAccount account) async {
+    account = await _effectiveAccount(account, 'MLM');
     try {
       final got = await _mlmLinks.fetch(account);
       if (got.links.isEmpty) {
@@ -177,6 +389,8 @@ class PanelCandidatesFetcher {
           name: 'MLM',
           links: const [],
           reason: got.reason ?? 'No configs came back.',
+          detail: got.detail,
+          workerBroken: got.workerBroken,
         );
       }
       return PanelCandidates(code: 'MLM', name: 'MLM', links: got.links);
@@ -199,6 +413,26 @@ class PanelCandidatesFetcher {
     String code,
     String name,
   ) async {
+    account = await _effectiveAccount(account, code);
+    // Build 2179: no install record, no fetch — the donor only
+    // ever fetches installed panels (its prep installs the rest
+    // first), and `_gozargah` / `_nova` / `_spider` throw "not
+    // installed" before any I/O. Entering the donor retry loop
+    // (4 attempts × 3 s, doubled by the engine's own retry)
+    // would stall the whole race ~18 s per missing panel for a
+    // fetch that cannot succeed — the sibling's probe caught
+    // the race stuck at "Getting configs · 75%" on exactly
+    // this. The other panels already fast-OUT the same way
+    // (`_bpb` / `_edg` / `_nahan` return when their URL is
+    // missing).
+    if (!_localReady(account, code)) {
+      return PanelCandidates(
+        code: code,
+        name: name,
+        links: const [],
+        reason: 'No $name worker on this account.',
+      );
+    }
     try {
       final pairs = await _panelFetcher.fetchPanelConfigs(account, code);
       final links = pairs.map((p) => p.$2).toList();
@@ -211,18 +445,33 @@ class PanelCandidatesFetcher {
         );
       }
       return PanelCandidates(code: code, name: name, links: links);
-    } catch (_) {
+    } catch (e) {
+      // Build 2179 review L-4: the fetcher carries the panel's
+      // own HTTP words on the error (`HTTP <status>: <body>`,
+      // sanitised) — surface them like the direct fetchers do
+      // (`_bpb` / `_nahan` / `_netra`), instead of swallowing a
+      // 500 as a bare "Config fetch failed." A 500 marks the
+      // worker broken, so the lane offers a redeploy.
+      final raw = e is StateError ? e.message : e.toString();
+      final m = RegExp(r'^HTTP (\d+)(?:: (.*))?$', dotAll: true)
+          .firstMatch(raw.trim());
+      final status = m == null ? null : int.tryParse(m.group(1)!);
+      final detail = (m?.group(2) ?? '').trim();
       return PanelCandidates(
         code: code,
         name: name,
         links: const [],
         reason: 'Config fetch failed.',
+        detail: detail.isEmpty ? null : detail,
+        workerBroken:
+            status != null && panelHttpIsBrokenWorker(status),
       );
     }
   }
 
   Future<PanelCandidates> _bpb(CloudAccount account) async {
     const code = 'BPB';
+    account = await _effectiveAccount(account, code);
     final workerUrl = account.workerUrl;
     final subPath = account.subPath;
     if (workerUrl == null ||
@@ -249,6 +498,8 @@ class PanelCandidatesFetcher {
           name: 'BPB',
           links: const [],
           reason: 'Subscription answered HTTP ${r.status}.',
+          detail: sanitizePanelErrorBody(r.body),
+          workerBroken: panelHttpIsBrokenWorker(r.status),
         );
       }
       return PanelCandidates(
@@ -268,6 +519,7 @@ class PanelCandidatesFetcher {
 
   Future<PanelCandidates> _edg(CloudAccount account) async {
     const code = 'EDG';
+    account = await _effectiveAccount(account, code);
     final workerUrl = account.edgWorkerUrl;
     final uuid = account.edgUuid;
     if (workerUrl == null ||
@@ -336,6 +588,7 @@ class PanelCandidatesFetcher {
 
   Future<PanelCandidates> _nahan(CloudAccount account) async {
     const code = 'NHN';
+    account = await _effectiveAccount(account, code);
     final workerUrl = account.nahanWorkerUrl;
     if (workerUrl == null || workerUrl.isEmpty) {
       return const PanelCandidates(
@@ -361,6 +614,8 @@ class PanelCandidatesFetcher {
           name: 'Nahan',
           links: const [],
           reason: 'Subscription answered HTTP ${r.status}.',
+          detail: sanitizePanelErrorBody(r.body),
+          workerBroken: panelHttpIsBrokenWorker(r.status),
         );
       }
       return PanelCandidates(
@@ -380,14 +635,14 @@ class PanelCandidatesFetcher {
 
   Future<PanelCandidates> _netra(CloudAccount account) async {
     const code = 'NTR';
-    PanelRecord? record;
-    try {
-      record = await _registry.live(account, code);
-    } catch (_) {
-      record = null;
-    }
-    final url = record?.url ?? account.netraWorkerUrl;
-    final subPath = record?.secrets['subPath'];
+    // Build 2179: the URL and the subscription path come from the
+    // effective account — local first, registry record second.
+    // The 2178 shape read `subPath` from the registry record ONLY,
+    // so a Netra deployed in Ember (local fields set) went OUT
+    // whenever the registry read failed.
+    account = await _effectiveAccount(account, code);
+    final url = account.netraWorkerUrl;
+    final subPath = account.netraSubPath;
     if (url == null || url.isEmpty || subPath == null || subPath.isEmpty) {
       return const PanelCandidates(
         code: code,
@@ -408,6 +663,8 @@ class PanelCandidatesFetcher {
           name: 'Netra',
           links: const [],
           reason: 'Subscription answered HTTP ${r.status}.',
+          detail: sanitizePanelErrorBody(r.body),
+          workerBroken: panelHttpIsBrokenWorker(r.status),
         );
       }
       return PanelCandidates(
