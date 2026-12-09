@@ -51,6 +51,8 @@
 /// user-tapped, rebinds the panel's D1 database, deletes nothing.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -58,6 +60,7 @@ import '../../arena/arena_clean_ip.dart';
 import '../../arena/arena_engine.dart';
 import '../../arena/arena_measurer.dart';
 import '../../arena/arena_models.dart';
+import '../../arena/arena_race_client.dart';
 import '../../arena/arena_store.dart';
 import '../../arena/panel_candidates.dart';
 import '../../cloudflare/cloud_account.dart';
@@ -162,6 +165,7 @@ class ArenaPage extends StatefulWidget {
     this.hasIpv6Route,
     this.installer,
     this.chooseCleanIp,
+    this.raceClient,
   });
 
   /// The live controller when the caller has one. Without it the
@@ -209,6 +213,11 @@ class ArenaPage extends StatefulWidget {
   /// before the seam existed.
   final CleanIpChooser? chooseCleanIp;
 
+  /// Build 2180: the Kotlin race client (injected for tests so
+  /// the page never touches the platform channel in a widget
+  /// test; defaults to the real `ArenaRaceClient`).
+  final ArenaRaceClient? raceClient;
+
   @override
   State<ArenaPage> createState() => _ArenaPageState();
 }
@@ -218,7 +227,13 @@ class _ArenaPageState extends State<ArenaPage> {
   late final PanelCandidatesFetcher _fetcher;
   late final ArenaMeasurer _measurer;
   late final ArenaStore _store;
-  ArenaEngine? _engine;
+  // Build 2180: the race engine is Kotlin now (`ArenaRacePlugin` on
+  // `com.ralysnd.ember/arena-race`); the page is UI-only and polls
+  // the race state. The Dart `ArenaEngine` is no longer constructed
+  // here (its files stay for the test suite — see
+  // build2180-copy-log.md §7).
+  late final ArenaRaceClient _raceClient;
+  Timer? _pollTimer;
   ArenaRaceState _state = const ArenaRaceState();
   ArenaSession? _session;
   CloudAccount? _account;
@@ -263,6 +278,7 @@ class _ArenaPageState extends State<ArenaPage> {
     _measurer = widget.measurer ??
         XrayArenaMeasurer(widget.xray?.settings ?? XraySettings());
     _store = widget.store ?? ArenaStore();
+    _raceClient = widget.raceClient ?? ArenaRaceClient();
     _loadHistory();
   }
 
@@ -318,11 +334,16 @@ class _ArenaPageState extends State<ArenaPage> {
       // user confirms it — never silently, never faked.
       final installed = await _fetcher.installedAsync(account);
       final installedIds = installed.map((p) => p.code).toSet();
-      final installer = widget.installer;
+      // Build 2180: the install still needs the tap (the donor's
+      // one confirmation) — but the installer is Kotlin now
+      // (`ArenaEngine.prepare` + the deploy-all-first loop below),
+      // so the dialog no longer depends on the retired Dart
+      // installer seam. `widget.installer` is kept for constructor
+      // compatibility only; the race never calls it.
       final missing = arenaPanelLineup
           .where((p) => !installedIds.contains(p.code))
           .toList();
-      if (installer != null && missing.isNotEmpty) {
+      if (missing.isNotEmpty) {
         if (!mounted) return;
         final go = await _confirmPrep(missing);
         if (go != true) {
@@ -348,53 +369,101 @@ class _ArenaPageState extends State<ArenaPage> {
       final preferV6 = await _store.preferV6(network).catchError(
             (_) => false,
           );
-      // Build 2179: the real sweep, used unless a test injected
-      // its own chooser.
-      Future<CleanIpPick?> defaultChooseCleanIp({
-        required String sampleUri,
-        required List<String> extra,
-        String? lastWinner,
-        void Function(String step)? onStep,
-      }) =>
-          ArenaCleanIp.choose(
-        sampleUri: sampleUri,
-        extra: extra,
-        lastWinner: lastWinner,
-        measure: _measurer.measure,
-        speed: _measurer.speed,
-        tcpOpen: (ip) => _measurer.tcpOpen(
-          ip,
-          443,
-          timeoutMs: ArenaCleanIp.tcpTimeoutMs,
-        ),
-        onStep: onStep,
-        includeV6: includeV6,
-        preferV6: preferV6,
-        onFamilyVerdict: ({required bool? v4, required bool? v6}) {
-          _store.recordFamily(network, v4: v4, v6: v6);
-        },
-      );
-      final engine = ArenaEngine(
-        fetcher: _fetcher,
-        measurer: _measurer,
-        installer: installer,
-        chooseCleanIp: widget.chooseCleanIp ?? defaultChooseCleanIp,
-        onState: (s) {
-          if (mounted) setState(() => _state = s);
-        },
-      );
-      _engine = engine;
+      // Build 2180: deploy-all first — every missing panel is deployed
+      // through the Kotlin full deployer before the race starts, so a
+      // panel never enters the race on a stale or out-of-band worker.
+      // A failed deploy does not block the race: the panel stays in
+      // and Kotlin's prepare() still tries its gateway install.
+      var raceAccount = account;
+      final socksPort = _liveSocksPort();
+      for (final p in missing) {
+        final deployed = await _raceClient.deploy(
+          raceAccount,
+          p.code,
+          socksPort: socksPort,
+        );
+        if (deployed.account != null) {
+          raceAccount = deployed.account!;
+          await _accounts.update(raceAccount).catchError((_) => false);
+        }
+      }
+      _account = raceAccount;
+      // The family verdict the last race measured, for the Kotlin
+      // CfFamily seed (restores the donor's preferV6 inside choose).
+      final verdict = await _store.familyVerdict(network).catchError(
+            (_) => (v4: null, v6: null),
+          );
+      // Candidate URIs + one full test config per URI, per panel —
+      // the race measures through the configs Dart built, so the
+      // Kotlin measurer never needs a JSON builder of its own. A
+      // URI with no test config is dropped (it could not be
+      // measured anyway); the Kotlin side falls back to its live
+      // candidates() call for a panel with no seeded URIs at all.
+      final panelsArg = <Map<String, dynamic>>[];
+      String? sampleUri;
+      String? sampleTestConfig;
+      for (final p in arenaPanelLineup) {
+        final got = await _fetcher.fetch(raceAccount, p.code).catchError(
+              (_) => PanelCandidates(
+                code: p.code,
+                name: p.name,
+                links: const [],
+                reason: 'Could not fetch configs.',
+              ),
+            );
+        final uris = <String>[];
+        final testConfigs = <String>[];
+        for (final uri in got.links) {
+          final cfg = (_measurer is XrayArenaMeasurer)
+              ? _measurer.testConfig(uri)
+              : null;
+          if (cfg == null) continue;
+          uris.add(uri);
+          testConfigs.add(cfg);
+        }
+        panelsArg.add({
+          'code': p.code,
+          'name': p.name,
+          'uris': uris,
+          'testConfigs': testConfigs,
+          'workerBroken': got.workerBroken,
+        });
+        sampleUri ??= uris.isNotEmpty ? uris.first : null;
+        sampleTestConfig ??= testConfigs.isNotEmpty ? testConfigs.first : null;
+      }
       if (!mounted) return;
       setState(() => _starting = false);
-      final session = await engine.start(
-        account: account,
-        panels: arenaPanelLineup,
-        installedIds: installedIds,
-        mode: _fullRace ? ArenaMode.full : ArenaMode.quick,
-        network: ArenaNetwork(kind: network),
+      final mode = _fullRace ? ArenaMode.full : ArenaMode.quick;
+      final ack = await _raceClient.start(
+        account: raceAccount,
+        mode: mode.name,
+        network: network,
         lastWinner: lastWinner,
-        rememberCleanIp: (ip) => _store.remember(network, ip),
+        familyV4: verdict.v4,
+        familyV6: verdict.v6,
+        includeV6: includeV6,
+        preferV6: preferV6,
+        panels: panelsArg,
+        sampleUri: sampleUri,
+        sampleTestConfig: sampleTestConfig,
+        // FIX-2 (B-R3): the archive slot is empty — the Senpai
+        // archive source was a Dart change from the cancelled
+        // path and is reverted, so no Dart scanner archive feeds
+        // the pool; Kotlin's GroupManager archive stays empty and
+        // the pool is last winner + extra + fresh sample (2179
+        // shape). The `archive` channel arg itself stays: it is
+        // COPY's contract (`ArenaRaceClient.start`, required).
+        archive: const [],
+        socksPort: socksPort,
       );
+      if (ack['accepted'] != true) {
+        if (mounted) {
+          setState(() => _error = 'The race did not start.');
+        }
+        return;
+      }
+      // Poll the Kotlin race until it is done.
+      final session = await _pollRace(mode, network);
       if (!mounted) return;
       if (session == null) {
         // Build 2178: the engine's own failure used to die here
@@ -404,7 +473,7 @@ class _ArenaPageState extends State<ArenaPage> {
         // on the screen now (a user Stop is the only quiet case).
         if (!_userCancelled) {
           setState(() {
-            _error = engine.state.error ??
+            _error = _state.error ??
                 'The race ended with no result — no panel produced '
                     'a result.';
           });
@@ -430,6 +499,79 @@ class _ArenaPageState extends State<ArenaPage> {
         });
       }
     }
+  }
+
+  /// Build 2180: poll the Kotlin race until it is done. On done,
+  /// the family verdict and the clean-IP winner are recorded for
+  /// the next race, and the account Kotlin left behind is merged
+  /// and persisted. Returns the session, or null on a stop/error.
+  Future<ArenaSession?> _pollRace(ArenaMode mode, String network) async {
+    final done = Completer<ArenaSession?>();
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(
+      const Duration(milliseconds: 750),
+      (timer) async {
+        if (!mounted) {
+          timer.cancel();
+          if (!done.isCompleted) done.complete(null);
+          return;
+        }
+        ArenaRaceClientState s;
+        try {
+          s = await _raceClient.state();
+        } catch (_) {
+          return; // transient channel error — keep polling
+        }
+        if (!mounted) {
+          timer.cancel();
+          if (!done.isCompleted) done.complete(null);
+          return;
+        }
+        setState(() => _state = s.toRaceState(mode));
+        if (!s.running) {
+          timer.cancel();
+          _pollTimer = null;
+          if (s.familyV4 != null || s.familyV6 != null) {
+            await _store
+                .recordFamily(network, v4: s.familyV4, v6: s.familyV6)
+                .catchError((_) {});
+          }
+          final ip = s.cleanIp?.ip;
+          if (ip != null && ip.isNotEmpty) {
+            await _store.remember(network, ip).catchError((_) {});
+          }
+          final echo = s.account;
+          final current = _account;
+          if (echo != null && current != null) {
+            final merged = ArenaRaceClient.mergeAccount(current, echo);
+            _account = merged;
+            await _accounts.update(merged).catchError((_) => false);
+          }
+          if (!done.isCompleted) done.complete(s.session);
+        }
+      },
+    );
+    return done.future;
+  }
+
+  /// The live tunnel's SOCKS port (0 = no tunnel): the Kotlin
+  /// deploy/fetch legs go through it when it is up, direct
+  /// otherwise (see `CfTunnel` / `UpdateNet.tunnelProxy` stub).
+  int _liveSocksPort() {
+    final xray = widget.xray;
+    if (xray == null) return 0;
+    try {
+      return xray.state.running ? xray.settings.socksPort : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    super.dispose();
   }
 
   /// Build 2179: the donor's one confirmation (`ArenaScreen`
@@ -483,16 +625,20 @@ class _ArenaPageState extends State<ArenaPage> {
 
   void _stop() {
     _userCancelled = true;
-    _engine?.cancel();
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _raceClient.stop().catchError((_) {});
   }
 
   /// Build 2179: redeploy one broken-worker's panel, only when
   /// the user taps its lane button. The redeploy re-uploads the
-  /// current bundle with the fixed 2178 deployer and rebinds the
-  /// panel's D1 database (reused — the panel's users and data
-  /// stay); nothing is deleted, nothing deploys on its own. A
-  /// Studio-managed MLM refuses here on purpose (the deployer
-  /// throws: deploy it from Studio, not here).
+  /// current bundle with the Kotlin full deployer and rebinds the
+  /// panel's bindings (reused — the panel's users and data
+  /// stay); nothing is deleted, nothing deploys on its own.
+  /// Build 2180: a Studio-managed MLM is NO LONGER refused here
+  /// — the Kotlin `MlmDeployer` delegates to
+  /// `StudioDeployer.install` (donor behaviour), where the Dart
+  /// deployer could not.
   Future<void> _redeploy(String code) async {
     final account = _account;
     if (account == null || _redeploying.contains(code)) return;
@@ -513,37 +659,26 @@ class _ArenaPageState extends State<ArenaPage> {
     });
   }
 
+  /// Build 2180: the redeploy is the Kotlin full deployer now
+  /// (`arenaDeploy` — re-uploads the current bundle WITH the
+  /// bindings). Same return contract (`String?` error, null on
+  /// success); the updated account is merged and persisted.
   Future<String?> _defaultRedeploy(
     CloudAccount account,
     String code,
   ) async {
-    final PanelDeployer? deployer = switch (code) {
-      'MLM' => MlmPanelDeployer(),
-      'NHN' => NahanPanelDeployer(),
-      'BPB' => BpbDeployer(),
-      'NTR' => NetraPanelDeployer(),
-      'SPD' => SpiderPanelDeployer(),
-      'GZG' => GozargahPanelDeployer(),
-      'NVA' => NovaPanelDeployer(),
-      _ => null,
-    };
-    if (deployer == null) {
-      return 'This panel cannot be redeployed from here.';
+    final deployed = await _raceClient.deploy(
+      account,
+      code,
+      socksPort: _liveSocksPort(),
+    );
+    if (deployed.error != null) return deployed.error;
+    final updated = deployed.account;
+    if (updated != null) {
+      _account = updated;
+      await _accounts.update(updated).catchError((_) => false);
     }
-    try {
-      final ctx = DeployerContext(
-        account: account,
-        saveAccount: (a) => _accounts.update(a),
-        loadAsset: (path) =>
-            DefaultAssetBundle.of(context).loadString(path),
-      );
-      await deployer.deploy(ctx);
-      return null;
-    } on CloudflareApiException catch (e) {
-      return e.message;
-    } catch (e) {
-      return e.toString();
-    }
+    return null;
   }
 
   ArenaEntry? get _winnerEntry {

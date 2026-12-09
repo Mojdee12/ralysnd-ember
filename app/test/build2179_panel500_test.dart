@@ -33,6 +33,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:firefox_vpn/arena/arena_clean_ip.dart';
 import 'package:firefox_vpn/arena/arena_engine.dart';
 import 'package:firefox_vpn/arena/arena_models.dart';
+import 'package:firefox_vpn/arena/arena_race_client.dart';
 import 'package:firefox_vpn/arena/arena_store.dart';
 import 'package:firefox_vpn/arena/arena_studio.dart';
 import 'package:firefox_vpn/arena/panel_candidates.dart';
@@ -54,6 +55,116 @@ String _vless(String address, int port, String remark) =>
 /// owner's MLM panel answered with.
 const String _noD1Body =
     'Database binding not found. Add a D1 binding in Settings → Bindings.';
+
+/// Build 2180 migration: the race is the Kotlin copy now — see
+/// build2178_arena_race_test.dart for the shared shape. The fake
+/// returns a scripted done state on the first `state()` poll.
+class _FakeRaceClient extends ArenaRaceClient {
+  _FakeRaceClient({required this.doneState});
+
+  final ArenaRaceClientState doneState;
+
+  List<String> startArchive = [];
+  List<Map<String, dynamic>> startPanels = [];
+  int deployCalls = 0;
+  bool startCalled = false;
+
+  @override
+  Future<Map<String, dynamic>> start({
+    required CloudAccount account,
+    required String mode,
+    required String network,
+    String? lastWinner,
+    bool? familyV4,
+    bool? familyV6,
+    required bool includeV6,
+    required bool preferV6,
+    required List<Map<String, dynamic>> panels,
+    String? sampleUri,
+    String? sampleTestConfig,
+    required List<String> archive,
+    required int socksPort,
+  }) async {
+    startCalled = true;
+    startArchive = archive;
+    startPanels = panels;
+    return const {'accepted': true};
+  }
+
+  @override
+  Future<ArenaRaceClientState> state() async => doneState;
+
+  @override
+  Future<({String? error, CloudAccount? account})> deploy(
+    CloudAccount account,
+    String panel, {
+    required int socksPort,
+  }) async {
+    deployCalls++;
+    return (error: null, account: account);
+  }
+
+  @override
+  Future<void> stop() async {}
+}
+
+/// Tap "Run the race" and, if the prep dialog appears, confirm it
+/// with "Prepare and start". The dialog only appears after
+/// `installedAsync` resolves, so pump until it shows or the race
+/// starts without it.
+Future<void> _runRace(WidgetTester tester) async {
+  await tester.tap(find.text('Run the race'));
+  for (var i = 0; i < 40; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+    if (find.text('Prepare and start').evaluate().isNotEmpty) {
+      await tester.tap(find.text('Prepare and start'));
+      await tester.pump();
+      return;
+    }
+    if (find.text('Run the race').evaluate().isEmpty) return;
+  }
+}
+
+/// The eight-lane done state for the 500 tests: Nahan + MLM out
+/// with `workerBroken` and the no-D1 body as `failDetail` (the
+/// redeploy button shows exactly for those lanes); every other
+/// panel out with `noConfig` and no broken worker.
+ArenaRaceClientState _both500State() {
+  final entries = [
+    for (final p in arenaPanelLineup)
+      ArenaEntry(
+        panelId: p.code,
+        name: p.name,
+        fail: ArenaFail.noConfig,
+        failDetail: (p.code == 'NHN' || p.code == 'MLM')
+            ? _noD1Body
+            : null,
+        workerBroken: p.code == 'NHN' || p.code == 'MLM',
+      ),
+  ];
+  return ArenaRaceClientState(
+    running: false,
+    phase: ArenaPhase.done,
+    progress: 1,
+    lanes: [
+      for (final e in entries)
+        ArenaLaneState(
+          panelId: e.panelId,
+          name: e.name,
+          lane: ArenaLane.out,
+          entry: e,
+        ),
+    ],
+    session: ArenaSession(
+      id: 's1',
+      startedAt: 0,
+      finishedAt: 0,
+      mode: ArenaMode.quick,
+      network: const ArenaNetwork(),
+      entries: entries,
+    ),
+  );
+}
 
 void main() {
   group('2179 sanitizer (regression lock)', () {
@@ -351,6 +462,9 @@ void main() {
     testWidgets('both 500 lanes show the words and offer a redeploy',
         (tester) async {
       final redeployed = <String>[];
+      // Build 2180: the lanes come from the Kotlin race state
+      // (see `_both500State` above).
+      final fake = _FakeRaceClient(doneState: _both500State());
       await tester.pumpWidget(
         MaterialApp(
           home: ArenaPage(
@@ -364,6 +478,7 @@ void main() {
             // `NetworkInterface` I/O); the page exposes this seam
             // for tests, and the race itself does not need it.
             hasIpv6Route: () async => false,
+            raceClient: fake,
             redeployPanel: (account, code) async {
               redeployed.add(code);
               return null;
@@ -372,7 +487,8 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.tap(find.text('Run the race'));
+      await _runRace(tester);
+      expect(fake.startCalled, isTrue);
       await tester.pumpAndSettle(const Duration(seconds: 10));
       // The race covers the full 8-panel lineup (a panel that
       // is not installed races too and goes OUT at gather), so
@@ -404,6 +520,9 @@ void main() {
     });
 
     testWidgets('a failed redeploy shows its error', (tester) async {
+      // Build 2180: the lanes come from the Kotlin race state
+      // (see `_both500State` above).
+      final fake = _FakeRaceClient(doneState: _both500State());
       await tester.pumpWidget(
         MaterialApp(
           home: ArenaPage(
@@ -417,13 +536,15 @@ void main() {
             // `NetworkInterface` I/O); the page exposes this seam
             // for tests, and the race itself does not need it.
             hasIpv6Route: () async => false,
+            raceClient: fake,
             redeployPanel: (account, code) async =>
                 'Cloudflare refused the upload (HTTP 403).',
           ),
         ),
       );
       await tester.pump();
-      await tester.tap(find.text('Run the race'));
+      await _runRace(tester);
+      expect(fake.startCalled, isTrue);
       await tester.pumpAndSettle(const Duration(seconds: 10));
       await tester.scrollUntilVisible(find.text('Redeploy MLM'), 200);
       await tester.pumpAndSettle();
@@ -454,6 +575,38 @@ void main() {
         workerUrl: 'https://bpb.test.workers.dev',
         subPath: 'subpath',
       );
+      // Build 2180: the BPB lane comes from the Kotlin race
+      // state — a 403 (not a broken worker, so no redeploy).
+      final bpbEntry = const ArenaEntry(
+        panelId: 'BPB',
+        name: 'BPB',
+        fail: ArenaFail.noConfig,
+        failDetail: 'Error: Default profile sync is disabled.',
+      );
+      final fake = _FakeRaceClient(
+        doneState: ArenaRaceClientState(
+          running: false,
+          phase: ArenaPhase.done,
+          progress: 1,
+          lanes: [
+            ArenaLaneState(
+              panelId: 'BPB',
+              name: 'BPB',
+              lane: ArenaLane.out,
+              note: 'HTTP 403',
+              entry: bpbEntry,
+            ),
+          ],
+          session: ArenaSession(
+            id: 's1',
+            startedAt: 0,
+            finishedAt: 0,
+            mode: ArenaMode.quick,
+            network: const ArenaNetwork(),
+            entries: [bpbEntry],
+          ),
+        ),
+      );
       await tester.pumpWidget(
         MaterialApp(
           home: ArenaPage(
@@ -465,11 +618,13 @@ void main() {
             // See above: the real IPv6-route probe stalls the
             // widget test's fake-async clock.
             hasIpv6Route: () async => false,
+            raceClient: fake,
           ),
         ),
       );
       await tester.pump();
-      await tester.tap(find.text('Run the race'));
+      await _runRace(tester);
+      expect(fake.startCalled, isTrue);
       await tester.pumpAndSettle(const Duration(seconds: 10));
       expect(find.textContaining('HTTP 403'), findsOneWidget);
       expect(find.textContaining('Redeploy'), findsNothing);
@@ -485,6 +640,17 @@ class _FakeAccounts extends CloudAccounts {
 
   @override
   Future<List<CloudAccount>> load() async => _list;
+
+  /// Build 2180: the deploy-all-first loop persists each deployed
+  /// account via `update` — the base impl reads SecretStore,
+  /// which never completes in a widget test. Keep it in memory.
+  @override
+  Future<bool> update(CloudAccount account) async {
+    final i = _list.indexWhere((a) => a.id == account.id);
+    if (i < 0) return false;
+    _list[i] = account;
+    return true;
+  }
 }
 
 /// A fake [CloudflareHttp] answering canned (status, body) pairs

@@ -12,6 +12,32 @@ import 'dart:convert';
 
 import 'arena_score.dart';
 
+/// Boundary coercion (B-2180-0): accept `Map<Object?, Object?>`
+/// (what `StandardMethodCodec` delivers over the channel) as well as
+/// `Map<String, dynamic>`, recursively, wherever a nested map is
+/// consumed — the same coercion `arena_race_client.dart` applies at
+/// the state level, repeated here so `fromJson` is safe to call on
+/// a channel-decoded map directly.
+Map<String, dynamic> _stringMap(Map m) => <String, dynamic>{
+      for (final e in m.entries)
+        e.key.toString(): e.value is Map
+            ? _stringMap(e.value as Map)
+            : e.value is List
+                ? [
+                    for (final v in e.value as List)
+                      v is Map ? _stringMap(v) : v,
+                  ]
+                : e.value,
+    };
+
+/// Normalise a Kotlin enum spelling to a Dart enum member name:
+/// strip underscores and compare case-insensitively, so Kotlin's
+/// SCREAMING_SNAKE (`NO_RESPONSE`), snake_case (`no_response`) and
+/// Dart's camelCase (`noResponse`) all match (B-2180-2), and
+/// `FULL`/`full` both match `full` (B-2180-3).
+String _normaliseEnumName(String raw) =>
+    raw.replaceAll('_', '').toLowerCase();
+
 /// Quick: qualify + latency + reach. Full adds speed + stability.
 enum ArenaMode { quick, full }
 
@@ -187,14 +213,15 @@ class ArenaEntry {
       if (raw is! List) return const [];
       return [
         for (final e in raw)
-          if (e is Map<String, dynamic>) ArenaSample.fromJson(e),
+          if (e is Map) ArenaSample.fromJson(_stringMap(e)),
       ];
     }
 
     ArenaFail? failOf(String raw) {
       if (raw.isEmpty) return null;
+      final key = _normaliseEnumName(raw);
       for (final f in ArenaFail.values) {
-        if (f.name == raw) return f;
+        if (f.name.toLowerCase() == key) return f;
       }
       return null;
     }
@@ -290,8 +317,9 @@ class ArenaSession {
 
   factory ArenaSession.fromJson(Map<String, dynamic> j) {
     ArenaMode modeOf(String raw) {
+      final key = _normaliseEnumName(raw);
       for (final m in ArenaMode.values) {
-        if (m.name == raw) return m;
+        if (m.name.toLowerCase() == key) return m;
       }
       return ArenaMode.quick;
     }
@@ -303,14 +331,12 @@ class ArenaSession {
       finishedAt: (j['end'] as num?)?.toInt() ?? 0,
       mode: modeOf(j['mode'] as String? ?? ''),
       network: ArenaNetwork.fromJson(
-        j['net'] is Map<String, dynamic>
-            ? j['net'] as Map<String, dynamic>
-            : null,
+        j['net'] is Map ? _stringMap(j['net'] as Map) : null,
       ),
       entries: [
         if (j['entries'] is List)
           for (final e in j['entries'] as List)
-            if (e is Map<String, dynamic>) ArenaEntry.fromJson(e),
+            if (e is Map) ArenaEntry.fromJson(_stringMap(e)),
       ],
       cleanIp: cleanIp != null && cleanIp.isNotEmpty ? cleanIp : null,
     );

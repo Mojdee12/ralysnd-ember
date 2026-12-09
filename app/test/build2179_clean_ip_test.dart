@@ -40,6 +40,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:firefox_vpn/arena/arena_clean_ip.dart';
 import 'package:firefox_vpn/arena/arena_engine.dart';
 import 'package:firefox_vpn/arena/arena_models.dart';
+import 'package:firefox_vpn/arena/arena_race_client.dart';
 import 'package:firefox_vpn/arena/arena_store.dart';
 import 'package:firefox_vpn/arena/panel_candidates.dart';
 import 'package:firefox_vpn/cloudflare/cloud_account.dart';
@@ -78,6 +79,95 @@ class _FilteredLine {
   }
 
   Future<double?> speed(String uri) async => null;
+}
+
+/// Build 2180 migration: the race is the Kotlin copy now — see
+/// build2178_arena_race_test.dart for the shared shape. The fake
+/// records the family seed the page passed to `start()` and
+/// answers a clean IP from it: a v6 address when the page said
+/// v6 is available (route or stored verdict), a v4 address
+/// otherwise. That is the page wiring these tests lock — the
+/// Kotlin CfFamily choice itself is device-verification.
+class _FakeRaceClient extends ArenaRaceClient {
+  _FakeRaceClient();
+
+  bool? startIncludeV6;
+  bool? startFamilyV4;
+  bool? startFamilyV6;
+  List<String> startArchive = [];
+  int deployCalls = 0;
+  bool startCalled = false;
+
+  @override
+  Future<Map<String, dynamic>> start({
+    required CloudAccount account,
+    required String mode,
+    required String network,
+    String? lastWinner,
+    bool? familyV4,
+    bool? familyV6,
+    required bool includeV6,
+    required bool preferV6,
+    required List<Map<String, dynamic>> panels,
+    String? sampleUri,
+    String? sampleTestConfig,
+    required List<String> archive,
+    required int socksPort,
+  }) async {
+    startCalled = true;
+    startIncludeV6 = includeV6;
+    startFamilyV4 = familyV4;
+    startFamilyV6 = familyV6;
+    startArchive = archive;
+    return const {'accepted': true};
+  }
+
+  @override
+  Future<ArenaRaceClientState> state() async {
+    final v6Holds = startIncludeV6 == true || startFamilyV6 == true;
+    final entry = ArenaEntry(
+      panelId: 'BPB',
+      name: 'BPB',
+      uri: _vless('panel.workers.dev', 443, 'BPB-1'),
+      latency: const [ArenaSample(0, 120), ArenaSample(1000, 110)],
+    );
+    return ArenaRaceClientState(
+      running: false,
+      phase: ArenaPhase.done,
+      progress: 1,
+      lanes: [
+        ArenaLaneState(
+          panelId: 'BPB',
+          name: 'BPB',
+          lane: ArenaLane.finished,
+          entry: entry,
+        ),
+      ],
+      session: ArenaSession(
+        id: 's1',
+        startedAt: 0,
+        finishedAt: 0,
+        mode: ArenaMode.quick,
+        network: const ArenaNetwork(),
+        entries: [entry],
+        cleanIp:
+            v6Holds ? '2606:4700:3030:9:8:7:6:5' : '104.16.99.9',
+      ),
+    );
+  }
+
+  @override
+  Future<({String? error, CloudAccount? account})> deploy(
+    CloudAccount account,
+    String panel, {
+    required int socksPort,
+  }) async {
+    deployCalls++;
+    return (error: null, account: account);
+  }
+
+  @override
+  Future<void> stop() async {}
 }
 
 void main() {
@@ -563,7 +653,7 @@ void main() {
           subPath: 'subpath',
         );
 
-    Future<void> pumpRace(
+    Future<_FakeRaceClient> pumpRace(
       WidgetTester tester,
       ArenaStore s,
       _FamilyMeasurer measurer,
@@ -582,6 +672,10 @@ void main() {
           )),
         ),
       );
+      // Build 2180: the race is the Kotlin copy via a fake
+      // client (see the class above) — the measurer only seeds
+      // `panelsArg` now, never races or chooses.
+      final fake = _FakeRaceClient();
       await tester.pumpWidget(
         MaterialApp(
           home: ArenaPage(
@@ -591,22 +685,20 @@ void main() {
             store: s,
             networkKey: () async => 'test-net',
             hasIpv6Route: hasV6,
+            raceClient: fake,
           ),
         ),
       );
       await tester.pump();
       await tester.tap(find.text('Run the race'));
-      // Drive the clock by hand, not `pumpAndSettle`: the
-      // donor's retry shape for an uninstalled panel is 4
-      // attempts 3 s apart (`PanelConfigFetcher._withRetries`),
-      // doubled by the engine's one gather retry — so gather
-      // alone needs ~18 s of fake time before the clean-IP
-      // step can run, and `pumpAndSettle` returns early while
-      // those retry timers are pending (the race is still at
-      // "Getting configs · 75%" when it returns). Pump until
-      // a lane shows Finished, or 40 pumps.
       for (var i = 0; i < 40; i++) {
         await tester.pump(const Duration(seconds: 1));
+        // The prep dialog appears when panels are missing from
+        // the account — confirm it, then keep waiting.
+        if (find.text('Prepare and start').evaluate().isNotEmpty) {
+          await tester.tap(find.text('Prepare and start'));
+          await tester.pump();
+        }
         if (find.text('Finished').evaluate().isNotEmpty) break;
       }
       // The Results section sits below the lanes in the
@@ -618,18 +710,22 @@ void main() {
         300,
       );
       await tester.pump();
+      return fake;
     }
 
     testWidgets('a v6 route in the page holds a v6 clean IP',
         (tester) async {
       // The line's v6 TCP is faster, so the mixed pool reaches
       // v6 in the real-test slots; v4 carries nothing.
-      await pumpRace(
+      final fake = await pumpRace(
         tester,
         _MemoryStore(),
         _FamilyMeasurer(v6TcpFaster: true),
         () async => true,
       );
+      // The wiring lock: the page passed the v6 route to the race.
+      expect(fake.startCalled, isTrue);
+      expect(fake.startIncludeV6, isTrue);
       // The winning v6 address comes from a shuffled sample,
       // so its prefix is any of the donor's — assert the
       // family, not the prefix.
@@ -646,12 +742,17 @@ void main() {
       await s.recordFamily('test-net', v4: false, v6: true);
       // v4 TCP is faster here — without the verdict the hold
       // would crowd out to nothing.
-      await pumpRace(
+      final fake = await pumpRace(
         tester,
         s,
         _FamilyMeasurer(v6TcpFaster: false),
         () async => true,
       );
+      // The wiring lock: the page passed the stored verdict to
+      // the race.
+      expect(fake.startCalled, isTrue);
+      expect(fake.startFamilyV4, isFalse);
+      expect(fake.startFamilyV6, isTrue);
       final cleanIpText = find.textContaining('Raced on one clean IP:');
       expect(cleanIpText, findsOneWidget);
       final text = tester.widget<Text>(cleanIpText).data!;
@@ -671,6 +772,17 @@ class _FakeAccounts extends CloudAccounts {
 
   @override
   Future<List<CloudAccount>> load() async => _list;
+
+  /// Build 2180: the deploy-all-first loop persists each deployed
+  /// account via `update` — the base impl reads SecretStore,
+  /// which never completes in a widget test. Keep it in memory.
+  @override
+  Future<bool> update(CloudAccount account) async {
+    final i = _list.indexWhere((a) => a.id == account.id);
+    if (i < 0) return false;
+    _list[i] = account;
+    return true;
+  }
 }
 
 /// An in-memory [ArenaStore] for the widget tests: the

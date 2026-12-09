@@ -33,6 +33,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:firefox_vpn/arena/arena_clean_ip.dart';
 import 'package:firefox_vpn/arena/arena_engine.dart';
 import 'package:firefox_vpn/arena/arena_models.dart';
+import 'package:firefox_vpn/arena/arena_race_client.dart';
 import 'package:firefox_vpn/arena/arena_store.dart';
 import 'package:firefox_vpn/arena/arena_studio.dart';
 import 'package:firefox_vpn/arena/panel_candidates.dart';
@@ -48,6 +49,80 @@ String _vless(String address, int port, String remark, {String tls = 'tls'}) =>
     'vless://$_uuid@$address:$port?encryption=none&security=$tls'
     '&sni=panel.workers.dev&type=ws&host=panel.workers.dev&path=%2F'
     '#$remark';
+
+/// Build 2180 migration: the race is the Kotlin copy now, so the
+/// page races through [ArenaRaceClient], not the retired Dart
+/// engine. The fake returns a scripted done state on the first
+/// `state()` poll (no channel, no codec — B-2180-0 cannot bite a
+/// fake built from Dart objects) and records what the page passed
+/// to `start`. `deploy` always succeeds: install-as-prep is
+/// exercised at the request-shape level elsewhere.
+class _FakeRaceClient extends ArenaRaceClient {
+  _FakeRaceClient({required this.doneState});
+
+  final ArenaRaceClientState doneState;
+
+  List<String> startArchive = [];
+  List<Map<String, dynamic>> startPanels = [];
+  int deployCalls = 0;
+  bool startCalled = false;
+
+  @override
+  Future<Map<String, dynamic>> start({
+    required CloudAccount account,
+    required String mode,
+    required String network,
+    String? lastWinner,
+    bool? familyV4,
+    bool? familyV6,
+    required bool includeV6,
+    required bool preferV6,
+    required List<Map<String, dynamic>> panels,
+    String? sampleUri,
+    String? sampleTestConfig,
+    required List<String> archive,
+    required int socksPort,
+  }) async {
+    startCalled = true;
+    startArchive = archive;
+    startPanels = panels;
+    return const {'accepted': true};
+  }
+
+  @override
+  Future<ArenaRaceClientState> state() async => doneState;
+
+  @override
+  Future<({String? error, CloudAccount? account})> deploy(
+    CloudAccount account,
+    String panel, {
+    required int socksPort,
+  }) async {
+    deployCalls++;
+    return (error: null, account: account);
+  }
+
+  @override
+  Future<void> stop() async {}
+}
+
+/// Tap "Run the race" and, if the prep dialog appears (panels
+/// missing from the account), confirm it with "Prepare and start".
+/// The dialog only appears after `installedAsync` resolves, so
+/// pump until it shows or the race starts without it.
+Future<void> _runRace(WidgetTester tester) async {
+  await tester.tap(find.text('Run the race'));
+  for (var i = 0; i < 40; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+    if (find.text('Prepare and start').evaluate().isNotEmpty) {
+      await tester.tap(find.text('Prepare and start'));
+      await tester.pump();
+      return;
+    }
+    if (find.text('Run the race').evaluate().isEmpty) return;
+  }
+}
+
 
 void main() {
   group('2178 REALITY gate (regression lock)', () {
@@ -399,10 +474,19 @@ void main() {
           )),
         ),
       );
-      // Answers through qualifying (sample + 3 candidates = 4
-      // measurements), then throws in the latency round — the
-      // engine's outer catch records it, and the page must show
-      // it. On the 2177 shape the page returned silently.
+      // Build 2180: the failure now comes from the Kotlin race
+      // state (its `error`), not from the retired Dart engine —
+      // the page must still show it, not swallow it. On the 2177
+      // shape the page returned silently.
+      final fake = _FakeRaceClient(
+        doneState: const ArenaRaceClientState(
+          running: false,
+          phase: ArenaPhase.done,
+          progress: 1,
+          lanes: [],
+          error: 'core exploded',
+        ),
+      );
       await tester.pumpWidget(
         MaterialApp(
           home: ArenaPage(
@@ -413,12 +497,14 @@ void main() {
             chooseCleanIp: _cleanIpPick,
             networkKey: () async => 'test-net',
             hasIpv6Route: () async => false,
+            raceClient: fake,
           ),
         ),
       );
       await tester.pump();
-      await tester.tap(find.text('Run the race'));
+      await _runRace(tester);
       await tester.pumpAndSettle(const Duration(seconds: 10));
+      expect(fake.startCalled, isTrue);
       expect(find.textContaining('core exploded'), findsOneWidget);
     });
 
@@ -430,6 +516,41 @@ void main() {
         (status: 500, body: 'boom'),
       );
       final measurer = _CountingMeasurer();
+      final fake = _FakeRaceClient(
+        doneState: ArenaRaceClientState(
+          running: false,
+          phase: ArenaPhase.done,
+          progress: 1,
+          lanes: const [
+            ArenaLaneState(
+              panelId: 'BPB',
+              name: 'BPB',
+              lane: ArenaLane.out,
+              entry: ArenaEntry(
+                panelId: 'BPB',
+                name: 'BPB',
+                fail: ArenaFail.noConfig,
+                failDetail: 'HTTP 500: boom',
+              ),
+            ),
+          ],
+          session: const ArenaSession(
+            id: 's1',
+            startedAt: 0,
+            finishedAt: 0,
+            mode: ArenaMode.quick,
+            network: ArenaNetwork(),
+            entries: [
+              ArenaEntry(
+                panelId: 'BPB',
+                name: 'BPB',
+                fail: ArenaFail.noConfig,
+                failDetail: 'HTTP 500: boom',
+              ),
+            ],
+          ),
+        ),
+      );
       await tester.pumpWidget(
         MaterialApp(
           home: ArenaPage(
@@ -439,21 +560,27 @@ void main() {
             store: _MemoryStore(),
             networkKey: () async => 'test-net',
             hasIpv6Route: () async => false,
+            // Build 2180: the lane comes from the Kotlin race
+            // state — a BPB lane whose entry carries the HTTP 500
+            // in `failDetail`, the shape the 2179 lock requires
+            // the page to surface.
+            raceClient: fake,
           ),
         ),
       );
       await tester.pump();
-      await tester.tap(find.text('Run the race'));
+      await _runRace(tester);
       await tester.pumpAndSettle(const Duration(seconds: 10));
       // The lane used to show only "Gave no config"; the real
       // reason — the HTTP 500 — was hidden.
+      expect(fake.startCalled, isTrue);
       expect(find.textContaining('HTTP 500'), findsOneWidget);
-      // The clean-IP sweep goes through the page's 1200 ms
-      // timeout, not the 3000 ms qualify default.
-      expect(measurer.tcpTimeouts, contains(1200));
+      // Build 2180: the `tcpTimeouts contains(1200)` assertion is
+      // retired with the Dart engine — the clean-IP sweep and its
+      // 1200 ms timeout live in Kotlin now (device-verification).
+      expect(measurer.tcpTimeouts, isEmpty);
     });
   });
-
   group('2178 MLM Config Studio (donor ArenaStudio)', () {
     CloudAccount studioAccount({
       Object? studioKeyId = 'key1',
@@ -1119,6 +1246,18 @@ class _FakeAccounts extends CloudAccounts {
 
   @override
   Future<List<CloudAccount>> load() async => _list;
+
+  /// Build 2180: the deploy-all-first loop persists each deployed
+  /// account via `update` — the base impl reads SecretStore,
+  /// which never completes in a widget test, so the race would
+  /// stall after the first deploy. Keep it in memory.
+  @override
+  Future<bool> update(CloudAccount account) async {
+    final i = _list.indexWhere((a) => a.id == account.id);
+    if (i < 0) return false;
+    _list[i] = account;
+    return true;
+  }
 }
 
 /// A fake [CloudflareHttp] answering canned (status, body) pairs
@@ -1354,6 +1493,13 @@ class _MemoryStore extends ArenaStore {
 
   @override
   Future<bool> preferV6(String network) async => false;
+
+  /// Build 2180: the base impl reads the store file via
+  /// path_provider, whose channel never answers in a widget test
+  /// — the race would stall after the deploy loop. No verdict.
+  @override
+  Future<({bool? v4, bool? v6})> familyVerdict(String network) async =>
+      (v4: null, v6: null);
 
   @override
   Future<void> add(ArenaSession session) async {

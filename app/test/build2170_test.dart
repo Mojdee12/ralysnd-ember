@@ -67,7 +67,8 @@ void main() {
   group('Build 2170 — manifest', () {
     test('pubspec is build 2170', () {
       // PIN UPDATED by build 2179: version pin re-pointed 2178 → 2179.
-      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2179'));
+      // PIN UPDATED by build 2180: version pin re-pointed 2179 → 2180.
+      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2180'));
     });
 
     test('WS-1 F1: updateSubscription owns the attempt stamps', () {

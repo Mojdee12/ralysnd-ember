@@ -66,6 +66,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:firefox_vpn/arena/arena_clean_ip.dart';
 import 'package:firefox_vpn/arena/arena_engine.dart';
 import 'package:firefox_vpn/arena/arena_models.dart';
+import 'package:firefox_vpn/arena/arena_race_client.dart';
 import 'package:firefox_vpn/arena/arena_store.dart';
 import 'package:firefox_vpn/arena/arena_studio.dart';
 import 'package:firefox_vpn/arena/panel_candidates.dart';
@@ -379,6 +380,76 @@ PanelCandidatesFetcher _fetcher({
       PanelConfigFetcher(http: _panelHttp, retryDelay: Duration.zero),
   mlmLinks: mlmLinks ?? MlmArenaLinks(http: http),
 );
+
+/// Build 2180 migration: the race is the Kotlin copy now — see
+/// build2178_arena_race_test.dart for the shared shape. The fake
+/// returns a scripted done state on the first `state()` poll and
+/// records what the page passed to `start`.
+class _FakeRaceClient extends ArenaRaceClient {
+  _FakeRaceClient({required this.doneState});
+
+  final ArenaRaceClientState doneState;
+
+  List<String> startArchive = [];
+  List<Map<String, dynamic>> startPanels = [];
+  int deployCalls = 0;
+  bool startCalled = false;
+
+  @override
+  Future<Map<String, dynamic>> start({
+    required CloudAccount account,
+    required String mode,
+    required String network,
+    String? lastWinner,
+    bool? familyV4,
+    bool? familyV6,
+    required bool includeV6,
+    required bool preferV6,
+    required List<Map<String, dynamic>> panels,
+    String? sampleUri,
+    String? sampleTestConfig,
+    required List<String> archive,
+    required int socksPort,
+  }) async {
+    startCalled = true;
+    startArchive = archive;
+    startPanels = panels;
+    return const {'accepted': true};
+  }
+
+  @override
+  Future<ArenaRaceClientState> state() async => doneState;
+
+  @override
+  Future<({String? error, CloudAccount? account})> deploy(
+    CloudAccount account,
+    String panel, {
+    required int socksPort,
+  }) async {
+    deployCalls++;
+    return (error: null, account: account);
+  }
+
+  @override
+  Future<void> stop() async {}
+}
+
+/// Tap "Run the race" and, if the prep dialog appears, confirm it
+/// with "Prepare and start". The dialog only appears after
+/// `installedAsync` resolves, so pump until it shows or the race
+/// starts without it.
+Future<void> _runRace(WidgetTester tester) async {
+  await tester.tap(find.text('Run the race'));
+  for (var i = 0; i < 40; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+    if (find.text('Prepare and start').evaluate().isNotEmpty) {
+      await tester.tap(find.text('Prepare and start'));
+      await tester.pump();
+      return;
+    }
+    if (find.text('Run the race').evaluate().isEmpty) return;
+  }
+}
 
 void main() {
   group('2179 registry lanes (regression lock)', () {
@@ -742,6 +813,38 @@ void main() {
       // so no results ever appear (proven by the 2179 probe:
       // same race, file store → no results; memory store →
       // results render).
+      // Build 2180: the lane + winner come from the Kotlin race
+      // state — a finished BPB lane whose entry qualified, so the
+      // session board names BPB the winner.
+      final bpbEntry = ArenaEntry(
+        panelId: 'BPB',
+        name: 'BPB',
+        uri: _vless('10.0.0.1', 443, 'BPB-1'),
+        latency: const [ArenaSample(0, 120), ArenaSample(1000, 110)],
+      );
+      final fake = _FakeRaceClient(
+        doneState: ArenaRaceClientState(
+          running: false,
+          phase: ArenaPhase.done,
+          progress: 1,
+          lanes: [
+            ArenaLaneState(
+              panelId: 'BPB',
+              name: 'BPB',
+              lane: ArenaLane.finished,
+              entry: bpbEntry,
+            ),
+          ],
+          session: ArenaSession(
+            id: 's1',
+            startedAt: 0,
+            finishedAt: 0,
+            mode: ArenaMode.quick,
+            network: const ArenaNetwork(),
+            entries: [bpbEntry],
+          ),
+        ),
+      );
       await tester.pumpWidget(
         MaterialApp(
           home: ArenaPage(
@@ -752,11 +855,12 @@ void main() {
             store: _MemoryStore(),
             networkKey: () async => 'test-net',
             hasIpv6Route: () async => false,
+            raceClient: fake,
           ),
         ),
       );
       await tester.pump();
-      await tester.tap(find.text('Run the race'));
+      await _runRace(tester);
       // The registry-only BPB races and wins: the lane says so
       // ('BPB — Winner'). With the file store this test only
       // ever saw the lane appear, because `_run` stalled at
@@ -766,6 +870,7 @@ void main() {
       // The 2178 shape shows "No panels installed on this
       // account" here: the page read installed(), not the
       // registry.
+      expect(fake.startCalled, isTrue);
       expect(find.text('BPB — Winner'), findsOneWidget);
       expect(find.textContaining('No panels installed'), findsNothing);
     });
@@ -779,6 +884,41 @@ void main() {
             body: 'Database binding not found.',
           ),
         },
+      );
+      // Build 2180: the lane comes from the Kotlin race state —
+      // the Nahan lane's note is the reason ("Subscription
+      // answered HTTP 500") and its `failDetail` is the panel's
+      // own body, the two texts the 2179 lock requires the page
+      // to show.
+      final nhnEntry = const ArenaEntry(
+        panelId: 'NHN',
+        name: 'Nahan',
+        fail: ArenaFail.noConfig,
+        failDetail: 'Database binding not found.',
+      );
+      final fake = _FakeRaceClient(
+        doneState: ArenaRaceClientState(
+          running: false,
+          phase: ArenaPhase.done,
+          progress: 1,
+          lanes: [
+            ArenaLaneState(
+              panelId: 'NHN',
+              name: 'Nahan',
+              lane: ArenaLane.out,
+              note: 'Subscription answered HTTP 500',
+              entry: nhnEntry,
+            ),
+          ],
+          session: ArenaSession(
+            id: 's1',
+            startedAt: 0,
+            finishedAt: 0,
+            mode: ArenaMode.quick,
+            network: const ArenaNetwork(),
+            entries: [nhnEntry],
+          ),
+        ),
       );
       await tester.pumpWidget(
         MaterialApp(
@@ -799,17 +939,19 @@ void main() {
             store: _MemoryStore(),
             networkKey: () async => 'test-net',
             hasIpv6Route: () async => false,
+            raceClient: fake,
           ),
         ),
       );
       await tester.pump();
-      await tester.tap(find.text('Run the race'));
+      await _runRace(tester);
       await _pumpUntil(
         tester,
         find.textContaining('Subscription answered HTTP 500'),
       );
       // The reason (engine status) and the panel's own words
       // (failDetail) are two different texts on the lane.
+      expect(fake.startCalled, isTrue);
       expect(
         find.textContaining('Subscription answered HTTP 500'),
         findsOneWidget,
@@ -840,6 +982,13 @@ class _MemoryStore extends ArenaStore {
   @override
   Future<bool> preferV6(String network) async => false;
 
+  /// Build 2180: the base impl reads the store file via
+  /// path_provider, whose channel never answers in a widget test
+  /// — the race would stall after the deploy loop. No verdict.
+  @override
+  Future<({bool? v4, bool? v6})> familyVerdict(String network) async =>
+      (v4: null, v6: null);
+
   @override
   Future<void> add(ArenaSession session) async {
     _sessions.insert(0, session);
@@ -861,6 +1010,17 @@ class _FakeAccounts extends CloudAccounts {
 
   @override
   Future<List<CloudAccount>> load() async => _list;
+
+  /// Build 2180: the deploy-all-first loop persists each deployed
+  /// account via `update` — the base impl reads SecretStore,
+  /// which never completes in a widget test. Keep it in memory.
+  @override
+  Future<bool> update(CloudAccount account) async {
+    final i = _list.indexWhere((a) => a.id == account.id);
+    if (i < 0) return false;
+    _list[i] = account;
+    return true;
+  }
 }
 
 /// A measurer that answers everything: the race finishes, so the

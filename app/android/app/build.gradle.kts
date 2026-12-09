@@ -1,3 +1,5 @@
+import java.io.File
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -106,6 +108,45 @@ android {
         versionName = flutter.versionName
     }
 
+    // Build 2180: the unit-test JVM needs the same egress proxy +
+    // truststore as Gradle itself — the OkHttp trace test hits the
+    // live network. Credentials come from the environment at
+    // configuration time; nothing is written to this file.
+    // (Robolectric was REMOVED 2026-12-09: two ~10 min runs both
+    // failed fetching its android-all runtime through the egress
+    // proxy — SocketException mid-transfer, then classMethod FAILED
+    // even with the 151 MB jar pre-seeded in ~/.m2. Plain JUnit
+    // only; the runtime-dependent paths are device-verification.)
+    tasks.withType<Test> {
+        val proxyRaw = System.getenv("https_proxy") ?: System.getenv("http_proxy")
+        if (!proxyRaw.isNullOrBlank()) {
+            val proxyUri = URI(proxyRaw)
+            val proxyHost = proxyUri.host ?: ""
+            val proxyPort = if (proxyUri.port > 0) proxyUri.port.toString() else ""
+            val userInfo = proxyUri.userInfo?.split(":", limit = 2).orEmpty()
+            systemProperty("https.proxyHost", proxyHost)
+            systemProperty("https.proxyPort", proxyPort)
+            systemProperty("http.proxyHost", proxyHost)
+            systemProperty("http.proxyPort", proxyPort)
+            if (userInfo.size == 2) {
+                systemProperty("https.proxyUser", userInfo[0])
+                systemProperty("https.proxyPassword", userInfo[1])
+                systemProperty("http.proxyUser", userInfo[0])
+                systemProperty("http.proxyPassword", userInfo[1])
+            }
+        }
+        val truststore = File(System.getProperty("user.home"),
+            "workspace/ember-app/toolchain/truststore.jks")
+        if (truststore.exists()) {
+            systemProperty("javax.net.ssl.trustStore", truststore.absolutePath)
+            systemProperty("javax.net.ssl.trustStorePassword", "changeit")
+        }
+    }
+
+    // (Build 2180: the packageDebugUnitTestForUnitTest wiring that
+    // lived here went with Robolectric — plain JUnit needs no
+    // Flutter-asset merge on the unit-test classpath.)
+
     signingConfigs {
         create("release") {
             if (!releaseKey.isEmpty) {
@@ -178,6 +219,15 @@ dependencies {
     // intent. Pinned to the version in the offline Gradle cache
     // (1.13.1) — no new downloads.
     implementation("androidx.core:core-ktx:1.13.1")
+    // Build 2180: the copied donor Cloudflare layer (arena module) is
+    // OkHttp throughout (CfWorkers, PanelRegistry, WorkerRoute DNS,
+    // CfFront socket factory, StudioHttpApi, UpdateNet, StoreNet) and
+    // Gson for StudioHttpApi / MlmApiModels / StudioDtos
+    // (@SerializedName). Donor versions (OkHttp 4.12.0, Gson 2.10.1).
+    // Verified resolvable: Maven Central reachable from this VM and
+    // CI has network; the local Gradle cache had neither.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.code.gson:gson:2.10.1")
     // Build 2104: the WireGuard/AmneziaWG engine is WG Tunnel's
     // backend (github.com/wgtunnel/core, MIT), replacing the
     // hand-built libwg-go.so bridge over amneziawg-go v1.0.4
@@ -205,4 +255,13 @@ dependencies {
     // lock drives the pure parser/ledger/decision seams, no
     // Android runtime is exercised.
     testImplementation("junit:junit:4.13.2")
+    // Build 2180: the real org.json for unit tests — the android.jar
+    // stubs throw "not mocked" for every JSONObject method, so the
+    // arena's JSON seams (Entry/Session round-trips, CfWorkers
+    // binding builders, PanelRegistry records) are untestable without
+    // it. Test scope only; the app still ships Android's org.json.
+    testImplementation("org.json:json:20240303")
+    // (Build 2180: Robolectric REMOVED 2026-12-09 — its android-all
+    // runtime cannot be fetched through this VM's egress proxy;
+    // see the testOptions note above. Plain JUnit only.)
 }

@@ -28,6 +28,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.Result
+import com.ralysnd.ember.arena.ArenaRacePlugin
 
 /**
  * The Flutter UI. Channel "app/android": dataDir, startCore (with the proxy
@@ -560,6 +561,12 @@ class MainActivity : FlutterActivity() {
         // block to pubspec.yaml — it reclassifies the app itself as
         // a plugin project.
         flutterEngine.plugins.add(WarpCountryPlugin())
+        // Build 2180: manual registration of the app-local ArenaRacePlugin —
+        // same class of minimal wiring edit as the 2175 WarpCountryPlugin line
+        // above (see build2180-copy-log.md §5). `flutter pub get` does NOT
+        // auto-register an app-local plugin under Flutter 3.47.7. Wiring only;
+        // no engine logic. Do NOT re-add a `flutter: plugin:` block to pubspec.yaml.
+        flutterEngine.plugins.add(ArenaRacePlugin())
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app/android")
         appChannel = channel
         registerNetworkCallback()

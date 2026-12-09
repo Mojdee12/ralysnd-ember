@@ -51,6 +51,13 @@ class XrayArenaMeasurer implements ArenaMeasurer {
     }
   }
 
+  /// Build 2180: the full test config for [uri], for the Kotlin race
+  /// (`arenaStart` hands one per candidate URI — the Kotlin measurer
+  /// strips it for delay/reach and uses it whole for speed). Thin
+  /// public wrapper over [_testConfig]; the race no longer calls
+  /// the measurer directly.
+  String? testConfig(String uri) => _testConfig(uri);
+
   @override
   Future<int?> measure(String uri) async {
     final config = _testConfig(uri);
