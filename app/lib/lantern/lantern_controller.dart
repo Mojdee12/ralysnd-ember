@@ -85,17 +85,11 @@ class LanternController extends ChangeNotifier {
   int downRate = 0;
 
   Future<void> load() async {
-    // The persisted options: the server mode + the private
-    // server's key and confirmed identity, the picked server
-    // tag and the smart-routing toggle (build 2129).
+    // The persisted options: the picked server tag and the
+    // smart-routing toggle (build 2129).
     try {
       final doc = await (await _optionsStore()).read();
       if (doc != null) {
-        privateMode = doc['privateMode'] == true;
-        privateKey = (doc['privateKey'] as String?) ?? '';
-        privateName = (doc['privateName'] as String?) ?? '';
-        privateCountry = (doc['privateCountry'] as String?) ?? '';
-        privateCode = (doc['privateCode'] as String?) ?? '';
         selectedTag = (doc['selectedTag'] as String?) ?? '';
         // DEFAULT OFF: an absent key is off, and the core is
         // forced off at every init regardless (bridge init).
@@ -127,11 +121,6 @@ class LanternController extends ChangeNotifier {
   Future<void> _persistOptions() async {
     try {
       await (await _optionsStore()).write({
-        'privateMode': privateMode,
-        'privateKey': privateKey,
-        'privateName': privateName,
-        'privateCountry': privateCountry,
-        'privateCode': privateCode,
         'selectedTag': selectedTag,
         'smartRouting': smartRouting,
       });

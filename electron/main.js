@@ -36,11 +36,7 @@ const { createTestControl, isTestMode } = require('./host/test-control');
 const { createBoundary, installUncaughtPolicy } = require('./host/manager-boundary');
 const { ProcManager } = require('./host/proc-manager');
 const { TunManager } = require('./host/tun-manager');
-const { OpenvpnManager, sweepOvpnResidue } = require('./host/openvpn-manager');
-const { WgManager } = require('./host/wg-manager');
-const { WarpManager } = require('./host/warp-manager');
 const { LanternManager, isLanternDataPath } = require('./host/lantern-manager');
-const { UrManager } = require('./host/ur-manager');
 const { MozillaTailGate, attachMozillaTailer, captureMozillaOffset,
   mozillaLogDir, mozillaDataDirFromArgs } = require('./host/mozilla-tailer');
 const { Converge } = require('./host/converge');
@@ -132,24 +128,6 @@ const procManager = new ProcManager({
  * missing — enumerate processes by image+PID, enable
  * SeDebugPrivilege, kill by PID (host/reap.js). */
 const processSeam = createProcessSeam({ log: hostLog });
-/* WS-F (R-36 tier a): fixture stores ONLY under the test flag —
- * a harness launch may point the wg/warp stores at a fixture
- * dir (EMBER2050_TEST_FIXTURE_DIR) so store legs touch no
- * machine state. In the shipped configuration (no flag) the
- * managers keep their real ProgramData stores, unchanged. */
-const TEST_FIXTURE_DIR = isTestMode(process.env) && process.env.EMBER2050_TEST_FIXTURE_DIR
-  ? process.env.EMBER2050_TEST_FIXTURE_DIR : null;
-/* SCAN 2050 F-02: the re-point is never silent — when the
- * fixture dir takes effect, the host log names it and what it
- * moved, so a launch against fixture stores is visible in the
- * one artefact the owner reads. */
-if (TEST_FIXTURE_DIR) {
-  try {
-    hostLog.log('ember-host: EMBER2050_TEST_FIXTURE_DIR=' + TEST_FIXTURE_DIR +
-      ' — the WG store dir, the WARP store path and the URnetwork state root are RE-POINTED at this fixture directory' +
-      ' (EMBER2050_TEST=1 only; the real ProgramData stores are untouched by this launch)');
-  } catch {}
-}
 /* BUILD 2054 (F3): the TUN manager exempts the app's own
  * executable from the Mozilla session's tunnel (the sign-in
  * view must load while that tunnel is up) — the name is the
@@ -157,27 +135,10 @@ if (TEST_FIXTURE_DIR) {
  * identity is known. */
 const tunManager = new TunManager({ proc: procManager, log: hostLog, emit: emitSvcEvent,
   appExeName: path.basename(process.execPath) });
-const openvpnManager = new OpenvpnManager({ corePaths, log: hostLog, emit: emitSvcEvent, procManager });
-const wgManager = new WgManager({ corePaths, log: hostLog, emit: emitSvcEvent,
-  ...(TEST_FIXTURE_DIR ? { storeDir: path.join(TEST_FIXTURE_DIR, 'wireguard') } : {}) });
-const warpManager = new WarpManager({ log: hostLog,
-  ...(TEST_FIXTURE_DIR ? { store: path.join(TEST_FIXTURE_DIR, 'warp.json') } : {}) });
 const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager });
-/* BUILD 2050 (B-UR, R-28): the URnetwork vendor-CLI face —
- * ur-manager drives bringyour's connect-core CLI through
- * proc-manager; its state root resolves LAZILY (stateRootFn)
- * because app.setPath('userData', …) runs further below, and
- * the fixture override points it at the harness dir like the
- * wg/warp stores above. */
-const urManager = new UrManager({ corePaths, log: hostLog, proc: procManager,
-  stateRootFn: () => TEST_FIXTURE_DIR
-    ? path.join(TEST_FIXTURE_DIR, 'urnetwork')
-    : path.join(app.getPath('userData'), 'urnetwork') });
 /* R-39 quit settle: Lantern disconnect-then-stop, then
  * proc-manager's serial stopAll, bounded; syncSettle is the
- * session-end / last-resort path. DEV-10: it holds no wg/warp
- * reference — vendor tunnels are never stopped by either
- * path. */
+ * session-end / last-resort path. */
 const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, log: hostLog });
 installUncaughtPolicy({ log: hostLog, settle: () => { try { quitSettle.syncSettle(); } catch {} } });
 
@@ -210,7 +171,7 @@ function mozillaStart(p) {
 const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, params) => {
   const p = params || {};
   switch (method) {
-    case 'proc.start': try { aetherNet.reset(); } catch {} return p.name === 'mozilla' ? mozillaStart(p) : procManager.start(withExeKey(p, corePaths));
+    case 'proc.start': return p.name === 'mozilla' ? mozillaStart(p) : procManager.start(withExeKey(p, corePaths));
     case 'proc.stop': return procManager.stop(p.name);
     case 'proc.state': return procManager.state(p.name);
     case 'proc.states': return procManager.states();
@@ -221,7 +182,7 @@ const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, p
 });
 const svcRouter = createSvcRouter({
   corePaths, boundary: hostBoundary,
-  managers: { tun: tunManager, ovpn: openvpnManager, wg: wgManager, warp: warpManager, lantern: lanternManager, ur: urManager },
+  managers: { tun: tunManager, lantern: lanternManager },
   killswitchRun: createKillswitchRun({ exePath: killswitchExePath(corePaths) }),
 });
 
@@ -324,8 +285,8 @@ const testControl = createTestControl({
 /* ---------- paths ----------
  * Packaged layout (Inno installer): the app exe ("Ralysnd Ember.exe") sits
  * in the install folder and the engine folders live BESIDE it, exactly as
- * the 2040 package: core\ xray\ psiphon\ aether\ usque\ openvpn\ wireguard\
- * lantern\ singbox\ sudokubox\ zapret\ mieru\ dnscrypt\ dnstt\ wstunnel\
+ * the 2040 package, minus the engines deleted in the 2059 cut:
+ * core\ xray\ lantern\ singbox\ sudokubox\ zapret\ mieru\ dnscrypt\ dnstt\ wstunnel\
  * (BUILD 2045, M-8: no olcrtc folder — the sidecar shipped with no
  * shell surface and was removed from the package.)
  * So appRoot = the folder containing the app exe.
@@ -334,8 +295,7 @@ const testControl = createTestControl({
 function appRoot() {
   return app.isPackaged ? path.dirname(process.execPath) : path.join(__dirname, '..');
 }
-const ENGINE_FOLDERS = ['core', 'xray', 'psiphon', 'aether', 'usque', 'openvpn',
-  'wireguard', 'lantern', 'singbox', 'sudokubox', 'zapret', 'mieru', 'dnscrypt',
+const ENGINE_FOLDERS = ['core', 'xray', 'lantern', 'singbox', 'sudokubox', 'zapret', 'mieru', 'dnscrypt',
   'dnstt', 'wstunnel'];
 function engineDir(folder) { return path.join(appRoot(), folder); }
 function coreDir() { return engineDir('core'); }
@@ -369,7 +329,6 @@ const DEFAULT_STATE = {
     // Windows system proxy) are removed from the defaults.
     tunMode: true,
     startOnBoot: false, closeToTray: false,   // side effects applied in main (see applySettingsSideEffects)
-    emberwarpEngine: 'aether',          // BUILD 2048: 'aether' (default — the Android contract core) | 'usque' (explicit alternate pick only)
     // Renderer-consumed keys (2042 settings data layer): sniffing follows
     // v2rayNG's default (on, http/tls), the rest are Ember features and
     // therefore DEFAULT OFF / neutral per the owner's law.
@@ -379,7 +338,7 @@ const DEFAULT_STATE = {
     remoteDns: 'https://dns.google/dns-query',
     localDns: '8.8.8.8',
     socksPort: 10808,
-    mozillaBootstrap: 'off',    // BUILD 2049 (Item 1): the persisted Mozilla bootstrap donor choice — 'off'|'psiphon'|'v2ray'|'warp'|'relay' (mobile AppSettings.mozillaBootstrap, default 'off'); consumer: controllers.js MozillaController.bootstrapDonor
+    mozillaBootstrap: 'off',    // BUILD 2049 (Item 1): the persisted Mozilla bootstrap donor choice — 'off'|'v2ray'|'relay' (mobile AppSettings.mozillaBootstrap, default 'off'); consumer: controllers.js MozillaController.bootstrapDonor
     // 2042 Phase 3 (UI-S-A foundations). Every key below names its
     // real consumer; a key with no consumer is not added (see the
     // phase report's remainder list). Ember-added features stay
@@ -389,7 +348,6 @@ const DEFAULT_STATE = {
     listenAddress: '127.0.0.1', // consumer: profiles.js buildXrayConfig (SOCKS inbound listen when lanSharing is off)
     lanSharing: false,          // consumer: profiles.js buildXrayConfig (inbound listen 0.0.0.0 + optional auth)
     lanAuthUser: '',            // consumer: profiles.js buildXrayConfig (SOCKS accounts when lanSharing). The LAN PASSWORD is a credential: it lives ONLY in the safeStorage vault under the secret key 'lanAuthPass' (secret:set/get bridge) and is deliberately NOT a settings key.
-    regionHopEnabled: false,    // consumer: controllers.js RegionHopController (gates profile creation)
     dpiLabEnabled: false,       // consumer: controllers.js ByeDpiController (gates ciadpi start)
     // 2042 Phase 3 UI-S-B2 keys. Ember-added features stay DEFAULT
     // OFF; the one exception is trafficAccounting, which defaults
@@ -406,9 +364,7 @@ const DEFAULT_STATE = {
     globalShortcut: false,      // consumer: main applyShortcut (Ctrl+Alt+E toggles connect) + app.js onShortcutToggle
   },
   engineSettings: {},      // per-engine bags, all feature flags default OFF
-  urnetworkAccounts: [],   // {id,label} — API keys live ONLY in the secret vault
   lantern: { privateServers: [], selectedServer: null },
-  warpProfile: null,       // filled by warp.register via the service
   lastDailyReportDate: '', // UI-S-B2 task 6: date (YYYY-MM-DD) of the last daily problem report written by main (ember:saveDailyReport); renderer-owned bookkeeping, no secret content
 };
 let stateCache = null;
@@ -973,55 +929,6 @@ ipcMain.handle('net:speedTest', async (_e, opts) => {
     return { ok: true, bytes, ms, mbps: ms > 0 ? (bytes * 8 / (ms / 1000) / 1e6) : 0 };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 });
-/* BUILD 2049 (Item 3, D6): the Aether data probe's transfer
- * bridge — a SEPARATE handler from net:speedTest, whose
- * contract ({ok} only for 2xx, https-only, byte counting) the
- * existing callers rely on. The probe needs what speedTest
- * cannot say: plain-HTTP endpoints, the exact status (204 vs
- * 200), a POST body, and the response text (the echo check and
- * the Cloudflare trace). Same throwaway-session discipline
- * (FIX-ADV H1): a dedicated partition pinned to the test SOCKS,
- * the app's own session never mutated. The URL is confined to
- * the probe's own endpoint families (generate_204 hosts,
- * httpbin / nghttp2 mirrors, speed.cloudflare.com,
- * postman-echo, the Cloudflare trace) — this is not a general
- * fetch proxy. Returns {ok, status, bytes, text?, ms} where ok
- * means the transfer COMPLETED (any status); the probe judges
- * the status itself. */
-const AETHER_PROBE_URL_RE = /^https?:\/\/(www\.gstatic\.com|connectivitycheck\.gstatic\.com|www\.google\.com|httpbin\.org|nghttp2\.org|speed\.cloudflare\.com|postman-echo\.com|www\.cloudflare\.com)\//i;
-ipcMain.handle('net:aetherProbe', async (_e, opts) => {
-  const port = Number(opts && opts.socksPort);
-  const url = String((opts && opts.url) || '');
-  const method = String((opts && opts.method) || 'GET').toUpperCase();
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, error: 'net:aetherProbe needs a valid socksPort.' };
-  if (!AETHER_PROBE_URL_RE.test(url)) return { ok: false, error: 'net:aetherProbe is confined to the Aether probe endpoint families.' };
-  if (method !== 'GET' && method !== 'POST') return { ok: false, error: 'net:aetherProbe allows GET/POST only.' };
-  const body = (opts && typeof opts.body === 'string') ? opts.body : undefined;
-  if (body !== undefined && body.length > 1024 * 1024) return { ok: false, error: 'net:aetherProbe body too large.' };
-  const ses = session.fromPartition('ember-speedtest', { cache: false });
-  const started = Date.now();
-  try {
-    await ses.setProxy({ proxyRules: 'socks5://127.0.0.1:' + port });
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 60000);
-    const res = await ses.fetch(url, { signal: ctl.signal, method,
-      body, headers: body !== undefined ? { 'content-type': 'text/plain' } : undefined });
-    let bytes = 0;
-    let text = '';
-    const wantBody = !!(opts && opts.wantBody);
-    const reader = res.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.length;
-      if (wantBody && text.length < 1024 * 1024) text += Buffer.from(value).toString('utf8');
-    }
-    clearTimeout(timer);
-    const out = { ok: true, status: res.status, bytes, ms: Date.now() - started };
-    if (wantBody) out.text = text.slice(0, 1024 * 1024);
-    return out;
-  } catch (e) { return { ok: false, error: String(e.message || e) }; }
-});
 /* Through-proxy DNS probe (UI-S-B2 task 3c): manual SOCKS5 TCP
  * connect through the live proxy to <dnsServer>:53, then a minimal
  * DNS-over-TCP A query for example.com. Resolves {ok:true, ms}
@@ -1186,28 +1093,6 @@ ipcMain.handle('ember:backupImport', async () => {
     const data = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'));
     return { ok: true, data };
   } catch (e) { return { ok: false, error: 'Backup file is not valid JSON: ' + String(e.message || e) }; }
-});
-/* ---------- RegionHop defaults (2042 Phase 3) ----------
- * The real panel defaults reach a packaged build ONLY as
- * resources/regionhop-defaults.json, converted from the CI secret by
- * scripts/build-windows.ps1 (see electron/tools/
- * extract-regionhop-defaults.mjs). Returns the parsed object, or
- * null when no defaults file exists in this build — the renderer
- * (RegionHopController) reports that honestly. Values are never
- * logged here. */
-ipcMain.handle('ember:regionhopDefaults', () => {
-  const candidates = [
-    path.join(appRoot(), 'resources', 'regionhop-defaults.json'),
-    process.resourcesPath ? path.join(process.resourcesPath, 'regionhop-defaults.json') : null,
-    path.join(appRoot(), 'regionhop-defaults.json'),
-  ].filter(Boolean);
-  for (const c of candidates) {
-    try {
-      const d = JSON.parse(fs.readFileSync(c, 'utf8'));
-      if (d && typeof d.panelUrl === 'string') return d;
-    } catch { /* try the next candidate */ }
-  }
-  return null;
 });
 /* Engine config delivery (repair 2042, SINGBOX): sing-box reads its
  * config from a file (no stdin mode), so the renderer hands the
@@ -1451,47 +1336,6 @@ ipcMain.handle('ember:prepareLanternData', () => {
   const dir = path.join(base, 'Lantern');
   return { ok: true, dataDir: dir };
 });
-/* Psiphon staging (BUILD 2044): the ConsoleClient needs its
- * config and the embedded server list as FILES in its data dir
- * (userData/psiphon — the Dart host's shape). The renderer builds
- * the config JSON (controllers.js buildPsiphonConfig); main
- * writes it to psiphon.config, copies the bundled
- * server_entries.txt (electron/assets/psiphon-server-entries.txt,
- * shipped via package.json "assets/**") to server_entries.txt,
- * and creates the psiphon_osl download dir. A missing bundled
- * list is an honest error — the core is never spawned bare. */
-ipcMain.handle('ember:stagePsiphon', (_e, opts) => {
-  const text = opts && opts.configText;
-  if (typeof text !== 'string' || !text) return { ok: false, error: 'ember:stagePsiphon needs the config text.' };
-  if (text.length > 1024 * 1024) return { ok: false, error: 'ember:stagePsiphon config text exceeds the 1 MiB cap.' };
-  try {
-    const dir = path.join(app.getPath('userData'), 'psiphon');
-    fs.mkdirSync(path.join(dir, 'psiphon_osl'), { recursive: true });
-    const candidates = [
-      path.join(__dirname, 'assets', 'psiphon-server-entries.txt'),
-      process.resourcesPath ? path.join(process.resourcesPath, 'app', 'assets', 'psiphon-server-entries.txt') : null,
-    ].filter(Boolean);
-    let entries = null;
-    for (const c of candidates) { try { entries = fs.readFileSync(c); break; } catch { /* next */ } }
-    if (!entries || !entries.length) return { ok: false, error: 'The bundled Psiphon server list is missing from this build.' };
-    const listPath = path.join(dir, 'server_entries.txt');
-    // FIX ROUND 1 (L1): freshness is a sha256 comparison, not a
-    // size comparison (a same-length but different/corrupt staged
-    // list was never refreshed), and the staged copy lands via
-    // tmp+rename like the config — never a torn direct write.
-    const sha256 = b => require('crypto').createHash('sha256').update(b).digest('hex');
-    let needCopy = true;
-    try { needCopy = sha256(fs.readFileSync(listPath)) !== sha256(entries); } catch { /* absent */ }
-    if (needCopy) {
-      const listTmp = listPath + '.tmp';
-      fs.writeFileSync(listTmp, entries); fs.renameSync(listTmp, listPath);
-    }
-    const configPath = path.join(dir, 'psiphon.config');
-    const tmp = configPath + '.tmp';
-    fs.writeFileSync(tmp, text); fs.renameSync(tmp, configPath);
-    return { ok: true, dataDir: dir, configPath, serverListPath: listPath };
-  } catch (e) { return { ok: false, error: String(e.message || e) }; }
-});
 /* BUILD 2048E (Mozilla in-app sign-in view — arman contract,
  * mozilla-flow-contract-2026-11-30.md §2 Step 2 + G6): the FxA
  * authorize URL is opened in an APP-CONTROLLED window, because
@@ -1709,56 +1553,6 @@ ipcMain.handle('shell:open', async (_e, url) => {
   } catch { /* fall through to refusal */ }
   return false;
 });
-/* Aether identity existence — the renderer's aetherRegistered
- * store flag is trusted only when the identity file it stands
- * for actually exists; otherwise the renderer clears the flag
- * and re-registers. Fixed path, no renderer input. */
-/* FIX ROUND 1 (B-3 wart resolution): the existence bridge is
- * re-pointed at tunnel-masque.toml — the contents bridge
- * (ember:aetherReadIdentity, 2049 D4) is authoritative, so
- * "the identity" names exactly ONE file in this host. The old
- * aether.toml meaning is deleted. Suite-pinned in fix2050. */
-ipcMain.handle('ember:aetherIdentityExists', () => {
-  try {
-    return fs.existsSync(path.join(app.getPath('userData'), 'aether-ralysnd', 'tunnel-masque.toml'));
-  } catch { return false; }
-});
-/* BUILD 2049 (Item 3, D4): the MASQUE identity file's CONTENTS
- * (userData/aether-ralysnd/tunnel-masque.toml — the register
- * ladder's --masque-config path) for the renderer's strict
- * contents validation. Fixed path, no renderer input; null
- * when the file does not exist. */
-ipcMain.handle('ember:aetherReadIdentity', () => {
-  try {
-    return fs.readFileSync(path.join(app.getPath('userData'), 'aether-ralysnd', 'tunnel-masque.toml'), 'utf8');
-  } catch { return null; }
-});
-/* BUILD 2049 (Item 3, D1/D3/D5): the per-network facts the
- * Aether ladders key on, computed in main (the renderer has no
- * os access): `key` is a SHA-256 HASH of the active network's
- * identity (default gateway + interface + SSID where Windows
- * reports one) — the raw value never leaves main, mirroring
- * AetherNetworkKey; `hasIpv6Route` is AetherFamily's route
- * check in its address form: a global (non-link-local,
- * non-unique-local) IPv6 address on an up, non-internal
- * interface. The reachability-socket half of Android's check
- * has no equivalent here — named in delta2049c's locks. */
-/* BUILD 2049 WS-C (review M-7): the winner-memory key's
- * interface material EXCLUDES Ember's own tunnel adapters
- * (the Wintun/OpenVPN adapters the app itself creates —
- * "Ralysnd Ember…", "Ember TUN", any Wintun adapter): while a
- * session is up, Ember's own TUN adapter APPEARS in
- * os.networkInterfaces(), and keying the network on it made
- * the per-network winner memory change the moment Ember's
- * own tunnel rose — the app destabilised its own key. */
-/* FIX ROUND 1 (DEV-11, B-3): the computation now lives in
- * host/aether-network.js and is ASYNC (execFile, never a sync
- * spawn on the main thread), cached once per connect
- * sequence — the cache resets when a new proc.start begins a
- * connect sequence (procCall below). */
-const { createAetherNetworkInfo } = require('./host/aether-network');
-const aetherNet = createAetherNetworkInfo({});
-ipcMain.handle('ember:aetherNetworkInfo', async () => aetherNet.get());
 ipcMain.handle('app:meta', () => ({ version: app.getVersion(), shoot: SHOOT, platform: process.platform,
   appRoot: appRoot(), userData: app.getPath('userData'),
   engineDirs: Object.fromEntries(ENGINE_FOLDERS.map(f => [f, engineDir(f)])) }));
@@ -1834,7 +1628,7 @@ else {
       hostLog.log('ember-host: converge-on-start: starting (app-ready trigger — not gated on the renderer loading; runs before first paint, not awaited)');
       logAbsentConvergeSeams(hostLog);
       new Converge(buildConvergeDeps({
-        log: hostLog, sweepOvpnResidue, openvpnManager, warpManager, wgManager, lanternManager,
+        log: hostLog, lanternManager,
         processSeam, corePaths, procManager, proxySeam: wininetProxySeam,
       })).runConverge();
     }

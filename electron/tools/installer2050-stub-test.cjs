@@ -5,8 +5,8 @@
  *  - R-42/R-43: electron/host/uninstall-cleanup.js driven against
  *    FAKED sc.exe / tapctl.exe (success + failure aggregation):
  *    AmneziaWGTunnel$* enumeration, stop-prove polling, delete,
- *    wait-gone, the OpenVPN adapter step (log-but-continue), and
- *    keep-vs-delete-data semantics against real temp dirs.
+ *    wait-gone, and keep-vs-delete-data semantics against real
+ *    temp dirs.
  *  - R-41 / study §2.8: source pins on the rewritten Inno script
  *    (per-machine, the 7-step sequence in order, no ember-service
  *    install anywhere, --uninstall-cleanup before file deletion).
@@ -123,7 +123,6 @@ async function sectionCleanup() {
     ok(r.ok && r.failures.length === 0, 'B: happy path ok', JSON.stringify(r.failures));
     ok(!services.has('AmneziaWGTunnel$ember') && !services.has('AmneziaWGTunnel$de'), 'B: both tunnels deleted');
     ok(services.has('FirefoxVPNTun') && services.has('SomeOtherService'), 'B: non-AWG services untouched');
-    ok(tapCalls.length === 1 && tapCalls[0] === 'delete --name ' + UC.OVPN_ADAPTER_NAME, 'B: tapctl delete called once with the adapter name', tapCalls.join('|'));
     ok(scCalls.some((c) => c.includes('stop AmneziaWGTunnel$ember')), 'B: running tunnel was stop-proven before delete');
     const stopIdx = scCalls.findIndex((c) => c.includes('stop AmneziaWGTunnel$ember'));
     const delIdx = scCalls.findIndex((c) => c.includes('delete AmneziaWGTunnel$ember'));
@@ -148,24 +147,6 @@ async function sectionCleanup() {
     ok(r.failures.some((f) => f.includes('AmneziaWGTunnel$stuck')), 'C: stuck tunnel named');
     ok(r.failures.some((f) => f.includes('AmneziaWGTunnel$linger')), 'C: lingering tunnel named');
     ok(!services.has('AmneziaWGTunnel$fine'), 'C: the fine tunnel was still removed (aggregation, not abort)');
-  }
-
-  // tapctl failure is log-but-continue (R-43).
-  {
-    const services = new Map();
-    const lines = [];
-    const c = UC.createCleanup({
-      run: async (file) => path.basename(String(file).replace(/\\/g, '/')).toLowerCase() === 'tapctl.exe'
-        ? { code: 1, stdout: '', stderr: 'tapctl boom' }
-        : { code: 0, stdout: '', stderr: '' },
-      log: (l) => lines.push(String(l)),
-      scExe: 'sc.exe', tapctlPath: '/fake/tapctl.exe',
-      fsx: { statSync: () => ({}) },
-      pollMs: 1, stopTimeoutMs: 20, goneTimeoutMs: 20,
-    });
-    const r = await c.runCleanup({ deleteData: false });
-    ok(r.ok, 'D: tapctl failure does not fail cleanup');
-    ok(lines.some((l) => l.includes('tapctl delete') && l.includes('continuing')), 'D: tapctl failure logged as continuing');
   }
 
   // Enumeration failure is an aggregated failure, not a throw.
@@ -250,8 +231,8 @@ async function sectionCleanup() {
     const pd = fs.mkdtempSync(path.join(os.tmpdir(), 'uc-pd-'));
     const emberDir = path.join(pd, 'Ralysnd Ember');
     const lanternDir = path.join(pd, 'Lantern');
-    fs.mkdirSync(path.join(emberDir, 'wireguard'), { recursive: true });
-    fs.writeFileSync(path.join(emberDir, 'warp.json'), '{}');
+    fs.mkdirSync(emberDir, { recursive: true }); // BUILD 2059: the cut's fixture swap (wireguard/warp.json -> ember-state.json) dropped the mkdir that created emberDir
+    fs.writeFileSync(path.join(emberDir, 'ember-state.json'), '{}');
     fs.mkdirSync(lanternDir, { recursive: true });
     const base = {
       run: async () => ({ code: 0, stdout: '', stderr: '' }),
@@ -260,8 +241,8 @@ async function sectionCleanup() {
       pollMs: 1, stopTimeoutMs: 20, goneTimeoutMs: 20,
     };
     const keep = await UC.createCleanup(base).runCleanup({ deleteData: false });
-    ok(keep.ok && fs.existsSync(path.join(emberDir, 'warp.json')) && fs.existsSync(lanternDir),
-      'F: keep removes nothing outside the install dir (warp.json + Lantern survive)');
+    ok(keep.ok && fs.existsSync(path.join(emberDir, 'ember-state.json')) && fs.existsSync(lanternDir),
+      'F: keep removes nothing outside the install dir (ember-state.json + Lantern survive)');
     const del = await UC.createCleanup(base).runCleanup({ deleteData: true });
     ok(del.ok && !fs.existsSync(emberDir) && !fs.existsSync(lanternDir),
       'F: delete-data removes %ProgramData%\\Ralysnd Ember and %ProgramData%\\Lantern');
@@ -355,80 +336,60 @@ function sectionPins() {
   // .iss nor 2049's (parity-220 @ f49cdc9 — same [Files] whole-
   // tree copy, same absence) installs any TAP-Windows6 or
   // wintun driver package (no pnputil/devcon/tapinstall, no
-  // .inf), and the shipped openvpn bundle carries no driver
-  // files either. The product's adapter is wintun; its driver
-  // travels inside wintun.dll (fetch script, verbatim) and
-  // installs on demand with adapter creation. Run 16's
-  // `tapctl list` failure was therefore NOT an installer gap.
+  // .inf). The product's adapter is wintun; its driver travels
+  // as wintun.dll — the fetch script's own words (verbatim):
+  // "the Microsoft-signed driver DLL from the official Wintun
+  // distribution — the only supported way of distributing it".
+  // BUILD 2059: the fetch script's old FIX10 sentences ("the
+  // Wintun driver travels", "TAP-Windows6 / ovpn-dco driver
+  // packages are not") died with the OpenVPN section in the
+  // engine cut, so the check now pins the script's CURRENT
+  // wording plus the ABSENCE of any TAP/dco driver fetch —
+  // no deleted-engine wording is reintroduced into the script.
+  // Run 16's `tapctl list` failure was therefore NOT an
+  // installer gap.
   ok(!/pnputil|devcon|tapinstall|\.inf\b|tap-windows/i.test(flat),
     'H: FIX10 — the .iss installs NO TAP-Windows6/wintun driver package (2049 parity: none existed there either)');
   const fetchScript = fs.readFileSync(path.join(winWork, 'scripts/fetch-windows-sidecars.ps1'), 'utf8');
-  ok(fetchScript.includes('the Wintun driver travels') && fetchScript.includes('TAP-Windows6 / ovpn-dco driver packages are not'),
-    'H: FIX10 — driver provenance pinned at the fetch script: wintun driver travels inside wintun.dll; TAP-Windows6/dco packages are not copied');
+  ok(fetchScript.includes('the Microsoft-signed driver') && !/TAP-Windows6|ovpn-dco|tap-windows|pnputil/i.test(fetchScript),
+    'H: FIX10 — driver provenance pinned at the fetch script: wintun travels as the signed driver DLL; no TAP-Windows6/dco driver packages are fetched');
 
   const build = fs.readFileSync(path.join(winWork, 'scripts/build-windows.ps1'), 'utf8');
-  ok(build.includes('openvpn\\tapctl.exe') && build.includes('openvpn\\wintun.dll'),
-    'H: FIX10 — the package gate requires tapctl.exe + wintun.dll in the shipped openvpn folder (the whole adapter-provisioning bundle)');
-  ok(/\[int\]\$BuildNumber = 2058/.test(build), 'I: BuildNumber default is 2058 (re-pinned per build, BUILD 2058)');
+  ok(/\[int\]\$BuildNumber = 2059/.test(build), 'I: BuildNumber default is 2059 (re-pinned per build, BUILD 2059)');
   ok(!build.includes('ember-service.exe" ./cmd/ember-service'), 'I: the Go service binary is no longer built into the package');
   ok(!build.includes('"$out\\core\\ember-service.exe"'), 'I: no smoke leg drives the retired service binary');
   ok(build.includes("'foundation2050-stub-test.cjs'") && build.includes("'installer2050-stub-test.cjs'"),
     'I: the 2050 suites are in the blocking stub list');
-  ok(build.includes("'ur2050-stub-test.cjs'") && build.includes("@('urnetwork', 'urnetwork.exe'")
-    && build.includes("urnetwork\\LICENSE"),
-    'I: B-UR — the UR vendor-CLI lock is in the blocking stub list and urnetwork.exe + its MPL-2.0 LICENSE are REQUIRED sidecars in the package gate');
-  ok(fetchScript.includes('b766b281186876896913fa6fa400e5d59f9dde754a6e6db47ab0e86c6a3e87e4')
-    && fetchScript.includes('vendor\\urnetwork'),
-    'I: B-UR — the fetch script copies the vendored URnetwork core under its pinned sha256 (a mismatch throws)');
   ok(build.includes('repair2050'), 'I: a marked place exists for repair2050* suites');
-  ok(build.includes('EMBER_REGIONHOP_DEFAULTS_B64'), 'I: RegionHop defaults gate unchanged');
   ok(build.includes('Install-over-2049') || build.includes('install-over-2049'), 'I: the §2.8 install/upgrade smoke exists (S-1)');
-  // FIX 12 (2050 fix round 1) regression lock: CI run 18
-  // (46602092671) — fix 11's RUNNING variant registered the
-  // real 2049 service through a single native argument
-  // carrying the binPath assignment plus embedded escaped
-  // quotes; the create returned exit 0 but StartService
-  // FAILED 87 (the SCM refused the stored ImagePath). Pin
-  // the proven shape: the STOPPED variant's own New-Service
-  // -BinaryPathName form (path quoted inside the value, the
-  // SCM API taking a plain string — no native argv quoting
-  // surface), the old form ABSENT, and the stored-ImagePath
-  // read-back wired into the failure throws so any
-  // recurrence names the stored value verbatim.
-  ok(build.includes('New-Service -Name RalysndEmberService -BinaryPathName "`"$seedSvcExe`""'),
-    'I: FIX12 — the RUNNING variant registers via New-Service -BinaryPathName (the STOPPED variant proven shape), not a native create call');
+  /* FIX 12 (2050 fix round 1) regression lock — BUILD 2059:
+   * the RUNNING variant is RETIRED with the service, so its
+   * registration pins are dead. What remains is the STOPPED
+   * variant's own New-Service -BinaryPathName form (the
+   * svchost.exe placeholder registration, path quoted inside
+   * the value — no native argv quoting surface), and the old
+   * single-argument embedded-quote form ABSENT. The
+   * stored-ImagePath read-back (Get-SmokeSvcImagePath) died
+   * with the RUNNING variant's create/start throws. */
+  ok(build.includes('New-Service -Name RalysndEmberService -BinaryPathName'),
+    'I: FIX12 — the STOPPED variant registers via New-Service -BinaryPathName, not a native create call');
   ok(!build.includes('sc.exe create'), 'I: FIX12 — no sc.exe create anywhere in the build script (the single-argument embedded-quote form is gone)');
   ok(!build.includes('"binPath='), 'I: FIX12 — no single-argument embedded-quote binPath assignment string remains');
-  ok(build.includes('function Get-SmokeSvcImagePath') && build.includes('CurrentControlSet\\Services\\RalysndEmberService') && build.includes('ImagePath'),
-    'I: FIX12 — the registration diagnostics read back the stored ImagePath (HKLM SYSTEM CurrentControlSet Services RalysndEmberService)');
-  ok((build.match(/\(Get-SmokeSvcImagePath\)/g) || []).length >= 2,
-    'I: FIX12 — the ImagePath read-back is attached to BOTH registration failure throws (create + start)');
-  // FIX 14 (2050 fix round 1) regression lock, instrument
-  // half: run 20's exit 7 was OPAQUE — the smoke invoked
-  // Setup with no /LOG, so Inno's own log (which names the
-  // failing Preparing-to-Install step) was discarded. Pin:
-  // /LOG=<per-variant path> on ALL FOUR Inno invocations
-  // (Setup + uninstaller, both variants), the log-tail
-  // helper defined, its tail attached to all four failure
-  // throws, and the RUNNING variant's seed-pipe stack
-  // (writer/reader/pipe) disposed AFTER the parentage
-  // verification and BEFORE the Setup launch (statement
-  // order on the actual statements).
-  ok((build.match(/"\/LOG=\$smoke(Setup|Unins)Log[12]"/g) || []).length === 4,
-    'I: FIX14 — all four Inno invocations (Setup + uninstaller x both variants) carry /LOG=<per-variant path>');
+  /* FIX 14 (2050 fix round 1) regression lock, instrument
+   * half — BUILD 2059: only the STOPPED variant's two Inno
+   * invocations remain (Setup + uninstaller), each carrying
+   * its own /LOG path; the log-tail helper + tail-on-throw
+   * pins hold for those two. The RUNNING variant's Log2
+   * paths and seed-pipe disposal order pin died with it. */
+  ok((build.match(/"\/LOG=\$smoke(Setup|Unins)Log1"/g) || []).length === 2,
+    'I: FIX14 — both remaining Inno invocations (STOPPED Setup + uninstaller) carry /LOG=<per-variant path>');
   ok(build.includes('"/LOG=$smokeSetupLog1"') && build.includes('"/LOG=$smokeUninsLog1"') &&
-     build.includes('"/LOG=$smokeSetupLog2"') && build.includes('"/LOG=$smokeUninsLog2"'),
-    'I: FIX14 — each variant has its OWN Setup and uninstaller log path (stopped + running)');
+     !build.includes('smokeSetupLog2') && !build.includes('smokeUninsLog2'),
+    'I: FIX14 — the STOPPED variant has its own Setup and uninstaller log paths; no RUNNING-variant Log2 paths remain');
   ok(build.includes('function Get-SmokeInnoLogTail') && build.includes('Get-Content $logPath -Tail 60'),
     'I: FIX14 — the Inno log-tail helper exists and reads the last 60 lines');
-  ok((build.match(/\(Get-SmokeInnoLogTail \$smoke/g) || []).length === 4,
-    'I: FIX14 — the log tail is attached to ALL FOUR Setup/uninstaller failure throws');
-  const iParentage = build.indexOf('$seedChildProc.ExecutablePath -ne');
-  const iDisposeWriter = build.indexOf('try { $script:seedWriter.Dispose() } catch {}', iParentage);
-  const iDisposeReader = build.indexOf('try { $script:seedReader.Dispose() } catch {}', iParentage);
-  const iSetup2 = build.indexOf('$smokeSetup2 = Start-Process');
-  ok(iParentage >= 0 && iDisposeWriter > iParentage && iDisposeReader > iParentage && iSetup2 > iDisposeWriter && iSetup2 > iDisposeReader,
-    'I: FIX14 — the seed-pipe writer+reader are disposed after the parentage verification and before the RUNNING Setup launch (order pin)');
+  ok((build.match(/\(Get-SmokeInnoLogTail \$smoke/g) || []).length === 2,
+    'I: FIX14 — the log tail is attached to BOTH Setup/uninstaller failure throws');
 
   // FIX 15 (2050 fix round 1) regression lock: CI run 21
   // (46623009831) was GREEN IN SUBSTANCE — every gate passed

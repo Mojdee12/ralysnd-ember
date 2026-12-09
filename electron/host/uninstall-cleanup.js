@@ -284,12 +284,13 @@ function createCleanup(deps) {
 
   /* R-43: log-but-continue — never pushes into failures. */
   async function removeOvpnAdapter() {
+    /* BUILD 2059: tapctl is resolved directly, not through
+     * core-paths — the tapctl table entry died with OpenVPN
+     * in the 2059 cut, but this duty (D-18 residue removal,
+     * one upgrade cycle) still needs the staged path. */
     let tapctl = deps.tapctlPath || null;
     if (!tapctl && deps.installRoot) {
-      try {
-        const { createCorePaths } = require('./core-paths');
-        tapctl = createCorePaths(deps.installRoot).path('tapctl');
-      } catch { tapctl = null; }
+      tapctl = path.join(deps.installRoot, 'openvpn', 'tapctl.exe');
     }
     if (!tapctl) {
       logLine('no install root known — the "' + OVPN_ADAPTER_NAME + '" adapter, if present, was left in place');

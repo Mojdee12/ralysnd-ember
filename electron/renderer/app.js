@@ -4,22 +4,18 @@
  * this file wires them: hash routing, the rail, live engine state words,
  * real toggles (persisted under the canonical camelCase settings keys of
  * main.js DEFAULT_STATE — slug keys are abolished), connect bars, the
- * tri-state service bar, profile import + the Servers page, URnetwork
- * accounts and the guarded updater.
+ * tri-state service bar, profile import + the Servers page, and
+ * the guarded updater.
  *
  * Repair 2042: every visible control is either wired to a real action,
  * or disabled with a stated reason (.dis + title). No dead controls. */
 const { controllers: CTRLS, engineState, wireServiceEvents, isConnectedWord, reconcile } = window.EmberControllers;
 const LOGS = window.EmberControllers.logs;
 const BYEDPI = window.EmberControllers.byedpi;
-const REGIONHOP = window.EmberControllers.regionhop;
 const ZAPRET_STRATEGIES = window.EmberControllers.ZAPRET_STRATEGIES || [];
 const EP = window.EmberProfiles;
-const ENGINES = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'psiphon', 'openvpn', 'emberwarp', 'masque', 'urnetwork'];
-const ENGINE_LABEL = { v2ray: 'V2Ray', mozilla: 'Mozilla', lantern: 'Lantern', wireguard: 'WireGuard', warp: 'WARP', psiphon: 'Psiphon', openvpn: 'OpenVPN', emberwarp: 'EmberWarp', masque: 'MASQUE', urnetwork: 'URnetwork' };
-/* BUILD 2052 (W1b): the aether endpoint-scan modes, mirroring
-   controllers.js AETHER_SCAN_MODES / src2's persisted set. */
-const AETHER_SCAN_MODES = ['turbo', 'balanced', 'thorough', 'stealth', 'ironclad'];
+const ENGINES = ['v2ray', 'mozilla', 'lantern'];
+const ENGINE_LABEL = { v2ray: 'V2Ray', mozilla: 'Mozilla', lantern: 'Lantern' };
 let templates = {}, store = {}, meta = {}, currentScreen = 'home';
 let serversFilter = 'all', serversQuery = '';
 
@@ -42,7 +38,7 @@ const SETTING_DEFAULTS = {
   // budget is sessionBudgetMb below) and the write-only
   // system-proxy key (no consumer ever existed) removed, mirroring
   // main.js DEFAULT_STATE.
-  tunMode: true, emberwarpEngine: 'aether',
+  tunMode: true,
   mozillaBootstrap: 'off', // BUILD 2049 (Item 1): mirrors main.js DEFAULT_STATE.settings — the Mozilla bootstrap donor choice
   remoteDns: 'https://dns.google/dns-query', localDns: '8.8.8.8', socksPort: 10808,
   startOnBoot: false, closeToTray: false,
@@ -51,7 +47,7 @@ const SETTING_DEFAULTS = {
   autoConnect: false,
   dnsPreset: 'google', dnsTransport: 'doh', localDns: '8.8.8.8',
   listenAddress: '127.0.0.1', lanSharing: false, lanAuthUser: '',
-  regionHopEnabled: false, dpiLabEnabled: false,
+  dpiLabEnabled: false,
   // UI-S-B2 keys (mirror main.js DEFAULT_STATE.settings).
   trafficAccounting: true, sessionBudgetMb: 0,
   sweepAutoCut: false, sweepThreshold: 3,
@@ -105,10 +101,8 @@ async function persistProfiles() { await window.ember.store.set('profiles', stor
  * Coverage is EXACTLY the engines the host can resolve a tunnel
  * adapter index for. KILLSWITCH_ENGINES must match the host
  * resolver's coverage; an engine outside it is never armed, its
- * disconnect never disarms, and the Settings copy (KILLSWITCH_COPY)
- * says so plainly. */
-const KILLSWITCH_ENGINES = ['v2ray', 'mozilla', 'openvpn'];
-const KILLSWITCH_COPY = 'Block traffic if the tunnel drops — guards V2Ray, Mozilla and OpenVPN sessions only; other engines are not covered.';
+ * disconnect never disarms, and the Settings copy says so plainly. */
+const KILLSWITCH_ENGINES = ['v2ray', 'mozilla'];
 function killSwitchCovered(engine) { return KILLSWITCH_ENGINES.includes(engine); }
 function killSwitchAnyCoveredLive() {
   return KILLSWITCH_ENGINES.some(e => isConnectedWord(engineState.get(e)));
@@ -252,7 +246,7 @@ function selectedProfile() {
   return (store.profiles || []).find(p => p.id === store.selectedProfileId) || null;
 }
 function selectedProfileFor(engine) {
-  const want = engine === 'urnetwork' ? 'v2ray' : engine;
+  const want = engine;
   const sel = selectedProfile();
   if (sel && sel.engine === want) return sel;
   return (store.profiles || []).find(p => p.engine === want) || null;
@@ -338,29 +332,6 @@ async function refreshSubscriptionsOnBoot() {
     catch (e) { showSvcNote('Subscription refresh failed for ' + s.name + ': ' + (e.message || e)); }
   }
 }
-async function handleImportFiles(files) {
-  const added = [], errs = [];
-  for (const file of files) {
-    try {
-      const text = await file.text();
-      if (/\.conf$/i.test(file.name)) added.push(EP.parseWireGuardConf(text, file.name));
-      else if (/\.ovpn$/i.test(file.name)) {
-        const p = EP.parseOvpn(text, file.name);
-        // ovpn.start needs an on-disk configPath; the preload's
-        // webUtils bridge supplies it (Electron 45 removed File.path).
-        // BUILD 2047 (item 5): a missing path is no longer an
-        // import defect — the profile keeps its configText and
-        // OpenVpnEngine materialises it to a file on connect.
-        p.configPath = (window.ember.getPathForFile && window.ember.getPathForFile(file)) || file.path || '';
-        added.push(p);
-      } else errs.push(file.name + ': only .conf and .ovpn files are supported');
-    } catch (e) { errs.push(file.name + ': ' + e.message); }
-  }
-  if (added.length) await addProfiles(added);
-  if (errs.length) showSvcError(new Error(errs.join(' · ')));
-  else if (added.length) showSvcNote(added.length + ' profile(s) imported.');
-  if (currentScreen === 'servers') renderServersPage();
-}
 /* QR image import (2042): decode a QR code from a picked image in
  * the renderer (window.EmberQr, renderer/qr.js + jsQR) and feed the
  * payload — a proxy link, or several one per line — to the same
@@ -383,17 +354,6 @@ function pickQrImageFile() {
         showSvcNote(await importLinksText(payload));
       } catch (e) { showSvcError(e); }
     };
-  }
-  inp.click();
-}
-function pickImportFile() {
-  let inp = document.getElementById('ember-file-import');
-  if (!inp) {
-    inp = document.createElement('input');
-    inp.type = 'file'; inp.id = 'ember-file-import'; inp.accept = '.conf,.ovpn';
-    inp.multiple = true; inp.style.display = 'none';
-    document.body.appendChild(inp);
-    inp.onchange = () => { handleImportFiles([...inp.files]).catch(e => showSvcError(e)); inp.value = ''; };
   }
   inp.click();
 }
@@ -525,17 +485,11 @@ const emberConfirm = message => emberDialog(message, false);
  * below is the single source the shipped templates were baked
  * from, and the JS-rendered pages (account, logs) append it
  * directly; applyFrame() is a verifying no-op. */
-const DOCK_ORDER = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'masque', 'psiphon', 'openvpn', 'urnetwork'];
+const DOCK_ORDER = ['v2ray', 'mozilla', 'lantern'];
 const DOCK_ICONS = {
   v2ray: '<path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/>',
   mozilla: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.7 2.6 4 5.6 4 9s-1.3 6.4-4 9c-2.7-2.6-4-5.6-4-9s1.3-6.4 4-9z"/>',
   lantern: '<rect x="7" y="3" width="10" height="18" rx="3"/><path d="M10 8h4M10 16h4"/>',
-  wireguard: '<path d="M12 2 4 5.5V11c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5.5L12 2z"/>',
-  warp: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/>',
-  masque: '<path d="M12 3c1 3.5-3.5 5.6-3.5 9.5a3.5 3.5 0 0 0 7 0c0-1.2-.5-2.2-1.2-3.2-.9 1-1.4 1.3-1.4 1.3.3-2.3-.2-5-0.9-7.1z"/><path d="M12 21a6.5 6.5 0 0 1-6.5-6.5c0-1 .2-2 .6-2.9"/>',
-  psiphon: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8a9.2 9.2 0 1 1-6.5 2.7"/><path d="M12 6.4a5.6 5.6 0 1 0 5.6 5.6"/>',
-  openvpn: '<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
-  urnetwork: '<circle cx="6" cy="12" r="2.6"/><circle cx="17.5" cy="5.5" r="2.6"/><circle cx="17.5" cy="18.5" r="2.6"/><path d="M8.3 10.8 15.2 6.7M8.3 13.2l6.9 4.1"/>',
 };
 function dockHTML() {
   const items = DOCK_ORDER.map(eng =>
@@ -761,9 +715,6 @@ function refreshRailStates() {
     ? engineOf(currentScreen)
     : (currentScreen === 'home' || currentScreen === 'home-connected' || currentScreen === 'settings')
       ? engineOf('home') : null;
-  // EmberWarp and MASQUE are two faces of one engine — the dock
-  // carries the single MASQUE item for both screens.
-  if (selEng === 'emberwarp') selEng = 'masque';
   document.querySelectorAll('.dockitem').forEach(item => {
     const eng = item.getAttribute('data-eng');
     if (!eng) return;
@@ -788,7 +739,7 @@ function refreshRailStates() {
 /* ---------- honest page painting (Round-1 F5: the fiction purge) ----------
  * Templates carry honest empty states only. Every dynamic slot is
  * painted here at render time from real state — store.profiles,
- * store.settings, store.subscriptions, store.urnetworkAccounts,
+ * store.settings, store.subscriptions,
  * the controllers / engineState — or left at its empty state.
  * Nothing below invents a value: a slot with no real source
  * paints '—'. */
@@ -917,8 +868,7 @@ function paintEnginePage() {
   if (!ENGINES.includes(eng)) return;
   const profiles = store.profiles || [];
   // BUILD 2044 (F5 fidelity): engines whose branch below does
-  // not compose its own hero suffix (lantern, warp, emberwarp,
-  // masque, psiphon, urnetwork) keep the template's baked one —
+  // not compose its own hero suffix (lantern) keep the template's baked one —
   // seed the suffix cache from it (minus the old "Status <b>…</b>
   // —" lead) so setHeroSub normalises the line and later state
   // changes re-compose it instead of dropping it.
@@ -977,78 +927,10 @@ function paintEnginePage() {
       const val = krowVal(/server selection/i);
       if (val && sel) val.innerHTML = esc(sel.name || sel.id || sel.serverId || 'Automatic') + ' <span class="chev">›</span>';
     }).catch(() => {});
-  } else if (eng === 'wireguard') {
-    const mine = profiles.filter(p => p.engine === 'wireguard');
-    const p = selectedProfileFor('wireguard');
-    setHeroSub(mine.length
-      ? mine.length + ' tunnel(s) imported; the selected one is on the bar\u2019s power button.'
-      : 'no tunnels imported yet.');
-    const card = cardByHead(document, /selected tunnel/i);
-    if (p) {
-      const awg = /^\s*(Jc|Jmin|Jmax|S1|S2|H1)\s*=/im.test(p.confText || '');
-      const allowed = /AllowedIPs\s*=\s*([^\n]+)/i.exec(p.confText || '');
-      setCard(card, awg ? 'AmneziaWG' : 'WireGuard', p.name,
-        'Endpoint ' + p.address + ':' + p.port + (allowed ? ' · Allowed IPs ' + allowed[1].trim() : '') +
-        '. The AmneziaWG parameters ride inside the config, untouched.');
-    }
-    const sess = cardByHead(document, /session/i);
-    setStat(sess, 'uploaded', p && (p.upBytes || 0) > 0 ? p.upBytes : null);
-    setStat(sess, 'downloaded', p && (p.downBytes || 0) > 0 ? p.downBytes : null);
-    setStat(sess, 'last handshake', null);
-  } else if (eng === 'warp') {
-    const p = CTRLS.warp.profile || store.warpProfile;
-    const card = cardByHead(document, /cloudflare warp/i);
-    if (p) {
-      setCard(card, 'Registered', 'WARP',
-        'Registered with Cloudflare — endpoint ' + (p.endpoint || '—') + '. The tunnel itself is an ordinary WireGuard profile on the WireGuard engine.');
-    } else {
-      setCard(card, 'Not registered', 'WARP',
-        'Not registered yet — Register mints this device\u2019s WARP identity with Cloudflare; the tunnel then runs as a WireGuard profile on the WireGuard engine.');
-    }
-    const sess = cardByHead(document, /session/i);
-    setStat(sess, 'uploaded', null); setStat(sess, 'downloaded', null); setStat(sess, 'exit', null);
-    /* BUILD 2055 (WS2): the endpoint scan panel (scan
-     * control + verified winners from warpProbeResults). */
-    paintWarpEndpoints().catch(() => {});
-  } else if (eng === 'emberwarp' || eng === 'masque') {
-    const pick = settingGet('emberwarpEngine') || 'aether';
-    const other = pick === 'aether' ? 'usque' : 'aether';
-    const card = cardByHead(document, /masque core/i);
-    setCard(card, pick + '.exe', null,
-      'Connect-IP over HTTP/3, run by ' + pick + '.exe; ' + other + '.exe remains as the explicit alternate pick. EmberWarp and MASQUE are the two faces of this one engine.');
-    if (card) card.querySelectorAll('.footrow .chipbtn').forEach(b => {
-      b.classList.toggle('o', b.textContent.trim().toLowerCase() === eng);
-    });
-    const cpVal = krowVal(/core pick/i);
-    if (cpVal) cpVal.innerHTML = esc(pick) + ' <span class="chev">›</span>';
-    const sess = cardByHead(document, /session/i);
-    setStat(sess, 'uploaded', null); setStat(sess, 'downloaded', null); setStat(sess, 'exit', null);
-  } else if (eng === 'psiphon') {
-    const sess = cardByHead(document, /session/i);
-    setStat(sess, 'uploaded', null); setStat(sess, 'downloaded', null); setStat(sess, 'exit', null);
-  } else if (eng === 'openvpn') {
-    const mine = profiles.filter(p => p.engine === 'openvpn');
-    const p = selectedProfileFor('openvpn');
-    setHeroSub(mine.length
-      ? mine.length + ' profile(s) imported; the selected one is on the bar\u2019s power button.'
-      : 'no profiles imported yet.');
-    const card = cardByHead(document, /selected profile/i);
-    if (p) {
-      const proto = /^\s*proto\s+(\S+)/im.exec(p.configText || '');
-      const auth = /^\s*auth\s+(\S+)/im.exec(p.configText || '');
-      const bits = ['Remote ' + p.address + ':' + p.port];
-      if (proto) bits.push(proto[1].toUpperCase());
-      if (auth) bits.push('auth ' + auth[1]);
-      setCard(card, '.ovpn', p.name, bits.join(' · ') + '. Imported profiles keep their own certificates and keys.');
-    }
-    const sess = cardByHead(document, /session/i);
-    setStat(sess, 'uploaded', null); setStat(sess, 'downloaded', null); setStat(sess, 'exit', null);
-  } else if (eng === 'urnetwork') {
-    paintUrPage();
   }
   // Engines without their own setHeroSub call above get the
   // normalised line from the seeded suffix.
-  if (['lantern', 'warp', 'emberwarp', 'masque', 'psiphon', 'urnetwork'].includes(eng)) setHeroSub();
+  if (eng === 'lantern') setHeroSub();
 }
 /* BUILD 2049 (Item 1, D3) + WS-C (review H-6): the V2Ray
  * donor's hooks — the handoff's donor lifecycle needs a
@@ -1202,27 +1084,6 @@ async function paintMozillaAccount() {
       ' Sign in starts the core and opens Mozilla\u2019s own sign-in page; this app verifies the sign-in itself.');
     setHeroSub('account state unknown — the core did not answer.');
   }
-}
-/* URnetwork page (Round-1 F5 extension): the ACCOUNT card, SESSION
- * counters and the Managed profiles row all paint from the store;
- * the SDK engine-mode section is painted by wireUrEngineSection
- * from ur.status (and refreshes the Countries stat when the SDK
- * returns a real country list). No plan, balance or country claim
- * is ever baked in. */
-function paintUrPage() {
-  const accounts = store.urnetworkAccounts || [];
-  const card = cardByHead(document, /account/i);
-  if (accounts.length) {
-    // FIX-ADV L2: say plainly WHICH account a connect will use —
-    // the engine connects with the FIRST stored account's key
-    // (there is no account picker in this build).
-    setCard(card, accounts.length + ' account(s)', accounts[0].label || 'URnetwork account',
-      accounts.length + ' account(s) on this machine; keys live in the DPAPI vault. The SDK engine connects with the first account (' +
-      (accounts[0].label || 'URnetwork account') + '). Plan and balance come from the SDK session — see the engine state below.');
-  }
-  const managed = (store.profiles || []).filter(p => /^UR ·/.test(p.name || ''));
-  const mpVal = krowVal(/managed profiles/i);
-  if (mpVal) mpVal.innerHTML = managed.length + ' profile(s) <span class="chev">›</span>';
 }
 
 /* The connect bar mirrors the current engine's state word; the pill
@@ -1379,9 +1240,6 @@ function engineToggleBinding(l, engine) {
   if (engine === 'lantern' && /smart routing/.test(l)) {
     return { disabled: 'Smart routing is not in the host Lantern API allow-list yet.' };
   }
-  if (engine === 'urnetwork' && /providing/.test(l)) {
-    return { disabled: 'Providing is hard-pinned OFF — this device never becomes an exit for strangers.', forceOff: true };
-  }
   // BUILD 2055 (WS3): the kill switch is wired — the driver at
   // the top of this file consumes settings.killSwitch (arm on a
   // covered Connected stamp, disarm on user disconnect / toggle
@@ -1394,9 +1252,6 @@ function toggleBinding(label, ctx) {
   if (ctx && ctx.engineSection) return engineToggleBinding(l, ctx.engine);
   if (currentScreen === 'lantern' && /smart routing/.test(l)) {
     return { disabled: 'Smart routing is not in the host Lantern API allow-list yet.' };
-  }
-  if (currentScreen === 'urnetwork' && /providing/.test(l)) {
-    return { disabled: 'Providing is hard-pinned OFF — this device never becomes an exit for strangers.', forceOff: true };
   }
   if (/start on boot/.test(l)) return { key: 'startOnBoot' };
   if (/close to tray/.test(l)) return { key: 'closeToTray' };
@@ -1584,206 +1439,6 @@ async function pingProfileInto(p, el) {
   if (r.ok) { p.ping = r.ms; await persistProfiles(); }
   setTimeout(() => { el.textContent = old; }, 4000);
 }
-async function refreshWarpDisplay() {
-  const p = CTRLS.warp.profile || store.warpProfile;
-  // BUILD 2049 (D3): the endpoint slot paints the persisted
-  // dial preference when one is set (it is what the next
-  // connect will dial), else the service profile's endpoint.
-  const pref = await window.ember.store.get('warpEndpointPref').catch(() => null);
-  document.querySelectorAll('#app .krow').forEach(row => {
-    const nm = (row.querySelector('.nm') || {}).textContent || '';
-    const val = row.querySelector('.val');
-    // No profile yet: the endpoint slot paints '—', never a
-    // baked endpoint (Round-1 F5).
-    if (val && /endpoint/i.test(nm)) val.innerHTML = esc(p ? (pref || p.endpoint || '—') : '—') + ' <span class="chev">›</span>';
-  });
-  if (currentScreen === 'warp') paintEnginePage();
-}
-/* BUILD 2053 (WARP W1): the endpoint picker no longer
- * cycles the stale hardcoded trio (which omitted
- * 162.159.198.1:443 — the one endpoint the owner's network
- * provably reaches). The list is drawn from the shared
- * module (electron/wg-scan-candidates.cjs, loaded before
- * controllers.js): probe-verified reachable endpoints first
- * (from the persisted warpProbeResults), then
- * KNOWN_ENDPOINTS. The literal fallback below only stands
- * in when the shared script did not load. */
-const WARP_KNOWN_ENDPOINTS = (window.WarpScanCandidates && window.WarpScanCandidates.KNOWN_ENDPOINTS) ||
-  ['162.159.198.1:443', 'engage.cloudflareclient.com:2408', '162.159.192.1:2408', '162.159.193.1:2408', '162.159.198.1:2408'];
-async function warpEndpointCycleList(p) {
-  let verified = [];
-  try {
-    const rec = await window.ember.store.get('warpProbeResults');
-    if (rec && Array.isArray(rec.results)) verified = rec.results.map(r => r && r.endpoint).filter(Boolean);
-  } catch { /* no probe record yet */ }
-  return [...new Set([p.endpoint, ...verified, ...WARP_KNOWN_ENDPOINTS].filter(Boolean))];
-}
-async function cycleWarpEndpoint() {
-  /* BUILD 2049 (Item 2, D3): the endpoint pick is a persisted
-   * DIAL PREFERENCE (warpEndpointPref), applied by
-   * WarpProfileEngine to the service-returned profile when the
-   * tunnel conf is built. The old shape mutated the shell's
-   * cached profile copy — diverging the two identity stores
-   * (the service store never learned the pick, and a connect
-   * that re-read the service silently lost it). The identity
-   * itself always comes from the service now. */
-  if (!CTRLS.warp.profile && !store.warpProfile) await CTRLS.warp.register(false);
-  const p = CTRLS.warp.profile || store.warpProfile;
-  if (!p) throw new Error('No WARP profile yet — register first.');
-  const current = (await window.ember.store.get('warpEndpointPref').catch(() => null)) || p.endpoint;
-  const list = await warpEndpointCycleList(p);
-  const next = list[(list.indexOf(current) + 1) % list.length];
-  await window.ember.store.set('warpEndpointPref', next);
-  await refreshWarpDisplay();
-  showSvcNote('WARP endpoint set to ' + next + ' — applies on the next connect.');
-}
-/* BUILD 2055 (WS2): the WARP endpoint scan, surfaced on the
- * page — src2's wg_scan_page in this shell's idiom (the
- * Mozilla locations panel's shape): a user-invokable scan
- * over the full sampled candidate pool via the EXISTING
- * host probe (CTRLS.warp.scanWarpEndpoints — no connect),
- * the verified winners listed winner-first with their
- * handshake ms, read from the SAME warpProbeResults record
- * the connect path writes, and a tap on a listed endpoint
- * sets the dial preference (warpEndpointPref — the key
- * cycleWarpEndpoint writes) for the next connect. Before
- * this build the scan ran only inside connect attempts and
- * its winners were never shown, so the picker's world
- * collapsed to the profile endpoint + the 5 static
- * KNOWN_ENDPOINTS (3 distinct IPs — the owner's report). */
-let warpScanning = false;
-let warpScanErrorText = '';
-/* BUILD 2056 (WS-B, B2/B3): the scan's STATUS line (a
- * completed scan's outcome — zero endpoints answered, or a
- * cancel — is a status, never the red error line) and the
- * live progress ({done, total} from the host's
- * wg.probeProgress events, fed by runWarpEndpointScan). */
-let warpScanStatusText = '';
-let warpScanProgress = null;
-async function setWarpEndpointPref(ep) {
-  if (!ep) return;
-  await window.ember.store.set('warpEndpointPref', ep);
-  await refreshWarpDisplay();
-  showSvcNote('WARP endpoint set to ' + ep + ' — applies on the next connect.');
-}
-async function runWarpEndpointScan() {
-  if (warpScanning) return;
-  warpScanning = true;
-  warpScanErrorText = '';
-  warpScanStatusText = '';
-  warpScanProgress = null;
-  paintWarpEndpoints().catch(() => {});
-  try {
-    /* BUILD 2056 (WS-B, B3): progress events from the host
-     * (wg.probeProgress, routed by controllers'
-     * wireServiceEvents to the scan's sink) repaint the
-     * panel's progress line as the sweep advances. */
-    const outcome = await CTRLS.warp.scanWarpEndpoints({
-      onProgress: (done, total) => {
-        warpScanProgress = { done, total };
-        paintWarpEndpoints().catch(() => {});
-      },
-    });
-    /* BUILD 2056 (WS-B, B2): a completed scan's outcome is a
-     * STATUS (zero endpoints answered / cancelled / previous
-     * results kept) — painted on the status line, never the
-     * red error line. */
-    if (outcome && outcome.status) warpScanStatusText = String(outcome.status);
-  } catch (e) {
-    /* BUILD 2056 (WS-B, B2): the panel NEVER paints a raw
-     * e.message. The controller already maps its own errors
-     * (and logs the raw text to service.log); this mapping
-     * is the panel-side guarantee for anything that reaches
-     * here unmapped. */
-    warpScanErrorText = (window.EmberControllers && window.EmberControllers.warpScanPlainError)
-      ? window.EmberControllers.warpScanPlainError(e)
-      : 'The scan could not run. Try again.';
-    showSvcError(new Error(warpScanErrorText));
-  } finally {
-    warpScanning = false;
-    warpScanProgress = null;
-    paintWarpEndpoints().catch(() => {});
-  }
-}
-/* BUILD 2056 (WS-B, B3): the panel's Cancel control — the
- * host holds the per-scan cancel flag (wg.probeCancel); the
- * in-flight scan settles promptly and its cancelled STATUS
- * paints through runWarpEndpointScan's own settle. A cancel
- * tap with no scan settling is a no-op. */
-async function cancelWarpEndpointScan() {
-  try { await CTRLS.warp.cancelWarpEndpointScan(); } catch { /* the scan's own settle reports the outcome */ }
-}
-async function paintWarpEndpoints() {
-  if (currentScreen !== 'warp') return;
-  const rowsHost = document.querySelector('#app .rows') || document.querySelector('#app .cards');
-  if (!rowsHost) return;
-  let panel = document.getElementById('warp-endpoints');
-  if (!panel) {
-    panel = document.createElement('div');
-    /* A block panel with its own head row, like the Mozilla
-     * locations panel — NOT a .krow (BUILD 2054 F1's lesson:
-     * a panel squeezed into a flex row clips its list). */
-    panel.className = 'warp-endpoints-panel';
-    panel.id = 'warp-endpoints';
-    rowsHost.appendChild(panel);
-  }
-  const p = CTRLS.warp.profile || store.warpProfile;
-  let rec = null, pref = null;
-  try { rec = await window.ember.store.get('warpProbeResults'); } catch { rec = null; }
-  try { pref = await window.ember.store.get('warpEndpointPref'); } catch { pref = null; }
-  const results = (rec && Array.isArray(rec.results)) ? rec.results.filter(r => r && r.endpoint) : [];
-  const msByEndpoint = new Map(results.map(r => [String(r.endpoint), r.handshakeMs]));
-  const list = p ? await warpEndpointCycleList(p) : [...WARP_KNOWN_ENDPOINTS];
-  /* The record's age, shown when it is no longer fresh (the
-   * connect path's freshness window is 10 minutes). */
-  const stale = !!(rec && rec.at && (Date.now() - rec.at) > 10 * 60 * 1000);
-  const ageMin = rec && rec.at ? Math.max(1, Math.round((Date.now() - rec.at) / 60000)) : 0;
-  let statusLine;
-  if (warpScanning) statusLine = warpScanProgress
-    ? 'Scanning endpoints… probed ' + warpScanProgress.done + ' of ' + warpScanProgress.total + ' endpoints…'
-    : 'Scanning endpoints…';
-  /* BUILD 2056 (WS-B, B2): the last scan's STATUS outcome
-   * (zero answered / cancelled / previous results kept)
-   * outranks the record-derived lines below — it is the
-   * freshest truth about the scan itself. */
-  else if (warpScanStatusText) statusLine = warpScanStatusText;
-  else if (!rec) statusLine = 'No endpoint scan yet — the dial list below is only the registered endpoint and the built-in known fallbacks, none of them verified on this network. Run a scan to find the endpoints that actually answer here.';
-  else if (!results.length) statusLine = 'The last scan found no endpoint that answered the handshake — the dial list falls back to the built-in known endpoints below.';
-  else statusLine = results.length + ' verified endpoint' + (results.length === 1 ? '' : 's') + ' from the last scan' +
-    (stale ? ' — scanned ' + ageMin + ' min ago, so the list may be stale; scan again for a fresh one.' : '.');
-  panel.innerHTML = '<div class="warp-endpoints-head"><div class="t"><div class="nm">WARP Endpoints</div>' +
-    '<div class="ds">The scan probes sampled Cloudflare WARP endpoints with real WireGuard handshakes using this device\u2019s registered keys. Only endpoints that answer are verified. Tap an endpoint to dial it on the next connect.</div></div>' +
-    '<div class="val"><span class="chipbtn o warp-scan-btn" data-ember-wired="1">' + (warpScanning ? 'Scanning\u2026' : (rec ? 'Scan again' : 'Scan endpoints')) + '</span>' +
-    /* BUILD 2056 (WS-B, B3): the Cancel control, painted
-     * only while a scan is in flight (Android's page shape). */
-    (warpScanning ? '<span class="chipbtn warp-scan-cancel" data-ember-wired="1">Cancel</span>' : '') + '</div></div>' +
-    '<div class="warp-scan-status">' + esc(statusLine) + '</div>' +
-    '<div class="warp-scan-error"' + (warpScanErrorText ? '' : ' style="display:none"') + '>' + esc(warpScanErrorText) + '</div>' +
-    '<div class="warp-endpoint-rows">' +
-    list.map(ep => {
-      const ms = msByEndpoint.get(ep);
-      const bits = [];
-      if (ms !== undefined) bits.push('handshake ' + ms + ' ms · verified by scan');
-      else if (p && ep === p.endpoint) bits.push('registered endpoint — not verified by a scan');
-      else bits.push('built-in fallback — not verified by a scan');
-      if (pref && ep === pref) bits.push('your pick for the next connect');
-      return '<div class="krow warp-endpoint-row" data-endpoint="' + esc(ep) + '">' +
-        '<div class="t"><div class="nm">' + esc(ep) + '</div>' +
-        '<div class="ds">' + esc(bits.join(' · ')) + '</div></div>' +
-        '<div class="val">' + (pref && ep === pref ? 'Dial next' : 'Use') + ' <span class="chev">›</span></div></div>';
-    }).join('') + '</div>';
-  const scanBtn = panel.querySelector('.warp-scan-btn');
-  if (scanBtn) scanBtn.onclick = () => { runWarpEndpointScan(); };
-  const cancelBtn = panel.querySelector('.warp-scan-cancel');
-  if (cancelBtn) cancelBtn.onclick = () => { cancelWarpEndpointScan(); };
-  panel.querySelectorAll('.warp-endpoint-row').forEach(row => {
-    row.style.cursor = 'pointer';
-    row.onclick = async () => {
-      try { await setWarpEndpointPref(row.dataset.endpoint || ''); }
-      catch (e) { showSvcError(e); }
-    };
-  });
-}
 async function cycleLanternServer(valEl) {
   const servers = await CTRLS.lantern.servers();
   const list = Array.isArray(servers) ? servers : (servers && (servers.servers || servers.data)) || [];
@@ -1810,33 +1465,10 @@ function wireChipbtns() {
     if (btn.dataset.emberWired) return;
     const label = btn.textContent.trim();
     const go = fn => { btn.style.cursor = 'pointer'; btn.onclick = () => { Promise.resolve().then(fn).catch(e => showSvcError(e)); }; };
-    if (currentScreen === 'warp' && /^register$/i.test(label)) {
-      go(async () => { await CTRLS.warp.register(true); await refreshWarpDisplay(); showSvcNote('WARP identity registered with Cloudflare.'); });
-    } else if (currentScreen === 'warp' && /^endpoint$/i.test(label)) {
-      go(cycleWarpEndpoint);
-    } else if (currentScreen === 'v2ray' && /open in servers/i.test(label)) {
+    if (currentScreen === 'v2ray' && /open in servers/i.test(label)) {
       go(() => { location.hash = '#/servers'; });
     } else if (currentScreen === 'v2ray' && /^ping$/i.test(label)) {
       go(() => pingProfileInto(selectedProfileFor('v2ray'), btn));
-    } else if (currentScreen === 'wireguard' && /import \.conf/i.test(label)) {
-      go(() => pickImportFile());
-    } else if (currentScreen === 'wireguard' && /all tunnels/i.test(label)) {
-      go(() => { location.hash = '#/servers'; });
-    } else if (currentScreen === 'openvpn' && /import profile/i.test(label)) {
-      go(() => pickImportFile());
-    } else if (currentScreen === 'openvpn' && /ovpn:\/\/ link/i.test(label)) {
-      go(async () => {
-        const text = await emberPrompt('Paste the OpenVPN profile text (.ovpn contents):');
-        if (!text) return;
-        const p = EP.parseOvpn(text, 'pasted.ovpn');
-        p.configPath = '';
-        await addProfiles([p]);
-        showSvcNote('OpenVPN profile imported — on connect, its config text is written to a file for the OpenVPN core (BUILD 2047).');
-      });
-    } else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /^(emberwarp|masque)$/i.test(label)) {
-      go(() => { location.hash = '#/' + label.toLowerCase(); });
-    } else if (currentScreen === 'urnetwork' && /best available/i.test(label)) {
-      go(() => toggleConnect('urnetwork'));
     } else if (currentScreen === 'mozilla' && /prepare/i.test(label)) {
       go(async () => { await mozillaAction(mozillaPrepare)(); render(); });
     } else if (currentScreen === 'mozilla' && /sign in/i.test(label)) {
@@ -1851,10 +1483,6 @@ function wireChipbtns() {
        * it — the pre-2054 catch-all is what killed Ping all. */
     } else if (currentScreen === 'lantern') {
       disableWithReason(btn, 'Private servers are not in the host Lantern API allow-list yet.');
-    } else if (currentScreen === 'psiphon') {
-      disableWithReason(btn, 'Psiphon region / server-entry controls are not wired to the core in this build.');
-    } else if (currentScreen === 'urnetwork' && /pick country/i.test(label)) {
-      go(() => { const el = document.getElementById('ur-countries-row'); if (el) el.scrollIntoView({ block: 'center' }); });
     } else {
       disableWithReason(btn, 'No action is bound to this button in this build.');
     }
@@ -1869,10 +1497,6 @@ function wireKrows() {
      * painter-bound (row click = pick, per-row Ping chip) —
      * the generic row wiring must never claim or stub them. */
     if (row.closest && row.closest('#mozilla-locations')) return;
-    /* BUILD 2055 (WS2): the WARP endpoints panel's rows are
-     * painter-bound (row click = set the dial preference) —
-     * the generic row wiring must never claim or stub them. */
-    if (row.closest && row.closest('#warp-endpoints')) return;
     const nm = ((row.querySelector('.nm') || {}).textContent || '').trim();
     const val = row.querySelector('.val');
     if (!val || val.querySelector('.tgl')) return; // toggle rows handled by wireToggles
@@ -1883,63 +1507,9 @@ function wireKrows() {
     // not a control — strip the chevron affordance and present
     // the value as plain text rather than a dimmed pseudo-button.
     const info = () => { const c = val.querySelector('.chev'); if (c) c.remove(); val.style.cursor = 'default'; row.style.cursor = 'default'; };
-    if (currentScreen === 'warp' && /endpoint/i.test(nm)) go(cycleWarpEndpoint);
-    else if (currentScreen === 'lantern' && /server selection/i.test(nm)) go(() => cycleLanternServer(val));
+    if (currentScreen === 'lantern' && /server selection/i.test(nm)) go(() => cycleLanternServer(val));
     else if (currentScreen === 'v2ray' && /subscriptions/i.test(nm)) go(() => { location.hash = '#/servers'; });
     else if (currentScreen === 'v2ray' && /(routing|dns)/i.test(nm)) go(() => { location.hash = '#/settings'; });
-    else if (currentScreen === 'openvpn' && /import/i.test(nm)) go(() => pickImportFile());
-    else if (currentScreen === 'urnetwork' && /managed profiles/i.test(nm)) go(() => { location.hash = '#/servers'; });
-    else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /core pick/i.test(nm)) {
-      // Same pick the Settings engine section cycles
-      // (settings.emberwarpEngine, read at connect time).
-      go(async () => {
-        const next = settingGet('emberwarpEngine') === 'aether' ? 'usque' : 'aether';
-        await persistSetting('emberwarpEngine', next);
-        render();
-      });
-    }
-    else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /protocol/i.test(nm)) {
-      go(() => { location.hash = currentScreen === 'emberwarp' ? '#/masque' : '#/emberwarp'; });
-    }
-    else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /scan endpoints/i.test(nm)) {
-      // BUILD 2052 (W1b): run the src2-shaped endpoint scan now;
-      // the note reports the winner + how many candidates the
-      // core's prober found reachable.
-      go(async () => {
-        note('Scanning endpoints…');
-        try {
-          const scan = await CTRLS.emberwarp.scanEndpoints();
-          note(scan && scan.server
-            ? ('Best endpoint ' + scan.server + ' — ' + (scan.candidates || 0) + ' reachable candidate(s).')
-            : 'Scan finished — no reachable endpoint found.');
-        } catch (e) { note(stripTransportText(e && e.message ? e.message : String(e))); }
-        render();
-      });
-    }
-    else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /scan mode/i.test(nm)) {
-      // BUILD 2052 (W1b): cycle the persisted scan mode (src2's
-      // set: turbo/balanced/thorough/stealth/ironclad).
-      const cur = settingGet('aetherScanMode') || 'turbo';
-      val.textContent = cur + ' ›';
-      go(async () => {
-        const next = AETHER_SCAN_MODES[(AETHER_SCAN_MODES.indexOf(cur) + 1) % AETHER_SCAN_MODES.length];
-        await persistSetting('aetherScanMode', next);
-        render();
-      });
-    }
-    else if ((currentScreen === 'emberwarp' || currentScreen === 'masque') && /endpoint/i.test(nm)) {
-      // BUILD 2052 (W1b): the endpoint row paints the pinned peer,
-      // else the last scan's winner; tapping pins/unpins it.
-      const pin = settingGet('aetherPeer') || '';
-      const last = settingGet('aetherLastScan');
-      val.textContent = (pin || (last && last.server) || '—') + ' ›';
-      go(async () => {
-        if (pin) { await persistSetting('aetherPeer', ''); note('Endpoint pin cleared — the scan winner is dialled.'); }
-        else if (last && last.server) { await persistSetting('aetherPeer', last.server); note('Endpoint pinned to ' + last.server + '.'); }
-        else note('No scan result yet — run Scan endpoints first.');
-        render();
-      });
-    }
     else if (/core/i.test(nm)) info();
     else if (currentScreen === 'mozilla' && /guardian pass/i.test(nm)) {
       // Live Guardian status from the core dashboard API (task 1).
@@ -1961,11 +1531,6 @@ function wireKrows() {
        * left as painted; the pre-2054 stub here was the krow
        * half of the dead-control mechanism. */
     }
-    else if (currentScreen === 'warp' && /mode/i.test(nm)) info();
-    else if (currentScreen === 'psiphon') info();
-    else if (currentScreen === 'openvpn' && /auth/i.test(nm)) info();
-    else if (currentScreen === 'wireguard' && /dns/i.test(nm)) info();
-    else if (currentScreen === 'urnetwork') info();
     else if (currentScreen === 'v2ray') info();
     else disableWithReason(val, 'Nothing to configure here in this build.');
   });
@@ -2037,7 +1602,7 @@ function fieldboxInput(labelRe) {
 }
 /* Turn a .val span into a live toggle bound to a settings key.
  * Used where UI-T shipped a chevron row for what is really a switch
- * (RegionHop enable, DPI Lab enable). Re-renders after the flip so
+ * (DPI Lab enable). Re-renders after the flip so
  * dependent rows refresh their live/disabled state. */
 function makeToggle(valEl, key) {
   const t = document.createElement('span');
@@ -2045,7 +1610,7 @@ function makeToggle(valEl, key) {
   t.style.cursor = 'pointer';
   // FIX-ROUND3: capture the settings row BEFORE replaceWith
   // detaches valEl, then give the whole row the toggle's behaviour
-  // (covers the launcher-shortcuts, quarantine, RegionHop-enable
+  // (covers the launcher-shortcuts, quarantine
   // and DPI-Lab-enable rows). The row handler delegates to
   // t.onclick at click time, so a later wrap of t.onclick (the
   // launcher row's applyShortcut follow-up) is honoured.
@@ -2113,40 +1678,6 @@ const ENGINE_SECTION_ROWS = {
     { t: 'Smart routing', d: 'Route only some traffic via the private server', type: 'tgl' },
     { t: 'Server selection', d: 'Which Lantern server carries the session — cycles the daemon list', type: 'val', val: 'Cycle ›', act: 'lanternServer' },
     { t: 'Private servers', d: 'Your own Lantern server', type: 'val', val: '›', act: 'dis', reason: 'Private servers are not in the host Lantern API allow-list yet.' },
-  ],
-  wireguard: [
-    { t: 'Selected tunnel', d: 'The WireGuard profile used on connect', type: 'val', val: 'Servers ›', act: 'servers' },
-    { t: 'DNS', d: 'Resolver for the tunnel', type: 'val', val: 'From config ›', act: 'dis', reason: 'DNS is taken from the tunnel config.' },
-    { t: 'Kill switch', d: KILLSWITCH_COPY, type: 'tgl' },
-  ],
-  warp: [
-    { t: 'Endpoint', d: 'Cloudflare endpoint for the WARP tunnel', type: 'val', val: 'Cycle ›', act: 'warpEndpoint' },
-    { t: 'Scan endpoints', d: 'Probe the sampled WARP endpoints with real handshakes; the verified winners list on this page', type: 'val', val: 'Scan ›', act: 'warpScan' },
-    { t: 'Register', d: 'Mint a fresh WARP identity with Cloudflare', type: 'val', val: 'Register ›', act: 'warpRegister' },
-    { t: 'Mode', d: 'Plain WARP only on Windows', type: 'val', val: 'WARP ›', act: 'dis', reason: 'Only plain WARP exists on Windows; the other modes live in Android Settings.' },
-  ],
-  psiphon: [
-    { t: 'Region', d: 'Egress region', type: 'val', val: 'Auto ›', act: 'dis', reason: 'Psiphon picks its region and egress itself; nothing to configure here.' },
-    { t: 'Egress', d: 'Server entry selection', type: 'val', val: 'Auto ›', act: 'dis', reason: 'Psiphon picks its region and egress itself; nothing to configure here.' },
-  ],
-  openvpn: [
-    { t: 'Import profile', d: 'Import a .ovpn file', type: 'val', val: 'Import ›', act: 'ovpnImport' },
-    { t: 'Auth', d: 'Username / password for the selected profile', type: 'val', val: '›', act: 'dis', reason: 'OpenVPN credential entry is not part of this build; auth requests surface in the engine state.' },
-  ],
-  emberwarp: [
-    { t: 'Core pick', d: 'aether (default) or usque (alternate) — read at connect time', type: 'val', val: '', act: 'corePick' },
-    { t: 'Protocol', d: 'EmberWarp and MASQUE are the two sides of one engine', type: 'val', val: 'MASQUE ›', act: 'protoSwap' },
-    { t: 'Kill switch', d: KILLSWITCH_COPY, type: 'tgl' },
-  ],
-  masque: [
-    { t: 'Core pick', d: 'aether (default) or usque (alternate) — read at connect time', type: 'val', val: '', act: 'corePick' },
-    { t: 'Protocol', d: 'EmberWarp and MASQUE are the two sides of one engine', type: 'val', val: 'EmberWarp ›', act: 'protoSwap' },
-    { t: 'Kill switch', d: KILLSWITCH_COPY, type: 'tgl' },
-  ],
-  urnetwork: [
-    { t: 'Providing', d: 'Never become an exit node for strangers', type: 'tgl' },
-    { t: 'Managed profiles', d: 'URnetwork proxies live with the other configs', type: 'val', val: 'Servers ›', act: 'servers' },
-    { t: 'Accounts', d: 'API keys, stored only in the encrypted vault', type: 'val', val: 'Open ›', act: 'urPage' },
   ],
 };
 function buildEngineSection() {
@@ -2682,14 +2213,14 @@ async function mozillaPrepare() {
 }
 /* BUILD 2049 (Item 1, D4/D5/D6): the Bootstrap card — the
  * mobile MozillaBootstrapCard mirror, painted into the Mozilla
- * account card: five donor pills bound to the persisted
+ * account card: three donor pills bound to the persisted
  * mozillaBootstrap setting; when 'relay' is chosen, the Worker
  * relay URL + key fields and a Save action (CTRLS.mozilla.
  * saveRelay — the key goes straight to the core's owner-only
  * config and is never echoed back); the status line reads the
  * shared freshness predicate + the chosen donor. */
 const MOZILLA_DONORS = [
-  ['off', 'Off'], ['psiphon', 'Psiphon'], ['v2ray', 'V2Ray'], ['warp', 'WARP'], ['relay', 'Relay'],
+  ['off', 'Off'], ['v2ray', 'V2Ray'], ['relay', 'Relay'],
 ];
 function paintMozillaBootstrapCard(st) {
   const card = cardByHead(document, /account/i);
@@ -2780,17 +2311,7 @@ function wireEngineSection() {
     }
     else if (act === 'dis') disableWithReason(val, val.dataset.reason || 'Nothing to configure here in this build.');
     else if (act === 'servers') go(() => { location.hash = '#/servers'; });
-    else if (act === 'urPage') go(() => { location.hash = '#/urnetwork'; });
     else if (act === 'lanternServer') go(() => cycleLanternServer(val));
-    else if (act === 'warpEndpoint') go(cycleWarpEndpoint);
-    else if (act === 'warpScan') go(async () => {
-      const el = document.getElementById('warp-endpoints');
-      if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' });
-      await runWarpEndpointScan();
-    });
-    else if (act === 'warpRegister') go(async () => { await CTRLS.warp.register(true); await refreshWarpDisplay(); showSvcNote('WARP identity registered with Cloudflare.'); });
-    else if (act === 'ovpnImport') go(() => pickImportFile());
-    else if (act === 'protoSwap') go(() => { location.hash = eng === 'emberwarp' ? '#/masque' : '#/emberwarp'; });
     else if (act === 'guardianStatus') go(() => refreshGuardianRow(val, row));
     else if (act === 'mozillaPrepare') go(async () => {
       await mozillaAction(mozillaPrepare)();
@@ -2798,16 +2319,6 @@ function wireEngineSection() {
     });
     else if (act === 'mozillaSignIn') go(mozillaAction(mozillaSignIn));
     else if (act === 'mozillaDashboard') go(mozillaAction(mozillaDashboardLink));
-    else if (act === 'corePick') {
-      const paint = () => { val.textContent = (settingGet('emberwarpEngine') || 'aether') + ' ›'; };
-      paint();
-      go(async () => {
-        const next = settingGet('emberwarpEngine') === 'aether' ? 'usque' : 'aether';
-        await persistSetting('emberwarpEngine', next);
-        paint();
-        showSvcNote('EmberWarp core: ' + next + ' — applies on the next connect.');
-      });
-    }
     else disableWithReason(val, 'Nothing to configure here in this build.');
   });
 }
@@ -2949,22 +2460,21 @@ async function exportBackup() {
   if (!r.ok) throw new Error(r.error || 'Backup export failed.');
   // FIX-ADV M1 — honesty, both directions: the file is a
   // PLAIN-TEXT credential dump (profile UUIDs/passwords/keys,
-  // WireGuard private keys, OpenVPN key material, subscription
-  // URLs), and it silently OMITS the vault-held secrets, so a
+  // subscription URLs), and it silently OMITS the vault-held secrets, so a
   // restore is not complete without re-entering them.
   showSvcNote('Backup exported to ' + r.path + '. WARNING: this file contains profile credentials in PLAIN TEXT — guard it like a key file. ' +
-    'Vault-held items are NOT included (URnetwork API keys, the LAN-sharing password, the app-lock PIN) — they must be re-entered after a restore.');
+    'Vault-held items are NOT included (the LAN-sharing password, the app-lock PIN) — they must be re-entered after a restore.');
 }
 /* FIX-ADV M2: the canonical top-level store keys a backup may
  * carry — main.js DEFAULT_STATE's keys (version, selectedEngine,
  * profiles, subscriptions, selectedProfileId, settings,
- * engineSettings, urnetworkAccounts, lantern, warpProfile,
+ * engineSettings, lantern,
  * lastDailyReportDate) plus 'groups' (profile-group bookkeeping
  * the renderer keeps alongside them). Anything else in an import
  * file is dropped and counted, never transplanted. */
 const BACKUP_STORE_KEYS = ['version', 'selectedEngine', 'profiles', 'subscriptions',
-  'selectedProfileId', 'settings', 'engineSettings', 'urnetworkAccounts', 'lantern',
-  'warpProfile', 'lastDailyReportDate', 'groups'];
+  'selectedProfileId', 'settings', 'engineSettings', 'lantern',
+  'lastDailyReportDate', 'groups'];
 /* A profile entry is importable only if it is a plain object
  * carrying at least one identity the app can act on (a protocol,
  * a source link, or inline config text); survivors are passed
@@ -3024,51 +2534,6 @@ async function importBackup() {
   showSvcNote('Backup imported — ' + profiles.length + ' profile(s) imported, ' + dropped + ' invalid entr' + (dropped === 1 ? 'y' : 'ies') + ' dropped.');
 }
 
-/* ---------- RegionHop card (task 7) ---------- */
-async function wireRegionHopCard(card) {
-  const rows = [...card.querySelectorAll('.srow')];
-  const first = rows.find(r => rowLabelOf(r) === 'RegionHop');
-  if (first) { const val = first.querySelector('.val'); if (val) makeToggle(val, 'regionHopEnabled'); }
-  const statusRow = document.createElement('div');
-  statusRow.className = 'srow';
-  statusRow.innerHTML = '<div><div class="t">Relay profiles</div><div class="d">Checking RegionHop defaults…</div></div>' +
-    '<span class="val"><button class="chipbtn o" data-action="rh-create">Create relay profiles</button></span>';
-  card.appendChild(statusRow);
-  const dEl = statusRow.querySelector('.d');
-  const btn = statusRow.querySelector('[data-action="rh-create"]');
-  const st = await REGIONHOP.status().catch(e => ({ available: false, enabled: false, locations: [], reason: String(e.message || e) }));
-  const panelRow = rows.find(r => rowLabelOf(r) === 'Panel URL');
-  if (panelRow) {
-    const v = panelRow.querySelector('.val');
-    if (v) disableWithReason(v, 'The panel URL ships in the build-time RegionHop defaults and is not editable here.');
-  }
-  const locRow = rows.find(r => rowLabelOf(r) === 'Locations');
-  if (locRow) {
-    const v = locRow.querySelector('.val');
-    if (v) {
-      v.textContent = st.available ? st.locations.length + ' location(s) ›' : '—';
-      disableWithReason(v, 'Locations come from the build-time RegionHop defaults; nothing to edit here.');
-    }
-  }
-  if (st.available) {
-    dEl.textContent = 'Available — exits: ' + st.locations.map(l => String(l.name).toUpperCase()).join(', ') +
-      (st.enabled ? '' : ' · RegionHop is off — turn it on above to create profiles.');
-  } else {
-    dEl.textContent = st.reason || 'RegionHop is unavailable in this build.';
-  }
-  if (!st.available) disableWithReason(btn, st.reason || 'RegionHop is unavailable in this build.');
-  else if (!st.enabled) disableWithReason(btn, 'RegionHop is off — turn it on above first.');
-  else btn.onclick = async () => {
-    try {
-      const ps = await REGIONHOP.makeProfiles();
-      const fresh = ps.filter(p => !(store.profiles || []).some(x => x.id === p.id));
-      if (fresh.length) await addProfiles(fresh);
-      showSvcNote(fresh.length
-        ? fresh.length + ' RegionHop relay profile(s) added — find them on the Servers page.'
-        : 'RegionHop relay profiles already exist — see Servers.');
-    } catch (e) { showSvcError(e); }
-  };
-}
 
 /* ---------- DPI Lab strategy scan (BUILD 2047, item 11) ----------
  * The REAL Senpai-class scan, built from what already ships: for
@@ -3460,7 +2925,7 @@ function wireSettingsPage() {
   document.querySelectorAll('#app .srow').forEach(row => {
     if (row.closest('.engine-section')) return; // wired by wireEngineSection
     const card = cardTitleOf(row);
-    if (card === 'RegionHop' || card === 'DPI Lab' || card === 'Logs') return; // dedicated wiring below
+    if (card === 'DPI Lab' || card === 'Logs') return; // dedicated wiring below
     const label = rowLabelOf(row);
     const l = label.toLowerCase();
     const val = row.querySelector('.val');
@@ -3537,8 +3002,6 @@ function wireSettingsPage() {
     else if (/health test interval/.test(l)) dis('Scheduled health tests are not implemented on Windows yet.');
     else if (/reconnect delay|reconnect attempts/.test(l)) dis('Auto-reconnect is not implemented on Windows yet.');
     else if (/routing by network type/.test(l)) dis('Android concept — Windows has no per-network-type routing here.');
-    else if (/^regionhop$/.test(l)) go(() => gotoSettingsCard('RegionHop'));
-    else if (/urnetwork source/.test(l)) go(() => { location.hash = '#/urnetwork'; });
     else if (/^username$/.test(l)) {
       val.textContent = (settingGet('lanAuthUser') || 'Not set') + ' ›';
       go(async () => {
@@ -3665,8 +3128,6 @@ function wireSettingsPage() {
     // FIX-ROUND3: the whole Logs-card row navigates, not just .val.
     bindSrowValRow(v.closest('.srow'), v, () => { location.hash = '#/logs'; });
   });
-  const rhCard = findCard('RegionHop');
-  if (rhCard) wireRegionHopCard(rhCard).catch(() => {});
   const dpiCard = findCard('DPI Lab');
   if (dpiCard) wireDpiLabCard(dpiCard);
   wireAppLockRows().catch(() => {});
@@ -3811,14 +3272,10 @@ function fmtBytes(n) {
  * wait for the port, measure, and ALWAYS stop in a finally. The
  * download runs in main (net:speedTest) through the session proxy. */
 const SPEED_TEST_URL = 'https://speed.cloudflare.com/__down?bytes=2000000';
-/* BUILD 2047 (item 6): the scratch port was 10811 — Psiphon's
- * SOCKS port (ENGINE_CFG.psiphon), so a speed test could collide
- * with a live Psiphon session (the owner's 2046 log shows the
- * scratch xray dying silently). 10809 is dedicated to the speed
- * test: every other port in the shell is taken by 10808 (V2Ray),
- * 10810 (Mozilla), 10811 (Psiphon), 10812 (usque), 11811
- * (Psiphon HTTP), 20810 (aether), 20862 (sing-box), 20864
- * (ciadpi), 10820 (Mozilla dashboard) and 49201 (Xray metrics) —
+/* BUILD 2047 (item 6): the scratch port is 10809, dedicated to
+ * the speed test: every other port in the shell is taken by 10808
+ * (V2Ray), 10810 (Mozilla), 20862 (sing-box), 20864 (ciadpi),
+ * 10820 (Mozilla dashboard) and 49201 (Xray metrics) —
  * 10809 is none of them. */
 const SPEED_TEST_PORT = 10809;
 async function speedTestProfile(p) {
@@ -3906,8 +3363,8 @@ function speedResultText(r) {
 }
 
 /* ---------- Servers page (B-3/H-5) ---------- */
-const PROTO_LABEL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', ss: 'Shadowsocks', wireguard: 'WireGuard', openvpn: 'OpenVPN', hysteria2: 'Hysteria2' };
-const CHIP_TO_PROTO = { 'All': 'all', 'VLESS': 'vless', 'VMess': 'vmess', 'Trojan': 'trojan', 'Shadowsocks': 'ss', 'WireGuard': 'wireguard', 'Hysteria2': 'hysteria2' };
+const PROTO_LABEL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', ss: 'Shadowsocks', hysteria2: 'Hysteria2' };
+const CHIP_TO_PROTO = { 'All': 'all', 'VLESS': 'vless', 'VMess': 'vmess', 'Trojan': 'trojan', 'Shadowsocks': 'ss', 'Hysteria2': 'hysteria2' };
 function protoGlyph(p) { return (PROTO_LABEL[p.protocol] || p.protocol || '??').slice(0, 2).toUpperCase(); }
 function renderServersPage() {
   const list = document.querySelector('.srvlist');
@@ -3978,7 +3435,7 @@ function renderServersPage() {
   if (!shown) {
     const empty = document.createElement('div');
     empty.className = 'srvrow';
-    empty.innerHTML = '<div class="grow"><div class="nm">No configs yet</div><div class="meta">Use Import above — paste a link, import a .conf / .ovpn file, or add a subscription.</div></div>';
+    empty.innerHTML = '<div class="grow"><div class="nm">No configs yet</div><div class="meta">Use Import above — paste a link or add a subscription.</div></div>';
     list.appendChild(empty);
   }
   renderInspector();
@@ -4109,7 +3566,6 @@ function wireServersPage() {
             if (!text) return;
             try { showSvcNote(await importLinksText(text)); } catch (e) { showSvcError(e); }
           } },
-        { label: 'Import file (.conf / .ovpn)…', fn: () => pickImportFile() },
         { label: 'QR image…', fn: () => pickQrImageFile() },
         { label: 'Add subscription…', fn: async () => {
             const url = await emberPrompt('Subscription URL:');
@@ -4143,263 +3599,6 @@ function wireServersPage() {
   });
 }
 
-/* ---------- URnetwork SDK engine mode (UI-S-B2 task 10) ----------
- * The ur.* contract drives the REAL SDK engine: Best Available
- * connect + country picker, state from ur.status ONLY. The
- * account key comes from the vault under the SAME key names the
- * account form below has always used ('urnetwork:<id>') — it is
- * handed to ur.connect per call and never logged/stored by the
- * host. BUILD 2050 (B-UR decided): the backend is the host's
- * ur-manager driving bringyour's vendor CLI (host/ur-manager.js);
- * when the CLI is absent the status resolves available:false
- * with the honest reason, which the paint below surfaces
- * verbatim. Polling is bounded: a 4 s interval that lives only
- * while the URnetwork page is shown (cleared on every render) or
- * the SDK reports connected. Managed profiles stay below as the
- * fallback. */
-let urPollTimer = null;
-/* BUILD 2049 (Item 4, D-9c): while the SDK reports connecting
- * or connected, polling CONTINUES off-page (a bare render()
- * must not freeze the word at 'connecting'); it stops for
- * real once the state settles idle/failed, or when forced by
- * the section's own re-wire. */
-let urLastState = '';
-function stopUrPolling(force) {
-  if (!force && (urLastState === 'connecting' || urLastState === 'connected')) return;
-  if (urPollTimer) { urPollTimer.stop(); urPollTimer = null; }
-}
-async function wireUrEngineSection() {
-  const rows = document.querySelector('.rows');
-  if (!rows || document.getElementById('ur-engine')) return;
-  const UR = window.EmberControllers.ur;
-  const div = document.createElement('div');
-  div.className = 'krow'; div.id = 'ur-engine';
-  div.innerHTML = `<div class="t"><div class="nm">SDK engine mode</div><div class="ds" id="ur-engine-state">Checking the URnetwork engine…</div></div>
-    <div class="val"><button class="chipbtn o" id="ur-best">Best Available</button>
-    <button class="chipbtn" id="ur-disconnect">Disconnect</button></div>`;
-  const countryWrap = document.createElement('div');
-  countryWrap.className = 'krow'; countryWrap.id = 'ur-countries-row';
-  countryWrap.innerHTML = `<div class="t"><div class="nm">Country</div><div class="ds">Pick an exit country, or use Best Available.</div></div>
-    <div class="val"><span class="pchips" id="ur-countries"></span></div>`;
-  rows.appendChild(div); rows.appendChild(countryWrap);
-  const stateEl = div.querySelector('#ur-engine-state');
-  const bestBtn = div.querySelector('#ur-best');
-  const discBtn = div.querySelector('#ur-disconnect');
-  const chipsEl = countryWrap.querySelector('#ur-countries');
-  const firstAccountKey = async () => {
-    const acct = (store.urnetworkAccounts || [])[0];
-    if (!acct) return null;
-    return window.ember.secrets.get('urnetwork:' + acct.id).catch(() => null);
-  };
-  // FIX-ADV B1: ur.connect is asynchronous — the
-  // word painted here comes ONLY from ur.status's state machine
-  // (idle/connecting/connected/failed + lastError), refreshed by
-  // the poll below. Connected is painted only when status's own
-  // connected field says so, never from a connect call returning.
-  let lastUrErrorShown = '';
-  const paint = st => {
-    if (st && st.state) urLastState = String(st.state); // BUILD 2049 (D-9c): the off-page poll continuation keys on this
-    if (!st) { stateEl.textContent = 'URnetwork engine state unavailable.'; return; }
-    if (!st.available) {
-      // BUILD 2050 (scan F-01): the host's reason IS the sentence —
-      // paint it verbatim, with no renderer prefix or suffix of our
-      // own (the reason already ends with the managed-profiles path).
-      stateEl.textContent = st.reason || 'The URnetwork SDK engine is unavailable in this build.';
-      disableWithReason(bestBtn, st.reason || 'SDK engine unavailable.');
-      disableWithReason(discBtn, st.reason || 'SDK engine unavailable.');
-      return;
-    }
-    if (st.state === 'failed') {
-      stateEl.textContent = 'Connect failed' + (st.lastError ? ': ' + st.lastError : '.');
-      if (st.lastError && st.lastError !== lastUrErrorShown) {
-        lastUrErrorShown = st.lastError;
-        showSvcError(new Error(st.lastError));
-      }
-      return;
-    }
-    if (st.state === 'connecting') {
-      stateEl.textContent = 'Connecting — the SDK is searching for a provider…';
-      return;
-    }
-    stateEl.textContent = st.connected
-      ? 'Connected' + (st.country ? ' — exit ' + st.country : '') +
-        // FIX-ADV H2 / BUILD 2050 (B-UR, migration maps §2.9a):
-        // tunneled means the vendor CLI's SOCKS front answers
-        // AND a through-SOCKS fetch has passed for this session —
-        // the host only reports connected once that proof passed,
-        // so a connected-but-untunneled paint should not occur;
-        // if it ever does, the sentence stays honest about it.
-        (st.tunneled ? ' · traffic proven through the engine' : ' · SDK session up, but traffic through the engine is not proven, so system traffic is not captured')
-      : 'Not connected — Best Available picks the exit, or pin a country.';
-  };
-  let st = null;
-  try { st = await UR.status(); } catch (e) { stateEl.textContent = 'URnetwork engine check failed: ' + (e.message || e); }
-  paint(st);
-  if (st && st.available) {
-    const key = await firstAccountKey();
-    if (!key) {
-      disableWithReason(bestBtn, 'Add a URnetwork account below first — its vault key is what the engine connects with.');
-    } else {
-      bestBtn.onclick = async () => {
-        try {
-          // Async connect (FIX-ADV B1): the call returns the
-          // 'connecting' word at once; the poll below follows
-          // ur.status to Connected or Failed from there.
-          paint(await UR.connect(key, ''));
-          showSvcNote('URnetwork engine: Best Available connect started — the state above follows ur.status.');
-        } catch (e) { showSvcError(e); }
-      };
-      // Country list (from the account session) as chips.
-      try {
-        const list = await UR.countries(key);
-        if (Array.isArray(list) && list.length) {
-          // The Session card's Countries stat paints from this
-          // real SDK list — never a baked number (Round-1 F5).
-          const sess = cardByHead(document, /session/i);
-          if (sess) sess.querySelectorAll('.stat').forEach(stEl => {
-            const l = stEl.querySelector('.l'); const n = stEl.querySelector('.n');
-            if (l && n && /countries/i.test(l.textContent)) n.textContent = String(list.length);
-          });
-          chipsEl.innerHTML = list.slice(0, 24).map(cn => '<span class="pchip">' + esc(cn.name || cn.id) + '</span>').join('');
-          wireChipGroup(chipsEl, async name => {
-            const cn = list.find(x => (x.name || x.id) === name);
-            if (!cn) return;
-            try {
-              paint(await UR.connect(key, cn.id || cn.name));
-              showSvcNote('URnetwork engine: connecting to ' + (cn.name || cn.id) + ' — watch the state above.');
-            } catch (e) { showSvcError(e); }
-          });
-        } else chipsEl.innerHTML = '<span class="ds">No country list from the SDK.</span>';
-      } catch (e) { chipsEl.innerHTML = '<span class="ds">Country list unavailable: ' + esc(e.message || e) + '</span>'; }
-    }
-    discBtn.onclick = async () => {
-      try { paint(await UR.disconnect()); } catch (e) { showSvcError(e); }
-      render();
-    };
-    // Bounded polling: refreshed state comes from ur.status
-    // only. BUILD 2049 (D-9c): the interval survives leaving
-    // the page while connecting/connected (render's
-    // stopUrPolling spares it) and stops once settled.
-    stopUrPolling(true);
-    urPollTimer = telemetryEvery(async () => {
-      if (currentScreen !== 'urnetwork' && urLastState !== 'connecting' && urLastState !== 'connected') {
-        stopUrPolling(true); return;
-      }
-      try { const st = await UR.status(); if (st && st.state) urLastState = String(st.state); if (currentScreen === 'urnetwork') paint(st); } catch { /* keep last painted state */ }
-    }, 4000);
-  }
-}
-
-/* ---------- URnetwork account form (unchanged behaviour) ---------- */
-function wireUrForm() {
-  const rows = document.querySelector('.rows');
-  if (!rows || document.getElementById('ur-form')) return;
-  // BUILD 2048K: the stored-account list (each row carries its
-  // Remove control) mounts above the Add form.
-  const list = document.createElement('div');
-  list.id = 'ur-accounts';
-  rows.appendChild(list);
-  renderUrAccounts();
-  const div = document.createElement('div');
-  div.className = 'krow'; div.id = 'ur-form';
-  div.innerHTML = `<div class="t"><div class="nm">Add account</div><div class="ds">API key is stored encrypted (safeStorage) — never in the state file.</div></div>
-    <div class="val"><input id="ur-label" placeholder="Label"><input id="ur-key" type="password" placeholder="API key">
-    <button class="chipbtn o" id="ur-add">Add</button></div>`;
-  rows.appendChild(div);
-  document.getElementById('ur-add').onclick = async () => {
-    const label = document.getElementById('ur-label').value.trim();
-    const key = document.getElementById('ur-key').value.trim();
-    if (!label || !key) return;
-    const id = 'ur-' + Date.now();
-    await window.ember.secrets.set('urnetwork:' + id, key);
-    store.urnetworkAccounts = [...(store.urnetworkAccounts || []), { id, label }];
-    await window.ember.store.set('urnetworkAccounts', store.urnetworkAccounts);
-    document.getElementById('ur-key').value = '';
-    renderUrAccounts();
-  };
-}
-
-/* ---------- URnetwork account removal (BUILD 2048K) ----------
- * The Add flow above had NO inverse: the secret bridge exposed
- * only get/set/has, so a removed account's `urn_` key would have
- * survived in the vault forever. Removal is now complete, in
- * this order: emberConfirm (the destructive-action shape every
- * other delete in this file uses) -> the live-session guard ->
- * the store record is dropped AND persisted -> the vault key is
- * deleted outright via secrets.delete('urnetwork:<id>').
- * Selection: there is no account picker in this build — the SDK
- * engine connects with the FIRST stored account (paintUrPage /
- * firstAccountKey in wireUrEngineSection), so the first account
- * IS the active one. Removing it falls back honestly to the
- * first remaining account (or none); removing any other account
- * never changes the active one.
- * Live-session guard shape — REFUSE, never disconnect-first:
- * silently tearing down a live tunnel the owner may be relying
- * on (other apps ride it) would be a worse surprise than the
- * removal itself, and this file's honest shape for "cannot do
- * that right now" is a surfaced reason (showSvcError /
- * disableWithReason), not a hidden side effect. Only the ACTIVE
- * account is guarded: a live session connected with ITS key —
- * any other account's key is not in use and removes freely. */
-function renderUrAccounts() {
-  const list = document.getElementById('ur-accounts');
-  if (!list) return;
-  list.innerHTML = '';
-  (store.urnetworkAccounts || []).forEach((acct, idx) => {
-    const row = document.createElement('div');
-    row.className = 'krow'; row.id = 'ur-account-' + acct.id;
-    row.innerHTML = '<div class="t"><div class="nm">' + esc(acct.label || 'URnetwork account') + '</div>' +
-      '<div class="ds">' + (idx === 0
-        ? 'Active account — the SDK engine connects with this account. Key lives in the vault.'
-        : 'Stored account — key lives in the vault.') + '</div></div>';
-    const val = document.createElement('div');
-    val.className = 'val';
-    const btn = document.createElement('button');
-    btn.className = 'chipbtn'; btn.id = 'ur-remove-' + acct.id; btn.textContent = 'Remove';
-    btn.onclick = () => { removeUrAccount(acct.id).catch(e => showSvcError(e)); };
-    val.appendChild(btn);
-    row.appendChild(val);
-    list.appendChild(row);
-  });
-}
-async function urSessionLive() {
-  try {
-    const UR = window.EmberControllers && window.EmberControllers.ur;
-    if (UR && typeof UR.status === 'function') {
-      const st = await UR.status();
-      if (st && (st.connected || isConnectedWord(st.state))) return true;
-    }
-  } catch { /* the engine word below is the other live proof */ }
-  return isConnectedWord(engineState.get('urnetwork'));
-}
-async function removeUrAccount(id) {
-  const accounts = store.urnetworkAccounts || [];
-  const acct = accounts.find(a => a.id === id);
-  if (!acct) return false;
-  const label = acct.label || 'URnetwork account';
-  if (!(await emberConfirm('Remove URnetwork account "' + label + '"? Its API key will be deleted from the vault.'))) return false;
-  const isActive = accounts[0] && accounts[0].id === id;
-  if (isActive && await urSessionLive()) {
-    showSvcError(new Error('URnetwork account "' + label + '" is the active account and a URnetwork session is live on it — disconnect URnetwork first, then remove the account.'));
-    return false;
-  }
-  store.urnetworkAccounts = accounts.filter(a => a.id !== id);
-  await window.ember.store.set('urnetworkAccounts', store.urnetworkAccounts);
-  if (window.ember.secrets && typeof window.ember.secrets.delete === 'function') {
-    await window.ember.secrets.delete('urnetwork:' + id);
-  } else if (window.ember.secrets) {
-    // Pre-2048K bridge (no secret:delete): clearing via set('')
-    // is main's other deletion path — the key still ends up gone.
-    await window.ember.secrets.set('urnetwork:' + id, '');
-  }
-  renderUrAccounts();
-  const next = store.urnetworkAccounts[0];
-  showSvcNote('URnetwork account "' + label + '" removed — its vault key was deleted.' +
-    (isActive ? (next
-      ? ' The SDK engine will now connect with "' + (next.label || 'URnetwork account') + '".'
-      : ' No URnetwork accounts remain.') : ''));
-  return true;
-}
 
 function wireControls() {
   // The engine section must be rebuilt BEFORE wireToggles so its
@@ -4433,7 +3632,6 @@ function wireControls() {
   if (currentScreen === 'settings') wireEngineSection();
   if (currentScreen === 'settings') wireSettingsPage();
   if (currentScreen === 'servers') wireServersPage();
-  if (currentScreen === 'urnetwork') { wireUrEngineSection().catch(() => {}); wireUrForm(); }
   if (currentScreen === 'logs') wireLogsPage();
 }
 
@@ -4477,8 +3675,7 @@ async function endTrafficSession() {
 /* ---------- connected-but-blocked watcher (FIX-ROUND2 item 2) ----------
  * The owner's standing exception (Android 2151): this alert ships
  * DEFAULT ON (settings.connectedButBlocked). While the v2ray
- * engine — or urnetwork, whose managed profiles ride the same
- * Xray core — reports Connected, evaluate every 15 s using ONLY
+ * engine reports Connected, evaluate every 15 s using ONLY
  * signals that already exist:
  *   (a) session downlink: the controllers' traffic poller hands
  *       deltas to onTrafficDelta above, which accumulates them
@@ -4548,7 +3745,7 @@ const blockedWatcher = {
     return p ? (p.downBytes || 0) : 0;
   },
   sync() {
-    const eng = ['v2ray', 'urnetwork'].find(e => isConnectedWord(engineState.get(e))) || null;
+    const eng = isConnectedWord(engineState.get('v2ray')) ? 'v2ray' : null;
     if (eng && this.timer && this.engine !== eng) this.stop();
     if (eng && !this.timer) {
       this.engine = eng;
@@ -4633,7 +3830,7 @@ const blockedWatcher = {
  * untouched — logs keep raw, user surfaces never). The
  * owner's 2052 session showed the unpeeled shape verbatim in
  * the UI: "Error invoking remote method 'svc:call': Error:
- * aether-register is already running". */
+ * xray-register is already running". */
 function stripTransportText(raw) {
   let text = String(raw == null ? '' : raw).trim();
   // Unwrap the IPC wrapper wherever it sits (Electron's own
@@ -4709,7 +3906,7 @@ function showEmergencyAlternatives(engine, err) {
     panel.appendChild(b);
   };
   addBtn('Try next best config', async () => {
-    const want = engine === 'urnetwork' ? 'v2ray' : engine;
+    const want = engine;
     let candidates = (store.profiles || []).filter(p => p.engine === want && !p.quarantined && p.id !== store.selectedProfileId);
     if (!candidates.length) candidates = (store.profiles || []).filter(p => p.engine === want && !p.quarantined);
     if (!candidates.length) { showSvcNote('No other non-quarantined config to try.'); return; }
@@ -4732,7 +3929,7 @@ function showEmergencyAlternatives(engine, err) {
     showSvcNote('Capture mode switched to ' + (!tun ? 'TUN' : 'Proxy') + ' — retrying.');
     await toggleConnect(engine);
   });
-  if (engine === 'v2ray' || engine === 'urnetwork') {
+  if (engine === 'v2ray') {
     addBtn('Enable ByeDPI hop and retry', async () => {
       await persistSetting('byedpiHop', true);
       showSvcNote('ByeDPI hop on — retrying through ciadpi.');
@@ -4755,7 +3952,7 @@ function showEmergencyAlternatives(engine, err) {
  * service.log. Fire-and-forget: a logging failure must never
  * disturb a connect. Purpose: the next PC log distinguishes
  * "never attempted" from "attempted and died in the shell"
- * (the 2046 log's WARP/OpenVPN silence was undiagnosable). */
+ * (the 2046 log's silence was undiagnosable). */
 /* BUILD 2050 (spec §2.4, D2): telemetry timers run through
  * mvEvery (renderer/mv-every.js — visibility-paused, with a
  * catch-up tick on return). The fallback keeps the plain
@@ -4797,15 +3994,10 @@ async function resolveFromRealState(engine, phase) {
   if (engine === 'lantern') {
     // The Lantern controller's running accessor already tracks
     // the daemon word the re-read just refreshed.
-  } else if (engine === 'warp') {
-    CTRLS.warp.wg.running = !!rs.running;
   } else if (c) {
     c.running = !!rs.running;
   }
   engineState.set(engine, rs.word);
-  if ((engine === 'emberwarp' || engine === 'masque') && CTRLS.emberwarp) {
-    for (const f of CTRLS.emberwarp.faceEngines) engineState.set(f, rs.word);
-  }
   shellLog('shell resolveFromRealState engine=' + engine + ' phase=' + (phase || '') +
     ' word=' + rs.word + (rs.detail ? ' detail=' + rs.detail : ''));
   return rs;
@@ -4819,7 +4011,6 @@ async function cancelInFlightConnect(engine, c) {
   shellLog('shell toggleConnect engine=' + engine + ' second tap during Connecting = deliberate cancel');
   try {
     if (engine === 'lantern') await c.disconnect();
-    else if (engine === 'warp') await c.disconnect();
     else if (typeof c.stop === 'function') await c.stop();
   } catch (e) {
     // The cancel's teardown was refused — resolve from the
@@ -4828,7 +4019,7 @@ async function cancelInFlightConnect(engine, c) {
     refreshRailStates(); refreshConnectBar();
     return;
   }
-  if (engine === 'v2ray' || engine === 'urnetwork') {
+  if (engine === 'v2ray') {
     if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
     await endTrafficSession().catch(() => {});
   }
@@ -4836,30 +4027,6 @@ async function cancelInFlightConnect(engine, c) {
   showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' connect cancelled.');
   refreshRailStates(); refreshConnectBar();
 }
-/* BUILD 2052 (W4): stop every OTHER connected engine before a
- * Psiphon connect — the old host's exclusivity rule. Best-effort
- * per engine (a refusal is logged, never fatal), and every stop
- * is written to service.log so the sequencing is provable from
- * the log alone. The two Aether faces are one engine — starting
- * one never "stops" the other. */
-async function stopOtherConnectedEngines(selfEngine) {
-  for (const name of Object.keys(CTRLS)) {
-    if (name === selfEngine) continue;
-    if ((selfEngine === 'emberwarp' || selfEngine === 'masque') && (name === 'emberwarp' || name === 'masque')) continue;
-    const other = CTRLS[name];
-    if (!other || !other.running) continue;
-    try {
-      shellLog('shell exclusivity: stopping ' + name + ' before ' + selfEngine + ' connect');
-      if (name === 'lantern' || name === 'warp') await other.disconnect();
-      else if (name === 'v2ray') await other.stop('singbox');
-      else if (typeof other.stop === 'function') await other.stop();
-      else if (typeof other.disconnect === 'function') await other.disconnect();
-    } catch (e) {
-      shellLog('shell exclusivity: stop of ' + name + ' refused: ' + (e && e.message ? e.message : String(e)));
-    }
-  }
-}
-
 async function toggleConnect(engine) {
   if (!engine || !CTRLS[engine]) return;
   const c = CTRLS[engine];
@@ -4899,7 +4066,7 @@ async function toggleConnect(engine) {
   // controllers refine it (Starting / Registering / …) as the
   // connect proceeds, and the catch below resolves it to Failed.
   // Without this, a connect whose first step is a slow await
-  // (OpenVPN config materialisation, sing-box config write)
+  // (sing-box config write)
   // showed a dead, idle-looking ring until it finished.
   // BUILD 2048 (scan F-8): capture wasConnected BEFORE the
   // pre-paint below overwrites the word. LanternEngine has no
@@ -4913,9 +4080,7 @@ async function toggleConnect(engine) {
   try {
     if (engine === 'lantern') {
       if (wasConnected) await c.disconnect(); else await c.connect(store.lantern && store.lantern.selectedServer);
-    } else if (engine === 'warp') {
-      await c.toggle();
-    } else if (engine === 'v2ray' || engine === 'urnetwork') {
+    } else if (engine === 'v2ray') {
       const sb = CTRLS.singbox; // sing-box second core (hy2/tuic/naive/snell/anytls profiles)
       if (c.running || (sb && sb.running)) {
         if (sb && sb.running) await sb.stop(); else await c.stop();
@@ -4923,8 +4088,7 @@ async function toggleConnect(engine) {
         await endTrafficSession();
         // BUILD 2055 (WS3): user intent — a deliberate disconnect
         // of the last covered session releases the kill switch
-        // (the helper filters: urnetwork is not covered and never
-        // disarms; a still-Connected Mozilla session holds it).
+        // (a still-Connected Mozilla session holds it).
         await killSwitchUserDisconnected(engine);
       }
       else {
@@ -4994,33 +4158,6 @@ async function toggleConnect(engine) {
         }
         trafficSession = { engine, profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
       }
-    } else if (engine === 'wireguard') {
-      if (c.running) await c.stop();
-      else {
-        const p = selectedProfileFor('wireguard');
-        if (!p || !p.confText) throw new Error('No WireGuard config selected — import a .conf profile first.');
-        if (p.quarantined) throw new Error('Profile "' + p.name + '" is quarantined by the ping sweep — restore it on the Servers page first.');
-        // The selected profile's identity names the tunnel on the
-        // service (audit W5) — never a shared constant.
-        await c.start(p.confText, p.name || p.id);
-      }
-    } else if (engine === 'openvpn') {
-      await c.toggle(selectedProfileFor('openvpn'));
-      // BUILD 2055 (WS3): user intent — a deliberate OpenVPN
-      // disconnect releases the kill switch when it was the last
-      // covered session (OpenVPN is covered: the host resolves
-      // its fixed adapter name).
-      if (wasConnected) await killSwitchUserDisconnected(engine);
-    } else if (engine === 'psiphon' && !wasConnected) {
-      // BUILD 2052 (W4): engine exclusivity before a Psiphon
-      // connect — the old host's rule ("One tunnel at a time:
-      // the other engines go off first"). On the owner's
-      // 2026-12-01 run xray/mozilla/psiphon were alive together
-      // and Psiphon read OUR OWN TUN as its network
-      // (networkType=VPN) while its dials died inside the other
-      // engine's bridge window.
-      await stopOtherConnectedEngines('psiphon');
-      await c.toggle(undefined, undefined, { proxyMode });
     } else if (engine === 'mozilla' && !wasConnected) {
       /* BUILD 2049 (Item 1, D1): the connect-time bootstrap
        * handoff — prepareIfNeeded runs BEFORE the core is told
@@ -5038,14 +4175,13 @@ async function toggleConnect(engine) {
       }
       await c.toggle(undefined, undefined, { proxyMode });
     } else {
-      // mozilla disconnect / psiphon / emberwarp / masque (ProcEngine family)
+      // mozilla disconnect (ProcEngine family)
       const ksWasConnected = wasConnected;
       await c.toggle(undefined, undefined, { proxyMode });
       // BUILD 2055 (WS3): user intent — a deliberate disconnect
       // releases the kill switch when it was the last covered
-      // session (the helper filters: psiphon / emberwarp /
-      // masque are not covered and never disarm; a connect —
-      // wasConnected false — never reaches the disarm).
+      // session (a connect — wasConnected false — never reaches
+      // the disarm).
       if (ksWasConnected) await killSwitchUserDisconnected(engine);
     }
   } catch (e) {
@@ -5228,9 +4364,7 @@ async function boot() {
   const maybeReconcile = data => {
     if (reconciled || !data || data.state !== 'running') return;
     reconciled = true;
-    const wgProfileNames = (store.profiles || []).filter(p => p.engine === 'wireguard')
-      .map(p => p.name || p.id);
-    adoptionPromise = reconcile({ wgProfileNames, proxyMode: settingGet('tunMode') === false,
+    adoptionPromise = reconcile({ proxyMode: settingGet('tunMode') === false,
       sessionEngine: store.selectedEngine }).then(async () => {
       // settings.autoConnect consumer: connect the selected engine
       // once at boot, only when nothing was adopted live.

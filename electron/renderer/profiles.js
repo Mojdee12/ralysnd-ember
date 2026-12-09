@@ -5,12 +5,8 @@
  *  - Share links: vless://, vmess:// (base64 JSON), trojan://, ss://
  *    (both the legacy base64(method:password@host:port) form and the
  *    SIP002 base64(method:password)@host:port form).
- *  - Files: .conf (WireGuard — the full config text is kept on the
- *    profile and fed to the wg.* service path at connect) and
- *    .ovpn (OpenVPN — the text is kept on the profile as configText;
- *    the service's ovpn.start takes a configPath — when a profile
- *    has text but no path, controllers.js OpenVpnEngine.start
- *    materialises the text to a file via writeEngineConfig).
+ *  - Files: none — WireGuard .conf and OpenVPN .ovpn file imports
+ *    were removed with those engines in build 2059.
  *  - Subscription URLs: fetched by app.js, body base64-decoded when it
  *    looks like base64, then every line parsed as a share link.
  *
@@ -295,30 +291,6 @@ function parseSubscriptionBody(body) {
 
 /* ---------- file imports ---------- */
 
-function parseWireGuardConf(text, fileName) {
-  const t = String(text || '');
-  if (!/\[Interface\]/i.test(t) || !/\[Peer\]/i.test(t)) throw new Error('Not a WireGuard config (no [Interface]/[Peer])');
-  const ep = /Endpoint\s*=\s*([^\s:]+):(\d+)/i.exec(t);
-  return normalizeProfile({
-    id: newId(), protocol: 'wireguard', engine: 'wireguard',
-    name: safeName(String(fileName || '').replace(/\.conf$/i, ''), 'WireGuard tunnel'),
-    address: ep ? ep[1] : '', port: ep ? Number(ep[2]) : 51820, security: 'none',
-    confText: t,
-  });
-}
-
-function parseOvpn(text, fileName) {
-  const t = String(text || '');
-  const remote = /^\s*remote\s+(\S+)\s+(\d+)/im.exec(t);
-  if (!remote && !/^\s*client\b/im.test(t)) throw new Error('Not an OpenVPN profile (no remote/client directive)');
-  return normalizeProfile({
-    id: newId(), protocol: 'openvpn', engine: 'openvpn',
-    name: safeName(String(fileName || '').replace(/\.ovpn$/i, ''), 'OpenVPN profile'),
-    address: remote ? remote[1] : '', port: remote ? Number(remote[2]) : 1194, security: 'tls',
-    configText: t,
-  });
-}
-
 /* ---------- profile → Xray config ---------- */
 
 function streamSettings(p) {
@@ -373,9 +345,7 @@ function outboundFor(p) {
     }] } };
   }
   if (p.protocol === 'socks') {
-    // Plain SOCKS5 server profile — this is how RegionHop relay
-    // configs (controllers.js RegionHopController.makeProfiles) run
-    // on the existing V2Ray path. params.username/password carry
+    // Plain SOCKS5 server profile. params.username/password carry
     // the relay auth when the relay requires it.
     const server = { address: p.address, port: p.port };
     if (pr.username) server.users = [{ user: pr.username, pass: pr.password || '' }];
@@ -676,4 +646,4 @@ function buildSingboxConfig(profile, settings, opts) {
   return cfg;
 }
 
-window.EmberProfiles = { parseLink, parseSubscriptionBody, parseWireGuardConf, parseOvpn, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, DNS_PRESETS };
+window.EmberProfiles = { parseLink, parseSubscriptionBody, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, DNS_PRESETS };

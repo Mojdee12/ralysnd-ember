@@ -12,12 +12,14 @@
  * name an arbitrary exe (the bug-guard side-effect of the old
  * pipe gate, preserved per R-02/R-03).
  *
- * The table is in lockstep with three sources, all pinned by
+ * The table is in lockstep with two sources, all pinned by
  * the foundation stub suite:
- *   - the Go allowlist (core/cmd/ember-service/manager.go) —
- *     every `spawn`-kind basename below is in allowedExes;
  *   - the renderer's ENGINE_CFG (renderer/controllers.js) —
- *     every engine's folder/exe resolves identically here;
+ *     every engine's folder/exe resolves identically here
+ *     (BUILD 2059, D-17: the Go allowlist source retired with
+ *     core/cmd/ember-service/; ENGINE_CFG is now the live
+ *     source of truth, plus the documented host-only spawns
+ *     tunBridge + ciadpi);
  *   - the packaging scripts (scripts/build-windows.ps1,
  *     scripts/fetch-windows-sidecars.ps1) — every basename is
  *     named there, i.e. exists in the shipped tree (the
@@ -25,31 +27,21 @@
 const path = require('path');
 
 /* key → { folder, exe, kind }
- * kind 'spawn': a proc-manager-spawnable engine binary (Go
- *   allowlist member).
- * kind 'tool': a bundled tool the host runs for a named duty
- *   (tapctl — OpenVPN adapter provisioning/removal, R-16/R-43);
- *   never a proc-manager engine spawn. */
+ * kind 'spawn': a proc-manager-spawnable engine binary (an
+ *   ENGINE_CFG engine or a documented host-only spawn).
+ * BUILD 2059: the dropped engines' entries (psiphon, openvpn,
+ *   usque, aether, urnetwork, amneziawg) and the tapctl tool
+ *   entry are deleted with the 2059 engine cut (R-CUT §8).
+ * tapctl's only remaining use — uninstall-cleanup duty 2,
+ * the one-cycle OpenVPN-adapter residue removal (D-18) —
+ * resolves the staged path directly instead of through
+ * this table. */
 const BINARIES = {
   xray:            { folder: 'xray',      exe: 'xray.exe',             kind: 'spawn' },
   mozillaCore:     { folder: 'core',      exe: 'firefox-vpn-core.exe', kind: 'spawn' },
   tunBridge:       { folder: 'core',      exe: 'ember-tun-bridge.exe', kind: 'spawn' },
-  psiphon:         { folder: 'psiphon',   exe: 'psiphon-core.exe',     kind: 'spawn' },
-  openvpn:         { folder: 'openvpn',   exe: 'openvpn.exe',          kind: 'spawn' },
-  tapctl:          { folder: 'openvpn',   exe: 'tapctl.exe',           kind: 'tool' },
   singbox:         { folder: 'singbox',   exe: 'sing-box.exe',         kind: 'spawn' },
-  usque:           { folder: 'usque',     exe: 'usque.exe',            kind: 'spawn' },
-  aether:          { folder: 'aether',    exe: 'aether.exe',           kind: 'spawn' },
   lanternd:        { folder: 'lantern',   exe: 'lanternd.exe',         kind: 'spawn' },
-  /* BUILD 2050 (B-UR, R-28): the URnetwork vendor CLI — the
-   * ONE spawn entry with no Go-allowlist counterpart: the
-   * retired service never spawned this exe (it linked the
-   * SDK in-process), and the owner's B-UR decision (MLM's
-   * vendor-CLI shape) makes it a host child instead. The
-   * foundation suite carries this as a named exception, not
-   * a silent gap. */
-  urnetwork:       { folder: 'urnetwork', exe: 'urnetwork.exe',        kind: 'spawn' },
-  amneziawg:       { folder: 'wireguard', exe: 'amneziawg.exe',        kind: 'spawn' },
   ciadpi:          { folder: 'zapret',    exe: 'ciadpi.exe',           kind: 'spawn' },
 };
 

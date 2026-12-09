@@ -221,7 +221,7 @@ async function main() {
   const rawCall = pipe.callOk.bind(pipe);
   global.window = {
     __appRoot: ROOT,
-    __emberSettings: { emberwarpEngine: 'usque' },
+    __emberSettings: { mozillaBootstrap: 'off' },
     ember: {
       call: async (method, params) => { calls.push({ method, params }); return rawCall(method, params); },
       tcpPing: async (host, port) => ({ ok: await tcpPing(port) }),
@@ -306,18 +306,10 @@ async function main() {
     typeof EC.isConnectedWord === 'function' &&
     EC.isConnectedWord('Disconnected') === false && EC.isConnectedWord('Connected') === true &&
     EC.isConnectedWord(' disconnected ') === false);
-  EC.engineState.set('warp', 'Disconnected');
+  EC.engineState.set('mozilla', 'Disconnected');
   check('L2 EngineState.anyLive is false when the only live-ish word is Disconnected',
     EC.engineState.anyLive() === false);
-  EC.engineState.set('warp', 'Idle');
-
-  const wgConf = '[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.0.0.2/32\n' +
-    '[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = 127.0.0.1:51820\nAllowedIPs = 0.0.0.0/0\n';
-  let wgError = null;
-  try { await EC.controllers.wireguard.start(wgConf); } catch (e) { wgError = e; }
-  check('L2 WireGuard start on a host without the tunnel tooling fails honestly (never Connected)',
-    !!wgError && EC.engineState.get('wireguard') !== 'Connected',
-    wgError ? String(wgError.message || wgError) : 'no error thrown');
+  EC.engineState.set('mozilla', 'Idle');
 
   /* ---------- G-2 (BUILD 2049, delta2049-lantern.md): the Lantern leg ----------
    * The radiance daemon's GET /vpn/status answers a BARE JSON

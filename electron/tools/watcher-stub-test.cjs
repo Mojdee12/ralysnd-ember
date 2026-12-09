@@ -3,14 +3,15 @@
  * this module's scope, exactly like the FIX-ROUND2 original. */
 /* Watcher + shell stub tests (FIX-ROUND2 originals, made
  * permanent in the repo by FIX-ADV M3 — the regression lock for
- * the connected-but-blocked watcher, the fitStage clamp, the
- * traffic poller's rebase, and the per-profile WireGuard name).
+ * the connected-but-blocked watcher, the fitStage clamp, and
+ * the traffic poller's rebase. (BUILD 2059: the per-profile
+ * WireGuard name leg died with the WG engine cut.)
  *
  * No copies: part 1 extracts the REAL functions from
  * renderer/app.js and asserts their behaviour; part 2 loads the
  * REAL renderer/profiles.js + renderer/controllers.js under a
  * window stub (the same shape the contract suite uses) and
- * drives the REAL trafficPoller and WgEngine.
+ * drives the REAL trafficPoller.
  *
  * Run: node electron/tools/watcher-stub-test.cjs
  * Exit code is the gate: 0 = all green. */
@@ -99,7 +100,6 @@ ok(r.s === 1.5 && r.left === 840 && r.top === 405,
     ember: {
       call: async (method, params) => {
         calls.push({ method, params });
-        if (method === 'wg.state') return { running: true, state: 'running' };
         return {};
       },
       fetchText: async () => ({ ok: true, text: totalsText }),
@@ -111,7 +111,7 @@ ok(r.s === 1.5 && r.left === 840 && r.top === 405,
   eval(fs.readFileSync(path.join(rendererDir, 'profiles.js'), 'utf8').replace(/\r\n/g, '\n'));
   eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   const EC = global.window.EmberControllers;
-  ok(!!EC && !!EC.trafficPoller && !!EC.controllers.wireguard, 'controllers load under the stub');
+  ok(!!EC && !!EC.trafficPoller, 'controllers load under the stub');
 
   // ---- trafficPoller (FIX-ADV M5): a totals decrease (core
   // restart) rebases — delta 0 for that sample, and the NEXT
@@ -136,23 +136,6 @@ ok(r.s === 1.5 && r.left === 840 && r.top === 405,
   await poller.tick();
   ok(deltas.length === 2 && deltas[1].up === 50 && deltas[1].down === 60,
     'poller: post-restart growth counts from the rebased baseline only');
-
-  // ---- WgEngine per-profile name (FIX-ADV W5): the profile
-  // engine carries NO fixed name, so the profile-supplied name
-  // reaches wg.start sanitised to the service's charset; WARP's
-  // engine keeps its fixed name.
-  const wg = EC.controllers.wireguard;
-  ok(wg.fixedName === null, 'W5: the wireguard engine has no fixed tunnel name');
-  ok(EC.controllers.warp.wg.fixedName === 'warp', 'W5: the WARP engine keeps its fixed name');
-  ok(wg.nameFor('Home NL #1') === 'Home_NL__1', 'W5: nameFor sanitises to the service charset');
-  ok(wg.nameFor('') === 'ember', 'W5: an empty profile name falls back to the engine default');
-  ok(wg.nameFor('...') === 'ember', 'W5: a name that sanitises to nothing falls back to the default');
-  calls.length = 0;
-  await wg.start('[Interface]\nPrivateKey = x\n[Peer]\n', 'Home NL #1');
-  const start = calls.find(c => c.method === 'wg.start');
-  ok(!!start && start.params.name === 'Home_NL__1',
-    'W5: wg.start receives the sanitised PROFILE name, not a fixed constant');
-  ok(wg.activeName === 'Home_NL__1', 'W5: the engine remembers the profile tunnel name for stop/state');
 
   console.log(fails ? ('\n' + fails + ' FAILURES') : '\nALL STUB TESTS PASS');
   process.exit(fails ? 1 : 0);

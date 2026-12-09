@@ -11,18 +11,10 @@
  *       is not adoptable and falling into prepareMozillaData,
  *       whose bind test would see OUR OWN core's port taken and
  *       move the config away from the live core.
- *  2  Psiphon connectGen race: waitTunnelProof must re-check the
- *       generation AFTER the gate fetch awaits — a fetch that
- *       returns ok after stop() bumped the generation is stale
- *       and must NOT prove the tunnel; and the ladder wrapper's
- *       cancelled branches must clear `running` as well as the
- *       state word, so a torn-down engine never reports
- *       running=true.
- *  3  EmberWarp adoption S-4 parity: proveProcLive's EmberWarp
- *       branch earns Connected on the SOCKS fetch alone, but
- *       start() in TUN mode additionally requires the direct
- *       (post-bridge) fetch proof. Adoption in TUN mode must
- *       require directFetchProof too; proxy mode must not.
+ *  2  [RETIRED with the 2059 engine cut: the Psiphon
+ *       connectGen race — PsiphonEngine is deleted.]
+ *  3  [RETIRED with the 2059 engine cut: EmberWarp adoption
+ *       S-4 parity — EmberWarp is deleted.]
  *
  * Loads the REAL renderer/controllers.js under a window stub
  * (the probe2044 / repair2048c shape) and extracts main.js's
@@ -58,11 +50,6 @@ const S = {
   corePort: 0,            // the port the (stub) core actually answers on
   dashboardLivePort: 10820, // the port main's httpLocal currently aims at
   recordedListen: null, recordedCalls: 0,
-  psiRunning: false,
-  fetchSocks: { ok: true, bytes: 1000, ms: 5 },
-  fetchDirect: { ok: true, text: 'x' },
-  speedTestFn: null, speedTestCalls: 0,
-  storeData: { aetherRegistered: true },
 };
 let EC = null;
 
@@ -72,24 +59,14 @@ async function svcImpl(method, params) {
     case 'shell.log': return { ok: true };
     case 'proc.state':
       if (params.name === 'mozilla') return { running: S.mozRunning };
-      if (params.name === 'psiphon') return { running: S.psiRunning };
-      if (params.name === 'aether' || params.name === 'usque') return { running: true };
       return { running: false };
     case 'proc.start':
       if (params.name === 'mozilla') { S.mozRunning = true; S.mozStarts++; }
-      if (params.name === 'psiphon') {
-        S.psiRunning = true;
-        // start() resets tunnelCount per rung; the core's own
-        // Tunnels notice is what re-arms it before the gate fetch.
-        if (EC) setTimeout(() => EC.controllers.psiphon.onOutput('{"noticeType":"Tunnels","data":{"count":1}}'), 30);
-      }
       return { ok: true };
     case 'proc.stop':
       if (params.name === 'mozilla') S.mozRunning = false;
-      if (params.name === 'psiphon') S.psiRunning = false;
       return { ok: true };
     case 'tun.state': return { state: 'up' };
-    case 'wg.state': return { running: false, state: 'stopped' };
     case 'lantern.state': return { running: false };
     case 'lantern.call': return { status: 200, body: JSON.stringify({ state: 'Disconnected' }) };
     default: return { ok: true };
@@ -98,14 +75,15 @@ async function svcImpl(method, params) {
 
 global.window = {
   __appRoot: 'C:\\app',
-  __emberSettings: { tunMode: true, emberwarpEngine: 'aether' },
+  __emberSettings: { tunMode: true },
   ember: {
     call: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
-    store: { get: async k => (k in S.storeData ? S.storeData[k] : null), set: async (k, v) => { S.storeData[k] = v; } },
+    store: { get: async () => null, set: async () => {} },
     tcpPing: async () => ({ ok: true, ms: 1 }),
-    speedTest: async opts => { S.calls.push(['speedTest', opts]); S.speedTestCalls++; return S.speedTestFn ? S.speedTestFn() : S.fetchSocks; },
-    fetchText: async url => { S.calls.push(['fetchText', { url }]); return S.fetchDirect; },
+    /* Plain proof fetch: Mozilla start() proves traffic through
+     * the core proxy via speedTest. */
+    speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => { S.prepMozCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10822' }; },
     /* The read-only recorded-listen bridge (main.js
@@ -121,8 +99,6 @@ global.window = {
       }
       return S.recordedListen;
     },
-    stagePsiphon: async () => ({ ok: true, dataDir: 'C:\\ud\\psiphon', configPath: 'C:\\ud\\psiphon\\psiphon.config', serverListPath: 'C:\\ud\\psiphon\\server_entries.txt' }),
-    aetherIdentityExists: async () => true,
     httpLocal: async () => (S.dashboardLivePort === S.corePort
       ? { status: 200, json: { state: 'ready' }, text: '' }
       : { status: 0, error: 'dashboard unreachable', json: null }),
@@ -228,61 +204,6 @@ function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c
   S.mozRunning = false;
   await moz.stop().catch(() => {});
   resetEngine(moz, 'mozilla');
-
-  /* ================= 2. Psiphon connectGen race ================= */
-  const gateSlice = sliceOf(ctrlSrc, 'async waitTunnelProof', 'async stop()');
-  const fetchIdx = gateSlice.indexOf('speedTest');
-  ok(fetchIdx >= 0 && gateSlice.lastIndexOf('connectGen') > fetchIdx,
-    'Psiphon race: waitTunnelProof re-checks connectGen AFTER the gate fetch await (static)',
-    'fetchIdx=' + fetchIdx + ' lastGenIdx=' + gateSlice.lastIndexOf('connectGen'));
-
-  const psi = EC.controllers.psiphon;
-  resetEngine(psi, 'psiphon');
-  psi.ladderRungs = [{ name: 'r1', protocols: null, budgetMs: 60000 }];
-  psi.tunnelCount = 1; psi.tunnelLost = false;   // the gate goes straight to its fetch
-  S.psiRunning = false; S.speedTestCalls = 0;
-  let releaseFetch = null;
-  S.speedTestFn = () => new Promise(res => { releaseFetch = () => res({ ok: true, bytes: 1000, ms: 5 }); });
-  S.words.length = 0;
-  let psiSettled = false, psiErr = null;
-  const psiP = psi.start([], null, { proxyMode: true })
-    .then(() => { psiSettled = true; }, e => { psiSettled = true; psiErr = e; });
-  const waitDeadline = Date.now() + 10000;
-  while (!releaseFetch && Date.now() < waitDeadline) await sleep(100);
-  ok(!!releaseFetch, 'Psiphon race: the gate fetch is in flight', 'speedTestCalls=' + S.speedTestCalls);
-  await psi.stop();                    // the owner disconnects mid-fetch: gen bumps, engine torn down
-  if (releaseFetch) releaseFetch();    // …and only THEN does the fetch return ok
-  await Promise.race([psiP, sleep(8000)]);
-  ok(psiSettled, 'Psiphon race: the start settles after the mid-fetch stop()', psiErr && psiErr.message);
-  ok(psi.running === false, 'Psiphon race: running === false after the stale fetch returned ok', 'running=' + psi.running);
-  ok(EC.engineState.get('psiphon') !== 'Connected' && !S.words.includes('psiphon:Connected'),
-    'Psiphon race: the stale fetch never earns Connected', EC.engineState.get('psiphon'));
-  S.speedTestFn = null;
-  psi.ladderRungs = null; psi.tunnelCount = 0;
-
-  /* ================= 3. EmberWarp adoption S-4 parity ================= */
-  const ew = EC.controllers.emberwarp, mq = EC.controllers.masque;
-  global.window.__emberSettings = { tunMode: true, emberwarpEngine: 'aether' };
-  resetEngine(ew, 'emberwarp'); resetEngine(mq, 'masque');
-  S.fetchSocks = { ok: true, bytes: 1000, ms: 5 };
-  S.fetchDirect = { ok: false, error: 'tun fetch boom' };
-  await EC.reconcile({});
-  ok(EC.engineState.get('emberwarp') !== 'Connected' && !ew.running,
-    'S-4 parity: TUN adoption + SOCKS proof ok + direct fetch FAILS -> NOT Connected', EC.engineState.get('emberwarp'));
-  S.fetchDirect = { ok: true, text: 'x' };
-  await EC.reconcile({});
-  ok(EC.engineState.get('emberwarp') === 'Connected' && ew.running === true,
-    'S-4 parity: TUN adoption + SOCKS proof ok + direct fetch ok -> Connected', EC.engineState.get('emberwarp'));
-  resetEngine(ew, 'emberwarp'); resetEngine(mq, 'masque');
-  // Proxy mode: no TUN was raised by the adopted session, so no
-  // direct-fetch proof may be demanded.
-  global.window.__emberSettings = { tunMode: false, emberwarpEngine: 'aether' };
-  S.fetchDirect = { ok: false, error: 'tun fetch boom' };
-  await EC.reconcile({});
-  ok(EC.engineState.get('emberwarp') === 'Connected' && ew.running === true,
-    'S-4 parity: PROXY-mode adoption does NOT demand the direct fetch (SOCKS proof alone adopts)', EC.engineState.get('emberwarp'));
-  resetEngine(ew, 'emberwarp'); resetEngine(mq, 'masque');
-  global.window.__emberSettings = { tunMode: true, emberwarpEngine: 'aether' };
 
   console.log('---');
   console.log(count + ' checks, ' + fails + ' failures');

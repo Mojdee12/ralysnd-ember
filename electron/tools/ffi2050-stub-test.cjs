@@ -86,7 +86,7 @@ function sectionStore() {
   const fake = createFakeKoffi();
   const prot = createProtector({ platform: 'win32', koffi: fake });
   const f = 'C:\\ProgramData\\Ralysnd Ember\\ember2050-test.json';
-  const d = 'C:\\ProgramData\\Ralysnd Ember\\wireguard';
+  const d = 'C:\\ProgramData\\Ralysnd Ember\\lantern';
   const e1 = prot.secureFile(f);
   ok(e1 === null, 'B: secureFile completes the full ConvertSD → GetDacl → SetNamed chain', e1 && e1.message);
   const e2 = prot.secureDir(d);

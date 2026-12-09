@@ -7,8 +7,11 @@
  * fixed contract: svc('killswitch.arm', {engine}) /
  * svc('killswitch.disarm', {}) / svc('killswitch.state', {}) →
  * {armed, interfaceIndex}; the covered set is exactly
- * {v2ray, mozilla, openvpn} (KILLSWITCH_ENGINES in app.js — it must match
- * the host resolver's coverage).
+ * {v2ray, mozilla} (KILLSWITCH_ENGINES in app.js — it must match
+ * the host resolver's coverage). OpenVPN died with the 2059
+ * engine cut; the coverage copy now lives in templates.json
+ * (settings row + lantern engine row), not in a KILLSWITCH_COPY
+ * const in app.js.
  *
  *   (i)   the Settings toggle is LIVE: toggleBinding +
  *         engineToggleBinding return {key:'killSwitch'} (no
@@ -141,9 +144,9 @@ try {
   const src = [
     extractConst(appSrc, 'const ENGINE_LABEL'),
     extractConst(appSrc, 'const KILLSWITCH_ENGINES'),
-    // line-based: the copy string itself contains a ';'
-    appSrc.slice(appSrc.indexOf('const KILLSWITCH_COPY'),
-      appSrc.indexOf('\n', appSrc.indexOf('const KILLSWITCH_COPY'))),
+    // BUILD 2059: the coverage copy lives in templates.json
+    // now (no KILLSWITCH_COPY const in app.js anymore) — the
+    // suite reads it from the parsed templates below.
     extractFn(appSrc, 'const SETTING_DEFAULTS'),
     extractFn(appSrc, 'function settingGet'),
     extractFn(appSrc, 'async function persistSetting'),
@@ -160,7 +163,7 @@ try {
     extractFn(appSrc, 'function engineToggleBinding'),
     extractFn(appSrc, 'function toggleBinding'),
   ].join('\n');
-  eval(src + '\n;F = { KILLSWITCH_ENGINES, KILLSWITCH_COPY, settingGet, persistSetting, ' +
+  eval(src + '\n;F = { KILLSWITCH_ENGINES, settingGet, persistSetting, ' +
     'killSwitchCall, killSwitchCovered, killSwitchAnyCoveredLive, killSwitchArm, killSwitchDisarm, ' +
     'killSwitchUserDisconnected, killSwitchOnToggleFlip, killSwitchReconcileOnBoot, ' +
     'engineToggleBinding, toggleBinding };');
@@ -170,7 +173,7 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
 
 (async () => {
   if (!F || !CTRLS) { console.log('---'); console.log(count + ' checks, ' + fails + ' failures'); process.exit(1); }
-  const drainWords = () => { for (const e of ['v2ray', 'mozilla', 'warp']) engineState.set(e, 'Idle'); };
+  const drainWords = () => { for (const e of ['v2ray', 'mozilla', 'lantern']) engineState.set(e, 'Idle'); };
 
   /* ================= (i) the toggle is live + persists ================= */
   {
@@ -179,7 +182,7 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
     const b1 = F.toggleBinding('Kill switch', {});
     check(!!b1 && b1.key === 'killSwitch' && !b1.disabled,
       '(i) toggleBinding returns {key:killSwitch} — no longer honest-disabled', JSON.stringify(b1));
-    const b2 = F.engineToggleBinding('kill switch', 'wireguard');
+    const b2 = F.engineToggleBinding('kill switch', 'mozilla');
     check(!!b2 && b2.key === 'killSwitch' && !b2.disabled,
       '(i) engineToggleBinding returns {key:killSwitch} — the engine-section path is live too', JSON.stringify(b2));
     const b3 = F.toggleBinding('Smart routing', {});
@@ -195,22 +198,19 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
     await F.persistSetting('killSwitch', false);
     check(store.settings.killSwitch === false && F.settingGet('killSwitch') === false,
       '(i) flipping OFF persists settings.killSwitch=false');
-    check(/guards V2Ray, Mozilla and OpenVPN sessions only; other engines are not covered/.test(F.KILLSWITCH_COPY),
-      '(i) KILLSWITCH_COPY names the coverage exactly (V2Ray + Mozilla; other engines not covered)',
-      F.KILLSWITCH_COPY);
-    check((appSrc.match(/d: KILLSWITCH_COPY/g) || []).length === 3,
-      '(i) all three engine-section kill-switch rows carry KILLSWITCH_COPY');
+    /* The coverage copy lives in templates.json (settings row
+     * + lantern engine row); app.js carries no KILLSWITCH_COPY
+     * const anymore. */
     const tpl = JSON.parse(tplSrc);
-    let tplOk = true, tplDetail = '';
-    for (const page of ['settings', 'lantern', 'wireguard', 'emberwarp', 'masque']) {
-      const s = tpl[page] || '';
-      const m = s.match(/Kill switch<\/div><div class="d[s]?">([^<]*)/);
-      if (!m || !/guards V2Ray, Mozilla and OpenVPN sessions only; other engines are not covered/.test(m[1])) { tplOk = false; tplDetail = page + ': ' + (m && m[1]); }
-      if (/Not wired on Windows yet/.test(s.split('Kill switch')[1] || '')) { tplOk = false; tplDetail = page + ' still claims not wired'; }
-    }
-    check(tplOk, '(i) every template kill-switch row (settings + 4 engine pages) carries the coverage copy', tplDetail);
-    check(JSON.stringify(F.KILLSWITCH_ENGINES) === JSON.stringify(['v2ray', 'mozilla', 'openvpn']),
-      '(i) the covered set is exactly {v2ray, mozilla, openvpn} in ONE place (KILLSWITCH_ENGINES)');
+    const COPY = 'guards V2Ray and Mozilla sessions only; other engines are not covered.';
+    check(!/KILLSWITCH_COPY/.test(appSrc),
+      '(i) no KILLSWITCH_COPY const remains in app.js (the copy moved to templates.json)');
+    check(new RegExp(COPY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(tpl.settings || ''),
+      '(i) the settings kill-switch row names the coverage exactly (V2Ray + Mozilla; other engines not covered)');
+    check(/Kill switch<\/div><div class="ds">Block traffic if the tunnel drops — guards V2Ray and Mozilla sessions only; other engines are not covered\.<\/div>/.test(tpl.lantern || ''),
+      '(i) the lantern engine row carries the same coverage copy in the new krow markup');
+    check(JSON.stringify(F.KILLSWITCH_ENGINES) === JSON.stringify(['v2ray', 'mozilla']),
+      '(i) the covered set is exactly {v2ray, mozilla} in ONE place (KILLSWITCH_ENGINES)');
   }
 
   /* ================= (ii) Connected stamp arms ================= */
@@ -225,9 +225,9 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
     check(ksCalls('killswitch.arm').length === 1 && ksCalls('killswitch.arm')[0].params.engine === 'mozilla',
       '(ii) setting ON + mozilla Connected stamp → killswitch.arm {engine:mozilla}');
     resetS();
-    await F.killSwitchArm('warp');
+    await F.killSwitchArm('lantern');
     check(ksCalls('killswitch.arm').length === 0,
-      '(ii) an UNCOVERED engine (warp) never arms');
+      '(ii) an UNCOVERED engine (lantern) never arms');
     resetS();
     store = { settings: { killSwitch: false }, profiles: [] };
     await F.killSwitchArm('v2ray');
@@ -253,7 +253,7 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
       '(iii) covered disconnect while Mozilla is still Connected does NOT disarm (not the last covered session)');
     engineState.set('mozilla', 'Idle');
     resetS();
-    await F.killSwitchUserDisconnected('warp');
+    await F.killSwitchUserDisconnected('lantern');
     check(ksCalls('killswitch.disarm').length === 0,
       '(iii) an UNCOVERED engine disconnect never disarms');
     /* Regression lock (integration, repair2049d O-1b): with the
@@ -393,7 +393,7 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
     const iAwaitAdopt = bootSrc.indexOf('await adoptionPromise;');
     const iKsReconcile = bootSrc.indexOf('await killSwitchReconcileOnBoot()');
     check(/let adoptionPromise = Promise\.resolve\(\);/.test(bootSrc) &&
-      /adoptionPromise = reconcile\(\{ wgProfileNames/.test(bootSrc),
+      /adoptionPromise = reconcile\(\{ proxyMode:/.test(bootSrc),
       '(viii/B2) maybeReconcile captures its inner reconcile chain into the boot-local adoptionPromise');
     check(iMaybe >= 0 && iAwaitAdopt > iMaybe && iKsReconcile > iAwaitAdopt,
       '(viii/B2) boot order: maybeReconcile → await adoptionPromise → await killSwitchReconcileOnBoot (the disarm decision is made only after adoption settles)',

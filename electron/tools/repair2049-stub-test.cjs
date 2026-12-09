@@ -2,8 +2,10 @@
 /* BUILD 2049 — Item 1 (Mozilla bootstrap driving) stub locks
  * (delta2049-mozilla.md). The REAL renderer/controllers.js is
  * loaded under a window stub; the Mozilla core is a scripted
- * httpLocal fake and the Psiphon donor is a fake controller
- * swapped into the controllers map.
+ * httpLocal fake and the V2Ray donor is a fake controller
+ * swapped into the controllers map. (BUILD 2059: the Psiphon
+ * donor died with the engine cut — the donor set is now
+ * off/v2ray/relay only.)
  *
  * The shape under lock (the Android MozillaBootstrapHandoff,
  * adopted): prepareIfNeeded({force}) — the ≥5-minute freshness
@@ -36,7 +38,7 @@ const S = {
   donorUp: true,        // TCP-accept half of the donor proof
 };
 const donor = {
-  engine: 'psiphon', running: false, starts: 0, stops: 0, startDelayMs: 30, onStart: null,
+  engine: 'v2ray', running: false, starts: 0, stops: 0, startDelayMs: 30, onStart: null,
   async start() {
     this.starts++; S.order.push('donor.start');
     if (this.onStart) this.onStart();
@@ -83,7 +85,7 @@ async function svcStub(method, params) {
 }
 global.window = {
   __appRoot: 'C:\\app',
-  __emberSettings: { mozillaBootstrap: 'psiphon' },
+  __emberSettings: { mozillaBootstrap: 'v2ray' },
   ember: {
     call: svcStub,
     meta: async () => ({ userData: 'C:\\ud' }),
@@ -96,9 +98,15 @@ global.window = {
 };
 eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
 const EC = global.window.EmberControllers;
-EC.controllers.psiphon = donor; // the fake donor controller
+EC.controllers.v2ray = donor; // the fake donor controller (the real Xray face is shadowed for this suite, as psiphon was before the cut)
 const moz = EC.controllers.mozilla;
 moz.donorPollMs = 40;
+/* BUILD 2059: the v2ray donor starts through the production
+ * donorStartHook seam (app.js hands it through; _startDonor
+ * throws 'no donor start hook' without one). The hook starts
+ * the fake donor controller and returns it as the active face
+ * — the same shape the shipped hook returns. */
+moz.donorStartHook = async (d) => { const c = EC.controllers[d]; await c.start(); return c; };
 
 (async () => {
   ok(!!EC && !!moz && typeof moz.prepareIfNeeded === 'function', 'harness: controllers load; prepareIfNeeded exists');
@@ -108,8 +116,8 @@ moz.donorPollMs = 40;
   const v1 = await moz.prepareIfNeeded();
   ok(v1.verdict === 'proceed' && JSON.stringify(S.order) === JSON.stringify(['donor.start', 'prepare', 'donor.stop']),
     'ordering: the shell starts the donor, prepares through it, then stops it', JSON.stringify(S.order) + ' verdict=' + v1.verdict);
-  ok(S.prepareBodies.length === 1 && JSON.stringify(S.prepareBodies[0]) === JSON.stringify({ socks: '127.0.0.1:10811' }),
-    'ordering: the prepare body is the Psiphon donor SOCKS {socks:127.0.0.1:10811} (the Windows engine\'s own ENGINE_CFG port)', JSON.stringify(S.prepareBodies));
+  ok(S.prepareBodies.length === 1 && JSON.stringify(S.prepareBodies[0]) === JSON.stringify({ socks: '127.0.0.1:10808' }),
+    'ordering: the prepare body is the V2Ray donor SOCKS {socks:127.0.0.1:10808} (the Windows engine\'s own ENGINE_CFG port)', JSON.stringify(S.prepareBodies));
 
   /* ---------- arm-persistence: a fresh pass skips the handoff entirely ---------- */
   const startsBefore = donor.starts, prepsBefore = S.prepareBodies.length;
@@ -150,14 +158,14 @@ moz.donorPollMs = 40;
 
   /* ---------- self-cascade survival: the donor's own cascade must not kill its prepare ---------- */
   resetDonor(); S.passExp = nowSec() - 10;
-  donor.onStart = () => moz.cancelPrepareFromCascade('psiphon');
+  donor.onStart = () => moz.cancelPrepareFromCascade('v2ray');
   const v6 = await moz.prepareIfNeeded();
   ok(v6.verdict === 'proceed' && S.order.includes('prepare'),
     'self-cascade: cancelPrepareFromCascade(donor itself) during its start does NOT cancel the prepare', JSON.stringify(v6));
   resetDonor(); S.passExp = nowSec() - 10; donor.startDelayMs = 1500; moz.donorWaitMs = 6000;
   const p6 = moz.prepareIfNeeded();
   await sleep(120);
-  moz.cancelPrepareFromCascade('v2ray'); // a DIFFERENT engine's cascade
+  moz.cancelPrepareFromCascade('lantern'); // a DIFFERENT engine's cascade
   const v6b = await p6;
   ok(v6b.verdict === 'cancelled', 'cascade: a stop cascade from another engine DOES cancel the prepare', JSON.stringify(v6b));
   moz.donorWaitMs = 0;
@@ -179,11 +187,10 @@ moz.donorPollMs = 40;
 
   /* ---------- donor SOCKS derivation (live values) ---------- */
   global.window.__emberSettings = { mozillaBootstrap: 'v2ray', socksPort: 10899 };
-  ok(moz.donorSocksAddress('psiphon') === '127.0.0.1:10811' &&
-     moz.donorSocksAddress('v2ray') === '127.0.0.1:10899' &&
-     moz.donorSocksAddress('warp') === '127.0.0.1:20810' &&
+  ok(moz.donorSocksAddress('v2ray') === '127.0.0.1:10899' &&
+     moz.donorSocksAddress('lantern') === null && moz.donorSocksAddress('bogus') === null &&
      moz.donorSocksAddress('relay') === null && moz.donorSocksAddress('off') === null,
-    'derivation: Psiphon 10811 + WARP 20810 = the ENGINE_CFG ports of the engines _startDonor starts (NOT the Android constants 11808/20870 — nothing listens there on Windows), V2Ray = the LIVE socksPort setting, relay/off have no SOCKS');
+    'derivation: V2Ray = the LIVE socksPort setting; lantern/relay/off/unknown have no SOCKS');
 
   /* ---------- donor 'off': no handoff at all ---------- */
   global.window.__emberSettings = { mozillaBootstrap: 'off' };

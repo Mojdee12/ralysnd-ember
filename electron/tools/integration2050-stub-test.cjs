@@ -6,7 +6,9 @@
  *   A. every svc:call family's routing lands on its manager,
  *      with the verbs' exact names/params/result shapes, and
  *      renderer-supplied absolute exe paths arrive at the
- *      managers as core-paths KEYS (R-03, WS-E item 8);
+ *      managers as core-paths KEYS (R-03, WS-E item 8).
+ *      Families in the 2059 tree: tun, lantern, killswitch
+ *      (ovpn/wg/warp/ur died with their engines);
  *   B. ur.* (B-UR decided — the vendor-CLI face): with a ur
  *      manager wired, the four verbs route to it (proven in A);
  *      with NO manager (fixture shape only) ur.* still resolves
@@ -14,17 +16,13 @@
  *      still connects through the Xray face (proc.start — it
  *      rides proc/tun, not ur.*);
  *   C. the converge seams: buildConvergeDeps wires the REAL
- *      hooks that exist (WarpManager.converge, sweepOvpnResidue,
- *      WG DACL verify, LanternManager.state) and leaves the
+ *      hooks that exist (step 2 proxy seam, step 3 process
+ *      seam, step 8 LanternManager.state) and leaves the
  *      genuinely-absent capabilities as NO seam (skip-and-log),
- *      never a fake;
- *   E. SCAN 2050 F-01: the UR page's painted sentence, driven
- *      behaviourally — app.js's real wireUrEngineSection +
- *      disableWithReason, eval-sliced over a fake DOM, fed the
- *      router's real ur.status shape (a stub manager answering
- *      available:false with its reason): the painted text must
- *      be that reason verbatim (no renderer prefix, no
- *      duplicated tail, no "service build").
+ *      never a fake — steps 1/6/7 died with their engines;
+ *   E. [RETIRED with the 2059 engine cut: the UR page paint
+ *      lock — wireUrEngineSection and the ur.* family are
+ *      gone; section B pins the refusal instead.]
  *   D. main.js source pins: converge fires on the app-ready
  *      trigger, de-gated from the renderer (SCAN R2-03), writes
  *      its own start line and is not awaited; before-quit is HELD for
@@ -54,16 +52,15 @@ function ok(cond, label, extra) {
 
 const electronDir = path.join(__dirname, '..');
 const { createSvcRouter, buildConvergeDeps, withExeKey,
-  urUnavailableStatus, UR_NO_BACKEND_REASON, CONVERGE_ABSENT_SEAMS } =
+  CONVERGE_ABSENT_SEAMS } =
   require(path.join(electronDir, 'host', 'integration'));
 const { createCorePaths } = require(path.join(electronDir, 'host', 'core-paths'));
-const { sweepOvpnResidue } = require(path.join(electronDir, 'host', 'openvpn-manager'));
 
 /* A fake install root with the table's folders, so core-paths
  * resolves real absolute paths for the exe-conversion legs. */
 function fakeRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ember-int2050-'));
-  for (const f of ['core', 'xray', 'openvpn', 'lantern']) fs.mkdirSync(path.join(root, f), { recursive: true });
+  for (const f of ['core', 'xray', 'lantern']) fs.mkdirSync(path.join(root, f), { recursive: true });
   return root;
 }
 
@@ -75,15 +72,8 @@ async function sectionRouting() {
   const rec = (mgr, verb) => async (p) => { calls.push([mgr, verb, p]); return { from: mgr + '.' + verb }; };
   const managers = {
     tun: { start: rec('tun', 'start'), stop: async () => { calls.push(['tun', 'stop']); return { state: 'idle' }; }, state: () => { calls.push(['tun', 'state']); return { state: 'up' }; } },
-    ovpn: { start: rec('ovpn', 'start'), stop: rec('ovpn', 'stop'), state: (n) => { calls.push(['ovpn', 'state', n]); return { name: n, state: 'connected' }; } },
-    wg: { start: rec('wg', 'start'), stop: rec('wg', 'stop'), state: async (n) => { calls.push(['wg', 'state', n]); return { name: n, running: true }; } },
-    warp: { register: rec('warp', 'register'), profile: () => { calls.push(['warp', 'profile']); return { endpoint: '162.159.192.1:2408' }; } },
     lantern: { start: rec('lantern', 'start'), stop: async () => { calls.push(['lantern', 'stop']); return { running: false }; },
       state: () => { calls.push(['lantern', 'state']); return { running: true }; }, call: rec('lantern', 'call') },
-    ur: { status: () => { calls.push(['ur', 'status']); return { available: true, connected: false, tunneled: false, state: 'idle' }; },
-      connect: rec('ur', 'connect'),
-      disconnect: async () => { calls.push(['ur', 'disconnect']); return { available: true, connected: false, tunneled: false, state: 'idle' }; },
-      countries: async (p) => { calls.push(['ur', 'countries', p]); return [{ id: 'de', name: 'Germany' }]; } },
   };
   const call = createSvcRouter({ managers, corePaths });
 
@@ -95,52 +85,13 @@ async function sectionRouting() {
   r = await call('tun.stop', { name: 'xray' });
   ok(r.state === 'idle', 'A: tun.stop lands on tun-manager (its no-arg shape)');
 
-  r = await call('ovpn.start', { name: 'openvpn', exe: corePaths.path('openvpn'), configPath: 'C:\\cfg\\a.ovpn' });
-  ok(r.from === 'ovpn.start' && calls.at(-1)[2].exe === 'openvpn' && calls.at(-1)[2].configPath === 'C:\\cfg\\a.ovpn',
-    'A: ovpn.start lands on openvpn-manager; exe arrives as the openvpn KEY, configPath untouched');
-  r = await call('ovpn.state', { name: 'openvpn' });
-  ok(r.state === 'connected' && calls.at(-1)[2] === 'openvpn', 'A: ovpn.state lands with the session name');
-  r = await call('ovpn.stop', { name: 'openvpn' });
-  ok(r.from === 'ovpn.stop', 'A: ovpn.stop lands on openvpn-manager');
-
-  r = await call('wg.start', { name: 'Node', confText: '[Interface]\n[Peer]\n' });
-  ok(r.from === 'wg.start' && calls.at(-1)[2].confText.includes('[Peer]'), 'A: wg.start lands on wg-manager with params verbatim');
-  r = await call('wg.state', { name: 'Node' });
-  ok(r.running === true && calls.at(-1)[2] === 'Node', 'A: wg.state lands with the profile name');
-  r = await call('wg.stop', { name: 'Node' });
-  ok(r.from === 'wg.stop', 'A: wg.stop lands on wg-manager');
-
-  r = await call('warp.register', { force: false });
-  ok(r.from === 'warp.register', 'A: warp.register lands on warp-manager');
-  r = await call('warp.profile', {});
-  ok(r.endpoint === '162.159.192.1:2408', 'A: warp.profile lands on warp-manager');
-
-  r = await call('lantern.start', { exe: corePaths.path('lanternd'), args: ['run', '--data-path', 'D:\\Lantern'] });
-  ok(r.from === 'lantern.start' && calls.at(-1)[2].exe === 'lanternd',
-    'A: lantern.start lands on lantern-manager; exe arrives as the lanternd KEY');
-  r = await call('lantern.call', { method: 'GET', path: '/vpn/status', body: null });
-  ok(r.from === 'lantern.call' && calls.at(-1)[2].path === '/vpn/status', 'A: lantern.call lands with the allow-listed request verbatim');
-  r = await call('lantern.state', {});
-  ok(r.running === true, 'A: lantern.state lands on lantern-manager');
-  await call('lantern.stop', {});
-  ok(calls.at(-1)[1] === 'stop', 'A: lantern.stop lands on lantern-manager');
-
-  /* B-UR (R-28): the four ur verbs route to ur-manager with
-   * 2049's exact params, and the results pass through. */
-  r = await call('ur.status', {});
-  ok(r.available === true && r.state === 'idle' && calls.at(-1)[0] === 'ur' && calls.at(-1)[1] === 'status',
-    'A: ur.status lands on ur-manager and its shape passes through');
-  r = await call('ur.connect', { apiKey: 'urn_fixture', country: 'de' });
-  ok(r.from === 'ur.connect' && calls.at(-1)[2].apiKey === 'urn_fixture' && calls.at(-1)[2].country === 'de',
-    'A: ur.connect lands on ur-manager with {apiKey, country} verbatim');
-  r = await call('ur.disconnect', {});
-  ok(r.state === 'idle' && calls.at(-1)[1] === 'disconnect', 'A: ur.disconnect lands on ur-manager');
-  r = await call('ur.countries', { apiKey: 'urn_fixture' });
-  ok(Array.isArray(r) && r[0].name === 'Germany' && calls.at(-1)[2].apiKey === 'urn_fixture',
-    'A: ur.countries lands on ur-manager and resolves the list verbatim');
-  let urThrew = null;
-  try { await call('ur.bogus', {}); } catch (e) { urThrew = e; }
-  ok(!!urThrew && /unknown ur method/.test(urThrew.message), 'A: an unknown ur verb rejects honestly');
+  /* The deleted families have no leg left in the router —
+   * the positive pin below (section D) locks the router's
+   * manager set to exactly { tun, lantern } + killswitchRun,
+   * and section B pins the ur.* refusal. */
+  let dead = null;
+  try { await call('ur.status', {}); } catch (e) { dead = e; }
+  ok(!!dead && /unknown method/.test(dead.message), 'A: ur.status is refused as an unknown method (no leg left)');
 
   let threw = null;
   try { await call('proc.start', {}); } catch (e) { threw = e; }
@@ -157,86 +108,66 @@ async function sectionRouting() {
     'A: withExeKey leaves a non-table path untouched (the manager\'s confinement refuses it, not the edge)');
 }
 
+/* BUILD 2059: section B replaced, not repaired — the ur.*
+ * family (urUnavailableStatus / UR_NO_BACKEND_REASON / the
+ * no-manager fallback) died with URnetwork in the 2059 cut.
+ * The section now pins the cut: every ur.* verb is refused
+ * as an unknown method, never answered with a fake shape. */
 async function sectionUr() {
-  console.log('B. ur.* — the no-manager fallback stays honest (B-UR decided: the real face is ur-manager, §A)');
+  console.log('B. retired-engine methods — DELETED with the 2059 engine cut');
   const call = createSvcRouter({ managers: {}, corePaths: null });
-  const st = await call('ur.status', {});
-  ok(st.available === false && st.reason === UR_NO_BACKEND_REASON && st.connected === false && st.state === 'idle',
-    'B: without a ur manager, ur.status resolves the honest unavailable shape (available:false + the reason the UR page paints verbatim)');
-  const c = await call('ur.connect', { apiKey: 'urn_x' });
-  ok(c.available === false && /no UR backend is wired/.test(c.reason), 'B: ur.connect returns the same unavailable shape — never a fake success, never a dead dial');
-  const d = await call('ur.disconnect', {});
-  ok(d.available === false, 'B: ur.disconnect returns the unavailable shape');
-  let threw = null;
-  try { await call('ur.countries', { apiKey: 'urn_x' }); } catch (e) { threw = e; }
-  ok(!!threw && threw.message === UR_NO_BACKEND_REASON, 'B: ur.countries rejects with the no-backend reason instead of faking an empty list');
-  ok(urUnavailableStatus().tunneled === false, 'B: the unavailable shape carries tunneled:false (ur.go\'s field set)');
-  /* And with a manager wired, the fallback never shadows it:
-   * the manager's own status is the answer (§A proves the
-   * routing; this pins the precedence at the same boundary). */
-  const wired = createSvcRouter({ managers: { ur: { status: () => ({ available: false, reason: 'fixture manager reason', connected: false, tunneled: false, state: 'idle' }) } }, corePaths: null });
-  const wst = await wired('ur.status', {});
-  ok(wst.reason === 'fixture manager reason', 'B: with a ur manager wired, ur.status is the MANAGER\'s answer — the fallback never shadows the real face');
-
-  /* A managed UR profile rides proc/tun through the Xray face:
-   * the router has no proc.* (main's edge owns it), so prove the
-   * face separation at main.js's edge shape — proc.start for an
-   * xray proc is answered by proc-manager, untouched by ur.*. */
+  for (const m of ['ur.status', 'ur.connect', 'ur.disconnect', 'ur.countries']) {
+    let threw = null;
+    try { await call(m, { apiKey: 'urn_x' }); } catch (e) { threw = e; }
+    ok(!!threw && /unknown method/.test(threw.message),
+      'B: ' + m + ' is gone with the cut — refused as an unknown method, never a fake unavailable shape');
+  }
+  /* main's svc:call still routes proc.* to proc-manager,
+   * untouched by the deleted ur.* family. */
   const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
   ok(main.includes("method.startsWith('proc.')") && main.includes('procCall(method, params)'),
-    'B: main\'s svc:call still routes proc.* to proc-manager — the managed-UR Xray face is independent of ur.*');
+    'B: main\'s svc:call still routes proc.* to proc-manager — independent of the deleted ur.* family');
 }
 
 function sectionConverge() {
   console.log('C. converge seams — real vs skip-and-log');
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember-int2050-cvg-'));
-  /* Real residue for the real sweep: an ovpn mgmt pw file. */
-  fs.writeFileSync(path.join(tmp, 'ember-ovpn-mgmt-deadbeef.pw'), 'secret');
-  const warpCalls = [];
-  const wgDir = path.join(tmp, 'wireguard');
-  fs.mkdirSync(wgDir, { recursive: true });
-  const deps = buildConvergeDeps({
-    log: { log: () => {} },
-    sweepOvpnResidue: () => sweepOvpnResidue(tmp),
-    warpManager: { converge: () => { warpCalls.push(1); return { swept: 2, daclReapplied: true }; } },
-    wgManager: { storeDir: wgDir, protector: {
-      verifyProtected: () => ({ known: true, protected: false }),
-      secureDir: (d) => { fs.writeFileSync(path.join(tmp, 'wg-secured'), d); return null; } } },
-    lanternManager: { state: () => ({ running: true, pid: 4242 }) },
-  });
-  ok(typeof deps.sweepOvpnResidue === 'function' && deps.sweepOvpnResidue() === 1
-    && !fs.existsSync(path.join(tmp, 'ember-ovpn-mgmt-deadbeef.pw')),
-    'C: step 6 seam is the REAL sweepOvpnResidue (a seeded residue file is actually swept)');
-  /* BUILD 2056 CI FIX: with an OpenVPN manager wired, step 6
-   * passes the manager's live staged files as the sweep's
-   * keep-set — and reads them when the sweep RUNS: the live
-   * set below is populated only AFTER the wiring is built. */
-  const livePw = path.join(tmp, 'ember-ovpn-mgmt-livefeed.pw');
-  fs.writeFileSync(livePw, 'secret');
-  fs.writeFileSync(path.join(tmp, 'ember-ovpn-mgmt-stalefeed.pw'), 'secret');
-  const liveSet = [];
-  const deps2 = buildConvergeDeps({
-    log: { log: () => {} },
-    sweepOvpnResidue: (dir, keep) => sweepOvpnResidue(tmp, keep),
-    openvpnManager: { liveStagedFiles: () => liveSet.slice() },
-  });
-  liveSet.push(livePw);
-  ok(deps2.sweepOvpnResidue() === 1 && fs.existsSync(livePw)
-    && !fs.existsSync(path.join(tmp, 'ember-ovpn-mgmt-stalefeed.pw')),
-    'C: step 6 sweep keeps the manager\'s LIVE staged files (keep-set read at sweep time, not wiring time)');
-  const wr = deps.warpConverge();
-  ok(warpCalls.length === 1 && wr.swept === 2, 'C: step 7 seam is the REAL WarpManager.converge');
-  const wst = deps.wgStoreState();
-  ok(wst.exists === true && wst.known === true && wst.protected === false,
-    'C: step 7 WG seam reads the REAL protector verifyProtected over the wg store dir');
-  ok(deps.wgStoreSecure() === null && fs.readFileSync(path.join(tmp, 'wg-secured'), 'utf8') === wgDir,
-    'C: step 7 WG secure seam calls the REAL protector secureDir on the store dir');
-  ok(deps.lanternState().pid === 4242, 'C: step 8 seam is the REAL LanternManager.state');
-  for (const absent of ['restoreAetherGuard', 'readSystemProxy', 'releaseSystemProxy',
-    'listProcesses', 'killProcess', 'tunResidue', 'awgResidue', 'ovpnAdapterResidue']) {
-    ok(!(absent in deps), 'C: absent seam stays ABSENT (skip-and-log, never faked): ' + absent);
+  /* buildConvergeDeps with every real seam supplied wires
+   * steps 2/3/8 real; with none supplied it wires only the
+   * always-present log + knownSocksPorts. The genuinely-absent
+   * capabilities (steps 4/5) are the two CONVERGE_ABSENT_SEAMS
+   * rows — never a fake seam. */
+  const { EMBER_KNOWN_SOCKS_PORTS } = require(path.join(electronDir, 'host', 'converge'));
+  const proxySeam = { readSystemProxy: async () => null, releaseSystemProxy: async () => {}, isListening: async () => false };
+  const processSeam = { listProcesses: async () => [], killProcess: async () => true, enableDebugPrivilege: async () => true };
+  const lanternManager = { state: () => ({ running: true, pid: 4242 }) };
+  const procManager = { states: () => [{ name: 'xray', running: true, pid: 777 }, { name: 'old', running: false, pid: 778 }] };
+  const root = fakeRoot();
+  const corePaths = createCorePaths(root);
+  const full = buildConvergeDeps({ log: { log: () => {} }, proxySeam, processSeam, lanternManager, procManager, corePaths });
+  ok(typeof full.readSystemProxy === 'function' && typeof full.releaseSystemProxy === 'function'
+    && typeof full.isListening === 'function' && Array.isArray(full.knownSocksPorts)
+    && full.knownSocksPorts.includes(10808),
+    'C: step 2 seam is REAL (proxySeam wired + the fixed port block)');
+  ok(typeof full.listProcesses === 'function' && typeof full.killProcess === 'function'
+    && typeof full.enableDebugPrivilege === 'function',
+    'C: step 3 seam is REAL (processSeam wired)');
+  ok(Array.isArray(full.engineImages) && full.engineImages.includes('xray.exe') && full.engineImages.includes('lanternd.exe'),
+    'C: step 3 engineImages are the core-paths exe names');
+  ok(typeof full.ownedPids === 'function' && full.ownedPids().has(777) && !full.ownedPids().has(778),
+    'C: step 3 ownedPids are proc-manager\'s LIVE children only');
+  ok(typeof full.lanternState === 'function' && full.lanternState().pid === 4242,
+    'C: step 8 seam is the REAL LanternManager.state');
+  /* Nothing supplied: only log + the port block survive. */
+  const bare = buildConvergeDeps({ log: { log: () => {} } });
+  for (const absent of ['readSystemProxy', 'releaseSystemProxy', 'isListening',
+    'listProcesses', 'killProcess', 'enableDebugPrivilege', 'engineImages', 'ownedPids', 'lanternState']) {
+    ok(!(absent in bare), 'C: absent seam stays ABSENT (skip-and-log, never faked): ' + absent);
   }
-  ok(CONVERGE_ABSENT_SEAMS.length === 3, 'C: exactly three absent seams remain after fix round 1 wired step 2 real (steps 1/4/5)');
+  ok(Array.isArray(bare.knownSocksPorts) && bare.knownSocksPorts === EMBER_KNOWN_SOCKS_PORTS,
+    'C: the fixed port block is always present (it is the step-2 ownership test, not a seam)');
+  ok(CONVERGE_ABSENT_SEAMS.length === 2, 'C: exactly two absent seams remain after the 2059 cut deleted step 1 (steps 4/5)');
+  ok(!CONVERGE_ABSENT_SEAMS.some(([n]) => /step 2|step 3|step 8/.test(n)),
+    'C: steps 2/3/8 are no longer absent seams');
 }
 
 function sectionMainPins() {
@@ -263,8 +194,9 @@ function sectionMainPins() {
     'D: SCAN R2-03 — converge writes its own start line on the app-ready path (absent seams announced with it), and a renderer load failure is host-logged, never silent');
   ok(ready.includes('EMBER2050_NO_SYSTEM') || main.includes('NO_SYSTEM'),
     'D: converge is skipped under EMBER2050_NO_SYSTEM=1 (R-36 tier a)');
-  ok(ready.includes('sweepOvpnResidue, openvpnManager, warpManager'),
-    'D: BUILD 2056 — main wires the REAL openvpnManager into buildConvergeDeps so step 6 can keep live staged files');
+  ok(ready.includes('new Converge(buildConvergeDeps({') && ready.includes('lanternManager,') &&
+     ready.includes('processSeam, corePaths, procManager, proxySeam: wininetProxySeam'),
+    'D: BUILD 2059 — main wires buildConvergeDeps with the live seams (lanternManager, processSeam, corePaths, procManager, wininetProxySeam); no deleted-engine seam survives');
   ok(main.includes("app.on('before-quit', async (e)") && main.includes('e.preventDefault()')
     && main.includes('await quitSettle.settleForQuit()') && main.includes('quitSettled = true'),
     'D: before-quit is HELD (preventDefault) while settleForQuit runs, then the quit proceeds');
@@ -289,11 +221,19 @@ function sectionMainPins() {
   ok(!main.includes('class ServiceClient') && !main.includes("ipcMain.handle('svc:status'")
     && !main.includes("ipcMain.handle('svc:install'") && !main.includes('service.call('),
     'D: the pipe client, svc:status and svc:install are retired (R-01/R-04)');
-  ok(main.includes('createSvcRouter({') && main.includes('tun: tunManager, ovpn: openvpnManager, wg: wgManager, warp: warpManager, lantern: lanternManager, ur: urManager'),
-    'D: main constructs the router over the six real managers (B-UR: ur included)');
-  ok(main.includes("require('./host/ur-manager')") && main.includes('new UrManager({ corePaths, log: hostLog, proc: procManager')
-    && main.includes("path.join(app.getPath('userData'), 'urnetwork')") && main.includes("path.join(TEST_FIXTURE_DIR, 'urnetwork')"),
-    'D: B-UR — main constructs UrManager over proc-manager with the lazy userData state root (fixture-overridable)');
+  ok(main.includes('createSvcRouter({') && main.includes('killswitchRun: createKillswitchRun('),
+    'D: main constructs the router with the killswitch helper seam');
+  {
+    /* Exact-shape pin: the managers object literal is
+     * exactly { tun, lantern } — any deleted-engine manager
+     * re-added here fails this check without the test having
+     * to name it. */
+    const mStart = main.indexOf('managers: {', main.indexOf('const svcRouter'));
+    const mEnd = main.indexOf('}', mStart);
+    const mgrLiteral = main.slice(mStart, mEnd + 1).replace(/\s+/g, ' ');
+    ok(mgrLiteral === 'managers: { tun: tunManager, lantern: lanternManager }',
+      'D: the router\'s manager set is exactly { tun, lantern } (the 3-engine cut, verbatim)', mgrLiteral);
+  }
   const preload = fs.readFileSync(path.join(electronDir, 'preload.js'), 'utf8');
   ok(!preload.includes('serviceStatus') && !preload.includes('installService'),
     'D: preload no longer exposes the retired svc:status / svc:install bridges');
@@ -302,56 +242,6 @@ function sectionMainPins() {
     'D: the renderer no longer calls the retired service bridges');
   const html = fs.readFileSync(path.join(electronDir, 'renderer', 'index.html'), 'utf8');
   ok(!html.includes('svcinstall'), 'D: the service bar\'s Install button is gone (the note/error bar itself stays)');
-}
-
-async function sectionUrPaint() {
-  console.log('E. the UR page paints the host reason verbatim (scan F-01)');
-  const appSrc = fs.readFileSync(path.join(electronDir, 'renderer', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
-  const sliceOf = (hay, from, to) => {
-    const a = hay.indexOf(from); if (a < 0) return '';
-    const b = to ? hay.indexOf(to, a + from.length) : hay.length;
-    return hay.slice(a, b < 0 ? hay.length : b);
-  };
-  class FakeEl {
-    constructor(tag) {
-      this.tagName = tag; this.children = []; this._qs = {}; this.style = {};
-      this.textContent = ''; this._innerHTML = ''; this.id = ''; this.className = '';
-      this.classList = { add: () => {}, remove: () => {}, toggle: () => {} };
-    }
-    set innerHTML(v) { this._innerHTML = v; }
-    get innerHTML() { return this._innerHTML; }
-    querySelector(sel) { if (!this._qs[sel]) this._qs[sel] = new FakeEl('div'); return this._qs[sel]; }
-    appendChild(c) { this.children.push(c); return c; }
-  }
-  const rows = new FakeEl('div');
-  global.document = {
-    querySelector: (sel) => (sel === '.rows' ? rows : null),
-    getElementById: () => null,
-    createElement: (t) => new FakeEl(t),
-  };
-  /* The status comes through the REAL router from a stub
-   * manager answering available:false with its own reason —
-   * the shipped honesty path (the CLI absent) in miniature. */
-  const FIXTURE_REASON = 'the URnetwork core (urnetwork.exe) is not installed in this build — managed UR profiles below remain the working path';
-  const paintRouter = createSvcRouter({ managers: { ur: {
-    status: () => ({ available: false, reason: FIXTURE_REASON, connected: false, tunneled: false, state: 'idle' }) } }, corePaths: null });
-  global.window = { EmberControllers: { ur: { status: async () => paintRouter('ur.status', {}) } } };
-  global.store = { urnetworkAccounts: [] };
-  const code =
-    sliceOf(appSrc, 'function disableWithReason', '/* ---------- profiles ----------') + '\n' +
-    'let urPollTimer = null; let urLastState = \'\';\n' +
-    'function stopUrPolling() {}\n' +
-    sliceOf(appSrc, 'async function wireUrEngineSection()', '/* ---------- URnetwork account form') + '\n' +
-    ';(async () => { await wireUrEngineSection();' +
-    ' const div = rows.children.find((c) => c.id === \'ur-engine\');' +
-    ' return div ? div.querySelector(\'#ur-engine-state\').textContent : null; })()';
-  /* Direct eval: the driver reads this scope's `rows` (the same
-   * FakeEl the fake document hands wireUrEngineSection). */
-  const painted = await eval(code);
-  ok(painted === FIXTURE_REASON,
-    'E: the painted UR sentence is the host reason VERBATIM — no prefix, no duplicated tail', JSON.stringify(painted));
-  ok(!/service build/.test(String(painted)), 'E: the painted sentence never claims a "service build" (there is no service)');
-  delete global.document; delete global.window; delete global.store;
 }
 
 function sectionScanRound2() {
@@ -384,7 +274,7 @@ function sectionScanRound2() {
  *   hostBoundary = createBoundary(hostLog)
  *   lanternManager = new LanternManager({ corePaths, log: hostLog, procManager })
  *   svcRouter = createSvcRouter({ corePaths, boundary: hostBoundary,
- *     managers: { tun, ovpn, wg, warp, lantern: lanternManager } })
+ *     managers: { tun, lantern: lanternManager } })
  * — with only the ENVIRONMENT seams substituted (platform/koffi:
  * the fake-koffi win32 surface instead of the runner's real
  * koffi; dialPipe/transportFactory: fake pipe/transport seams,
@@ -426,7 +316,7 @@ async function sectionProductionWiring() {
   const stub = { start: async () => ({}), stop: async () => ({}), state: () => ({}),
     register: async () => ({}), profile: () => ({}) };
   const call = createSvcRouter({ corePaths, boundary: hostBoundary,
-    managers: { tun: stub, ovpn: stub, wg: stub, warp: stub, lantern: lanternManager } });
+    managers: { tun: stub, lantern: lanternManager } });
   await call('lantern.start', { exe: corePaths.path('lanternd'), args: ['run'] });
   const r = await call('lantern.call', { method: 'GET', path: '/vpn/status' });
   ok(r && r.status === 200 && r.body === 'connected',
@@ -455,7 +345,6 @@ async function sectionProductionWiring() {
   await sectionUr();
   sectionConverge();
   sectionMainPins();
-  await sectionUrPaint();
   sectionScanRound2();
   await sectionProductionWiring();
   console.log('integration2050: ' + checks + ' checks, ' + failures + ' failures');

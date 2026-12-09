@@ -21,15 +21,6 @@
  *     moves dashboard.listen up (max 3 moves) when taken, and
  *     returns the chosen listen; net:httpLocal + shell:open +
  *     the renderer's session link all use the ACTUAL port.
- *  3  Psiphon config alignment (MLMVPN study §2.1/§2.3):
- *     EstablishTunnelTimeoutSeconds 0, DeviceRegion IR,
- *     Preferred-form alternate DNS (probability 1.0, attempts
- *     2), emit flags true, ConnectionWorkerPoolSize 12, and
- *     every pre-existing key preserved.
- *  4  Psiphon protocol ladder: per-rung LimitTunnelProtocols
- *     config variants (tunnel-core config.go schema), staged +
- *     spawned sequentially under the existing Tunnels>=1 +
- *     fetch honesty gate, bounded budgets.
  *
  * Run: node electron/tools/repair2048b-stub-test.cjs */
 const fs = require('fs');
@@ -54,7 +45,7 @@ function sliceOf(hay, from, to) {
 }
 
 /* ================= static: controllers ================= */
-const procStartSlice = sliceOf(ctrlSrc, 'class ProcEngine', '/* ---------- Psiphon');
+const procStartSlice = sliceOf(ctrlSrc, 'class ProcEngine', '/* sing-box second core');
 check('ProcEngine.start passes opts.stdin through to proc.start params',
   /opts\.stdin/.test(procStartSlice) && /params\.stdin\s*=\s*true/.test(procStartSlice), procStartSlice.slice(0, 400));
 check('ProcEngine.start feeds config ONLY when a config text was given (stdin pipe alone never feeds)',
@@ -64,7 +55,7 @@ check('MozillaController.start spawns with stdin:true + workDir (core exe dir)',
   /stdin:\s*true/.test(mozStartSlice) && /workDir:/.test(mozStartSlice), mozStartSlice.slice(0, 300));
 check('MozillaController records the prepared dashboard listen as its dashboard base',
   /prep\.listen/.test(mozStartSlice) && /dashboardBase/.test(mozStartSlice));
-const mozClassSlice = sliceOf(ctrlSrc, 'class MozillaController', 'class UrEngineController');
+const mozClassSlice = sliceOf(ctrlSrc, 'class MozillaController', '/* ---------- V2Ray traffic accounting poller');
 /* BUILD 2056 (adversarial round 2, L2) — SUPERSEDES the 2048
  * "stop closes stdin before proc.stop" lock: the renderer
  * pre-close raced the host's exit-cause mark, so stop() now
@@ -80,13 +71,6 @@ check('MozillaController.stop issues NO renderer proc.close-stdin before super.s
 check('Mozilla sessionLink builds the URL from the prepared dashboard base, not the hard-coded one',
   /this\.dashboardBase/.test(sliceOf(ctrlSrc, 'async sessionLink()', '/* Start ONLY the core process')));
 
-/* ================= static: psiphon config ================= */
-const psiCfgSlice = sliceOf(ctrlSrc, 'function buildPsiphonConfig', 'function parsePsiphonNotice');
-check('buildPsiphonConfig: EstablishTunnelTimeoutSeconds is 0 (core never self-terminates)',
-  /EstablishTunnelTimeoutSeconds:\s*0/.test(psiCfgSlice));
-check('buildPsiphonConfig: no stale 120 timeout remains',
-  !/EstablishTunnelTimeoutSeconds:\s*120/.test(psiCfgSlice));
-
 /* ================= static: main port move ================= */
 const prepHandler = sliceOf(mainSrc, "ipcMain.handle('ember:prepareMozillaData'", '/* Lantern data-dir');
 check('prepareMozillaData uses the port-move chooser', prepHandler.includes('mozillaChooseListen'), prepHandler.slice(0, 300));
@@ -94,7 +78,7 @@ check('prepareMozillaData returns the chosen listen address', /listen:/.test(pre
 const httpLocalSlice = sliceOf(mainSrc, "ipcMain.handle('net:httpLocal'", "ipcMain.handle('net:speedTest'");
 check('net:httpLocal fetches via the DYNAMIC mozilla base (prepared port), not the hard-coded const',
   httpLocalSlice.includes('mozillaApiBase()'), httpLocalSlice.slice(0, 300));
-const shellOpenSlice = sliceOf(mainSrc, "ipcMain.handle('shell:open'", "ipcMain.handle('ember:aetherIdentityExists'");
+const shellOpenSlice = sliceOf(mainSrc, "ipcMain.handle('shell:open'", "ipcMain.handle('app:meta'");
 check('shell:open sign-in link check uses the DYNAMIC dashboard port',
   /mozillaDashboardPort\(\)/.test(shellOpenSlice), shellOpenSlice.slice(0, 300));
 
@@ -141,11 +125,15 @@ const MH = {};
     sliceOf(ctrlSrc, 'function exePath', 'const TUN_EXE') + "const TUN_EXE = 'ember-tun-bridge.exe';",
     sliceOf(ctrlSrc, 'const STAGES', 'class EngineState'),
     sliceOf(ctrlSrc, 'class EngineState', 'class ProcEngine'),
-    sliceOf(ctrlSrc, 'class ProcEngine', '/* ---------- Psiphon'),
-    sliceOf(ctrlSrc, 'const PSIPHON_HTTP_PORT', 'class PsiphonEngine'),
-    sliceOf(ctrlSrc, 'class PsiphonEngine', '/* sing-box second core'),
-    sliceOf(ctrlSrc, 'function warpConfigFromProfile', 'class WarpProfileEngine'),
-    sliceOf(ctrlSrc, 'const MOZILLA_DASHBOARD_BASE', '/* URnetwork REAL SDK engine'),
+    sliceOf(ctrlSrc, 'class ProcEngine', '/* sing-box second core'),
+    sliceOf(ctrlSrc, 'class MozillaController', '/* ---------- V2Ray traffic accounting poller'),
+    /* The region between the sing-box marker and MozillaController
+     * holds SingboxEngine, LanternEngine and the Mozilla helper
+     * functions/consts (mozillaStatusFailure, the MOZILLA_*
+     * consts) the class chunk calls — all of them were missing
+     * from the harness (stale since before the cut, verified
+     * against HEAD). Sliced verbatim from the live source. */
+    sliceOf(ctrlSrc, '/* sing-box second core', 'class MozillaController'),
   ];
   check('all controller chunks extracted', chunks.every(s => s.length > 60),
     chunks.map(s => s.length).join(','));
@@ -153,32 +141,20 @@ const MH = {};
   if (chunks.every(s => s.length > 60)) {
     try {
       const calls = [];
-      const stagedTexts = [];
       let mozRunning = false;
       let mozTraffic = 0;
-      let psiRunning = false;
-      let psiEng = null;
       const svcImpl = async (method, params) => {
         calls.push([method, params]);
         switch (method) {
           case 'shell.log': return { ok: true };
           case 'proc.start':
             if (params.name === 'mozilla') mozRunning = true;
-            if (params.name === 'psiphon') { psiRunning = true; setTimeout(() => {
-              if (psiEng) psiEng.onOutput('{"noticeType":"Tunnels","data":{"count":1}}');
-            }, 30); }
             return { ok: true };
           case 'proc.state':
             if (params.name === 'mozilla') return { running: mozRunning };
-            // BUILD 2048 (S-3c): the ladder polls the previous rung's
-            // death before spawning the next — model liveness honestly
-            // (the real service's proc.stop returns only once the
-            // child is dead), as the mozilla cases above already do.
-            if (params.name === 'psiphon') return { running: psiRunning };
             return { running: true };
           case 'proc.stop':
             if (params.name === 'mozilla') mozRunning = false;
-            if (params.name === 'psiphon') psiRunning = false;
             return { ok: true };
           case 'proc.close-stdin': return { ok: true };
           case 'tun.start': return { ok: true };
@@ -194,14 +170,9 @@ const MH = {};
           meta: async () => ({ userData: 'C:\\ud' }),
           store: { get: async () => null, set: async () => {} },
           tcpPing: async () => ({ ok: true, ms: 1 }),
-          speedTest: async () => (stagedTexts.length >= 2 ? { ok: true, bytes: 10, ms: 1 } : { ok: false, error: 'rung fetch failed' }),
+          speedTest: async () => ({ ok: true, bytes: 10, ms: 1 }),
           fetchText: async () => ({ ok: true, text: 'x' }),
           prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
-          stagePsiphon: async text => {
-            stagedTexts.push(text);
-            return { ok: true, dataDir: 'C:\\ud\\psiphon', configPath: 'C:\\ud\\psiphon\\psiphon.config',
-              serverListPath: 'C:\\ud\\psiphon\\server_entries.txt' };
-          },
           /* BUILD 2054 fixture update: /api/status answers the
            * REAL StatusView shape (the fields the shipped core
            * carries — traffic routed counters, pass.accepting,
@@ -228,30 +199,6 @@ const MH = {};
         },
       };
       const driver = `
-        /* --- psiphon config alignment (pure) --- */
-        const cfg = buildPsiphonConfig('C:\\\\ud\\\\psiphon', 10811);
-        R.psiTimeout = cfg.EstablishTunnelTimeoutSeconds;
-        R.psiRegion = cfg.DeviceRegion;
-        R.psiPrefServers = cfg.DNSResolverPreferredAlternateServers;
-        R.psiPrefProb = cfg.DNSResolverPreferAlternateServerProbability;
-        R.psiPrefAttempts = cfg.DNSResolverAttemptsPerPreferredServer;
-        R.psiPlainAlt = cfg.DNSResolverAlternateServers;
-        R.psiEmit = [cfg.EmitDiagnosticNotices, cfg.EmitDiagnosticNetworkParameters,
-          cfg.EmitServerAlerts, cfg.EmitBytesTransferred];
-        R.psiPool = cfg.ConnectionWorkerPoolSize;
-        R.psiPreserved = cfg.FrontedMeekCDNScanUseBuiltInSpec === true &&
-          cfg.PropagationChannelId === 'FFFFFFFFFFFFFFFF' && cfg.SponsorId === '1111111111111111' &&
-          cfg.LocalSocksProxyPort === 10811 && cfg.LocalHttpProxyPort === 11811 &&
-          Array.isArray(cfg.RemoteServerListURLs) && cfg.RemoteServerListURLs.length === 4;
-        const rungCfg = buildPsiphonConfig('C:\\\\ud\\\\psiphon', 10811, ['OSSH', 'QUIC-OSSH']);
-        R.psiRungLimit = rungCfg.LimitTunnelProtocols;
-        R.psiBaseLimit = cfg.LimitTunnelProtocols;
-        R.rungs = (typeof PSIPHON_RUNGS !== 'undefined') ? PSIPHON_RUNGS : null;
-        /* --- WARP mint: AWG junk lines (fix-round E/F) --- */
-        R.warpConfAwg = warpConfigFromProfile({ privateKey: 'PK', addressV4: '172.16.0.2',
-          peerPublicKey: 'PP', endpoint: '162.159.192.1:2408', awgJc: 5, awgJmin: 40, awgJmax: 70 });
-        R.warpConfPlain = warpConfigFromProfile({ privateKey: 'PK', addressV4: '172.16.0.2',
-          peerPublicKey: 'PP', endpoint: '162.159.192.1:2408' });
         /* --- mozilla spawn shape --- */
         const moz = new MozillaController();
         await moz.start([], null, { proxyMode: true });
@@ -269,47 +216,11 @@ const MH = {};
         const eStart = calls.find(c => c[0] === 'proc.start' && c[1].name === 'mozilla');
         R.mozEnsureStart = eStart ? eStart[1] : null;
         R.mozEnsureBase = moz2.dashboardBase;
-        /* --- psiphon ladder: rung 1 fails its fetch, rung 2 lands --- */
-        const psi = new PsiphonEngine();
-        psiEng = psi;
-        psi.ladderRungs = [
-          { name: 'test-ossh', protocols: ['OSSH'], budgetMs: 7000 },
-          { name: 'test-all', protocols: null, budgetMs: 30000 },
-        ];
-        calls.length = 0; stagedTexts.length = 0;
-        await psi.start([], null, { proxyMode: true });
-        R.psiWord = engineState.get('psiphon');
-        R.psiStageCount = stagedTexts.length;
-        R.psiRung1 = stagedTexts[0] ? JSON.parse(stagedTexts[0]).LimitTunnelProtocols : 'missing';
-        R.psiRung2Limit = stagedTexts[1] ? JSON.parse(stagedTexts[1]).LimitTunnelProtocols : 'missing';
-        R.psiStarts = calls.filter(c => c[0] === 'proc.start' && c[1].name === 'psiphon').length;
       `;
       const controllers = {};
       await eval('(async () => {' + chunks.join('\n') + '\n' + driver + '\n})()');
     } catch (e) { check('controllers harness ran', false, String(e && e.stack || e)); }
   }
-  check('psiphon config: EstablishTunnelTimeoutSeconds === 0', R.psiTimeout === 0, String(R.psiTimeout));
-  check('psiphon config: DeviceRegion === IR', R.psiRegion === 'IR', String(R.psiRegion));
-  check('psiphon config: Preferred alternate servers carried (3 entries)',
-    Array.isArray(R.psiPrefServers) && R.psiPrefServers.length === 3, JSON.stringify(R.psiPrefServers));
-  check('psiphon config: Preferred probability 1.0 + attempts 2',
-    R.psiPrefProb === 1.0 && R.psiPrefAttempts === 2, String(R.psiPrefProb) + '/' + String(R.psiPrefAttempts));
-  check('psiphon config: plain Alternate form absent (Preferred is the consulted form)',
-    R.psiPlainAlt === undefined, JSON.stringify(R.psiPlainAlt));
-  check('psiphon config: all four emit flags true',
-    Array.isArray(R.psiEmit) && R.psiEmit.every(v => v === true), JSON.stringify(R.psiEmit));
-  check('psiphon config: ConnectionWorkerPoolSize === 12', R.psiPool === 12, String(R.psiPool));
-  check('psiphon config: pre-existing keys preserved (identity, ports, CDN scan, URL lists)',
-    R.psiPreserved === true);
-  check('psiphon config: a rung variant carries LimitTunnelProtocols verbatim',
-    JSON.stringify(R.psiRungLimit) === JSON.stringify(['OSSH', 'QUIC-OSSH']), JSON.stringify(R.psiRungLimit));
-  check('psiphon config: the base (all-protocols) config carries NO LimitTunnelProtocols',
-    R.psiBaseLimit === undefined, JSON.stringify(R.psiBaseLimit));
-  check('psiphon ladder is bounded: >=3 rungs, total budget <= 300 s',
-    Array.isArray(R.rungs) && R.rungs.length >= 3 &&
-    R.rungs.reduce((a, r) => a + (r.budgetMs || 0), 0) <= 300000 &&
-    R.rungs.every(r => Array.isArray(r.protocols) || r.protocols === null),
-    JSON.stringify(R.rungs && R.rungs.map(r => r.name)));
 
   check('mozilla proc.start carries stdin:true (real pipe for watchParent)',
     !!R.mozStart && R.mozStart.stdin === true, JSON.stringify(R.mozStart));
@@ -332,29 +243,7 @@ const MH = {};
   check('mozilla ensureCoreRunning records the prepared dashboard base',
     R.mozEnsureBase === 'http://127.0.0.1:10821', String(R.mozEnsureBase));
 
-  check('psiphon ladder: a failed rung is re-staged and the next rung spawns (2 stages, 2 starts)',
-    R.psiStageCount === 2 && R.psiStarts === 2, String(R.psiStageCount) + '/' + String(R.psiStarts));
-  check('psiphon ladder: rung 1 staged config limited to its protocols',
-    JSON.stringify(R.psiRung1) === JSON.stringify(['OSSH']), JSON.stringify(R.psiRung1));
-  check('psiphon ladder: rung 2 (all) staged config has no protocol limit',
-    R.psiRung2Limit === undefined, JSON.stringify(R.psiRung2Limit));
-  check('psiphon ladder: second rung lands → Connected earned by the gate',
-    R.psiWord === 'Connected', String(R.psiWord));
 
-  check('warp mint: awg profile carries Jc/Jmin/Jmax verbatim (5/40/70)',
-    typeof R.warpConfAwg === 'string' && R.warpConfAwg.includes('Jc = 5\nJmin = 40\nJmax = 70'),
-    String(R.warpConfAwg));
-  check('warp mint: junk lines sit inside [Interface], after DNS, before [Peer] (warp.go confText order)',
-    typeof R.warpConfAwg === 'string' &&
-    R.warpConfAwg.indexOf('DNS = 1.1.1.1') < R.warpConfAwg.indexOf('Jc = 5') &&
-    R.warpConfAwg.indexOf('Jmax = 70') < R.warpConfAwg.indexOf('[Peer]'),
-    String(R.warpConfAwg));
-  check('warp mint: junk-only — NO S/H params are ever emitted',
-    typeof R.warpConfAwg === 'string' && !/^(S1|S2|H1|H2|H3|H4) =/m.test(R.warpConfAwg),
-    String(R.warpConfAwg));
-  check('warp mint: a profile WITHOUT awg fields gains NO junk lines',
-    typeof R.warpConfPlain === 'string' && !/^J(c|min|max) =/m.test(R.warpConfPlain),
-    String(R.warpConfPlain));
 
   console.log('---');
   console.log(count + ' checks, ' + failures + ' failures');

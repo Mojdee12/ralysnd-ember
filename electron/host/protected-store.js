@@ -1,9 +1,7 @@
 'use strict';
 /* BUILD 2050 — protected-store: the protected-DACL discipline
- * the Go service applied to its ProgramData stores and temp
- * secrets (warp_dacl_windows.go applyProtectedDACL,
- * wg_dacl_windows.go secureWGStoreDir, ovpn_pwfile_windows.go
- * secureOvpnPwFile), ported for the host managers:
+ * the retired Go service applied to its ProgramData stores and
+ * temp secrets, ported for the host managers:
  *
  *   - files: a protected DACL (inheritance cut) granting full
  *     control to SYSTEM + BUILTIN\Administrators only;

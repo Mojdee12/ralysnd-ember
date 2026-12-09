@@ -13,11 +13,7 @@
  * Families wired here (proc.* + shell.log stay in main.js —
  * WS-A landed them against proc-manager directly):
  *   tun.*     → tun-manager      (R-13)
- *   ovpn.*    → openvpn-manager  (R-16…R-18)
- *   wg.*      → wg-manager       (R-20/R-21)
- *   warp.*    → warp-manager     (R-22/R-23)
  *   lantern.* → lantern-manager  (R-24…R-27)
- *   ur.*      → ur-manager       (R-28, B-UR: vendor CLI)
  *   killswitch.* → the one-shot Go helper ember-killswitch
  *                  via deps.killswitchRun, with host-side
  *                  adapter-index resolution (BUILD 2055,
@@ -63,16 +59,9 @@
  *             the bridge helper's "UP … index=<i>" line);
  *   mozilla — the adapter named "Firefox VPN" (the Mozilla
  *             core's AdapterName, tunservice/adapter_windows.go)
- *             in the host's adapter table;
- *   openvpn — the adapter named by openvpn-manager's fixed
- *             ADAPTER_NAME, same table.
- * NOT covered: the wg-manager engines (WARP / Aether) — their
- * adapter name is derived from the PROFILE name
- * (awgTunnelNameFor), and killswitch.arm carries no profile
- * name, so no deterministic adapter exists for the bare engine;
- * and every other engine name, which refuses by name. */
+ *             in the host's adapter table.
+ * NOT covered: every other engine name, which refuses by name. */
 const { findAdapterIndex, defaultAdapterTable } = require('./tun-manager');
-const { ADAPTER_NAME: OPENVPN_ADAPTER_NAME } = require('./openvpn-manager');
 
 const MOZILLA_ADAPTER_NAME = 'Firefox VPN';   // tunservice.AdapterName (adapter_windows.go)
 const KILLSWITCH_NO_HELPER_REASON =
@@ -119,37 +108,10 @@ function resolveKillSwitchTarget(engine, seams) {
       return { interfaceIndex: idx, programs: killSwitchPrograms(s.corePaths, 'xray') };
     }
     case 'mozilla': return byAdapterName(MOZILLA_ADAPTER_NAME, 'mozillaCore');
-    case 'openvpn': return byAdapterName(OPENVPN_ADAPTER_NAME, 'openvpn');
     default:
       throw new Error('killswitch: unknown engine ' + JSON.stringify(e) +
         ' — no tunnel adapter can be identified for it');
   }
-}
-
-/* ---------- ur.* (R-28, B-UR decided) ----------
- * The owner's B-UR decision (2026-12-01) adopted MLM's
- * vendor-CLI shape: ur-manager (electron/host/ur-manager.js)
- * drives bringyour's connect-core CLI as a host child, and
- * the four verbs route to it below with 2049's exact names,
- * params and result shapes. The unavailable shape survives
- * ONLY as the no-manager fallback (a router constructed
- * without the ur manager — a fixture shape, never the
- * shipped wiring): ur.countries rejects rather than faking
- * an empty list, the status verbs resolve available:false
- * with the reason the UR page surfaces verbatim. A manager
- * that exists but finds no binary answers available:false
- * from its own status — that is the shipped honesty path. */
-const UR_NO_BACKEND_REASON =
-  'the URnetwork SDK engine is unavailable in this build: no UR backend is wired — managed UR profiles below remain the working path';
-
-function urUnavailableStatus() {
-  return {
-    available: false,
-    reason: UR_NO_BACKEND_REASON,
-    connected: false,
-    tunneled: false,
-    state: 'idle',
-  };
 }
 
 /* withExeKey(params, corePaths) → params (a shallow copy when
@@ -166,8 +128,8 @@ function withExeKey(params, corePaths) {
   return Object.assign({}, p, { exe: key });
 }
 
-/* createSvcRouter(deps) — deps: { managers: { tun, ovpn, wg,
- * warp, lantern, ur }, corePaths, boundary? }.
+/* createSvcRouter(deps) — deps: { managers: { tun,
+ * lantern }, corePaths, boundary? }.
  * boundary (main.js's per-manager exception boundary, R-01
  * layer 2) wraps every manager entry point when supplied:
  * boundary.entry(managerName, label, fn) → fn'.
@@ -189,34 +151,6 @@ function createSvcRouter(deps) {
       case 'tun.stop': return m.tun.stop();
       case 'tun.state': return m.tun.state();
       default: throw new Error('unknown tun method ' + String(method));
-    }
-  });
-  const ovpnCall = wrap('openvpn-manager', async (method, params) => {
-    const p = params || {};
-    switch (method) {
-      case 'ovpn.start': return m.ovpn.start(withExeKey(p, corePaths));
-      case 'ovpn.stop': return m.ovpn.stop(p);
-      case 'ovpn.state': return m.ovpn.state(p.name);
-      default: throw new Error('unknown ovpn method ' + String(method));
-    }
-  });
-  const wgCall = wrap('wg-manager', async (method, params) => {
-    const p = params || {};
-    switch (method) {
-      case 'wg.start': return m.wg.start(p);
-      case 'wg.stop': return m.wg.stop(p);
-      case 'wg.state': return m.wg.state(p.name);
-      case 'wg.probe': return m.wg.probe(p);   // BUILD 2053 (WARP W1): real handshake-probe scan
-      case 'wg.probeCancel': return m.wg.probeCancel(p);   // BUILD 2056 (WS-B, B3): cancel the in-flight probe scan
-      default: throw new Error('unknown wg method ' + String(method));
-    }
-  });
-  const warpCall = wrap('warp-manager', async (method, params) => {
-    const p = params || {};
-    switch (method) {
-      case 'warp.register': return m.warp.register(p);
-      case 'warp.profile': return m.warp.profile();
-      default: throw new Error('unknown warp method ' + String(method));
     }
   });
   const lanternCall = wrap('lantern-manager', async (method, params) => {
@@ -258,37 +192,12 @@ function createSvcRouter(deps) {
       default: throw new Error('unknown killswitch method ' + String(method));
     }
   });
-  const urCall = wrap('ur-manager', async (method, params) => {
-    const p = params || {};
-    if (!m.ur) {
-      /* No-manager fallback (fixture shape only — see the
-       * header): the honest unavailable shape, never a dial,
-       * never a fake success. */
-      if (method === 'ur.countries') throw new Error(UR_NO_BACKEND_REASON);
-      if (method === 'ur.status' || method === 'ur.connect' || method === 'ur.disconnect') {
-        return urUnavailableStatus();
-      }
-      throw new Error('unknown ur method ' + String(method));
-    }
-    switch (method) {
-      case 'ur.status': return m.ur.status();
-      case 'ur.connect': return m.ur.connect(p);
-      case 'ur.disconnect': return m.ur.disconnect();
-      case 'ur.countries': return m.ur.countries(p);
-      default: throw new Error('unknown ur method ' + String(method));
-    }
-  });
-
   return async function svcRouter(method, params) {
     if (typeof method !== 'string') throw new Error('unknown method ' + String(method));
     const family = method.split('.')[0];
     switch (family) {
       case 'tun': return tunCall(method, params);
-      case 'ovpn': return ovpnCall(method, params);
-      case 'wg': return wgCall(method, params);
-      case 'warp': return warpCall(method, params);
       case 'lantern': return lanternCall(method, params);
-      case 'ur': return urCall(method, params);
       case 'killswitch': return killswitchCall(method, params);
       default: throw new Error('unknown method ' + String(method));
     }
@@ -309,24 +218,17 @@ function createSvcRouter(deps) {
  *                 real Toolhelp32/token FFI on win32, /proc on
  *                 Linux; engineImages = core-paths exe names,
  *                 ownedPids = proc-manager's live children)
- *          step 6 sweepOvpnResidue (openvpn-manager's export)
- *          step 7 warpConverge (WarpManager.converge)
- *          step 7 wgStoreState / wgStoreSecure (the wg-manager
- *                 protector's verifyProtected / secureDir over
- *                 its store dir — WS-B §5's exact mapping)
  *          step 8 lanternState (LanternManager.state)
  *   ABSENT (skip-and-log — the Converge module skips a step
  *   whose seam is missing and the wiring logs the absence at
  *   startup; NEVER faked):
- *          step 1 restoreAetherGuard — Ember has no aether-guard
- *                 (no host code changes firewall/DNS state, so
- *                 there is no writer side and nothing to restore)
  *          step 4 stranded-TUN observation — no host-side
  *                 FirefoxVPNTun session observer exists
  *          step 5 AWG/OpenVPN residue enumeration — no service
  *                 enumeration seam exists in the managers
- * deps: { log, sweepOvpnResidue, openvpnManager, warpManager,
- *         wgManager, lanternManager, processSeam, corePaths,
+ *   DELETED with the 2059 engine cut: step 1 aether-guard,
+ *   step 6 OpenVPN mgmt pw/log sweep, step 7 warp/wg stores.
+ * deps: { log, lanternManager, processSeam, corePaths,
  *         procManager, stateDir? , fsImpl? } */
 function buildConvergeDeps(deps) {
   deps = deps || {};
@@ -371,35 +273,6 @@ function buildConvergeDeps(deps) {
       out.isListening = (port) => deps.proxySeam.isListening(port);
     }
   }
-  /* Step 6 — REAL. BUILD 2056 CI FIX: when the OpenVPN
-   * manager is wired, the sweep receives the manager's LIVE
-   * staged pw/log files as its keep-set — read when the
-   * sweep RUNS, not when this wiring is built, because
-   * converge runs async and a session may have been staged
-   * in between (the unguarded sweep deleted a live session's
-   * mgmt pw file and the daemon died on start). */
-  if (typeof deps.sweepOvpnResidue === 'function') {
-    const ovpn = deps.openvpnManager;
-    if (ovpn && typeof ovpn.liveStagedFiles === 'function') {
-      out.sweepOvpnResidue = () => deps.sweepOvpnResidue(undefined, ovpn.liveStagedFiles());
-    } else {
-      out.sweepOvpnResidue = () => deps.sweepOvpnResidue();
-    }
-  }
-  /* Step 7 — REAL (both halves). */
-  if (deps.warpManager && typeof deps.warpManager.converge === 'function') {
-    out.warpConverge = () => deps.warpManager.converge();
-  }
-  if (deps.wgManager && deps.wgManager.protector && deps.wgManager.storeDir) {
-    const wg = deps.wgManager;
-    out.wgStoreState = () => {
-      const v = wg.protector.verifyProtected(wg.storeDir, 'dir') || {};
-      let exists = false;
-      try { exists = fsImpl.existsSync(wg.storeDir); } catch { exists = false; }
-      return { exists, known: !!v.known, protected: !!v.protected };
-    };
-    out.wgStoreSecure = () => wg.protector.secureDir(wg.storeDir);
-  }
   /* Step 8 — REAL. */
   if (deps.lanternManager && typeof deps.lanternManager.state === 'function') {
     out.lanternState = () => deps.lanternManager.state();
@@ -412,7 +285,6 @@ function buildConvergeDeps(deps) {
  * on every launch, exactly which R-40 steps have no real
  * implementation in this build (never silently, never faked). */
 const CONVERGE_ABSENT_SEAMS = [
-  ['aether-guard restore (step 1)', 'Ember has no aether-guard — no host code changes firewall/DNS state, so there is no journal writer side and nothing to restore'],
   ['stranded-TUN residue (step 4)', 'no host-side FirefoxVPNTun session observer exists in this build'],
   ['AWG/OpenVPN residue (step 5)', 'no AmneziaWG-service / adapter residue enumeration seam exists in the managers'],
 ];
@@ -425,7 +297,7 @@ function logAbsentConvergeSeams(log) {
 
 module.exports = {
   createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
-  withExeKey, urUnavailableStatus, UR_NO_BACKEND_REASON, CONVERGE_ABSENT_SEAMS,
+  withExeKey, CONVERGE_ABSENT_SEAMS,
   resolveKillSwitchTarget,
-  MOZILLA_ADAPTER_NAME, OPENVPN_ADAPTER_NAME, KILLSWITCH_NO_HELPER_REASON,
+  MOZILLA_ADAPTER_NAME, KILLSWITCH_NO_HELPER_REASON,
 };

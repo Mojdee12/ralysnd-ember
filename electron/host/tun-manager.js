@@ -95,9 +95,8 @@ function defaultAdapterBytes() {
 
 /* BUILD 2055 (WS3, P-1) — the adapter TABLE: the kill switch's
  * host half must resolve a tunnel adapter's interface index
- * from its NAME ("Firefox VPN" for the Mozilla core, the
- * OpenVPN manager's fixed adapter name), which adapterBytes
- * cannot do. The read reuses win32AdapterBytes' exact FFI
+ * from its NAME ("Firefox VPN" for the Mozilla core), which
+ * adapterBytes cannot do. The read reuses win32AdapterBytes' exact FFI
  * shape — GetIfEntry2 over a caller-owned MIB_IF_ROW2 buffer —
  * swept over the bounded index range: an index that does not
  * exist answers a non-zero code and is skipped. (GetIfTable2
@@ -251,8 +250,7 @@ class TunManager {
     this.lastErrorLine = '';
     this.lastStderrLine = '';
     this.gen = 0;
-    /* BUILD 2057 (M-12): the in-flight start guard — the
-     * OpenvpnManager shape (its `starting` set): claimed
+    /* BUILD 2057 (M-12): the in-flight start guard — claimed
      * synchronously before the first await of start(), so
      * two concurrent starts can never both pass the held
      * check and spawn two bridges on one adapter. */

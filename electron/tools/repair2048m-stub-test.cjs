@@ -1,10 +1,10 @@
 'use strict';
 /* Repair-2048M (BUILD 2048, employer-audit fix lane β) — locks for
  * A-4 / A-5 / A-6 / A-7 / A-9 / A-10(JS):
- *   A-4  Home hero type + ring position equal the APPROVED SAMPLE
- *        (renders/win-cs-home-2026-11-28.html) — the sample file is
- *        read firsthand and its .state / .ringwrap values are
- *        compared against app.css's .heroword / .ringwrap.
+ *   A-4  Home hero type + ring position equal the APPROVED route
+ *        values (the win-cs sample fixture retired with the
+ *        2059 route2 re-pin) — app.css's .heroword / .ringwrap
+ *        are pinned against the route values directly.
  *   A-5  templates.json SHIPS the Center Stage frame: the real
  *        render() path (real render + real applyFrame + real
  *        templates + real account/logs generators) paints a final
@@ -41,8 +41,9 @@ const tpl = JSON.parse(fs.readFileSync(path.join(rendererDir, 'templates.json'),
  * (fixtures/); CI run 46355099244 crashed ENOENT on the out-of-repo path.
  * The sample is a frozen, owner-approved artifact; if it is ever
  * re-approved, refresh the fixture in the same commit. */
-const samplePath = path.join(__dirname, 'fixtures', 'win-cs-home-2026-11-28.html');
-const sampleSrc = fs.readFileSync(samplePath, 'utf8').replace(/\r\n/g, '\n');
+/* BUILD 2059: the A-4 sample read is gone — the win-cs sample
+ * fixture was retired with the route2 re-pin (A-4 now pins the
+ * route values directly); the fixture file is deleted with it. */
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -91,7 +92,7 @@ ok(!/function extractRail\(/.test(appSrc),
 /* ================= A-5 — the shipped frame, through the real render() ================= */
 {
   /* Static truth first: every shipped template already IS the frame. */
-  const ENGINES = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'psiphon', 'openvpn', 'emberwarp', 'masque', 'urnetwork'];
+  const ENGINES = ['v2ray', 'mozilla', 'lantern'];
   for (const [key, html] of Object.entries(tpl)) {
     ok(html.includes('class="brand"') && html.includes('routebar') && html.includes('botshade'),
       'A-5: template ' + key + ' ships brand + routebar + botshade');
@@ -226,8 +227,6 @@ global.window = {
     mozillaSignInViewClose: async id => { S.viewCloseArgs.push(id); return true; },
     mozillaSignInViewId: async () => 42,
     mozillaClearSignInStorage: async () => true,
-    stagePsiphon: async () => ({ ok: true }),
-    aetherIdentityExists: async () => true,
     httpLocal: httpLocalImpl,
     openExternal: async () => true,
     onEvent: () => {},

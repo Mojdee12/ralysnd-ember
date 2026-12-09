@@ -21,7 +21,7 @@
 # (scripts\signing-key.ps1) as before.
 # PowerShell 7: Windows PowerShell 5.1 writes zip paths with backslashes.
 #Requires -Version 7
-param([string]$AppVersion, [int]$BuildNumber = 2058)
+param([string]$AppVersion, [int]$BuildNumber = 2059)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -79,13 +79,14 @@ try {
 # list: it is env-gated (needs the fixture built by
 # run-contract-suite.sh) and runs as its own blocking gate
 # below — running it here would double-run it without its
-# fixture. probe2044-stub.cjs / probe2044.js are helpers the
-# probe suite loads, not suites, and are not listed.
+# fixture. (BUILD 2059: the probe2044 trio — probe2044.js /
+# probe2044-stub.cjs / run-probe2044.sh — was deleted with the
+# engine cut; the stub spoke the retired v1 service protocol
+# and its driver was rotted beyond its ovpn fake.)
 $stubSuites = @(
     'capture-mode-stub-test.cjs',
     'coherence-stub-test.cjs',
     'probe2044-stub-test.cjs',
-    'regionhop-defaults-test.cjs',
     'repair2047-stub-test.cjs',
     'repair2048-stub-test.cjs',
     'repair2048b-stub-test.cjs',
@@ -97,12 +98,9 @@ $stubSuites = @(
     'repair2048h-stub-test.cjs',
     'repair2048i-stub-test.cjs',
     'repair2048j-stub-test.cjs',
-    'repair2048k-stub-test.cjs',
     'repair2048l-stub-test.cjs',
     'repair2048m-stub-test.cjs',
     'repair2049-stub-test.cjs',
-    'repair2049b-stub-test.cjs',
-    'repair2049c-stub-test.cjs',
     'repair2049d-stub-test.cjs',
     'repair2049e-stub-test.cjs',
     'foundation2050-stub-test.cjs',
@@ -111,12 +109,7 @@ $stubSuites = @(
     'mozilla2050-stub-test.cjs',
     'converge2050-stub-test.cjs',
     'quitsettle2050-stub-test.cjs',
-    'wg2050-stub-test.cjs',
-    'warp2050-stub-test.cjs',
-    'openvpn2050-stub-test.cjs',
     'lantern2050-stub-test.cjs',
-    # BUILD 2050 (B-UR): the UR vendor-CLI manager lock.
-    'ur2050-stub-test.cjs',
     'integration2050-stub-test.cjs',
     # The repair2050 successor suite (WS-F): harness2050,
     # enumerated directly below — the R-36 gate's tier (a).
@@ -130,25 +123,19 @@ $stubSuites = @(
     'route2051-stub-test.cjs',
     # BUILD 2052: the repair locks (W1–W6).
     'repair2052-stub-test.cjs',
-    # BUILD 2053: the convicted-defect locks (M1–M5, W1–W2, A1–A4).
+    # BUILD 2053: the convicted-defect locks (M1–M5).
     'repair2053-mozilla-stub-test.cjs',
     'repair2053-m5-stub-test.cjs',
-    'repair2053-warp-stub-test.cjs',
-    'repair2053-aether-stub-test.cjs',
     # BUILD 2054: the Mozilla acceptance locks (F1 panel/sweep,
     # F2 donor ownership + traffic-proven verdict, F3 view bypass).
     'repair2054-mozilla-stub-test.cjs',
-    # BUILD 2055: the Mozilla streaming-ping locks, the WARP
-    # scan-surfacing locks, the kill-switch locks (renderer +
-    # host/helper), the service-log scrub + DACL locks, and the
-    # name-removal gate (WS5).
+    # BUILD 2055: the Mozilla streaming-ping locks, the kill-switch
+    # locks (renderer + host/helper), the service-log scrub + DACL
+    # locks, and the name-removal gate (WS5).
     'repair2055-mozilla-stub-test.cjs',
     # BUILD 2056 (WS-A): the Mozilla ping busy-state, refusal-
     # note and pass-gate locks + the connect-handoff (A4) lock.
     'repair2056-mozilla-stub-test.cjs',
-    # BUILD 2056 (WS-B): the WARP scan guard / plain-language
-    # outcome / progress+cancel / DNS-edge locks.
-    'repair2056-warp-stub-test.cjs',
     # BUILD 2056 (WS-C): the problem-report completeness gate
     # (per-source sections, service.log tail, problem retention).
     'repair2056-report-stub-test.cjs',
@@ -157,14 +144,6 @@ $stubSuites = @(
     # host-stop renders as a stop, never a Failed paint; the
     # problem-class carve-out for host-stop proc.exit lines).
     'repair2056-exitcause-stub-test.cjs',
-    # BUILD 2057 (bansos-analysis fixes): the OpenVPN sanitizer
-    # parity corpus leg (H-1, shared with the Go leg) + the M-2/
-    # M-3/M-4/M-11 and L-1/L-2/L-3/L-19 OpenVPN locks.
-    'repair2057-openvpn-stub-test.cjs',
-    # BUILD 2057: the URnetwork fail-closed JWT (H-2), SOCKS
-    # proof fragmentation (M-5), connect/disconnect honesty
-    # (M-6/M-8) and status consistency (L-4) locks.
-    'repair2057-ur-stub-test.cjs',
     # BUILD 2057: the Converge empty-whitelist kill-nothing lock
     # (H-3), journal honesty (M-10), absent-seam (L-18) and
     # non-numeric-ts (L-20) locks.
@@ -181,7 +160,6 @@ $stubSuites = @(
     # M-1/M-2 converge journal locks, the M-3 Lantern dial
     # budget + L-2 body-cap locks, and the L-3/L-4/L-5/L-7 locks.
     'repair2058-stub-test.cjs',
-    'repair2055-warp-stub-test.cjs',
     'repair2055-killswitch-stub-test.cjs',
     'repair2055-killswitch-host-stub-test.cjs',
     'repair2055-servicelog-stub-test.cjs',
@@ -260,36 +238,18 @@ try {
 } finally { Pop-Location }
 Write-Host 'Go targeted lock OK (TestPingOffPass* in ./internal/service/)'
 
-# --- Go targeted lock: OpenVPN sanitizer corpus (BUILD 2057,
-# H-1, BLOCKING) ---
-# cmd/ember-service stays OUT of the gate above (it carries
-# host-bound smoke tests that predate this gate). But the BUILD
-# 2057 H-1 parity lock — TestOvpnCorpusBlockedDirectives2057,
-# which drives the Go sanitizer over the SAME corpus file the JS
-# leg (repair2057-openvpn-stub-test.cjs) consumes — must fail
-# the build on failure: a JS/Go divergence in the blocked-
-# directive set reopens the nested-config code-exec bypass.
-# This step is its venue: a -run filter over exactly that test.
-Push-Location "$root\core"
-try {
-    go test -count=1 -run 'TestOvpnCorpusBlockedDirectives2057' ./cmd/ember-service/
-    if ($LASTEXITCODE -ne 0) { throw 'Go targeted lock FAILED: TestOvpnCorpusBlockedDirectives2057 in ./cmd/ember-service/ (BUILD 2057 H-1 sanitizer corpus)' }
-} finally { Pop-Location }
-Write-Host 'Go targeted lock OK (TestOvpnCorpusBlockedDirectives2057 in ./cmd/ember-service/)'
 
-# --- Go targeted locks: BUILD 2058 (L-1 + L-6, BLOCKING) ---
+# --- Go targeted lock: BUILD 2058 (L-1, BLOCKING) ---
 # internal/proxy and cmd/ember-service stay OUT of the gate
 # above for the pre-existing environmental reasons recorded
-# there; the 2058 locks (nil-Pass guard, ovpn cleanup
-# clear-only-on-success) are pure and get their venue here.
+# there; the 2058 lock (nil-Pass guard) is pure and gets its
+# venue here.
 Push-Location "$root\core"
 try {
     go test -count=1 -run 'TestNewControllerNilPass2058' ./internal/proxy/
     if ($LASTEXITCODE -ne 0) { throw 'Go targeted lock FAILED: TestNewControllerNilPass2058 in ./internal/proxy/ (BUILD 2058 L-1)' }
-    go test -count=1 -run 'TestOvpnCleanup2058' ./cmd/ember-service/
-    if ($LASTEXITCODE -ne 0) { throw 'Go targeted lock FAILED: TestOvpnCleanup2058* in ./cmd/ember-service/ (BUILD 2058 L-6)' }
 } finally { Pop-Location }
-Write-Host 'Go targeted locks OK (BUILD 2058 L-1 + L-6)'
+Write-Host 'Go targeted lock OK (BUILD 2058 L-1)'
 
 # --- Contract suite: RETIRED in BUILD 2050 (R-36) ---
 # The real-payload shell<->service contract gate
@@ -337,50 +297,6 @@ try { $commit = (git -C $root rev-parse --short HEAD 2>$null) } catch {}
 @{ version = $version; build = $BuildNumber; commit = "$commit" } |
     ConvertTo-Json | Set-Content "$out\resources\build.json" -Encoding utf8
 
-# The RegionHop defaults secret route — the same discipline as
-# the Android CI: the repo carries only the placeholder Dart
-# file; when EMBER_REGIONHOP_DEFAULTS_B64 carries the real one
-# (base64), it is decoded OUTSIDE the tree, converted to the
-# shell's JSON (electron\tools\extract-regionhop-defaults.mjs)
-# into the staged app only, and the temp file is deleted. The
-# repo never sees the real values; without the variable the
-# build ships no defaults and the RegionHop page reports the
-# panel as not configured.
-#
-# 2045 (scan F-1) — BLOCKING completeness gate: the 2044 build
-# shipped a defaults JSON with only 3 of 5 fields (the
-# converter silently dropped the two concatenated-literal
-# fields) and RegionHop was dead in the package while the log
-# printed "extracted (3 fields)" and shipped anyway. Now the
-# converter hard-fails on any missing field, the produced JSON
-# is gated through check-regionhop-defaults.mjs against the
-# controller's contract (all 5 fields, non-placeholder, at
-# least one usable relay line), and in CI a MISSING secret is
-# itself a build failure — a CI package with RegionHop
-# silently dead must never ship again.
-if ($env:EMBER_REGIONHOP_DEFAULTS_B64) {
-    # SCAN 2048 F-7: randomised temp name, like every other
-    # secret-adjacent file in this tree — the pre-fix name
-    # (rh-defaults-<BuildNumber>.dart) was predictable in a
-    # shared temp dir.
-    $tmpDart = Join-Path ([System.IO.Path]::GetTempPath()) ("rh-defaults-" + [System.IO.Path]::GetRandomFileName() + ".dart")
-    try {
-        [System.IO.File]::WriteAllBytes($tmpDart, [System.Convert]::FromBase64String($env:EMBER_REGIONHOP_DEFAULTS_B64))
-        node "$root\electron\tools\extract-regionhop-defaults.mjs" $tmpDart "$out\resources\regionhop-defaults.json"
-        if ($LASTEXITCODE -ne 0) { throw 'RegionHop defaults conversion failed' }
-        node "$root\electron\tools\check-regionhop-defaults.mjs" "$out\resources\regionhop-defaults.json"
-        if ($LASTEXITCODE -ne 0) { throw 'RegionHop defaults gate FAILED: the packaged defaults are incomplete (see the gate output above)' }
-        Write-Host 'RegionHop defaults: converted from the CI secret for this build (gate: complete).'
-    } finally {
-        Remove-Item $tmpDart -Force -ErrorAction SilentlyContinue
-    }
-} elseif ($env:CI) {
-    throw 'EMBER_REGIONHOP_DEFAULTS_B64 is not set in CI — refusing to ship a package whose RegionHop defaults are silently absent (scan F-1 gate)'
-} else {
-    # Not CI: a local build may legitimately carry no
-    # defaults — but never SILENTLY (adversarial fix round).
-    Write-Warning 'EMBER_REGIONHOP_DEFAULTS_B64 is not set: this package ships WITHOUT RegionHop defaults and the RegionHop page will report the panel as not configured. Release builds run in CI, where this is a hard failure.'
-}
 
 # --- The Go cores (BUILD 2050: no Ember service binary) ---
 $public = & "$PSScriptRoot\signing-key.ps1"
@@ -404,35 +320,26 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'go build (killswitch helper) failed' }
     # BUILD 2050: ember-service.exe is NOT built or staged —
     # the service is retired (R-38); the elevated host owns the
-    # engines, and URnetwork rides the vendor CLI via the host
-    # (R-28), not an SDK linked into a service.
+    # engines.
     & "$PSScriptRoot\build-windows-tun.ps1" -Version $version -Out "$out\core" -PublicKey $public
 } finally { Pop-Location }
 
 # --- Engine sidecars (scripts\fetch-windows-sidecars.ps1) ---
 # Each folder beside the app, where the shell's controllers look
-# for it. warp-plus is RETIRED (WARP is a WireGuard profile
-# now); usque is the MASQUE core (aether stays as its fallback);
-# sing-box is the second core for the
+# for it. sing-box is the second core for the
 # TUIC/Hysteria2/Naive/Snell/AnyTLS/ShadowTLS bundle.
 #
 # SCAN 2048 F-11 — REQUIRED vs OPTIONAL, explicit in the data:
 # every entry carries a 4th element, 'required' or 'optional'.
 # A missing REQUIRED sidecar FAILS THE BUILD (throw): xray,
-# psiphon, usque, openvpn (plus its DLLs + tapctl.exe, checked
-# after the copy), sing-box, wireguard (amneziawg), lantern and
-# core\wintun.dll are engines the package promises; the pre-fix
-# warn-and-continue shipped packages with dead engines green.
+# sing-box, lantern and core\wintun.dll are engines the package
+# promises; the pre-fix warn-and-continue shipped packages with
+# dead engines green.
 # Warn-only applies ONLY to the enumerated 'optional' set:
-# aether (usque fallback), sudokubox, zapret, mieru, dnscrypt,
-# dnstt, wstunnel — each degrades one named feature, never a
-# headline engine.
+# sudokubox, zapret, mieru, dnscrypt, dnstt, wstunnel — each
+# degrades one named feature, never a headline engine.
 foreach ($sc in @(
     @('xray', 'xray.exe', 'the V2Ray engine will have no core', 'required'),
-    @('psiphon', 'psiphon-core.exe', 'the Psiphon engine will have no core', 'required'),
-    @('aether', 'aether.exe', 'the EmberWarp/MASQUE fallback will have no core', 'optional'),
-    @('usque', 'usque.exe', 'the MASQUE engine will have no core', 'required'),
-    @('openvpn', 'openvpn.exe', 'the OpenVPN engine will have no core', 'required'),
     @('singbox', 'sing-box.exe', 'the TUIC/Snell/NaiveProxy/ShadowTLS profiles will have no core', 'required'),
     @('sudokubox', 'sudokubox.exe', 'Sudoku profiles will have no core', 'optional'),
     @('zapret', 'ciadpi.exe', 'the DPI Lab zap candidates and the ByeDPI hop will be unavailable', 'optional'),
@@ -445,41 +352,18 @@ foreach ($sc in @(
     # service code driving it (no controller, no IPC method,
     # no page); it is excluded from the package. The fetch
     # script still builds it into tools\sidecars.
-    @('wireguard', 'amneziawg.exe', 'the native WireGuard engine will fall back to the Xray route', 'required'),
     @('lantern', 'lanternd.exe', 'the Lantern engine will report unavailable', 'required'),
-    # BUILD 2050 (B-UR): the URnetwork vendor CLI (MPL-2.0);
-    # its LICENSE must land beside the exe (checked below).
-    @('urnetwork', 'urnetwork.exe', 'the URnetwork SDK engine will be unavailable', 'required'),
     # 'core' is not an engine folder: it merges INTO the app's
     # core\ folder (created above), landing wintun.dll beside
-    # the cores that load it by name (the TUN bridge/service;
+    # the cores that load it by name (the TUN bridge;
     # staged by the fetch script).
-    @('core', 'wintun.dll', 'the URnetwork engine will connect but its packet pump will have no Wintun DLL to load', 'required')
+    @('core', 'wintun.dll', 'the TUN bridge will have no Wintun DLL to load', 'required')
 )) {
     $scDir = "$root\tools\sidecars\$($sc[0])"
     if (Test-Path "$scDir\$($sc[1])") {
         New-Item -ItemType Directory -Force "$out\$($sc[0])" | Out-Null
         Copy-Item "$scDir\*" "$out\$($sc[0])" -Recurse -Force
         Write-Host "$($sc[0]) sidecar copied from $scDir"
-        if ($sc[0] -eq 'openvpn') {
-            # F-11: openvpn.exe alone is not the sidecar — it
-            # imports its OpenSSL DLLs, loads wintun.dll for
-            # --windows-driver wintun, and the service drives
-            # tapctl.exe beside it for adapter provisioning.
-            # Any of those missing is a dead engine in the
-            # package (the 0xC0000135 class), so all three are
-            # build failures, not warnings.
-            if (-not (Test-Path "$out\openvpn\tapctl.exe")) { throw 'REQUIRED sidecar incomplete: openvpn\tapctl.exe missing after the copy — the service cannot provision the OpenVPN adapter (SCAN 2048 F-11)' }
-            if (-not (Test-Path "$out\openvpn\wintun.dll")) { throw 'REQUIRED sidecar incomplete: openvpn\wintun.dll missing after the copy — openvpn --windows-driver wintun cannot load its driver DLL (SCAN 2048 F-11)' }
-            $ovpnDlls = @(Get-ChildItem "$out\openvpn" -Filter *.dll)
-            if ($ovpnDlls.Count -lt 2) { throw "REQUIRED sidecar incomplete: openvpn folder carries $($ovpnDlls.Count) DLL(s) after the copy — openvpn.exe needs its OpenSSL DLLs beside wintun.dll or it dies at load (SCAN 2048 F-11)" }
-        }
-        if ($sc[0] -eq 'urnetwork') {
-            # B-UR: the MPL-2.0 licence ships beside the
-            # binary, as the reference package ships it; the
-            # exe alone is an incomplete sidecar.
-            if (-not (Test-Path "$out\urnetwork\LICENSE")) { throw 'REQUIRED sidecar incomplete: urnetwork\LICENSE missing after the copy — the MPL-2.0 licence ships beside the URnetwork core (BUILD 2050 B-UR)' }
-        }
     } elseif ($sc[3] -eq 'required') {
         throw "REQUIRED sidecar missing: no $($sc[0]) in $scDir (run scripts\fetch-windows-sidecars.ps1 first): $($sc[2]) — refusing to ship a package with a dead engine (SCAN 2048 F-11)"
     } else {
@@ -515,7 +399,7 @@ if (-not $elevatedTierB) {
 } else {
     & "$root\electron\tools\harness2050-tierb.ps1" -InstallRoot $out
     if ($LASTEXITCODE -ne 0) { throw 'R-36 harness tier-(b) FAILED' }
-    Write-Host 'R-36 harness tier-(b) OK (Job Object, Lantern repair + h2c, TUN, wg/warp stores, GetIfEntry2)'
+    Write-Host 'R-36 harness tier-(b) OK (Job Object, Lantern repair + h2c, TUN, GetIfEntry2)'
 }
 
 # --- Service smoke + ciprobe TUN/matrix legs: RETIRED (S-1) ---
@@ -591,8 +475,6 @@ if (-not $elevated2050) {
     New-Item -ItemType Directory -Force $smokeLogDir | Out-Null
     $smokeSetupLog1 = Join-Path $smokeLogDir 'setup-stopped-variant.log'
     $smokeUninsLog1 = Join-Path $smokeLogDir 'uninstall-stopped-variant.log'
-    $smokeSetupLog2 = Join-Path $smokeLogDir 'setup-running-variant.log'
-    $smokeUninsLog2 = Join-Path $smokeLogDir 'uninstall-running-variant.log'
     function Get-SmokeInnoLogTail([string]$logPath) {
         if (Test-Path $logPath) {
             "`n--- Inno log tail ($logPath) ---`n" + ((Get-Content $logPath -Tail 60 -ErrorAction SilentlyContinue) -join "`n")
@@ -664,299 +546,20 @@ if (-not $elevated2050) {
         if (Test-Path "$smokeNew\Ralysnd Ember.exe") { throw 'SMOKE: the app exe survived the uninstall' }
         if (-not (Test-Path "$smokeNew\user-data\ember-state.json")) { throw 'SMOKE: a keep uninstall removed user-data (L-6 keep semantics)' }
         Write-Host 'SMOKE: silent uninstall OK (cleanup gate passed; keep semantics held)'
-        # FIX ROUND 1 (B-6c) / FIX 11: RUNNING-service variant
-        # (F-2's premise). Phase 1 seeded the service STOPPED;
-        # this phase seeds it RUNNING and holding a LIVE engine
-        # child. The upgrade's step-3 stop-prove must trigger
-        # the service's own stop path — after the upgrade the
-        # registration is gone AND the child is dead. BLOCKING,
-        # like every smoke assertion.
-        #
-        # FIX 11 — why the original seed could never establish
-        # this premise (CI run 17, 46594179758: the premise
-        # poll expired after ~21 s): the original seed was a
-        # tiny framework-csc-compiled C# STUB service, broken
-        # by construction in ways the old code itself shows.
-        # (1) SeedSvc never set ServiceBase.ServiceName, so
-        # the process the SCM started under the registration
-        # name "RalysndEmberService" could not register itself
-        # with the SCM under that name and died on start — its
-        # OnStart (the only code that spawned the sleeper and
-        # wrote the pid file) never ran. (2) The stub's
-        # `sc.exe start` output and exit code were piped to
-        # Out-Null and never checked, so that death was
-        # invisible. (3) The premise poll looked ONLY for the
-        # pid file OnStart would have written — no SCM state,
-        # no service log was ever consulted — so the failure
-        # could only surface as the 20 s poll expiring. And a
-        # stub could not have proven §2.8's hardest case even
-        # if it had started: step 3 must run the REAL 2049
-        # service's stop path (serve_windows.go: SCM Stop ->
-        # server.shutdown() -> mgr.stopAll(), server.go)
-        # against a child the REAL service spawned through
-        # its REAL pipe surface.
-        #
-        # The seed below is therefore the genuine article:
-        # - the frozen 2049 service source in this tree
-        #   (core/cmd/ember-service) built by the Go leg in
-        #   the shape that shipped in 2049 (-tags "ur_sdk",
-        #   no "ci" tag — ur_sdk.go's build note), laid out
-        #   at the 2049 per-user layout <old tree>\core\;
-        # - registered with the SCM as RalysndEmberService
-        #   (the binary's own serviceName const, main.go) and
-        #   really started — the start's exit code AND the
-        #   SCM RUNNING state are both checked this time;
-        # - its roots + owner record seeded in service.json
-        #   exactly as its own installer writes them
-        #   (install_windows.go saveRoots + saveOwnerSID:
-        #   appRoots=[the old tree], ownerSid=<this user>);
-        #   any pre-existing service.json is backed up and
-        #   restored in the finally below;
-        # - induced to spawn a REAL engine child through its
-        #   own named pipe (\\.\pipe\RalysndEmberService.v1,
-        #   protocol.go: v1 JSON lines) with the EXACT verb
-        #   sequence the 2049 shell sends for V2Ray
-        #   (electron/renderer/controllers.js ENGINE_CFG.
-        #   v2ray + feedConfig): proc.start {name:"xray",
-        #   exe:<old tree>\xray\xray.exe, args:["run",
-        #   "-config","stdin:"], stdin:true}, then proc.write
-        #   per config line, then proc.close-stdin. The child
-        #   exe is this build's packaged xray.exe copied into
-        #   the seeded tree — xray.exe is on the service's
-        #   allowlist and sits under the recorded root, the
-        #   two checks manager.go's checkExe enforces;
-        # - the premise is verified BY PARENTAGE: proc.state
-        #   reports the child's pid from the service's own
-        #   record, and Win32_Process must show that pid's
-        #   ParentProcessId == the service's SCM pid and its
-        #   ExecutablePath == the seeded xray.exe. A stray
-        #   xray.exe anywhere else on the runner proves
-        #   nothing.
-        # After the premise holds, the SAME §2.8 assertions
-        # run below. Any premise failure throws with the
-        # service's own log tail attached (%ProgramData%\
-        # Ralysnd Ember\service.log — logfile.go's
-        # initServiceLog path): a broken premise stays a loud
-        # build failure, never a catch-and-continue.
-        $svcLogPath = Join-Path $env:ProgramData 'Ralysnd Ember\service.log'
-        function Get-SmokeSvcLogTail {
-            if (Test-Path $svcLogPath) {
-                "`n--- seeded service.log tail ($svcLogPath) ---`n" + ((Get-Content $svcLogPath -Tail 40 -ErrorAction SilentlyContinue) -join "`n")
-            } else { "`n--- seeded service.log absent at $svcLogPath ---" }
-        }
-        # FIX 12: read back the ImagePath the SCM actually
-        # stored for the seeded service, verbatim (bracketed,
-        # so a leading space or a stray quote is visible).
-        # This is the proof mechanism for the registration
-        # diagnosis — see the FIX 12 note at the registration
-        # below: run 18 captured no stored value, so any
-        # recurrence must name it in the failure itself.
-        function Get-SmokeSvcImagePath {
-            $svcRegPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\RalysndEmberService'
-            $svcImagePath = $null
-            try { $svcImagePath = (Get-ItemProperty -Path $svcRegPath -Name ImagePath -ErrorAction Stop).ImagePath } catch {}
-            if ($null -ne $svcImagePath) {
-                "`n--- seeded service ImagePath read-back ($svcRegPath) ---`n[$svcImagePath]"
-            } else { "`n--- seeded service ImagePath read-back: ABSENT or unreadable at $svcRegPath ---" }
-        }
-        Remove-Item -Recurse -Force $smokeOld -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force "$smokeOld\user-data", "$smokeOld\core", "$smokeOld\xray" | Out-Null
-        '{"seed":"ember-state-2050-smoke"}' | Set-Content "$smokeOld\user-data\ember-state.json" -Encoding utf8
-        New-Item -Path $smokeHkcu -Force | Out-Null
-        Set-ItemProperty -Path $smokeHkcu -Name InstallLocation -Value "$smokeOld\"
-        Set-ItemProperty -Path $smokeHkcu -Name DisplayName -Value 'Ralysnd Ember'
-        # Build the real 2049 service from the frozen source.
-        $seedSvcExe = Join-Path $smokeOld 'core\ember-service.exe'
-        Push-Location "$root\core"
-        try {
-            $env:APP_VERSION = $version
-            go build -trimpath -tags "ur_sdk" -ldflags $ldflags -o $seedSvcExe ./cmd/ember-service
-            if ($LASTEXITCODE -ne 0) { throw "SMOKE: the frozen 2049 service source did not build for the RUNNING-service variant (go build exit $LASTEXITCODE)" }
-        } finally { Pop-Location }
-        if (-not (Test-Path $seedSvcExe)) { throw 'SMOKE: the 2049 service build produced no binary for the RUNNING-service variant' }
-        Copy-Item "$out\xray\xray.exe" "$smokeOld\xray\xray.exe"
-        # service.json seed (roots + owner), the installer's
-        # own two writes; a pre-existing file is backed up
-        # here and restored in the smoke's finally.
-        $svcCfgPath = Join-Path $env:ProgramData 'Ralysnd Ember\service.json'
-        $script:smokeSvcCfgBackup = $null
-        if (Test-Path $svcCfgPath) { $script:smokeSvcCfgBackup = [System.IO.File]::ReadAllBytes($svcCfgPath) }
-        New-Item -ItemType Directory -Force (Split-Path $svcCfgPath) | Out-Null
-        $smokeOwnerSid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
-        @{ appRoots = @($smokeOld); ownerSid = $smokeOwnerSid } | ConvertTo-Json | Set-Content $svcCfgPath -Encoding utf8
-        # Register + really start the real service; the SCM
-        # state is checked below, and a registration failure
-        # throws here with diagnostics attached.
-        #
-        # FIX 12 — registration shape. Fix 11 registered via
-        # ONE native argument whose value combined the
-        # binPath assignment, spaces and embedded escaped
-        # quotes: the seeded root is under
-        # %LOCALAPPDATA%\Programs\Ralysnd Ember, so the exe
-        # path itself contains a space. PowerShell 7's
-        # native-argument passing (Standard mode) must
-        # re-quote an argument containing spaces and quotes
-        # for the native process, and the service tool then
-        # applies its own assignment parsing on top — two
-        # quoting layers over one string, so the ImagePath
-        # CreateService actually stored cannot be derived
-        # from the source text alone. CI run 18 (46602092671)
-        # is the evidence the stored value was wrong: the
-        # create returned exit 0, then StartService FAILED
-        # 87 (ERROR_INVALID_PARAMETER) — the SCM refused the
-        # stored ImagePath at start and the seeded binary
-        # never ran (its log carries no lines from it). The
-        # exact stored bytes were NOT captured in run 18 and
-        # cannot be proven from a non-Windows sandbox; the
-        # Get-SmokeSvcImagePath read-back above is the proof
-        # mechanism for any recurrence, and both failure
-        # throws below carry the stored value verbatim.
-        # The fix rests on the PROVEN shapes, not on a
-        # guessed byte-level claim: (1) this same script's
-        # STOPPED variant (above) registers via New-Service
-        # -BinaryPathName with the path quoted inside the
-        # value, and that registration is accepted by the
-        # installer's S2.8 stop/delete path in every run;
-        # (2) the real 2049 installer registers via the Go
-        # svc/mgr CreateService with the exe path as a plain
-        # string. Both hand the path to the SCM API as a
-        # string value — no native argv, no embedded-quote
-        # surface. This variant now uses shape (1), in the
-        # STOPPED variant's exact form (Manual == demand).
-        try {
-            New-Service -Name RalysndEmberService -BinaryPathName "`"$seedSvcExe`"" `
-                -DisplayName 'Ralysnd Ember Service' -StartupType Manual | Out-Null
-        } catch {
-            throw "SMOKE: New-Service RalysndEmberService FAILED for the RUNNING-service variant: $($_.Exception.Message)" + (Get-SmokeSvcImagePath) + (Get-SmokeSvcLogTail)
-        }
-        Write-Host ('SMOKE: seeded service registered' + (Get-SmokeSvcImagePath))
-        $svcStartOut = & sc.exe start RalysndEmberService 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "SMOKE: sc.exe start RalysndEmberService FAILED (exit $LASTEXITCODE): $svcStartOut" + (Get-SmokeSvcImagePath) + (Get-SmokeSvcLogTail) }
-        $svcPid = 0
-        for ($i = 0; $i -lt 120 -and $svcPid -eq 0; $i++) {
-            Start-Sleep -Milliseconds 500
-            $svcSvc = Get-CimInstance Win32_Service -Filter "Name='RalysndEmberService'" -ErrorAction SilentlyContinue
-            if ($svcSvc -and $svcSvc.State -eq 'Running' -and $svcSvc.ProcessId -gt 0) { $svcPid = [int]$svcSvc.ProcessId }
-        }
-        if ($svcPid -eq 0) { throw 'SMOKE: the seeded 2049 service never reached RUNNING — variant premise broken' + (Get-SmokeSvcLogTail) }
-        # Drive the service's own pipe surface, the way the
-        # 2049 shell does: hello, then the config-fed
-        # proc.start / proc.write / proc.close-stdin flow.
-        $script:seedPipe = $null
-        $script:seedPipeId = 0
-        function Invoke-SeedPipe([string]$method, $params) {
-            $script:seedPipeId++
-            $id = $script:seedPipeId
-            $frame = @{ v = 1; id = $id; method = $method; params = $params } | ConvertTo-Json -Compress
-            $script:seedWriter.WriteLine($frame)
-            while ($true) {
-                $line = $script:seedReader.ReadLine()
-                if ($null -eq $line) { throw "the seeded service closed the pipe during $method" }
-                $msg = $line | ConvertFrom-Json
-                if ($msg.event) { continue }
-                if ($msg.id -ne $id) { continue }
-                if (-not $msg.ok) { throw "$method refused by the seeded service: $($msg.error)" }
-                return $msg.result
-            }
-        }
-        $helloOk = $false
-        $helloErr = ''
-        for ($i = 0; $i -lt 60 -and -not $helloOk; $i++) {
-            try {
-                $script:seedPipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'RalysndEmberService.v1', [System.IO.Pipes.PipeDirection]::InOut)
-                $script:seedPipe.Connect(2000)
-                try { $script:seedPipe.ReadTimeout = 30000 } catch {}
-                $script:seedReader = New-Object System.IO.StreamReader($script:seedPipe)
-                $script:seedWriter = New-Object System.IO.StreamWriter($script:seedPipe)
-                $script:seedWriter.AutoFlush = $true
-                $script:seedPipeId = 0
-                $null = Invoke-SeedPipe 'hello' @{ appRoot = $smokeOld }
-                $helloOk = $true
-            } catch {
-                $helloErr = $_.Exception.Message
-                if ($script:seedWriter) { try { $script:seedWriter.Dispose() } catch {} ; $script:seedWriter = $null }
-                if ($script:seedReader) { try { $script:seedReader.Dispose() } catch {} ; $script:seedReader = $null }
-                if ($script:seedPipe) { try { $script:seedPipe.Dispose() } catch {} ; $script:seedPipe = $null }
-                Start-Sleep -Seconds 1
-            }
-        }
-        if (-not $helloOk) { throw "SMOKE: the seeded 2049 service never answered a pipe hello ($helloErr) — variant premise broken" + (Get-SmokeSvcLogTail) }
-        $seedCfg = '{"log":{"loglevel":"warning"},"inbounds":[],"outbounds":[{"protocol":"freedom","tag":"direct"}]}'
-        try {
-            $null = Invoke-SeedPipe 'proc.start' @{ name = 'xray'; exe = "$smokeOld\xray\xray.exe"; args = @('run', '-config', 'stdin:'); stdin = $true }
-            foreach ($cfgLine in ($seedCfg -split "`n")) { $null = Invoke-SeedPipe 'proc.write' @{ name = 'xray'; line = $cfgLine } }
-            $null = Invoke-SeedPipe 'proc.close-stdin' @{ name = 'xray' }
-        } catch { throw "SMOKE: the seeded service refused the shell's proc.start flow ($($_.Exception.Message)) — variant premise broken" + (Get-SmokeSvcLogTail) }
-        $seedChildPid = 0
-        for ($i = 0; $i -lt 120 -and $seedChildPid -eq 0; $i++) {
-            Start-Sleep -Milliseconds 500
-            try {
-                $seedState = Invoke-SeedPipe 'proc.state' @{ name = 'xray' }
-                if ($seedState.running -and $seedState.pid -gt 0) { $seedChildPid = [int]$seedState.pid }
-            } catch {}
-        }
-        if ($seedChildPid -eq 0) { throw 'SMOKE: the seeded RUNNING service never spawned its live child — variant premise broken' + (Get-SmokeSvcLogTail) }
-        # Premise verified BY PARENTAGE, not by image name:
-        # the pid the service's own record names must be a
-        # live OS process whose parent IS the service process
-        # and whose image IS the seeded xray.exe.
-        $seedChildProc = Get-CimInstance Win32_Process -Filter "ProcessId=$seedChildPid" -ErrorAction SilentlyContinue
-        if (-not $seedChildProc) { throw "SMOKE: the seeded child pid $seedChildPid is not a live OS process — variant premise broken" + (Get-SmokeSvcLogTail) }
-        if ([int]$seedChildProc.ParentProcessId -ne $svcPid) { throw "SMOKE: the seeded child pid $seedChildPid is not the service's child (parent pid $($seedChildProc.ParentProcessId), service pid $svcPid) — variant premise broken" + (Get-SmokeSvcLogTail) }
-        if ($seedChildProc.ExecutablePath -ne "$smokeOld\xray\xray.exe") { throw "SMOKE: the seeded child pid $seedChildPid runs the wrong image ($($seedChildProc.ExecutablePath)) — variant premise broken" + (Get-SmokeSvcLogTail) }
-        # FIX 14: dispose the WHOLE seed-pipe stack (writer,
-        # reader, pipe) before Setup launches, so no seed
-        # handle of this instrument survives into the upgrade.
-        # The pipe stream alone was disposed here before; the
-        # StreamWriter/StreamReader wrappers were not. (The
-        # frozen service's shutdown never joins its pipe
-        # handler goroutines — serve_windows.go Execute closes
-        # the listener, then shutdown -> mgr.stopAll() — so a
-        # lingering client could not have blocked the SCM stop
-        # in run 20; this is instrument hygiene that makes the
-        # premise airtight, not the convicted cause. The
-        # convicted cause is MigrateUserData's count equality
-        # in the .iss — see 2050-fix-round-1.md Fix 14.)
-        try { $script:seedWriter.Dispose() } catch {}
-        try { $script:seedReader.Dispose() } catch {}
-        try { $script:seedPipe.Dispose() } catch {}
-        $script:seedWriter = $null
-        $script:seedReader = $null
-        $script:seedPipe = $null
-        Write-Host "SMOKE: seeded RUNNING RalysndEmberService (real 2049 binary, pid $svcPid) holding live child xray.exe pid $seedChildPid (parentage verified: parent == service pid, image == seeded xray.exe)"
-        # TIER-(B) FIX 6: Inno Setup binary again — not the packaged exe, no '--disable-gpu' (see first smokeSetup note).
-        $smokeSetup2 = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeSetupLog2" -Wait -PassThru -WindowStyle Hidden
-        if ($smokeSetup2.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the RUNNING-service install FAILED (exit $($smokeSetup2.ExitCode))" + (Get-SmokeInnoLogTail $smokeSetupLog2) }
-        & sc.exe query RalysndEmberService 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 1060) { throw 'SMOKE: RalysndEmberService is still registered after the RUNNING-service upgrade (S2.8 step 4)' }
-        Start-Sleep -Seconds 2
-        if (Get-Process -Id $seedChildPid -ErrorAction SilentlyContinue) { throw 'SMOKE: the live engine child of the old service SURVIVED the upgrade — step 3 stop-prove did not run the service stop path (F-2 premise)' }
-        Write-Host 'SMOKE: RUNNING-service variant OK (service stop-proved with its live child killed by its own stop path, registration deleted)'
-        # TIER-(B) FIX 6: Inno uninstaller again — no '--disable-gpu' (see first smokeUnins note).
-        $smokeUnins2 = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeUninsLog2" -Wait -PassThru -WindowStyle Hidden
-        if ($smokeUnins2.ExitCode -ne 0) { throw "SMOKE: silent uninstall after the RUNNING-service variant FAILED (exit $($smokeUnins2.ExitCode))" + (Get-SmokeInnoLogTail $smokeUninsLog2) }
+        # BUILD 2059 (consolidation fix): the RUNNING-service variant is
+        # RETIRED with the service itself. It built the frozen 2049
+        # service from core/cmd/ember-service (go build -tags "ur_sdk")
+        # and drove its named pipe — but the service is retired
+        # (build-windows.ps1:14: "there is no ember-service.exe
+        # anymore") and its engine managers were deleted in the
+        # 2059 cut, so the seed-build no longer compiles. The
+        # STOPPED variant above still proves S2.8 steps 3-4 (the old
+        # registration is stop-proved and deleted by the upgrade).
     } finally {
         # Leave the runner clean, best-effort.
-        # FIX 11: undo the RUNNING variant's seed state — the
-        # pipe client, and the service.json the variant seeded
-        # (restore the backed-up bytes, or remove the seeded
-        # file when there was none before it).
-        # FIX 14: the finally disposes the whole seed-pipe
-        # stack too (writer/reader/pipe), same as the pre-Setup
-        # disposal and the hello-retry catch.
-        if ($script:seedWriter) { try { $script:seedWriter.Dispose() } catch {} ; $script:seedWriter = $null }
-        if ($script:seedReader) { try { $script:seedReader.Dispose() } catch {} ; $script:seedReader = $null }
-        if ($script:seedPipe) { try { $script:seedPipe.Dispose() } catch {} ; $script:seedPipe = $null }
-        $svcCfgPathFinally = Join-Path $env:ProgramData 'Ralysnd Ember\service.json'
-        if ($script:smokeSvcCfgBackup) {
-            try { [System.IO.File]::WriteAllBytes($svcCfgPathFinally, $script:smokeSvcCfgBackup) } catch {}
-            $script:smokeSvcCfgBackup = $null
-        } elseif (Test-Path $svcCfgPathFinally) {
-            try {
-                $seededCfg = Get-Content $svcCfgPathFinally -Raw | ConvertFrom-Json
-                if ($seededCfg.appRoots -and $seededCfg.appRoots[0] -eq $smokeOld) { Remove-Item $svcCfgPathFinally -Force }
-            } catch {}
-        }
+        # BUILD 2059: the RUNNING-variant seed-pipe / service.json
+        # cleanup retired with the variant (see the retirement
+        # note above); only the generic cleanup remains.
         if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
             Stop-Service RalysndEmberService -ErrorAction SilentlyContinue
             Remove-Service RalysndEmberService -ErrorAction SilentlyContinue

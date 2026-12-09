@@ -174,8 +174,6 @@ global.window = {
       if (S.recorded) S.livePort = Number(String(S.recorded).split(':').pop());
       return S.recorded;
     },
-    stagePsiphon: async () => ({ ok: true }),
-    aetherIdentityExists: async () => true,
     httpLocal: httpLocalImpl,
     openExternal: async () => true,
     onEvent: () => {},

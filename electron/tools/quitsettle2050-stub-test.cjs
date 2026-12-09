@@ -1,9 +1,10 @@
 'use strict';
 /* BUILD 2050 — Workstream B stub locks: quit settle (R-39 +
  * study §2.6, MLM P6). Fakes record call order; a hanging
- * Lantern settle proves the deadline; wg/warp spies prove
- * DEV-10 (vendor tunnels are NEVER stopped). Exit code is
- * the gate. */
+ * Lantern settle proves the deadline. Exit code is the gate.
+ * (DEV-10 — the wg/warp vendor-tunnel spy section — retired
+ * with the 2059 engine cut: quit-settle.js holds no wg/warp
+ * surface anymore, so there is nothing to spy on.) */
 const fs = require('fs');
 const path = require('path');
 const hostDir = path.join(__dirname, '..', 'host');
@@ -89,26 +90,6 @@ async function main() {
     ok(proc.killAllSyncCalls === 2, 'QS syncSettle is safe to run twice');
     const r = await qs.settleForQuit();
     ok(r.alreadySettled === true, 'QS settleForQuit after syncSettle is a no-op (already settled)');
-  }
-
-  /* ---- DEV-10: WG/WARP vendor tunnels are NEVER stopped ---- */
-  {
-    const order = [];
-    const proc = fakeProc(order);
-    const wgSpy = { stopCalls: 0, async stop() { this.stopCalls++; }, async stopAll() { this.stopCalls++; } };
-    const warpSpy = { stopCalls: 0, async stop() { this.stopCalls++; }, async disconnect() { this.stopCalls++; } };
-    const lantern = { async settleForQuit() { return { stopped: false }; } };
-    /* Even if a caller hands the settle every manager it has,
-     * the module holds no wg/warp surface to call. */
-    const qs = new QuitSettle({ proc, lantern, wg: wgSpy, warp: warpSpy,
-      wgManager: wgSpy, warpManager: warpSpy, log: { log: () => {} } });
-    await qs.settleForQuit();
-    qs.syncSettle();
-    ok(wgSpy.stopCalls === 0 && warpSpy.stopCalls === 0,
-      'DEV-10: neither settle path ever stops a WG/WARP vendor tunnel');
-    const src = fs.readFileSync(path.join(hostDir, 'quit-settle.js'), 'utf8');
-    ok(!/wgManager|warpManager|\.wg\b|\.warp\b/.test(src.replace(/\/\*[\s\S]*?\*\//g, '')),
-      'DEV-10: quit-settle source holds no wg/warp manager reference (comments stripped)');
   }
 
   /* ---- concurrent settleForQuit calls join one settle ---- */

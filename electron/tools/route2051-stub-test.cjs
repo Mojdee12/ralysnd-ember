@@ -90,7 +90,7 @@ const rule = (src, sel) => {
 
 /* ================= R-2 — every template ships the routebar ================= */
 {
-  const ORDER = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'masque', 'psiphon', 'openvpn', 'urnetwork'];
+  const ORDER = ['v2ray', 'mozilla', 'lantern']; // BUILD 2059: the 3-engine dock
   for (const [key, html] of Object.entries(tpl)) {
     ok(html.includes('class="routebar"') && html.includes('id="route-connect"') &&
        html.includes('id="route-session"') && html.includes('id="route-exit"') &&
@@ -243,7 +243,7 @@ function fakeEl() {
   /* BUILD 2052 integration: this tree ships as build 2052 (the
    * scalefix layout integrated into repair-2052); the gate now
    * pins 2052. */
-  ok(/\[int\]\$BuildNumber = 2058/.test(buildSrc), 'GATE: build number is 2058 (BUILD 2058 re-pin — standard per-build bump)');
+  ok(/\[int\]\$BuildNumber = 2059/.test(buildSrc), 'GATE: build number is 2059 (BUILD 2059 re-pin — standard per-build bump)');
 }
 
 console.log('route2051: ' + count + ' checks, ' + fails + ' failures');

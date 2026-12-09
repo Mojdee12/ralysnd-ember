@@ -1,6 +1,6 @@
 # Fetches the pinned third-party sidecars of the Windows build into
 # tools\sidecars\, from where scripts\build-windows.ps1 copies them
-# into the built app (app folder\xray\ and app folder\psiphon\):
+# into the built app (app folder\xray\):
 #
 #   xray.exe     The PATCHED Xray-core (patterniha fork — dialMode /
 #                Finalmask / +one, the same core Android ships),
@@ -18,13 +18,6 @@
 #                only supported way of distributing it (wintun.net);
 #                xray.exe loads it from its own folder when a TUN
 #                interface is created (PLAN.md §3/§6)
-#   psiphon-core.exe
-#                The Psiphon tunnel-core ConsoleClient (GPLv3), built
-#                here from the pinned source archive — Psiphon ships
-#                no prebuilt Windows ConsoleClient. v2.0.42 is the
-#                exact release the Android AAR wraps (the archive's
-#                ConsoleClient is byte-identical to the tree the AAR
-#                was built from, checked 2026-11-01).
 #
 # Pinned versions (bump deliberately, with the hashes):
 #   patterniha/xray-core @ 12fd84e5a9d90b6c98320dc34da6208b22e374b3
@@ -42,40 +35,6 @@
 #     https://www.wintun.net/builds/wintun-0.14.1.zip
 #     SHA-256 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
 #     (wintun.net; the same hash Xray's own release pipeline pins)
-#   Psiphon tunnel-core v2.0.43 (source archive)
-#     https://github.com/Psiphon-Labs/psiphon-tunnel-core/archive/refs/tags/v2.0.43.zip
-#     SHA-256 5cbcc4c080dee50009acc9a779e4923eaf5aa3926d0e4545b432155c56f2be77
-#     (GitHub's archive of the tag, hashed 2026-11-28; if GitHub ever
-#     regenerates its archives this check fails loudly, on purpose)
-#   warp-plus: RETIRED in the service rebuild (2026-11-28) —
-#     WARP is a WireGuard profile minted by the service's own
-#     registration; no warp-plus sidecar is fetched or shipped.
-#   usque v4.2.1 (the MASQUE core; MIT) — built from the pinned
-#     vendored fork at vendor\usque (tag v4.2.1, commit
-#     6aa03fc97d12848dce34eedbd187fb1077b5d1ea; see its PIN file)
-#   patterniha/Aether @ d58f9d568083129ce2c767c85054021eb3ee6a38
-#     (the EmberWarp/MASQUE engine core, AGPL-3.0; the exact commit
-#     the Android .so is built from)
-#     https://github.com/patterniha/Aether/archive/d58f9d5.zip
-#     SHA-256 db8c47027a6eeb24c723301a225145d7b3f7d5b96ffcfbef388f7af803f89631
-#     (GitHub's archive of the commit, hashed 2026-11-12)
-#     Built with cargo for x86_64-pc-windows-gnu when a Rust
-#     toolchain and the mingw-w64 linker are on the machine;
-#     SCAN 2048 (F-11): aether is a REQUIRED sidecar — a failed
-#     build or a missing toolchain FAILS the fetch. BoringSSL
-#     needs NASM on PATH.
-#   OpenVPN 2.6.23-I002 amd64 MSI (the OpenVPN engine's sidecar)
-#     https://build.openvpn.net/downloads/releases/OpenVPN-2.6.23-I002-amd64.msi
-#     SHA-256 31809e97debe44c12be06ed892c2a43e55b67b31cb852827b7ec8f2d6c0b8dc6
-#     (hashed 2026-11-12 from the project's own build host;
-#     swupdate.openvpn.net serves a splash page to datacenter
-#     IPs, CI runners included, so it cannot be the source. The
-#     Authenticode signature is verified as well before
-#     openvpn.exe is pulled out with an administrative install.)
-#   Go 1.26.8 — for the Psiphon build ONLY (see the build site):
-#     https://go.dev/dl/go1.26.8.windows-amd64.zip
-#     SHA-256 b92c3b2adae85a11ba71fe7216daf0d84e82af4c8ab6c5625807f28622043a59
-#     (go.dev's official release index, checked 2026-11-01)
 #
 # Full-parity sidecars (2.2.0+2040 — the SubprocessCore helper
 # family Android drives through SubprocessCore.kt; on Windows
@@ -142,18 +101,10 @@
 #     https://github.com/hufrea/ByeDPI/archive/e2684772.zip
 #     SHA-256 4e0821f55cb7c8010fd7021589764c3935550e7467c80ae94243728566e7eb19
 #     (GitHub's archive of the commit, hashed 2026-11-27)
-#   AmneziaWG for Windows 3.1.0 amd64 MSI (the WireGuard
-#     engine's native backend: the wireguard-windows fork
-#     whose config parser accepts BOTH plain WireGuard and
-#     AmneziaWG junk parameters — the 2104-class route;
-#     extracted + Authenticode-verified like OpenVPN)
-#     https://github.com/amnezia-vpn/amneziawg-windows-client/releases/download/3.1.0/amneziawg-amd64-3.1.0.msi
-#     SHA-256 a1b48ea8699cd347832a3691d832004574ef8ad65bcf887611ac8acb99b7de8b
-#     (hashed 2026-11-27 from the official release)
 #
-# Provisioned toolchains (the aether + ciadpi builds stopped
-# depending on the runner's own Rust/mingw layout — the
-# 2.2.0 CI runs proved that layout cannot complete them):
+# Provisioned toolchains (the ciadpi build stopped
+# depending on the runner's own mingw layout — the
+# 2.2.0 CI runs proved that layout cannot complete it):
 #   winlibs mingw-w64 (GCC 16.2.0, x86_64 posix-seh msvcrt)
 #     https://github.com/brechtsanders/winlibs_mingw/releases/download/16.2.0posix-23.1.3-14.0.0-msvcrt-r3/winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64msvcrt-14.0.0-r3.zip
 #     SHA-256 62af32ea58acdea1318ea5dd8eb7017eaee694dd40b269d52a59c769dcfefb82
@@ -171,10 +122,6 @@ $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $dest = Join-Path $root 'tools\sidecars\xray'
-$psiDest = Join-Path $root 'tools\sidecars\psiphon'
-$usqueDest = Join-Path $root 'tools\sidecars\usque'
-$aetherDest = Join-Path $root 'tools\sidecars\aether'
-$ovpnDest = Join-Path $root 'tools\sidecars\openvpn'
 $singboxDest = Join-Path $root 'tools\sidecars\singbox'
 $sudokuDest = Join-Path $root 'tools\sidecars\sudokubox'
 $zapretDest = Join-Path $root 'tools\sidecars\zapret'
@@ -183,9 +130,7 @@ $dnscryptDest = Join-Path $root 'tools\sidecars\dnscrypt'
 $dnsttDest = Join-Path $root 'tools\sidecars\dnstt'
 $wstunnelDest = Join-Path $root 'tools\sidecars\wstunnel'
 $olcrtcDest = Join-Path $root 'tools\sidecars\olcrtc'
-$wireguardDest = Join-Path $root 'tools\sidecars\wireguard'
 $lanternDest = Join-Path $root 'tools\sidecars\lantern'
-$urDest = Join-Path $root 'tools\sidecars\urnetwork'
 $coreDest = Join-Path $root 'tools\sidecars\core'
 $radianceSrcDir = Join-Path $root 'tools\radiance-src' # legacy (2040 lantern-bridge); unused by the service build
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "ember-sidecars-$PID"
@@ -222,13 +167,9 @@ try {
     Copy-Item (Join-Path $xrayDir 'geosite.dat') $dest -Force
     Copy-Item (Join-Path $wintunDir 'wintun\bin\amd64\wintun.dll') $dest -Force
 
-    # wintun.dll beside ember-service.exe (SVC-UR2): the
-    # service's URnetwork packet pump creates its own Wintun
-    # adapter and the wintun Go package loads wintun.dll by
-    # name from the service's folder. build-windows.ps1
+    # wintun.dll in the core folder too: build-windows.ps1
     # copies tools\sidecars\core into the app's core\ folder
-    # (beside the service) — the same pattern as the lantern
-    # copy further below.
+    # (the same pattern as the lantern copy further below).
     New-Item -ItemType Directory -Force $coreDest | Out-Null
     Copy-Item (Join-Path $wintunDir 'wintun\bin\amd64\wintun.dll') $coreDest -Force
 
@@ -255,21 +196,14 @@ try {
         Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue
     }
 
-    # (warp-plus was built here until the service rebuild
-    # retired it — WARP is a service-minted WireGuard profile
-    # now; see the header note.)
-
-    # Provisioned toolchains for the two native builds below
-    # (aether's Rust/cc-rs and ciadpi's C): the runner's own
-    # mingw layout could not complete either in the 2.2.0 CI
-    # runs (cc-rs never found a prefixed archiver), so the
-    # script now downloads its own pinned winlibs mingw-w64
-    # + NASM and puts them on PATH. A provisioning failure is
-    # a loud warning, not a pipeline kill — the ambient hunt
-    # below may still find a usable toolchain; but the aether
-    # build itself is REQUIRED (SCAN 2048 F-11) and fails the
-    # fetch when no toolchain can complete it. ciadpi keeps
-    # its warn-and-continue contract.
+    # Provisioned toolchains for the native build below
+    # (ciadpi's C): the runner's own mingw layout could not
+    # complete it in the 2.2.0 CI runs, so the script now
+    # downloads its own pinned winlibs mingw-w64 + NASM and
+    # puts them on PATH. A provisioning failure is a loud
+    # warning, not a pipeline kill — the ambient hunt below
+    # may still find a usable toolchain; ciadpi keeps its
+    # warn-and-continue contract.
     $provisionedMingwBin = $null
     try {
         $winlibsZip = Join-Path $tmp 'winlibs.zip'
@@ -296,278 +230,8 @@ try {
         $env:PATH = "$provisionedMingwBin;$nasmBin;$env:PATH"
         Write-Host "Provisioned toolchain: mingw at $provisionedMingwBin, NASM at $nasmBin"
     } catch {
-        Write-Warning "Toolchain provisioning failed ($($_.Exception.Message)) — the aether and ciadpi builds will warn and skip."
+        Write-Warning "Toolchain provisioning failed ($($_.Exception.Message)) — the ciadpi build will warn and skip."
     }
-
-    # aether.exe: verify the source archive, then build with
-    # cargo for the windows-gnu target when the Rust + mingw
-    # toolchains are present. SCAN 2048 (F-11): aether is a
-    # REQUIRED sidecar — absent toolchains or a failed build
-    # FAIL the fetch, never warn-and-continue.
-    $aetherZip = Join-Path $tmp 'aether-d58f9d5.zip'
-    Get-Verified `
-        'https://github.com/patterniha/Aether/archive/d58f9d5.zip' `
-        'db8c47027a6eeb24c723301a225145d7b3f7d5b96ffcfbef388f7af803f89631' `
-        $aetherZip
-    $cargo = Get-Command cargo -ErrorAction SilentlyContinue
-    # The full prefixed mingw-w64 tool set (gcc/g++/ar) must be on
-    # PATH for cc-rs. The provisioned toolchain above is the
-    # primary source (its layout is pinned and known); the
-    # ambient hunt below stays as a fallback for dev machines.
-    $mingwBin = $provisionedMingwBin
-    $gccCmd = Get-Command x86_64-w64-mingw32-gcc -ErrorAction SilentlyContinue
-    if ($gccCmd -and (Get-Command x86_64-w64-mingw32-ar -ErrorAction SilentlyContinue)) {
-        $mingwBin = Split-Path -Parent $gccCmd.Source
-    } else {
-        # A candidate counts only with the FULL prefixed set
-        # (gcc + g++ + ar) — Git's own mingw64 folder has the
-        # unprefixed names only, which is what starved cc-rs of
-        # its archiver on the CI runner.
-        foreach ($candidate in @(
-            'C:\msys64\mingw64\bin',
-            'C:\mingw64\bin',
-            'C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin',
-            'C:\tools\mingw64\bin',
-            'C:\Program Files\mingw-w64\mingw64\bin'
-        )) {
-            if ((Test-Path (Join-Path $candidate 'x86_64-w64-mingw32-gcc.exe')) -and
-                (Test-Path (Join-Path $candidate 'x86_64-w64-mingw32-ar.exe'))) {
-                $mingwBin = $candidate
-                break
-            }
-        }
-    }
-    if ($cargo -and $mingwBin) {
-        $env:PATH = "$mingwBin;$env:PATH"
-
-        $aetherDir = Join-Path $tmp 'aether'
-        Expand-Archive -Path $aetherZip -DestinationPath $aetherDir -Force
-        $aetherSrc = Get-ChildItem $aetherDir -Directory | Select-Object -First 1
-        $crate = Join-Path $aetherSrc.FullName 'aether'
-        New-Item -ItemType Directory -Force $aetherDest | Out-Null
-        Push-Location $crate
-        try {
-            # The archiver's name differs by distribution:
-            # classic mingw-w64 ships x86_64-w64-mingw32-ar.exe,
-            # winlibs ships ar.exe (plus the gcc-ar wrapper).
-            # cc-rs takes the full path either way.
-            $arExe = Join-Path $mingwBin 'x86_64-w64-mingw32-ar.exe'
-            if (-not (Test-Path $arExe)) { $arExe = Join-Path $mingwBin 'ar.exe' }
-            $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = (Join-Path $mingwBin 'x86_64-w64-mingw32-gcc.exe')
-            $env:CC_x86_64_pc_windows_gnu = (Join-Path $mingwBin 'x86_64-w64-mingw32-gcc.exe')
-            $env:CXX_x86_64_pc_windows_gnu = (Join-Path $mingwBin 'x86_64-w64-mingw32-g++.exe')
-            $env:AR_x86_64_pc_windows_gnu = $arExe
-            # boring-sys drives CMake: left to itself it picks
-            # the "MSYS Makefiles" generator on the CI runner
-            # and a stale C:\mingw64 make that cannot read the
-            # generated build files (CI run 46054304209). The
-            # MinGW Makefiles generator + the winlibs
-            # mingw32-make first on PATH is the working pair.
-            $env:CMAKE_GENERATOR = 'MinGW Makefiles'
-            & rustup target add x86_64-pc-windows-gnu
-            if ($LASTEXITCODE -ne 0) { throw 'rustup target add x86_64-pc-windows-gnu failed — aether is a REQUIRED sidecar (SCAN 2048 F-11)' }
-            & cargo build --release --locked --target x86_64-pc-windows-gnu --bin aether
-            if ($LASTEXITCODE -ne 0) {
-                # SCAN 2048 (F-11): aether is a REQUIRED sidecar —
-                # a failed build FAILS the fetch instead of
-                # warn-and-continuing into a package whose
-                # EmberWarp/MASQUE engines are silently dead.
-                throw 'aether build failed — aether is a REQUIRED sidecar; refusing to ship a package without it (SCAN 2048 F-11)'
-            } else {
-                Copy-Item (Join-Path $crate 'target\x86_64-pc-windows-gnu\release\aether.exe') $aetherDest -Force
-                # BUILD 2052 (W1): the gnu-target binary imports
-                # the mingw runtime DLLs (libstdc++-6.dll, which
-                # itself needs libgcc_s_seh-1.dll +
-                # libwinpthread-1.dll). Until now ONLY aether.exe
-                # was copied, so the binary died with
-                # 0xC0000135 STATUS_DLL_NOT_FOUND on every clean
-                # machine (the CI runner's own mingw install
-                # masked it). The toolchain that BUILT the binary
-                # is the version-locked source of its runtime:
-                # copy the runtime DLLs beside the exe, and FAIL
-                # the fetch if any is missing — a required
-                # sidecar that cannot start is not a sidecar.
-                foreach ($dll in @('libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll')) {
-                    $src = Join-Path $mingwBin $dll
-                    if (-not (Test-Path $src)) { throw "aether runtime DLL $dll not found in the mingw toolchain ($mingwBin) — aether.exe would die with STATUS_DLL_NOT_FOUND on a clean machine (BUILD 2052 W1)" }
-                    Copy-Item $src $aetherDest -Force
-                    Write-Host "aether runtime bundled: $dll"
-                }
-            }
-        } finally {
-            Pop-Location
-            Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER, Env:CC_x86_64_pc_windows_gnu, Env:CXX_x86_64_pc_windows_gnu, Env:AR_x86_64_pc_windows_gnu, Env:CMAKE_GENERATOR -ErrorAction SilentlyContinue
-        }
-    } else {
-        # SCAN 2048 (F-11): aether is REQUIRED — no toolchain
-        # means no package, not a warning.
-        throw 'No Rust/mingw toolchain on this machine: aether.exe cannot be built — aether is a REQUIRED sidecar. (Install rustup + mingw-w64 + NASM and re-run.) (SCAN 2048 F-11)'
-    }
-
-    # openvpn.exe: the official MSI, Authenticode-verified, then
-    # an administrative install extracts the program files.
-    $ovpnMsi = Join-Path $tmp 'OpenVPN-2.6.23-I002-amd64.msi'
-    Get-Verified `
-        'https://build.openvpn.net/downloads/releases/OpenVPN-2.6.23-I002-amd64.msi' `
-        '31809e97debe44c12be06ed892c2a43e55b67b31cb852827b7ec8f2d6c0b8dc6' `
-        $ovpnMsi
-    $sig = Get-AuthenticodeSignature $ovpnMsi
-    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'OpenVPN') {
-        throw "OpenVPN MSI signature check failed: $($sig.Status) / $($sig.SignerCertificate.Subject)"
-    }
-    $ovpnExtract = Join-Path $tmp 'openvpn-extract'
-    $msiProc = Start-Process msiexec.exe -ArgumentList '/a', $ovpnMsi, '/qn', "TARGETDIR=$ovpnExtract" -Wait -PassThru -NoNewWindow
-    if ($msiProc.ExitCode -ne 0) { throw "OpenVPN MSI extraction failed ($($msiProc.ExitCode))" }
-    $ovpnExe = Get-ChildItem $ovpnExtract -Recurse -Filter 'openvpn.exe' | Select-Object -First 1
-    if (-not $ovpnExe) { throw 'openvpn.exe not found in the extracted MSI' }
-    New-Item -ItemType Directory -Force $ovpnDest | Out-Null
-    Copy-Item $ovpnExe.FullName $ovpnDest -Force
-    # openvpn.exe is NOT standalone: it imports the OpenSSL and
-    # pkcs11-helper DLLs that ship beside it in the MSI's bin
-    # folder. Shipping the exe alone (builds 2041-2043) made it
-    # die with 0xC0000135 (DLL not found) on any clean machine —
-    # proven by the 2044 CI engine matrix on a clean runner.
-    # Copy every sibling DLL from the extracted bin folder.
-    Get-ChildItem $ovpnExe.DirectoryName -Filter '*.dll' | Copy-Item -Destination $ovpnDest -Force
-    # BUILD 2048 (adapter inventory): wintun.dll beside
-    # openvpn.exe. The ovpn spawn now pins
-    # --windows-driver wintun; openvpn loads wintun.dll
-    # from its own folder, and the Wintun driver travels
-    # inside that DLL (adapters are created on demand by
-    # the SYSTEM service). Nothing else in the package
-    # gives OpenVPN an adapter: the administrative MSI
-    # extraction installs no driver, tapctl.exe and the
-    # TAP-Windows6 / ovpn-dco driver packages are not
-    # copied, and the app installer never runs the MSI.
-    Copy-Item (Join-Path $wintunDir 'wintun\bin\amd64\wintun.dll') $ovpnDest -Force
-    # BUILD 2048 (MLMVPN §6): tapctl.exe beside openvpn.exe
-    # — it ships in the same MSI bin folder and the
-    # service's ovpn driver provisions the session adapter
-    # with it before every spawn (tapctl list / create).
-    # Without it the driver refuses to start a session on
-    # Windows with an honest "tapctl.exe is not shipped"
-    # error instead of spawning a daemon to die at open_tun.
-    Copy-Item (Join-Path $ovpnExe.DirectoryName 'tapctl.exe') $ovpnDest -Force
-
-    # Psiphon: verify the source archive, then build the
-    # ConsoleClient for Windows from it (the vendored tree builds
-    # offline).
-    $psiZip = Join-Path $tmp 'psiphon-tunnel-core-2.0.43.zip'
-    Get-Verified `
-        'https://github.com/Psiphon-Labs/psiphon-tunnel-core/archive/refs/tags/v2.0.43.zip' `
-        '5cbcc4c080dee50009acc9a779e4923eaf5aa3926d0e4545b432155c56f2be77' `
-        $psiZip
-    $psiDir = Join-Path $tmp 'psiphon'
-    Expand-Archive -Path $psiZip -DestinationPath $psiDir -Force
-    $psiSrc = Join-Path $psiDir 'psiphon-tunnel-core-2.0.43'
-    New-Item -ItemType Directory -Force $psiDest | Out-Null
-    $psiExe = Join-Path $psiDest 'psiphon-core.exe'
-    # The build's Go is pinned EXACTLY to go1.26.10 — never the
-    # ambient toolchain. tunnel-core's vendored psiphon-tls
-    # mirrors crypto/tls internals via unsafe and panics at init
-    # ("tls: ConnectionState is not equal to tls.ConnectionState:
-    # struct field count mismatch") when built with any other Go;
-    # the ambient Go (the app core's 1.27.x) produced a
-    # psiphon-core.exe that could never start at all, on any
-    # machine. Upstream's own pin for v2.0.43 is go1.26.10 in both
-    # places that state it: the go.mod toolchain line and
-    # ConsoleClient/Dockerfile's GOVERSION. GOTOOLCHAIN=local
-    # keeps the build on it. (The pin discipline was verified
-    # 2026-11-01 on v2.0.42 with Linux twins of both toolchains:
-    # go1.27.2 → the panic, verbatim; the pinned Go → init,
-    # listeners and notices as normal.)
-    $goZip = Join-Path $tmp 'go1.26.10.windows-amd64.zip'
-    Get-Verified `
-        'https://go.dev/dl/go1.26.10.windows-amd64.zip' `
-        '7ecd2d7260e82c59bcbd7f1077a07cee2dea607295b858df67195a1e4e09629b' `
-        $goZip
-    $goDir = Join-Path $tmp 'go-psiphon'
-    Expand-Archive -Path $goZip -DestinationPath $goDir -Force
-    $psiGo = Join-Path $goDir 'go\bin\go.exe'
-    Push-Location $psiSrc
-    try {
-        $env:GOOS = 'windows'
-        $env:GOARCH = 'amd64'
-        $env:CGO_ENABLED = '0'
-        $env:GOTOOLCHAIN = 'local'
-        & $psiGo build -trimpath -ldflags '-s -w' -o $psiExe ./ConsoleClient
-        if ($LASTEXITCODE -ne 0) { throw 'psiphon ConsoleClient build failed' }
-    } finally {
-        Pop-Location
-        Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED, Env:GOTOOLCHAIN -ErrorAction SilentlyContinue
-    }
-
-    # Init smoke — the permanent guard for the failure above: the
-    # freshly built binary must actually start, open its listeners
-    # and emit notices, or the whole build fails here instead of on
-    # a user's machine. The config's identity values are read from
-    # the app's own bootstrap constants, so the smoke runs the real
-    # configuration shape with the shipped server list.
-    $smokeDir = Join-Path $tmp 'psi-smoke'
-    $smokeData = Join-Path $smokeDir 'data'
-    New-Item -ItemType Directory -Force $smokeData | Out-Null
-    $bootstrap = Get-Content (Join-Path $root 'app\lib\psiphon\psiphon_bootstrap.dart') -Raw
-    function PsiConst([string]$Name) {
-        $m = [regex]::Match($bootstrap, $Name + "\s*=\s*'([^']*)'")
-        if (-not $m.Success) { throw "bootstrap constant $Name not found" }
-        $m.Groups[1].Value
-    }
-    $smokeConfig = [ordered]@{
-        ClientVersion                          = PsiConst 'clientVersion'
-        PropagationChannelId                   = PsiConst 'propagationChannelId'
-        SponsorId                              = PsiConst 'sponsorId'
-        RemoteServerListSignaturePublicKey     = PsiConst 'remoteServerListSignaturePublicKey'
-        ServerEntrySignaturePublicKey          = PsiConst 'serverEntrySignaturePublicKey'
-        # No AdditionalParameters: the MLM identity set the
-        # app ships since the W2 Psiphon port carries none
-        # (the constant no longer exists in the bootstrap).
-        DataRootDirectory                      = $smokeData
-        LocalSocksProxyPort                    = 11808
-        LocalHttpProxyPort                     = 11809
-        EmitDiagnosticNotices                  = $true
-        EmitBytesTransferred                   = $true
-        EgressRegion                           = ''
-    } | ConvertTo-Json
-    $smokeCfgFile = Join-Path $smokeDir 'psiphon.config'
-    Set-Content -Path $smokeCfgFile -Value $smokeConfig -Encoding utf8
-    $smokeOut = Join-Path $smokeDir 'out.log'
-    $smokeErr = Join-Path $smokeDir 'err.log'
-    $smokeProc = Start-Process -FilePath $psiExe `
-        -ArgumentList '-config', $smokeCfgFile, '-serverList', (Join-Path $root 'app\assets\psiphon\embedded_servers.txt') `
-        -WorkingDirectory $smokeDir `
-        -RedirectStandardOutput $smokeOut -RedirectStandardError $smokeErr `
-        -PassThru -NoNewWindow
-    try {
-        $deadline = (Get-Date).AddSeconds(45)
-        $listening = $false
-        while ((Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 500
-            $text = '' + (Get-Content $smokeOut -Raw -ErrorAction SilentlyContinue) +
-                (Get-Content $smokeErr -Raw -ErrorAction SilentlyContinue)
-            if ($text -match 'panic:') {
-                throw "psiphon-core.exe panicked at init (wrong Go toolchain?):`n$text"
-            }
-            if ($text -match 'ListeningSocksProxyPort') { $listening = $true; break }
-            if ($smokeProc.HasExited) { break }
-        }
-        if (-not $listening) {
-            throw 'psiphon-core.exe did not open its SOCKS listener within 45s in the init smoke'
-        }
-    } finally {
-        if (-not $smokeProc.HasExited) {
-            Stop-Process -Id $smokeProc.Id -Force -ErrorAction SilentlyContinue
-        }
-    }
-    Write-Host 'Psiphon init smoke passed (listener up, no panic).'
-
-    # ---- Full-parity sidecars (2.2.0+2040) -------------------
-    # The SubprocessCore helper family. Release binaries are
-    # extracted; source pins are built with the ambient Go
-    # (the workflow pins it via core/go.mod) or the
-    # provisioned mingw above. A failed OPTIONAL build warns
-    # and continues (the app reports that helper unavailable);
-    # a hash mismatch still stops everything, as everywhere
-    # in this script.
 
     # sing-box.exe (+ libcronet.dll, which its naive/ccm
     # outbounds load from the same folder): the official
@@ -779,67 +443,10 @@ try {
     # wintun.dll beside lanternd.exe (audit C2): radiance's
     # sing-tun loads wintun.dll BY NAME from the daemon's own
     # folder — the same Wintun 0.14.1 distribution copy the
-    # xray and wireguard sections stage. Without it Lantern
+    # xray section stages. Without it Lantern
     # authenticates and answers status but can never raise
     # its TUN on a clean install.
     Copy-Item (Join-Path $wintunDir 'wintun\bin\amd64\wintun.dll') $lanternDest -Force
-    # urnetwork.exe (the URnetwork SDK engine core, MPL-2.0,
-    # © BringYour, Inc.): the vendor connect-core CLI,
-    # vendored byte-exact at vendor\urnetwork (BUILD 2050,
-    # B-UR — the owner's MLM-shape decision: the host's
-    # ur-manager spawns it with -state/-account; SOCKS 20890
-    # / HTTP 20891). There is no upstream download for this
-    # artefact — it is the exact binary the reference package
-    # ships (MLMVPN 1.2.7's shipped tree, 47,837,184 B) — so
-    # the vendored copy is hash-pinned here exactly like a
-    # Get-Verified download: a missing vendor tree or a hash
-    # mismatch FAILS the fetch. REQUIRED sidecar (SCAN 2048
-    # F-11 discipline): a package without it ships a dead
-    # engine.
-    $urSrc = Join-Path $root 'vendor\urnetwork'
-    $urExe = Join-Path $urSrc 'urnetwork.exe'
-    if (-not (Test-Path $urExe)) {
-        throw 'vendor\urnetwork\urnetwork.exe is missing — urnetwork is a REQUIRED sidecar; refusing to ship a package without it (BUILD 2050 B-UR)'
-    }
-    $urHash = (Get-FileHash $urExe -Algorithm SHA256).Hash.ToLower()
-    if ($urHash -ne 'b766b281186876896913fa6fa400e5d59f9dde754a6e6db47ab0e86c6a3e87e4') {
-        throw "vendor\urnetwork\urnetwork.exe hash mismatch (got $urHash) — the vendored URnetwork core is not the pinned artefact (BUILD 2050 B-UR)"
-    }
-    if (-not (Test-Path (Join-Path $urSrc 'LICENSE'))) {
-        throw 'vendor\urnetwork\LICENSE is missing — the MPL-2.0 licence ships beside the binary (BUILD 2050 B-UR)'
-    }
-    New-Item -ItemType Directory -Force $urDest | Out-Null
-    Copy-Item $urExe $urDest -Force
-    Copy-Item (Join-Path $urSrc 'LICENSE') $urDest -Force
-    # usque.exe (the MASQUE core, MIT): built from the
-    # pinned vendored fork at vendor\usque (v4.2.1). Its
-    # go.mod asks for Go 1.26.3; the ambient toolchain
-    # (1.27.x) builds it — proven host-side 2026-11-28
-    # (13,139,456 B, sha256 6b5db810…). SCAN 2048 (F-11):
-    # usque is a REQUIRED sidecar — a failed build or a
-    # missing vendor tree FAILS the fetch.
-    $usqueSrc = Join-Path $root 'vendor\usque'
-    if (Test-Path (Join-Path $usqueSrc 'go.mod')) {
-        New-Item -ItemType Directory -Force $usqueDest | Out-Null
-        Push-Location $usqueSrc
-        try {
-            $env:GOOS = 'windows'
-            $env:GOARCH = 'amd64'
-            $env:CGO_ENABLED = '0'
-            & go build -p 2 -trimpath -ldflags '-s -w' -o (Join-Path $usqueDest 'usque.exe') .
-            if ($LASTEXITCODE -ne 0) {
-                # SCAN 2048 (F-11): usque is a REQUIRED sidecar —
-                # a failed build FAILS the fetch.
-                throw 'usque build failed — usque is a REQUIRED sidecar; refusing to ship a package without it (SCAN 2048 F-11)'
-            }
-        } finally {
-            Pop-Location
-            Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue
-        }
-    } else {
-        throw 'vendor\usque is missing — usque is a REQUIRED sidecar; refusing to ship a package without it (SCAN 2048 F-11)'
-    }
-
     # ciadpi.exe (the Zapret desync proxy): built from the
     # pinned ByeDPI source with the provisioned mingw via
     # the upstream Makefile's windows target. Warns instead
@@ -872,57 +479,12 @@ try {
         Write-Warning 'No provisioned mingw: ciadpi.exe not built — the DPI Lab zap candidates will report unavailable.'
     }
 
-    # amneziawg.exe (+ its wintun.dll): the official AmneziaWG
-    # 3.1.0 MSI, Authenticode-verified, then an administrative
-    # install extracts the program files (the OpenVPN route).
-    $awgMsi = Join-Path $tmp 'amneziawg-amd64-3.1.0.msi'
-    Get-Verified `
-        'https://github.com/amnezia-vpn/amneziawg-windows-client/releases/download/3.1.0/amneziawg-amd64-3.1.0.msi' `
-        'a1b48ea8699cd347832a3691d832004574ef8ad65bcf887611ac8acb99b7de8b' `
-        $awgMsi
-    $awgSig = Get-AuthenticodeSignature $awgMsi
-    # The 3.1.0 MSI's signer is the Amnezia project's legal
-    # entity "Privacy Technologies OU" (verified from the CI
-    # log of run 46055590275: Status Valid, subject
-    # "CN=Privacy Technologies OU, O=Privacy Technologies OU,
-    # S=Harjumaa, C=EE") — the sha256 pin above is the primary
-    # check; this is the second factor.
-    if ($awgSig.Status -ne 'Valid' -or $awgSig.SignerCertificate.Subject -notmatch 'Privacy Technologies') {
-        throw "AmneziaWG MSI signature check failed: $($awgSig.Status) / $($awgSig.SignerCertificate.Subject)"
-    }
-    $awgExtract = Join-Path $tmp 'amneziawg-extract'
-    $awgProc = Start-Process msiexec.exe -ArgumentList '/a', $awgMsi, '/qn', "TARGETDIR=$awgExtract" -Wait -PassThru -NoNewWindow
-    if ($awgProc.ExitCode -ne 0) { throw "AmneziaWG MSI extraction failed ($($awgProc.ExitCode))" }
-    $awgExe = Get-ChildItem $awgExtract -Recurse -Filter 'amneziawg.exe' | Select-Object -First 1
-    if (-not $awgExe) { throw 'amneziawg.exe not found in the extracted MSI' }
-    New-Item -ItemType Directory -Force $wireguardDest | Out-Null
-    Copy-Item $awgExe.FullName $wireguardDest -Force
-    # SCAN 2048 (F-16e): copy ALL sibling DLLs from the MSI
-    # extraction, not only wintun.dll — staging just the exe +
-    # wintun was the exact assumption behind the OpenVPN
-    # 0xC0000135 (DLL not found) class; whatever amneziawg.exe
-    # imports from its own folder must travel with it (the
-    # OpenVPN section above follows the same rule).
-    Get-ChildItem $awgExe.DirectoryName -Filter '*.dll' | Copy-Item -Destination $wireguardDest -Force
-    if (-not (Test-Path (Join-Path $wireguardDest 'wintun.dll'))) {
-        # The fork loads wintun.dll from its own folder; fall
-        # back to the Wintun distribution fetched above.
-        Copy-Item (Join-Path $wintunDir 'wintun\bin\amd64\wintun.dll') $wireguardDest -Force
-    }
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 
 Write-Host "Sidecars in $dest (Xray-core v26.10.21, Wintun 0.14.1):"
 Get-ChildItem $dest | ForEach-Object { Write-Host ("  {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }
-Write-Host "Sidecars in $psiDest (Psiphon tunnel-core v2.0.43 ConsoleClient):"
-Get-ChildItem $psiDest | ForEach-Object { Write-Host ("  {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }
-Write-Host "Sidecars in $usqueDest (usque v4.2.1, if built):"
-Get-ChildItem $usqueDest -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ("  {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }
-Write-Host "Sidecars in $aetherDest (Aether d58f9d5, if built):"
-Get-ChildItem $aetherDest -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ("  {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }
-Write-Host "Sidecars in $ovpnDest (OpenVPN 2.6.23):"
-Get-ChildItem $ovpnDest | ForEach-Object { Write-Host ("  {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }
 foreach ($pair in @(
     @($singboxDest, 'sing-box v1.14.4'),
     @($sudokuDest, 'sudokubox (hiddify-sing-box 1614c5e, with_sudoku)'),
@@ -932,10 +494,8 @@ foreach ($pair in @(
     @($dnsttDest, 'dnstt-client 17aa1fe'),
     @($wstunnelDest, 'wstunnel v11.1.0'),
     @($olcrtcDest, 'olcrtc f3ad8fb'),
-    @($wireguardDest, 'AmneziaWG 3.1.0'),
     @($lanternDest, 'radiance lanternd e28b971 (full-VPN)'),
-    @($urDest, 'URnetwork core (bringyour, MPL-2.0)'),
-    @($coreDest, 'service core (UR pump wintun.dll)')
+    @($coreDest, 'core (wintun.dll)')
 )) {
     Write-Host "Sidecars in $($pair[0]) ($($pair[1])):"
     Get-ChildItem $pair[0] -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ("  {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }

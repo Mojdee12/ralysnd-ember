@@ -14,10 +14,10 @@
  *     the integrator calls runConverge() after first paint and
  *     does not await it.
  *
- * The 8 steps (the single enumeration, identical in study
- * §2.6 and migration R-40):
- *   1. aether-guard journal restore (firewall/DNS snapshots
- *      this run's predecessor wrote, freshness-checked);
+ * The 5 steps (the single enumeration, identical in study
+ * §2.6 and migration R-40, minus the steps deleted with the
+ * 2059 engine cut: 1 aether-guard, 6 OpenVPN sweep, 7 warp/wg
+ * stores — the original step numbers are kept):
  *   2. stranded system-proxy release — released ONLY if it is
  *      ours (EVERY entry of the proxy value is a loopback host
  *      on the setter-note port or a known local SOCKS port —
@@ -33,11 +33,6 @@
  *   5. AWG/OpenVPN residue (leftover tunnel state whose conf
  *      is gone, adapter leftovers — a RUNNING vendor tunnel
  *      with its conf intact is DEV-10 survival, not residue);
- *   6. OpenVPN mgmt password/log residue sweep in %TEMP%
- *      (sweepOvpnResidue, R-18);
- *   7. warp.json.tmp* sweep + DACL re-apply on the two
- *      ProgramData stores (WarpManager.converge, R-23; WG
- *      store DACL verify + re-apply, R-21);
  *   8. Lantern residue — lanternd proc state re-read; a live
  *      daemon is adopted per the ensure-spawn discipline
  *      (named, left running for lantern-manager to reuse), a
@@ -61,10 +56,6 @@
 const fs = require('fs');
 const path = require('path');
 
-/* How old an aether-guard journal entry may be and still be
- * honoured (MLM's FRESH_MS discipline: only a snapshot this
- * run's predecessor actually wrote, never an ancient backup). */
-const AETHER_JOURNAL_FRESH_MS = 24 * 60 * 60 * 1000;
 const JOURNAL_FILE = 'converge-journal.json';
 
 function defaultStateDir(env) {
@@ -203,9 +194,6 @@ class Journal {
 class Converge {
   /* deps (all seams injectable; absent seam = step skipped):
    * { log, journalPath, stateDir, now,
-   *   // step 1
-   *   restoreAetherGuard(preState) → Promise|any,
-   *   aetherFreshMs,
    *   // step 2
    *   readSystemProxy() → {enabled, server, port} | null,
    *   proxyNotePort() → int | null   (our setter's note),
@@ -222,12 +210,6 @@ class Converge {
    *   // step 5
    *   awgResidue() → [{id, detail}], clearAwgResidue(item),
    *   ovpnAdapterResidue() → [{id, detail}], clearOvpnAdapterResidue(item),
-   *   // step 6
-   *   sweepOvpnResidue() → int,
-   *   // step 7
-   *   warpConverge() → {swept, daclReapplied},
-   *   wgStoreState() → {exists, protected} ,
-   *   wgStoreSecure() → err|null,
    *   // step 8
    *   lanternState() → procState {running, pid},
    * } */
@@ -238,7 +220,6 @@ class Converge {
     this.now = deps.now || Date.now;
     const jp = deps.journalPath || path.join(deps.stateDir || defaultStateDir(), JOURNAL_FILE);
     this.journal = new Journal(jp, this.now, deps.log);
-    this.aetherFreshMs = deps.aetherFreshMs != null ? deps.aetherFreshMs : AETHER_JOURNAL_FRESH_MS;
     this._ran = false;
   }
   _log(line) { try { this.log.log(line); } catch {} }
@@ -259,16 +240,13 @@ class Converge {
   async runConverge() {
     const summary = { steps: [], occupied: [], adoptedLantern: false };
     const steps = [
-      ['aether-guard', (rec) => this._stepAetherGuard(rec)],
       ['system-proxy', (rec) => this._stepSystemProxy(rec)],
       ['orphans', (rec) => this._stepOrphans(rec, summary)],
       ['tun-residue', (rec) => this._stepTunResidue(rec)],
       ['engine-residue', (rec) => this._stepEngineResidue(rec)],
-      ['ovpn-sweep', (rec) => this._stepOvpnSweep(rec)],
-      ['stores', (rec) => this._stepStores(rec)],
       ['lantern', (rec) => this._stepLantern(rec, summary)],
     ];
-    this._log('ember-host: converge-on-start: beginning the 8-step pass');
+    this._log('ember-host: converge-on-start: beginning the 5-step pass');
     for (const [name, fn] of steps) {
       const rec = { step: name, changed: 0, skipped: false };
       summary.steps.push(rec);
@@ -285,42 +263,6 @@ class Converge {
       (summary.occupied.length
         ? ' occupied: ' + summary.occupied.map((o) => o.image + '/' + o.pid).join(', ') : ''));
     return summary;
-  }
-
-  /* Step 1 — aether-guard journal restore: honour only a
-   * PENDING entry this run's predecessor wrote, and only
-   * while fresh. A stale entry is settled as expired and
-   * never replayed (MLM's shipped-bug lesson). */
-  async _stepAetherGuard(rec) {
-    const d = this.deps;
-    const pending = this.journal.pending('aether-guard');
-    if (!pending.length) { this._skip(rec, 'no pending aether-guard journal entry — nothing to restore'); return; }
-    if (!d.restoreAetherGuard) { this._skip(rec, 'no restoreAetherGuard seam exists in this build (skip-and-log)'); return; }
-    for (const entry of pending) {
-      /* L-20 (2057): a non-finite ts (corrupt-but-parseable
-       * journal, e.g. ts:"abc") makes now() - ts NaN and the
-       * stale comparison false — the entry would read as FRESH
-       * and its preState replayed. A non-finite ts is invalid:
-       * the entry is stale, never replayed. */
-      const ts = Number(entry.ts);
-      if (!Number.isFinite(ts)) {
-        this._log('ember-host: converge aether-guard: journal entry has a non-numeric ts (' +
-          String(entry.ts) + ') — treated as stale/invalid, NOT restored');
-        this.journal.settle(entry, 'expired');
-        continue;
-      }
-      if (this.now() - ts > this.aetherFreshMs) {
-        this._log('ember-host: converge aether-guard: journal entry from ' +
-          new Date(ts).toISOString() + ' is stale — NOT restored');
-        this.journal.settle(entry, 'expired');
-        continue;
-      }
-      await d.restoreAetherGuard(entry.preState);
-      this.journal.settle(entry, 'restored');
-      rec.changed++;
-      this._log('ember-host: converge aether-guard: restored the pre-change state journalled at ' +
-        new Date(entry.ts).toISOString());
-    }
   }
 
   /* Step 2 — stranded system proxy: release only if ours
@@ -519,66 +461,6 @@ class Converge {
     if (!any) this._skip(rec, 'no AWG/OpenVPN residue enumeration seam exists in this build (skip-and-log)');
   }
 
-  /* Step 6 — OpenVPN mgmt pw/log residue sweep (R-18 hook). */
-  async _stepOvpnSweep(rec) {
-    const d = this.deps;
-    if (!d.sweepOvpnResidue) { this._skip(rec, 'no OpenVPN residue sweep is wired in this build (skip-and-log)'); return; }
-    const n = await d.sweepOvpnResidue();
-    rec.changed = n || 0;
-    if (n) this._log('ember-host: converge ovpn-sweep: swept ' + n + ' mgmt pw/log residue file(s) from %TEMP%');
-  }
-
-  /* Step 7 — the two ProgramData stores: warp tmp sweep +
-   * DACL re-apply (WarpManager.converge, R-23); WG store DACL
-   * verify, re-applying when a write left it unprotected
-   * (R-21's verify-after-write discipline, at startup). The
-   * WG re-apply is journal-before-change: the observed
-   * pre-change protection state is recorded first. */
-  async _stepStores(rec) {
-    const d = this.deps;
-    let any = false;
-    if (d.warpConverge) {
-      any = true;
-      const r = await d.warpConverge();
-      if (r && (r.swept || r.daclReapplied)) {
-        rec.changed++;
-        this._log('ember-host: converge stores: warp store converged (swept ' + (r.swept || 0) +
-          ' tmp, DACL re-applied: ' + !!r.daclReapplied + ')');
-      }
-    }
-    if (d.wgStoreState) {
-      any = true;
-      const st = await d.wgStoreState();
-      if (st && st.exists && st.known && !st.protected && !d.wgStoreSecure) {
-        /* L-18 (2057): the store IS unprotected and the repair
-         * seam is absent — that skip is named loudly, never
-         * silent: the WG store is left unrepaired. */
-        this._log('ember-host: converge stores: wgStoreSecure seam ABSENT — ' +
-          'the WG store exists and is NOT protected, but no seam exists to re-apply its DACL; ' +
-          'store left UNREPAIRED');
-      }
-      if (st && st.exists && st.known && !st.protected && d.wgStoreSecure) {
-        const entry = this.journal.record('stores', 'wg-store-dacl-reapply', { protected: false });
-        if (!entry) {
-          /* M-10 (2057): no durable journal record — skip the change. */
-          this._log('ember-host: converge stores: journal record FAILED — WG store DACL was NOT ' +
-            're-applied (journal-before-change does not hold)');
-          return;
-        }
-        const err = await d.wgStoreSecure();
-        this.journal.settle(entry, err ? 'pending' : 'applied');
-        if (err) {
-          this._log('ember-host: converge stores: WG store DACL re-apply FAILED: ' +
-            String((err && err.message) || err));
-        } else {
-          rec.changed++;
-          this._log('ember-host: converge stores: WG store DACL re-applied (it was not protected)');
-        }
-      }
-    }
-    if (!any) this._skip(rec, 'neither store seam (warpConverge / wgStoreState) is wired in this build (skip-and-log)');
-  }
-
   /* Step 8 — Lantern residue: naming only. A live daemon is
    * adopted per the ensure-spawn discipline (left running;
    * lantern-manager's start reuses it); a dead one leaves the
@@ -650,5 +532,5 @@ function parseProxyEndpoints(server) {
   return out.length ? out : null;
 }
 
-module.exports = { Converge, Journal, AETHER_JOURNAL_FRESH_MS, JOURNAL_FILE, defaultStateDir,
+module.exports = { Converge, Journal, JOURNAL_FILE, defaultStateDir,
   EMBER_KNOWN_SOCKS_PORTS, LOOPBACK_HOSTS, parseProxyEndpoints };

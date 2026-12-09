@@ -94,10 +94,7 @@ function part1() {
       prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
       prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
       mozillaRecordedListen: async () => null,
-      stagePsiphon: async () => ({ ok: true, dataDir: 'C:\\ud\\psiphon', configPath: 'C:\\ud\\psiphon\\psiphon.config', serverListPath: 'C:\\ud\\psiphon\\server_entries.txt' }),
-      aetherIdentityExists: async () => true,
       writeEngineConfig: async name => 'C:\\ud\\engine-configs\\' + name,
-      regionhopDefaults: async () => null,
       httpLocal: async () => ({ status: 200, json: { state: 'ready' }, text: '' }),
       onEvent: cb => { P1.eventCb = cb; },
     },
@@ -263,24 +260,17 @@ async function part2(EC) {
     sliceOf(appSrc, 'function accountHTML()', 'function render()'),
     sliceOf(appSrc, 'let winMaxGlyph = null;', '/* ---------- settings helpers'),
     sliceOf(appSrc, 'function gotoSettingsCard', '\n}\n') + '\n}',
-    /* BUILD 2053 RE-PIN (W1): the old end marker
-     * 'const WARP_ENDPOINTS' was deleted from app.js — the
-     * hardcoded trio moved to the shared wg-scan-candidates
-     * module and the picker list is now WARP_KNOWN_ENDPOINTS.
-     * The slice keeps its original extent (pingProfileInto +
-     * refreshWarpDisplay, ending where the endpoint list begins). */
-    sliceOf(appSrc, 'async function pingProfileInto', 'const WARP_KNOWN_ENDPOINTS'),
     sliceOf(appSrc, 'function fillLogs()', '/* ---------- Settings page'),
     sliceOf(appSrc, 'function selectChip', 'function dnsPresetGroup'),
     sliceOf(appSrc, 'function fmtBytes', '/* ---------- Servers page'),
-    sliceOf(appSrc, 'const PROTO_LABEL', '/* ---------- URnetwork SDK engine mode'),
+    sliceOf(appSrc, 'const PROTO_LABEL', '/* ---------- traffic accounting session (UI-S-B2 task 2) ----------'), // the banner line carries no trailing ' */' — the old marker never matched, so this chunk ran to EOF and re-declared trafficSession/showEmergencyAlternatives/checkUpdate (stale since before the cut, verified against HEAD)
     sliceOf(appSrc, 'function showEmergencyAlternatives', '/* BUILD 2047 (item 9)'),
     sliceOf(appSrc, 'async function checkUpdate()', 'async function boot()'),
   ];
   chunks.forEach((c, i) => ok(c.length > 40, 'P2: app.js chunk ' + i + ' extracted', 'len=' + c.length));
 
   const prelude = `
-    let store = { profiles: [], subscriptions: [], urnetworkAccounts: [], settings: {}, selectedProfileId: null, selectedEngine: 'v2ray' };
+    let store = { profiles: [], subscriptions: [], settings: {}, selectedProfileId: null, selectedEngine: 'v2ray' };
     let currentScreen = 'servers';
     let serversFilter = 'all', serversQuery = '';
     let trafficSession = null;
@@ -290,7 +280,6 @@ async function part2(EC) {
     const CTRLS = {
       v2ray: { running: false, cfg: { socksPort: 10808 } },
       singbox: { running: false, cfg: { socksPort: 20862 } },
-      urnetwork: { running: false, cfg: { socksPort: 10808 } },
     };
     const engineState = { _m: new Map(),
       get(k) { return this._m.get(k) || 'Idle'; }, set(k, v) { this._m.set(k, v); } };
@@ -417,12 +406,6 @@ async function part2(EC) {
     t2(has(c => c[0] === 'svc' && c[1] === 'proc.stop') && (insp._q['#insp-diag-result'].textContent || '').includes('DNS ping failed'),
       'DNS ping scratch: scratch core stopped even when the probe fails; failure painted honestly');
     dnsPlan.fn = async () => ({ ok: true, ms: 42 });
-    // Non-Xray, non-live: disabled with the exact reason
-    const wgP = { id: 'wg1', name: 'WG', protocol: 'wireguard', engine: 'wireguard', address: 'wg.example.net', port: 51820, security: '', confText: 'x' };
-    store.profiles = [wgP]; store.selectedProfileId = 'wg1'; renderInspector();
-    const dnsBtn3 = insp._q['#insp-dnsping'];
-    t2(dnsBtn3.onclick === null && dnsBtn3.classList.contains('dis') && /another engine/.test(dnsBtn3.title || ''),
-      'DNS ping: a non-Xray config that is not live stays disabled — reason names the true cause', dnsBtn3.title);
 
     /* ---------- Speed test: scratch discipline ---------- */
     store.profiles = [xrP, xr2]; store.selectedProfileId = 'xr2';
@@ -431,10 +414,6 @@ async function part2(EC) {
     t2(sr.ok === true && has(c => c[0] === 'svc' && c[1] === 'proc.start' && c[2].name === 'xray-speedtest')
       && has(c => c[0] === 'speedTest' && c[1].socksPort === 10809) && has(c => c[0] === 'svc' && c[1] === 'proc.stop'),
       'Speed test (toolbar path): scratch core on 10809, measured, always stopped');
-    let stErr = null;
-    try { await speedTestProfile(wgP); } catch (e) { stErr = e; }
-    t2(!!stErr && /Xray engine/.test(stErr.message),
-      'Speed test: a WireGuard profile is refused with the engine reason, not silently run');
 
     /* ---------- Servers list: render, search, filter, select ---------- */
     const pA = { id: 'pa', name: 'Alpha VLESS', protocol: 'vless', engine: 'v2ray', address: 'a.example.net', port: 443, security: 'tls', upBytes: 10, downBytes: 20, quarantined: true, failStreak: 3 };
@@ -680,7 +659,18 @@ async function part2(EC) {
       'Account Install service (2050 R-04): the svc:install flow is retired — no bridge on window.ember, no Install button in the bar');
   })();
   `;
-  const p = eval(prelude + '\n' + chunks.join('\n') + '\n' + driver);
+  /* The Servers-page chunk calls pingProfileInto, which lives
+   * outside every extracted chunk (stale since before the cut,
+   * verified against HEAD) — pull the function verbatim from
+   * the live source (brace-matched). */
+  const pingStart = appSrc.indexOf('async function pingProfileInto(p, el) {');
+  let pingDepth = 0, pingEnd = -1;
+  for (let i = appSrc.indexOf('{', pingStart); i < appSrc.length; i++) {
+    if (appSrc[i] === '{') pingDepth++;
+    else if (appSrc[i] === '}') { pingDepth--; if (pingDepth === 0) { pingEnd = i + 1; break; } }
+  }
+  const pingFn = appSrc.slice(pingStart, pingEnd);
+  const p = eval(prelude + '\n' + pingFn + '\n' + chunks.join('\n') + '\n' + driver);
   await p;
 }
 

@@ -1,18 +1,23 @@
 'use strict';
 /* BUILD 2050 — Workstream B stub locks: converge-on-start
- * (R-40, study §2.6). Every machine seam is a fixture; the
- * journal is a REAL file in a temp state dir, so
- * journal-before-change is proven by reading the journal from
- * inside the change seam itself (at the moment of the change,
- * the pre-change entry must already be on disk, pending).
- * Exit code is the gate. */
+ * (R-40, study §2.6), re-pinned to the 2059 3-engine tree.
+ * The 5 steps that survive the engine cut (the original step
+ * numbers are kept — converge.js): 2 stranded system-proxy,
+ * 3 surviving engine orphans, 4 stranded TUN residue,
+ * 5 AWG/OpenVPN residue (D-18: kept for one upgrade cycle),
+ * 8 Lantern residue. Steps 1 (aether-guard), 6 (OpenVPN
+ * sweep) and 7 (warp/wg stores) died with their engines and
+ * their locks died with them — nothing here exercises them.
+ * Every machine seam is a fixture; the journal is a REAL file
+ * in a temp state dir, so journal-before-change is proven by
+ * reading the journal from inside the change seam itself (at
+ * the moment of the change, the pre-change entry must already
+ * be on disk, pending). Exit code is the gate. */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const hostDir = path.join(__dirname, '..', 'host');
-const { Converge, Journal, AETHER_JOURNAL_FRESH_MS } = require(path.join(hostDir, 'converge'));
-const { sweepOvpnResidue } = require(path.join(hostDir, 'openvpn-manager'));
-const { WarpManager } = require(path.join(hostDir, 'warp-manager'));
+const { Converge, Journal } = require(path.join(hostDir, 'converge'));
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -21,7 +26,7 @@ const ok = (cond, name, extra) => {
   if (!cond) fails++;
 };
 function tmpRoot() { return fs.mkdtempSync(path.join(os.tmpdir(), 'conv2050-')); }
-const ENGINE_IMAGES = ['xray.exe', 'aether.exe', 'lanternd.exe', 'ember-tun-bridge.exe'];
+const ENGINE_IMAGES = ['xray.exe', 'sing-box.exe', 'lanternd.exe', 'ember-tun-bridge.exe'];
 
 /* A full seam fixture with an order recorder. */
 function fixture(opts) {
@@ -38,7 +43,6 @@ function fixture(opts) {
     log: { log: (l) => logs.push(l) },
     journalPath,
     now: opts.now || (() => 1700000000000),
-    restoreAetherGuard: async (pre) => { order.push('1:aether'); },
     readSystemProxy: async () => { order.push('2:read-proxy'); return opts.proxy || null; },
     proxyNotePort: async () => (opts.notePort != null ? opts.notePort : null),
     isListening: async () => !!opts.listening,
@@ -70,65 +74,24 @@ function fixture(opts) {
     clearAwgResidue: async (item) => { order.push('5:clear-awg:' + item.id); },
     ovpnAdapterResidue: async () => { order.push('5:read-ovpn'); return opts.ovpnResidue || []; },
     clearOvpnAdapterResidue: async (item) => { order.push('5:clear-ovpn:' + item.id); },
-    sweepOvpnResidue: () => { order.push('6:sweep'); return opts.sweepCount || 0; },
-    warpConverge: async () => { order.push('7:warp'); return opts.warpResult || { swept: 0, daclReapplied: false }; },
-    wgStoreState: async () => { order.push('7:wg-read'); return opts.wgState || { exists: false, known: false, protected: false }; },
-    wgStoreSecure: async () => {
-      order.push('7:wg-secure');
-      const j = readJournal();
-      journalAtChange.push(j && j.entries.some((e) => e.step === 'stores' && e.status === 'pending'));
-      return null;
-    },
     lanternState: async () => { order.push('8:lantern'); return opts.lantern || { running: false, pid: 0 }; },
   };
   return { deps, order, logs, killed, journalAtChange, journalPath, stateDir, procs };
 }
 
 async function main() {
-  ok(AETHER_JOURNAL_FRESH_MS > 0, 'CONV aether freshness window is a named constant');
-
-  /* ---- ordering: the 8 steps run in the §2.6 order ---- */
+  /* ---- ordering: the 5 steps run in the §2.6 order ---- */
   {
     const f = fixture({ proxy: { enabled: true, server: '127.0.0.1:10808', port: 10808 }, notePort: 10808,
-      tunResidue: [{ id: 'tun-1' }], awgResidue: [{ id: 'awg-1' }], ovpnResidue: undefined,
-      wgState: { exists: true, known: true, protected: false } });
-    /* Seed a fresh pending aether-guard entry so step 1 fires. */
-    new Journal(f.journalPath, () => 1700000000000).record('aether-guard', 'restore', { firewall: 'block' });
+      tunResidue: [{ id: 'tun-1' }], awgResidue: [{ id: 'awg-1' }], ovpnResidue: undefined });
     const c = new Converge(f.deps);
     await c.runConverge();
     const firstAt = (prefix) => f.order.findIndex((o) => o.startsWith(prefix));
-    const seq = ['1:', '2:release', '3:list', '4:clear', '5:clear-awg', '6:sweep', '7:warp', '8:lantern']
+    const seq = ['2:release', '3:list', '4:clear', '5:clear-awg', '8:lantern']
       .map(firstAt);
     ok(seq.every((v) => v >= 0), 'CONV every step ran', JSON.stringify(f.order));
-    ok(seq.every((v, i) => i === 0 || v > seq[i - 1]), 'CONV steps ran in the enumerated 1→8 order',
+    ok(seq.every((v, i) => i === 0 || v > seq[i - 1]), 'CONV steps ran in the enumerated 2→3→4→5→8 order',
       JSON.stringify(f.order));
-  }
-
-  /* ---- step 1: fresh journal entry restored; stale never replayed ---- */
-  {
-    const now = 1700000000000;
-    const f = fixture({ now: () => now });
-    const j = new Journal(f.journalPath, () => now);
-    j.record('aether-guard', 'restore', { firewall: 'block', dns: ['127.0.0.1'] });
-    let restored = null;
-    f.deps.restoreAetherGuard = async (pre) => { restored = pre; };
-    const c = new Converge(f.deps);
-    const sum = await c.runConverge();
-    ok(restored && restored.firewall === 'block', 'CONV fresh aether-guard journal is restored with its snapshot');
-    ok(sum.steps[0].changed === 1, 'CONV aether step reports the restore');
-    const after = JSON.parse(fs.readFileSync(f.journalPath, 'utf8'));
-    ok(after.entries[0].status === 'restored', 'CONV restored entry is settled in the journal');
-    /* stale: written 48 h before "now" */
-    const f2 = fixture({ now: () => now });
-    const j2 = new Journal(f2.journalPath, () => now - 48 * 3600 * 1000);
-    j2.record('aether-guard', 'restore', { firewall: 'block' });
-    let restored2 = false;
-    f2.deps.restoreAetherGuard = async () => { restored2 = true; };
-    const c2 = new Converge(f2.deps);
-    await c2.runConverge();
-    ok(!restored2, 'CONV stale aether-guard journal is NEVER replayed');
-    const after2 = JSON.parse(fs.readFileSync(f2.journalPath, 'utf8'));
-    ok(after2.entries[0].status === 'expired', 'CONV stale entry is settled as expired');
   }
 
   /* ---- step 2: our stranded proxy released (journal first); foreign left byte-identical ---- */
@@ -138,7 +101,7 @@ async function main() {
     const sum = await c.runConverge();
     ok(f.order.includes('2:release-proxy'), 'CONV stranded own proxy is released');
     ok(f.journalAtChange[0] === true, 'CONV proxy pre-change state was journalled BEFORE the release');
-    ok(sum.steps[1].changed === 1, 'CONV proxy step reports the release');
+    ok(sum.steps[0].changed === 1, 'CONV proxy step reports the release');
     const j = JSON.parse(fs.readFileSync(f.journalPath, 'utf8'));
     const e = j.entries.find((x) => x.step === 'system-proxy');
     ok(e && e.status === 'applied' && e.preState.server === '127.0.0.1:10808',
@@ -161,7 +124,7 @@ async function main() {
   {
     const f = fixture({ procs: [
       { pid: 111, image: 'C:\\app\\xray\\xray.exe' },
-      { pid: 222, image: 'C:\\app\\aether\\aether.exe' },
+      { pid: 222, image: 'C:\\app\\sing-box\\sing-box.exe' },
       { pid: 333, image: 'C:\\Windows\\explorer.exe' },
       { pid: process.pid, image: 'C:\\app\\xray\\xray.exe' },
     ], owned: [222] });
@@ -188,7 +151,7 @@ async function main() {
       'CONV unkillable orphan is reported as occupied evidence by image + PID');
     ok(f.logs.some((l) => /could NOT be killed/.test(l) && l.includes('555')),
       'CONV unkillable orphan is named in the log as occupied, never adopted');
-    ok(sum.steps[2].changed === 0, 'CONV an unkillable orphan counts as no change');
+    ok(sum.steps[1].changed === 0, 'CONV an unkillable orphan counts as no change');
     /* owned pids are skipped entirely */
     const f2 = fixture({ procs: [{ pid: 777, image: 'xray.exe' }], owned: [777] });
     const c2 = new Converge(f2.deps);
@@ -209,46 +172,7 @@ async function main() {
     ok(f.journalAtChange.includes(true), 'CONV residue clears are journal-before-change');
     ok(f.order.includes('5:clear-awg:awg-dead') && f.order.includes('5:clear-ovpn:tap-leftover'),
       'CONV AWG + OpenVPN adapter residue are cleared');
-    ok(sum.steps[3].changed === 1 && sum.steps[4].changed === 2, 'CONV residue steps report their changes');
-  }
-
-  /* ---- step 6: the REAL sweepOvpnResidue hook over a real %TEMP% fixture ---- */
-  {
-    const dir = tmpRoot();
-    fs.writeFileSync(path.join(dir, 'ember-ovpn-mgmt-abc.pw'), 'x');
-    fs.writeFileSync(path.join(dir, 'ember-ovpn-session.log'), 'x');
-    fs.writeFileSync(path.join(dir, 'unrelated.txt'), 'x');
-    const n = sweepOvpnResidue(dir);
-    ok(n === 2 && !fs.existsSync(path.join(dir, 'ember-ovpn-mgmt-abc.pw')) &&
-       fs.existsSync(path.join(dir, 'unrelated.txt')),
-      'CONV ovpn sweep removes only the mgmt pw/log residue family');
-  }
-
-  /* ---- step 7: the REAL WarpManager.converge + WG DACL re-apply ---- */
-  {
-    const dir = tmpRoot();
-    const store = path.join(dir, 'warp.json');
-    fs.writeFileSync(store, JSON.stringify({ id: 'x' }));
-    fs.writeFileSync(store + '.tmp123', 'residue');
-    const secured = [];
-    const wm = new WarpManager({ store,
-      protector: { secureFile(p) { secured.push(p); return null; }, secureDir() { return null; },
-        verifyProtected() { return { known: true, protected: true }; } },
-      log: { log: () => {} } });
-    const r = wm.converge();
-    ok(r.swept === 1 && r.daclReapplied === true && !fs.existsSync(store + '.tmp123'),
-      'CONV warp converge sweeps tmp residue and re-applies the DACL');
-    /* WG store: unprotected → journalled re-apply; protected → untouched */
-    const f = fixture({ wgState: { exists: true, known: true, protected: false } });
-    f.deps.warpConverge = async () => ({ swept: 0, daclReapplied: false });
-    const c = new Converge(f.deps);
-    await c.runConverge();
-    ok(f.order.includes('7:wg-secure'), 'CONV unprotected WG store gets its DACL re-applied');
-    ok(f.journalAtChange.includes(true), 'CONV WG DACL re-apply is journal-before-change');
-    const f2 = fixture({ wgState: { exists: true, known: true, protected: true } });
-    const c2 = new Converge(f2.deps);
-    await c2.runConverge();
-    ok(!f2.order.includes('7:wg-secure'), 'CONV protected WG store is left alone');
+    ok(sum.steps[2].changed === 1 && sum.steps[3].changed === 2, 'CONV residue steps report their changes');
   }
 
   /* ---- step 8: Lantern — live daemon adopted (left running), dead one only named ---- */
@@ -298,33 +222,33 @@ async function main() {
     f.deps.readSystemProxy = async () => { throw new Error('registry read exploded'); };
     const c = new Converge(f.deps);
     const sum = await c.runConverge();
-    ok(sum.steps[1].error && /exploded/.test(sum.steps[1].error), 'CONV failing step is recorded, not thrown');
+    ok(sum.steps[0].error && /exploded/.test(sum.steps[0].error), 'CONV failing step is recorded, not thrown');
     ok(f.order.includes('8:lantern'), 'CONV later steps still run after a step failure');
   }
 
   /* ---- SCAN 2050 F-06: every skip writes its OWN host-log line ---- */
   {
-    /* No seams at all: all 8 steps skip, each with its own line
+    /* No seams at all: all 5 steps skip, each with its own line
      * at skip time — not only the summary's '=skipped' token. */
     const dir = tmpRoot();
     const logs = [];
     const c = new Converge({ log: { log: (l) => logs.push(l) }, journalPath: path.join(dir, 'j.json'), now: () => 1700000000000 });
     const sum = await c.runConverge();
     const skipped = sum.steps.filter((s) => s.skipped);
-    ok(skipped.length === 8, 'CONV F-06: a seam-less pass skips all 8 steps in the summary');
+    ok(skipped.length === 5, 'CONV F-06: a seam-less pass skips all 5 steps in the summary');
     ok(skipped.every((s) => logs.some((l) => l.includes('converge ' + s.step + ': SKIPPED'))),
       'CONV F-06: every skipped step wrote its OWN host-log line naming the step (not only the summary token)');
-    ok(logs.some((l) => l.includes('aether-guard: SKIPPED') && l.includes('nothing to restore')),
-      'CONV F-06: step 1 with no pending journal says "nothing to restore" — distinct from a missing seam');
-    /* A pending journal entry but NO seam: the other step-1 cause. */
+    /* A step with a pending journal entry but NO seam: the
+     * other cause — the step names the absent seam, and the
+     * two causes are distinguishable in the log. */
     const dir2 = tmpRoot();
     const jp2 = path.join(dir2, 'j.json');
-    new Journal(jp2, () => 1700000000000).record('aether-guard', 'restore', { firewall: 'block' });
+    new Journal(jp2, () => 1700000000000).record('system-proxy', 'release-stranded-proxy', { server: '127.0.0.1:10808', port: 10808 });
     const logs2 = [];
     const c2 = new Converge({ log: { log: (l) => logs2.push(l) }, journalPath: jp2, now: () => 1700000000000 });
     await c2.runConverge();
-    ok(logs2.some((l) => l.includes('aether-guard: SKIPPED') && l.includes('no restoreAetherGuard seam')),
-      'CONV F-06: step 1 with a pending entry but no seam names the absent seam — the two causes are distinguishable in the log');
+    ok(logs2.some((l) => l.includes('system-proxy: SKIPPED') && l.includes('no system-proxy seam')),
+      'CONV F-06: system-proxy with a pending entry but no seam names the absent seam — the two causes are distinguishable in the log');
   }
 
   console.log('--- converge2050: ' + count + ' checks, ' + fails + ' failures');

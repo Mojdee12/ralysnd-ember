@@ -187,15 +187,15 @@ const moz = CTRLS.mozilla;
     'verdict=' + JSON.stringify(vOwned) + ' ownedStops=' + ownedStops);
   delete moz.donorStartHook; delete moz.donorStopHook;
 
-  /* psiphon face: _stopDonor with the borrowed mark never calls stop */
-  let psiStops = 0;
-  const origPsiStop = CTRLS.psiphon.stop;
-  CTRLS.psiphon.stop = async () => { psiStops++; };
-  moz._donorBorrowed = true; moz._activeDonorFace = CTRLS.psiphon; moz._activeDonor = 'psiphon';
-  await moz._stopDonor('psiphon');
-  CTRLS.psiphon.stop = origPsiStop;
-  ok(psiStops === 0 && moz._donorBorrowed === false,
-    'F2a: _stopDonor honours the borrowed mark for a direct face too (psiphon)');
+  /* v2ray face: _stopDonor with the borrowed mark never calls stop */
+  let v2Stops = 0;
+  const origV2Stop = CTRLS.v2ray.stop;
+  CTRLS.v2ray.stop = async () => { v2Stops++; };
+  moz._donorBorrowed = true; moz._activeDonorFace = CTRLS.v2ray; moz._activeDonor = 'v2ray';
+  await moz._stopDonor('v2ray');
+  CTRLS.v2ray.stop = origV2Stop;
+  ok(v2Stops === 0 && moz._donorBorrowed === false,
+    'F2a: _stopDonor honours the borrowed mark for a direct face too (v2ray)');
 
   /* ================= F2b: prepare 200 + no fresh pass = failed ================= */
   resetSvc();

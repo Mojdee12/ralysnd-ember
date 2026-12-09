@@ -120,14 +120,14 @@ async function main() {
   {
     const proc = fakeProc();
     const { mgr } = makeMgr(proc);
-    await mgr.start({ name: 'psiphon', socksPort: 10811 });
-    proc.line('tun-psiphon', 'stdout', 'ERROR service-missing the TUN service is not installed');
-    proc.line('tun-psiphon', 'stderr', 'ember-tun-bridge: hello ok stage chatter');
+    await mgr.start({ name: 'mozilla', socksPort: 10810 });
+    proc.line('tun-mozilla', 'stdout', 'ERROR service-missing the TUN service is not installed');
+    proc.line('tun-mozilla', 'stderr', 'ember-tun-bridge: hello ok stage chatter');
     let st = mgr.state();
     ok(st.state === 'failed' && st.message === 'service-missing the TUN service is not installed',
       'TUN ERROR line sets failed with its message', st.message);
     ok(st.lastError === 'service-missing the TUN service is not installed', 'TUN lastError is the ERROR text');
-    proc.die('tun-psiphon', 1);
+    proc.die('tun-mozilla', 1);
     st = mgr.state();
     ok(st.state === 'failed' && st.exitCode === 1, 'TUN failed session records the bridge exit code');
     ok(st.message === 'the TUN bridge exited (code 1): service-missing the TUN service is not installed',

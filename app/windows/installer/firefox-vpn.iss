@@ -108,55 +108,55 @@ Name: "bn"; MessagesFile: "languages\Bengali.islu"
 ; Uninstalling asks about the data, keeping it unless the user chooses
 ; otherwise.
 DataQuestion=Keep your accounts and settings?
-DataText=They stay in the user-data folder, so installing the app again brings them back. The service data in ProgramData (the Ralysnd Ember folder — including the WARP identity and WireGuard keys — and the Lantern folder) is kept too. Delete them only if you will not use Ralysnd Ember again: deleting also removes that service data and its private keys.
+DataText=They stay in the user-data folder, so installing the app again brings them back. The service data in ProgramData (the Ralysnd Ember folder and the Lantern folder) is kept too. Delete them only if you will not use Ralysnd Ember again: deleting also removes that service data and its private keys.
 DataKeep=Keep them (recommended)
 DataDelete=Delete them
 fa.DataQuestion=حساب‌ها و تنظیمات شما نگه داشته شوند؟
-fa.DataText=در پوشه user-data می‌مانند و با نصب دوباره برنامه برمی‌گردند. داده‌های سرویس در ProgramData (پوشه Ralysnd Ember — شامل هویت WARP و کلیدهای WireGuard — و پوشه Lantern) هم نگه داشته می‌شوند. فقط اگر دیگر از Ralysnd Ember استفاده نمی‌کنید پاکشان کنید: پاک کردن، آن داده‌های سرویس و کلیدهای خصوصی آن‌ها را هم حذف می‌کند.
+fa.DataText=در پوشه user-data می‌مانند و با نصب دوباره برنامه برمی‌گردند. داده‌های سرویس در ProgramData (پوشه Ralysnd Ember و پوشه Lantern) هم نگه داشته می‌شوند. فقط اگر دیگر از Ralysnd Ember استفاده نمی‌کنید پاکشان کنید: پاک کردن، آن داده‌های سرویس و کلیدهای خصوصی آن‌ها را هم حذف می‌کند.
 fa.DataKeep=نگه داشته شوند (پیشنهادی)
 fa.DataDelete=پاک شوند
 ar.DataQuestion=هل تريد الاحتفاظ بحساباتك وإعداداتك؟
-ar.DataText=تبقى في مجلد user-data، فتعود عند تثبيت التطبيق مرة أخرى. وتبقى أيضًا بيانات الخدمة في ProgramData (مجلد Ralysnd Ember — بما في ذلك هوية WARP ومفاتيح WireGuard — ومجلد Lantern). احذفها فقط إذا كنت لن تستخدم Ralysnd Ember مجددًا: فالحذف يزيل أيضًا بيانات الخدمة تلك ومفاتيحها الخاصة.
+ar.DataText=تبقى في مجلد user-data، فتعود عند تثبيت التطبيق مرة أخرى. وتبقى أيضًا بيانات الخدمة في ProgramData (مجلد Ralysnd Ember ومجلد Lantern). احذفها فقط إذا كنت لن تستخدم Ralysnd Ember مجددًا: فالحذف يزيل أيضًا بيانات الخدمة تلك ومفاتيحها الخاصة.
 ar.DataKeep=احتفظ بها (موصى به)
 ar.DataDelete=احذفها
 ru.DataQuestion=Сохранить ваши аккаунты и настройки?
-ru.DataText=Они останутся в папке user-data, и при повторной установке приложение их вернёт. Данные службы в ProgramData (папка Ralysnd Ember — включая идентификатор WARP и ключи WireGuard — и папка Lantern) тоже сохраняются. Удаляйте их, только если больше не будете пользоваться Ralysnd Ember: удаление также уберёт эти данные службы и их закрытые ключи.
+ru.DataText=Они останутся в папке user-data, и при повторной установке приложение их вернёт. Данные службы в ProgramData (папка Ralysnd Ember и папка Lantern) тоже сохраняются. Удаляйте их, только если больше не будете пользоваться Ralysnd Ember: удаление также уберёт эти данные службы и их закрытые ключи.
 ru.DataKeep=Сохранить (рекомендуется)
 ru.DataDelete=Удалить
 tr.DataQuestion=Hesaplarınız ve ayarlarınız saklansın mı?
-tr.DataText=user-data klasöründe kalırlar; uygulamayı yeniden kurduğunuzda geri gelirler. ProgramData içindeki hizmet verileri (Ralysnd Ember klasörü — WARP kimliği ve WireGuard anahtarları dahil — ve Lantern klasörü) de saklanır. Yalnızca Ralysnd Ember'i bir daha kullanmayacaksanız silin: silmek, o hizmet verilerini ve özel anahtarlarını da kaldırır.
+tr.DataText=user-data klasöründe kalırlar; uygulamayı yeniden kurduğunuzda geri gelirler. ProgramData içindeki hizmet verileri (Ralysnd Ember klasörü ve Lantern klasörü) de saklanır. Yalnızca Ralysnd Ember'i bir daha kullanmayacaksanız silin: silmek, o hizmet verilerini ve özel anahtarlarını da kaldırır.
 tr.DataKeep=Sakla (önerilen)
 tr.DataDelete=Sil
 az.DataQuestion=Hesablarınız və ayarlarınız saxlanılsın?
-az.DataText=Onlar user-data qovluğunda qalır və tətbiqi yenidən quraşdıranda geri qayıdır. ProgramData-dakı xidmət məlumatları (Ralysnd Ember qovluğu — WARP kimliyi və WireGuard açarları daxil olmaqla — və Lantern qovluğu) da saxlanılır. Yalnız Ralysnd Ember-dən bir daha istifadə etməyəcəksinizsə silin: silmək həmin xidmət məlumatlarını və onların şəxsi açarlarını da silir.
+az.DataText=Onlar user-data qovluğunda qalır və tətbiqi yenidən quraşdıranda geri qayıdır. ProgramData-dakı xidmət məlumatları (Ralysnd Ember qovluğu və Lantern qovluğu) da saxlanılır. Yalnız Ralysnd Ember-dən bir daha istifadə etməyəcəksinizsə silin: silmək həmin xidmət məlumatlarını və onların şəxsi açarlarını da silir.
 az.DataKeep=Saxla (tövsiyə olunur)
 az.DataDelete=Sil
 id.DataQuestion=Simpan akun dan pengaturan Anda?
-id.DataText=Semuanya tetap di folder user-data, jadi akan kembali saat aplikasi dipasang lagi. Data layanan di ProgramData (folder Ralysnd Ember — termasuk identitas WARP dan kunci WireGuard — dan folder Lantern) juga disimpan. Hapus hanya jika Anda tidak akan memakai Ralysnd Ember lagi: menghapus juga menghilangkan data layanan tersebut dan kunci privatnya.
+id.DataText=Semuanya tetap di folder user-data, jadi akan kembali saat aplikasi dipasang lagi. Data layanan di ProgramData (folder Ralysnd Ember dan folder Lantern) juga disimpan. Hapus hanya jika Anda tidak akan memakai Ralysnd Ember lagi: menghapus juga menghilangkan data layanan tersebut dan kunci privatnya.
 id.DataKeep=Simpan (disarankan)
 id.DataDelete=Hapus
 es.DataQuestion=¿Conservar tus cuentas y ajustes?
-es.DataText=Se quedan en la carpeta user-data, así que vuelven al instalar de nuevo la aplicación. Los datos del servicio en ProgramData (la carpeta Ralysnd Ember — incluida la identidad de WARP y las claves de WireGuard — y la carpeta Lantern) también se conservan. Bórralos solo si no vas a volver a usar Ralysnd Ember: al borrarlos también se eliminan esos datos del servicio y sus claves privadas.
+es.DataText=Se quedan en la carpeta user-data, así que vuelven al instalar de nuevo la aplicación. Los datos del servicio en ProgramData (la carpeta Ralysnd Ember y la carpeta Lantern) también se conservan. Bórralos solo si no vas a volver a usar Ralysnd Ember: al borrarlos también se eliminan esos datos del servicio y sus claves privadas.
 es.DataKeep=Conservarlos (recomendado)
 es.DataDelete=Borrarlos
 fr.DataQuestion=Conserver vos comptes et paramètres ?
-fr.DataText=Ils restent dans le dossier user-data et reviennent si vous réinstallez l'application. Les données du service dans ProgramData (le dossier Ralysnd Ember — y compris l'identité WARP et les clés WireGuard — et le dossier Lantern) sont également conservées. Ne les supprimez que si vous n'utiliserez plus Ralysnd Ember : la suppression retire aussi ces données du service et leurs clés privées.
+fr.DataText=Ils restent dans le dossier user-data et reviennent si vous réinstallez l'application. Les données du service dans ProgramData (le dossier Ralysnd Ember et le dossier Lantern) sont également conservées. Ne les supprimez que si vous n'utiliserez plus Ralysnd Ember : la suppression retire aussi ces données du service et leurs clés privées.
 fr.DataKeep=Les conserver (recommandé)
 fr.DataDelete=Les supprimer
 hu.DataQuestion=Megtartja a fiókjait és a beállításait?
-hu.DataText=A user-data mappában maradnak, így az alkalmazás újratelepítésekor visszakerülnek. A ProgramData szolgáltatásadatai (a Ralysnd Ember mappa — beleértve a WARP-azonosítót és a WireGuard-kulcsokat — és a Lantern mappa) szintén megmaradnak. Csak akkor törölje őket, ha többé nem használja a Ralysnd Ember-t: a törlés ezeket a szolgáltatásadatokat és a privát kulcsaikat is eltávolítja.
+hu.DataText=A user-data mappában maradnak, így az alkalmazás újratelepítésekor visszakerülnek. A ProgramData szolgáltatásadatai (a Ralysnd Ember mappa és a Lantern mappa) szintén megmaradnak. Csak akkor törölje őket, ha többé nem használja a Ralysnd Ember-t: a törlés ezeket a szolgáltatásadatokat és a privát kulcsaikat is eltávolítja.
 hu.DataKeep=Megtartás (ajánlott)
 hu.DataDelete=Törlés
 pt.DataQuestion=Manter suas contas e configurações?
-pt.DataText=Elas ficam na pasta user-data e voltam se você instalar o aplicativo de novo. Os dados do serviço em ProgramData (a pasta Ralysnd Ember — incluindo a identidade WARP e as chaves WireGuard — e a pasta Lantern) também são mantidos. Apague-as só se não for mais usar o Ralysnd Ember: apagar também remove esses dados do serviço e suas chaves privadas.
+pt.DataText=Elas ficam na pasta user-data e voltam se você instalar o aplicativo de novo. Os dados do serviço em ProgramData (a pasta Ralysnd Ember e a pasta Lantern) também são mantidos. Apague-as só se não for mais usar o Ralysnd Ember: apagar também remove esses dados do serviço e suas chaves privadas.
 pt.DataKeep=Manter (recomendado)
 pt.DataDelete=Apagar
 vi.DataQuestion=Giữ lại tài khoản và cài đặt của bạn?
-vi.DataText=Chúng vẫn nằm trong thư mục user-data, nên sẽ quay lại khi bạn cài lại ứng dụng. Dữ liệu dịch vụ trong ProgramData (thư mục Ralysnd Ember — bao gồm danh tính WARP và các khóa WireGuard — và thư mục Lantern) cũng được giữ lại. Chỉ xóa nếu bạn sẽ không dùng Ralysnd Ember nữa: xóa cũng sẽ loại bỏ dữ liệu dịch vụ đó và các khóa riêng của chúng.
+vi.DataText=Chúng vẫn nằm trong thư mục user-data, nên sẽ quay lại khi bạn cài lại ứng dụng. Dữ liệu dịch vụ trong ProgramData (thư mục Ralysnd Ember và thư mục Lantern) cũng được giữ lại. Chỉ xóa nếu bạn sẽ không dùng Ralysnd Ember nữa: xóa cũng sẽ loại bỏ dữ liệu dịch vụ đó và các khóa riêng của chúng.
 vi.DataKeep=Giữ lại (khuyên dùng)
 vi.DataDelete=Xóa
 bn.DataQuestion=আপনার অ্যাকাউন্ট ও সেটিংস রেখে দেবেন?
-bn.DataText=এগুলো user-data ফোল্ডারে থেকে যায়, তাই অ্যাপটি আবার ইনস্টল করলে ফিরে আসে। ProgramData-তে থাকা পরিষেবা ডেটা (Ralysnd Ember ফোল্ডার — WARP পরিচয় ও WireGuard কীসহ — এবং Lantern ফোল্ডার) ও রেখে দেওয়া হয়। Ralysnd Ember আর ব্যবহার না করলে তবেই মুছুন: মুছলে সেই পরিষেবা ডেটা ও তার ব্যক্তিগত কীগুলোও মুছে যাবে।
+bn.DataText=এগুলো user-data ফোল্ডারে থেকে যায়, তাই অ্যাপটি আবার ইনস্টল করলে ফিরে আসে। ProgramData-তে থাকা পরিষেবা ডেটা (Ralysnd Ember ফোল্ডার এবং Lantern ফোল্ডার) ও রেখে দেওয়া হয়। Ralysnd Ember আর ব্যবহার না করলে তবেই মুছুন: মুছলে সেই পরিষেবা ডেটা ও তার ব্যক্তিগত কীগুলোও মুছে যাবে।
 bn.DataKeep=রেখে দিন (প্রস্তাবিত)
 bn.DataDelete=মুছে ফেলুন
 
@@ -170,22 +170,6 @@ Type: files; Name: "{app}\firefox-vpn-core.exe"
 [Files]
 ; Never an existing data folder, if one was in the source.
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "user-data,portable"; Flags: ignoreversion recursesubdirs createallsubdirs
-
-; The ovpn:// / openvpn:// URL protocols (build 2157's link
-; import, W2 port): a browser tap opens Ember with the link
-; as the argument; the runner hands it to the running copy
-; (or the first instance reads its own arguments) and the
-; shell routes it to the OpenVPN importer. The keys stay
-; per-user (HKCU) as in 2049 — they belong to the interactive
-; user's browser handoff, not to the machine — and
-; uninstalling removes them.
-[Registry]
-Root: HKCU; Subkey: "Software\Classes\ovpn"; ValueType: string; ValueName: ""; ValueData: "URL:OpenVPN profile link"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\ovpn"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\ovpn\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
-Root: HKCU; Subkey: "Software\Classes\openvpn"; ValueType: string; ValueName: ""; ValueData: "URL:OpenVPN profile link"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\openvpn"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\openvpn\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"

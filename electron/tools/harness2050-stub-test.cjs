@@ -10,10 +10,10 @@
  *      host log, dispatch reaches the REAL managers;
  *   C. spawn lifecycle per engine through the surface
  *      (proc.start/state/stop against a stub xray);
- *   D. store legs against FIXTURE dirs (allowed here; the
- *      fixture prohibition applies only to the leaf-pinned
- *      Lantern path): warp three tiers incl. the seeded-2047
- *      heal + reuse, wg conf store write/verify;
+ *   D. [RETIRED with the 2059 engine cut: the warp/wg store
+ *      legs — WarpManager and WgManager are deleted. The
+ *      enabled surface is proven by the proc + Mozilla legs
+ *      in B/C/E.]
  *   E. Mozilla dashboard + local-api.token legs against a
  *      fixture dashboard server (token attached, never
  *      returned; dashboard JSON reaches the driver);
@@ -22,9 +22,12 @@
  *      an unkillable PID reports false, SeDebugPrivilege is
  *      attempted before kills through Converge, and
  *      buildConvergeDeps wires step 3 real (absent seams = 3 after fix round 1);
- *   G. tier-(b) source pins: the runner legs + the build
- *      script's blocking harness gate exist and name every
- *      leg (i)–(vi) — the legs themselves are runner proofs.
+ *   G. tier-(b) source pins: the surviving runner legs
+ *      (JobObject, LanternRepair, LanternH2C, TunSession,
+ *      GetIfEntry2, MozillaParentDeath, R35BlockedMain) + the
+ *      build script's blocking harness gate — the legs
+ *      themselves are runner proofs. The WgWarpStores,
+ *      OpenVpnDaemon and UrCli legs died with their engines.
  * Exit code is the gate. */
 const fs = require('fs');
 const http = require('http');
@@ -51,8 +54,6 @@ const { createCorePaths } = require(path.join(hostDir, 'core-paths'));
 const { createJobBackend } = require(path.join(hostDir, 'job-object'));
 const { createReaper } = require(path.join(hostDir, 'reap'));
 const { ProcManager } = require(path.join(hostDir, 'proc-manager'));
-const { WarpManager } = require(path.join(hostDir, 'warp-manager'));
-const { WgManager } = require(path.join(hostDir, 'wg-manager'));
 const { Converge } = require(path.join(hostDir, 'converge'));
 const { buildConvergeDeps } = require(path.join(hostDir, 'integration'));
 const { connect } = require('./harness2050-driver.cjs');
@@ -110,25 +111,6 @@ async function sectionSurface() {
   const pm = new ProcManager({ corePaths, log, job: createJobBackend({ log }),
     reaper: createReaper({ log }), emit: () => {} });
 
-  /* Fixture stores (tier a — fixture dirs are fine here). */
-  const fixture = path.join(dir, 'fixture');
-  fs.mkdirSync(fixture, { recursive: true });
-  let patchCalls = 0, mintCalls = 0;
-  const fakeHttp = async (req) => {
-    if (req.method === 'PATCH') { patchCalls++; return { status: 200, bodyText: JSON.stringify({ warp_enabled: true }) }; }
-    mintCalls++;
-    return { status: 201, bodyText: JSON.stringify({ id: 'dev-2047', token: 'tok-2047', warp_enabled: true,
-      config: { client_id: 'cid', interface: { addresses: { v4: '172.16.0.2', v6: 'fd01::2' } },
-        peers: [{ public_key: 'peerPK', endpoint: { host: '162.159.192.1:2408' } }] },
-      account: { id: 'acct', license: 'lic' } }) };
-  };
-  const warp = new WarpManager({ log, store: path.join(fixture, 'warp.json'), httpDo: fakeHttp,
-    keygen: () => ({ privateKey: 'privK', publicKey: 'pubK' }), randomBytes: (n) => Buffer.alloc(n, 7),
-    protector: { secureFile: () => null, secureDir: () => null, verifyProtected: () => ({ known: true, protected: true }) } });
-  const wg = new WgManager({ corePaths, log, storeDir: path.join(fixture, 'wireguard'),
-    runner: async () => ({ out: '', err: new Error('no sc in fixture') }),
-    protector: { secureFile: () => null, secureDir: () => null, verifyProtected: () => ({ known: true, protected: true }) } });
-
   /* Fixture Mozilla dashboard + token file. */
   const mozDir = path.join(dir, 'mozilla');
   fs.mkdirSync(mozDir, { recursive: true });
@@ -153,9 +135,6 @@ async function sectionSurface() {
         default: throw new Error('unknown proc method ' + method);
       }
     }
-    if (method === 'warp.register') return warp.register(p);
-    if (method === 'warp.profile') return warp.profile();
-    if (method === 'wg.writeConf') return { confPath: await wg.writeConf(p.tunnel || 'fixturetun', p.confText) };
     throw new Error('unknown method ' + method);
   };
   const mozillaCall = async (opts) => {
@@ -224,25 +203,6 @@ async function sectionSurface() {
   const stopped = await client.callOk('proc.stop', { name: 'xray' });
   ok(stopped.running === false, 'C: proc.stop ends the child through the surface');
 
-  console.log('D. store legs against fixture dirs');
-  /* Seed a 2047-shape store: complete identity, deviceId+token,
-   * NO warpEnabled marker — the Probeable tier. */
-  fs.writeFileSync(path.join(fixture, 'warp.json'), JSON.stringify({
-    privateKey: 'oldPriv', peerPublicKey: 'peerPK', endpoint: '162.159.192.1:2408',
-    addressV4: '172.16.0.2', deviceId: 'dev-2047', token: 'tok-2047' }));
-  const healed = await client.callOk('warp.register', { force: false });
-  ok(patchCalls === 1 && mintCalls === 0 && healed.identitySource === 'probed',
-    'D: seeded 2047 store heals by exactly ONE PATCH probe (no re-mint)');
-  const onDisk = JSON.parse(fs.readFileSync(path.join(fixture, 'warp.json'), 'utf8'));
-  ok(onDisk.warpEnabled === true && !('identitySource' in onDisk),
-    'D: the heal stamps warpEnabled through the store write; provenance never reaches disk');
-  const reused = await client.callOk('warp.register', { force: false });
-  ok(patchCalls === 1 && mintCalls === 0 && reused.identitySource === 'verified',
-    'D: the healed identity is then REUSED with zero network calls (Verified tier)');
-  const confPath = await client.callOk('wg.writeConf', { tunnel: 'fixturetun', confText: '[Interface]\nPrivateKey = x\n[Peer]\nPublicKey = y\n' });
-  ok(fs.existsSync(confPath.confPath) && fs.readFileSync(confPath.confPath, 'utf8').includes('[Peer]'),
-    'D: wg conf store leg writes the conf into the fixture store dir (temp+rename shape)');
-
   console.log('E. Mozilla dashboard + local-api.token legs');
   const dashRes = await client.callOk('mozilla.dashboard', { method: 'GET', path: '/api/version' });
   ok(dashRes.status === 200 && dashRes.json && dashRes.json.version === 'fixture-core',
@@ -284,8 +244,8 @@ async function sectionSeam() {
   const order = [];
   const logs = [];
   const conv = new Converge({ log: { log: (l) => logs.push(l) }, stateDir: tmpRoot(),
-    listProcesses: async () => [{ pid: 4241, image: 'xray.exe' }, { pid: 4242, image: 'aether.exe' }],
-    engineImages: ['xray.exe', 'aether.exe'], ownedPids: async () => new Set(),
+    listProcesses: async () => [{ pid: 4241, image: 'xray.exe' }, { pid: 4242, image: 'sing-box.exe' }],
+    engineImages: ['xray.exe', 'sing-box.exe'], ownedPids: async () => new Set(),
     enableDebugPrivilege: async () => { order.push('priv'); return true; },
     killProcess: async (pid) => { order.push('kill:' + pid); return pid === 4241; } });
   const sum = await conv.runConverge();
@@ -293,7 +253,7 @@ async function sectionSeam() {
     'F: converge enables SeDebugPrivilege BEFORE the first kill attempt (normative R-40 order)');
   ok(sum.occupied.length === 1 && sum.occupied[0].pid === 4242,
     'F: the unkillable child lands in summary.occupied — occupied evidence, never adopted');
-  ok(sum.steps[2].changed === 1, 'F: the killable child counts as the step-3 change');
+  ok(sum.steps[1].changed === 1, 'F: the killable child counts as the step-3 change');
 
   /* buildConvergeDeps wires the seam REAL. */
   const corePaths = createCorePaths('/install/root');
@@ -307,18 +267,17 @@ async function sectionSeam() {
   const owned = deps.ownedPids();
   ok(owned.has(777) && !owned.has(778), 'F: ownedPids are proc-manager\'s LIVE children only');
   const { CONVERGE_ABSENT_SEAMS } = require(path.join(hostDir, 'integration'));
-  ok(CONVERGE_ABSENT_SEAMS.length === 3 && !CONVERGE_ABSENT_SEAMS.some(([n]) => /step 3/.test(n)),
-    'F: step 3 is no longer an absent seam (three remain, steps 1/4/5 — step 2 wired real in fix round 1)');
+  ok(CONVERGE_ABSENT_SEAMS.length === 2 && !CONVERGE_ABSENT_SEAMS.some(([n]) => /step 3/.test(n)),
+    'F: step 3 is no longer an absent seam (two remain, steps 4/5 — step 2 wired real in fix round 1; step 1 deleted with the 2059 cut)');
 }
 
 /* ---------- G. tier-(b) source pins ---------- */
 function sectionTierB() {
   console.log('G. tier-(b) runner legs — source pins (legs run on the CI runner)');
   const ps1 = fs.readFileSync(path.join(__dirname, 'harness2050-tierb.ps1'), 'utf8');
-  for (const leg of ['Leg-JobObject', 'Leg-LanternRepair', 'Leg-LanternH2C', 'Leg-TunSession', 'Leg-WgWarpStores', 'Leg-GetIfEntry2', 'Leg-OpenVpnDaemon', 'Leg-MozillaParentDeath', 'Leg-R35BlockedMain', 'Leg-UrCli']) {
+  for (const leg of ['Leg-JobObject', 'Leg-LanternRepair', 'Leg-LanternH2C', 'Leg-TunSession', 'Leg-GetIfEntry2', 'Leg-MozillaParentDeath', 'Leg-R35BlockedMain']) {
     ok(ps1.includes('function ' + leg), 'G: tier-b script defines ' + leg);
   }
-  ok(ps1.includes('harness2050-ur-leg.cjs'), 'G: leg (x) runs the URnetwork vendor-CLI artefact (B-UR, R-28)');
   ok(ps1.includes('fabricated') && ps1.includes('S-1-5-21-'), 'G: the Lantern leg fabricates an untrusted owner SID (lanternd-poison precedent)');
   ok(ps1.includes("Join-Path $env:ProgramData 'Lantern'"),
     'G: the Lantern leg runs at the REAL leaf-pinned %ProgramData%\\Lantern — never a fixture path');
@@ -761,129 +720,6 @@ async function sectionDisableGpu() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-/* §N — TIER-(B) FIX 8: leg (vii)'s daemon-voice capture +
- * fixture conviction. CI run 14 (46577456286): the real
- * daemon died on a config fatal — its fixture carried
- * `client` with no TLS material, and check_ca_required
- * (options.c, run by options_postprocess BEFORE
- * open_management) fatals with 'You must define CA file
- * (--ca)…' — yet the leg's failure output contained NONE of
- * the daemon's words. The capture half is proven here
- * against a stand-in: a fixture host log whose tailer-shaped
- * lines carry a fatal line; daemonVoiceSection (the exact
- * helper the leg calls) must return that line VERBATIM,
- * scoped to the leg's start offset, and must state an empty
- * result explicitly. The leg-source pins keep the fixture
- * free of the convicted shape. */
-function sectionDaemonVoice() {
-  console.log('N. tier-(b) fix 8 — openvpn leg daemon-voice capture (stand-in proof) + fixture pins');
-  const hostLeg = require('./harness2050-host-leg.cjs');
-  ok(typeof hostLeg.daemonVoiceSection === 'function',
-    'N: the host-leg launcher exports daemonVoiceSection (the leg\'s daemon-voice capture)');
-  const dir = tmpRoot();
-  const logPath = path.join(dir, 'service.log');
-  const FATAL = 'Options error: You must define CA file (--ca) or CA path (--capath) and/or peer fingerprint verification (--peer-fingerprint)';
-  const before = 'ember-service: ovpn-leg stdout: STALE line from an earlier leg run\n';
-  fs.writeFileSync(logPath, before);
-  const offset = before.length;
-  fs.appendFileSync(logPath,
-    'ember-service: proc.started name=ovpn-leg pid=4242 exe=C:\\dist\\core\\openvpn\\openvpn.exe\n' +
-    'ember-service: ovpn-leg stdout: OpenVPN 2.6.12 [SSL (OpenSSL)]\n' +
-    'ember-service: ovpn-leg stdout: ' + FATAL + '\n' +
-    'ember-service: proc.exit name=ovpn-leg code=1 lastError="" lastLine=""\n' +
-    'ember-service: ovpn-other stdout: a different session line that must not leak in\n');
-  const section = hostLeg.daemonVoiceSection({ logPath, offset, needle: 'ovpn-leg' });
-  ok(section.includes(FATAL), 'N: the leg failure dump contains the stand-in daemon\'s fatal line VERBATIM', section);
-  ok(!section.includes('STALE line'), 'N: the dump is scoped to the leg\'s start offset (no stale lines from earlier runs)');
-  ok(!section.includes('ovpn-other'), 'N: the dump is filtered to this session\'s needle (no other session leaks in)');
-  const empty = hostLeg.daemonVoiceSection({ logPath, offset, needle: 'ovpn-absent' });
-  ok(/no lines matching/.test(empty) && /only surviving copy/.test(empty),
-    'N: an empty daemon voice is stated explicitly (the daemon log file is teardown-deleted; the host log is the only surviving copy)');
-  const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-openvpn-leg.cjs'), 'utf8');
-  ok(legSrc.includes('daemonVoiceSection') && legSrc.includes('logOffset'),
-    'N: the openvpn leg wires the daemon-voice dump into its failure path (scoped offset + section)');
-  ok(legSrc.includes("'dev tun', 'proto udp', 'remote 127.0.0.1 9'") && legSrc.includes('ifconfig 10.8.0.2 10.8.0.1'),
-    'N: the leg fixture is the minimal mgmt-open config (no TLS mode; ifconfig for the Windows dev-tun rule)');
-  ok(!legSrc.includes("'client', 'dev tun'") && legSrc.includes('check_ca_required') && legSrc.includes('You must define CA file'),
-    'N: the convicted fixture shape (client with no TLS material) is gone and the conviction is cited at the fixture');
-  fs.rmSync(dir, { recursive: true, force: true });
-}
-
-/* §O — TIER-(B) FIX 10: leg (vii)'s environment probe.
- * CI run 15 passed leg (vii); run 16 failed it instantly at
- * `tapctl list` with "(output: )" — no exit code, no branch,
- * no way to name the environment. The tier-(b) script now
- * probes the SHIPPED bundle's tapctl before the leg, reports
- * the adapter branch, and throws a NAMED CI limitation when
- * no adapter can be provisioned. These pins keep that shape
- * (the probe itself runs only on the Windows runner). */
-function sectionTapctlProbe() {
-  console.log('O. tier-(b) fix 10 — openvpn leg environment probe + branch reporting + named CI limitation');
-  const ps1 = fs.readFileSync(path.join(__dirname, 'harness2050-tierb.ps1'), 'utf8');
-  ok(ps1.includes("Join-Path $InstallRoot 'openvpn\\tapctl.exe'"),
-    'O: the probe runs the SHIPPED bundle\'s tapctl.exe (the exact binary the manager runs), not a system copy');
-  ok(ps1.includes('& $tapctl list') && ps1.includes('$attempt -le 5'),
-    'O: the probe retries tapctl list (bounded) — SetupAPI enumeration is environment-sensitive (run 15 pass vs run 16 fail)');
-  ok(ps1.includes("& $tapctl create --hwid wintun --name 'Ralysnd Ember OpenVPN'") || ps1.includes("create --hwid wintun --name 'Ralysnd Ember OpenVPN'"),
-    'O: the probe provisions with the manager\'s own create command (wintun, the exact adapter name)');
-  ok(ps1.includes("'pre-existing adapter'") && ps1.includes("'created adapter'"),
-    'O: the probe names both adapter branches (pre-existing / created)');
-  ok((ps1.match(/CI LIMITATION \(named, fix 10\)/g) || []).length >= 3,
-    'O: every unprovisionable outcome throws the NAMED CI limitation (missing tapctl / create failure / enumeration failure) — never an opaque refusal, never a silent skip');
-  ok(ps1.includes('$env:EMBER2050_OVPN_BRANCH = $branch'),
-    'O: the branch is handed to the leg (EMBER2050_OVPN_BRANCH)');
-  const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-openvpn-leg.cjs'), 'utf8');
-  ok(legSrc.includes('EMBER2050_OVPN_BRANCH') && legSrc.includes('adapter branch: '),
-    'O: the leg reports the adapter branch it exercised (and says so when the probe was absent)');
-  ok(legSrc.includes('adapter branch: \' + branch'),
-    'O: the leg\'s PASS line carries the branch — a green run states its environment');
-}
-
-/* §P — TIER-(B) FIX 13: the warm-up hands over a STABLE
- * enumeration state. CI run 19 (46608437974): fix 10's
- * warm-up probe + create succeeded ('created adapter'
- * 09:07:59.226) yet ~0.4 s later the manager's FIRST
- * `tapctl list` exited 1 with NO output — one success was
- * not a stable state (leading hypothesis: PnP enumeration
- * still settling after a fresh create). The warm-up now
- * polls until K consecutive successes after provisioning,
- * on BOTH branches. The PRODUCT is untouched by design:
- * the manager's refusal stays single-attempt Go parity
- * (fix 10) and the leg never retries ovpn.start — both
- * pinned below so a future "helpful retry" fails here.
- * The function's streak/budget behaviour itself is proven
- * locally by driving the AST-extracted function against a
- * fake tapctl (see 2050-fix-round-1.md, Fix 13). */
-function sectionTapctlStability() {
-  console.log('P. tier-(b) fix 13 — warm-up stability contract (K consecutive successes) + product stays single-attempt');
-  const ps1 = fs.readFileSync(path.join(__dirname, 'harness2050-tierb.ps1'), 'utf8');
-  ok(ps1.includes('function Wait-TapctlEnumerationStable'),
-    'P: the warm-up\'s stability phase is the named harness function Wait-TapctlEnumerationStable');
-  ok(ps1.includes('[int]$Need = 5') && ps1.includes('[int]$BudgetSeconds = 90'),
-    'P: the stability contract defaults are K=5 consecutive successes inside a bounded 90 s budget');
-  const fnStart = ps1.indexOf('function Wait-TapctlEnumerationStable');
-  const fnEnd = ps1.indexOf('function Leg-OpenVpnDaemon');
-  const fnBody = ps1.slice(fnStart, fnEnd);
-  ok(fnBody.includes('$streak++') && (fnBody.match(/\$streak = 0/g) || []).length >= 2,
-    'P: a failed probe RESETS the consecutive-success streak (init + reset assignments both present)');
-  ok(fnBody.includes('Start-Sleep -Seconds 1'),
-    'P: stability probes are spaced >=1 s apart (a real settling window, not a burst)');
-  ok(fnBody.includes('CI LIMITATION (named, fix 10)') && fnBody.includes('never stabilised after provisioning'),
-    'P: budget exhaustion throws the NAMED fix-10 CI limitation, extended to name instability-after-provisioning');
-  const idxCall = ps1.indexOf('Wait-TapctlEnumerationStable -Tapctl $tapctl');
-  ok(idxCall > ps1.indexOf('tapctl list failed on all 5 attempts') && idxCall < ps1.indexOf('$env:EMBER2050_OVPN_BRANCH = $branch'),
-    'P: the stability phase runs AFTER provisioning resolves (both branches converge there) and BEFORE the branch hand-off (EMBER2050_OVPN_BRANCH), which is otherwise unchanged');
-  ok((ps1.match(/CI LIMITATION \(named, fix 10\)/g) || []).length >= 4,
-    'P: every unprovisionable/unstable outcome throws the NAMED CI limitation (missing tapctl / create failure / enumeration failure / instability) — never a silent skip');
-  const mgrSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'openvpn-manager.js'), 'utf8');
-  ok((mgrSrc.match(/this\.tapctlRunner\(/g) || []).length === 3 &&
-     mgrSrc.includes("throw new Error(tapctlFailureText('tapctl list', listed))"),
-    'P: the PRODUCT stays single-attempt — openvpn-manager has exactly 3 tapctl call sites (list/create/relist) and a list failure still throws the refusal immediately (no retry loop added)');
-  const legSrc = fs.readFileSync(path.join(__dirname, 'harness2050-openvpn-leg.cjs'), 'utf8');
-  ok((legSrc.match(/callOk\('ovpn\.start'/g) || []).length === 1,
-    'P: the leg still calls ovpn.start exactly once — no leg-side retry of the refusal (the refusal assertion is a tooth)');
-}
-
 (async () => {
   try {
     await sectionInert();
@@ -896,9 +732,6 @@ function sectionTapctlStability() {
     await sectionLanternDeath();
     await sectionStderrCapture();
     await sectionDisableGpu();
-    sectionDaemonVoice();
-    sectionTapctlProbe();
-    sectionTapctlStability();
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));

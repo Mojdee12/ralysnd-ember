@@ -4,10 +4,8 @@
  *   M-10 journal degradation is logged; a failed save is
  *        caller-visible (record() → null) and the change the
  *        entry described is NOT made
- *   L-18 absent isListening / wgStoreSecure seams produce a
- *        loud, named log line; present seams behave as before
- *   L-20 a non-numeric ts makes an aether-guard entry stale —
- *        its preState is never replayed as fresh
+ *   L-18 an absent isListening seam produces a loud,
+ *        named log line; present seams behave as before
  * Style follows converge2050-stub-test.cjs: every seam is a
  * fixture, the journal is a REAL file in a temp state dir.
  * Exit code is the gate. */
@@ -43,7 +41,6 @@ async function main() {
     const deps = baseDeps(path.join(dir, 'j.json'), logs, {
       listProcesses: async () => [
         { pid: 111, image: 'C:\\app\\xray\\xray.exe' },   // a REAL engine image name
-        { pid: 222, image: 'C:\\app\\aether\\aether.exe' },
         { pid: 333, image: 'C:\\Windows\\explorer.exe' },
       ],
       engineImages: [],                                    // EMPTY wanted list
@@ -142,8 +139,8 @@ async function main() {
     /* (f) success contract unchanged: record() returns the entry */
     const dirF = tmpRoot();
     const jF = new Journal(path.join(dirF, 'converge-journal.json'), () => NOW, { log: () => {} });
-    const eF = jF.record('stores', 'wg-store-dacl-reapply', { protected: false });
-    ok(eF && eF.status === 'pending' && eF.step === 'stores',
+    const eF = jF.record('system-proxy', 'release-stranded-proxy', { port: 10808 });
+    ok(eF && eF.status === 'pending' && eF.step === 'system-proxy',
       'M-10 control: a successful record() still returns the persisted entry');
   }
 
@@ -181,65 +178,6 @@ async function main() {
     ok(!logsB.some((l) => /isListening seam ABSENT/.test(l)),
       'L-18 isListening present: no ABSENT log line');
 
-    /* (c) wgStoreSecure absent + unprotected store → named log line */
-    const dirC = tmpRoot();
-    const logsC = [];
-    const depsC = baseDeps(path.join(dirC, 'j.json'), logsC, {
-      wgStoreState: async () => ({ exists: true, known: true, protected: false }),
-      /* NO wgStoreSecure seam */
-    });
-    await new Converge(depsC).runConverge();
-    ok(logsC.some((l) => /wgStoreSecure seam ABSENT/.test(l) && /UNREPAIRED/.test(l)),
-      'L-18 wgStoreSecure absent: a loud log line names the absent seam and the unrepaired store',
-      JSON.stringify(logsC));
-
-    /* (d) wgStoreSecure present → re-apply happens, no ABSENT line */
-    const dirD = tmpRoot();
-    const logsD = [];
-    let secured = 0;
-    const depsD = baseDeps(path.join(dirD, 'j.json'), logsD, {
-      wgStoreState: async () => ({ exists: true, known: true, protected: false }),
-      wgStoreSecure: async () => { secured++; return null; },
-    });
-    await new Converge(depsD).runConverge();
-    ok(secured === 1, 'L-18 wgStoreSecure present: the DACL re-apply still happens (behaviour unchanged)');
-    ok(!logsD.some((l) => /wgStoreSecure seam ABSENT/.test(l)),
-      'L-18 wgStoreSecure present: no ABSENT log line');
-  }
-
-  /* ================= L-20: non-numeric ts is stale ======= */
-  {
-    const dir = tmpRoot();
-    const jp = path.join(dir, 'converge-journal.json');
-    fs.writeFileSync(jp, JSON.stringify({ version: 1, entries: [
-      { id: 'x-1', ts: 'abc', step: 'aether-guard', kind: 'restore',
-        preState: { firewall: 'block' }, status: 'pending' },
-    ] }));
-    const logs = [];
-    let restored = 0;
-    const deps = baseDeps(jp, logs, {
-      restoreAetherGuard: async () => { restored++; },
-    });
-    await new Converge(deps).runConverge();
-    ok(restored === 0, 'L-20 ts:"abc": the entry is treated as stale — its preState is NEVER replayed');
-    const after = JSON.parse(fs.readFileSync(jp, 'utf8'));
-    ok(after.entries[0].status === 'expired', 'L-20 ts:"abc": the entry is settled as expired');
-    ok(logs.some((l) => /non-numeric ts/.test(l)),
-      'L-20 ts:"abc": a log line names the non-numeric ts', JSON.stringify(logs));
-
-    /* control: a numeric fresh ts still restores */
-    const dirB = tmpRoot();
-    const jpB = path.join(dirB, 'converge-journal.json');
-    fs.writeFileSync(jpB, JSON.stringify({ version: 1, entries: [
-      { id: 'x-1', ts: NOW, step: 'aether-guard', kind: 'restore',
-        preState: { firewall: 'block' }, status: 'pending' },
-    ] }));
-    let restoredB = 0;
-    const depsB = baseDeps(jpB, [], {
-      restoreAetherGuard: async () => { restoredB++; },
-    });
-    await new Converge(depsB).runConverge();
-    ok(restoredB === 1, 'L-20 control: a numeric fresh ts still restores its preState');
   }
 
   console.log('--- repair2057-converge: ' + count + ' checks, ' + fails + ' failures');

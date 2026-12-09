@@ -1,19 +1,14 @@
 'use strict';
 /* BUILD 2049 — FIX ROUND WS-C stub locks (2049 adversarial
- * review: B-1, H-1, H-3, H-4, H-5, H-6, M-1, M-2, M-3, M-4,
- * M-5, M-7 + the three Lows). The REAL renderer/controllers.js
+ * review: B-1, H-4, H-5, H-6, M-3, M-4 + the three Lows).
+ * The REAL renderer/controllers.js
  * is loaded under a window stub; the app.js locks (H-4/H-6/M-4)
  * extract the REAL functions from renderer/app.js and eval
  * them against the real controllers, repair2049d-style; the
- * M-7 key-material lock extracts the REAL pure helpers from
- * main.js.
  *
  * Every lock here was RED against the pre-WS-C tree:
  *  B-1  prepareIfNeeded never called ensureCoreRunning — a
  *       stopped core failed every donor/relay prepare.
- *  H-1  WarpProfileEngine had no generation token — a cancel
- *       during Registering was erased by the later wg.start.
- *  H-3  WarpEngine.stop() never stopped the tlshello Xray exit.
  *  H-4  paintMozillaBootstrapCard rebuilt the relay inputs
  *       empty on every 2 s poll repaint (value + focus lost).
  *  H-5  readRealState had no session-owner keying — a sibling
@@ -22,17 +17,10 @@
  *  H-6  the V2Ray donor rode toggleConnect's funnel (failure
  *       swallowed into a dialog, handoff burned its 60 s wait;
  *       the sing-box face was never the object waited/stopped).
- *  M-1  donorSocksAddress('warp') ignored the live core pick.
- *  M-2  waitAetherStage never noticed a dead core proc.
  *  M-3  Lantern connect awaited the /vpn/connect POST under
  *       main's 90 s cap before its status poll could start.
  *  M-4  a funnel re-read of Connecting opened the "did not
  *       connect" dialog over a still-connecting engine.
- *  M-5  a null-provenance (register-timeout re-read) identity
- *       could fire the Item-2 replace.
- *  M-7  aetherNetworkInfo was re-computed per rung, and main's
- *       winner-memory key material included Ember's own TUN
- *       adapters.
  *  Lows single-flight flights survived stop(); Lantern
  *       status() never refreshed the cached _vpnWord; a manual
  *       Prepare with donor 'off' + a stale pass claimed success.
@@ -52,20 +40,11 @@ const ok = (cond, name, extra) => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const nowSec = () => Math.floor(Date.now() / 1000);
 
-const VALID_TOML = 'device_id = "dev-123"\n' +
-  'key_pem = "-----BEGIN PRIVATE KEY-----\nABC\n-----END PRIVATE KEY-----"\n' +
-  'cert_pem = "-----BEGIN CERTIFICATE-----\nDEF\n-----END CERTIFICATE-----\n';
-const P1 = { privateKey: 'PK-ONE', addressV4: '172.16.0.2', addressV6: 'fd01::2', peerPublicKey: 'PP', endpoint: '162.159.192.1:2408' };
-
 const S = {
   calls: [], order: [], storeData: {},
   procRunning: {}, procStateFn: null, procStartHangFor: null, procStartRelease: null, procStartErrorFor: null,
-  lineScript: () => [], currentEw: null,
   passExp: 0, prepareBodies: [],
-  registerDelayMs: 0, registerMode: 'ok', warpSource: 'verified',
-  fetchOk: true, wgRunning: false,
   lanWord: 'disconnected', lanStatusScript: null, lanStatusGets: 0, lanConnectDelayMs: 0,
-  netInfoCalls: 0,
   hopStarts: 0, hopStops: 0, endTrafficCalls: 0,
 };
 function svcCalls(m, name) { return S.calls.filter(c => c[0] === m && (name === undefined || (c[1] && c[1].name === name))); }
@@ -82,16 +61,10 @@ async function svcImpl(method, params) {
       }
       S.procRunning[params.name] = true;
       if (params.name === 'mozilla') S.order.push('proc.start:mozilla');
-      if (params.name === 'aether' && S.currentEw) {
-        const lines = S.lineScript(S.aetherSpawns = (S.aetherSpawns || 0) + 1) || [];
-        const ewRef = S.currentEw;
-        lines.forEach((l, i) => setTimeout(() => ewRef.onOutput(l), 30 + i * 20));
-      }
       return { ok: true };
     }
     case 'proc.state': {
       if (S.procStateFn) { const r = S.procStateFn(params.name); if (r) return r; }
-      if (params.name === 'aether-register') return { running: false, exitCode: 0 };
       return { running: !!S.procRunning[params.name] };
     }
     case 'proc.stop':
@@ -102,16 +75,6 @@ async function svcImpl(method, params) {
     case 'tun.state': return { state: 'up' };
     case 'tun.start': return { ok: true };
     case 'tun.stop': return { ok: true };
-    case 'wg.start': S.wgRunning = true; return { ok: true };
-    case 'wg.state': return { running: S.wgRunning, state: S.wgRunning ? 'running' : 'stopped' };
-    case 'wg.stop': S.wgRunning = false; return { ok: true };
-    case 'warp.register': {
-      if (S.registerDelayMs) await sleep(S.registerDelayMs);
-      if (S.registerMode === 'timeout') throw new Error('service call timed out: warp.register');
-      if (params && params.replace) return { ...P1, privateKey: 'PK-TWO', identitySource: 'reminted' };
-      return { ...P1, identitySource: S.warpSource };
-    }
-    case 'warp.profile': return { ...P1 };
     case 'lantern.state': return { running: true };
     case 'lantern.start': return { ok: true };
     case 'lantern.call': {
@@ -162,10 +125,8 @@ global.window = {
     store: { get: async k => (k in S.storeData ? S.storeData[k] : null), set: async (k, v) => { S.storeData[k] = v; } },
     tcpPing: async () => ({ ok: true, ms: 1 }),
     speedTest: async opts => speedTestFake(opts),
-    fetchText: async () => (S.fetchOk ? { ok: true, text: 'x' } : { ok: false, error: 'HTTP 503 via tunnel' }),
+    fetchText: async () => ({ ok: true, text: 'x' }),
     writeEngineConfig: async name => 'C:\\ud\\engine-configs\\' + name,
-    aetherReadIdentity: async () => VALID_TOML,
-    aetherNetworkInfo: async () => { S.netInfoCalls++; return { key: 'netkey-1', hasIpv6Route: false }; },
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     httpLocal,
@@ -181,8 +142,8 @@ moz.donorPollMs = 40;
 
 function resetSvc() {
   S.calls = []; S.order = []; S.procStateFn = null; S.procStartHangFor = null;
-  S.procStartErrorFor = null; S.registerDelayMs = 0; S.registerMode = 'ok'; S.warpSource = 'verified';
-  S.fetchOk = true; S.lanStatusScript = null; S.lanStatusGets = 0; S.lanConnectDelayMs = 0; S.lanWord = 'disconnected';
+  S.procStartErrorFor = null;
+  S.lanStatusScript = null; S.lanStatusGets = 0; S.lanConnectDelayMs = 0; S.lanWord = 'disconnected';
 }
 
 /* ---------- app.js extraction (H-4 / H-6 / M-4) ---------- */
@@ -215,20 +176,27 @@ function extractFn(src, marker) {
     'verdict=' + JSON.stringify(vB1) + ' order=' + JSON.stringify(S.order));
 
   /* B-1 (donor form): the Settings Prepare row shape — force:true,
-   * a psiphon donor, core stopped again. */
+   * a v2ray donor, core stopped again. */
   resetSvc();
   S.procRunning['mozilla'] = false;
   S.passExp = nowSec() - 10;
-  global.window.__emberSettings = { mozillaBootstrap: 'psiphon' };
+  global.window.__emberSettings = { mozillaBootstrap: 'v2ray' };
   const fakeDonor = {
-    engine: 'psiphon', running: false,
+    engine: 'v2ray', running: false,
     async start() { this.running = true; },
     async stop() { this.running = false; },
   };
-  const realPsiphon = EC.controllers.psiphon;
-  EC.controllers.psiphon = fakeDonor;
+  const realV2ray = EC.controllers.v2ray;
+  EC.controllers.v2ray = fakeDonor;
+  /* Production wires moz.donorStartHook in app.js
+   * (wireMozillaDonorHooks) — without it _startDonor throws
+   * 'no donor start hook' for a stopped v2ray donor. The
+   * fixture never wired it (stale since before the cut,
+   * verified against HEAD); mirror the production hook here. */
+  moz.donorStartHook = async (d) => { const c = EC.controllers[d]; await c.start(); return c; };
   const vB1b = await moz.prepareIfNeeded({ force: true });
-  EC.controllers.psiphon = realPsiphon;
+  moz.donorStartHook = null;
+  EC.controllers.v2ray = realV2ray;
   ok(vB1b.verdict === 'proceed' && S.order.includes('proc.start:mozilla'),
     'B-1b: force Prepare (Settings row) with a stopped core starts it and proceeds', JSON.stringify(vB1b));
 
@@ -246,121 +214,10 @@ function extractFn(src, marker) {
   const vL3c = await moz.prepareIfNeeded();
   ok(vL3c.verdict === 'proceed', 'Low-3c: the connect gate with donor off still proceeds without a handoff');
 
-  /* ================= M-1: donorSocksAddress('warp') follows the LIVE pick ================= */
-  global.window.__emberSettings = { emberwarpEngine: 'usque' };
-  ok(moz.donorSocksAddress('warp') === '127.0.0.1:10812',
-    'M-1: pick=usque → the warp donor address is usque\'s SOCKS 10812 (the engine _startDonor actually starts)',
-    moz.donorSocksAddress('warp'));
-  global.window.__emberSettings = { emberwarpEngine: 'aether' };
-  ok(moz.donorSocksAddress('warp') === '127.0.0.1:20810',
-    'M-1b: pick=aether → the warp donor address is aether\'s SOCKS 20810', moz.donorSocksAddress('warp'));
-
-  /* ================= H-1: cancel during Registering ends Idle, never Connected ================= */
-  resetSvc();
-  S.registerDelayMs = 300;                        // the review's repro: a slow mint/heal
-  const wH1 = new EC.controllers.warp.constructor();
-  wH1.wg.proofRetryMs = 300; wH1.wg.proofRetryPauseMs = 40;
-  const pH1 = wH1.connect();
-  await sleep(50);
-  await wH1.disconnect();                          // exactly the funnel's deliberate cancel
-  let errH1 = null;
-  try { await pH1; } catch (e) { errH1 = e; }
-  ok(svcCalls('wg.start').length === 0 && word('warp') === 'Idle' && !!errH1 && errH1.cancelled === true,
-    'H-1: disconnect mid-register → no wg.start after the cancel point, final word Idle, connect settles cancelled',
-    'wg.start=' + svcCalls('wg.start').length + ' word=' + word('warp') + ' err=' + (errH1 && errH1.message));
-
-  /* ================= M-5: null provenance never fires the replace ================= */
-  resetSvc();
-  S.registerMode = 'timeout';                     // register times out → D-9a re-read → source null
-  S.fetchOk = false;                              // the tunnel proof then fails
-  const wM5 = new EC.controllers.warp.constructor();
-  wM5.wg.proofRetryMs = 300; wM5.wg.proofRetryPauseMs = 40;
-  let errM5 = null;
-  try { await wM5.connect(); } catch (e) { errM5 = e; }
-  ok(!!errM5 && errM5.proofFailed === true && svcCalls('warp.register').length === 1 && word('warp') === 'Failed',
-    'M-5: proof failure after a register-timeout re-read (provenance null) → ZERO replace calls, the proof error surfaces honestly',
-    'regs=' + svcCalls('warp.register').length + ' err=' + (errM5 && errM5.message));
-
-  /* ================= H-3: stop() stops the tlshello Xray exit ================= */
-  resetSvc();
-  S.aetherSpawns = 0;
-  S.lineScript = n => (n <= 4 ? ['no usable masque gateway found'] : ['socks5 listening on 127.0.0.1:20810']);
-  const ewH3 = new EC.controllers.emberwarp.constructor('emberwarp');
-  S.currentEw = ewH3;
-  ewH3.aetherNetworkKeyOverride = 'net-h3'; ewH3.probeRetryDelayMs = 10; ewH3.tracePauseMs = 10; ewH3.traceBudgetMs = 800;
-  await ewH3.start([], null, { proxyMode: true });
-  ok(word('emberwarp') === 'Connected' && svcCalls('proc.start', 'aether-exit').length >= 1,
-    'H-3 setup: the session was won via the tlshello rung (the Xray exit is running)',
-    'word=' + word('emberwarp') + ' exits=' + svcCalls('proc.start', 'aether-exit').length);
-  S.calls = [];
-  await ewH3.stop();
-  ok(svcCalls('proc.stop', 'aether-exit').length >= 1,
-    'H-3: a normal stop() stops the aether-exit proc (no orphaned Xray left listening)',
-    'exit stops=' + svcCalls('proc.stop', 'aether-exit').length);
-  S.currentEw = null;
-
-  /* ================= M-2: waitAetherStage ends promptly on proc death ================= */
-  resetSvc();
-  S.aetherSpawns = 0;
-  let aetherStateCalls = 0;
-  S.procStateFn = name => {
-    if (name === 'aether') { aetherStateCalls++; return aetherStateCalls <= 5 ? { running: true } : { running: false, exitCode: 1 }; }
-    return null;
-  };
-  S.lineScript = () => [];                        // a silent core
-  const ewM2 = new EC.controllers.emberwarp.constructor('emberwarp');
-  S.currentEw = ewM2;
-  ewM2.aetherNetworkKeyOverride = 'net-m2'; ewM2.aetherStageBudgetMs = 9000; ewM2.probeRetryDelayMs = 10;
-  const tM2 = Date.now();
-  let errM2 = null;
-  try { await ewM2.start([], null, { proxyMode: true }); } catch (e) { errM2 = e; }
-  const elapsedM2 = Date.now() - tM2;
-  ok(!!errM2 && elapsedM2 < 6000,
-    'M-2: the core dying mid-rung ends the stage wait promptly (no full 9 s rung burn)',
-    'elapsed=' + elapsedM2 + 'ms err=' + (errM2 && errM2.message));
-  S.procStateFn = null; S.currentEw = null;
-
-  /* ================= M-7: network info computed ONCE per connect ================= */
-  resetSvc();
-  S.aetherSpawns = 0; S.netInfoCalls = 0;
-  S.lineScript = n => (n <= 2 ? ['no usable masque gateway found'] : ['socks5 listening on 127.0.0.1:20810']);
-  const ewM7 = new EC.controllers.emberwarp.constructor('emberwarp');
-  S.currentEw = ewM7;
-  ewM7.probeRetryDelayMs = 10; ewM7.tracePauseMs = 10; ewM7.traceBudgetMs = 800;
-  await ewM7.start([], null, { proxyMode: true });
-  ok(word('emberwarp') === 'Connected' && S.netInfoCalls === 1 &&
-     S.storeData['aetherCarrierRung:netkey-1'] === 'h2frag',
-    'M-7: aetherNetworkInfo is called ONCE across a 3-rung ladder (key + family share the one reading)',
-    'calls=' + S.netInfoCalls + ' winner=' + String(S.storeData['aetherCarrierRung:netkey-1']));
-  await ewM7.stop(); S.currentEw = null;
-
-  /* M-7 (main side): Ember's own tunnel adapters are excluded
-   * from the winner-memory key material — the key is identical
-   * before and after Ember's TUN adapter appears. */
-  let keyNamesFn = null, keyRawFn = null;
-  try {
-    /* FIX ROUND 1 (DEV-11): the helpers moved verbatim from
-     * main.js to host/aether-network.js — the extraction
-     * follows their home (WS-E pin-adaptation precedent). */
-    const mainSrc = fs.readFileSync(path.join(electronDir, 'host', 'aether-network.js'), 'utf8').replace(/\r\n/g, '\n');
-    eval(extractFn(mainSrc, 'function aetherKeyInterfaceNames') + '\n' +
-         extractFn(mainSrc, 'function aetherNetworkKeyRaw') +
-         '\n;keyNamesFn = aetherKeyInterfaceNames; keyRawFn = aetherNetworkKeyRaw;');
-  } catch { /* RED: the helpers do not exist yet */ }
-  ok(typeof keyNamesFn === 'function' && typeof keyRawFn === 'function' &&
-     keyRawFn('10.0.0.1', keyNamesFn({ Ethernet: [], 'Wi-Fi': [] }), 'ssid') ===
-     keyRawFn('10.0.0.1', keyNamesFn({ Ethernet: [], 'Wi-Fi': [], 'Ralysnd Ember': [], 'Ember TUN': [] }), 'ssid'),
-    'M-7b: the network key material excludes Ember\'s own tunnel adapters (key stable as Ember\'s TUN rises)');
-
   /* ================= H-5: the re-read keys proof to the session owner ================= */
   resetSvc();
   S.procRunning['xray'] = true;
   EC.controllers.v2ray.running = true;            // a live V2RAY session owns the shared xray proc
-  EC.controllers.urnetwork.running = false;
-  const rsUr = await EC.readRealState('urnetwork', { sessionEngine: 'urnetwork' });
-  ok(!!rsUr && rsUr.running === false && rsUr.word !== 'Connected',
-    'H-5: urnetwork re-read does NOT resolve Connected from the sibling v2ray session\'s live proc/TUN/SOCKS',
-    JSON.stringify(rsUr));
   const rsV = await EC.readRealState('v2ray', { sessionEngine: 'v2ray' });
   ok(!!rsV && rsV.running === true && rsV.word === 'Connected',
     'H-5b: the owning face\'s own re-read still resolves Connected', JSON.stringify(rsV));
@@ -402,15 +259,6 @@ function extractFn(src, marker) {
     'Low-flight: ProcEngine.stop() clears the connect flight — the next tap starts a NEW attempt, never joins the cancelled one');
   S.procStartHangFor = null;
   await v2Low.stop(); await Promise.allSettled([f1, f2]);
-
-  resetSvc(); S.registerDelayMs = 200;
-  const wLow = new EC.controllers.warp.constructor();
-  const pw = wLow.connect();
-  await sleep(30);
-  await wLow.disconnect();
-  ok(wLow._connectFlight === null,
-    'Low-flight: WarpProfileEngine.disconnect() clears its connect flight');
-  await pw.catch(() => {});
 
   resetSvc();
   const lanLow2 = new EC.controllers.lantern.constructor();
@@ -539,7 +387,7 @@ function extractFn(src, marker) {
       extractFn(appSrc, 'function paintMozillaBootstrapCard'),
     ].join('\n');
     const CTRLS = EC.controllers;
-    const MOZILLA_DONORS = [['off', 'Off'], ['psiphon', 'Psiphon'], ['v2ray', 'V2Ray'], ['warp', 'WARP'], ['relay', 'Relay']];
+    const MOZILLA_DONORS = [['off', 'Off'], ['v2ray', 'V2Ray'], ['relay', 'Relay']];
     const document = fakeDocument;
     const cardByHead = () => fakeCard;
     const settingGet = k => (k === 'mozillaBootstrap' ? 'relay' : undefined);

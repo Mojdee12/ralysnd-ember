@@ -57,7 +57,7 @@ check('disabled toggles get NO row binding (disableWithReason path returns befor
   wireToggles.indexOf('disableWithReason(tgl,') > -1 &&
   wireToggles.indexOf('disableWithReason(tgl,') < wireToggles.lastIndexOf('bindSrowToggleRow(row, tgl);'));
 
-/* ---------- makeToggle (launcher shortcuts / quarantine / RegionHop / DPI Lab enables) ---------- */
+/* ---------- makeToggle (launcher shortcuts / quarantine / DPI Lab enables) ---------- */
 const makeToggle = slice('function makeToggle', '/* Ping sweep');
 check('makeToggle captures the .srow before replaceWith detaches the val',
   makeToggle.indexOf("valEl.closest('.srow')") > -1 &&

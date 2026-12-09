@@ -158,8 +158,6 @@ global.window = {
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
     mozillaRecordedListen: async () => null,
-    stagePsiphon: async () => ({ ok: true }),
-    aetherIdentityExists: async () => true,
     httpLocal: httpLocalImpl,
     openExternal: async url => { S.openedUrls.push(url); return true; },
     onEvent: () => {},

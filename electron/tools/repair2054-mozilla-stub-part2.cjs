@@ -140,7 +140,7 @@ module.exports = async (ctx) => {
   const mozillaPrepare = () => {}; const mozillaSignIn = () => {}; const mozillaSignOut = () => {};
   const render = () => {};
   const location = { hash: '' };
-  const MOZILLA_DONORS = [['off', 'Off'], ['psiphon', 'Psiphon'], ['v2ray', 'V2Ray'], ['warp', 'WARP'], ['relay', 'Relay']];
+  const MOZILLA_DONORS = [['off', 'Off'], ['v2ray', 'V2Ray'], ['relay', 'Relay']]; // BUILD 2059: psiphon/warp donors died with the engine cut
 
   let F = null;
   try {
@@ -247,8 +247,8 @@ module.exports = async (ctx) => {
     P.settings = { mozillaBootstrap: 'v2ray' };
     F.paintMozillaBootstrapCard(freshStatus());
     const pills = bootCard.querySelectorAll('.chipbtn');
-    ok(pills.length >= 5 && pills.every((p) => typeof p.onclick === 'function'),
-      'F1a: the donor pills paint wired', 'pills=' + pills.length);
+    ok(pills.length === MOZILLA_DONORS.length && pills.every((p) => typeof p.onclick === 'function'),
+      'F1a: the donor pills paint wired', 'pills=' + pills.length); // BUILD 2059: 5 donors -> 3 (off/v2ray/relay); the count is pinned to the live MOZILLA_DONORS table, not a stale literal
     F.wireChipbtns();
     ok(pills.every((p) => typeof p.onclick === 'function' && !p.classList.contains('dis')),
       'F1a: the donor pills SURVIVE the poll sweep');

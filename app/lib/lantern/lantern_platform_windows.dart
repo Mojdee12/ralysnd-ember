@@ -496,36 +496,6 @@ abstract final class WindowsLanternBackend {
     }
   }
 
-  static Future<void> addPrivateServer({
-    required String ip,
-    required int port,
-    required String token,
-    required String tag,
-  }) async {
-    try {
-      await _ensureUp();
-      await _call('addPrivate', {
-        'tag': tag,
-        'ip': ip,
-        'port': port,
-        'token': token,
-      });
-      _privateResult = 'ok|$tag';
-      await _refreshServers();
-    } catch (e) {
-      _privateResult = 'error|${e is StateError ? e.message : e}';
-      rethrow;
-    }
-  }
-
-  static Future<void> removePrivateServer(String tag) async {
-    await _ensureUp();
-    await _call('removeServers', {
-      'tags': [tag],
-    });
-    await _refreshServers();
-  }
-
   static Future<void> switchServer(
     String tag, {
     String pinCountry = '',

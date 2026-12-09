@@ -170,7 +170,7 @@ const SECRET_VALUE = 'REPORT2056-SECRET-VALUE';
  * buildProblemReport itself reads, bound to the real
  * controllers state (LOGS/engineState are the shipped objects). */
 const meta = { version: '2.2.0-test', platform: 'win32' };
-const ENGINES = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'psiphon', 'openvpn', 'emberwarp', 'masque', 'urnetwork'];
+const ENGINES = ['v2ray', 'mozilla', 'lantern'];
 const engineState = EC.engineState;
 const LOGS = EC.logs;
 const store = { settings: { dailyProblemReport: false, apiToken: SECRET_VALUE, plainMarkerSetting: 'visible' } };

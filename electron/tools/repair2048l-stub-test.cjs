@@ -190,8 +190,6 @@ global.window = {
     mozillaCurrentBase: async () => S.mainBase,
     mozillaSignInViewClose: async () => { S.viewCloseCalls++; return true; },
     mozillaClearSignInStorage: async () => { S.storageClears++; return true; },
-    stagePsiphon: async () => ({ ok: true }),
-    aetherIdentityExists: async () => true,
     httpLocal: httpLocalImpl,
     openExternal: async () => true,
     onEvent: () => {},

@@ -55,31 +55,34 @@ function captureLog() {
 /* ================= A. core-paths (R-03) ================= */
 function sectionCorePaths() {
   const cp = createCorePaths('/install/root');
-  // Lockstep 1: every spawn-kind basename is in the Go allowlist.
-  const mgr = fs.readFileSync(path.join(winWork, 'core/cmd/ember-service/manager.go'), 'utf8');
-  const allowBlock = /allowedExes = map\[string\]bool\{([\s\S]*?)\}/.exec(mgr)[1];
-  const allowed = new Set([...allowBlock.matchAll(/"([a-z0-9.-]+\.exe)":\s*true/g)].map((m) => m[1]));
+  /* Lockstep 1 (BUILD 2059, D-17): the Go allowlist source is
+   * gone with core/cmd/ember-service/. The lockstep now reads
+   * the renderer's ENGINE_CFG (the live source of truth for
+   * engine binaries): every spawn-kind core-paths entry must
+   * resolve through ENGINE_CFG — or be a documented host-only
+   * spawn (tunBridge, ciadpi: host-spawned sidecars, not
+   * renderer engines). */
+  const ctrlsSrc = fs.readFileSync(path.join(electronDir, 'renderer/controllers.js'), 'utf8');
+  const cfgBlock1 = /const ENGINE_CFG = \{([\s\S]*?)\};/.exec(ctrlsSrc)[1];
+  const enginePairs = new Set([...cfgBlock1.matchAll(/folder: '([a-z]+)',\s+exe: '([a-z0-9.-]+)'/g)]
+    .map((m) => m[1] + '/' + m[2]));
+  const HOST_ONLY_SPAWNS = new Set(['tunBridge', 'ciadpi']);
   for (const key of cp.keys()) {
     if (cp.kind(key) === 'spawn') {
-      /* NAMED EXCEPTION (R-28, B-UR): urnetwork.exe is the ONE
-       * spawn entry with no Go-allowlist counterpart — the
-       * retired service never spawned it; the owner's B-UR
-       * decision made the HOST its only spawner (MLM's vendor-
-       * CLI shape). Every other spawn entry stays pinned to
-       * the allowlist exactly as before. */
-      if (key === 'urnetwork') {
-        ok(cp.exeName(key) === 'urnetwork.exe' && !allowed.has('urnetwork.exe'),
-          'A: R-28 exception — urnetwork.exe is spawn-kind and (by design) absent from the Go allowlist');
-        continue;
-      }
-      ok(allowed.has(cp.exeName(key)), 'A: spawn binary ' + cp.exeName(key) + ' is in the Go allowlist');
+      const resolved = cp.path(key).replace(/\\/g, '/').toLowerCase();
+      const viaEngine = [...enginePairs].some((pair) => resolved.endsWith('/' + pair));
+      ok(viaEngine || HOST_ONLY_SPAWNS.has(key),
+        'A: spawn binary ' + cp.exeName(key) + ' resolves through ENGINE_CFG or is a documented host-only spawn');
     }
   }
   // Lockstep 2: the renderer's ENGINE_CFG resolves identically here.
   const ctrls = fs.readFileSync(path.join(electronDir, 'renderer/controllers.js'), 'utf8');
   const cfgBlock = /const ENGINE_CFG = \{([\s\S]*?)\};/.exec(ctrls)[1];
   const pairs = [...cfgBlock.matchAll(/folder: '([a-z]+)',\s+exe: '([a-z0-9.-]+)'/g)];
-  ok(pairs.length >= 8, 'A: ENGINE_CFG pairs found in controllers.js', String(pairs.length));
+  /* BUILD 2059: ENGINE_CFG holds 4 engines after the cut
+   * (v2ray, mozilla, singbox, lantern) — the >= 8 pin was the
+   * pre-cut 12-engine table. */
+  ok(pairs.length >= 4, 'A: ENGINE_CFG pairs found in controllers.js', String(pairs.length));
   for (const [, folder, exe] of pairs) {
     const key = cp.keys().find((k) => {
       const p = cp.path(k).replace(/\\/g, '/').toLowerCase();
@@ -104,8 +107,12 @@ function sectionCorePaths() {
     'A: keyForExePath refuses a .. traversal out of the root');
   ok(cp.keyForExePath('/install/root/xray/notepad.exe') === null,
     'A: keyForExePath refuses a foreign exe under the root');
-  ok(cp.keyForExePath(cp.path('tapctl')) === null,
-    'A: tapctl (kind tool) is not a spawnable engine path');
+  /* BUILD 2059: the tapctl core-paths entry died with
+   * OpenVPN — the key is now unknown (duty 2 resolves the
+   * staged path directly; see uninstall-cleanup.js). */
+  let tapctlThrew = false;
+  try { cp.path('tapctl'); } catch { tapctlThrew = true; }
+  ok(tapctlThrew, 'A: tapctl is no longer a core-paths key');
   let threw = false;
   try { cp.path('nope'); } catch { threw = true; }
   ok(threw, 'A: an unknown key throws — no general spawn-anything surface');
@@ -227,11 +234,11 @@ async function sectionProcManager(tmp) {
   let dupErr = '';
   try { await pm.start({ name: 'xray', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'sleep' } }); } catch (e) { dupErr = e.message; }
   ok(/already running/.test(dupErr), 'C: a duplicate start for a running name is refused', dupErr);
-  pm.starting.add('psiphon');
+  pm.starting.add('mozilla');
   let progErr = '';
-  try { await pm.start({ name: 'psiphon', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'sleep' } }); } catch (e) { progErr = e.message; }
+  try { await pm.start({ name: 'mozilla', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'sleep' } }); } catch (e) { progErr = e.message; }
   ok(/start already in progress/.test(progErr), 'C: a start already in progress is refused (claim branch)', progErr);
-  pm.starting.delete('psiphon');
+  pm.starting.delete('mozilla');
   let badErr = '';
   try { await pm.start({ name: 'Bad Name!', exe: 'xray', args: [stubScript] }); } catch (e) { badErr = e.message; }
   ok(/bad process name/.test(badErr), 'C: a bad proc name is refused (nameRe)');
@@ -493,7 +500,6 @@ function sectionEdges() {
     'F: the Xray traffic 5 s poll runs through mvEvery');
   const app = fs.readFileSync(path.join(electronDir, 'renderer/app.js'), 'utf8');
   ok(app.includes('mozillaStatusTimer = telemetryEvery('), 'F: the Mozilla status poll runs through mvEvery');
-  ok(app.includes('urPollTimer = telemetryEvery('), 'F: the UR status poll runs through mvEvery');
   ok(app.includes('telemetryEvery(() => {') && app.includes('.cs-sess-time'),
     'F: the session clock runs through mvEvery');
   ok(ctrls.includes('setInterval(() => { if (ctx.cancelled)'),

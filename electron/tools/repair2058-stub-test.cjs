@@ -1,12 +1,14 @@
 'use strict';
 /* BUILD 2058 — regression locks + real-payload contract tests:
- *   H-1  UR reconnect failing BEFORE spawn stops the previous tile
+ *   H-1  [RETIRED with the 2059 engine cut: the UR reconnect
+ *        lock — UrManager is deleted with URnetwork.]
  *   M-1  converge journal load() drops invalid entries with a log
  *   M-2  converge settle() rolls back in-memory status on save failure
  *   M-3  Lantern pipe dial shares the request timeout budget
  *   L-2  Lantern response body capped at 1 MiB
  *   L-3  killswitch signal-vs-timeout text + non-object result rejected
- *   L-4  wg-probe DSL total hex cap + cumulative wait cap
+ *   L-4  [RETIRED with the 2059 engine cut: the wg-probe DSL
+ *        caps — wg-probe.js is deleted with WireGuard.]
  *   L-5  proc-manager reap failure is logged
  *   L-7  profiles: VMess add/id required; vmess/ss/vless ports integer 1..65535
  *   L-9  exchangeURJWT overall deadline (shape: deadline code path
@@ -27,58 +29,6 @@ let fails = 0, count = 0;
 const ok = (cond, name, extra) => { count++; console.log((cond ? 'ok   ' : 'FAIL ') + name + (cond ? '' : (extra ? ' :: ' + extra : ''))); if (!cond) fails++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn, label, budget) { const end = Date.now() + (budget || 8000); for (;;) { const v = fn(); if (v) return v; if (Date.now() > end) throw new Error('waitFor: ' + label); await sleep(15); } }
-
-/* ---------------- H-1: UR manager ---------------- */
-const { UrManager } = require(path.join(hostDir, 'ur-manager'));
-function fakeJwt() { const b = (o) => Buffer.from(JSON.stringify(o)).toString('base64url'); return b({ alg: 'none' }) + '.' + b({ exp: Math.floor(Date.now() / 1000) + 3600, sub: 'x' }) + '.sig'; }
-class FakeProc {
-  constructor() { this.starts = []; this.states = new Map(); this.stops = []; this.hook = null; }
-  addLineHook(fn) { this.hook = fn; }
-  async start(o) { this.starts.push(o); const st = { name: o.name, running: true, pid: 7000 + this.starts.length, exitCode: null, exited: false, startedAtMs: Date.now() }; this.states.set(o.name, st); return st; }
-  state(n) { return this.states.get(n) || { name: n, running: false, pid: null, exitCode: null, exited: false, startedAtMs: 0 }; }
-  async stop(n) { this.stops.push(n); const st = this.states.get(n); if (st) { st.running = false; st.exited = true; st.exitCode = 0; } return this.state(n); }
-  async write() { return null; } async closeStdin() { return null; }
-  line(n, t) { if (this.hook) this.hook(n, 'stdout', t); }
-}
-function makeUr(exchange) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ur2058-'));
-  const install = path.join(tmp, 'install'); fs.mkdirSync(path.join(install, 'urnetwork'), { recursive: true });
-  const exe = path.join(install, 'urnetwork', 'urnetwork.exe'); fs.writeFileSync(exe, 'MZ');
-  const proc = new FakeProc(); const logs = [];
-  const mgr = new UrManager({ corePaths: { path: (k) => (k === 'urnetwork' ? exe : null), exeName: () => 'urnetwork.exe' },
-    log: { log: (l) => logs.push(String(l)) }, proc,
-    protector: { secureDir: () => null, secureFile: () => null, verifyProtected: () => ({ known: true, protected: true }) },
-    stateRoot: path.join(tmp, 'state'), exchange, fetch: async () => true, connectTimeoutMs: 4000,
-    sleep: (ms) => sleep(Math.min(ms, 5)), osImpl: { release: () => '10.0.22631' } });
-  return { mgr, proc, logs };
-}
-async function sectionH1() {
-  console.log('H-1. UR reconnect early failure stops previous tile');
-  // First: a successful connect so a previous tile is live.
-  const { mgr, proc } = makeUr(async () => fakeJwt());
-  await mgr.connect({ apiKey: 'urn_fixture_key_0123456789abcdef' });
-  await waitFor(() => proc.starts.length === 1, 'first tile spawned');
-  proc.line('ur-tile', '[ur] listening on 127.0.0.1:20890');
-  await waitFor(() => mgr.state === 'connected', 'first connect proven');
-  ok(mgr.state === 'connected' && proc.state('ur-tile').running, 'H-1 control: first connect succeeds and its tile is running');
-  // Second: reconnect whose JWT exchange fails (pre-spawn).
-  mgr.exchange = async () => { throw new Error('ur: auth-client exchange failed (HTTP 401)'); };
-  mgr.jwtCache.clear();
-  const stopsBefore = proc.stops.length;
-  await mgr.connect({ apiKey: 'urn_fixture_key_0123456789abcdef' });
-  await waitFor(() => mgr.state === 'failed', 'second attempt failed');
-  ok(proc.stops.length > stopsBefore && !proc.state('ur-tile').running,
-    'H-1: a pre-spawn failure (JWT exchange) stops the previous tile — no traffic under a failed state',
-    'stops=' + JSON.stringify(proc.stops) + ' running=' + proc.state('ur-tile').running);
-  ok(proc.starts.length === 1, 'H-1: the failed attempt never spawned a new tile');
-  // Control: a successful reconnect still works after that.
-  mgr.exchange = async () => fakeJwt();
-  await mgr.connect({ apiKey: 'urn_fixture_key_0123456789abcdef' });
-  await waitFor(() => proc.starts.length === 2, 'reconnect tile spawned');
-  proc.line('ur-tile', '[ur] listening on 127.0.0.1:20890');
-  await waitFor(() => mgr.state === 'connected', 'reconnect proven');
-  ok(mgr.state === 'connected', 'H-1 control: normal successful reconnect behaviour preserved');
-}
 
 /* ---------------- M-1 / M-2: converge journal ---------------- */
 const { Journal } = require(path.join(hostDir, 'converge'));
@@ -158,20 +108,6 @@ async function sectionKs() {
   ok(good && good.armed === true && good.interfaceIndex === 7, 'L-3b control: a real object result resolves verbatim');
 }
 
-/* ---------------- L-4: wg-probe DSL caps ---------------- */
-const { buildAwgDslPacket, MAX_DSL_HEX_BYTES, MAX_DSL_WAIT_MS } = require(path.join(hostDir, 'wg-probe'));
-function sectionWg() {
-  console.log('L-4. WG DSL caps');
-  const big = '<b 0x' + 'aa'.repeat(MAX_DSL_HEX_BYTES + 1) + '>';
-  let err = ''; try { buildAwgDslPacket(big); } catch (e) { err = e.message; }
-  ok(/total .* cap/.test(err), 'L-4: hex literals past the total-bytes cap throw', err);
-  const manyWaits = '<wt 5000>'.repeat(7);
-  err = ''; try { buildAwgDslPacket(manyWaits); } catch (e) { err = e.message; }
-  ok(/cumulative .* cap/.test(err), 'L-4: cumulative <wt> waits past the cap throw (7x5000 > ' + MAX_DSL_WAIT_MS + ')', err);
-  const legit = buildAwgDslPacket('<b 0x1234><r 16><wt 250>');
-  ok(legit.bytes.length === 18 && legit.waitBefore === 250, 'L-4 control: a legitimate AWG signature packet still builds');
-}
-
 /* ---------------- L-5: proc-manager reap log ---------------- */
 const { ProcManager } = require(path.join(hostDir, 'proc-manager'));
 async function sectionProc() {
@@ -211,7 +147,7 @@ function sectionProfiles() {
 }
 
 (async () => {
-  await sectionH1(); sectionM(); await sectionLantern(); await sectionKs(); sectionWg(); await sectionProc(); sectionProfiles();
+  sectionM(); await sectionLantern(); await sectionKs(); await sectionProc(); sectionProfiles();
   console.log('\nrepair2058: ' + (count - fails) + '/' + count + ' checks passed');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error('repair2058 suite crashed: ' + (e && e.stack || e)); process.exit(1); });

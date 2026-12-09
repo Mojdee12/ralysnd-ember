@@ -14,8 +14,7 @@
  *      sing-box config the way toggleConnect builds it, assert the
  *      exact emitted field.
  *   B. REAL controllers.js: ByeDpiController gate / strategy start
- *      / hop start (the DPI Lab Start/Stop + ByeDPI hop consumers),
- *      RegionHop status() panel-URL validation.
+ *      / hop start (the DPI Lab Start/Stop + ByeDPI hop consumers).
  *   C. Extracted REAL app.js functions (coherence-harness shape):
  *      toggleBinding FIX locks, LAN-auth toggle, session budget
  *      toggle → onTrafficDelta disconnect, App Lock set-PIN + boot
@@ -170,11 +169,11 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   cfg = EP.buildXrayConfig(prof, { ...base });
   ok(!cfg.outbounds.some(o => o.tag === 'byedpi-hop'), 'A ByeDPI hop: OFF emits no hop outbound and no dialerProxy');
 
-  /* ================= B. real controllers: ByeDPI + RegionHop ================= */
+  /* ================= B. real controllers: ByeDPI ================= */
   const calls = [];
   global.window = {
     __appRoot: 'C:\\fixture',
-    __emberSettings: { dpiLabEnabled: false, regionHopEnabled: true },
+    __emberSettings: { dpiLabEnabled: false },
     ember: {
       call: async (method, params) => { calls.push([method, params]); if (method === 'proc.state') return { running: true }; return { ok: true }; },
       tcpPing: async () => ({ ok: true, ms: 1 }),
@@ -182,10 +181,8 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
       onEvent: () => {},
       meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
       store: { get: async () => null, set: async () => {} },
-      regionhopDefaults: async () => B.rhDefaults,
     },
   };
-  const B = { rhDefaults: null };
   eval(ctrlSrc);
   const EC = global.window.EmberControllers;
   ok(!!EC && !!EC.byedpi, 'B: controllers.js loads under the stub');
@@ -217,16 +214,6 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   await bd.stopForHop();
   ok(bd.running === false && bd.hopOwned === false && calls.some(c => c[0] === 'proc.stop'),
     'B ByeDPI hop: stopForHop tears the hop ciadpi down');
-  // RegionHop status() panel-URL validation (scan F-15f, §8 gap item).
-  B.rhDefaults = { panelUrl: 'not a url at all', legacyPanelUrl: 'https://panel.example', panelCertificatePem: 'pem', panelPassword: 'pw', bridgeCredentials: 'de 26000 user pass' };
-  let rh = await EC.regionhop.status();
-  ok(rh.available === false && /panel URL/i.test(rh.reason || ''),
-    'B RegionHop: an unparseable panel URL makes status() available:false (Create can never enable on it)', JSON.stringify(rh));
-  B.rhDefaults = { panelUrl: 'https://panel.example:25000/x', legacyPanelUrl: 'https://panel.example', panelCertificatePem: 'pem', panelPassword: 'pw', bridgeCredentials: 'de 26000 user pass' };
-  rh = await EC.regionhop.status();
-  ok(rh.available === true && rh.locations.length === 1,
-    'B RegionHop: a parseable panel URL with a host stays available:true', JSON.stringify(rh));
-  B.rhDefaults = null;
 
   /* ================= C. extracted real app.js functions ================= */
   const chunks = {
@@ -235,8 +222,8 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     toggles: sliceOf(appSrc, 'function engineToggleBinding', 'function wireToggles()'),
     pin: sliceOf(appSrc, 'const APP_LOCK_PIN_KEY', 'async function wireAppLockRows'),
     gate: sliceOf(appSrc, 'async function appLockGate() {', '/* ---------- backup / restore'),
-    backup: sliceOf(appSrc, 'async function exportBackup() {', '/* ---------- RegionHop card'),
-    subs: sliceOf(appSrc, 'function normalizeSubscription(s) {', 'async function handleImportFiles'),
+    backup: sliceOf(appSrc, 'async function exportBackup() {', '/* ---------- DPI Lab strategy scan'), // the DPI-scan consts belong to the scan chunk, not backup (their overlap re-declared DPI_SCAN_URL — stale since before the cut, verified against HEAD)
+    subs: sliceOf(appSrc, 'function normalizeSubscription(s) {', 'function pickQrImageFile()'), // BUILD 2059: handleImportFiles (.conf/.ovpn import) died with the WG/OVPN cut — the subscription block now ends at the next function
     sweep: sliceOf(appSrc, 'async function pingAllProfiles() {', '/* ---------- per-engine Settings section'),
     traffic: sliceOf(appSrc, 'let trafficSession = null;', 'if (window.EmberControllers) window.EmberControllers.onTraffic'),
     report: sliceOf(appSrc, 'const REPORT_SECRET_KEY_RE', 'function fmtBytes'),
@@ -256,8 +243,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
       addEventListener(k, f) { this.listeners[k] = f; }
       focus() {} select() {} remove() { this.removed = true; }
     }
-    const fakeCards = [{ __title: 'DPI Lab', scrolled: 0, scrollIntoView() { this.scrolled++; } },
-                       { __title: 'RegionHop', scrolled: 0, scrollIntoView() { this.scrolled++; } }];
+    const fakeCards = [{ __title: 'DPI Lab', scrolled: 0, scrollIntoView() { this.scrolled++; } }];
     const document = {
       createElement: () => new FakeEl(),
       body: new FakeEl(),
@@ -269,7 +255,6 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     function cardTitleOf(el) { return el.__title || ''; }
     const location = { hash: '#/settings' };
     let currentScreen = 'settings';
-    const ENGINES = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'psiphon', 'openvpn', 'emberwarp', 'masque', 'urnetwork'];
     const ENGINE_LABEL = { v2ray: 'V2Ray', mozilla: 'Mozilla' };
     const meta = { version: '2.2.0', platform: 'win32' };
     const crypto = webcrypto;
@@ -449,7 +434,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
         profiles: [{ id: 'bp1', protocol: 'vless', address: 'a.example', port: 443, name: 'Backed' }],
         subscriptions: [{ id: 'bs1', url: 'https://sub.example/list', name: 'BSub' }],
         selectedProfileId: 'bp1', settings: { fakeDns: true }, engineSettings: {},
-        urnetworkAccounts: [], lantern: {}, warpProfile: null, lastDailyReportDate: '', groups: [] };
+        lantern: {}, lastDailyReportDate: '', groups: [] };
       backupImportData = JSON.parse(JSON.stringify(seedStore));
       backupImportData.evilKey = 'must-drop';
       backupImportData.profiles.push({ nope: true });
@@ -493,7 +478,12 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
       R.out.scanHopRefusal = hopErr && hopErr.message;
       BYEDPI.hopOwned = false;
     `;
-    await eval([chunks.defaults, chunks.persist, chunks.toggles, chunks.pin, chunks.gate,
+    /* buildProblemReport reads the module-level ENGINES list,
+     * which lives outside every extracted chunk (stale since
+     * before the cut, verified against HEAD) — pull its
+     * declaration verbatim from the live source. */
+    const enginesDecl = /^const ENGINES = [^;\n]+;/m.exec(appSrc)[0];
+    await eval(enginesDecl + '\n' + [chunks.defaults, chunks.persist, chunks.toggles, chunks.pin, chunks.gate,
       chunks.backup, chunks.subs, chunks.sweep, chunks.traffic, chunks.report, chunks.nav,
       chunks.scan].join('\n') + '\n;(async () => {' + driver + '\n})()');
   })();
@@ -681,8 +671,6 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   const navCases = [
     ['Logs — all engines', wireSettings.includes("else if (/logs/.test(l) && card === 'Automation & diagnostics') go(() => { location.hash = '#/logs'; });")],
     ['Subscriptions', wireSettings.includes("else if (/^subscriptions$/.test(l)) go(() => { location.hash = '#/servers'; });")],
-    ['RegionHop — Open', wireSettings.includes("else if (/^regionhop$/.test(l)) go(() => gotoSettingsCard('RegionHop'));")],
-    ['URnetwork source', wireSettings.includes("else if (/urnetwork source/.test(l)) go(() => { location.hash = '#/urnetwork'; });")],
     ['ByeDPI strategy', wireSettings.includes("else if (/byedpi strategy/.test(l)) go(() => gotoSettingsCard('DPI Lab'));")],
     ['Run SNI scan', wireSettings.includes('else if (/run sni scan/.test(l)) {')],
     ['Quarantine list', wireSettings.includes("location.hash = '#/servers'; showSvcNote('Quarantined configs are badged")],
@@ -718,7 +706,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
      sliceOf(mainSrc, "ipcMain.handle('ember:saveDailyReport'", "/* Global shortcut").includes("path.join(dir, date + '.txt')"),
     'E Daily report: preload + main write userData/reports/<date>.txt (the once/day gating is proven in C)');
   ok(!sliceOf(appSrc, 'function buildProblemReport()', 'async function saveProblemReport').includes('secrets.'),
-    'E Problem report: buildProblemReport never reads the vault — vault-held secrets (PIN hash, LAN password, UR keys) cannot leak into a report by construction');
+    'E Problem report: buildProblemReport never reads the vault — vault-held secrets (PIN hash, LAN password) cannot leak into a report by construction');
   ok(preloadSrc.includes("saveTextFile: (suggestedName, text) => ipcRenderer.invoke('ember:saveTextFile'") &&
      preloadSrc.includes('backupExport: () => ipcRenderer.invoke') && preloadSrc.includes('backupImport: () => ipcRenderer.invoke'),
     'E Bridges: saveTextFile / backupExport / backupImport are exposed by preload (their renderer consumers are proven in C)');

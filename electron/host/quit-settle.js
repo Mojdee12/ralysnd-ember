@@ -23,15 +23,7 @@
  *     (stdin-close + kill); the Job Object (R-09) is the hard
  *     guarantee behind it. lanternd is a proc-family child, so
  *     it is ended here too — without the disconnect courtesy,
- *     which is exactly the session-end trade §2.6 records.
- *
- * DEV-10 (binding): WG/WARP vendor tunnels are NEVER stopped
- * by either path. They are not proc-family children — they are
- * AmneziaWG vendor services the user did not disconnect — and
- * this module holds no reference to the wg/warp managers at
- * all. Their survival across quit (and crash) is 2049's frozen
- * semantics; converge-on-start + the renderer's state read
- * own the next launch's truth about them. */
+ *     which is exactly the session-end trade §2.6 records. */
 const SETTLE_DEADLINE_MS = 10000;   // the P6 bound on the whole async settle
 
 class QuitSettle {

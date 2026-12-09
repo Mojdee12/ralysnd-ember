@@ -29,8 +29,8 @@ const fs = require('fs');
 const path = require('path');
 process.env.EMBER_SHOOT = '1';
 const OUT = path.join(__dirname, '..', '..', 'windows-parity', 'fidelity');
-const SCREENS = ['home', 'home-connected', 'v2ray', 'mozilla', 'lantern', 'wireguard',
-  'warp', 'emberwarp', 'masque', 'psiphon', 'openvpn', 'urnetwork', 'servers', 'settings', 'account'];
+const SCREENS = ['home', 'home-connected', 'v2ray', 'mozilla', 'lantern',
+  'servers', 'settings', 'account'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 app.whenReady().then(async () => {
   registerHarnessIpc();

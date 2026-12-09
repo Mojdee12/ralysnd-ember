@@ -106,12 +106,12 @@ const R = {}; // results filled by the driver inside the eval scope
 (function runHarness() {
   /* --- stubs (locals the extracted code resolves against) --- */
   let currentScreen = 'v2ray';
-  const ENGINES = ['v2ray', 'mozilla', 'lantern', 'wireguard', 'warp', 'psiphon', 'openvpn', 'emberwarp', 'masque', 'urnetwork'];
-  const stateMap = { v2ray: 'Idle', mozilla: 'Idle', urnetwork: 'Idle' };
+  const ENGINES = ['v2ray', 'mozilla', 'lantern'];
+  const stateMap = { v2ray: 'Idle', mozilla: 'Idle', lantern: 'Idle' };
   const subEl = { innerHTML: '' };
   const document = { querySelector: sel => (sel === '#app .hero .sub' ? subEl : null) };
   const esc = s => String(s == null ? '' : s);
-  const store = { selectedEngine: 'urnetwork' };
+  const store = { selectedEngine: 'lantern' };
   const persistCalls = [];
   const window = { ember: { store: { set: (k, v) => { persistCalls.push([k, v]); return Promise.resolve(); } } } };
   const engineOf = s => (ENGINES.includes(s) ? s : (s === 'home' || s === 'home-connected' ? store.selectedEngine : null));
@@ -159,15 +159,15 @@ const R = {}; // results filled by the driver inside the eval scope
 
     // 6 — listener: non-Connected transitions never adopt.
     store.selectedEngine = 'mozilla'; persistCalls.length = 0;
-    listeners[0]('urnetwork', 'Connecting');
-    listeners[0]('urnetwork', 'Failed');
-    listeners[0]('urnetwork', 'Stopping');
+    listeners[0]('lantern', 'Connecting');
+    listeners[0]('lantern', 'Failed');
+    listeners[0]('lantern', 'Stopping');
     R.selectionAfterNonConnected = store.selectedEngine;
     R.persistOnNonConnected = persistCalls.slice();
 
     // 7 — listener: Connected for the already-selected engine persists nothing.
-    store.selectedEngine = 'urnetwork'; persistCalls.length = 0;
-    listeners[0]('urnetwork', 'Connected');
+    store.selectedEngine = 'lantern'; persistCalls.length = 0;
+    listeners[0]('lantern', 'Connected');
     R.selectionWhenAlready = store.selectedEngine;
     R.persistWhenAlready = persistCalls.slice();
 
@@ -207,7 +207,7 @@ check('harness: disconnect re-composed the hero sentence to disconnected (the pr
 check('harness: Connecting/Failed/Stopping transitions never adopt and never persist',
   R.selectionAfterNonConnected === 'mozilla' && (R.persistOnNonConnected || []).length === 0);
 check('harness: Connected for the already-selected engine is a no-op (differs-guard)',
-  R.selectionWhenAlready === 'urnetwork' && (R.persistWhenAlready || []).length === 0);
+  R.selectionWhenAlready === 'lantern' && (R.persistWhenAlready || []).length === 0);
 check('harness: on Home the listener does NOT touch the .hero .sub line (home hero is .heroword/.herosub via refreshConnectBar)',
   R.heroOnHome === 'SENTINEL', R.heroOnHome);
 check('harness: on Settings the listener does NOT re-compose the hero sub', R.heroOnSettings === 'SENTINEL2');

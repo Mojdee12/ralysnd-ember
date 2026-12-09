@@ -16,22 +16,17 @@
  *         cap is raised past 512 and reaching it while
  *         adapters still answer is marked too.
  *   L-16  a fractional port (1080.5) is refused.
- *   M-9   aether hasIpv6Route requires a real ::/0 default
- *         route, not merely a global IPv6 address.
- *   L-17  aether network-info probe failure takes the
- *         'unknown' path; a genuinely empty SUCCESSFUL
- *         probe still produces the empty-network key.
+ *   M-9/L-17 [RETIRED with the 2059 engine cut: the aether
+ *         network-info probe — aether-network.js is deleted.
+ *         The IPv6-route verdict it carried died with it.]
  * Harness mirrors tun2050-stub-test.cjs. Exit code is the
  * gate. Run: node electron/tools/repair2057-tun-stub-test.cjs */
 const path = require('path');
-const crypto = require('crypto');
 const hostDir = path.join(__dirname, '..', 'host');
 const { TunManager, win32AdapterBytes, win32AdapterTable,
   IF_SWEEP_MAX, IF_ROW2_IN_OCTETS_OFF, IF_ROW2_OUT_OCTETS_OFF } =
   require(path.join(hostDir, 'tun-manager'));
 const { createFakeKoffi } = require(path.join(__dirname, 'fake-koffi.cjs'));
-const { createAetherNetworkInfo, computeAetherNetworkInfo, aetherNetworkKeyRaw } =
-  require(path.join(hostDir, 'aether-network'));
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -193,55 +188,6 @@ async function main() {
     const rows = table();
     ok(rows.length === 1 && !rows.incomplete && rows[0].alias === 'One',
       'L-15: a complete sweep is NOT marked incomplete');
-  }
-
-  /* ================= M-9 + L-17: aether-network ================= */
-  const IFACES_V6 = {
-    Ethernet: [
-      { address: '192.168.1.10', family: 'IPv4', internal: false },
-      { address: '2001:db8:85a3::8a2e:370:7334', family: 'IPv6', internal: false },
-    ],
-  };
-  function aetherDeps(opts) {
-    return {
-      networkInterfaces: () => IFACES_V6,
-      execFile: (file, args, opts2, cb) => {
-        const cmd = (args || []).join(' ');
-        setTimeout(() => {
-          if (opts.fail === 'all' || (opts.fail === 'netsh' && file === 'netsh.exe') ||
-              (opts.fail === 'ps' && file === 'powershell.exe')) {
-            cb(new Error('probe boom')); return;
-          }
-          if (file === 'netsh.exe') { cb(null, opts.ssidOut || ''); return; }
-          if (cmd.includes('::/0')) { cb(null, opts.v6Out || ''); return; }
-          cb(null, opts.gwOut || '');
-        }, 1);
-      },
-    };
-  }
-  {
-    const noRoute = await createAetherNetworkInfo(aetherDeps({ gwOut: '192.168.1.1\r\n', v6Out: '' })).get();
-    ok(noRoute.hasIpv6Route === false,
-      'M-9: a global IPv6 ADDRESS with NO ::/0 route → hasIpv6Route false');
-    const withRoute = await createAetherNetworkInfo(aetherDeps({ gwOut: '192.168.1.1\r\n', v6Out: '2001:db8::1\r\n' })).get();
-    ok(withRoute.hasIpv6Route === true,
-      'M-9: a real ::/0 default route (NextHop probed) → hasIpv6Route true');
-    ok(computeAetherNetworkInfo(IFACES_V6, '192.168.1.1', '', '').hasIpv6Route === false &&
-       computeAetherNetworkInfo(IFACES_V6, '192.168.1.1', '', '2001:db8::1').hasIpv6Route === true,
-      'M-9: compute() with the probed NextHop keys the verdict on the route, not the address');
-  }
-  {
-    const failed = await createAetherNetworkInfo(aetherDeps({ fail: 'netsh', gwOut: '192.168.1.1\r\n' })).get();
-    ok(failed.key === 'unknown' && failed.hasIpv6Route === false,
-      'L-17: a netsh probe failure takes the unknown path (no key built from empty SSID)');
-    const failedPs = await createAetherNetworkInfo(aetherDeps({ fail: 'ps' })).get();
-    ok(failedPs.key === 'unknown', 'L-17: a PowerShell probe failure takes the unknown path');
-    const empty = await createAetherNetworkInfo(aetherDeps({ gwOut: '', ssidOut: '', v6Out: '' })).get();
-    const wantKey = crypto.createHash('sha256')
-      .update(aetherNetworkKeyRaw('', ['Ethernet'], '')).digest('hex');
-    ok(empty.key === wantKey && empty.key !== 'unknown',
-      'L-17: a genuinely empty SUCCESSFUL probe still produces the empty-network key (distinguishable from a failure)',
-      empty.key);
   }
 
   console.log('--- repair2057-tun: ' + count + ' checks, ' + fails + ' failures');

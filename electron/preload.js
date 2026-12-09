@@ -58,16 +58,14 @@ contextBridge.exposeInMainWorld('ember', {
   closeWindow: () => ipcRenderer.invoke('win:close'),
   isMaximized: () => ipcRenderer.invoke('win:isMaximized'),
   onMaximizedChange: (cb) => { ipcRenderer.on('win:maximized', (_e, maximized) => cb(maximized)); },
-  /* Backup / restore + RegionHop defaults (main.js ember:* handlers). */
+  /* Backup / restore (main.js ember:* handlers). */
   backupExport: () => ipcRenderer.invoke('ember:backupExport'),
   backupImport: () => ipcRenderer.invoke('ember:backupImport'),
-  regionhopDefaults: () => ipcRenderer.invoke('ember:regionhopDefaults'),
   /* Engine config delivery (repair 2042, SINGBOX): writes a generated
    * engine config under userData/engine-configs/ and resolves to its
    * absolute path (sing-box takes its config from a file). */
   writeEngineConfig: (name, text) => ipcRenderer.invoke('ember:writeEngineConfig', { name, text }),
-  /* BUILD 2044: Mozilla data-dir preparation (ember:prepareMozillaData)
-   * and Psiphon config/server-list staging (ember:stagePsiphon). */
+  /* BUILD 2044: Mozilla data-dir preparation (ember:prepareMozillaData). */
   prepareMozillaData: () => ipcRenderer.invoke('ember:prepareMozillaData'),
   /* BUILD 2048: read-only probe of the listen recorded in the core's
    * config.json (ember:mozillaRecordedListen) — adoption after an app
@@ -100,19 +98,4 @@ contextBridge.exposeInMainWorld('ember', {
   mozillaClearSignInStorage: () => ipcRenderer.invoke('ember:mozillaClearSignInStorage'),
   /* BUILD 2047 (item 7): Lantern data dir (%ProgramData%\Lantern). */
   prepareLanternData: () => ipcRenderer.invoke('ember:prepareLanternData'),
-  stagePsiphon: (configText) => ipcRenderer.invoke('ember:stagePsiphon', { configText }),
-  /* FIX ROUND 1 (M1b): Aether identity-file existence check
-   * (ember:aetherIdentityExists) — gates trust in the
-   * aetherRegistered store flag. */
-  aetherIdentityExists: () => ipcRenderer.invoke('ember:aetherIdentityExists'),
-  /* BUILD 2049 (Item 3): the Aether data probe's transfer bridge
-   * (net:aetherProbe — status/method/body/response-text through
-   * a throwaway SOCKS-pinned session, confined to the probe's
-   * endpoint families), the MASQUE identity CONTENTS reader
-   * (ember:aetherReadIdentity — strict validation, D4), and the
-   * per-network facts (ember:aetherNetworkInfo — hashed network
-   * key + IPv6-route verdict for the ladder memories, D1/D5). */
-  aetherProbe: (opts) => ipcRenderer.invoke('net:aetherProbe', opts),
-  aetherReadIdentity: () => ipcRenderer.invoke('ember:aetherReadIdentity'),
-  aetherNetworkInfo: () => ipcRenderer.invoke('ember:aetherNetworkInfo'),
 });
