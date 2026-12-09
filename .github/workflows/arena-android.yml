@@ -8,6 +8,12 @@
 # DEFAULT branch, where this file does not exist, so dispatch 404s. The push
 # trigger below makes the run start from the branch itself (workflow_dispatch
 # is kept for manual re-runs once the file is discoverable).
+#
+# SDK note: NO setup-android step — the runner's preinstalled Android SDK is
+# used, exactly like the proven ember-android workflow. The setup-android@v3
+# step failed in run 48303625545 because its default `packages: tools
+# platform-tools` asks sdkmanager for the obsolete `tools` package, which no
+# longer exists ("Failed to find package 'tools'", exit code 1).
 name: arena-android
 
 on:
@@ -34,9 +40,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
 
       - name: Restore debug keystore
         run: |
