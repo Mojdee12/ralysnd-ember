@@ -43,6 +43,7 @@ jobs:
 
       - name: Restore debug keystore
         run: |
+          mkdir -p "$HOME/.android"
           echo "$EMBER_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
         env:
           EMBER_KEYSTORE_B64: ${{ secrets.EMBER_KEYSTORE_B64 }}
