@@ -136,8 +136,12 @@ class BridgeVpnService : VpnService() {
          * The main process's view of the published snapshot —
          * the map shape MainActivity's bridgeState channel
          * returns. A missing or unreadable file reads as the
-         * stopped defaults; a stale live claim is demoted
-         * to stopped (Psiphon pattern, build 2073).
+         * stopped defaults; a stale claim — running, ready,
+         * trafficProven, or a kill-switch hold — is demoted
+         * to stopped (Psiphon pattern, build 2073; M2: the
+         * hold demotes too, because a hold file claims
+         * running=false and the old running-gated staleness
+         * could never catch it).
          */
         fun publishedState(context: Context): Map<String, Any?> {
             val file = File(workDir(context), STATE_FILE)
@@ -170,7 +174,30 @@ class BridgeVpnService : VpnService() {
                 val running = json.optBoolean("running", false)
                 val ready = json.optBoolean("ready", false)
                 val publishedAt = json.optLong("publishedAtMs", 0L)
-                val stale = running &&
+                // Build 2182 (M2): staleness is purely the
+                // snapshot's age — NOT gated on `running`.
+                // The 2181 shape gated it on running, so a
+                // published kill-switch hold (running=false,
+                // killSwitchHeld=true) could never go stale
+                // and the review's literal `&& !stale`
+                // demotion was a no-op for exactly the file
+                // M2 is about (verified firsthand: the hold
+                // branch of stopBridge() publishes with
+                // running=false). A hold is only valid while
+                // the :bridge process is alive to own the TUN
+                // dup; a snapshot older than
+                // STALE_SNAPSHOT_MS is a dead process's
+                // leavings, whatever it claims — including
+                // the hold. Fail-safe direction: a LIVE hold
+                // also ages out after 30 s (the service
+                // publishes the hold once and never refreshes
+                // it), so the map under-claims protection
+                // rather than over-claiming it. The fuller
+                // fix — a republish heartbeat while held
+                // (Psiphon B10-1 shape) so a live hold stays
+                // fresh — is carried as follow-up, not
+                // smuggled into this fix.
+                val stale =
                     System.currentTimeMillis() - publishedAt > STALE_SNAPSHOT_MS
                 mapOf(
                     "available" to true,
@@ -183,32 +210,13 @@ class BridgeVpnService : VpnService() {
                     "kind" to json.optString("kind", ""),
                     "stage" to json.optString("stage", ""),
                     "error" to json.optString("error", ""),
-                    "killSwitchHeld" to json.optBoolean("killSwitchHeld", false),
+                    "killSwitchHeld" to (json.optBoolean("killSwitchHeld", false) && !stale),
                 )
             } catch (_: Exception) {
                 parsePublishedState(null)
             }
         }
 
-        fun clearStalePublishedState(context: Context): Boolean {
-            return try {
-                val file = File(workDir(context), STATE_FILE)
-                if (!file.isFile) return false
-                val json = JSONObject(file.readText())
-                val claimsLive = json.optBoolean("running", false) ||
-                    json.optBoolean("ready", false)
-                val publishedAtMs = json.optLong("publishedAtMs", 0L)
-                if (claimsLive &&
-                    System.currentTimeMillis() - publishedAtMs > STALE_SNAPSHOT_MS
-                ) {
-                    file.delete()
-                } else {
-                    false
-                }
-            } catch (_: Throwable) {
-                false
-            }
-        }
     }
 
     /** The shape of this service's TUN — MTU + per-app fingerprint (F5 pattern).
@@ -394,15 +402,60 @@ class BridgeVpnService : VpnService() {
                     bridgeHandle = it
                 }
                 handle.initialize(createListenerProxy())
+                // Build 2182 (M3): a stop landing inside
+                // initialize() must not resurrect the engine.
+                // stopBridge() already ran: running is false
+                // and the handle was stopped/closed (or kept
+                // for a kill-switch hold). Do not start libbox
+                // with running=false. close() here only nulls
+                // the core — start() never ran, so there is
+                // none — and it never touches the held TUN
+                // dup. The field reference is dropped unless
+                // a hold is using this handle.
+                if (!running) {
+                    try {
+                        handle.close()
+                    } catch (_: Throwable) {
+                    }
+                    if (bridgeHandle === handle && !killSwitchHeld) bridgeHandle = null
+                    return@Thread
+                }
                 handle.start(
                     configJson,
                     CoreService.tunReuseOnReconnect(this),
                 )
+                // A stop can also land inside start() — after
+                // the check above, before the engine exists
+                // for stopBridge() to stop again. stopBridge()
+                // already ran and will not revisit this handle,
+                // so stop the just-started core here instead of
+                // leaking a live engine with no field reference
+                // (the pre-start check alone leaves this TOCTOU
+                // open). Same hold guard: the held TUN dup
+                // survives close() by design.
+                if (!running) {
+                    try {
+                        handle.stop()
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        handle.close()
+                    } catch (_: Throwable) {
+                    }
+                    if (bridgeHandle === handle && !killSwitchHeld) bridgeHandle = null
+                    return@Thread
+                }
                 // libbox accepted the config; the TUN inbound
                 // calls openTun on its own thread. Proof comes
                 // via onTrafficProven, never from this return.
-                stage = "waiting-proof"
-                publishState()
+                // Guarded: a stop landing between the check
+                // above and this publish must not overwrite
+                // stopBridge()'s final snapshot with
+                // stage="waiting-proof".
+                if (running) {
+                    stage = "waiting-proof"
+                    publishState()
+                }
             } catch (e: Throwable) {
                 // Throwable, not Exception: a linkage failure
                 // at the plugin boundary is evidence, not
