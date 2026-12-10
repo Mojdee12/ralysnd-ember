@@ -238,6 +238,12 @@ const
   // BUILD 2061 (W-UNINSTALL): the app exe's image name, for
   // the uninstall-time process stop (StopRunningApp below).
   AppExeName = '{#AppExe}';
+  // BUILD 2061 (GATE, B1): the Mozilla core's image name — the
+  // core is spawned DETACHED by the arman driver (it bypasses
+  // the proc-manager job object) and its stop() is cooperative
+  // only, so the app stop must kill it explicitly or a live
+  // Mozilla tunnel can survive the uninstall.
+  CoreExeName = 'firefox-vpn-core.exe';
 
 // SameDir tells whether two folder spellings name one folder.
 // KNOWN LIMITATION (2053 adversarial review W5, documented,
@@ -1224,80 +1230,158 @@ end;
 //   1. taskkill (no /F): WM_CLOSE — the app's own quit path
 //      (main.js before-quit settleForQuit: engines stopped,
 //      kill switch disarmed by the app itself), 20 s to go.
-//   2. taskkill /F: the hung-app fallback, 10 s to go.
+//   2. taskkill /F /T: the hung-app fallback, 10 s to go —
+//      /T rides the same invocation so the tree kill includes
+//      the detached Mozilla core (GATE B1).
 //   3. Still there: ABORT LOUDLY (RaiseException) — the
 //      uninstall does NOT proceed to deletion while a tunnel
 //      may be live (R-41: never leave a live tunnel or
 //      auto-start service behind). Nothing is deleted, the app
 //      stays installed, and the message names the process and
-//      tells the user to close Ralysnd Ember (or reboot) and
-//      retry. A not-running app is the fast path: nothing is
-//      killed and nothing is waited on.
-// What is stopped, in order: the app exe only (its own quit
-// path stops its engine children; the /F fallback kills the
-// exe, and any orphaned engine child is then caught by the
-// gates below — the cleanup still removes every
+//      tells the user to restart Windows and retry. A
+//      not-running app is the fast path: nothing is killed and
+//      nothing is waited on.
+//   4. The Mozilla core is then killed explicitly and proved
+//      gone (GATE B1): the arman driver spawns it detached, so
+//      it outlives the app by design and no other gate
+//      enumerates processes. A core that will not stop aborts
+//      loudly too.
+// What is stopped, in order: the app exe, then its detached
+// Mozilla core (its own quit path stops its engine children;
+// the /F /T fallback kills the exe tree, and any orphaned
+// engine service is then caught by the gates below — the
+// cleanup still removes every
 // AmneziaWGTunnel$* service, and the TUN service is still
 // stop-proved + uninstalled — never by deleting files under
 // it). The stop runs in silent uninstalls too (no UI there:
 // the abort surfaces as the uninstaller's exit code).
 
-// AppProcessRunning: tasklist filtered by image name, piped
-// to find — find exits 0 only when the name is present.
+// AppProcessRunningByName: tasklist filtered by image name,
+// piped to find — find exits 0 only when the name is present.
 // (tasklist alone exits 0 even with no match, so the find
 // is the verdict.)
-function AppProcessRunning: Boolean;
+function AppProcessRunningByName(Name: String): Boolean;
 var
   ResultCode: Integer;
 begin
   Result := Exec(ExpandConstant('{cmd}'),
-    '/C tasklist /FI "IMAGENAME eq ' + AppExeName + '" /NH | find /I "' + AppExeName + '" >nul 2>&1',
+    '/C tasklist /FI "IMAGENAME eq ' + Name + '" /NH | find /I "' + Name + '" >nul 2>&1',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
 end;
 
-// WaitForAppGone polls AppProcessRunning (500 ms, Seconds
-// budget). True = the process is gone (or was never there).
-function WaitForAppGone(Seconds: Integer): Boolean;
+// AppProcessRunning: the app exe (by its image name).
+function AppProcessRunning: Boolean;
+begin
+  Result := AppProcessRunningByName(AppExeName);
+end;
+
+// CoreProcessRunning: the detached Mozilla core (BUILD 2061
+// GATE, B1) — same tasklist|find shape, its own image name.
+function CoreProcessRunning: Boolean;
+begin
+  Result := AppProcessRunningByName(CoreExeName);
+end;
+
+// WaitForProcessGoneByName polls AppProcessRunningByName
+// (500 ms, Seconds budget). True = the process is gone (or was
+// never there).
+function WaitForProcessGoneByName(Name: String; Seconds: Integer): Boolean;
 var
   Tries: Integer;
 begin
   Result := True;
   for Tries := 0 to Seconds * 2 - 1 do
   begin
-    if not AppProcessRunning then
+    if not AppProcessRunningByName(Name) then
       Exit;
     Sleep(500);
   end;
-  Result := not AppProcessRunning;
+  Result := not AppProcessRunningByName(Name);
+end;
+
+// WaitForAppGone polls AppProcessRunning (500 ms, Seconds
+// budget). True = the process is gone (or was never there).
+function WaitForAppGone(Seconds: Integer): Boolean;
+begin
+  Result := WaitForProcessGoneByName(AppExeName, Seconds);
+end;
+
+// WaitForCoreGone polls CoreProcessRunning (BUILD 2061 GATE,
+// B1). True = the Mozilla core is gone (or was never there).
+function WaitForCoreGone(Seconds: Integer): Boolean;
+begin
+  Result := WaitForProcessGoneByName(CoreExeName, Seconds);
+end;
+
+// AbortStillRunning aborts the uninstall with nothing deleted:
+// the named process would not stop, so a tunnel may still be
+// live (R-41). The message leads with the actionable advice
+// (BUILD 2061 GATE, L5): after taskkill /F has failed, "close
+// the app yourself" asks for what just proved impossible —
+// restart Windows and run the uninstall again.
+procedure AbortStillRunning(What: String);
+begin
+  SuppressibleMsgBox('Restart Windows and run the uninstall again — ' + What + ' is still running and did not close, so the uninstall is stopping before anything is deleted. Deleting files under a live tunnel could leave a tunnel or service behind.', mbCriticalError, MB_OK, IDOK);
+  RaiseException('The running ' + What + ' did not stop; the uninstall is aborting with Ralysnd Ember still installed.');
 end;
 
 procedure StopRunningApp;
 var
   ResultCode: Integer;
 begin
-  if not AppProcessRunning then
+  if AppProcessRunning then
+  begin
+    Log('StopRunningApp: closing the running app (graceful taskkill first — WM_CLOSE, the app''s own quit path)');
+    Exec(ExpandConstant('{cmd}'), '/C taskkill /IM "' + AppExeName + '" >nul 2>&1',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if WaitForAppGone(20) then
+    begin
+      Log('StopRunningApp: the app closed gracefully');
+    end
+    else
+    begin
+      // BUILD 2061 (GATE, B1): the /F kill takes /T on the SAME
+      // invocation — a later /T after the parent is dead has no
+      // tree left to walk. The tree kill covers the detached
+      // Mozilla core (the driver's spawn bypasses the job
+      // object); the explicit core kill below is the second net.
+      Log('StopRunningApp: the app did not close on WM_CLOSE — forcing it (taskkill /F /T)');
+      Exec(ExpandConstant('{cmd}'), '/C taskkill /F /T /IM "' + AppExeName + '" >nul 2>&1',
+        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      if WaitForAppGone(10) then
+      begin
+        Log('StopRunningApp: the app is gone after taskkill /F /T');
+      end
+      else
+      begin
+        AbortStillRunning('Ralysnd Ember process');
+      end;
+    end;
+  end
+  else
   begin
     Log('StopRunningApp: no running Ralysnd Ember process — nothing to stop');
-    Exit;
   end;
-  Log('StopRunningApp: closing the running app (graceful taskkill first — WM_CLOSE, the app''s own quit path)');
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM "' + AppExeName + '" >nul 2>&1',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if WaitForAppGone(20) then
+  // BUILD 2061 (GATE, B1): the Mozilla core outlives the app by
+  // design when the app is killed — detached spawn, cooperative
+  // stop only. A graceful close can also leave it behind when
+  // the driver's stop fails silently. Kill it explicitly and
+  // prove it gone before any gate runs: a live core holds a
+  // live Mozilla tunnel over files the uninstall is about to
+  // delete (R-41). This sweep runs even when the app was never
+  // running — an orphaned core from an earlier crashed run is
+  // still a live tunnel.
+  if CoreProcessRunning then
   begin
-    Log('StopRunningApp: the app closed gracefully');
-    Exit;
+    Log('StopRunningApp: stopping the orphaned Mozilla core (firefox-vpn-core.exe)');
+    Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM "' + CoreExeName + '" >nul 2>&1',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if not WaitForCoreGone(10) then
+    begin
+      AbortStillRunning('Mozilla core (firefox-vpn-core.exe)');
+    end;
+    Log('StopRunningApp: the Mozilla core is gone');
   end;
-  Log('StopRunningApp: the app did not close on WM_CLOSE — forcing it (taskkill /F)');
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM "' + AppExeName + '" >nul 2>&1',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if WaitForAppGone(10) then
-  begin
-    Log('StopRunningApp: the app is gone after taskkill /F');
-    Exit;
-  end;
-  SuppressibleMsgBox('Ralysnd Ember is still running and did not close, so the uninstall is stopping before anything is deleted — deleting files under a live tunnel could leave a tunnel or service behind. Close Ralysnd Ember yourself (or restart Windows) and run the uninstall again.', mbCriticalError, MB_OK, IDOK);
-  RaiseException('The running Ralysnd Ember process did not stop; the uninstall is aborting with Ralysnd Ember still installed.');
 end;
 
 // ReadCleanupFailureReport — BUILD 2061 (W-UNINSTALL, b): the
@@ -1321,14 +1405,26 @@ begin
     Exit;
   if not LoadStringsFromFile(FileName, Lines) then
     Exit;
-  Total := GetArrayLength(Lines);
-  Shown := Total;
-  if Shown > 8 then
-    Shown := 8;
-  for I := 0 to Shown - 1 do
-  begin
+  // BUILD 2061 (GATE, L4): count only non-empty lines — blank
+  // lines are skipped from display, so they must not inflate
+  // the "... and N more" total either.
+  Total := 0;
+  for I := 0 to GetArrayLength(Lines) - 1 do
     if Lines[I] <> '' then
+      Total := Total + 1;
+  Shown := 0;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    if (Lines[I] <> '') and (Shown < 8) then
+    begin
+      // BUILD 2061 (GATE, M4): cap each shown line at 200 chars
+      // — a failure line carrying unbounded helper output must
+      // not make the message box enormous.
+      if Length(Lines[I]) > 200 then
+        Lines[I] := Copy(Lines[I], 1, 200) + '…';
       Result := Result + #13#10 + '  - ' + Lines[I];
+      Shown := Shown + 1;
+    end;
   end;
   if Total > 8 then
     Result := Result + #13#10 + '  ... and ' + IntToStr(Total - 8) +
@@ -1400,6 +1496,14 @@ begin
   // BUILD 2061 (b): the cleanup's failure report
   // ({app}\uninstall-cleanup-failures.txt) is read back into
   // the abort message when the verb fails.
+  // BUILD 2061 (GATE, H2): delete any stale report BEFORE
+  // invoking the cleanup verb. The cleanup removes its own
+  // stale copy only when it actually starts — if the child
+  // dies on launch, a report left by an EARLIER failed run
+  // would otherwise be shown as this run's diagnosis.
+  // Best-effort: the return is ignored, the verb below is the
+  // verdict either way.
+  DeleteFile(ExpandConstant('{app}\uninstall-cleanup-failures.txt'));
   if not RunServiceUninstall(ExpandConstant('{app}\{#AppExe}'), 'uninstall cleanup', Params,
     ExpandConstant('{app}\uninstall-cleanup-failures.txt')) then
     RaiseException('The uninstall cleanup did not complete; the uninstall is aborting with Ralysnd Ember still installed.');
@@ -1463,6 +1567,15 @@ begin
     // FIRST — before the cleanup gates run — or a live app
     // holds its tunnels/services and every gate fails.
     StopRunningApp;
+    // BUILD 2061 (GATE, M3): re-check immediately before the
+    // gates — the app (or its detached Mozilla core) could
+    // have respawned in the gap since StopRunningApp proved
+    // it gone. Fail-closed with the still-running message,
+    // not a confusing cleanup abort.
+    if AppProcessRunning or CoreProcessRunning then
+    begin
+      AbortStillRunning('Ralysnd Ember process');
+    end;
     RunUninstallCleanup;
     RemoveTunService;
     RegDeleteValue(HKCU, RunKey, '{#AppName}');

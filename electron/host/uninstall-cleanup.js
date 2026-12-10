@@ -83,6 +83,16 @@ const { execFile } = require('child_process');
 const AWG_TUNNEL_PREFIX = 'AmneziaWGTunnel$';
 const OVPN_ADAPTER_NAME = 'Ralysnd Ember OpenVPN';
 const FAILURE_REPORT_NAME = 'uninstall-cleanup-failures.txt';
+// BUILD 2061 (GATE, M4): helper output folded into a failure
+// line (or the log) is truncated to 500 chars — a chatty
+// helper must not make the failure report megabytes or the
+// Inno abort message box enormous. The exit code and the
+// head of the output (the diagnosis) are what survive.
+const FAILURE_OUTPUT_MAX = 500;
+function truncHelperOutput(s) {
+  const t = String(s == null ? '' : s).trim();
+  return t.length > FAILURE_OUTPUT_MAX ? t.slice(0, FAILURE_OUTPUT_MAX) + '…' : t;
+}
 const SC_ABSENT = 1060;               // ERROR_SERVICE_DOES_NOT_EXIST
 const STOP_POLL_MS = 500;             // 2049 StopServiceAndWait shape
 const STOP_TIMEOUT_MS = 30 * 1000;
@@ -317,7 +327,7 @@ function createCleanup(deps) {
     const r = await run(helper, ['disarm']);
     if (r.code !== 0) {
       failures.push('disarm the kill switch: ember-killswitch disarm exited ' + r.code +
-        ' (output: ' + String(r.stdout + ' ' + r.stderr).trim() + ')');
+        ' (output: ' + truncHelperOutput(r.stdout + ' ' + r.stderr) + ')');
       return;
     }
     logLine('disarmed the kill switch via ' + helper);
@@ -354,7 +364,7 @@ function createCleanup(deps) {
     const r = await run(tapctl, ['delete', '--name', OVPN_ADAPTER_NAME]);
     if (r.code !== 0) {
       logLine('tapctl delete of the "' + OVPN_ADAPTER_NAME + '" adapter failed (continuing): exit ' + r.code +
-        ' (output: ' + String(r.stdout + ' ' + r.stderr).trim() + ')');
+        ' (output: ' + truncHelperOutput(r.stdout + ' ' + r.stderr) + ')');
     } else {
       logLine('removed the "' + OVPN_ADAPTER_NAME + '" OpenVPN adapter via ' + tapctl);
     }

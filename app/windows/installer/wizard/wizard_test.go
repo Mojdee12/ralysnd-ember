@@ -679,6 +679,33 @@ func TestShowPageUsesFileNavigation(t *testing.T) {
 			t.Fatalf("main_windows.go must not contain %q — pages go via file:// navigation (BUILD 2061), never NavigateToString", banned)
 		}
 	}
+	// BUILD 2061 (GATE, M6): the ban covers EVERY non-test .go
+	// file in the wizard dir, not just main_windows.go — a
+	// revert reintroducing SetHtml in host_windows.go or
+	// webview2_setup_windows.go used to pass the lock. Test
+	// files are excluded: this test itself names the banned
+	// call forms.
+	entries, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("no .go files found in the wizard dir")
+	}
+	for _, f := range entries {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{"SetHtml(", "NavigateToString("} {
+			if strings.Contains(string(b), banned) {
+				t.Fatalf("%s must not contain %q — pages go via file:// navigation (BUILD 2061), never NavigateToString", f, banned)
+			}
+		}
+	}
 	for _, need := range []string{
 		"func (wz *wizard) showPage(name string, html []byte)",
 		"wz.wv.Navigate(pageFileURL(path))",
@@ -686,12 +713,21 @@ func TestShowPageUsesFileNavigation(t *testing.T) {
 		"pageReadyTimeout = 10 * time.Second",
 		"func (wz *wizard) armReadyWatchdog(page string)",
 		"func (wz *wizard) disarmReadyWatchdog()",
-		"func (wz *wizard) onPageReadyTimeout(page string)",
+		"func (wz *wizard) onPageReadyTimeout(page string, epoch uint64)",
 		"wz.disarmReadyWatchdog()",             // the ready callback cancels the watchdog
 		"wz.readySeen = true",                  // ... and records the ready under the timeout mutex
 		"could not show the %s page within %s", // the timeout error names the page AND the timeout
 		"os.RemoveAll(wz.pageDir)",             // page temp files cleaned on exit
 		"ember-wizard-pages-%d",                // per-process temp dir
+		// BUILD 2061 (GATE, H1): the watchdog epoch — a timer
+		// whose callback is already running must not act after
+		// a re-arm.
+		"readyEpoch uint64",
+		"wz.readyEpoch++",
+		"if epoch != wz.readyEpoch {",
+		// BUILD 2061 (GATE, L2): a ready from a page that is
+		// not current is ignored, never disarms the watchdog.
+		"if page != wz.page {",
 	} {
 		if !strings.Contains(m, need) {
 			t.Fatalf("main_windows.go must contain %q (BUILD 2061 file:// delivery + ready watchdog + cleanup)", need)

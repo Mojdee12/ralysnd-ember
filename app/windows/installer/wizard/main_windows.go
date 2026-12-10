@@ -115,9 +115,14 @@ type wizard struct {
 	// readySeen is set by the ready callback under the same mutex
 	// the timeout handler reads, so a ready that lands in the same
 	// instant as the timeout cannot be misreported as a failure.
+	// readyEpoch (BUILD 2061 GATE, H1) is the re-arm generation:
+	// a timer whose callback is already running and blocked on
+	// readyMu must not act after a re-arm — the callback
+	// captures its epoch and returns unless it is still current.
 	readyMu    sync.Mutex
 	readyTimer *time.Timer
 	readySeen  bool
+	readyEpoch uint64
 }
 
 func (wz *wizard) logf(format string, args ...any) {
@@ -167,6 +172,12 @@ func (wz *wizard) showPage(name string, html []byte) {
 // that fires onPageReadyTimeout unless the page's ready callback
 // disarms it first. The previous page's timer, if any, is stopped:
 // only the current page is ever watched.
+// BUILD 2061 (GATE, H1): the arm bumps readyEpoch and the timer
+// closure captures it. Stop() cannot recall a callback that is
+// already running (blocked on readyMu while showPage re-arms),
+// so the epoch — not the pointer — is what makes a stale
+// callback a no-op; onPageReadyTimeout returns unless its epoch
+// is still current, and never nils a timer that is not its own.
 func (wz *wizard) armReadyWatchdog(page string) {
 	wz.readyMu.Lock()
 	defer wz.readyMu.Unlock()
@@ -174,7 +185,9 @@ func (wz *wizard) armReadyWatchdog(page string) {
 		wz.readyTimer.Stop()
 	}
 	wz.readySeen = false
-	wz.readyTimer = time.AfterFunc(pageReadyTimeout, func() { wz.onPageReadyTimeout(page) })
+	wz.readyEpoch++
+	epoch := wz.readyEpoch
+	wz.readyTimer = time.AfterFunc(pageReadyTimeout, func() { wz.onPageReadyTimeout(page, epoch) })
 }
 
 // disarmReadyWatchdog cancels the armed watchdog: the current page
@@ -195,8 +208,16 @@ func (wz *wizard) disarmReadyWatchdog() {
 // pretends to load is worse than a wizard that says it cannot run.
 // Terminate is safe to call from this background goroutine (the
 // go-webview2 WebView interface documents it so).
-func (wz *wizard) onPageReadyTimeout(page string) {
+func (wz *wizard) onPageReadyTimeout(page string, epoch uint64) {
 	wz.readyMu.Lock()
+	if epoch != wz.readyEpoch {
+		// Stale timer: showPage re-armed the watchdog after
+		// this timer fired — the current page has its own
+		// timer now. Do nothing, and never nil a timer
+		// pointer that is not this callback's own (H1).
+		wz.readyMu.Unlock()
+		return
+	}
 	seen := wz.readySeen
 	wz.readyTimer = nil
 	wz.readyMu.Unlock()
@@ -244,6 +265,15 @@ func (wz *wizard) call(args ...string) (string, error) {
 		page := ""
 		if len(args) > 1 {
 			page = args[1]
+		}
+		// BUILD 2061 (GATE, L2): ignore a ready from a page
+		// that is not current — a late ready from a previous
+		// page must not cancel the current page's watchdog
+		// (and must not re-run its side effects: the folder
+		// setState eval, the installing startInstall).
+		if page != wz.page {
+			wz.logf("ignoring stale ready: %s (current page %s)", page, wz.page)
+			return "", nil
 		}
 		// BUILD 2061: the page loaded and its script ran — cancel
 		// the ready watchdog before doing anything else. The

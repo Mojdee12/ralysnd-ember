@@ -298,6 +298,41 @@ async function sectionCleanup() {
       'R: a clean run removes a stale failure report and returns no reportPath (no old list is ever shown)');
     fs.rmSync(dir, { recursive: true, force: true });
   }
+
+  // BUILD 2061 (GATE, M4): a chatty helper must not make the
+  // failure line (or the report file Inno shows) unbounded.
+  // The kill-switch helper fails with 5,000 chars of stdout
+  // and 5,000 of stderr; the aggregated failure line is
+  // truncated to ~500 chars of output, and the report file
+  // stays small.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uc-trunc-'));
+    const helper = path.join(dir, 'ember-killswitch.exe');
+    fs.writeFileSync(helper, ''); // statProbe must see it exist
+    const report = path.join(dir, 'uninstall-cleanup-failures.txt');
+    const services = new Map();
+    const scCalls = [];
+    const c = UC.createCleanup({
+      run: async (file, args) => {
+        if (path.basename(String(file).replace(/\\/g, '/')).toLowerCase() === 'sc.exe') {
+          return makeFakeSc(services, scCalls)(file, args);
+        }
+        return { code: 1, stdout: 'x'.repeat(5000), stderr: 'y'.repeat(5000) };
+      },
+      log: () => {}, scExe: 'sc.exe', tapctlPath: '/nope/tapctl.exe',
+      killswitchPath: helper, installRoot: dir,
+      pollMs: 1, stopTimeoutMs: 20, goneTimeoutMs: 20,
+    });
+    const r = await c.runCleanup({ deleteData: false });
+    const disarmLine = r.failures.find((f) => f.startsWith('disarm the kill switch'));
+    ok(!r.ok && !!disarmLine, 'R (GATE M4): a failing kill-switch disarm still aggregates a failure', JSON.stringify(r.failures));
+    ok(disarmLine.length <= 600, 'R (GATE M4): the failure line is truncated (5,000+5,000 chars of helper output -> ' + disarmLine.length + ' chars)', disarmLine.length + ' chars');
+    ok(!disarmLine.includes('yyyy'), 'R (GATE M4): the truncated line keeps the head of the output, not the tail');
+    const reportText = fs.readFileSync(report, 'utf8');
+    ok(reportText.length < 2000 && reportText.includes('disarm the kill switch'),
+      'R (GATE M4): the failure report file stays small and still names the failure', reportText.length + ' bytes');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /* ---------- Inno + build-script source pins ---------- */
@@ -380,7 +415,7 @@ function sectionPins() {
     'U: cleanup still runs before the TUN service removal');
   ok(flat.includes('taskkill /IM') && flat.includes('taskkill /F /IM'),
     'U: the app stop tries a graceful close (WM_CLOSE) first, then taskkill /F');
-  ok(flat.includes('The running Ralysnd Ember process did not stop'),
+  ok(flat.includes("'The running ' + What + ' did not stop") && flat.includes("AbortStillRunning('Ralysnd Ember process')"),
     'U: a process that will not stop aborts the uninstall loudly instead of deleting under a live tunnel');
   const rmTun = flat.slice(flat.indexOf('procedure RemoveTunService'), flat.indexOf('procedure RemoveTunService') + 2500);
   ok(rmTun.indexOf('StopServiceAndWait(TunServiceName)') >= 0 && rmTun.indexOf('StopServiceAndWait(TunServiceName)') < rmTun.indexOf('RunServiceUninstall'),
@@ -389,6 +424,52 @@ function sectionPins() {
     'U: the cleanup failure list is read back into the abort message (not only an exit code)');
   ok(flat.includes("RunServiceUninstall(ExpandConstant('{app}\\{#AppExe}'), 'uninstall cleanup'"),
     'U: the cleanup verb still runs the app exe with --uninstall-cleanup');
+  // BUILD 2061 (GATE, B1): the forced app kill takes /T on the
+  // SAME invocation as /F (a later /T has no tree left to walk),
+  // and the detached Mozilla core is killed explicitly and
+  // proved gone — a live core holds a live Mozilla tunnel over
+  // files the uninstall is about to delete (R-41).
+  ok(flat.includes('/C taskkill /F /T /IM "\' + AppExeName + \'"'),
+    'U (GATE B1): the forced app kill is taskkill /F /T (tree kill includes the detached Mozilla core)');
+  ok(flat.includes("CoreExeName = 'firefox-vpn-core.exe'") && flat.includes('WaitForCoreGone(10)') &&
+    flat.includes('/C taskkill /F /IM "\' + CoreExeName + \'"'),
+    'U (GATE B1): StopRunningApp explicitly kills firefox-vpn-core.exe and proves it gone before the gates run');
+  ok(flat.includes("AbortStillRunning('Mozilla core (firefox-vpn-core.exe)')") && flat.includes("'The running ' + What + ' did not stop"),
+    'U (GATE B1): a Mozilla core that will not stop aborts the uninstall loudly instead of deleting under a live tunnel');
+  // BUILD 2061 (GATE, M3): the app + core are re-checked in
+  // the gap between StopRunningApp and the cleanup gates, so a
+  // respawn aborts with the still-running message, not a
+  // confusing cleanup abort.
+  {
+    const betweenStopAndCleanup = unins.slice(unins.indexOf('StopRunningApp;'), unins.indexOf('RunUninstallCleanup;'));
+    ok(betweenStopAndCleanup.includes('AppProcessRunning') && betweenStopAndCleanup.includes('CoreProcessRunning'),
+      'U (GATE M3): the app + core are re-checked immediately before the cleanup gates run');
+  }
+  // BUILD 2061 (GATE, H2): Inno deletes any stale failure
+  // report BEFORE invoking the cleanup verb — the cleanup
+  // removes its own stale copy only when it actually starts,
+  // so a child that dies on launch would otherwise show an
+  // earlier run's list as this run's diagnosis.
+  {
+    const runCleanup = flat.slice(flat.indexOf('procedure RunUninstallCleanup'), flat.indexOf('procedure RemoveTunService'));
+    ok(runCleanup.indexOf('DeleteFile(ExpandConstant') >= 0 &&
+      runCleanup.indexOf('DeleteFile(ExpandConstant') < runCleanup.indexOf('RunServiceUninstall'),
+      'U (GATE H2): the stale failure report is deleted before the cleanup verb runs');
+  }
+  // BUILD 2061 (GATE, M4/L4): each shown failure line is
+  // capped (a line carrying unbounded helper output must not
+  // make the message box enormous) and blank lines are not
+  // counted in the "... and N more" total.
+  ok(flat.includes("if Length(Lines[I]) > 200 then") && flat.includes("Lines[I] := Copy(Lines[I], 1, 200) + '…'"),
+    'U (GATE M4): ReadCleanupFailureReport caps each shown failure line at 200 chars');
+  ok(flat.includes('Total := Total + 1'),
+    'U (GATE L4): the failure-report overflow count counts non-empty lines only');
+  // BUILD 2061 (GATE, L5): after taskkill /F has failed, the
+  // abort message leads with the actionable advice (restart
+  // Windows) instead of asking the user to close an app that
+  // just proved unclosable.
+  ok(flat.includes('Restart Windows and run the uninstall again — '),
+    'U (GATE L5): the still-running abort message leads with restart Windows');
   ok(flat.includes('ReRegisterOldService'), 'H: abort after step 4 re-registers the service from the still-present old binary');
   ok(flat.includes('RestartStoppedBundledServices'), 'H: abort before step 4 restarts still-registered services (2049 W7)');
   ok(flat.includes("RunServiceInstall(ExpandConstant('{app}\\core\\firefox-vpn-tun.exe')"), 'H: step 7 still installs FirefoxVPNTun (R-15)');
