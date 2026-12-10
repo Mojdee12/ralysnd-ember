@@ -535,6 +535,17 @@ async function svc(method, params) {
     case 'killswitch.arm': return apiPost('/api/killswitch/arm', p);
     case 'killswitch.disarm': return apiPost('/api/killswitch/disarm', p);
     case 'killswitch.state': return apiGet('/api/killswitch/state');
+    /* BUILD 2060 (engine-2060-v2ray) — the v2ray family. The host side
+     * (host/integration.js v2ray family → host/v2ray-manager.js) is
+     * wired; the matching /api/v2ray/* routes in host/http-api.js are
+     * a coordinator step (shared file) — until they land, these calls
+     * answer HTTP 404 and renderer/v2ray-subs.js falls back to the
+     * throwaway-core path over the existing proc.* verbs. */
+    case 'v2ray.fetchSubscription': return apiPost('/api/v2ray/fetch-subscription', p);
+    case 'v2ray.pingProfile': return apiPost('/api/v2ray/ping-profile', p);
+    case 'v2ray.speedTest': return apiPost('/api/v2ray/speed-test', p);
+    case 'v2ray.validateConfig': return apiPost('/api/v2ray/validate-config', p);
+    case 'v2ray.readStats': return apiPost('/api/v2ray/stats', p);
     case 'shell.log': return apiPost('/api/shell/log', p);
     case 'shell.logTail': return apiGet('/api/shell/log-tail');
     default: throw new Error('Unknown service method: ' + method);

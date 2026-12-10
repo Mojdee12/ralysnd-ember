@@ -1,5 +1,25 @@
 'use strict';
-/* Profile import + Xray config building — renderer side (repair 2042, B-3).
+/* BUILD 2060 (engine-2060-v2ray) — V2Ray/Xray integration REWRITTEN fresh.
+ * What changed vs the v2059 integration that shipped zero subscriptions:
+ *   - BUILTIN_SUBSCRIPTIONS below: DarkPX + Ermao are baked into the app
+ *     (they were absent from the v2059 artifact — the regression-lock test
+ *     in electron/tools/v2ray2060-stub-test.cjs fails if they ever go missing
+ *     again). The per-subscription ping/picker/UPDATE UI lives in
+ *     renderer/v2ray-subs.js; the host-side delay proof lives in
+ *     host/v2ray-manager.js (throwaway core per profile, real HTTP through
+ *     its SOCKS — the src2 xray_platform.dart measureDelayEx shape).
+ *   - buildXrayConfig gains the v2rayNG-complete knobs the 2042 builder
+ *     lacked: mux, fragment, QUIC transport, custom routing rules, logLevel.
+ *     Every one defaults OFF (mux/fragment/custom-rules) or to the v2rayNG
+ *     default (logLevel warning, routing global, DNS Google).
+ *   - Shadowsocks links carrying a `shadow-tls` plugin are diverted to the
+ *     sing-box second core (src2 singbox_config.dart: the shadowtls-out
+ *     detour pair), never built for Xray.
+ *   - buildShareLink / parseConfigJson: share/export and raw-Xray-JSON file
+ *     import (v2rayNG completeness items 8.3/8.5).
+ * Kept verbatim (proven shapes, not rewritten): the share-link parsers,
+ * parseSubscriptionBody, the DNS preset catalogue, the sing-box builders,
+ * the ByeDPI hop chain and the traffic-accounting block.
  *
  * Supported imports:
  *  - Share links: vless://, vmess:// (base64 JSON), trojan://, ss://
@@ -47,15 +67,23 @@ function parseVless(u) {
   if (!uuid) throw new Error('VLESS link has no UUID');
   const q = Object.fromEntries(u.searchParams.entries());
   const name = safeName(decodeURIComponent(u.hash.replace(/^#/, '')), 'VLESS ' + u.hostname);
+  const net = q.type || 'tcp';
+  /* QUIC (src2 config_builder.dart:230-236): the parser reads the standard
+   * link parameters `security`/`key` into host/path, so they land in
+   * quicSettings as security/key. A profile stored before this fix reads
+   * its legacy host/path values the same way. */
+  const quicSecurity = net === 'quic' ? (q.security || q.host || '') : '';
+  const quicKey = net === 'quic' ? (q.key || q.path || '') : '';
   return {
     protocol: 'vless', engine: 'v2ray', address: u.hostname, port: validPort(Number(u.port) || 443, 'VLESS'),
     security: q.security || 'none', name,
     params: {
       uuid, encryption: q.encryption || 'none', flow: q.flow || '',
-      network: q.type || 'tcp', sni: q.sni || '', fp: q.fp || '',
+      network: net, sni: q.sni || '', fp: q.fp || '',
       publicKey: q.pbk || '', shortId: q.sid || '', spiderX: q.spx || '',
       alpn: q.alpn || '', path: q.path || '', host: q.host || '',
       serviceName: q.serviceName || '', headerType: q.headerType || '',
+      quicSecurity, quicKey,
       allowInsecure: q.allowInsecure === '1' || q.insecure === '1',
     },
   };
@@ -199,7 +227,22 @@ function parseSs(link) {
   const name = hashIdx >= 0 ? safeName(decodeURIComponent(rest.slice(hashIdx + 1)), null) : null;
   if (hashIdx >= 0) rest = rest.slice(0, hashIdx);
   const qIdx = rest.indexOf('?');
-  if (qIdx >= 0) rest = rest.slice(0, qIdx); // plugin opts are not carried into the Xray builder
+  /* BUILD 2060: the plugin query is no longer dropped — a `shadow-tls`
+   * plugin diverts the profile to the sing-box second core (the
+   * shadowtls-out detour pair, src2 singbox_config.dart:30-56). Any
+   * other plugin stays unapplied, exactly as before. */
+  let shadowTls = null;
+  if (qIdx >= 0) {
+    try {
+      const qp = new URLSearchParams(rest.slice(qIdx + 1));
+      /* URLSearchParams already percent-decodes the value — no second
+       * decode (a second decodeURIComponent would throw on a password
+       * carrying '%' and drop a valid plugin). */
+      const plugin = qp.get('plugin');
+      if (plugin) shadowTls = parseShadowTlsPlugin(plugin);
+    } catch { /* unparseable query: plugin stays unapplied */ }
+    rest = rest.slice(0, qIdx);
+  }
   let method, password, host, port;
   const parseHostPort = s => {
     const at = s.lastIndexOf('@');
@@ -233,11 +276,36 @@ function parseSs(link) {
   }
   if (!method || !host || !port) throw new Error('Shadowsocks link is incomplete');
   validPort(port, 'Shadowsocks');
+  /* A shadow-tls plugin diverts the profile to the sing-box second core
+   * (src2 singbox_config.dart: the SS outbound detours through the
+   * shadowtls-out front; Xray has no shadowtls outbound, so the profile
+   * must never be built for Xray). Without the plugin it stays Xray. */
   return {
-    protocol: 'ss', engine: 'v2ray', address: host, port, security: 'none',
+    protocol: 'ss', engine: shadowTls ? 'singbox' : 'v2ray', address: host, port, security: 'none',
     name: name || ('Shadowsocks ' + host),
-    params: { method, password },
+    params: { method, password, shadowTls },
   };
+}
+
+/* Parse the verbatim SIP002 `plugin` string as a shadow-tls plugin, or
+ * null when it is not one the sing-box sidecar can front — src2
+ * xray_models.dart parseShadowTlsPlugin, ported verbatim: a different
+ * plugin name, or a version outside 1-3, stays on the unapplied-plugin
+ * path rather than being fronted with a grammar this build cannot prove.
+ * An absent version means 3 — the shadow-tls plugin's own current
+ * default. Host/password completeness is NOT judged here; the sing-box
+ * builder reports a missing piece in plain language at connect time. */
+function parseShadowTlsPlugin(plugin) {
+  const segments = String(plugin || '').split(';').map(s => s.trim()).filter(Boolean);
+  if (!segments.length || segments[0].toLowerCase() !== 'shadow-tls') return null;
+  const kv = {};
+  for (const seg of segments.slice(1)) {
+    const eq = seg.indexOf('=');
+    if (eq > 0) kv[seg.slice(0, eq).trim().toLowerCase()] = seg.slice(eq + 1).trim();
+  }
+  const version = kv.version ? (Number(kv.version) || 3) : 3;
+  if (version < 1 || version > 3) return null;
+  return { host: kv.host || '', password: kv.password || '', version };
 }
 
 /* Backfill the store-shape fields added in 2042 Phase 3 (group +
@@ -246,8 +314,9 @@ function parseSs(link) {
  * field passes through untouched (parseLink/store compat). */
 function normalizeProfile(p) {
   if (!p || typeof p !== 'object') return p;
-  // UI-S-B2: lastPingMs/failStreak/quarantined are the ping-sweep
-  // bookkeeping (app.js pingAllProfiles + the auto-cut quarantine).
+  // Per-profile delay bookkeeping: lastPingMs (ms, null = untested),
+  // failStreak and quarantined are written by the per-subscription ping
+  // pass (renderer/v2ray-subs.js) and read by the Servers list.
   return Object.assign({ group: '', upBytes: 0, downBytes: 0,
     lastPingMs: null, failStreak: 0, quarantined: false }, p);
 }
@@ -315,6 +384,16 @@ function streamSettings(p) {
   if (net === 'ws') ss.wsSettings = { path: pr.path || '/', headers: pr.host ? { Host: pr.host } : {} };
   else if (net === 'grpc') ss.grpcSettings = { serviceName: pr.serviceName || '', multiMode: false };
   else if (net === 'xhttp' || net === 'splithttp') { ss.network = 'xhttp'; ss.xhttpSettings = { path: pr.path || '/', host: pr.host || '' }; }
+  else if (net === 'quic') {
+    /* QUIC (src2 config_builder.dart:230-236): security/key come from
+     * the link's security/key parameters, which the parser reads into
+     * host/path (parseVless quicSecurity/quicKey). */
+    ss.quicSettings = {
+      security: pr.quicSecurity || pr.host || 'none',
+      key: pr.quicKey || pr.path || '',
+      header: { type: pr.headerType || 'none' },
+    };
+  }
   else if (net === 'tcp' && pr.headerType === 'http') ss.tcpSettings = { header: { type: 'http' } };
   return ss;
 }
@@ -367,8 +446,11 @@ const DNS_PRESETS = {
 };
 /* Resolve the Xray dns.servers list from the canonical settings:
  *   opts.dnsPreset    'google' | 'cloudflare' | 'custom'
- *                     (absent = custom: opts.remoteDns verbatim —
- *                     the pre-Phase-3 behaviour, unchanged)
+ *                     (absent AND no remoteDns = 'google': the
+ *                     v2rayNG default, verbatim — BUILD 2060. A
+ *                     builder call that forgets the preset still
+ *                     emits Google DNS instead of leaving the core
+ *                     on the system resolver.)
  *   opts.dnsTransport 'doh' (default) | 'udp' | 'tcp' — for 'udp' /
  *                     'tcp' the server entry is the preset's plain
  *                     resolver IP; for a custom remoteDns URL the
@@ -377,7 +459,7 @@ const DNS_PRESETS = {
  *   opts.localDns     appended as an additional resolver entry
  *                     when provided and different from the remote
  *                     entry (v2rayNG's local-DNS fallback role).
- * Returns [] when no remote DNS is configured at all. */
+ * Returns the Google default when nothing is configured at all. */
 function resolveDnsServers(o) {
   const transport = o.dnsTransport || 'doh';
   let remote = '';
@@ -388,6 +470,12 @@ function resolveDnsServers(o) {
     if (transport !== 'doh' && /^https?:\/\//i.test(remote)) {
       try { remote = new URL(remote).hostname; } catch { /* keep verbatim */ }
     }
+  } else if (!o.dnsPreset) {
+    /* BUILD 2060: no preset and no custom resolver — the v2rayNG
+     * default (Google), not an empty list. An explicit 'custom'
+     * preset with an empty remoteDns keeps the old empty result:
+     * the user chose custom and typed nothing. */
+    remote = DNS_PRESETS.google[transport] || DNS_PRESETS.google.doh;
   }
   const servers = String(remote || '').split(',').map(s => s.trim()).filter(Boolean);
   const local = String(o.localDns || '').trim();
@@ -427,6 +515,21 @@ function buildXrayConfig(profile, opts) {
     socksSettings.accounts = [{ user: String(o.lanAuth.user), pass: String(o.lanAuth.pass) }];
   }
   const rules = [];
+  /* BUILD 2060 — custom routing rules (v2rayNG completeness 3.2;
+   * src2 rule_builder_model.dart): user rules are prepended BEFORE the
+   * preset rules, in the user's order, so they always win. A malformed
+   * rule fails the build loudly with its index — never silently dropped
+   * (a dropped rule would route traffic the user meant to steer). */
+  const customRules = Array.isArray(o.customRules) ? o.customRules : [];
+  customRules.forEach((r, i) => {
+    if (!r || typeof r !== 'object' || typeof r.outboundTag !== 'string' || !r.outboundTag) {
+      throw new Error('Custom routing rule ' + (i + 1) + ' has no outboundTag');
+    }
+    rules.push(r);
+  });
+  /* BUILD 2060 — log level (v2rayNG completeness 9.1): 'warning' is the
+   * v2rayNG default; anything outside the allowlist falls back to it
+   * rather than emitting a level Xray rejects. */
   /* Traffic accounting (UI-S-B2 task 2). RULING: the canonical
    * settings.trafficAccounting defaults TRUE — it matches
    * v2rayNG/Android behaviour (the Android builder always emits
@@ -465,19 +568,72 @@ function buildXrayConfig(profile, opts) {
    * test). ss profiles carry no streamSettings today, so one is
    * created holding only the sockopt. */
   const proxyOutbound = outboundFor(profile);
+  /* BUILD 2060 — mux (v2rayNG completeness 1.8; src2 config_builder.dart
+   * muxPart, ported verbatim): eligible protocols only (vless/vmess/
+   * trojan/shadowsocks); the profile's own muxOverride wins ('on' forces,
+   * 'off' forbids, '' inherits the global switch). The global switch
+   * defaults OFF (opts.mux must be explicitly true); concurrency
+   * defaults 8 (src2 xray_models.dart:2552-2553). */
+  const muxEligible = ['vless', 'vmess', 'trojan', 'ss'].includes(profile.protocol);
+  const muxOverride = (profile.params || {}).muxOverride || '';
+  const muxOn = muxEligible && (muxOverride === 'on' || (muxOverride !== 'off' && o.mux === true));
+  if (muxOn) {
+    const cc = Number(o.muxConcurrency) || 8;
+    proxyOutbound.mux = { enabled: true, concurrency: Math.min(32, Math.max(1, Math.floor(cc))) };
+  }
+  /* BUILD 2060 — fragment (v2rayNG completeness 1.9; src2
+   * config_builder.dart:1061-1124 + finalmask shape).
+   * SOURCE-VERIFIED CORRECTION (2026-12-10, Qwen second opinion
+   * checked against Xray-core docs + src2): stock Xray has NO
+   * `fragment` outbound protocol — fragmentation is a mask in
+   * `streamSettings.finalmask.tcp` (the freedom outbound's
+   * `settings.fragment` field is deprecated in favour of exactly
+   * this). The mask's settings keys ARE `lengths`/`delays`
+   * (the Finalmask grammar src2 emits — its Android builds run
+   * this shape against the same patterniha core family the
+   * Windows build ships). The mask is merged into any existing
+   * finalmask (dialMode etc.), never assigned over it. The
+   * fragment shaping rides on the proxy outbound itself, so the
+   * ByeDPI hop chain below is untouched: with a hop set the
+   * proxy still dials through it (dialerProxy 'byedpi-hop').
+   * Defaults OFF (opts.fragment.enabled must be true); packets
+   * 'tlshello', length 100, interval 10 are src2's defaults
+   * (xray_models.dart:3313-3315). */
+  const frag = o.fragment || {};
+  const fragmentOn = frag.enabled === true;
   const outbounds = [proxyOutbound,
     { protocol: 'freedom', tag: 'direct' },
     { protocol: 'blackhole', tag: 'block' }];
+  function ensureDialerProxy(outbound, tag) {
+    outbound.streamSettings = Object.assign({}, outbound.streamSettings || {},
+      { sockopt: Object.assign({}, (outbound.streamSettings || {}).sockopt || {},
+        { dialerProxy: tag }) });
+  }
+  if (fragmentOn) {
+    const flen = Number(frag.length) || 100;
+    const fint = Number(frag.interval) || 10;
+    const lengths = frag.randomGeometry === true
+      ? String(Math.max(10, Math.floor(flen / 2))) + '-' + String(flen * 2)
+      : String(flen);
+    const delays = frag.randomGeometry === true
+      ? String(Math.max(1, Math.floor(fint / 2))) + '-' + String(fint * 2)
+      : String(fint);
+    const fm = Object.assign({}, (proxyOutbound.streamSettings || {}).finalmask || {});
+    const tcpMasks = Array.isArray(fm.tcp) ? fm.tcp.slice() : [];
+    tcpMasks.push({ type: 'fragment',
+      settings: { packets: frag.packets || 'tlshello', lengths, delays } });
+    fm.tcp = tcpMasks;
+    proxyOutbound.streamSettings = Object.assign({}, proxyOutbound.streamSettings || {}, { finalmask: fm });
+  }
   if (o.hop && o.hop.host && o.hop.port) {
-    proxyOutbound.streamSettings = Object.assign({}, proxyOutbound.streamSettings || {},
-      { sockopt: Object.assign({}, (proxyOutbound.streamSettings || {}).sockopt || {},
-        { dialerProxy: 'byedpi-hop' }) });
+    ensureDialerProxy(proxyOutbound, 'byedpi-hop');
     outbounds.unshift({ tag: 'byedpi-hop', protocol: 'socks',
       settings: { servers: [{ address: String(o.hop.host), port: Number(o.hop.port) }] } });
   }
   if (accounting) outbounds.push({ protocol: 'freedom', tag: 'metrics' });
+  const logLevel = ['debug', 'info', 'warning', 'error', 'none'].includes(o.logLevel) ? o.logLevel : 'warning';
   const cfg = {
-    log: { loglevel: 'warning' },
+    log: { loglevel: logLevel },
     inbounds: [{
       tag: 'socks-in', listen, port: socksPort, protocol: 'socks',
       settings: socksSettings,
@@ -583,6 +739,22 @@ function singboxOutboundFor(p) {
     if (SINGBOX_UTLS_FINGERPRINTS.has(fp)) o.tls.utls = { enabled: true, fingerprint: fp };
     return o;
   }
+  if (p.protocol === 'ss') {
+    /* BUILD 2060 — ShadowTLS-fronted Shadowsocks (src2 singbox_config.dart
+     * build 2126): only a profile whose stored plugin is `shadow-tls`
+     * ever reaches this case; anything else is a routing bug, reported
+     * like any unservable profile. The SS outbound detours through the
+     * shadowtls-out front (built in buildSingboxConfig below). TLS is
+     * REQUIRED on the shadowtls outbound, the version is always emitted,
+     * and the shape is TCP-only in the core. */
+    const st = pr.shadowTls;
+    if (!st) throw new Error('This Shadowsocks config has no ShadowTLS plugin.');
+    if (!pr.method) throw new Error('This Shadowsocks config has no method.');
+    if (!st.host) throw new Error("This ShadowTLS config has no handshake host (the plugin's host= value).");
+    if (st.version >= 2 && !st.password) throw new Error("This ShadowTLS config has no password (the plugin's password= value).");
+    return Object.assign({ type: 'shadowsocks' }, base,
+      { method: pr.method, password: pr.password || '', detour: 'shadowtls-out' });
+  }
   if (p.protocol === 'snell') {
     if (!pr.psk) throw new Error('This Snell config has no key (PSK).');
     const o = Object.assign({ type: 'snell' }, base, { psk: pr.psk, version: pr.version || 4 });
@@ -608,10 +780,22 @@ function buildSingboxConfig(profile, settings, opts) {
   const o = Object.assign({}, settings || {}, opts || {});
   const socksPort = o.socksPort || 20862;
   const listen = o.lanSharing === true ? '0.0.0.0' : (o.listenAddress || '127.0.0.1');
+  const outbounds = [singboxOutboundFor(profile)];
+  /* BUILD 2060 — the ShadowTLS front for a shadow-tls SS profile (src2
+   * singbox_config.dart: shadowTlsOutboundTag 'shadowtls-out'; TLS
+   * REQUIRED, version always emitted). The front dials the same server
+   * the SS outbound names; the SS outbound reaches it via `detour`. */
+  const st = (profile.params || {}).shadowTls;
+  if (profile.protocol === 'ss' && st) {
+    outbounds.push({ type: 'shadowtls', tag: 'shadowtls-out',
+      server: profile.address, server_port: profile.port,
+      version: st.version || 3, password: st.password || '',
+      tls: { enabled: true, server_name: st.host } });
+  }
   const cfg = {
     log: { level: 'warn', timestamp: true },
     inbounds: [{ type: 'socks', tag: 'in', listen, listen_port: socksPort }],
-    outbounds: [singboxOutboundFor(profile)],
+    outbounds,
     route: { final: 'proxy' },
   };
   const dnsServers = resolveDnsServers(o);
@@ -646,4 +830,245 @@ function buildSingboxConfig(profile, settings, opts) {
   return cfg;
 }
 
-window.EmberProfiles = { parseLink, parseSubscriptionBody, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, DNS_PRESETS };
+/* ---------- built-in subscriptions (BUILD 2060) ----------
+ * DarkPX + Ermao are BAKED INTO the app. The v2059 build shipped zero
+ * subscriptions (zero occurrences of these URLs in the shipped artifact)
+ * and V2Ray had nothing to connect to; the regression-lock test in
+ * electron/tools/v2ray2060-stub-test.cjs fails the build if either entry
+ * ever goes missing again, and scripts/check-v2ray-artifact.sh greps the
+ * PACKAGED artifact for both URLs. These are the same two lists the
+ * standing record updates daily; the approved subs2 sample shows them as
+ * the "Built-in · DarkPX" and "Built-in · Ermao" groups. User lists are
+ * stored separately (renderer/v2ray-subs.js registry) and can never
+ * delete or rename a built-in. */
+const BUILTIN_SUBSCRIPTIONS = [
+  { id: 'builtin-darkpx', name: 'DarkPX', url: 'https://sub.darkpx.workers.dev/all', builtin: true },
+  { id: 'builtin-ermao', name: 'Ermao', url: 'https://www.ermao.net/sub/v2ray/ermao.net', builtin: true },
+];
+function getBuiltinSubscriptions() {
+  return BUILTIN_SUBSCRIPTIONS.map(s => Object.assign({}, s));
+}
+function isBuiltinSubscription(id) {
+  return BUILTIN_SUBSCRIPTIONS.some(s => s.id === id);
+}
+
+/* ---------- share-link reconstruction (BUILD 2060, 8.5) ----------
+ * Rebuild the exact share link a profile was imported from (or would be
+ * shared as). Round-trip rule: buildShareLink(parseLink(link)) parses
+ * back to an equal profile (modulo the generated id) — locked by the
+ * stub test. Only fields the parsers read are emitted; nothing invented. */
+function b64EncodeText(s) {
+  const bytes = new TextEncoder().encode(String(s));
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function encName(p) { return encodeURIComponent(p.name || (p.protocol + ' ' + p.address)); }
+function buildShareLink(p) {
+  const pr = p.params || {};
+  const q = new URLSearchParams();
+  const withQ = (base) => {
+    const s = q.toString();
+    return base + (s ? '?' + s : '') + '#' + encName(p);
+  };
+  if (p.protocol === 'vless') {
+    if (pr.encryption && pr.encryption !== 'none') q.set('encryption', pr.encryption);
+    if (p.security && p.security !== 'none') q.set('security', p.security);
+    if (pr.network && pr.network !== 'tcp') q.set('type', pr.network);
+    if (pr.flow) q.set('flow', pr.flow);
+    if (pr.sni) q.set('sni', pr.sni);
+    if (pr.fp) q.set('fp', pr.fp);
+    if (pr.publicKey) q.set('pbk', pr.publicKey);
+    if (pr.shortId) q.set('sid', pr.shortId);
+    if (pr.spiderX) q.set('spx', pr.spiderX);
+    if (pr.alpn) q.set('alpn', pr.alpn);
+    if (pr.path) q.set('path', pr.path);
+    if (pr.host) q.set('host', pr.host);
+    if (pr.serviceName) q.set('serviceName', pr.serviceName);
+    if (pr.headerType) q.set('headerType', pr.headerType);
+    if (pr.allowInsecure) q.set('allowInsecure', '1');
+    if (pr.network === 'quic') {
+      if (pr.quicSecurity) q.set('security', pr.quicSecurity);
+      if (pr.quicKey) q.set('key', pr.quicKey);
+    }
+    return withQ('vless://' + encodeURIComponent(pr.uuid || '') + '@' + p.address + ':' + p.port);
+  }
+  if (p.protocol === 'vmess') {
+    const j = { v: '2', ps: p.name || '', add: p.address, port: String(p.port),
+      id: pr.uuid || '', aid: String(pr.alterId || 0), scy: pr.cipher || 'auto',
+      net: pr.network || 'tcp', type: pr.headerType || 'none', host: pr.host || '',
+      path: pr.path || '', tls: p.security || 'none', sni: pr.sni || '',
+      fp: pr.fp || '', alpn: pr.alpn || '' };
+    return 'vmess://' + b64EncodeText(JSON.stringify(j));
+  }
+  if (p.protocol === 'trojan') {
+    if (p.security) q.set('security', p.security);
+    if (pr.network && pr.network !== 'tcp') q.set('type', pr.network);
+    if (pr.sni) q.set('sni', pr.sni);
+    if (pr.fp) q.set('fp', pr.fp);
+    if (pr.alpn) q.set('alpn', pr.alpn);
+    if (pr.path) q.set('path', pr.path);
+    if (pr.host) q.set('host', pr.host);
+    if (pr.serviceName) q.set('serviceName', pr.serviceName);
+    if (pr.flow) q.set('flow', pr.flow);
+    if (pr.allowInsecure) q.set('allowInsecure', '1');
+    return withQ('trojan://' + encodeURIComponent(pr.password || '') + '@' + p.address + ':' + p.port);
+  }
+  if (p.protocol === 'ss') {
+    const base = 'ss://' + b64EncodeText((pr.method || '') + ':' + (pr.password || '')) + '@' + p.address + ':' + p.port;
+    if (pr.shadowTls) {
+      const st = pr.shadowTls;
+      let plugin = 'shadow-tls;host=' + (st.host || '');
+      if (st.password) plugin += ';password=' + st.password;
+      if (st.version) plugin += ';version=' + st.version;
+      q.set('plugin', plugin);
+      const s = q.toString();
+      return base + '?' + s + '#' + encName(p);
+    }
+    return base + '#' + encName(p);
+  }
+  if (p.protocol === 'hysteria2') {
+    if (pr.sni) q.set('sni', pr.sni);
+    if (pr.alpn) q.set('alpn', pr.alpn);
+    if (pr.fp) q.set('fp', pr.fp);
+    if (pr.obfs) q.set('obfs', pr.obfs);
+    if (pr.obfsPassword) q.set('obfs-password', pr.obfsPassword);
+    if (pr.mport) q.set('mport', pr.mport);
+    if (pr.upMbps) q.set('up', String(pr.upMbps));
+    if (pr.downMbps) q.set('down', String(pr.downMbps));
+    if (pr.allowInsecure) q.set('insecure', '1');
+    return withQ('hysteria2://' + encodeURIComponent(pr.password || '') + '@' + p.address + ':' + p.port);
+  }
+  if (p.protocol === 'tuic') {
+    if (pr.congestionControl) q.set('congestion_control', pr.congestionControl);
+    if (pr.udpRelayMode) q.set('udp_relay_mode', pr.udpRelayMode);
+    if (pr.sni) q.set('sni', pr.sni);
+    if (pr.alpn) q.set('alpn', pr.alpn);
+    if (pr.zeroRttHandshake) q.set('zero_rtt_handshake', 'true');
+    if (pr.heartbeat) q.set('heartbeat', pr.heartbeat);
+    if (pr.udpOverStream) q.set('udp_over_stream', 'true');
+    if (pr.disableSni) q.set('disable_sni', 'true');
+    if (pr.allowInsecure) q.set('allow_insecure', 'true');
+    const user = encodeURIComponent(pr.uuid || '') + (pr.password ? ':' + encodeURIComponent(pr.password) : '');
+    return withQ('tuic://' + user + '@' + p.address + ':' + p.port);
+  }
+  if (p.protocol === 'naive') {
+    const user = (pr.username ? encodeURIComponent(pr.username) : '') + (pr.password ? ':' + encodeURIComponent(pr.password) : '');
+    return 'naive+https://' + user + '@' + p.address + ':' + p.port + '#' + encName(p);
+  }
+  if (p.protocol === 'snell') {
+    q.set('version', String(pr.version || 4));
+    if (pr.obfs) q.set('obfs', pr.obfs);
+    if (pr.obfsHost) q.set('obfs-host', pr.obfsHost);
+    return withQ('snell://' + encodeURIComponent(pr.psk || '') + '@' + p.address + ':' + p.port);
+  }
+  if (p.protocol === 'anytls') {
+    if (pr.sni) q.set('sni', pr.sni);
+    if (pr.alpn) q.set('alpn', pr.alpn);
+    if (pr.fp) q.set('fp', pr.fp);
+    if (pr.allowInsecure) q.set('insecure', '1');
+    return withQ('anytls://' + encodeURIComponent(pr.password || '') + '@' + p.address + ':' + p.port);
+  }
+  throw new Error('No share link for protocol ' + p.protocol);
+}
+
+/* ---------- raw Xray JSON config import (BUILD 2060, 8.3) ----------
+ * Import a raw Xray JSON config file: take the first usable outbound
+ * (vless/vmess/trojan/shadowsocks/socks — anything else is not a
+ * single-server profile) and return a profile for it, keeping the
+ * original text on `configText` for inspection. Stream settings are
+ * read the same way streamSettings() writes them, so an exported
+ * buildXrayConfig round-trips. Anything unusable throws with the
+ * reason — never a half profile. */
+function parseConfigJson(text) {
+  let j;
+  try { j = JSON.parse(String(text || '')); } catch { throw new Error('Not a valid JSON config'); }
+  const outbounds = Array.isArray(j.outbounds) ? j.outbounds : [];
+  const usable = outbounds.find(o => o && ['vless', 'vmess', 'trojan', 'shadowsocks', 'socks'].includes(o.protocol) && o.settings);
+  if (!usable) throw new Error('No usable server outbound in this config (vless/vmess/trojan/shadowsocks/socks)');
+  const ss = usable.streamSettings || {};
+  const stream = {
+    network: ss.network || 'tcp',
+    sni: (ss.tlsSettings || {}).serverName || (ss.realitySettings || {}).serverName || '',
+    fp: (ss.tlsSettings || {}).fingerprint || (ss.realitySettings || {}).fingerprint || '',
+    alpn: Array.isArray((ss.tlsSettings || {}).alpn) ? ss.tlsSettings.alpn.join(',') : '',
+    path: (ss.wsSettings || {}).path || (ss.xhttpSettings || {}).path || (ss.quicSettings || {}).key || '',
+    host: ((ss.wsSettings || {}).headers || {}).Host || (ss.xhttpSettings || {}).host || (ss.quicSettings || {}).security || '',
+    serviceName: (ss.grpcSettings || {}).serviceName || '',
+    headerType: (ss.tcpSettings || {}).header && ss.tcpSettings.header.type === 'http' ? 'http'
+      : (ss.quicSettings || {}).header && ss.quicSettings.header.type || '',
+    allowInsecure: !!((ss.tlsSettings || {}).allowInsecure),
+    publicKey: (ss.realitySettings || {}).publicKey || '',
+    shortId: (ss.realitySettings || {}).shortId || '',
+    spiderX: (ss.realitySettings || {}).spiderX || '',
+    quicSecurity: (ss.quicSettings || {}).security || '',
+    quicKey: (ss.quicSettings || {}).key || '',
+  };
+  const security = ss.security || 'none';
+  const tag = usable.tag || '';
+  const base = { engine: 'v2ray', name: tag || ('Imported ' + usable.protocol), security,
+    params: Object.assign({ network: stream.network }, stream) };
+  if (usable.protocol === 'vless') {
+    const v = (usable.settings.vnext || [])[0] || {};
+    const u = (v.users || [])[0] || {};
+    if (!v.address || !u.id) throw new Error('VLESS outbound has no server or UUID');
+    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'vless',
+      address: v.address, port: v.port || 443,
+      params: Object.assign(base.params, { uuid: u.id, encryption: u.encryption || 'none', flow: u.flow || '' }),
+      configText: String(text || '') }));
+  }
+  if (usable.protocol === 'vmess') {
+    const v = (usable.settings.vnext || [])[0] || {};
+    const u = (v.users || [])[0] || {};
+    if (!v.address || !u.id) throw new Error('VMess outbound has no server or UUID');
+    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'vmess',
+      address: v.address, port: v.port || 443,
+      params: Object.assign(base.params, { uuid: u.id, alterId: u.alterId || 0, cipher: u.security || 'auto' }),
+      configText: String(text || '') }));
+  }
+  if (usable.protocol === 'trojan') {
+    const s = (usable.settings.servers || [])[0] || {};
+    if (!s.address || !s.password) throw new Error('Trojan outbound has no server or password');
+    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'trojan',
+      address: s.address, port: s.port || 443,
+      params: Object.assign(base.params, { password: s.password, flow: s.flow || '' }),
+      configText: String(text || '') }));
+  }
+  if (usable.protocol === 'shadowsocks') {
+    const s = (usable.settings.servers || [])[0] || {};
+    if (!s.address || !s.method) throw new Error('Shadowsocks outbound has no server or method');
+    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'ss',
+      address: s.address, port: s.port || 443,
+      params: Object.assign(base.params, { method: s.method, password: s.password || '' }),
+      configText: String(text || '') }));
+  }
+  const s = (usable.settings.servers || [])[0] || {};
+  if (!s.address) throw new Error('SOCKS outbound has no server');
+  return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'socks',
+    address: s.address, port: s.port || 1080,
+    params: Object.assign(base.params, {
+      username: (s.users || [])[0] ? s.users[0].user : '', password: (s.users || [])[0] ? s.users[0].pass : '' }),
+    configText: String(text || '') }));
+}
+
+/* parseMetricsVars(text) → { upBytes, downBytes } | null (BUILD 2060).
+ * Xray's /debug/vars serves JSON whose "stats" object carries keys of
+ * the form "outbound>>>proxy>>>traffic>>>uplink" / "...>>>downlink".
+ * Sum every matching key. Returns null when the text is not that shape
+ * — the caller reports "stats unavailable", never a guessed zero.
+ * Mirrors host/v2ray-manager.js parseMetricsVars (same shape, both
+ * sides); the stub test locks the two against the same fixture. */
+function parseMetricsVars(text) {
+  let j;
+  try { j = JSON.parse(String(text || '')); } catch { return null; }
+  const stats = (j && j.stats) || null;
+  if (!stats || typeof stats !== 'object') return null;
+  let up = 0, down = 0, found = false;
+  for (const k of Object.keys(stats)) {
+    if (/>>>traffic>>>uplink$/.test(k) && typeof stats[k] === 'number') { up += stats[k]; found = true; }
+    if (/>>>traffic>>>downlink$/.test(k) && typeof stats[k] === 'number') { down += stats[k]; found = true; }
+  }
+  return found ? { upBytes: up, downBytes: down } : null;
+}
+
+window.EmberProfiles = { parseLink, parseSubscriptionBody, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars };

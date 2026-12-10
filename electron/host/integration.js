@@ -163,6 +163,33 @@ function createSvcRouter(deps) {
       default: throw new Error('unknown lantern method ' + String(method));
     }
   });
+  /* BUILD 2060 (engine-2060-v2ray) — the v2ray family routes to the
+   * host-side V2Ray manager (host/v2ray-manager.js), constructed lazily
+   * with the shipped corePaths so no main.js edit is needed: the
+   * manager resolves the xray.exe path from corePaths itself. Verbs:
+   *   v2ray.fetchSubscription {url} → {url, text, status}
+   *   v2ray.pingProfile {configText, socksPort, url?} → {ms, status}
+   *   v2ray.speedTest {configText, socksPort, url} → {bytesPerSecond, bytes, ms, status}
+   *   v2ray.validateConfig {configText} → {valid: true}
+   *   v2ray.readStats {port?} → {upBytes, downBytes}
+   * Every verb fails loudly with a plain-language reason; none of them
+   * leaves anything behind (see the manager header). */
+  let cachedV2ray = null;
+  const v2rayCall = wrap('v2ray-manager', async (method, params) => {
+    if (!cachedV2ray) {
+      const { createV2rayManager } = require('./v2ray-manager');
+      cachedV2ray = createV2rayManager({ corePaths });
+    }
+    const p = params || {};
+    switch (method) {
+      case 'v2ray.fetchSubscription': return cachedV2ray.fetchSubscription(p);
+      case 'v2ray.pingProfile': return cachedV2ray.pingProfile(p);
+      case 'v2ray.speedTest': return cachedV2ray.speedTest(p);
+      case 'v2ray.validateConfig': return cachedV2ray.validateConfig(p);
+      case 'v2ray.readStats': return cachedV2ray.readStats(p);
+      default: throw new Error('unknown v2ray method ' + String(method));
+    }
+  });
   /* deps.killswitchRun(verb, target) → Promise<result>: the
    * host's seam to the one-shot Go helper ember-killswitch
    * (the killswitch verbs live there — static WFP rules
@@ -198,6 +225,7 @@ function createSvcRouter(deps) {
     switch (family) {
       case 'tun': return tunCall(method, params);
       case 'lantern': return lanternCall(method, params);
+      case 'v2ray': return v2rayCall(method, params);
       case 'killswitch': return killswitchCall(method, params);
       default: throw new Error('unknown method ' + String(method));
     }
