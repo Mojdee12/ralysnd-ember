@@ -36,13 +36,20 @@
  *    back-image alpha channel (RGBA), the embedded wizard-exe
  *    icon (go-winres, manifest none), and the OS-close graceful
  *    cancel in the post-Run cleanup.
- *  - Phase 5 CI FIX ROUND (run 48511989381): the ISCC shim trap —
- *    the Chocolatey shim ISCC.exe reports FileVersion 0.0.0.0 and
- *    Get-Command finds it, so the gate MUST resolve the real
- *    compiler (install locations, then the Inno uninstall key)
- *    and re-read the version off THAT file before the pin judges
- *    anything. The lock pins the order: first read, real-compiler
- *    resolution keyed on the unverifiable version, re-read, pin.
+ *  - Phase 5 CI FIX ROUND 2 (run 48515750776): the round-1 fix
+ *    (resolve the real compiler, re-read the version off THAT
+ *    file) still judged a FileVersion — and the REAL compiler
+ *    reports 0.0.0.0 too, so FileVersion detection is useless
+ *    for ISCC entirely. The gate now reads the installed
+ *    version from the Inno uninstall registry key's
+ *    DisplayVersion (both views) and NEVER reads a version off
+ *    a file; a missing key / DisplayVersion fails loudly. The
+ *    lock pins the order: no-compiler throw -> DisplayVersion
+ *    read -> real-compiler resolution -> no-version throw ->
+ *    strict pin, plus a check that NO FileVersion read remains
+ *    in the gate code. The workflow step installs the pinned
+ *    6.7.4 by direct checksum-verified download (choco's
+ *    innosetup tops out at 6.7.1 and can never deliver the pin).
  *
  * Node only, no ports, no processes. Exit code is the gate:
  * 0 = all green. */
@@ -205,7 +212,7 @@ function sectionWizard() {
 
   const build = read(path.join(winWork, 'scripts', 'build-windows.ps1'));
   ok(build.includes('6.7.4') && build.includes('Inno Setup 6.7.4 is required'),
-    'WIZ: the build script gates ISCC on the pinned 6.7.4 (CI installs Inno unpinned via choco)');
+    'WIZ: the build script gates ISCC on the pinned 6.7.4 (CI installs the pinned 6.7.4 by direct checksum-verified download, never unpinned choco)');
   ok(build.includes('manifest.json') && build.includes('totalFiles'),
     'WIZ: the Package stage stamps the real manifest (version + file total) into the wizard staging copy');
   ok(build.includes('go build') && build.includes('-H=windowsgui'),
@@ -280,52 +287,90 @@ function sectionWizard() {
   ok(entries === 53, 'WIZ: the stub list holds 53 suites (a silently dropped suite defeats the ran==listed assertion)', 'found ' + entries);
 }
 
-/* ---------- ISCC shim trap (Phase 5 CI fix round, run 48511989381) ---------- */
+/* ---------- ISCC pin gate (Phase 5 CI fix round 2, run 48515750776) ---------- */
 function sectionIsccShim() {
   const build = read(path.join(winWork, 'scripts', 'build-windows.ps1'));
   /* The gate block: from the ISCC lookup to the dist mkdir that
    * follows it. Every check below slices THIS block, so a gate
    * that moved or vanished fails here rather than passing on
-   * stale text. */
+   * stale text. gateCode is the block with full-line comments
+   * stripped, so the content checks pin CODE — the comments
+   * legitimately narrate the 0.0.0.0 history and must not
+   * satisfy (or trip) a code check. */
   const gateStart = build.indexOf("# Inno Setup's compiler");
   const gateEnd = build.indexOf('New-Item -ItemType Directory -Force "$root\\dist"');
   ok(gateStart >= 0 && gateEnd > gateStart,
     'ISCC: the ISCC gate block is present and bounded in the build script');
   if (gateStart < 0 || gateEnd <= gateStart) return;
   const gate = build.slice(gateStart, gateEnd);
-  ok(gate.includes('0.0.0.0'),
-    'ISCC: the gate names the Chocolatey shim version (0.0.0.0) as the trigger — a version read straight off Get-Command is never trusted');
-  ok(gate.includes('Inno Setup 6_is1'),
-    'ISCC: the real compiler is resolved via the Inno uninstall registry key when the found version is unverifiable');
-  ok(gate.includes('WOW6432Node'),
-    'ISCC: the uninstall-key lookup covers the 32-bit view (Wow6432Node) — the 32-bit installer registers there on 64-bit Windows');
-  const locationsUses = gate.split('$isccLocations | Where-Object').length - 1;
+  const gateCode = gate.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
+  ok(gateCode.includes('.DisplayVersion') &&
+     gateCode.includes('$isccVersion = $isccUninstall.DisplayVersion'),
+    'ISCC: the installed version is read from the uninstall registry key\'s DisplayVersion — never off a file');
+  ok(gateCode.includes("'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Inno Setup 6_is1'"),
+    'ISCC: the DisplayVersion read covers the 64-bit registry view');
+  ok(gateCode.includes("'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Inno Setup 6_is1'"),
+    'ISCC: the DisplayVersion read covers the 32-bit view (Wow6432Node) — the 32-bit installer registers there on 64-bit Windows');
+  /* Round-2 core: NO version read off any file survives. The
+   * round-1 gate re-read FileVersion off the real compiler —
+   * and the real ISCC.exe ALSO reports 0.0.0.0, so that read
+   * could never pass the pin. Stripping the check to
+   * gateCode (comments removed) is load-bearing: the comments
+   * above the gate narrate the FileVersion history. */
+  ok(!gateCode.includes('FileVersion'),
+    'ISCC: NO FileVersion read remains in the gate code (the real ISCC.exe reports 0.0.0.0 too — FileVersion detection is dead for ISCC entirely)');
+  ok(!gateCode.includes('VersionInfo'),
+    'ISCC: NO VersionInfo read remains in the gate code (no version is ever read off any file)');
+  const locationsUses = gateCode.split('$isccLocations | Where-Object').length - 1;
   ok(locationsUses === 2,
     'ISCC: the install locations are consulted TWICE — the PATH-miss fallback AND the real-compiler re-resolution', 'found ' + locationsUses);
-  /* Order pins the fix: first read -> real-compiler resolution
-   * (keyed on the unverifiable version) -> re-read off the real
-   * file -> pin check. Reverting the gate to read the version
-   * straight off the Get-Command result deletes the middle two
-   * steps and trips every ordering check below. */
-  const firstRead = gate.indexOf('(Get-Item $iscc).VersionInfo.FileVersion');
-  const realAssign = gate.indexOf('$iscc = $isccReal');
-  const realGuard = gate.indexOf('if ($isccReal) {');
-  const secondRead = realAssign >= 0
-    ? gate.indexOf('(Get-Item $iscc).VersionInfo.FileVersion', realAssign)
-    : -1;
-  const pinCheck = gate.indexOf('$isccParts.Count -lt 3');
-  ok(firstRead >= 0 && realAssign > firstRead,
-    'ISCC: the real compiler is assigned AFTER the first version read (the shim version is read, then discarded, never judged)');
-  ok(gate.slice(firstRead, realAssign).includes('0.0.0.0'),
-    'ISCC: the re-resolution is keyed on the unverifiable version (0.0.0.0 / missing / unparseable) between the first read and the real assignment');
-  ok(realGuard >= 0 && realGuard < realAssign && secondRead > realAssign,
-    'ISCC: the version is re-read off the real compiler ONLY inside the if ($isccReal) guard — no real compiler, no re-read');
-  ok(pinCheck > secondRead && secondRead >= 0,
-    'ISCC: the 6.7.4 pin check runs AFTER the re-read — the throw judges the real compiler version, never the shim version');
-  ok(gate.includes('found ISCC $isccVersion at $iscc'),
-    'ISCC: the pin throw reports the (re-read) version and the path it came from');
-  ok(gate.includes('6.7.4') && gate.includes('Inno Setup 6.7.4 is required'),
-    'ISCC: the pin stays STRICT 6.7.4 exactly — no warn-only, no silent pass (an unverifiable version still fails loudly)');
+  ok(gateCode.includes('$isccUninstall.InstallLocation') &&
+     gateCode.includes("Join-Path $isccUninstall.InstallLocation 'ISCC.exe'"),
+    'ISCC: the real compiler is resolved via the uninstall key\'s InstallLocation when no install location holds it');
+  ok(gateCode.includes('$iscc = $isccReal'),
+    'ISCC: the resolved real path is what the Package stage invokes (the shim forwards, but the real path is unambiguous)');
+  /* Order pins the fix: no-compiler throw -> DisplayVersion
+   * read -> real-compiler resolution -> no-version throw ->
+   * pin check. Reverting the gate to read a version off a
+   * file deletes the DisplayVersion step and trips the
+   * ordering checks below. */
+  const noCompilerThrow = gateCode.indexOf("throw 'Inno Setup 6 is needed");
+  const displayRead = gateCode.indexOf('$isccVersion = $isccUninstall.DisplayVersion');
+  const realAssign = gateCode.indexOf('$iscc = $isccReal');
+  const noVersionThrow = gateCode.indexOf('if (-not $isccVersion)');
+  const pinCheck = gateCode.indexOf('$isccParts.Count -lt 3');
+  ok(noCompilerThrow >= 0 && displayRead > noCompilerThrow,
+    'ISCC: the DisplayVersion read runs AFTER the no-compiler throw (a missing compiler still fails first, as before)');
+  ok(displayRead >= 0 && realAssign > displayRead,
+    'ISCC: the real compiler is assigned AFTER the DisplayVersion read (the version comes from the registry, the path from the locations/key)');
+  ok(noVersionThrow >= 0 && noVersionThrow > realAssign && noVersionThrow < pinCheck,
+    'ISCC: a missing key / DisplayVersion throws BEFORE the pin check (an unverifiable version fails loudly, never reaches the pin)');
+  ok(gateCode.slice(noVersionThrow, pinCheck).includes('no Inno Setup uninstall registration found'),
+    'ISCC: the no-version throw says the registration/DisplayVersion is missing (not a version mismatch)');
+  ok(pinCheck > realAssign && pinCheck > noVersionThrow,
+    'ISCC: the 6.7.4 pin check runs AFTER the DisplayVersion read and the real-compiler resolution — the throw judges the registry version, never a file version');
+  ok(gateCode.includes('$isccParts = @()') &&
+     gateCode.includes("if ($isccVersion) { $isccParts = $isccVersion.Split('.') }"),
+    'ISCC: the $isccParts null-guard is kept (an empty version still splits to an empty parts list, never a null dereference)');
+  ok(gateCode.includes("$isccParts[0] -ne '6'") && gateCode.includes("$isccParts[1] -ne '7'") &&
+     gateCode.includes("$isccParts[2] -ne '4'"),
+    'ISCC: the pin stays STRICT 6.7.4 exactly — parts 6/7/4 compared one by one, no warn-only, no silent pass');
+  ok(gateCode.includes('found ISCC $isccVersion at $iscc'),
+    'ISCC: the pin throw reports the (registry-read) version and the path it came from');
+  ok(gateCode.includes('Inno Setup 6.7.4 is required'),
+    'ISCC: the pin throw names the pinned 6.7.4');
+  /* The install method is part of the gate: the pin is only
+   * reachable because CI installs that exact version by direct
+   * download — unpinned choco tops out at 6.7.1 and can never
+   * deliver it. */
+  const workflow = read(path.join(winWork, '.github', 'workflows', 'windows.yml'));
+  ok(workflow.includes('https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'),
+    'ISCC: the workflow installs 6.7.4 by direct download from jrsoftware\'s official GitHub release (not choco)');
+  ok(workflow.includes('a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') &&
+     workflow.includes('Get-FileHash') && workflow.includes('-Algorithm SHA256'),
+    'ISCC: the workflow download is SHA-256-verified against the hash in jrsoftware\'s official .issig signature file before installing');
+  ok(!workflow.includes('choco upgrade innosetup') && !workflow.includes('choco install innosetup'),
+    'ISCC: no unpinned choco innosetup install remains in the workflow (choco tops out at 6.7.1 and can never deliver the 6.7.4 pin)');
 }
 
 sectionInstallerTruth();

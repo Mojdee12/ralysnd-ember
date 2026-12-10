@@ -45,10 +45,41 @@ jobs:
           channel: stable
           cache: true
 
-      # Inno Setup 6 is not relied on from the image (build.yml does
-      # the same): ISCC must be on the machine for build-windows.ps1.
-      - name: Inno Setup
-        run: choco upgrade innosetup -y --no-progress
+      # Inno Setup 6.7.4, PINNED (wizard spec §6.1: "Pin Inno Setup
+      # 6.7.4 in CI (download from jrsoftware.org, verify the
+      # checksum per their verification page)"). 6.7.4 EXISTS
+      # officially — jrsoftware.org lists it as the latest Inno
+      # Setup 6 (2026-10-28) — but choco's innosetup package
+      # tops out at 6.7.1 (CI run 48515750776: "InnoSetup v6.7.1
+      # is the latest version available"), so unpinned choco can
+      # never deliver the pin and is NOT used here. Direct
+      # download from jrsoftware's official GitHub release,
+      # SHA-256-verified against the hash in the official .issig
+      # signature file, then a silent install over whatever the
+      # runner pre-installs (6.7.1). /ALLUSERS forces the
+      # all-users install (Qwen review, verified against Inno's
+      # Setup Command Line Parameters: /ALLUSERS instructs Setup
+      # to install in administrative mode where the installer
+      # allows the commandline override, and is ignored where it
+      # does not) so the uninstall registration lands under HKLM,
+      # which is the key build-windows.ps1's gate reads — a
+      # per-user install would register under HKCU and fail the
+      # gate. build-windows.ps1's gate reads the uninstall
+      # the build loudly if the installed version is not
+      # exactly 6.7.4 (ISCC.exe carries no usable FileVersion —
+      # the real compiler reports 0.0.0.0 too, run 48515750776).
+      - name: Inno Setup 6.7.4
+        shell: pwsh
+        run: |
+          $innoUrl = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'
+          $innoSha256 = 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
+          $innoInstaller = Join-Path $env:TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest -Uri $innoUrl -OutFile $innoInstaller
+          $innoHash = (Get-FileHash -Path $innoInstaller -Algorithm SHA256).Hash.ToLower()
+          if ($innoHash -ne $innoSha256) { throw "Inno Setup 6.7.4 download failed verification: SHA-256 $innoHash, expected $innoSha256" }
+          $innoProc = Start-Process -FilePath $innoInstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS' -Wait -PassThru
+          if ($innoProc.ExitCode -ne 0) { throw "Inno Setup 6.7.4 installer exited $($innoProc.ExitCode)" }
+          Remove-Item -Force $innoInstaller
 
       # The Xray engine's pinned sidecars (xray.exe + wintun.dll +
       # geo data) into tools\sidecars\xray, hash-verified.

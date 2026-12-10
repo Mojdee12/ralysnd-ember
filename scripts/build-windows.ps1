@@ -64,44 +64,56 @@ if (-not $iscc) { throw 'Inno Setup 6 is needed for the installer (winget instal
 # BUILD 2059 (Phase 5, wizard spec): Inno 6.7.4 is PINNED — the
 # unique wizard drives setup.exe's exact silent behaviour and the
 # .iss uses 6.7-era dark directives (WizardBackColor /
-# WizardBackImageOpacity). CI installs via unpinned `choco upgrade
-# innosetup -y`, so this gate fails loudly if choco ever floats
-# past 6.7.4 instead of shipping against an unverified Inno.
-$isccVersion = (Get-Item $iscc).VersionInfo.FileVersion
-# BUILD 2059 (Phase 5, CI fix round — CI run 48511989381): the
-# Chocolatey SHIM (C:\ProgramData\Chocolatey\bin\ISCC.exe) carries
-# NO version info (FileVersion 0.0.0.0), and Get-Command DOES find
-# the shim — so the version read above was 0.0.0.0 even though the
-# real compiler was installed, and the pin below threw at
-# Locks-stage startup before any stage ran. A shim version is
-# therefore NEVER judged: when the found version is missing,
-# 0.0.0.0, or unparseable, the REAL compiler is resolved first —
-# the install locations, then the Inno uninstall key (both views:
-# the 32-bit installer registers under Wow6432Node on 64-bit
-# Windows) — the version is re-read off THAT file, and the
-# resolved real path is what the Package stage invokes (the shim
-# forwards, but the real path is unambiguous). Only when no real
-# compiler exists anywhere does the shim version stand — and then
-# the pin below fails loudly as before: an unverifiable version
-# must not ship.
-$isccUnverifiable = (-not $isccVersion) -or ($isccVersion -eq '0.0.0.0') -or
-    (($isccVersion.Split('.') | Where-Object { $_ -notmatch '^\d+$' }) -ne $null)
-if ($isccUnverifiable) {
-    $isccReal = $isccLocations | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $isccReal) {
-        foreach ($isccKey in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
-            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1')) {
-            $isccUninstall = Get-ItemProperty -Path $isccKey -ErrorAction SilentlyContinue
-            if ($isccUninstall -and $isccUninstall.InstallLocation) {
-                $isccCandidate = Join-Path $isccUninstall.InstallLocation 'ISCC.exe'
-                if (Test-Path $isccCandidate) { $isccReal = $isccCandidate; break }
-            }
+# WizardBackImageFile / WizardBackImageOpacity and the hidebevels
+# modifier, all new in 6.7.0; WizardStyle=modern dark and
+# includetitlebar need 6.6.0+). The pin itself was VERIFIED
+# against jrsoftware.org (2026-12-10): 6.7.4 (2026-10-28) EXISTS
+# and is the latest Inno Setup 6 — the spec pin was correct.
+# What was wrong was the INSTALL method (unpinned `choco upgrade
+# innosetup -y`, whose package tops out at 6.7.1 — CI run
+# 48515750776: "InnoSetup v6.7.1 is the latest version available")
+# and the DETECTION method (below). CI now installs 6.7.4 by
+# direct checksum-verified download
+# (.github/workflows/windows.yml); this gate fails loudly if the
+# installed version is anything else instead of shipping
+# against an unverified Inno.
+# BUILD 2059 (Phase 5, CI fix round 2 — CI run 48515750776):
+# FileVersion detection is DEAD for ISCC entirely. Round 1 (run
+# 48511989381) found the Chocolatey SHIM reports 0.0.0.0; round 2
+# proved the REAL compiler (C:\Program Files (x86)\Inno Setup
+# 6\ISCC.exe) ALSO reports 0.0.0.0 — ISCC.exe carries no usable
+# FileVersion at all, so NO version is ever read off any file
+# here. The version comes from the Inno uninstall registry key's
+# DisplayVersion (both views: the 32-bit installer registers
+# under Wow6432Node on 64-bit Windows). A missing key or a
+# missing DisplayVersion is unverifiable and fails loudly below:
+# an unverifiable version must not ship.
+$isccVersion = $null
+foreach ($isccKey in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1')) {
+    $isccUninstall = Get-ItemProperty -Path $isccKey -ErrorAction SilentlyContinue
+    if ($isccUninstall -and $isccUninstall.DisplayVersion) {
+        $isccVersion = $isccUninstall.DisplayVersion
+        break
+    }
+}
+# The REAL compiler path is what the Package stage invokes (the
+# shim forwards, but the real path is unambiguous): the install
+# locations first, then the registry key's InstallLocation.
+$isccReal = $isccLocations | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $isccReal) {
+    foreach ($isccKey in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1')) {
+        $isccUninstall = Get-ItemProperty -Path $isccKey -ErrorAction SilentlyContinue
+        if ($isccUninstall -and $isccUninstall.InstallLocation) {
+            $isccCandidate = Join-Path $isccUninstall.InstallLocation 'ISCC.exe'
+            if (Test-Path $isccCandidate) { $isccReal = $isccCandidate; break }
         }
     }
-    if ($isccReal) {
-        $iscc = $isccReal
-        $isccVersion = (Get-Item $iscc).VersionInfo.FileVersion
-    }
+}
+if ($isccReal) { $iscc = $isccReal }
+if (-not $isccVersion) {
+    throw "Inno Setup 6.7.4 is required (wizard spec pins it); no Inno Setup uninstall registration found (DisplayVersion unreadable) — the installed version cannot be verified"
 }
 $isccParts = @()
 if ($isccVersion) { $isccParts = $isccVersion.Split('.') }
