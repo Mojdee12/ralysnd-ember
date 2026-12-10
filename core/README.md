@@ -1,8 +1,8 @@
-# Firefox Firefox VPN
+# Firefox VPN core
 
 An unofficial Go client for Mozilla's Firefox VPN (IP Protection) service. It signs in with Firefox Accounts, obtains a Guardian ProxyPass, and serves a local SOCKS5 CONNECT proxy through Mozilla's Fastly HTTP/2 (or experimental HTTP/3) proxies. Several accounts can be stored; when the active one has used its quota threshold (95% by default; the last usable account goes on to the end of its quota), the next one takes over without dropping open connections. A built-in web dashboard manages accounts, settings, logs, and connection tests.
 
-The proxy carries TCP traffic from applications configured to use SOCKS5. Firefox does not need to be installed or running. There is no SOCKS5 UDP ASSOCIATE, BIND, TUN interface, or system-wide routing beyond Windows' proxy setting.
+The proxy carries TCP traffic, and UDP on the ports Mozilla's proxy allows, from applications configured to use SOCKS5. Firefox does not need to be installed or running. There is no SOCKS5 BIND; the desktop app adds a TUN mode for the whole computer.
 
 ## Quick start
 
@@ -45,12 +45,13 @@ Tests sit next to the code they cover (`<name>_test.go`). See [ARCHITECTURE.md](
 
 ## Documentation
 
-All maintained documentation is in English.
+The development guides are in English. The public relay setup guide is in Persian.
 
 | Document | Purpose |
 | --- | --- |
 | [Documentation index](doc/README.md) | Task routing and the complete development reference |
 | [Operator guide](doc/OPERATOR.md) | Running on Windows and Linux, systemd, troubleshooting |
+| [API relay setup](../docs/relay/README.md) | Persian setup guide and Cloudflare Worker/PHP examples |
 | [Dashboard](doc/DASHBOARD.md) | Pages, API, login, and request security |
 | [Multi-account mode](doc/MULTI-ACCOUNT.md) | Accounts, failover rules, data folder |
 | [Configuration](doc/CONFIGURATION.md) | `config.json` and the files in the data folder |
@@ -73,7 +74,7 @@ go generate ./cmd/firefox-vpn-core   # icon and version information, after a ver
 go build -trimpath -o dist\firefox-vpn-core.exe ./cmd/firefox-vpn-core
 ```
 
-The ordinary test suite uses local fixtures and synthetic credentials. Real account tests require separate, explicit opt-in; see [TESTING.md](doc/TESTING.md).
+The ordinary test suite uses local fixtures and synthetic credentials. Real account tests require separate, explicit opt-in.
 
 ## Recorded verification and limits
 

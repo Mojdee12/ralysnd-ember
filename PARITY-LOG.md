@@ -396,3 +396,24 @@ back-to-back in ONE build. Running record:
   on 2040 until the owner takes 2041 on his PC. Package grew
   (+80.8 MB installer): the Electron/Chromium runtime is the
   driver; the engine layer itself shrank.
+- BUILD 2059 Phase 3 (Lantern + Xray, 2026-12-10): the dead
+  lantern-bridge/ is DELETED (git rm main.go/go.mod/go.sum;
+  stale `novpn` header, addPrivate/removeServers/smartRouting
+  legs — dead code, no build step ever referenced it), with
+  its unpinned legacy tools/radiance-src tree and the fetch
+  script's $radianceSrcDir variable. The old line above
+  ("Lantern FULLY implemented via radiance (novpn lanternd +
+  a stdio JSON bridge…)") stays as history; the correction
+  recorded here + at :360-368 is the standing truth: lanternd
+  is FULL-VPN radiance e28b971, driven by the Electron host
+  (lantern-manager.js, six-endpoint allowlist), never by a
+  bridge. D-21: the fetch now passes -X
+  …/common.Version=v10.0.5-beta.1 so the binary no longer
+  reports "dev". Host API gains GET /api/lantern/status
+  (alias over allowlisted GET /vpn/status) and GET
+  /api/lantern/logs (read-only tail of
+  %ProgramData%\Lantern\logs); POST /api/lantern/rotate stays
+  404 (flashlight-only). Xray stays patterniha @ 12fd84e
+  (owner decision, D-05); fetch unchanged, xray.exe REQUIRED.
+  Contract T1–T20 20/20 fast + SLOW on Linux; real-binary
+  Lantern/Xray legs are Windows-CI-only by design.

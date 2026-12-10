@@ -23,6 +23,10 @@ func TestTunnelAllowsMozillaPortsAndDirectDestinations(t *testing.T) {
 	if !d.TunnelAllows("github.com", "22") || !d.TunnelAllows("GitHub.com", "22") {
 		t.Error("GitHub's SSH is refused")
 	}
+	// Android's notifications: Google's push server on its own ports.
+	if !d.TunnelAllows("mtalk.google.com", "5228") || !d.TunnelAllows("alt1-mtalk.google.com", "5230") {
+		t.Error("Google's push server is refused")
+	}
 	writeTestGeoIP(t, d, map[string][]string{"private": {"10.0.0.0/8"}})
 	d.applyRouting(config.Routing{Enabled: true, Direct: []string{"domain:bank.test"}})
 	if d.currentRouter() == nil {
@@ -36,10 +40,52 @@ func TestTunnelAllowsMozillaPortsAndDirectDestinations(t *testing.T) {
 	}
 }
 
+// A printer or a shared folder is reachable on its own port with routing off.
+func TestTunnelAllowsTheLocalNetworkOnAnyPort(t *testing.T) {
+	d := newTestDaemon(t)
+	for _, host := range []string{"192.168.1.20", "10.0.0.5", "fd00::5"} {
+		if !d.TunnelAllows(host, "9100") {
+			t.Errorf("%s:9100 is refused", host)
+		}
+	}
+	if d.TunnelAllows("8.8.8.8", "9100") {
+		t.Error("an internet address keeps Mozilla's ports")
+	}
+}
+
+// What leads nowhere is refused at once, whatever the port or the routing; DNS
+// is answered by the proxy, whichever server it is sent to.
+func TestTunnelRefusesDeadEnds(t *testing.T) {
+	d := newTestDaemon(t)
+	writeTestGeoIP(t, d, map[string][]string{"private": {"10.0.0.0/8"}})
+	d.applyRouting(config.Routing{Enabled: true, Direct: []string{"geoip:private"}})
+	for _, host := range []string{"10.10.34.36", "2001:4188:2:600:10:10:34:36", "172.19.0.2", "198.18.0.7"} {
+		if d.TunnelAllows(host, "443") {
+			t.Errorf("TCP to %s is allowed", host)
+		}
+		if d.TunnelAllowsUDP(host, "3478") {
+			t.Errorf("UDP to %s is allowed", host)
+		}
+	}
+	for _, host := range []string{"8.8.8.8", "172.19.0.2"} {
+		if !d.TunnelAllows(host, "53") || !d.TunnelAllowsUDP(host, "53") {
+			t.Errorf("DNS to %s is refused", host)
+		}
+	}
+	for _, host := range []string{"192.168.1.5", "224.0.0.251", "ff02::fb"} {
+		if d.TunnelAllowsUDP(host, "3478") {
+			t.Errorf("UDP to %s is allowed", host)
+		}
+	}
+	if !d.TunnelAllowsUDP("1.2.3.4", "3478") {
+		t.Error("UDP to an address on the internet is refused")
+	}
+}
+
 // The region's app list is read only while routing is on.
 func TestDirectAppsFollowTheRouting(t *testing.T) {
 	d := newTestDaemon(t)
-	if err := writeTestFile(d.paths.RoutingDir, routing.AppListFile("ir"), "cab.snapp.passenger\ncom.digikala\n"); err != nil {
+	if err := writeTestFile(d.paths.RoutingDir, routing.AppListFile("ir"), `{"apps":["cab.snapp.passenger","com.digikala"]}`); err != nil {
 		t.Fatal(err)
 	}
 	d.mu.Lock()
@@ -96,3 +142,28 @@ func writeTestFile(dir, name, content string) error {
 	}
 	return os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
 }
+
+// The VPN's UDP goes through Mozilla on its ports, without QUIC unless the
+// setting asks for it; a direct destination may use any port.
+func TestTunnelAllowsUDP(t *testing.T) {
+	d := newTestDaemon(t)
+	for port, want := range map[string]bool{"3478": true, "50000": true, "443": false, "19302": false, "53": true} {
+		if got := d.TunnelAllowsUDP("peer.example", port); got != want {
+			t.Errorf("port %s: %t", port, got)
+		}
+	}
+	d.mu.Lock()
+	d.cfg.Tun.QUIC = true
+	d.mu.Unlock()
+	if !d.TunnelAllowsUDP("peer.example", "443") {
+		t.Error("tun.quic did not let QUIC through")
+	}
+	writeTestGeoIP(t, d, map[string][]string{"private": {"10.0.0.0/8"}})
+	d.applyRouting(config.Routing{Enabled: true, Direct: []string{"domain:bank.test"}})
+	if !d.TunnelAllowsUDP("www.bank.test", "19302") {
+		t.Fatal("a direct destination may use any port")
+	}
+}
+
+// While WARP carries the connections, UDP to any port on the internet goes
+// (calls); QUIC keeps to tun.quic, and what leads nowhere is still refused.

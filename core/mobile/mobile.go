@@ -8,11 +8,11 @@
 package mobile
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +21,7 @@ import (
 	"github.com/armanlife/firefox-vpn-client/core/internal/config"
 	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
 	"github.com/armanlife/firefox-vpn-client/core/internal/netstate"
+	"github.com/armanlife/firefox-vpn-client/core/internal/securefile"
 	"github.com/armanlife/firefox-vpn-client/core/internal/service"
 	"github.com/armanlife/firefox-vpn-client/core/internal/tun"
 )
@@ -29,7 +30,10 @@ var (
 	mu      sync.Mutex
 	running *service.Daemon
 	done    chan struct{}
-	tunnel  *tun.Tunnel
+	// tunConfigFile is hev-socks5-tunnel's configuration (TunConfig).
+	tunConfigFile string
+	// runDir is the running daemon's data folder.
+	runDir string
 	// stopErr and stoppedAt are why and when the daemon last stopped by
 	// itself (Run returned without Stop).
 	stopErr   error
@@ -41,33 +45,43 @@ var (
 // at once (its port taken) would otherwise loop.
 const restartPause = 5 * time.Second
 
-// tunMTU is the VPN interface's MTU; the app sets the same on its
-// VpnService.Builder. It starts at the 1500 default and the app may
-// lower it (build 2038, Iran-priority queue 2f, custom tunnel MTU)
-// before StartTun; the gVisor stack and the interface must agree, or
-// frames larger than the interface are dropped. Clamped 1280..1500:
-// 1280 is the IPv6 minimum MTU (the floor), and above 1500 is
-// pointless on a phone VPN path. A corrupt or out-of-range value can
-// never break a connect: it clamps instead.
-var tunMTU uint32 = 1500
+// What hev-socks5-tunnel waits for (tun2socksConfig), in milliseconds.
+const (
+	// tunConnectTimeout bounds a connection through the proxy, which may first
+	// wake and connect to Mozilla.
+	tunConnectTimeout = 30_000
+	// tunIdleTimeout closes a TCP connection that carried nothing for a day: an
+	// app's long quiet connection (a messenger's) stays, as the proxy has no
+	// limit of its own (config.IdleTimeout). hev's default is 5 minutes.
+	tunIdleTimeout = 24 * 60 * 60 * 1000
+	// tunUDPIdleTimeout closes a UDP flow without packets for this long, as the
+	// proxy does (udpFlowIdle).
+	tunUDPIdleTimeout = 2 * 60 * 1000
+)
 
-// SetTunMTU sets the MTU StartTun gives the tunnel's stack, clamped
-// to 1280..1500 (see tunMTU). The app calls it at each connect, before
-// StartTun; a running tunnel keeps its start MTU.
-func SetTunMTU(mtu int32) {
-	if mtu < 1280 {
-		mtu = 1280
-	} else if mtu > 1500 {
-		mtu = 1500
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	tunMTU = uint32(mtu)
-}
+// tunMaxSessions is how many connections and UDP flows hev-socks5-tunnel keeps.
+// Beyond it the one idle longest ends, before the core's TUN listener reaches its
+// limit (service.tunMaxConnections) and refuses the new one: a flow refused by
+// the VPN's rule takes a place until tunUDPIdleTimeout, and an app sending to
+// many peers would otherwise fill them.
+const tunMaxSessions = 3000
 
 // Start runs the daemon with its data in dataDir (created when missing),
 // with the proxy on or off (SetOn). It returns once the daemon is started;
 // Run continues in the background.
+// SetTimeZone sets the core's local time to the phone's: Go on Android does
+// not read the phone's time zone and keeps UTC, so a day (the data usage,
+// the logs) would start at UTC midnight (03:30 in Tehran). name is the IANA
+// zone (Asia/Tehran), found in Android's own time zone data; offsetSeconds,
+// the zone's offset now, stands in when it is not there.
+func SetTimeZone(name string, offsetSeconds int32) {
+	if loc, err := time.LoadLocation(name); err == nil {
+		time.Local = loc
+		return
+	}
+	time.Local = time.FixedZone(name, int(offsetSeconds))
+}
+
 func Start(dataDir string, on bool) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -85,19 +99,30 @@ func Start(dataDir string, on bool) error {
 	// on the API port before this run has bound it; Run writes a new one
 	// once it has.
 	_ = os.Remove(paths.LocalToken)
+	tunConfigFile = filepath.Join(paths.Dir, "tun2socks.yml")
+	_ = os.Remove(tunConfigFile)
+	// What the app's in-app updates of 1.0.6 downloaded: nothing removes it
+	// now that the app no longer installs updates.
+	_ = os.RemoveAll(filepath.Join(paths.Dir, "update"))
 	if err := useAndroidRoots(paths.Dir); err != nil {
 		return err
 	}
 	if err := neverSleep(paths.Config); err != nil {
 		return err
 	}
+	checkPidfd()
+	crashes := catchCrashes(paths.Dir)
+	previous := startDiagnostics(paths.Dir, paths.LogDir)
 	d, err := service.NewDaemon(paths, false)
 	if err != nil {
+		stopDiagnostics(paths.Dir)
 		return err
 	}
-	// Every app on the phone can reach its loopback: the API answers only
-	// this app (the local token) and a browser it signs in.
-	d.RequireLocalToken()
+	logCrashes(crashes)
+	logDiagnostics(previous)
+	runDir = paths.Dir
+	// Each Android user gets its own listener, protected by its local token.
+	d.UsePrivateDashboard()
 	if !on {
 		d.Off()
 	}
@@ -118,6 +143,7 @@ func Start(dataDir string, on bool) error {
 			}
 			stopErr, stoppedAt = err, time.Now()
 			logx.Error("the core stopped err=%s", logx.Err(err))
+			stopDiagnostics(paths.Dir)
 		}
 		mu.Unlock()
 	}()
@@ -136,7 +162,13 @@ func Stop() {
 	}
 	d.Shutdown()
 	<-finished
+	stopDiagnostics(runDir)
 }
+
+// Note writes what the app saw into the core's log ("android: ..."): the
+// device, the memory warnings Android sends, the VPN service's end, so a log
+// shows what happened around a run that ended.
+func Note(message string) { logx.Info("android: %s", message) }
 
 // SetOn turns the proxy on or off; the daemon and its API keep running.
 func SetOn(on bool) {
@@ -148,8 +180,7 @@ func SetOn(on bool) {
 	}
 }
 
-// Connect turns the proxy on for the user (the button): the core turns it
-// off again when it does not reach Mozilla within a minute (IsOn).
+// Connect turns the proxy on and tries to reach Mozilla within a minute.
 func Connect() {
 	mu.Lock()
 	d := running
@@ -166,6 +197,15 @@ func IsOn() bool {
 	d := running
 	mu.Unlock()
 	return d != nil && d.IsOn()
+}
+
+// ConnectPending keeps the Android notification in its connecting state
+// during the core's explicit connection attempts.
+func ConnectPending() bool {
+	mu.Lock()
+	d := running
+	mu.Unlock()
+	return d != nil && d.ConnectPending()
 }
 
 // NetworkChanged tells the core about Android's network: connected or
@@ -190,6 +230,17 @@ func LastError() string {
 		return ""
 	}
 	return stopErr.Error()
+}
+
+// DashboardAddress is the local API's address, or empty until it is ready.
+func DashboardAddress() string {
+	mu.Lock()
+	d := running
+	mu.Unlock()
+	if d == nil {
+		return ""
+	}
+	return d.PrivateDashboardAddress()
 }
 
 // DirectApps lists, one per line, the apps of the routing region that the
@@ -267,55 +318,92 @@ func Running() bool {
 	return running != nil
 }
 
-// StartTun takes over the VPN's TUN device fd (Android's VpnService): the
-// phone's TCP connections go through the proxy, DNS is answered with fake
-// addresses that stand for names, and other UDP is refused. The fd is
-// closed by StopTun, or here when the stack does not start (the VPN then
-// ends instead of holding the phone's traffic). The app must exclude itself
+// TunMTU is tun.mtu, the VPN interface's MTU the user chose, or 0 for the
+// app's own; the app sets its VPN to it (CoreService.kt), and TunConfig
+// uses it too.
+func TunMTU() int32 {
+	mu.Lock()
+	defer mu.Unlock()
+	if running == nil {
+		return 0
+	}
+	return int32(running.TunMTU())
+}
+
+// TunConfig makes the VPN's way into the core, for a device of the given MTU:
+// it opens the core's TUN listener, which the proxy's rules for the VPN apply
+// to, and writes the configuration of hev-socks5-tunnel, the C library that
+// turns the VPN's packets into SOCKS5 connections. It returns the file's path;
+// the app runs the library with it (Tun2Socks.kt). The app must exclude itself
 // from the VPN, so the core's own connections do not loop back into it.
-func StartTun(fd int32) (err error) {
-	defer func() {
-		if err != nil {
-			_ = os.NewFile(uintptr(fd), "tun").Close()
-		}
-	}()
+func TunConfig(mtu int32) (string, error) {
+	if m := TunMTU(); m > 0 {
+		mtu = m
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	d := running
 	if d == nil {
-		return errors.New("the core does not run")
+		return "", errors.New("the core does not run")
 	}
-	if tunnel != nil {
-		tunnel.Stop()
-		tunnel = nil
-	}
-	dial := func(ctx context.Context, target string) (net.Conn, error) {
-		// Read each time: the port or the login may have changed.
-		addr, user, password := d.ProxyEndpoint()
-		if addr == "" {
-			return nil, errors.New("the proxy is not listening")
-		}
-		dialer, err := tun.SOCKS5Dialer(addr, user, password)
-		if err != nil {
-			return nil, err
-		}
-		return dialer(ctx, target)
-	}
-	t, err := tun.Start(int(fd), tunMTU, dial, d.TunnelAllows, tun.NewFakeDNS())
+	addr, user, password, err := d.OpenTunListener()
 	if err != nil {
-		return err
+		return "", err
 	}
-	tunnel = t
-	return nil
+	config, err := tun2socksConfig(mtu, addr, user, password)
+	if err != nil {
+		return "", err
+	}
+	if err := securefile.WritePrivate(tunConfigFile, []byte(config)); err != nil {
+		return "", err
+	}
+	return tunConfigFile, nil
 }
 
-// StopTun ends the VPN's stack and closes its device.
+// StopTun closes what TunConfig made; the app has stopped the library.
 func StopTun() {
 	mu.Lock()
-	t := tunnel
-	tunnel = nil
+	d, file := running, tunConfigFile
 	mu.Unlock()
-	if t != nil {
-		t.Stop()
+	if d != nil {
+		d.CloseTunListener()
 	}
+	if file != "" {
+		_ = os.Remove(file)
+	}
+}
+
+// tun2socksConfig is the library's configuration. DNS sent to the VPN's server
+// (CoreService.kt) is answered by the library with fake addresses, from the
+// range the core knows as such (tun.IsFake), and a connection to one reaches
+// the proxy with the name it stands for. pipeline: it sends the SOCKS5 handshake
+// in one go; otherwise the kernel holds each of its first two messages for 200
+// ms (MSG_MORE), which every new connection would wait for.
+func tun2socksConfig(mtu int32, listener, user, password string) (string, error) {
+	host, port, err := net.SplitHostPort(listener)
+	if err != nil {
+		return "", err
+	}
+	network, netmask := tun.FakeNet()
+	return fmt.Sprintf(`tunnel:
+  mtu: %d
+socks5:
+  address: '%s'
+  port: %s
+  udp: udp
+  pipeline: true
+  username: '%s'
+  password: '%s'
+mapdns:
+  address: 172.19.0.2
+  port: 53
+  network: %s
+  netmask: %s
+  cache-size: 10000
+misc:
+  connect-timeout: %d
+  tcp-read-write-timeout: %d
+  udp-read-write-timeout: %d
+  max-session-count: %d
+`, mtu, host, port, user, password, network, netmask, tunConnectTimeout, tunIdleTimeout, tunUDPIdleTimeout, tunMaxSessions), nil
 }

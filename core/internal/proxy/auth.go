@@ -15,9 +15,16 @@ func refreshRuntimeAuth(ctx context.Context, auth *runtimeAuth) (*runtimeAuth, e
 	if auth == nil || auth.Token == nil || auth.Token.RefreshToken == "" {
 		return nil, fmt.Errorf("no refresh token available")
 	}
-	ctx, cancel := context.WithTimeout(ctx, APIRequestTimeout)
-	token, err := fxa.RefreshToken(ctx, auth.Token.RefreshToken, auth.Token.ClientID)
-	cancel()
+	// Build 2033: a browser-minted (Fenix) token refreshes as
+	// Fenix; a desktop-minted one keeps the JSON route.
+	// Upstream's RefreshToken always uses the desktop client.
+	var token *fxa.TokenResponse
+	var err error
+	if auth.Token.ClientID != "" {
+		token, err = fxa.RefreshTokenForClient(fxa.WithRequestTimeout(ctx, APIRequestTimeout), auth.Token.RefreshToken, auth.Token.ClientID)
+	} else {
+		token, err = fxa.RefreshToken(fxa.WithRequestTimeout(ctx, APIRequestTimeout), auth.Token.RefreshToken)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -19,7 +19,7 @@ Accounts added from the dashboard take effect immediately. After `-add-account` 
 
 ## Portable data folder
 
-All data lives in a `user-data` folder **next to the executable**. A core in the Windows desktop app's `core` folder (or beside `firefox-vpn.exe`) uses the app's `user-data` instead, so the core shares the app's accounts and settings. The one exception is a core beside the macOS or Linux app (`firefox_vpn` in the same folder, without a `portable` file): it uses the app's data folder (`~/Library/Application Support/Firefox VPN Client`, or `$XDG_DATA_HOME/firefox-vpn-client`). (Not `data`: Flutter keeps its own files in a `data` folder beside the app.) Moving the program's folder moves its data. If the folder is read-only (for example under `Program Files`), startup fails with a message; move the program or pass `-data-dir`.
+All data lives in a `user-data` folder **next to the executable**. A core in the Windows desktop app's `core` folder (or beside `firefox-vpn.exe`) uses the app's `user-data` instead, so the core shares the app's accounts and settings. The one exception is a core beside the macOS or Linux app (`arman_vpn` in the same folder, without a `portable` file): it uses the app's data folder (`~/Library/Application Support/Firefox VPN`, or `$XDG_DATA_HOME/firefox-vpn`). (Not `data`: Flutter keeps its own files in a `data` folder beside the app.) Moving the program's folder moves its data. If the folder is read-only (for example under `Program Files`), startup fails with a message; move the program or pass `-data-dir`.
 
 ```text
 <program folder>/
@@ -49,7 +49,8 @@ Files are written atomically with owner-only permissions on POSIX systems. On Wi
 | `proxy.username`, `proxy.password` | empty | When set (both), SOCKS5 clients must log in with them (RFC 1929); set them whenever the proxy listens on the network |
 | `proxy.country` | empty | Country code or name; empty is Auto (recommended, the `REC` location); `fastest` is Auto (fastest), the lowest real delay at each start |
 | `proxy.server` | empty | Exact upstream `host:port`; mutually exclusive with `country` |
-| `proxy.transport` | `h2` | `h2` (HTTP/2 over TCP) or `h3` (HTTP/3 over QUIC) |
+| `proxy.transport` | `h2` | `h2` (HTTP/2 over TCP), `h3` (HTTP/3 over QUIC), or `h1` (HTTP/1.1 over TLS: a TLS connection to Mozilla per tunnel carrying one CONNECT, with one spare kept ready; for networks that slow or cut long connections; UDP keeps its own HTTP/2 connection). It is the transport tried first: when it does not connect, or keeps failing, the others are used instead (SESSIONS.md, Transport fallback); the setting stays |
+| `proxy.ip_version` | `auto` | The IP version of the connections to Mozilla's servers alone (the sign-in, the DNS, and the API keep their own): `auto` tries IPv4 first and IPv6 when IPv4 does not connect (IPv6 addresses are looked up only then); `dual` both at once, interleaved, the first to connect taken; `ipv6_first` IPv6 first, then IPv4; `ipv4` and `ipv6` keep to one. A step that another follows gets half the time left. Through `network.upstream_proxy` the proxy picks |
 | `proxy.upstream_connections` | `1` | Upstream sessions; client-IP affinity above 1 |
 | `proxy.max_connections` | `256` | Concurrent SOCKS clients; `0` disables the limit |
 | (fixed) `config.ConnectTimeout` | `20s` | Upstream dial/handshake and CONNECT opening budget; not in `config.json` |
@@ -60,13 +61,26 @@ Files are written atomically with owner-only permissions on POSIX systems. On Wi
 | `accounts.order` | `[]` | Priority order: `{"id": "...", "enabled": true}` entries |
 | `dashboard.enabled` / `listen` | `true` / `127.0.0.1:10820` | Web dashboard; `enabled` can only be changed in the file |
 | `dashboard.username` / `password_hash` | empty | Dashboard login; set from Settings or `-panel` (bcrypt hash) |
-| `network.api_relay` | empty | The user's own relay (an `https://` URL; a Cloudflare Worker or a PHP file, [scripts/relay](../scripts/relay)) for the FxA, Guardian, Remote Settings, geo-file, and flag requests; see [OPERATOR.md](OPERATOR.md#guardian-returns-http-451-region_unavailable) |
+| `network.api_relay` | empty | The user's own relay (an `https://` URL; a Cloudflare Worker or a PHP file, [docs/relay](../../docs/relay)) for the FxA, Guardian, Remote Settings, geo-file, and flag requests; see [OPERATOR.md](OPERATOR.md#guardian-returns-http-451-region_unavailable) |
+| `network.api_relay_enabled` | `true` | Enables only the personal relay; off preserves its address and does not disable shared relays |
+| `network.shared_relay_enabled` | `true` | Shared Guardian relay recovery after HTTP 451, independent of the personal switch. An enabled personal relay takes priority; a disabled saved personal address does not block shared recovery |
+| `network.api_relay_ech` | `on` | Encrypted Client Hello to the relay, so the network does not see its name: `on` (or empty: with ECH when the relay's name has a key, otherwise without), `require` (no request without ECH), or `off`. A relay on Cloudflare takes it; see [OPERATOR.md](OPERATOR.md#hiding-the-relays-name-ech) |
+| `network.warp_enabled` | `true` | WARP when Mozilla does not answer directly ([OPERATOR.md](OPERATOR.md#warp-cloudflare)); needs the engine beside the core and no upstream proxy on |
+| `network.warp_always` | `false` | With `warp_enabled`: Mozilla through WARP from the start, never directly |
+| `network.warp_only` | `false` | WARP alone, without Mozilla: sites see the user's own country, UDP does not go through |
+| `network.upstream_proxy_enabled` | `false` | Uses `network.upstream_proxy`; off keeps it and its login, and connects directly. Saving an address where there was none turns it on |
+| `network.upstream_proxy_type` | empty | The upstream proxy's kind: `socks5`, `http` (HTTP CONNECT), or empty to find out which it speaks, SOCKS5 first, at the first connection and again after one fails. A pasted `http://` or `socks5://` address sets it on saving |
+| `network.upstream_proxy` | empty | `host:port` of the user's own SOCKS5 or HTTP proxy, for a network that blocks or slows Mozilla: while on, every connection to Mozilla and to the control plane goes through it. Not this program's own port. HTTP/3 is not used then. [OPERATOR.md](OPERATOR.md#upstream-proxy) |
+| `network.upstream_proxy_username` / `upstream_proxy_password` | empty | Its login, both or neither, up to 255 bytes each. In `config.json` as it is, like `proxy.password` |
+| `network.hello_split` | `auto` | Automatic mode tries fragmentation when a Guardian token request needs it. Manual choices are `off`, `first-byte`, `sni`, and `record`. Find it under TLS fragmentation in the app or dashboard settings. |
+| `network.api_relay_ech_config` | empty | Where the ECH key comes from: empty, the relay's own name's HTTPS DNS record; a name, that name's record (for a Cloudflare relay, any Cloudflare name, such as `cloudflare-ech.com`); or the key itself (an ECHConfigList in base64) |
 | `network.guardian_endpoint` | `https://vpn.mozilla.org` | Guardian API endpoint |
 | `dns.servers` | DNS over HTTPS to 1.1.1.1, 8.8.8.8, and 9.9.9.9 ("Automatic") | DNS servers for the names this program resolves itself (Mozilla's and Firefox Accounts' servers), queried together (first answer wins): `https://…/dns-query` (DNS over HTTPS), `tls://host` (DNS over TLS), or an IP address (plain DNS). Empty uses the system resolver. Connections routed directly use the system resolver whatever this says: they go to the local country's sites, which its DNS answers best. See [OPERATOR.md](OPERATOR.md#dns-and-filtering) |
-| `dns.fallback_to_system` | `true` | Use the system resolver when every configured server fails |
+| `dns.fallback_to_system` | `true` | Ask the system resolver too when the configured servers have not answered within 1 s, or at once while they are failing; a block-page answer (10.10.34.x) is used only when they all fail |
 | `routing.enabled` | `false` | Send the region's destinations and those named by `routing.direct` directly, refuse `routing.block`; the rest through Mozilla ([CONFIGURATION.md](CONFIGURATION.md#routing)) |
 | `routing.region` | `ir` | `ir`, `cn`, `ru`, `af`, `tr`, `id`, `br`, or `""` (none): its preset Direct rules, plus `geoip:private`, are written into `routing.direct`; another region swaps them |
 | `routing.direct` / `block` | Iran's presets / empty | Rules, editable: geosite:TAG, geoip:TAG, ext:FILE:TAG, domain:, full:, keyword:, regexp:, IP, CIDR |
+| `routing.warp` | Telegram, Instagram, WhatsApp, YouTube | Rules for destinations that go through WARP alone while WARP carries the connections; a list of defaults alone follows the defaults as they grow |
 | `routing.resolve_domains` | `false` | Look names up to apply IP rules (DNS over HTTPS through Mozilla, never the local DNS) |
 | `routing.geosite_url` / `geoip_url` / `update_interval` | Iran-v2ray-rules `geosite.dat` / Iran-v2ray-rules `geoip.dat` / `240h` | List sources and how often they are downloaded again |
 | `system_proxy.mode` | `clear` | Windows, applied by the tray, the app mode, or the status screen running the proxy; the user's choice is kept here, so the next start uses it: `set` (Windows' proxy setting points at the local proxy while it runs) or `clear` (system proxy off, once); any other value is refused |
@@ -92,6 +106,8 @@ Rules:
 3. Usage is read from the quota headers of every pass request (about every 8 minutes). Between readings, the tunnel traffic since the last one is added to it; once that estimate is within 5 GiB of the threshold, a `HEAD` request reads the usage after every 512 MiB of tunnel traffic, so a large transfer cannot run far past the threshold.
 4. Failures that affect every account alike (network errors, Guardian 5xx, HTTP 451) do not switch accounts.
 5. When no account is usable, new tunnels stop once the current pass expires; the status file reports `last_error=no_usable_account` with `next_attempt_at`, and the daemon retries at the earliest quota reset (capped at six hours). Before that, an account set aside at the threshold with quota left is used again, so no quota goes unused. This includes an account set aside a moment before: when the account that was to take over at the threshold cannot supply a pass (it must sign in again, Guardian refuses it, or the request fails for every account alike), the account set aside goes on with the pass it supplied and is ready and active again. The same holds when a quota check set it aside: it goes on with its current pass, and the switch is tried again at the next check or renewal.
+
+6. What is shown follows the reset by itself: once it has passed, an account shows as ready with nothing used and no reset date (`Account.AfterReset`, in `GET /accounts` and the account list), until the next reading gives the real numbers. This asks Mozilla nothing, so a core at rest stays at rest. A reading with room (**Refresh quota**, or its next pass) also makes a reserved account ready again.
 
 The active account id survives restarts in `user-data/state.json`. `status.json` adds `active_account` (label or email) to the fields documented in [CONFIGURATION.md](CONFIGURATION.md).
 

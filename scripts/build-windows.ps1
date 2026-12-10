@@ -96,7 +96,7 @@ try {
 # this list: it builds its own fixtures and runs as its own
 # blocking gate immediately after the loop (see "HTTP-API
 # contract suite" below) — putting it in $stubSuites would
-# break the 52-count assertion and hide it among the stub
+# break the 51-count assertion and hide it among the stub
 # locks. (BUILD 2059: the probe2044 trio — probe2044.js /
 # probe2044-stub.cjs / run-probe2044.sh — was deleted with the
 # engine cut; the stub spoke the retired v1 service protocol
@@ -124,7 +124,6 @@ $stubSuites = @(
     'foundation2050-stub-test.cjs',
     'installer2050-stub-test.cjs',
     'tun2050-stub-test.cjs',
-    'mozilla2050-stub-test.cjs',
     'converge2050-stub-test.cjs',
     'quitsettle2050-stub-test.cjs',
     'lantern2050-stub-test.cjs',
@@ -142,18 +141,22 @@ $stubSuites = @(
     # BUILD 2052: the repair locks (W1–W6).
     'repair2052-stub-test.cjs',
     # BUILD 2053: the convicted-defect locks (M1–M5).
-    'repair2053-mozilla-stub-test.cjs',
+    # (repair2053-mozilla-stub-test.cjs deleted in Phase 3 —
+    # its locks are re-expressed as repair2059-mozilla-signin.)
     'repair2053-m5-stub-test.cjs',
     # BUILD 2054: the Mozilla acceptance locks (F1 panel/sweep,
-    # F2 donor ownership + traffic-proven verdict, F3 view bypass).
-    'repair2054-mozilla-stub-test.cjs',
-    # BUILD 2055: the Mozilla streaming-ping locks, the kill-switch
-    # locks (renderer + host/helper), the service-log scrub + DACL
-    # locks, and the name-removal gate (WS5).
-    'repair2055-mozilla-stub-test.cjs',
+    # F2 donor ownership + traffic-proven verdict, F3 view bypass)
+    # deleted in Phase 3 — re-expressed as
+    # repair2059-mozilla-acceptance (this list), plus the M3
+    # failedFast + host-stop locks.
+    # BUILD 2055: the Mozilla streaming-ping locks (deleted in
+    # Phase 3 — re-expressed as repair2059-mozilla-ping), the
+    # kill-switch locks (renderer + host/helper), the service-log
+    # scrub + DACL locks, and the name-removal gate (WS5).
     # BUILD 2056 (WS-A): the Mozilla ping busy-state, refusal-
-    # note and pass-gate locks + the connect-handoff (A4) lock.
-    'repair2056-mozilla-stub-test.cjs',
+    # note and pass-gate locks + the connect-handoff (A4) lock
+    # deleted in Phase 3 — re-expressed as
+    # repair2059-mozilla-pinggate (this list).
     # BUILD 2056 (WS-C): the problem-report completeness gate
     # (per-source sections, service.log tail, problem retention).
     'repair2056-report-stub-test.cjs',
@@ -189,7 +192,21 @@ $stubSuites = @(
     # BUILD 2059 (Phase 2 defense, CI run 48367580715): the
     # teardown regression locks — T5 arm-window finally (L1)
     # and httpApi.stop() vs stalled sockets (L2).
-    'repair2059-teardown-stub-test.cjs'
+    'repair2059-teardown-stub-test.cjs',
+    # BUILD 2059 (Phase 3 fix round, H1/H2/M3/L1): the deleted
+    # Mozilla lock suites re-expressed — the acceptance locks
+    # (traffic proof, donor ownership, panel/sweep) + the
+    # failedFast + host-stop + lanternLogs locks, the streaming
+    # ping locks (wire split: stream {codes, fresh, stream:true}
+    # vs batch {codes, fresh:true}), the ping busy-state /
+    # refusal-note / pass-gate locks, and the sign-in locks.
+    # (The Phase 3 rebase's claim that these were "re-expressed
+    # as contract tests T21/T22" was an overclaim: T21/T22 cover
+    # bootstrap + PKCE sign-in + source pins only.)
+    'repair2059-mozilla-acceptance-stub-test.cjs',
+    'repair2059-mozilla-ping-stub-test.cjs',
+    'repair2059-mozilla-pinggate-stub-test.cjs',
+    'repair2059-mozilla-signin-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {
@@ -282,7 +299,7 @@ Write-Host 'Go targeted lock OK (BUILD 2058 L-1)'
 # per the 2050 gate. Its successor runs BLOCKING after the
 # sidecar staging + dep audit (see "HTTP-API contract suite"
 # below): electron/tools/http-api-contract-suite.cjs
-# (T1–T20), the same real-payload discipline against the live
+# (T1–T23), the same real-payload discipline against the live
 # HTTP API + WS push channel (contract-suite.cjs is now its
 # delegating entry point; run-contract-suite.sh just runs it).
 # BUILD 2050 (WS-F): the R-36 harness gate. Tier (a) — the
@@ -413,12 +430,12 @@ if ($LASTEXITCODE -ne 0) { throw 'BUILD 2052 dep-audit FAILED: a shipped binary 
 Write-Host 'BUILD 2052 dep-audit OK (every shipped binary starts on a clean machine)'
 } # end STAGE Build
 
-# --- STAGE: ContractSuite (section 9: HTTP-API contract suite T1-T20) ---
+# --- STAGE: ContractSuite (section 9: HTTP-API contract suite T1-T23) ---
 if ($Stage -in 'Full', 'ContractSuite') {
 # --- HTTP-API contract suite (BUILD 2059 Phase 2, BLOCKING) ---
 # The real-payload shell<->host contract gate, successor to the
 # retired pipe contract suite (see "Contract suite" below):
-# electron/tools/http-api-contract-suite.cjs (T1–T20) drives the
+# electron/tools/http-api-contract-suite.cjs (T1–T23) drives the
 # REAL renderer code against the REAL host over the REAL HTTP
 # API + WS push channel, on loopback.
 #
@@ -436,7 +453,7 @@ if ($Stage -in 'Full', 'ContractSuite') {
 # CONTRACT_SUITE_SLOW=1 runs the 120 s long-poll leg too (M2:
 # it never ran in CI before because no step set the flag —
 # this step is that step). It is deliberately NOT in
-# $stubSuites: that list's count assertion stays 52, and this
+# $stubSuites: that list's count assertion stays 51, and this
 # gate has its own step and failure message. A red suite fails
 # the build — a lock that only runs when a human remembers it
 # is not a lock.
@@ -445,8 +462,8 @@ if (-not (Test-Path $contractSuite)) { throw "HTTP-API contract suite missing on
 $env:CONTRACT_INSTALL_ROOT = $out
 $env:CONTRACT_SUITE_SLOW = '1'
 node $contractSuite
-if ($LASTEXITCODE -ne 0) { throw 'HTTP-API contract suite FAILED (electron/tools/http-api-contract-suite.cjs, T1–T20)' }
-Write-Host 'HTTP-API contract suite OK (T1–T20)'
+if ($LASTEXITCODE -ne 0) { throw 'HTTP-API contract suite FAILED (electron/tools/http-api-contract-suite.cjs, T1–T23)' }
+Write-Host 'HTTP-API contract suite OK (T1–T23)'
 } # end STAGE ContractSuite
 
 # --- STAGE: TierB (section 10: R-36 harness tier-(b) real-machine legs) ---

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
 	"github.com/armanlife/firefox-vpn-client/core/internal/proxy"
 	"github.com/armanlife/firefox-vpn-client/core/internal/routing"
+	"github.com/armanlife/firefox-vpn-client/core/internal/tun"
 )
 
 // listDownloadTimeout bounds downloading both routing lists.
@@ -26,22 +29,18 @@ const listDownloadTimeout = 3 * time.Minute
 // routingCheckInterval is how often the update loop checks the lists' age.
 const routingCheckInterval = time.Hour
 
-// The missing-lists retry ladder (build 2116): the first
-// retry after a failed download while the lists are
-// missing, and its cap. Stale-but-present lists keep the
-// hourly cadence; only absence climbs the ladder.
-const (
-	routingMissingRetryMin = 30 * time.Second
-	routingMissingRetryMax = 5 * time.Minute
-)
-
 // routingState is the daemon's routing: the router built from the
 // settings and the lists, and the state of the list updates.
 type routingState struct {
-	mu        sync.Mutex
-	router    *routing.Router
-	err       string // why routing is on but not working
-	updating  bool
+	mu       sync.Mutex
+	router   *routing.Router
+	err      string // why routing is on but not working
+	updating bool
+	// refetch asks the update loop for one download even though the lists
+	// look current: they are on disk and fresh, but a rule cannot find its
+	// tag in them, so they are the wrong lists however they got there.
+	// Cleared when that download is attempted, so it cannot loop.
+	refetch   bool
 	lastCheck time.Time
 	lastErr   string
 	wake      chan struct{}
@@ -97,7 +96,22 @@ func (d *Daemon) applyRouting(cfg config.Routing) {
 	}
 	d.routing.mu.Lock()
 	d.routing.router, d.routing.err = router, problem
+	// Lists that are present and current but miss a tag a rule needs are
+	// the wrong lists: the source record may be absent, so the usual
+	// staleness and source checks both say there is nothing to do, and
+	// routing would stay broken until the files simply aged out. Ask for
+	// one download instead.
+	needsLists := problem != "" && router == nil
+	if needsLists {
+		d.routing.refetch = true
+	}
 	d.routing.mu.Unlock()
+	if needsLists {
+		select {
+		case d.routing.wake <- struct{}{}:
+		default:
+		}
+	}
 	if engine := d.currentEngine(); engine != nil {
 		engine.routed.SetRouter(router)
 	}
@@ -119,17 +133,79 @@ func (d *Daemon) DirectApps() []string {
 }
 
 // TunnelAllows reports whether the VPN (the phone's, or the computer's TUN
-// mode) sends a connection to host:port to the proxy: a port Mozilla's
-// proxy carries (and GitHub's SSH, which goes to its HTTPS port), or a
-// destination the routing sends directly (any port). Others are refused at
-// once rather than tried: Mozilla would refuse them, and they must not go
-// out directly.
+// mode) sends a connection to host:port to the proxy: DNS, which the proxy
+// answers itself; a port Mozilla's proxy carries (and GitHub's SSH, which goes
+// to its HTTPS port); or a destination that goes directly (any port): the local
+// network's, or one the routing sends so.
+// Others are refused at once rather than tried: Mozilla would refuse them, and
+// they must not go out directly. So are the addresses that lead nowhere
+// (tunnelDeadEnd), so that the app asks for the name again.
 func (d *Daemon) TunnelAllows(host, port string) bool {
-	if proxy.Carried(host, port) {
+	if port == proxy.DNSPort {
+		return true
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && tunnelDeadEnd(ip) {
+		return false
+	}
+	if proxy.Carried(host, port) || proxy.LocalAddress(host) {
 		return true
 	}
 	r := d.currentRouter()
 	return r != nil && r.Decide(context.Background(), host, nil) == routing.Direct
+}
+
+// tunnelDeadEnd reports an address that leads nowhere through the VPN: the VPN
+// interface's own, a filtering DNS's answer from before the VPN started, or a
+// fake address forgotten since (its name is gone with a restart).
+func tunnelDeadEnd(ip netip.Addr) bool {
+	return tun.IsVPNAddress(ip) || tun.IsFilterAddress(ip) || tun.IsFake(ip)
+}
+
+// TunnelAllowsUDP reports whether the VPN sends UDP to host:port to the proxy:
+// DNS, which the proxy answers itself; a port the VPN carries (VPNUDPPorts),
+// or any port while WARP carries the connections; or a destination the
+// routing sends directly. An address that is not on the internet (the local
+// network, multicast) never is, nor one that leads nowhere.
+func (d *Daemon) TunnelAllowsUDP(host, port string) bool {
+	if port == proxy.DNSPort {
+		return true
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if tunnelDeadEnd(ip) || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+			return false
+		}
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err == nil {
+		for _, r := range d.VPNUDPPorts() {
+			if uint16(n) >= r.From && uint16(n) <= r.To {
+				return true
+			}
+		}
+	}
+	r := d.currentRouter()
+	return r != nil && r.Decide(context.Background(), host, nil) == routing.Direct
+}
+
+// VPNUDPPorts are the UDP ports the VPN (the phone's, or the computer's TUN
+// mode) carries: those Mozilla's proxy does, without QUIC (443) unless
+// tun.quic. Refused, apps' QUIC falls back to TCP (at once on the computer,
+// which answers with an ICMP unreachable, and after a moment on the phone, whose
+// stack drops the packets), whose tunnels are a little faster, keep a call's
+// packets off a download's connection, and tell the app at once when the network cuts the connection.
+func (d *Daemon) VPNUDPPorts() []proxy.PortRange {
+	ports := proxy.UDPPorts()
+	if d.config().Tun.QUIC {
+		return ports
+	}
+	return slices.DeleteFunc(ports, func(r proxy.PortRange) bool { return r.From == 443 && r.To == 443 })
+}
+
+// TunUDPPorts are the UDP ports the computer's TUN sends to the core:
+// those the VPN carries (VPNUDPPorts). (Upstream's WARP-carries-UDP
+// branch is excised: this Windows build has no WARP engine.)
+func (d *Daemon) TunUDPPorts() []proxy.PortRange {
+	return d.VPNUDPPorts()
 }
 
 func (d *Daemon) currentRouter() *routing.Router {
@@ -149,52 +225,24 @@ func (d *Daemon) wakeRouting() {
 // runRoutingUpdates downloads the lists while routing is on and they are
 // missing or older than routing.update_interval; it checks every hour and
 // when woken, until the daemon stops.
-//
-// Build 2116 (audit AB-06): while the lists are MISSING (not
-// merely stale) a failed attempt retries on a short ladder
-// (30 s doubling to 5 min) instead of waiting out the hour.
-// The old shape stranded a fresh install forever: the first
-// attempt ran inside the session's restart window, when the
-// through-Mozilla route has no usable upstream yet, and the
-// direct route is exactly the filtered one — both failed,
-// and with routing on and no lists, everything rides the
-// proxy until the lists land, so nothing self-healed until
-// the hourly tick. The ladder's first retry lands after
-// the restart window, through the by-then-stable tunnel.
-// missingRetryLadder is the wait after one update cycle
-// and the ladder's next rung (build 2116): a FAILED
-// attempt with the lists still missing waits the current
-// rung and doubles it (capped); anything else — success,
-// lists present, no attempt — returns to the hourly check
-// and resets the ladder.
-func missingRetryLadder(failed, stillMissing bool, rung time.Duration) (wait, next time.Duration) {
-	if !failed || !stillMissing {
-		return routingCheckInterval, routingMissingRetryMin
-	}
-	next = rung * 2
-	if next > routingMissingRetryMax {
-		next = routingMissingRetryMax
-	}
-	return rung, next
-}
-
 func (d *Daemon) runRoutingUpdates() {
-	retry := routingMissingRetryMin
 	for {
 		cfg := d.config().Routing
-		wait := routingCheckInterval
-		if cfg.Enabled && (routing.Due(d.paths.RoutingDir, cfg.UpdateInterval.Duration(), routingFiles(cfg)) ||
+		d.routing.mu.Lock()
+		refetch := d.routing.refetch
+		d.routing.refetch = false
+		d.routing.mu.Unlock()
+		if cfg.Enabled && (refetch ||
+			routing.Due(d.paths.RoutingDir, cfg.UpdateInterval.Duration(), routingFiles(cfg)) ||
 			routing.SourceChanged(d.paths.RoutingDir, cfg.GeoSiteURL, cfg.GeoIPURL) ||
 			(appListsWanted && routing.AppListDue(d.paths.RoutingDir, cfg.Region, cfg.UpdateInterval.Duration()))) {
-			err := d.updateRoutingLists()
-			stillMissing := routing.Due(d.paths.RoutingDir, cfg.UpdateInterval.Duration(), routingFiles(cfg))
-			wait, retry = missingRetryLadder(err != nil, stillMissing, retry)
+			_ = d.updateRoutingLists()
 		}
 		select {
 		case <-d.stop:
 			return
 		case <-d.routing.wake:
-		case <-time.After(wait):
+		case <-time.After(routingCheckInterval):
 		}
 	}
 }

@@ -84,7 +84,7 @@ func (s *dashboardServer) sessionToken(cfg config.Dashboard, expiry time.Time) s
 
 // start listens on addr and serves in the background.
 func (s *dashboardServer) start(addr string) error {
-	if dashboardExposedWithoutLogin(s.d.config()) {
+	if !s.d.privateDashboard && dashboardExposedWithoutLogin(s.d.config()) {
 		// Without a login the dashboard answers this computer only.
 		if _, port, err := net.SplitHostPort(addr); err == nil {
 			addr = net.JoinHostPort("127.0.0.1", port)
@@ -220,10 +220,10 @@ func (s *dashboardServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/accounts/{id}/refresh", s.handleAccountRefresh)
 	mux.HandleFunc("DELETE /api/accounts/{id}", s.handleAccountRemove)
 
+	mux.HandleFunc("POST /api/signin", s.handleSignInStart)
 	mux.HandleFunc("POST /api/bootstrap/prepare", s.handleBootstrapPrepare)
 	mux.HandleFunc("POST /api/bootstrap/relay", s.handleBootstrapRelay)
 
-	mux.HandleFunc("POST /api/signin", s.handleSignInStart)
 	mux.HandleFunc("GET /api/signin/{id}", s.handleSignInGet)
 	mux.HandleFunc("POST /api/signin/{id}", s.handleSignInAnswer)
 	mux.HandleFunc("POST /api/signin/{id}/browser", s.handleSignInBrowserCode)

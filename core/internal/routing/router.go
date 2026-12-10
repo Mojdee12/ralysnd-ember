@@ -158,9 +158,9 @@ func (m *matcher) hasIPRules() bool { return len(m.ips) > 0 }
 type Router struct {
 	// Missing names the other geosite files (ext:) that rules name but
 	// that are not in the routing folder yet; their rules are left out.
-	Missing       []string
+	Missing             []string
 	direct, block matcher
-	resolve       bool
+	resolve             bool
 	// Summary describes what was loaded, for logs and the dashboard.
 	Summary string
 }
@@ -284,9 +284,10 @@ func New(cfg Config) (*Router, error) {
 				m.names, m.sets = append(m.names, name), append(m.sets, set)
 			}
 		}
-		if i == 0 {
+		switch i {
+		case 0:
 			r.direct = m
-		} else {
+		case 1:
 			r.block = m
 		}
 	}

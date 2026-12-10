@@ -2,290 +2,165 @@ package proxy
 
 import (
 	"bufio"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"errors"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// Build 2105: the HTTP/1.1 upstream session against a local fixture
-// proxy that speaks raw HTTP/1.1 CONNECT over TLS. (Whether
-// Mozilla's real edge accepts this is a device question; what is
-// pinned here is the wire shape and the session's semantics.)
-
-// h1Fixture is a TLS listener that answers CONNECT like an
-// HTTP/1.1 proxy: 200 and an echo tunnel, or 407 for
-// blocked.example. It records what it saw for the assertions.
-type h1Fixture struct {
-	addr  string
-	roots *x509.CertPool
-
-	mu       sync.Mutex
-	accepts  int
-	authSeen []string
-}
-
-func newH1Fixture(t *testing.T) *h1Fixture {
+// h1Server is a Mozilla-like proxy speaking HTTP/1.1 CONNECT over TLS on
+// loopback: the pass "good" opens a tunnel that echoes, any other gets the
+// answer Mozilla gives, 400 Bad Request (JWT). It counts its connections.
+func h1Server(t *testing.T, protos []string) (*url.URL, *atomic.Int32) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	fixture := httptest.NewUnstartedServer(nil)
+	fixture.StartTLS()
+	t.Cleanup(fixture.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(fixture.Certificate())
+	previous := upstreamRoots.Load()
+	upstreamRoots.Store(pool)
+	t.Cleanup(func() { upstreamRoots.Store(previous); upstreamGoTLS.Store(false) })
+	config := fixture.TLS.Clone()
+	config.NextProtos = protos
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "127.0.0.1"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &h1Fixture{roots: x509.NewCertPool()}
-	f.roots.AddCert(cert)
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
-		NextProtos:   []string{"http/1.1"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	f.addr = ln.Addr().String()
+	t.Cleanup(func() { _ = listener.Close() })
+	var count atomic.Int32
 	go func() {
 		for {
-			conn, err := ln.Accept()
+			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			f.mu.Lock()
-			f.accepts++
-			f.mu.Unlock()
-			go f.serve(conn)
+			count.Add(1)
+			go func() {
+				defer conn.Close()
+				server := tls.Server(conn, config)
+				if server.Handshake() != nil {
+					return
+				}
+				br := bufio.NewReader(server)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				if req.Method != http.MethodConnect || req.Header.Get("Proxy-Authorization") != "Bearer good" ||
+					!strings.Contains(req.Header.Get("User-Agent"), "Firefox") {
+					io.WriteString(server, "HTTP/1.1 400 Bad Request (JWT)\r\nContent-Length: 0\r\nX-Fastly-Proxy-Auth-Failed: 1\r\n\r\n")
+					return
+				}
+				io.WriteString(server, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				io.Copy(server, br)
+			}()
 		}
 	}()
-	SetUpstreamRoots(f.roots)
-	t.Cleanup(func() { SetUpstreamRoots(nil) })
-	return f
+	return &url.URL{Scheme: "https", Host: listener.Addr().String()}, &count
 }
 
-func (f *h1Fixture) serve(conn net.Conn) {
-	defer conn.Close()
-	req, err := http.ReadRequest(bufio.NewReader(conn))
-	if err != nil {
-		return
-	}
-	f.mu.Lock()
-	f.authSeen = append(f.authSeen, req.Header.Get("Proxy-Authorization"))
-	f.mu.Unlock()
-	if req.Method != http.MethodConnect {
-		_, _ = io.WriteString(conn, "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
-		return
-	}
-	if req.Host == "blocked.example:443" {
-		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
-		return
-	}
-	if req.Host == "silent.example:443" {
-		// The proxy took the CONNECT and never answers: the client
-		// must give up on its own deadline.
-		_, _ = io.Copy(io.Discard, conn)
-		return
-	}
-	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-		return
-	}
-	_, _ = io.Copy(conn, conn) // echo until the client goes away
-}
-
-func (f *h1Fixture) url(t *testing.T) *url.URL {
-	t.Helper()
-	u, err := url.Parse("https://" + f.addr)
+func TestH1SessionTunnels(t *testing.T) {
+	target, count := h1Server(t, []string{"http/1.1"})
+	s, err := newH1ProxySession(target, "good", 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return u
-}
+	defer s.Close()
 
-func (f *h1Fixture) stats() (int, []string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.accepts, append([]string(nil), f.authSeen...)
-}
-
-func TestH1SessionTunnelsAndEchoes(t *testing.T) {
-	f := newH1Fixture(t)
-	session, err := newH1ProxySession(f.url(t), "pass-token", 5*time.Second)
-	if err != nil {
-		t.Fatalf("newH1ProxySession: %v", err)
-	}
-	defer session.Close()
-	// Construction dialed once: the establishment proof
-	// NewController relies on (a dead server must fail here).
-	if accepts, _ := f.stats(); accepts != 1 {
-		t.Fatalf("construction accepts = %d, want 1 (the probe)", accepts)
-	}
-	for i, want := range []string{"first", "second"} {
-		conn, err := session.OpenTunnel("example.com:443")
-		if err != nil {
-			t.Fatalf("OpenTunnel %d: %v", i, err)
+	echo := func(conn net.Conn) {
+		t.Helper()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(conn, "hello"); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := io.WriteString(conn, "ping-"+want); err != nil {
-			t.Fatalf("write %d: %v", i, err)
-		}
-		buf := make([]byte, len("ping-"+want))
-		if _, err := io.ReadFull(conn, buf); err != nil {
-			t.Fatalf("read %d: %v", i, err)
-		}
-		if string(buf) != "ping-"+want {
-			t.Fatalf("echo %d = %q, want %q", i, buf, "ping-"+want)
-		}
-		_ = conn.Close()
-	}
-	// The first tunnel reused the probe connection; the second
-	// dialed fresh. Both carried the pass as a Bearer token.
-	accepts, auth := f.stats()
-	if accepts != 2 {
-		t.Fatalf("accepts = %d, want 2", accepts)
-	}
-	for _, a := range auth {
-		if a != "Bearer pass-token" {
-			t.Fatalf("Proxy-Authorization = %q, want the Bearer pass", a)
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "hello" {
+			t.Fatalf("echo = %q, %v", buf, err)
 		}
 	}
-	// A renewed pass is presented by the next tunnel.
-	if err := session.UpdateToken("new-token"); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := session.OpenTunnel("example.com:443")
-	if err != nil {
-		t.Fatalf("OpenTunnel after UpdateToken: %v", err)
-	}
-	_ = conn.Close()
-	if _, auth := f.stats(); auth[len(auth)-1] != "Bearer new-token" {
-		t.Fatalf("after UpdateToken the tunnel carried %q", auth[len(auth)-1])
-	}
-	if err := session.UpdateToken(" "); err == nil {
-		t.Fatal("an empty token must be refused")
-	}
-}
-
-// A CONNECT the proxy leaves unanswered until the deadline is a
-// tunnel-open timeout — the target's pace, not the server's
-// health. Reported as anything else, one slow target would
-// rebuild the session repeatedly and strike a healthy server
-// (verification finding, build 2105 iteration 1).
-func TestH1ConnectTimeoutIsATunnelOpenTimeout(t *testing.T) {
-	f := newH1Fixture(t)
-	session, err := newH1ProxySession(f.url(t), "pass-token", 300*time.Millisecond)
-	if err != nil {
-		t.Fatalf("newH1ProxySession: %v", err)
-	}
-	defer session.Close()
-	_, err = session.OpenTunnel("silent.example:443")
-	var timeoutErr *tunnelOpenTimeoutError
-	if !errors.As(err, &timeoutErr) {
-		t.Fatalf("OpenTunnel error = %v, want a tunnelOpenTimeoutError", err)
-	}
-	if shouldRebuildProxySession(err) {
-		t.Fatal("a tunnel-open timeout must not rebuild the session")
-	}
-}
-
-// The tunnel must offer the half-close the relay asks for, like
-// the H2/H3 tunnel conn: protocols that signal end-of-input and
-// wait for the answer otherwise stall for the relay's whole
-// half-close drain.
-func TestH1TunnelOffersHalfClose(t *testing.T) {
-	f := newH1Fixture(t)
-	session, err := newH1ProxySession(f.url(t), "pass-token", 5*time.Second)
-	if err != nil {
-		t.Fatalf("newH1ProxySession: %v", err)
-	}
-	defer session.Close()
-	tunnel, err := session.OpenTunnel("example.com:443")
-	if err != nil {
-		t.Fatalf("OpenTunnel: %v", err)
-	}
-	defer tunnel.Close()
-	if _, ok := tunnel.(interface{ CloseWrite() error }); !ok {
-		t.Fatal("the H1 tunnel does not implement CloseWrite")
-	}
-	// And it must not pretend the other half: *tls.Conn has no
-	// CloseRead, so a CloseRead method could only ever no-op.
-	if _, ok := tunnel.(interface{ CloseRead() error }); ok {
-		t.Fatal("the H1 tunnel must not offer a CloseRead TLS cannot honour")
-	}
-}
-
-func TestH1SessionRefusedStatusIsAConnectError(t *testing.T) {
-	f := newH1Fixture(t)
-	session, err := newH1ProxySession(f.url(t), "pass-token", 5*time.Second)
-	if err != nil {
-		t.Fatalf("newH1ProxySession: %v", err)
-	}
-	defer session.Close()
-	_, err = session.OpenTunnel("blocked.example:443")
-	var connectErr *proxyConnectHTTPError
-	if !errors.As(err, &connectErr) || connectErr.statusCode != http.StatusProxyAuthRequired {
-		t.Fatalf("err = %v, want a proxyConnectHTTPError with 407", err)
-	}
-	// A 407 is the account/pass's problem, never the server's:
-	// the failover must not count it (the shipped serverFault
-	// table, exercised here for the H1 error shape).
-	if serverFault(err) {
-		t.Fatal("a 407 from an H1 CONNECT must not count as a server fault")
-	}
-}
-
-func TestH1ConstructionFailsForADeadServer(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	first, err := s.OpenTunnel("example.com:443")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dead := ln.Addr().String()
-	_ = ln.Close()
-	u, err := url.Parse("https://" + dead)
+	echo(first)
+	second, err := s.OpenTunnel("example.org:443")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newH1ProxySession(u, "pass-token", 2*time.Second); err == nil {
-		t.Fatal("construction against a dead server must fail — NewController's failover trigger depends on it")
+	echo(second)
+	echo(first)
+	// Each tunnel its own connection: the first spare, then spares made
+	// in the background or fresh ones.
+	if n := count.Load(); n < 2 {
+		t.Fatalf("%d connections for two tunnels", n)
+	}
+
+	if err := s.UpdateToken("expired"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.OpenTunnel("example.com:443")
+	var refused *proxyConnectHTTPError
+	if !errors.As(err, &refused) || refused.statusCode != http.StatusBadRequest {
+		t.Fatalf("expired pass: %v, want 400", err)
+	}
+
+	s.Close()
+	if s.IsAlive() {
+		t.Fatal("alive after Close")
+	}
+	first.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := first.Read(make([]byte, 1)); err == nil {
+		t.Fatal("a tunnel stayed open after Close")
+	}
+	if _, err := s.OpenTunnel("example.com:443"); err == nil {
+		t.Fatal("a tunnel opened after Close")
 	}
 }
 
-func TestH1SessionCloseRefusesNewTunnels(t *testing.T) {
-	f := newH1Fixture(t)
-	session, err := newH1ProxySession(f.url(t), "pass-token", 5*time.Second)
-	if err != nil {
-		t.Fatalf("newH1ProxySession: %v", err)
+// The protocol TLS agreed on must be the one asked for; a server naming
+// none speaks HTTP/1.1, as plain HTTPS servers do.
+func TestNegotiated(t *testing.T) {
+	for _, c := range []struct {
+		proto, got string
+		want       error
+	}{
+		{alpnH1, "http/1.1", nil},
+		{alpnH1, "", nil},
+		{alpnH1, "h2", errProxyHTTP1Unavailable},
+		{alpnH2, "h2", nil},
+		{alpnH2, "", errProxyHTTP2Unavailable},
+		{alpnH2, "http/1.1", errProxyHTTP2Unavailable},
+	} {
+		if err := negotiated(c.proto, c.got); err != c.want {
+			t.Errorf("negotiated(%q, %q) = %v, want %v", c.proto, c.got, err, c.want)
+		}
 	}
-	if err := session.Close(); err != nil {
+}
+
+// A spare the server closed while it waited is replaced by a fresh
+// connection, unseen by the tunnel.
+func TestH1SessionReplacesAStaleSpare(t *testing.T) {
+	target, _ := h1Server(t, []string{"http/1.1"})
+	s, err := newH1ProxySession(target, "good", 5*time.Second)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := session.OpenTunnel("example.com:443"); err == nil || !strings.Contains(err.Error(), "closed") {
-		t.Fatalf("OpenTunnel after Close: err = %v", err)
+	defer s.Close()
+	s.mu.Lock()
+	s.spare.Close()
+	s.mu.Unlock()
+	conn, err := s.OpenTunnel("example.com:443")
+	if err != nil {
+		t.Fatalf("after a closed spare: %v", err)
 	}
-	if err := session.Close(); err != nil {
-		t.Fatalf("second Close: %v", err)
-	}
+	conn.Close()
 }

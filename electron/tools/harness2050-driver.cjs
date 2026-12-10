@@ -5,7 +5,7 @@
  * the host was launched with EMBER2050_TEST=1), then drives
  * the manager modules' REAL APIs over the loopback listener:
  *   call('proc.start', {...}) / call('tun.state') /
- *   call('warp.register', {...}) / call('mozilla.dashboard', {...})
+ *   call('lantern.status', {...})
  * A call that the host refuses resolves {ok:false, error} —
  * the driver never hides a refusal.
  *

@@ -1534,6 +1534,28 @@ class MozillaController extends ProcEngine {
      * wait budget + poll cadence, and the settings reader. */
     this.donorWaitMs = 0; this.donorPollMs = 0;
     this.bootstrapSettings = null;
+    /* BUILD 2059 (Phase 3, Mozilla — arman core_process.dart
+     * failedFast): _coreStartAt is the wall clock of the last
+     * spawn (start()/ensureCoreRunning()); _failedFast names
+     * a core that died within 15 s of it ({code, elapsedMs}),
+     * and blocks auto-restart until an explicit user start()
+     * clears it (= arman's retryNow()). */
+    this._coreStartAt = 0;
+    this._failedFast = null;
+  }
+  /* BUILD 2059 (Phase 3, Mozilla — arman failedFast): the
+   * proc.exit hook wireServiceEvents calls (see the per-
+   * controller loop). A core that died within 15 s of its
+   * spawn — and not by a host stop — is a fast failure:
+   * recorded with its exit code, and auto-restart (sign-in's
+   * ensureCoreRunning) refuses until an explicit user
+   * start() clears it. */
+  onProcExit(ev) {
+    if (!this._coreStartAt) return;
+    const elapsedMs = Date.now() - this._coreStartAt;
+    if (elapsedMs < 15000 && (!ev || ev.cause !== 'host-stop')) {
+      this._failedFast = { code: ev ? ev.code : null, elapsedMs };
+    }
   }
   /* Record the prepared listen ('127.0.0.1:<port>') as the
    * dashboard base; a listen in any other shape leaves the
@@ -1675,6 +1697,9 @@ class MozillaController extends ProcEngine {
    * The shell previously spawned the core BARE (args: []): no
    * -app, no data dir, no dashboard listen config. */
   async start(extraArgs, configText, opts) {
+    /* BUILD 2059 (Phase 3, Mozilla — arman retryNow()): an
+     * explicit user start clears a fast-failure record. */
+    this._failedFast = null;
     /* ADVERSARIAL FIX (2048 review S-2): check proc.state FIRST
      * (mirroring ensureCoreRunning's guard). The reported flow:
      * sign-in starts the core via ensureCoreRunning; the user
@@ -1721,6 +1746,9 @@ class MozillaController extends ProcEngine {
     }
     this.notePreparedListen(prep);
     this.cfg = { ...ENGINE_CFG.mozilla, args: ['-app', '-data-dir', prep.dataDir] };
+    /* BUILD 2059 (Phase 3, Mozilla — failedFast): the spawn
+     * clock starts here, before super.start(). */
+    this._coreStartAt = Date.now();
     return super.start([], null, this.mozillaSpawnOpts(opts));
   }
   async api(method, path, body, timeoutMs, label) {
@@ -2707,7 +2735,14 @@ class MozillaController extends ProcEngine {
    * suites), fall back to the batch api() call and feed its
    * locations through onPing in order. */
   async pingLocations(codes, onPing) {
-    const body = { codes: codes || [] };
+    /* BUILD 2059 (Phase 3, Mozilla): an explicit ping measures
+     * every location, also those slow lately (fresh: true —
+     * upstream handleLocationPing reads Fresh + Stream, as
+     * arman's core_api.dart sends {codes, fresh, stream:true}
+     * for explicit pings). The batch fallback below is the
+     * non-streaming shape, so it carries fresh without stream. */
+    const body = { codes: codes || [], fresh: true, stream: true };
+    const batchBody = { codes: codes || [], fresh: true };
     let done = null;
     let measured = 0;
     let r;
@@ -2729,7 +2764,7 @@ class MozillaController extends ProcEngine {
        * did. A failure AFTER lines landed rethrows — the batch
        * would double-deliver the rows already painted. */
       if (measured > 0 || done) throw e;
-      const res = await this.api('POST', '/api/locations/ping', body, MOZILLA_PING_TIMEOUT_MS, 'Ping');
+      const res = await this.api('POST', '/api/locations/ping', batchBody, MOZILLA_PING_TIMEOUT_MS, 'Ping');
       if (typeof onPing === 'function') {
         const list = Array.isArray(res) ? res : ((res && res.locations) || []);
         for (const rec of list) { if (rec && rec.code) onPing(rec); }
@@ -2766,6 +2801,14 @@ class MozillaController extends ProcEngine {
    * connect (start()) remains the only path that earns
    * 'Connected'. */
   async ensureCoreRunning() {
+    /* BUILD 2059 (Phase 3, Mozilla — arman failedFast): a core
+     * that died within 15 s of its spawn is not restarted by
+     * the sign-in flow's auto-path; only an explicit user
+     * start() (which clears _failedFast) tries again. */
+    if (this._failedFast) {
+      throw new Error('The Mozilla core stopped within ' + Math.round(this._failedFast.elapsedMs / 1000) +
+        ' s of starting (exit code ' + this._failedFast.code + ') — press Connect to try again.');
+    }
     const st = await svc('proc.state', { name: ENGINE_CFG.mozilla.proc }).catch(() => null);
     if (st && st.running) {
       /* BUILD 2048J (H2): a running core is ADOPTED through the
@@ -2790,6 +2833,9 @@ class MozillaController extends ProcEngine {
     const spawnOpts = this.mozillaSpawnOpts(null);
     await svc('proc.start', { name: this.cfg.proc, exe: exePath(this.cfg.folder, this.cfg.exe), args: this.cfg.args,
       stdin: spawnOpts.stdin, workDir: spawnOpts.workDir });
+    /* BUILD 2059 (Phase 3, Mozilla — failedFast): the spawn
+     * clock starts here, as in start(). */
+    this._coreStartAt = Date.now();
     await waitProcRunning(this.cfg.proc, 15000);
   }
 }
@@ -3133,6 +3179,11 @@ function wireServiceEvents() {
           const word = (exitCause === 'host-stop' || ev.data.code === 0) ? 'Idle' : 'Failed';
           engineState.set(name, word);
           if (Array.isArray(c.faceEngines)) for (const f of c.faceEngines) if (f !== name) engineState.set(f, word);
+          /* BUILD 2059 (Phase 3, Mozilla — failedFast): the
+           * controller hears its own proc's exit, so a fast
+           * death is recorded even when the paint above says
+           * Idle (code 0 within 15 s still counts). */
+          if (typeof c.onProcExit === 'function') c.onProcExit(ev.data);
         }
       }
     }

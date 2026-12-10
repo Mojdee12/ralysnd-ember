@@ -180,7 +180,18 @@ const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, p
   const p = params || {};
   switch (method) {
     case 'proc.start': return p.name === 'mozilla' ? mozillaStart(p) : procManager.start(withExeKey(p, corePaths));
-    case 'proc.stop': return procManager.stop(p.name);
+    case 'proc.stop': {
+      if (p.name === 'mozilla') {
+        /* BUILD 2059 (Phase 3, Mozilla — arman core_process.dart
+         * stop()): a polite stop asks the core to exit FIRST
+         * (POST /api/app/exit, 3 s timeout, errors ignored —
+         * a core already gone answers nothing), THEN the
+         * service's stop path runs (procManager.stop closes
+         * stdin first per 2056 L2, grace, kill). */
+        try { await mozillaDashboard({ method: 'POST', path: '/api/app/exit', timeoutMs: 3000 }); } catch { /* the stop path below decides */ }
+      }
+      return procManager.stop(p.name);
+    }
     case 'proc.state': return procManager.state(p.name);
     case 'proc.states': return procManager.states();
     case 'proc.write': await procManager.write(p.name, p.line); return null;
@@ -204,28 +215,6 @@ async function hostCall(method, params) {
    * tail — read-only, returns log text only, logs nothing. */
   if (method === 'shell.logTail') return readServiceLogTail(hostLog.filePath);
   return svcRouter(method, params);
-}
-/* The Mozilla dashboard leg for the test control: the same
- * loopback base + local-api.token discipline as net:httpLocal
- * (the token is attached here, never returned). */
-async function mozillaDashboardForTest(opts) {
-  const method = String((opts && opts.method) || 'GET').toUpperCase();
-  const p = String((opts && opts.path) || '');
-  if (!p.startsWith('/api/') || p.includes('%') || p.includes('..')) {
-    return { status: 0, error: 'mozilla.dashboard path must be a core /api/* path.' };
-  }
-  try {
-    const headers = {};
-    const token = mozillaLocalToken();
-    if (token) headers['x-local-token'] = token;
-    if (opts && opts.body !== undefined) headers['content-type'] = 'application/json';
-    const res = await fetch(mozillaApiBase() + p, { method, headers,
-      body: opts && opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
-    const text = await res.text();
-    let json = null;
-    try { json = JSON.parse(text); } catch { /* non-JSON — json stays null */ }
-    return { status: res.status, json };
-  } catch (e) { return { status: 0, error: String((e && e.message) || e) }; }
 }
 /* FIX ROUND 1 (B-5): converge step 2's real seam — the
  * current user's WinINET proxy (HKCU Internet Settings) read
@@ -279,8 +268,7 @@ const wininetProxySeam = process.platform === 'win32' ? {
  * start itself happens in whenReady (below). */
 const testControl = createTestControl({
   log: hostLog, hostLogPath: hostLog.filePath, env: process.env,
-  call: hostCall, mozillaCall: mozillaDashboardForTest,
-  mozillaTokenPresent: () => mozillaLocalToken() != null,
+  call: hostCall,
   /* FIX ROUND 2 (W-e): the observable state read behind
    * test.stateValue — the host's own loadState() (the same
    * store the store:get IPC serves), so a harness leg can
@@ -314,7 +302,7 @@ const httpApi = createHttpApi({
   checkUpdates, shellOpen, meta: appMeta, setProtection,
   backupExport, backupImport, writeEngineConfig,
   prepareMozillaData, mozillaRecordedListen, mozillaAdoptRecordedListen,
-  mozillaCurrentBase: mozillaApiBase, mozillaClearSignInStorage, prepareLanternData,
+  mozillaCurrentBase: mozillaApiBase, mozillaClearSignInStorage, prepareLanternData, lanternLogs,
   startSignInView: startMozillaSignInView,
   closeSignInViewById: closeMozillaSignInViewById,
   currentSignInViewId: () => mozillaSignInViewId,
@@ -1389,6 +1377,49 @@ function prepareLanternData() {
   const base = process.env.ProgramData || 'C:\\ProgramData';
   const dir = path.join(base, 'Lantern');
   return { ok: true, dataDir: dir };
+}
+/* Lantern daemon log tail (BUILD 2059 Phase 3, GET
+ * /api/lantern/logs): read-only tail of the NEWEST *.log
+ * file in %ProgramData%\Lantern\logs — the daemon's own
+ * diagnostics, written there by lanternd itself
+ * (--log-path <data>\logs). Last 200 lines, capped at
+ * 64 KiB. A missing dir / no log file yet is an honest
+ * empty answer, never an error: a daemon that never ran
+ * has no logs. Async throughout (fix2050 §2.5 sync-IO
+ * gate: a diagnostic route never blocks the host thread
+ * on disk). This reads log files only — it never
+ * enumerates, moves or rewrites the data dir, so the
+ * prepare/repair contents fence (F-6, lantern-manager.js)
+ * is untouched. */
+async function lanternLogs() {
+  const base = process.env.ProgramData || 'C:\\ProgramData';
+  const dir = path.join(base, 'Lantern', 'logs');
+  let names;
+  try { names = (await fs.promises.readdir(dir)).filter((f) => /\.log$/i.test(f)); }
+  catch { return { logs: '', file: null, lines: 0, note: 'no Lantern log directory yet' }; }
+  if (!names.length) return { logs: '', file: null, lines: 0, note: 'no Lantern log file yet' };
+  let best = null;
+  let bestMtime = -1;
+  for (const n of names) {
+    try {
+      const st = await fs.promises.stat(path.join(dir, n));
+      if (st.mtimeMs > bestMtime) { bestMtime = st.mtimeMs; best = n; }
+    } catch { /* an unreadable entry loses to a readable one */ }
+  }
+  if (!best) return { logs: '', file: null, lines: 0, note: 'no readable Lantern log file' };
+  let text;
+  try { text = await fs.promises.readFile(path.join(dir, best), 'utf8'); }
+  catch (e) { return { logs: '', file: best, lines: 0, note: 'Lantern log file unreadable: ' + String((e && e.message) || e) }; }
+  const lines = text.split(/\r?\n/).filter((l) => l.length);
+  const tail = lines.slice(-200);
+  const tailJoined = tail.join('\n');
+  /* BUILD 2059 (L1): lines counts the lines actually returned
+   * and truncated covers BOTH cuts — the 200-line tail and the
+   * 64 KiB slice (the old code reported the tail's count and
+   * ignored the byte slice, so a caller saw lines: 200 with a
+   * log cut mid-line and truncated: false). */
+  const joined = tailJoined.length > 65536 ? tailJoined.slice(-65536) : tailJoined;
+  return { logs: joined, file: best, lines: joined.length ? joined.split('\n').length : 0, truncated: lines.length > 200 || joined.length < tailJoined.length };
 }
 /* BUILD 2048E (Mozilla in-app sign-in view — arman contract,
  * mozilla-flow-contract-2026-11-30.md §2 Step 2 + G6): the FxA

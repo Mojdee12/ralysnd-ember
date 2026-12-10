@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
@@ -21,63 +24,46 @@ const (
 // errPingNeedsProxy reports a latency measurement without a running proxy.
 var errPingNeedsProxy = errors.New("start the proxy first: latency is measured through the tunnel with the active account's proxy pass")
 
+// PingProgress follows a measurement while it runs (the streamed
+// POST /api/locations/ping). The zero value follows nothing.
+type PingProgress struct {
+	// Start names the locations about to be measured, in the order they
+	// are taken; the others keep their last figure.
+	Start func(codes []string)
+	// Update hears each location as its result comes.
+	Update func(proxy.LocationPing)
+}
+
 // PingAll measures the current server list through the running proxy's
 // pass and keeps the result for the dashboard and the terminal screen.
 // codes limits the measurement to those country codes; empty measures
 // every location. Without a running proxy (the phone app turned it off)
 // it measures with a pass of its own (offPass).
-func (d *Daemon) PingAll(ctx context.Context, codes []string) ([]proxy.LocationPing, time.Time, error) {
-	return d.pingAll(ctx, codes, nil)
-}
-
-// PingAllProgress is PingAll with per-result reporting (build 2055,
-// the streamed POST /api/locations/ping): onResult, when set, is
-// invoked with each location's result as it completes. The pass/token
-// resolution happens before any measurement — and therefore before
-// onResult can fire — so a caller streaming the results can still
-// answer a resolution failure as one whole error response.
-func (d *Daemon) PingAllProgress(ctx context.Context, codes []string, onResult func(proxy.LocationPing)) ([]proxy.LocationPing, time.Time, error) {
-	return d.pingAll(ctx, codes, onResult)
-}
-
-// pingAll is the shared body of PingAll and PingAllProgress: the batch
-// and streaming paths share the pass/token resolution and the merge
-// into the kept measurement.
-func (d *Daemon) pingAll(ctx context.Context, codes []string, onResult func(proxy.LocationPing)) ([]proxy.LocationPing, time.Time, error) {
-	token, release, err := d.resolvePingToken(ctx)
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	defer release()
-	results, at := d.measureLocationsProgress(ctx, token, codes, onResult)
-	return results, at, nil
-}
-
-// resolvePingToken resolves the pass a measurement runs with: the
-// running engine's controller token (waking a sleeping proxy first),
-// or, with no engine, a pass of the daemon's own (offPass). The
-// returned release func ends the controller reservation and is a
-// no-op on the off branch.
-func (d *Daemon) resolvePingToken(ctx context.Context) (string, func(), error) {
+//
+// fresh measures every location, as a person asking for it expects; without
+// it a location that was slow lately keeps its last figure (slowPingSkip).
+func (d *Daemon) PingAll(ctx context.Context, codes []string, fresh bool, progress PingProgress) ([]proxy.LocationPing, time.Time, error) {
 	engine := d.currentEngine()
 	if engine == nil {
 		token, err := d.offPass(ctx)
 		if err != nil {
-			return "", nil, err
+			return nil, time.Time{}, err
 		}
-		return token, func() {}, nil
+		results, at := d.measureLocations(ctx, token, codes, fresh, progress)
+		return results, at, nil
 	}
 	// A real-delay test wakes a sleeping proxy and keeps it awake.
 	controller, release, err := d.useController(engine, wakeForPing)
 	if err != nil {
-		return "", nil, err
+		return nil, time.Time{}, err
 	}
+	defer release()
 	token := controller.CurrentToken()
 	if token == "" {
-		release()
-		return "", nil, errPingNeedsProxy
+		return nil, time.Time{}, errPingNeedsProxy
 	}
-	return token, release, nil
+	results, at := d.measureLocations(ctx, token, codes, fresh, progress)
+	return results, at, nil
 }
 
 // offPassMargin is how long before its expiry a kept pass is replaced.
@@ -171,18 +157,28 @@ func (d *Daemon) offPass(ctx context.Context) (string, error) {
 	return pass.RawToken, nil
 }
 
-// measureLocations measures the given locations (all when codes is
-// empty) and merges the results into the kept measurement, so testing one
-// tab keeps the other locations' earlier values.
-func (d *Daemon) measureLocations(ctx context.Context, token string, codes []string) ([]proxy.LocationPing, time.Time) {
-	return d.measureLocationsProgress(ctx, token, codes, nil)
+// pingLocations measures targets through the tunnel with token and reports
+// each to update (may be nil); a test measures without a tunnel.
+var pingLocations = func(ctx context.Context, targets []proxy.Candidate, token string, update func(proxy.LocationPing)) []proxy.LocationPing {
+	return proxy.PingLocations(ctx, targets, proxy.PingRun{Meter: proxy.TunnelMeter(token), OnUpdate: update})
 }
 
-// measureLocationsProgress is measureLocations with per-result
-// reporting: onResult, when set, hears each location as it completes,
-// and the results are still merged into the kept measurement exactly
-// as the batch path merges them.
-func (d *Daemon) measureLocationsProgress(ctx context.Context, token string, codes []string, onResult func(proxy.LocationPing)) ([]proxy.LocationPing, time.Time) {
+const (
+	// A location whose delay came out above slowPingMS, or that did not
+	// answer, is left out of the measurements for slowPingSkip. It is no
+	// candidate for the fastest, and testing it again costs the most time,
+	// waiting for its timeout. Its last figure stays on the list. The skip
+	// is short and belongs to one network: on another one, all are tested.
+	slowPingMS   = 210
+	slowPingSkip = 10 * time.Minute
+)
+
+// measureLocations measures the given locations (all when codes is
+// empty) and merges the results into the kept measurement, so testing one
+// tab keeps the other locations' earlier values. The locations that
+// answered fastest last time are taken first, so a list that shows results
+// as they come fills from the top.
+func (d *Daemon) measureLocations(ctx context.Context, token string, codes []string, fresh bool, progress PingProgress) ([]proxy.LocationPing, time.Time) {
 	d.pingMu.Lock()
 	defer d.pingMu.Unlock()
 	d.mu.Lock()
@@ -192,12 +188,88 @@ func (d *Daemon) measureLocationsProgress(ctx context.Context, token string, cod
 		countries = d.refreshLocations(d.config())
 	}
 	targets := proxy.FilterTargets(proxy.PingTargets(countries), codes)
-	logx.Info("testing the real delay through the tunnel locations=%d target=%s", len(targets), proxy.PingTarget)
-	results := proxy.PingLocationsProgress(ctx, targets, proxy.TunnelMeter(token), onResult)
 	now := time.Now()
+	// The skips belong to one way out: another network tests every
+	// location again.
+	way, _ := networkNow()
+	if way != d.pingSkipNetwork {
+		d.pingSkip, d.pingSkipNetwork = nil, way
+	}
+	measure := make([]proxy.Candidate, 0, len(targets))
+	for _, target := range targets {
+		if until, ok := d.pingSkip[strings.ToUpper(target.CountryCode)]; !fresh && ok && now.Before(until) {
+			continue
+		}
+		measure = append(measure, target)
+	}
 	d.mu.Lock()
-	d.pings, d.pingedAt = proxy.MergePings(d.pings, results), now
+	lastMS := make(map[string]int64, len(d.pings))
+	for _, p := range d.pings {
+		if p.OK() {
+			lastMS[strings.ToUpper(p.Code)] = p.PingMS
+		}
+	}
 	d.mu.Unlock()
+	sort.SliceStable(measure, func(i, j int) bool {
+		a, aok := lastMS[strings.ToUpper(measure[i].CountryCode)]
+		b, bok := lastMS[strings.ToUpper(measure[j].CountryCode)]
+		if aok != bok {
+			return aok
+		}
+		return aok && a < b
+	})
+	logx.Debug("testing the real delay through the tunnel locations=%d skipped_slow=%d target=%s", len(measure), len(targets)-len(measure), proxy.PingTarget)
+	if progress.Start != nil {
+		order := make([]string, len(measure))
+		for i, target := range measure {
+			order[i] = strings.ToUpper(target.CountryCode)
+		}
+		progress.Start(order)
+	}
+	results := pingLocations(ctx, measure, token, progress.Update)
+	now = time.Now()
+	// None answered: the network does not let the measurement through (a
+	// filtered one, before WARP), which says nothing of the locations; they
+	// are all tested again next time.
+	noneAnswered := !slices.ContainsFunc(results, proxy.LocationPing.OK)
+	for _, r := range results {
+		if noneAnswered {
+			break
+		}
+		code := strings.ToUpper(r.Code)
+		if !r.OK() || r.PingMS > slowPingMS {
+			if d.pingSkip == nil {
+				d.pingSkip = make(map[string]time.Time)
+			}
+			d.pingSkip[code] = now.Add(slowPingSkip)
+		} else {
+			delete(d.pingSkip, code)
+		}
+	}
+	d.mu.Lock()
+	merged := proxy.MergePings(d.pings, results)
+	d.pings, d.pingedAt = merged, now
+	d.mu.Unlock()
+	if len(measure) < len(targets) {
+		// The answer covers every location asked for: the skipped ones with
+		// their last figure, so the list does not lose them.
+		asked := make(map[string]bool, len(targets))
+		for _, target := range targets {
+			asked[strings.ToUpper(target.CountryCode)] = true
+		}
+		measured := make(map[string]bool, len(results))
+		for _, r := range results {
+			measured[strings.ToUpper(r.Code)] = true
+		}
+		results = results[:0:0]
+		for _, p := range merged {
+			code := strings.ToUpper(p.Code)
+			if asked[code] {
+				p.Cached = !measured[code]
+				results = append(results, p)
+			}
+		}
+	}
 	reachable := 0
 	for _, r := range results {
 		if r.OK() {
@@ -223,10 +295,10 @@ func (d *Daemon) lastPings() ([]proxy.LocationPing, time.Time) {
 // proxy.country = "fastest": from a recent measurement, or measured now
 // with token. It returns "" (the recommended location) when nothing could
 // be measured.
-func (d *Daemon) resolveFastestCountry(token string) string {
+func (d *Daemon) resolveFastestCountry(ctx context.Context, token string) string {
 	results, at := d.lastPings()
 	if time.Since(at) > pingReuseAge {
-		results, _ = d.measureLocations(context.Background(), token, nil)
+		results, _ = d.measureLocations(ctx, token, nil, false, PingProgress{})
 	}
 	best, ok := proxy.FastestLocation(results)
 	if !ok {

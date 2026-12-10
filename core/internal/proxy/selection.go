@@ -95,15 +95,17 @@ func ResolveWithStateAndCountry(proxyFlag, countryFilter string, countries []ser
 	if stateFile != "" {
 		persisted, err := loadProxySelection(stateFile)
 		if err == nil {
+			// BUILD 2059 Phase 3: restored — the rebase dropped
+			// the 2114 TTL check (persistedSelectionExpired),
+			// so a persisted choice older than the TTL was
+			// reused forever. A persisted choice older than
+			// the TTL is not reused — the exit it names was
+			// never re-measured, and a decayed exit would
+			// otherwise be kept forever. The file is
+			// re-saved by the connect this selection feeds,
+			// so the TTL runs from the last successful
+			// connect, not from the first.
 			if persistedSelectionExpired(stateFile) {
-				// Build 2114 (mozilla-regression-plan.md
-				// mechanism 2): a persisted choice older than
-				// the TTL is not reused — the exit it names was
-				// never re-measured, and a decayed exit would
-				// otherwise be kept forever. The file is
-				// re-saved by the connect this selection feeds,
-				// so the TTL runs from the last successful
-				// connect, not from the first.
 				logx.Info("persisted proxy selection is older than %s; selecting afresh proxy=%s", selectionPersistTTL, persisted.Addr)
 			} else if avoided != nil && avoided(persisted.Addr) && len(countries) > 0 {
 				logx.Info("persisted proxy failed recently; selecting another server of the location proxy=%s", persisted.Addr)
@@ -267,6 +269,8 @@ func availableCountryCodes(candidates []Candidate) string {
 // connect, so an entry older than this has not carried a
 // connection for that long and is picked afresh instead of
 // reused (build 2114).
+// (BUILD 2059 Phase 3: restored — the rebase dropped this with
+// the TTL check above.)
 const selectionPersistTTL = 24 * time.Hour
 
 // persistedSelectionExpired reports whether the selection file
@@ -396,18 +400,6 @@ func canonicalProxyAddr(raw string) (string, error) {
 		host = net.JoinHostPort(proxyURL.Hostname(), "443")
 	}
 	return strings.ToLower(host), nil
-}
-
-// CanonicalProxyAddr is canonicalProxyAddr for callers
-// outside the package (build 2116, 2105-R11): the service
-// walk's tried-set keys on the same canonical host:port
-// the failover strike/avoidance maps use, so one server
-// spelled two ways (case, scheme, default port, trailing
-// slash) is one entry everywhere — the walk used to key
-// its tried-set by the raw string and could retry a
-// differently-spelled duplicate.
-func CanonicalProxyAddr(raw string) (string, error) {
-	return canonicalProxyAddr(raw)
 }
 
 func connectProxyHosts(countries []serverlist.Country) []string {

@@ -20,7 +20,7 @@ func TestTheInstalledVersionIsSetForSetupsFolderOnly(t *testing.T) {
 		uninstallKey = old
 	})
 	// No entry: a portable copy.
-	if err := setInstalledVersion(`C:\Apps\Firefox VPN Client`, "1.2.3"); err != nil {
+	if err := setInstalledVersion(`C:\Apps\Firefox VPN`, "1.2.3"); err != nil {
 		t.Fatal(err)
 	}
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, uninstallKey, registry.ALL_ACCESS)
@@ -28,7 +28,7 @@ func TestTheInstalledVersionIsSetForSetupsFolderOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer k.Close()
-	k.SetStringValue("InstallLocation", `C:\Apps\Firefox VPN Client\`)
+	k.SetStringValue("InstallLocation", `C:\Apps\Firefox VPN\`)
 	k.SetStringValue("DisplayVersion", "1.0.0")
 	version := func() string {
 		v, _, _ := k.GetStringValue("DisplayVersion")
@@ -37,7 +37,7 @@ func TestTheInstalledVersionIsSetForSetupsFolderOnly(t *testing.T) {
 	if err := setInstalledVersion(`D:\Portable\Firefox VPN`, "1.2.3"); err != nil || version() != "1.0.0" {
 		t.Fatalf("another folder: %v, %q", err, version())
 	}
-	if err := setInstalledVersion(`c:\apps\firefox vpn client`, "1.12.3"); err != nil || version() != "1.12.3" {
+	if err := setInstalledVersion(`c:\apps\arman vpn`, "1.12.3"); err != nil || version() != "1.12.3" {
 		t.Fatalf("Setup's folder: %v, %q", err, version())
 	}
 	for name, want := range map[string]uint64{"MajorVersion": 1, "VersionMajor": 1, "MinorVersion": 12, "VersionMinor": 12} {

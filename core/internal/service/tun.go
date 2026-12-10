@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"path"
 	"runtime"
@@ -16,14 +17,16 @@ import (
 )
 
 // The desktop TUN mode (system_proxy.mode "tun"): the TUN service
-// (cmd/firefox-vpn-tun) sends every TCP connection of the computer to a
-// SOCKS5 listener of its own here, on loopback with a login made for this
+// (cmd/firefox-vpn-tun) sends every TCP connection of the computer, and UDP
+// on the ports the VPN carries, to a SOCKS5 listener of its own here, on
+// loopback with a login made for this
 // process, so that another program holding proxy.listen never receives
 // them, a taken proxy port does not stop the TUN, and the user's proxy
 // login does not apply. The running engine serves them like its other
-// clients, with the VPN's rule (TunnelAllows). The process hosting the
-// service (the desktop app's core, internal/desktop) runs the TUN session
-// and reports its state here.
+// clients, with the VPN's rule (TunnelAllows, TunnelAllowsUDP). The process
+// hosting the service (the desktop app's core, internal/desktop) runs the TUN
+// session and reports its state here. The phone's VPN (core/mobile) comes in
+// through the same listener, from hev-socks5-tunnel.
 
 // TunStatus is the TUN mode's state in /api/status.
 type TunStatus struct {
@@ -43,9 +46,9 @@ type TunStatus struct {
 	// TUN service finds each connection's program on Windows and Linux).
 	ProgramsSupported bool `json:"programs_supported"`
 	// RefusedUDP is the last program whose UDP that looks like a call or a
-	// game the running TUN refused (Mozilla carries no UDP), while it is not
-	// in tun.programs: the app offers to send it directly. RefusedUDPPath
-	// is its executable.
+	// game the running TUN refused (Mozilla does not carry its port), while
+	// it is not in tun.programs: the app offers to send it directly.
+	// RefusedUDPPath is its executable.
 	RefusedUDP     string `json:"refused_udp,omitempty"`
 	RefusedUDPPath string `json:"refused_udp_path,omitempty"`
 }
@@ -84,6 +87,9 @@ const (
 	TunCodeAppOutdated = "app_outdated"
 	// TunCodeBusy: another copy of the program's TUN runs.
 	TunCodeBusy = "busy"
+	// TunCodeNoDriver: the kernel has no TUN driver (usually a kernel update,
+	// until the computer restarts); retried.
+	TunCodeNoDriver = "no_driver"
 	// TunCodeFailed: the adapter, its routes, or the DNS filters failed;
 	// the message says why. Retried.
 	TunCodeFailed = "failed"
@@ -176,16 +182,27 @@ func (d *Daemon) TunWanted() bool {
 // reports it.
 func (d *Daemon) SetTunStatus(s TunStatus) {
 	d.tun.mu.Lock()
-	changed := d.tun.status == nil || *d.tun.status != s
+	// The first report of a TUN that is off says nothing.
+	changed := d.tun.status != nil && *d.tun.status != s || d.tun.status == nil && s.State != TunOff
 	d.tun.status = &s
 	if s.State != TunOn {
 		d.tun.refusedUDP, d.tun.refusedUDPPath = "", ""
 	}
 	d.tun.mu.Unlock()
 	if changed {
-		logx.Info("TUN state=%s code=%s message=%q", s.State, s.Code, s.Message)
+		detail := ""
+		if s.Code != "" {
+			detail += " code=" + s.Code
+		}
+		if s.Message != "" {
+			detail += fmt.Sprintf(" message=%q", s.Message)
+		}
+		logx.Info("TUN state=%s%s", s.State, detail)
 	}
 }
+
+// TunMTU is tun.mtu: the VPN interface's MTU, 0 for its own.
+func (d *Daemon) TunMTU() int { return d.config().Tun.MTU }
 
 // TunPrograms is tun.programs, which the TUN sends directly.
 func (d *Daemon) TunPrograms() []config.TunProgram {
@@ -202,7 +219,7 @@ func (d *Daemon) NoteRefusedUDP(program, path string) {
 	d.tun.mu.Lock()
 	d.tun.refusedUDP, d.tun.refusedUDPPath = program, path
 	d.tun.mu.Unlock()
-	logx.Info("TUN: UDP of program=%s was refused (a call or a game; Mozilla carries no UDP)", program)
+	logx.Info("TUN: UDP of program=%s was refused (a call or a game; Mozilla does not carry its port)", program)
 }
 
 // tunStatus is the TUN's state for cfg's programs; StatusView calls it

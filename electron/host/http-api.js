@@ -450,6 +450,17 @@ function createHttpApi(deps) {
     { method: 'POST', pattern: ['api', 'lantern', 'stop'], run: (c) => needFn('hostCall')('lantern.stop', {}) },
     { method: 'GET', pattern: ['api', 'lantern', 'state'], run: () => needFn('hostCall')('lantern.state', {}) },
     { method: 'POST', pattern: ['api', 'lantern', 'call'], run: lanternCallRoute },
+    /* BUILD 2059 Phase 3: GET /api/lantern/status is the
+     * daemon-status alias over the same allowlisted pair
+     * (GET /vpn/status) the renderer reaches through
+     * lantern.call — same allowlist, same timeouts, no new
+     * daemon surface. GET /api/lantern/logs tails the
+     * daemon's own log file under %ProgramData%\Lantern\logs
+     * (read-only; the prepare/repair contents fence is
+     * untouched — this reads the daemon's diagnostics, never
+     * the data dir's contents, and never writes). */
+    { method: 'GET', pattern: ['api', 'lantern', 'status'], run: () => lanternCallRoute({ body: { method: 'GET', path: '/vpn/status', body: null } }) },
+    { method: 'GET', pattern: ['api', 'lantern', 'logs'], run: () => needFn('lanternLogs')() },
     // H. killswitch.* — coverage is exactly v2ray + mozilla (resolveKillSwitchTarget).
     { method: 'POST', pattern: ['api', 'killswitch', 'arm'], run: (c) => needFn('hostCall')('killswitch.arm', c.body) },
     { method: 'POST', pattern: ['api', 'killswitch', 'disarm'], run: () => needFn('hostCall')('killswitch.disarm', {}) },

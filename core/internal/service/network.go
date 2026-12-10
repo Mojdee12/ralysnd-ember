@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/config"
 	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
+	"github.com/armanlife/firefox-vpn-client/core/internal/guardian"
+	"github.com/armanlife/firefox-vpn-client/core/internal/hellosplit"
 	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
 	"github.com/armanlife/firefox-vpn-client/core/internal/proxy"
 	"github.com/armanlife/firefox-vpn-client/core/internal/resolver"
@@ -25,7 +30,11 @@ type resolverDialer struct{ timeout time.Duration }
 func (d resolverDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
-	return resolver.Dial(ctx, network, address)
+	conn, err := resolver.Dial(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	return hellosplit.Wrap(conn), nil
 }
 
 func (d resolverDialer) Dial(network, address string) (net.Conn, error) {
@@ -35,18 +44,10 @@ func (d resolverDialer) Dial(network, address string) (net.Conn, error) {
 // configureDNS installs the configured DNS servers for every connection
 // this program opens itself.
 func configureDNS(cfg config.DNS) error {
-	// The resolver is built BEFORE the policy flips (build 2105,
-	// verification iteration 2): if the new servers are invalid,
-	// the old resolver AND the old policy stay installed together
-	// — never the new policy over the old servers.
 	r, err := resolver.New(cfg.Servers, cfg.FallbackToSystem)
 	if err != nil {
 		return err
 	}
-	// Build 2105: the IP version policy rides along with every DNS
-	// (re)configuration, including the system-resolver path (the
-	// policy still filters literal addresses there).
-	resolver.SetIPVersion(cfg.IPVersion)
 	if r.System() {
 		resolver.Set(nil)
 		logx.Info("DNS: system resolver")
@@ -57,20 +58,38 @@ func configureDNS(cfg config.DNS) error {
 	return nil
 }
 
-// configureProxyIPVersion installs proxy.ip_version (build 2055) for
-// the upstream session dials: the proxy package's stepped dial reads
-// it per dial. Distinct from dns.ip_version, which configureDNS
-// installs into the resolver.
-func configureProxyIPVersion(cfg config.Proxy) {
-	proxy.SetUpstreamIPVersion(cfg.IPVersion)
-}
-
 // configureAPIRelay sends the control-plane requests through the user's
-// relay at raw (config.Network.APIRelay); empty sends them directly. Only
-// the Firefox Accounts, Guardian, server-list, geo-file, and flag requests
-// are affected; the VPN traffic keeps talking to Mozilla's proxy directly.
-func configureAPIRelay(raw string) error {
-	raw = strings.TrimSpace(raw)
+// relay at n.APIRelay when they cannot go directly (relayFallback). Shared
+// Guardian recovery has its own switch. Only the Firefox Accounts, Guardian,
+// server-list, geo-file, and flag requests are affected; the VPN traffic
+// keeps talking to Mozilla's proxy directly. n.APIRelayECH hides the
+// relay's name with Encrypted Client Hello (echDialer).
+func configureAPIRelay(n config.Network) error {
+	hellosplit.Set(n.HelloSplit)
+	if err := proxy.SetEdge(n.Edge); err != nil {
+		return fmt.Errorf("network.edge: %w", err)
+	}
+	// The user's own upstream proxy, when enabled, carries the
+	// connections to Mozilla and the control plane (no WARP in this
+	// build: the Windows scope is Mozilla + Lantern + V2Ray only).
+	proxyKind, proxyAddress, username, password := n.UpstreamProxyKind(), n.UpstreamProxyInUse(), n.UpstreamProxyUsername, n.UpstreamProxyPassword
+	if err := resolver.SetUpstreamProxy(proxyKind, proxyAddress, username, password); err != nil {
+		return err
+	}
+	if proxyAddress != "" {
+		logx.Info("connections to Mozilla and the control plane go through the upstream proxy=%s kind=%s", proxyAddress, proxyKind)
+	}
+	raw := strings.TrimSpace(n.APIRelayInUse())
+	if raw != "" {
+		if err := config.ValidateRelay(raw); err != nil {
+			return err
+		}
+	}
+	// An enabled personal relay takes precedence. Turning it off must not
+	// disable the independently configured shared Guardian-only fallback.
+	// (Upstream's automatic-relay pool is excised: this build keeps Ember's
+	// bootstrap only — no manifest is fetched from anywhere on its own.)
+	guardian.SetRegionRecovery(nil)
 	if raw == "" {
 		// Only a relay this function set is taken away: another transport
 		// (a test's fixture) stays, so starting a daemon never sends a
@@ -81,26 +100,40 @@ func configureAPIRelay(raw string) error {
 		apiRelayTransport = nil
 		return nil
 	}
-	if err := config.ValidateRelay(raw); err != nil {
-		return err
-	}
 	relay, _ := url.Parse(raw)
 	dialer := resolverDialer{timeout: apiRelayDialTimeout}
-	transport := &relayTransport{relay: relay, base: &http.Transport{
+	base := &http.Transport{
 		DialContext:     dialer.DialContext,
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-	}}
+	}
+	ech := "off"
+	if n.APIRelayECH != config.RelayECHOff {
+		d, err := newECHDialer(relay.Hostname(), n, dialer.DialContext)
+		if err != nil {
+			return err
+		}
+		base.DialTLSContext = d.DialTLSContext
+		if !d.require {
+			base.DialTLSContext = boundedRelayTLS(d, relayTLSAttemptWait/2)
+		}
+		ech = config.RelayECHOn
+		if d.require {
+			ech = config.RelayECHRequire
+		}
+	}
+	transport := &relayFallback{
+		direct: controlplane.QuickTransport(directWait),
+		relay:  &relayTransport{relay: relay, base: newRelayTLSFallback(base, n, relay.Hostname(), dialer.DialContext, nil)},
+	}
 	controlplane.SetTransport(transport)
 	apiRelayTransport = transport
-	logx.Info("control plane API requests sent through relay=%s", relay.Host)
+	logx.Info("control plane API requests sent directly, and through relay=%s ech=%s when that fails", relay.Host, ech)
 	return nil
 }
 
-// configureBootstrap installs the persisted bootstrap egress (build
-// 2034) into the control plane: the Worker relay when one is saved,
-// otherwise the donor SOCKS. The egress is only USED inside bootstrap
-// windows (prepare calls and the one region retry) — installing it
-// here changes no live traffic.
+// configureBootstrap installs the bootstrap egress (build 2034): the
+// Worker relay when one is configured (it takes precedence), else the
+// donor SOCKS address, else none.
 func configureBootstrap(cfg config.Network) error {
 	if cfg.BootstrapRelayURL != "" {
 		if err := config.ValidateBootstrapRelay(cfg.BootstrapRelayURL, cfg.BootstrapRelayKey); err != nil {
@@ -124,16 +157,135 @@ func configureBootstrap(cfg config.Network) error {
 	return nil
 }
 
+const (
+	// directWait is how long a request tries to reach Mozilla directly
+	// (the connection and TLS each, once the name is known) before it goes
+	// through the relay.
+	directWait = 4 * time.Second
+	// relayFirstFor is how long, after a request had to go through the
+	// relay, the next ones go there first, without trying directly.
+	relayFirstFor = 10 * time.Minute
+)
+
+// relayFallback sends each control-plane request directly, and through the
+// user's relay when that cannot work: no connection to the server within
+// directWait (nothing was sent, so nothing is sent twice), or Mozilla
+// refusing the region (HTTP 451). After such a request the next ones go
+// through the relay first for relayFirstFor, or until the network changes,
+// so only the first waits; then directly again. A relay that cannot be
+// reached falls back to the direct way the same way. So a relay set by
+// mistake costs nothing where Mozilla answers.
+type relayFallback struct {
+	direct http.RoundTripper
+	relay  *relayTransport
+
+	mu         sync.Mutex
+	relayUntil time.Time
+	network    string
+}
+
+// AllowsRenewalTunnel keeps the configured API relay available as a fallback.
+func (*relayFallback) AllowsRenewalTunnel() bool { return true }
+
+func (t *relayFallback) RoundTrip(req *http.Request) (*http.Response, error) {
+	if guardian.UsesTokenRoutes(req) {
+		return guardian.DoTokenRoutes(req, t.tryGuardianRelay)
+	}
+	first, second := http.RoundTripper(t.direct), http.RoundTripper(t.relay)
+	if t.relayFirst() {
+		first, second = second, first
+	}
+	resp, why, err := t.try(first, req)
+	if why == "" {
+		return resp, err
+	}
+	if first == t.direct {
+		t.useRelay(why)
+	}
+	retry, _, retryErr := t.try(second, req)
+	if first == t.relay && retryErr == nil {
+		// The relay failed, Mozilla answered: directly from now on.
+		t.mu.Lock()
+		t.relayUntil = time.Time{}
+		t.mu.Unlock()
+	}
+	if retryErr != nil && err != nil {
+		return nil, fmt.Errorf("%w; %s: %w", err, t.relay.relay.Host, retryErr)
+	}
+	return retry, retryErr
+}
+
+func (t *relayFallback) tryGuardianRelay(req *http.Request) (*http.Response, error) {
+	resp, _, err := t.try(t.relay, req)
+	return resp, err
+}
+
+// try sends req through rt. why is set when another way may be tried: the
+// server could not be reached (no connection: nothing was sent), or the
+// answer is HTTP 451 (closed).
+func (t *relayFallback) try(rt http.RoundTripper, req *http.Request) (*http.Response, string, error) {
+	out := req.Clone(req.Context())
+	if req.Body != nil && req.GetBody != nil {
+		body, err := req.GetBody()
+		if err != nil {
+			return nil, "", err
+		}
+		out.Body = body
+	}
+	var connected atomic.Bool
+	out = out.WithContext(httptrace.WithClientTrace(out.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
+	resp, err := rt.RoundTrip(out)
+	retryable := req.Body == nil || req.GetBody != nil
+	switch {
+	case err != nil && !connected.Load() && req.Context().Err() == nil && retryable:
+		return nil, logx.Err(err), err
+	case err == nil && resp.StatusCode == http.StatusUnavailableForLegalReasons && retryable:
+		resp.Body.Close()
+		return nil, "HTTP 451", fmt.Errorf("%s: HTTP 451", req.URL.Host)
+	}
+	if resp != nil {
+		resp.Request = req
+	}
+	return resp, "", err
+}
+
+// relayFirst reports whether requests go through the relay first now.
+func (t *relayFallback) relayFirst() bool {
+	network, _ := networkNow()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if network != t.network || time.Now().After(t.relayUntil) {
+		if !t.relayUntil.IsZero() {
+			logx.Info("control plane: trying Mozilla directly again")
+		}
+		t.relayUntil = time.Time{}
+		return false
+	}
+	return true
+}
+
+func (t *relayFallback) useRelay(why string) {
+	network, _ := networkNow()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.relayUntil.IsZero() {
+		logx.Warn("control plane: Mozilla not reached directly, through relay=%s for %s err=%s", t.relay.relay.Host, relayFirstFor, why)
+	}
+	t.relayUntil, t.network = time.Now().Add(relayFirstFor), network
+}
+
 // apiRelayTransport is the transport configureAPIRelay installed; nil when
 // no relay is set.
 var apiRelayTransport http.RoundTripper
 
 // relayTransport sends each request to the relay, with the target URL in
-// the relay's url parameter (next to its own parameters, such as a key),
+// the relay's url parameter (next to its own parameters, such as its secret),
 // and the method, headers, and body as they are; the relay forwards it and
 // answers with the target's response. The response keeps the original
 // request, so cookies and redirects resolve against the target. A relay
-// that refuses (scripts/relay set X-Relay-Error) is an error that names
+// that refuses (docs/relay sets X-Relay-Error) is an error that names
 // the relay.
 type relayTransport struct {
 	relay *url.URL

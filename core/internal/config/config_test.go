@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/armanlife/firefox-vpn-client/core/internal/routing"
 )
 
 func TestLoadCreatesDefaultConfig(t *testing.T) {
@@ -57,10 +60,80 @@ func TestLoadKeepsDefaultsForOmittedFields(t *testing.T) {
 	}
 }
 
+// A relay set before network.api_relay_enabled existed stays in use; one
+// turned off keeps its address.
+func TestRelayEnabledByDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	if err := os.WriteFile(path, []byte(`{"network":{"api_relay":"https://relay.example/"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Network.APIRelayInUse() != "https://relay.example/" {
+		t.Fatalf("a relay without the switch must stay in use: %+v", cfg.Network)
+	}
+	cfg.Network.APIRelayEnabled = false
+	if cfg.Network.APIRelayInUse() != "" || cfg.Network.APIRelay == "" {
+		t.Fatalf("turned off: %+v", cfg.Network)
+	}
+}
+
+func TestSharedRelayDefaultDoesNotInheritDisabledPersonalRelay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	if err := os.WriteFile(path, []byte(`{"network":{"api_relay_enabled":false,"api_relay":"https://personal.example/"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Network.APIRelayEnabled || !cfg.Network.SharedRelayInUse() {
+		t.Fatal("an old disabled personal relay disabled the new shared relay default")
+	}
+	cfg.Network.SharedRelayEnabled = false
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Network.SharedRelayEnabled || saved.Network.APIRelayEnabled || saved.Network.APIRelay != cfg.Network.APIRelay {
+		t.Fatal("independent switches and the saved personal address did not survive reload")
+	}
+}
+
+func TestPersonalAndSharedRelaySelectionAreIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		personal, shared         bool
+		address                  string
+		wantPersonal, wantShared bool
+	}{
+		{"shared without personal address", false, true, "", false, true},
+		{"disabled personal retains address", false, true, "https://personal.example/", false, true},
+		{"empty personal does not block shared", true, true, "", false, true},
+		{"enabled personal takes priority", true, true, "https://personal.example/", true, false},
+		{"shared off keeps personal", true, false, "https://personal.example/", true, false},
+		{"both off", false, false, "https://personal.example/", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := Network{APIRelayEnabled: tc.personal, SharedRelayEnabled: tc.shared, APIRelay: tc.address}
+			if (n.APIRelayInUse() != "") != tc.wantPersonal || n.SharedRelayInUse() != tc.wantShared {
+				t.Fatal("one relay switch changed the other relay's availability")
+			}
+		})
+	}
+}
+
 func TestLoadRejectsInvalidConfig(t *testing.T) {
 	for name, body := range map[string]string{
 		"country and server":     `{"proxy":{"country":"US","server":"us.example:443"}}`,
-		"bad transport":          `{"proxy":{"transport":"h1"}}`,
+		"bad transport":          `{"proxy":{"transport":"h4"}}`,
+		"bad ip version":         `{"proxy":{"ip_version":"ipv5"}}`,
+		"mtu too small":          `{"tun":{"mtu":576}}`,
 		"threshold too high":     `{"accounts":{"switch_threshold_percent":120}}`,
 		"duration as number":     `{"proxy":{"idle_sleep":20}}`,
 		"duplicate account":      `{"accounts":{"order":[{"id":"a","enabled":true},{"id":"a","enabled":true}]}}`,
@@ -309,7 +382,7 @@ func TestDefaultDataDirFollowsTheApp(t *testing.T) {
 	}
 	// On macOS: the app's folder in the user's data location.
 	files["Firefox VPN"] = true
-	if got := defaultDataDirFor(dir, "darwin", getenv, exists); got != filepath.Join("/home/u", "Library", "Application Support", "Firefox VPN Client") {
+	if got := defaultDataDirFor(dir, "darwin", getenv, exists); got != filepath.Join("/home/u", "Library", "Application Support", "Firefox VPN") {
 		t.Fatalf("beside the app on macOS: %s", got)
 	}
 	// A portable app keeps user-data beside it.
@@ -384,5 +457,177 @@ func TestLoadRecoversFromACorruptFile(t *testing.T) {
 				t.Fatalf("the rewritten file must load: %v", err)
 			}
 		})
+	}
+}
+
+func TestValidateUpstreamProxy(t *testing.T) {
+	const listen = "127.0.0.1:10810"
+	for _, tc := range []struct {
+		name string
+		n    Network
+		ok   bool
+	}{
+		{"none", Network{}, true},
+		{"address", Network{UpstreamProxy: "127.0.0.1:10808"}, true},
+		{"name", Network{UpstreamProxy: "proxy.example:1080"}, true},
+		{"ipv6", Network{UpstreamProxy: "[2001:db8::1]:1080"}, true},
+		{"login", Network{UpstreamProxy: "10.0.0.1:1080", UpstreamProxyUsername: "u", UpstreamProxyPassword: "p"}, true},
+		// Another machine on this port is another proxy.
+		{"another machine's same port", Network{UpstreamProxy: "10.0.0.1:10810"}, true},
+		{"no port", Network{UpstreamProxy: "127.0.0.1"}, false},
+		{"bad port", Network{UpstreamProxy: "127.0.0.1:70000"}, false},
+		{"port zero", Network{UpstreamProxy: "127.0.0.1:0"}, false},
+		{"no host", Network{UpstreamProxy: ":1080"}, false},
+		{"username alone", Network{UpstreamProxy: "127.0.0.1:1080", UpstreamProxyUsername: "u"}, false},
+		{"password alone", Network{UpstreamProxy: "127.0.0.1:1080", UpstreamProxyPassword: "p"}, false},
+		{"long login", Network{UpstreamProxy: "127.0.0.1:1080", UpstreamProxyUsername: strings.Repeat("u", 256), UpstreamProxyPassword: "p"}, false},
+		{"its own port", Network{UpstreamProxyEnabled: true, UpstreamProxy: "127.0.0.1:10810"}, false},
+		{"its own port, by name", Network{UpstreamProxyEnabled: true, UpstreamProxy: "localhost:10810"}, false},
+		{"its own port, any address", Network{UpstreamProxyEnabled: true, UpstreamProxy: "0.0.0.0:10810"}, false},
+		// While off it blocks nothing, such as moving this program to that port.
+		{"its own port, off", Network{UpstreamProxy: "127.0.0.1:10810"}, true},
+		{"no port, off", Network{UpstreamProxy: "127.0.0.1"}, false},
+		{"http", Network{UpstreamProxyType: "http", UpstreamProxy: "127.0.0.1:8080"}, true},
+		{"another kind", Network{UpstreamProxyType: "ftp", UpstreamProxy: "127.0.0.1:21"}, false},
+	} {
+		if err := ValidateUpstreamProxy(tc.n, listen); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
+func TestUpstreamProxyInUse(t *testing.T) {
+	n := Network{UpstreamProxy: "127.0.0.1:1080"}
+	if got := n.UpstreamProxyInUse(); got != "" {
+		t.Errorf("off: %q", got)
+	}
+	n.UpstreamProxyEnabled = true
+	if got := n.UpstreamProxyInUse(); got != "127.0.0.1:1080" {
+		t.Errorf("on: %q", got)
+	}
+}
+
+func TestSettleUpstreamProxy(t *testing.T) {
+	const a, b = "127.0.0.1:1080", "127.0.0.1:1081"
+	for _, tc := range []struct {
+		name       string
+		prev, next Network
+		on         bool
+	}{
+		{"filled in", Network{}, Network{UpstreamProxy: a}, true},
+		{"emptied", Network{UpstreamProxy: a, UpstreamProxyEnabled: true}, Network{UpstreamProxyEnabled: true}, false},
+		{"on without an address", Network{}, Network{UpstreamProxyEnabled: true}, false},
+		{"turned off", Network{UpstreamProxy: a, UpstreamProxyEnabled: true}, Network{UpstreamProxy: a}, false},
+		{"turned on", Network{UpstreamProxy: a}, Network{UpstreamProxy: a, UpstreamProxyEnabled: true}, true},
+		{"edited while off", Network{UpstreamProxy: a}, Network{UpstreamProxy: b}, false},
+		{"edited while on", Network{UpstreamProxy: a, UpstreamProxyEnabled: true}, Network{UpstreamProxy: b, UpstreamProxyEnabled: true}, true},
+	} {
+		if got := SettleUpstreamProxy(tc.prev, tc.next); got.UpstreamProxyEnabled != tc.on {
+			t.Errorf("%s: on = %v", tc.name, got.UpstreamProxyEnabled)
+		}
+	}
+	got := SettleUpstreamProxy(Network{}, Network{UpstreamProxy: " socks5://127.0.0.1:1080/ ", UpstreamProxyUsername: " u ", UpstreamProxyPassword: " p "})
+	if got.UpstreamProxy != a || got.UpstreamProxyUsername != "u" || got.UpstreamProxyPassword != "p" {
+		t.Errorf("not cleaned: %+v", got)
+	}
+	// A pasted scheme says the kind; without one it is found out ("").
+	for in_, want := range map[string]string{
+		"http://127.0.0.1:8080":   "http",
+		"HTTP://127.0.0.1:8080":   "http",
+		"socks5://127.0.0.1:1080": "socks5",
+		"127.0.0.1:1080":          "",
+	} {
+		got := SettleUpstreamProxy(Network{}, Network{UpstreamProxy: in_})
+		if got.UpstreamProxyType != want || got.UpstreamProxyKind() != want {
+			t.Errorf("%s: type %q", in_, got.UpstreamProxyType)
+		}
+	}
+	if got := SettleUpstreamProxy(Network{}, Network{UpstreamProxyType: "http", UpstreamProxy: a}); got.UpstreamProxyType != "http" {
+		t.Errorf("the chosen kind was lost: %q", got.UpstreamProxyType)
+	}
+}
+
+func TestCleanUpstreamProxy(t *testing.T) {
+	for in_, want := range map[string]string{
+		"":                         "",
+		"127.0.0.1:1080":           "127.0.0.1:1080",
+		"  127.0.0.1:1080\n":       "127.0.0.1:1080",
+		"127. 0.0.1 : 1080":        "127.0.0.1:1080",
+		"socks5://127.0.0.1:1080/": "127.0.0.1:1080",
+		" socks5h://[::1]:1080 ":   "[::1]:1080",
+	} {
+		if got := CleanUpstreamProxy(in_); got != want {
+			t.Errorf("%q: %q, want %q", in_, got, want)
+		}
+	}
+}
+
+func TestIPVersionDefaultsToAuto(t *testing.T) {
+	if got := Default().Proxy.IPVersion; got != "auto" {
+		t.Fatalf("default ip_version = %q, want auto", got)
+	}
+	for _, v := range []string{"", "auto", "dual", "ipv6_first", "ipv4", "ipv6"} {
+		cfg := Default()
+		cfg.Proxy.IPVersion = v
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("%q refused: %v", v, err)
+		}
+	}
+}
+
+// BUILD 2059 Phase 3: TestWarpRulesFollowDefaults DELETED — WARP is gone
+// from this tree; DefaultWarpRules and Routing.Warp no longer exist.
+// (The WARP config fields stay as inert JSON; see CONFIGURATION.md.)
+
+// A reset puts the connection's settings back and keeps the user's own
+// choices; the typed relay and upstream proxy stay, turned off.
+func TestResetConnection(t *testing.T) {
+	cfg := Default()
+	cfg.Proxy.Country = "de"
+	cfg.Proxy.Listen = "0.0.0.0:1080"
+	cfg.Proxy.Transport = "h3"
+	cfg.Proxy.IPVersion = "ipv6"
+	cfg.Network.HelloSplit = "record"
+	cfg.Network.SharedRelayEnabled = false
+	cfg.Network.APIRelay = "https://relay.example/"
+	cfg.Network.APIRelayEnabled = true
+	cfg.Network.UpstreamProxy = "127.0.0.1:2080"
+	cfg.Network.UpstreamProxyEnabled = true
+	cfg.Network.WarpEnabled = false
+	cfg.Network.WarpAlways = true
+	cfg.Network.Edge = "1.2.3.4"
+	cfg.DNS = DNS{Servers: []string{"9.9.9.9"}}
+	cfg.Tun.MTU = 1280
+	cfg.Routing.Region = "ru"
+	cfg.Routing.Direct = []string{"domain:example.com"}
+	cfg.Routing.GeoSiteURL = "https://lists.example/geosite.dat"
+	cfg.Routing.UpdateInterval = Duration(time.Hour)
+
+	got := ResetConnection(cfg)
+	def := Default()
+	if got.Proxy.Transport != "h2" || got.Proxy.IPVersion != "auto" {
+		t.Fatalf("proxy: %+v", got.Proxy)
+	}
+	if got.Network.HelloSplit != def.Network.HelloSplit || !got.Network.SharedRelayEnabled ||
+		!got.Network.WarpEnabled || got.Network.WarpAlways || got.Network.Edge != "" {
+		t.Fatalf("network: %+v", got.Network)
+	}
+	if got.Network.APIRelay != "https://relay.example/" || got.Network.APIRelayEnabled ||
+		got.Network.UpstreamProxy != "127.0.0.1:2080" || got.Network.UpstreamProxyEnabled {
+		t.Fatalf("the typed addresses: %+v", got.Network)
+	}
+	if !slices.Equal(got.DNS.Servers, def.DNS.Servers) || !got.DNS.FallbackToSystem || got.Tun.MTU != 0 {
+		t.Fatalf("dns or tun: %+v %+v", got.DNS, got.Tun)
+	}
+	if got.Proxy.Country != "de" || got.Proxy.Listen != "0.0.0.0:1080" ||
+		got.Routing.Region != "ru" || !slices.Equal(got.Routing.Direct, []string{"domain:example.com"}) {
+		t.Fatalf("the user's choices: %+v %+v", got.Proxy, got.Routing)
+	}
+	if src := routing.RegionSource("ru"); got.Routing.GeoSiteURL != src.GeoSiteURL || got.Routing.GeoIPURL != src.GeoIPURL ||
+		got.Routing.UpdateInterval != def.Routing.UpdateInterval {
+		t.Fatalf("the lists: %+v", got.Routing)
+	}
+	if err := got.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

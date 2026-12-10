@@ -191,3 +191,32 @@ func TestDeletedLogFileIsCreatedAgain(t *testing.T) {
 		t.Fatalf("the file was not created again: %q %v", data, err)
 	}
 }
+
+// Old day files go after keepLogDays days, also those named before 1.0.9
+// (firefox-vpn-<day>.log); other files stay.
+func TestOldDayFilesAreRemovedUnderEitherName(t *testing.T) {
+	dir := t.TempDir()
+	today := time.Date(2026, 11, 4, 12, 0, 0, 0, time.Local)
+	files := map[string]bool{
+		"firefox-vpn-2026-11-04.log":   true,
+		"firefox-vpn-2026-10-01.log":   false,
+		"firefox-vpn-2026-11-03.log": true,
+		// BUILD 2059 Phase 3: upstream's fourth entry was the same
+		// date under the LEGACY prefix — but in this tree the legacy
+		// prefix IS "firefox-vpn" (see file.go), so the ported entry
+		// duplicated the key above. A second old date keeps the
+		// "old files go" coverage without the duplicate.
+		"firefox-vpn-2026-10-28.log":   false,
+		"notes.txt":                  true,
+	}
+	for name := range files {
+		os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600)
+	}
+	pruneLogs(dir, today)
+	for name, kept := range files {
+		_, err := os.Stat(filepath.Join(dir, name))
+		if (err == nil) != kept {
+			t.Errorf("%s: kept=%v, want %v", name, err == nil, kept)
+		}
+	}
+}

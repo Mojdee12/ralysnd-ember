@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/armanlife/firefox-vpn-client/core/internal/accounts"
 	"github.com/armanlife/firefox-vpn-client/core/internal/config"
 	"github.com/armanlife/firefox-vpn-client/core/internal/fxa"
+	"github.com/armanlife/firefox-vpn-client/core/internal/guardian"
 	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
 	"github.com/armanlife/firefox-vpn-client/core/internal/proxy"
 )
@@ -52,6 +55,64 @@ func addTestAccount(t *testing.T, d *Daemon, name string) string {
 		t.Fatal(err)
 	}
 	return acc.ID
+}
+
+func TestManualQuotaRefreshReadsPassHeadersWhenHeadIsForbidden(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusTooManyRequests, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			d := newTestDaemon(t)
+			id := addTestAccount(t, d, "quota")
+			if _, err := d.mgr.ObserveUsage(id, accounts.Usage{LimitBytes: 50 * testGiB, RemainingBytes: 49 * testGiB}); err != nil {
+				t.Fatal(err)
+			}
+			var methods []string
+			setCoreControlPlane(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/api/v1/fpn/token" || r.Header.Get("Authorization") != "Bearer access-quota" {
+					return nil, fmt.Errorf("unexpected quota request %s %s", r.Method, r.URL.Path)
+				}
+				methods = append(methods, r.Method)
+				switch r.Method {
+				case http.MethodHead:
+					return coreResponse(r, http.StatusForbidden, "", nil), nil
+				case http.MethodGet:
+					if status == http.StatusForbidden {
+						return coreResponse(r, status, "", nil), nil
+					}
+					used := int64(2)
+					if status == http.StatusTooManyRequests {
+						used = 50
+					}
+					return coreResponse(r, status, "", quotaHeader(used)), nil
+				default:
+					return nil, fmt.Errorf("unexpected quota method %s", r.Method)
+				}
+			})
+			if err := d.refreshAccountUsage(id, false); !errors.Is(err, guardian.ErrNotEntitled) {
+				t.Fatalf("expected the background read to stop at HEAD: %v", err)
+			}
+			client := newDashboardClient(t, d)
+			wantStatus, wantRemaining := http.StatusOK, int64(48*testGiB)
+			switch status {
+			case http.StatusTooManyRequests:
+				wantRemaining = 0
+			case http.StatusForbidden:
+				wantStatus, wantRemaining = http.StatusBadRequest, 49*testGiB
+			}
+			if rec := client.do(http.MethodPost, "/api/accounts/"+id+"/refresh", nil); rec.Code != wantStatus {
+				t.Fatalf("manual quota refresh: %d %s", rec.Code, rec.Body)
+			}
+			if got := strings.Join(methods, ","); got != "HEAD,HEAD,GET" {
+				t.Fatalf("quota methods %s", got)
+			}
+			acc, err := d.store.Get(id)
+			if err != nil || acc.Usage == nil || acc.Usage.LimitBytes != 50*testGiB {
+				t.Fatalf("quota was not saved: %v", err)
+			}
+			if acc.Usage.RemainingBytes != wantRemaining {
+				t.Fatalf("unexpected remaining quota %d", acc.Usage.RemainingBytes)
+			}
+		})
+	}
 }
 
 type dashboardClient struct {
@@ -212,6 +273,62 @@ func TestDashboardSettingsValidateAndApply(t *testing.T) {
 	}
 }
 
+// A reset saves the connection's defaults and keeps the location.
+func TestDashboardRelaySwitchesSaveIndependently(t *testing.T) {
+	d := newTestDaemon(t)
+	t.Cleanup(func() { guardian.SetRegionRecovery(nil) })
+	c := newDashboardClient(t, d)
+	settings := decodeBody[settingsView](t, c.do(http.MethodGet, "/api/settings", nil))
+	for _, shared := range []bool{false, true} {
+		cfg := settings.Config
+		cfg.Network.APIRelayEnabled = false
+		cfg.Network.APIRelay = "https://personal.example/"
+		cfg.Network.SharedRelayEnabled = shared
+		if rec := c.do(http.MethodPut, "/api/settings", map[string]any{"config": cfg}); rec.Code != http.StatusOK {
+			t.Fatal("relay switches could not be saved")
+		}
+		view := decodeBody[settingsView](t, c.do(http.MethodGet, "/api/settings", nil))
+		saved, _, err := config.Load(d.paths.Config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []config.Network{view.Config.Network, saved.Network} {
+			if n.APIRelayEnabled || n.SharedRelayEnabled != shared || n.SharedRelayInUse() != shared || n.APIRelay != cfg.Network.APIRelay {
+				t.Fatal("shared relay did not remain independent from the disabled personal relay")
+			}
+		}
+	}
+}
+
+// An account whose quota reset has passed stops showing as used up by itself,
+// with no request to read it again.
+func TestAPassedResetShowsWithoutARefresh(t *testing.T) {
+	d := newTestDaemon(t)
+	id := addTestAccount(t, d, "a")
+	acc, err := d.store.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	acc.Status, acc.Reason, acc.ReasonCode, acc.RetryAt = accounts.StatusReserved, "monthly quota exhausted", accounts.ReasonQuotaExhausted, past
+	acc.Usage = &accounts.Usage{LimitBytes: 50 << 30, ResetAt: past}
+	if err := d.store.Save(acc); err != nil {
+		t.Fatal(err)
+	}
+
+	c := newDashboardClient(t, d)
+	type accountsBody struct {
+		Accounts []AccountView `json:"accounts"`
+	}
+	got := decodeBody[accountsBody](t, c.do(http.MethodGet, "/api/accounts", nil)).Accounts[0]
+	if got.Status != string(accounts.StatusReady) || got.Reason != "" || got.ReasonCode != "" || !got.RetryAt.IsZero() {
+		t.Fatalf("the account %+v", got)
+	}
+	if got.UsedPercent != 0 || !got.Usage.ResetAt.IsZero() {
+		t.Fatalf("used %v%%, usage %+v", got.UsedPercent, got.Usage)
+	}
+}
+
 func TestDashboardManagesAccounts(t *testing.T) {
 	d := newTestDaemon(t)
 	a := addTestAccount(t, d, "a")
@@ -309,6 +426,7 @@ func TestDashboardSignInWithoutAPassword(t *testing.T) {
 func TestDashboardSignInWithEmailCode(t *testing.T) {
 	d := newTestDaemon(t)
 	session := strings.Repeat("ab", 32)
+	verified := false
 	setCoreControlPlane(t, func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.URL.Path == "/v1/account/login":
@@ -318,9 +436,20 @@ func TestDashboardSignInWithEmailCode(t *testing.T) {
 			if !strings.Contains(string(body), `"123456"`) {
 				return coreResponse(r, http.StatusBadRequest, `{"errno":183,"message":"Invalid code"}`, nil), nil
 			}
+			verified = true
 			return coreResponse(r, http.StatusOK, `{}`, nil), nil
 		case r.URL.Path == "/v1/oauth/token":
+			return coreResponse(r, http.StatusNotAcceptable, "", nil), nil
+		case r.URL.Path == "/v1/oauth/authorization":
+			var request struct{ State string }
+			if !verified || json.NewDecoder(r.Body).Decode(&request) != nil || request.State == "" {
+				return nil, fmt.Errorf("OAuth authorization did not follow verification")
+			}
+			return coreResponse(r, http.StatusOK, `{"code":"fixture-code","state":"`+request.State+`"}`, nil), nil
+		case r.URL.Host == "oauth.accounts.firefox.com" && r.URL.Path == "/v1/token":
 			return coreResponse(r, http.StatusOK, `{"access_token":"access-new","refresh_token":"refresh-new","expires_in":3600,"scope":"profile"}`, nil), nil
+		case r.URL.Path == "/v1/session/destroy":
+			return coreResponse(r, http.StatusOK, `{}`, nil), nil
 		case r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "/api/v1/fpn/token"):
 			return coreResponse(r, http.StatusOK, "", quotaHeader(2)), nil
 		}
@@ -427,6 +556,18 @@ func TestConnectionTestMeasuresTunnelRequest(t *testing.T) {
 	site := proxy.RunConnectionTest(tunnelToServer{addr: broken.Listener.Addr().String()}, "http://test.invalid/", 0, 5*time.Second)
 	if site.OK || site.ErrorCode != proxy.FailureTestSite {
 		t.Fatalf("expected the test site's failure, got %+v", site)
+	}
+}
+
+// A new delay replaces the times of the last test, and only those.
+func TestWithDelayKeepsTheRestOfTheTest(t *testing.T) {
+	last := proxy.ConnectionTestResult{At: time.Unix(1, 0), OK: true, ResponseMS: 4000, TotalMS: 5000, ExitIPv4: "192.0.2.1", ExitCountry: "NL"}
+	got := withDelay(last, proxy.ConnectionTestResult{At: time.Unix(2, 0), OK: true, ResponseMS: 150, TotalMS: 400})
+	if got.ResponseMS != 150 || got.TotalMS != 400 || !got.At.Equal(time.Unix(2, 0)) {
+		t.Fatalf("times not replaced: %+v", got)
+	}
+	if got.ExitIPv4 != "192.0.2.1" || got.ExitCountry != "NL" || !got.OK {
+		t.Fatalf("the rest changed: %+v", got)
 	}
 }
 
@@ -551,3 +692,4 @@ func TestNetworkURLsNameTheComputersAddresses(t *testing.T) {
 		}
 	}
 }
+

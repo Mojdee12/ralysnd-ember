@@ -25,13 +25,6 @@ type pooledProxySession struct {
 
 type proxySessionPool struct {
 	create         func() (proxySession, error)
-	setCreateToken func(string)
-	sessions       []*pooledProxySession
-	clientSlots    map[string]int
-	next           atomic.Uint64
-	tokenMu        sync.RWMutex
-	currentToken   string
-
 	// Build 2123 (audit F-01, gap 1): absorbed-failure
 	// evidence. When the pool retires a slot and serves
 	// the request from another slot, the failure used to
@@ -43,6 +36,13 @@ type proxySessionPool struct {
 	// caller will never see. Set before the pool serves;
 	// nil in tests that do not install it.
 	noteAbsorbed func(error)
+
+	setCreateToken func(string)
+	sessions       []*pooledProxySession
+	clientSlots    map[string]int
+	next           atomic.Uint64
+	tokenMu        sync.RWMutex
+	currentToken   string
 
 	mu        sync.Mutex
 	closed    bool

@@ -49,10 +49,12 @@ type proxyEngine struct {
 	// tunSOCKS serves the TUN listener's connections (tun.go).
 	tunSOCKS  *proxy.SOCKSServer
 	transport string
-	// fellBackToH2 is set when HTTP/3 was configured but did not connect,
-	// so the engine uses HTTP/2 (connectEngine).
-	fellBackToH2 atomic.Bool
-	startedAt    time.Time
+	// lastController is the last controller the engine ran, kept after it
+	// sleeps: its transport, which may differ from proxy.transport when
+	// that did not connect (proxy.TransportOrder), is where the next wake
+	// starts. Nil before the first connection and after a network change.
+	lastController atomic.Pointer[proxy.Controller]
+	startedAt      time.Time
 	// selected and selectionSource are guarded by idle.mu: before the
 	// first wake they show the expected choice (expectedSelection), which
 	// the first wake replaces with the real one.
@@ -112,16 +114,15 @@ func (d *Daemon) startEngine() (*proxyEngine, error) {
 		upstream: proxy.ControllerConfig{
 			Guardian:   cfg.Network.GuardianEndpoint,
 			Timeout:    connectTimeout,
-			UseH3:      cfg.Proxy.Transport == "h3",
-			UseH1:      cfg.Proxy.Transport == "h1",
+			Transports: proxy.TransportOrder(engineTransport(cfg)),
+			SelfEgress: selfEgressProxyURL(cfg.Proxy, ln.Addr().String()),
 			Sessions:   cfg.Proxy.UpstreamConnections,
 			StatusFile: d.paths.Status,
 			Accounts:   d.pool,
-			SelfEgress: selfEgressProxyURL(cfg.Proxy, ln.Addr().String()),
 		},
 		statusFile: d.paths.Status,
 		listener:   ln,
-		transport:  cfg.Proxy.Transport,
+		transport:  engineTransport(cfg),
 		startedAt:  time.Now(),
 	}
 	engine.selected, engine.selectionSource = d.expectedSelection(cfg)
@@ -142,12 +143,12 @@ func (d *Daemon) startEngine() (*proxyEngine, error) {
 	tunSOCKS.Auth = proxy.SOCKSCredentials(tunUser, tunPassword)
 	tunSOCKS.Notices = d.notices
 	tunSOCKS.Conns, tunSOCKS.Inbound, tunSOCKS.Transport = d.conns, "tun", engine.currentTransport
-	tunSOCKS.Allow = d.TunnelAllows
+	tunSOCKS.Allow, tunSOCKS.AllowUDP = d.TunnelAllows, d.TunnelAllowsUDP
 	engine.tunSOCKS = tunSOCKS
 	if err := proxy.WriteIdleStatus(engine.statusFile, proxy.StatusSleeping); err != nil {
 		logx.Warn("writing status file failed path=%s err=%s", engine.statusFile, logx.Err(err))
 	}
-	logx.Info("SOCKS5 proxy started listen=%s transport=%s; it connects to Mozilla when a connection needs it", ln.Addr().String(), cfg.Proxy.Transport)
+	logx.Info("SOCKS5 proxy started listen=%s transport=%s; it connects to Mozilla when a connection needs it", ln.Addr().String(), engine.transport)
 	return engine, nil
 }
 
@@ -179,15 +180,15 @@ func (d *Daemon) expectedSelection(cfg config.Config) (proxy.Candidate, string) 
 // connectEngine is the first wake: it fetches the server list and a pass
 // (together), resolves "fastest" with that pass, selects the upstream, and
 // builds the controller with its first H2/H3 session. idle.wakeMu is held.
-func (d *Daemon) connectEngine(e *proxyEngine) (*proxy.Controller, error) {
+func (d *Daemon) connectEngine(ctx context.Context, e *proxyEngine) (*proxy.Controller, error) {
 	cfg := e.cfg
 	server := strings.TrimSpace(cfg.Proxy.Server)
 	country := strings.TrimSpace(cfg.Proxy.Country)
 
 	listed := make(chan []serverlist.Country, 1)
 	go func() { listed <- d.refreshLocations(cfg) }()
-	ctx, cancel := context.WithTimeout(context.Background(), proxy.PassRenewTimeout)
-	auth, pass, err := d.pool.AcquirePass(ctx, e.upstream.Guardian)
+	passCtx, cancel := context.WithTimeout(ctx, proxy.PassRenewTimeout)
+	auth, pass, err := d.pool.AcquirePass(passCtx, e.upstream.Guardian)
 	cancel()
 	if err != nil {
 		return nil, err
@@ -203,7 +204,11 @@ func (d *Daemon) connectEngine(e *proxyEngine) (*proxy.Controller, error) {
 		known := d.countries
 		d.mu.Unlock()
 		if len(known) == 0 || server != "" {
-			countries = <-listed
+			select {
+			case countries = <-listed:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		} else {
 			logx.Debug("server list still loading; connecting with the one from before")
 			countries = known
@@ -213,14 +218,31 @@ func (d *Daemon) connectEngine(e *proxyEngine) (*proxy.Controller, error) {
 
 	fastest := server == "" && strings.EqualFold(country, proxy.FastestCountry)
 	if fastest {
-		country = d.resolveFastestCountry(pass.RawToken)
+		country = d.resolveFastestCountry(ctx, pass.RawToken)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	selected, fromState, err := proxy.ResolveWithStateAndCountry(server, country, countries, d.paths.Selection, d.failover.Avoided)
 	if err != nil {
 		return nil, fmt.Errorf("selecting proxy: %w", err)
 	}
+	// The recommended location has a single server; while that is
+	// avoided, another location's stands in.
+	var fallback func() []proxy.Candidate
+	standIn := false
+	if server == "" && country == "" {
+		fallback = d.recommendedFallback
+		if next, ok := d.failover.Instead(proxy.LocationCandidates(countries, country), fallback(), selected); ok {
+			logx.Info("the recommended location's server failed recently; connecting to another location's for now from=%s to=%s country=%s",
+				selected.Addr, next.Addr, next.CountryCodeOrUnknown())
+			selected, fromState, standIn = next, false, true
+		}
+	}
 	selectionSource := "single_available_location"
 	switch {
+	case standIn:
+		selectionSource = "server_failover"
 	case server != "":
 		selectionSource = "configured_proxy"
 	case fromState:
@@ -247,90 +269,41 @@ func (d *Daemon) connectEngine(e *proxyEngine) (*proxy.Controller, error) {
 		// location when it keeps failing.
 		upstream.Location = proxy.LocationCandidates(countries, country)
 		upstream.Failover = d.failover
+		upstream.Fallback = fallback
 	}
 	withPass := upstream
 	withPass.Auth, withPass.Pass = auth, pass
-	// establish builds the controller for the server withPass names,
-	// with the H3→H2 fallback every attempt gets: a network that
-	// filters QUIC lets the same server through over TCP. Inside
-	// the fast-failover walk the shared deadline also gates the
-	// fallback: with under 250 ms of it left, the H3 error
-	// stands and the walk moves on. The gate's margin was
-	// 2 s while an establish could overrun the deadline by a
-	// full per-attempt timeout; since build 2116
-	// (establishWalk) bounds every attempt's COMPLETION by
-	// the deadline, a started fallback is abandoned at the
-	// deadline rather than overrunning, and the gate only
-	// needs to keep a hopeless sliver from being spent.
-	// lastUseH3 tracks the transport the LAST SUCCESSFUL attempt
-	// actually used: an early walk attempt's H3→H2 fallback
-	// mutates the captured configs above, but when a later server
-	// wins over H3 the engine's config must say H3 again —
-	// otherwise the engine persists an H2 upstream for an
-	// H3-proven server while the status still reports h3.
-	lastUseH3 := withPass.UseH3
-	establish := func(cfg proxy.ControllerConfig, deadline time.Time) (*proxy.Controller, error) {
-		controller, err := proxy.NewController(cfg)
-		if err != nil && cfg.UseH3 {
-			if !deadline.IsZero() && time.Until(deadline) < 250*time.Millisecond {
-				return nil, err
+	controller, err := proxy.NewController(withPass)
+	// A failed first connection to the recommended server tries a
+	// stand-in from another location instead of failing the attempt.
+	if err != nil && ctx.Err() == nil && fallback != nil && !standIn && selected.IsRecommended() {
+		if next, ok := upstream.Failover.StandInAfterTimeout(fallback(), selected, err); ok {
+			if nextURL, urlErr := proxy.NormalizeURL(next.Addr); urlErr == nil {
+				logx.Info("recommended server timed out on first connect; trying a stand-in from=%s to=%s", selected.Addr, next.Addr)
+				withPass.Server, withPass.ProxyURL = next, nextURL
+				if alternate, alternateErr := proxy.NewController(withPass); alternateErr == nil {
+					upstream.Failover.StandInConnected(selected)
+					controller, err = alternate, nil
+					upstream.Server, upstream.ProxyURL = next, nextURL
+					selected, standIn, selectionSource = next, true, "server_failover"
+				} else {
+					logx.Warn("recommended server's stand-in did not connect proxy=%s err=%s", next.Addr, logx.Err(alternateErr))
+				}
 			}
-			logx.Warn("HTTP/3 did not connect; using HTTP/2 instead proxy=%s err=%s", cfg.Server.Addr, logx.Err(err))
-			// The fallback is remembered on the engine's own
-			// config, as before: a later wake does not pay the
-			// H3 attempt again.
-			upstream.UseH3, withPass.UseH3 = false, false
-			cfg.UseH3 = false
-			controller, err = proxy.NewController(cfg)
-			if err == nil {
-				e.fellBackToH2.Store(true)
-			}
-		}
-		if err == nil {
-			lastUseH3 = cfg.UseH3
-		}
-		return controller, err
-	}
-	// Build 2105 (proxy.fast_failover): with the flag on, a server
-	// that does not answer is walked past inside THIS attempt (see
-	// establishWalk); off, the failover argument is nil and the
-	// walk is exactly the shipped single attempt.
-	var walkFailover *proxy.ServerFailover
-	if cfg.Proxy.FastFailover {
-		walkFailover = upstream.Failover
-	}
-	deadline := sessionStart.Add(connectTimeout)
-	controller, winner, fastWalked, _, err := establishWalk(
-		func(c proxy.ControllerConfig, dl time.Time) (*proxy.Controller, error) { return establish(c, dl) },
-		withPass, walkFailover, upstream.Location, deadline)
-	if fastWalked && winner.Addr != selected.Addr {
-		selectionSource = "server_failover"
-	}
-	if fastWalked {
-		selected = winner
-		upstream.Server = winner
-		if winnerURL, urlErr := proxy.NormalizeURL(winner.Addr); urlErr == nil {
-			upstream.ProxyURL = winnerURL
 		}
 	}
 	if err != nil {
 		// A server that keeps failing to connect gives way to another of
 		// the location, saved as the persisted choice that the next wake
-		// selects. When the fast walk already counted these failures
-		// through FailedFast, Failed is not called again — the strikes
-		// must not be counted twice.
-		if !fastWalked {
-			if next, ok := upstream.Failover.Failed(upstream.Location, selected, err); ok {
-				e.serverSwitched(next)
-			}
+		// selects.
+		if next, ok := upstream.Failover.Failed(upstream.Location, fallbackList(upstream.Fallback), selected, err); ok {
+			e.serverSwitched(next)
 		}
 		return nil, fmt.Errorf("establishing upstream proxy session: %w", err)
 	}
-	// The winning attempt's transport is the engine's (see
-	// lastUseH3): an earlier attempt's fallback must not leave
-	// the engine configured for H2 behind an H3 winner.
-	upstream.UseH3 = lastUseH3
-	if server == "" {
+	// A stand-in is not saved: the recommended location accepts any
+	// persisted server, and would keep it.
+	if server == "" && !standIn {
 		if err := proxy.SaveSelection(d.paths.Selection, selected); err != nil {
 			logx.Warn("saving proxy selection failed path=%s err=%s", d.paths.Selection, logx.Err(err))
 		}
@@ -340,19 +313,24 @@ func (d *Daemon) connectEngine(e *proxyEngine) (*proxy.Controller, error) {
 	e.selected, e.selectionSource = selected, selectionSource
 	e.idle.mu.Unlock()
 
-	logx.Info("connected to Mozilla upstream=%s account=%s proxy_pass_exp=%s transport=%s upstream_conns=%d",
-		selected.Addr, logx.Email(d.pool.ActiveName()), pass.ExpiresAt().Format(time.RFC3339), cfg.Proxy.Transport, cfg.Proxy.UpstreamConnections)
-	logx.Info("upstream selected configured_country=%q configured_country_code=%s proxy=%s selection_source=%s upstream_session_establish_latency=%s",
-		selected.CountryNameOrUnknown(), selected.CountryCodeOrUnknown(), selected.Addr, selectionSource, time.Since(sessionStart).Round(time.Millisecond))
+	// Servers whose handshake failed before this one answered: one figure
+	// here rather than a line each.
+	failed := ""
+	if n := proxy.TakeUpstreamHandshakeFailures(); n > 0 {
+		failed = fmt.Sprintf(" failed_tls_handshakes=%d", n)
+	}
+	logx.Info("connected to Mozilla upstream=%s location=%s selection_source=%s transport=%s account=%s session_took=%s proxy_pass_exp=%s%s",
+		selected.Addr, selected.CountryCodeOrUnknown(), selectionSource, controller.Transport(), logx.Email(d.pool.ActiveName()),
+		time.Since(sessionStart).Round(time.Millisecond), pass.ExpiresAt().Format(time.RFC3339), failed)
 	return controller, nil
 }
 
 // reconnectEngine wakes an engine that was connected before: a new pass
 // and session for the same server (or the one the failover moved to),
 // without selecting or measuring again. idle.wakeMu is held.
-func (d *Daemon) reconnectEngine(e *proxyEngine) (*proxy.Controller, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), proxy.PassRenewTimeout)
-	auth, pass, err := d.pool.AcquirePass(ctx, e.upstream.Guardian)
+func (d *Daemon) reconnectEngine(ctx context.Context, e *proxyEngine) (*proxy.Controller, error) {
+	passCtx, cancel := context.WithTimeout(ctx, proxy.PassRenewTimeout)
+	auth, pass, err := d.pool.AcquirePass(passCtx, e.upstream.Guardian)
 	cancel()
 	if err != nil {
 		return nil, err
@@ -366,175 +344,74 @@ func (d *Daemon) reconnectEngine(e *proxyEngine) (*proxy.Controller, error) {
 	}
 	cfg := e.upstream
 	cfg.Auth, cfg.Pass = auth, pass
-	// Build 2105: the wake path walks too, when fast failover is
-	// on. Fast failover that only worked on an engine's first-ever
-	// connect would be off exactly when a sleeping proxy wakes —
-	// the common case.
-	var walkFailover *proxy.ServerFailover
-	if d.fastFailoverEnabled() {
-		walkFailover = cfg.Failover
-	}
-	controller, winner, walked, switchTo, err := establishWalk(
-		func(c proxy.ControllerConfig, _ time.Time) (*proxy.Controller, error) { return proxy.NewController(c) },
-		cfg, walkFailover, cfg.Location, time.Now().Add(connectTimeout))
+	cfg.Transports = e.wakeTransports()
+	controller, err := proxy.NewController(cfg)
 	if err != nil {
-		if walked && switchTo.Addr != "" && switchTo.Addr != cfg.Server.Addr {
-			// The walk crossed a strike threshold: the
-			// failover persisted the switch, and the engine
-			// adopts it in memory too — otherwise every later
-			// wake starts on the avoided server and pays its
-			// failure again, and the wake backoff a selection
-			// change waives never is.
-			e.serverSwitched(switchTo)
-		}
-		if !walked && cfg.Failover != nil {
-			if next, ok := cfg.Failover.Failed(cfg.Location, cfg.Server, err); ok {
-				e.serverSwitched(next)
-			}
+		if next, ok := cfg.Failover.Failed(cfg.Location, fallbackList(cfg.Fallback), cfg.Server, err); ok {
+			e.serverSwitched(next)
 		}
 		return nil, err
-	}
-	if walked && winner.Addr != cfg.Server.Addr {
-		e.serverSwitched(winner)
-		if saveErr := proxy.SaveSelection(d.paths.Selection, winner); saveErr != nil {
-			logx.Warn("saving proxy selection failed path=%s err=%s", d.paths.Selection, logx.Err(saveErr))
-		}
 	}
 	return controller, nil
 }
 
-// errEstablishDeadline marks an establish attempt the
-// shared connect deadline cut off (build 2116, 2105-R7).
-var errEstablishDeadline = errors.New("establishing the proxy session exceeded the connect deadline")
-
-// establishWalk builds a controller for cfg's server and, when
-// failover is non-nil (proxy.fast_failover on), walks the
-// location's other servers inside the same attempt when one does
-// not answer (build 2105): same city first, at most three servers,
-// and no new attempt started with under 5 s of the shared deadline
-// left. Every failure — including the last server's — is counted
-// exactly once, through FailedFast, so the strike bookkeeping, the
-// 15-minute avoidance and the persisted selection stay exactly
-// Failed's, and a caller whose walk ran must not call Failed for
-// the same failure again. Each attempt keeps the standard
-// per-attempt timeout: shrinking the winning attempt's timeout to
-// the time left would be inherited by every session rebuild for
-// the controller's whole life. A nil failover returns after the
-// first attempt, walked=false.
-//
-// Build 2116 (2105-R7): the shared deadline bounds
-// COMPLETIONS, not only starts — every establish, the
-// first included, runs under it: an attempt still running
-// at the deadline is abandoned (a late success is closed,
-// never adopted) and counts as a failure of that server.
-// Up to 2115 the first attempt ran with a zero deadline,
-// so a connect could overrun its budget by a whole
-// per-attempt timeout before the walk even started.
-//
-// On total failure the fourth result is the server the failover
-// switched the persisted selection to when a strike threshold was
-// crossed during the walk (zero when none was): FailedFast
-// persists it, and a caller with a live engine must adopt it in
-// memory too, or every later wake starts on the avoided server.
-func establishWalk(
-	establish func(cfg proxy.ControllerConfig, deadline time.Time) (*proxy.Controller, error),
-	cfg proxy.ControllerConfig,
-	failover *proxy.ServerFailover,
-	location []proxy.Candidate,
-	deadline time.Time,
-) (*proxy.Controller, proxy.Candidate, bool, proxy.Candidate, error) {
-	// runEstablish bounds one attempt's completion by the
-	// shared deadline (build 2116, 2105-R7).
-	runEstablish := func(c proxy.ControllerConfig) (*proxy.Controller, error) {
-		if deadline.IsZero() {
-			return establish(c, deadline)
-		}
-		type outcome struct {
-			ctl *proxy.Controller
-			err error
-		}
-		done := make(chan outcome, 1)
-		go func() {
-			ctl, err := establish(c, deadline)
-			done <- outcome{ctl, err}
-		}()
-		timer := time.NewTimer(time.Until(deadline))
-		defer timer.Stop()
-		select {
-		case o := <-done:
-			return o.ctl, o.err
-		case <-timer.C:
-			go func() {
-				if o := <-done; o.ctl != nil {
-					_ = o.ctl.Close()
-				}
-			}()
-			return nil, errEstablishDeadline
-		}
+// fallbackList is the stand-ins fallback lists, none without it.
+func fallbackList(fallback func() []proxy.Candidate) []proxy.Candidate {
+	if fallback == nil {
+		return nil
 	}
-	controller, err := runEstablish(cfg)
-	if err == nil || failover == nil {
-		return controller, cfg.Server, false, proxy.Candidate{}, err
-	}
-	// Build 2116 (2105-R11): the tried-set keys on the
-	// canonical host:port (the failover maps' own key), not
-	// the raw address string — the same server spelled two
-	// ways was retried as if it were two servers. An
-	// address that does not canonicalise keys on itself,
-	// which is the old behaviour for it.
-	triedKey := func(addr string) string {
-		if key, keyErr := proxy.CanonicalProxyAddr(addr); keyErr == nil {
-			return key
-		}
-		return addr
-	}
-	tried := map[string]bool{triedKey(cfg.Server.Addr): true}
-	current := cfg
-	var thresholdNext proxy.Candidate
-	for attempt := 0; attempt < 3 && err != nil; attempt++ {
-		next, moved, crossed := failover.FailedFast(location, current.Server, err, func(addr string) bool {
-			return tried[triedKey(addr)]
-		})
-		if moved && crossed {
-			// This failure itself crossed the strike threshold:
-			// next is the server FailedFast persisted as the
-			// choice. The crossing is reported by FailedFast,
-			// not inferred from Avoided state — the server may
-			// already have been avoided by another path without
-			// this call persisting anything (iteration 4).
-			thresholdNext = next
-		}
-		if !moved || attempt == 2 {
-			break
-		}
-		if time.Until(deadline) < 5*time.Second {
-			break
-		}
-		nextURL, urlErr := proxy.NormalizeURL(next.Addr)
-		if urlErr != nil {
-			break
-		}
-		tried[triedKey(next.Addr)] = true
-		current.Server, current.ProxyURL = next, nextURL
-		controller, err = runEstablish(current)
-	}
-	// The switch is adopted only when its target is itself
-	// usable: a later server of the same walk may have crossed
-	// its own threshold after thresholdNext was persisted, and
-	// adopting an avoided server would pin the engine to it.
-	var switchTo proxy.Candidate
-	if err != nil && thresholdNext.Addr != "" && !failover.Avoided(thresholdNext.Addr) {
-		switchTo = thresholdNext
-	}
-	return controller, current.Server, true, switchTo, err
+	return fallback()
 }
 
-// fastFailoverEnabled reports the live proxy.fast_failover setting
-// (build 2105) for paths that do not receive the config directly.
-func (d *Daemon) fastFailoverEnabled() bool {
+// recommendedFallbackCountries are the locations that stand in for the
+// recommended location after those of recommendedFallback's measurements:
+// near the exits the recommended location gives from Iran and Europe.
+var recommendedFallbackCountries = []string{"NL", "DE", "BE", "FR", "GB", "AT"}
+
+// recommendedFallbackLocations is how many locations stand in for the
+// recommended one: a network that cuts every server's connection should
+// not move the upstream around the world.
+const recommendedFallbackLocations = 3
+
+// recommendedFallback lists the servers that stand in for the recommended
+// location while its single server keeps failing: those of the country its
+// traffic left from (the last exit check), then of the fastest locations
+// last measured, then of recommendedFallbackCountries, for at most
+// recommendedFallbackLocations locations.
+func (d *Daemon) recommendedFallback() []proxy.Candidate {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.cfg.Proxy.FastFailover
+	countries := d.countries
+	var codes []string
+	if d.exit != nil {
+		codes = append(codes, d.exit.CountryCode)
+	}
+	for _, p := range d.pings {
+		if p.OK() && !p.Recommended {
+			codes = append(codes, p.Code)
+		}
+	}
+	d.mu.Unlock()
+	codes = append(codes, recommendedFallbackCountries...)
+
+	var out []proxy.Candidate
+	seen := make(map[string]bool)
+	locations := 0
+	for _, code := range codes {
+		code = strings.ToUpper(strings.TrimSpace(code))
+		if len(code) != 2 || code == serverlist.RecommendedCountryCode || seen[code] {
+			continue
+		}
+		seen[code] = true
+		servers := proxy.LocationCandidates(countries, code)
+		if len(servers) == 0 {
+			continue
+		}
+		out = append(out, servers...)
+		if locations++; locations == recommendedFallbackLocations {
+			break
+		}
+	}
+	return out
 }
 
 // serverSwitched makes next, where the failover moved the upstream, the
@@ -564,6 +441,7 @@ func (d *Daemon) runController(engine *proxyEngine, controller *proxy.Controller
 		return false
 	}
 	engine.controller = controller
+	engine.lastController.Store(controller)
 	engine.idle.sleeping = time.Time{}
 	engine.idle.wakeErr, engine.idle.wakeCode, engine.idle.wakeFailedAt = nil, "", time.Time{}
 	engine.idle.wakeRetryAt, engine.idle.wakeFailures, engine.idle.wakeLasting = time.Time{}, 0, false
@@ -591,11 +469,21 @@ func (e *proxyEngine) stop() {
 	e.routed.Close()
 }
 
-// refreshLocations fetches and filters the server list (unless an exact
-// server is configured) and keeps it for the dashboard's location choices.
+const serverListFreshFor = 24 * time.Hour
+
+// refreshLocations reuses a fresh server list and keeps a stale one available
+// when Remote Settings cannot be reached.
 func (d *Daemon) refreshLocations(cfg config.Config) []serverlist.Country {
 	if strings.TrimSpace(cfg.Proxy.Server) != "" {
 		return nil
+	}
+	d.locationsMu.Lock()
+	defer d.locationsMu.Unlock()
+	cached, savedAt, cacheErr := serverlist.LoadCache(d.paths.ServerList)
+	if age := time.Since(savedAt); cacheErr == nil && age >= 0 && age < serverListFreshFor {
+		if countries := d.filterLocations(cached, d.knownFirefoxVersion()); len(countries) > 0 {
+			return countries
+		}
 	}
 	// The Firefox version the records are evaluated for is looked up
 	// while the list downloads.
@@ -611,13 +499,16 @@ func (d *Daemon) refreshLocations(cfg config.Config) []serverlist.Country {
 	} else {
 		// The list changes rarely: the last one fetched does.
 		logx.Warn("fetching server list failed: %v", err)
-		if cached, savedAt, cacheErr := serverlist.LoadCache(d.paths.ServerList); cacheErr == nil {
+		if cacheErr == nil {
 			logx.Info("using the server list saved %s", savedAt.Local().Format("2006-01-02 15:04"))
 			countries = cached
 		}
 	}
-	var dropped []serverlist.FilteredRecord
-	countries, dropped = serverlist.Filter(countries, serverlist.Environment{FirefoxVersion: <-version})
+	return d.filterLocations(countries, <-version)
+}
+
+func (d *Daemon) filterLocations(countries []serverlist.Country, version string) []serverlist.Country {
+	countries, dropped := serverlist.Filter(countries, serverlist.Environment{FirefoxVersion: version})
 	for _, record := range dropped {
 		logx.Debug("server-list record skipped country_code=%s filter=%q reason=%s", record.Code, record.Expression, record.Reason)
 	}
@@ -678,11 +569,36 @@ func (d *Daemon) firefoxVersion() string {
 	return version
 }
 
-// currentTransport is the transport the engine uses: proxy.transport, or
-// "h2" after HTTP/3 did not connect.
-func (e *proxyEngine) currentTransport() string {
-	if e.fellBackToH2.Load() {
+// engineTransport is proxy.transport, or "h2" for HTTP/3 through an
+// upstream proxy: a SOCKS5 connection is TCP, and QUIC is not.
+func engineTransport(cfg config.Config) string {
+	if cfg.Network.UpstreamProxyInUse() != "" && cfg.Proxy.Transport == "h3" {
 		return "h2"
 	}
+	return cfg.Proxy.Transport
+}
+
+// currentTransport is the transport the engine uses: proxy.transport, or
+// another when that did not connect.
+func (e *proxyEngine) currentTransport() string {
+	if c := e.lastController.Load(); c != nil {
+		return c.Transport()
+	}
 	return e.transport
+}
+
+// wakeTransports is the order the next wake tries: from the last
+// controller's transport, else proxy.transport's.
+func (e *proxyEngine) wakeTransports() []string {
+	if c := e.lastController.Load(); c != nil {
+		return c.Transports()
+	}
+	return proxy.TransportOrder(e.transport)
+}
+
+// resetTransport goes back to proxy.transport, on another network.
+func (e *proxyEngine) resetTransport() {
+	if c := e.lastController.Swap(nil); c != nil {
+		c.ResetTransport()
+	}
 }

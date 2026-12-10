@@ -11,11 +11,4 @@
 //
 // The filters live in a dynamic session: Windows removes them when the
 // session closes, also when the service exits or crashes.
-//
-// BUILD 2055 (WS3) adds the counterpart shape in killswitch.go /
-// killswitch_windows.go: the kill switch's filters live in a
-// PERSISTENT session under Ember's own provider and sublayer, so
-// they survive the engine and the service dying — traffic stays
-// blocked until an explicit disarm, never leaking via the real
-// interface while the tunnel is unexpectedly down.
 package wfp

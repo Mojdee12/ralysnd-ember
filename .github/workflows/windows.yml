@@ -36,7 +36,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: core/go.mod # go 1.27.2, the core's own pin
+          go-version-file: core/go.mod # go 1.27.4, the core's own pin
           cache-dependency-path: core/go.sum
 
       - uses: subosito/flutter-action@v2

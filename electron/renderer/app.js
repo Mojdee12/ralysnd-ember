@@ -930,14 +930,14 @@ function paintEnginePage() {
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', null); setStat(sess, 'downloaded', null); setStat(sess, 'exit', null);
   } else if (eng === 'lantern') {
-    const priv = (store.lantern && (store.lantern.privateServer || store.lantern.selectedServer)) || null;
-    const card = cardByHead(document, /private server/i);
-    if (priv) {
-      setCard(card, 'Added', typeof priv === 'string' ? priv : (priv.name || 'Your own Lantern server'),
-        'Added by lantern:// link. When selected, Lantern exits through your server instead of the public network.');
-      const fr = card && card.querySelector('.footrow');
-      if (fr) fr.innerHTML = '<span class="chipbtn o">Use this server</span><span class="chipbtn">Remove</span>';
-    }
+    /* BUILD 2059 Phase 3 (H4, B-LAN): the "Private server" card
+     * branch is DELETED — it rendered "Added" + "Use this server" /
+     * "Remove" chips via innerHTML with NO click wiring, and its
+     * copy ("Lantern exits through your server") was false:
+     * private servers are not supported (B-LAN) and the host API
+     * has no such route (controllers.js addPrivateServer throws
+     * naming that). The Settings rows carry the honest disabled
+     * state instead. */
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', null); setStat(sess, 'downloaded', null); setStat(sess, 'exit', null);
     CTRLS.lantern.selected().then(sel => {

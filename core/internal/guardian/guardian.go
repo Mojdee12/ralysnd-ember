@@ -6,6 +6,7 @@ package guardian
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,41 +14,7 @@ import (
 	"time"
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
-	"github.com/armanlife/firefox-vpn-client/core/internal/fxa"
 )
-
-// maxGuardianChallengeAttempts bounds the solve-and-retry rounds for one
-// Guardian call, matching the FxA client's budget.
-const maxGuardianChallengeAttempts = 5
-
-// guardianDo sends a Guardian request built by newRequest, transparently
-// solving the Fastly anti-bot client challenge when the edge answers
-// HTTP 406 — the Guardian endpoint sits behind the same challenge as FxA,
-// and FoxyVPN v2.0.2 wraps its Guardian calls the same way. The request
-// factory is invoked again after each successful solve because requests
-// are single-use.
-func guardianDo(ctx context.Context, newRequest func() (*http.Request, error)) (*http.Response, error) {
-	for attempt := 1; attempt <= maxGuardianChallengeAttempts; attempt++ {
-		req, err := newRequest()
-		if err != nil {
-			return nil, err
-		}
-		resp, err := controlplane.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode != http.StatusNotAcceptable {
-			return resp, nil
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		resp.Body.Close()
-		origin := req.URL.Scheme + "://" + req.URL.Host
-		if err := fxa.SolveChallenge(ctx, origin, body); err != nil {
-			return nil, fmt.Errorf("Fastly anti-bot challenge: %w", err)
-		}
-	}
-	return nil, fmt.Errorf("Fastly anti-bot challenge still failing after %d attempts (HTTP 406)", maxGuardianChallengeAttempts)
-}
 
 // DefaultEndpoint is the production Guardian endpoint, matching Firefox's
 // browser.ipProtection.guardian.endpoint preference.
@@ -82,14 +49,25 @@ func guardianURL(endpoint, path string) string {
 }
 
 func fetchProxyPass(ctx context.Context, endpoint, accessToken string) (*ProxyPassInfo, error) {
-	resp, err := guardianDo(ctx, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, guardianURL(endpoint, "/api/v1/fpn/token"), nil)
-		if err != nil {
-			return nil, err
+	return fetchProxyPassWith(ctx, endpoint, accessToken, do)
+}
+
+func fetchProxyPassWith(ctx context.Context, endpoint, accessToken string, send func(*http.Request) (*http.Response, error)) (*ProxyPassInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, guardianURL(endpoint, "/api/v1/fpn/token"), nil)
+	if err != nil {
+		return nil, err
+	}
+	applyGuardianHeaders(req, accessToken)
+	var acceptRoute func(bool)
+	validPass := false
+	defer func() {
+		if acceptRoute != nil {
+			acceptRoute(validPass)
 		}
-		applyGuardianHeaders(req, accessToken)
-		return req, nil
-	})
+	}()
+	req = withTokenRoute(req, &acceptRoute)
+
+	resp, err := send(req)
 	if err != nil {
 		return nil, fmt.Errorf("guardian request failed: %w", err)
 	}
@@ -134,20 +112,19 @@ func fetchProxyPass(ctx context.Context, endpoint, accessToken string) (*ProxyPa
 		ReceivedAt:      receivedAt,
 		claimTimeOffset: offset,
 	}
+	validPass = info.ExpiresAt().After(time.Now())
 	return info, nil
 }
 
-// fetchProxyUsage reads the quota headers with a HEAD request to the token
-// endpoint, as Firefox does, without minting a new pass.
-func fetchProxyUsage(ctx context.Context, endpoint, accessToken string) (*ProxyUsage, error) {
-	resp, err := guardianDo(ctx, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, guardianURL(endpoint, "/api/v1/fpn/token"), nil)
-		if err != nil {
-			return nil, err
-		}
-		applyGuardianHeaders(req, accessToken)
-		return req, nil
-	})
+// fetchProxyUsage reads the quota headers from the token endpoint.
+func fetchProxyUsage(ctx context.Context, method, endpoint, accessToken string) (*ProxyUsage, error) {
+	req, err := http.NewRequestWithContext(ctx, method, guardianURL(endpoint, "/api/v1/fpn/token"), nil)
+	if err != nil {
+		return nil, err
+	}
+	applyGuardianHeaders(req, accessToken)
+
+	resp, err := do(req)
 	if err != nil {
 		return nil, fmt.Errorf("guardian usage request failed: %w", err)
 	}
@@ -165,14 +142,13 @@ func fetchProxyUsage(ctx context.Context, endpoint, accessToken string) (*ProxyU
 }
 
 func fetchUserInfo(ctx context.Context, endpoint, accessToken string) (*Entitlement, error) {
-	resp, err := guardianDo(ctx, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, guardianURL(endpoint, "/api/v1/fpn/status"), nil)
-		if err != nil {
-			return nil, err
-		}
-		applyGuardianHeaders(req, accessToken)
-		return req, nil
-	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, guardianURL(endpoint, "/api/v1/fpn/status"), nil)
+	if err != nil {
+		return nil, err
+	}
+	applyGuardianHeaders(req, accessToken)
+
+	resp, err := do(req)
 	if err != nil {
 		return nil, fmt.Errorf("guardian user info request failed: %w", err)
 	}
@@ -195,14 +171,13 @@ func fetchUserInfo(ctx context.Context, endpoint, accessToken string) (*Entitlem
 }
 
 func activateGuardian(ctx context.Context, endpoint, accessToken string) (*Entitlement, error) {
-	resp, err := guardianDo(ctx, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, guardianURL(endpoint, "/api/v1/fpn/activate"), nil)
-		if err != nil {
-			return nil, err
-		}
-		applyGuardianHeaders(req, accessToken)
-		return req, nil
-	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, guardianURL(endpoint, "/api/v1/fpn/activate"), nil)
+	if err != nil {
+		return nil, err
+	}
+	applyGuardianHeaders(req, accessToken)
+
+	resp, err := do(req)
 	if err != nil {
 		return nil, fmt.Errorf("guardian activate request failed: %w", err)
 	}
@@ -230,7 +205,20 @@ func FetchProxyPass(ctx context.Context, endpoint, accessToken string) (*ProxyPa
 
 // FetchProxyUsage returns the account's quota state without minting a pass.
 func FetchProxyUsage(ctx context.Context, endpoint, accessToken string) (*ProxyUsage, error) {
-	return fetchProxyUsage(ctx, endpoint, accessToken)
+	return fetchProxyUsage(ctx, http.MethodHead, endpoint, accessToken)
+}
+
+// RefreshProxyUsage handles an explicit quota refresh. If HEAD is refused,
+// read the quota headers from a pass request and discard the pass itself.
+func RefreshProxyUsage(ctx context.Context, endpoint, accessToken string) (*ProxyUsage, error) {
+	usage, err := FetchProxyUsage(ctx, endpoint, accessToken)
+	if errors.Is(err, ErrNotEntitled) {
+		usage, err = fetchProxyUsage(ctx, http.MethodGet, endpoint, accessToken)
+		if errors.Is(err, ErrNotEntitled) {
+			return nil, fmt.Errorf("Mozilla denied access to this account's VPN quota (HTTP 403): %w", ErrNotEntitled)
+		}
+	}
+	return usage, err
 }
 
 func FetchUserInfo(ctx context.Context, endpoint, accessToken string) (*Entitlement, error) {

@@ -13,7 +13,8 @@
  *   electron/main.js
  *   electron/preload.js
  *   electron/host/**       (the Node host that ships with the shell)
- *   app/lib/**             (the Flutter app sources)
+ *   app/windows/installer/** (the Inno Setup script + languages; M2 — the
+ *                            Flutter app/lib sources died with the host)
  *   core/**                (Go sources — literals ship inside the built exes; W9)
  *   scripts/**             (build/installer metadata; W9)
  *
@@ -74,12 +75,15 @@ function walk(dir, out) {
 const surfaces = [];
 /* BUILD 2055 (adversarial W9): the scan set also covers the
  * Go core sources (their string literals ship inside the
- * built exes) and the build scripts (installer metadata) —
- * a credit re-appearing there must turn the gate red too.
- * Latin patterns match case-insensitively. electron/tools
- * stays out of scope: suites are not shipped surfaces and
- * several legitimately quote historical strings. */
-for (const rel of ['electron/renderer', 'electron/host', 'app/lib', 'core', 'scripts']) {
+ * built exes) and the build scripts + installer metadata (a
+ * credit re-appearing there must turn the gate red too).
+ * BUILD 2059 Phase 3 (M2): the Flutter host is deleted, so
+ * app/lib is gone from the scan set; the live installer
+ * metadata (app/windows/installer/firefox-vpn.iss) takes its
+ * place — it ships. Latin patterns match case-insensitively.
+ * electron/tools stays out of scope: suites are not shipped
+ * surfaces and several legitimately quote historical strings. */
+for (const rel of ['electron/renderer', 'electron/host', 'app/windows/installer', 'core', 'scripts']) {
   walk(path.join(root, rel), surfaces);
 }
 for (const rel of ['electron/main.js', 'electron/preload.js']) {
@@ -87,11 +91,17 @@ for (const rel of ['electron/main.js', 'electron/preload.js']) {
   if (fs.existsSync(p)) surfaces.push(p);
 }
 
-check('scan surfaces are non-empty (renderer, host, app/lib, core, scripts, main, preload)', surfaces.length > 50,
+check('scan surfaces are non-empty (renderer, host, installer, core, scripts, main, preload)', surfaces.length > 50,
   'only ' + surfaces.length + ' files found under ' + root);
+/* BUILD 2059 Phase 3 (M2): the Flutter About pages
+ * (app/lib/ui/about_page.dart, ember_info.dart,
+ * map_settings.dart) died with the app/ host deletion; the
+ * Windows About card itself is owner-deferred (2044 decision:
+ * Data & privacy / Licences / About to be added later as real
+ * features). The only About surface that ships now is the
+ * Electron renderer's templates.json. */
 check('the known About surfaces are inside the scan set',
-  ['electron/renderer/templates.json', 'app/lib/ui/about_page.dart',
-   'app/lib/ui/ember/ember_info.dart', 'app/lib/ui/ember/map_settings.dart']
+  ['electron/renderer/templates.json']
     .every((rel) => surfaces.includes(path.join(root, rel))));
 
 let totalMatches = 0;

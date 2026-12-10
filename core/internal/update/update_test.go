@@ -47,13 +47,13 @@ func newRelease(t *testing.T, v string) *release {
 	r := &release{version: v, priv: priv, files: map[string][]byte{
 		AssetName(v): appZip(t, map[string]string{
 			"Firefox VPN/firefox-vpn.exe":              "app " + v,
-			"Firefox VPN/flutter_windows.dll":          "flutter " + v,
-			"Firefox VPN/data/app.so":                  "assets " + v,
+			"Firefox VPN/flutter_windows.dll":        "flutter " + v,
+			"Firefox VPN/data/app.so":                "assets " + v,
 			"Firefox VPN/core/firefox-vpn-core.exe":    "core " + v,
 			"Firefox VPN/core/firefox-vpn-tun.exe":     "tun " + v,
 			"Firefox VPN/core/firefox-vpn-tun.exe.sig": "sig " + v,
 		}),
-		"Firefox-VPN-" + v + "-Windows-Setup-x64.exe": []byte("MZ setup " + v),
+		"Arman-VPN-" + v + "-Windows-Setup-x64.exe": []byte("MZ setup " + v),
 	}}
 	r.sign()
 	return r
@@ -113,12 +113,12 @@ func appFolder(t *testing.T, v string, installed bool) (appDir, dataDir string) 
 	appDir = t.TempDir()
 	for name, content := range map[string]string{
 		"firefox-vpn.exe":           "app " + v,
-		"flutter_windows.dll":       "flutter " + v,
-		"data/app.so":               "assets " + v,
-		"data/old-asset.png":        "gone in the new version",
+		"flutter_windows.dll":     "flutter " + v,
+		"data/app.so":             "assets " + v,
+		"data/old-asset.png":      "gone in the new version",
 		"core/firefox-vpn-core.exe": "core " + v,
-		"user-data/config.json":     "the user's settings",
-		"notes.txt":                 "the user's own file",
+		"user-data/config.json":   "the user's settings",
+		"notes.txt":               "the user's own file",
 	} {
 		write(t, filepath.Join(appDir, filepath.FromSlash(name)), content)
 	}
@@ -406,8 +406,8 @@ func newVersion(t *testing.T) string {
 	dir := t.TempDir()
 	for name, content := range map[string]string{
 		"firefox-vpn.exe":           "app 1.2.3",
-		"flutter_windows.dll":       "flutter 1.2.3",
-		"data/app.so":               "assets 1.2.3",
+		"flutter_windows.dll":     "flutter 1.2.3",
+		"data/app.so":             "assets 1.2.3",
 		"core/firefox-vpn-core.exe": "core 1.2.3",
 		"core/firefox-vpn-tun.exe":  "tun 1.2.3",
 	} {
@@ -424,11 +424,11 @@ func TestSwapReplacesTheAppsFilesAndKeepsTheRest(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"firefox-vpn.exe":           "app 1.2.3",
-		"data/app.so":               "assets 1.2.3",
+		"data/app.so":             "assets 1.2.3",
 		"core/firefox-vpn-core.exe": "core 1.2.3",
 		"core/firefox-vpn-tun.exe":  "tun 1.2.3",
-		"user-data/config.json":     "the user's settings",
-		"notes.txt":                 "the user's own file",
+		"user-data/config.json":   "the user's settings",
+		"notes.txt":               "the user's own file",
 	} {
 		if got := read(t, filepath.Join(appDir, filepath.FromSlash(name))); got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)

@@ -14,20 +14,22 @@ import (
 )
 
 // linuxPackage is the Linux app's tar.gz for this processor
-// (scripts/build-linux.sh): a firefox-vpn folder with the app, its lib/ and
+// (the Linux build script was removed with the Flutter app in the
+// Windows rebase): an firefox-vpn folder with the app, its lib/ and
 // data/, and core/.
 var linuxPackage = appPackage{
-	name:   func(v string) string { return "Firefox-VPN-" + v + "-Linux-" + runtime.GOARCH + ".tar.gz" },
+	name:   func(v string) string { return "Arman-VPN-" + v + "-Linux-" + runtime.GOARCH + ".tar.gz" },
 	app:    "firefox-vpn",
 	core:   "core/firefox-vpn-core",
 	unpack: untar,
 }
 
-// macPackage is the macOS app's tar.gz (scripts/build-macos.sh): Firefox
+// macPackage is the macOS app's tar.gz (the macOS build script was removed
+// with the Flutter app in the Windows rebase): Firefox
 // VPN.app, for Apple silicon and Intel, as the disk image holds it. The
 // app's folder is the bundle, so an update replaces its Contents.
 var macPackage = appPackage{
-	name:   func(v string) string { return "Firefox-VPN-" + v + "-macOS.tar.gz" },
+	name:   func(v string) string { return "Arman-VPN-" + v + "-macOS.tar.gz" },
 	app:    "Contents/MacOS/Firefox VPN",
 	core:   "Contents/MacOS/firefox-vpn-core",
 	unpack: untar,

@@ -100,6 +100,29 @@ type Account struct {
 	DeviceToken string `json:"device_token,omitempty"`
 }
 
+// AfterReset is the account as it stands at now, for showing it: once its
+// quota's reset has passed, the month it last read is over, so nothing of it
+// counts and an account set aside for it is back. It takes no request (a core
+// at rest asks Mozilla nothing); the next reading brings the real numbers and
+// the next reset.
+func (a Account) AfterReset(now time.Time) Account {
+	u := a.Usage
+	if u == nil || u.Unlimited || u.ResetAt.IsZero() || now.Before(u.ResetAt) {
+		return a
+	}
+	if a.Status == StatusReserved && now.Before(a.RetryAt) {
+		return a
+	}
+	fresh := *u
+	fresh.RemainingBytes, fresh.ResetAt = fresh.LimitBytes, time.Time{}
+	a.Usage = &fresh
+	if a.Status == StatusReserved {
+		a.Status, a.Reason, a.RetryAt = StatusReady, "", time.Time{}
+		a.ReasonCode, a.ReasonDetail = "", ""
+	}
+	return a
+}
+
 // Name returns the most readable identifier of the account.
 func (a Account) Name() string {
 	switch {
@@ -209,6 +232,18 @@ func (s *Store) SaveDevice(id, deviceID, deviceToken string) error {
 	return s.writeAccountLocked(current)
 }
 
+// SaveUsage updates an account's quota without replacing its other fields.
+func (s *Store) SaveUsage(id string, usage Usage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.readAccountLocked(id)
+	if err != nil {
+		return err
+	}
+	current.Usage = &usage
+	return s.writeAccountLocked(current)
+}
+
 // Credentials returns the stored OAuth credentials of an account.
 func (s *Store) Credentials(id string) (*fxa.SavedTokens, error) {
 	if err := validID(id); err != nil {
@@ -310,6 +345,12 @@ func (s *Store) readAccountLocked(id string) (Account, error) {
 	}
 	if acc.Status == "" {
 		acc.Status = StatusReady
+	}
+	switch acc.ReasonCode {
+	case ReasonSignInConfirm, ReasonSignInFailed, ReasonSignInWait, ReasonSignInRetry:
+		acc.Status = StatusReauthRequired
+		acc.ReasonCode, acc.Reason, acc.ReasonDetail = ReasonSignInRequired, "Firefox Account sign-in required", ""
+		acc.RetryAt = time.Time{}
 	}
 	return acc, nil
 }

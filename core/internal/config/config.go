@@ -5,10 +5,13 @@ package config
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +21,7 @@ import (
 	"time"
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/guardian"
+	"github.com/armanlife/firefox-vpn-client/core/internal/hellosplit"
 	"github.com/armanlife/firefox-vpn-client/core/internal/resolver"
 	"github.com/armanlife/firefox-vpn-client/core/internal/routing"
 	"github.com/armanlife/firefox-vpn-client/core/internal/securefile"
@@ -80,7 +84,20 @@ type Tun struct {
 	// Programs skip the VPN while the TUN runs: the TUN service sends their
 	// traffic directly, outside it (Windows and Linux).
 	Programs []TunProgram `json:"programs"`
+	// QUIC carries apps' QUIC (UDP to port 443) through the VPN (the phone's
+	// too); by default it is refused, and apps fall back to TCP.
+	QUIC bool `json:"quic,omitempty"`
+	// MTU is the VPN interface's MTU (the phone's VPN and the desktop's TUN
+	// adapter), MinTunMTU to MaxTunMTU; 0 keeps each one's own (1500 on the
+	// phone, 9000 on the desktop).
+	MTU int `json:"mtu,omitempty"`
 }
+
+// The bounds of tun.mtu: IPv6 needs 1280.
+const (
+	MinTunMTU = 1280
+	MaxTunMTU = 9000
+)
 
 // TunProgram is a program that skips the VPN.
 type TunProgram struct {
@@ -89,8 +106,8 @@ type TunProgram struct {
 	// or a pattern with * (any text) and ? (one character): steam* is every
 	// Steam program (tunapi.MatchProgram).
 	Name string `json:"name"`
-	// UDPOnly sends only its UDP directly (Mozilla does not carry UDP); its
-	// TCP still goes through the VPN.
+	// UDPOnly sends only its UDP directly; its TCP still goes through the
+	// VPN. For a call or a game on a UDP port Mozilla does not carry.
 	UDPOnly bool `json:"udp_only,omitempty"`
 	// Path is where the program was when it was chosen, for the settings
 	// to show; only Name decides, so a program that moved still matches.
@@ -187,28 +204,15 @@ type Proxy struct {
 	Country string `json:"country"`
 	// Server pins an exact upstream host:port.
 	Server string `json:"server"`
-	// Transport is "h2" (HTTP/2 over TCP), "h3" (HTTP/3 over QUIC), or
-	// "h1" (HTTP/1.1: one TLS connection per site connection, no
-	// multiplexing — build 2105, for networks that cut long-lived
-	// HTTP/2 connections). The default stays "h2".
+	// Transport is "h2" (HTTP/2 over TCP), "h3" (HTTP/3 over QUIC), or "h1"
+	// (HTTP/1.1 over TLS, a connection per tunnel).
 	Transport string `json:"transport"`
-	// IPVersion (build 2055) chooses which address families the
-	// upstream session dials to Mozilla's proxy servers use, stepped
-	// per family (proxy.ip_version): "auto" (the default — IPv4 first
-	// with half the remaining budget, then IPv6), "ipv4" or "ipv6"
-	// (that family alone). This is the proxy-level knob; dns.ip_version
-	// is a different, resolver-wide policy and is not affected.
-	//
-	// Knob interaction (build 2055, W3): the stepped dial filters
-	// the CONFIGURED RESOLVER's answers by family — it can only dial
-	// addresses dns.ip_version let through. dns.ip_version filters
-	// upstream of it, so the two can starve a family together: e.g.
-	// proxy.ip_version "ipv6" with dns.ip_version "ipv4_only" (or a
-	// resolver that only returns A records) leaves the IPv6 step no
-	// address to dial and the dial fails with "has no IPv6 address" —
-	// that is the resolver's answer set speaking, not a dial bug.
-	// To dial IPv6 upstreams, dns.ip_version must also allow IPv6.
-	IPVersion string `json:"ip_version"`
+	// IPVersion is the IP version of the connections to Mozilla's servers
+	// alone (not the sign-in, the DNS, or the API): "auto" tries IPv4 first
+	// and IPv6 when IPv4 does not connect; "dual" both at once (dual-stack);
+	// "ipv6_first" IPv6 first, then IPv4; "ipv4" and "ipv6" keep to one.
+	// Empty is "auto".
+	IPVersion           string `json:"ip_version,omitempty"`
 	// FastFailover (build 2105): when true, a first-connect failure
 	// blamed on the selected server retries the next server of the
 	// same location inside the same connect attempt (same city
@@ -223,8 +227,8 @@ type Proxy struct {
 	// behaviour, unchanged. The mid-session failover is not
 	// affected either way.
 	FastFailover        bool `json:"fast_failover"`
-	UpstreamConnections int  `json:"upstream_connections"`
-	MaxConnections      int  `json:"max_connections"`
+	UpstreamConnections int    `json:"upstream_connections"`
+	MaxConnections      int    `json:"max_connections"`
 	// IdleSleep, when not 0, lets the proxy sleep after this long without
 	// a connection through Mozilla: its upstream session closes and the
 	// account renews no proxy pass and checks no quota until the next
@@ -266,10 +270,68 @@ type Network struct {
 	// APIRelay, when set, sends the control-plane requests (FxA, Guardian,
 	// the server list, the geo files, and flags) through the user's own
 	// relay: an https:// URL that takes the target in its url parameter
-	// (scripts/relay: a Cloudflare Worker or a PHP file). The VPN traffic
+	// (docs/relay: a Cloudflare Worker or a PHP file). The VPN traffic
 	// never uses it.
-	APIRelay         string `json:"api_relay"`
-	GuardianEndpoint string `json:"guardian_endpoint"`
+	APIRelay string `json:"api_relay"`
+	// APIRelayEnabled uses APIRelay (APIRelayInUse): while off, the address
+	// stays set. It controls only the personal relay, independently of the
+	// shared relay pool. On by default for an address already configured.
+	APIRelayEnabled bool `json:"api_relay_enabled"`
+	// SharedRelayEnabled allows the manifest's shared Guardian relay pool
+	// after HTTP 451 is first retried directly with a doubled path. An
+	// enabled personal relay takes priority.
+	SharedRelayEnabled bool `json:"shared_relay_enabled"`
+	// APIRelayECH hides the relay's name from the network with Encrypted
+	// Client Hello (TLS 1.3): "on" (or empty: with ECH when the relay's
+	// name has a key, otherwise without; a relay on Cloudflare, a Worker,
+	// has one), "require" (no request without ECH), or "off".
+	APIRelayECH string `json:"api_relay_ech"`
+	// APIRelayECHConfig is where the ECH key comes from: empty, the HTTPS
+	// DNS record of the relay's own name; a name, that name's record (for
+	// a relay on Cloudflare, any Cloudflare name, such as
+	// cloudflare-ech.com); or the key itself, an ECHConfigList in base64.
+	APIRelayECHConfig string `json:"api_relay_ech_config"`
+	GuardianEndpoint  string `json:"guardian_endpoint"`
+	// HelloSplit is how the TLS ClientHello of the connections to Mozilla
+	// and to the relay goes out, for a network that filters by server name:
+	// "off" (or empty: whole), "first-byte", "sni" (cut inside the name), or
+	// "record" (two TLS records, cut inside the name).
+	HelloSplit string `json:"hello_split"`
+	// Edge, when set, is the address Mozilla's servers are reached at in
+	// place of the ones their names resolve to: an IP, or a range (CIDR)
+	// from which each connection picks one. The server's name stays the TLS
+	// name and the certificate check (proxy.SetEdge).
+	Edge string `json:"edge,omitempty"`
+	// UpstreamProxy, when set, is the host:port of the user's own proxy, such
+	// as a v2ray client on this device: every connection to Mozilla and to the
+	// control plane goes through it, with the names resolved there, for a
+	// network that blocks or slows Mozilla's servers. UpstreamProxyType is
+	// its kind: "socks5", "http" (HTTP CONNECT), or empty to find out which
+	// it speaks, SOCKS5 first (resolver.DetectProxy). HTTP/3 is not used
+	// then: either carries TCP only. UpstreamProxyUsername and
+	// UpstreamProxyPassword are its login, both or neither.
+	// UpstreamProxyEnabled uses it (UpstreamProxyInUse): while off, these stay
+	// set and the connections go directly.
+	// WarpEnabled lets the core reach Mozilla through Cloudflare's WARP (the
+	// WARP engine beside the core, internal/warp) when Mozilla's servers do
+	// not answer directly: WARP starts a few seconds into a connection that
+	// has not got through, and carries it when the direct one fails. Not
+	// with an upstream proxy, which takes precedence. On by default.
+	WarpEnabled bool `json:"warp_enabled"`
+	// WarpOnly sends everything through WARP alone and never connects to
+	// Mozilla: for a time when Mozilla's service does not answer at all.
+	// The traffic then leaves where WARP does (usually the user's own
+	// country), and UDP does not go through. Off by default; the app asks
+	// before turning it on.
+	WarpOnly bool `json:"warp_only,omitempty"`
+	// WarpAlways reaches Mozilla through WARP from the start, never
+	// directly, even on a network where Mozilla answers. With WarpEnabled.
+	WarpAlways            bool   `json:"warp_always,omitempty"`
+	UpstreamProxyEnabled  bool   `json:"upstream_proxy_enabled"`
+	UpstreamProxyType     string `json:"upstream_proxy_type,omitempty"`
+	UpstreamProxy         string `json:"upstream_proxy"`
+	UpstreamProxyUsername string `json:"upstream_proxy_username"`
+	UpstreamProxyPassword string `json:"upstream_proxy_password"`
 	// BootstrapSocks is the loopback SOCKS5 address ("127.0.0.1:1080") of
 	// another engine the app ran as a bootstrap donor (build 2034): when
 	// Guardian refuses this region (HTTP 451), the control plane retries
@@ -298,17 +360,6 @@ type DNS struct {
 	Servers []string `json:"servers"`
 	// FallbackToSystem uses the system resolver when every server fails.
 	FallbackToSystem bool `json:"fallback_to_system"`
-	// IPVersion (build 2105) chooses which address families this
-	// program dials with: "auto" (the default — IPv4 first, IPv6 as
-	// fallback, and DoH asks for AAAA only when no A exists: the
-	// behaviour of every earlier build, bit for bit), "ipv6_first"
-	// (IPv6 first, IPv4 as fallback; DoH asks for both families),
-	// "ipv4_only" and "ipv6_only" (the other family is never used).
-	// The resolver is process-wide, so the choice governs the
-	// control-plane APIs (sign-in, Guardian, server list) as well
-	// as the Mozilla proxy dials — broader than a proxy-only knob,
-	// recorded in BUILD-LOG-2.md for build 2105.
-	IPVersion string `json:"ip_version"`
 }
 
 // Logging configures log detail.
@@ -332,14 +383,10 @@ func Default() Config {
 	return Config{
 		Version: CurrentVersion,
 		Proxy: Proxy{
-			Listen:    DefaultProxyListen,
-			Transport: "h2",
-			IPVersion: "auto",
-			// Build 2112 (Ember): 4, not the desktop-shaped 1 —
-			// on Android this client carries a whole phone, and
-			// one H2 session's server-set stream ceiling is not
-			// enough for it (mozilla-fix-plan.md, fix A).
-			UpstreamConnections: 4,
+			Listen:              DefaultProxyListen,
+			Transport:           "h2",
+			IPVersion:           "auto",
+			UpstreamConnections: 1,
 			MaxConnections:      256,
 			IdleSleep:           Duration(DefaultIdleSleep),
 		},
@@ -352,12 +399,16 @@ func Default() Config {
 			Listen:  DefaultDashboardListen,
 		},
 		Network: Network{
-			GuardianEndpoint: guardian.DefaultEndpoint,
+			APIRelayEnabled:    true,
+			SharedRelayEnabled: true,
+			APIRelayECH:        RelayECHOn,
+			GuardianEndpoint:   guardian.DefaultEndpoint,
+			HelloSplit:         hellosplit.Auto,
+			WarpEnabled:        true,
 		},
 		DNS: DNS{
 			Servers:          append([]string(nil), DefaultDNSServers...),
 			FallbackToSystem: true,
-			IPVersion:        "auto",
 		},
 		// Proxy only until the user chooses the system proxy; the choice is
 		// kept here.
@@ -372,6 +423,43 @@ func Default() Config {
 			UpdateInterval: Duration(DefaultRoutingUpdateInterval),
 		},
 	}
+}
+
+// ResetConnection is cfg with the connection's own settings back at their
+// defaults, for a user who changed them and no longer connects (the app's
+// Reset settings): how Mozilla is reached (transport, IP version, the
+// number of connections), what is done when Mozilla is blocked (WARP, the
+// relays, the ClientHello split, the edge address, the upstream proxy),
+// the DNS, the VPN interface's MTU and QUIC, and the routing lists (the
+// region's usual set). The addresses typed for a personal relay and an
+// upstream proxy stay, turned off. The user's own choices stay too: the
+// location, the routing region and rules, the
+// programs left out of the TUN, the local proxy's address and login, the
+// idle sleep, the accounts, the dashboard, the system proxy mode, and the
+// log detail.
+func ResetConnection(cfg Config) Config {
+	def := Default()
+	cfg.Proxy.Transport = def.Proxy.Transport
+	cfg.Proxy.IPVersion = def.Proxy.IPVersion
+	cfg.Proxy.UpstreamConnections = def.Proxy.UpstreamConnections
+	cfg.Proxy.MaxConnections = def.Proxy.MaxConnections
+	n := def.Network
+	n.APIRelay = cfg.Network.APIRelay
+	n.UpstreamProxyType = cfg.Network.UpstreamProxyType
+	n.UpstreamProxy = cfg.Network.UpstreamProxy
+	n.UpstreamProxyUsername = cfg.Network.UpstreamProxyUsername
+	n.UpstreamProxyPassword = cfg.Network.UpstreamProxyPassword
+	n.APIRelayEnabled = false
+	n.UpstreamProxyEnabled = false
+	cfg.Network = n
+	cfg.DNS = def.DNS
+	cfg.Tun.MTU = def.Tun.MTU
+	cfg.Tun.QUIC = def.Tun.QUIC
+	// The lists the rules read: the region's usual set (the region stays).
+	src := routing.RegionSource(cfg.Routing.Region)
+	cfg.Routing.GeoSiteURL, cfg.Routing.GeoIPURL = src.GeoSiteURL, src.GeoIPURL
+	cfg.Routing.UpdateInterval = def.Routing.UpdateInterval
+	return cfg
 }
 
 // DefaultIdleSleep is how long the proxy waits without a connection
@@ -465,6 +553,7 @@ func Load(path string) (cfg Config, created bool, err error) {
 		cfg.Proxy.AllowLocked = false
 		rewrite = true
 	}
+	cfg.Network.UpstreamProxy = CleanUpstreamProxy(cfg.Network.UpstreamProxy)
 	if cfg.Accounts.Order == nil {
 		cfg.Accounts.Order = []AccountRef{}
 	}
@@ -493,6 +582,122 @@ func Load(path string) (cfg Config, created bool, err error) {
 		}
 	}
 	return cfg, false, nil
+}
+
+// CleanUpstreamProxy is network.upstream_proxy as typed or pasted, without the
+// spaces and the scheme that may come with it.
+func CleanUpstreamProxy(address string) string {
+	address = strings.Join(strings.Fields(address), "")
+	if _, rest, ok := strings.Cut(address, "://"); ok {
+		address = rest
+	}
+	return strings.TrimSuffix(address, "/")
+}
+
+// The kinds of upstream proxy (network.upstream_proxy_type).
+const (
+	UpstreamSOCKS5 = "socks5"
+	UpstreamHTTP   = "http"
+)
+
+// UpstreamProxyKind is network.upstream_proxy_type: "socks5", "http", or
+// "" to find out which the proxy speaks.
+func (n Network) UpstreamProxyKind() string { return n.UpstreamProxyType }
+
+// upstreamScheme is the kind a pasted address names by its scheme
+// (socks5://, http://); "" for none or another one.
+func upstreamScheme(address string) string {
+	scheme, _, ok := strings.Cut(strings.TrimSpace(address), "://")
+	if !ok {
+		return ""
+	}
+	switch strings.ToLower(scheme) {
+	case "socks5", "socks5h", "socks":
+		return UpstreamSOCKS5
+	case "http":
+		return UpstreamHTTP
+	}
+	return ""
+}
+
+// UpstreamProxyInUse is the address of the upstream proxy while it is on; ""
+// connects directly.
+func (n Network) UpstreamProxyInUse() string {
+	if !n.UpstreamProxyEnabled {
+		return ""
+	}
+	return n.UpstreamProxy
+}
+
+// APIRelayInUse is the relay the control-plane requests may use: empty
+// while network.api_relay_enabled is off.
+func (n Network) APIRelayInUse() string {
+	if !n.APIRelayEnabled {
+		return ""
+	}
+	return n.APIRelay
+}
+
+// SharedRelayInUse is independent of the personal relay's switch and saved
+// address. Only an enabled, nonempty personal relay takes priority.
+func (n Network) SharedRelayInUse() bool {
+	return n.SharedRelayEnabled && strings.TrimSpace(n.APIRelayInUse()) == ""
+}
+
+// SettleUpstreamProxy is the upstream proxy as a client saved it over prev:
+// cleaned, on when an address comes where there was none, so that filling it
+// in is enough, and off without an address.
+func SettleUpstreamProxy(prev, next Network) Network {
+	// A pasted socks5:// or http:// address says its kind; without one the
+	// kind is found out, unless the client names it.
+	if kind := upstreamScheme(next.UpstreamProxy); kind != "" {
+		next.UpstreamProxyType = kind
+	}
+	next.UpstreamProxy = CleanUpstreamProxy(next.UpstreamProxy)
+	next.UpstreamProxyUsername = strings.TrimSpace(next.UpstreamProxyUsername)
+	next.UpstreamProxyPassword = strings.TrimSpace(next.UpstreamProxyPassword)
+	switch {
+	case next.UpstreamProxy == "":
+		next.UpstreamProxyEnabled = false
+	case prev.UpstreamProxy == "":
+		next.UpstreamProxyEnabled = true
+	}
+	return next
+}
+
+// ValidateUpstreamProxy checks network.upstream_proxy against proxy.listen:
+// empty (none), or the host:port of a SOCKS5 or HTTP proxy that, while it is
+// on, is not this program's own port, which would send its connections back
+// to itself.
+func ValidateUpstreamProxy(n Network, listen string) error {
+	switch n.UpstreamProxyType {
+	case "", UpstreamSOCKS5, UpstreamHTTP:
+	default:
+		return fmt.Errorf("upstream_proxy_type %q is neither socks5 nor http", n.UpstreamProxyType)
+	}
+	if n.UpstreamProxy == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(n.UpstreamProxy)
+	if err != nil || host == "" {
+		return fmt.Errorf("%q is not host:port", n.UpstreamProxy)
+	}
+	if p, err := strconv.ParseUint(port, 10, 16); err != nil || p == 0 {
+		return fmt.Errorf("%q has no valid port", n.UpstreamProxy)
+	}
+	if (n.UpstreamProxyUsername == "") != (n.UpstreamProxyPassword == "") {
+		return errors.New("the username and the password go together")
+	}
+	if len(n.UpstreamProxyUsername) > 255 || len(n.UpstreamProxyPassword) > 255 {
+		return errors.New("no username or password longer than 255 bytes")
+	}
+	ip := net.ParseIP(host)
+	if n.UpstreamProxyEnabled && (host == "localhost" || (ip != nil && (ip.IsLoopback() || ip.IsUnspecified()))) {
+		if _, own, err := net.SplitHostPort(listen); err == nil && own == port {
+			return fmt.Errorf("%s is this program's own proxy", n.UpstreamProxy)
+		}
+	}
+	return nil
 }
 
 // ValidateBootstrapSocks checks a bootstrap donor address: empty
@@ -562,6 +767,42 @@ func ValidateRelay(raw string) error {
 	return nil
 }
 
+// The network.api_relay_ech choices.
+const (
+	RelayECHOff     = "off"
+	RelayECHOn      = "on"
+	RelayECHRequire = "require"
+)
+
+// ParseECHSource reads network.api_relay_ech_config: empty (both results
+// empty: the relay's own name), a DNS name whose HTTPS record has the key,
+// or the key itself, an ECHConfigList in base64.
+func ParseECHSource(raw string) (name string, key []byte, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil, nil
+	}
+	if strings.Contains(raw, ".") && !strings.ContainsAny(raw, "/+=") {
+		name = strings.TrimSuffix(strings.ToLower(raw), ".")
+		for _, label := range strings.Split(name, ".") {
+			if label == "" || len(label) > 63 || strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+				return "", nil, fmt.Errorf("%q is not a DNS name", raw)
+			}
+		}
+		return name, nil, nil
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if key, err = enc.DecodeString(raw); err == nil {
+			break
+		}
+	}
+	// An ECHConfigList is its own length, then the configs.
+	if err != nil || len(key) < 2 || int(key[0])<<8|int(key[1]) != len(key)-2 {
+		return "", nil, errors.New("neither a DNS name nor an ECH key (an ECHConfigList in base64)")
+	}
+	return "", key, nil
+}
+
 // Save writes cfg to path with owner-only permissions; the file can hold
 // the dashboard password hash.
 func Save(path string, cfg Config) error {
@@ -592,13 +833,12 @@ func (c Config) Validate() error {
 		return errors.New("proxy.country and proxy.server are mutually exclusive")
 	}
 	if p.Transport != "h2" && p.Transport != "h3" && p.Transport != "h1" {
-		return fmt.Errorf("proxy.transport must be \"h2\", \"h3\" or \"h1\", not %q", p.Transport)
+		return fmt.Errorf("proxy.transport must be \"h2\", \"h3\", or \"h1\", not %q", p.Transport)
 	}
 	switch p.IPVersion {
-	case "", "auto", "ipv4", "ipv6":
-		// "" is a pre-2055 file: it means "auto".
+	case "", "auto", "dual", "ipv6_first", "ipv4", "ipv6":
 	default:
-		return fmt.Errorf("proxy.ip_version must be \"auto\", \"ipv4\" or \"ipv6\", not %q", p.IPVersion)
+		return fmt.Errorf("proxy.ip_version must be \"auto\", \"dual\", \"ipv6_first\", \"ipv4\", or \"ipv6\", not %q", p.IPVersion)
 	}
 	if p.UpstreamConnections < 1 {
 		return errors.New("proxy.upstream_connections must be at least 1")
@@ -634,20 +874,29 @@ func (c Config) Validate() error {
 	if err := resolver.Validate(c.DNS.Servers); err != nil {
 		return fmt.Errorf("dns.servers: %w", err)
 	}
-	switch c.DNS.IPVersion {
-	case "", "auto", "ipv6_first", "ipv4_only", "ipv6_only":
-		// "" is a hand-edited or pre-2105 file: it means "auto".
-	default:
-		return fmt.Errorf("dns.ip_version must be \"auto\", \"ipv6_first\", \"ipv4_only\" or \"ipv6_only\", not %q", c.DNS.IPVersion)
-	}
 	if err := ValidateRelay(c.Network.APIRelay); err != nil {
 		return fmt.Errorf("network.api_relay: %w", err)
 	}
-	if err := ValidateBootstrapSocks(c.Network.BootstrapSocks); err != nil {
-		return fmt.Errorf("network.bootstrap_socks: %w", err)
+	switch c.Network.APIRelayECH {
+	case "", RelayECHOff, RelayECHOn, RelayECHRequire:
+	default:
+		return fmt.Errorf("network.api_relay_ech: %q is not off, on, or require", c.Network.APIRelayECH)
 	}
-	if err := ValidateBootstrapRelay(c.Network.BootstrapRelayURL, c.Network.BootstrapRelayKey); err != nil {
-		return fmt.Errorf("network.bootstrap_relay: %w", err)
+	if _, _, err := ParseECHSource(c.Network.APIRelayECHConfig); err != nil {
+		return fmt.Errorf("network.api_relay_ech_config: %w", err)
+	}
+	if !hellosplit.Valid(c.Network.HelloSplit) {
+		return fmt.Errorf("network.hello_split: %q is not auto, off, sni, first-byte, or record", c.Network.HelloSplit)
+	}
+	if e := strings.TrimSpace(c.Network.Edge); e != "" {
+		if _, err := netip.ParsePrefix(e); err != nil {
+			if _, err := netip.ParseAddr(e); err != nil {
+				return fmt.Errorf("network.edge: %q is not an IP or a range such as 192.0.2.0/24", c.Network.Edge)
+			}
+		}
+	}
+	if err := ValidateUpstreamProxy(c.Network, c.Proxy.Listen); err != nil {
+		return fmt.Errorf("network.upstream_proxy: %w", err)
 	}
 	r := c.Routing
 	if err := routing.ValidateRegion(r.Region); err != nil {
@@ -671,6 +920,9 @@ func (c Config) Validate() error {
 	case SystemProxySet, SystemProxyClear, SystemProxyTun:
 	default:
 		return fmt.Errorf("system_proxy.mode %q is not supported; it must be %q, %q, or %q", c.SystemProxy.Mode, SystemProxySet, SystemProxyClear, SystemProxyTun)
+	}
+	if c.Tun.MTU != 0 && (c.Tun.MTU < MinTunMTU || c.Tun.MTU > MaxTunMTU) {
+		return fmt.Errorf("tun.mtu must be 0 (automatic) or from %d to %d, not %d", MinTunMTU, MaxTunMTU, c.Tun.MTU)
 	}
 	if len(c.Tun.Programs) > MaxTunPrograms {
 		return fmt.Errorf("tun.programs holds at most %d programs", MaxTunPrograms)
@@ -713,7 +965,7 @@ const DataDirName = "user-data"
 // (inside the macOS bundle). A core started from either place uses the
 // app's data folder, so it sees the app's accounts and settings.
 const (
-	AppFolder      = "Firefox VPN Client"
+	AppFolder      = "Firefox VPN"
 	PortableMarker = "portable"
 	CoreFolder     = "core"
 )
@@ -730,7 +982,33 @@ func DefaultDataDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return defaultDataDirFor(dir, runtime.GOOS, os.Getenv, fileExists), nil
+	data := defaultDataDirFor(dir, runtime.GOOS, os.Getenv, fileExists)
+	MoveLegacyDataDir(data)
+	return data, nil
+}
+
+// The app's data folder on macOS and Linux before 1.0.9, when the program
+// was called Firefox VPN: beside the new one, by its new name.
+var legacyDataFolders = map[string]string{AppFolder: "Firefox VPN Client", linuxDataFolder: "firefox-vpn-client"}
+
+// MoveLegacyDataDir moves the app's data folder of a version before 1.0.9
+// to dir, the app's data folder now, when the old one exists and the new
+// one does not yet (the app does the same: app/lib/core/core_api.dart).
+// Other folders (Windows' and a portable copy's user-data beside the app)
+// keep their name.
+func MoveLegacyDataDir(dir string) {
+	old, ok := legacyDataFolders[filepath.Base(dir)]
+	if !ok {
+		return
+	}
+	legacy := filepath.Join(filepath.Dir(dir), old)
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if info, err := os.Lstat(legacy); err != nil || !info.IsDir() {
+		return
+	}
+	_ = os.Rename(legacy, dir)
 }
 
 // ProgramDir is the program's folder: the desktop app's when this core
@@ -802,9 +1080,12 @@ func defaultDataDirFor(exeDir, goos string, getenv func(string) string, exists f
 		if base == "" {
 			base = filepath.Join(home, ".local", "share")
 		}
-		return filepath.Join(base, "firefox-vpn-client")
+		return filepath.Join(base, linuxDataFolder)
 	}
 }
+
+// linuxDataFolder is the app's data folder on Linux, in XDG_DATA_HOME.
+const linuxDataFolder = "firefox-vpn"
 
 // CheckWritable verifies that dir can be created and written, so a
 // read-only installation folder fails with a clear message at startup.

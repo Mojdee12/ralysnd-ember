@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/armanlife/firefox-vpn-client/core/internal/fxa"
 	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
 	"github.com/armanlife/firefox-vpn-client/core/internal/proxy"
+	"github.com/armanlife/firefox-vpn-client/core/internal/resolver"
 )
 
 const (
@@ -37,10 +39,10 @@ const (
 	// WebView on Mozilla's own pages (the Kumiho contract);
 	// the view's AuthURL is where it starts, and the code
 	// arrives through the browser-answer route.
-	stepBrowser   = "need_browser"
-	stepDone      = "done"
-	stepFailed    = "failed"
-	stepCancelled = "cancelled"
+	stepBrowser     = "need_browser"
+	stepDone        = "done"
+	stepFailed      = "failed"
+	stepCancelled   = "cancelled"
 )
 
 var errSignInCancelled = errors.New("sign-in cancelled")
@@ -60,13 +62,13 @@ type signInView struct {
 	// PasswordAccepted is set once Mozilla accepted the email and the
 	// password (the steps after it confirm the sign-in), so an app can let
 	// a password manager save them only then.
-	PasswordAccepted bool   `json:"password_accepted,omitempty"`
-	Captcha          string `json:"captcha,omitempty"`
-	AccountID        string `json:"account_id,omitempty"`
+	PasswordAccepted bool      `json:"password_accepted,omitempty"`
+	Captcha          string    `json:"captcha,omitempty"`
+	AccountID        string    `json:"account_id,omitempty"`
 	// AuthURL is the browser sign-in's authorize URL, present
 	// while the step is need_browser (build 2033).
 	AuthURL string    `json:"auth_url,omitempty"`
-	Updated time.Time `json:"updated"`
+	Updated          time.Time `json:"updated"`
 }
 
 // signIn runs one interactive Firefox Accounts sign-in in the background.
@@ -106,12 +108,8 @@ func newSignInRegistry(d *Daemon) *signInRegistry {
 	return &signInRegistry{d: d, sessions: make(map[string]*signIn)}
 }
 
-// start begins a sign-in for email and password.
-func (r *signInRegistry) start(email, password string) (signInView, error) {
-	email = fxa.NormalizeEmail(email)
-	if email == "" || password == "" {
-		return signInView{}, errors.New("email and password are required")
-	}
+// begin registers a sign-in for email and starts run in the background.
+func (r *signInRegistry) begin(email string, run func(ctx context.Context, s *signIn)) (signInView, error) {
 	var idBytes [12]byte
 	if _, err := rand.Read(idBytes[:]); err != nil {
 		return signInView{}, err
@@ -126,8 +124,20 @@ func (r *signInRegistry) start(email, password string) (signInView, error) {
 	r.pruneLocked()
 	r.sessions[s.view.ID] = s
 	r.mu.Unlock()
-	go s.run(ctx, r.d, email, password)
+	go func() {
+		defer cancel()
+		run(ctx, s)
+	}()
 	return s.snapshot(), nil
+}
+
+// start begins a sign-in for email and password.
+func (r *signInRegistry) start(email, password string) (signInView, error) {
+	email = fxa.NormalizeEmail(email)
+	if email == "" || password == "" {
+		return signInView{}, errors.New("email and password are required")
+	}
+	return r.begin(email, func(ctx context.Context, s *signIn) { s.run(ctx, r.d, email, password) })
 }
 
 // startBrowser begins a browser sign-in (build 2033): the
@@ -180,22 +190,131 @@ func (s *signIn) answerBrowser(res browserResult) error {
 	}
 }
 
-func (s *signIn) runBrowser(ctx context.Context, d *Daemon) {
+func (r *signInRegistry) get(id string) (*signIn, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.sessions[id]
+	return s, ok
+}
+
+func (r *signInRegistry) pruneLocked() {
+	for id, s := range r.sessions {
+		v := s.snapshot()
+		if (v.Step == stepDone || v.Step == stepFailed || v.Step == stepCancelled) && time.Since(v.Updated) > signInRetention {
+			delete(r.sessions, id)
+		}
+	}
+}
+
+func (s *signIn) snapshot() signInView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.view
+}
+
+// Codes of signInView.ErrorCode.
+const (
+	signInNoAccount       = "no_account"            // no Firefox Account has the email
+	signInWrongPassword   = "wrong_password"        // the password is wrong
+	signInNoPassword      = "no_password"           // the account has none (Google or Apple sign-in)
+	signInThrottled       = "too_many_attempts"     // FxA asks to wait
+	signInUnblockRejected = "unblock_code_rejected" // the unblock code was refused
+	signInWrongCode       = "wrong_code"            // the emailed code was refused
+	signInWrongTOTP       = "wrong_totp"            // the authenticator code was refused
+	signInTooManyCodes    = "too_many_codes"        // the sign-in gave up after wrong codes
+	signInTimedOut        = "timed_out"             // nobody answered in time
+	signInNetwork         = "network"               // Mozilla could not be reached
+	signInDNS             = "dns"                   // the DNS servers failed, the system's is not used
+	signInBlocked         = "blocked"               // Fastly's bot check refused the sign-in
+	signInTokenBlocked    = "token_blocked"         // Fastly refused the final direct token exchange
+)
+
+var (
+	errTooManyCodes       = errors.New("too many wrong codes; start the sign-in again")
+	errSignInTimedOut     = errors.New("the sign-in timed out")
+	errSignInTokenBlocked = errors.New("the final token request was refused")
+)
+
+// signInProblem is what went wrong with an answer or the sign-in.
+type signInProblem struct{ code, text string }
+
+func (s *signIn) set(step, message string, problem signInProblem, captcha string) {
+	s.mu.Lock()
+	s.view.Step, s.view.Message, s.view.Captcha, s.view.Updated = step, message, captcha, time.Now()
+	s.view.Error, s.view.ErrorCode = problem.text, problem.code
+	s.mu.Unlock()
+}
+
+// answer delivers input for the current "need_*" step.
+func (s *signIn) answer(value string) error {
+	step := s.snapshot().Step
+	if !strings.HasPrefix(step, "need_") {
+		return errors.New("this sign-in is not waiting for input")
+	}
+	select {
+	case s.input <- value:
+		return nil
+	case <-time.After(5 * time.Second):
+		return errors.New("this sign-in is not waiting for input")
+	}
+}
+
+// ask publishes a step that needs input and waits for it; problem says
+// why the previous answer was refused, if it was.
+func (s *signIn) ask(ctx context.Context, step, message string, problem signInProblem, captcha string) (string, error) {
+	s.set(step, message, problem, captcha)
+	select {
+	case value := <-s.input:
+		s.set(stepWorking, "Checking", signInProblem{}, "")
+		return value, nil
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", errSignInCancelled
+		}
+		return "", errSignInTimedOut
+	}
+}
+
+func (s *signIn) run(ctx context.Context, d *Daemon, email, password string) {
 	defer s.cancel()
-	accountID, email, err := s.signInBrowser(ctx, d)
+	accountID, err := s.signIn(ctx, d, email, password)
+	s.finish(email, accountID, err)
+}
+
+// finish publishes a sign-in's outcome.
+func (s *signIn) finish(email, accountID string, err error) {
 	switch {
 	case errors.Is(err, errSignInCancelled):
 		s.set(stepCancelled, "Sign-in cancelled", signInProblem{}, "")
 	case err != nil:
-		logx.Warn("browser sign-in failed err=%s", fxa.Message(err))
+		logx.Warn("dashboard sign-in failed email=%s err=%s", logx.Email(email), fxa.Message(err))
 		s.set(stepFailed, "The account was not added.", signInFailure(err), "")
 	default:
 		s.mu.Lock()
 		s.view.AccountID = accountID
-		s.view.Email = email
 		s.mu.Unlock()
 		s.set(stepDone, "Account added", signInProblem{}, "")
 	}
+}
+
+// FxA errnos answered for a session whose sign-in is not confirmed yet:
+// unverified account and unverified session.
+const (
+	fxaErrnoUnverifiedAccount = 104
+	fxaErrnoUnverifiedSession = 138
+)
+
+// runBrowser completes a browser sign-in once the WebView
+// hands back the code: state check, code exchange, account.
+func (s *signIn) runBrowser(ctx context.Context, d *Daemon) {
+	defer s.cancel()
+	accountID, email, err := s.signInBrowser(ctx, d)
+	if err == nil {
+		s.mu.Lock()
+		s.view.Email = email
+		s.mu.Unlock()
+	}
+	s.finish(email, accountID, err)
 }
 
 // signInBrowser completes a browser sign-in once the WebView
@@ -249,104 +368,6 @@ func (s *signIn) signInBrowser(ctx context.Context, d *Daemon) (string, string, 
 	return acc.ID, email, nil
 }
 
-func (r *signInRegistry) get(id string) (*signIn, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	s, ok := r.sessions[id]
-	return s, ok
-}
-
-func (r *signInRegistry) pruneLocked() {
-	for id, s := range r.sessions {
-		v := s.snapshot()
-		if (v.Step == stepDone || v.Step == stepFailed || v.Step == stepCancelled) && time.Since(v.Updated) > signInRetention {
-			delete(r.sessions, id)
-		}
-	}
-}
-
-func (s *signIn) snapshot() signInView {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.view
-}
-
-// Codes of signInView.ErrorCode.
-const (
-	signInNoAccount       = "no_account"            // no Firefox Account has the email
-	signInWrongPassword   = "wrong_password"        // the password is wrong
-	signInNoPassword      = "no_password"           // the account has none (Google or Apple sign-in)
-	signInThrottled       = "too_many_attempts"     // FxA asks to wait
-	signInUnblockRejected = "unblock_code_rejected" // the unblock code was refused
-	signInWrongCode       = "wrong_code"            // the emailed code was refused
-	signInWrongTOTP       = "wrong_totp"            // the authenticator code was refused
-	signInTooManyCodes    = "too_many_codes"        // the sign-in gave up after wrong codes
-	signInTimedOut        = "timed_out"             // nobody answered in time
-	signInNetwork         = "network"               // Mozilla could not be reached
-)
-
-var (
-	errTooManyCodes   = errors.New("too many wrong codes; start the sign-in again")
-	errSignInTimedOut = errors.New("the sign-in timed out")
-)
-
-// signInProblem is what went wrong with an answer or the sign-in.
-type signInProblem struct{ code, text string }
-
-func (s *signIn) set(step, message string, problem signInProblem, captcha string) {
-	s.mu.Lock()
-	s.view.Step, s.view.Message, s.view.Captcha, s.view.Updated = step, message, captcha, time.Now()
-	s.view.Error, s.view.ErrorCode = problem.text, problem.code
-	s.mu.Unlock()
-}
-
-// answer delivers input for the current "need_*" step.
-func (s *signIn) answer(value string) error {
-	step := s.snapshot().Step
-	if !strings.HasPrefix(step, "need_") {
-		return errors.New("this sign-in is not waiting for input")
-	}
-	select {
-	case s.input <- value:
-		return nil
-	case <-time.After(5 * time.Second):
-		return errors.New("this sign-in is not waiting for input")
-	}
-}
-
-// ask publishes a step that needs input and waits for it; problem says
-// why the previous answer was refused, if it was.
-func (s *signIn) ask(ctx context.Context, step, message string, problem signInProblem, captcha string) (string, error) {
-	s.set(step, message, problem, captcha)
-	select {
-	case value := <-s.input:
-		s.set(stepWorking, "Checking", signInProblem{}, "")
-		return value, nil
-	case <-ctx.Done():
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return "", errSignInCancelled
-		}
-		return "", errSignInTimedOut
-	}
-}
-
-func (s *signIn) run(ctx context.Context, d *Daemon, email, password string) {
-	defer s.cancel()
-	accountID, err := s.signIn(ctx, d, email, password)
-	switch {
-	case errors.Is(err, errSignInCancelled):
-		s.set(stepCancelled, "Sign-in cancelled", signInProblem{}, "")
-	case err != nil:
-		logx.Warn("dashboard sign-in failed email=%s err=%s", logx.Email(email), fxa.Message(err))
-		s.set(stepFailed, "The account was not added.", signInFailure(err), "")
-	default:
-		s.mu.Lock()
-		s.view.AccountID = accountID
-		s.mu.Unlock()
-		s.set(stepDone, "Account added", signInProblem{}, "")
-	}
-}
-
 func (s *signIn) signIn(ctx context.Context, d *Daemon, email, password string) (string, error) {
 	ctx = fxa.WithCaptchaSolver(ctx, func(ctx context.Context, image string) (string, error) {
 		return s.ask(ctx, stepCaptcha, "Firefox Accounts asks for a CAPTCHA. Type the characters shown.", signInProblem{}, image)
@@ -386,8 +407,11 @@ func (s *signIn) signIn(ctx context.Context, d *Daemon, email, password string) 
 	}
 
 	s.set(stepWorking, "Getting the account token", signInProblem{}, "")
-	token, err := fxa.OAuthToken(ctx, resp.SessionToken)
+	token, err := fxa.OAuthTokenDirect(ctx, resp.SessionToken)
 	if err != nil {
+		if errors.Is(err, fxa.ErrChallengeBlocked) {
+			return "", fmt.Errorf("%w: %w", errSignInTokenBlocked, err)
+		}
 		return "", err
 	}
 	// The sign-in session is not needed once the tokens exist; left alive
@@ -415,30 +439,62 @@ func (s *signIn) verify(ctx context.Context, email string, resp *fxa.LoginRespon
 		step, message, verifyCode = stepTOTP, "Enter the code from your authenticator app.", fxa.VerifyTOTP
 	}
 	var problem signInProblem
-	for attempt := 0; attempt < maxCodeAttempts; attempt++ {
+	for rejected := 0; rejected < maxCodeAttempts; {
 		code, err := s.ask(ctx, step, message, problem, "")
 		if err != nil {
 			return err
 		}
 		err = verifyCode(ctx, resp.SessionToken, strings.TrimSpace(code))
+		switch ctx.Err() {
+		case context.Canceled:
+			return errSignInCancelled
+		case context.DeadlineExceeded:
+			return errSignInTimedOut
+		}
 		if err == nil {
 			return nil
 		}
-		problem = codeProblem(err, step == stepTOTP)
+		if wrong := codeProblem(err, step == stepTOTP); wrong.code != "" {
+			rejected++
+			problem = wrong
+			continue
+		}
+
+		// Keep the same FxA session for another submission after a temporary
+		// failure. The sign-in deadline still applies while waiting for input.
+		failure := signInFailure(err)
+		status := fxa.HTTPStatus(err)
+		switch {
+		case failure.code == signInBlocked:
+			problem = signInProblem{signInBlocked, "Mozilla's security check blocked code verification. Try again."}
+		case failure.code == signInNetwork, failure.code == signInDNS:
+			problem = failure
+		case failure.code == signInThrottled:
+			return err
+		case status >= 500 && status < 600:
+			problem = signInProblem{"", "Mozilla could not verify the code right now. Try again."}
+		case fxa.Errno(err) == 107: // invalid input format
+			problem = signInProblem{"", "Enter only the digits of the verification code and try again."}
+		default:
+			return err
+		}
 	}
 	return errTooManyCodes
 }
 
-// codeProblem explains a refused verification code.
+// codeProblem identifies a rejected verification code and explains it.
 func codeProblem(err error, totp bool) signInProblem {
-	switch fxa.Errno(err) {
-	case 105, 152, 183: // invalid verification code, invalid TOTP code, invalid or expired confirmation code
-		if totp {
-			return signInProblem{signInWrongTOTP, "Wrong code. Enter the code the authenticator app shows now."}
+	if !errors.Is(err, fxa.ErrTOTPRejected) {
+		switch fxa.Errno(err) {
+		case 105, 152, 183: // invalid verification code, invalid TOTP code, invalid or expired confirmation code
+		default:
+			return signInProblem{}
 		}
-		return signInProblem{signInWrongCode, "Wrong or expired code. Use the code from the latest email from Mozilla; an older code stops working when a new one is sent."}
 	}
-	return signInProblem{"", "The code was not accepted: " + fxa.Message(err) + "."}
+	if totp {
+		return signInProblem{signInWrongTOTP, "Wrong code. Enter the code the authenticator app shows now."}
+	}
+	return signInProblem{signInWrongCode, "Wrong or expired code. Use the code from the latest email from Mozilla; an older code stops working when a new one is sent."}
 }
 
 // signInFailure explains why a sign-in failed.
@@ -460,8 +516,17 @@ func signInFailure(err error) signInProblem {
 		return signInProblem{signInTooManyCodes, "Too many wrong codes. Start the sign-in again."}
 	case errors.Is(err, errSignInTimedOut):
 		return signInProblem{signInTimedOut, "The sign-in took too long. Start it again."}
+	case errors.Is(err, errSignInTokenBlocked):
+		return signInProblem{signInTokenBlocked, "Mozilla did not complete the final step of adding the account (HTTP 406)."}
+	case errors.Is(err, fxa.ErrChallengeBlocked):
+		return signInProblem{signInBlocked, "Mozilla's security check refused this sign-in from here. Sign in with the browser in the Firefox VPN app instead."}
+	case fxa.HTTPStatus(err) == http.StatusTooManyRequests:
+		return signInProblem{signInThrottled, "Too many attempts. Wait a while and try again."}
 	}
-	if code := proxy.FailureCode(err); code == proxy.FailureNoNetwork || code == proxy.FailureUnreachable {
+	if errors.Is(err, resolver.ErrServersOnly) {
+		return signInProblem{signInDNS, "DNS did not answer. Turn on the system DNS in Settings, or reset the settings."}
+	}
+	if code := proxy.FailureCode(err); code == proxy.FailureNoNetwork || code == proxy.FailureUnreachable || fxa.HTTPStatus(err) == http.StatusRequestTimeout {
 		return signInProblem{signInNetwork, fxa.Message(err)}
 	}
 	return signInProblem{"", fxa.Message(err)}

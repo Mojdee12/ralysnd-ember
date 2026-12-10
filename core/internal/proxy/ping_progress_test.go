@@ -27,11 +27,11 @@ func TestPingLocationsProgressReportsInCompletionOrder(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var reported []LocationPing
-	results := PingLocationsProgress(context.Background(), targets, meter, func(p LocationPing) {
+	results := PingLocations(context.Background(), targets, PingRun{Meter: meter, OnUpdate: func(p LocationPing) {
 		mu.Lock()
 		defer mu.Unlock()
 		reported = append(reported, p)
-	})
+	}})
 	if len(reported) != len(targets) {
 		t.Fatalf("callback heard %d locations, want %d", len(reported), len(targets))
 	}
@@ -42,7 +42,7 @@ func TestPingLocationsProgressReportsInCompletionOrder(t *testing.T) {
 	if got := order; !reflect.DeepEqual(got, []string{"FR", "DE", "JP", "US"}) {
 		t.Fatalf("completion order = %v, want FR,DE,JP,US", got)
 	}
-	batch := PingLocations(context.Background(), targets, meter)
+	batch := PingLocations(context.Background(), targets, PingRun{Meter: meter})
 	if !reflect.DeepEqual(results, batch) {
 		t.Fatalf("progress result %+v != batch result %+v", results, batch)
 	}

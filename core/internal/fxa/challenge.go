@@ -13,10 +13,12 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
+	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
 )
 
 const (
@@ -37,7 +39,8 @@ const (
 
 var (
 	fastlyChallengePrefixRe = regexp.MustCompile(`/_fs-ch-[A-Za-z0-9]+`)
-	fastlyInitCallRe        = regexp.MustCompile(`init\s*\(`)
+	fastlyInitStartRe       = regexp.MustCompile(`\binit\s*\(\s*\[`)
+	fastlyInitCallRe        = regexp.MustCompile(`^init\((\[[^\]]*\]),\s*"([^"]+)",\s*"([^"]+)"`)
 
 	// powAlphabet is the character set the Fastly proof-of-work solver
 	// brute-forces; it mirrors the challenge script's own alphabet.
@@ -83,16 +86,13 @@ type fastlyPostBackResponse struct {
 	Tok    string            `json:"tok"`
 }
 
-// solverUserAgent is the User-Agent the challenge solver presents. It is
-// the control plane client's own Firefox User-Agent — the same identity
-// the API requests carry — so Fastly sees one coherent client fingerprint
-// across the challenge handshake and the API call that follows it. (An
-// earlier version solved under a stale Chrome/126 UA that no API request
-// ever used; FoxyVPN v2.0.2's solver likewise solves under its API UA.)
-func solverUserAgent() string {
-	return controlplane.FirefoxUserAgent()
-}
-
+// solveFastlyChallenge performs the Fastly client-challenge handshake and
+// installs the resulting anti-bot cookie into the control plane client's
+// cookie jar. The solver shares the control plane client's transport so that
+// the request exits through the same proxy (and therefore the same exit IP)
+// as the subsequent API call: the issued cookie is bound to the exit IP that
+// solved the challenge. It also carries the API calls' User-Agent, so the client
+// that earns the cookie is the one that presents it.
 // isChallengePage reports whether body looks like a Fastly client-challenge
 // page: it carries a challenge asset prefix plus at least one challenge
 // marker. The marker set mirrors FoxyVPN v2.0.2's detector — the current
@@ -109,9 +109,7 @@ func isChallengePage(body string) bool {
 		strings.Contains(body, "fst-post-back")
 }
 
-// withSolveSlot runs fn holding the single challenge-solve slot and with
-// at least fastlySolveTimeout of deadline.
-func withSolveSlot(ctx context.Context, fn func(context.Context) error) error {
+func solveFastlyChallenge(ctx context.Context) error {
 	select {
 	case challengeSolveSlot <- struct{}{}:
 	case <-ctx.Done():
@@ -119,53 +117,30 @@ func withSolveSlot(ctx context.Context, fn func(context.Context) error) error {
 	}
 	defer func() { <-challengeSolveSlot }()
 
-	ctx, cancel := contextWithMinDeadline(ctx, fastlySolveTimeout)
+	ctx, cancel := context.WithTimeout(ctx, fastlySolveTimeout)
 	defer cancel()
-	return fn(ctx)
-}
 
-// solveFastlyChallenge performs the Fastly client-challenge handshake and
-// installs the resulting anti-bot cookie into the control plane client's
-// cookie jar. The solver shares the control plane client's transport so that
-// the request exits through the same proxy (and therefore the same exit IP)
-// as the subsequent API call: the issued cookie is bound to the exit IP that
-// solved the challenge.
-func solveFastlyChallenge(ctx context.Context) error {
-	return withSolveSlot(ctx, func(ctx context.Context) error {
-		// Prefer the host that actually rejected the API request, but fall
-		// back to the site host: the API host usually serves no challenge
-		// page at all and the cookie it needs is issued with Domain=firefox.com.
-		var lastErr error
-		for _, base := range []string{fxaAPIHost, strings.TrimRight(fxaSiteURL, "/")} {
-			err := solveChallengeOnHost(ctx, base)
-			if err == nil {
-				return nil
-			}
-			lastErr = err
-			if errors.Is(err, errNoChallengePage) {
-				continue
-			}
+	// Prefer the host that actually rejected the API request, but fall
+	// back to the site host: the API host usually serves no challenge
+	// page at all and the cookie it needs is issued with Domain=firefox.com.
+	var lastErr error
+	for _, base := range []string{fxaAPIHost, strings.TrimRight(fxaSiteURL, "/")} {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if lastErr == nil {
-			lastErr = errNoChallengePage
+		err := solveChallengeOnHost(ctx, base)
+		if err == nil {
+			return nil
 		}
-		return lastErr
-	})
-}
-
-// SolveChallenge solves the Fastly challenge for one origin, following
-// FoxyVPN v2.0.2's approach: when the HTTP 406 response body is itself a
-// challenge page it is solved directly; otherwise the origin's root page
-// is fetched and solved. It is exported for the Guardian client, whose
-// endpoint (vpn.mozilla.org) sits behind the same Fastly challenge but is
-// not one of the FxA hosts solveFastlyChallenge probes.
-func SolveChallenge(ctx context.Context, origin string, challengedBody []byte) error {
-	return withSolveSlot(ctx, func(ctx context.Context) error {
-		if len(challengedBody) > 0 && isChallengePage(string(challengedBody)) {
-			return solveChallengeWithPage(ctx, origin, string(challengedBody))
+		lastErr = err
+		if errors.Is(err, errNoChallengePage) {
+			continue
 		}
-		return solveChallengeOnHost(ctx, origin)
-	})
+	}
+	if lastErr == nil {
+		lastErr = errNoChallengePage
+	}
+	return lastErr
 }
 
 // solveChallengeOnHost runs the whole challenge flow against one host using
@@ -191,31 +166,55 @@ func solveChallengeOnHost(ctx context.Context, base string) error {
 	if !isChallenge {
 		return errNoChallengePage
 	}
-	return solveChallengePage(ctx, client, jar, base, page)
+
+	return solveChallengePage(ctx, client, jar, base, pageURL, page)
 }
 
-// solveChallengeWithPage solves a challenge page that arrived as the body
-// of a challenged (HTTP 406) response instead of fetching the host's root
-// page: current Fastly deployments serve the challenge on the API request
-// itself, and the root page may not carry one.
-func solveChallengeWithPage(ctx context.Context, base, page string) error {
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		return err
+// SolveChallenge solves the Fastly challenge for one origin, following
+// FoxyVPN v2.0.2's approach: when the HTTP 406 response body is itself a
+// challenge page it is solved directly; otherwise the origin's root page
+// is fetched and solved. It is exported for the token grant path
+// (tokenFormGrantOn in oauth.go), whose token host is not one of the FxA
+// hosts solveFastlyChallenge probes — and for the Guardian client, whose
+// endpoint (vpn.mozilla.org) sits behind the same Fastly challenge.
+// (BUILD 2059 Phase 3: restored — the rebase rewrote the solver around
+// solveFastlyChallenge and dropped this export while oauth.go still
+// called it; the page-solving half is solveChallengePage below, shared
+// with solveChallengeOnHost so the two paths cannot drift.)
+func SolveChallenge(ctx context.Context, origin string, challengedBody []byte) error {
+	select {
+	case challengeSolveSlot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	client := &http.Client{
-		Transport: controlplane.Transport(),
-		Jar:       jar,
-		Timeout:   fastlySolveTimeout,
+	defer func() { <-challengeSolveSlot }()
+
+	ctx, cancel := context.WithTimeout(ctx, fastlySolveTimeout)
+	defer cancel()
+
+	if len(challengedBody) > 0 && isChallengePage(string(challengedBody)) {
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			return err
+		}
+		client := &http.Client{
+			Transport: controlplane.Transport(),
+			Jar:       jar,
+			Timeout:   fastlySolveTimeout,
+		}
+		return solveChallengePage(ctx, client, jar, origin, origin+"/", string(challengedBody))
 	}
-	return solveChallengePage(ctx, client, jar, base, page)
+	return solveChallengeOnHost(ctx, origin)
 }
 
-// solveChallengePage runs the script/answer/post-back rounds for one
-// already-fetched challenge page and installs the earned cookies.
-func solveChallengePage(ctx context.Context, client *http.Client, jar http.CookieJar, base, page string) error {
-	pageURL := base + "/"
-
+// solveChallengePage solves an already-fetched Fastly challenge page
+// (page, from pageURL on base) with a throw-away client + fresh jar:
+// fetch the challenge script, answer its rounds, verify the page
+// clears, and install the issued cookies into the control plane
+// client's jar. Shared by solveChallengeOnHost (page fetched from the
+// host's root) and SolveChallenge (page carried by a 406 body).
+func solveChallengePage(ctx context.Context, client *http.Client, jar *cookiejar.Jar, base, pageURL, page string) error {
+	start := time.Now()
 	prefix := fastlyChallengePrefixRe.FindString(page)
 	if prefix == "" {
 		return fmt.Errorf("challenge asset prefix not found on %s", base)
@@ -226,14 +225,18 @@ func solveChallengePage(ctx context.Context, client *http.Client, jar http.Cooki
 		return fmt.Errorf("fetching challenge script: %w", err)
 	}
 
-	challenges, token, err := parseChallengeInitForPrefix(script, prefix)
+	challenges, token, err := parseChallengeInit(script, prefix)
 	if err != nil {
 		return err
 	}
 
+	// The kinds of challenge Fastly asked, for the log: how often each
+	// comes tells whether the solver keeps up.
+	var kinds []string
 	for round := 0; round < maxPostBackRounds; round++ {
 		answers := make([]interface{}, 0, len(challenges))
 		for _, ch := range challenges {
+			kinds = append(kinds, ch.Ty)
 			answer, err := answerChallenge(ctx, client, base+prefix, token, ch)
 			if err != nil {
 				return err
@@ -250,8 +253,8 @@ func solveChallengePage(ctx context.Context, client *http.Client, jar http.Cooki
 			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		controlplane.ApplyFirefoxHeaders(req)
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", solverUserAgent())
 		req.Header.Set("Origin", baseOrigin(base+prefix))
 
 		resp, err := client.Do(req)
@@ -264,7 +267,7 @@ func solveChallengePage(ctx context.Context, client *http.Client, jar http.Cooki
 			return readErr
 		}
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("challenge post-back returned HTTP %d: %s", resp.StatusCode, truncate(string(data), 256))
+			return fmt.Errorf("challenge post-back returned HTTP %d", resp.StatusCode)
 		}
 
 		var pbResp fastlyPostBackResponse
@@ -272,18 +275,23 @@ func solveChallengePage(ctx context.Context, client *http.Client, jar http.Cooki
 			return fmt.Errorf("parsing post-back response: %w", err)
 		}
 		if pbResp.Status == "success" {
-			// Probe before installing the cookie: with rotating-exit
-			// proxies the cookie may be bound to an IP the API call
-			// will not reuse, and the probe catches that immediately.
+			// Verify that the challenge page clears before installing the
+			// cookies. The caller checks the API endpoint by replaying the
+			// original request.
 			if _, stillChallenged, err := fetchChallengePage(ctx, client, pageURL); err != nil {
 				return err
 			} else if stillChallenged {
 				return errChallengeNotAccepted
 			}
-			return installChallengeCookies(jar, pageURL, base+prefix)
+			if err := installChallengeCookies(jar, pageURL); err != nil {
+				return err
+			}
+			logx.Info("Fastly challenge page probe passed host=%s challenges=%s rounds=%d took=%s",
+				strings.TrimPrefix(base, "https://"), strings.Join(kinds, ","), round+1, time.Since(start).Round(100*time.Millisecond))
+			return nil
 		}
 		if len(pbResp.Ch) == 0 || pbResp.Tok == "" {
-			return fmt.Errorf("unexpected post-back response: %s", truncate(string(data), 256))
+			return errors.New("challenge post-back is missing the next round")
 		}
 		challenges, token = pbResp.Ch, pbResp.Tok
 	}
@@ -297,7 +305,8 @@ func fetchChallengePage(ctx context.Context, client *http.Client, pageURL string
 	if err != nil {
 		return "", false, err
 	}
-	return body, isChallengePage(body), nil
+	isChallenge := strings.Contains(body, "/_fs-ch-") && strings.Contains(body, "Client Challenge")
+	return body, isChallenge, nil
 }
 
 func fetchText(ctx context.Context, client *http.Client, rawURL string) (string, error) {
@@ -305,7 +314,7 @@ func fetchText(ctx context.Context, client *http.Client, rawURL string) (string,
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", solverUserAgent())
+	controlplane.ApplyFirefoxHeaders(req)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 
 	resp, err := client.Do(req)
@@ -323,103 +332,73 @@ func fetchText(ctx context.Context, client *http.Client, rawURL string) (string,
 	return string(data), nil
 }
 
-// parseChallengeInit extracts the challenge list and the challenge token
-// from the trailing init([...], "token", "prefix", ...) call in the script.
-func parseChallengeInit(script string) ([]fastlyChallenge, string, error) {
-	return parseChallengeInitForPrefix(script, "")
+// parseChallengeInit reads the first three arguments of an init call for the
+// fetched prefix, preferring the last valid JSON form over the legacy form.
+// It never evaluates JavaScript.
+func parseChallengeInit(script, prefix string) ([]fastlyChallenge, string, error) {
+	calls := fastlyInitStartRe.FindAllStringIndex(script, -1)
+	var legacyChallenges []fastlyChallenge
+	var legacyToken string
+	for i := len(calls) - 1; i >= 0; i-- {
+		call := calls[i]
+		var challenges []fastlyChallenge
+		var token, scriptPrefix string
+		rest, ok := decodeChallengeInitArgs(script[call[1]-1:], &challenges, &token, &scriptPrefix)
+		if !ok || scriptPrefix != prefix || token == "" || len(challenges) == 0 ||
+			slices.ContainsFunc(challenges, func(c fastlyChallenge) bool { return c.Ty == "" }) {
+			continue
+		}
+		if hasChallengeInitDelimiter(rest) {
+			return challenges, token, nil
+		}
+		// The legacy pattern also matched flat calls with JavaScript comments
+		// after the prefix. Keep that form when a real delimiter follows.
+		if legacyChallenges == nil && fastlyInitCallRe.MatchString(script[call[0]:len(script)-len(rest)]) &&
+			hasLegacyChallengeInitDelimiter(rest) {
+			legacyChallenges, legacyToken = challenges, token
+		}
+	}
+	if legacyChallenges != nil {
+		return legacyChallenges, legacyToken, nil
+	}
+	return nil, "", errors.New("valid challenge init call not found in script")
 }
 
-// parseChallengeInitForPrefix mirrors FoxyVPN v2.0.2's tolerant init-call
-// parser. The challenge script's init call has drifted across Fastly
-// deployments (an optional script-prefix argument, a legacy two-argument
-// form, unrelated init(...) calls in the same file), and the previous
-// single-regex extraction broke on the current format. Candidates are
-// scanned from the last init( in the script backwards; a candidate is a
-// JSON challenge array whose every item names a challenge type, followed
-// by the token string and — in the three-argument form — the script
-// prefix, which must match the prefix of the page being solved when one
-// is known. A two-argument init([...], "token") is kept as a legacy
-// fallback when no three-argument candidate validates.
-func parseChallengeInitForPrefix(script, prefix string) ([]fastlyChallenge, string, error) {
-	positions := fastlyInitCallRe.FindAllStringIndex(script, -1)
-
-	type candidate struct {
-		challenges []fastlyChallenge
-		token      string
-	}
-	var legacy *candidate
-
-	skipSpaces := func(s string) string { return strings.TrimLeft(s, " \t\r\n") }
-
-	for i := len(positions) - 1; i >= 0; i-- {
-		rest := script[positions[i][1]:]
-
-		dec := json.NewDecoder(strings.NewReader(rest))
-		var challenges []fastlyChallenge
-		if err := dec.Decode(&challenges); err != nil {
-			continue
-		}
-		if len(challenges) == 0 || len(challenges) > 16 {
-			continue
-		}
-		valid := true
-		for _, ch := range challenges {
-			if ch.Ty == "" {
-				valid = false
-				break
+func decodeChallengeInitArgs(rest string, destinations ...any) (string, bool) {
+	for i, destination := range destinations {
+		if i > 0 {
+			var ok bool
+			rest, ok = strings.CutPrefix(rest, ",")
+			if !ok {
+				return "", false
 			}
 		}
-		if !valid {
-			continue
+		decoder := json.NewDecoder(strings.NewReader(rest))
+		if decoder.Decode(destination) != nil {
+			return "", false
 		}
-
-		rest = skipSpaces(rest[dec.InputOffset():])
-		if !strings.HasPrefix(rest, ",") {
-			continue
-		}
-		rest = skipSpaces(rest[1:])
-
-		tokenDec := json.NewDecoder(strings.NewReader(rest))
-		var token string
-		if err := tokenDec.Decode(&token); err != nil || token == "" {
-			continue
-		}
-		rest = skipSpaces(rest[tokenDec.InputOffset():])
-
-		if strings.HasPrefix(rest, ")") {
-			// Legacy two-argument form; keep the last one in the script
-			// (the first met scanning backwards) as a fallback.
-			if legacy == nil {
-				legacy = &candidate{challenges, token}
-			}
-			continue
-		}
-		if !strings.HasPrefix(rest, ",") {
-			continue
-		}
-		rest = skipSpaces(rest[1:])
-
-		thirdDec := json.NewDecoder(strings.NewReader(rest))
-		var thirdRaw json.RawMessage
-		if err := thirdDec.Decode(&thirdRaw); err != nil {
-			continue
-		}
-		var thirdString string
-		_ = json.Unmarshal(thirdRaw, &thirdString)
-		if prefix != "" && thirdString != prefix {
-			continue
-		}
-		rest = skipSpaces(rest[thirdDec.InputOffset():])
-		if !strings.HasPrefix(rest, ")") && !strings.HasPrefix(rest, ",") {
-			continue
-		}
-		return challenges, token, nil
+		rest = strings.TrimSpace(rest[decoder.InputOffset():])
 	}
+	return rest, true
+}
 
-	if legacy != nil {
-		return legacy.challenges, legacy.token, nil
+func hasChallengeInitDelimiter(rest string) bool {
+	if strings.HasPrefix(rest, ")") {
+		return true
 	}
-	return nil, "", fmt.Errorf("could not read the Fastly challenge init call in script")
+	after, ok := strings.CutPrefix(rest, ",")
+	return ok && strings.TrimSpace(after) != ""
+}
+
+func hasLegacyChallengeInitDelimiter(rest string) bool {
+	for strings.HasPrefix(rest, "/*") {
+		_, after, ok := strings.Cut(rest[2:], "*/")
+		if !ok {
+			return false
+		}
+		rest = strings.TrimSpace(after)
+	}
+	return hasChallengeInitDelimiter(rest)
 }
 
 // answerChallenge produces the fst-post-back answer payload for one
@@ -504,13 +483,18 @@ func fetchPAT(ctx context.Context, client *http.Client, prefixURL, token string)
 	if err != nil {
 		return "", err
 	}
+	controlplane.ApplyFirefoxHeaders(req)
 	req.Header.Set("Accept", "text/plain")
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", solverUserAgent())
 	req.Header.Set("Origin", baseOrigin(prefixURL))
 
 	resp, err := client.Do(req)
 	if err != nil {
+		// net/http includes the full URL, which contains the PAT token.
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) {
+			err = requestErr.Err
+		}
 		return "", fmt.Errorf("PAT request: %w", err)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -524,7 +508,7 @@ func fetchPAT(ctx context.Context, client *http.Client, prefixURL, token string)
 		return "", nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("PAT request returned HTTP %d: %s", resp.StatusCode, truncate(string(data), 256))
+		return "", fmt.Errorf("PAT request returned HTTP %d", resp.StatusCode)
 	}
 
 	var out struct {
@@ -553,78 +537,50 @@ func clientMetricsAnswer() map[string]interface{} {
 	}
 }
 
-// challengeCookieHosts are the hosts the solved anti-bot cookie is
-// installed for, mirroring FoxyVPN v2.0.2's install step: the FxA API and
-// site hosts, the OAuth token host, and the Guardian host.
-var challengeCookieHosts = []string{
-	"api.accounts.firefox.com",
-	"accounts.firefox.com",
-	"oauth.accounts.firefox.com",
-	"vpn.mozilla.org",
-}
-
 // installChallengeCookies copies the cookies earned by the solver into the
-// control plane client's jar so subsequent API calls carry them. The
-// original cookies are installed for the FxA hosts as before (preserving
-// a Domain=firefox.com attribute when Fastly issues one); in addition,
-// host-scoped copies are installed for every challenged host, as FoxyVPN
-// does — a host-only cookie earned on the solving host would otherwise
-// never be sent to the OAuth token endpoint or to Guardian, and those
-// calls would stay challenged.
-func installChallengeCookies(solverJar http.CookieJar, pageURL, prefixURL string) error {
-	seen := map[string]bool{}
-	var cookies []*http.Cookie
-	for _, raw := range []string{pageURL, prefixURL} {
-		parsed, err := url.Parse(raw)
-		if err != nil {
-			return err
-		}
-		for _, c := range solverJar.Cookies(parsed) {
-			key := c.Name + "\x00" + c.Value
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			cookies = append(cookies, c)
-		}
+// control plane client's jar for the sign-in site and both FxA API origins,
+// including token requests sent to the alternate OAuth endpoint.
+func installChallengeCookies(solverJar http.CookieJar, pageURL string) error {
+	parsed, err := url.Parse(pageURL)
+	if err != nil {
+		return err
 	}
+	cookies := solverJar.Cookies(parsed)
 	if len(cookies) == 0 {
 		return fmt.Errorf("challenge completed but no cookies were issued")
 	}
 
-	apiURL, err := url.Parse(fxaAuthServer + "/")
-	if err != nil {
-		return err
-	}
-	controlplane.SetCookies(apiURL, cookies)
-	siteURL, err := url.Parse(fxaSiteURL)
-	if err != nil {
-		return err
-	}
-	controlplane.SetCookies(siteURL, cookies)
-
-	for _, host := range challengeCookieHosts {
-		u := &url.URL{Scheme: "https", Host: host, Path: "/"}
-		copies := make([]*http.Cookie, 0, len(cookies))
-		for _, c := range cookies {
-			copies = append(copies, &http.Cookie{
-				Name:     c.Name,
-				Value:    c.Value,
-				Path:     "/",
-				Secure:   c.Secure,
-				HttpOnly: c.HttpOnly,
-				Expires:  c.Expires,
-			})
+	for _, target := range []string{
+		fxaAuthServer + "/",
+		"https://api.accounts.firefox.com/",
+		"https://oauth.accounts.firefox.com/",
+		fxaSiteURL,
+	} {
+		u, err := url.Parse(target)
+		if err != nil {
+			return err
 		}
-		controlplane.SetCookies(u, copies)
+		controlplane.SetCookies(u, cookies)
 	}
 	return nil
+}
+
+// baseOrigin derives the Origin header value for challenge requests from a
+// "/_fs-ch-..." prefixed URL.
+func baseOrigin(prefixURL string) string {
+	if idx := strings.Index(prefixURL, "/_fs-ch-"); idx > 0 {
+		return prefixURL[:idx]
+	}
+	return prefixURL
 }
 
 // contextWithMinDeadline returns a context with at least d of deadline left.
 // When the parent already has a longer deadline it is returned unchanged;
 // otherwise the deadline is extended while the parent's cancellation still
 // propagates.
+// (BUILD 2059 Phase 3: restored verbatim — the rebase dropped it while
+// oauth.go tokenFormGrant still called it; the budget constant is now
+// fxaChallengeBudget in fxa.go.)
 func contextWithMinDeadline(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) >= d {
 		return ctx, func() {}
@@ -642,20 +598,4 @@ func contextWithMinDeadline(ctx context.Context, d time.Duration) (context.Conte
 		close(watcherDone)
 		cancel()
 	}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
-}
-
-// baseOrigin derives the Origin header value for challenge requests from a
-// "/_fs-ch-..." prefixed URL.
-func baseOrigin(prefixURL string) string {
-	if idx := strings.Index(prefixURL, "/_fs-ch-"); idx > 0 {
-		return prefixURL[:idx]
-	}
-	return prefixURL
 }

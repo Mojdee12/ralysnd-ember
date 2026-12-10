@@ -231,6 +231,12 @@ function statusLabel(account, status = account.status) {
 // used for it when known.
 function placeName(proxy, exit = state.status && state.status.exit) {
   if (!proxy) return "";
+  // WARP alone has no location of Mozilla's: where WARP leaves, once known.
+  if (proxy.selection_source === "warp_only") {
+    if (!exit || !exit.country_code) return "WARP";
+    const country = exit.country_name || countryName(exit.country_code);
+    return [country, exit.city].filter(Boolean).join(" · ");
+  }
   if ((proxy.country_code || "").toUpperCase() === "REC") {
     if (!exit || !exit.country_code) return "Recommended location";
     const country = exit.country_name || countryName(exit.country_code);
@@ -486,9 +492,14 @@ function renderStatus() {
   pill.textContent = asleep ? "Sleeping" : label;
   $("#mini-status").className = "mini-status " + look;
   // The recommended location shows the flag of the country it leaves from.
-  const placeCode = s.proxy && (s.proxy.country_code || "").toUpperCase() === "REC" && s.exit && s.exit.country_code ? s.exit.country_code : s.proxy && s.proxy.country_code;
-  $("#mini-flag").replaceChildren(...(s.proxy ? [flag(placeCode)] : []), el("span", { class: "dot" }));
-  $("#hero-flag").replaceChildren(...(phase === "running" && s.proxy ? [flag(placeCode)] : []));
+  // So does WARP alone, which has no location of Mozilla's; before the
+  // exit is known it shows no flag.
+  const warpOnly = Boolean(s.proxy && s.proxy.selection_source === "warp_only");
+  const exitCode = s.exit && s.exit.country_code;
+  const placeCode = warpOnly ? exitCode : s.proxy && (s.proxy.country_code || "").toUpperCase() === "REC" && exitCode ? exitCode : s.proxy && s.proxy.country_code;
+  const placeFlag = s.proxy && placeCode ? [flag(placeCode)] : [];
+  $("#mini-flag").replaceChildren(...placeFlag, el("span", { class: "dot" }));
+  $("#hero-flag").replaceChildren(...(phase === "running" ? placeFlag : []));
   $("#mini-title").textContent = asleep ? "Sleeping" : label;
   $("#mini-sub").textContent = s.proxy ? (asleep ? "wakes on use · " : "") + placeName(s.proxy) : s.state.message;
 
@@ -501,9 +512,14 @@ function renderStatus() {
   // Hero.
   $("#hero-pulse").className = "pulse " + look;
   const sleeping = asleep;
-  $("#hero-eyebrow").textContent = sleeping ? "Sleeping: wakes on the next connection" : phase === "running" ? "Connected through Mozilla VPN" : "Proxy status";
+  const viaWarp = Boolean(s.warp && s.warp.active);
+  $("#hero-eyebrow").textContent = sleeping ? "Sleeping: wakes on the next connection"
+    : phase !== "running" ? "Proxy status"
+    : warpOnly ? "Connected through WARP, without Mozilla"
+    : viaWarp ? "Connected through Mozilla VPN, by way of WARP"
+    : "Connected through Mozilla VPN";
   $("#hero-title").textContent = phase === "running" ? placeName(s.proxy) || "Connected" : label;
-  let message = phase === "running" ? (s.proxy ? s.proxy.upstream : "") : s.state.message;
+  let message = phase === "running" ? (warpOnly ? "Cloudflare WARP" : s.proxy ? s.proxy.upstream : "") : s.state.message;
   if (s.state.retry_at && phase !== "running") message += ` · next attempt ${relative(s.state.retry_at)}`;
   if (s.pass && s.pass.last_error) message += ` · last renewal error: ${s.pass.last_error}`;
   if (phase === "off") message = "Turned off: the proxy port is closed and nothing connects to Mozilla. Turn it on here or in the app.";
@@ -516,10 +532,13 @@ function renderStatus() {
     chips.append(...[
       el("span", { class: "chip copy", title: "Copy the proxy address (SOCKS5 and HTTP)", onclick: () => copyText(s.proxy.listen) }, icon("copy"), "Proxy " + s.proxy.listen),
       s.proxy.login_required ? el("span", { class: "chip ok", title: "Clients need the SOCKS5 username and password" }, icon("lock"), "Login required") : null,
-      el("span", { class: "chip accent", text: s.proxy.transport === "h3" ? "HTTP/3 · QUIC" : "HTTP/2 · TLS" }),
+      el("span", { class: "chip accent", text: { h3: "HTTP/3 · QUIC", h1: "HTTP/1.1 · TLS" }[s.proxy.transport] || "HTTP/2 · TLS" }),
       s.exit ? ipChip(s.exit) : null,
     ].filter(Boolean));
   }
+  if (s.upstream_proxy) chips.append(el("span", { class: "chip ok", title: `Connections to Mozilla go through ${s.upstream_proxy}` }, icon("lan"), "Upstream proxy on"));
+  if (s.warp && s.warp.only) chips.append(el("span", { class: "chip warn", title: "Everything goes through WARP, without Mozilla" }, icon("cloud"), "WARP only"));
+  else if (s.warp && s.warp.active) chips.append(el("span", { class: "chip ok", title: "Connections to Mozilla go through WARP" }, icon("cloud"), "Through WARP"));
   $("#run-test").disabled = phase !== "running" || state.testing;
   $("#power span").textContent = phase === "off" ? "Turn on" : "Turn off";
   $("#power").classList.toggle("primary", phase === "off");
@@ -588,7 +607,7 @@ function renderStatus() {
 // closing hides it until the next refusal of the same kind.
 const NOTICE_TEXT = {
   port: (n) => [`Mozilla's proxy refused port ${n.detail}`, "It connects to ports 80, 443, 8080, and 8443 only; sites on other ports do not open through it.", "help-ports"],
-  command: (n) => [`An application asked for ${n.detail}`, "Mozilla's proxy carries TCP connections only; games, calls, and other UDP traffic do not go through it.", "help-udp"],
+  command: (n) => [`An application asked for ${n.detail}`, "This type of connection isn't supported by the VPN.", "help-udp"],
   loop: () => ["This program's own connections come back to it", "Another program sends this program's traffic into its proxy, so nothing connects: in PassWall2, turn Localhost Proxy off.", "help-loop"],
 };
 
@@ -810,10 +829,10 @@ async function renderHelp() {
   const hostPart = host.includes(":") ? `[${host}]` : host;
   const address = `${hostPart}:${port}`;
   const userinfo = base64(`${proxy.username || ""}:${proxy.password || ""}`).replace(/=+$/, "");
-  const link = `socks://${userinfo}@${address}#${encodeURIComponent("🦊Firefox VPN")}`;
+  const link = `socks://${userinfo}@${address}#${encodeURIComponent("Firefox VPN")}`;
   $("#help-socks-addr").textContent = address;
   // The password stays out of sight; the copied link has it.
-  $("#help-socks-link").textContent = proxy.password ? `socks://…@${address}#🦊Firefox VPN` : `socks://${userinfo}@${address}#🦊Firefox VPN`;
+  $("#help-socks-link").textContent = proxy.password ? `socks://…@${address}#Firefox VPN` : `socks://${userinfo}@${address}#Firefox VPN`;
   $("#help-copy-addr").onclick = () => copyText(address);
   $("#help-copy-link").onclick = () => copyText(link, "the link");
 }
@@ -958,7 +977,6 @@ function renderAccounts() {
       account.active && status === "ready" ? el("span", { class: "chip active", text: "Active" }) : el("span", { class: "chip " + status, text: statusLabel(account, status) }),
       account.email && account.email !== account.name ? el("span", { text: account.email }) : null,
       account.retry_at && account.status !== "ready" ? el("span", { text: `until ${formatTime(account.retry_at)}` }) : null,
-      account.has_password ? el("span", { class: "chip", title: "The password is saved (encrypted). When this account's tokens stop working and cannot be renewed, the program signs in again by itself.", text: "Auto re-login" }) : null,
     );
     const reason = account.reason ? el("div", { class: "account-meta", text: account.reason }) : null;
     const actions = el("div", { class: "account-actions" },
@@ -1263,7 +1281,8 @@ function renderSignIn(view) {
   const submit = $("#signin-submit");
   const form = $("#signin-form");
   // What went wrong shows apart from the instruction, in red.
-  $("#signin-error").textContent = view.error || "";
+  $("#signin-error").textContent = view.step === "working" ? "" : view.error || "";
+  message.style.display = "";
   captcha.hidden = true;
   label.hidden = true;
   submit.hidden = false;
@@ -1287,7 +1306,24 @@ function renderSignIn(view) {
       break;
     case "failed":
     case "cancelled":
-      message.textContent = view.message;
+      // Fastly's bot check refused the sign-in: the way out is the app's
+      // browser sign-in, moved over by its data folder.
+      if (view.error_code === "blocked") {
+        message.replaceChildren(
+          el("span", { text: "Tip: sign in with the browser in the Firefox VPN app, then copy that device's data folder to this machine." }),
+          el("a", {
+            class: "btn primary",
+            style: "margin-top:10px; width:fit-content",
+            href: "https://github.com/armanlife/arman-vpn-client/blob/main/docs/BROWSER-SIGNIN.md",
+            target: "_blank",
+            rel: "noreferrer",
+            text: "How to do it",
+          }),
+        );
+        message.style.display = "grid";
+      } else {
+        message.textContent = view.message;
+      }
       submit.textContent = "Try again";
       break;
     default:
@@ -1318,6 +1354,7 @@ async function pollSignIn(id) {
 }
 
 $("#add-account").addEventListener("click", () => openSignIn());
+
 
 $("#signin-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1607,6 +1644,8 @@ async function loadSettings() {
   hideSecrets(form);
   fillListen("proxy", settings.config.proxy.listen);
   fillListen("dash", settings.config.dashboard.listen);
+  fillUpstreamProxy(settings.config.network && settings.config.network.upstream_proxy);
+  fillWarpMode(settings.config.network || {});
   renderLocationSelect(settings.config.proxy);
   renderDNSFields(settings.config.dns && settings.config.dns.servers);
   fillRoutingFields(settings.config.routing || {});
@@ -1639,6 +1678,32 @@ function fillListen(prefix, listen) {
   $(`#${prefix}-port`).value = port;
 }
 
+// The upstream proxy is edited as an address and a port.
+function fillUpstreamProxy(address) {
+  const [host, port] = address ? splitHostPort(address) : ["", ""];
+  $("#upstream-host").value = host;
+  $("#upstream-port").value = port;
+  requireUpstreamProxy();
+}
+
+// On needs an address; off keeps what is filled in.
+function requireUpstreamProxy() {
+  const on = $("#f-upstream-on").checked;
+  $("#upstream-host").required = on;
+  $("#upstream-port").required = on;
+}
+
+// What a paste may bring goes by itself: spaces, a scheme, the port with the
+// address. The core refuses a missing half.
+function upstreamProxyFromForm() {
+  const host = $("#upstream-host").value.replace(/\s/g, "").replace(/^.*:\/\//, "").replace(/\/$/, "");
+  const port = $("#upstream-port").value.replace(/\s/g, "");
+  // With its port already: one colon, or one after IPv6's brackets.
+  if (/^[^:]+:[^:]*$/.test(host) || /^\[.*\]:/.test(host)) return host;
+  const bare = host.replace(/^\[|\]$/g, "");
+  return bare || port ? hostPort(bare, port) : "";
+}
+
 function listenFromForm(prefix) {
   return hostPort($(`#${prefix}-host`).value, $(`#${prefix}-port`).value.trim());
 }
@@ -1657,6 +1722,9 @@ function collectSettings() {
   }
   config.proxy.listen = listenFromForm("proxy");
   config.dashboard.listen = listenFromForm("dash");
+  config.network = config.network || {};
+  config.network.upstream_proxy = upstreamProxyFromForm();
+  warpModeToConfig(config.network, $("#f-warp-mode").value);
   config.dns = config.dns || {};
   config.dns.servers = dnsServersFromForm();
   routingFromForm(config);
@@ -1673,6 +1741,46 @@ function updateDirty() {
   const dirty = Boolean(password) || JSON.stringify(config) !== state.settingsSnapshot;
   $("#settings-form").classList.toggle("dirty", dirty);
 }
+
+$("#f-upstream-on").addEventListener("change", requireUpstreamProxy);
+
+// WARP: network.warp_enabled, warp_always, and warp_only, as one mode.
+const WARP_MODE_HINTS = {
+  auto: "Connects to Mozilla directly first, and through WARP if that fails.",
+  always: "The connection to Mozilla always goes through WARP.",
+  only: "Mozilla is skipped and everything goes through WARP.",
+  off: "WARP isn't used.",
+};
+
+function warpModeOf(network) {
+  if (network.warp_only) return "only";
+  if (!network.warp_enabled) return "off";
+  return network.warp_always ? "always" : "auto";
+}
+
+function warpModeToConfig(network, mode) {
+  network.warp_enabled = mode !== "off";
+  network.warp_always = mode === "always";
+  network.warp_only = mode === "only";
+}
+
+function fillWarpMode(network) {
+  const select = $("#f-warp-mode");
+  select.value = warpModeOf(network);
+  select.dataset.saved = select.value;
+  $("#warp-mode-hint").textContent = WARP_MODE_HINTS[select.value];
+}
+
+$("#f-warp-mode").addEventListener("change", (event) => {
+  const select = event.target;
+  // WARP alone leaves Mozilla out: asked first.
+  if (select.value === "only" && !confirm("Use WARP only?\n\nMozilla won't be used, and all connections will go through WARP. Are you sure?")) {
+    select.value = select.dataset.previous || select.dataset.saved || "auto";
+  }
+  select.dataset.previous = select.value;
+  $("#warp-mode-hint").textContent = WARP_MODE_HINTS[select.value];
+  updateDirty();
+});
 
 $("#settings-form").addEventListener("input", updateDirty);
 $("#settings-form").addEventListener("change", updateDirty);

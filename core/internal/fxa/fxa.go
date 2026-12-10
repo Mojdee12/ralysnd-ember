@@ -16,22 +16,23 @@ import (
 	"time"
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
+	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
 )
 
 const (
-	fxaAuthServer   = "https://api.accounts.firefox.com/v1"
-	firefoxClientID = "5882386c6d801776"
-	oauthScope      = "profile https://identity.mozilla.com/apps/vpn"
+	fxaAuthServer    = "https://api.accounts.firefox.com/v1"
+	fxaOAuthTokenURL = "https://oauth.accounts.firefox.com/v1/token"
+	firefoxClientID  = "5882386c6d801776"
+	oauthScope       = "profile https://identity.mozilla.com/apps/vpn"
 
 	// maxChallengeAttempts bounds how many times an FxA call re-solves the
 	// Fastly anti-bot challenge; with rotating-exit proxies a solved cookie
 	// can be rejected when the API request leaves through another IP.
 	maxChallengeAttempts = 5
 
-	// fxaCallMinBudget is the minimum wall-clock budget an FxA call gets:
-	// the caller's per-request timeout is often shorter than a full
-	// challenge-solving round trip.
-	fxaCallMinBudget = 90 * time.Second
+	// fxaChallengeBudget bounds recovery after the first 406, including
+	// the fallback, solving, and the final retry.
+	fxaChallengeBudget = 90 * time.Second
 
 	// verificationMethodEmail2FA tells FxA to deliver the sign-in
 	// confirmation as a code emailed to the account instead of the
@@ -44,6 +45,7 @@ const (
 	// deployment that does not accept verificationMethod in the login
 	// body answers with it, so we fall back to a plain login.
 	fxaErrnoInvalidParameter = 107
+	fxaErrnoInvalidToken     = 108
 
 	// fxaErrnoIncorrectEmailCase is FxA's "Incorrect email case" errno: the
 	// email was typed in another letter case than the account's, which the
@@ -141,39 +143,100 @@ func (e *emailCaseError) Unwrap() error { return e.err }
 // the Fastly anti-bot client challenge when the edge answers HTTP 406 (empty
 // body, no FxA error payload). The request factory is invoked again after
 // each successful solve because request bodies are single-use readers.
-func fxaDo(ctx context.Context, newRequest func() (*http.Request, error)) (*http.Response, error) {
-	ctx, cancel := contextWithMinDeadline(ctx, fxaCallMinBudget)
-	defer cancel()
+// ErrChallengeBlocked marks a call Fastly's bot check refused for good:
+// its challenge could not be solved, or HTTP 406 kept coming back.
+// Surfaces suggest the app's browser sign-in when they see it.
+var ErrChallengeBlocked = errors.New("Mozilla's security check refused this sign-in from this program")
 
-	for attempt := 1; attempt <= maxChallengeAttempts; attempt++ {
+func fxaDo(ctx context.Context, newRequest func() (*http.Request, error)) (*http.Response, error) {
+	return fxaDoWith406Fallback(ctx, newRequest, nil)
+}
+
+type requestTimeoutKey struct{}
+
+// WithRequestTimeout limits the first HTTP attempt of each FxA call.
+// The caller's context still governs the whole operation, including recovery.
+func WithRequestTimeout(ctx context.Context, timeout time.Duration) context.Context {
+	return context.WithValue(ctx, requestTimeoutKey{}, timeout)
+}
+
+type fxaResponseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *fxaResponseBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+// on406 can try an alternate request when the original returns 406. It
+// receives the number of completed challenge solves. A nil response and
+// error leave the original challenge path available.
+func fxaDoWith406Fallback(ctx context.Context, newRequest func() (*http.Request, error), on406 func(context.Context, int) (*http.Response, error)) (response *http.Response, err error) {
+	requestCtx := ctx
+	var cancel context.CancelFunc
+	if timeout, ok := ctx.Value(requestTimeoutKey{}).(time.Duration); ok {
+		requestCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	defer func() {
+		if cancel == nil {
+			return
+		}
+		if response == nil {
+			cancel()
+			return
+		}
+		// The caller still needs the request context to read the body.
+		response.Body = &fxaResponseBody{ReadCloser: response.Body, cancel: cancel}
+	}()
+
+	for solved := 0; ; solved++ {
 		req, err := newRequest()
 		if err != nil {
 			return nil, err
 		}
-		resp, err := controlplane.Do(req)
+		resp, err := controlplane.Do(req.WithContext(requestCtx))
 		if err != nil {
+			if solved > 0 {
+				logx.Warn("FxA API retry ended without an HTTP response method=%s host=%s path=%s solves=%d", req.Method, req.URL.Hostname(), req.URL.Path, solved)
+			}
 			return nil, err
+		}
+		if solved > 0 {
+			logx.Info("FxA API retry returned HTTP %d method=%s host=%s path=%s solves=%d", resp.StatusCode, req.Method, req.URL.Hostname(), req.URL.Path, solved)
 		}
 		if resp.StatusCode != http.StatusNotAcceptable {
 			return resp, nil
 		}
-		// The 406 body is usually the challenge page itself; keep it so
-		// the solver can solve that page directly (FoxyVPN v2.0.2's
-		// primary path) instead of relying on the host root serving one.
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 
-		origin := req.URL.Scheme + "://" + req.URL.Host
-		if err := SolveChallenge(ctx, origin, body); err != nil {
-			if !errors.Is(err, errNoChallengePage) {
-				return nil, fmt.Errorf("Fastly anti-bot challenge: %w", err)
+		if solved == 0 {
+			if cancel != nil {
+				cancel()
 			}
-			if err := solveFastlyChallenge(ctx); err != nil {
-				return nil, fmt.Errorf("Fastly anti-bot challenge: %w", err)
+			recoveryCtx, finishRecovery := context.WithTimeout(ctx, fxaChallengeBudget)
+			requestCtx, cancel = recoveryCtx, finishRecovery
+		}
+		if on406 != nil {
+			if alternate, err := on406(requestCtx, solved); alternate != nil || err != nil {
+				return alternate, err
 			}
 		}
+		if solved == maxChallengeAttempts {
+			return nil, fmt.Errorf("%w: still HTTP 406 after %d solved challenges", ErrChallengeBlocked, solved)
+		}
+
+		logx.Info("the account server answered HTTP 406 (Fastly's bot check); solving its challenge attempt=%d", solved+1)
+		if err := solveFastlyChallenge(requestCtx); err != nil {
+			if requestCtx.Err() != nil {
+				return nil, requestCtx.Err()
+			}
+			logx.Warn("Fastly challenge failed attempt=%d err=%s", solved+1, logx.Err(err))
+			return nil, fmt.Errorf("%w: its challenge failed: %w", ErrChallengeBlocked, err)
+		}
 	}
-	return nil, fmt.Errorf("Fastly anti-bot challenge still failing after %d attempts (HTTP 406)", maxChallengeAttempts)
 }
 
 // fxaLogin signs in. An email typed in another letter case than the
@@ -295,11 +358,51 @@ func fxaVerifySession(ctx context.Context, sessionToken, code string) error {
 	return nil
 }
 
+// SessionVerified reports whether the session is confirmed: the account's
+// email is verified and so is this sign-in (any code it asked for, by
+// email or from an authenticator, was entered). It asks
+// /recovery_email/status, as Firefox does while a sign-in it was handed
+// waits for its code.
+func SessionVerified(ctx context.Context, sessionToken string) (bool, error) {
+	hawkID, hawkKey, err := deriveHawkCredentials(sessionToken, "sessionToken")
+	if err != nil {
+		return false, fmt.Errorf("deriving hawk credentials: %w", err)
+	}
+	statusURL := fxaAuthServer + "/recovery_email/status"
+	resp, err := fxaDo(ctx, func() (*http.Request, error) {
+		authHeader, err := hawkHeader(http.MethodGet, statusURL, hawkID, hawkKey, "")
+		if err != nil {
+			return nil, fmt.Errorf("generating hawk header: %w", err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, statusURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("creating session status request: %w", err)
+		}
+		req.Header.Set("Authorization", authHeader)
+		controlplane.ApplyFirefoxHeaders(req)
+		return req, nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("session status request: %w", err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	if resp.StatusCode != http.StatusOK {
+		return false, newFxaAPIError(resp.StatusCode, data)
+	}
+	var status struct {
+		Verified *bool `json:"verified"`
+	}
+	if err := json.Unmarshal(data, &status); err != nil || status.Verified == nil {
+		return false, errors.New("unexpected session status response")
+	}
+	return *status.Verified, nil
+}
+
 // DestroySession ends a session token once its OAuth tokens are issued.
 // Left alive, it stays in the account's connected services as an
 // "unknown" session next to the device record; the program needs only the
-// refresh token (and signs in again with the stored password when that
-// stops working).
+// refresh token for background OAuth renewal.
 func DestroySession(ctx context.Context, sessionToken string) error {
 	hawkID, hawkKey, err := deriveHawkCredentials(sessionToken, "sessionToken")
 	if err != nil {
@@ -332,31 +435,7 @@ func DestroySession(ctx context.Context, sessionToken string) error {
 	return nil
 }
 
-// fxaOAuthToken runs the password flow's fxa-credentials
-// grant. Kumiho's endpoints table puts this grant on the
-// OAUTH host (build 2033): it is tried there first, and a
-// block-shaped failure (an exhausted challenge or a hard
-// block) retries once on the API host before giving up.
-func fxaOAuthToken(ctx context.Context, sessionToken string) (*TokenResponse, error) {
-	tok, err := fxaOAuthTokenOn(ctx, sessionToken, fxaOAuthHost)
-	if err != nil && isBlockShaped(err) {
-		tok, err = fxaOAuthTokenOn(ctx, sessionToken, fxaAuthServer)
-	}
-	if err == nil && tok != nil {
-		tok.ClientID = firefoxClientID
-	}
-	return tok, err
-}
-
-// isBlockShaped reports whether err looks like Fastly
-// refusing the route (challenge unsolved after the attempt
-// budget, or a hard block) rather than FxA answering.
-func isBlockShaped(err error) bool {
-	return errors.Is(err, errHardBlock) ||
-		strings.Contains(err.Error(), "HTTP 406")
-}
-
-func fxaOAuthTokenOn(ctx context.Context, sessionToken, host string) (*TokenResponse, error) {
+func fxaOAuthToken(ctx context.Context, sessionToken string, sendHTTP2 func(*http.Request) (*http.Response, error)) (*TokenResponse, error) {
 	hawkID, hawkKey, err := deriveHawkCredentials(sessionToken, "sessionToken")
 	if err != nil {
 		return nil, fmt.Errorf("deriving hawk credentials: %w", err)
@@ -370,21 +449,29 @@ func fxaOAuthTokenOn(ctx context.Context, sessionToken, host string) (*TokenResp
 	}
 	bodyJSON, _ := json.Marshal(body)
 
-	tokenURL := host + "/oauth/token"
+	tokenURL := fxaAuthServer + "/oauth/token"
 
-	resp, err := fxaDo(ctx, func() (*http.Request, error) {
+	newRequest := func(ctx context.Context) (*http.Request, error) {
 		authHeader, err := hawkHeader("POST", tokenURL, hawkID, hawkKey, string(bodyJSON))
 		if err != nil {
 			return nil, fmt.Errorf("generating hawk header: %w", err)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(string(bodyJSON)))
+		req, err := newOAuthJSONRequest(ctx, tokenURL, bodyJSON)
 		if err != nil {
 			return nil, fmt.Errorf("creating oauth token request: %w", err)
 		}
-		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", authHeader)
-		controlplane.ApplyFirefoxHeaders(req)
 		return req, nil
+	}
+	resp, err := fxaDoWith406Fallback(ctx, func() (*http.Request, error) {
+		return newRequest(ctx)
+	}, func(ctx context.Context, solved int) (*http.Response, error) {
+		if sendHTTP2 != nil && solved <= 1 {
+			if response, err := tryOAuthTokenHTTP2(ctx, newRequest, sendHTTP2); response != nil || err != nil {
+				return response, err
+			}
+		}
+		return exchangeSessionWithOAuthCode(ctx, hawkID, hawkKey)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("oauth token request: %w", err)
@@ -403,14 +490,124 @@ func fxaOAuthTokenOn(ctx context.Context, sessionToken, host string) (*TokenResp
 	if err := json.Unmarshal(data, &tok); err != nil {
 		return nil, fmt.Errorf("parsing token response: %w", err)
 	}
+	if tok.AccessToken == "" || tok.RefreshToken == "" {
+		return nil, errors.New("OAuth sign-in response is missing account tokens")
+	}
 	return &tok, nil
 }
 
-func fxaRefreshToken(ctx context.Context, refreshToken, clientID string) (*TokenResponse, error) {
-	// Build 2033: the /v1/token form grant in oauth.go
-	// replaced this function's legacy JSON route, which the
-	// 2026 hard blocks made unusable.
-	return refreshViaFormGrant(ctx, refreshToken, clientID)
+// tryOAuthTokenHTTP2 repeats the same grant over HTTP/2. If that transport
+// cannot reach FxA or is also challenged, the existing recovery can continue.
+func tryOAuthTokenHTTP2(ctx context.Context, newRequest func(context.Context) (*http.Request, error), send func(*http.Request) (*http.Response, error)) (*http.Response, error) {
+	req, err := newRequest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := send(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !errors.Is(err, controlplane.ErrDirectHTTP2Unavailable) {
+			logx.Info("direct OAuth HTTP/2 retry ended without an HTTP response")
+		}
+		return nil, nil
+	}
+	logx.Info("direct OAuth HTTP/2 retry returned HTTP %d", resp.StatusCode)
+	if resp.StatusCode == http.StatusNotAcceptable {
+		resp.Body.Close()
+		return nil, nil
+	}
+	return resp, nil
+}
+
+func fxaRefreshToken(ctx context.Context, refreshToken string) (*TokenResponse, error) {
+	body := map[string]interface{}{
+		"client_id":     firefoxClientID,
+		"grant_type":    "refresh_token",
+		"refresh_token": refreshToken,
+		"scope":         oauthScope,
+	}
+	bodyJSON, _ := json.Marshal(body)
+
+	newRequest := func(tokenURL string) (*http.Request, error) {
+		req, err := newOAuthJSONRequest(ctx, tokenURL, bodyJSON)
+		if err != nil {
+			return nil, fmt.Errorf("creating refresh request: %w", err)
+		}
+		return req, nil
+	}
+	resp, err := requestOAuthRefresh(ctx, newRequest)
+	if err != nil {
+		return nil, fmt.Errorf("refresh request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, newFxaAPIError(resp.StatusCode, []byte(controlplane.ReadErrorBody(resp.Body)))
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("reading refresh response: %w", err)
+	}
+
+	var tok TokenResponse
+	if err := json.Unmarshal(data, &tok); err != nil {
+		return nil, fmt.Errorf("parsing refresh response: %w", err)
+	}
+	// Refresh response may not include a new refresh_token; keep the old one
+	if tok.RefreshToken == "" {
+		tok.RefreshToken = refreshToken
+	}
+	return &tok, nil
+}
+
+func requestOAuthRefresh(ctx context.Context, newRequest func(string) (*http.Request, error)) (*http.Response, error) {
+	const primary = fxaAuthServer + "/oauth/token"
+	req, err := newRequest(primary)
+	if err != nil {
+		return nil, err
+	}
+	if resp, err, handled := controlplane.TryRenewalTunnel(req); handled {
+		return resp, err
+	}
+	return fxaDoWith406Fallback(ctx, func() (*http.Request, error) {
+		return newRequest(primary)
+	}, func(ctx context.Context, solved int) (*http.Response, error) {
+		if solved != 0 {
+			return nil, nil
+		}
+		req, err := newRequest(fxaOAuthTokenURL)
+		if err != nil {
+			return nil, err
+		}
+		return refreshAtOAuthEndpoint(req.WithContext(ctx))
+	})
+}
+
+// Both Mozilla token endpoints use the same refresh-token store. The
+// OAuth endpoint cannot exchange the Hawk session credential used at sign-in.
+func refreshAtOAuthEndpoint(req *http.Request) (*http.Response, error) {
+	resp, err := controlplane.Do(req)
+	if err != nil {
+		return nil, nil
+	}
+	if resp.StatusCode == http.StatusOK {
+		logx.Info("OAuth refresh accepted by Mozilla's OAuth endpoint after HTTP 406")
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotAcceptable:
+		return nil, nil
+	case http.StatusBadRequest:
+		apiErr := newFxaAPIError(resp.StatusCode, []byte(controlplane.ReadErrorBody(resp.Body)))
+		if apiErr.Errno == fxaErrnoInvalidToken {
+			apiErr.Body = "invalid refresh token"
+			return nil, apiErr
+		}
+	}
+	return nil, fmt.Errorf("Mozilla's OAuth endpoint returned HTTP %d", resp.StatusCode)
 }
 
 func Login(ctx context.Context, email, password string) (*LoginResponse, error) {
@@ -422,12 +619,14 @@ func VerifySession(ctx context.Context, sessionToken, code string) error {
 }
 
 func OAuthToken(ctx context.Context, sessionToken string) (*TokenResponse, error) {
-	return fxaOAuthToken(ctx, sessionToken)
+	return fxaOAuthToken(ctx, sessionToken, nil)
 }
 
-// RefreshToken refreshes an access token. clientID names
-// the OAuth client that minted the tokens ("" = the desktop
-// client, which every pre-2033 account used).
-func RefreshToken(ctx context.Context, refreshToken, clientID string) (*TokenResponse, error) {
-	return fxaRefreshToken(ctx, refreshToken, clientID)
+// OAuthTokenDirect enables the HTTP/2 fallback for an interactive direct sign-in.
+func OAuthTokenDirect(ctx context.Context, sessionToken string) (*TokenResponse, error) {
+	return fxaOAuthToken(ctx, sessionToken, controlplane.DoDirectHTTP2)
+}
+
+func RefreshToken(ctx context.Context, refreshToken string) (*TokenResponse, error) {
+	return fxaRefreshToken(ctx, refreshToken)
 }

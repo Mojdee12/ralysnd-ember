@@ -59,7 +59,7 @@ func (b daemonBackend) connectionTest(context.Context) (proxy.ConnectionTestResu
 }
 func (b daemonBackend) restart(context.Context) error { b.d.RequestRestart(); return nil }
 func (b daemonBackend) ping(ctx context.Context) ([]proxy.LocationPing, error) {
-	results, _, err := b.d.PingAll(ctx, nil)
+	results, _, err := b.d.PingAll(ctx, nil, true, service.PingProgress{})
 	return results, err
 }
 func (b daemonBackend) setLocation(_ context.Context, country string) error {
@@ -817,7 +817,7 @@ func (ui *consoleUI) render() {
 }
 
 func (ui *consoleUI) header(width int) []string {
-	title := ansiBold + ansiOrange + "  ◆ FIREFOX VPN" + ansiReset + ansiGrey + "  version " + version.Current + ansiReset
+	title := ansiBold + ansiOrange + "  ◆ ARMAN VPN" + ansiReset + ansiGrey + "  version " + version.Current + ansiReset
 	return []string{"", title, ansiGrey + "  " + strings.Repeat("─", max(10, min(width-4, 64))) + ansiReset}
 }
 

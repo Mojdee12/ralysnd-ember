@@ -132,7 +132,6 @@ $wstunnelDest = Join-Path $root 'tools\sidecars\wstunnel'
 $olcrtcDest = Join-Path $root 'tools\sidecars\olcrtc'
 $lanternDest = Join-Path $root 'tools\sidecars\lantern'
 $coreDest = Join-Path $root 'tools\sidecars\core'
-$radianceSrcDir = Join-Path $root 'tools\radiance-src' # legacy (2040 lantern-bridge); unused by the service build
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "ember-sidecars-$PID"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 
@@ -430,7 +429,7 @@ try {
         $env:CGO_ENABLED = '0'
         $env:GOTOOLCHAIN = 'go1.26.10'
         $buildTime = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        & go build -p 2 -trimpath -tags 'with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api' -ldflags "-s -w -X github.com/getlantern/radiance/common.Commit=e28b971 -X github.com/getlantern/radiance/common.BuildTime=$buildTime" -o (Join-Path $lanternDest 'lanternd.exe') ./cmd/lanternd
+        & go build -p 2 -trimpath -tags 'with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api' -ldflags "-s -w -X github.com/getlantern/radiance/common.Commit=e28b971 -X github.com/getlantern/radiance/common.BuildTime=$buildTime -X github.com/getlantern/radiance/common.Version=v10.0.5-beta.1" -o (Join-Path $lanternDest 'lanternd.exe') ./cmd/lanternd
         if ($LASTEXITCODE -ne 0) {
             # SCAN 2048 (F-11): lanternd is a REQUIRED sidecar —
             # a failed build FAILS the fetch.

@@ -107,11 +107,10 @@ func proxyPassClaimStartTime(claims ProxyPassClaims) (time.Time, bool) {
 	}
 }
 
-// RestorePass rebuilds a ProxyPassInfo from a persisted pass (build
-// 2034's pass store): the raw token plus the quota header values and
-// the receipt time captured when Guardian issued it. The claims are
-// re-parsed and re-anchored exactly as a fresh fetch anchors them, so
-// ExpiresAt means the same for a restored pass as for a live one.
+// RestorePass rebuilds a ProxyPassInfo from a stored pass (build 2034):
+// the JWT claims are parsed and re-anchored to the stored receipt time,
+// and the stored quota headers are parsed the same way a fresh fetch
+// parses them, so a pass saved across restarts behaves like a new one.
 func RestorePass(token, quotaMax, quotaLeft, quotaReset string, receivedAt time.Time) (*ProxyPassInfo, error) {
 	claims, err := parseJWTClaims(token)
 	if err != nil {

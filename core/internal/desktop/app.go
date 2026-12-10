@@ -162,6 +162,11 @@ func RunApp(paths service.DataPaths, verbose bool) error {
 	refreshTun := false
 	if exe, err := os.Executable(); err == nil {
 		appDir := update.AppDir(exe)
+		if update.HasApp(appDir) {
+			if err := update.Migrate(appDir); err != nil {
+				logx.Warn("app: moving the app from its old name failed err=%s", logx.Err(err))
+			}
+		}
 		if why := update.Supported(appDir, paths.Dir, version.Current); why == "" {
 			d.Updater = update.New(update.Options{DataDir: paths.Dir, AppDir: appDir, Current: version.Current, Transports: d.UpdateTransports})
 			last := d.Updater.Status().Last
@@ -227,7 +232,10 @@ func RunApp(paths service.DataPaths, verbose bool) error {
 					sync.run(ctx)
 				}
 			}()
-			sysproxy.follow(ctx, func() (service.TrayStatus, error) { return pollStatus(client) }, appPollInterval)
+			// The status is read from the service in this process, not
+			// through its API: the same view, without a request every
+			// interval.
+			sysproxy.follow(ctx, func() (service.TrayStatus, error) { return daemonTrayStatus(d) }, appPollInterval)
 			<-tunDone
 		},
 		cleanup)

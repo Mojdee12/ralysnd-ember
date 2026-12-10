@@ -30,7 +30,7 @@ var (
 		if err != nil {
 			return "", err
 		}
-		return filepath.Join(dir, "firefox-vpn-client", "previous-proxy.json"), nil
+		return filepath.Join(dir, "firefox-vpn", "previous-proxy.json"), nil
 	}
 )
 

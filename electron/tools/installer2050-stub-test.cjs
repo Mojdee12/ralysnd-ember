@@ -353,6 +353,28 @@ function sectionPins() {
   const fetchScript = fs.readFileSync(path.join(winWork, 'scripts/fetch-windows-sidecars.ps1'), 'utf8');
   ok(fetchScript.includes('the Microsoft-signed driver') && !/TAP-Windows6|ovpn-dco|tap-windows|pnputil/i.test(fetchScript),
     'H: FIX10 — driver provenance pinned at the fetch script: wintun travels as the signed driver DLL; no TAP-Windows6/dco driver packages are fetched');
+  /* BUILD 2059 Phase 3 (D-21): the lanternd build injects the
+   * version string the binary otherwise reports as "dev"
+   * (common/constants.go injection point). Pin the ldflag
+   * verbatim — dropping it silently reverts the binary's
+   * self-identification to dev with no build failure. */
+  ok(/-X github\.com\/getlantern\/radiance\/common\.Version=v10\.0\.5-beta\.1/.test(fetchScript),
+    'H: D-21 — the lanternd build passes the Version ldflag (v10.0.5-beta.1)');
+  /* BUILD 2059 Phase 3 (D-20/D-24): the dead lantern-bridge
+   * (stale novpn header, private-server legs) and its legacy
+   * tools/radiance-src tree are DELETED — no build step, test
+   * or script may reference either again. */
+  ok(!fs.existsSync(path.join(winWork, 'lantern-bridge')),
+    'H: D-20 — lantern-bridge/ is deleted (dead code, stale novpn header)');
+  ok(!fs.existsSync(path.join(winWork, 'tools', 'radiance-src')),
+    'H: D-24 — tools/radiance-src is deleted with the bridge (unpinned legacy tree)');
+  /* (No fetch-script text lock for the bridge: the script's
+   * historical comment still names it — "The 2040 novpn build
+   * + lantern-bridge stdio shim are gone" — which is true
+   * record, not a reference. The $radianceSrcDir variable
+   * that pointed at the legacy tree is deleted with it.) */
+  ok(!/\$radianceSrcDir/.test(fetchScript),
+    'H: D-24 — the fetch script defines no $radianceSrcDir variable anymore');
 
   const build = fs.readFileSync(path.join(winWork, 'scripts/build-windows.ps1'), 'utf8');
   ok(/\[int\]\$BuildNumber = 2059/.test(build), 'I: BuildNumber default is 2059 (re-pinned per build, BUILD 2059)');

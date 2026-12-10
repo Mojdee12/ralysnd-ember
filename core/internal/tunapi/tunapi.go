@@ -15,7 +15,10 @@
 // remove any installed service.
 //
 // Protocol 2 added the programs that skip the VPN (open's Programs, and
-// programs to change them while the TUN runs) and udp_refused.
+// programs to change them while the TUN runs) and udp_refused. Protocol 3
+// added open's UDPPorts: the UDP the core takes, on the proxy's UDP ASSOCIATE.
+// Protocol 4 added udp_ports, to change them while the TUN runs (WARP takes
+// UDP to any port while it carries the connections).
 package tunapi
 
 import (
@@ -32,7 +35,7 @@ import (
 // it still speaks. A change that an older peer would misread raises
 // Protocol; dropping support for an old peer raises MinProtocol.
 const (
-	Protocol    = 2
+	Protocol    = 4
 	MinProtocol = 1
 )
 
@@ -57,6 +60,10 @@ const (
 	// the VPN; TypeProgramsSet answers it.
 	TypePrograms    = "programs"
 	TypeProgramsSet = "programs_set"
+	// TypeUDPPorts (protocol 4) replaces the session's UDPPorts;
+	// TypeUDPPortsSet answers it.
+	TypeUDPPorts    = "udp_ports"
+	TypeUDPPortsSet = "udp_ports_set"
 	// TypeUDPRefused (protocol 2): a program's UDP that looks like a call or
 	// a game was refused; once per program in a session.
 	TypeUDPRefused = "udp_refused"
@@ -73,6 +80,9 @@ const (
 	CodeBadRequest = "bad_request"
 	// CodeOpenFailed: the TUN adapter could not be created.
 	CodeOpenFailed = "open_failed"
+	// CodeNoDriver: the adapter could not be created for want of the
+	// kernel's TUN driver, which the service could not load.
+	CodeNoDriver = "no_driver"
 	// CodeRouteFailed: the routes, the stack, or the DNS rules failed.
 	CodeRouteFailed = "route_failed"
 	// CodeAdapterLost: the adapter went away while the TUN ran (disabled in
@@ -112,6 +122,12 @@ type Message struct {
 	Programs []Program `json:"programs,omitempty"`
 	// Program (udp_refused) is the program's executable file name.
 	Program string `json:"program,omitempty"`
+	// UDPPorts (open, udp_ports) are the UDP destination ports the service
+	// sends to the core, on the SOCKS5 server's UDP ASSOCIATE; it refuses UDP
+	// to others.
+	UDPPorts []PortRange `json:"udp_ports,omitempty"`
+	// MTU (open) is the adapter's MTU (tun.mtu); 0 keeps the service's own.
+	MTU int `json:"mtu,omitempty"`
 	// Code and Message (error, failed) say why.
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
@@ -124,6 +140,12 @@ type Program struct {
 	// UDPOnly: only its UDP (calls, games) skips the VPN; its TCP still goes
 	// to the core.
 	UDPOnly bool `json:"udp_only,omitempty"`
+}
+
+// PortRange is a range of ports, both ends included.
+type PortRange struct {
+	From uint16 `json:"from"`
+	To   uint16 `json:"to"`
 }
 
 // Interface identifies the TUN adapter, so the core can keep its own

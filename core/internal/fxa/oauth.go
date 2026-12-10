@@ -191,6 +191,15 @@ func ProfileEmail(ctx context.Context, accessToken string) (string, error) {
 // grant is bound to the client that minted the tokens, so a
 // browser-minted token refreshes as Fenix and a
 // password-minted one as the desktop client.
+// RefreshTokenForClient refreshes an access token with the
+// client-bound form grant (build 2033): the grant is bound
+// to the client that minted the tokens, so a browser-minted
+// (Fenix) token refreshes as Fenix and a password-minted one
+// as the desktop client. "" means the desktop client.
+func RefreshTokenForClient(ctx context.Context, refreshToken, clientID string) (*TokenResponse, error) {
+	return refreshViaFormGrant(ctx, refreshToken, clientID)
+}
+
 func refreshViaFormGrant(ctx context.Context, refreshToken, clientID string) (*TokenResponse, error) {
 	if clientID == "" {
 		clientID = firefoxClientID
@@ -218,7 +227,7 @@ func refreshViaFormGrant(ctx context.Context, refreshToken, clientID string) (*T
 // next host; any definitive FxA answer (a token, or an API
 // error such as invalid_grant) ends the walk.
 func tokenFormGrant(ctx context.Context, form url.Values) (*TokenResponse, error) {
-	ctx, cancel := contextWithMinDeadline(ctx, fxaCallMinBudget)
+	ctx, cancel := contextWithMinDeadline(ctx, fxaChallengeBudget)
 	defer cancel()
 	var lastErr error
 	for _, host := range tokenHosts {

@@ -111,19 +111,6 @@ async function sectionSurface() {
   const pm = new ProcManager({ corePaths, log, job: createJobBackend({ log }),
     reaper: createReaper({ log }), emit: () => {} });
 
-  /* Fixture Mozilla dashboard + token file. */
-  const mozDir = path.join(dir, 'mozilla');
-  fs.mkdirSync(mozDir, { recursive: true });
-  fs.writeFileSync(path.join(mozDir, 'local-api.token'), 'fixture-token-value');
-  let dashTokenSeen = null;
-  const dash = http.createServer((req, res) => {
-    dashTokenSeen = req.headers['x-local-token'];
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ version: 'fixture-core', signedIn: true }));
-  });
-  await new Promise((r) => dash.listen(0, '127.0.0.1', r));
-  const dashPort = dash.address().port;
-
   const call = async (method, params) => {
     const p = params || {};
     if (method.startsWith('proc.')) {
@@ -137,19 +124,6 @@ async function sectionSurface() {
     }
     throw new Error('unknown method ' + method);
   };
-  const mozillaCall = async (opts) => {
-    const token = fs.readFileSync(path.join(mozDir, 'local-api.token'), 'utf8').trim();
-    return new Promise((resolve) => {
-      const req = http.request({ host: '127.0.0.1', port: dashPort, path: opts.path, method: opts.method || 'GET',
-        headers: { 'x-local-token': token } }, (res) => {
-        let raw = ''; res.on('data', (c) => { raw += c; });
-        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(raw) }));
-      });
-      req.on('error', (e) => resolve({ status: 0, error: String(e.message || e) }));
-      req.end();
-    });
-  };
-  const mozillaTokenPresent = () => { try { return !!fs.readFileSync(path.join(mozDir, 'local-api.token'), 'utf8').trim(); } catch { return false; } };
 
   /* FIX ROUND 3: staged progress logging around start(). CI
    * run 4's process died NATIVELY inside start() — in the
@@ -172,7 +146,7 @@ async function sectionSurface() {
     verifyProtected: (p, k) => realProtector.verifyProtected(p, k),
   };
   const ctl = createTestControl({ env: { EMBER2050_TEST: '1' }, hostLogPath: logPath, log,
-    call, mozillaCall, mozillaTokenPresent, randomBytes: (n) => Buffer.alloc(n, 3),
+    call, randomBytes: (n) => Buffer.alloc(n, 3),
     protector: stagedProtector });
   ok(ctl.enabled === true, 'B: with EMBER2050_TEST=1 the handle is enabled');
   console.log('B: [stage] before handle.start() (listen, token write, secureFile)');
@@ -203,18 +177,25 @@ async function sectionSurface() {
   const stopped = await client.callOk('proc.stop', { name: 'xray' });
   ok(stopped.running === false, 'C: proc.stop ends the child through the surface');
 
-  console.log('E. Mozilla dashboard + local-api.token legs');
-  const dashRes = await client.callOk('mozilla.dashboard', { method: 'GET', path: '/api/version' });
-  ok(dashRes.status === 200 && dashRes.json && dashRes.json.version === 'fixture-core',
-    'E: mozilla.dashboard reaches the fixture core and returns its JSON');
-  ok(dashTokenSeen === 'fixture-token-value', 'E: the dashboard leg attaches the local-api.token value as X-Local-Token');
-  const tok = await client.callOk('mozilla.tokenPresent', {});
-  ok(tok.present === true && JSON.stringify(tok).indexOf('fixture-token-value') === -1,
-    'E: mozilla.tokenPresent reports presence only — the token value never crosses the surface');
+  console.log('E. Mozilla dashboard legs are GONE from the test-control surface');
+  /* BUILD 2059 (Phase 3): mozilla.dashboard / mozilla.tokenPresent
+   * were deleted from the test control — the dashboard is
+   * covered by the real-payload contract tests T21/T22, not by
+   * a test-only surface. The surface now refuses both methods
+   * as unknown (the dispatch falls through to the harness
+   * call surface, which throws 'unknown method'). */
+  const dashGone = await client.call('mozilla.dashboard', { method: 'GET', path: '/api/version' });
+  ok(dashGone.ok === false && /unknown method/.test(dashGone.error || ''),
+    'E: mozilla.dashboard is refused as unknown — the test-control Mozilla leg is deleted (Phase 3)');
+  const tokGone = await client.call('mozilla.tokenPresent', {});
+  ok(tokGone.ok === false && /unknown method/.test(tokGone.error || ''),
+    'E: mozilla.tokenPresent is refused as unknown — the test-control Mozilla leg is deleted (Phase 3)');
+  const methods = await client.callOk('test.methods', {});
+  ok(Array.isArray(methods.methods) && !methods.methods.includes('mozilla.dashboard') && !methods.methods.includes('mozilla.tokenPresent'),
+    'E: test.methods no longer lists the deleted Mozilla legs');
 
   await ctl.stop();
   ok(!fs.existsSync(tokenFile), 'B: stop() removes the token file');
-  dash.close();
 }
 
 /* ---------- F. converge step-3 seam ---------- */

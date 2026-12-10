@@ -26,6 +26,10 @@ type session struct {
 	filters io.Closer
 	dns     *tun.FakeDNS
 	dial    tun.Dialer
+	// associate opens a UDP association with the core, for the UDP it takes:
+	// udpPorts.
+	associate tun.UDPDialer
+	udpPorts  atomic.Pointer[[]tunapi.PortRange]
 	// protocol is the protocol version the core speaks.
 	protocol int
 	// trusted pass the DNS filters: the service and the core.
@@ -87,21 +91,25 @@ func newSession(s *Server, owner *tunapi.Conn, client string, protocol int, m tu
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	sess := &session{
-		owner:    owner,
-		server:   s,
-		dns:      tun.NewDesktopFakeDNS(),
-		dial:     dial,
+		owner:  owner,
+		server: s,
+		dns:    tun.NewDesktopFakeDNS(),
+		dial:   dial,
+		associate: func(ctx context.Context) (*tun.UDPAssociation, error) {
+			return tun.SOCKS5Associate(ctx, m.Proxy, m.Username, m.Password)
+		},
 		protocol: protocol,
 		trusted:  []string{s.cfg.Self, client},
 		ctx:      ctx,
 		cancel:   cancel,
 	}
 	sess.setPrograms(m.Programs)
+	sess.setUDPPorts(m.UDPPorts)
 	cfg := tunstack.Config{
 		Name:  AdapterName,
 		Inet4: adapterV4,
 		Inet6: adapterV6,
-		MTU:   adapterMTU,
+		MTU:   uint32(sessionMTU(m.MTU)),
 		Handler: tunstack.Handler{
 			DNS:     sess.dns.Answer,
 			TCP:     func(f *tunstack.Flow) { sess.forward(f.Source, f.Destination, f.Accept, f.Refuse) },
@@ -110,7 +118,7 @@ func newSession(s *Server, owner *tunapi.Conn, client string, protocol int, m tu
 		},
 	}
 	dev, err := s.openDevice(cfg)
-	if err != nil {
+	if err != nil && !errors.Is(err, tunstack.ErrNoDriver) {
 		// IPv6 may be turned off on the computer (DisabledComponents), and
 		// the adapter then gets no IPv6 address.
 		logx.Warn("opening the TUN adapter with IPv6 failed; opening it without, with IPv6 blocked err=%s", logx.Err(err))

@@ -23,6 +23,15 @@ import (
 // adapterMTU is the TUN adapter's MTU; AdapterName (adapter_*.go) its name.
 const adapterMTU = 9000
 
+// sessionMTU is the MTU a core asks for (tun.mtu), within bounds, or
+// adapterMTU.
+func sessionMTU(asked int) int {
+	if asked < 1280 || asked > adapterMTU {
+		return adapterMTU
+	}
+	return asked
+}
+
 var (
 	// adapterV4 is the adapter's address in tun.DesktopNet; Windows sends
 	// DNS to the next one, which the stack answers like any DNS.
@@ -230,7 +239,7 @@ func (s *Server) serveConn(raw net.Conn) {
 			out = s.update(m.Path)
 		case tunapi.TypeUninstall:
 			out = s.uninstall()
-		case tunapi.TypeOpen, tunapi.TypeRoute, tunapi.TypeClose, tunapi.TypePrograms:
+		case tunapi.TypeOpen, tunapi.TypeRoute, tunapi.TypeClose, tunapi.TypePrograms, tunapi.TypeUDPPorts:
 			if !compatible {
 				out = tunapi.Errorf(tunapi.CodeProtocol, "no common protocol")
 				break
@@ -242,6 +251,8 @@ func (s *Server) serveConn(raw net.Conn) {
 				out = s.route(c)
 			case tunapi.TypePrograms:
 				out = s.programs(c, m.Programs)
+			case tunapi.TypeUDPPorts:
+				out = s.udpPorts(c, m.UDPPorts)
 			default:
 				s.closeSession(c)
 				out = tunapi.Message{Type: tunapi.TypeClosed}
@@ -306,6 +317,9 @@ func (s *Server) open(c *tunapi.Conn, m tunapi.Message, protocol int) tunapi.Mes
 		}
 		s.mu.Unlock()
 		logx.Error("opening the TUN adapter failed err=%s", logx.Err(err))
+		if errors.Is(err, tunstack.ErrNoDriver) {
+			return tunapi.Errorf(tunapi.CodeNoDriver, "%s", err)
+		}
 		return tunapi.Errorf(tunapi.CodeOpenFailed, "%s", err)
 	}
 	if !current {
@@ -342,6 +356,17 @@ func (s *Server) programs(c *tunapi.Conn, programs []tunapi.Program) tunapi.Mess
 	}
 	sess.setPrograms(programs)
 	return tunapi.Message{Type: tunapi.TypeProgramsSet}
+}
+
+// udpPorts replaces the ports whose UDP goes to the core in c's session.
+func (s *Server) udpPorts(c *tunapi.Conn, ports []tunapi.PortRange) tunapi.Message {
+	sess := s.sessionOf(c)
+	if sess == nil || sess.dev == nil {
+		return tunapi.Errorf(tunapi.CodeBadRequest, "open the TUN session first")
+	}
+	sess.setUDPPorts(ports)
+	logx.Info("TUN: UDP ports through the VPN updated ranges=%d", len(ports))
+	return tunapi.Message{Type: tunapi.TypeUDPPortsSet}
 }
 
 // sessionOf is c's session, or nil.

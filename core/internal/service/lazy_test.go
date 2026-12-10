@@ -43,7 +43,9 @@ type lazyFixture struct {
 	// deadServer, when set, is listed before the fixture upstream in the
 	// same city: an address where nothing listens.
 	deadServer atomic.Pointer[string]
-	upstream   string
+	// recommendedServer adds a separate recommended location to the list.
+	recommendedServer atomic.Pointer[string]
+	upstream          string
 	// controlPlane is the installed control-plane transport.
 	controlPlane *lazyControlPlane
 }
@@ -117,7 +119,12 @@ func newLazyFixture(t *testing.T) *lazyFixture {
 				deadHost, deadPort, _ := net.SplitHostPort(*dead)
 				servers = fmt.Sprintf(`{"hostname":%q,"port":%s},`, deadHost, deadPort) + servers
 			}
-			serverList := `{"data":[{"name":"Netherlands","code":"NL","cities":[{"name":"Amsterdam","code":"ams","servers":[` + servers + `]}]}]}`
+			recommended := ""
+			if rec := f.recommendedServer.Load(); rec != nil {
+				recHost, recPort, _ := net.SplitHostPort(*rec)
+				recommended = fmt.Sprintf(`,{"name":"Recommended","code":"REC","cities":[{"name":"Recommended","code":"REC","servers":[{"hostname":%q,"port":%s}]}]}`, recHost, recPort)
+			}
+			serverList := `{"data":[{"name":"Netherlands","code":"NL","cities":[{"name":"Amsterdam","code":"ams","servers":[` + servers + `]}]}` + recommended + `]}`
 			return coreResponse(r, http.StatusOK, serverList, nil), nil
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/api/v1/fpn/token"):
 			f.passes.Add(1)
@@ -279,7 +286,7 @@ func TestFailedWakeWaitsBeforeRetrying(t *testing.T) {
 		t.Fatalf("a connection right after a failed wake must not ask again: %v, passes %d -> %d", err, asked, f.passes.Load())
 	}
 	view, _ = d.StatusView()
-	if view.State.Phase != PhaseRunning || view.Proxy.WakeError == "" || view.Proxy.WakeFailedAt.IsZero() || view.Proxy.SleepingSince.IsZero() {
+	if view.State.Phase != PhaseRunning || view.Proxy == nil || view.Proxy.WakeError == "" || view.Proxy.WakeFailedAt.IsZero() || view.Proxy.SleepingSince.IsZero() {
 		t.Fatalf("a failed wake is shown on the sleeping proxy: %+v %+v", view.State, view.Proxy)
 	}
 
@@ -367,10 +374,10 @@ func TestPingWhileOffUsesAPassOfItsOwn(t *testing.T) {
 	waitMessage(t, d, PhaseOff, "Proxy off")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, _, err := d.PingAll(ctx, nil); err != nil {
+	if _, _, err := d.PingAll(ctx, nil, false, PingProgress{}); err != nil {
 		t.Fatalf("ping while off: %v", err)
 	}
-	if _, _, err := d.PingAll(ctx, nil); err != nil {
+	if _, _, err := d.PingAll(ctx, nil, false, PingProgress{}); err != nil {
 		t.Fatalf("second ping while off: %v", err)
 	}
 	if m := f.passes.Load(); m != 1 {
@@ -474,5 +481,90 @@ func TestWakeMovesToAnotherServerOfTheLocation(t *testing.T) {
 	}
 	if view, _ = d.StatusView(); view.Proxy == nil || view.Proxy.Upstream != f.upstream || view.Proxy.CountryCode != "NL" {
 		t.Fatalf("connected: %+v", view.Proxy)
+	}
+}
+
+func TestFirstWakeTriesStandInWhenRecommendedServerTimesOut(t *testing.T) {
+	// This socket accepts the TCP handshake but never answers TLS, so the
+	// preferred server times out without relying on a real network.
+	stalled, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stalled.Close() })
+	oldConnect := connectTimeout
+	connectTimeout = 2 * time.Second
+	t.Cleanup(func() { connectTimeout = oldConnect })
+	d, f := runLazyDaemon(t)
+	rec := stalled.Addr().String()
+	f.recommendedServer.Store(&rec)
+	if err := proxy.SaveSelection(d.paths.Selection, proxy.Candidate{Addr: rec, CountryCode: "REC", CountryName: "Recommended"}); err != nil {
+		t.Fatal(err)
+	}
+
+	view, _ := d.StatusView()
+	if err := lazyEcho(t, view.Proxy.Listen, "first connection through stand-in"); err != nil {
+		t.Fatalf("first wake should try the stand-in itself: %v", err)
+	}
+	if got := f.passes.Load(); got != 1 {
+		t.Fatalf("wake asked for %d passes, want one for both servers", got)
+	}
+	view, _ = d.StatusView()
+	if view.Proxy.Upstream != f.upstream || view.Proxy.CountryCode != "NL" || !d.failover.Avoided(rec) {
+		t.Fatalf("expected the stand-in and temporary avoidance of the recommended server: %+v", view.Proxy)
+	}
+	if persisted, ok := proxy.PersistedSelection(d.paths.Selection, ""); !ok || persisted.Addr != rec {
+		t.Fatalf("stand-in replaced the persisted choice: %+v", persisted)
+	}
+}
+
+// With stream, POST /api/locations/ping answers as the measurement goes:
+// each location as its result lands, then the done line last.
+//
+// BUILD 2059 Phase 3: Ember's stream shape is raw LocationPing lines
+// + a final {"done":true,...} line — the shape the renderer parses
+// (rec.code / rec.done) and the 2055 test locks. The rebase ported
+// this test from upstream's typed {type: start/location/result}
+// events, which nothing in this tree parses; the handler was
+// merged back to Ember's shape, and this test follows it.
+func TestLocationPingStreamsEachLocation(t *testing.T) {
+	d, _ := runLazyDaemon(t)
+	d.SetOn(false)
+	waitMessage(t, d, PhaseOff, "Proxy off")
+	oldPing := pingLocations
+	t.Cleanup(func() { pingLocations = oldPing })
+	pingLocations = func(_ context.Context, targets []proxy.Candidate, _ string, update func(proxy.LocationPing)) []proxy.LocationPing {
+		var out []proxy.LocationPing
+		for i, c := range targets {
+			p := proxy.LocationPing{Code: c.CountryCode, PingMS: int64(10 * (i + 1))}
+			update(p)
+			out = append(out, p)
+		}
+		return out
+	}
+	c := newDashboardClient(t, d)
+	response := c.do(http.MethodPost, "/api/locations/ping", map[string]any{"fresh": true, "stream": true})
+	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/x-ndjson" {
+		t.Fatalf("status %d, type %q", response.Code, response.Header().Get("Content-Type"))
+	}
+	lines := strings.Split(strings.TrimSpace(response.Body.String()), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("streamed %d lines, want locations + a done line: %q", len(lines), response.Body.String())
+	}
+	var codes []string
+	for _, line := range lines[:len(lines)-1] {
+		var loc proxy.LocationPing
+		if err := json.Unmarshal([]byte(line), &loc); err != nil || loc.Code == "" {
+			t.Fatalf("location line %q: %v (%+v)", line, err, loc)
+		}
+		codes = append(codes, loc.Code)
+	}
+	var done struct {
+		Done     bool   `json:"done"`
+		PingedAt string `json:"pinged_at"`
+		Measured int    `json:"measured"`
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &done); err != nil || !done.Done || done.Measured != len(codes) || done.PingedAt == "" {
+		t.Fatalf("done line %q: %v (%+v)", lines[len(lines)-1], err, done)
 	}
 }

@@ -27,6 +27,9 @@
  *     ('/* Lantern data-dir path', its own header comment) and
  *     the view block, so it belongs to NO slice above — the
  *     route reported it unwired until this slice was added.
+ *     BUILD 2059 Phase 3: lanternLogs() (GET /api/lantern/logs
+ *     tail) sits directly after prepareLanternData in the same
+ *     slice and is returned alongside it.
  *   view block — let mozillaSignInWin … end of
  *     startMozillaSignInView: recordMozillaSignInResult,
  *     waitMozillaSignInResult, closeMozillaSignInView,
@@ -69,7 +72,7 @@ function loadMainBlocks(mainSrc, stubs) {
     '\nreturn { mozillaDashboard, mozillaDashboardStream, httpLocalValidate, httpLocalTimeoutMs, ' +
     'httpLocalFetchInit, mozillaApiBase, mozillaDashboardPort, mozillaPortOf, mozillaWithPort, ' +
     'mozillaPortIsFree, mozillaChooseListen, mozillaRecordedListen, mozillaProbeListen, ' +
-    'prepareMozillaData, mozillaAdoptRecordedListen, mozillaClearSignInStorage, prepareLanternData, ' +
+    'prepareMozillaData, mozillaAdoptRecordedListen, mozillaClearSignInStorage, prepareLanternData, lanternLogs, ' +
     'startMozillaSignInView, closeMozillaSignInViewById, closeMozillaSignInView, ' +
     'waitMozillaSignInResult, recordMozillaSignInResult, mozillaCurrentBase: mozillaApiBase, ' +
     'mozillaSignInViewId: () => mozillaSignInViewId };';

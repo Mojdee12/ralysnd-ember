@@ -271,11 +271,11 @@ func (c *Controller) RunRenewalLoop() {
 		}
 		expiry := c.currentExpiry()
 		sleep := c.nextRenewalDelay()
-		logx.Info("proxy pass renewal scheduled next_expiry=%s delay=%s", expiry.Format(time.RFC3339), sleep)
+		logx.Debug("proxy pass renewal scheduled next_expiry=%s delay=%s", expiry.Format(time.RFC3339), sleep)
 		if !c.sleepUntil(time.Now().Round(0).Add(sleep)) {
 			return
 		}
-		logx.Info("proxy pass renewal starting")
+		logx.Debug("proxy pass renewal starting")
 		err, timedOut, late := c.renewWithDeadline(PassRenewTimeout)
 		if timedOut {
 			err = fmt.Errorf("proxy pass renewal timed out after %s: %w", PassRenewTimeout, context.DeadlineExceeded)
@@ -307,9 +307,8 @@ func (c *Controller) RunRenewalLoop() {
 			// Build 2116 (renewal journaling): a success
 			// was the silent outcome — the loop logged the
 			// schedule and the failures, never the landing.
-			// The line carries the route, the new expiry
-			// and the upstream failure counts, so a
-			// renewal boundary is fully on the record.
+			// The line carries the route and the new expiry,
+			// so a renewal boundary is fully on the record.
 			logx.Info("proxy pass renewal succeeded route=%s next_expiry=%s upstream_failures=%s established_failures=%s",
 				c.renewalRoute(), c.currentExpiry().Format(time.RFC3339), c.upstreamFailureSummary(), c.establishedFailureSummary())
 			continue
@@ -524,6 +523,10 @@ func (c *Controller) replaceSessionLocked(failed *managedSession, cause error) (
 			if wait := c.redialBackoff.wait(redialSteps, now); wait > 0 {
 				return false, c.redialBackoff.coolingDown(wait)
 			}
+			// On a stand-in, a rebuild goes back to the location's own
+			// server when its avoidance is over; the failure that brought
+			// the rebuild was the stand-in's and is not counted against it.
+			returned := c.returnToLocation()
 			from := c.currentServer()
 			err := c.redialLocked(token, expiresAt)
 			c.redialBackoff.record(now, cause, err)
@@ -531,13 +534,14 @@ func (c *Controller) replaceSessionLocked(failed *managedSession, cause error) (
 				logx.Info("upstream proxy session redialed with the current proxy pass")
 				// A rebuild counts once against the server: a failed redial
 				// counts (dialSession), else the session it replaced, when
-				// that broke on the server. Past serverFailoverStrikes the
-				// next server of the location replaces the new session too.
-				if failed != nil && c.currentServer().Addr == from.Addr && c.failOver(from, cause) {
+				// that broke on the server. Past transportStrikes the next
+				// transport, past serverFailoverStrikes the next server of
+				// the location, replaces the new session too.
+				if !returned && failed != nil && c.currentServer().Addr == from.Addr && c.failOver(from, cause) {
 					nextErr := c.redialLocked(token, expiresAt)
 					c.redialBackoff.record(now, cause, nextErr)
 					if nextErr != nil {
-						logx.Warn("opening a session on the next server of the location failed; the redialed session serves meanwhile err=%s", logx.Err(nextErr))
+						logx.Warn("opening a session with the next transport or server failed; the redialed session serves meanwhile err=%s", logx.Err(nextErr))
 					}
 				}
 			}
@@ -618,7 +622,11 @@ func (c *Controller) dialSession(token string) (proxySession, error) {
 		c.failOver(next, err)
 		return nil, err
 	}
-	logx.Info("upstream proxy session opened on the next server of the location proxy=%s", next.Addr)
+	if next.Addr != from.Addr {
+		logx.Info("upstream proxy session opened on the next server of the location proxy=%s", next.Addr)
+	} else {
+		logx.Info("upstream proxy session opened with %s proxy=%s", TransportName(c.Transport()), next.Addr)
+	}
 	return session, nil
 }
 
@@ -630,75 +638,6 @@ func (c *Controller) renewLocked(ctx context.Context) error {
 	return c.adoptPass(pass)
 }
 
-// acquireRenewalPass acquires the pass a renewal adopts (build
-// 2114; mozilla-regression-plan.md mechanism 1): always a fresh
-// fetch — never the stored pass the renewal exists to replace —
-// and, when the engine's own listener is known, through the
-// live tunnel (self-egress), so the fetch exits where the
-// still-valid pass authorizes it instead of meeting the region
-// refusal on the direct path. A self-egress failure falls back
-// to the direct acquisition, which keeps the bootstrap retry
-// inside passFor: once the pass has expired the tunnel accepts
-// nothing, and the direct path is then the only one left. When
-// both attempts fail, one last attempt rides the configured
-// bootstrap egress (Build 2152, route label "bootstrap").
-func (c *Controller) acquireRenewalPass(ctx context.Context) (*runtimeAuth, *guardian.ProxyPassInfo, error) {
-	// Build 2116 (renewal journaling): every attempt
-	// records the route it took on the controller, so the
-	// renewal loop's outcome line names it — success,
-	// fallback and total failure alike.
-	if c.selfEgress == "" || controlplane.InBootstrapEgress(ctx) {
-		auth, pass, err := c.acquireUsablePassForce(ctx, true)
-		c.setRenewalRoute("direct")
-		return auth, pass, err
-	}
-	var auth *runtimeAuth
-	var pass *guardian.ProxyPassInfo
-	err := controlplane.WithSelfEgressURL(ctx, c.selfEgress, func(ctx context.Context) error {
-		var err error
-		auth, pass, err = c.acquireUsablePassForce(ctx, true)
-		return err
-	})
-	if err == nil {
-		c.setRenewalRoute("self-egress")
-		logx.Info("proxy pass fetched through the live tunnel (self-egress)")
-		return auth, pass, nil
-	}
-	logx.Warn("proxy pass renewal through the live tunnel failed; retrying direct err=%s", logx.Err(err))
-	auth, pass, err = c.acquireUsablePassForce(ctx, true)
-	if err == nil {
-		c.setRenewalRoute("direct-fallback")
-		return auth, pass, nil
-	}
-	// Build 2152 (renewal route ladder completion): both the
-	// self-egress and the direct attempts have failed. The only
-	// bootstrap retry before this lived inside AccountPool.passFor
-	// and fired solely on a clean 451 from the direct attempt, so
-	// a direct failure of any other class (a transport death, a
-	// 400) never reached the bootstrap egress at renewal time.
-	// When one is configured and this context is not already
-	// inside an egress window, make exactly one more attempt
-	// inside it, whatever the earlier failures' class. Renewal-
-	// scoped: passFor and the connect/wake paths are untouched.
-	if controlplane.Bootstrap() != controlplane.BootstrapNone && !controlplane.InBootstrapEgress(ctx) {
-		var bAuth *runtimeAuth
-		var bPass *guardian.ProxyPassInfo
-		berr := controlplane.WithBootstrapEgress(ctx, func(ctx context.Context) error {
-			var rerr error
-			bAuth, bPass, rerr = c.acquireUsablePassForce(ctx, true)
-			return rerr
-		})
-		if berr == nil {
-			c.setRenewalRoute("bootstrap")
-			logx.Info("proxy pass fetched through the bootstrap egress (renewal)")
-			return bAuth, bPass, nil
-		}
-		logx.Warn("proxy pass renewal through the bootstrap egress failed err=%s", logx.Err(berr))
-	}
-	c.setRenewalRoute("direct-fallback")
-	return auth, pass, err
-}
-
 // acquireUsablePass returns an auth and a proxy pass whose monthly quota is
 // not yet exhausted. With an account pool, the pool picks the account and
 // fails over between accounts. Without one (single fixed auth, as in tests),
@@ -708,30 +647,11 @@ func (c *Controller) acquireUsablePass(ctx context.Context) (*runtimeAuth, *guar
 	return c.acquireUsablePassForce(ctx, false)
 }
 
-// acquireUsablePassForce is acquireUsablePass; with force set
-// the account pool always fetches a fresh pass instead of
-// reusing the stored one (the renewal path — see
-// AccountPool.AcquirePassForced). The single-account path
-// never reuses a stored pass, so force changes nothing there.
-func (c *Controller) acquireUsablePassForce(ctx context.Context, force bool) (*runtimeAuth, *guardian.ProxyPassInfo, error) {
-	if c.accounts != nil {
-		var auth *runtimeAuth
-		var pass *guardian.ProxyPassInfo
-		var err error
-		if force {
-			auth, pass, err = c.accounts.AcquirePassForced(ctx, c.guardian)
-		} else {
-			auth, pass, err = c.accounts.AcquirePass(ctx, c.guardian)
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		c.mu.Lock()
-		c.auth = auth
-		c.mu.Unlock()
-		c.setUsage(pass.Usage)
-		return auth, pass, nil
-	}
+// acquireUsablePassSingle is the single-fixed-auth half of
+// acquireUsablePass: a Guardian rejection is recovered from by
+// refreshing the OAuth token (HTTP 401) or activating the
+// account (HTTP 403).
+func (c *Controller) acquireUsablePassSingle(ctx context.Context) (*runtimeAuth, *guardian.ProxyPassInfo, error) {
 	auth, err := c.ensureOAuthToken(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -756,6 +676,81 @@ func (c *Controller) acquireUsablePassForce(ctx context.Context, force bool) (*r
 	return auth, pass, nil
 }
 
+// acquireRenewalPass acquires the pass a renewal adopts (build
+// 2114; mozilla-regression-plan.md mechanism 1): always a fresh
+// fetch — never the stored pass the renewal exists to replace.
+// The fetch rides upstream's renewal tunnel when a session lives
+// (withRenewalTunnel, inside acquireUsablePassForce), so it exits
+// where the still-valid pass authorizes it instead of meeting the
+// region refusal on the direct path; the listener-based
+// self-egress step of the vendored ladder is superseded by that
+// tunnel and is not re-added. When the fetch fails, one last
+// attempt rides the configured bootstrap egress (Build 2152,
+// route label "bootstrap"): the only bootstrap retry before this
+// lived inside AccountPool.passFor and fired solely on a clean
+// 451 from the direct attempt, so a direct failure of any other
+// class (a transport death, a 400) never reached the bootstrap
+// egress at renewal time. Renewal-scoped: passFor and the
+// connect/wake paths are untouched.
+func (c *Controller) acquireRenewalPass(ctx context.Context) (*runtimeAuth, *guardian.ProxyPassInfo, error) {
+	auth, pass, err := c.acquireUsablePassForce(ctx, true)
+	if err == nil {
+		c.setRenewalRoute("direct")
+		return auth, pass, nil
+	}
+	// Build 2116 (renewal journaling): every attempt records the
+	// route it took on the controller, so the renewal loop's
+	// outcome line names it — success, fallback and total failure
+	// alike. The route is set before the bootstrap attempt below,
+	// so a total failure still names the route it died on.
+	if controlplane.Bootstrap() != controlplane.BootstrapNone && !controlplane.InBootstrapEgress(ctx) {
+		var bAuth *runtimeAuth
+		var bPass *guardian.ProxyPassInfo
+		berr := controlplane.WithBootstrapEgress(ctx, func(ctx context.Context) error {
+			var rerr error
+			bAuth, bPass, rerr = c.acquireUsablePassForce(ctx, true)
+			return rerr
+		})
+		if berr == nil {
+			c.setRenewalRoute("bootstrap")
+			logx.Info("proxy pass fetched through the bootstrap egress (renewal)")
+			return bAuth, bPass, nil
+		}
+		logx.Warn("proxy pass renewal through the bootstrap egress failed err=%s", logx.Err(berr))
+	}
+	c.setRenewalRoute("direct-fallback")
+	return auth, pass, err
+}
+
+// acquireUsablePassForce is acquireUsablePass; with force set
+// the account pool always fetches a fresh pass instead of
+// reusing the stored one (the renewal path — see
+// AccountPool.AcquirePassForced). The single-account path
+// never reuses a stored pass, so force changes nothing there.
+func (c *Controller) acquireUsablePassForce(ctx context.Context, force bool) (*runtimeAuth, *guardian.ProxyPassInfo, error) {
+	ctx, closeTunnel := c.withRenewalTunnel(ctx)
+	defer closeTunnel()
+	if c.accounts != nil {
+		var auth *runtimeAuth
+		var pass *guardian.ProxyPassInfo
+		var err error
+		if force {
+			auth, pass, err = c.accounts.AcquirePassForced(ctx, c.guardian)
+		} else {
+			auth, pass, err = c.accounts.AcquirePass(ctx, c.guardian)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		c.mu.Lock()
+		c.auth = auth
+		c.mu.Unlock()
+		c.setUsage(pass.Usage)
+		return auth, pass, nil
+	}
+	return c.acquireUsablePassSingle(ctx)
+}
+
 // adoptPass applies pass to the current session: when the session supports
 // in-place token updates the session is retained, otherwise a fresh session
 // pool is built and swapped in while active tunnels drain gracefully.
@@ -766,7 +761,9 @@ func (c *Controller) adoptPass(pass *guardian.ProxyPassInfo) error {
 	if err := c.updateCurrentSessionToken(pass.RawToken, pass.ExpiresAt()); err == nil {
 		c.recordRenewalOutcome(nil, time.Time{})
 		c.writeStatus("token_updated")
-		logx.Info("proxy pass renewed successfully next_expiry=%s session=retained", pass.ExpiresAt().Format(time.RFC3339))
+		// Every few minutes while connected: only a failure (Warn) says
+		// something a log reader needs.
+		logx.Debug("proxy pass renewed successfully next_expiry=%s session=retained", pass.ExpiresAt().Format(time.RFC3339))
 		return nil
 	} else {
 		logx.Debug("existing upstream session cannot accept renewed proxy pass; rebuilding err=%s", logx.Err(err))
@@ -832,6 +829,8 @@ func (c *Controller) checkQuota() {
 	c.trafficSinceCheck.Store(0)
 	ctx, cancel := context.WithTimeout(context.Background(), PassRenewTimeout)
 	defer cancel()
+	ctx, closeTunnel := c.withRenewalTunnel(ctx)
+	defer closeTunnel()
 
 	auth, err := c.ensureOAuthToken(ctx)
 	if err != nil {
@@ -848,7 +847,7 @@ func (c *Controller) checkQuota() {
 		logx.Warn("Guardian refused the access token in the quota check; renewing now err=%s", logx.Err(err))
 		if err := c.renewLocked(ctx); err != nil {
 			now := time.Now()
-			c.recordRenewalOutcome(err, now.Add(c.renewalRetryDelay(err, now)))
+			c.recordRenewalOutcome(err, now.Add(RenewalRetryDelay(err, now)))
 			c.writeStatus("renewal_failed")
 			logx.Warn("renewal after the quota check failed: %s", logx.Err(err))
 		}
@@ -936,7 +935,7 @@ func (c *Controller) SwitchAccountNow() error {
 	_, pass, err := c.acquireUsablePass(ctx)
 	if err != nil {
 		now := time.Now()
-		c.recordRenewalOutcome(err, now.Add(c.renewalRetryDelay(err, now)))
+		c.recordRenewalOutcome(err, now.Add(RenewalRetryDelay(err, now)))
 		c.writeStatus("renewal_failed")
 		return err
 	}

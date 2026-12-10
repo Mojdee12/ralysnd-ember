@@ -2,7 +2,7 @@
 /* BUILD 2059 Phase 2 defense — teardown regression locks
  * (CI run 48367580715: the runner died twice with "the hosted
  * runner lost communication", Build step ~48 min, 0 artifacts).
- * Five locks, all provable on Linux:
+ * Six locks, all provable on Linux:
  *  L1 — T5's arm-window finally disarms when an assertion
  *        throws mid-window (CONTRACT_T5_THROW_AFTER_ARM=1 makes
  *        the suite throw after a successful v2ray arm against
@@ -59,8 +59,28 @@
  *        (no pwsh on the Linux VM) — this lock proves the
  *        source shape; the runtime proof is the Package stage
  *        on Windows CI.
+ *  L6 — Phase 3 micro-fix locks (re-scan round 2: M2 + N1 + N2
+ *        + N3, all Low). M2: scripts/build-android.ps1 is GONE
+ *        (deleted, not re-pointed — the Flutter app/ host it
+ *        built died in the Phase 3 fix round, so no live path
+ *        exists to point it at; core/mobile survives but
+ *        nothing in this tree consumes its AAR) and no live
+ *        code references "build-android" (scripts/, .github/,
+ *        core/ — docs/history deliberately out of scope, they
+ *        record the deletion). N1: the Lantern template in
+ *        electron/renderer/templates.json carries no "Private"
+ *        server copy (no "private" at all — B-LAN killed the
+ *        mode; the settings template's unrelated "private repo"
+ *        line is NOT in scope here). N2 (Phase 3 backup-buttons
+ *        fix): the web dashboard's backup Save/Import code is
+ *        GONE with the /api/backup* routes it called — the old
+ *        pin on the "Firefox-VPN-backup.zip" fallback name died
+ *        with saveBackup(), so N2 now pins the removal itself.
+ *        N3: the web dashboard's loopback help names the real binary
+ *        "firefox-vpn-core" (was "arman-vpn-core"); no
+ *        "arman-vpn-core" remains under core/internal/service/web/.
  * Run: node electron/tools/repair2059-teardown-stub-test.cjs
- * (wired into scripts/build-windows.ps1 $stubSuites, 52 total). */
+ * (wired into scripts/build-windows.ps1 $stubSuites, 51 total). */
 const { spawnSync } = require('child_process');
 const net = require('net');
 const fs = require('fs');
@@ -274,12 +294,76 @@ function lockL5() {
     'the -Stage parameter with its ValidateSet is intact (the fix renamed the variable, not the parameter)');
 }
 
+function lockL6() {
+  console.log('--- L6 Phase 3 micro-fix locks (M2 + N1 + N2 + N3) ---');
+  const winWork = path.join(__dirname, '..', '..');
+  /* M2: the Android build script is gone, not re-pointed — the
+   * Flutter app/ host it built died in the Phase 3 fix round
+   * (only app/windows survives), so no live path exists to
+   * point it at; core/mobile survives but nothing in this
+   * tree consumes its AAR. */
+  check(!fs.existsSync(path.join(winWork, 'scripts', 'build-android.ps1')),
+    'M2: scripts/build-android.ps1 is deleted (not a half-dead script)');
+  /* No live code references it anywhere (docs/history out of
+   * scope — they record the deletion, they do not invoke it). */
+  const liveDirs = ['scripts', path.join('.github'), 'core'];
+  const refs = [];
+  const walk = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const ent of entries) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) { if (ent.name !== '.git' && ent.name !== 'node_modules') walk(p); }
+      else if (ent.isFile()) {
+        let text;
+        try { text = fs.readFileSync(p, 'utf8'); } catch (e) { continue; }
+        if (text.includes('build-android')) refs.push(path.relative(winWork, p));
+      }
+    }
+  };
+  for (const d of liveDirs) walk(path.join(winWork, d));
+  check(refs.length === 0, 'M2: no "build-android" reference in scripts/ + .github/ + core/ (got ' + refs.join(', ') + ')');
+  check(!fs.readFileSync(path.join(winWork, 'core', 'mobile', 'diagnostic.go'), 'utf8').includes('build-android'),
+    'M2: core/mobile/diagnostic.go no longer cites the deleted script');
+  /* N1: the Lantern template carries no "Private" server copy. */
+  const templates = JSON.parse(fs.readFileSync(path.join(winWork, 'electron', 'renderer', 'templates.json'), 'utf8'));
+  const lantern = templates.lantern || '';
+  check(!/private/i.test(lantern), 'N1: Lantern template has no "private" copy at all');
+  check(lantern.includes('its exit, its rules'), 'N1: Lantern hero sub is automatic-only ("its exit, its rules")');
+  check(lantern.includes('Automatic picks the fastest public exit.'),
+    'N1: Lantern server-selection row is automatic-only');
+  check(!lantern.includes('Private always uses your server'),
+    'N1: "Private always uses your server" is gone from the Lantern template');
+  /* N2 (Phase 3 backup-buttons fix): the backup Save/Import code is
+   * gone with the /api/backup* routes it called — no backup calls,
+   * no fallback name, no backup controls in the web UI. (The old pin
+   * on the "Firefox-VPN-backup.zip" fallback name died with
+   * saveBackup(); T23 in the contract suite pins the full sweep.) */
+  const appJs = fs.readFileSync(path.join(winWork, 'core', 'internal', 'service', 'web', 'app.js'), 'utf8');
+  check(!appJs.includes('/api/backup'), 'N2: no /api/backup call remains in web/app.js');
+  check(!appJs.includes('Firefox-VPN-backup.zip'), 'N2: backup fallback name is gone with saveBackup()');
+  check(!appJs.includes('saveBackup') && !appJs.includes('importBackup'),
+    'N2: saveBackup/importBackup are gone from web/app.js');
+  const indexHtmlN2 = fs.readFileSync(path.join(winWork, 'core', 'internal', 'service', 'web', 'index.html'), 'utf8');
+  check(!indexHtmlN2.includes('backup-save') && !indexHtmlN2.includes('backup-import') && !indexHtmlN2.includes('backup-menu'),
+    'N2: no backup controls remain in web/index.html');
+  /* N3: the loopback help names the real binary. */
+  const webDir = path.join(winWork, 'core', 'internal', 'service', 'web');
+  const webFiles = fs.readdirSync(webDir).filter((f) => f.endsWith('.html') || f.endsWith('.js') || f.endsWith('.css'));
+  const webHits = webFiles.filter((f) => fs.readFileSync(path.join(webDir, f), 'utf8').includes('arman-vpn-core'));
+  check(webHits.length === 0, 'N3: no "arman-vpn-core" in web/ (got ' + webHits.join(', ') + ')');
+  const indexHtml = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
+  check(indexHtml.includes('let firefox-vpn-core connect directly, with a process rule'),
+    'N3: loopback help names "firefox-vpn-core"');
+}
+
 (async () => {
   await lockL1();
   await lockL2();
   lockL3();
   lockL4();
   lockL5();
+  lockL6();
   console.log(failures === 0 ? 'repair2059-teardown: all locks PASS' : 'repair2059-teardown: ' + failures + ' lock(s) FAILED');
   process.exit(failures === 0 ? 0 : 1);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });

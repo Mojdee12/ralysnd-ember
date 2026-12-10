@@ -9,6 +9,7 @@ import (
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/accounts"
 	"github.com/armanlife/firefox-vpn-client/core/internal/config"
+	"github.com/armanlife/firefox-vpn-client/core/internal/guardian"
 	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
 )
 
@@ -22,6 +23,8 @@ const (
 	routingDirName    = "routing"
 	sessionKeyName    = "dashboard.key"
 	serverListName    = "servers.json"
+	usageFileName     = "usage.json"
+	edgesFileName     = "edges.json"
 )
 
 type DataPaths struct {
@@ -40,6 +43,10 @@ type DataPaths struct {
 	// ServerList keeps the last server list fetched from Mozilla, for
 	// when the next fetch fails and to show the locations at once.
 	ServerList string
+	// Usage keeps the data used each day (usage.go).
+	Usage string
+	// Edges keeps the spare edges the last scan found (edges.go).
+	Edges string
 }
 
 // ResolveDataPaths returns the data folder (next to the executable unless
@@ -70,6 +77,8 @@ func ResolveDataPaths(override string) (DataPaths, error) {
 		RoutingDir: filepath.Join(dir, routingDirName),
 		SessionKey: filepath.Join(dir, sessionKeyName),
 		ServerList: filepath.Join(dir, serverListName),
+		Usage:      filepath.Join(dir, usageFileName),
+		Edges:      filepath.Join(dir, edgesFileName),
 	}, nil
 }
 
@@ -89,13 +98,13 @@ func LoadConfig(paths DataPaths, forceVerbose bool) (config.Config, error) {
 	if err := configureDNS(cfg.DNS); err != nil {
 		return config.Config{}, fmt.Errorf("invalid dns.servers: %w", err)
 	}
-	configureProxyIPVersion(cfg.Proxy)
-	if err := configureAPIRelay(cfg.Network.APIRelay); err != nil {
+	if err := configureAPIRelay(cfg.Network); err != nil {
 		return config.Config{}, fmt.Errorf("invalid network.api_relay: %w", err)
 	}
 	if err := configureBootstrap(cfg.Network); err != nil {
 		return config.Config{}, fmt.Errorf("invalid bootstrap egress: %w", err)
 	}
+	guardian.LoadTokenRouteCache(filepath.Join(paths.Dir, "guardian-route.json"))
 	return cfg, nil
 }
 

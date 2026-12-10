@@ -1,5 +1,5 @@
 'use strict';
-/* BUILD 2059 Phase 2 — HTTP-API contract suite (R-HTTP §5, T1–T20).
+/* BUILD 2059 Phase 2 — HTTP-API contract suite (R-HTTP §5, T1–T23).
  *
  * The gate the release-verification rule demands: every test drives
  * the RENDERER'S ACTUAL HTTP call (method + path + body, copied from
@@ -716,6 +716,7 @@ async function buildHost() {
     prepareMozillaData: B.prepareMozillaData, mozillaRecordedListen: B.mozillaRecordedListen,
     mozillaAdoptRecordedListen: B.mozillaAdoptRecordedListen, mozillaCurrentBase: B.mozillaApiBase,
     mozillaClearSignInStorage: B.mozillaClearSignInStorage, prepareLanternData: B.prepareLanternData,
+    lanternLogs: B.lanternLogs,
     startSignInView: B.startMozillaSignInView, closeSignInViewById: B.closeMozillaSignInViewById,
     currentSignInViewId: B.mozillaSignInViewId, waitSignInResult: B.waitMozillaSignInResult,
     windowMinimize: H.windowMinimize, windowMaximizeToggle: H.windowMaximizeToggle,
@@ -994,11 +995,31 @@ test('T3 cut routes — all 20 deleted routes 404, no generic /api/call', async 
 });
 
 /* ================= T4 — lantern ================= */
-test('T4 lantern — start/state/stop + allowlist refusal', async (rec) => {
+test('T4 lantern — start/state/stop + status/logs aliases + allowlist refusal', async (rec) => {
   const dirRes = await api('GET', '/api/lantern/data-dir');
   eq(dirRes.json.ok, true, 'lantern data-dir answers');
   eq(dirRes.json.result.ok, true, 'lantern data-dir reports ok');
   eq(dirRes.json.result.dataDir, path.join(PROGRAM_DATA, 'Lantern'), 'data dir is %ProgramData%\\Lantern under the fixture');
+  /* BUILD 2059 Phase 3: the logs leg seeds the daemon's own
+   * log file the way lanternd writes it
+   * (<data>\logs\lanternd.log) and proves the route tails it;
+   * the newest-file rule is pinned by a second, older file
+   * whose marker must NOT appear. */
+  const logDir = path.join(PROGRAM_DATA, 'Lantern', 'logs');
+  fs.mkdirSync(logDir, { recursive: true });
+  fs.writeFileSync(path.join(logDir, 'lanternd-older.log'), 'older-file-marker line\n');
+  fs.utimesSync(path.join(logDir, 'lanternd-older.log'), new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+  fs.writeFileSync(path.join(logDir, 'lanternd.log'), 'lantern-phase3-first line\nlantern-phase3-marker line\n');
+  const logs = await api('GET', '/api/lantern/logs');
+  eq(logs.json.ok, true, 'lantern.logs answers');
+  eq(logs.json.result.file, 'lanternd.log', 'lantern.logs tails the newest log file');
+  eq(logs.json.result.lines, 2, 'lantern.logs reports the tailed line count');
+  match(/lantern-phase3-marker/, logs.json.result.logs || '', 'lantern.logs tail carries the seeded lines');
+  ok(!/older-file-marker/.test(logs.json.result.logs || ''), 'lantern.logs does not mix in the older log file');
+  /* POST /api/lantern/rotate is N/A (flashlight-only): no such
+   * route exists, so the verb 404s instead of answering. */
+  const rotate = await api('POST', '/api/lantern/rotate', {});
+  eq(rotate.status, 404, 'POST /api/lantern/rotate is 404 (flashlight-only, N/A)');
   const start = await api('POST', '/api/lantern/start', {
     exe: LANTERND_EXE,
     args: ['run', '--data-path', dirRes.json.result.dataDir, '--log-path', path.join(dirRes.json.result.dataDir, 'logs')],
@@ -1032,6 +1053,22 @@ test('T4 lantern — start/state/stop + allowlist refusal', async (rec) => {
   } else {
     eq(status.json.ok, false, 'lantern.call /vpn/status with no daemon fails honestly on Linux');
     match(/only on Windows|pipe/i, status.json.error || '', 'no-daemon error names the Windows-only pipe');
+  }
+  /* BUILD 2059 Phase 3: GET /api/lantern/status is the same
+   * allowlisted pair through the alias route — it must agree
+   * with lantern.call /vpn/status leg-for-leg (same ok, same
+   * refusal shape), never a second daemon surface. */
+  const alias = await api('GET', '/api/lantern/status');
+  if (REAL_BINARIES) {
+    if (alias.json.ok) {
+      ok(alias.json.result && typeof alias.json.result === 'object', 'lantern.status alias answers through the real daemon pipe');
+    } else {
+      match(/Lantern daemon returned HTTP \d+/, alias.json.error || '', 'lantern.status alias reached the live daemon (it answered an HTTP status, not a transport failure)');
+    }
+    eq(alias.json.ok, status.json.ok, 'lantern.status alias agrees with lantern.call /vpn/status');
+  } else {
+    eq(alias.json.ok, false, 'lantern.status alias with no daemon fails honestly on Linux');
+    match(/only on Windows|pipe/i, alias.json.error || '', 'alias no-daemon error names the Windows-only pipe');
   }
   const stop = await api('POST', '/api/lantern/stop', {});
   eq(stop.json.ok, true, 'lantern.stop succeeds');
@@ -1266,17 +1303,19 @@ test('T9 SSE — real apiDashboardStream + batch fallback + 409 leg', async (rec
    * (repair2055's streamDisabled seam) so pingLocations falls
    * back to the batch POST in-process. The batch POST is
    * PROVEN issued (the 'shell mozilla api ... -> 200' line in
-   * the host log) and the call does not throw. OBSERVATION (not
-   * a failure of this leg): the fake core answers the ping
-   * endpoint as the documented 2055 core does — NDJSON — and a
+   * the host log) and the call does not throw. The fake core
+   * answers the ping endpoint as NDJSON in both shapes — a
    * whole-body NDJSON answer has no `locations` array for the
    * fallback to feed, so zero records arrive through onPing.
-   * The batch and stream requests are byte-identical (same
-   * method/path/body/headers), so NO core can answer one as
-   * NDJSON and the other as a {locations} JSON — one of the
-   * two shapes is stale against the real core. The real core's
-   * batch answer is UNVERIFIED (needs the real core + a pass);
-   * see the final report. */
+   * The batch and stream requests are NOT byte-identical: the
+   * Phase 3 wire split sends {codes, fresh:true, stream:true}
+   * for the stream run and {codes, fresh:true} for the batch
+   * run, and the real core answers the batch as one whole
+   * JSON {locations, pinged_at, target} (dashboard_api.go
+   * handleLocationPing; Go lock TestPingBatchAnswersWholeJSON).
+   * The batch answer against a REAL core with a pass is still
+   * UNVERIFIED end to end (needs a pass + network); the T21
+   * non-stream leg pins the no-pass 409 shape. */
   const savedFetch = global.fetch;
   global.fetch = async (url, init) => {
     if (String(url).includes('/api/mozilla/dashboard-stream')) {
@@ -2356,6 +2395,295 @@ test('T19 app.js boot + wrappers — DOM-stubbed boot against the live host', as
   await waitFor(() => fakeWin.closed || null, 3000, 'close click to reach the fake window');
   eq(fakeWin.closed, true, 'app.js close click closes the window');
   if (!IS_WIN) noteCi(rec, 'app.js paint itself (render() against a real DOM) is proven by the packaged app, not this stub — the stub proves the code paths and the host calls');
+});
+
+/* ================= T21 — real Mozilla core: bootstrap + PKCE ================= */
+/* BUILD 2059 (Phase 3, Mozilla): the real-payload proof for the rebased
+ * core — spawn the REAL firefox-vpn-core.exe from the install root
+ * (Windows CI; the four B1 binaries do NOT include the Mozilla core,
+ * so it resolves separately from <root>/core), drive the Ember-only
+ * bootstrap routes and the PKCE sign-in start/cancel over its real
+ * dashboard, then stop it with the exit POST the host's proc.stop
+ * sends first. Tier (b): on Linux no core binary exists, so this is
+ * CI-only ('needs real firefox-vpn-core') — never a fake pass. The
+ * core runs on a throwaway data dir with a pre-written config.json
+ * (dashboard.listen on a free port); no account, no network egress
+ * is needed — prepare refuses offline (400), the relay save is
+ * local, and the browser sign-in mints PKCE locally. */
+test('T21 mozilla real core — bootstrap prepare/relay + PKCE sign-in start/cancel + exit stop', async (rec) => {
+  const coreExe = INSTALL_ROOT
+    ? path.join(INSTALL_ROOT, 'core', IS_WIN ? 'firefox-vpn-core.exe' : 'firefox-vpn-core')
+    : null;
+  if (!coreExe || !fs.existsSync(coreExe)) ciOnly('needs real firefox-vpn-core (CONTRACT_INSTALL_ROOT/core/firefox-vpn-core.exe on Windows CI)');
+  const dataDir = path.join(TMP, 't21-real-core-data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const port = await pickCorePort();
+  fs.writeFileSync(path.join(dataDir, 'config.json'),
+    JSON.stringify({ dashboard: { listen: '127.0.0.1:' + port } }, null, 1), 'utf8');
+  const logFile = path.join(TMP, 't21-real-core.log');
+  const logFd = fs.openSync(logFile, 'w');
+  const child = spawn(coreExe, ['-app', '-data-dir', dataDir], { stdio: ['ignore', logFd, logFd] });
+  let exited = false;
+  child.on('exit', () => { exited = true; });
+  const stopCore = async () => {
+    if (exited) return;
+    try { child.kill('SIGKILL'); } catch {}
+    for (let i = 0; i < 50 && !exited; i++) await sleep(100);
+  };
+  try {
+    /* The core writes its local token beside config.json at
+     * startup; wait for it, then the dashboard answers. */
+    const tokenPath = path.join(dataDir, 'local-api.token');
+    await waitFor(() => fs.existsSync(tokenPath) ? fs.readFileSync(tokenPath, 'utf8').trim() : null, 15000, 'real core to write local-api.token');
+    const token = fs.readFileSync(tokenPath, 'utf8').trim();
+    ok(token.length > 0, 'real core wrote a local-api.token');
+    const base = 'http://127.0.0.1:' + port;
+    const coreCall = async (method, p, body) => {
+      const res = await fetch(base + p, { method, headers: { 'x-local-token': token, 'content-type': 'application/json' },
+        body: body !== undefined ? JSON.stringify(body) : undefined });
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { /* non-JSON */ }
+      return { status: res.status, json, text, contentType: res.headers.get('content-type') || '' };
+    };
+    const live = await waitFor(async () => {
+      const r = await coreCall('GET', '/api/status');
+      return (r.status === 200 || r.status === 401) ? r : null;
+    }, 15000, 'real core dashboard to answer GET /api/status');
+    eq(live.status, 200, 'real core GET /api/status answers 200 (no dashboard password set)');
+    /* Bootstrap prepare with no egress configured refuses 400. */
+    const prep = await coreCall('POST', '/api/bootstrap/prepare', {});
+    eq(prep.status, 400, 'POST /api/bootstrap/prepare {} answers 400');
+    match(/choose a bootstrap egress/, prep.json && prep.json.error || '', 'prepare 400 names the missing bootstrap egress');
+    /* Bootstrap relay saves the pair and never echoes the key. */
+    const relayKey = 't21-fixture-key';
+    const relay = await coreCall('POST', '/api/bootstrap/relay', { url: 'https://relay.example.workers.dev', key: relayKey });
+    eq(relay.status, 200, 'POST /api/bootstrap/relay answers 200');
+    eq(relay.json && relay.json.relay_key_set, true, 'relay save reports relay_key_set: true');
+    ok(!JSON.stringify(relay.json).includes(relayKey), 'relay answer never echoes the key');
+    /* PKCE sign-in start mints the challenge locally (offline). */
+    const signin = await coreCall('POST', '/api/signin', { browser: true });
+    eq(signin.status, 202, 'POST /api/signin {browser:true} answers 202');
+    eq(signin.json && signin.json.step, 'need_browser', 'browser sign-in step is need_browser');
+    match(/accounts\.firefox\.com/, signin.json && signin.json.auth_url || '', 'auth_url is accounts.firefox.com');
+    match(/client_id=a2270f727f45f648/, signin.json && signin.json.auth_url || '', 'auth_url carries the Fenix client id');
+    const id = signin.json && signin.json.id;
+    ok(typeof id === 'string' && id.length > 0, 'browser sign-in carries a session id');
+    /* Deliberate cancel only — the core's own 15-min bound is not awaited. */
+    const cancel = await coreCall('DELETE', '/api/signin/' + id);
+    eq(cancel.status, 200, 'DELETE /api/signin/{id} answers 200');
+    eq(cancel.json && cancel.json.cancelled, true, 'cancel answers {"cancelled": true}');
+    /* Non-stream ping with no pass (M4): the batch shape answers
+     * 409 naming the pass state — no NDJSON stream starts, no
+     * network wait (offPass fails fast with no accounts). */
+    const ping = await coreCall('POST', '/api/locations/ping', { codes: ['DE'], fresh: true });
+    eq(ping.status, 409, 'POST /api/locations/ping {codes, fresh} (no stream) answers 409 with no pass');
+    match(/no usable pass/, ping.json && ping.json.error || ping.text || '', 'the 409 names the pass state');
+    ok(!(ping.contentType || '').includes('ndjson'), 'the 409 is a whole JSON answer, not an NDJSON stream');
+    /* Stop via the exit POST the host's proc.stop sends first. */
+    const exit = await coreCall('POST', '/api/app/exit', {});
+    ok(exit.status === 200 || exit.status === 0, 'POST /api/app/exit answers (or the core exits mid-answer)');
+    await waitFor(() => exited || null, 10000, 'real core to exit after POST /api/app/exit');
+    ok(exited, 'real core exited after the exit POST');
+  } finally {
+    await stopCore();
+    try { fs.closeSync(logFd); } catch {}
+    noteCi(rec, 'core log kept at ' + logFile);
+  }
+});
+
+/* ================= T22 — Mozilla source locks ================= */
+/* BUILD 2059 (Phase 3, Mozilla): the rebase's source pins — the
+ * Ember glue files exist in win-work/core, the forbidden routes
+ * are absent from the dashboard, the bootstrap + PKCE routes are
+ * present, the WARP/signinproxy/auto-relay removals hold, and the
+ * module + hardening dependency pin. Runs on Linux, fast. */
+test('T22 mozilla source locks — Ember glue present, forbidden routes absent, rebase pins hold', async () => {
+  const core = path.join(ROOT, '..', 'core');
+  const read = (rel) => fs.readFileSync(path.join(core, rel), 'utf8');
+  for (const glue of ['internal/service/bootstrap_api.go', 'internal/controlplane/bootstrap.go',
+    'internal/fxa/oauth.go', 'internal/wfp/killswitch.go', 'internal/accounts/passfile.go',
+    'internal/proxy/renewal.go', 'internal/proxy/renewal_tunnel.go', 'internal/evasion/evasion.go']) {
+    ok(fs.existsSync(path.join(core, glue)), 'Ember/upstream glue file exists: ' + glue);
+  }
+  const dash = read('internal/service/dashboard.go');
+  for (const forbidden of ['/api/signin/browser', '/api/signin/browser/proxy', '/api/warp',
+    '/api/relay/test', '/api/backup', '/api/delay', '/api/edges', '/api/usage']) {
+    ok(!dash.includes('"' + forbidden + '"') && !dash.includes("'" + forbidden + "'"),
+      'forbidden route absent from dashboard.go: ' + forbidden);
+  }
+  for (const present of ['/api/bootstrap/prepare', '/api/bootstrap/relay', '/api/signin/{id}/browser']) {
+    ok(dash.includes(present), 'Ember route present in dashboard.go: ' + present);
+  }
+  ok(/StartAutomatic/.test(read('internal/tunservice/service_windows.go')),
+    'FirefoxVPNTun StartAutomatic is present (arman upstream default, D-02 input)');
+  for (const gone of ['internal/warp', 'internal/signinproxy', 'internal/service/legacy_windows.go',
+    'internal/service/legacy_unix.go', 'internal/service/auto_relay.go', 'internal/service/relay_pool.go',
+    'internal/service/signin_proxy.go']) {
+    ok(!fs.existsSync(path.join(core, gone)), 'removed path is gone: ' + gone);
+  }
+  const gomod = read('go.mod');
+  match(/module github\.com\/armanlife\/firefox-vpn-client\/core/, gomod, 'go.mod module is the arman path');
+  ok(/utls/.test(gomod), 'go.mod carries utls (firefoxtls)');
+  ok(!/signInProxy/.test(read('internal/service/daemon.go')), 'no signInProxy field survives in daemon.go');
+});
+
+/* ================= T23 — web-UI dead-route locks ================= */
+/* BUILD 2059 (Phase 3, backup-buttons fix): the vendored web
+ * dashboard (core/internal/service/web/) must call no route the
+ * rebased core no longer registers. The D-14 rebase dropped
+ * /api/backup*, /api/relay/test and /api/warp* by plan, and the
+ * scout-only /api/delay, /api/edges, /api/usage,
+ * /api/settings/reset and /api/upstream-proxy/test with them —
+ * but the dashboard's backup Save/Import buttons, its "Test
+ * relay health" button and its WARP status/test kept calling
+ * them and 404d as shipped (dead buttons, H4 class). The fix
+ * REMOVES the dead controls instead of restoring the routes
+ * (coordinator decision: restoring is out of Phase 3 scope);
+ * the WARP mode select — settings-driven over the live
+ * PUT /api/settings — stays, but honestly disabled with its
+ * not-in-this-build notice always visible. This test pins the
+ * removal from the UI side; T22 pins it from the mux side.
+ * It also pins the M2-class deletion of the Linux/macOS
+ * Flutter-app build scripts (app/ died, so nothing invokes
+ * them; the doc mentions were reworded past-tense, not kept
+ * as live build routes). Runs on Linux, fast. */
+test('T23 web-UI dead-route locks — no dropped-route calls, no dead buttons, every /api/ call resolves, deleted scripts gone', async () => {
+  const core = path.join(ROOT, '..', 'core');
+  const webDir = path.join(core, 'internal', 'service', 'web');
+  const read = (rel) => fs.readFileSync(path.join(core, rel), 'utf8');
+  const appJs = read('internal/service/web/app.js');
+  const indexHtml = read('internal/service/web/index.html');
+  const appCss = read('internal/service/web/app.css');
+  const webText = appJs + '\n' + indexHtml + '\n' + appCss;
+  /* (a) No dropped-route string anywhere in the vendored web UI — code or comment. */
+  for (const dead of ['/api/backup', '/api/relay/test', '/api/warp', '/api/delay', '/api/edges',
+    '/api/usage', '/api/settings/reset', '/api/upstream-proxy/test']) {
+    ok(!webText.includes(dead), 'dropped route absent from web UI: ' + dead);
+  }
+  /* (b) The dead controls are gone from the markup and the JS; the
+   * WARP select stays, honestly disabled, with its notice visible. */
+  for (const id of ['backup-save', 'backup-import', 'backup-file', 'backup-menu', 'relay-test',
+    'relay-test-dialog', 'relay-test-retry', 'relay-test-copy', 'relay-test-close',
+    'relay-test-log', 'relay-test-state', 'warp-test', 'warp-test-result',
+    'warp-status-row', 'warp-status', 'warp-log-row', 'warp-log']) {
+    ok(!indexHtml.includes('id="' + id + '"'), 'dead control absent from index.html: #' + id);
+    /* Any selector form, not just the double-quoted $() this file
+     * happens to use today (GLM review: quote-form brittleness). */
+    for (const form of ['"#', "'#", 'getElementById("', "getElementById('"]) {
+      ok(!appJs.includes(form + id), 'no JS reference to dead control (' + form + '): #' + id);
+    }
+  }
+  ok(/<select[^>]*id="f-warp-mode"[^>]*\bdisabled\b/.test(indexHtml),
+    'WARP mode select is honestly disabled in the markup');
+  ok((indexHtml.match(/<script/g) || []).length === 1 && indexHtml.includes('<script src="app.js" defer>'),
+    'index.html carries no inline script (app.js only), so the app.js sweep below covers every UI call');
+  ok(!/id="warp-missing" hidden/.test(indexHtml), 'WARP not-in-this-build notice is not hidden');
+  ok(indexHtml.includes('The WARP engine is not part of this build'), 'WARP not-in-this-build notice text survives');
+  ok(!appCss.includes('.more-menu') && !appCss.includes('#relay-test') && !appCss.includes('#warp-log'),
+    'dead controls leave no orphan CSS rules');
+  /* (c) Every /api/ call the dashboard makes resolves to a route
+   * the mux registers (method-aware where the call site names one). */
+  const dash = read('internal/service/dashboard.go');
+  const byMethod = new Map();
+  for (const m of dash.matchAll(/HandleFunc\("([A-Z]+) (\/api\/[^"]+)"/g)) {
+    if (!byMethod.has(m[1])) byMethod.set(m[1], new Set());
+    byMethod.get(m[1]).add(m[2]);
+  }
+  const allPaths = new Set([...byMethod.values()].flatMap((s) => [...s]));
+  const registrations = [...dash.matchAll(/HandleFunc\("([A-Z]+) (\/api\/[^"]+)"/g)];
+  eq(byMethod.size, 4, 'mux uses 4 methods across its /api/ routes (GET/POST/DELETE/PUT)');
+  eq(registrations.length, 42, 'mux registers 42 /api/ route registrations (got ' + registrations.length + ')');
+  eq(allPaths.size, 36, 'mux registers 36 unique /api/ paths (got ' + allPaths.size + ')');
+  const norm = (p) => p.split('?')[0].replace(/\$\{[^}]*\}/g, '{id}');
+  /* The only ${action} call site passes activate/refresh (checked
+   * below); expand it before the generic ${...} -> {id} fold. */
+  const actions = [...appJs.matchAll(/accountAction\(account, "([^"]+)"/g)].map((m) => m[1]);
+  eq(actions.sort().join(','), 'activate,refresh', 'accountAction passes only activate/refresh (got ' + actions.join(',') + ')');
+  for (const m of appJs.matchAll(/api\("([A-Z]+)",\s*`(\/api\/[^`]+)`(?:\s*,|\))/g)) {
+    const method = m[1];
+    if (m[2].includes('${action}')) {
+      for (const a of ['activate', 'refresh']) {
+        const p = m[2].replace('${action}', a).replace(/\$\{[^}]*\}/g, '{id}');
+        ok(byMethod.get(method) && byMethod.get(method).has(p),
+          'template call resolves: ' + method + ' ' + m[2] + ' -> ' + p);
+      }
+    } else {
+      const p = norm(m[2]);
+      ok(byMethod.get(method) && byMethod.get(method).has(p),
+        'template call resolves: ' + method + ' ' + m[2] + ' -> ' + p);
+    }
+  }
+  for (const m of appJs.matchAll(/api\("([A-Z]+)",\s*"(\/api\/[^"]+)"(?:\s*,|\))/g)) {
+    const p = m[2].split('?')[0];
+    ok(byMethod.get(m[1]) && byMethod.get(m[1]).has(p),
+      'literal call resolves: ' + m[1] + ' ' + m[2]);
+  }
+  /* Every /api/ literal is accounted for by a method-checked call
+   * (api() string/template above), the EventSource stream, or the
+   * session-401 comparison — so no literal call can dodge the
+   * method-aware checks, and no path is built by string
+   * concatenation (which a literal sweep cannot see). */
+  const literals = new Set();
+  for (const m of appJs.matchAll(/["`](\/api\/[^"'`]+)["`]/g)) literals.add(m[1]);
+  ok(literals.size > 20, 'the sweep actually saw UI calls (got ' + literals.size + ')');
+  const accounted = new Set(['/api/logs/stream', '/api/session']);
+  /* Broad first-arg form here: the one api() call whose method is
+   * a ternary (clear ? "DELETE" : "GET") must still count as
+   * accounted for; its method coverage is pinned explicitly below. */
+  for (const m of appJs.matchAll(/api\([^,]+,\s*"(\/api\/[^"]+)"(?:\s*,|\))/g)) accounted.add(m[1].split('?')[0]);
+  for (const m of appJs.matchAll(/api\([^,]+,\s*`(\/api\/[^`]+)`(?:\s*,|\))/g)) accounted.add(m[1]);
+  for (const lit of literals) {
+    ok(accounted.has(lit) || accounted.has(lit.split('?')[0]),
+      'every /api/ literal is method-checked or the known stream/comparison: ' + lit);
+  }
+  /* Every api() call names its method literally — except the one
+   * known ternary — so the method-aware loops above cover it. */
+  const methods = [...appJs.matchAll(/api\(\s*([^,]+),/g)].map((m) => m[1].trim()).filter((m) => m !== 'method');
+  for (const m of methods) {
+    ok(/^"[A-Z]+"$/.test(m) || m === 'clear ? "DELETE" : "GET"',
+      'api() method is a literal or the known ternary (got ' + m + ')');
+  }
+  ok(byMethod.get('DELETE').has('/api/connections') && byMethod.get('GET').has('/api/connections'),
+    'ternary-method connections call resolves under both DELETE and GET');
+  ok(!/["'`]\/api\/["'`]\s*\+/.test(appJs) && !/\+\s*["'`]\/api\//.test(appJs),
+    'no /api/ path is built by string concatenation');
+  for (const lit of literals) {
+    if (lit.includes('${action}')) {
+      for (const a of ['activate', 'refresh']) {
+        ok(allPaths.has(lit.replace('${action}', a).replace(/\$\{[^}]*\}/g, '{id}').split('?')[0]),
+          'template literal resolves: ' + lit);
+      }
+    } else {
+      ok(allPaths.has(norm(lit)), 'UI /api/ literal resolves to a registered route: ' + lit);
+    }
+  }
+  /* (d) The deleted Linux/macOS build scripts are gone, and no live
+   * code references them (docs record the removal; they do not invoke). */
+  const winWork = path.join(ROOT, '..');
+  for (const gone of ['scripts/build-linux.sh', 'scripts/build-macos.sh',
+    'scripts/build-linux-core.sh', 'scripts/test-update-macos.sh']) {
+    ok(!fs.existsSync(path.join(winWork, gone)), 'deleted script is gone: ' + gone);
+  }
+  const liveDirs = ['scripts', path.join('.github'), 'core'];
+  const refs = [];
+  const walk = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const ent of entries) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) { if (ent.name !== '.git' && ent.name !== 'node_modules') walk(p); }
+      else if (ent.isFile()) {
+        let text;
+        try { text = fs.readFileSync(p, 'utf8'); } catch (e) { continue; }
+        for (const name of ['build-linux.sh', 'build-macos.sh', 'build-linux-core.sh', 'test-update-macos.sh']) {
+          if (text.includes(name)) refs.push(path.relative(winWork, p) + ' cites ' + name);
+        }
+      }
+    }
+  };
+  for (const d of liveDirs) walk(path.join(winWork, d));
+  ok(refs.length === 0, 'no live reference to the deleted scripts (got ' + refs.join('; ') + ')');
 });
 
 /* ---------- T20 — EADDRINUSE fallback (CI run 48362800615) ---------- */

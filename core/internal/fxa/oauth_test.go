@@ -154,7 +154,7 @@ func TestTokenGrantHardBlockFailsOver(t *testing.T) {
 		}
 		return 200, `{"access_token":"at2","refresh_token":"rt2","expires_in":21600}`
 	})
-	tok, err := RefreshToken(context.Background(), "old-refresh", "")
+	tok, err := RefreshTokenForClient(context.Background(), "old-refresh", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestRefreshKeepsClientAndOldTokenWhenUnrotated(t *testing.T) {
 	useFormFixture(t, func(call formCall) (int, string) {
 		return 200, `{"access_token":"at3","expires_in":21600}`
 	})
-	tok, err := RefreshToken(context.Background(), "keep-me", fenixClientID)
+	tok, err := RefreshTokenForClient(context.Background(), "keep-me", fenixClientID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestTokenGrantDefinitiveErrorDoesNotFailOver(t *testing.T) {
 	calls := useFormFixture(t, func(call formCall) (int, string) {
 		return 400, `{"errno":125,"message":"Invalid grant"}`
 	})
-	_, err := RefreshToken(context.Background(), "dead", "")
+	_, err := RefreshTokenForClient(context.Background(), "dead", "")
 	if err == nil {
 		t.Fatal("expected an error")
 	}

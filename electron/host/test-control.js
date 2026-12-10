@@ -24,10 +24,11 @@
  * without it — or with a wrong one — is refused 401 before any
  * dispatch. POST /call {method, params} dispatches to the
  * host's REAL call surface (the same function svc:call uses:
- * procCall + svcRouter), plus the Mozilla legs that never used
- * the pipe (mozilla.dashboard / mozilla.tokenPresent — the
- * token VALUE is never returned, only its presence) and the
- * test-only introspection legs (test.ping / test.methods).
+ * procCall + svcRouter), plus the test-only introspection legs
+ * (test.ping / test.methods). The Mozilla legs
+ * (mozilla.dashboard / mozilla.tokenPresent) were deleted in
+ * Phase 3 — the dashboard is covered by the real-payload
+ * contract tests T21/T22, not by a test-only surface.
  * GET /health (token required) reports {ok, pid}.
  *
  * The driver is electron/tools/harness2050-driver.cjs. */
@@ -43,7 +44,7 @@ function isTestMode(env) {
 }
 
 /* createTestControl(deps) — deps: { log, hostLogPath, call,
- * mozillaCall, mozillaTokenPresent, env, randomBytes }.
+ * env, randomBytes }.
  * call(method, params) is REQUIRED for dispatch; without it
  * /call fails honestly. Returns a handle:
  *   { enabled:false }                       — flag absent
@@ -76,7 +77,7 @@ function createTestControl(deps) {
     }
     if (method === 'test.methods') {
       return { methods: ['proc.*', 'tun.*', 'lantern.*',
-        'shell.log', 'mozilla.dashboard', 'mozilla.tokenPresent', 'test.ping', 'test.methods',
+        'shell.log', 'test.ping', 'test.methods',
         'test.stateValue'] };
     }
     /* FIX ROUND 2 (W-e): test-only OBSERVABLE state read — the
@@ -96,14 +97,6 @@ function createTestControl(deps) {
       if (!key) throw new Error('test.stateValue requires a key — the whole-store read is retired (scan 2050 F-02)');
       const value = deps.stateValue(key);
       return { key, value: value === undefined ? null : value };
-    }
-    if (method === 'mozilla.dashboard') {
-      if (typeof deps.mozillaCall !== 'function') throw new Error('mozilla.dashboard is not wired in this host');
-      return deps.mozillaCall(params || {});
-    }
-    if (method === 'mozilla.tokenPresent') {
-      if (typeof deps.mozillaTokenPresent !== 'function') throw new Error('mozilla.tokenPresent is not wired in this host');
-      return { present: !!deps.mozillaTokenPresent() };
     }
     if (typeof deps.call !== 'function') throw new Error('test-control: no call surface configured');
     return deps.call(method, params || {});
