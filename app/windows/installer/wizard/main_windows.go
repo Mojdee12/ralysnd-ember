@@ -44,6 +44,15 @@ const (
 	// rollback entirely.
 	gracefulCloseTimeout = 45 * time.Second
 	progressPoll         = 150 * time.Millisecond
+	// BUILD 2061 — page-ready watchdog: how long a shown page gets
+	// to call back window.ember('ready', page) before the wizard
+	// shows an explicit error instead of sitting white forever
+	// (the v2060 failure mode). 10 s because a page is a local
+	// file: navigation + inline script normally completes in well
+	// under a second, and 10 s still covers a cold WebView2 start,
+	// a slow disk, or an AV scan on first run — while failing fast
+	// enough that no user is left staring at a white window.
+	pageReadyTimeout = 10 * time.Second
 )
 
 //go:embed web/welcome.html
@@ -96,15 +105,109 @@ type wizard struct {
 	mapURI    string
 	shieldURI string
 	iconURI   string
+
+	// BUILD 2061 — file:// page delivery (see showPage): the
+	// per-process temp dir holding the rendered page files, removed
+	// in main() after the message loop ends.
+	pageDir string
+	// BUILD 2061 — ready watchdog state: the timer armed by
+	// showPage and cancelled by the page's ready callback.
+	// readySeen is set by the ready callback under the same mutex
+	// the timeout handler reads, so a ready that lands in the same
+	// instant as the timeout cannot be misreported as a failure.
+	readyMu    sync.Mutex
+	readyTimer *time.Timer
+	readySeen  bool
 }
 
 func (wz *wizard) logf(format string, args ...any) {
 	log.Printf(format, args...)
 }
 
+// showPage renders a page and navigates to it.
+//
+// BUILD 2061 (v2060 white-wizard fix): pages are delivered as
+// file:// URLs, NEVER via SetHtml/NavigateToString.
+// ICoreWebView2::NavigateToString refuses HTML over 2 MB and the
+// pinned go-webview2 discards the E_INVALIDARG HRESULT, so the old
+// path failed silently and the window stayed white forever — every
+// rendered page is ~2.87 MB (the map PNG alone is 2,804,812 B as
+// base64). ICoreWebView2::Navigate has no such limit, so the page
+// is written to a per-process temp file and navigated to by URL.
+// No recompression, no visual change: the file holds the exact
+// rendered bytes the old path tried to pass as a string.
+// The temp dir is removed in main() after the message loop ends.
+//
+// showPage also arms the ready watchdog (pageReadyTimeout): if the
+// page's JS never calls back window.ember('ready', page) — a page
+// that never loads, a broken bridge, a hung WebView2 — the
+// watchdog shows an explicit error naming the page and the
+// timeout instead of leaving a white window.
 func (wz *wizard) showPage(name string, html []byte) {
 	wz.page = name
-	wz.wv.SetHtml(wz.renderPage(html))
+	rendered := wz.renderPage(html)
+	wz.armReadyWatchdog(name)
+	if wz.pageDir == "" {
+		wz.pageDir = filepath.Join(os.TempDir(), fmt.Sprintf("ember-wizard-pages-%d", os.Getpid()))
+	}
+	path, err := writePageFile(wz.pageDir, name, rendered)
+	if err != nil {
+		// The page cannot even be staged: say so explicitly and
+		// close, never sit on a white window pretending to load.
+		wz.disarmReadyWatchdog()
+		wz.logf("page %s: cannot write page file: %v", name, err)
+		msgBox(fmt.Sprintf("The installer wizard could not show the %s page (it could not write its page file: %v). Run Setup again.", name, err), "Ralysnd Ember Setup")
+		wz.terminate()
+		return
+	}
+	wz.wv.Navigate(pageFileURL(path))
+}
+
+// armReadyWatchdog (re)arms the ready watchdog for page: a timer
+// that fires onPageReadyTimeout unless the page's ready callback
+// disarms it first. The previous page's timer, if any, is stopped:
+// only the current page is ever watched.
+func (wz *wizard) armReadyWatchdog(page string) {
+	wz.readyMu.Lock()
+	defer wz.readyMu.Unlock()
+	if wz.readyTimer != nil {
+		wz.readyTimer.Stop()
+	}
+	wz.readySeen = false
+	wz.readyTimer = time.AfterFunc(pageReadyTimeout, func() { wz.onPageReadyTimeout(page) })
+}
+
+// disarmReadyWatchdog cancels the armed watchdog: the current page
+// reported ready, so there is nothing to watch for.
+func (wz *wizard) disarmReadyWatchdog() {
+	wz.readyMu.Lock()
+	defer wz.readyMu.Unlock()
+	if wz.readyTimer != nil {
+		wz.readyTimer.Stop()
+		wz.readyTimer = nil
+	}
+}
+
+// onPageReadyTimeout is the watchdog firing: the page did not call
+// back within pageReadyTimeout. It shows an explicit native error
+// naming the page and the timeout — never a bare "failed", never a
+// white window — and then closes the wizard. A white wizard that
+// pretends to load is worse than a wizard that says it cannot run.
+// Terminate is safe to call from this background goroutine (the
+// go-webview2 WebView interface documents it so).
+func (wz *wizard) onPageReadyTimeout(page string) {
+	wz.readyMu.Lock()
+	seen := wz.readySeen
+	wz.readyTimer = nil
+	wz.readyMu.Unlock()
+	if seen {
+		// The ready callback landed in the same instant as the
+		// timer: the page did load — do not report a failure.
+		return
+	}
+	wz.logf("page %s: no ready callback within %s — showing an explicit error instead of a white window", page, pageReadyTimeout)
+	msgBox(fmt.Sprintf("The installer wizard could not show the %s page within %s. The page did not load — run Setup again. If the problem continues, install \"Microsoft Edge WebView2 Runtime\" from Microsoft and run Setup again.", page, pageReadyTimeout), "Ralysnd Ember Setup")
+	wz.terminate()
 }
 
 func (wz *wizard) renderPage(html []byte) string {
@@ -142,6 +245,14 @@ func (wz *wizard) call(args ...string) (string, error) {
 		if len(args) > 1 {
 			page = args[1]
 		}
+		// BUILD 2061: the page loaded and its script ran — cancel
+		// the ready watchdog before doing anything else. The
+		// readySeen flag (same mutex the timeout handler reads)
+		// covers a ready landing in the same instant as the timer.
+		wz.readyMu.Lock()
+		wz.readySeen = true
+		wz.readyMu.Unlock()
+		wz.disarmReadyWatchdog()
 		wz.logf("page ready: %s", page)
 		switch page {
 		case "folder":
@@ -608,6 +719,14 @@ func main() {
 	}
 	if wz.dataDir != "" {
 		_ = os.RemoveAll(wz.dataDir)
+	}
+	// BUILD 2061: the rendered page files (file:// delivery) are
+	// per-process temp files and must not linger in Temp — the
+	// wizard already cleans its Temp files, and these are no
+	// exception. No user data is ever in them (public page markup
+	// only), and no other process reads them after this point.
+	if wz.pageDir != "" {
+		_ = os.RemoveAll(wz.pageDir)
 	}
 	// The embedded setup payload (primary Setup exe only) is
 	// removed best-effort now that no setup.exe is running: it

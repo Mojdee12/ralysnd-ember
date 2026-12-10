@@ -13,8 +13,10 @@
   - "2.2.0" -> __EMBER_VERSION__ (stamped at build time from the
     [Files] manifest; the sample's version is a placeholder).
   - images are __*_URI__ data-URI placeholders (the Go host inlines
-    the embedded assets; the pages are served standalone via
-    NavigateToString, so there are no relative file URLs).
+    the embedded assets; the pages are delivered as file:// URLs
+    from per-process temp files — BUILD 2061 — so there are no
+    relative file URLs, and NavigateToString's 2 MB limit, which
+    the ~2.87 MB rendered pages exceed, never applies).
   - buttons are real controls wired to window.ember(action):
     Cancel -> ember('cancel'), BEGIN -> ember('next'), x ->
     ember('close'). mousedown on the top bar (not on x) drags the

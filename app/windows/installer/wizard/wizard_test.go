@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"math"
 	"os"
 	"path/filepath"
@@ -556,5 +557,163 @@ func TestSetupArgs(t *testing.T) {
 			strings.Contains(strings.ToLower(a), "run") {
 			t.Fatalf("install args must never launch anything: %q", a)
 		}
+	}
+}
+
+// BUILD 2061 regression locks — the v2060 white-wizard defect:
+// every rendered page is ~2.87 MB, over WebView2 NavigateToString's
+// 2 MB ceiling, and the pinned go-webview2 discards the E_INVALIDARG
+// HRESULT — so SetHtml failed silently and the wizard stayed white
+// forever. The fix delivers pages as file:// URLs (no size limit)
+// with a ready watchdog. These locks fail if the host ever goes
+// back to NavigateToString, if the watchdog disappears, or if the
+// page temp files are not cleaned up on exit.
+
+// TestRenderedPagesExceedNavigateToStringLimit measures the four
+// rendered pages exactly the way renderPage builds them (same
+// data-URI substitutions, same version stamp) and asserts each one
+// EXCEEDS navigateToStringLimit (2 MiB, pinned in pagefile.go from
+// Microsoft Learn: "The htmlContent parameter may not be larger
+// than 2 MB"). This is the proof the old SetHtml path could never
+// show any page — and the reason the file:// delivery must stay.
+// Sizes are logged so the before/after record survives in test
+// output: before the fix these same bytes were passed to
+// NavigateToString; after it they travel as files.
+func TestRenderedPagesExceedNavigateToStringLimit(t *testing.T) {
+	if navigateToStringLimit != 2<<20 {
+		t.Fatalf("navigateToStringLimit = %d, want 2 MiB (2097152)", navigateToStringLimit)
+	}
+	dataURI := func(p string) string {
+		b, err := os.ReadFile(filepath.Join("web", p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b)
+	}
+	mapURI := dataURI("map_backdrop_home.png")
+	shieldURI := dataURI("ember-icon-shield-transparent-2026-12-09.png")
+	iconURI := dataURI("ember-icon-shield-16.png")
+	for _, page := range []string{"welcome", "folder", "installing", "finished"} {
+		raw, err := os.ReadFile(filepath.Join("web", page+".html"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rendered := string(raw)
+		rendered = strings.ReplaceAll(rendered, "__MAP_URI__", mapURI)
+		rendered = strings.ReplaceAll(rendered, "__SHIELD_URI__", shieldURI)
+		rendered = strings.ReplaceAll(rendered, "__ICON16_URI__", iconURI)
+		rendered = strings.ReplaceAll(rendered, "__EMBER_VERSION__", "2.2.0")
+		t.Logf("rendered %s page: %d bytes (NavigateToString limit %d)", page, len(rendered), navigateToStringLimit)
+		if len(rendered) <= navigateToStringLimit {
+			t.Fatalf("rendered %s page is %d bytes, not over the %d-byte NavigateToString limit — the lock no longer proves the old path was broken", page, len(rendered), navigateToStringLimit)
+		}
+		if strings.Contains(rendered, "__MAP_URI__") || strings.Contains(rendered, "__SHIELD_URI__") ||
+			strings.Contains(rendered, "__ICON16_URI__") || strings.Contains(rendered, "__EMBER_VERSION__") {
+			t.Fatalf("rendered %s page still has an unsubstituted placeholder", page)
+		}
+	}
+}
+
+func TestPageFileURL(t *testing.T) {
+	for _, c := range []struct {
+		in, want string
+	}{
+		{`C:\Users\Test User\ember-wizard-pages-123\welcome.html`, "file:///C:/Users/Test%20User/ember-wizard-pages-123/welcome.html"},
+		{`C:\Temp\ember-wizard-pages-1\folder.html`, "file:///C:/Temp/ember-wizard-pages-1/folder.html"},
+		{"/tmp/ember-wizard-pages-1/welcome.html", "file:///tmp/ember-wizard-pages-1/welcome.html"},
+	} {
+		if got := pageFileURL(c.in); got != c.want {
+			t.Fatalf("pageFileURL(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestWritePageFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ember-wizard-pages-1")
+	path, err := writePageFile(dir, "welcome", "<html>hello</html>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != filepath.Join(dir, "welcome.html") {
+		t.Fatalf("path = %q, want %q", path, filepath.Join(dir, "welcome.html"))
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "<html>hello</html>" {
+		t.Fatalf("round-trip = %q", b)
+	}
+	// Rewriting the same page replaces it (showPage re-renders on
+	// every navigation, including back-navigation).
+	if _, err := writePageFile(dir, "welcome", "<html>again</html>"); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(path)
+	if err != nil || string(b) != "<html>again</html>" {
+		t.Fatalf("rewrite = %q, %v", b, err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("page file must be 0600, got %v, %v", st.Mode(), err)
+	}
+}
+
+// TestShowPageUsesFileNavigation pins the BUILD 2061 delivery path
+// in source: showPage must write the rendered page to a file and
+// Navigate to its file:// URL, must arm the ready watchdog, the
+// ready callback must disarm it, the timeout must name the page and
+// the timeout in an explicit error (never a bare "failed"), and
+// main() must remove the page temp dir on exit (the wizard already
+// cleans its Temp files — the page files are no exception). Any
+// SetHtml / NavigateToString anywhere in the host fails the lock.
+func TestShowPageUsesFileNavigation(t *testing.T) {
+	src, err := os.ReadFile("main_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := string(src)
+	// Ban the CALL forms only (comments may name NavigateToString
+	// while explaining why it is gone — the showPage header does).
+	for _, banned := range []string{"SetHtml(", "NavigateToString("} {
+		if strings.Contains(m, banned) {
+			t.Fatalf("main_windows.go must not contain %q — pages go via file:// navigation (BUILD 2061), never NavigateToString", banned)
+		}
+	}
+	for _, need := range []string{
+		"func (wz *wizard) showPage(name string, html []byte)",
+		"wz.wv.Navigate(pageFileURL(path))",
+		"writePageFile(wz.pageDir, name, rendered)",
+		"pageReadyTimeout = 10 * time.Second",
+		"func (wz *wizard) armReadyWatchdog(page string)",
+		"func (wz *wizard) disarmReadyWatchdog()",
+		"func (wz *wizard) onPageReadyTimeout(page string)",
+		"wz.disarmReadyWatchdog()",             // the ready callback cancels the watchdog
+		"wz.readySeen = true",                  // ... and records the ready under the timeout mutex
+		"could not show the %s page within %s", // the timeout error names the page AND the timeout
+		"os.RemoveAll(wz.pageDir)",             // page temp files cleaned on exit
+		"ember-wizard-pages-%d",                // per-process temp dir
+	} {
+		if !strings.Contains(m, need) {
+			t.Fatalf("main_windows.go must contain %q (BUILD 2061 file:// delivery + ready watchdog + cleanup)", need)
+		}
+	}
+	// The watchdog must be armed by showPage itself (not left to a
+	// caller), and the timeout error must be raised by the watchdog
+	// handler — a bare failure string anywhere near the timeout
+	// path would defeat the "name the page and the timeout" rule.
+	show := m[strings.Index(m, "func (wz *wizard) showPage("):]
+	if !strings.Contains(show[:strings.Index(show, "\n}\n")], "wz.armReadyWatchdog(name)") {
+		t.Fatal("showPage must arm the ready watchdog for the page it shows")
+	}
+	timeout := m[strings.Index(m, "func (wz *wizard) onPageReadyTimeout("):]
+	if strings.Contains(timeout, "SetHtml(") || strings.Contains(timeout, "NavigateToString(") {
+		t.Fatal("the watchdog handler must not fall back to NavigateToString")
+	}
+	// The cleanup must sit beside the existing dataDir cleanup in
+	// main()'s post-Run block, so it runs on every exit path that
+	// reaches it (Finish / Cancel / close).
+	if strings.Index(m, "os.RemoveAll(wz.dataDir)") < 0 ||
+		strings.Index(m, "os.RemoveAll(wz.pageDir)") < strings.Index(m, "os.RemoveAll(wz.dataDir)") {
+		t.Fatal("pageDir cleanup must follow the dataDir cleanup in main()'s post-Run block")
 	}
 }
