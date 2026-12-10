@@ -345,6 +345,17 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
     'W-7: English UI, Latin digits only in the new templates');
 }
 
+/* ================= W-8 — Account Mozilla card is live-painted ================= */
+{
+  const acctSrc = stripComments(extractFn(appSrc, 'accountHTML'));
+  ok(!acctSrc.includes('Signed in'),
+    'W-8: Account Mozilla card carries no baked "Signed in" (BUILD 2060 coordinator fix — it is painted live)');
+  ok(acctSrc.includes('acct-moz-pill') && acctSrc.includes('acct-moz-title') && acctSrc.includes('acct-moz-note'),
+    'W-8: Account Mozilla card has live-paint hooks (pill/title/note ids)');
+  ok(appSrc.includes('function paintAccountMozilla') && /paintAccountMozilla\(\)\.catch/.test(appSrc) && appSrc.includes('guardianStatus()'),
+    'W-8: paintAccountMozilla paints the Account card from the core guardianStatus (same source as the Mozilla page)');
+}
+
 /* ================= gate ================= */
 {
   ok(!fs.existsSync(path.join(__dirname, 'route2051-stub-test.cjs')),

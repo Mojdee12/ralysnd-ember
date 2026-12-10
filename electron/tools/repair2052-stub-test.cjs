@@ -25,7 +25,7 @@
  *       ellipsis); the backdrop is the APPROVED sample asset,
  *       byte-pinned (scalefix ruling: the shipped asset IS the
  *       route2 sample's — no deviation); build script
- *       carries the dep-audit gate + BuildNumber 2059.
+ *       carries the dep-audit gate + BuildNumber 2060.
  * Run: node electron/tools/repair2052-stub-test.cjs
  * BUILD 2059 (R-HTTP): the preload bridge is DELETED — the
  * suite drives the REAL HTTP API server (shared
@@ -272,7 +272,7 @@ let EC = null, CTRLS = null;
     ok(/\.krow \.t\{[^}]*min-width:0/.test(cssSrc), 'W6: krow labels can shrink inside the frame (min-width:0)');
     ok(/\.krow \.val\{[^}]*text-overflow:ellipsis/.test(cssSrc), 'W6: krow values ellipsis instead of pushing labels off-frame');
     ok(!/\.ring\.pill\s*\{/.test(cssSrc) && !/\.ring-s\s*\{/.test(cssSrc), 'W6: the ring CONNECT CSS rules are deleted, not hidden (the .ring marker halo for map pins is a different, non-control rule and stays)');
-    ok(/\$BuildNumber = 2059/.test(buildSrc) || /BuildNumber = 2059/.test(buildSrc), 'W6/build: BuildNumber default is 2059 (BUILD 2059 re-pin — standard per-build bump)');
+    ok(/\$BuildNumber = 2060/.test(buildSrc) || /BuildNumber = 2060/.test(buildSrc), 'W6/build: BuildNumber default is 2060 (BUILD 2060 re-pin — standard per-build bump)');
     const backdrop = fs.readFileSync(path.join(rendererDir, '..', 'assets', 'map_backdrop_home.webp'));
     const crypto = require('crypto');
     const md5 = crypto.createHash('md5').update(backdrop).digest('hex');

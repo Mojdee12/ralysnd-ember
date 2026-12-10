@@ -48,7 +48,7 @@
 # the pipeline so a CI runner death preserves the completed steps'
 # logs + timings and pinpoints the death section. Full runs every
 # section in the original order (the local full-run behaviour).
-param([string]$AppVersion, [int]$BuildNumber = 2059,
+param([string]$AppVersion, [int]$BuildNumber = 2060,
     [ValidateSet('Full', 'Locks', 'Build', 'ContractSuite', 'TierB', 'Package', 'Smoke')][string]$Stage = 'Full')
 $ErrorActionPreference = 'Stop'
 
@@ -223,8 +223,9 @@ $stubSuites = @(
     # FIX ROUND 3: the koffi FFI regression lock (validating
     # fake-koffi drives every win32 FFI path of the host).
     'ffi2050-stub-test.cjs',
-    # BUILD 2051 (Burning Route): the appearance lock.
-    'route2051-stub-test.cjs',
+    # BUILD 2060 win-fresh (Control Deck): the appearance lock —
+    # route2051 retired with the TOPSTRIP look it pinned.
+    'winfresh2060-stub-test.cjs',
     # BUILD 2052: the repair locks (W1–W6).
     'repair2052-stub-test.cjs',
     # BUILD 2053: the convicted-defect locks (M1–M5).

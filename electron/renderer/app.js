@@ -302,6 +302,13 @@ function selectedProfileFromPicker() {
 async function syncSubsProfilesToStore() {
   const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
   if (!S || typeof S.allSubscriptions !== 'function' || typeof S.profilesOf !== 'function') return 0;
+  /* BUILD 2060 (coordinator fix): a re-parse assigns fresh random
+   * ids on every UPDATE, so the stored selectedProfileId used to
+   * dangle and selection silently jumped to keep[0] — the user's
+   * pick was lost on every refresh. Preserve the pick by identity
+   * (subId + name + address + port) instead. */
+  const selBefore = selectedProfile();
+  const selKey = selBefore ? [selBefore.subId || '', selBefore.name || '', selBefore.address || '', selBefore.port || ''].join('|') : null;
   const keep = (store.profiles || []).filter((p) => !p.subId);
   let added = 0;
   for (const sub of S.allSubscriptions()) {
@@ -310,10 +317,16 @@ async function syncSubsProfilesToStore() {
     added += fresh.length;
   }
   store.profiles = keep;
+  let reselected = false;
+  if (selKey) {
+    const same = keep.find((p) => [p.subId || '', p.name || '', p.address || '', p.port || ''].join('|') === selKey);
+    if (same && same.id !== store.selectedProfileId) { store.selectedProfileId = same.id; reselected = true; }
+  }
   if ((!store.selectedProfileId || !keep.some((p) => p.id === store.selectedProfileId)) && keep.length) {
     store.selectedProfileId = keep[0].id;
-    await storeSet('selectedProfileId', store.selectedProfileId);
+    reselected = true;
   }
+  if (reselected) await storeSet('selectedProfileId', store.selectedProfileId);
   await persistProfiles();
   if (currentScreen === 'servers') renderServersPage();
   return added;
@@ -691,11 +704,11 @@ function accountHTML() {
  </div>
  <div style="display:flex;flex-direction:column;gap:16px;min-height:0">
   <div class="panel">
-   <div class="phead"><span class="ptitle">Mozilla account</span><span class="pill ok"><span class="dot"></span>Signed in</span></div>
-   <div style="font-size:17px;font-weight:700">Firefox Account &middot; Verified</div>
-   <div class="note" style="margin-top:5px">Mozilla VPN subscription active. Managed from the Mozilla page.</div>
-   <div class="kv" style="margin-top:10px"><span class="k">Subscription</span><span class="v">Mozilla VPN &middot; Active</span></div>
-   <div class="kv"><span class="k">Guardian relay</span><span class="v">451 &middot; Off</span></div>
+   <div class="phead"><span class="ptitle">Mozilla account</span><span class="pill" id="acct-moz-pill"><span class="dot"></span><span id="acct-moz-pill-txt">Unknown</span></span></div>
+   <div style="font-size:17px;font-weight:700" id="acct-moz-title">Account state unknown</div>
+   <div class="note" style="margin-top:5px" id="acct-moz-note">Checking the Mozilla core&hellip;</div>
+   <div class="kv" style="margin-top:10px"><span class="k">Subscription</span><span class="v" id="acct-moz-sub">&mdash;</span></div>
+   <div class="kv"><span class="k">Guardian relay</span><span class="v" id="acct-moz-relay">&mdash;</span></div>
    <div style="margin-top:14px"><span class="btn" data-action="account-open-mozilla">Open Mozilla page</span></div>
   </div>
   <div class="panel" style="flex:1">
@@ -4052,6 +4065,54 @@ function wireAccountPage() {
   dis('account-change-password', 'There is no Ember account password on this machine — sign-in lives in the Mozilla core.');
   dis('account-signout-everywhere', 'Sign-out everywhere is not available in this build — sign out removes the session on this machine only.');
   dis('account-export-diag', 'No diagnostics export exists on Windows yet — the Logs page and the problem report hold the diagnostics that exist.');
+  paintAccountMozilla().catch(() => {});
+}
+
+/* BUILD 2060 (coordinator fix): the Account page's Mozilla card was
+ * baked static copy ("Signed in / Firefox Account · Verified") while
+ * the Mozilla page in the same session painted "Account state
+ * unknown" — a false state whenever no account is signed in.
+ * The card is now painted live from the core's own guardianStatus,
+ * exactly like paintMozillaAccount: signed in only when the core
+ * reports an active account, honest unknown on any failure. */
+async function paintAccountMozilla() {
+  const pill = document.getElementById('acct-moz-pill');
+  const pillTxt = document.getElementById('acct-moz-pill-txt');
+  const title = document.getElementById('acct-moz-title');
+  const note = document.getElementById('acct-moz-note');
+  const sub = document.getElementById('acct-moz-sub');
+  const relay = document.getElementById('acct-moz-relay');
+  if (!pill || !title) return;
+  const set = (el, txt) => { if (el) el.textContent = txt; };
+  try {
+    await CTRLS.mozilla.ensureCoreRunning();
+    const st = await CTRLS.mozilla.guardianStatus();
+    const acct = st && st.active_account && (st.active_account.email || st.active_account.name);
+    if (acct) {
+      pill.className = 'pill ok';
+      set(pillTxt, 'Signed in');
+      set(title, acct);
+      const exp = st && st.pass_expires_at ? Number(st.pass_expires_at) : 0;
+      const fresh = window.EmberControllers.mozillaPassFreshEnough(exp, Date.now());
+      set(note, 'Signed in via the Mozilla core — Guardian pass ' + (exp ? (fresh ? 'fresh.' : 'not fresh yet.') : 'state not reported by the core.'));
+      set(sub, 'Mozilla VPN');
+      set(relay, '451 relay');
+    } else {
+      pill.className = 'pill';
+      set(pillTxt, 'Not signed in');
+      set(title, 'Not signed in');
+      set(note, 'The core reports no active account. Sign in on the Mozilla page.');
+      set(sub, '—');
+      set(relay, '—');
+    }
+  } catch (e) {
+    pill.className = 'pill';
+    set(pillTxt, 'Unknown');
+    set(title, 'Account state unknown');
+    set(note, 'The Mozilla core did not answer: ' + String((e && e.message) || e).slice(0, 120));
+    set(sub, '—');
+    set(relay, '—');
+  }
 }
 
 function wireControls() {

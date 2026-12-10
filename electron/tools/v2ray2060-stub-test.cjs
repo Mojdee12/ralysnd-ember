@@ -417,6 +417,18 @@ function makeStub(speedTestImpl) {
   check('T13 v2ray-subs.js loaded by index.html', indexHtml.includes('<script src="v2ray-subs.js"></script>'));
   check('T13 profiles.js loaded before v2ray-subs.js', indexHtml.indexOf('<script src="profiles.js"') < indexHtml.indexOf('<script src="v2ray-subs.js"') && indexHtml.indexOf('<script src="v2ray-subs.js"') < indexHtml.indexOf('<script src="app.js"'));
 
+  /* ---------- T14: selection survives subscription re-parse ---------- */
+  /* BUILD 2060 (coordinator fix): parseLink assigns a fresh random id
+   * on every parse, so syncSubsProfilesToStore used to drop the user's
+   * pick on every UPDATE (selection jumped to keep[0]). The sync now
+   * re-points the selection by identity (subId + name + address +
+   * port). Lock the shape here. */
+  const appSrcT14 = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+  const syncStart = appSrcT14.indexOf('async function syncSubsProfilesToStore');
+  const syncEnd = appSrcT14.indexOf('function selectedProfileFor', syncStart);
+  const syncSrc = (syncStart >= 0 && syncEnd > syncStart) ? appSrcT14.slice(syncStart, syncEnd) : '';
+  check('T14 selection survives subscription re-parse by identity', syncSrc.includes('selKey') && syncSrc.includes('keep.find') && syncSrc.includes("p.subId || ''"));
+
   /* ---------- LIVE (opt-in, environment-dependent, NOT a gate) ---------- */
   if (process.argv.includes('--live')) {
     console.log('--- LIVE (environment-dependent, not a gate) ---');
