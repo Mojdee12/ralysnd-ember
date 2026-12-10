@@ -1,0 +1,473 @@
+'use strict';
+/* BUILD 2060 — Lantern KEEP-VERBATIM contract suite (engine-2060-lantern).
+ * Proves the radiance v10.0.5-beta.1 integration carried from v2059
+ * (fe6979e) still connects / disconnects / reports status through the
+ * REAL renderer code against the REAL host manager, with the REAL
+ * radiance wire shapes (bare-string /vpn/status), and that the keep
+ * is byte-identical to v2059 except for this file itself.
+ *
+ * Method (reverse_engineering skill): every kept line ties to a
+ * concrete anchor (file + function/line); confirmed findings are
+ * separated from inferences; live connect on the owner's PC and
+ * real speed are UNPROVEN by definition and are listed as such in
+ * build2060-lantern-log.md — never claimed here.
+ *
+ * Parts:
+ *   A. Manager level — the real LanternManager with scripted seams
+ *      (fake proc/adapter/transport, after lantern2050-stub-test).
+ *   B. Renderer level — the real controllers.js LanternEngine under
+ *      the stub host (repair2048g shape) with a scriptable daemon.
+ *   C. Source locks — the fetch/build recipes, the route table, the
+ *      wiring, and SHA-256 hash locks on the four Lantern-owned
+ *      files (byte-identical to v2059 fe6979e).
+ * Run: node electron/tools/lantern2060-stub-test.cjs (exit 0 = gate). */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const rootDir = path.join(__dirname, '..', '..');
+const hostDir = path.join(__dirname, '..', 'host');
+const rendererDir = path.join(__dirname, '..', 'renderer');
+const { createCorePaths } = require(path.join(hostDir, 'core-paths'));
+const { LanternManager, ALLOWLIST, validateLanternDataPath, isLanternDataPath,
+  lanternPrincipalsFor, directorySecurity } =
+  require(path.join(hostDir, 'lantern-manager'));
+const { startStubHost } = require('./http-stub-host.cjs');
+
+let fails = 0, count = 0;
+const ok = (cond, name, extra) => {
+  count++;
+  console.log((cond ? 'ok   ' : 'FAIL ') + name + (!cond && extra ? ' :: ' + extra : ''));
+  if (!cond) fails++;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const read = (rel) => fs.readFileSync(path.join(rootDir, rel), 'utf8');
+
+/* ================= Part A: manager level ================= */
+const HOST_SID = 'S-1-5-21-1111111111-2222222222-3333333333-1001';
+const FOREIGN_SID = 'S-1-5-21-9999999999-8888888888-7777777777-1001';
+function tmpDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'lan2060-')); }
+function installRoot() {
+  const r = tmpDir();
+  fs.mkdirSync(path.join(r, 'lantern'), { recursive: true });
+  fs.writeFileSync(path.join(r, 'lantern', 'lanternd.exe'), 'fake');
+  return r;
+}
+function fakeAdapter(owner) {
+  const state = { owner };
+  return {
+    enablePrivileges() { return null; },
+    inspect(dir) {
+      let st;
+      try { st = fs.lstatSync(dir); } catch { return { exists: false }; }
+      return { exists: true, isDir: st.isDirectory(), isReparse: st.isSymbolicLink(), owner: state.owner };
+    },
+    create(dir) { fs.mkdirSync(dir, { recursive: true }); return true; },
+    repair() { state.owner = HOST_SID; return null; },
+    owner() { return state.owner; },
+  };
+}
+function fakeProc(running) {
+  const rec = { starts: [], stops: [] };
+  const state = { name: 'lanternd', running: !!running, pid: running ? 4242 : 0, exitCode: -1, exited: !running };
+  return { rec,
+    async start(spec) { rec.starts.push(spec); state.running = true; state.pid = 4242; state.exited = false; return Object.assign({}, state); },
+    async stop(name) { rec.stops.push(name); state.running = false; state.exited = true; return Object.assign({}, state); },
+    state(name) { return Object.assign({}, state, { name }); } };
+}
+function makeMgr(over) {
+  over = over || {};
+  const programData = tmpDir();
+  const mgr = new LanternManager(Object.assign({
+    corePaths: createCorePaths(installRoot()),
+    log: { log: () => {} },
+    procManager: fakeProc(false),
+    env: { ProgramData: programData },
+    platform: 'linux',
+    dirAdapter: fakeAdapter(HOST_SID),
+    currentPrincipal: () => ({ sid: HOST_SID, elevatedAdmin: true }),
+    authenticate: async () => null,
+    dialPipe: async () => ({ destroy() {} }),
+    transportFactory: { send: async () => ({ status: 200, body: Buffer.from('"connected"', 'utf8') }) },
+    budgets: { pipeWait: 1000, call: 20000, connect: 300000, cap: 90000, capConnect: 300000 },
+  }, over));
+  mgr.testProgramData = programData;
+  return mgr;
+}
+const dataDirOf = (mgr) => path.join(mgr.testProgramData, 'Lantern');
+
+async function partA() {
+  /* A1 — B-LAN containment at the manager: the allowlist is EXACTLY
+   * 2049's six endpoints. A 7th pair is refused before any transport. */
+  ok(ALLOWLIST.size === 6 &&
+     ['GET /vpn/status', 'POST /vpn/connect', 'POST /vpn/disconnect',
+      'GET /server/selected', 'POST /server/selected', 'GET /servers']
+      .every((e) => ALLOWLIST.has(e)),
+    'L2060-M1 allowlist is exactly the six 2049 endpoints (B-LAN containment)');
+  {
+    const proc = fakeProc(true);
+    const sends = [];
+    const mgr = makeMgr({ procManager: proc,
+      transportFactory: { send: async (req) => { sends.push(req); return { status: 200, body: Buffer.from('{}', 'utf8') }; } } });
+    let errAdd = '';
+    try { await mgr.call({ method: 'POST', path: '/servers/add', body: { tag: 'x' } }); } catch (e) { errAdd = e.message; }
+    ok(/is not an allowed Lantern call/.test(errAdd) && sends.length === 0,
+      'L2060-M1a POST /servers/add (private-server delivery) is refused by the allowlist — no transport send', errAdd);
+    let errSse = '';
+    try { await mgr.call({ method: 'GET', path: '/vpn/status/events' }); } catch (e) { errSse = e.message; }
+    ok(/is not an allowed Lantern call/.test(errSse) && sends.length === 0,
+      'L2060-M2 GET /vpn/status/events (SSE, not in the allowlist) is refused — no transport send', errSse);
+  }
+  /* A2 — no server-selection implementation exists on the manager. */
+  {
+    const mgr = makeMgr({});
+    ok(typeof mgr.addPrivateServer === 'undefined' && typeof mgr.setSmartRouting === 'undefined',
+      'L2060-M9 no addPrivateServer / setSmartRouting exists on the manager');
+    const src = read('electron/host/lantern-manager.js');
+    ok(!/(^|\n)\s*(async\s+)?addPrivateServer\s*\(/.test(src) &&
+       !/(^|\n)\s*(async\s+)?setSmartRouting\s*\(/.test(src) &&
+       !/addPrivate\s*\(/.test(src),
+      'L2060-M9a the manager source defines no private-server / smart-routing method (the B-LAN comment names them only to forbid them)');
+  }
+  /* A3 — call() passes the radiance bare-string body through as a
+   * string, and parses a JSON object body to an object. */
+  {
+    const mgr = makeMgr({ procManager: fakeProc(true),
+      transportFactory: { send: async (req) => req.path === '/vpn/status'
+        ? { status: 200, body: Buffer.from('"connected"', 'utf8') }
+        : { status: 200, body: Buffer.from('{"id":"srv-a"}', 'utf8') } } });
+    const st = await mgr.call({ method: 'GET', path: '/vpn/status' });
+    ok(st.status === 200 && st.body === 'connected' && typeof st.body === 'string',
+      'L2060-M6 call() passes the bare-string status body through as the string "connected"');
+    const sel = await mgr.call({ method: 'GET', path: '/server/selected' });
+    ok(sel.status === 200 && sel.body && sel.body.id === 'srv-a',
+      'L2060-M6a call() parses a JSON object body to an object');
+  }
+  /* A4 — settleForQuit (R-27): disconnect FIRST, then stop; a
+   * no-daemon quit is a no-op. This is the leaves-behind proof:
+   * after quit there is no live tunnel and no live daemon. */
+  {
+    const order = [];
+    const proc = fakeProc(true);
+    const mgr = makeMgr({ procManager: proc,
+      transportFactory: { send: async (req) => { order.push(req.method + ' ' + req.path); return { status: 200, body: Buffer.from('{}', 'utf8') }; } } });
+    const r = await mgr.settleForQuit();
+    ok(r.stopped === true && order[0] === 'POST /vpn/disconnect' && proc.rec.stops.length === 1 &&
+       proc.state('lanternd').running === false,
+      'L2060-M5 settleForQuit disconnects first, then stops the daemon (nothing left behind)', JSON.stringify(order));
+    const idle = makeMgr({ procManager: fakeProc(false) });
+    const r2 = await idle.settleForQuit();
+    ok(r2.stopped === false, 'L2060-M5a settleForQuit with no daemon is a no-op');
+  }
+  /* A5 — leaf pin (2048 A-2), the 2060 re-lock: traversals that do
+   * NOT land on the leaf are refused. */
+  {
+    const pd = 'C:\\ProgramData';
+    let bad = 0;
+    for (const p of ['C:\\ProgramData\\Lantern\\..\\Evil', 'C:\\Temp\\Lantern', 'C:\\ProgramData\\LanternX']) {
+      try { validateLanternDataPath(p, { ProgramData: pd }); } catch { bad++; }
+    }
+    ok(bad === 3 && validateLanternDataPath('C:\\ProgramData\\Lantern', { ProgramData: pd }).endsWith('Lantern'),
+      'L2060-M4 leaf pin refuses traversals / foreign paths and accepts the exact leaf');
+    ok(isLanternDataPath('C:\\ProgramData\\Lantern\\logs', { ProgramData: pd }) === true,
+      'L2060-M7 isLanternDataPath covers the logs subpath (R-07 exception)');
+  }
+}
+
+/* ================= Part B: renderer level ================= */
+const S = {
+  calls: [], daemonRunning: true, vpnWord: 'disconnected',
+  statusScript: null, holdConnect: false, connectRelease: null,
+  connectPosts: 0, connectFlips: true, disconnectFlips: true, selected: null,
+};
+function resetLanternFake() {
+  S.calls = []; S.daemonRunning = true; S.vpnWord = 'disconnected';
+  S.statusScript = null; S.holdConnect = false; S.connectRelease = null;
+  S.connectPosts = 0; S.connectFlips = true; S.disconnectFlips = true; S.selected = null;
+}
+async function svcImpl(method, params) {
+  S.calls.push([method, params]);
+  switch (method) {
+    case 'shell.log': return { ok: true };
+    case 'lantern.state': return { running: S.daemonRunning, pid: 4242, exitCode: -1, exited: !S.daemonRunning };
+    case 'lantern.start': S.daemonRunning = true; return { name: 'lanternd', running: true, pid: 4242 };
+    case 'lantern.stop': S.daemonRunning = false; return { name: 'lanternd', running: false, pid: 0 };
+    case 'lantern.call': {
+      const p = params.path;
+      if (p === '/vpn/status') {
+        let w = S.vpnWord;
+        if (Array.isArray(S.statusScript) && S.statusScript.length) w = S.statusScript.shift();
+        S.vpnWord = w;
+        return { status: 200, body: JSON.stringify(w) };
+      }
+      if (p === '/vpn/connect') {
+        S.connectPosts++;
+        if (S.holdConnect) {
+          await new Promise((resolve) => { S.connectRelease = resolve; });
+        }
+        if (S.connectFlips) S.vpnWord = 'connected';
+        return { status: 200, body: JSON.stringify({ ok: true }) };
+      }
+      if (p === '/vpn/disconnect') {
+        if (S.disconnectFlips) S.vpnWord = 'disconnected';
+        return { status: 200, body: JSON.stringify({ ok: true }) };
+      }
+      if (p === '/servers') return { status: 200, body: JSON.stringify([{ id: 'srv-a' }, { id: 'srv-b' }]) };
+      if (p === '/server/selected' && params.method === 'GET') return { status: 200, body: JSON.stringify({ id: S.selected || 'srv-a' }) };
+      if (p === '/server/selected' && params.method === 'POST') { S.selected = params.body && params.body.id; return { status: 200, body: JSON.stringify({ ok: true }) }; }
+      return { status: 200, body: JSON.stringify({}) };
+    }
+    default: return { ok: true };
+  }
+}
+
+let EC = null;
+let wordHistory = [];
+async function partB() {
+  global.window = { __appRoot: 'C:\\app', __emberSettings: { tunMode: true } };
+  const host = await startStubHost({
+    hostCall: svcImpl,
+    meta: async () => ({ userData: 'C:\\ud' }),
+    speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
+    fetchText: async () => ({ ok: true, text: 'x' }),
+    mozillaDashboard: async () => ({ status: 404, json: {}, text: '' }),
+  });
+  try {
+    const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
+    eval(ctrlSrc); // eslint-disable-line no-eval
+    EC = global.window.EmberControllers;
+    ok(!!EC && EC.controllers && !!EC.controllers.lantern, 'L2060-R0 the real renderer controllers load under the stub host');
+    const lan = EC.controllers.lantern;
+    lan.connectBudgetMs = 4000; lan.disconnectBudgetMs = 2000; lan.pollPauseMs = 20;
+    const word = (e) => EC.engineState.get(e);
+    const origSet = EC.engineState.set.bind(EC.engineState);
+    EC.engineState.set = (k, v) => { if (k === 'lantern') wordHistory.push(v); return origSet(k, v); };
+    const reset = () => {
+      resetLanternFake();
+      wordHistory = [];
+      lan._vpnWord = '';
+      EC.engineState.set('lantern', 'Idle');
+      wordHistory = [];
+    };
+
+    /* R1 — D-1 regression lock at the renderer: the bare JSON
+     * string "connected" IS the word; connect resolves Connected. */
+    reset();
+    S.statusScript = ['connecting', 'connected'];
+    const r1 = await lan.connect();
+    ok(r1 && r1.ok === true && r1.word === 'connected' && word('lantern') === 'Connected' && lan.running === true,
+      'L2060-R1 (D-1 lock) bare-string "connected" resolves connect to Connected; running follows the daemon word');
+    /* R1a — the parser itself, directly: object shape accepted for
+     * robustness, but the string is the contract. */
+    reset();
+    S.statusScript = ['connected'];
+    const w1 = await lan._statusWord();
+    ok(w1 === 'connected', 'L2060-R1a _statusWord reads the bare-string body as the word "connected"');
+
+    /* R2 — "disconnected" never paints Connected (exact-word
+     * discipline, C4): the failure names the daemon's word. */
+    reset();
+    S.statusScript = null; S.vpnWord = 'disconnected'; S.connectFlips = false;
+    let err2 = '';
+    try { await lan.connect(); } catch (e) { err2 = e.message; }
+    ok(!!err2 && /"disconnected"/.test(err2) && word('lantern') === 'Failed' &&
+       !wordHistory.includes('Connected'),
+      'L2060-R2 a daemon stuck on "disconnected" fails honestly naming the word; Connected is never painted', err2);
+
+    /* R3 — W2 verdict gate: while POST /vpn/connect is IN FLIGHT,
+     * a "disconnected" poll is the PRE-connect state, not a
+     * verdict. No early Failed; resolves Connected once the
+     * daemon flips. */
+    reset();
+    S.holdConnect = true;
+    S.statusScript = ['disconnected', 'disconnected', 'disconnected', 'connected', 'connected'];
+    const p3 = lan.connect();
+    await sleep(120);
+    ok(!wordHistory.includes('Failed'),
+      'L2060-R3a (W2) pre-connect "disconnected" polls do not fail the connect while the POST is in flight', JSON.stringify(wordHistory));
+    S.holdConnect = false;
+    if (S.connectRelease) S.connectRelease();
+    const r3 = await p3;
+    ok(r3 && r3.ok === true && word('lantern') === 'Connected' && !wordHistory.includes('Failed'),
+      'L2060-R3 (W2) the held connect resolves Connected once the daemon reports it; Failed never painted');
+
+    /* R4 — slow connect: the POST holds 300 ms, status reads
+     * "connecting" then "connected" — the poll owns the verdict. */
+    reset();
+    S.holdConnect = true;
+    S.statusScript = ['connecting', 'connecting', 'connected'];
+    const p4 = lan.connect();
+    await sleep(300);
+    S.holdConnect = false;
+    if (S.connectRelease) S.connectRelease();
+    const r4 = await p4;
+    ok(r4 && r4.ok === true && word('lantern') === 'Connected',
+      'L2060-R4 slow connect (300 ms held POST, connecting -> connected) resolves Connected by polling');
+
+    /* R5 — disconnect honesty (F-17 for Lantern): the daemon
+     * stays "connected" — the word stays Connected, never
+     * Failed-over-live. */
+    reset();
+    S.vpnWord = 'connected'; S.disconnectFlips = false;
+    lan._vpnWord = 'connected';
+    EC.engineState.set('lantern', 'Connected'); wordHistory = [];
+    let err5 = '';
+    try { await lan.disconnect(); } catch (e) { err5 = e.message; }
+    ok(/still connected/.test(err5) && word('lantern') === 'Connected' && !wordHistory.includes('Failed') &&
+       !wordHistory.includes('Idle') && lan.running === true,
+      'L2060-R5 disconnect that does not take effect keeps Connected (never Failed-over-live)', err5);
+
+    /* R6 — disconnect success polls to Idle. */
+    reset();
+    S.vpnWord = 'connected'; S.disconnectFlips = true;
+    lan._vpnWord = 'connected';
+    const r6 = await lan.disconnect();
+    ok(r6 && r6.ok === true && word('lantern') === 'Idle' && lan.running === false,
+      'L2060-R6 disconnect polls the daemon to "disconnected" and idles the word; running clears');
+
+    /* R7 — single-flight connect: two concurrent callers share ONE
+     * POST /vpn/connect (D-8). */
+    reset();
+    S.statusScript = ['connected'];
+    const [a7, b7] = await Promise.all([lan.connect(), lan.connect()]);
+    ok(a7.ok === true && b7.ok === true && S.connectPosts === 1,
+      'L2060-R7 single-flight: two concurrent connect() calls share one POST /vpn/connect', 'posts=' + S.connectPosts);
+
+    /* R8 — cancel: disconnect() during an in-flight connect
+     * supersedes it (generation) — Idle, no dialog, no Failed. */
+    reset();
+    S.holdConnect = true;
+    S.statusScript = ['connecting', 'connecting', 'connecting', 'disconnected', 'disconnected'];
+    const p8 = lan.connect();
+    await sleep(100);
+    const d8 = await lan.disconnect();
+    let err8 = null;
+    try { await p8; } catch (e) { err8 = e; }
+    S.holdConnect = false;
+    if (S.connectRelease) S.connectRelease();
+    ok(!!err8 && err8.cancelled === true && d8 && d8.ok === true && word('lantern') === 'Idle' &&
+       !wordHistory.includes('Failed'),
+      'L2060-R8 cancel: disconnect during connect supersedes it (Idle, cancelled, never Failed)', err8 && err8.message);
+
+    /* R9 — server cycle order (keep lock): the pick posts BEFORE
+     * /vpn/connect. */
+    reset();
+    S.statusScript = ['connected'];
+    S.calls = [];
+    await lan.connect('srv-b');
+    const verbs = S.calls.filter((c) => c[0] === 'lantern.call').map((c) => c[1].method + ' ' + c[1].path);
+    ok(JSON.stringify(verbs) === '["POST /server/selected","POST /vpn/connect","GET /vpn/status"]' &&
+       S.selected === 'srv-b' && word('lantern') === 'Connected',
+      'L2060-R9 connect(serverId) posts the pick before /vpn/connect and takes the word from /vpn/status', JSON.stringify(verbs));
+
+    /* R10 — B-LAN containment at the renderer: private-server and
+     * smart-routing entry points refuse with the allow-list reason. */
+    let errA = '', errS = '';
+    try { await lan.addPrivateServer(); } catch (e) { errA = e.message; }
+    try { await lan.setSmartRouting(); } catch (e) { errS = e.message; }
+    ok(/allow-list/.test(errA) && /allow-list/.test(errS),
+      'L2060-R10 addPrivateServer / setSmartRouting refuse with the allow-list reason', errA + ' / ' + errS);
+  } finally {
+    try { await host.stop(); } catch {}
+    try { if (host.restore) host.restore(); } catch {}
+  }
+}
+
+/* ================= Part C: source locks ================= */
+function partC() {
+  const fetchSrc = read('scripts/fetch-windows-sidecars.ps1');
+  ok(/e28b97171b177fda824f06644c45a4c73df7782b/.test(fetchSrc),
+    'L2060-S1 fetch pins radiance e28b97171b177fda824f06644c45a4c73df7782b');
+  ok(/831f4190419979a0bab356c5d7acaa907dc638ba57ef228d6b49c9667fe2a4bf/.test(fetchSrc),
+    'L2060-S1a fetch pins the radiance zip SHA-256');
+  ok(/with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api/.test(fetchSrc) &&
+     !/tags '[^']*novpn/.test(fetchSrc),
+    'L2060-S1b lanternd builds FULL-VPN tags — no novpn in the tag list');
+  ok(/common\.Version=v10\.0\.5-beta\.1/.test(fetchSrc),
+    'L2060-S1c fetch sets common.Version=v10.0.5-beta.1 (the binary self-identifies)');
+  ok(/wintun\.dll/.test(fetchSrc) && /lanternd\.exe/.test(fetchSrc),
+    'L2060-S1d fetch stages lanternd.exe with wintun.dll beside it');
+  const buildSrc = read('scripts/build-windows.ps1');
+  ok(/@\('lantern', 'lanternd\.exe', 'the Lantern engine will report unavailable', 'required'\)/.test(buildSrc),
+    'L2060-S2 build stages lanternd.exe as REQUIRED (SCAN 2048 F-11 — a missing sidecar fails the build)');
+  const apiSrc = read('electron/host/http-api.js');
+  for (const r of ["pattern: ['api', 'lantern', 'start']", "pattern: ['api', 'lantern', 'stop']",
+                   "pattern: ['api', 'lantern', 'state']", "pattern: ['api', 'lantern', 'call']",
+                   "pattern: ['api', 'lantern', 'status']", "pattern: ['api', 'lantern', 'logs']",
+                   "pattern: ['api', 'lantern', 'data-dir']"]) {
+    ok(apiSrc.includes(r), 'L2060-S3 http-api carries the Lantern route ' + r);
+  }
+  const mainSrc = read('electron/main.js');
+  ok(/new LanternManager\(\{ corePaths, log: hostLog, procManager \}\)/.test(mainSrc),
+    'L2060-S4 main.js constructs the LanternManager on the host');
+  ok(/new QuitSettle\(\{ proc: procManager, lantern: lanternManager, log: hostLog \}\)/.test(mainSrc),
+    'L2060-S4a main.js wires the LanternManager into quit-settle (R-27)');
+  ok(/app\.on\('before-quit'/.test(mainSrc) && /await quitSettle\.settleForQuit\(\)/.test(mainSrc),
+    'L2060-S4b main.js holds before-quit while quitSettle.settleForQuit() runs (R-27 wired — the daemon is stopped at quit)');
+  const intSrc = read('electron/host/integration.js');
+  ok(/case 'lantern\.start'/.test(intSrc) && /case 'lantern\.stop'/.test(intSrc) &&
+     /case 'lantern\.state'/.test(intSrc) && /case 'lantern\.call'/.test(intSrc),
+    'L2060-S5 integration dispatches lantern.start/stop/state/call to the manager');
+  const ctrlSrc = read('electron/renderer/controllers.js');
+  ok(/function lanternStatusWord\(body\) \{\s*\n\s*if \(typeof body === 'string'\)/.test(ctrlSrc),
+    'L2060-S6a lanternStatusWord takes the bare-string body as the contract (D-1)');
+  ok(/const LANTERN_CONNECT_BUDGET_MS = 240000;/.test(ctrlSrc) &&
+     /const LANTERN_DISCONNECT_BUDGET_MS = 30000;/.test(ctrlSrc),
+    'L2060-S6b connect resolves by 240 s polling, disconnect by 30 s polling (D-4/D-6)');
+  ok(/Smart routing is not in the host Lantern API allow-list yet/.test(ctrlSrc),
+    'L2060-S6c setSmartRouting refusal text is the allow-list reason');
+  /* The dead Q7 control is gone in the v2059 template: no
+   * lantern:// chip, no private-server row on the Lantern page. */
+  const tpl = JSON.parse(read('electron/renderer/templates.json'));
+  ok(!/lantern:\/\//.test(tpl.lantern) && !/addPrivate/i.test(tpl.lantern) &&
+     !/Private servers are not in/.test(tpl.lantern),
+    'L2060-S7 the Lantern page carries no lantern:// chip and no private-server row (Q7 closed in v2059)');
+  /* No forbidden name anywhere in the Lantern integration. The
+   * needle is built from parts so this file itself never carries
+   * the literal. */
+  const lanternFiles = [
+    'electron/host/lantern-manager.js', 'electron/host/http-api.js',
+    'electron/host/integration.js', 'electron/host/quit-settle.js',
+    'electron/host/converge.js', 'electron/main.js',
+    'electron/renderer/controllers.js', 'electron/renderer/templates.json',
+    'electron/renderer/app.js', 'scripts/fetch-windows-sidecars.ps1',
+    'scripts/build-windows.ps1', 'electron/tools/lantern2050-stub-test.cjs',
+    'electron/tools/repair2057-lantern-stub-test.cjs',
+    'electron/tools/harness2050-lantern-leg.cjs',
+    'electron/tools/lantern2060-stub-test.cjs',
+  ];
+  const forbiddenName = ['Rayan', ' Vakili'].join('');
+  let nameHits = [];
+  for (const f of lanternFiles) {
+    if (fs.existsSync(path.join(rootDir, f)) && read(f).includes(forbiddenName)) nameHits.push(f);
+  }
+  ok(nameHits.length === 0, 'L2060-S8 the forbidden owner name appears in no Lantern file', nameHits.join(','));
+  /* The legacy bridge is gone with the cut (its stale novpn header
+   * with it) — Q1 from the Dec-9 proofs is moot, not open. */
+  ok(!fs.existsSync(path.join(rootDir, 'lantern-bridge', 'main.go')),
+    'L2060-S9 lantern-bridge/ is absent — the stale novpn header died with the cut (Q1 moot)');
+  /* SHA-256 hash locks: the four Lantern-owned files are
+   * byte-identical to v2059 (fe6979e). A hash change here means
+   * the keep was touched — it must carry a recorded reason. */
+  const v2059 = {
+    'electron/host/lantern-manager.js': 'af33a97222e1e72703bcc38fc0bafe2fa4a7b516597453c98f680059b619b096',
+    'electron/tools/lantern2050-stub-test.cjs': '645e3ef0c88dfbb1b7e813d76ccbed4306b4567ac8247567030b99c913e5ed5f',
+    'electron/tools/repair2057-lantern-stub-test.cjs': 'fde2c96ceb35d7174582938b02ad0f3ced540131fb37de6c1f0513add51b00f2',
+    'electron/tools/harness2050-lantern-leg.cjs': 'b26fcc483658a1852995191c094fca6edb360d4d1db6e4e4b1c3969702034b39',
+  };
+  for (const [f, h] of Object.entries(v2059)) {
+    const actual = sha256(fs.readFileSync(path.join(rootDir, f)));
+    ok(actual === h, 'L2060-S10 hash lock ' + f + ' == v2059 fe6979e', actual.slice(0, 16) + ' != ' + h.slice(0, 16));
+  }
+}
+
+(async () => {
+  await partA();
+  await partB();
+  partC();
+  console.log('---');
+  console.log('lantern2060: ' + count + ' checks, ' + fails + ' failures');
+  process.exit(fails ? 1 : 0);
+})().catch((e) => { console.log('HARNESS ERROR: ' + (e && e.stack || e)); process.exit(1); });
