@@ -175,9 +175,28 @@ func Install(user string) error {
 			return fmt.Errorf("copying the service to %s: %w", dir, err)
 		}
 	}
+	// BUILD 2059 Phase 4 (D-02, owner decision DEMAND-START):
+	// the service is demand-start, NOT automatic. Arman
+	// upstream ships StartAutomatic here (scout
+	// core/internal/tunservice/service_windows.go:181, identical
+	// line) — this flip is a deliberate Ember deviation from
+	// upstream, because the automatic service was a proven
+	// cause of the owner's complaint P2 ("something auto-starts
+	// when Windows turns on"). The host starts the service on
+	// demand before a Mozilla TUN session
+	// (electron/host/tun-manager.js, the `sc.exe start
+	// FirefoxVPNTun` seam) and stops it again when the session
+	// ends, so at a cold boot the service is STOPPED until a
+	// Mozilla connect actually needs it. Install() below still
+	// starts the service once at install time (the installer's
+	// and the bridge's ensureService path both rely on Install
+	// leaving it running); demand-start governs BOOT, not the
+	// one install-time start. If the on-demand seam ever
+	// cannot be proven, this flip is reverted to StartAutomatic
+	// and the auto-start is recorded, not faked (brief §3 P2-2).
 	cfg := mgr.Config{
 		ServiceType:  windows.SERVICE_WIN32_OWN_PROCESS,
-		StartType:    mgr.StartAutomatic,
+		StartType:    mgr.StartManual,
 		ErrorControl: mgr.ErrorNormal,
 		DisplayName:  displayName,
 		Description:  description,

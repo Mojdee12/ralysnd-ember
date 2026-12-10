@@ -2,7 +2,7 @@
 // the P-1 kill switch (BUILD 2055, WS3 re-scope): the
 // elevated Electron host spawns it per verb — the host's
 // proven one-shot-tool idiom (cf. how wg-manager drives
-// wg.exe) — and it drives the PERSISTENT WFP ruleset in
+// wg.exe) — and it drives the STATIC WFP ruleset in
 // internal/wfp, then exits. There is no daemon and no pipe:
 // the retired ember-service's killswitch verbs moved here
 // when the scan found that package is not built or shipped

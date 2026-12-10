@@ -344,6 +344,168 @@ begin
   Result := False;
 end;
 
+// --- §2.8 step 4b (BUILD 2059 Phase 4, P2/P3): sweep orphaned
+// AmneziaWG tunnel services -------------------------------------
+// The 2059 engine cut deleted the only driver that ever created
+// AmneziaWGTunnel$* services (wg-manager.js), so an EMBER-OWNED
+// such service found at upgrade time is residue from a pre-2059
+// install — a RUNNING one is the DEV-10 survivor behind
+// problems P1/P3, and a STOPPED one with an AUTO_START start
+// type would resurrect at the next boot. Ownership is proven
+// per service with `sc qc` (F1 fix, BUILD 2059 Phase 4 scan):
+// the binary path must sit under the OLD install dir
+// (OldInstallDir, step 1 — where a pre-2059 tunnel points) or
+// under {app} (a same-dir reinstall). A tunnel whose binary
+// sits anywhere else belongs to a FOREIGN AmneziaWG client
+// and is left strictly alone — killing it mid-upgrade would
+// drop the user's live tunnel. A tunnel whose config cannot
+// be read is likewise left alone (fail closed). Stop-prove +
+// delete every EMBER-OWNED one found, and log each; a service
+// that will not stop or delete aborts Setup loudly (the old
+// install stays intact) rather than leaving a live tunnel
+// behind. The uninstall-time sweep
+// (RunUninstallCleanup, the app exe's --uninstall-cleanup duty 1)
+// covers the uninstall path; this covers the upgrade path.
+// Only lines carrying 'SERVICE_NAME:' are read — the findstr
+// output can also carry DISPLAY_NAME lines naming the same
+// tunnels, which are not service names.
+// A tunnel list that cannot be read aborts Setup loudly (F6
+// fix): assuming "no tunnels" over an unreadable list would
+// silently leave a live orphan behind.
+// ServiceBinaryPath returns the BINARY_PATH_NAME of a service
+// (quotes and trailing arguments stripped), or '' when `sc qc`
+// fails or the output carries no path.
+function ServiceBinaryPath(Name: String): String;
+var
+  ResultCode: Integer;
+  QcFile: String;
+  Lines: TArrayOfString;
+  I, P, Q: Integer;
+  Val: String;
+begin
+  Result := '';
+  QcFile := ExpandConstant('{tmp}\awg-qc.txt');
+  if not Exec(ExpandConstant('{cmd}'), '/C sc.exe qc "' + Name + '" > "' + QcFile + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Exit;
+  if not LoadStringsFromFile(QcFile, Lines) then
+    Exit;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    if Pos('BINARY_PATH_NAME', Lines[I]) = 0 then
+      Continue;
+    // The first ':' is the separator after BINARY_PATH_NAME
+    // (the drive-letter colon inside the path comes later).
+    P := Pos(':', Lines[I]);
+    if P = 0 then
+      Exit;
+    Val := Trim(Copy(Lines[I], P + 1, Length(Lines[I])));
+    if Val = '' then
+      Exit;
+    if Copy(Val, 1, 1) = '"' then
+    begin
+      Q := Pos('"', Copy(Val, 2, Length(Val)));
+      if Q = 0 then
+        Exit;
+      Result := Copy(Val, 2, Q - 1);
+    end
+    else
+    begin
+      Q := Pos(' ', Val);
+      if Q = 0 then
+        Result := Val
+      else
+        Result := Copy(Val, 1, Q - 1);
+    end;
+    Exit;
+  end;
+end;
+
+// PathUnderDir tells whether Path sits under Dir (same
+// lowercase-prefix rule as win-service.js isEmberOwnedService:
+// the path itself, or anything below the directory).
+function PathUnderDir(Path, Dir: String): Boolean;
+var
+  P, D: String;
+begin
+  P := Lowercase(Path);
+  D := Lowercase(AddBackslash(Dir));
+  Result := (P = Lowercase(Dir)) or (Copy(P, 1, Length(D)) = D);
+end;
+
+// IsEmberOwnedTunnel proves, via `sc qc`, that a tunnel
+// service's binary sits under an Ember install root — the OLD
+// dir (where a pre-2059 tunnel points at upgrade time) or
+// {app} (a same-dir reinstall). False on every doubt (no path,
+// unreadable config): fail closed, leave it alone.
+function IsEmberOwnedTunnel(Name: String): Boolean;
+var
+  Bin: String;
+begin
+  Result := False;
+  Bin := ServiceBinaryPath(Name);
+  if Bin = '' then
+  begin
+    Log('SweepAmneziaWGTunnels: ' + Name + ' has no readable binary path — left alone (fail closed)');
+    Exit;
+  end;
+  if (OldInstallDir <> '') and PathUnderDir(Bin, OldInstallDir) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if PathUnderDir(Bin, ExpandConstant('{app}')) then
+    Result := True;
+end;
+
+function SweepAmneziaWGTunnels: Boolean;
+var
+  ResultCode: Integer;
+  ListFile: String;
+  Lines: TArrayOfString;
+  I, P: Integer;
+  Name: String;
+begin
+  Result := True;
+  ListFile := ExpandConstant('{tmp}\awg-tunnels.txt');
+  Exec(ExpandConstant('{cmd}'), '/C sc.exe query state= all | findstr /I "AmneziaWGTunnel" > "' + ListFile + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if not LoadStringsFromFile(ListFile, Lines) then
+  begin
+    Log('SweepAmneziaWGTunnels: no tunnel list could be read — aborting Setup rather than assuming no orphaned tunnels');
+    Result := False;
+    Exit;
+  end;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    P := Pos('SERVICE_NAME:', Lines[I]);
+    if P = 0 then
+      Continue;
+    Name := Trim(Copy(Lines[I], P + Length('SERVICE_NAME:'), Length(Lines[I])));
+    if Name = '' then
+      Continue;
+    if not IsEmberOwnedTunnel(Name) then
+    begin
+      Log('SweepAmneziaWGTunnels: ' + Name + ' is not Ember-owned (foreign AmneziaWG client) — left alone');
+      Continue;
+    end;
+    Log('SweepAmneziaWGTunnels: removing orphaned tunnel service ' + Name);
+    if not StopServiceAndWait(Name) then
+    begin
+      Log('SweepAmneziaWGTunnels: ' + Name + ' did not stop — aborting Setup');
+      Result := False;
+      Exit;
+    end;
+    if not DeleteServiceRegistration(Name) then
+    begin
+      Log('SweepAmneziaWGTunnels: ' + Name + ' could not be deleted — aborting Setup');
+      Result := False;
+      Exit;
+    end;
+    Log('SweepAmneziaWGTunnels: removed ' + Name);
+  end;
+end;
+
 // --- §2.8 step 5: migrate user-data by copy, verified --------
 // CountFilesRecursive counts every file under Dir.
 function CountFilesRecursive(Dir: String): Integer;
@@ -826,6 +988,12 @@ end;
 // binary still present in the old tree (step 4 deleted only
 // the registration) and starts it, so an abort between steps
 // 4 and 6 leaves the old install runnable again.
+// BUILD 2059 Phase 4 (P2): the re-created service is
+// DEMAND-start, never auto-start — an aborted upgrade must not
+// leave an auto-start service behind. The old install is
+// restored runnable on demand (its own app starts the service
+// when it needs it); nothing auto-starts at boot because of an
+// abort.
 procedure ReRegisterOldService;
 var
   ResultCode: Integer;
@@ -837,8 +1005,9 @@ begin
     Exe := AddBackslash(OldInstallDir) + 'core\ember-service.exe';
     if not FileExists(Exe) then
       Exit;
+    Log('ReRegisterOldService: restoring the old Ember service as DEMAND-start (never auto-start) after an aborted upgrade');
     Exec(ExpandConstant('{sys}\sc.exe'),
-      'create "' + EmberServiceName + '" binPath= "' + Exe + '" start= auto DisplayName= "Ralysnd Ember Service"', '',
+      'create "' + EmberServiceName + '" binPath= "' + Exe + '" start= demand DisplayName= "Ralysnd Ember Service"', '',
       SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec(ExpandConstant('{sys}\sc.exe'), 'start "' + EmberServiceName + '"', '',
       SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -850,6 +1019,10 @@ end;
 // services again after an abort (best-effort, defensive: an
 // absent service fails harmlessly, a running one is refused
 // by the SCM, and no error may escape DeinitializeSetup).
+// BUILD 2059 Phase 4 note: this restores the PRE-INSTALL
+// running state (both services were running before step 3
+// stopped them for file replacement) — it creates no
+// auto-start and changes no start type.
 procedure RestartStoppedBundledServices;
 var
   ResultCode: Integer;
@@ -866,6 +1039,25 @@ begin
   end;
 end;
 
+// RestartTunService starts FirefoxVPNTun again after an abort
+// (best-effort, defensive like RestartStoppedBundledServices:
+// an absent service fails harmlessly, a running one is refused
+// by the SCM, and no error may escape DeinitializeSetup).
+// BUILD 2059 Phase 4 scan F5: the OldServiceDeleted abort path
+// used to re-register + start only the Ember service, leaving
+// FirefoxVPNTun STOPPED after an abort at step 4b/5 even though
+// it was RUNNING before step 3 stopped it for file replacement.
+procedure RestartTunService;
+var
+  ResultCode: Integer;
+begin
+  try
+    Exec(ExpandConstant('{sys}\sc.exe'), 'start "' + TunServiceName + '"', '',
+      SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  except
+  end;
+end;
+
 procedure DeinitializeSetup;
 begin
   try
@@ -875,7 +1067,10 @@ begin
       // Setup either completed step 7 or failed loudly.
       Exit;
     if OldServiceDeleted then
-      ReRegisterOldService
+    begin
+      ReRegisterOldService;
+      RestartTunService;
+    end
     else if StoppedBundledServices then
       RestartStoppedBundledServices;
   except
@@ -917,6 +1112,12 @@ begin
     Exit;
   end;
   OldServiceDeleted := True;
+  // Step 4b (BUILD 2059 Phase 4): sweep orphaned AmneziaWG tunnel services.
+  if not SweepAmneziaWGTunnels then
+  begin
+    Result := 'Setup could not remove an orphaned AmneziaWG tunnel service left by an older Ralysnd Ember. Tunnel services already removed in this run are gone, and the old service registration was deleted (Setup restores it on abort) — run Setup again.';
+    Exit;
+  end;
   // Step 5: migrate user-data by copy, from the quiescent old
   // tree, verified. A failure leaves the old install intact.
   if not MigrateUserData then

@@ -133,9 +133,10 @@ function sectionConverge() {
   console.log('C. converge seams — real vs skip-and-log');
   /* buildConvergeDeps with every real seam supplied wires
    * steps 2/3/8 real; with none supplied it wires only the
-   * always-present log + knownSocksPorts. The genuinely-absent
-   * capabilities (steps 4/5) are the two CONVERGE_ABSENT_SEAMS
-   * rows — never a fake seam. */
+   * always-present log + knownSocksPorts. Steps 4/5 were the
+   * two CONVERGE_ABSENT_SEAMS rows until BUILD 2059 Phase 4
+   * wired them (D-29); the list is now empty — never a fake
+   * seam. */
   const { EMBER_KNOWN_SOCKS_PORTS } = require(path.join(electronDir, 'host', 'converge'));
   const proxySeam = { readSystemProxy: async () => null, releaseSystemProxy: async () => {}, isListening: async () => false };
   const processSeam = { listProcesses: async () => [], killProcess: async () => true, enableDebugPrivilege: async () => true };
@@ -165,7 +166,7 @@ function sectionConverge() {
   }
   ok(Array.isArray(bare.knownSocksPorts) && bare.knownSocksPorts === EMBER_KNOWN_SOCKS_PORTS,
     'C: the fixed port block is always present (it is the step-2 ownership test, not a seam)');
-  ok(CONVERGE_ABSENT_SEAMS.length === 2, 'C: exactly two absent seams remain after the 2059 cut deleted step 1 (steps 4/5)');
+  ok(CONVERGE_ABSENT_SEAMS.length === 0, 'C: no absent seams remain — steps 4/5 were wired in BUILD 2059 Phase 4 (D-29)');
   ok(!CONVERGE_ABSENT_SEAMS.some(([n]) => /step 2|step 3|step 8/.test(n)),
     'C: steps 2/3/8 are no longer absent seams');
 }

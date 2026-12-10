@@ -39,6 +39,7 @@
  * proof, named in the workstream record — the suite drives
  * the seam with fixtures in the GetIfEntry2 result shape. */
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;   // manager.go nameRe (tun.go uses it too)
+const { TUN_SERVICE_NAME } = require('./win-service');
 
 function bridgeFailureMessage(ps, lastErrorLine) {
   const detail = lastErrorLine || ps.lastErrorLine || ps.lastError || '';
@@ -230,17 +231,24 @@ function defaultAdapterTable() {
 }
 
 class TunManager {
-  /* deps: { proc, log, emit, adapterBytes, now, appExeName } —
+  /* deps: { proc, log, emit, adapterBytes, now, appExeName,
+   * tunService } —
    * proc is the host proc-manager (R-05); emit is the R-33
    * event sink with payloads {v:1, event, data}; now() →
    * epoch ms; appExeName is the client app's own executable
-   * file name (BUILD 2054, F3 — see start()). */
+   * file name (BUILD 2054, F3 — see start()); tunService is
+   * the BUILD 2059 Phase 4 (D-02) on-demand FirefoxVPNTun
+   * seam (win-service.js: { startService, stopService }) —
+   * null on hosts without one (non-win32, the contract
+   * suite), where start() skips the ensure-and-logs and
+   * stop() skips the service stop. */
   constructor(deps) {
     deps = deps || {};
     this.proc = deps.proc || null;
     this.log = deps.log || { log: () => {} };
     this.emit = deps.emit || (() => {});
     this.appExeName = typeof deps.appExeName === 'string' ? deps.appExeName : '';
+    this.tunService = deps.tunService || null;
     this.adapterBytes = deps.adapterBytes || defaultAdapterBytes();
     this.now = deps.now || Date.now;
     this.cur = { name: '', state: 'idle', exitCode: -1, up: 0, down: 0, counters: false };
@@ -326,6 +334,28 @@ class TunManager {
       this._log('ember-service: tun.start name=' + p.name + ' REFUSED: TUN already held by ' + owner);
       throw new Error('the TUN is already held by ' + owner);
     }
+    /* BUILD 2059 Phase 4 (D-02): demand-start — the bridge
+     * holds its session with the FirefoxVPNTun service, and
+     * the bridge's own ensureService only INSTALLS a missing
+     * service (it never starts a stopped one: tunapi.Installed
+     * is a registration check). With the service demand-start,
+     * a cold boot leaves it STOPPED, so the host starts it
+     * here — before the bridge spawns — and waits for RUNNING.
+     * A service that will not start is a NAMED refusal: no
+     * bridge is spawned to fail its hello against a stopped
+     * service. A missing service is NOT a refusal: the bridge
+     * installs it from the copy beside the helper (and Install
+     * starts it once). No seam wired (non-win32 hosts, the
+     * contract suite) = skip-and-log, as before. */
+    if (this.tunService) {
+      const ensured = await this._ensureTunServiceRunning();
+      if (ensured.error) {
+        this._log('ember-service: tun.start name=' + p.name + ' REFUSED: ' + ensured.error);
+        throw new Error(ensured.error);
+      }
+    } else {
+      this._log('ember-service: tun.start name=' + p.name + ': no TUN service seam is wired in this build — the bridge must find the service running (skip-and-log)');
+    }
     const args = ['-proxy', '127.0.0.1:' + p.socksPort];
     for (const s of skip) args.push('-skip', String(s));
     const procName = this.procLabel(p.name);
@@ -334,6 +364,13 @@ class TunManager {
     } catch (e) {
       this._log('ember-service: tun.start name=' + p.name + ' FAILED at bridge spawn: ' +
         String((e && e.message) || e));
+      // BUILD 2059 Phase 4 scan F4: the service was just
+      // started on demand above and no session exists, so stop
+      // it again — otherwise FirefoxVPNTun is left RUNNING with
+      // no session (converge step 4 would only observe it at
+      // the next launch). Best effort, never masks the spawn
+      // error: _stopTunServiceBestEffort never throws.
+      await this._stopTunServiceBestEffort();
       throw e;
     }
     // tun.go installs the session state AFTER the spawn returns
@@ -383,11 +420,64 @@ class TunManager {
         ': a new session was installed during the stop — its state is left untouched');
       return this.state();
     }
+    /* BUILD 2059 Phase 4 (D-02): demand-start counterpart —
+     * after the bridge session ends, stop the service again
+     * so a Mozilla disconnect leaves no resident running
+     * SYSTEM service behind. Best effort, never fails the
+     * stop (see _stopTunServiceBestEffort). This runs BEFORE
+     * the reset below so a concurrent start cannot observe
+     * idle while the service is still stopping. */
+    await this._stopTunServiceBestEffort();
     this.cur = { name: '', state: 'idle', exitCode: -1, up: 0, down: 0, counters: false };
     this.procName = '';
     this._log('ember-service: tun.state ' + name + ' -> idle (stopped)');
     this.publish();
     return this.state();
+  }
+
+  /* _ensureTunServiceRunning() → {} | { error } — the D-02
+   * on-demand start. {} when the service is already RUNNING,
+   * was started here, or is ABSENT (the bridge installs a
+   * missing service from the copy beside the helper); a
+   * NAMED { error } when the service is present but will not
+   * start. Never throws — the caller turns an error into the
+   * refusal. */
+  async _ensureTunServiceRunning() {
+    let r;
+    try {
+      r = await this.tunService.startService(TUN_SERVICE_NAME);
+    } catch (e) {
+      return { error: 'the TUN service (FirefoxVPNTun) could not be started: ' + String((e && e.message) || e) };
+    }
+    if (!r) return { error: 'the TUN service (FirefoxVPNTun) start returned no result' };
+    if (r.absent) {
+      this._log('ember-service: tun: FirefoxVPNTun is not installed — the bridge will install it from the copy beside the helper');
+      return {};
+    }
+    if (r.error) {
+      return { error: 'the TUN service (FirefoxVPNTun) did not start: ' + r.error };
+    }
+    if (r.started) this._log('ember-service: tun: FirefoxVPNTun started on demand (was stopped)');
+    return {};
+  }
+
+  /* _stopTunServiceBestEffort() — the D-02 counterpart: stop
+   * the service again once the bridge session is gone. Best
+   * effort, never throws: the service is idle once the bridge
+   * is gone, and a stop that fails is logged for converge
+   * step 4 to observe at the next launch. */
+  async _stopTunServiceBestEffort() {
+    if (!this.tunService) return;
+    try {
+      const r = await this.tunService.stopService(TUN_SERVICE_NAME);
+      if (r && r.error) {
+        this._log('ember-service: tun.stop: FirefoxVPNTun did not stop (' + r.error + ') — left running; converge step 4 will observe it at the next launch');
+      } else if (r && r.stopped && !r.alreadyStopped) {
+        this._log('ember-service: tun.stop: FirefoxVPNTun stopped (demand-start — no resident service left behind)');
+      }
+    } catch (e) {
+      this._log('ember-service: tun.stop: FirefoxVPNTun stop attempt failed (' + String((e && e.message) || e) + ') — left running; converge step 4 will observe it at the next launch');
+    }
   }
 
   /* state() → tunState, reconciled with the bridge's own exit

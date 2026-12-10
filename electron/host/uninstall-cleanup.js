@@ -14,17 +14,19 @@
  *   0. (BUILD 2055, WS3/B1) Disarm the kill switch via the
  *      staged helper <installRoot>\core\ember-killswitch.exe
  *      with argv ['disarm']. The kill switch's WFP rules are
- *      PERSISTENT — they survive uninstall — and their only
- *      permitted egress programs are the engine exes the
- *      uninstaller is about to delete, so leaving them armed
- *      would brick the machine's networking with no Ember
- *      left to disarm them. This step runs FIRST, while the
- *      install tree (and the helper) still exists, and BEFORE
- *      any file-deletion duty below. A FAILED disarm is
- *      aggregated into failures exactly like duty 1 (cleanup
- *      reports not-ok and the uninstall aborts); a MISSING
- *      helper is NOT a failure — pre-2055 installs never
- *      staged it and have no kill-switch rules — and is
+ *      STATIC since BUILD 2059 Phase 4 (D-01) — a reboot
+ *      clears them, but they survive uninstall (BFE keeps
+ *      running while the uninstaller deletes files) — and
+ *      their only permitted egress programs are the engine
+ *      exes the uninstaller is about to delete, so leaving
+ *      them armed would brick the machine's networking with
+ *      no Ember left to disarm them. This step runs FIRST,
+ *      while the install tree (and the helper) still exists,
+ *      and BEFORE any file-deletion duty below. A FAILED
+ *      disarm is aggregated into failures exactly like duty 1
+ *      (cleanup reports not-ok and the uninstall aborts); a
+ *      MISSING helper is NOT a failure — pre-2055 installs
+ *      never staged it and have no kill-switch rules — and is
  *      logged as skipped.
  *   1. Enumerate every `AmneziaWGTunnel$*` service, stop-prove
  *      each (sc stop + poll until STOPPED), delete it, and wait
@@ -160,7 +162,7 @@ function createCleanup(deps) {
    * returned to the caller, which logs it and ACTS — the old
    * shape folded every stat error into "missing", so an
    * EPERM on the kill-switch helper silently skipped the
-   * disarm while cleanup reported success, and persistent
+   * disarm while cleanup reported success, and static
    * WFP rules could survive the uninstall. */
   function statProbe(p) {
     try { fsx.statSync(p); return { exists: true, missing: false, error: null }; }
@@ -249,7 +251,8 @@ function createCleanup(deps) {
    * have no helper and no kill-switch rules. A helper that
    * runs and exits non-zero DOES aggregate a failure, exactly
    * as removeAWGTunnels does — the rules it failed to remove
-   * are persistent and would outlive the uninstall. */
+   * are static (they survive the uninstall — BFE keeps running)
+   * and would outlive the uninstall. */
   async function disarmKillSwitch(failures) {
     let helper = deps.killswitchPath || null;
     if (!helper && deps.installRoot) {
@@ -271,7 +274,7 @@ function createCleanup(deps) {
       // verdict, and a failed run aggregates a failure below.
       logLine('WARNING: could not stat the staged ember-killswitch.exe at ' + helper + ' (' +
         String((probe.error && probe.error.message) || probe.error) +
-        ') — attempting the kill switch disarm anyway (a silent skip could leave persistent WFP rules armed)');
+        ') — attempting the kill switch disarm anyway (a silent skip could leave static WFP rules armed)');
     }
     const r = await run(helper, ['disarm']);
     if (r.code !== 0) {

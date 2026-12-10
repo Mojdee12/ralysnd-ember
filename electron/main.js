@@ -47,8 +47,12 @@ const { createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
 /* BUILD 2055 (WS3 re-scope): the host's seam to the one-shot
  * Go kill switch helper (core/cmd/ember-killswitch) — the
  * router hands it each killswitch verb; the helper installs
- * the persistent WFP rules per verb and exits. */
+ * the static WFP rules per verb and exits. */
 const { createKillswitchRun, killswitchExePath } = require('./host/killswitch-helper');
+/* BUILD 2059 Phase 4 (D-02/D-29): the host's seam to the
+ * Service Control Manager (sc.exe) — the FirefoxVPNTun
+ * on-demand start/stop and the vendor-tunnel sweep. */
+const { createWinService } = require('./host/win-service');
 /* BUILD 2053 (Mozilla, M1): the sign-in view gate + success
  * intercept live in a pure module (no Electron imports) so the
  * CI contract leg pins the SAME predicate main enforces. */
@@ -141,8 +145,13 @@ const processSeam = createProcessSeam({ log: hostLog });
  * view must load while that tunnel is up) — the name is the
  * packaged exe's basename, resolved here where the process
  * identity is known. */
+/* BUILD 2059 Phase 4 (D-02/D-29): the one SCM seam for the
+ * TUN service + vendor-tunnel sweep — win32 only; on any
+ * other platform the managers run without it (skip-and-log),
+ * so sc.exe is never spawned off Windows. */
+const winService = process.platform === 'win32' ? createWinService({ log: hostLog }) : null;
 const tunManager = new TunManager({ proc: procManager, log: hostLog, emit: emitSvcEvent,
-  appExeName: path.basename(process.execPath) });
+  appExeName: path.basename(process.execPath), tunService: winService });
 const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager });
 /* R-39 quit settle: Lantern disconnect-then-stop, then
  * proc-manager's serial stopAll, bounded; syncSettle is the
@@ -555,6 +564,53 @@ function applySettingsSideEffects() {
   const st = (loadState().settings) || {};
   try { app.setLoginItemSettings({ openAtLogin: !!st.startOnBoot }); } catch {}
   applyShortcut(); // settings.globalShortcut (UI-S-B2 task 9)
+}
+
+/* ---------- BUILD 2059 Phase 4 (P2/P3): one-time settings migration ----------
+ * The owner's PC problems P2 (unwanted auto-start) and P3 (unwanted
+ * auto-connect) were both fed by PERSISTED startOnBoot/autoConnect
+ * values written by older builds (the defaults were always OFF, but
+ * a once-true value persists forever). On the first launch after
+ * the fix, force both false in the persisted store — unless the
+ * user has explicitly toggled them since the fix, which the
+ * pcFix2059MigrationApplied flag records. A toggle AFTER the
+ * migration writes normally and is never reset again; a backup
+ * import of a pre-fix store re-runs the migration once (the flag
+ * travels with the imported store). The login item itself is
+ * removed by the applySettingsSideEffects call that follows this
+ * migration at ready (openAtLogin:false). Runs once per store,
+ * at app-ready, before the HTTP API server starts (so the
+ * renderer only ever reads the migrated store). */
+const PC_FIX_2059_MIGRATION_FLAG = 'pcFix2059MigrationApplied';
+function migratePcFix2059Settings() {
+  const st = loadState();
+  if (st[PC_FIX_2059_MIGRATION_FLAG] === true) return false;
+  const settings = st.settings || {};
+  const reset = [];
+  if (settings.startOnBoot) { settings.startOnBoot = false; reset.push('startOnBoot'); }
+  if (settings.autoConnect) { settings.autoConnect = false; reset.push('autoConnect'); }
+  st[PC_FIX_2059_MIGRATION_FLAG] = true;
+  // BUILD 2059 Phase 4 scan F8: saveState() throws on a disk
+  // failure, and this runs inside the app-ready .then(...) chain
+  // whose .catch exits the process — an unconditional write here
+  // would kill the app at first launch. Guard it: the in-memory
+  // flag stays set only until the process exits (it was never
+  // persisted), so the migration retries next launch instead of
+  // dying now.
+  try {
+    saveState();
+  } catch (e) {
+    hostLog.log('ember-host: settings migration (BUILD 2059 Phase 4): state write FAILED (' +
+      String((e && e.message) || e) + ') — migration NOT marked applied, will retry next launch');
+    return false;
+  }
+  if (reset.length) {
+    hostLog.log('ember-host: settings migration (BUILD 2059 Phase 4): reset persisted ' +
+      reset.join(' + ') + ' to false (pre-fix values from an older build); the user can re-enable them in Settings');
+  } else {
+    hostLog.log('ember-host: settings migration (BUILD 2059 Phase 4): nothing to reset; migration marked applied');
+  }
+  return true;
 }
 
 /* ---------- window / tray ---------- */
@@ -1767,7 +1823,7 @@ else {
     quitSettle.syncSettle();
   });
   app.whenReady().then(async () => {
-    loadState(); applySettingsSideEffects();
+    loadState(); migratePcFix2059Settings(); applySettingsSideEffects();
     try { screen.on('display-metrics-changed', clampWindowToItsDisplay); } catch {}
     /* BUILD 2059 Phase 2: the HTTP API server starts on the
      * app-ready lifecycle (same trigger as converge), never
@@ -1806,6 +1862,7 @@ else {
       new Converge(buildConvergeDeps({
         log: hostLog, lanternManager,
         processSeam, corePaths, procManager, proxySeam: wininetProxySeam,
+        tunManager, winService,
       })).runConverge();
     }
     /* R-36: the test-control surface opens only under

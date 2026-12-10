@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// BUILD 2055 (WS3, P-1) — the kill switch: PERSISTENT WFP rules
+// BUILD 2055 (WS3, P-1) — the kill switch: STATIC WFP rules
 // that keep traffic from leaving on the real interface when the
 // tunnel is unexpectedly down (scan finding W-H1: with no kill
 // switch, a dead tunnel leaks via the real IP).
@@ -15,10 +15,19 @@ import (
 // the core dies unexpectedly the path stays BLOCKED — traffic
 // blackholes instead of leaking — and only a clean user stop
 // releases it. On Windows the equivalent hold is a set of WFP
-// filters in a PERSISTENT session under Ember's own provider
+// filters in a STATIC session under Ember's own provider
 // and sublayer (killswitch_windows.go): they survive the engine
-// process dying AND this service dying, and are removed only by
-// an explicit DisarmKillSwitch (the clean stop / setting off).
+// process dying AND the helper dying, and are removed by an
+// explicit DisarmKillSwitch (the clean stop / setting off) or
+// by a reboot, which stops BFE and clears static objects.
+// BUILD 2059 Phase 4 (D-01, REBOOT-CLEARS) changed them from
+// PERSISTENT (which survived reboots and stranded the owner's
+// WiFi until the app opened) to STATIC. A crash without a
+// reboot still leaves the path blocked until the app opens —
+// static objects survive a crash exactly like persistent ones
+// did; see killswitch_windows.go for why a dynamic session
+// (true crash-leaks) is not implementable with the one-shot
+// helper.
 //
 // This file is the platform-neutral half: the ruleset
 // composition (which rules, in which order, with which
@@ -212,8 +221,9 @@ func killSwitchStatusFromNames(names []string, interfaceIndex uint32) KillSwitch
 // KillSwitchStatus is what KillSwitchState reports, read back
 // from the filters actually present in the filtering engine —
 // never from a remembered flag: after a service restart,
-// persistent rules installed by a previous life of the service
-// must still report Armed, so the shell can reconcile. Armed
+// static rules installed by a previous life of the service
+// must still report Armed (they survive a restart; only a
+// reboot clears them — D-01), so the shell can reconcile. Armed
 // means the COMPLETE guard is present (killSwitchStatusFromNames):
 // the block-all filter AND the tunnel-interface permit; a
 // partial ruleset reports Armed:false.

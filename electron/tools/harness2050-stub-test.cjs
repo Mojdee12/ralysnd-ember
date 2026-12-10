@@ -248,8 +248,8 @@ async function sectionSeam() {
   const owned = deps.ownedPids();
   ok(owned.has(777) && !owned.has(778), 'F: ownedPids are proc-manager\'s LIVE children only');
   const { CONVERGE_ABSENT_SEAMS } = require(path.join(hostDir, 'integration'));
-  ok(CONVERGE_ABSENT_SEAMS.length === 2 && !CONVERGE_ABSENT_SEAMS.some(([n]) => /step 3/.test(n)),
-    'F: step 3 is no longer an absent seam (two remain, steps 4/5 — step 2 wired real in fix round 1; step 1 deleted with the 2059 cut)');
+  ok(CONVERGE_ABSENT_SEAMS.length === 0 && !CONVERGE_ABSENT_SEAMS.some(([n]) => /step 3/.test(n)),
+    'F: step 3 is no longer an absent seam (none remain, steps 4/5 wired in BUILD 2059 Phase 4; step 2 wired real in fix round 1; step 1 deleted with the 2059 cut)');
 }
 
 /* ---------- G. tier-(b) source pins ---------- */

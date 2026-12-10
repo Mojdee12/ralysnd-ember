@@ -1,5 +1,5 @@
 'use strict';
-/* BUILD 2059 Phase 2 — HTTP-API contract suite (R-HTTP §5, T1–T23).
+/* BUILD 2059 Phase 2 — HTTP-API contract suite (R-HTTP §5, T1–T24).
  *
  * The gate the release-verification rule demands: every test drives
  * the RENDERER'S ACTUAL HTTP call (method + path + body, copied from
@@ -1094,7 +1094,7 @@ test('T5 killswitch — state/arm/disarm ordering (renderer order)', async (rec)
        * 48367580715): the disarm runs in a finally, so an
        * assertion throwing after a successful arm can never
        * leak the arm — on a Windows runner a leaked arm is
-       * the PERSISTENT WFP block-all filter left live. The
+       * the STATIC WFP block-all filter left live (reboot-clears since Phase 4, D-01 — it still blocks until reboot). The
        * disarm is best-effort: it must never mask the
        * original assertion error. */
       try {
@@ -1139,7 +1139,7 @@ test('T5 killswitch — state/arm/disarm ordering (renderer order)', async (rec)
    * 48367580715): everything after a successful arm runs
    * inside try/finally, so the disarm + TUN stop run even if
    * an assertion after the arm throws — a leaked arm on a
-   * Windows runner leaves the PERSISTENT WFP block-all
+   * Windows runner leaves the STATIC WFP block-all
    * filter live. The finally legs are best-effort: they must
    * never mask the original throw. */
   try {
@@ -2529,8 +2529,14 @@ test('T22 mozilla source locks — Ember glue present, forbidden routes absent, 
   for (const present of ['/api/bootstrap/prepare', '/api/bootstrap/relay', '/api/signin/{id}/browser']) {
     ok(dash.includes(present), 'Ember route present in dashboard.go: ' + present);
   }
-  ok(/StartAutomatic/.test(read('internal/tunservice/service_windows.go')),
-    'FirefoxVPNTun StartAutomatic is present (arman upstream default, D-02 input)');
+  // BUILD 2059 Phase 4 scan F2: the live StartType is StartManual
+  // (D-02 flip) — the old /StartAutomatic/ assertion matched only
+  // the two comments recording the arman upstream default, so it
+  // was vacuous. Lock the LIVE assignment, and forbid the
+  // automatic one, exactly like stub E5 does.
+  ok(/StartType:\s*mgr\.StartManual/.test(read('internal/tunservice/service_windows.go')) &&
+     !/StartType:\s*mgr\.StartAutomatic/.test(read('internal/tunservice/service_windows.go')),
+    'FirefoxVPNTun StartType is StartManual, not StartAutomatic (D-02 flip, live assignment)');
   for (const gone of ['internal/warp', 'internal/signinproxy', 'internal/service/legacy_windows.go',
     'internal/service/legacy_unix.go', 'internal/service/auto_relay.go', 'internal/service/relay_pool.go',
     'internal/service/signin_proxy.go']) {
@@ -2700,6 +2706,138 @@ test('T23 web-UI dead-route locks — no dropped-route calls, no dead buttons, e
   ok(refs.length === 0, 'no live reference to the deleted scripts (got ' + refs.join('; ') + ')');
 });
 
+/* ================= T24 — Phase 4 PC fixes (D-02/D-29) ================= */
+/* The on-demand TUN service seam + the converge steps 4/5, as
+ * the shipped main.js wires them (real TunManager + real
+ * buildConvergeDeps + real Converge + real win-service), over
+ * a scripted SCM. The unit behaviour is locked in
+ * repair2059-phase4-stub-test.cjs; this leg locks the
+ * integration: the seam is consulted before the bridge spawns,
+ * the refusal names the service, the stop leaves no resident
+ * service, and converge clears exactly the Ember-owned
+ * residue. The real sc.exe / real service proof is Windows CI
+ * TierB + the owner's PC (PC-UNTESTED from Linux). */
+test('T24 phase-4 PC fixes — TUN demand-start seam + converge steps 4/5 over a fake SCM', async () => {
+  const { createWinService } = require('../host/win-service');
+  const { buildConvergeDeps } = require('../host/integration');
+  const { Converge } = require('../host/converge');
+  const word = (s) => ({ 1: 'STOPPED', 2: 'START_PENDING', 3: 'STOP_PENDING', 4: 'RUNNING' }[s] || 'UNKNOWN');
+  const services = new Map(Object.entries({
+    FirefoxVPNTun: { state: 1, binaryPath: '' },
+    'AmneziaWGTunnel$warp': { state: 4, binaryPath: '"C:\\Program Files\\Ralysnd Ember\\vendor\\amneziawg.exe"' },
+    'AmneziaWGTunnel$mine': { state: 4, binaryPath: 'C:\\Program Files\\AmneziaWG\\amneziawg.exe' },
+  }));
+  const scCalls = [];
+  const run = async (file, args) => {
+    scCalls.push(args.join(' '));
+    const [verb, name] = args;
+    if (verb === 'query' && args[1] === 'state=' && args[2] === 'all') {
+      let out = '';
+      for (const [n, s] of services) {
+        out += 'SERVICE_NAME: ' + n + '\r\n        STATE              : ' + s.state + '  ' + word(s.state) + '\r\n\r\n';
+      }
+      return { code: 0, stdout: out, stderr: '' };
+    }
+    if (verb === 'query') {
+      const s = services.get(name);
+      if (!s) return { code: 1060, stdout: '', stderr: '' };
+      return { code: 0, stdout: 'SERVICE_NAME: ' + name + '\r\n        STATE              : ' + s.state + '  ' + word(s.state) + '\r\n', stderr: '' };
+    }
+    if (verb === 'qc') {
+      const s = services.get(name);
+      if (!s) return { code: 1060, stdout: '', stderr: '' };
+      return { code: 0, stdout: 'SERVICE_NAME: ' + name + '\r\n        BINARY_PATH_NAME   : ' + (s.binaryPath || '') + '\r\n', stderr: '' };
+    }
+    if (verb === 'start') {
+      const s = services.get(name);
+      if (!s) return { code: 1060, stdout: '', stderr: '' };
+      if (s.neverStart) return { code: 0, stdout: '', stderr: '' };
+      s.state = 4;
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (verb === 'stop') {
+      const s = services.get(name);
+      if (!s) return { code: 1060, stdout: '', stderr: '' };
+      s.state = 1;
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (verb === 'delete') {
+      if (!services.has(name)) return { code: 1060, stdout: '', stderr: '' };
+      services.delete(name);
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    return { code: 1, stdout: '', stderr: 'unknown verb ' + verb };
+  };
+  const svc = createWinService({ run, log: { log: () => {} },
+    pollMs: 0, startTimeoutMs: 200, stopTimeoutMs: 200, goneTimeoutMs: 200,
+    sleep: () => Promise.resolve() });
+  const fakeProc = () => {
+    const f = { spawns: [], hooks: [], states: new Map(),
+      addLineHook(h) { f.hooks.push(h); },
+      async start(spec) {
+        f.spawns.push(spec);
+        f.states.set(spec.name, { name: spec.name, running: true, pid: 4242, exitCode: -1, exited: false });
+        return Object.assign({}, f.states.get(spec.name));
+      },
+      state(name) { return f.states.get(name) || { name, running: false, exitCode: -1, exited: false }; },
+      async stopPID(name, pid) {
+        const rec = f.states.get(name);
+        if (!rec || rec.pid !== pid) return { state: rec || { name, running: false, exitCode: -1, exited: false }, stopped: false };
+        rec.running = false; rec.exited = true; rec.exitCode = 0;
+        return { state: Object.assign({}, rec), stopped: true };
+      },
+      line(name, stream, line) { for (const h of f.hooks) h(name, stream, line); },
+    };
+    return f;
+  };
+  // 1. STOPPED service → started on demand, bridge spawns, stop leaves it STOPPED.
+  const proc = fakeProc();
+  const mgr = new TunManager({ proc, log: { log: () => {} }, emit: () => {},
+    adapterBytes: () => ({ up: 0, down: 0, ok: false }), tunService: svc });
+  const st = await mgr.start({ name: 'mozilla', socksPort: 10808 });
+  eq(st.state, 'starting', 'T24: tun.start with a STOPPED service starts the session');
+  eq(services.get('FirefoxVPNTun').state, 4, 'T24: the service was started on demand before the bridge spawned');
+  ok(scCalls.includes('start FirefoxVPNTun') && proc.spawns.length === 1,
+    'T24: sc start ran and exactly one bridge spawned');
+  proc.line('tun-mozilla', 'stdout', 'UP Firefox VPN index=7 luid=99 proxy=127.0.0.1:10808 service=1 protocol=2');
+  eq(mgr.state().state, 'up', 'T24: the bridge UP line raises the session');
+  const stopped = await mgr.stop();
+  eq(stopped.state, 'idle', 'T24: tun.stop idles the session');
+  eq(services.get('FirefoxVPNTun').state, 1, 'T24: tun.stop stops the service again — no resident service left behind');
+  // 2. A service that will not start is a named refusal — no bridge spawns.
+  services.get('FirefoxVPNTun').state = 1;
+  services.get('FirefoxVPNTun').neverStart = true;
+  const proc2 = fakeProc();
+  const mgr2 = new TunManager({ proc: proc2, log: { log: () => {} }, emit: () => {},
+    adapterBytes: () => ({ up: 0, down: 0, ok: false }), tunService: svc });
+  let err = '';
+  try { await mgr2.start({ name: 'mozilla', socksPort: 10808 }); } catch (e) { err = e.message; }
+  ok(/FirefoxVPNTun.*did not start/.test(err), 'T24: tun.start refuses by name when the service will not start', err);
+  eq(proc2.spawns.length, 0, 'T24: the refused start spawned no bridge');
+  delete services.get('FirefoxVPNTun').neverStart;
+  // 3. Converge steps 4 + 5 over the fake SCM (service stranded RUNNING again first).
+  services.get('FirefoxVPNTun').state = 4;
+  const deps = buildConvergeDeps({
+    log: { log: () => {} },
+    corePaths: { root: 'C:\\Program Files\\Ralysnd Ember', keys: () => [] },
+    tunManager: { state: () => ({ state: 'idle' }) },
+    winService: svc,
+    stateDir: path.join(TMP, 't24-converge'),
+  });
+  ok(typeof deps.tunResidue === 'function' && typeof deps.awgResidue === 'function',
+    'T24: buildConvergeDeps wires the step 4 + 5 seams');
+  const conv = new Converge({ ...deps, stateDir: path.join(TMP, 't24-converge') });
+  const summary = await conv.runConverge();
+  const tunStep = summary.steps.find((s) => s.step === 'tun-residue');
+  eq(tunStep.changed, 1, 'T24: converge step 4 clears the stranded RUNNING TUN service');
+  eq(services.get('FirefoxVPNTun').state, 1, 'T24: the stranded service was stopped by step 4');
+  const engStep = summary.steps.find((s) => s.step === 'engine-residue');
+  eq(engStep.changed, 1, 'T24: converge step 5 clears exactly the Ember-owned vendor tunnel');
+  ok(!services.has('AmneziaWGTunnel$warp'), 'T24: the Ember-owned tunnel was removed by step 5');
+  ok(services.has('AmneziaWGTunnel$mine') && services.get('AmneziaWGTunnel$mine').state === 4,
+    'T24: the foreign tunnel was left exactly as found by step 5');
+});
+
 /* ---------- T20 — EADDRINUSE fallback (CI run 48362800615) ---------- */
 /* With the preferred port held by another listener, the real
  * createHttpApi must fall back to a random loopback port AND
@@ -2750,7 +2888,8 @@ async function eaddrinuseFallbackCheck() {
  * arm window inside the test, but a timed-out test's abandoned
  * promise or any other path that leaves the arm live would
  * outlive the suite — on a Windows runner a leaked arm is the
- * PERSISTENT WFP block-all filter left live, killing the
+ * STATIC WFP block-all filter left live (reboot-clears since
+ * Phase 4, D-01), killing the
  * runner's GitHub heartbeats while the loopback suite keeps
  * passing. So disarm here, while the API is still live and
  * BEFORE httpApi.stop(), then verify the state reads disarmed.

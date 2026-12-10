@@ -67,7 +67,7 @@ jobs:
       # Per-step timeout-minutes (GLM second opinion 2026-12-09):
       # without them splitting only preserves logs — a hang must
       # also become a diagnosable step failure. Ceilings are
-      # Phase 1 timings x~3 (locks: 51 suites ~5m + Go ~1m +
+      # Phase 1 timings x~3 (locks: 52 suites ~5m + Go ~1m +
       # npm install; contract: SLOW suite ~3m; tier-b: ~1m;
       # package: cores + zip + Inno ~5m; smoke: ~1m), generous
       # on purpose — they catch hangs, not slow machines.

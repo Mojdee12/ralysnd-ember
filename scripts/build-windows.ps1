@@ -96,7 +96,7 @@ try {
 # this list: it builds its own fixtures and runs as its own
 # blocking gate immediately after the loop (see "HTTP-API
 # contract suite" below) — putting it in $stubSuites would
-# break the 51-count assertion and hide it among the stub
+# break the 52-count assertion and hide it among the stub
 # locks. (BUILD 2059: the probe2044 trio — probe2044.js /
 # probe2044-stub.cjs / run-probe2044.sh — was deleted with the
 # engine cut; the stub spoke the retired v1 service protocol
@@ -206,7 +206,13 @@ $stubSuites = @(
     'repair2059-mozilla-acceptance-stub-test.cjs',
     'repair2059-mozilla-ping-stub-test.cjs',
     'repair2059-mozilla-pinggate-stub-test.cjs',
-    'repair2059-mozilla-signin-stub-test.cjs'
+    'repair2059-mozilla-signin-stub-test.cjs',
+    # BUILD 2059 (Phase 4 PC-problem fixes, D-01/D-02/D-29):
+    # the kill-switch static-reboot-clears locks, the TUN
+    # demand-start seam + converge steps 4/5 locks, the
+    # installer orphan sweep + demand-start re-registration
+    # locks, and the one-time P2/P3 settings-migration locks.
+    'repair2059-phase4-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {
@@ -299,7 +305,7 @@ Write-Host 'Go targeted lock OK (BUILD 2058 L-1)'
 # per the 2050 gate. Its successor runs BLOCKING after the
 # sidecar staging + dep audit (see "HTTP-API contract suite"
 # below): electron/tools/http-api-contract-suite.cjs
-# (T1–T23), the same real-payload discipline against the live
+# (T1–T24), the same real-payload discipline against the live
 # HTTP API + WS push channel (contract-suite.cjs is now its
 # delegating entry point; run-contract-suite.sh just runs it).
 # BUILD 2050 (WS-F): the R-36 harness gate. Tier (a) — the
@@ -437,12 +443,12 @@ if ($LASTEXITCODE -ne 0) { throw 'BUILD 2052 dep-audit FAILED: a shipped binary 
 Write-Host 'BUILD 2052 dep-audit OK (every shipped binary starts on a clean machine)'
 } # end STAGE Build
 
-# --- STAGE: ContractSuite (section 9: HTTP-API contract suite T1-T23) ---
+# --- STAGE: ContractSuite (section 9: HTTP-API contract suite T1-T24) ---
 if ($Stage -in 'Full', 'ContractSuite') {
 # --- HTTP-API contract suite (BUILD 2059 Phase 2, BLOCKING) ---
 # The real-payload shell<->host contract gate, successor to the
 # retired pipe contract suite (see "Contract suite" below):
-# electron/tools/http-api-contract-suite.cjs (T1–T23) drives the
+# electron/tools/http-api-contract-suite.cjs (T1–T24) drives the
 # REAL renderer code against the REAL host over the REAL HTTP
 # API + WS push channel, on loopback.
 #
@@ -460,7 +466,7 @@ if ($Stage -in 'Full', 'ContractSuite') {
 # CONTRACT_SUITE_SLOW=1 runs the 120 s long-poll leg too (M2:
 # it never ran in CI before because no step set the flag —
 # this step is that step). It is deliberately NOT in
-# $stubSuites: that list's count assertion stays 51, and this
+# $stubSuites: that list's count assertion stays 52, and this
 # gate has its own step and failure message. A red suite fails
 # the build — a lock that only runs when a human remembers it
 # is not a lock.
@@ -469,8 +475,8 @@ if (-not (Test-Path $contractSuite)) { throw "HTTP-API contract suite missing on
 $env:CONTRACT_INSTALL_ROOT = $out
 $env:CONTRACT_SUITE_SLOW = '1'
 node $contractSuite
-if ($LASTEXITCODE -ne 0) { throw 'HTTP-API contract suite FAILED (electron/tools/http-api-contract-suite.cjs, T1–T23)' }
-Write-Host 'HTTP-API contract suite OK (T1–T23)'
+if ($LASTEXITCODE -ne 0) { throw 'HTTP-API contract suite FAILED (electron/tools/http-api-contract-suite.cjs, T1–T24)' }
+Write-Host 'HTTP-API contract suite OK (T1–T24)'
 } # end STAGE ContractSuite
 
 # --- STAGE: TierB (section 10: R-36 harness tier-(b) real-machine legs) ---

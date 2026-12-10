@@ -19,7 +19,6 @@
  *                  adapter-index resolution (BUILD 2055,
  *                  WS3 re-scope — see the killswitch section
  *                  below)
- *
  * Exe discipline (R-03 + WS-A's note): the 2049 renderer sends
  * ABSOLUTE exe paths in start params. Managers accept
  * core-paths KEYS (or, for proc-manager, the exact resolved
@@ -42,7 +41,7 @@
  * deps.killswitchRun — the one seam to the one-shot Go
  * helper core/cmd/ember-killswitch (electron/host/
  * killswitch-helper.js), which installs/removes/reads the
- * PERSISTENT WFP ruleset in core/internal/wfp per verb.
+ * STATIC WFP ruleset in core/internal/wfp per verb.
  * killswitch.disarm / killswitch.state carry no target. The
  * original design routed the verbs through the Go
  * ember-service over a named pipe; that package is RETIRED
@@ -62,6 +61,7 @@
  *             in the host's adapter table.
  * NOT covered: every other engine name, which refuses by name. */
 const { findAdapterIndex, defaultAdapterTable } = require('./tun-manager');
+const { TUN_SERVICE_NAME, SERVICE_STATE } = require('./win-service');
 
 const MOZILLA_ADAPTER_NAME = 'Firefox VPN';   // tunservice.AdapterName (adapter_windows.go)
 const KILLSWITCH_NO_HELPER_REASON =
@@ -165,7 +165,7 @@ function createSvcRouter(deps) {
   });
   /* deps.killswitchRun(verb, target) → Promise<result>: the
    * host's seam to the one-shot Go helper ember-killswitch
-   * (the killswitch verbs live there — persistent WFP rules
+   * (the killswitch verbs live there — static WFP rules
    * are installed by the elevated helper per verb, not by a
    * daemon). deps.ifTable overrides the adapter table (the
    * stub suite's seam); the shipped default is tun-manager's
@@ -218,18 +218,33 @@ function createSvcRouter(deps) {
  *                 real Toolhelp32/token FFI on win32, /proc on
  *                 Linux; engineImages = core-paths exe names,
  *                 ownedPids = proc-manager's live children)
+ *          step 4 stranded-TUN observation (BUILD 2059 Phase 4,
+ *                 D-29 — win-service.js queries FirefoxVPNTun
+ *                 via SCM; a RUNNING service with no live TUN
+ *                 session in this host is a stranded session,
+ *                 stopped on clear with a live-session re-check)
+ *          step 5 AWG residue enumeration (BUILD 2059 Phase 4,
+ *                 D-29 — win-service.js lists every
+ *                 AmneziaWGTunnel$* service; only Ember-owned
+ *                 ones (binary path under the install root)
+ *                 are reported and removed; a foreign
+ *                 AmneziaWG client's tunnels are left alone)
  *          step 8 lanternState (LanternManager.state)
  *   ABSENT (skip-and-log — the Converge module skips a step
  *   whose seam is missing and the wiring logs the absence at
  *   startup; NEVER faked):
- *          step 4 stranded-TUN observation — no host-side
- *                 FirefoxVPNTun session observer exists
- *          step 5 AWG/OpenVPN residue enumeration — no service
- *                 enumeration seam exists in the managers
+ *          (none — steps 4/5 were wired in Phase 4; the
+ *          OpenVPN-adapter sub-leg of step 5 has NO host seam
+ *          by design: the adapter is removed at uninstall by
+ *          the tapctl duty (uninstall-cleanup.js duty 2, D-18
+ *          one-cycle), not by converge — an orphaned adapter
+ *          with no service driving it is inert, and converge
+ *          never deletes devices.)
  *   DELETED with the 2059 engine cut: step 1 aether-guard,
  *   step 6 OpenVPN mgmt pw/log sweep, step 7 warp/wg stores.
  * deps: { log, lanternManager, processSeam, corePaths,
- *         procManager, stateDir? , fsImpl? } */
+ *         procManager, tunManager, winService, stateDir? ,
+ *         fsImpl? } */
 function buildConvergeDeps(deps) {
   deps = deps || {};
   const log = deps.log || { log: () => {} };
@@ -277,17 +292,107 @@ function buildConvergeDeps(deps) {
   if (deps.lanternManager && typeof deps.lanternManager.state === 'function') {
     out.lanternState = () => deps.lanternManager.state();
   }
+  /* Step 4 — REAL (BUILD 2059 Phase 4, D-29): the stranded-TUN
+   * observer. winService.query(TUN_SERVICE_NAME) is the SCM
+   * observation; a RUNNING service with no live TUN session in
+   * this host is a stranded session from a crashed run (the
+   * bridge died with the host, the service stayed up). The
+   * clear re-checks the live session immediately before
+   * stopping, so a connect that started between the
+   * observation and the clear is never torn down; a failed
+   * stop THROWS, so the step reports FAILED and the journal
+   * entry stays pending instead of settling 'applied' over a
+   * service that is still running. Requires BOTH seams —
+   * without the tunManager the live-session question cannot
+   * be answered and the step stays absent (fail closed). */
+  if (deps.winService && typeof deps.winService.query === 'function'
+      && typeof deps.winService.stopService === 'function'
+      && deps.tunManager && typeof deps.tunManager.state === 'function') {
+    const winService = deps.winService;
+    const tunManager = deps.tunManager;
+    const liveTunSession = () => {
+      try {
+        const st = tunManager.state();
+        return !!(st && (st.state === 'starting' || st.state === 'up'));
+      } catch {
+        /* A state read that throws is treated as LIVE — never
+         * clear on doubt. */
+        return true;
+      }
+    };
+    out.tunResidue = async () => {
+      const q = await winService.query(TUN_SERVICE_NAME);
+      // BUILD 2059 Phase 4 scan F3: a `sc query` error is NOT
+      // "no stranded service" — it THROWS, so the step reports
+      // FAILED instead of settling a silent clean over a query
+      // that never answered (step 5's enumerator throws the
+      // same way — win-service.js listServiceEntries).
+      if (q.error) throw new Error('FirefoxVPNTun query failed: ' + q.error);
+      if (q.absent || q.state !== SERVICE_STATE.RUNNING) return [];
+      if (liveTunSession()) return [];
+      return [{ id: 'firefox-vpn-tun',
+        detail: 'FirefoxVPNTun RUNNING with no live TUN session in this host (stranded session from a previous run)' }];
+    };
+    out.clearTunResidue = async () => {
+      if (liveTunSession()) {
+        throw new Error('a TUN session went live between the observation and the clear — the stranded service is left alone');
+      }
+      const r = await winService.stopService(TUN_SERVICE_NAME);
+      if (!r || !r.stopped) throw new Error('FirefoxVPNTun did not stop: ' + ((r && r.error) || 'unknown'));
+    };
+  }
+  /* Step 5 — REAL (BUILD 2059 Phase 4, D-29): the vendor-tunnel
+   * residue enumerator. winService lists every
+   * AmneziaWGTunnel$* service with its STATE (the read-only
+   * enumerator, first); an item is reported only when the
+   * tunnel is Ember-owned (its binary path sits under the
+   * install root — win-service.js) — a foreign AmneziaWG
+   * client's tunnels are left strictly alone. The clear
+   * re-validates ownership at clear time and stop-proves +
+   * deletes; a failure THROWS (same journal discipline as
+   * step 4). The OpenVPN-adapter sub-leg stays unwired by
+   * design (see the module doc above). */
+  if (deps.winService && typeof deps.winService.listAmneziaWGTunnels === 'function'
+      && typeof deps.winService.removeService === 'function'
+      && typeof deps.winService.isEmberOwnedService === 'function'
+      && deps.corePaths && deps.corePaths.root) {
+    const winService = deps.winService;
+    const installRoot = deps.corePaths.root;
+    out.awgResidue = async () => {
+      const tunnels = await winService.listAmneziaWGTunnels();
+      const items = [];
+      for (const t of tunnels) {
+        if (!(await winService.isEmberOwnedService(t.name, installRoot))) continue;
+        items.push({ id: t.name,
+          detail: 'Ember-owned AmneziaWG tunnel service, state ' + t.state +
+            ' (no WG driver survives in this build — residue from a pre-2059 install)' });
+      }
+      return items;
+    };
+    out.clearAwgResidue = async (item) => {
+      const name = item && item.id;
+      if (!name) throw new Error('AWG residue item carries no service name');
+      if (!(await winService.isEmberOwnedService(name, installRoot))) {
+        throw new Error(name + ' is not Ember-owned (binary path moved or unreadable) — left alone');
+      }
+      const r = await winService.removeService(name);
+      if (!r || !r.removed) throw new Error('could not remove ' + name + ': ' + ((r && r.error) || 'unknown'));
+    };
+  }
   return out;
 }
 
 /* The skip-and-log lines for the genuinely-absent converge
  * seams: emitted ONCE at wiring time so the host log states,
  * on every launch, exactly which R-40 steps have no real
- * implementation in this build (never silently, never faked). */
-const CONVERGE_ABSENT_SEAMS = [
-  ['stranded-TUN residue (step 4)', 'no host-side FirefoxVPNTun session observer exists in this build'],
-  ['AWG/OpenVPN residue (step 5)', 'no AmneziaWG-service / adapter residue enumeration seam exists in the managers'],
-];
+ * implementation in this build (never silently, never faked).
+ * BUILD 2059 Phase 4 (D-29): EMPTY — steps 4 (stranded-TUN
+ * observer) and 5 (AWG residue enumeration) were wired in
+ * Phase 4, so no R-40 step is absent any more. The list stays
+ * (and stays empty) as the record: a future step that loses
+ * its seam re-appears here, and the stub suites lock the
+ * length at 0. */
+const CONVERGE_ABSENT_SEAMS = [];
 function logAbsentConvergeSeams(log) {
   const l = log || { log: () => {} };
   for (const [name, why] of CONVERGE_ABSENT_SEAMS) {

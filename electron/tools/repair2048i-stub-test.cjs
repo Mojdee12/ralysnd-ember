@@ -756,7 +756,12 @@ async function part3() {
     version: 1, selectedEngine: 'v2ray',
     profiles: [{ id: 'bk1', name: 'Backup Node', protocol: 'vless' }],
     subscriptions: [], selectedProfileId: 'bk1',
-    settings: { closeToTray: true, globalShortcut: false, startOnBoot: false },
+    /* BUILD 2059 Phase 4 (P2/P3): seed the PRE-FIX persisted
+     * values — an older build left startOnBoot + autoConnect
+     * true in this store. The one-time migration at ready must
+     * force both false (and the login item with them) before
+     * anything else reads the store. */
+    settings: { closeToTray: true, globalShortcut: false, startOnBoot: true, autoConnect: true },
   }));
   const mcalls = { loginItem: null, quit: false, tooltip: '', menu: null, shortcutReg: [], shortcutUnreg: [] };
   const appHandlers = {};
@@ -860,6 +865,19 @@ async function part3() {
    * HARNESS ERROR instead of a clean failure (CI run
    * 48362800615). */
   if (!portInfo || !portInfo.port) return;
+  /* BUILD 2059 Phase 4 (P2/P3) migration lock: the pre-fix
+   * store seeded above carried startOnBoot:true +
+   * autoConnect:true. The ready-time migration must have
+   * forced both false in the persisted store, marked itself
+   * applied, and the login-item side effect must have applied
+   * the migrated false (no Ember entry at logon). */
+  let migrated = null;
+  try { migrated = JSON.parse(fs.readFileSync(path.join(tmp, 'ember-state.json'), 'utf8')); } catch {}
+  ok(!!migrated && migrated.settings && migrated.settings.startOnBoot === false &&
+     migrated.settings.autoConnect === false && migrated.pcFix2059MigrationApplied === true,
+    'P3 Migration (BUILD 2059 Phase 4): the pre-fix store was reset (startOnBoot + autoConnect false, flag applied)', JSON.stringify(migrated && migrated.settings));
+  ok(!!mcalls.loginItem && mcalls.loginItem.openAtLogin === false,
+    'P3 Migration (BUILD 2059 Phase 4): the login item was cleared at ready from the migrated store', JSON.stringify(mcalls.loginItem));
   const base = 'http://127.0.0.1:' + portInfo.port;
   const indexRes = await fetch(base + '/');
   const indexText = await indexRes.text();

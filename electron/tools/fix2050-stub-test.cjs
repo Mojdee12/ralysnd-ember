@@ -144,8 +144,8 @@ async function sectionConvergeStep2(tmp) {
   ok(typeof deps.readSystemProxy === 'function' && typeof deps.releaseSystemProxy === 'function'
     && Array.isArray(deps.knownSocksPorts) && deps.knownSocksPorts.includes(10808),
     'D: buildConvergeDeps wires step 2 real seams + the fixed port block');
-  ok(CONVERGE_ABSENT_SEAMS.length === 2 && !CONVERGE_ABSENT_SEAMS.some(([n]) => /step 2/.test(n)),
-    'D: step 2 is no longer an absent seam (two remain: steps 4/5 — step 1 deleted with the 2059 cut)');
+  ok(CONVERGE_ABSENT_SEAMS.length === 0 && !CONVERGE_ABSENT_SEAMS.some(([n]) => /step 2/.test(n)),
+    'D: step 2 is no longer an absent seam (none remain: steps 4/5 wired in BUILD 2059 Phase 4 — step 1 deleted with the 2059 cut)');
 }
 
 /* ---------- E. R-35 successor leg (tier-a scaled) ---------- */

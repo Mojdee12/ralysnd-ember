@@ -11,14 +11,39 @@ import (
 )
 
 // BUILD 2055 (WS3, P-1) — the Windows half of the kill switch
-// (killswitch.go has the semantics and the ruleset). The rules
-// live in a PERSISTENT session under Ember's own provider and
-// sublayer, with FWPM_FILTER_FLAG_PERSISTENT on every filter:
-// they survive the engine process dying and this service dying
-// — that survival is the point of a kill switch — and are
-// removed only by DisarmKillSwitch. This is the deliberate
-// counterpart of Start's DYNAMIC session above (the Mozilla
-// TUN containment), whose behaviour is unchanged.
+// (killswitch.go has the semantics and the ruleset).
+// BUILD 2059 Phase 4 (D-01, owner decision REBOOT-CLEARS): the
+// rules live in a STATIC (non-persistent) session under Ember's
+// own provider and sublayer, with NO FWPM_*_FLAG_PERSISTENT
+// flag on any object. Static WFP objects (Microsoft Learn,
+// "Object Management": static objects "live until they are
+// deleted, BFE stops, or the system is shutdown") survive the
+// creating session closing and the creating process dying —
+// so the one-shot helper can arm and exit and the switch still
+// blocks while the app runs — but they die when BFE stops,
+// which a reboot does: a stale arm can never leave the
+// machine's WiFi dead at the next boot (owner complaint P1,
+// 2026-12-09). The pre-2059 shape was persistent (survives
+// reboot; only an explicit disarm released it), which is
+// exactly what stranded the owner.
+//
+// What D-01 does NOT do (recorded, because the brief's
+// shorthand says "crash leaks"): a crash WITHOUT a reboot
+// still leaves the machine BLOCKED until the app opens and
+// disarms — static objects survive a crash exactly like
+// persistent ones did. True crash-leaks would need a DYNAMIC
+// session held open by a long-lived process, and the
+// kill-switch helper is one-shot per verb (it arms and
+// exits): a dynamic session would delete the filters the
+// moment the arm verb's session closed, i.e. arm would be a
+// no-op. A resident session-holder is what the 2050 design
+// retired and the security constraint forbids, so the
+// implementable reboot-clears shape is persistent -> static,
+// not persistent -> dynamic. The session stays NON-dynamic
+// (flags 0) deliberately; see openKillSwitchEngine below.
+// Contrast Start's DYNAMIC session (the Mozilla TUN
+// containment), whose session IS held open by its long-lived
+// owner and whose behaviour is unchanged.
 
 // Ember's kill-switch provider and sublayer keys: fixed
 // forever, generated once for this purpose. They are the
@@ -101,9 +126,10 @@ func DisarmKillSwitch() error {
 
 // KillSwitchState reports the rules ACTUALLY present in the
 // filtering engine, queried fresh on every call: the filters
-// carrying our provider key. Persistent rules installed by a
+// carrying our provider key. Static rules installed by a
 // previous life of the service therefore report Armed after a
-// restart, with the tunnel interface index read back from the
+// restart (they survive until BFE stops — a reboot clears
+// them, D-01), with the tunnel interface index read back from the
 // interface permit's own condition. Armed is NOT "any of our
 // filters exists": killSwitchStatusFromNames requires BOTH
 // the block-all filter and the tunnel-interface permit, so a
@@ -134,7 +160,14 @@ func KillSwitchState() (KillSwitchStatus, error) {
 
 // openKillSwitchEngine opens a NON-dynamic session (flags 0 —
 // contrast Start's fwpmSessionFlagDynamic): objects created
-// with the persistent flag outlive the session that made them.
+// WITHOUT the persistent flag in a non-dynamic session are
+// STATIC — they outlive the session that made them (so the
+// one-shot helper's arm survives its own exit) and die when
+// BFE stops or the system shuts down (so a reboot clears a
+// stale arm). A DYNAMIC session would delete the filters the
+// moment this verb's session closed, which for a one-shot
+// helper is the arm call itself — arm would be a no-op — so
+// the session is deliberately NOT dynamic. (D-01, Phase 4.)
 func openKillSwitchEngine() (windows.Handle, error) {
 	name, _ := windows.UTF16PtrFromString(KillSwitchNamePrefix)
 	session := fwpmSession0{
@@ -165,7 +198,11 @@ func ensureKillSwitchProvider(engine windows.Handle) error {
 	provider := fwpmProvider0{
 		providerKey: killSwitchProviderKey,
 		displayData: fwpmDisplayData0{name: name, description: description},
-		flags:       fwpmProviderFlagPersistent,
+		// BUILD 2059 Phase 4 (D-01): NO persistent flag — the
+		// provider is static, so a reboot clears it with the
+		// filters (a persistent provider would outlive them
+		// as an empty identity marker).
+		flags: 0,
 	}
 	if err := call(procFwpmProviderAdd0, uintptr(engine), uintptr(unsafe.Pointer(&provider)), 0); err != nil {
 		return fmt.Errorf("adding the kill-switch provider: %w", err)
@@ -179,7 +216,9 @@ func addKillSwitchSublayer(engine windows.Handle) error {
 	sublayer := fwpmSublayer0{
 		subLayerKey: killSwitchSublayerKey,
 		displayData: fwpmDisplayData0{name: name, description: description},
-		flags:       fwpmSublayerFlagPersistent,
+		// BUILD 2059 Phase 4 (D-01): NO persistent flag —
+		// static, like the filters below (reboot clears).
+		flags:       0,
 		providerKey: &killSwitchProviderKey,
 		weight:      0xffff,
 	}
@@ -224,7 +263,11 @@ func addKillSwitchFilters(engine windows.Handle, r KillSwitchRules) error {
 		if rule.Action == KillSwitchPermit {
 			action = fwpActionPermit
 		}
-		flags := uint32(fwpmFilterFlagPersistent)
+		// BUILD 2059 Phase 4 (D-01): NO FWPM_FILTER_FLAG_PERSISTENT
+		// — the filter is static: it survives the arm verb's
+		// session close (the one-shot helper exits) and a crash,
+		// but dies when BFE stops, i.e. on reboot.
+		flags := uint32(0)
 		if rule.HardPermit {
 			flags |= fwpmFilterFlagClearActionRight
 		}
@@ -375,6 +418,10 @@ func isWFPError(err error, code uint32) bool {
 
 // The FWP_E_* codes the kill switch tolerates as "not there"
 // (fwperr.h), and the persistent-object flags (fwpmtypes.h).
+// The three FWPM_*_FLAG_PERSISTENT values are KEPT as
+// documentation of the flag values and are deliberately NOT
+// set anywhere in this file since BUILD 2059 Phase 4 (D-01):
+// the kill-switch objects are static, not persistent.
 const (
 	fwpEFilterNotFound          = 0x80320003
 	fwpEProviderNotFound        = 0x80320005

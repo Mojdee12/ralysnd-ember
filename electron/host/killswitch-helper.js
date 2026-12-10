@@ -5,10 +5,15 @@
  * (elevated) Electron host — the host's proven one-shot-tool
  * idiom (wg-manager drives wg.exe the same way: execFile,
  * bounded timeout, the child's own words on failure). The
- * helper drives the PERSISTENT WFP ruleset in
+ * helper drives the STATIC WFP ruleset in
  * core/internal/wfp and exits; there is no daemon and no
  * pipe (the ember-service channel this replaces was retired
- * with that package — see build2055-progress.md, 5e).
+ * with that package — see build2055-progress.md, 5e). Static
+ * rules survive the helper's exit (and a crash) but die when
+ * BFE stops — a reboot clears them (BUILD 2059 Phase 4,
+ * D-01). The uninstall-cleanup disarm duty still runs first
+ * at uninstall: static rules survive an uninstall (BFE keeps
+ * running) and must be disarmed, not left armed.
  *
  * Contract with the helper: argv is the verb plus, for arm,
  * --ifindex <n> and one --program <exe> per program; success
