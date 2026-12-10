@@ -1152,7 +1152,7 @@ async function startV2rayDonorFace() {
   const sel = selectedProfile();
   const p = (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) ? sel : selectedProfileFor('v2ray');
   if (!p) throw new Error('No V2Ray config selected — import one on the Servers page first.');
-  if (p.quarantined) throw new Error('Profile "' + p.name + '" is quarantined by the ping sweep — restore it on the Servers page first.');
+  if (p.quarantined) throw new Error('Profile "' + p.name + '" is quarantined — restore it on the Servers page first.');
   const proxyMode = settingGet('tunMode') === false;
   if (p.engine === 'singbox') {
     const sbCfg = EP.buildSingboxConfig(p, {
@@ -1688,7 +1688,7 @@ function wireChipbtns() {
      * data-ember-wired — the sweep must NEVER claim it. The
      * pre-2054 sweep re-ran from the 2 s Mozilla status poll
      * and its Mozilla catch-all stubbed the locations panel's
-     * Ping all (and the sign-in Verify chip) within one tick
+     * Ping chip (and the sign-in Verify chip) within one tick
      * of their paint: live for ≤2 s, then dead with a "not
      * wired" tooltip, and zero ping calls ever reached the
      * core (the owner's 2053 session). Painter-owned chips are
@@ -1711,7 +1711,7 @@ function wireChipbtns() {
        * page. Every Mozilla chip is either label-matched above
        * or painter-bound (data-ember-wired, skipped at the top);
        * an unmatched chip is left exactly as its painter left
-       * it — the pre-2054 catch-all is what killed Ping all. */
+       * it — the pre-2054 catch-all is what killed the locations Ping chip. */
     } else if (currentScreen === 'lantern') {
       disableWithReason(btn, 'Private servers are not in the host Lantern API allow-list yet.');
     } else {
@@ -1855,32 +1855,6 @@ function makeToggle(valEl, key) {
   };
   bindSrowToggleRow(srow, t);
   return t;
-}
-/* Ping sweep (UI-S-B2 task 4): every profile gains lastPingMs +
- * failStreak bookkeeping (normalizeProfile fields). A success
- * resets the streak. When settings.sweepAutoCut is on and a
- * profile's failStreak reaches settings.sweepThreshold, the
- * profile is QUARANTINED — excluded from connect attempts, badged
- * on the Servers page, restorable from its kebab menu. Profiles
- * are never deleted by a sweep. */
-async function pingAllProfiles() {
-  const autoCut = settingGet('sweepAutoCut') === true;
-  const threshold = Math.max(1, Number(settingGet('sweepThreshold') || 3));
-  let cut = 0;
-  for (const p of store.profiles || []) {
-    EP.normalizeProfile(p);
-    if (p.lastPingMs === undefined) { p.lastPingMs = null; p.failStreak = 0; p.quarantined = false; }
-    const r = await apiPost('/api/net/tcp-ping', { host: p.address, port: p.port, timeoutMs: 3000 }).catch(() => ({ ok: false }));
-    p.ping = r.ok ? r.ms : null;
-    p.lastPingMs = r.ok ? r.ms : null;
-    if (r.ok) p.failStreak = 0;
-    else {
-      p.failStreak = (p.failStreak || 0) + 1;
-      if (autoCut && !p.quarantined && p.failStreak >= threshold) { p.quarantined = true; cut++; }
-    }
-  }
-  await persistProfiles();
-  if (cut) showSvcNote(cut + ' config(s) quarantined by the ping sweep (fail streak ≥ ' + threshold + ') — restore them from the Servers page.');
 }
 
 /* ---------- per-engine Settings section (task 4) ----------
@@ -2094,7 +2068,7 @@ function paintMozillaSignInVerify() {
 /* The in-app Mozilla Locations panel (BUILD 2048E): the
  * server/country list is fetched from the core API and rendered
  * HERE (country -> city/server rows), never in the core's web
- * dashboard. "Ping all" measures through the core API
+ * dashboard. Ping on a row measures through the core API
  * (CTRLS.mozilla.pingLocations — the old host's mechanism) and
  * the rows then stand fastest-first, failed last, each showing
  * its measured ms or the core's failure words. Tapping a row
@@ -2164,8 +2138,7 @@ async function paintMozillaLocations() {
     const current = (locations || []).slice();
     const sorted = window.EmberControllers.sortMozillaLocationsByPing(current);
     panel.innerHTML = '<div class="mozilla-locations-head"><div class="t"><div class="nm">Mozilla Locations</div>' +
-      '<div class="ds mozilla-locations-note">Loaded in the app from the Mozilla core. Tap a location to choose it; Ping all measures real delay through the core.</div></div>' +
-      '<div class="val"><span class="chipbtn o mozilla-ping-all' + (mozillaPingInFlight ? ' mozilla-ping-busy' : '') + '" data-ember-wired="1">' + (mozillaPingInFlight ? 'Pinging\u2026' : 'Ping all') + '</span></div></div>' +
+      '<div class="ds mozilla-locations-note">Loaded in the app from the Mozilla core. Tap a location to choose it; Ping on a row measures real delay through the core.</div></div></div>' +
       '<div class="mozilla-ping-error"' + (pingErrorText ? '' : ' style="display:none"') + '>' + esc(pingErrorText) + '</div>' +
       '<div class="mozilla-location-rows">' +
       sorted.map(loc => {
@@ -2180,8 +2153,8 @@ async function paintMozillaLocations() {
           '<div class="ds">' + esc(loc.name || '') + (loc.server ? ' · ' + esc(loc.server) : '') + (loc.recommended ? ' · Recommended' : '') + '</div></div>' +
           '<div class="val">' + esc(right) + ' <span class="mozilla-ping-one' + (mozillaPingInFlight ? ' mozilla-ping-busy' : '') + '" data-ember-wired="1" data-code="' + esc(loc.code || '') + '">' + (mozillaPingInFlight ? 'Pinging\u2026' : 'Ping') + '</span></div></div>';
       }).join('') + '</div>';
-    /* BUILD 2054 (F1): the sign-in gate, shared by Ping all
-     * and the per-row Ping chips. Ping is gated behind
+    /* BUILD 2054 (F1): the sign-in gate for the per-row Ping
+     * chips. Ping is gated behind
      * sign-in (contract §7): the core measures through a
      * Guardian pass and fails with no accounts at all — say
      * so in-app before calling. BUILD 2048J (L2):
@@ -2226,16 +2199,12 @@ async function paintMozillaLocations() {
       }
     };
     /* BUILD 2056 (WS-A, A1): the busy affordance. While a run
-     * is in flight the Ping all chip and every per-row chip
-     * read "Pinging…" and carry .mozilla-ping-busy. paintRows
+     * is in flight every per-row chip reads "Pinging…" and
+     * carries .mozilla-ping-busy. paintRows
      * renders the same state from mozillaPingInFlight, so streamed
      * repaints keep it; this helper flips the LIVE elements
      * at run start/settle without waiting for a repaint. */
     const setPingBusy = busy => {
-      panel.querySelectorAll('.mozilla-ping-all').forEach(chip => {
-        chip.textContent = busy ? 'Pinging\u2026' : 'Ping all';
-        if (busy) chip.classList.add('mozilla-ping-busy'); else chip.classList.remove('mozilla-ping-busy');
-      });
       panel.querySelectorAll('.mozilla-ping-one').forEach(chip => {
         chip.textContent = busy ? 'Pinging\u2026' : 'Ping';
         if (busy) chip.classList.add('mozilla-ping-busy'); else chip.classList.remove('mozilla-ping-busy');
@@ -2244,9 +2213,8 @@ async function paintMozillaLocations() {
     const runPing = async codes => {
       /* BUILD 2055 (W6): single-flight — a second invocation
        * while a run is in flight is refused outright; the
-       * in-flight run continues untouched. Both the Ping-all
-       * button and the per-row chips funnel through here, so
-       * the guard lives here. */
+       * in-flight run continues untouched. The per-row chips
+       * funnel through here, so the guard lives here. */
       if (mozillaPingInFlight) {
         /* BUILD 2056 (WS-A, A1): a refused tap is NAMED, never
          * silent — the owner's 2055 verdict was that the
@@ -2317,11 +2285,6 @@ async function paintMozillaLocations() {
         mozillaPingInFlight = false;
         setPingBusy(false);
       }
-    };
-    const pingBtn = panel.querySelector('.mozilla-ping-all');
-    if (pingBtn) pingBtn.onclick = async () => {
-      try { await runPing(sorted.map(l => l.code).filter(Boolean)); }
-      catch (e) { paintMozillaError(e); showSvcError(e); }
     };
     /* BUILD 2054 (F1): per-location ping — the same gate and
      * the same core call with ONE code; the row's own click
@@ -3191,7 +3154,6 @@ function wireSettingsPage() {
     else if (/sni spoof rules/.test(l)) dis('SNI spoofing rules are not consumed by the config builder in this build.');
     else if (/excluded exit countries/.test(l)) dis('Exit-country exclusion is not consumed by any dialer on Windows yet.');
     else if (/fallback groups/.test(l)) dis('Fallback groups are not implemented on Windows yet.');
-    else if (/test all parallelism/.test(l)) dis('Ping-all runs sequentially in this build.');
     else if (/delay test timeout/.test(l)) dis('The ping timeout is fixed at 3 s in this build.');
     else if (/health test interval/.test(l)) dis('Scheduled health tests are not implemented on Windows yet.');
     else if (/reconnect delay|reconnect attempts/.test(l)) dis('Auto-reconnect is not implemented on Windows yet.');
@@ -3272,7 +3234,6 @@ function wireSettingsPage() {
     else if (/traffic history|traffic chart/.test(l)) dis('Per-config traffic counters are live on the Servers page (polled from the connected core); a history chart is not drawn on Windows yet.');
     else if (/smart group rules/.test(l)) dis('Smart groups are not implemented on Windows yet.');
     else if (/provider dns for servers/.test(l)) dis('Server addresses are resolved by the core; no separate provider-DNS setting is consumed.');
-    else if (/run ping sweep/.test(l)) go(async () => { await pingAllProfiles(); showSvcNote('Ping sweep done — results are on the Servers page.'); });
     else if (/stall failover window/.test(l)) dis('Stall failover is an Android feature; it does not exist on Windows yet.');
     else if (/scheduled test interval/.test(l)) dis('Scheduled tests are not implemented on Windows yet.');
     else if (/quarantine/.test(l)) {
@@ -3282,24 +3243,10 @@ function wireSettingsPage() {
       // of opening the list. The list itself is real: quarantined
       // configs are badged on the Servers page and restorable
       // from each config's ⋮ menu, so the row goes there.
-      // (settings.sweepAutoCut is still consumed by
-      // pingAllProfiles; it simply has no Settings toggle now —
-      // a wrong-labelled toggle is worse than none.)
+      // BUILD 2060: the ping sweep that set quarantines is
+      // removed (owner order — global ping is gone).
+      // Stored quarantined configs stay restorable from this row.
       go(() => { location.hash = '#/servers'; showSvcNote('Quarantined configs are badged on the Servers page — restore one from its ⋮ menu.'); });
-    }
-    else if (/sweep cut threshold|sweep threshold/.test(l)) {
-      // UI-S-B2 task 4: cycle 2..5 failed sweeps (settings.sweepThreshold).
-      val.textContent = (settingGet('sweepThreshold') || 3) + ' failures ›';
-      val.style.cursor = 'pointer';
-      const cycleSweepThreshold = async () => {
-        const cur = Number(settingGet('sweepThreshold') || 3);
-        const next = cur >= 5 ? 2 : cur + 1;
-        await persistSetting('sweepThreshold', next);
-        val.textContent = next + ' failures ›';
-      };
-      val.onclick = async e => { if (e && e.stopPropagation) e.stopPropagation(); await cycleSweepThreshold(); };
-      // FIX-ROUND3: inline val handler — same whole-row binding.
-      bindSrowValRow(row, val, () => { cycleSweepThreshold().catch(e => showSvcError(e)); });
     }
     else if (/run sni scan/.test(l)) {
       // BUILD 2047 (item 11): the real scan is the DPI Lab's
@@ -3580,7 +3527,7 @@ function renderServersPage() {
       <div class="grow"><div class="nm">${esc(p.name)}</div>
       <div class="meta">${esc(PROTO_LABEL[p.protocol] || p.protocol)} · ${esc(p.security || '')} · ${esc(p.address)}:${p.port}${trafficTxt}</div>
       ${insecure ? '<span class="badge-ns">Not secure — unencrypted</span>' : ''}
-      ${p.quarantined ? '<span class="badge-ns">QUARANTINED — ping sweep cut (restore via ⋮)</span>' : ''}</div>
+      ${p.quarantined ? '<span class="badge-ns">QUARANTINED — restore via ⋮</span>' : ''}</div>
       <div class="pingc" style="color:${pingColor}">${pingTxt}</div>
       <span class="kebab" title="Rename / delete">⋮</span>`;
     row.style.cursor = 'pointer';
@@ -3762,8 +3709,6 @@ function wireServersPage() {
             try { showSvcNote(await importSubscription(url.trim())); } catch (e) { showSvcError(e); }
           } },
       ]);
-    } else if (/ping all/i.test(label)) {
-      b.onclick = async () => { await pingAllProfiles(); renderServersPage(); };
     } else if (/speed test/i.test(label)) {
       b.onclick = async () => {
         const p = selectedProfile();
@@ -4098,7 +4043,8 @@ function showEmergencyAlternatives(engine, err) {
     let candidates = (store.profiles || []).filter(p => p.engine === want && !p.quarantined && p.id !== store.selectedProfileId);
     if (!candidates.length) candidates = (store.profiles || []).filter(p => p.engine === want && !p.quarantined);
     if (!candidates.length) { showSvcNote('No other non-quarantined config to try.'); return; }
-    if (candidates.every(p => p.lastPingMs == null)) await pingAllProfiles();
+    // BUILD 2060: no auto ping-all here (owner order). Unmeasured
+    // candidates keep list order — null sorts last.
     candidates.sort((a, b) => (a.lastPingMs == null ? 1e9 : a.lastPingMs) - (b.lastPingMs == null ? 1e9 : b.lastPingMs));
     const best = candidates.find(p => !p.quarantined);
     if (!best) { showSvcNote('Every candidate is quarantined — restore one on the Servers page.'); return; }
@@ -4288,7 +4234,7 @@ async function toggleConnect(engine) {
         const sel = selectedProfileFromPicker() || selectedProfile();
         const p = (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) ? sel : selectedProfileFor(engine);
         if (!p) throw new Error('No ' + ENGINE_LABEL[engine] + ' config selected — import one on the Servers page first.');
-        if (p.quarantined) throw new Error('Profile "' + p.name + '" is quarantined by the ping sweep — restore it on the Servers page first.');
+        if (p.quarantined) throw new Error('Profile "' + p.name + '" is quarantined — restore it on the Servers page first.');
         if (p.engine === 'singbox') {
           // sing-box path: Xray cannot speak these protocols. The
           // config is built by profiles.js buildSingboxConfig and

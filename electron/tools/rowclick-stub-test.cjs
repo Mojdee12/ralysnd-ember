@@ -58,7 +58,7 @@ check('disabled toggles get NO row binding (disableWithReason path returns befor
   wireToggles.indexOf('disableWithReason(tgl,') < wireToggles.lastIndexOf('bindSrowToggleRow(row, tgl);'));
 
 /* ---------- makeToggle (launcher shortcuts / quarantine / DPI Lab enables) ---------- */
-const makeToggle = slice('function makeToggle', '/* Ping sweep');
+const makeToggle = slice('function makeToggle', '/* ---------- per-engine Settings section');
 check('makeToggle captures the .srow before replaceWith detaches the val',
   makeToggle.indexOf("valEl.closest('.srow')") > -1 &&
   makeToggle.indexOf("valEl.closest('.srow')") < makeToggle.indexOf('valEl.replaceWith(t)'));
@@ -81,8 +81,11 @@ check('domain-strategy row (inline val.onclick, not go) has the row binding too'
   /bindSrowValRow\(row, val, \(\) => \{ cycleDomainStrategy\(\)/.test(settings));
 check('subscription-refresh row (inline val.onclick) has the row binding too',
   /bindSrowValRow\(row, val, \(\) => \{ cycleSubRefresh\(\)/.test(settings));
-check('sweep-threshold row (inline val.onclick) has the row binding too',
-  /bindSrowValRow\(row, val, \(\) => \{ cycleSweepThreshold\(\)/.test(settings));
+/* BUILD 2060: the sweep-threshold row is gone with the removed ping
+ * sweep (owner order — no Ping All / Test All). Lock the removal:
+ * no threshold cycler and no ping-all function anywhere in app.js. */
+check('sweep-threshold row is gone with the removed sweep (no Ping All)',
+  !src.includes('cycleSweepThreshold') && !src.includes('pingAllProfiles'));
 check('backup & restore row (inline val.onclick) has the row binding too',
   settings.includes('bindSrowValRow(row, val, openBackupMenu);'));
 check('launcher-shortcuts row still builds its toggle via makeToggle (row binding comes from makeToggle)',

@@ -298,7 +298,6 @@ async function part2(EC) {
     const LOGS = EC.logs;
     const TITLEBAR_HTML = '';
     let toggleConnect = async e => { calls.push(['toggleConnect', e]); };
-    let pingAllProfiles = async () => { calls.push(['pingAllProfiles']); };
     let saveProblemReport = async () => { calls.push(['saveProblemReport']); };
     let scrollToCard = t => { calls.push(['scrollToCard', t]); };
     let render = () => { calls.push(['render']); };
@@ -538,10 +537,9 @@ async function part2(EC) {
     const search = new El('div'); document._qs['.search'] = search;
     const srvQ = new El('input'); document._byId['srv-q'] = srvQ;
     const bImport = new El('div'); bImport.textContent = 'Import ▾';
-    const bPing = new El('div'); bPing.textContent = 'Ping all';
     const bSpeed = new El('div'); bSpeed.textContent = 'Speed test';
     const bDns = new El('div'); bDns.textContent = 'Edit DNS';
-    document._qsa['.tbtn'] = [bImport, bPing, bSpeed, bDns];
+    document._qsa['.tbtn'] = [bImport, bSpeed, bDns];
     const chipAll = new El('span'); chipAll.textContent = 'All';
     const chipTrojan = new El('span'); chipTrojan.textContent = 'Trojan';
     document._qsa['.fchip'] = [chipAll, chipTrojan];
@@ -599,10 +597,8 @@ async function part2(EC) {
     store.subscriptions[0].lastFetchedAt = 0;
     await refreshSubscriptionsOnBoot();
     t2(has(c => c[0] === 'fetchText'), 'Boot subscription refresh: a stale subscription is refetched on launch');
-    // Ping all + Edit DNS toolbar dispatch
-    calls.length = 0;
-    await bPing.onclick();
-    t2(has(c => c[0] === 'pingAllProfiles'), 'Servers Ping all button: dispatches the sweep');
+    // Edit DNS toolbar dispatch (BUILD 2060: the Servers Ping-all
+    // button is removed — owner order, no Ping All / Test All)
     location.hash = ''; bDns.onclick();
     t2(location.hash === '#/settings' && pendingCardScroll === 'DNS',
       'Servers Edit DNS button: navigates to Settings with the DNS card targeted');

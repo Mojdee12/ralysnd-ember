@@ -500,8 +500,8 @@ const DEFAULT_STATE = {
     // documented again at its consumer in profiles.js.
     trafficAccounting: true,    // consumer: profiles.js buildXrayConfig (stats/policy/metrics inbound)
     sessionBudgetMb: 0,         // consumer: app.js traffic loop (0 = no budget; >0 disconnects past the budget)
-    sweepAutoCut: false,        // consumer: app.js pingAllProfiles (quarantine after failStreak >= sweepThreshold)
-    sweepThreshold: 3,          // consumer: app.js pingAllProfiles
+    sweepAutoCut: false,        // BUILD 2060: consumer removed (pingAllProfiles deleted — owner order, no global ping); key retained so stored settings still parse
+    sweepThreshold: 3,          // BUILD 2060: consumer removed with pingAllProfiles; key retained for stored settings
     subscriptionAutoUpdate: false, // consumer: app.js boot (refetch stale subscriptions on launch)
     subRefreshHours: 24,        // consumer: app.js boot subscription refresh interval
     hwid: '',                   // consumer: app.js importSubscription (default x-hwid for new subscriptions; per-subscription hwid wins)

@@ -404,6 +404,14 @@ function makeStub(speedTestImpl) {
   for (const f of owned) srcAll += fs.readFileSync(path.join(ROOT, f), 'utf8') + '\n';
   check('T13 subs URLs present in owned files', srcAll.includes('https://sub.darkpx.workers.dev/all') && srcAll.includes('https://www.ermao.net/sub/v2ray/ermao.net'));
   check('T13 zero sweep controls in owned files', !/ping all|test all/i.test(srcAll));
+  /* BUILD 2060 (regression lock): the owner order is no Ping All /
+   * Test All ANYWHERE in the shipped UI — the Servers Ping-all
+   * button, the Mozilla Ping-all chip and the ping sweep were all
+   * removed. Lock it on the shared surfaces, not just owned files. */
+  const shared = ['renderer/templates.json', 'renderer/app.js', 'renderer/controllers.js', 'renderer/mozilla-arman-controller.js'];
+  let sharedSrc = '';
+  for (const f of shared) sharedSrc += fs.readFileSync(path.join(ROOT, f), 'utf8') + '\n';
+  check('T13 zero ping-all/test-all in shared UI surfaces', !/ping all|test all/i.test(sharedSrc));
   check('T13 forbidden name absent from owned files', !/Rayan Vakili/.test(srcAll));
   const indexHtml = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
   check('T13 v2ray-subs.js loaded by index.html', indexHtml.includes('<script src="v2ray-subs.js"></script>'));

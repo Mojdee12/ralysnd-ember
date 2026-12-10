@@ -21,8 +21,9 @@
  *      gate, problem report secret filter + save bridge, daily
  *      report once/day, subscription boot refresh (toggle +
  *      interval + HWID inheritance), backup export/import
- *      round-trip + corrupt refusal, ping sweep threshold,
- *      gotoSettingsCard navigation, DPI strategy scan cancel.
+ *      round-trip + corrupt refusal, gotoSettingsCard
+ *      navigation, DPI strategy scan cancel. (BUILD 2060: the
+ *      ping sweep is removed — owner order, no global ping.)
  *   D. Extracted REAL main.js functions: applySettingsSideEffects
  *      (Start on boot → setLoginItemSettings) and applyShortcut
  *      (register/unregister + press → app:shortcutToggle).
@@ -227,7 +228,6 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     gate: sliceOf(appSrc, 'async function appLockGate() {', '/* ---------- backup / restore'),
     backup: sliceOf(appSrc, 'async function exportBackup() {', '/* ---------- DPI Lab strategy scan'), // the DPI-scan consts belong to the scan chunk, not backup (their overlap re-declared DPI_SCAN_URL — stale since before the cut, verified against HEAD)
     subs: sliceOf(appSrc, 'function normalizeSubscription(s) {', 'function pickQrImageFile()'), // BUILD 2059: handleImportFiles (.conf/.ovpn import) died with the WG/OVPN cut — the subscription block now ends at the next function
-    sweep: sliceOf(appSrc, 'async function pingAllProfiles() {', '/* ---------- per-engine Settings section'),
     traffic: sliceOf(appSrc, 'let trafficSession = null;', 'if (window.EmberControllers) window.EmberControllers.onTraffic'),
     report: sliceOf(appSrc, 'const REPORT_SECRET_KEY_RE', 'function fmtBytes'),
     nav: sliceOf(appSrc, 'let pendingCardScroll = null;', '/* Replace a static .fieldbox'),
@@ -476,15 +476,6 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
       R.out.backupCorrupt = corruptErr && corruptErr.message;
       await exportBackup();
       R.out.exportNote = notes.some(n => /PLAIN TEXT/.test(n) && /NOT included/.test(n));
-      /* --- ping sweep threshold consumption --- */
-      store.settings = { sweepAutoCut: true, sweepThreshold: 2 };
-      store.profiles = [{ id: 'q1', name: 'Q', protocol: 'vless', address: 'q.example', port: 443, failStreak: 1, lastPingMs: null, quarantined: false }];
-      await pingAllProfiles();
-      R.out.sweepAt2 = store.profiles[0].quarantined;
-      store.settings.sweepThreshold = 5; store.profiles[0].quarantined = false; store.profiles[0].failStreak = 1;
-      await pingAllProfiles();
-      R.out.sweepAt5 = store.profiles[0].quarantined;
-      R.out.sweepStreak = store.profiles[0].failStreak;
       /* --- gotoSettingsCard navigation --- */
       currentScreen = 'servers'; location.hash = '#/servers';
       gotoSettingsCard('DPI Lab');
@@ -509,7 +500,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
      * declaration verbatim from the live source. */
     const enginesDecl = /^const ENGINES = [^;\n]+;/m.exec(appSrc)[0];
     await eval(enginesDecl + '\n' + [chunks.defaults, chunks.persist, chunks.toggles, chunks.pin, chunks.gate,
-      chunks.backup, chunks.subs, chunks.sweep, chunks.traffic, chunks.report, chunks.nav,
+      chunks.backup, chunks.subs, chunks.traffic, chunks.report, chunks.nav,
       chunks.scan].join('\n') + '\n;(async () => {' + driver + '\n})()');
   })();
 
@@ -570,8 +561,6 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     'C Backup round-trip: restored settings are live in the store after import (deep-equal on the seeded key)');
   ok(/not an Ember backup/.test(R.out.backupCorrupt || ''), 'C Backup import: a file without a settings object + profiles list is refused before anything is transplanted', R.out.backupCorrupt);
   ok(R.out.exportNote === true, 'C Backup export: the honesty note (plain-text credentials, vault items NOT included) is shown');
-  ok(R.out.sweepAt2 === true && R.out.sweepAt5 === false && R.out.sweepStreak === 2,
-    'C Sweep cut threshold: failStreak 2 quarantines at threshold 2 but not at threshold 5 (the cycled value is the consumed value)');
   ok(R.out.navAway.hash === '#/settings' && R.out.navAway.pending === 'DPI Lab',
     'C Navigation: gotoSettingsCard from another screen navigates to Settings and remembers the target card');
   ok(R.out.navHere.scrolled === 1 && R.out.navHere.pending === null,
@@ -690,13 +679,13 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     'E App Lock rows: arm requires a PIN (setPinFlow first), disarm requires PIN verification, Remove PIN clears the vault hash AND disarms');
   ok(/appLockGate\(\)/.test(appSrc) && sliceOf(appSrc, 'async function boot()', '').includes('appLockGate'),
     'E App Lock: boot() runs appLockGate (the gate proven in C is on the real boot path)');
-  // Cycles: domain strategy / sub refresh / sweep threshold / HWID.
+  // Cycles: domain strategy / sub refresh / HWID. (BUILD 2060:
+  // the sweep-threshold cycle is gone with the removed sweep.)
   ok(wireSettings.includes("await persistSetting('domainStrategy', next);") &&
      wireSettings.includes("await persistSetting('subRefreshHours', next);") &&
-     wireSettings.includes("await persistSetting('sweepThreshold', next);") &&
      wireSettings.includes("await persistSetting('hwid', v.trim());") &&
      wireSettings.includes("await persistSetting('hwid', id);") && wireSettings.includes('crypto.randomUUID'),
-    'E Cycles: Domain strategy / refresh interval / sweep threshold / Device ID prompt / Regenerate ID all persist the cycled or minted value (consumers proven in A + C)');
+    'E Cycles: Domain strategy / refresh interval / Device ID prompt / Regenerate ID all persist the cycled or minted value (consumers proven in A + C)');
   // Navigation sweep (§6/§7/§8 pointing rows).
   const navCases = [
     ['Logs — all engines', wireSettings.includes("else if (/logs/.test(l) && card === 'Automation & diagnostics') go(() => { location.hash = '#/logs'; });")],
