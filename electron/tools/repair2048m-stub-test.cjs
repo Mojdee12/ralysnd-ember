@@ -77,19 +77,19 @@ function sliceOf(hay, from, to) {
 }
 
 /* ================= A-4 — Home tokens equal the sample =================
- * RE-PINNED at BUILD 2051 (Burning Route): the win-cs home sample
- * was superseded as design authority by the owner-approved route
- * set (2026-12-01). The state word is now the route readout's
- * .state (58px/200/12px, no text-indent — the readout is
- * left-aligned) and Home carries NO centre ring (the bar button
- * is its connect control). The sample-equality lock against the
- * vendored route fixture lives in route2051-stub-test.cjs R-1/R-3;
- * this block keeps the A-4 slot asserting the CURRENT authority's
- * values so the slot cannot silently rot. */
+ * RE-PINNED at BUILD 2059 Phase 5 (route4 TOPSTRIP, owner-approved
+ * sample win-route4-topstrip-2026-12-09, score 91): the route
+ * readout's .state is now 44px/200/11px (the 58px/200/12px values
+ * were the 2026-12-01 route set, superseded by route4). Home
+ * carries NO centre ring (the card button is its connect control).
+ * The sample-equality lock against the vendored route fixture
+ * lives in route2051-stub-test.cjs R-1/R-3; this block keeps the
+ * A-4 slot asserting the CURRENT authority's values so the slot
+ * cannot silently rot. */
 {
   const hero = cssSrc.match(/\.heroword\{font-size:(\d+)px;font-weight:(\d+);letter-spacing:(\d+)px;/);
-  ok(!!hero && hero[1] === '58' && hero[2] === '200' && hero[3] === '12',
-    'A-4 (2051 re-pin): .heroword equals the Burning Route readout .state (58px/200/12px)',
+  ok(!!hero && hero[1] === '44' && hero[2] === '200' && hero[3] === '11',
+    'A-4 (2059 Phase 5 re-pin): .heroword equals the route4 readout .state (44px/200/11px)',
     'app=' + (hero && hero.slice(1).join('/')));
   ok(!/\.ringwrap\{/.test(cssSrc) && !tpl.home.includes('ringwrap'),
     'A-4 (2051 re-pin): the centre ringwrap is GONE from CSS and the home template (route readout instead)');
@@ -120,12 +120,12 @@ ok(!/engineLabel\s*\(/.test(appSrcCode),
   /* Static truth first: every shipped template already IS the frame. */
   const ENGINES = ['v2ray', 'mozilla', 'lantern'];
   for (const [key, html] of Object.entries(tpl)) {
-    ok(html.includes('class="brand"') && html.includes('routebar') && html.includes('botshade'),
-      'A-5: template ' + key + ' ships brand + routebar + botshade');
+    ok(html.includes('class="brand"') && html.includes('class="topstrip"') && html.includes('class="floatcard"') && html.includes('botshade'),
+      'A-5: template ' + key + ' ships brand + topstrip + floatcard + botshade');
     ok(!/class="rail"/.test(html) && !html.includes('winbtns') && !/class="bar[ "]/.test(html),
       'A-5: template ' + key + ' carries NONE of the rejected rail / wide-bar / winbtns markers');
     if (ENGINES.includes(key)) {
-      ok(!html.includes('ring ring-s pill'), 'A-5 (2051 scalefix re-pin, owner order 2026-12-01): engine template ' + key + ' carries NO ring — the bar button is the only connect control');
+      ok(!html.includes('ring ring-s pill'), 'A-5 (2051 scalefix re-pin, owner order 2026-12-01): engine template ' + key + ' carries NO ring — the card button is the only connect control');
     }
   }
   ok(tpl.home.includes('readout') && tpl.home.includes('route-arc') && tpl.home.includes('emlink') && !tpl.home.includes('class="emergency"'),
@@ -206,8 +206,8 @@ ok(!/engineLabel\s*\(/.test(appSrcCode),
       renderFn.setHash('#/' + scr);
       renderFn.render();
       const finalHtml = stage._html;
-      ok(renderFn.getScreen() === scr && finalHtml.includes('routebar') && finalHtml.includes('class="brand"'),
-        'A-5: render(' + scr + ') final DOM carries the frame (brand + routebar)',
+      ok(renderFn.getScreen() === scr && finalHtml.includes('topstrip') && finalHtml.includes('floatcard') && finalHtml.includes('class="brand"'),
+        'A-5: render(' + scr + ') final DOM carries the frame (brand + topstrip + floatcard)',
         'screen=' + renderFn.getScreen());
       ok(!/class="rail"/.test(finalHtml) && !finalHtml.includes('winbtns') && !/class="bar[ "]/.test(finalHtml),
         'A-5: render(' + scr + ') final DOM has NONE of the rejected rail / wide-bar / winbtns markers');

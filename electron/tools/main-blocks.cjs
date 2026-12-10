@@ -76,9 +76,14 @@ function loadMainBlocks(mainSrc, stubs) {
     'startMozillaSignInView, closeMozillaSignInViewById, closeMozillaSignInView, ' +
     'waitMozillaSignInResult, recordMozillaSignInResult, mozillaCurrentBase: mozillaApiBase, ' +
     'mozillaSignInViewId: () => mozillaSignInViewId };';
-  const fn = new Function('app', 'BrowserWindow', 'session', 'hostLog', 'fetch', 'net', 'fs', 'path',
+  /* BUILD 2059 Phase 5 (icon): the sign-in view slice now
+   * references main.js's own __dirname (the shield .ico path);
+   * a `new Function` body has no module scope, so pass the real
+   * electron dir as a parameter of the same name — the same
+   * pattern loadMainHandlers already uses for appRoot. */
+  const fn = new Function('__dirname', 'app', 'BrowserWindow', 'session', 'hostLog', 'fetch', 'net', 'fs', 'path',
     'isMozillaSignInUrl', 'mozillaSignInSuccessResult', 'emitSvcEvent', 'win', code);
-  return fn(s.app, s.BrowserWindow, s.session, s.hostLog, s.fetch, s.net, s.fs, s.path,
+  return fn(path.dirname(require.resolve('../main.js')), s.app, s.BrowserWindow, s.session, s.hostLog, s.fetch, s.net, s.fs, s.path,
     s.isMozillaSignInUrl, s.mozillaSignInSuccessResult, s.emitSvcEvent, s.win == null ? null : s.win);
 }
 

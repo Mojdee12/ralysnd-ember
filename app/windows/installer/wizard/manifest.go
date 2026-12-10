@@ -1,0 +1,45 @@
+// Package main implements the Ralysnd Ember unique installer wizard
+// (BUILD 2059 Phase 5, Route F): a small Go + WebView2 front-end that
+// renders the 4 approved HTML pages (web/) and runs the proven Inno
+// Setup 6.7.4 setup.exe silently underneath. It owns NO install logic:
+// the .iss owns the install; this program owns the UI, the folder /
+// shortcut choices, real file progress, Cancel, and the Finished gate.
+package main
+
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+)
+
+// Manifest is the build-time [Files] manifest, stamped by
+// scripts/build-windows.ps1 into web/manifest.json (staging copy) at
+// Package time. The checked-in web/manifest.json is a dev placeholder
+// (totalFiles 0) — an unstamped wizard refuses to start an install,
+// because progress without a real total would be fake.
+type Manifest struct {
+	Version    string `json:"version"`
+	TotalFiles int    `json:"totalFiles"`
+}
+
+//go:embed web/manifest.json
+var manifestJSON []byte
+
+// ParseManifest validates a manifest. A total of 0 is legal here (the
+// dev placeholder) but Installable() is false for it.
+func ParseManifest(data []byte) (Manifest, error) {
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return m, fmt.Errorf("wizard manifest: %w", err)
+	}
+	if m.Version == "" {
+		return m, fmt.Errorf("wizard manifest: version is empty")
+	}
+	if m.TotalFiles < 0 {
+		return m, fmt.Errorf("wizard manifest: totalFiles %d is negative", m.TotalFiles)
+	}
+	return m, nil
+}
+
+// Installable reports whether this build can show real progress.
+func (m Manifest) Installable() bool { return m.TotalFiles > 0 }

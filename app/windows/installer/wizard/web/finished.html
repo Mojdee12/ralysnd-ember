@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<!--
+  Ralysnd Ember — unique installer wizard, page 4/4 Finished.
+  Source: windows-parity/installer/samples-unique-2026-12-09/
+  win-wizard-unique-finished-2026-12-09.html (approved, score 93).
+  VERBATIM except the binding-condition changes (see welcome.html
+  header: mobile map background, #050607 ground, data-URI assets,
+  real controls wired to window.ember) plus:
+  - NO "Launch Ember" checkbox (D-03/D-04, owner order: nothing
+    launches, nothing connects after install). FINISH only.
+  - the host shows this page ONLY after the Inno process exits 0.
+    A non-zero exit shows the Installing page's failure state,
+    never this page.
+-->
+<html><head><meta charset="utf-8"><style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:800px;height:560px;overflow:hidden}
+body{font-family:"Segoe UI","Helvetica Neue",Arial,sans-serif;background:#050607;color:#fff;
+  -webkit-font-smoothing:antialiased}
+.win{width:800px;height:560px;position:relative;background:#050607;overflow:hidden}
+.bgmap{position:absolute;inset:0;background:url(__MAP_URI__) center/cover no-repeat;
+  pointer-events:none}
+.top{position:absolute;top:0;left:0;right:0;height:44px;display:flex;align-items:center;
+  padding:0 22px;border-bottom:1px solid #14171A;z-index:3}
+.top img{width:18px;height:18px;margin-right:10px}
+.top .brand{font-size:10px;letter-spacing:4px;color:#8A9097;font-weight:600}
+.top .step{margin-left:auto;font-size:10px;letter-spacing:3px;color:#5A6067}
+.top .x{margin-left:18px;font-size:15px;color:#8A9097;background:none;border:none;
+  font-family:inherit;cursor:pointer;padding:0 2px}
+.stage{position:absolute;inset:44px 0 0 0;z-index:2;display:flex;flex-direction:column;
+  align-items:center;text-align:center}
+.hero{width:190px;height:190px;background:url(__SHIELD_URI__) center/cover no-repeat;
+  filter:drop-shadow(0 0 26px rgba(246,90,6,.28))}
+.wordmark{font-size:64px;font-weight:200;letter-spacing:26px;text-indent:26px;color:#fff;line-height:1}
+.sub{font-size:12px;letter-spacing:5px;color:#9AA0A6;margin-top:14px}
+.muted{font-size:12.5px;line-height:1.7;color:#9AA0A6}
+h1.thin{font-size:27px;font-weight:200;letter-spacing:7px;text-indent:7px;color:#fff}
+.bottom{position:absolute;left:0;right:0;bottom:0;height:78px;display:flex;align-items:center;
+  padding:0 26px;z-index:3}
+.ghost{font-size:12.5px;color:#8A9097;background:none;border:none;cursor:pointer;
+  font-family:inherit;letter-spacing:.5px}
+.ghost + .ghost{margin-left:26px}
+.pill{margin-left:auto;min-width:150px;height:42px;border:none;border-radius:21px;
+  background:#F65A06;color:#fff;font-family:inherit;font-size:13px;font-weight:700;
+  letter-spacing:2.5px;cursor:pointer}
+.pill:hover{background:#FF6A1A}
+.honest{font-size:11px;color:#6E747B;letter-spacing:.4px}
+.honest b{color:#F65A06;font-weight:400}
+</style></head><body><div class="win">
+<div class="bgmap"></div>
+<div class="top" id="topbar"><img src="__ICON16_URI__" alt=""><span class="brand">RALYSND&nbsp;EMBER</span><span class="step">04 / 04</span><button class="x" id="btnClose" title="Close">&#10005;</button></div>
+<div class="stage">
+<div style="height:24px"></div>
+<div class="hero" style="width:160px;height:160px"></div>
+<div style="font-size:40px;font-weight:200;letter-spacing:10px;text-indent:10px;color:#fff;margin-top:24px">EMBER IS READY</div>
+<div class="muted" style="margin-top:14px">Setup has finished installing Ralysnd Ember on your computer.</div>
+<div class="honest" style="margin-top:12px">Nothing started. Nothing connected. Ember waits for you.</div>
+</div>
+<div class="bottom"><button class="pill" id="btnFinish">FINISH</button></div>
+</div><script>
+(function(){
+  function call(a){ if(window.ember) window.ember(a); }
+  document.getElementById('btnFinish').addEventListener('click',function(){call('finish');});
+  document.getElementById('btnClose').addEventListener('click',function(){call('close');});
+  document.getElementById('topbar').addEventListener('mousedown',function(e){
+    if(e.target.closest('.x')) return; call('drag');
+  });
+  if(window.ember) window.ember('ready','finished');
+})();
+</script></body></html>

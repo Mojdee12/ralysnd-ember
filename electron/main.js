@@ -615,10 +615,15 @@ function migratePcFix2059Settings() {
 
 /* ---------- window / tray ---------- */
 let win = null, tray = null, protectionWord = 'Not protected', quitting = false;
+/* BUILD 2059 Phase 5 (icon, installer spec §2): ONE icon
+ * everywhere — the mobile shield mark. The tray uses the
+ * sharpened 16px tray PNG (ember-icon-shield-16-tray.png);
+ * electron/assets/** is packaged (package.json files list),
+ * so the __dirname path resolves in the dev tree and in the
+ * packaged asar alike. */
 function trayIcon() {
   const candidates = [
-    path.join(__dirname, '..', 'app', 'assets', 'logo.png'),   // dev tree
-    path.join(appRoot(), 'app', 'assets', 'logo.png'),          // beside the app, if shipped
+    path.join(__dirname, 'assets', 'ember-icon-shield-16-tray.png'),
   ];
   for (const c of candidates) {
     try {
@@ -671,6 +676,9 @@ function createWindow() {
     // /api/window/* HTTP routes (host/http-api.js).
     frame: false,
     backgroundColor: '#050607', title: 'Ralysnd Ember', autoHideMenuBar: true,
+    /* BUILD 2059 Phase 5 (icon): the mobile shield mark — the
+     * same .ico the installer and the tray use. */
+    icon: path.join(__dirname, 'assets', 'ember-icon-shield.ico'),
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.center();
@@ -1656,6 +1664,9 @@ function startMozillaSignInView(url) {
   const w = new BrowserWindow({
     width: 520, height: 720, title: 'Sign in with Mozilla',
     autoHideMenuBar: true, parent: win || undefined, modal: false,
+    /* BUILD 2059 Phase 5 (icon): the mobile shield mark, as on
+     * the main window. */
+    icon: path.join(__dirname, 'assets', 'ember-icon-shield.ico'),
     /* L5: a dedicated session partition — FxA cookies never
      * mix with the app window's default session. The verified
      * properties are unchanged: sandboxed, isolated, no Node,

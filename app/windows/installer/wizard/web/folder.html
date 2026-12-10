@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<!--
+  Ralysnd Ember — unique installer wizard, page 2/4 Folder.
+  Source: windows-parity/installer/samples-unique-2026-12-09/
+  win-wizard-unique-folder-2026-12-09.html (approved, score 92).
+  VERBATIM except the binding-condition changes (see welcome.html
+  header: mobile map background, #050607 ground, data-URI assets,
+  real controls wired to window.ember) plus:
+  - the path is a live span (#dirPath, set by the host on ready and
+    after BROWSE); the host defaults it to the previous install's
+    folder on upgrade (HKLM uninstall registration) else
+    %ProgramFiles%\Ralysnd Ember.
+  - BROWSE is a real button: ember('browse') opens the native
+    Windows folder picker; the host returns the picked path and
+    this page shows it. Cancelling the picker leaves the path
+    unchanged (no fake value).
+  - the shortcut box is a real <input type=checkbox> (unchecked by
+    default, styled to the sample's 18px box; the whole row is a
+    <label> so the text toggles it too). Toggling calls
+    ember('toggleShortcut', 'true'|'false'); the host passes the
+    choice to Inno as /TASKS=desktopicon (checked) or omits /TASKS
+    (unchecked — the .iss task now carries Flags: unchecked, so the
+    default is really no shortcut).
+  - an error line (#folderError) under the pill shows a real
+    validation failure (e.g. a folder the installer cannot use);
+    it is empty in the normal flow.
+-->
+<html><head><meta charset="utf-8"><style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:800px;height:560px;overflow:hidden}
+body{font-family:"Segoe UI","Helvetica Neue",Arial,sans-serif;background:#050607;color:#fff;
+  -webkit-font-smoothing:antialiased}
+.win{width:800px;height:560px;position:relative;background:#050607;overflow:hidden}
+.bgmap{position:absolute;inset:0;background:url(__MAP_URI__) center/cover no-repeat;
+  pointer-events:none}
+.top{position:absolute;top:0;left:0;right:0;height:44px;display:flex;align-items:center;
+  padding:0 22px;border-bottom:1px solid #14171A;z-index:3}
+.top img{width:18px;height:18px;margin-right:10px}
+.top .brand{font-size:10px;letter-spacing:4px;color:#8A9097;font-weight:600}
+.top .step{margin-left:auto;font-size:10px;letter-spacing:3px;color:#5A6067}
+.top .x{margin-left:18px;font-size:15px;color:#8A9097;background:none;border:none;
+  font-family:inherit;cursor:pointer;padding:0 2px}
+.stage{position:absolute;inset:44px 0 0 0;z-index:2;display:flex;flex-direction:column;
+  align-items:center;text-align:center}
+.hero{width:190px;height:190px;background:url(__SHIELD_URI__) center/cover no-repeat;
+  filter:drop-shadow(0 0 26px rgba(246,90,6,.28))}
+.wordmark{font-size:64px;font-weight:200;letter-spacing:26px;text-indent:26px;color:#fff;line-height:1}
+.sub{font-size:12px;letter-spacing:5px;color:#9AA0A6;margin-top:14px}
+.muted{font-size:12.5px;line-height:1.7;color:#9AA0A6}
+h1.thin{font-size:27px;font-weight:200;letter-spacing:7px;text-indent:7px;color:#fff}
+.bottom{position:absolute;left:0;right:0;bottom:0;height:78px;display:flex;align-items:center;
+  padding:0 26px;z-index:3}
+.ghost{font-size:12.5px;color:#8A9097;background:none;border:none;cursor:pointer;
+  font-family:inherit;letter-spacing:.5px}
+.ghost + .ghost{margin-left:26px}
+.pill{margin-left:auto;min-width:150px;height:42px;border:none;border-radius:21px;
+  background:#F65A06;color:#fff;font-family:inherit;font-size:13px;font-weight:700;
+  letter-spacing:2.5px;cursor:pointer}
+.pill:hover{background:#FF6A1A}
+.honest{font-size:11px;color:#6E747B;letter-spacing:.4px}
+.honest b{color:#F65A06;font-weight:400}
+.ck{appearance:none;-webkit-appearance:none;width:18px;height:18px;border:1.5px solid #5A6067;
+  border-radius:3px;background:transparent;cursor:pointer;flex:none;padding:0;margin:0}
+.ck:checked{border-color:#F65A06;background:#F65A06 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.5 4.8 9 10 3' fill='none' stroke='%23fff' stroke-width='1.8'/%3E%3C/svg%3E") center/12px no-repeat}
+.browseBtn{font-size:12px;font-weight:700;letter-spacing:2px;color:#F65A06;padding:0 16px;
+  background:none;border:none;font-family:inherit;cursor:pointer}
+.err{font-size:11.5px;color:#F65A06;letter-spacing:.4px;min-height:16px}
+</style></head><body><div class="win">
+<div class="bgmap"></div>
+<div class="top" id="topbar"><img src="__ICON16_URI__" alt=""><span class="brand">RALYSND&nbsp;EMBER</span><span class="step">02 / 04</span><button class="x" id="btnClose" title="Close">&#10005;</button></div>
+<div class="stage">
+<div style="height:64px"></div>
+<h1 class="thin">WHERE SHOULD EMBER LIVE?</h1>
+<div class="muted" style="margin-top:14px">Setup will install Ralysnd Ember into the folder below.</div>
+<div style="margin-top:38px;width:580px;height:54px;border:1px solid #2A2E33;border-radius:27px;
+  background:rgba(255,255,255,.03);display:flex;align-items:center;padding:0 8px 0 24px">
+  <span id="dirPath" style="font-family:Consolas,monospace;font-size:13.5px;color:#E8EAED;flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">C:\Program Files\Ralysnd Ember</span>
+  <button class="browseBtn" id="btnBrowse">BROWSE</button>
+</div>
+<label style="margin-top:30px;display:flex;align-items:center;gap:12px;cursor:pointer">
+  <input type="checkbox" class="ck" id="ckShortcut">
+  <span style="font-size:13px;color:#C9CED4">Create a desktop shortcut</span>
+</label>
+<div class="honest" style="margin-top:26px"><b>&#9679;</b>&nbsp;&nbsp;No services start at boot. Nothing connects automatically.</div>
+<div class="err" id="folderError" style="margin-top:14px"></div>
+</div>
+<div class="bottom"><button class="ghost" id="btnBack">&#8592;&nbsp;Back</button><button class="ghost" id="btnCancel">Cancel</button><button class="pill" id="btnNext">CONTINUE&nbsp;&nbsp;&#8594;</button></div>
+</div><script>
+(function(){
+  function call(a,b){ if(window.ember) return window.ember(a,b); return Promise.resolve(''); }
+  window.__ember = {
+    setState: function(dir, shortcut){
+      if(dir) document.getElementById('dirPath').textContent = dir;
+      document.getElementById('ckShortcut').checked = !!shortcut;
+    },
+    setError: function(msg){
+      document.getElementById('folderError').textContent = msg || '';
+    }
+  };
+  document.getElementById('btnBack').addEventListener('click',function(){call('back');});
+  document.getElementById('btnCancel').addEventListener('click',function(){call('cancel');});
+  document.getElementById('btnClose').addEventListener('click',function(){call('close');});
+  document.getElementById('btnNext').addEventListener('click',function(){call('next');});
+  document.getElementById('btnBrowse').addEventListener('click',function(){
+    call('browse').then(function(picked){
+      if(picked) document.getElementById('dirPath').textContent = picked;
+    }).catch(function(err){
+      document.getElementById('folderError').textContent = String(err || 'Could not open the folder picker.');
+    });
+  });
+  document.getElementById('ckShortcut').addEventListener('change',function(e){
+    call('toggleShortcut', e.target.checked ? 'true' : 'false');
+  });
+  document.getElementById('topbar').addEventListener('mousedown',function(e){
+    if(e.target.closest('.x')) return; call('drag');
+  });
+  if(window.ember) window.ember('ready','folder');
+})();
+</script></body></html>

@@ -227,7 +227,7 @@ function engineOf(screen) {
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 /* BUILD 2047 (item 2): the in-flight state words — while an
  * engine carries one of these, the connect has NOT resolved and
- * the UI must say so unmistakably (pulsing bar button + explicit
+ * the UI must say so unmistakably (pulsing card button + explicit
  * "Connecting… <Engine>" status line, painted by
  * paintConnectStatus / refreshConnectBar). */
 const IN_FLIGHT_WORDS = ['starting', 'connecting', 'registering', 'reconnecting', 'stopping'];
@@ -490,13 +490,14 @@ const emberConfirm = message => emberDialog(message, false);
 /* ---------- Center Stage frame (BUILD 2044, F5 fidelity) ----------
  * The approved win-cs compositions have NO left rail: the EMBER
  * wordmark in the top bar is Home, the top-right overlay icons
- * are Servers / Settings / Account, and the nine engines ride a
- * bottom-centre glass DOCK. BUILD 2048 (A-5): templates.json
+ * are Servers / Settings / Account, and the three engines ride
+ * the top strip (route4 TOPSTRIP, BUILD 2059 Phase 5). BUILD 2048 (A-5): templates.json
  * SHIPS this frame — the markup render() paints is already the
  * post-frame shape (brand in the titlebar, no rail, no wide
  * CONNECT bar, Home carries the
  * corner stats + emergency link, Servers carries the wideband
- * .srvhead, every stage ends with botshade + dock). dockHTML()
+ * .srvhead, every stage ends with botshade + top strip +
+ * floating card). dockHTML()
  * below is the single source the shipped templates were baked
  * from, and the JS-rendered pages (account, logs) append it
  * directly; applyFrame() is a verifying no-op. */
@@ -509,25 +510,33 @@ const DOCK_ICONS = {
 function dockHTML() {
   const items = DOCK_ORDER.map(eng =>
     '<div class="dockitem" data-eng="' + eng + '" title="' + esc(ENGINE_LABEL[eng]) + '">' +
-    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
+    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
     DOCK_ICONS[eng] + '</svg><span class="nm">' + esc(ENGINE_LABEL[eng]) + '</span>' +
+    '<span class="st">Ready</span>' +
     '<span class="ddot"></span></div>').join('');
-  /* BUILD 2051 (Burning Route): the STRETCHED bottom bar — the
-   * engine strip, a divider, the SESSION / EXIT stats and the
-   * compact round connect button — since the 2051 scalefix
-   * (owner order 2026-12-01) it is the ONLY connect control on
-   * every page. Wired in wireControls (#route-connect →
-   * toggleConnect) and painted in paintRouteBar (.lit only on
-   * the proof-earned Connected word). */
-  return '<div class="routebar"><div class="dock">' + items + '</div>' +
+  /* BUILD 2059 Phase 5 (route4 TOPSTRIP, owner-approved sample
+   * win-route4-topstrip-2026-12-09, score 91): the TOP STRIP —
+   * engine strip, divider, SESSION / EXIT stats, "Engines · 3"
+   * — plus the FLOATING CARD bottom-right carrying the round
+   * connect button + word/sub + live session/exit lines. The
+   * connect button moved here WHOLE from the old bottom bar:
+   * same #route-connect id, same toggleConnect binding in
+   * wireControls, same .lit/.connecting paint in
+   * paintRouteBar. The .st status line under each engine name
+   * is painted by refreshRailStates. */
+  return '<div class="topstrip"><div class="dock">' + items + '</div>' +
     '<div class="vdiv"></div>' +
     '<div class="barstat sess"><div class="micro-f">Session</div><div class="v" id="route-session">—</div></div>' +
+    '<div class="vdiv"></div>' +
     '<div class="barstat exit"><div class="micro-f">Exit</div><div class="v" id="route-exit">—</div></div>' +
     '<div class="sp"></div>' +
-    '<div class="cwrap"><div class="cl"><div class="a" id="route-connect-word">Connect</div>' +
-    '<div class="b" id="route-connect-sub">—</div></div>' +
-    '<button class="route-cbtn" id="route-connect" title="Connect / disconnect">' +
-    '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.2 6.3a8 8 0 1 0 11.6 0"/></svg></button></div></div>';
+    '<div class="micro">Engines · 3</div></div>' +
+    '<div class="floatcard"><button class="route-cbtn" id="route-connect" title="Connect / disconnect">' +
+    '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.2 6.3a8 8 0 1 0 11.6 0"/></svg></button>' +
+    '<div class="fc"><div class="a" id="route-connect-word">Connect</div>' +
+    '<div class="b" id="route-connect-sub">—</div>' +
+    '<div class="c" id="route-float-session">—</div>' +
+    '<div class="c" id="route-float-exit">—</div></div></div>';
 }
 /* Session start per engine, for the Home corner SESSION clock.
  * Written by the engineState listener in boot(); a boot-adopted
@@ -558,7 +567,8 @@ function applyFrame() {
   if (stage.querySelector('.bar')) drift.push('wide-bar');
   if (stage.querySelector('.winbtns')) drift.push('winbtns');
   if (!stage.querySelector('.brand')) drift.push('brand-missing');
-  if (!stage.querySelector('.routebar')) drift.push('routebar-missing');
+  if (!stage.querySelector('.topstrip')) drift.push('topstrip-missing');
+  if (!stage.querySelector('.floatcard')) drift.push('floatcard-missing');
   if (!stage.querySelector('.botshade')) drift.push('botshade-missing');
   if (drift.length && typeof console !== 'undefined' && typeof console.warn === 'function') {
     console.warn('Ember frame drift on ' + currentScreen + ': ' + drift.join(', '));
@@ -590,17 +600,17 @@ function accountHTML() {
   // centred avatar hero over two cards. Every id and data-action
   // of the old page is preserved (acct-ver, update-word, acct-svc,
   // acct-svc-val, the update button).
-  return `<div class="stage"><div class="map"><img src="../assets/map_backdrop_home.webp" alt=""></div><div class="faint"></div>
+  return `<div class="stage"><div class="map"><img src="assets/map_backdrop_home.webp" alt=""></div><div class="faint"></div>
   ${TITLEBAR_HTML}
   <div class="content"><div class="accthero"><div class="micro-o csline">Tab · Account</div>
   <div class="acctavatar">R</div>
   <div class="hero" style="margin-top:12px"><div class="word" style="font-size:44px">Account</div>
-  <div class="sub">Rayan · Ember account — this machine</div></div></div>
+  <div class="sub">Ember account — this machine</div></div></div>
   <div class="cards">
     <div class="gcard">
       <div class="head"><span class="micro">This machine</span><span class="tag grey">Windows</span></div>
       <div class="big">Ralysnd Ember <span id="acct-ver">2.2.0</span></div>
-      <div class="line">Nine engines, one host, one map. Protection state and updates for this PC live here.</div>
+      <div class="line">Three engines, one host, one map. Protection state and updates for this PC live here.</div>
       <div class="footrow"><button class="chipbtn o" data-action="update">Check for updates</button></div>
     </div>
     <div class="gcard">
@@ -674,7 +684,7 @@ function render() {
     engineState.set('v2ray', currentScreen === 'home-connected' ? 'Connected' : 'Idle');
   }
   fitStage();
-  document.querySelectorAll('.map img').forEach(img => { img.src = '../assets/map_backdrop_home.webp'; });
+  document.querySelectorAll('.map img').forEach(img => { img.src = 'assets/map_backdrop_home.webp'; });
   wireRail(); wireTopbar(); wireWindowControls(); wireControls(); refreshRailStates(); refreshConnectBar(); refreshServiceBar();
   if (pendingCardScroll && currentScreen === 'settings') {
     const t = pendingCardScroll; pendingCardScroll = null; scrollToCard(t);
@@ -746,6 +756,14 @@ function refreshRailStates() {
     if ((word === 'Idle' || word === 'IDLE') && onOwnPage) word = 'Open';
     const dot = item.querySelector('.ddot');
     if (dot) { dot.classList.toggle('live', liveWord); dot.classList.toggle('busy', busyWord); }
+    /* BUILD 2059 Phase 5 (route4 TOPSTRIP): the status line
+     * under each engine name — the sample's vocabulary:
+     * Connected on the proof-earned word, the real in-flight
+     * word while connecting, Failed on a failed engine, Ready
+     * otherwise. (The remap above touches only Connected/Idle,
+     * so an in-flight word read here is exact.) */
+    const st = item.querySelector('.st');
+    if (st) st.textContent = liveWord ? 'Connected' : (busyWord ? word : (String(word).trim().toLowerCase() === 'failed' ? 'Failed' : 'Ready'));
     item.classList.toggle('sel', eng === selEng);
     item.title = (ENGINE_LABEL[eng] || eng) + ' — ' + word;
   });
@@ -837,15 +855,18 @@ function paintBarCells(eng, connected) {
     sess.innerHTML = sessText +
       ' · <span class="cs-sess-time">' + (t ? t.textContent : '00:00:00') + '</span>';
   }
-  /* BUILD 2051: the route bar's SESSION / EXIT stats carry the
-   * same real values as the Home chips — one source, two
-   * surfaces, never a second (invented) number. */
+  /* BUILD 2059 Phase 5 (route4 TOPSTRIP): the top strip's
+   * SESSION / EXIT stats carry the same real values as the Home
+   * chips — one source, three surfaces (Home chips, top strip,
+   * floating card), never a second (invented) number. */
   const rSess = document.getElementById('route-session');
   if (rSess) {
-    /* The bar's compact form (the sample's "0 MB up · 0 MB down"):
+    /* The strip's compact form (the sample's "0 MB up · 0 MB down"):
      * a live session's real counters, zero when there is none. */
     rSess.textContent = fmtBytes(p ? (p.upBytes || 0) : 0) + ' up · ' + fmtBytes(p ? (p.downBytes || 0) : 0) + ' down';
   }
+  const rFloatSess = document.getElementById('route-float-session');
+  if (rFloatSess) rFloatSess.textContent = rSess ? rSess.textContent : '—';
   const exitText = connected
     ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) + ' · — · ' +
       (p && p.ping != null ? p.ping + ' ms' : '—')
@@ -854,10 +875,12 @@ function paintBarCells(eng, connected) {
   if (exit) exit.textContent = exitText;
   const rExit = document.getElementById('route-exit');
   if (rExit) {
-    /* The bar's compact form: the exit NAME only (the chip
+    /* The strip's compact form: the exit NAME only (the chip
      * above carries name · ping in full). */
     rExit.textContent = connected ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) : '— · No tunnel';
   }
+  const rFloatExit = document.getElementById('route-float-exit');
+  if (rFloatExit) rFloatExit.textContent = rExit ? rExit.textContent : '—';
   /* BUILD 2051 (Burning Route): the exit marker + arc are drawn
    * (UNLIT) whenever an exit is selected — the route sample's
    * idle state — and the arc BURNS (.lit) only on the same
@@ -898,14 +921,14 @@ function paintEnginePage() {
     const mine = profiles.filter(p => p.engine === 'v2ray');
     const p = selectedProfileFor('v2ray');
     setHeroSub(mine.length
-      ? mine.length + ' config(s) on this machine; the selected one is on the bar\u2019s power button.'
+      ? mine.length + ' config(s) on this machine; the selected one is on the floating card\u2019s power button.'
       : 'no configs yet; import one on the Servers page.');
     const card = cardByHead(document, /selected config/i);
     if (p) {
       const bits = [p.address + ':' + p.port];
       if (p.ping != null) bits.push('last ping ' + p.ping + ' ms');
       setCard(card, (PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + p.security : ''),
-        p.name, bits.join(' · ') + '. The bar\u2019s power button runs this config; Servers holds the full list.');
+        p.name, bits.join(' · ') + '. The floating card\u2019s power button runs this config; Servers holds the full list.');
     }
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', profiles.reduce((a, x) => a + (x.upBytes || 0), 0));
@@ -1103,7 +1126,7 @@ async function paintMozillaAccount() {
   }
 }
 
-/* The connect bar mirrors the current engine's state word; the pill
+/* The floating card mirrors the current engine's state word; the word
  * flips between CONNECT and DISCONNECT. On Home the approved hero
  * state word (.heroword, Round-1 F3) carries the SAME live word —
  * written here, from the same engineState word, on every refresh:
@@ -1119,23 +1142,37 @@ function paintConnectStatus(eng, word) {
   let el = document.getElementById('connect-status');
   if (!isInFlightWord(word)) { if (el) el.remove(); return; }
   if (!el) {
-    const anchor = document.querySelector('#app .readout') || document.querySelector('#app .hero');
-    if (!anchor || !anchor.parentNode) return;
-    el = document.createElement('div');
-    el.id = 'connect-status';
-    el.className = 'connect-status';
-    anchor.parentNode.insertBefore(el, anchor.nextSibling);
+    /* BUILD 2059 Phase 5 (route4 TOPSTRIP): on Home the readout
+     * sits bottom-left now, so the status line rides INSIDE it,
+     * after the state word's sub-line — below the readout it
+     * would land on the floating card's band. On engine pages
+     * it still sits under the hero, as before. */
+    const readout = document.querySelector('#app .readout');
+    if (readout) {
+      el = document.createElement('div');
+      el.id = 'connect-status';
+      el.className = 'connect-status';
+      const sub = readout.querySelector('.herosub');
+      readout.insertBefore(el, sub ? sub.nextSibling : readout.firstChild);
+    } else {
+      const anchor = document.querySelector('#app .hero');
+      if (!anchor || !anchor.parentNode) return;
+      el = document.createElement('div');
+      el.id = 'connect-status';
+      el.className = 'connect-status';
+      anchor.parentNode.insertBefore(el, anchor.nextSibling);
+    }
   }
   el.textContent = (String(word).trim().toLowerCase() === 'stopping' ? 'Stopping… ' : 'Connecting… ') +
     (ENGINE_LABEL[eng] || eng);
 }
-/* BUILD 2051: the route bar's connect cluster, painted from
- * the SAME engineState word as every other connect surface.
- * .lit (the burning button) is bound to isConnectedWord — the
- * proof-earned state; in-flight words get .connecting only.
- * On screens with no
+/* BUILD 2059 Phase 5 (route4 TOPSTRIP): the floating card's
+ * connect cluster, painted from the SAME engineState word as
+ * every other connect surface. .lit (the burning button) is
+ * bound to isConnectedWord — the proof-earned state;
+ * in-flight words get .connecting only. On screens with no
  * engine of their own (Servers / Settings / Account / Logs)
- * the bar follows the selected engine, as the samples show it
+ * the card follows the selected engine, as the samples show it
  * present on every page. */
 function paintRouteBar(barEng) {
   if (!barEng) return;
@@ -1157,26 +1194,37 @@ function paintRouteBar(barEng) {
 }
 function refreshConnectBar() {
   const eng = engineOf(currentScreen);
-  if (!eng) { paintRouteBar(store.selectedEngine || 'mozilla'); return; }
+  if (!eng) {
+    /* BUILD 2059 Phase 5 (route4 TOPSTRIP): tab pages have no
+     * engine of their own, but the strip + card are top chrome
+     * on every page — paint their cells from the selected
+     * engine instead of leaving the baked "—" placeholders. */
+    const sel = store.selectedEngine || 'mozilla';
+    paintBarCells(sel, isConnectedWord(engineState.get(sel)));
+    paintRouteBar(sel);
+    return;
+  }
   const word = engineState.get(eng);
   // BUILD 2047 (item 2): explicit status line for the whole
   // in-flight window, from tap to Connected/Failed. (The
-  // pulse itself rides the bar button's .connecting, painted
+  // pulse itself rides the card button's .connecting, painted
   // in paintRouteBar — BUILD 2051 scalefix: the engine-page
-  // ring is REMOVED by owner order 2026-12-01; the bar button
+  // ring is REMOVED by owner order 2026-12-01; the card button
   // is the only connect control on every page.)
   const inFlight = isInFlightWord(word);
   paintConnectStatus(eng, word);
   // Exact word only (audit C4): 'Disconnected' contains 'connected'
   // and must keep the pill on CONNECT, never flip it to DISCONNECT.
   const connected = isConnectedWord(word);
-  // BUILD 2044 (F5 fidelity): the hero word is WHITE tracked caps
-  // in every state (the old green CONNECTED diverged from the
-  // approved sample), and the sub-line composes the sample's
-  // shape: ENGINE · PLACE — CONFIG · TAP THE RING TO …
+  // BUILD 2059 Phase 5 (route4 TOPSTRIP): the hero word burns
+  // ember-orange ONLY on the proof-earned Connected word
+  // (.readout.lit, the sample's connected state); idle it stays
+  // white tracked caps. The sub-line composes the sample's
+  // shape: ENGINE · PLACE — CONFIG · TAP THE POWER BUTTON TO …
   document.querySelectorAll('.heroword').forEach(w => {
     w.textContent = connected ? 'Connected' : (word === 'Idle' ? 'Disconnected' : word);
   });
+  document.querySelectorAll('.readout').forEach(r => r.classList.toggle('lit', connected));
   document.querySelectorAll('.herosub').forEach(el => {
     const p = connected ? selectedProfileFor(eng) : null;
     el.textContent = inFlight
@@ -1189,7 +1237,7 @@ function refreshConnectBar() {
   // BUILD 2051 scalefix (owner order 2026-12-01): the .pill
   // paint loop is GONE with the ring it painted. The honesty
   // rule it carried — full-orange ONLY on the exact-word,
-  // proof-earned Connected — now binds solely to the bar
+  // proof-earned Connected — now binds solely to the card
   // button's .lit in paintRouteBar (isConnectedWord), and
   // in-flight words get .connecting there. One control, one
   // paint path.
@@ -2739,7 +2787,7 @@ let logsSource = 'all';
 function logsHTML() {
   // BUILD 2044 (F5 fidelity): no cs sample for Logs — the same
   // language applies (centred band, kicker + hero, dock).
-  return `<div class="stage"><div class="map"><img src="../assets/map_backdrop_home.webp" alt=""></div><div class="faint"></div>
+  return `<div class="stage"><div class="map"><img src="assets/map_backdrop_home.webp" alt=""></div><div class="faint"></div>
   ${TITLEBAR_HTML}
   <div class="content"><div class="micro-o csline">Tab · Diagnostics</div>
   <div class="hero" style="margin-top:8px;text-align:center"><div class="word" style="font-size:40px">Logs</div>
@@ -3615,12 +3663,12 @@ function wireControls() {
   // the wiring passes below bind the (possibly repainted) DOM.
   paintEnginePage();
   wireToggles();
-  /* BUILD 2051 scalefix (owner order 2026-12-01): the route
-   * bar's compact connect button is THE connect control —
+  /* BUILD 2059 Phase 5 (route4 TOPSTRIP): the floating card's
+   * round connect button is THE connect control —
    * the only one on every page (the engine-page ring/pill
    * and its binding are removed; DEV-BR-2 is owner-rejected).
    * It binds the same toggleConnect path, resolving the
-   * engine exactly as the bar paints it (the screen's
+   * engine exactly as the card paints it (the screen's
    * engine, else the selected engine on tab pages). */
   const routeBtn = document.getElementById('route-connect');
   if (routeBtn) {

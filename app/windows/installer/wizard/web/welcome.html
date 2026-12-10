@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<!--
+  Ralysnd Ember — unique installer wizard, page 1/4 Welcome.
+  Source: windows-parity/installer/samples-unique-2026-12-09/
+  win-wizard-unique-welcome-2026-12-09.html (approved, score 93).
+  VERBATIM except the binding-condition changes the wizard spec §1.2
+  mandates, plus the wiring a real wizard needs (both listed here):
+  - background: the MOBILE map (web/map_backdrop_home.png — decoded
+    from src2/app/assets/backdrop/map_backdrop_home.webp, faint scrim
+    baked in) replaces the stand-in ember-wizard-back image and its
+    0.38 opacity hack. Same CSS geometry, same cover framing.
+  - ground #000 -> #050607 (mobile MapUi.baseBottom, spec §2).
+  - "2.2.0" -> __EMBER_VERSION__ (stamped at build time from the
+    [Files] manifest; the sample's version is a placeholder).
+  - images are __*_URI__ data-URI placeholders (the Go host inlines
+    the embedded assets; the pages are served standalone via
+    NavigateToString, so there are no relative file URLs).
+  - buttons are real controls wired to window.ember(action):
+    Cancel -> ember('cancel'), BEGIN -> ember('next'), x ->
+    ember('close'). mousedown on the top bar (not on x) drags the
+    frameless window via ember('drag').
+  - cursor:pointer on buttons (the samples were static renders).
+  No launch/connect path exists anywhere on this page.
+-->
+<html><head><meta charset="utf-8"><style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:800px;height:560px;overflow:hidden}
+body{font-family:"Segoe UI","Helvetica Neue",Arial,sans-serif;background:#050607;color:#fff;
+  -webkit-font-smoothing:antialiased}
+.win{width:800px;height:560px;position:relative;background:#050607;overflow:hidden}
+.bgmap{position:absolute;inset:0;background:url(__MAP_URI__) center/cover no-repeat;
+  pointer-events:none}
+.top{position:absolute;top:0;left:0;right:0;height:44px;display:flex;align-items:center;
+  padding:0 22px;border-bottom:1px solid #14171A;z-index:3}
+.top img{width:18px;height:18px;margin-right:10px}
+.top .brand{font-size:10px;letter-spacing:4px;color:#8A9097;font-weight:600}
+.top .step{margin-left:auto;font-size:10px;letter-spacing:3px;color:#5A6067}
+.top .x{margin-left:18px;font-size:15px;color:#8A9097;background:none;border:none;
+  font-family:inherit;cursor:pointer;padding:0 2px}
+.stage{position:absolute;inset:44px 0 0 0;z-index:2;display:flex;flex-direction:column;
+  align-items:center;text-align:center}
+.hero{width:190px;height:190px;background:url(__SHIELD_URI__) center/cover no-repeat;
+  filter:drop-shadow(0 0 26px rgba(246,90,6,.28))}
+.wordmark{font-size:64px;font-weight:200;letter-spacing:26px;text-indent:26px;color:#fff;line-height:1}
+.sub{font-size:12px;letter-spacing:5px;color:#9AA0A6;margin-top:14px}
+.muted{font-size:12.5px;line-height:1.7;color:#9AA0A6}
+h1.thin{font-size:27px;font-weight:200;letter-spacing:7px;text-indent:7px;color:#fff}
+.bottom{position:absolute;left:0;right:0;bottom:0;height:78px;display:flex;align-items:center;
+  padding:0 26px;z-index:3}
+.ghost{font-size:12.5px;color:#8A9097;background:none;border:none;cursor:pointer;
+  font-family:inherit;letter-spacing:.5px}
+.ghost + .ghost{margin-left:26px}
+.pill{margin-left:auto;min-width:150px;height:42px;border:none;border-radius:21px;
+  background:#F65A06;color:#fff;font-family:inherit;font-size:13px;font-weight:700;
+  letter-spacing:2.5px;cursor:pointer}
+.pill:hover{background:#FF6A1A}
+.honest{font-size:11px;color:#6E747B;letter-spacing:.4px}
+.honest b{color:#F65A06;font-weight:400}
+</style></head><body><div class="win">
+<div class="bgmap"></div>
+<div class="top" id="topbar"><img src="__ICON16_URI__" alt=""><span class="brand">RALYSND&nbsp;EMBER</span><span class="step">01 / 04</span><button class="x" id="btnClose" title="Close">&#10005;</button></div>
+<div class="stage">
+<div style="height:38px"></div>
+<div class="hero"></div>
+<div class="wordmark" style="margin-top:26px">EMBER</div>
+<div class="sub">RALYSND EMBER&nbsp;&nbsp;__EMBER_VERSION__</div>
+<div class="muted" style="margin-top:22px">This will install Ralysnd Ember on your computer.<br>
+Close other applications before continuing.</div>
+</div>
+<div class="bottom"><button class="ghost" id="btnCancel">Cancel</button><button class="pill" id="btnNext">BEGIN&nbsp;&nbsp;&#8594;</button></div>
+</div><script>
+(function(){
+  function call(a){ if(window.ember) window.ember(a); }
+  document.getElementById('btnCancel').addEventListener('click',function(){call('cancel');});
+  document.getElementById('btnNext').addEventListener('click',function(){call('next');});
+  document.getElementById('btnClose').addEventListener('click',function(){call('close');});
+  document.getElementById('topbar').addEventListener('mousedown',function(e){
+    if(e.target.closest('.x')) return; call('drag');
+  });
+  if(window.ember) window.ember('ready','welcome');
+})();
+</script></body></html>

@@ -290,7 +290,7 @@ async function startHost() {
     'G-HOME-EMERGENCY-LINK: the Home emergency link drives toggleConnect for the selected engine');
   ok(!/document\.querySelectorAll\('#app \.pill, #app \.round'\)/.test(appSrc) &&
      /routeBtn\.onclick = \(\) => toggleConnect\(engineOf\(currentScreen\)/.test(appSrc),
-    'G-PILL-WIRING (2051 scalefix re-pin, owner order 2026-12-01): the pill/round wiring is GONE; the bar button (#route-connect) is the only connect control and drives toggleConnect');
+    'G-PILL-WIRING (2051 scalefix re-pin, owner order 2026-12-01): the pill/round wiring is GONE; the card button (#route-connect) is the only connect control and drives toggleConnect');
 
   ok(/act === 'servers'\) go\(\(\) => \{ location\.hash = '#\/servers'; \}\)/.test(appSrc),
     'G-SETTINGS-ENGINE-NAV: the engine-section Servers val navigates to its real page');

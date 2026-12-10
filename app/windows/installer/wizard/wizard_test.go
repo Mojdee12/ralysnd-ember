@@ -1,0 +1,350 @@
+package main
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseManifest(t *testing.T) {
+	m, err := ParseManifest([]byte(`{"version":"2.2.0","totalFiles":214}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Version != "2.2.0" || m.TotalFiles != 214 || !m.Installable() {
+		t.Fatalf("bad manifest: %+v", m)
+	}
+	// Dev placeholder: legal, but not installable (no real total).
+	m, err = ParseManifest([]byte(`{"version":"0.0.0-dev","totalFiles":0}`))
+	if err != nil || m.Installable() {
+		t.Fatalf("placeholder must parse but not be installable: %+v %v", m, err)
+	}
+	for _, bad := range []string{
+		`{"version":"","totalFiles":1}`,
+		`{"version":"2.2.0","totalFiles":-1}`,
+		`not json`,
+	} {
+		if _, err := ParseManifest([]byte(bad)); err == nil {
+			t.Fatalf("manifest %q must fail", bad)
+		}
+	}
+	// The checked-in placeholder parses.
+	if _, err := ParseManifest(manifestJSON); err != nil {
+		t.Fatalf("embedded manifest.json must parse: %v", err)
+	}
+}
+
+func TestProgressDisplay(t *testing.T) {
+	// F2 regression lock: on an in-place upgrade the count starts
+	// near the total (the old tree is still there), so ANY percent
+	// would be fake-high — indeterminate, even at count == total.
+	if pct, ind := ProgressDisplay(214, 214, 214); !ind || pct != -1 {
+		t.Fatalf("upgrade baseline>0 at full count = (%d,%v), want (-1,true)", pct, ind)
+	}
+	if pct, ind := ProgressDisplay(1, 0, 214); !ind || pct != -1 {
+		t.Fatalf("upgrade baseline>0 before any new file = (%d,%v), want (-1,true)", pct, ind)
+	}
+	// Fresh install / migration into a fresh folder: the real percent.
+	if pct, ind := ProgressDisplay(0, 50, 100); ind || pct != 50 {
+		t.Fatalf("fresh 50/100 = (%d,%v), want (50,false)", pct, ind)
+	}
+	if pct, ind := ProgressDisplay(0, 0, 100); ind || pct != 0 {
+		t.Fatalf("fresh 0/100 = (%d,%v), want (0,false)", pct, ind)
+	}
+	if pct, ind := ProgressDisplay(0, 100, 100); ind || pct != 100 {
+		t.Fatalf("fresh 100/100 = (%d,%v), want (100,false)", pct, ind)
+	}
+}
+
+// F1 regression lock: the done-state branch requestCancel depends
+// on. An open done channel must read "still running"; a closed one
+// must read "exited" — this is the predicate that keeps a Finished
+// / failure-state close from driving the graceful-cancel path
+// against a dead process.
+func TestProcHandleExited(t *testing.T) {
+	done := make(chan struct{})
+	p := &procHandle{done: done, code: -1}
+	if p.exited() {
+		t.Fatal("open done must not read exited")
+	}
+	close(done)
+	if !p.exited() {
+		t.Fatal("closed done must read exited")
+	}
+	// result() on an already-closed done returns the stored code
+	// immediately, never a timeout.
+	if code, ok := p.result(time.Second); !ok || code != -1 {
+		t.Fatalf("result on exited proc = (%d,%v), want (-1,true)", code, ok)
+	}
+}
+
+// N3 regression lock: requestCancel's cancel goroutine must
+// re-check proc.exited() after closeSetupGracefully returns
+// false and BEFORE setting forcedKill / issuing Kill(). Without
+// the re-check, a setup that exits non-zero on its own in that
+// window is mislabelled "partial install" by the progress loop
+// (case forced) instead of surfacing its real exit code. The
+// wizard is Windows-only, so this is a source lock (same shape
+// as the stub suite's F1/F9 locks): it reads main_windows.go
+// and asserts the ordering inside the requestCancel goroutine,
+// and that the progress loop still reports the real exit code
+// on its default branch.
+func TestRequestCancelRechecksExitedBeforeForcedKill(t *testing.T) {
+	src, err := os.ReadFile("main_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := string(src)
+	start := strings.Index(fn, "func (wz *wizard) requestCancel()")
+	end := strings.Index(fn[start:], "func (wz *wizard) terminate()")
+	if start < 0 || end < 0 {
+		t.Fatal("requestCancel / terminate not found in main_windows.go")
+	}
+	cancelFn := fn[start : start+end]
+	goStart := strings.Index(cancelFn, "go func() {")
+	if goStart < 0 {
+		t.Fatal("cancel goroutine not found in requestCancel")
+	}
+	goroutine := cancelFn[goStart:]
+	graceful := strings.Index(goroutine, "closeSetupGracefully(proc)")
+	recheck := strings.Index(goroutine, "proc.exited()")
+	forced := strings.Index(goroutine, "wz.forcedKill = true")
+	kill := strings.Index(goroutine, "proc.cmd.Process.Kill()")
+	if graceful < 0 || recheck < 0 || forced < 0 || kill < 0 {
+		t.Fatalf("cancel goroutine must contain closeSetupGracefully + exited() re-check + forcedKill + Kill (graceful=%d recheck=%d forced=%d kill=%d)",
+			graceful, recheck, forced, kill)
+	}
+	if !(graceful < recheck && recheck < forced && forced < kill) {
+		t.Fatalf("cancel goroutine order must be graceful-close -> exited() re-check -> forcedKill -> Kill (got %d %d %d %d)",
+			graceful, recheck, forced, kill)
+	}
+	// The re-check must bail out WITHOUT setting forcedKill: the
+	// statement after it (before forcedKill) must return.
+	if !strings.Contains(goroutine[recheck:forced], "return") {
+		t.Fatal("exited() re-check must return early (no forcedKill) when setup already exited")
+	}
+	// The progress loop must still surface the real exit code for
+	// a self-failed install: its default branch reports
+	// "exit code %d", and the forced (partial-install) branch
+	// must sit after the exit-0 branch, so a forcedKill=false
+	// proc never lands on the partial message.
+	loop := fn[strings.Index(fn, "func (wz *wizard) progressLoop"):]
+	if !strings.Contains(loop, "Setup did not finish (exit code %d)") {
+		t.Fatal("progress loop must report the real exit code on its default branch")
+	}
+	if !strings.Contains(loop, "Setup was stopped before it could clean up by itself") {
+		t.Fatal("progress loop must keep the partial-install message for a real forced kill")
+	}
+	if strings.Index(loop, "case code == 0:") < 0 ||
+		strings.Index(loop, "case code == 0:") > strings.Index(loop, "case forced:") {
+		t.Fatal("progress loop must check exit 0 before the forced branch")
+	}
+}
+
+func TestProgressPercent(t *testing.T) {
+	if got := ProgressPercent(0, 100); got != 0 {
+		t.Fatalf("0/100 = %d", got)
+	}
+	if got := ProgressPercent(50, 100); got != 50 {
+		t.Fatalf("50/100 = %d", got)
+	}
+	if got := ProgressPercent(100, 100); got != 100 {
+		t.Fatalf("100/100 = %d", got)
+	}
+	if got := ProgressPercent(150, 100); got != 100 {
+		t.Fatalf("over-total must clamp to 100, got %d", got)
+	}
+	if got := ProgressPercent(5, 0); got != -1 {
+		t.Fatalf("unstamped total must be -1, got %d", got)
+	}
+}
+
+func TestInspectDir(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(root, "a.txt")
+	newest := filepath.Join(root, "core", "b.exe")
+	if err := os.WriteFile(old, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newest, []byte("yy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	count, newestPath, _, err := InspectDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("count = %d, want 2", count)
+	}
+	if newestPath != newest {
+		t.Fatalf("newest = %q, want %q", newestPath, newest)
+	}
+	if _, _, _, err := InspectDir(filepath.Join(root, "missing")); err == nil {
+		t.Fatal("missing dir must error, never silently count 0")
+	}
+}
+
+// Regression lock (model review, 2026-12-10): the count must cover
+// exactly the manifest's population. A migrated user-data folder,
+// the portable dir, and Inno's own uninstaller files live in {app}
+// but are never in the staged tree, so they must not inflate the
+// count (or the arc would hit 100% before the files were in).
+// A nested "user-data" deeper in the tree is NOT excluded — only
+// the top-level dirs the [Files] wildcard excludes.
+func TestInspectDirExcludesNonManifest(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{
+		"app.exe",
+		"user-data/ember-state.json",
+		"user-data/logs/service.log",
+		"portable/keep.txt",
+		"unins000.exe",
+		"unins000.dat",
+		"core/user-data/nested.txt",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count, newestPath, _, err := InspectDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// app.exe + core/user-data/nested.txt only.
+	if count != 2 {
+		t.Fatalf("count = %d, want 2 (app.exe + nested user-data file)", count)
+	}
+	if newestPath == filepath.Join(root, "unins000.exe") || newestPath == filepath.Join(root, "unins000.dat") {
+		t.Fatalf("newest must never be Inno's uninstaller: %q", newestPath)
+	}
+}
+
+func TestProjectPins(t *testing.T) {
+	// Spec §1.1: Tehran ≈ (569,200), Frankfurt ≈ (432,128) at 800x560.
+	x, y := TehranPin()
+	if math.Abs(x-569) > 1.5 || math.Abs(y-200) > 1.5 {
+		t.Fatalf("Tehran = (%v,%v), want ≈ (569,200)", x, y)
+	}
+	x, y = FrankfurtPin()
+	if math.Abs(x-432) > 1.5 || math.Abs(y-128) > 1.5 {
+		t.Fatalf("Frankfurt = (%v,%v), want ≈ (432,128)", x, y)
+	}
+}
+
+func TestArcDots(t *testing.T) {
+	p0 := [2]float64{569, 200}
+	p2 := [2]float64{432, 128}
+	dots := ArcDots(p0, p2, ArcDotCount)
+	if len(dots) != 56 {
+		t.Fatalf("dots = %d, want 56", len(dots))
+	}
+	if dots[0] != p0 || dots[55] != p2 {
+		t.Fatalf("endpoints wrong: %v .. %v", dots[0], dots[55])
+	}
+	// Curve midpoint (t=0.5, dot 27/28 region) lifts 0.22*dist above
+	// the chord midpoint, towards smaller y.
+	dist := math.Hypot(p2[0]-p0[0], p2[1]-p0[1])
+	mid := dots[27]
+	midx, midy := (p0[0]+p2[0])/2, (p0[1]+p2[1])/2
+	lift := math.Hypot(mid[0]-midx, mid[1]-midy)
+	if math.Abs(lift-ArcLift*dist) > 2 {
+		t.Fatalf("mid lift = %v, want ≈ %v", lift, ArcLift*dist)
+	}
+	if mid[1] >= midy {
+		t.Fatalf("arc must rise above the chord (smaller y), mid y=%v chord y=%v", mid[1], midy)
+	}
+	// The arc stays inside the stage.
+	for i, d := range dots {
+		if d[0] < 0 || d[0] > 800 || d[1] < 0 || d[1] > 560 {
+			t.Fatalf("dot %d %v outside the stage", i, d)
+		}
+	}
+}
+
+func TestLangCodeForPrimary(t *testing.T) {
+	want := map[uint16]string{
+		0x09: "en", 0x29: "fa", 0x01: "ar", 0x19: "ru", 0x1F: "tr",
+		0x2C: "az", 0x21: "id", 0x0A: "es", 0x0C: "fr", 0x0E: "hu",
+		0x16: "pt", 0x2A: "vi", 0x45: "bn",
+	}
+	if len(want) != 13 {
+		t.Fatalf("want 13 .iss languages, table has %d", len(want))
+	}
+	for id, code := range want {
+		if got := LangCodeForPrimary(id); got != code {
+			t.Fatalf("LANGID %#x = %q, want %q", id, got, code)
+		}
+	}
+	if got := LangCodeForPrimary(0x0407); got != "en" { // de-DE: not shipped
+		t.Fatalf("unknown language must fall back to en, got %q", got)
+	}
+}
+
+func TestValidateDir(t *testing.T) {
+	if err := ValidateDir(""); err == nil {
+		t.Fatal("empty dir must fail")
+	}
+	if err := ValidateDir("relative\\path"); err == nil {
+		t.Fatal("relative dir must fail")
+	}
+	f := filepath.Join(t.TempDir(), "file.txt")
+	if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateDir(f); err == nil {
+		t.Fatal("existing file must fail")
+	}
+	// An absolute, non-existent dir is fine (Inno creates it).
+	if err := ValidateDir(filepath.Join(t.TempDir(), "Ralysnd Ember")); err != nil {
+		t.Fatalf("absent dir must pass: %v", err)
+	}
+}
+
+func TestSetupArgs(t *testing.T) {
+	args := SetupArgs("fa", `C:\Program Files\Ralysnd Ember`, true, `C:\Temp\ember-setup.log`)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"/VERYSILENT", "/SUPPRESSMSGBOXES", "/LANG=fa",
+		`/DIR=C:\Program Files\Ralysnd Ember`, "/TASKS=desktopicon",
+		`/LOG=C:\Temp\ember-setup.log`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args %q missing %q", joined, want)
+		}
+	}
+	// No quotes INSIDE any argv element: Go re-quotes the whole
+	// element for CreateProcess, and inner quotes would reach
+	// Inno backslash-escaped (Delphi treats '\' as literal).
+	for _, a := range args {
+		if strings.Contains(a, `"`) {
+			t.Fatalf("no argv element may carry inner quotes: %q", a)
+		}
+	}
+	// Unchecked shortcut: NO /TASKS switch at all (the .iss default
+	// is unchecked, so omitting it really means no shortcut).
+	args = SetupArgs("en", `C:\Program Files\Ralysnd Ember`, false, `C:\Temp\x.log`)
+	if strings.Contains(strings.Join(args, " "), "TASKS") {
+		t.Fatalf("unchecked shortcut must pass no /TASKS: %q", args)
+	}
+	// No launch/connect verb anywhere in the install command line.
+	for _, a := range args {
+		if strings.Contains(strings.ToLower(a), "launch") ||
+			strings.Contains(strings.ToLower(a), "run") {
+			t.Fatalf("install args must never launch anything: %q", a)
+		}
+	}
+}

@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<!--
+  Ralysnd Ember — unique installer wizard, page 3/4 Installing.
+  Source: windows-parity/installer/samples-unique-2026-12-09/
+  win-wizard-unique-installing-2026-12-09.html (approved, score 94).
+  VERBATIM design language (shell, tokens, arc language, percent,
+  status line, Cancel-only bottom bar) with the adaptations the
+  wizard spec §1.2 mandates and the behaviour rules require:
+  - background: the MOBILE map (see welcome.html header), #050607
+    ground, data-URI assets, __EMBER_VERSION__.
+  - ARC GEOMETRY (binding condition): the sample's arc is the
+    stand-in sweep Tehran (96,400) -> Frankfurt (704,400). The
+    shipped arc uses the TRUE MapViewTransform projection at
+    800x560 (cover 3.111, offset (-160,0)): Tehran (569,200),
+    Frankfurt (432,128) — shorter, rising upper-left, because
+    Frankfurt is north-west of Tehran. Same language: 56 dots,
+    quadratic bezier, curve-mid lift 0.22x endpoint distance, lit
+    fraction = progress, glowing frontier, same pins/labels.
+    The arc is drawn by the script below (the sample's SVG is a
+    static 62% snapshot; a live arc must be generated), as a
+    full-window overlay (viewBox 0 0 800 560) so the pins land on
+    the map dots behind them.
+  - LAYOUT: the true Frankfurt pin (top y=117) would sit on the
+    sample's muted line, so the top spacer is tightened 44px ->
+    6px (heading y~50, muted ends y~113, pin clears by 4px).
+    The percent/status move below the arc (spacer 150px) instead
+    of overlapping it with a negative margin. Nothing else moves.
+  - PROGRESS IS REAL: window.__ember.setProgress(pct, file) is
+    called by the host from the build-time [Files] manifest
+    (files present in the destination / total files) and the
+    newest file in the destination; the status line shows that
+    real file. No fake percent, no timer, no byte counter
+    pretence. When the file count reaches the manifest total the
+    host passes file='' and the line reads "Finishing
+    installation…" while the TUN service installs.
+    IN-PLACE UPGRADE EXCEPTION (F2): when the destination already
+    held files at start — a previous install, or a partial one
+    from a failed/cancelled run — a file-count percent would read
+    ~100% from the first poll (the old tree counts toward the
+    total — nothing empties {app}), so the host calls
+    setIndeterminate(file) instead: NO percent is shown, the arc
+    sweeps as an indeterminate indicator, and the line reads
+    "Replacing files…" with the newest file. (Deliberate
+    trade-off, model-reviewed: on a retry after a failed install
+    a real percent exists in principle, but any count-based
+    percent would still count old-version files, so
+    indeterminate stays the honest display.)
+  - FAILURE STATE (not in the samples — required by the
+    zero-fake-controls rule: a wizard that vanishes on a failed
+    install would fake a Finished): window.__ember.setFailed
+    swaps in the same-shell SETUP FAILED block with the real
+    exit code / reason and a CLOSE pill. Cancel / x mid-install
+    asks Inno to cancel itself (WM_CLOSE, its own rollback);
+    only if Inno does not exit within 45 s is the process killed
+    — and then the failure state says the install is partial.
+    After the install ends (Finished page, or the failure state)
+    the x / CLOSE pill just closes the wizard: there is no live
+    process left to cancel.
+-->
+<html><head><meta charset="utf-8"><style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:800px;height:560px;overflow:hidden}
+body{font-family:"Segoe UI","Helvetica Neue",Arial,sans-serif;background:#050607;color:#fff;
+  -webkit-font-smoothing:antialiased}
+.win{width:800px;height:560px;position:relative;background:#050607;overflow:hidden}
+.bgmap{position:absolute;inset:0;background:url(__MAP_URI__) center/cover no-repeat;
+  pointer-events:none}
+.top{position:absolute;top:0;left:0;right:0;height:44px;display:flex;align-items:center;
+  padding:0 22px;border-bottom:1px solid #14171A;z-index:3}
+.top img{width:18px;height:18px;margin-right:10px}
+.top .brand{font-size:10px;letter-spacing:4px;color:#8A9097;font-weight:600}
+.top .step{margin-left:auto;font-size:10px;letter-spacing:3px;color:#5A6067}
+.top .x{margin-left:18px;font-size:15px;color:#8A9097;background:none;border:none;
+  font-family:inherit;cursor:pointer;padding:0 2px}
+.stage{position:absolute;inset:44px 0 0 0;z-index:2;display:flex;flex-direction:column;
+  align-items:center;text-align:center}
+.arc{position:absolute;inset:0;z-index:1;pointer-events:none}
+.hero{width:190px;height:190px;background:url(__SHIELD_URI__) center/cover no-repeat;
+  filter:drop-shadow(0 0 26px rgba(246,90,6,.28))}
+.wordmark{font-size:64px;font-weight:200;letter-spacing:26px;text-indent:26px;color:#fff;line-height:1}
+.sub{font-size:12px;letter-spacing:5px;color:#9AA0A6;margin-top:14px}
+.muted{font-size:12.5px;line-height:1.7;color:#9AA0A6}
+h1.thin{font-size:27px;font-weight:200;letter-spacing:7px;text-indent:7px;color:#fff}
+.bottom{position:absolute;left:0;right:0;bottom:0;height:78px;display:flex;align-items:center;
+  padding:0 26px;z-index:3}
+.ghost{font-size:12.5px;color:#8A9097;background:none;border:none;cursor:pointer;
+  font-family:inherit;letter-spacing:.5px}
+.ghost + .ghost{margin-left:26px}
+.pill{margin-left:auto;min-width:150px;height:42px;border:none;border-radius:21px;
+  background:#F65A06;color:#fff;font-family:inherit;font-size:13px;font-weight:700;
+  letter-spacing:2.5px;cursor:pointer}
+.pill:hover{background:#FF6A1A}
+.honest{font-size:11px;color:#6E747B;letter-spacing:.4px}
+.honest b{color:#F65A06;font-weight:400}
+</style></head><body><div class="win">
+<div class="bgmap"></div>
+<svg class="arc" id="arcSvg" width="800" height="560" viewBox="0 0 800 560"></svg>
+<div class="top" id="topbar"><img src="__ICON16_URI__" alt=""><span class="brand">RALYSND&nbsp;EMBER</span><span class="step">03 / 04</span><button class="x" id="btnClose" title="Close">&#10005;</button></div>
+<div class="stage" id="installBody">
+<div style="height:6px"></div>
+<h1 class="thin">LIGHTING THE ROUTE</h1>
+<div class="muted" style="margin-top:10px">Installing Ralysnd Ember __EMBER_VERSION__</div>
+<div style="height:150px"></div>
+<div id="pctLine" style="font-size:52px;font-weight:200;color:#fff;letter-spacing:2px">0<span style="font-size:26px;color:#9AA0A6">%</span></div>
+<div id="statusLine" style="margin-top:12px;font-family:Consolas,monospace;font-size:11.5px;color:#6E747B">Preparing&hellip;</div>
+</div>
+<div class="stage" id="failBody" style="display:none">
+<div style="height:64px"></div>
+<h1 class="thin">SETUP FAILED</h1>
+<div class="muted" id="failReason" style="margin-top:14px;max-width:560px">Setup did not finish.</div>
+<div class="honest" style="margin-top:26px">Nothing was launched. Nothing connected.</div>
+</div>
+<div class="bottom"><button class="ghost" id="btnCancel">Cancel</button><button class="pill" id="btnCloseFail" style="display:none">CLOSE</button></div>
+</div><script>
+(function(){
+  // True projected endpoints (MapViewTransform, 800x560, cover
+  // 3.111, offset (-160,0), centerLon 0): IR [32.5,54.3], DE [51.1,10.3].
+  var P0 = [569, 200], P2 = [432, 128], N = 56, LIFT = 0.22;
+  var ORANGE = '#F65A06', HOT = '#FF7A1A', GREY = '#23262B';
+  var indTick = 0; // setIndeterminate sweep position (F2 upgrade state)
+  var dx = P2[0]-P0[0], dy = P2[1]-P0[1];
+  var dist = Math.sqrt(dx*dx + dy*dy);
+  // Control point: chord midpoint lifted perpendicular (up) by
+  // 2*LIFT*dist, so the curve midpoint lifts LIFT*dist.
+  var mx = (P0[0]+P2[0])/2, my = (P0[1]+P2[1])/2;
+  var nx = -dy/dist, ny = dx/dist; if (ny > 0) { nx = -nx; ny = -ny; }
+  var C = [mx + nx*2*LIFT*dist, my + ny*2*LIFT*dist];
+  function bez(t){
+    var u = 1-t;
+    return [u*u*P0[0] + 2*u*t*C[0] + t*t*P2[0],
+            u*u*P0[1] + 2*u*t*C[1] + t*t*P2[1]];
+  }
+  function circle(x,y,r,fill,op){
+    return '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="'+r+
+      '" fill="'+fill+'"'+(op!==undefined?' opacity="'+op+'"':'')+'/>';
+  }
+  function renderArc(frac){
+    var lit = Math.round(N*frac), parts = [];
+    for (var i=0;i<N;i++){
+      var p = bez(i/(N-1));
+      if (i < lit){
+        parts.push(circle(p[0],p[1],6.7,ORANGE,0.16));
+        parts.push(circle(p[0],p[1],3.5,ORANGE));
+      } else {
+        parts.push(circle(p[0],p[1],3.5,GREY));
+      }
+    }
+    if (lit > 0 && lit < N){
+      var f = bez((lit-0.5)/(N-1));
+      parts.push(circle(f[0],f[1],9,HOT,0.30));
+      parts.push(circle(f[0],f[1],5,HOT));
+    }
+    parts.push('<circle cx="'+P0[0]+'" cy="'+P0[1]+'" r="7" fill="none" stroke="#8A9097" stroke-width="1.5"/>');
+    parts.push(circle(P0[0],P0[1],3,'#C9CED4'));
+    parts.push(circle(P2[0],P2[1],11,ORANGE,0.18));
+    parts.push('<circle cx="'+P2[0]+'" cy="'+P2[1]+'" r="7" fill="none" stroke="'+ORANGE+'" stroke-width="1.5"/>');
+    parts.push(circle(P2[0],P2[1],3.5,ORANGE));
+    parts.push('<text x="'+P0[0]+'" y="'+(P0[1]+26)+'" text-anchor="middle" font-size="9" letter-spacing="3" fill="#7D838A">TEHRAN</text>');
+    parts.push('<text x="'+P2[0]+'" y="'+(P2[1]+26)+'" text-anchor="middle" font-size="9" letter-spacing="3" fill="#F65A06">FRANKFURT</text>');
+    document.getElementById('arcSvg').innerHTML = parts.join('');
+  }
+  function call(a){ if(window.ember) window.ember(a); }
+  window.__ember = {
+    setProgress: function(pct, file){
+      pct = Math.max(0, Math.min(100, pct|0));
+      renderArc(pct/100);
+      document.getElementById('pctLine').innerHTML =
+        pct + '<span style="font-size:26px;color:#9AA0A6">%</span>';
+      document.getElementById('statusLine').textContent =
+        file ? ('Extracting files\u2026  ' + file) : 'Finishing installation\u2026';
+    },
+    setIndeterminate: function(file){
+      // In-place upgrade (F2): the destination already held the
+      // previous install, so a file-count percent would read ~100%
+      // from the first poll. No percent is shown — the arc sweeps
+      // as an indeterminate indicator and the line names the
+      // newest file being replaced.
+      indTick = (indTick + 1) % N;
+      renderArc(indTick / N);
+      document.getElementById('pctLine').innerHTML =
+        '<span style="font-size:26px;color:#9AA0A6">Replacing files&hellip;</span>';
+      document.getElementById('statusLine').textContent =
+        file ? ('Replacing files\u2026  ' + file) : 'Replacing files\u2026';
+    },
+    setFailed: function(reason){
+      document.getElementById('installBody').style.display = 'none';
+      document.getElementById('arcSvg').style.display = 'none';
+      document.getElementById('failBody').style.display = 'flex';
+      if (reason) document.getElementById('failReason').textContent = reason;
+      document.getElementById('btnCancel').style.display = 'none';
+      document.getElementById('btnCloseFail').style.display = '';
+    }
+  };
+  renderArc(0);
+  document.getElementById('btnCancel').addEventListener('click',function(){call('cancel');});
+  document.getElementById('btnClose').addEventListener('click',function(){call('close');});
+  document.getElementById('btnCloseFail').addEventListener('click',function(){call('close');});
+  document.getElementById('topbar').addEventListener('mousedown',function(e){
+    if(e.target.closest('.x')) return; call('drag');
+  });
+  if(window.ember) window.ember('ready','installing');
+})();
+</script></body></html>

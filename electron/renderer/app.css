@@ -48,14 +48,20 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
    layer: no animated background-position, no will-change. */
 .map{position:absolute;left:0;top:0;width:1440px;height:900px;}
 .map img{width:100%;height:100%;display:block;object-fit:cover;}
-.vig{position:absolute;inset:0;background:
-    radial-gradient(90% 80% at 50% 44%,rgba(5,6,7,0) 55%,rgba(5,6,7,.42) 100%),
-    linear-gradient(180deg,rgba(5,6,7,.55),rgba(5,6,7,0) 16%,rgba(5,6,7,0) 70%,rgba(5,6,7,.55));}
 .topshade{position:absolute;inset:0;
     background:linear-gradient(180deg,rgba(0,0,0,.25),rgba(0,0,0,0) 35%);}
+/* BUILD 2059 Phase 5 (route4 TOPSTRIP): the vignette is the
+   route4 sample's own .vig gradient, verbatim (.40/.52) — carried
+   under the .faint name because the shipped DOM (templates +
+   app.js) emits class="faint". The old .vig rule (.42, matching
+   no sample) is DELETED: no element ever used it, and the R-1
+   lock pins .faint, the live rule. The 2051 .faint (radial to
+   .88, bottom .7) was tuned for the old bottom bar, which no
+   longer exists; it crushed the map to near-black under the new
+   layout (caught on the Phase 5 shoot). */
 .faint{position:absolute;inset:0;background:
-    radial-gradient(62% 58% at 50% 46%,rgba(5,6,7,0) 0%,rgba(5,6,7,.38) 72%,rgba(5,6,7,.88) 100%),
-    linear-gradient(180deg,rgba(5,6,7,.5),rgba(5,6,7,0) 20%,rgba(5,6,7,0) 78%,rgba(5,6,7,.7));}
+    radial-gradient(90% 80% at 50% 44%,rgba(5,6,7,0) 55%,rgba(5,6,7,.40) 100%),
+    linear-gradient(180deg,rgba(5,6,7,.52),rgba(5,6,7,0) 16%,rgba(5,6,7,0) 70%,rgba(5,6,7,.52));}
 
 .micro{font-size:11px;font-weight:600;letter-spacing:2.2px;color:var(--dim);
     text-transform:uppercase;}
@@ -128,53 +134,59 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     margin-left:5px;box-shadow:0 0 10px rgba(255,122,41,.9);}
 
 /* ================= ENGINE DOCK (BUILD 2044, F5 fidelity) =================
-   The approved Center Stage frame: no left rail. The nine engines
-   ride a bottom-centre glass pill bar over the full-bleed map;
-   the active engine is the orange filled pill, a live engine
-   carries the orange state dot, and the tracked caption sits
-   under the bar. Content reserves the bottom band (see .content
-   padding) so the dock never overlaps a card. */
+   The approved Center Stage frame: no left rail. The three engines
+   ride a glass strip over the full-bleed map; the active engine
+   is the orange-tinted chip, a live engine carries the orange
+   state dot, and the status line under each name reads the live
+   word (Ready / in-flight word / Connected). Content reserves
+   the strip band (see .content padding) so the strip never
+   overlaps a card. */
 /* Bottom shade: scrolled content fades into the bg before it
-   reaches the dock band (the samples' bottom vignette does the
-   same job); the dock never sits on readable text. */
+   reaches the floatcard band (the samples' bottom vignette does the
+   same job); the card never sits on readable text. */
 .botshade{position:absolute;left:0;right:0;bottom:0;height:170px;z-index:5;
     pointer-events:none;
     background:linear-gradient(180deg,rgba(5,6,7,0) 0%,rgba(5,6,7,.82) 52%,rgba(5,6,7,.96) 100%);}
-/* BUILD 2051 (Burning Route): the bottom bar is STRETCHED —
-   left:34px;right:34px;bottom:30px;height:92px, radius 28, one
-   glass strip carrying the engine strip, a divider, the
-   SESSION / EXIT stats, and the compact round connect button
-   at its right end (the samples' .bar, verbatim geometry).
-   Flat translucent glass, NO backdrop-filter (DEV-BR-1: the
-   2042 F1 rule + the 2051 performance audit — blur over the
-   map is a proven compositing cost; the samples' rgba values
-   carry the look without it). The .dock/.dockitem classes are
-   retained: they are the wiring + lock surface for the engine
-   strip (data-eng, .sel, .ddot live/busy) — only their
-   geometry changed. .content is bottom-bounded above the bar
-   band (see .content) so no page content renders under it. */
-.routebar{position:absolute;left:34px;right:34px;bottom:30px;height:92px;z-index:6;
-    display:flex;align-items:center;gap:6px;padding:0 14px 0 10px;
+/* BUILD 2059 Phase 5 (route4 TOPSTRIP, owner-approved sample
+   win-route4-topstrip-2026-12-09, score 91): the engine strip
+   moves to the TOP — left:34px;right:34px;top:88px;height:66px,
+   radius 20 — carrying the engine strip, a divider, the
+   SESSION / EXIT stats, and the "Engines · 3" label at its
+   right end. The connect control leaves the bar: it rides the
+   floating glass card bottom-right (.floatcard). Flat
+   translucent glass, NO backdrop-filter (the 2042 F1 rule +
+   the 2051 performance audit — the sample file's blur() is
+   NOT copied; the rgba values carry the look without it).
+   The .dock/.dockitem classes are retained: they are the
+   wiring + lock surface for the engine strip (data-eng, .sel,
+   .ddot live/busy) — only their geometry changed. .content is
+   top-bounded below the strip band (see .content) so no page
+   content renders under it. */
+.topstrip{position:absolute;left:34px;right:34px;top:88px;height:66px;z-index:6;
+    display:flex;align-items:center;gap:8px;padding:0 12px;
     overflow:hidden;
-    border-radius:28px;background:rgba(10,11,14,.78);
+    border-radius:20px;background:rgba(11,12,15,.78);
     border:1px solid var(--line);
-    box-shadow:0 18px 50px rgba(0,0,0,.5);}
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 16px 40px rgba(0,0,0,.35);}
 .dock{display:flex;gap:2px;align-items:center;}
-.dockitem{display:flex;flex-direction:column;align-items:center;gap:4px;
-    min-width:76px;padding:9px 10px 7px;border-radius:16px;position:relative;
+.dockitem{display:flex;flex-direction:column;align-items:center;gap:5px;
+    min-width:100px;padding:8px 14px 6px;border-radius:14px;position:relative;
     border:1px solid transparent;transition:opacity .15s ease;}
 .dockitem svg{stroke:var(--dim);flex:none;}
-.dockitem .nm{font-size:9px;font-weight:600;letter-spacing:1.4px;
+.dockitem .nm{font-size:10px;font-weight:600;letter-spacing:1.6px;
+    color:var(--faint);text-transform:uppercase;white-space:nowrap;}
+.dockitem .st{font-size:9.5px;font-weight:600;letter-spacing:1.2px;
     color:var(--faint);text-transform:uppercase;white-space:nowrap;}
 .dockitem .ddot{position:absolute;top:6px;right:12px;width:6px;height:6px;
     border-radius:50%;background:transparent;}
 .dockitem .ddot.live{background:var(--orange);
     box-shadow:0 0 8px rgba(255,122,41,.95);}
-.dockitem.sel{background:rgba(255,122,41,.14);}
+.dockitem.sel{background:rgba(255,122,41,.14);border-color:rgba(255,122,41,.45);}
 .dockitem.sel svg{stroke:var(--orange);}
 .dockitem.sel .nm{color:var(--text);}
-.routebar .vdiv{width:1px;height:52px;background:var(--line);margin:0 10px;flex:none;}
-/* BUILD 2051 scalefix (owner photo, 2026-12-01): the bar's
+.dockitem.sel .st{color:var(--orange);}
+.topstrip .vdiv{width:1px;height:40px;background:var(--line);margin:0 12px;flex:none;}
+/* BUILD 2051 scalefix (owner photo, 2026-12-01): the strip's
    cells must SHRINK and ellipsise — with a long config name
    the old fixed min-widths + nowrap pushed the connect
    cluster clean out of the stage (the button was clipped
@@ -183,44 +195,67 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .barstat{min-width:0;}
 .barstat.sess{flex:none;}
 .barstat.exit{flex:0 1 auto;min-width:0;}
-.barstat .v{font-size:15px;font-weight:600;color:var(--text);margin-top:4px;white-space:nowrap;
+.barstat .v{font-size:15px;font-weight:600;color:var(--text);margin-top:5px;white-space:nowrap;
     overflow:hidden;text-overflow:ellipsis;}
 .barstat .v span{color:var(--dim);font-weight:400;font-size:12.5px;}
-.routebar .sp{flex:1;}
-.cwrap{display:flex;align-items:center;gap:13px;padding-right:6px;min-width:0;}
-.cwrap .cl{text-align:left;min-width:0;max-width:260px;}
-.cwrap .cl .a{font-size:12px;font-weight:700;letter-spacing:2px;color:var(--text);text-transform:uppercase;}
-.cwrap .cl .b{font-size:11px;color:var(--dim);margin-top:3px;letter-spacing:.4px;white-space:nowrap;
+.topstrip .sp{flex:1;}
+/* BUILD 2059 Phase 5 (route4 TOPSTRIP): the floating connect
+   card, bottom-right — right:34px;bottom:30px;372x132, radius
+   26 — carrying the round connect button + the connect word,
+   engine/config line and the live session/exit lines. It is
+   the ONLY connect control on every page (the card button
+   moved here whole: same #route-connect id, same
+   toggleConnect binding in wireControls, same .lit /
+   .connecting paint in paintRouteBar). */
+.floatcard{position:absolute;right:34px;bottom:30px;width:372px;height:132px;z-index:6;
+    display:flex;align-items:center;gap:16px;padding:18px 20px;
+    border-radius:26px;background:rgba(11,12,15,.78);
+    border:1px solid var(--line);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 16px 40px rgba(0,0,0,.35);}
+.floatcard .fc{min-width:0;flex:1;}
+.fc .a{font-size:12px;font-weight:700;letter-spacing:2px;color:var(--text);text-transform:uppercase;}
+.fc .b{font-size:11px;color:var(--dim);margin-top:3px;letter-spacing:.4px;white-space:nowrap;
     overflow:hidden;text-overflow:ellipsis;}
-.route-cbtn{width:58px;height:58px;border-radius:50%;flex:none;
+.fc .c{font-size:12.5px;font-weight:600;color:var(--text);margin-top:10px;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis;}
+.fc .c span{color:var(--dim);font-weight:400;}
+.fc .c .ok{color:var(--green);}
+.route-cbtn{width:60px;height:60px;border-radius:50%;flex:none;
     background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.10),rgba(10,11,13,.85) 68%);
     border:1px solid rgba(255,122,41,.55);
     box-shadow:0 0 26px rgba(255,122,41,.18),inset 0 0 18px rgba(255,122,41,.08);
     display:flex;align-items:center;justify-content:center;
     transition:opacity .15s ease;}
 .route-cbtn svg{stroke:var(--orange);}
-/* The bar button burns ONLY on the proof-earned Connected word
+/* The card button burns ONLY on the proof-earned Connected word
    (refreshConnectBar toggles .lit from isConnectedWord, the
-   same predicate as the ring's .disc — never on in-flight). */
-.route-cbtn.lit{background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.42),rgba(20,10,4,.88) 68%);
-    box-shadow:0 0 34px rgba(255,122,41,.5),inset 0 0 22px rgba(255,122,41,.3);}
+   same predicate as the ring's .disc — never on in-flight).
+   BUILD 2059 Phase 5 (route4 TOPSTRIP): the lit state is the
+   sample's filled ember button (gradient + dark icon), not a
+   glow on dark glass. */
+.route-cbtn.lit{background:radial-gradient(circle at 50% 38%,#FF9A4D,#FF7A29 55%,#D95A10);
+    border:1px solid rgba(255,179,71,.85);
+    box-shadow:0 0 34px rgba(255,122,41,.5),inset 0 1px 0 rgba(255,255,255,.35);}
+.route-cbtn.lit svg{stroke:#1A0D05;}
 .route-cbtn.connecting{animation:ember-ring-pulse 1.05s ease-in-out infinite;}
 
 /* ================= CONTENT — centred band =================
    BUILD 2044 (F5 fidelity): content is a centred band over the
    full-bleed map — 1060 stage px for engine/account/logs pages,
    ~1230 for Settings and Servers (their samples span wider).
-   Bottom padding reserves the dock band. */
-/* BUILD 2051 (Burning Route, route2 correction): the content
-   frame is CENTRED — 1096 stage px wide (172px side padding)
-   for engine/account pages, 1328 (56px) for the wide Servers /
-   Settings pages, top at 118px as in every route sample.
-   bottom:146px reserves the stretched bar band (bar top edge
-   at 900-30-92=778, plus slack) — the scroll viewport ENDS
-   above the bar, so content can never slide underneath it.
-   The 150px bottom padding stays as end-of-scroll slack. */
-.content{position:absolute;left:0;top:0;width:1440px;bottom:146px;z-index:4;
-    padding:118px 172px 150px;overflow-y:auto;overflow-x:hidden;}
+   Top padding clears the top strip; bottom padding reserves
+   the floating-card band. */
+/* BUILD 2059 Phase 5 (route4 TOPSTRIP): the content frame is
+   CENTRED — 1096 stage px wide (172px side padding) for
+   engine/account pages, 1328 (56px) for the wide Servers /
+   Settings pages, top at 172px — below the top strip band
+   (88–154) with the samples' 18px gap. bottom:172px reserves
+   the floating-card band (card top edge at 900-30-132=738,
+   plus 10px slack) — the scroll viewport ENDS above the card,
+   so content can never slide underneath it. The 150px bottom
+   padding stays as end-of-scroll slack. */
+.content{position:absolute;left:0;top:0;width:1440px;bottom:172px;z-index:4;
+    padding:172px 172px 150px;overflow-y:auto;overflow-x:hidden;}
 .content.wideband{padding-left:56px;padding-right:56px;}
 .content::-webkit-scrollbar{width:10px;}
 .content::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;}
@@ -244,7 +279,7 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 /* the marker ring — the map pins' halo (.pin-marker /
    .home-marker size and place it). BUILD 2051 scalefix: it
    is NOT a connect control anywhere anymore (owner order
-   2026-12-01 — the bar button is the only one). */
+   2026-12-01 — the card button is the only one). */
 .ring{position:relative;border-radius:50%;margin:10px 0 0;
     background:radial-gradient(circle at 50% 40%,rgba(255,122,41,.16),rgba(10,11,13,.82) 66%);
     border:1px solid rgba(255,122,41,.55);
@@ -266,7 +301,7 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
     animation:ember-dot-blink .8s ease-in-out infinite;}
 /* BUILD 2047 (item 10): Mozilla core failures painted on-page. */
 .mozilla-error{color:var(--red) !important;}
-.connect-status{margin:14px auto 0;text-align:center;
+.connect-status{margin:10px 0 0;text-align:left;
     font-size:13px;font-weight:700;letter-spacing:2.6px;
     color:var(--orange);text-transform:uppercase;
     animation:ember-dot-blink 1.05s ease-in-out infinite;}
@@ -303,7 +338,7 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .controls{display:flex;align-items:center;gap:10px;}
 /* BUILD 2051 scalefix (owner order 2026-12-01): the .round /
    .pill connect family is REMOVED — engine pages carried it
-   as the ring (DEV-BR-2, owner-rejected). The route bar's
+   as the ring (DEV-BR-2, owner-rejected). The floating card's
    .route-cbtn is the only connect control on every page. */
 
 /* glass panels (flat translucent — no backdrop-filter at this size) */
@@ -384,22 +419,27 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .tgl.on::after{transform:translateX(20px);background:#fff;}
 .tgl.dis{opacity:.45;cursor:not-allowed;}
 
-/* ================= HOME — Center Stage =================
-   BUILD 2044 (F5 fidelity): the home stage spans the FULL stage
-   width (no rail offset); the ring is icon-only; the hero word is
-   white in every state; SESSION / EXIT live in the bottom
-   corners; the engine dock owns the bottom centre. */
+/* ================= HOME — route4 TOPSTRIP =================
+   BUILD 2059 Phase 5: the home stage spans the FULL stage
+   width (no rail offset); the readout sits bottom-left, the
+   floating connect card bottom-right, the engine strip on top;
+   the state word is white while idle and burns ember-orange
+   only on the proof-earned Connected word. */
 .homestage{position:absolute;left:0;top:56px;width:1440px;height:844px;z-index:4;}
-/* BUILD 2051 (Burning Route home): the readout — left-aligned
-   at 56/196 over the map, the state word 58px light tracked,
-   honest sub-line, SESSION / EXIT chips under it. .heroword
-   carries the live state word — refreshConnectBar writes it
-   from the same engineState word as the bar. There is NO
-   centre ring on Home any more: the connect control is the
-   route bar's compact round button (DEV-BR-2). */
-.readout{position:absolute;left:56px;top:140px;width:1200px;z-index:4;}
-.heroword{font-size:58px;font-weight:200;letter-spacing:12px;
+/* BUILD 2059 Phase 5 (route4 TOPSTRIP): the readout sits
+   BOTTOM-LEFT — left:56px;bottom:64px, as in the approved
+   topstrip sample — the state word 44px light tracked, honest
+   sub-line, SESSION / EXIT chips under it. The state word is
+   white while idle and burns ember-orange (with the sample's
+   glow) ONLY on the proof-earned Connected word — .lit is
+   toggled from the same isConnectedWord predicate as the
+   connect button, in refreshConnectBar. There is NO centre
+   ring on Home: the connect control is the floating card's
+   round button (DEV-BR-2). */
+.readout{position:absolute;left:56px;bottom:64px;width:1200px;z-index:4;}
+.heroword{font-size:44px;font-weight:200;letter-spacing:11px;
     line-height:1.15;color:var(--text);text-transform:uppercase;margin-top:16px;}
+.readout.lit .heroword{color:var(--orange);text-shadow:0 0 32px rgba(255,122,41,.45);}
 .herosub{margin-top:12px;font-size:14px;color:var(--body);letter-spacing:.3px;
     font-weight:400;text-transform:none;}
 .chips{display:flex;gap:9px;margin-top:26px;}
@@ -471,7 +511,7 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 .route-home .core{position:absolute;left:-6px;top:-6px;width:12px;height:12px;
     border-radius:50%;background:var(--orange);}
 .arc{position:absolute;left:0;top:0;z-index:2;}
-.home-marker{position:absolute;left:1096px;top:118px;width:0;height:0;z-index:3;}
+.home-marker{position:absolute;left:1340px;top:220px;width:0;height:0;z-index:3;}
 .home-marker .ring{position:absolute;left:-9px;top:-9px;width:18px;height:18px;margin:0;
     border:2px solid var(--orange);border-radius:50%;background:none;box-shadow:none;}
 .home-marker .core{position:absolute;left:-2.4px;top:-2.4px;width:4.8px;
@@ -556,7 +596,7 @@ input,select,textarea{background:var(--field);border:1px solid var(--line);borde
 
 /* ================= SETTINGS ================= */
 .content.setpage{overflow-y:auto;overflow-x:hidden;padding-bottom:150px;
-    padding-top:96px;padding-left:56px;padding-right:56px;}
+    padding-top:172px;padding-left:56px;padding-right:56px;}
 .content.setpage::-webkit-scrollbar{width:10px;}
 .content.setpage::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;}
 .content.setpage::-webkit-scrollbar-track{background:transparent;}

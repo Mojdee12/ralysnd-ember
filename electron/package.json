@@ -13,17 +13,11 @@
       "assets/**",
       "package.json"
     ],
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false
-    },
     "productName": "Ralysnd Ember",
     "win": {
       "artifactName": "${productName} Setup ${version}.${ext}",
-      "requestedExecutionLevel": "requireAdministrator",
-      "target": [
-        "nsis"
-      ]
+      "icon": "assets/ember-icon-shield.ico",
+      "requestedExecutionLevel": "requireAdministrator"
     }
   },
   "description": "Ralysnd Ember — Windows shell (Electron client of the Ember service)",

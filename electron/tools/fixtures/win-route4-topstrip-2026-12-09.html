@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ralysnd Ember — Windows (Burning Route 4): Home — Connected, top strip</title>
+<!-- Burning Route 4, variant 2 "topstrip" (2026-12-09): SAME style as approved route3,
+     DIFFERENT arrangement: engine strip moved to the TOP under the brand bar; headline +
+     session chips sit bottom-left; connect button + session live in a floating glass
+     card bottom-right. No full-width bottom bar. Tokens, typography and palette are
+     route3 verbatim. -->
+<style>
+  :root{
+    --bg:#050607; --text:#F5F5F4; --body:#C9C9CC; --dim:#9A9AA0; --faint:#82828A;
+    --orange:#FF7A29; --amber:#FFB347; --green:#41D97E; --red:#FF6B5E;
+    --line:rgba(255,255,255,.08); --line-strong:rgba(255,255,255,.16);
+  }
+  *{margin:0;padding:0;box-sizing:border-box;}
+  html,body{width:1440px;height:900px;overflow:hidden;background:var(--bg);
+    font-family:Roboto,"Noto Sans","Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased;color:var(--text);}
+  .stage{position:relative;width:1440px;height:900px;overflow:hidden;background:var(--bg);}
+  .map{position:absolute;inset:0;}
+  .map img{width:100%;height:100%;display:block;object-fit:cover;}
+  .vig{position:absolute;inset:0;background:
+    radial-gradient(90% 80% at 50% 44%,rgba(5,6,7,0) 55%,rgba(5,6,7,.40) 100%),
+    linear-gradient(180deg,rgba(5,6,7,.52),rgba(5,6,7,0) 16%,rgba(5,6,7,0) 70%,rgba(5,6,7,.52));}
+  .route{position:absolute;inset:0;z-index:2;}
+  .micro{font-size:10.5px;font-weight:600;letter-spacing:2.4px;color:var(--dim);text-transform:uppercase;}
+  .micro-o{font-size:10.5px;font-weight:600;letter-spacing:2.8px;color:var(--orange);text-transform:uppercase;}
+  .micro-f{font-size:10px;font-weight:600;letter-spacing:2.4px;color:var(--faint);text-transform:uppercase;}
+  .tl{position:absolute;left:38px;top:32px;display:flex;align-items:baseline;gap:9px;z-index:5;}
+  .tl .word{font-size:22px;font-weight:300;letter-spacing:7px;}
+  .tl .dot{width:6px;height:6px;border-radius:50%;background:var(--orange);
+    box-shadow:0 0 10px rgba(255,122,41,.9);}
+  .tr{position:absolute;right:38px;top:28px;display:flex;gap:9px;align-items:center;z-index:5;}
+  .icobtn{width:42px;height:42px;border-radius:50%;background:rgba(13,14,17,.72);
+    border:1px solid var(--line);display:flex;align-items:center;justify-content:center;}
+  .avatar{width:42px;height:42px;border-radius:50%;
+    background:linear-gradient(135deg,#FF7A29,#B34700);
+    display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700;color:#fff;}
+  .ptlabel{position:absolute;z-index:3;display:flex;align-items:center;gap:8px;
+    padding:7px 13px;border-radius:999px;background:rgba(12,13,16,.72);
+    border:1px solid var(--line);backdrop-filter:blur(12px);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05);}
+  .ptlabel .v{font-size:12.5px;font-weight:600;color:var(--text);}
+  .topstrip{position:absolute;left:34px;right:34px;top:88px;height:66px;z-index:6;
+    display:flex;align-items:center;gap:8px;padding:0 12px;border-radius:20px;
+    background:rgba(11,12,15,.78);border:1px solid var(--line);backdrop-filter:blur(18px);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 16px 40px rgba(0,0,0,.35);}
+  .eng{display:flex;flex-direction:column;align-items:center;gap:5px;
+    padding:8px 14px 6px;border-radius:14px;min-width:100px;border:1px solid transparent;}
+  .eng .lb{font-size:10px;font-weight:600;letter-spacing:1.6px;color:var(--faint);text-transform:uppercase;}
+  .eng .st{font-size:9.5px;font-weight:600;letter-spacing:1.2px;color:var(--faint);text-transform:uppercase;}
+  .eng.on{background:rgba(255,122,41,.14);border-color:rgba(255,122,41,.45);}
+  .eng.on .lb{color:var(--text);}
+  .eng.on .st{color:var(--orange);}
+  .eng.on svg{stroke:var(--orange);}
+  .vdiv{width:1px;height:40px;background:var(--line);margin:0 12px;flex:none;}
+  .stat{min-width:118px;}
+  .stat .v{font-size:15px;font-weight:600;color:var(--text);margin-top:5px;}
+  .stat .v span{color:var(--dim);font-weight:400;font-size:12.5px;}
+  .sp{flex:1;}
+  .readout{position:absolute;left:56px;bottom:64px;z-index:4;}
+  .readout .state{font-size:44px;font-weight:200;letter-spacing:11px;margin-top:16px;color:var(--orange);
+    text-shadow:0 0 32px rgba(255,122,41,.45);}
+  .readout .sub2{margin-top:12px;font-size:13.5px;color:var(--body);letter-spacing:.3px;line-height:1.55;}
+  .chips{display:flex;gap:10px;margin-top:26px;}
+  .chip{display:flex;align-items:baseline;gap:9px;padding:10px 16px;border-radius:999px;
+    background:rgba(12,13,16,.72);border:1px solid var(--line);backdrop-filter:blur(12px);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05);}
+  .chip .v{font-size:13.5px;font-weight:600;color:var(--text);}
+  .chip .v .ok{color:var(--green);}
+  .floatcard{position:absolute;right:34px;bottom:30px;width:372px;height:132px;z-index:6;
+    display:flex;align-items:center;gap:16px;padding:18px 20px;border-radius:26px;
+    background:rgba(11,12,15,.78);border:1px solid var(--line);backdrop-filter:blur(18px);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 16px 40px rgba(0,0,0,.35);}
+  .cbtn{width:60px;height:60px;border-radius:50%;flex:none;
+    background:radial-gradient(circle at 50% 38%,#FF9A4D,#FF7A29 55%,#D95A10);
+    border:1px solid rgba(255,179,71,.85);
+    box-shadow:0 0 34px rgba(255,122,41,.5),inset 0 1px 0 rgba(255,255,255,.35);
+    display:flex;align-items:center;justify-content:center;}
+  .cbtn svg{stroke:#1A0D05;}
+  .fc .a{font-size:12px;font-weight:700;letter-spacing:2px;color:var(--text);text-transform:uppercase;}
+  .fc .b{font-size:11px;color:var(--dim);margin-top:3px;letter-spacing:.4px;}
+  .fc .c{font-size:12.5px;font-weight:600;color:var(--text);margin-top:10px;}
+  .fc .c span{color:var(--dim);font-weight:400;}
+  .fc .c .ok{color:var(--green);}
+</style>
+</head>
+<body>
+<div class="stage">
+<div class="map"><img src="map_backdrop_home.webp" alt=""></div><div class="vig"></div>
+<svg class="route" width="1440" height="900" viewBox="0 0 1440 900" fill="none">
+  <defs>
+    <linearGradient id="arcg" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FF7A29" stop-opacity=".95"/>
+      <stop offset=".55" stop-color="#FF7A29" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#FFB347" stop-opacity=".95"/></linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.2" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <!-- burning route: soft underglow + solid ember core + sparks along the path -->
+  <path d="M 908 297 C 884 196, 838 178, 788 206" stroke="#FF7A29" stroke-opacity=".22" stroke-width="9" stroke-linecap="round" filter="url(#glow)"/>
+  <path d="M 908 297 C 884 196, 838 178, 788 206" stroke="url(#arcg)" stroke-width="2.6" stroke-linecap="round" filter="url(#glow)"/>
+  <path d="M 908 297 C 884 196, 838 178, 788 206" stroke="#FFD9A8" stroke-opacity=".55" stroke-width="1" stroke-dasharray="1 7" stroke-linecap="round"/>
+  <!-- sparks travelling the route -->
+  <circle cx="887" cy="246" r="4.5" fill="#FFB347" filter="url(#glow)"/>
+  <circle cx="887" cy="246" r="2" fill="#FFF3E0"/>
+  <circle cx="852" cy="207" r="3.5" fill="#FF7A29" filter="url(#glow)"/>
+  <circle cx="818" cy="196" r="3" fill="#FFB347" filter="url(#glow)"/>
+  <!-- home pin -->
+  <circle cx="908" cy="297" r="27" stroke="#FF7A29" stroke-opacity=".2"/>
+  <circle cx="908" cy="297" r="15" stroke="#FF7A29" stroke-opacity=".4"/>
+  <circle cx="908" cy="297" r="6" fill="#FF7A29"/>
+  <!-- exit pin: pulsing rings + bright core -->
+  <circle cx="788" cy="206" r="34" stroke="#FF7A29" stroke-opacity=".28"/>
+  <circle cx="788" cy="206" r="22" stroke="#FF7A29" stroke-opacity=".5"/>
+  <circle cx="788" cy="206" r="12" stroke="#FFB347" stroke-opacity=".8"/>
+  <circle cx="788" cy="206" r="5.5" fill="#FFB347"/>
+  <circle cx="788" cy="206" r="2.4" fill="#FFF3E0"/>
+</svg>
+<div class="tl"><span class="word">EMBER</span><span class="dot"></span></div>
+<div class="tr">
+  <div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div>
+  <div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></div>
+  <div class="avatar">R</div>
+</div>
+<div class="topstrip">
+  <div class="eng">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#9A9AA0" stroke-width="1.8" stroke-linecap="round"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg>
+    <div class="lb">V2Ray</div><div class="st">Ready</div>
+  </div>
+  <div class="eng on">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#9A9AA0" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14 0 18M12 3c-3 3.5-3 14 0 18"/></svg>
+    <div class="lb">Mozilla</div><div class="st">Connected</div>
+  </div>
+  <div class="eng">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#9A9AA0" stroke-width="1.8" stroke-linecap="round"><path d="M9 3h6l1 5H8zM8 8h8v9a4 4 0 0 1-4 4 4 4 0 0 1-4-4z"/></svg>
+    <div class="lb">Lantern</div><div class="st">Ready</div>
+  </div>
+  <div class="vdiv"></div>
+  <div class="stat"><div class="micro-f">Session</div><div class="v">128 <span>MB up</span> · 342 <span>MB down</span></div></div>
+  <div class="vdiv"></div>
+  <div class="stat"><div class="micro-f">Exit</div><div class="v">Frankfurt <span>· 24:17</span></div></div>
+  <div class="sp"></div>
+  <div class="micro">Engines · 3</div>
+</div>
+<div class="ptlabel" style="left:926px;top:270px;"><span class="micro-f">Home</span><span class="v">Tehran</span></div>
+<div class="ptlabel" style="left:664px;top:222px;"><span class="micro-f">Exit</span><span class="v">Frankfurt · DE</span></div>
+<div class="readout">
+  <div class="micro-o">Ralysnd Ember · Map Control</div>
+  <div class="state">CONNECTED</div>
+  <div class="sub2">Mozilla · DE · Frankfurt — traffic proven through the tunnel</div>
+  <div class="chips">
+    <div class="chip"><span class="micro-f">Session</span><span class="v">UP 128 MB · DOWN 342 MB · 24:17</span></div>
+    <div class="chip"><span class="micro-f">Exit</span><span class="v">185.220.101.4 · <span class="ok">Tunnel OK</span></span></div>
+  </div>
+</div>
+<div class="floatcard">
+  <div class="cbtn"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.2 6.3a8 8 0 1 0 11.6 0"/></svg></div>
+  <div class="fc">
+    <div class="a">Disconnect</div>
+    <div class="b">Mozilla · Frankfurt</div>
+    <div class="c">128 <span>MB up</span> · 342 <span>MB down</span> · 24:17</div>
+    <div class="c">185.220.101.4 · <span class="ok">Tunnel OK</span></div>
+  </div>
+</div>
+</div>
+</body>
+</html>

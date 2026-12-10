@@ -11,6 +11,13 @@
 #   (app\windows\installer\firefox-vpn.iss, Inno Setup 6),
 #   per-machine; it registers ONLY the TUN service
 #   (core\firefox-vpn-tun.exe install).
+# - Install-Ralysnd-Ember.exe: the unique installer wizard
+#   front-end (Go + WebView2, app\windows\installer\wizard) that
+#   drives the setup exe silently; its name deliberately does
+#   NOT match the CI glob dist\*Setup*.exe.
+# - Ralysnd-Ember-<version>-Windows-Setup.zip: the SHIPPED bundle
+#   — the wizard exe + the setup exe (matches the CI glob
+#   dist\*.zip, so it is uploaded automatically).
 # BUILD 2050: there is no ember-service.exe anymore — the Go
 # service is retired (delta2050-architecture.md): the elevated
 # Electron host owns the engines in-process, and the installer
@@ -53,6 +60,17 @@ if (-not $iscc) {
         "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 if (-not $iscc) { throw 'Inno Setup 6 is needed for the installer (winget install JRSoftware.InnoSetup)' }
+# BUILD 2059 (Phase 5, wizard spec): Inno 6.7.4 is PINNED — the
+# unique wizard drives setup.exe's exact silent behaviour and the
+# .iss uses 6.7-era dark directives (WizardBackColor /
+# WizardBackImageOpacity). CI installs via unpinned `choco upgrade
+# innosetup -y`, so this gate fails loudly if choco ever floats
+# past 6.7.4 instead of shipping against an unverified Inno.
+$isccVersion = (Get-Item $iscc).VersionInfo.FileVersion
+$isccParts = $isccVersion.Split('.')
+if ($isccParts.Count -lt 3 -or $isccParts[0] -ne '6' -or $isccParts[1] -ne '7' -or $isccParts[2] -ne '4') {
+    throw "Inno Setup 6.7.4 is required (wizard spec pins it); found ISCC $isccVersion at $iscc"
+}
 
 New-Item -ItemType Directory -Force "$root\dist" | Out-Null
 
@@ -96,7 +114,7 @@ try {
 # this list: it builds its own fixtures and runs as its own
 # blocking gate immediately after the loop (see "HTTP-API
 # contract suite" below) — putting it in $stubSuites would
-# break the 52-count assertion and hide it among the stub
+# break the 53-count assertion and hide it among the stub
 # locks. (BUILD 2059: the probe2044 trio — probe2044.js /
 # probe2044-stub.cjs / run-probe2044.sh — was deleted with the
 # engine cut; the stub spoke the retired v1 service protocol
@@ -212,7 +230,14 @@ $stubSuites = @(
     # demand-start seam + converge steps 4/5 locks, the
     # installer orphan sweep + demand-start re-registration
     # locks, and the one-time P2/P3 settings-migration locks.
-    'repair2059-phase4-stub-test.cjs'
+    'repair2059-phase4-stub-test.cjs',
+    # BUILD 2059 (Phase 5, unique installer wizard, D-09): the
+    # installer-truth locks (no electron-builder NSIS build
+    # anywhere; ISCC on the .iss), the .iss dark-directive +
+    # unchecked-desktopicon locks, and the wizard source locks
+    # (no launch/connect path, real arc endpoints, real
+    # manifest step in this script).
+    'repair2059-wizard-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {
@@ -466,7 +491,7 @@ if ($Stage -in 'Full', 'ContractSuite') {
 # CONTRACT_SUITE_SLOW=1 runs the 120 s long-poll leg too (M2:
 # it never ran in CI before because no step set the flag —
 # this step is that step). It is deliberately NOT in
-# $stubSuites: that list's count assertion stays 52, and this
+# $stubSuites: that list's count assertion stays 53, and this
 # gate has its own step and failure message. A red suite fails
 # the build — a lock that only runs when a human remembers it
 # is not a lock.
@@ -525,12 +550,85 @@ try {
     $setupName = "Ralysnd-Ember-$version-Windows-Setup-x64"
     & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$app" "/DOutputDir=$root\dist" "/DOutputName=$setupName" "$root\app\windows\installer\firefox-vpn.iss"
     if ($LASTEXITCODE -ne 0) { throw 'the installer did not build' }
+
+    # --- BUILD 2059 (Phase 5): the unique installer wizard ---
+    # The wizard is built from a STAGING COPY of the module (never
+    # the tree): the real manifest is stamped into the copy's
+    # web\manifest.json, so the repo keeps the dev placeholder and
+    # no build ever ships an unstamped wizard. The manifest total
+    # is the file count under $app — the same clean copy the [Files]
+    # wildcard installs (user-data/portable already excluded), so
+    # the wizard's arc percent is real file progress, never a
+    # timer. The wizard exe is windowsgui (no console flash) and
+    # is bundled beside the setup exe in the shipped zip.
+    $wizardStage = "$root\dist\.wizard-stage-$version"
+    $wizardExe = "$root\dist\Install-Ralysnd-Ember.exe"
+    $bundleZip = "$root\dist\Ralysnd-Ember-$version-Windows-Setup.zip"
+    Remove-Item -Recurse -Force $wizardStage -ErrorAction SilentlyContinue
+    Copy-Item -Path "$root\app\windows\installer\wizard" -Destination $wizardStage -Recurse
+    $totalFiles = (Get-ChildItem $app -File -Recurse).Count
+    if ($totalFiles -le 0) { throw 'wizard manifest: no files under the staged app — the [Files] count is 0' }
+    @{ version = $version; totalFiles = $totalFiles } | ConvertTo-Json -Compress |
+        Set-Content -Path "$wizardStage\web\manifest.json" -NoNewline
+    # --- BUILD 2059 (Phase 5, F8): the wizard exe carries the shield
+    # icon embedded (go-winres v0.3.3, verified on the build VM).
+    # The .ico is copied into the STAGING copy only — no .syso ever
+    # enters the tree — and `go build` links the generated rsrc.syso
+    # automatically. go-winres is fetched on demand when absent or
+    # not v0.3.3 (a pre-installed binary is version-checked first,
+    # N2 below — a stale binary on a reused runner must never be
+    # used silently); the version is pinned, like Inno 6.7.4, so a
+    # floating @latest can never change the exe.
+    # --manifest none is load-bearing: `simply` embeds a default
+    # manifest otherwise, and a manifest declaring "system" DPI
+    # awareness would defeat the wizard's own Per-Monitor V2 call
+    # (ensureDPIAware) — the wizard stays manifest-free on purpose.
+    Copy-Item -Path "$root\app\windows\installer\app_icon.ico" -Destination "$wizardStage\ember-icon.ico"
+    $oldGoos = $env:GOOS; $oldCgo = $env:CGO_ENABLED
+    Push-Location $wizardStage
+    try {
+        $env:GOOS = 'windows'; $env:CGO_ENABLED = '0'
+        $winresCmd = Get-Command go-winres -ErrorAction SilentlyContinue
+        $winres = $null
+        if ($winresCmd) {
+            # N2 (Phase 5 scan fix): a pre-installed binary is NOT
+            # trusted on PATH alone — a stale go-winres on a reused
+            # runner would otherwise be used silently (the v0.3.3
+            # pin governed only the fresh-install path). `go
+            # version -m` reads the module stamp baked into any Go
+            # binary — no --version flag needed (go-winres has
+            # none) — and works offline. Anything but v0.3.3 falls
+            # through to the pinned install below; a from-source
+            # build stamps (devel), so it is reinstalled too.
+            $winresMod = & go version -m $winresCmd.Source 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($winresMod -match 'github\.com/tc-hib/go-winres\s+v0\.3\.3(\s|$)')) {
+                $winres = $winresCmd.Source
+            } else {
+                Write-Host 'go-winres on PATH is not v0.3.3 — installing the pinned version'
+            }
+        }
+        if (-not $winres) {
+            & go install github.com/tc-hib/go-winres@v0.3.3
+            if ($LASTEXITCODE -ne 0) { throw 'go-winres is required for the wizard icon (go install failed)' }
+            $winres = Join-Path (& go env GOPATH) 'bin\go-winres.exe'
+        }
+        & $winres simply --arch amd64 --manifest none --icon ember-icon.ico --out rsrc.syso --no-suffix
+        if ($LASTEXITCODE -ne 0) { throw 'go-winres did not embed the wizard icon' }
+        if (-not (Test-Path 'rsrc.syso')) { throw 'go-winres produced no rsrc.syso' }
+        & go build -trimpath -ldflags "-H=windowsgui" -o $wizardExe .
+        if ($LASTEXITCODE -ne 0) { throw 'the installer wizard did not build' }
+    } finally {
+        Pop-Location
+        $env:GOOS = $oldGoos; $env:CGO_ENABLED = $oldCgo
+        Remove-Item -Recurse -Force $wizardStage -ErrorAction SilentlyContinue
+    }
+    Compress-Archive -Path $wizardExe, "$root\dist\$setupName.exe" -DestinationPath $bundleZip -CompressionLevel Optimal -Force
 } finally { Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue }
 
 # The "Built ..." summary lives inside the Package stage: it
 # references $zip/$setupName, which the Package stage defines.
 Write-Host "Built $out"
-foreach ($f in $zip, "$root\dist\$setupName.exe") {
+foreach ($f in $zip, "$root\dist\$setupName.exe", "$root\dist\Install-Ralysnd-Ember.exe", "$root\dist\Ralysnd-Ember-$version-Windows-Setup.zip") {
     Write-Host ("Built {0} ({1:N1} MB)" -f $f, ((Get-Item $f).Length / 1MB))
 }
 } # end STAGE Package

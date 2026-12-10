@@ -78,12 +78,26 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputName}
-SetupIconFile=..\runner\resources\app_icon.ico
+; F3 (BUILD 2059 Phase 5 scan fix): the setup exe's own icon is the
+; new shield, app_icon.ico beside this script (byte-identical to
+; electron/assets/ember-icon-shield.ico and
+; core/internal/desktop/appicon.ico — ONE icon everywhere). It was
+; ..\runner\resources\app_icon.ico, the OLD icon (the dropped
+; Flutter runner's icon; nothing in the build references it any
+; more, and it is left untouched).
+SetupIconFile=app_icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 Compression=lzma2/ultra64
 SolidCompression=yes
-WizardStyle=modern
+WizardStyle=modern dark hidebevels includetitlebar
+; Fallback wizard art (Phase 5): the unique wizard front-end runs the
+; stock Inno wizard only when WebView2 is missing. Dark, ember-on-black.
+WizardBackColor=#050607
+WizardBackImageFile=ember-wizard-back-2026-12-09.png
+WizardBackImageOpacity=150
+WizardImageFile=ember-wizard-banner-shield-164x314.png,ember-wizard-banner-shield-192x386.png,ember-wizard-banner-shield-246x459.png,ember-wizard-banner-shield-273x556.png,ember-wizard-banner-shield-328x604.png,ember-wizard-banner-shield-355x700.png,ember-wizard-banner-shield-410x797.png
+WizardSmallImageFile=ember-wizard-small-shield-58.png
 ; A running copy is closed before its files are replaced.
 CloseApplications=force
 RestartApplications=no
@@ -161,7 +175,7 @@ bn.DataKeep=রেখে দিন (প্রস্তাবিত)
 bn.DataDelete=মুছে ফেলুন
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 ; Versions before 1.1.2 kept the core beside the app; it is in core\ now.
 [InstallDelete]

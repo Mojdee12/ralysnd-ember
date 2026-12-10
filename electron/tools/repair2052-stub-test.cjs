@@ -265,10 +265,10 @@ let EC = null, CTRLS = null;
     ok(!/querySelectorAll\('\.pill'\)/.test(appSrc), 'W6: the pill paint loop is removed');
     ok(/id="route-connect"/.test(appSrc) && /routeBtn\.onclick = \(\) => toggleConnect/.test(appSrc),
       'W6: the ONE connect control is #route-connect, bound to toggleConnect');
-    ok((appSrc.match(/toggleConnect\(engineOf/g) || []).length >= 1, 'W6: the bar button resolves the page engine like the ring did');
+    ok((appSrc.match(/toggleConnect\(engineOf/g) || []).length >= 1, 'W6: the card button resolves the page engine like the ring did');
     const barstat = cssSrc.match(/\.barstat\{([^}]*)\}/);
     ok(!!barstat && /min-width:0/.test(barstat[1]), 'W6: .barstat can shrink (min-width:0) — the bar cannot overflow');
-    ok(/\.cwrap \.cl \.b\{[^}]*text-overflow:ellipsis/.test(cssSrc), 'W6: the CONNECT value ellipsises inside the bar');
+    ok(/\.fc \.b\{[^}]*text-overflow:ellipsis/.test(cssSrc), 'W6: the CONNECT sub-line ellipsises inside the floatcard (route4 re-pin: .cwrap (OLD) died with the bottom bar)');
     ok(/\.krow \.t\{[^}]*min-width:0/.test(cssSrc), 'W6: krow labels can shrink inside the frame (min-width:0)');
     ok(/\.krow \.val\{[^}]*text-overflow:ellipsis/.test(cssSrc), 'W6: krow values ellipsis instead of pushing labels off-frame');
     ok(!/\.ring\.pill\s*\{/.test(cssSrc) && !/\.ring-s\s*\{/.test(cssSrc), 'W6: the ring CONNECT CSS rules are deleted, not hidden (the .ring marker halo for map pins is a different, non-control rule and stays)');

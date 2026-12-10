@@ -13,7 +13,7 @@
  *     (warp.register / WarpProfileEngine) — WARP is Android-only.]
  *  5  [RETIRED with the 2059 engine cut: WgEngine honesty gate
  *     — WireGuard is deleted.]
- *  6  Burn rule: the bar button lights (.lit) ONLY for the proven
+ *  6  Burn rule: the card button lights (.lit) ONLY for the proven
  *     'Connected' word; Connecting stays animated/partial
  *
  * Run: node electron/tools/repair2048-stub-test.cjs
@@ -211,12 +211,12 @@ async function harness() {
     `;
     eval(isConnChunk + '\n' + flightChunk + '\n' + paintChunk + '\n' + routeChunk + '\n' + barChunk + '\n' + driver);
   })();
-  check('bar button harness extracted', !R6.missing);
-  check('bar button: Connecting paints NO burn (.lit off) but pulses (.connecting on)',
+  check('card button harness extracted', !R6.missing);
+  check('card button: Connecting paints NO burn (.lit off) but pulses (.connecting on)',
     R6.connectingDisc === false && R6.connectingPulse === true);
-  check('bar button: proven Connected paints the burn (.lit on)', R6.connectedDisc === true);
-  check('bar button: Failed paints NO burn', R6.failedDisc === false);
-  check('bar button: Disconnected paints NO burn (exact-word rule)', R6.disconnectedDisc === false);
+  check('card button: proven Connected paints the burn (.lit on)', R6.connectedDisc === true);
+  check('card button: Failed paints NO burn', R6.failedDisc === false);
+  check('card button: Disconnected paints NO burn (exact-word rule)', R6.disconnectedDisc === false);
 
   console.log('---');
   console.log(count + ' checks, ' + failures + ' failures');

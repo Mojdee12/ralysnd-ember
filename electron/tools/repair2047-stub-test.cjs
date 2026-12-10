@@ -46,21 +46,24 @@ function cls() {
 }
 
 /* ================= 1 — dock =================
- * RE-PINNED at BUILD 2051 (Burning Route): the centred pill dock
- * is replaced by the owner's approved STRETCHED route bar
- * (routebar, bottom:30px — the sample geometry). The 2047
- * invariant's substance is preserved and re-pinned here: the bar
- * is a fixed bottom strip and .content is bottom-bounded ABOVE
- * its band (bottom:146px = 30 margin + 92 bar + slack), so no
- * page content ever renders under it. */
-check('routebar is the fixed bottom strip (bottom:30px)', /\.routebar\{[^}]*bottom:30px;/.test(cssSrc));
+ * RE-PINNED at BUILD 2059 Phase 5 (route4 TOPSTRIP, owner-approved
+ * sample win-route4-topstrip-2026-12-09, score 91): the bottom
+ * OLD routebar is replaced by the TOP STRIP (top:88px, the engine
+ * strip) + the FLOATING CARD bottom-right (bottom:30px, carrying
+ * the round connect button). The 2047 invariant's substance is
+ * preserved and re-pinned here: the frame is fixed and .content
+ * is bottom-bounded ABOVE the floatcard band (bottom:172px =
+ * 30 margin + 132 card + slack), so no page content ever
+ * renders under it. */
+check('topstrip is the fixed top strip (top:88px)', /\.topstrip\{[^}]*top:88px;/.test(cssSrc));
+check('floatcard is the fixed bottom-right card (bottom:30px)', /\.floatcard\{[^}]*bottom:30px;/.test(cssSrc));
 check('dockwrap no longer floats at bottom:56px', !cssSrc.includes('bottom:56px'));
-check('content reserves the routebar band (bottom:146px)', /\.content\{[^}]*bottom:146px;/.test(cssSrc));
+check('content reserves the floatcard band (bottom:172px)', /\.content\{[^}]*bottom:172px;/.test(cssSrc));
 check('dock order is the kept engines only (v2ray, mozilla, lantern)',
   appSrc.includes("const DOCK_ORDER = ['v2ray', 'mozilla', 'lantern'];"));
 
 /* ================= 2 — connecting state ================= */
-check('bar button connecting animation class exists in CSS (2051 scalefix re-pin: the pulse moved from the removed ring to the only connect control)',
+check('card button connecting animation class exists in CSS (2051 scalefix re-pin: the pulse moved from the removed ring to the only connect control)',
   cssSrc.includes('.route-cbtn.connecting{animation:ember-ring-pulse') && cssSrc.includes('.connect-status{'));
 check('toggleConnect paints Connecting synchronously at tap time',
   sliceOf(appSrc, 'async function toggleConnect', '} catch (e) {')
@@ -124,12 +127,12 @@ const R2 = {};
   eval(isConnChunk + '\n' + flightChunk + '\n' + paintChunk + '\n' + barChunk + '\n' + driver);
 })();
 check('harness: in-flight words recognised, Connected/Idle/Disconnected are not', R2.inFlight === true);
-check('harness: unresolved connect renders the bar button pulse class', R2.ringConnecting === true);
+check('harness: unresolved connect renders the card button pulse class', R2.ringConnecting === true);
 check('harness: unresolved connect renders bar word Connecting…', R2.pillWord === 'Connecting…', R2.pillWord);
 check('harness: unresolved connect renders explicit status "Connecting… V2Ray"',
   R2.statusText === 'Connecting… V2Ray', R2.statusText);
 check('harness: hero word carries the Connecting word', R2.heroWord === 'Connecting', R2.heroWord);
-check('harness: Connected resolution removes the pulse, lights the bar button, clears the status line, word becomes Disconnect',
+check('harness: Connected resolution removes the pulse, lights the card button, clears the status line, word becomes Disconnect',
   R2.ringAfter === false && R2.btnLitAfter === true && R2.statusAfter === null && R2.pillAfter === 'Disconnect');
 
 /* ================= 3 — scroll preservation ================= */
