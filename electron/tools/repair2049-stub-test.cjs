@@ -108,6 +108,12 @@ let EC = null, moz = null;
 
 (async () => {
   await startHost();
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
   eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   EC = global.window.EmberControllers;
   EC.controllers.v2ray = donor; // the fake donor controller (the real Xray face is shadowed for this suite, as psiphon was before the cut)
@@ -150,11 +156,21 @@ let EC = null, moz = null;
   /* ---------- donor timeout: failed verdict, donor stop attempted, no prepare ---------- */
   resetDonor(); S.passExp = nowSec() - 10; S.donorUp = false; moz.donorWaitMs = 700;
   const prepsT = S.prepareBodies.length;
+  /* BUILD 2060: the inner controller collapses every prepare
+   * failure to the plain sentence 'Bootstrap via <donor>
+   * failed.' (its Build 2074 catch) — the timeout is proven
+   * by the ELAPSED time, not by the words: the 700 ms bound
+   * must be honoured (not the 60 s default), so the call
+   * returns in well under 5 s. The elapsed bound is also
+   * the lock that the donorWaitMs seam is read live (the
+   * adapter's getter), not snapshotted at inner-build. */
+  const t4 = Date.now();
   const v4 = await moz.prepareIfNeeded();
-  ok(v4.verdict === 'failed' && /timed out/.test(v4.message || '') && donor.stops >= 1 &&
-     S.prepareBodies.length === prepsT,
-    'donor timeout: failed verdict naming the timeout, donor stopped, prepare never sent',
-    JSON.stringify(v4));
+  const elapsed4 = Date.now() - t4;
+  ok(v4.verdict === 'failed' && /Bootstrap via v2ray failed/.test(v4.message || '') && donor.stops >= 1 &&
+     S.prepareBodies.length === prepsT && elapsed4 < 5000 && elapsed4 >= 600,
+    'donor timeout: failed verdict, donor stopped, prepare never sent — and the 700 ms bound was honoured (elapsed ' + elapsed4 + ' ms, not the 60 s default)',
+    JSON.stringify(v4) + ' elapsed=' + elapsed4);
   moz.donorWaitMs = 0;
 
   /* ---------- stop-during-prepare: cancelled verdict + donor stopped ---------- */

@@ -352,7 +352,11 @@ function sectionWizard() {
     'WIZ: this suite is registered in the blocking stub list');
   const listBlock = build.slice(build.indexOf('$stubSuites = @('), build.indexOf(')\n$stubSuitesRun'));
   const entries = (listBlock.match(/'[^']*-stub-test\.cjs'/g) || []).length;
-  ok(entries === 53, 'WIZ: the stub list holds 53 suites (a silently dropped suite defeats the ran==listed assertion)', 'found ' + entries);
+  /* BUILD 2060: 53 - 4 deleted Mozilla stubs + 1 lantern2060 +
+   * 1 v2ray2060 = 51. mozilla2060-contract-test.cjs is IN the
+   * list (52 entries) but does NOT match the -stub-test.cjs
+   * pattern — it is a contract test, counted by its own suite. */
+  ok(entries === 51, 'WIZ: the stub list holds 51 stub suites (a silently dropped suite defeats the ran==listed assertion)', 'found ' + entries);
 
   /* G6-3 (BUILD 2059 Phase 6 scan): the uninstall-registration
    * AppId GUID lives as a literal in THREE places — the .iss

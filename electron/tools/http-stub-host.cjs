@@ -48,6 +48,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createHttpApi } = require('../host/http-api');
+const { MozillaCoreApiError, MozillaCoreUnavailable } = require('../host/mozilla-arman-driver');
 
 const NOT_IN_SUITE = 'not in suite';
 
@@ -75,6 +76,88 @@ function svcTranslate(method, pathname, body) {
   if (method === 'POST' && pathname === '/api/shell/log') return { method: 'shell.log', params: b };
   if (method === 'GET' && pathname === '/api/shell/log-tail') return { method: 'shell.logTail', params: {} };
   return { method: 'http:' + method + ' ' + pathname, params: b };
+}
+
+/* BUILD 2060: the stub host's fake MozillaCoreApi. The typed
+ * /api/mozilla/* routes need a mozillaDriverApi dep; the suites'
+ * canned behaviour already lives in their mozillaDashboard dep
+ * (the old api(method, path, body) shape), so each driver method
+ * calls it with the driver's exact endpoint and translates the
+ * {status, json} answer into the driver's contract (decoded JSON
+ * back, HTTP >= 400 as MozillaCoreApiError). loginLink rebuilds
+ * the full URL from the returned path, as the driver does. A
+ * suite that needs typed-route behaviour beyond its dashboard
+ * canned function passes its own mozillaDriverApi override. */
+function buildStubMozillaDriverApi(dashboardFn, baseUri) {
+  const base = String(baseUri || 'http://127.0.0.1:10820');
+  const call = async (method, reqPath, body) => {
+    const r = await dashboardFn({ method, path: reqPath, body: body === undefined ? {} : body });
+    const status = (r && typeof r.status === 'number') ? r.status : 200;
+    const json = (r && r.json !== undefined) ? r.json : {};
+    if (status >= 400) {
+      throw new MozillaCoreApiError(status, (json && typeof json.error === 'string') ? json.error : ('HTTP ' + status));
+    }
+    return (json && typeof json === 'object') ? json : {};
+  };
+  const seg = (id) => encodeURIComponent(String(id));
+  return {
+    status: () => call('GET', '/api/status'),
+    accounts: () => call('GET', '/api/accounts'),
+    test: () => call('POST', '/api/test', {}),
+    retry: () => call('POST', '/api/retry', {}),
+    restartProxy: () => call('POST', '/api/proxy/restart', {}),
+    setPower: (on) => call('POST', '/api/power', { on }),
+    setSystemProxy: (mode) => call('POST', '/api/system-proxy', { mode }),
+    activateAccount: (id) => call('POST', '/api/accounts/' + seg(id) + '/activate', {}),
+    setAccountEnabled: (id, enabled) => call('POST', '/api/accounts/' + seg(id) + '/enabled', { enabled }),
+    refreshAccount: (id) => call('POST', '/api/accounts/' + seg(id) + '/refresh', {}),
+    removeAccount: (id) => call('DELETE', '/api/accounts/' + seg(id)),
+    setAccountOrder: (ids) => call('POST', '/api/accounts/order', { ids }),
+    startSignInPassword: (email, password) => call('POST', '/api/signin', { email, password }),
+    startSignInAgain: (accountId) => call('POST', '/api/signin', { account_id: accountId }),
+    startBrowserSignInPKCE: () => call('POST', '/api/signin', { browser: true }),
+    signInState: (id) => call('GET', '/api/signin/' + seg(id)),
+    answerSignIn: (id, value) => call('POST', '/api/signin/' + seg(id), { value }),
+    answerBrowserSignIn: (id, result) => call('POST', '/api/signin/' + seg(id) + '/browser',
+      (result && result.error) ? { error: result.error } : { code: result.code, state: result.state }),
+    cancelSignIn: (id) => call('DELETE', '/api/signin/' + seg(id)),
+    loginLink: async () => {
+      const answer = await call('POST', '/api/session/link', {});
+      const linkPath = answer && answer.path;
+      if (typeof linkPath !== 'string' || linkPath.length === 0) {
+        throw new MozillaCoreUnavailable('notAnswering', 'no sign-in link');
+      }
+      return base + linkPath;
+    },
+    locations: () => call('GET', '/api/locations'),
+    /* BUILD 2060: the typed ping route (mozillaPingStreamRoute)
+     * drives the driver's pingLocationsLive, not the old
+     * mozillaDashboardStream dep — the fake must emulate the
+     * stream: one onEvent per location, then resolve the done
+     * shape (the route itself re-emits the done data line).
+     * A non-200 answer throws MozillaCoreApiError, which the
+     * route turns into exactly one final error event (the 409
+     * no-pass leg). Request shape verbatim: {codes, fresh,
+     * stream:true}; the 150 s overall bound lives in the real
+     * driver's timeoutSlowestMs. */
+    /* The driver returns {promise, cancel} — the stream route
+     * awaits `promise`; returning the done value directly would
+     * leave the route awaiting undefined while the real work
+     * rejected unhandled (the repair2048j L3 crash). */
+    pingLocationsLive: (codes, opts) => {
+      const o = opts || {};
+      const promise = (async () => {
+        const answer = await call('POST', '/api/locations/ping', { codes, fresh: !!o.fresh, stream: true });
+        const locs = (answer && Array.isArray(answer.locations)) ? answer.locations : [];
+        for (const loc of locs) { if (typeof o.onEvent === 'function') o.onEvent(loc); }
+        return { done: true, pingedAt: (answer && answer.pinged_at) || null, measured: locs.length };
+      })();
+      return { promise, cancel: () => {} };
+    },
+    setLocation: (country) => call('POST', '/api/location', { country }),
+    prepareBootstrap: (body) => call('POST', '/api/bootstrap/prepare', body),
+    saveBootstrapRelay: (url, key) => call('POST', '/api/bootstrap/relay', { url, key }),
+  };
 }
 
 async function startStubHost(opts) {
@@ -119,6 +202,14 @@ async function startStubHost(opts) {
     mozillaRecordedListen: o.mozillaRecordedListen || (() => null),
     mozillaAdoptRecordedListen: o.mozillaAdoptRecordedListen || (async () => ({ ok: false, base: 'http://127.0.0.1:10820' })),
     mozillaCurrentBase: o.mozillaCurrentBase || (() => 'http://127.0.0.1:10820'),
+    /* BUILD 2060: the typed Mozilla routes need the driver deps.
+     * ensure-core defaults to a live owned core (a suite that
+     * drives the core lifecycle overrides it); the driver api
+     * defaults to the fake above, driven by the suite's own
+     * mozillaDashboard canned function. */
+    mozillaEnsureCore: o.mozillaEnsureCore || (async () => ({ ok: true, base: 'http://127.0.0.1:10820', owned: true })),
+    mozillaDriverApi: o.mozillaDriverApi || (async () => buildStubMozillaDriverApi(
+      o.mozillaDashboard || (async () => ({ status: 200, json: {}, text: '' })))),
     mozillaClearSignInStorage: o.mozillaClearSignInStorage || (async () => true),
     prepareLanternData: o.prepareLanternData || (async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' })),
     startSignInView: o.startSignInView || (() => { throw new Error(NOT_IN_SUITE); }),
@@ -208,4 +299,4 @@ async function startStubHost(opts) {
     get stopped() { return stopped; } };
 }
 
-module.exports = { startStubHost };
+module.exports = { startStubHost, buildStubMozillaDriverApi };

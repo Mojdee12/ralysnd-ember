@@ -204,6 +204,7 @@ const { startStubHost } = require('./http-stub-host.cjs');
 let svc = null; // the controllers' svc, assigned once the host is up
 let wsInstance = null;
 const DCalls = []; // section D verb log, fed by the hostCall wrapper
+const powerCalls = []; // section D core power calls, fed by the dashboard fake
 async function startHost() {
   await startStubHost({
     hostCall: async (method, params) => { DCalls.push(method); return svcStub(method, params); },
@@ -212,6 +213,13 @@ async function startHost() {
     storeSet: async (k, v) => { storeStub.set(k, v); },
     tcpPing: async () => ({ ok: true, ms: 1 }),
     fetchText: async () => ({ ok: true, text: 'x' }),
+    /* BUILD 2060 (section D): the stop's power-off is a typed
+     * route, not a hostCall verb — record it through the
+     * dashboard fake so the D leg can see setPower(false). */
+    mozillaDashboard: async (opts) => {
+      if (opts.path === '/api/power') powerCalls.push(opts.body);
+      return { status: 200, json: {} };
+    },
   });
   class CtlWS {
     constructor(url) { this.url = url; this.readyState = 1; this.onopen = null; this.onmessage = null; this.onclose = null; this.onerror = null; wsInstance = this; }
@@ -227,6 +235,12 @@ global.window = {
   __appRoot: 'C:\\app',
   __emberSettings: {},
 };
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
 eval(ctlSrc);
 const EC = global.window.EmberControllers;
 
@@ -341,11 +355,20 @@ async function sectionMozillaStopOrder() {
    * (DCalls, fed by startHost's wrapper) — no bridge to patch. */
   const calls = DCalls;
   try {
-    DCalls.length = 0;
+    DCalls.length = 0; powerCalls.length = 0;
     const moz = EC.controllers.mozilla;
+    /* BUILD 2060 (D-I4): the old stop killed the core process
+     * (proc.stop). The new stop powers the core OFF and stops
+     * TUN — the core process STAYS RUNNING across disconnects
+     * (arman semantics; quit stops it). A never-started
+     * controller correctly no-ops, so arm a live session
+     * first (running + TUN raised + the inner built). */
+    moz.running = true; moz.tunRaised = true; moz._arman();
     await moz.stop();
-    ok(calls.includes('proc.stop'),
-      'D: MozillaController.stop reaches proc.stop', JSON.stringify(calls));
+    ok(calls.includes('tun.stop') && !calls.includes('proc.stop') &&
+       powerCalls.length >= 1 && powerCalls[0].on === false &&
+       EC.engineState.get('mozilla') === 'Idle',
+      'D: MozillaController.stop powers the core OFF (setPower false) + stops TUN — the core process stays running (no proc.stop)', JSON.stringify(calls) + ' power=' + JSON.stringify(powerCalls));
     ok(!calls.includes('proc.close-stdin'),
       'D: MozillaController.stop issues NO proc.close-stdin before proc.stop (no unmarked exit window)',
       JSON.stringify(calls));

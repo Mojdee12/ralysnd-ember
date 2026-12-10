@@ -363,12 +363,18 @@ const SYNC_IO_DISPOSITIONS = [
   /* host/lantern-manager.js — audit site #15 */
   ['host/lantern-manager.js', 'lstatSync', '#15', 'Lantern prepare directory inspection — the inspection/repair IS R-24\'s duty, per connect'],
   ['host/lantern-manager.js', 'mkdirSync', '#15', 'Lantern prepare directory creation/repair, per connect'],
-  /* host/mozilla-tailer.js — audit site #14 */
-  ['host/mozilla-tailer.js', 'statSync', '#14', 'Mozilla log tailer — timer-driven, ranged reads on already-open fds, off the connect decision path'],
-  ['host/mozilla-tailer.js', 'openSync', '#14', 'Mozilla log tailer fd open'],
-  ['host/mozilla-tailer.js', 'fstatSync', '#14', 'Mozilla log tailer size tracking on its open fd'],
-  ['host/mozilla-tailer.js', 'closeSync', '#14', 'Mozilla log tailer fd close'],
-  ['host/mozilla-tailer.js', 'readSync', '#14', 'Mozilla log tailer ranged read on its open fd'],
+  /* host/mozilla-tailer.js — audit site #14 — REMOVED (BUILD 2060):
+   * the tailer was deleted in the 2060 rewrite (log tailing is
+   * now the driver's logs() API poll in main.js). These entries
+   * were dropped from this table because section I requires
+   * zero stale dispositions — the audit HISTORY lives in the
+   * audit artefact (windows-parity/2050-sync-io-audit.md #14,
+   * marked RETIRED there) and in git, not in this table. */
+  /* host/mozilla-arman-driver.js — audit site #23 (BUILD 2060) */
+  ['host/mozilla-arman-driver.js', 'existsSync', '#23', 'MozillaCoreProcess.connect: one stat of the core exe before spawn — the spawn must not start without a core, and the check runs once per connect attempt, never per poll'],
+  /* host/v2ray-manager.js — audit site #24 (BUILD 2060) */
+  ['host/v2ray-manager.js', 'writeFileSync', '#24', 'validateConfig: the config text is written to a temp file for `xray run -test` (xray needs a path), once per user-invoked validation'],
+  ['host/v2ray-manager.js', 'unlinkSync', '#24', 'validateConfig: the temp file is removed in finally after the test run — the write/unlink bracket one subprocess invocation, never a poll'], 
   /* host/proc-manager.js — staging analogue of audit site #11 */
   ['host/proc-manager.js', 'mkdirSync', '#11 analogue', 'ensureSpawnDirs: creating an engine\'s data/log dirs is part of spawning it — per start, the staging is the operation'],
   /* host/protected-store.js — audit site #16 */

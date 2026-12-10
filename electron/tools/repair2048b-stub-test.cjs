@@ -32,7 +32,7 @@
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
-const { startStubHost } = require('./http-stub-host.cjs');
+const { startStubHost, buildStubMozillaDriverApi } = require('./http-stub-host.cjs');
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
@@ -57,26 +57,34 @@ check('ProcEngine.start passes opts.stdin through to proc.start params',
   /opts\.stdin/.test(procStartSlice) && /params\.stdin\s*=\s*true/.test(procStartSlice), procStartSlice.slice(0, 400));
 check('ProcEngine.start feeds config ONLY when a config text was given (stdin pipe alone never feeds)',
   /params\.stdin && configText/.test(procStartSlice));
-const mozStartSlice = sliceOf(ctrlSrc, 'class MozillaController', 'async ensureCoreRunning');
-check('MozillaController.start spawns with stdin:true + workDir (core exe dir)',
-  /stdin:\s*true/.test(mozStartSlice) && /workDir:/.test(mozStartSlice), mozStartSlice.slice(0, 300));
-check('MozillaController records the prepared dashboard listen as its dashboard base',
-  /prep\.listen/.test(mozStartSlice) && /dashboardBase/.test(mozStartSlice));
+/* BUILD 2060: the spawn shape moved OUT of the renderer — the
+ * driver owns it (MozillaCoreProcess._start in
+ * host/mozilla-arman-driver.js) and the prepared listen is
+ * re-aimed by main.js's mozillaEnsureCore. The adapter never
+ * spawns and holds no dashboardBase. */
+const driverSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'mozilla-arman-driver.js'), 'utf8').replace(/\r\n/g, '\n');
+const mozStartSlice = sliceOf(driverSrc, 'async _start()', 'this._running = true;');
+check('BUILD 2060 — the driver spawns the core with [-app, -data-dir, <dataDir>] and a real stdin pipe (the parent-death leash)',
+  /MOZILLA_ARMAN\.coreArgv/.test(mozStartSlice) && /this\.dataDir/.test(mozStartSlice) && /stdio: \['pipe'/.test(mozStartSlice), mozStartSlice.slice(0, 300));
+check('BUILD 2060 — main.js mozillaEnsureCore re-aims the dashboard base at the listen the driver settled on (prepared-listen rule)',
+  /currentMozillaListen = await MozillaCoreLocator\.dashboardListen/.test(mainSrc));
 const mozClassSlice = sliceOf(ctrlSrc, 'class MozillaController', '/* ---------- V2Ray traffic accounting poller');
-/* BUILD 2056 (adversarial round 2, L2) — SUPERSEDES the 2048
- * "stop closes stdin before proc.stop" lock: the renderer
- * pre-close raced the host's exit-cause mark, so stop() now
- * goes straight to super.stop() (whose host path closes stdin
- * itself, after marking hostStopped). Assert the NEW shape:
- * MozillaController.stop issues NO proc.close-stdin svc call
- * and ends in super.stop(). */
-const mozStopSlice = sliceOf(mozClassSlice, 'async stop()', '/* The proven spawn shape');
-check('MozillaController.stop issues NO renderer proc.close-stdin before super.stop() (BUILD 2056 L2 — the host closes stdin inside proc.stop, after its hostStopped mark)',
+/* BUILD 2060 — SUPERSEDES the 2048 "stop closes stdin before
+ * proc.stop" lock AND the 2056 L2 super.stop() shape: the core
+ * is driver-owned and STAYS RUNNING across disconnects (arman
+ * semantics, D-I4). The adapter's stop() raises no proc call
+ * at all — it stops the TUN bridge and tells the driver to
+ * disconnect the proxy (setOn(false)); the core process is
+ * stopped only by the driver's polite stop (proc.stop mozilla
+ * in main.js) or at quit. Assert the NEW shape. */
+const mozStopSlice = sliceOf(mozClassSlice, 'async stop()', '/* ---------- remaining inner-controller delegations');
+check('BUILD 2060 — MozillaController.stop issues NO proc.* call (no proc.close-stdin, no proc.stop); it stops the TUN bridge and disconnects via the driver (core stays running, D-I4)',
   /async stop\(\)/.test(mozClassSlice) &&
-  !/svc\('proc\.close-stdin'/.test(mozStopSlice) &&
-  /return super\.stop\(\)/.test(mozStopSlice), mozStopSlice.slice(-600));
-check('Mozilla sessionLink builds the URL from the prepared dashboard base, not the hard-coded one',
-  /this\.dashboardBase/.test(sliceOf(ctrlSrc, 'async sessionLink()', '/* Start ONLY the core process')));
+  !/proc\.close-stdin/.test(mozStopSlice) && !/proc\.stop/.test(mozStopSlice) &&
+  /tun\.stop/.test(mozStopSlice) && /disconnect\(\)/.test(mozStopSlice), mozStopSlice.slice(-600));
+check('BUILD 2060 — Mozilla sessionLink delegates to the driver, which builds the full URL from the settled base (no hard-coded dashboard base in the renderer)',
+  /this\._arman\(\)\.sessionLink\(\)/.test(sliceOf(ctrlSrc, 'async sessionLink()', '/* Start ONLY the core process')) &&
+  /return this\.endpoint\.baseUri/.test(driverSrc) && /answer\.path/.test(driverSrc));
 
 /* ================= static: main port move ================= */
 const prepHandler = sliceOf(mainSrc, 'async function prepareMozillaData()', '/* Lantern data-dir');
@@ -156,7 +164,28 @@ const MH = {};
      * REAL HTTP API server; the fake core answers behind the
      * mozillaDashboard dep. */
     global.window = { __appRoot: 'C:\\app', __emberSettings: {} };
-    await startStubHost({
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
+    /* BUILD 2060: the canned dashboard fn is hoisted so the
+     * driver-api override (below) can share it. */
+    const mozillaDashboardFn = async (opts) => {
+        if (opts.path === '/api/status') {
+          mozTraffic += 500;
+          return { status: 200, json: {
+            accounts: { total: 1 }, active_account: { id: 'a1' },
+            pass_expires_at: Math.floor(Date.now() / 1000) + 3600,
+            proxy: { upstream: 'muc139.phi.network.mozilla.com' },
+            pass: { accepting: true, reason: '', last_error: '' },
+            traffic: { up: mozTraffic, down: mozTraffic * 2, direct_up: 0, direct_down: 0 },
+          } };
+        }
+        return { status: 200, json: { path: '/app/login/abc123' } };
+    };
+    const host = await startStubHost({
       hostCall: svcImpl,
       meta: async () => ({ userData: 'C:\\ud' }),
       storeGet: async () => null,
@@ -173,64 +202,64 @@ const MH = {};
        * answer modelled a core holding no session, which the
        * proof now honestly refuses. Counters grow per read —
        * a healthy core's session carries bytes. */
-      mozillaDashboard: async (opts) => {
-        if (opts.path === '/api/status') {
-          mozTraffic += 500;
-          return { status: 200, json: {
-            accounts: { total: 1 }, active_account: { id: 'a1' },
-            pass_expires_at: Math.floor(Date.now() / 1000) + 3600,
-            proxy: { upstream: 'muc139.phi.network.mozilla.com' },
-            pass: { accepting: true, reason: '', last_error: '' },
-            traffic: { up: mozTraffic, down: mozTraffic * 2, direct_up: 0, direct_down: 0 },
-          } };
-        }
-        return { status: 200, json: { path: '/app/login/abc123' } };
-      },
+      /* BUILD 2060: the ensure-core answer + the driver api are
+       * aimed at the PREPARED listen (10821), as the real
+       * main.js re-aims at the driver's settled listen. */
+      mozillaEnsureCore: async () => ({ ok: true, base: 'http://127.0.0.1:10821', owned: true }),
+      mozillaDriverApi: async () => buildStubMozillaDriverApi(mozillaDashboardFn, 'http://127.0.0.1:10821'),
+      mozillaDashboard: mozillaDashboardFn,
     });
     eval(ctrlSrc);
     const EC = global.window.EmberControllers;
     check('controllers load under the stub', !!EC && !!EC.controllers && !!EC.controllers.mozilla);
     const moz = EC.controllers.mozilla;
-    /* --- mozilla spawn shape --- */
+    /* --- BUILD 2060: the driver-owned connect --- */
     await moz.start([], null, { proxyMode: true });
-    const mStart = calls.find(c => c[0] === 'proc.start' && c[1].name === 'mozilla');
-    R.mozStart = mStart ? mStart[1] : null;
-    R.mozBase = moz.dashboardBase;
+    R.mozStartEnsureCalls = host.calls.filter(c => c.method === 'POST' && c.path === '/api/mozilla/ensure-core').length;
+    R.mozProcStarts = calls.filter(c => c[0] === 'proc.start' && c[1].name === 'mozilla').length;
+    R.mozWord = EC.engineState.get('mozilla');
     R.mozLink = await moz.sessionLink();
+    /* The settled base, derived from the link the driver built
+     * (base + path) — it must be the prepared listen, 10821. */
+    R.mozBase = typeof R.mozLink === 'string' ? R.mozLink.replace('/app/login/abc123', '') : null;
+    /* REGRESSION LOCK (BUILD 2060, traffic-proof shape): the
+     * inner controller requires proof.ok === true — a bare
+     * StatusView fails every connect. Call the dep directly. */
+    moz._connectProxyMode = true;
+    R.mozProof = await moz._trafficProofConnect();
     calls.length = 0;
+    host.calls.length = 0;
     await moz.stop();
     R.mozStopOrder = calls.map(c => c[0]);
-    /* ensureCoreRunning spawn shape — fresh-instance semantics
-     * on the singleton: reset the prepared-session markers. */
-    moz.dashboardBase = 'http://127.0.0.1:10820';
-    moz._corePreparedSession = false;
+    R.mozStopPower = host.calls.filter(c => c.method === 'POST' && c.path === '/api/mozilla/set-power').map(c => c.body && c.body.on);
+    R.mozStopWord = EC.engineState.get('mozilla');
+    /* ensureCoreRunning shape — the adapter polls the typed
+     * route and returns its answer. */
     calls.length = 0;
-    await moz.ensureCoreRunning();
-    const eStart = calls.find(c => c[0] === 'proc.start' && c[1].name === 'mozilla');
-    R.mozEnsureStart = eStart ? eStart[1] : null;
-    R.mozEnsureBase = moz.dashboardBase;
+    host.calls.length = 0;
+    R.mozEnsure = await moz.ensureCoreRunning();
+    R.mozEnsureCalls = host.calls.filter(c => c.method === 'POST' && c.path === '/api/mozilla/ensure-core').length;
   } catch (e) { check('controllers harness ran', false, String(e && e.stack || e)); }
 
-  check('mozilla proc.start carries stdin:true (real pipe for watchParent)',
-    !!R.mozStart && R.mozStart.stdin === true, JSON.stringify(R.mozStart));
-  check('mozilla proc.start carries workDir = the core exe directory',
-    !!R.mozStart && R.mozStart.workDir === 'C:\\app\\core', JSON.stringify(R.mozStart && R.mozStart.workDir));
-  check('mozilla proc.start args unchanged (-app -data-dir <prep dir>)',
-    !!R.mozStart && JSON.stringify(R.mozStart.args) === JSON.stringify(['-app', '-data-dir', 'C:\\ud']),
-    JSON.stringify(R.mozStart && R.mozStart.args));
-  check('mozilla dashboard base follows the PREPARED listen (10821, not 10820)',
+  check('BUILD 2060 — mozilla start goes through ensure-core (typed route) and earns Connected with NO proc.start',
+    R.mozStartEnsureCalls >= 1 && R.mozProcStarts === 0 && R.mozWord === 'Connected',
+    'ensure-core calls=' + R.mozStartEnsureCalls + ' proc.starts=' + R.mozProcStarts + ' word=' + R.mozWord);
+  check('BUILD 2060 — the renderer never spawns the core (the driver owns the spawn, locked statically above)',
+    R.mozProcStarts === 0, 'proc.starts=' + R.mozProcStarts);
+  check('BUILD 2060 — the settled base follows the PREPARED listen (10821, not 10820)',
     R.mozBase === 'http://127.0.0.1:10821', String(R.mozBase));
   check('mozilla session link opens on the prepared port',
     R.mozLink === 'http://127.0.0.1:10821/app/login/abc123', String(R.mozLink));
-  check('mozilla stop: NO proc.close-stdin precedes proc.stop (BUILD 2056 L2 supersedes the 2048 polite-stop-first lock — proc.stop\u2019s host path closes stdin after marking hostStopped)',
-    Array.isArray(R.mozStopOrder) && R.mozStopOrder.indexOf('proc.stop') >= 0 &&
-    R.mozStopOrder.indexOf('proc.close-stdin') === -1,
-    JSON.stringify(R.mozStopOrder));
-  check('mozilla ensureCoreRunning spawns with stdin:true + workDir too',
-    !!R.mozEnsureStart && R.mozEnsureStart.stdin === true && R.mozEnsureStart.workDir === 'C:\\app\\core',
-    JSON.stringify(R.mozEnsureStart));
-  check('mozilla ensureCoreRunning records the prepared dashboard base',
-    R.mozEnsureBase === 'http://127.0.0.1:10821', String(R.mozEnsureBase));
+  check('BUILD 2060 — the traffic-proof dep returns {ok:true} (the inner controller requires proof.ok === true; a bare StatusView fails every connect)',
+    !!R.mozProof && R.mozProof.ok === true, JSON.stringify(R.mozProof && { ok: R.mozProof.ok }));
+  check('BUILD 2060 — mozilla stop issues NO proc.* call (no proc.stop, no proc.close-stdin, no proc.start); it powers the proxy off through the typed route and settles Idle (core stays running, D-I4)',
+    Array.isArray(R.mozStopOrder) && R.mozStopOrder.indexOf('proc.stop') === -1 &&
+    R.mozStopOrder.indexOf('proc.close-stdin') === -1 && R.mozStopOrder.indexOf('proc.start') === -1 &&
+    R.mozStopPower.indexOf(false) >= 0 && R.mozStopWord === 'Idle',
+    JSON.stringify(R.mozStopOrder) + ' power=' + JSON.stringify(R.mozStopPower) + ' word=' + R.mozStopWord);
+  check('BUILD 2060 — mozilla ensureCoreRunning polls the typed route and returns its answer (ok + the prepared base)',
+    !!R.mozEnsure && R.mozEnsure.ok === true && R.mozEnsure.base === 'http://127.0.0.1:10821' && R.mozEnsureCalls >= 1,
+    JSON.stringify(R.mozEnsure));
 
 
 

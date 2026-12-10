@@ -91,9 +91,16 @@ async function startHost() {
     meta: async () => ({ userData: 'C:\\ud' }),
     speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
     prepareMozillaData: async () => { S.prepMozCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }; },
-    mozillaDashboard: async () => ({ status: 200,
-      json: { state: 'ready', proxy: { upstream: 'muc139.phi.network.mozilla.com' }, pass: { accepting: true }, traffic: { up: 0, down: 0 } },
-      text: '' }),
+    /* BUILD 2060: ensure-core answers the prepared listen (10821);
+     * the dashboard kill switch (S.statusDown) lets a leg model
+     * a core that does not answer. */
+    mozillaEnsureCore: async () => ({ ok: true, base: 'http://127.0.0.1:10821', owned: true }),
+    mozillaDashboard: async () => {
+      if (S.statusDown) throw new Error('Mozilla core dashboard unreachable (the core may not be running).');
+      return { status: 200,
+        json: { state: 'ready', proxy: { upstream: 'muc139.phi.network.mozilla.com' }, pass: { accepting: true }, traffic: { up: 0, down: 0 } },
+        text: '' };
+    },
   });
 }
 
@@ -101,6 +108,12 @@ function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c
 
 (async () => {
   await startHost();
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
   eval(ctrlSrc);
   EC = global.window.EmberControllers;
   ok(!!EC && typeof EC.reconcile === 'function', 'controllers load under the stub; reconcile exported');
@@ -116,20 +129,26 @@ function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c
   ok(S.lanternStarts === 2, 'S-6: the memo clears when the attempt settles (a later call may spawn again)', 'starts=' + S.lanternStarts);
 
   /* ================= S-2 — Mozilla start adopts a running core ================= */
+  /* BUILD 2060: prepare + spawn live in the HOST now (ensure-core).
+   * The renderer issues neither — the S-2 rule is that a second
+   * start() issues no prepare and no spawn either, and the
+   * settled base stays the prepared listen (10821). */
   const moz = EC.controllers.mozilla;
   resetEngine(moz, 'mozilla');
   S.mozRunning = false; S.prepMozCalls = 0; S.mozStarts = 0;
-  await moz.ensureCoreRunning(); // the sign-in flow's spawn (prepares + starts the core)
-  ok(S.prepMozCalls === 1 && S.mozStarts === 1, 'S-2 setup: ensureCoreRunning prepared + spawned the core once',
-    'prep=' + S.prepMozCalls + ' starts=' + S.mozStarts);
-  const baseBefore = moz.dashboardBase;
+  const ensureRes = await moz.ensureCoreRunning(); // the typed route, not a spawn
+  const ensurePosts = host.calls.filter(c => c.method === 'POST' && c.path === '/api/mozilla/ensure-core').length;
+  ok(S.prepMozCalls === 0 && S.mozStarts === 0 && ensurePosts >= 1 && ensureRes && ensureRes.ok === true && ensureRes.base === 'http://127.0.0.1:10821',
+    'S-2 setup: ensureCoreRunning goes through the typed route (the host owns prepare+spawn; the renderer issues neither)',
+    'prep=' + S.prepMozCalls + ' starts=' + S.mozStarts + ' ensure-posts=' + ensurePosts + ' base=' + (ensureRes && ensureRes.base));
+  const baseBefore = ensureRes.base;
   let mozErr = null;
   try { await moz.start([], null, { proxyMode: true }); } catch (e) { mozErr = e; }
   ok(!mozErr, 'S-2: Connect with the core already running does not fail', mozErr && mozErr.message);
-  ok(S.prepMozCalls === 1, 'S-2: start() does NOT re-prepare (no dashboard port move)', 'prep=' + S.prepMozCalls);
-  ok(S.mozStarts === 1, 'S-2: start() does NOT re-spawn (no "already running" refusal)', 'starts=' + S.mozStarts);
-  ok(moz.dashboardBase === baseBefore && baseBefore === 'http://127.0.0.1:10821',
-    'S-2: dashboard base unchanged (the running core\'s prepared listen)', moz.dashboardBase);
+  ok(S.prepMozCalls === 0, 'S-2: start() does NOT re-prepare (no dashboard port move)', 'prep=' + S.prepMozCalls);
+  ok(S.mozStarts === 0, 'S-2: start() does NOT re-spawn (no "already running" refusal)', 'starts=' + S.mozStarts);
+  ok(baseBefore === 'http://127.0.0.1:10821',
+    'S-2: settled base unchanged (the running core\'s prepared listen)', baseBefore);
   ok(EC.engineState.get('mozilla') === 'Connected', 'S-2: the adopted core earns Connected', EC.engineState.get('mozilla'));
   await moz.stop().catch(() => {});
 
@@ -152,11 +171,18 @@ function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c
   await EC.reconcile({});
   ok(EC.engineState.get('mozilla') !== 'Connected' && !moz2.running,
     'S-1: mozilla proc running + TUN DOWN → reconcile adopts nothing (no proof, no Connected)', EC.engineState.get('mozilla'));
+  /* BUILD 2060 (D-I3): proc.state is NO LONGER the proof — an
+   * adopted core reports running:false to proc.state, so the
+   * old leg (proc NOT running → adopt nothing) would now adopt
+   * whenever the STATUS shows a live session. The non-adoption
+   * case is a core that does NOT answer: dashboard down + TUN
+   * up still adopts nothing (no session proof, no Connected). */
   resetEngine(moz2, 'mozilla');
-  S.mozRunning = false; S.tunUp = true;
+  S.mozRunning = false; S.tunUp = true; S.statusDown = true;
   await EC.reconcile({});
   ok(EC.engineState.get('mozilla') !== 'Connected' && !moz2.running,
-    'S-1: mozilla proc NOT running → reconcile adopts nothing even with TUN up', EC.engineState.get('mozilla'));
+    'S-1: no live Mozilla session (dashboard down) → reconcile adopts nothing even with TUN up', EC.engineState.get('mozilla'));
+  S.statusDown = false;
   S.tunUp = true;
 
   console.log('---');

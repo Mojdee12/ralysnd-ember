@@ -44,6 +44,10 @@ const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n');
 const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const tplSrc = fs.readFileSync(path.join(rendererDir, 'templates.json'), 'utf8').replace(/\r\n/g, '\n');
+/* BUILD 2060: the spawn shape lives in the driver now (main.js
+ * constructs it; the renderer never spawns) — read it for the
+ * G-MOZ-SPAWN-SHAPE re-pin below. */
+const driverSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'mozilla-arman-driver.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let fails = 0, count = 0;
 const ok = (cond, name, extra) => {
@@ -135,6 +139,7 @@ async function httpLocalImpl(method, p, body) {
     S.mozAccounts = S.mozAccounts.filter(a => a.id !== id);
     return j(200, { ok: true });
   }
+  if (method === 'POST' && p === '/api/power') return j(200, {});
   if (method === 'POST' && p === '/api/session/link') return j(200, { path: '/app/login/XYZ123', expires_in: 900 });
   return j(404, { error: 'unknown route ' + p });
 }
@@ -159,6 +164,12 @@ async function startHost() {
 
 (async () => {
   await startHost();
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
   eval(ctrlSrc);
   EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers, 'controllers load under the stub');
@@ -180,25 +191,29 @@ async function startHost() {
   try { await moz.start([], null, {}); } catch (e) { mozErr = e; }
   const mozStart = svcCalls('proc.start').find(c => c[1] && c[1].name === 'mozilla');
   ok(!mozErr && moz.running === true && word('mozilla') === 'Connected',
-    'G-MOZ-CONNECT: a fresh Mozilla start earns Connected through the proc-dwell + TUN-up proofs', mozErr && mozErr.message);
-  ok(!!mozStart && JSON.stringify(mozStart[1].args) === '["-app","-data-dir","C:\\\\ud"]' && mozStart[1].stdin === true,
-    'G-MOZ-SPAWN-SHAPE: the core spawns as -app -data-dir <prepared dir> with a real stdin pipe', JSON.stringify(mozStart && mozStart[1]));
+    'G-MOZ-CONNECT: a fresh Mozilla start earns Connected through the ensure-core + traffic-proof proofs', mozErr && mozErr.message);
+  /* BUILD 2060: the renderer issues NO proc.start for mozilla —
+   * the driver owns the spawn (main.js), reached through the
+   * ensure-core route. The spawn shape is pinned on the driver
+   * source below, not on a renderer proc call. */
+  ok(!mozStart && /\[...MOZILLA_ARMAN\.coreArgv, this\.dataDir\]/.test(driverSrc) &&
+     /coreArgv:\s*Object\.freeze\(\['-app',\s*'-data-dir'\]\)/.test(driverSrc) &&
+     /stdio:\s*\['pipe',\s*'ignore',\s*'pipe'\]/.test(driverSrc),
+    'G-MOZ-SPAWN-SHAPE: the driver spawns the core as -app -data-dir <prepared dir> with a real stdin pipe (the parent-death leash), and the renderer issues no proc.start for mozilla',
+    JSON.stringify(mozStart && mozStart[1]));
   ok(svcCalls('tun.start').some(c => c[1] && c[1].name === 'mozilla'),
     'G-MOZ-CONNECT: TUN mode raises the bridge for the Mozilla session');
   S.calls = [];
   await moz.stop();
-  const closeIdx = S.calls.findIndex(c => c[0] === 'proc.close-stdin');
-  const stopIdx = S.calls.findIndex(c => c[0] === 'proc.stop');
-  /* BUILD 2056 (adversarial round 2, L2) — SUPERSEDES the
-   * 2048 "stop closes stdin first" lock: the renderer's
-   * pre-close raced the host's WS-E2 exit-cause mark (a core
-   * exiting on the pre-close landed before proc.stop's
-   * _stopRec marked hostStopped → painted 'Failed' for a
-   * user stop). The polite stdin close now happens host-side
-   * inside proc.stop, after the mark — so the renderer stop
-   * issues proc.stop with NO proc.close-stdin before it. */
-  ok(closeIdx === -1 && stopIdx >= 0 && moz.running === false && word('mozilla') === 'Idle',
-    'G-MOZ-STOP: stop issues proc.stop with NO renderer proc.close-stdin before it (BUILD 2056 L2 — the host closes stdin inside proc.stop, after its hostStopped mark)');
+  /* BUILD 2060 (D-I4): the core STAYS RUNNING across disconnects
+   * (arman semantics) — a user stop issues NO proc.stop for
+   * mozilla at all; it stops the TUN bridge and switches the
+   * proxy off (setOn(false) → POST /api/power). The 2056 L2
+   * stdin-close lock is retired with the renderer-side spawn. */
+  const stopIdx = S.calls.findIndex(c => c[0] === 'proc.stop' && c[1] && c[1].name === 'mozilla');
+  const tunStopIdx = S.calls.findIndex(c => c[0] === 'tun.stop');
+  ok(stopIdx === -1 && tunStopIdx >= 0 && moz.running === false && word('mozilla') === 'Idle',
+    'G-MOZ-STOP: stop raises no proc.stop for mozilla (the core stays running, D-I4) — it stops the TUN bridge and switches the proxy off');
 
   /* ================= Mozilla Guardian Check (page krow + Settings row) ================= */
   S.mozStatusError = '';

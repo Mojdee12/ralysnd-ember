@@ -505,11 +505,21 @@ function sectionEdges() {
   ok(ctrls.includes('this.timer = telemetryEvery(') && ctrls.includes('}, 5000);'),
     'F: the Xray traffic 5 s poll runs through mvEvery');
   const app = fs.readFileSync(path.join(electronDir, 'renderer/app.js'), 'utf8');
-  ok(app.includes('mozillaStatusTimer = telemetryEvery('), 'F: the Mozilla status poll runs through mvEvery');
+  /* BUILD 2060: the Mozilla status poll is no longer an app.js
+   * telemetryEvery loop — app.js delegates to the controller's
+   * own startStatusPolling, and the arman controller polls on a
+   * plain 2 s setInterval (STATUS_POLL_MS), never through
+   * mvEvery (proof/status machinery stays off the telemetry
+   * timers, as §2.4 requires). */
+  const arman = fs.readFileSync(path.join(electronDir, 'renderer/mozilla-arman-controller.js'), 'utf8');
+  ok(app.includes('CTRLS.mozilla.startStatusPolling()') && app.includes('CTRLS.mozilla.stopStatusPolling()') && !app.includes('mozillaStatusTimer'),
+    'F: BUILD 2060 — the Mozilla status poll delegates to the controller (no app.js telemetryEvery loop, no mozillaStatusTimer)');
+  ok(arman.includes('setInterval(() => { this.refresh().catch(() => {}); }, STATUS_POLL_MS') && !arman.includes('telemetryEvery') && !arman.includes('mvEvery'),
+    'F: BUILD 2060 — the controller status poll is a plain 2 s setInterval, never mvEvery');
   ok(app.includes('telemetryEvery(() => {') && app.includes('.cs-sess-time'),
     'F: the session clock runs through mvEvery');
-  ok(ctrls.includes('setInterval(() => { if (ctx.cancelled)'),
-    'F: proof machinery is NOT converted (the 25 ms cancel watch stays a plain poll)');
+  ok(!ctrls.includes('_raceSignInPrompt') && !ctrls.includes('setInterval(() => { if (ctx.cancelled)'),
+    'F: BUILD 2060 — proof machinery is NOT converted: the old 25 ms cancel watch retired with the old sign-in flow (the arman controller owns the prompt race); no setInterval watch was routed through mvEvery');
 }
 
 /* ================= G. mvEvery behaviour ================= */

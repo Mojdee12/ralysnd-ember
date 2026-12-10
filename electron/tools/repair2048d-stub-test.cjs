@@ -103,6 +103,25 @@ async function startHost() {
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => { S.prepMozCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10822' }; },
     mozillaRecordedListen: async () => { S.recordedCalls++; return S.recordedListen; },
+    /* BUILD 2060: the adoption lives in ensure-core now (main.js
+     * mozillaEnsureCore → prepareMozillaData's live probe + the
+     * driver connect). This override emulates it: read the
+     * recorded listen, probe it (live = the stub core's port),
+     * re-aim the dashboard at it ONLY on success, and report
+     * adoption (owned:false) or notAnswering. prepareMozillaData
+     * is never consulted by the adapter — the S-2 rule (never
+     * bind-test/move under a live core) holds by construction. */
+    mozillaEnsureCore: async () => {
+      S.recordedCalls++;
+      const rec = S.recordedListen;
+      const port = typeof rec === 'string' ? Number(String(rec).split(':').pop()) : NaN;
+      if (rec && port === S.corePort) {
+        S.dashboardLivePort = port;
+        S.ensureBase = 'http://' + rec;
+        return { ok: true, base: S.ensureBase, owned: false };
+      }
+      return { ok: false, problem: 'notAnswering', error: 'no Mozilla core answers at the recorded listen' };
+    },
     mozillaAdoptRecordedListen: async () => {
       S.recordedCalls++;
       const rec = S.recordedListen;
@@ -192,6 +211,12 @@ function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c
 
   /* ================= controllers load ================= */
   await startHost();
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
   eval(ctrlSrc);
   EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers && EC.controllers.mozilla, 'controllers load under the stub');
@@ -200,22 +225,24 @@ function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c
   /* ================= 1. S-2 residual — recorded-listen adoption ================= */
   const moz = EC.controllers.mozilla;
   resetEngine(moz, 'mozilla');
-  moz._corePreparedSession = false;
-  moz.dashboardBase = 'http://127.0.0.1:10820';
   S.mozRunning = true;              // the service still holds our core
   S.corePort = 10821;               // …on the port a previous session moved it to
   S.dashboardLivePort = 10820;      // this session (and main) still aim at the default
   S.recordedListen = '127.0.0.1:10821';
-  S.prepMozCalls = 0; S.mozStarts = 0; S.recordedCalls = 0;
+  S.prepMozCalls = 0; S.mozStarts = 0; S.recordedCalls = 0; S.ensureBase = null;
 
-  // Negative control first: a recorded listen where NOTHING
-  // answers is not adoptable, and the probe restores the base.
+  /* BUILD 2060: _adoptableRunningCore is retired with the old
+   * controller — adoption is ensure-core's job now (the
+   * override above emulates main.js). The negative control
+   * drives the adapter's ensureCoreRunning: a recorded listen
+   * where NOTHING answers fails fast (notAnswering is terminal
+   * — no 15 s poll), and the session base is unchanged. */
   S.recordedListen = '127.0.0.1:10829';
   let adoptDead = '__unset__';
-  try { adoptDead = await moz._adoptableRunningCore(); } catch (e) { adoptDead = 'threw: ' + e.message; }
-  ok(adoptDead === false, 'S-2r: a recorded listen with no dashboard answering is NOT adoptable', String(adoptDead));
-  ok(moz.dashboardBase === 'http://127.0.0.1:10820',
-    'S-2r: a failed recorded-listen probe restores the session dashboard base', moz.dashboardBase);
+  try { await moz.ensureCoreRunning(); adoptDead = 'no-throw'; } catch (e) { adoptDead = 'threw: ' + e.message; }
+  ok(String(adoptDead).startsWith('threw:'), 'S-2r: a recorded listen with no dashboard answering is NOT adoptable (ensure-core fails)', String(adoptDead));
+  ok(S.dashboardLivePort === 10820 && S.ensureBase === null,
+    'S-2r: a failed recorded-listen probe leaves the session dashboard base unchanged (10820)', 'live=' + S.dashboardLivePort);
 
   // The owner's scenario: recorded listen answers -> adopt it.
   S.recordedListen = '127.0.0.1:10821';
@@ -224,9 +251,9 @@ function resetEngine(c, word) { if (c) { c.running = false; if ('tunRaised' in c
   try { await moz.start([], null, { proxyMode: true }); } catch (e) { mozErr = e; }
   ok(!mozErr, 'S-2r: start() adopts the still-running core on the recorded listen (no failure)', mozErr && mozErr.message);
   ok(S.recordedCalls >= 1, 'S-2r: the recorded listen was probed during adoption', 'calls=' + S.recordedCalls);
-  ok(moz.dashboardBase === 'http://127.0.0.1:10821',
-    'S-2r: dashboardBase becomes the recorded listen 10821', moz.dashboardBase);
-  ok(S.prepMozCalls === 0, 'S-2r: prepareMozillaData is NEVER called (its bind test would move our own core\'s port)', 'prep=' + S.prepMozCalls);
+  ok(S.ensureBase === 'http://127.0.0.1:10821',
+    'S-2r: the settled base becomes the recorded listen 10821', String(S.ensureBase));
+  ok(S.prepMozCalls === 0, 'S-2r: prepareMozillaData is NEVER called by the adapter (its bind test would move our own core\'s port)', 'prep=' + S.prepMozCalls);
   ok(S.mozStarts === 0, 'S-2r: no new spawn (proc.start for mozilla never issued)', 'starts=' + S.mozStarts);
   ok(moz.running === true && EC.engineState.get('mozilla') === 'Connected',
     'S-2r: the adopted core earns Connected', EC.engineState.get('mozilla'));

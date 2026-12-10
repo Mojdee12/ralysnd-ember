@@ -125,53 +125,24 @@ function Leg-GetIfEntry2 {
     Write-Host 'tier-(b) leg (vi): carried by the TUN session leg (single capture slot — one session, both proofs)'
 }
 
-# (viii) Mozilla parent-death on the packaged build (S2.2
-# checklist item 2): kill the host, the core must not outlive
-# it; the core's own polite-stop log signature decides whether
-# the parent-death WATCH itself is proven or the Job Object
-# confound stands (fix round 1, B-6; fix round 2, W-c).
-function Leg-MozillaParentDeath {
-    Write-Host 'tier-(b) leg (viii): Mozilla parent-death (packaged host)'
-    Invoke-LegNode 'harness2050-mozilla-leg.cjs' @($InstallRoot)
-}
-
+# BUILD 2060 (engine phase): the four Mozilla tier-(b) legs
+# (viii parent-death, xii 2052 contract, xiv 2053 store,
+# xvi 2054 acceptance) are RETIRED — their leg files were
+# deleted with the tailer (the old shell<->core shape they
+# drove no longer exists). Their coverage lives in
+# tools/mozilla2060-contract-test.cjs (28 checks, fake core)
+# plus the HTTP-API contract suite's T8/T9/T13/T21 Mozilla
+# legs (T21 is the CI-only real-core leg). No 2060 tier-(b)
+# Mozilla leg exists yet: the parent-death runner proof
+# (core must not outlive the host — now the driver's
+# stdin-pipe leash, D-I1) has no runner leg until one is
+# commissioned. The leg numbers below keep their old labels.
 # (ix) R-35 successor: a >=6 s deliberate main-thread block on
 # the packaged host; manager calls issued during it resolve
 # only after it clears (fix round 1, B-4).
 function Leg-R35BlockedMain {
     Write-Host 'tier-(b) leg (ix): R-35 blocked-main-thread proof (packaged host)'
     Invoke-LegNode 'harness2050-r35-leg.cjs' @($InstallRoot)
-}
-
-# (xii) BUILD 2052 (W5): the shell<->core Mozilla sign-in
-# contract against the REAL shipped firefox-vpn-core.exe —
-# the shell's own MozillaController drives sign-in start /
-# poll / code-answer / cancel / locations / ping as far as a
-# live account is not required; token + JSON-body disciplines
-# pinned against the core.
-function Leg-MozillaContract2052 {
-    Write-Host 'tier-(b) leg (xii): Mozilla shell<->core contract (BUILD 2052 W5, real core)'
-    Invoke-LegNode 'harness2052-mozilla-contract-leg.cjs' @($InstallRoot)
-}
-
-# (xiv) BUILD 2053 (M5): the Mozilla account-store rescue —
-# a seeded old-shape store must be SEEN by the real shipped
-# core after the migration copy (accounts>=1 where the fresh
-# dir booted accounts=0), and a destination with its own
-# store is never overwritten.
-function Leg-MozillaStore2053 {
-    Write-Host 'tier-(b) leg (xiv): Mozilla account-store migration (BUILD 2053 M5, real core, seeded store)'
-    Invoke-LegNode 'harness2053-mozilla-store-leg.cjs' @($InstallRoot)
-}
-
-# (xvi) BUILD 2054: the Mozilla acceptance legs against the
-# REAL shipped core + REAL TUN — the StatusView proof fields,
-# the shell's ping against the real handler, the traffic-proof
-# verdict failing honestly with no account, and the F3 routing
-# discriminator (app-exe exemption direct vs captured).
-function Leg-Mozilla2054 {
-    Write-Host 'tier-(b) leg (xvi): Mozilla acceptance (BUILD 2054, real core + real TUN routing)'
-    Invoke-LegNode 'harness2054-mozilla-leg.cjs' @($InstallRoot)
 }
 
 # (xvii) BUILD 2055: the 2055 contracts against the real
@@ -211,10 +182,6 @@ Leg-LanternRepair
 Leg-LanternH2C
 Leg-TunSession
 Leg-GetIfEntry2
-Leg-MozillaParentDeath
 Leg-R35BlockedMain
-Leg-MozillaContract2052
-Leg-MozillaStore2053
-Leg-Mozilla2054
 Leg-2055
 Write-Host 'tier-(b): all real-machine legs PASS'

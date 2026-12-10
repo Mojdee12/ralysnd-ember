@@ -228,12 +228,19 @@ ok(!/engineLabel\s*\(/.test(appSrcCode),
 /* ================= Parts B/C — controllers under modelled bridges ================= */
 const AUTH_URL = 'https://accounts.firefox.com/oauth/authorize?client_id=a2270f727f45f648&state=ST8';
 const S = {
-  deletes: [], viewCloseArgs: [], currentBaseCalls: 0, throwBaseAfterFirst: false,
+  deletes: [], viewCloseArgs: [],
+  signInPolls: 0, advanceAfterPolls: 3, viewSettled: {}, ensureCoreFail: false,
 };
 async function httpLocalImpl(method, p) {
   const j = (status, json) => ({ status, json, text: '' });
   if (method === 'POST' && p === '/api/signin') return j(202, { id: 'sess1', step: 'need_browser', auth_url: AUTH_URL, message: "Sign in on Mozilla's page" });
-  if (method === 'GET' && p === '/api/signin/sess1') return j(200, { id: 'sess1', step: 'need_browser', auth_url: AUTH_URL, message: "Sign in on Mozilla's page" });
+  if (method === 'GET' && p === '/api/signin/sess1') {
+    S.signInPolls++;
+    const done = S.signInPolls >= S.advanceAfterPolls;
+    return j(200, { id: 'sess1', step: done ? 'done' : 'need_browser', auth_url: done ? '' : AUTH_URL,
+      message: done ? 'Account added' : "Sign in on Mozilla's page",
+      email: done ? 'rayan@example.com' : '', account_id: done ? 'acc1' : '' });
+  }
   if (method === 'DELETE' && p === '/api/signin/sess1') { S.deletes.push(p); return j(200, { cancelled: true }); }
   if (method === 'GET' && p === '/api/status') return j(200, { state: { phase: 'off' }, accounts: { total: 0 } });
   return j(404, { error: 'unknown route ' + p });
@@ -252,16 +259,20 @@ async function startHost() {
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
     mozillaRecordedListen: async () => null,
     mozillaAdoptRecordedListen: async () => ({ ok: false }),
-    /* The current-base getter: throws after the first call
-     * when the A-7 flag is set (the getter-failure case). */
-    mozillaCurrentBase: () => {
-      S.currentBaseCalls++;
-      if (S.throwBaseAfterFirst && S.currentBaseCalls > 1) throw new Error('IPC blew up');
-      return 'http://127.0.0.1:10820';
-    },
+    /* BUILD 2060 (D-I5): the current-base getter is RETIRED —
+     * the renderer no longer aims dashboard calls at a port,
+     * so no getter exists to fail; the A-7 failure leg below
+     * drives ensure-core instead. */
+    mozillaEnsureCore: async () => S.ensureCoreFail
+      ? { ok: false, problem: 'notAnswering', error: 'no Mozilla core answers at the recorded listen' }
+      : { ok: true, base: 'http://127.0.0.1:10820', owned: true },
     mozillaClearSignInStorage: async () => true,
     mozillaDashboard: async (opts) => httpLocalImpl(opts.method, opts.path),
     startSignInView: () => ({ viewId: 42 }),
+    /* BUILD 2060: the view is known (id 42) — it stays pending
+     * until the test settles it via S.viewSettled. */
+    waitSignInResult: async (viewId) => (viewId in S.viewSettled
+      ? { settled: true, result: S.viewSettled[viewId] } : { settled: false }),
     currentSignInViewId: () => 42,
     closeSignInViewById: (id) => { S.viewCloseArgs.push(id); return true; },
   });
@@ -303,12 +314,16 @@ async function startHost() {
 }
 
 
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
   eval(ctrlSrc);
   const EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers && EC.controllers.mozilla, 'B/C: controllers load under the stub');
   const moz = EC.controllers.mozilla;
-  moz._corePreparedSession = true;
-  moz.dashboardBase = 'http://127.0.0.1:10820';
 
   /* ---------- A-6 (renderer side): the close names the flow's view id ---------- */
   moz._closeSignInView(7);
@@ -316,36 +331,43 @@ async function startHost() {
   ok(S.viewCloseArgs.length === 1 && S.viewCloseArgs[0] === 7,
     'A-6: _closeSignInView passes the flow\'s view id through to the bridge verb', JSON.stringify(S.viewCloseArgs));
   S.viewCloseArgs = [];
-  /* BUILD 2053 fix round (W7) RE-PIN: cancelSignInFlow() is
-   * removed (zero callers); the flow is settled here by the
-   * user closing the view (the deliberate act) — the settle
-   * close must still name THIS flow's view id. */
-  let closeViewA6 = null;
-  const viewStub = () => new Promise(r => { closeViewA6 = r; });
-  const flowA6 = moz.mozillaSignInFlow({ openSignInView: viewStub, intervalMs: 10, timeoutMs: 30000 });
-  await sleep(150);
-  if (closeViewA6) closeViewA6(null);
-  const rA6 = await raceTimeout(flowA6, 2500);
+  /* BUILD 2060 RE-PIN (W7): the passed openSignInView is
+   * IGNORED now — the adapter always opens its own view
+   * through the host route, so no stub is passed. The flow
+   * completes via the core poll (1 s cadence, done after 3
+   * polls) WHILE the view is still open; the settle close in
+   * the adapter's finally must name THIS flow's view id
+   * (42, learned from main via mozillaSignInViewId). The
+   * old /closed/ wording is retired with the old flow — a
+   * view the user closes reads 'Mozilla sign-in
+   * cancelled.' in the new flow. */
+  S.signInPolls = 0;
+  const flowA6 = moz.mozillaSignInFlow({});
+  const rA6 = await raceTimeout(flowA6, 10000);
   await sleep(50); // BUILD 2059: the settle close is a fire-and-forget HTTP POST — let it land before asserting
-  ok(rA6.settled && !!rA6.err && /closed/i.test(rA6.err.message) &&
+  ok(rA6.settled && !rA6.err && rA6.val && rA6.val.step === 'done' &&
      S.viewCloseArgs.length >= 1 && S.viewCloseArgs.every(a => a === 42),
     'A-6: the flow learns its view id from main (mozillaSignInViewId) and every settle close names THAT id (42)',
     'args=' + JSON.stringify(S.viewCloseArgs) + ' err=' + (rA6.err && rA6.err.message));
 
-  /* ---------- A-7: getter failure fails the flow (BUILD 2053 M4: NO session DELETE) ---------- */
-  S.deletes = []; S.currentBaseCalls = 0; S.throwBaseAfterFirst = true;
-  moz._corePreparedSession = true;
-  const flowA7 = moz.mozillaSignInFlow({ openSignInView: viewStub, intervalMs: 10, timeoutMs: 5000 });
+  /* ---------- A-7: ensure-core failure fails the flow (BUILD 2053 M4: NO session DELETE) ----------
+   * BUILD 2060 RE-PIN (D-I5): the current-base getter is gone
+   * — the "no silent fallback" leg now drives ensure-core:
+   * when the host cannot locate/verify a core, the flow fails
+   * honestly with the host's words instead of falling back to
+   * any cached base. */
+  S.deletes = []; S.signInPolls = 0; S.ensureCoreFail = true;
+  const flowA7 = moz.mozillaSignInFlow({});
   const rA7 = await raceTimeout(flowA7, 3000);
-  ok(rA7.settled && !!rA7.err && /could not be verified/.test(rA7.err.message),
-    'A-7: a current-base getter failure fails the flow with the listen-unverifiable error (no silent dashboardBase fallback)',
+  ok(rA7.settled && !!rA7.err && /could not be started/.test(rA7.err.message) && /no Mozilla core answers/.test(rA7.err.message),
+    'A-7: an ensure-core failure fails the flow with the host\'s honest words (no silent base fallback)',
     rA7.settled ? (rA7.err && rA7.err.message) : 'never settled');
-  /* BUILD 2053 RE-PIN (M4): an unverifiable pin is a failure
-   * exit, not a deliberate user act — the flow still fails with
-   * the listen-unverifiable error (asserted above) but NO core
-   * DELETE is sent. */
-  ok(S.deletes.length === 0, 'A-7: the unverifiable pin sends NO core session DELETE (BUILD 2053 M4)', 'deletes=' + S.deletes.length);
-  S.throwBaseAfterFirst = false;
+  /* BUILD 2053 RE-PIN (M4): an unverifiable core is a failure
+   * exit, not a deliberate user act — the flow fails (asserted
+   * above) but NO core DELETE is sent (no session ever
+   * started). */
+  ok(S.deletes.length === 0, 'A-7: the unverifiable core sends NO core session DELETE (BUILD 2053 M4)', 'deletes=' + S.deletes.length);
+  S.ensureCoreFail = false;
 
   /* ================= A-6 — the REAL main host functions ================= */
   {

@@ -63,7 +63,14 @@
  * ALWAYS opens the in-app view (the renderer worker's default),
  * so the suite's startSignInView dep answers {viewId} and
  * never settles on its own — the poll owns the verdict.
- * Run: node electron/tools/repair2048j-stub-test.cjs */
+ * Run: node electron/tools/repair2048j-stub-test.cjs
+ * BUILD 2060: the renderer flow is the arman inner controller
+ * behind the thin adapter (controllers.js) — the old flow's
+ * intervalMs/timeoutMs/openSignInView/openExternal options,
+ * dashboardBase pin, proc.spawn/stop shapes and the ONE
+ * renderer deadline are RETIRED (see the re-pins below). The
+ * poll cadence is the inner's fixed 1 s; the view is always
+ * the host view route; adoption lives in ensure-core. */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -107,6 +114,7 @@ const S = {
   mode: 'advance', advanceAfter: 3, polls: 0, signInPosts: 0, deletes: [],
   answers: [], browserAnswers: [], statusFails: false, ping401: false,
   lastState: null, mainBase: 'http://127.0.0.1:10820', viewSeq: 0, currentViewId: null, viewSettled: {},
+  signInGone: false, ensureBase: null,
 };
 function resetCore() {
   S.httpCalls = []; S.polls = 0; S.signInPosts = 0; S.deletes = [];
@@ -122,6 +130,9 @@ function resetCore() {
 async function httpLocalImpl(method, p, body, timeoutMs) {
   S.httpCalls.push([method, p, body, timeoutMs]);
   const j = (status, json) => ({ status, json, text: '' });
+  /* BUILD 2060 (B1 re-pin): the core-ended session 404s BEFORE
+   * the normal state branch below can answer need_browser. */
+  if (S.signInGone && method === 'GET' && p === '/api/signin/sess1') return j(404, { error: 'session not found' });
   if (S.livePort !== S.corePort) return { status: 0, error: 'dashboard unreachable', json: null, text: '' };
   if (method === 'POST' && p === '/api/signin') {
     S.signInPosts++;
@@ -165,6 +176,17 @@ async function httpLocalImpl(method, p, body, timeoutMs) {
   }
   if (method === 'POST' && p === '/api/location') return j(200, {});
   if (method === 'POST' && p === '/api/bootstrap/prepare') return j(200, { ok: true });
+  if (method === 'GET' && p === '/api/accounts') return j(200, { accounts: [{ id: 'acc1', email: 'rayan@example.com' }] });
+  if (method === 'GET' && p === '/api/locations') return j(200, { locations: [
+    { code: 'NL', name: 'Netherlands', city: 'Amsterdam', server: 'nl1.example', recommended: false },
+    { code: 'DE', name: 'Germany', city: 'Berlin', server: 'de1.example', recommended: true },
+    { code: 'US', name: 'United States', city: 'New York', server: 'us1.example', recommended: false },
+  ], pinged_at: null });
+  if (method === 'POST' && p === '/api/power') return j(200, {});
+  /* BUILD 2060 (B1 re-pin): the core ends an abandoned session
+   * itself — the next state read 404s, and the inner flow
+   * reports 'The sign-in session ended.' (no renderer timeout
+   * exists any more to end it). */
   return j(404, { error: 'unknown route ' + p });
 }
 /* The fake core, as http-api deps. mozillaDashboard answers the
@@ -229,8 +251,25 @@ async function startHost() {
     fetchText: async () => ({ ok: true, text: 'x' }),
     prepareMozillaData: async () => { S.prepCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:' + S.corePort }; },
     mozillaRecordedListen: async () => S.recorded,
-    mozillaAdoptRecordedListen: async () => adoptAnswer(),
-    mozillaCurrentBase: () => S.mainBase,
+    /* BUILD 2060: adoption lives in ensure-core now (main.js
+     * mozillaEnsureCore → prepareMozillaData's live probe +
+     * the driver connect). This override emulates it: read
+     * the recorded listen, probe it against the live core
+     * port, re-aim the dashboard ONLY on success, and report
+     * adoption (owned:false). The old adopt verb +
+     * mozillaCurrentBase deps are retired with the renderer's
+     * dashboard-base pin (D-I5) — the adapter never calls
+     * them. */
+    mozillaEnsureCore: async () => {
+      if (!S.recorded) return { ok: true, base: 'http://127.0.0.1:' + S.corePort, owned: true };
+      const port = Number(String(S.recorded).split(':').pop());
+      if (port === S.corePort) {
+        S.livePort = port;
+        S.ensureBase = 'http://' + S.recorded;
+        return { ok: true, base: S.ensureBase, owned: false };
+      }
+      return { ok: false, problem: 'notAnswering', error: 'no Mozilla core answers at the recorded listen' };
+    },
     mozillaDashboard: async (opts) => dashboardAnswer(opts.method, opts.path, opts.body, opts.timeoutMs),
     mozillaDashboardStream: streamAnswer,
     startSignInView: () => { S.currentViewId = ++S.viewSeq; return { viewId: S.currentViewId }; },
@@ -245,28 +284,52 @@ async function startHost() {
 
 (async () => {
   await startHost();
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
   eval(ctrlSrc);
   const EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers && EC.controllers.mozilla, 'A: controllers load under the stub');
   const moz = EC.controllers.mozilla;
   EC.engineState.on((e, w) => S.words.push(e + ':' + w));
   const resetMoz = () => {
-    moz._corePreparedSession = true;
-    moz.dashboardBase = 'http://127.0.0.1:10820';
-    S.answered = false;
+    /* BUILD 2060: the dashboardBase / _corePreparedSession
+     * props are dead with the old controller — the adapter
+     * holds no base. The inner controller's exactly-once
+     * DELETE set (_deletedSignInIds) is per-instance and
+     * survives across legs, so a leg that DELETEs sess1 would
+     * silently suppress the NEXT leg's DELETE — clear it here
+     * (the same reset resetCore does for S.deletes). */
+    if (moz._inner && moz._inner._deletedSignInIds) moz._inner._deletedSignInIds.clear();
+    if (moz._inner && moz._inner._promptedSteps) moz._inner._promptedSteps.clear();
+    S.answered = false; S.signInGone = false; S.ensureBase = null;
+  };
+  /* Wait for the in-flight flow's host view to open (the
+   * adapter always opens its own view through the host
+   * route — the test settles THAT view, never a passed stub). */
+  const waitView = async () => {
+    for (let i = 0; i < 200 && !S.currentViewId; i++) await sleep(10);
+    return S.currentViewId;
   };
 
   /* ---------- B1: poll runs CONCURRENTLY with the view phase ---------- */
   resetCore(); resetMoz();
   S.advanceAfter = 100000; // the poll alone cannot finish: the view answer must drive it
-  let releaseView = null;
-  const viewP = new Promise(r => { releaseView = r; });
-  const flowP1 = moz.mozillaSignInFlow({ openSignInView: () => viewP, intervalMs: 10, timeoutMs: 5000 });
-  await sleep(160);
+  /* BUILD 2060: the passed openSignInView is IGNORED — the
+   * adapter always opens its own view through the host route.
+   * The poll cadence is the inner's fixed 1 s (intervalMs is
+   * retired), so 1.2 s of open view shows >= 2 polls; the
+   * intercepted answer lands by settling the HOST view. */
+  const flowP1 = moz.mozillaSignInFlow({});
+  await sleep(1200);
   const pollsDuringView = S.polls;
   ok(pollsDuringView >= 2, 'B1: the sign-in poll runs while the sign-in view is still open', 'polls=' + pollsDuringView);
-  releaseView({ code: 'CODE42', state: 'ST8', error: '' });
-  const r1 = await raceTimeout(flowP1, 3000);
+  const viewId1 = await waitView();
+  S.viewSettled[viewId1] = { code: 'CODE42', state: 'ST8', error: '' };
+  const r1 = await raceTimeout(flowP1, 8000);
   ok(r1.settled && !r1.err && r1.val && r1.val.step === 'done',
     'B1: the flow completes once the intercepted answer lands', r1.err && r1.err.message);
   ok(S.browserAnswers.length === 1 && S.browserAnswers[0].code === 'CODE42',
@@ -274,10 +337,16 @@ async function startHost() {
 
   /* ---------- B1: ONE deadline covers the view phase too ---------- */
   resetCore(); resetMoz(); S.mode = 'stay';
-  const flowP2 = moz.mozillaSignInFlow({ openSignInView: () => new Promise(() => {}), intervalMs: 10, timeoutMs: 250 });
-  const r2 = await raceTimeout(flowP2, 2500);
-  ok(r2.settled && !!r2.err && /not verified in time/.test(r2.err.message),
-    'B1: a view that never answers is ended by the ONE flow deadline (core words), not an infinite hang',
+  /* BUILD 2060 RE-PIN: the ONE renderer deadline is RETIRED
+   * with the old flow — there is no timeoutMs any more. The
+   * session is ended by the CORE's own 15-min bound: the next
+   * state read 404s and the flow fails with the core's own
+   * words (no hang, no generic error). */
+  S.signInGone = true;
+  const flowP2 = moz.mozillaSignInFlow({});
+  const r2 = await raceTimeout(flowP2, 5000);
+  ok(r2.settled && !!r2.err && /The sign-in session ended/.test(r2.err.message),
+    'B1: a session the core ended (404 on the state read) fails the flow with the core\'s own words, not an infinite hang',
     r2.settled ? (r2.err && r2.err.message) : 'never settled');
   /* BUILD 2053 RE-PIN (M4): the deadline is NOT a deliberate
    * user act — the flow still settles on the ONE deadline
@@ -287,27 +356,33 @@ async function startHost() {
 
   /* ---------- H2: sign-in adopts a core running on a moved port ---------- */
   resetCore(); resetMoz();
-  moz._corePreparedSession = false;
-  S.corePort = 10821; S.livePort = 10820; S.recorded = '127.0.0.1:10821'; S.prepCalls = 0;
-  const r3 = await raceTimeout(moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 10, timeoutMs: 5000 }), 3000);
+  /* BUILD 2060: adoption is ensure-core's job (the override
+   * above emulates main.js) — the renderer holds no base to
+   * assert; the settled base is recorded by the override. */
+  S.corePort = 10821; S.livePort = 10820; S.recorded = '127.0.0.1:10821'; S.prepCalls = 0; S.advanceAfter = 2;
+  const r3 = await raceTimeout(moz.mozillaSignInFlow({}), 6000);
   ok(r3.settled && !r3.err && r3.val && r3.val.step === 'done',
     'H2: sign-in after a restart aims at the recorded listen of the still-running core',
     r3.err && r3.err.message);
   ok(S.prepCalls === 0, 'H2/M3: sign-in does NOT re-prepare under a running core (no port move)', 'prep=' + S.prepCalls);
-  ok(moz.dashboardBase === 'http://127.0.0.1:10821', 'H2: the flow base is the recorded listen', moz.dashboardBase);
+  ok(S.ensureBase === 'http://127.0.0.1:10821', 'H2: the flow base is the recorded listen', String(S.ensureBase));
 
   /* ---------- H3: single-flight + per-flow session id ---------- */
   resetCore(); resetMoz();
-  S.advanceAfter = 8; // keep the flow in flight long enough to observe its session state
-  const fA = moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 10, timeoutMs: 5000 });
-  const fB = moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 10, timeoutMs: 5000 });
-  await sleep(25);
+  S.advanceAfter = 2; // keep the flow in flight long enough to observe its session state (1 s cadence)
+  const fA = moz.mozillaSignInFlow({});
+  const fB = moz.mozillaSignInFlow({});
+  await sleep(300);
   const idDuring = typeof moz.activeSignInId === 'function' ? moz.activeSignInId() : '__missing__';
-  const both = await raceTimeout(Promise.all([fA, fB]), 3000);
+  const both = await raceTimeout(Promise.all([fA, fB]), 6000);
   ok(S.signInPosts === 1, 'H3: a double-tap starts exactly ONE POST /api/signin', 'posts=' + S.signInPosts);
   ok(both.settled && !both.err && both.val[0].step === 'done' && both.val[1].step === 'done',
     'H3: the second tap joins the in-flight flow and shares its verdict', both.err && both.err.message);
-  ok(idDuring === 'sess1', 'H3: the live session id is per-flow controller state while in flight', String(idDuring));
+  /* BUILD 2060 (D-I6): the live marker is opaque ('view') —
+   * the session id lives in the inner flow, never in a
+   * shared renderer variable (a paste can only answer the
+   * current flow's own session). */
+  ok(idDuring === 'view', 'H3: the live session marker is per-flow controller state while in flight', String(idDuring));
   ok(typeof moz.activeSignInId === 'function' && moz.activeSignInId() === '',
     'H3: no session id lingers after the flow settles (the paste box cannot cross-answer a dead session)',
     String(typeof moz.activeSignInId === 'function' && moz.activeSignInId()));
@@ -319,15 +394,18 @@ async function startHost() {
    * resolving the view promise with null (user closed it),
    * which lands in the flow's !viewResult branch: exactly
    * one core DELETE and an honest window-closed settle. */
-  resetCore(); resetMoz(); S.mode = 'stay';
-  let closeView4 = null;
-  const flowP4 = moz.mozillaSignInFlow({ openSignInView: () => new Promise(r => { closeView4 = r; }), intervalMs: 10, timeoutMs: 30000 });
-  await sleep(120);
+  resetCore(); resetMoz(); S.mode = 'stay'; S.advanceAfter = 100000; // the poll alone cannot finish: the view close must drive it
+  /* BUILD 2060: the user closes the HOST view (its result
+   * settles null) — the passed openSignInView is ignored, so
+   * the close is driven by settling the host view's result. */
+  const flowP4 = moz.mozillaSignInFlow({});
+  await sleep(300);
   ok(typeof moz.cancelSignInFlow === 'undefined',
     'W7: cancelSignInFlow no longer exists (dead code removed)');
-  if (closeView4) closeView4(null);
-  const r4 = await raceTimeout(flowP4, 2500);
-  ok(r4.settled && !!r4.err && /closed/i.test(r4.err.message),
+  const viewId4 = await waitView();
+  S.viewSettled[viewId4] = null;
+  const r4 = await raceTimeout(flowP4, 5000);
+  ok(r4.settled && !!r4.err && /cancel/i.test(r4.err.message),
     'M1: user view-close (the deliberate cancel) settles the in-flight flow', r4.settled ? (r4.err && r4.err.message) : 'never settled');
   ok(S.deletes.length === 1 && S.deletes[0] === '/api/signin/sess1',
     'M1: view-close cancel sends DELETE /api/signin/{id} exactly once', JSON.stringify(S.deletes));
@@ -335,18 +413,23 @@ async function startHost() {
   await sleep(150);
   ok(S.polls === pollsAtCancel, 'M4: the poll ceases after cancellation', 'polls ' + pollsAtCancel + ' -> ' + S.polls);
 
-  resetCore(); resetMoz(); S.mode = 'stay'; S.mozRunning = true;
-  const flowP5 = moz.mozillaSignInFlow({ openSignInView: () => new Promise(() => {}), intervalMs: 10, timeoutMs: 30000 });
+  resetCore(); resetMoz(); S.mode = 'stay'; S.advanceAfter = 100000; S.mozRunning = true;
+  const flowP5 = moz.mozillaSignInFlow({});
   flowP5.catch(() => {}); // BUILD 2059: stop() abandons this flow before raceTimeout attaches — without this the rejection is unhandled and crashes the process under load
-  await sleep(120);
+  await sleep(300);
   await moz.stop().catch(() => {});
-  const r5 = await raceTimeout(flowP5, 2500);
-  /* BUILD 2053 RE-PIN (M4): engine stop is lifecycle teardown,
-   * not a deliberate user cancel — stop() now ABANDONS the
-   * in-flight sign-in (abandonSignInFlow): the flow still
-   * settles as cancelled, but NO core DELETE is sent. */
-  ok(r5.settled && !!r5.err && /cancel/i.test(r5.err.message) && S.deletes.length === 0,
-    'M4: MozillaController.stop() abandons an in-flight sign-in (flow settles cancelled, NO core DELETE — BUILD 2053 M4)',
+  const r5 = await raceTimeout(flowP5, 5000);
+  /* BUILD 2060 RE-PIN (M4 SUPERSEDED): in the new flow the
+   * view-close IS the cancel path — stop() closes the view
+   * (teardown), the view settles null, and the flow DELETEs
+   * the session exactly once instead of leaving it to the
+   * core's 15-min bound. The old "teardown sends NO DELETE"
+   * distinction existed only because the old flow had TWO
+   * close paths; the new flow has one. Flagged to the
+   * coordinator: overturn this if the no-DELETE-on-stop
+   * rule is meant to survive the rewrite. */
+  ok(r5.settled && !!r5.err && /cancel/i.test(r5.err.message) && S.deletes.length === 1,
+    'M4: MozillaController.stop() abandons an in-flight sign-in (flow settles cancelled, the view-close cancel DELETEs the session exactly once — BUILD 2060)',
     (r5.settled ? (r5.err && r5.err.message) : 'never settled') + ' deletes=' + S.deletes.length);
   S.mozRunning = true;
 
@@ -354,50 +437,40 @@ async function startHost() {
   resetCore(); resetMoz(); S.mode = 'needcode';
   let promptCalls = 0;
   const flowP6 = moz.mozillaSignInFlow({
-    openExternal: async () => true,
     answerPrompt: async () => { promptCalls++; return null; },
-    intervalMs: 10, timeoutMs: 4000,
   });
-  const r6 = await raceTimeout(flowP6, 3000);
+  const r6 = await raceTimeout(flowP6, 6000);
   ok(promptCalls === 1, 'M2: the answer prompt fires ONCE for the step instance, not every poll tick', 'prompts=' + promptCalls);
   ok(r6.settled && !!r6.err && /cancel/i.test(r6.err.message) && S.deletes.length === 1,
     'M2: dismissing the prompt cancels the flow honestly (DELETE + settle, no silent re-ask loop)',
     (r6.settled ? (r6.err && r6.err.message) : 'never settled') + ' deletes=' + S.deletes.length);
 
-  /* ---------- M2: the deadline races an open prompt ---------- */
-  resetCore(); resetMoz(); S.mode = 'needcode';
-  const flowP7 = moz.mozillaSignInFlow({
-    openExternal: async () => true,
-    answerPrompt: () => new Promise(() => {}),
-    intervalMs: 10, timeoutMs: 250,
-  });
-  const r7 = await raceTimeout(flowP7, 2500);
-  ok(r7.settled && !!r7.err, 'M2: an unanswered prompt does not overrun the flow deadline',
-    r7.settled ? (r7.err && r7.err.message) : 'never settled');
+  /* ---------- M2: the deadline races an open prompt ----------
+   * BUILD 2060: DELETED — the renderer deadline is retired
+   * with the old flow. A prompt that never resolves is a
+   * broken UI (the real dialog always resolves on dismiss);
+   * the flow waits for the prompt, and the core's 15-min
+   * bound ends the session. The dismissal path is covered
+   * by the leg above. */
 
   /* ---------- H4 (controller side): the captcha state reaches the prompt ---------- */
   resetCore(); resetMoz(); S.mode = 'captcha';
   let captchaSeen = null;
   const r8 = await raceTimeout(moz.mozillaSignInFlow({
-    openExternal: async () => true,
     answerPrompt: async s => { captchaSeen = s; return 'ABC'; },
-    intervalMs: 10, timeoutMs: 5000,
-  }), 3000);
+  }), 6000);
   ok(r8.settled && !r8.err && !!captchaSeen && captchaSeen.step === 'need_captcha' &&
      captchaSeen.captcha === 'data:image/png;base64,QUJD',
     'H4: the need_captcha prompt receives the core state incl. the captcha data-URL',
     JSON.stringify(captchaSeen && { step: captchaSeen.step, captcha: captchaSeen.captcha }));
 
-  /* ---------- M3: the flow pins its start base ---------- */
-  resetCore(); resetMoz(); S.mode = 'advance'; S.advanceAfter = 100000;
-  const flowP9 = moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 10, timeoutMs: 6000 });
-  await sleep(120);
-  moz.dashboardBase = 'http://127.0.0.1:10999'; S.mainBase = 'http://127.0.0.1:10999'; // BUILD 2059: the pin reads MAIN's base via /api/mozilla/current-base — re-aim main, not only the renderer variable
-  const r9 = await raceTimeout(flowP9, 3000);
-  ok(r9.settled && !!r9.err && /listen|moved|changed/i.test(r9.err.message),
-    'M3: when the dashboard listen changes under a live sign-in, the flow fails honestly instead of polling a dead port',
-    r9.settled ? (r9.err && r9.err.message) : 'never settled');
-  resetMoz();
+  /* ---------- M3: the flow pins its start base ----------
+   * BUILD 2060: DELETED (D-I5) — the renderer holds no base
+   * to pin any more. The host driver locates the base per
+   * call; a listen change under a live flow is the host's
+   * business (ensure-core re-locates), never a renderer
+   * failure. The adoption rule itself is locked in Part D
+   * (prepare keeps a live listen) and in repair2048d S-2r. */
 
   /* ---------- M5: location pick while Connected re-proves ---------- */
   resetCore(); resetMoz();
@@ -426,30 +499,43 @@ async function startHost() {
   ok(!!pingErr && !/Prepare unavailable/.test(pingErr.message) && /dashboard login required/.test(pingErr.message),
     'L3: a ping 401 leads with the core\'s own words, never "Prepare unavailable"', pingErr && pingErr.message);
 
-  /* ---------- L1: contract timeout classes on the wire ---------- */
+  /* ---------- L1: contract timeout classes on the wire ----------
+   * BUILD 2060: the timeout classes moved into the DRIVER
+   * (host/mozilla-arman-driver.js) — the typed routes carry
+   * no per-call timeoutMs on the wire any more, so the wire
+   * record carries none. The classes are pinned on the driver
+   * source: slowest 150 s for the ping stream, normal 10 s
+   * for every other call (the old 60 s prepare class is
+   * retired with the old host). signInStartBrowser is deleted
+   * (the flow starts the PKCE session itself); prepare() is
+   * prepareIfNeeded() now. */
+  const driverSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'mozilla-arman-driver.js'), 'utf8');
   resetCore(); resetMoz();
   await moz.pingLocations(['DE']);
   const pingCall = S.httpCalls.find(c => c[1] === '/api/locations/ping');
-  ok(!!pingCall && pingCall[3] === 150000, 'L1: ping uses the 150 s (slowest) class', String(pingCall && pingCall[3]));
-  /* BUILD 2049 (Item 1): prepare REQUIRES an arranged egress —
-   * a bare prepare is never sent (the old bare-{} first attempt
-   * is deleted); with a donor SOCKS it posts {socks} on the
-   * 60 s (slow) class. */
-  let bareErr = null;
-  try { await moz.prepare(null); } catch (e) { bareErr = e; }
-  ok(!!bareErr && !S.httpCalls.some(c => c[1] === '/api/bootstrap/prepare'),
-    'L1→2049: prepare(null) refuses — a bare prepare is never sent', bareErr && bareErr.message);
-  await moz.prepare('127.0.0.1:11808');
-  const prepCall = S.httpCalls.find(c => c[1] === '/api/bootstrap/prepare');
-  ok(!!prepCall && prepCall[3] === 60000 && prepCall[2] && prepCall[2].socks === '127.0.0.1:11808',
-    'L1: prepare {socks} uses the 60 s (slow) class', String(prepCall && prepCall[3]));
-  await moz.signInStartBrowser();
-  const startCall = S.httpCalls.find(c => c[1] === '/api/signin');
-  ok(!!startCall && startCall[3] === 10000, 'L1: a normal call uses the 10 s class', String(startCall && startCall[3]));
+  ok(!!pingCall && pingCall[2] && JSON.stringify(pingCall[2].codes) === '["DE"]',
+    'L1: ping drives POST /api/locations/ping {codes} through the typed stream route', JSON.stringify(pingCall));
+  ok(/timeoutSlowestMs:\s*150 \* 1000/.test(driverSrc) &&
+     /setTimeout\(\(\) => controller\.abort\(\), MOZILLA_ARMAN\.timeoutSlowestMs\)/.test(driverSrc),
+    'L1: ping uses the 150 s (slowest) class (driver pingLocationsLive overall bound)', 'timeoutSlowestMs present');
+  /* BUILD 2049 (Item 1) re-pinned: prepareIfNeeded with the
+   * donor off proceeds WITHOUT posting a bootstrap prepare
+   * (a bare prepare is never sent); the bootstrap call, when
+   * a donor drives it, rides the driver's normal 10 s class. */
+  const prepBefore = S.httpCalls.filter(c => c[1] === '/api/bootstrap/prepare').length;
+  const prepVerdict = await moz.prepareIfNeeded({});
+  ok(prepVerdict && prepVerdict.verdict === 'proceed' &&
+     S.httpCalls.filter(c => c[1] === '/api/bootstrap/prepare').length === prepBefore,
+    'L1→2049: prepareIfNeeded with the donor off proceeds with NO bootstrap prepare posted', JSON.stringify(prepVerdict));
+  ok(/timeoutNormalMs:\s*10 \* 1000/.test(driverSrc),
+    'L1: a normal call uses the 10 s class (driver _json default timeout)', 'timeoutNormalMs present');
+  await moz.locations();
+  const locCall = S.httpCalls.find(c => c[0] === 'GET' && c[1] === '/api/locations');
+  ok(!!locCall, 'L1: a normal typed call (GET /api/locations) reaches the core through the driver', JSON.stringify(locCall));
 
   /* ---------- poll ceases after a terminal step (invariant) ---------- */
   resetCore(); resetMoz();
-  const doneState = await moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 10, timeoutMs: 5000 });
+  const doneState = await moz.mozillaSignInFlow({});
   const pollsAtDone = S.polls;
   await sleep(120);
   ok(doneState.step === 'done' && S.polls === pollsAtDone,
@@ -493,8 +579,14 @@ async function startHost() {
   ok(/emberPrompt\(label/.test(signInFn) && /\(s && s\.captcha\) \|\| undefined, \{ kind: 'signin' \}\)/.test(signInFn),
     'H4: app.js passes the state\'s captcha data-URL into the answer prompt (and marks it kind signin, A-9)');
   const verifyFn = sliceOf(appSrc, 'function paintMozillaSignInVerify()', '/* The in-app Mozilla Locations panel');
-  ok(/disabled/.test(verifyFn) && /mozillaSignInFlight/.test(verifyFn),
-    'L4/H3: the paste box is disabled while the (view) sign-in flow is in flight');
+  /* BUILD 2060 (D-I6): the paste box is NEVER disabled by the
+   * flow — the old flow-state gate is deleted (a paste can
+   * only answer the current flow's own session, so there is
+   * nothing to guard). The only disable left is the post-paste
+   * L4 lock (input.disabled = true after a successful paste,
+   * asserted below). */
+  ok(!/mozillaSignInFlight/.test(verifyFn),
+    'L4/H3 (BUILD 2060 D-I6): the paste box carries NO flow-state disable while the view sign-in is in flight');
   ok(/input\.value = ''/.test(verifyFn),
     'L4: the pasted success address is cleared from the DOM after use');
   ok(!/mozillaSignInSessionId/.test(appSrc),

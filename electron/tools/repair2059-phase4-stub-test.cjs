@@ -483,10 +483,18 @@ async function main() {
     ok(tunLeg.includes("require(path.join(hostDir, 'win-service'))") &&
        /new TunManager\(\{[\s\S]*?tunService: createWinService\(\{ log \}\)/.test(tunLeg),
       'I1: leg (iv) wires the REAL win-service seam into its TunManager (createWinService + tunService)');
-    const leg2054 = read('electron/tools/harness2054-mozilla-leg.cjs');
-    ok(leg2054.includes("require(path.join(ROOT, 'host', 'win-service'))") &&
-       /new TunManager\(\{[\s\S]*?tunService: createWinService\(\{ log: hostLog \}\)/.test(leg2054),
-      'I2: leg (xvi) wires the REAL win-service seam into its TunManager (createWinService + tunService)');
+    /* BUILD 2060: leg (xvi) is RETIRED with the Mozilla
+     * tier-(b) legs (harness2054-mozilla-leg.cjs deleted with
+     * the tailer). The seam wiring it pinned survives in leg
+     * (iv) — I1 above — and the demand-start seam itself is
+     * locked by contract-suite T24. This check pins the
+     * retirement: the deleted leg is gone, and no tier-(b)
+     * script invokes it. */
+    ok(!fs.existsSync(path.join(__dirname, 'harness2054-mozilla-leg.cjs')),
+      'I2: BUILD 2060 — leg (xvi) is retired (harness2054-mozilla-leg.cjs deleted); its seam wiring lives in leg (iv), pinned by I1 above');
+    const tierb = read('electron/tools/harness2050-tierb.ps1');
+    ok(!tierb.includes('harness2054-mozilla-leg.cjs') && !tierb.includes('Leg-Mozilla2054'),
+      'I2: BUILD 2060 — no tier-(b) script invokes the deleted leg (xvi)');
   }
   {
     // I3: the CI sequence in miniature — service STOPPED (the

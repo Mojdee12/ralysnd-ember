@@ -102,6 +102,7 @@ const S = {
   mode: 'advance', advanceAfter: 3, polls: 0, signInPosts: 0, deletes: [],
   answers: [], browserAnswers: [], answered: false, statusConnectFailure: '', statusWakeError: '',
   lastState: null, viewSeq: 0, currentViewId: null, viewSettled: {}, viewOpenFails: false,
+  signInGone: false, ensureBase: null,
 };
 function resetCore() {
   S.httpCalls = []; S.polls = 0; S.signInPosts = 0; S.deletes = [];
@@ -120,6 +121,9 @@ function resetCore() {
 async function httpLocalImpl(method, p, body) {
   S.httpCalls.push([method, p, body]);
   const j = (status, json) => ({ status, json, text: '' });
+  /* BUILD 2060 (N1 re-pin): the core ends an abandoned session
+   * itself — the next state read 404s. Checked FIRST. */
+  if (S.signInGone && method === 'GET' && p === '/api/signin/sess1') return j(404, { error: 'session not found' });
   if (S.livePort !== S.corePort) return { status: 0, error: 'dashboard unreachable', json: null, text: '' };
   if (method === 'POST' && p === '/api/signin') {
     S.signInPosts++;
@@ -212,8 +216,23 @@ async function startHost() {
     fetchText: async () => ({ ok: true, text: 'x' }),
     prepareMozillaData: async () => { S.prepCalls++; return { ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:' + S.corePort }; },
     mozillaRecordedListen: async () => S.recorded,
-    mozillaAdoptRecordedListen: async () => adoptAnswer(),
-    mozillaCurrentBase: () => S.mainBase,
+    /* BUILD 2060: adoption lives in ensure-core now (main.js
+     * mozillaEnsureCore → prepareMozillaData's live probe +
+     * the driver connect). This override emulates it using
+     * the suite's adoptSucceeds flag; the old adopt verb +
+     * mozillaCurrentBase deps are retired with the renderer's
+     * dashboard-base pin (D-I5) — the adapter never calls
+     * them. */
+    mozillaEnsureCore: async () => {
+      if (!S.recorded) return { ok: true, base: 'http://127.0.0.1:' + S.corePort, owned: true };
+      const port = Number(String(S.recorded).split(':').pop());
+      if (S.adoptSucceeds && port === S.corePort) {
+        S.livePort = port;
+        S.ensureBase = 'http://' + S.recorded;
+        return { ok: true, base: S.ensureBase, owned: false };
+      }
+      return { ok: false, problem: 'notAnswering', error: 'the recorded listen did not answer (no Mozilla core there)' };
+    },
     mozillaClearSignInStorage: async () => { S.storageClears++; return true; },
     mozillaDashboard: async (opts) => dashboardAnswer(opts.method, opts.path, opts.body, opts.timeoutMs),
     startSignInView: () => {
@@ -231,15 +250,33 @@ async function startHost() {
 
 (async () => {
   await startHost();
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
   eval(ctrlSrc);
   const EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers && EC.controllers.mozilla, 'A: controllers load under the stub');
   const moz = EC.controllers.mozilla;
   EC.engineState.on((e, w) => S.words.push(e + ':' + w));
   const resetMoz = () => {
-    moz._corePreparedSession = true;
-    moz.dashboardBase = 'http://127.0.0.1:10820';
-    S.answered = false;
+    /* BUILD 2060: the dashboardBase / _corePreparedSession
+     * props are dead with the old controller. The inner's
+     * exactly-once DELETE set and per-step prompt counts are
+     * per-instance and survive across legs — clear both here
+     * (the same reset resetCore does for S.deletes/S.answers). */
+    if (moz._inner && moz._inner._deletedSignInIds) moz._inner._deletedSignInIds.clear();
+    if (moz._inner && moz._inner._promptedSteps) moz._inner._promptedSteps.clear();
+    S.answered = false; S.signInGone = false; S.ensureBase = null;
+  };
+  /* Wait for the in-flight flow's host view to open (the
+   * adapter always opens its own view through the host
+   * route — the test settles THAT view, never a passed stub). */
+  const waitView = async () => {
+    for (let i = 0; i < 200 && !S.currentViewId; i++) await sleep(10);
+    return S.currentViewId;
   };
 
   /* ---------- N5: the dead pollSignIn is gone ---------- */
@@ -248,40 +285,32 @@ async function startHost() {
 
   /* ---------- N2 (renderer side): adoption is main's probe ---------- */
   resetCore(); resetMoz();
-  moz._corePreparedSession = false;
   S.corePort = 10821; S.livePort = 10820; S.recorded = '127.0.0.1:10821'; S.adoptSucceeds = false;
   let adoptErr = null;
   try { await moz.ensureCoreRunning(); } catch (e) { adoptErr = e; }
   ok(!!adoptErr && /did not answer/.test(adoptErr.message),
     'N2: when main\'s recorded-listen probe fails, sign-in prep fails honestly (no adoption by read)',
     adoptErr && adoptErr.message);
-  ok(moz.dashboardBase === 'http://127.0.0.1:10820',
-    'N2: a failed adoption probe leaves the renderer base unchanged', moz.dashboardBase);
+  ok(S.ensureBase === null,
+    'N2: a failed adoption probe settles no base (nothing is adopted)', String(S.ensureBase));
 
   resetCore(); resetMoz();
-  moz._corePreparedSession = false;
   S.corePort = 10821; S.livePort = 10820; S.recorded = '127.0.0.1:10821'; S.adoptSucceeds = true; S.prepCalls = 0;
-  const rAdopt = await raceTimeout(moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 10, timeoutMs: 5000 }), 3000);
+  const rAdopt = await raceTimeout(moz.mozillaSignInFlow({}), 6000);
   ok(rAdopt.settled && !rAdopt.err && rAdopt.val && rAdopt.val.step === 'done',
     'N2: adoption succeeds because MAIN probed the recorded listen (the read alone mutates nothing in this stub)',
     rAdopt.err && rAdopt.err.message);
-  ok(moz.dashboardBase === 'http://127.0.0.1:10821' && S.prepCalls === 0,
+  ok(S.ensureBase === 'http://127.0.0.1:10821' && S.prepCalls === 0,
     'N2: the adopted base is the recorded listen and prepare never ran under the live core',
-    moz.dashboardBase + ' prep=' + S.prepCalls);
+    String(S.ensureBase) + ' prep=' + S.prepCalls);
 
-  /* ---------- M3: the pin is MAIN's actual base ---------- */
-  resetCore(); resetMoz(); S.mode = 'advance'; S.advanceAfter = 100000;
-  const flowPin = moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 10, timeoutMs: 1500 });
-  await sleep(140);
-  S.mainBase = 'http://127.0.0.1:10999'; // main re-aims (a prepare elsewhere); the renderer variable never moves
-  const rPin = await raceTimeout(flowPin, 3000);
-  ok(rPin.settled && !!rPin.err && /listen|changed/i.test(rPin.err.message) && !/not verified in time/.test(rPin.err.message),
-    'M3: when MAIN\'s base changes mid-flow, the flow fails honestly against the real state (not the renderer variable)',
-    rPin.settled ? (rPin.err && rPin.err.message) : 'never settled');
-  /* BUILD 2053 RE-PIN (M4): a pin failure is not a deliberate
-   * user act — the flow fails honestly (asserted above) but NO
-   * core DELETE is sent; the core's 15-min bound ends it. */
-  ok(S.deletes.length === 0, 'M3: the pin failure sends NO core session DELETE (BUILD 2053 M4)', 'deletes=' + S.deletes.length);
+  /* ---------- M3: the pin is MAIN's actual base ----------
+   * BUILD 2060: DELETED (D-I5) — the renderer holds no base
+   * to pin any more. The host driver locates the base per
+   * call; a listen change under a live flow is the host's
+   * business (ensure-core re-locates), never a renderer
+   * failure. The adoption rule itself is locked in Part D
+   * (prepare keeps a live listen) and in repair2048d S-2r. */
 
   /* ---------- N1 (renderer side): every settle path closes the view ---------- */
   /* BUILD 2059: the flow always opens the in-app view — N1's
@@ -295,10 +324,15 @@ async function startHost() {
     'N1: poll-success settle closes the sign-in view', 'closes=' + S.viewCloseCalls + ' err=' + (rOk.err && rOk.err.message));
 
   resetCore(); resetMoz(); S.mode = 'stay';
-  const rDl = await raceTimeout(moz.mozillaSignInFlow({ openSignInView: viewStub, intervalMs: 10, timeoutMs: 250 }), 2500);
+  /* BUILD 2060 RE-PIN: the renderer deadline is RETIRED —
+   * the settle that closes the view is the CORE ending the
+   * session (404 on the state read). The flow fails with the
+   * core's words and its finally still closes the view. */
+  S.signInGone = true;
+  const rDl = await raceTimeout(moz.mozillaSignInFlow({}), 5000);
   await sleep(50); // BUILD 2059: see rOk — drain the fire-and-forget settle close
-  ok(rDl.settled && !!rDl.err && S.viewCloseCalls >= 1,
-    'N1: the deadline settle closes the sign-in view', 'closes=' + S.viewCloseCalls);
+  ok(rDl.settled && !!rDl.err && /The sign-in session ended/.test(rDl.err.message) && S.viewCloseCalls >= 1,
+    'N1: the core-bound settle closes the sign-in view', 'closes=' + S.viewCloseCalls);
 
   /* BUILD 2053 fix round (W7) RE-PIN: cancelSignInFlow() is
    * removed (zero callers); the lifecycle cancel path is
@@ -321,8 +355,12 @@ async function startHost() {
 
   /* ---------- N4: answer hand-off failures (BUILD 2053 M4: NO session DELETE) ---------- */
   resetCore(); resetMoz(); S.mode = 'answerfail-browser';
-  const rB = await raceTimeout(moz.mozillaSignInFlow({
-    openSignInView: async () => ({ code: 'C1', state: 'ST8', error: '' }), intervalMs: 10, timeoutMs: 5000 }), 3000);
+  /* BUILD 2060: the passed openSignInView is IGNORED — the
+   * hand-back arrives by settling the HOST view's result. */
+  const flowB = moz.mozillaSignInFlow({});
+  await sleep(300);
+  S.viewSettled[await waitView()] = { code: 'C1', state: 'ST8', error: '' };
+  const rB = await raceTimeout(flowB, 8000);
   /* BUILD 2053 RE-PIN (M4): hand-off failures no longer DELETE
    * the session — the flow still fails with the same error;
    * DELETE is reserved for deliberate user acts only. */
@@ -332,15 +370,21 @@ async function startHost() {
 
   resetCore(); resetMoz(); S.mode = 'answerfail-code';
   const rC = await raceTimeout(moz.mozillaSignInFlow({
-    openExternal: async () => true,
-    answerPrompt: async () => '123456', intervalMs: 10, timeoutMs: 5000 }), 3000);
+    answerPrompt: async () => '123456' }), 8000);
   ok(rC.settled && !!rC.err && /answer route broke/.test(rC.err.message) && S.deletes.length === 0,
     'N4: a failed step answer sends NO session DELETE before the flow fails (BUILD 2053 M4)',
     (rC.err && rC.err.message) + ' deletes=' + S.deletes.length);
 
   resetCore(); resetMoz(); S.mode = 'noauthurl';
-  const rN = await raceTimeout(moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 10, timeoutMs: 5000 }), 3000);
-  ok(rN.settled && !!rN.err && S.deletes.length === 0,
+  /* BUILD 2060: with no auth_url the new flow has no view to
+   * open and polls on — the failure surfaces when the CORE
+   * ends the session (404), with its own words and NO
+   * session DELETE (the session was never presented). */
+  const flowN = moz.mozillaSignInFlow({});
+  await sleep(300);
+  S.signInGone = true;
+  const rN = await raceTimeout(flowN, 8000);
+  ok(rN.settled && !!rN.err && /The sign-in session ended/.test(rN.err.message) && S.deletes.length === 0,
     'N4: a missing auth_url sends NO session DELETE before the flow fails (BUILD 2053 M4)',
     (rN.err && rN.err.message) + ' deletes=' + S.deletes.length);
 
@@ -350,7 +394,11 @@ async function startHost() {
    * not a refused external browser. The flow still fails
    * with the host's words and sends NO session DELETE. */
   resetCore(); resetMoz(); S.mode = 'happy'; S.viewOpenFails = true;
-  const rO1 = await raceTimeout(moz.mozillaSignInFlow({ intervalMs: 10, timeoutMs: 5000 }), 3000);
+  /* BUILD 2060 (M4, inner fix): a view that FAILS TO OPEN is a
+   * host failure, not a user back-out — the inner controller
+   * now throws the open rejection WITHOUT a session DELETE
+   * (regression lock for the fix). */
+  const rO1 = await raceTimeout(moz.mozillaSignInFlow({}), 8000);
   ok(rO1.settled && !!rO1.err && /could not be opened/.test(rO1.err.message) && S.deletes.length === 0,
     'G5-1: a refused view open sends NO session DELETE before the flow fails (BUILD 2053 M4)',
     (rO1.err && rO1.err.message) + ' deletes=' + S.deletes.length);
@@ -361,20 +409,24 @@ async function startHost() {
    * without surgery — and a flow left polling past its race window
    * poisons the next case through the single-flight join. */
   const ctrlSrcG51 = require('fs').readFileSync(require('path').join(__dirname, '..', 'renderer', 'controllers.js'), 'utf8');
-  /* BUILD 2053 RE-PIN (M4): the missing-bridge throw is a
-   * failure exit, not a deliberate act — it is NOT preceded by
-   * a session DELETE any more. */
-  ok(/if \(!openExternal\) \{ throw new Error\('No sign-in view or browser bridge available/.test(ctrlSrcG51),
-    'G5-1 (source): the missing-bridge throw is NOT preceded by a session DELETE (BUILD 2053 M4)');
+  /* BUILD 2060 RE-PIN (M4): the missing-bridge guard is
+   * OBSOLETE — the adapter always opens its own view
+   * (mozillaSignInFlow wires openSignInView to its own
+   * _openSignInView) and never consults openExternal, so
+   * there is no bridge whose absence could throw. The
+   * behavioural lock is the rO1 leg above. */
+  const flowSlice = ctrlSrcG51.slice(ctrlSrcG51.indexOf('async mozillaSignInFlow(opts) {'),
+    ctrlSrcG51.indexOf('  _promptAnswer(step, state) {'));
+  ok(/openSignInView: \(url\) => this\._openSignInView\(url\)/.test(flowSlice) && !/openExternal/.test(flowSlice),
+    'G5-1 (source): the adapter always opens its own view and never consults an external bridge (BUILD 2060)');
 
   /* ---------- M2 variant: wrong-code retry, both stamp sub-cases ---------- */
   for (const mode of ['wrongcode-same', 'wrongcode-bump']) {
     resetCore(); resetMoz(); S.mode = mode;
     let promptCalls = 0;
     const rW = await raceTimeout(moz.mozillaSignInFlow({
-      openExternal: async () => true,
       answerPrompt: async () => { promptCalls++; return 'code' + promptCalls; },
-      intervalMs: 10, timeoutMs: 5000 }), 3000);
+    }), 8000);
     ok(rW.settled && !rW.err && promptCalls === 2 && S.answers.length === 2,
       'M2v (' + mode + '): a wrong code earns exactly ONE re-prompt for the persisting step, then the flow completes',
       'prompts=' + promptCalls + ' answers=' + S.answers.length + ' err=' + (rW.err && rW.err.message));
@@ -449,11 +501,20 @@ async function startHost() {
   const signInFn = sliceOf(appSrc, 'async function mozillaSignIn()', 'function paintMozillaSignInVerify()');
   ok(/dismissEmberDialog\(\)/.test(signInFn),
     'N3: the sign-in flow\'s settle dismisses any open prompt dialog');
-  ok(/refreshMozillaVerifyDisabled\(\)/.test(signInFn),
-    'L4: starting a view flow re-evaluates an already-painted paste-verify box\'s disabled state');
+  /* BUILD 2060 (D-I6): the paste box is NEVER disabled by a
+   * view flow, so there is no disabled state to re-evaluate
+   * on flow start — refreshMozillaVerifyDisabled is DELETED
+   * with the disable logic itself. */
+  ok(!/refreshMozillaVerifyDisabled/.test(appSrc),
+    'L4 (BUILD 2060 D-I6): no flow-start disabled-state re-evaluation exists — the box is never disabled by a flow');
   const verifyFn = sliceOf(appSrc, 'function paintMozillaSignInVerify()', '/* The in-app Mozilla Locations panel');
-  ok(/if \(mozillaSignInFlight && mozillaSignInUsesView\) return;/.test(verifyFn),
-    'L4: the paste box\'s click guard reads the LIVE flight state, not the creation-time snapshot');
+  /* BUILD 2060 (D-I6): the click guard reads the LIVE flight
+   * state via activeSignInId() (a paste answers only the
+   * current flow's pending session) — the old early-return
+   * guard (mozillaSignInFlight && mozillaSignInUsesView) is
+   * deleted with the disable logic. */
+  ok(/CTRLS\.mozilla\.activeSignInId\(\)/.test(verifyFn) && !/mozillaSignInUsesView/.test(verifyFn),
+    'L4: the paste box\'s click guard reads the LIVE flight state (activeSignInId), not the creation-time snapshot');
 
   /* ================= Part D — real main.js host functions + HTTP routes ================= */
   {

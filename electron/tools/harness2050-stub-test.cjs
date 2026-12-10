@@ -256,7 +256,7 @@ async function sectionSeam() {
 function sectionTierB() {
   console.log('G. tier-(b) runner legs — source pins (legs run on the CI runner)');
   const ps1 = fs.readFileSync(path.join(__dirname, 'harness2050-tierb.ps1'), 'utf8');
-  for (const leg of ['Leg-JobObject', 'Leg-LanternRepair', 'Leg-LanternH2C', 'Leg-TunSession', 'Leg-GetIfEntry2', 'Leg-MozillaParentDeath', 'Leg-R35BlockedMain']) {
+  for (const leg of ['Leg-JobObject', 'Leg-LanternRepair', 'Leg-LanternH2C', 'Leg-TunSession', 'Leg-GetIfEntry2', 'Leg-R35BlockedMain']) {
     ok(ps1.includes('function ' + leg), 'G: tier-b script defines ' + leg);
   }
   ok(ps1.includes('fabricated') && ps1.includes('S-1-5-21-'), 'G: the Lantern leg fabricates an untrusted owner SID (lanternd-poison precedent)');
@@ -272,13 +272,17 @@ function sectionTierB() {
    * the leg FILES. Every Invoke-LegNode target must resolve
    * to a file beside this suite, or the gate fails HERE. */
   const legInvocations = [...ps1.matchAll(/Invoke-LegNode\s+'([^']+\.cjs)'/g)].map((m) => m[1]);
+  /* BUILD 2060: the four Mozilla legs (2050-mozilla,
+   * 2052-contract, 2053-store, 2054-mozilla) are RETIRED —
+   * deleted with the tailer; their coverage is
+   * mozilla2060-contract-test.cjs + contract-suite T8/T9/T13/
+   * T21. Five legs remain (lantern twice). */
   const knownLegFiles = ['harness2050-jobobject-leg.cjs', 'harness2050-lantern-leg.cjs', 'harness2050-tun-leg.cjs',
-    'harness2050-mozilla-leg.cjs', 'harness2050-r35-leg.cjs', 'harness2052-mozilla-contract-leg.cjs',
-    'harness2053-mozilla-store-leg.cjs', 'harness2054-mozilla-leg.cjs', 'harness2055-leg.cjs'];
-  ok(legInvocations.length === 10, 'G: tier-b invokes exactly the ten known leg calls (lantern twice; got ' + legInvocations.length + ')',
+    'harness2050-r35-leg.cjs', 'harness2055-leg.cjs'];
+  ok(legInvocations.length === 6, 'G: tier-b invokes exactly the six known leg calls (lantern twice; got ' + legInvocations.length + ')',
     JSON.stringify(legInvocations));
   ok(JSON.stringify([...new Set(legInvocations)].sort()) === JSON.stringify([...knownLegFiles].sort()),
-    'G: tier-b leg files are exactly the nine known legs — a deleted leg with a live invocation fails here, not on the runner',
+    'G: tier-b leg files are exactly the five known legs — a deleted leg with a live invocation fails here, not on the runner',
     JSON.stringify([...new Set(legInvocations)].sort()));
   for (const legFile of legInvocations) {
     ok(fs.existsSync(path.join(__dirname, legFile)), 'G: tier-b leg file exists: ' + legFile);

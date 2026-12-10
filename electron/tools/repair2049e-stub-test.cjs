@@ -135,6 +135,16 @@ async function startHost() {
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     mozillaDashboard: async (opts) => httpLocal(opts.method, opts.path, opts.body),
+    /* BUILD 2060 (B-1): ensure-core is the HOST's job now —
+     * the stub host's default claims a live core without
+     * starting one, so a stopped core would answer status 0
+     * to every call. This override emulates main.js: a
+     * stopped core is STARTED (proc.start:mozilla in the
+     * order log) before the prepare runs. */
+    mozillaEnsureCore: async () => {
+      if (!S.procRunning['mozilla']) { S.procRunning['mozilla'] = true; S.order.push('proc.start:mozilla'); }
+      return { ok: true, base: 'http://127.0.0.1:10821', owned: true };
+    },
     storeGet: async k => (k in S.storeData ? S.storeData[k] : null),
     storeSet: async (k, v) => { S.storeData[k] = v; },
   });
@@ -165,6 +175,12 @@ function extractFn(src, marker) {
 
 (async () => {
   await startHost();
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
   eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   EC = global.window.EmberControllers;
   moz = EC.controllers.mozilla;

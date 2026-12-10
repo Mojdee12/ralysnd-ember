@@ -176,12 +176,17 @@ function sectionMainPins() {
   const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
   ok(main.includes('skipSpawnDir: isLanternDataPath'),
     'D: proc-manager is constructed with skipSpawnDir: isLanternDataPath (WS-B §5 item 1)');
-  ok(main.includes('captureMozillaOffset(logDir') && main.indexOf('captureMozillaOffset(logDir') < main.indexOf('procManager.start(withExeKey(p, corePaths))'),
-    'D: the Mozilla offset is captured BEFORE the spawn (S-8)');
-  ok(main.includes('mozillaGate.wrapEmit(emitSvcEvent)') && main.includes('mozillaGate.attach(tailer)'),
-    'D: the MozillaTailGate wraps proc-manager\'s emit sink and the tailer attaches to it');
-  ok(main.includes('attachMozillaTailer({ logDir, primeOffset: off'),
-    'D: the tailer attaches after the spawn, primed at the captured offset');
+  /* BUILD 2060: the tailer is DELETED (S-8 offset capture,
+   * MozillaTailGate, attachMozillaTailer — all gone with
+   * host/mozilla-tailer.js). Log tailing is now the driver's
+   * logs() API poll, started by mozillaEnsureCore once the
+   * core is up, and the core lifecycle is the driver's. */
+  ok(!main.includes('mozilla-tailer') && !main.includes('MozillaTailGate') && !main.includes('attachMozillaTailer') && !main.includes('captureMozillaOffset'),
+    'D: BUILD 2060 — no tailer/gate/offset-capture reference survives in main.js');
+  ok(main.includes('mozillaDriverApi') && main.includes('mozillaEnsureCore') && main.includes('mozillaStopDriverCore'),
+    'D: BUILD 2060 — main.js wires the driver (mozillaDriverApi / mozillaEnsureCore / mozillaStopDriverCore) instead of the deleted tailer/gate');
+  ok(main.includes('startMozillaLogPoll') && main.indexOf('startMozillaLogPoll(api)') > main.indexOf('async function mozillaEnsureCore'),
+    'D: BUILD 2060 — the logs() poller starts inside mozillaEnsureCore, once the core is up (replaces the primed tailer attach)');
   const ready = main.slice(main.indexOf('app.whenReady()'));
   /* SCAN 2050 ROUND 2 (R2-03) re-pin: the original pin asserted
    * converge fires on did-finish-load. That gating was the

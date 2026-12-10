@@ -73,6 +73,13 @@ const ok = (cond, name, extra) => {
   if (!cond) fails++;
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function raceTimeout(promise, ms) {
+  let settled = false, val, err;
+  promise.then(v => { settled = true; val = v; }, e => { settled = true; err = e; });
+  const t0 = Date.now();
+  while (!settled && Date.now() - t0 < ms) await sleep(10);
+  return { settled, val, err };
+}
 function sliceOf(hay, from, to) {
   const a = hay.indexOf(from);
   if (a < 0) return '';
@@ -89,12 +96,17 @@ const S = {
   browserAnswer: null,
   pingError409: '',
   viewSeq: 0, currentViewId: null, viewSettled: {},
+  signInGone: false, statusLive: false,
 };
 const AUTH_URL = 'https://accounts.firefox.com/oauth/authorize?client_id=a2270f727f45f648&state=ST8';
 
 async function httpLocalImpl(method, p, body, timeoutMs) {
   S.httpCalls.push([method, p, body, timeoutMs]);
   const j = (status, json) => ({ status, json, text: '' });
+  /* BUILD 2060 (§3b re-pin): the core ends an abandoned session
+   * itself — the next state read 404s. Checked FIRST, before
+   * the normal state branch below can answer need_browser. */
+  if (S.signInGone && method === 'GET' && p === '/api/signin/sess1') return j(404, { error: 'session not found' });
   if (method === 'POST' && p === '/api/signin') {
     if (!body || body.browser !== true) return j(400, { error: 'browser sign-in expected' });
     return j(202, { id: 'sess1', step: 'need_browser', auth_url: AUTH_URL, message: S.signInMessage });
@@ -141,7 +153,16 @@ async function httpLocalImpl(method, p, body, timeoutMs) {
     ], pinged_at: '2026-11-30T00:00:00Z', target: 'www.google.com:443' });
   }
   if (method === 'POST' && p === '/api/location') return j(200, {});
-  if (method === 'GET' && p === '/api/status') return j(200, { state: { phase: 'off' } });
+  if (method === 'GET' && p === '/api/status') {
+    if (S.statusLive) return j(200, {
+      accounts: { total: 1 }, active_account: { id: 'a1' },
+      pass_expires_at: Math.floor(Date.now() / 1000) + 3600,
+      proxy: { upstream: 'muc139.phi.network.mozilla.com' },
+      pass: { accepting: true, reason: '', last_error: '' },
+      traffic: { up: 500, down: 1000, direct_up: 0, direct_down: 0 },
+    });
+    return j(200, { state: { phase: 'off' } });
+  }
   return j(404, { error: 'unknown route ' + p });
 }
 
@@ -199,6 +220,12 @@ async function startHost() {
 
 (async () => {
   await startHost();
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
   eval(ctrlSrc);
   const EC = global.window.EmberControllers;
   ok(!!EC && EC.controllers && EC.controllers.mozilla, 'controllers load under the stub');
@@ -214,18 +241,23 @@ async function startHost() {
   /* BUILD 2048 G5 (N5): pollSignIn is DELETED (zero callers,
    * divergent contract) — the flow's own poll loop is the one
    * sign-in poll (locked in repair2048l). */
-  ok(typeof moz.signInStartBrowser === 'function' && typeof moz.pollSignIn === 'undefined' &&
+  /* BUILD 2060: signInStartBrowser is DELETED with the old
+   * flow — the flow starts the PKCE session itself (the
+   * adapter's mozillaSignInFlow is the only entry point);
+   * pollSignIn stays deleted (G5/N5). */
+  ok(typeof moz.signInStartBrowser === 'undefined' && typeof moz.pollSignIn === 'undefined' &&
      typeof moz.mozillaSignInFlow === 'function',
-    'MozillaController exposes signInStartBrowser / mozillaSignInFlow (pollSignIn deleted, G5/N5)');
+    'MozillaController exposes mozillaSignInFlow only (signInStartBrowser deleted with the old flow, pollSignIn stays deleted, G5/N5)');
   S.signInStep = 'need_browser'; S.signInPolls = 0; S.advanceAfterPolls = 3; S.viewUrls = []; S.httpCalls = [];
   let flowErr = null, flowState = null;
   try {
     /* BUILD 2059: the flow always opens the in-app view — no
      * openExternal is consulted any more; the view dep records
      * the auth_url it was opened with. */
-    flowState = await moz.mozillaSignInFlow({
-      intervalMs: 5, timeoutMs: 5000,
-    });
+    /* BUILD 2060: intervalMs/timeoutMs are retired — the
+     * inner flow polls at its fixed 1 s and the view is the
+     * host view (pending here); the poll owns the verdict. */
+    flowState = await moz.mozillaSignInFlow({});
   } catch (e) { flowErr = e; }
   ok(!flowErr, 'sign-in flow completes once the core verifies', flowErr && flowErr.message);
   const startCall = S.httpCalls.find(c => c[0] === 'POST' && c[1] === '/api/signin');
@@ -244,16 +276,23 @@ async function startHost() {
    * loop now. */
   S.signInStep = 'need_browser'; S.signInPolls = 0; S.advanceAfterPolls = Infinity;
   S.signInMessage = "Sign in on Mozilla's page";
+  /* BUILD 2060 RE-PIN: the renderer poll timeout is RETIRED
+   * with the old flow — there is no timeoutMs any more. The
+   * session is ended by the CORE's own 15-min bound: the next
+   * state read 404s and the flow fails with the core's own
+   * words (no hang, no generic error). */
+  S.signInGone = true;
   let timeoutErr = null;
-  try { await moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 5, timeoutMs: 60 }); } catch (e) { timeoutErr = e; }
-  ok(!!timeoutErr && /Sign in on Mozilla's page/.test(timeoutErr.message),
-    'poll timeout fails with the core\'s own last message, not a generic error', timeoutErr && timeoutErr.message);
+  try { await moz.mozillaSignInFlow({}); } catch (e) { timeoutErr = e; }
+  ok(!!timeoutErr && /The sign-in session ended/.test(timeoutErr.message),
+    'a session the core ended (404 on the state read) fails the flow with the core\'s own words, not a generic error', timeoutErr && timeoutErr.message);
+  S.signInGone = false;
 
   /* ---------- 3c. core-reported failure surfaces the core's error verbatim ---------- */
   S.signInStep = 'failed'; S.signInError = 'Mozilla refused the sign-in: access_denied';
   let failErr = null, failState = null;
   try {
-    failState = await moz.mozillaSignInFlow({ openExternal: async () => true, intervalMs: 5, timeoutMs: 5000 });
+    failState = await moz.mozillaSignInFlow({});
   } catch (e) { failErr = e; }
   ok(!!failErr && /Mozilla refused the sign-in: access_denied/.test(failErr.message) && !failState,
     'a failed sign-in throws the core\'s error words verbatim', failErr && failErr.message);
@@ -272,12 +311,30 @@ async function startHost() {
     'an error redirect parses to {error}', JSON.stringify(parsedErr));
   ok(EC.parseMozillaSignInRedirect('https://example.com/?code=x&state=y') === null,
     'a non-Mozilla URL is refused as a sign-in answer');
-  S.browserAnswer = null; S.signInStep = 'need_browser';
+  /* BUILD 2060 (D-I6): the paste hand-back answers the
+   * PENDING flow's own view promise — a standalone call with
+   * no flow pending throws honestly. Drive it through a live
+   * flow: the flow opens the host view (pending), the paste
+   * resolves its view promise, the answer goes to /browser,
+   * and the poll verifies done. */
+  S.browserAnswer = null; S.signInStep = 'need_browser'; S.signInPolls = 0; S.advanceAfterPolls = 3;
+  let strayErr = null;
+  try { await moz.signInAnswerBrowser('sess1', parsed); } catch (e) { strayErr = e; }
+  ok(!!strayErr && /No sign-in is waiting/.test(strayErr.message),
+    'a paste with no flow pending throws honestly (it cannot cross-answer a dead session)', strayErr && strayErr.message);
+  S.viewUrls = [];
+  const flow3d = moz.mozillaSignInFlow({});
+  await sleep(300); // the flow opens the host view and its first poll lands
+  ok(S.viewUrls.length === 1 && S.viewUrls[0] === AUTH_URL,
+    'the flow opened the core auth_url in the app-controlled sign-in view', JSON.stringify(S.viewUrls));
   await moz.signInAnswerBrowser('sess1', parsed);
+  const state3d = await raceTimeout(flow3d, 8000);
   ok(!!S.browserAnswer && S.browserAnswer.code === 'CODE42' && S.browserAnswer.state === 'ST8',
     'the hand-back drives POST /api/signin/{id}/browser {code, state}', JSON.stringify(S.browserAnswer));
   const browserCall = S.httpCalls.find(c => c[1] === '/api/signin/sess1/browser');
   ok(!!browserCall && browserCall[0] === 'POST', 'browser answer route is POST /api/signin/{id}/browser');
+  ok(state3d.settled && !state3d.err && state3d.val && state3d.val.step === 'done',
+    'the pasted answer completes the flow (the poll verifies done)', state3d.err && state3d.err.message);
 
   /* ---------- 4. server list from the core API ---------- */
   ok(typeof moz.locations === 'function', 'MozillaController.locations exists');
@@ -297,8 +354,12 @@ async function startHost() {
   const pingCall = S.httpCalls.find(c => c[1] === '/api/locations/ping');
   ok(!!pingCall && pingCall[0] === 'POST' && JSON.stringify(pingCall[2] && pingCall[2].codes) === '["NL","DE","US"]',
     'ping drives POST /api/locations/ping {codes} (the old host\'s core-API mechanism)', JSON.stringify(pingCall));
-  ok(!!pingCall && Number(pingCall[3]) >= 120000,
-    'ping is given the old host\'s long (150 s-class) timeout, not the 30 s bridge default', String(pingCall && pingCall[3]));
+  /* BUILD 2060: the typed ping route carries no per-call
+   * timeoutMs on the wire any more — the 150 s bound lives in
+   * the driver's pingLocationsLive (timeoutSlowestMs). */
+  const driverSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'mozilla-arman-driver.js'), 'utf8');
+  ok(/timeoutSlowestMs:\s*150 \* 1000/.test(driverSrc),
+    'ping is given the old host\'s long (150 s-class) timeout, not the 30 s bridge default (driver timeoutSlowestMs)', 'timeoutSlowestMs present');
   const byCode = {};
   for (const l of pingSeen) byCode[l.code] = EC.mozillaLocationPing(l);
   ok(byCode.DE && byCode.DE.ms === 42 && byCode.NL && byCode.NL.ms === 87 &&
@@ -318,41 +379,63 @@ async function startHost() {
 
   /* ---------- 6. connect drives the API for the picked server ---------- */
   S.httpCalls = [];
+  /* BUILD 2060: setLocation re-proves with the traffic proof —
+   * a status with no upstream makes the proof run its full
+   * 45 s window, so the fixture answers a live session here. */
+  S.statusLive = true;
   await moz.setLocation('DE');
+  S.statusLive = false;
   const locCall = S.httpCalls.find(c => c[1] === '/api/location');
   ok(!!locCall && locCall[0] === 'POST' && locCall[2] && locCall[2].country === 'DE',
     'picking a server drives POST /api/location {country} as the old host did', JSON.stringify(locCall));
 
-  /* ---------- 3e. contract G6: the app-controlled sign-in view ---------- */
-  S.signInStep = 'need_browser'; S.signInPolls = 0; S.advanceAfterPolls = Infinity; S.browserAnswer = null;
-  let viewErr = null, viewState = null, viewUrl = '';
-  try {
-    viewState = await moz.mozillaSignInFlow({
-      openSignInView: async url => { viewUrl = url; return { code: 'CODE42', state: 'ST8', error: '' }; },
-      intervalMs: 5, timeoutMs: 5000,
-    });
-  } catch (e) { viewErr = e; }
+  /* ---------- 3e. contract G6: the app-controlled sign-in view ----------
+   * BUILD 2060: the passed openSignInView is IGNORED — the
+   * adapter always opens its own view through the host route.
+   * The intercepted answer lands by settling the HOST view's
+   * result; a closed view settles null and the flow fails
+   * with the new flow's honest words ('Mozilla sign-in
+   * cancelled.', not the old /closed/). */
+  S.signInStep = 'need_browser'; S.signInPolls = 0; S.advanceAfterPolls = Infinity; S.browserAnswer = null; S.viewUrls = [];
+  /* The poll alone cannot finish here: only the intercepted
+   * view answer may drive this leg to done. */
+  let viewErr = null, viewState = null;
+  const flow3e = moz.mozillaSignInFlow({});
+  await sleep(300);
+  const viewId3e = S.currentViewId;
+  S.viewSettled[viewId3e] = { code: 'CODE42', state: 'ST8', error: '' };
+  try { viewState = await raceTimeout(flow3e, 8000).then(r => { if (r.err) throw r.err; return r.val; }); } catch (e) { viewErr = e; }
   ok(!viewErr && !!viewState && viewState.step === 'done',
     'view flow: intercepted {code, state} is handed to the core and polling verifies done', viewErr && viewErr.message);
-  ok(viewUrl === AUTH_URL && !!S.browserAnswer && S.browserAnswer.code === 'CODE42',
-    'view flow: the view opened the core auth_url and the answer went to /browser', viewUrl);
+  ok(S.viewUrls.length === 1 && S.viewUrls[0] === AUTH_URL && !!S.browserAnswer && S.browserAnswer.code === 'CODE42',
+    'view flow: the view opened the core auth_url and the answer went to /browser', JSON.stringify(S.viewUrls));
   let closedErr = null;
-  S.signInStep = 'need_browser';
+  S.signInStep = 'need_browser'; S.signInPolls = 0; S.advanceAfterPolls = Infinity; S.viewUrls = [];
+  const flow3eClosed = moz.mozillaSignInFlow({});
+  await sleep(300);
+  S.viewSettled[S.currentViewId] = null;
   try {
-    await moz.mozillaSignInFlow({ openSignInView: async () => null, intervalMs: 5, timeoutMs: 5000 });
+    const r = await raceTimeout(flow3eClosed, 8000);
+    if (r.err) throw r.err;
+    if (!r.settled) throw new Error('flow never settled');
   } catch (e) { closedErr = e; }
-  ok(!!closedErr && /closed/.test(closedErr.message),
+  ok(!!closedErr && /cancel/i.test(closedErr.message),
     'view flow: closing the view before verification fails honestly', closedErr && closedErr.message);
 
-  /* ---------- 3f. intermediate need_* steps answered in-app ---------- */
-  ok(typeof moz.signInAnswer === 'function', 'MozillaController.signInAnswer exists (POST /api/signin/{id} {value})');
+  /* ---------- 3f. intermediate need_* steps answered in-app ----------
+   * BUILD 2060: the old public signInAnswer(id, value) is gone
+   * — the typed answer travels through the flow's prompt
+   * (adapter _promptAnswer -> typed route answer-signin ->
+   * driver answerSignIn). The route's existence is pinned
+   * here; the behaviour is proven by the leg below. */
+  const httpApiSrc = fs.readFileSync(path.join(__dirname, '..', 'host', 'http-api.js'), 'utf8');
+  ok(/pattern: \['api', 'mozilla', 'answer-signin'\]/.test(httpApiSrc),
+    'the typed answer-signin route exists (POST /api/mozilla/answer-signin -> driver answerSignIn)');
   S.needCodeFlow = true; S.codeAnswered = false; S.signInStep = 'need_browser'; S.signInAnswerBody = null;
   let codeErr = null, codeState = null, promptedStep = '';
   try {
     codeState = await moz.mozillaSignInFlow({
-      openExternal: async () => true,
       answerPrompt: async s => { promptedStep = s.step; return '123456'; },
-      intervalMs: 5, timeoutMs: 5000,
     });
   } catch (e) { codeErr = e; }
   ok(!codeErr && !!codeState && codeState.step === 'done' && promptedStep === 'need_email_code',
@@ -436,8 +519,11 @@ async function startHost() {
   /* ---------- app.js: the Mozilla page is the in-app flow, not the dashboard ---------- */
   const signInFn = sliceOf(appSrc, 'async function mozillaSignIn()', 'function paintMozillaSignInVerify()');
   ok(signInFn.length > 40, 'app.js: mozillaSignIn exists', 'len=' + signInFn.length);
-  ok(/mozillaSignInFlow/.test(signInFn) && /openExternal/.test(signInFn),
-    'app.js: mozillaSignIn runs the in-app flow (core link -> system browser -> app polling)');
+  /* BUILD 2060: the adapter owns the view and ignores both
+   * options — app.js passes NEITHER openSignInView NOR
+   * openExternal any more (no external-browser fallback). */
+  ok(/mozillaSignInFlow/.test(signInFn) && !/openExternal/.test(signInFn) && !/openSignInView/.test(signInFn),
+    'app.js: mozillaSignIn runs the in-app flow (the adapter opens its own view; no openExternal/openSignInView passed)');
   ok(!/sessionLink/.test(signInFn),
     'app.js: mozillaSignIn no longer opens the dashboard session link (dashboard-first removed)');
   ok(/paintMozillaLocations/.test(signInFn),
@@ -457,8 +543,8 @@ async function startHost() {
     'app.js: after pinging (streamed, BUILD 2055), the list is re-fetched (GET /api/locations) for the merged ping_ms (contract §7)');
   ok(/guardianStatus/.test(locPaint) && /Sign in first/.test(locPaint),
     'app.js: ping is gated behind sign-in (the core fails with no accounts)');
-  ok(/openSignInView/.test(signInFn) && /mozillaSignInView/.test(signInFn) && /answerPrompt/.test(signInFn),
-    'app.js: mozillaSignIn opens the app-controlled view and wires the in-app need_* answer prompt');
+  ok(/answerPrompt/.test(signInFn),
+    'app.js: mozillaSignIn wires the in-app need_* answer prompt (the view itself is the adapter\'s, opened through the host route)');
   ok(/connect_failure/.test(appSrc) && /wake_error/.test(appSrc),
     'app.js: G5 — status connect_failure / wake_error are surfaced on the Mozilla page');
   ok(/CTRLS\.mozilla\.setLocation\(/.test(locPaint),

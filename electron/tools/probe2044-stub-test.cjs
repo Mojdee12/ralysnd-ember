@@ -65,7 +65,29 @@ const ok = (cond, name) => {
    * fails, the spawn path runs, and the traffic proof returns
    * at once on its fetch leg (fetchOk with no status). §6
    * re-points this function to the 403/200 sequence. */
-  let httpLocalFn = async () => { throw new Error('Mozilla core dashboard unreachable (the core may not be running).'); };
+  /* BUILD 2060: the new connect flow reads status BEFORE the
+   * donor-'off' early return (prepareIfNeeded), confirms setOn
+   * via status, and refreshes accounts — so the dashboard must
+   * ANSWER those three. The status carries a LIVE session
+   * (upstream + accepting pass): the traffic proof returns on
+   * its first iteration only when the status names an upstream
+   * (a status that answers WITHOUT one makes the proof wait
+   * the full 45 s and lose the inner controller's 45 s race —
+   * the old flow's instant return needed a THROWING dashboard,
+   * which prepareIfNeeded no longer tolerates). */
+  let httpLocalFn = async (opts) => {
+    const p = (opts && opts.path) || '';
+    if (p === '/api/status') return { status: 200, json: {
+      accounts: { total: 1 }, active_account: { id: 'a1' },
+      pass_expires_at: Math.floor(Date.now() / 1000) + 3600,
+      proxy: { upstream: 'muc139.phi.network.mozilla.com' },
+      pass: { accepting: true, reason: '', last_error: '' },
+      traffic: { up: 500, down: 1000, direct_up: 0, direct_down: 0 },
+    }, text: '' };
+    if (p === '/api/power') return { status: 200, json: {}, text: '' };
+    if (p === '/api/accounts') return { status: 200, json: { accounts: [] }, text: '' };
+    throw new Error('Mozilla core dashboard unreachable (the core may not be running).');
+  };
   const host = await startStubHost({
     hostCall: async (method, params) => {
       calls.push({ method, params });
@@ -76,6 +98,12 @@ const ok = (cond, name) => {
     mozillaDashboard: (opts) => httpLocalFn(opts),
     meta: async () => ({ version: 'stub', userData: 'C:\\fixture\\ud' }),
   });
+/* BUILD 2060: the adapter needs window.MozillaArmanController —
+ * load the arman module first (the sandboxed load the contract
+ * suite uses), before controllers.js is eval'd. */
+{ const armanMod = { exports: {} };
+  new Function('module', 'exports', 'window', fs.readFileSync(path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8'))(armanMod, armanMod.exports, global.window);
+  global.window.MozillaArmanController = armanMod.exports.MozillaArmanController; }
   eval(fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8').replace(/\r\n/g, '\n'));
   const EC = global.window.EmberControllers;
   ok(!!EC && typeof EC.waitProcRunning === 'function',
@@ -96,15 +124,23 @@ const ok = (cond, name) => {
   await EC.waitProcRunning('xray', 8000);
   ok(Date.now() - t1 >= 1500, 'dwell: sustained running accepted after >= 1500 ms (took ' + (Date.now() - t1) + ' ms)');
 
-  // ---- 4. MozillaController.start spawns -app -data-dir ----
+  // ---- 4. BUILD 2060: MozillaController.start goes through ensure-core ----
+  /* The spawn shape moved to the driver (MozillaCoreProcess._start:
+   * ['-app', '-data-dir', <dataDir>] + a stdin pipe — locked
+   * statically in repair2048b). The renderer never spawns: the
+   * start POSTs /api/mozilla/ensure-core, the inner controller
+   * connects, and Connected is earned on the traffic proof
+   * (fetch leg via the stubbed speed-test, no status needed). */
   calls.length = 0;
   const moz = EC.controllers.mozilla;
   moz.running = false; moz.tunRaised = false;
   await moz.start([], null, { proxyMode: true });
+  /* The ensure-core POST travels the typed route, not hostCall —
+   * it is recorded in the stub host's own calls, not `calls`. */
+  const mozEnsure = host.calls.find(c => c.method === 'POST' && c.path === '/api/mozilla/ensure-core');
   const mozStart = calls.find(c => c.method === 'proc.start' && c.params.name === 'mozilla');
-  ok(mozStart && JSON.stringify(mozStart.params.args) ===
-     JSON.stringify(['-app', '-data-dir', 'C:\\fixture\\ud']),
-    'mozilla: spawned with -app -data-dir <userData>, never bare');
+  ok(!!mozEnsure && !mozStart && moz.running === true && EC.engineState.get('mozilla') === 'Connected',
+    'mozilla: start goes through ensure-core (no proc.start), earns Connected');
   await moz.stop();
 
   // ---- 6. FIX ROUND 1 (M2): sessionLink rides a 403, then succeeds ----
