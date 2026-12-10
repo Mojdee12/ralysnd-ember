@@ -48,7 +48,7 @@
 # the pipeline so a CI runner death preserves the completed steps'
 # logs + timings and pinpoints the death section. Full runs every
 # section in the original order (the local full-run behaviour).
-param([string]$AppVersion, [int]$BuildNumber = 2060,
+param([string]$AppVersion, [int]$BuildNumber = 2061,
     [ValidateSet('Full', 'Locks', 'Build', 'ContractSuite', 'TierB', 'Package', 'Smoke')][string]$Stage = 'Full')
 $ErrorActionPreference = 'Stop'
 

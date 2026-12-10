@@ -238,7 +238,7 @@ function createV2rayManager(deps) {
     let current = url;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const res = await new Promise((resolve, reject) => {
-        const req = httpsImpl.get(current, { timeout: FETCH_TIMEOUT_MS, headers: { 'User-Agent': 'Ralysnd-Ember/2060' } }, resolve);
+        const req = httpsImpl.get(current, { timeout: FETCH_TIMEOUT_MS, headers: { 'User-Agent': 'Ralysnd-Ember/2061' } }, resolve);
         req.once('timeout', () => { req.destroy(new Error('subscription fetch timed out after ' + Math.round(FETCH_TIMEOUT_MS / 1000) + ' s')); });
         req.once('error', reject);
       });
