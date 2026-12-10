@@ -390,6 +390,8 @@ const SYNC_IO_DISPOSITIONS = [
   /* host/uninstall-cleanup.js — scope exclusion, #17/#18 analogue */
   ['host/uninstall-cleanup.js', 'statSync', 'scope (#17 analogue)', 'uninstall cleanup only: tapctl existence probe on the explicit uninstall path, never a connect path'],
   ['host/uninstall-cleanup.js', 'rmSync', 'scope (#17 analogue)', 'uninstall cleanup only: data-folder deletion when --delete-data was explicitly requested'],
+  ['host/uninstall-cleanup.js', 'writeFileSync', 'scope (#17 analogue, BUILD 2061)', 'uninstall cleanup only: the aggregated failure report (one short write, once per failed run, on the explicit uninstall path — the file Inno reads back into its abort message)'],
+  ['host/uninstall-cleanup.js', 'unlinkSync', 'scope (#17 analogue, BUILD 2061)', 'uninstall cleanup only: removal of a stale failure report at the start of a run, once per uninstall'],
   /* host/http-api.js — audit site #22 (BUILD 2059 R-HTTP) */
   ['host/http-api.js', 'statSync', '#22', 'static renderer-file handler: the isFile check before serving a renderer asset — a handful of stats per window open, never per poll'],
   ['host/http-api.js', 'readFileSync', '#22', 'static renderer-file handler: serving the renderer\'s own small local files fresh per window open (an updated renderer must never be served stale from a cache)'],

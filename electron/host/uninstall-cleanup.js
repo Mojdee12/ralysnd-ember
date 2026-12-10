@@ -43,6 +43,14 @@
  *      this module never touches the install dir at all (Inno
  *      owns it): warp.json, the wireguard confs, the host log
  *      and the Lantern data all survive a keep-uninstall (L-6).
+ *   BUILD 2061 (W-UNINSTALL, b): when the run fails, the
+ *   aggregated failure list is ALSO written to
+ *   <installRoot>\uninstall-cleanup-failures.txt (one failure
+ *   per line; a stale copy from an earlier run is removed at
+ *   the start, and a clean run writes no file) so Inno can
+ *   show the list in its abort message instead of only an
+ *   exit code. The write is best-effort and never changes
+ *   the verdict.
  *
  * There is deliberately NO RalysndEmberService handling here:
  * on a 2050 uninstall that registration is already gone (the
@@ -74,6 +82,7 @@ const { execFile } = require('child_process');
 
 const AWG_TUNNEL_PREFIX = 'AmneziaWGTunnel$';
 const OVPN_ADAPTER_NAME = 'Ralysnd Ember OpenVPN';
+const FAILURE_REPORT_NAME = 'uninstall-cleanup-failures.txt';
 const SC_ABSENT = 1060;               // ERROR_SERVICE_DOES_NOT_EXIST
 const STOP_POLL_MS = 500;             // 2049 StopServiceAndWait shape
 const STOP_TIMEOUT_MS = 30 * 1000;
@@ -176,6 +185,35 @@ function createCleanup(deps) {
   const pollMs = deps.pollMs != null ? deps.pollMs : STOP_POLL_MS;
   const stopTimeoutMs = deps.stopTimeoutMs != null ? deps.stopTimeoutMs : STOP_TIMEOUT_MS;
   const goneTimeoutMs = deps.goneTimeoutMs != null ? deps.goneTimeoutMs : GONE_TIMEOUT_MS;
+
+  /* BUILD 2061 (W-UNINSTALL, b): the aggregated failure list is
+   * written to <installRoot>\uninstall-cleanup-failures.txt so
+   * Inno can show it in the abort message instead of only an
+   * exit code. The path is deps.failureReportPath when given,
+   * else the install root's file; null when neither is known
+   * (no report then — the exit code is still the verdict).
+   * The file is best-effort and NEVER affects ok/failures: a
+   * report write that cannot happen (read-only tree, a stub
+   * fsx without writeFileSync) must not turn a good cleanup
+   * bad, and a failed cleanup is still reported by exit 1
+   * even if the report itself could not be written. */
+  const failureReportPath = deps.failureReportPath ||
+    (deps.installRoot ? path.join(deps.installRoot, FAILURE_REPORT_NAME) : null);
+  function writeFailureReport(failures) {
+    if (!failureReportPath || typeof fsx.writeFileSync !== 'function') return false;
+    try {
+      fsx.writeFileSync(failureReportPath, failures.join('\r\n') + '\r\n', 'utf8');
+      return true;
+    } catch (e) {
+      logLine('WARNING: could not write the failure report at ' + failureReportPath +
+        ' (' + String((e && e.message) || e) + ') — the exit code still reports the failure');
+      return false;
+    }
+  }
+  function removeStaleFailureReport() {
+    if (!failureReportPath || typeof fsx.unlinkSync !== 'function') return;
+    try { fsx.unlinkSync(failureReportPath); } catch {}
+  }
 
   async function queryState(name) {
     const r = await run(scExe, ['query', name]);
@@ -325,6 +363,10 @@ function createCleanup(deps) {
   async function runCleanup(opts) {
     const deleteData = !!(opts && opts.deleteData);
     const failures = [];
+    // BUILD 2061 (b): a stale report from an earlier failed
+    // uninstall is removed FIRST, so a list Inno shows for
+    // this run is always this run's.
+    removeStaleFailureReport();
     logLine('starting (deleteData=' + deleteData + ')');
     await disarmKillSwitch(failures);
     await removeAWGTunnels(failures);
@@ -341,9 +383,13 @@ function createCleanup(deps) {
     } else {
       logLine('keep-data: nothing outside the install dir was removed');
     }
-    if (failures.length) logLine('INCOMPLETE: ' + failures.join('; '));
-    else logLine('complete');
-    return { ok: failures.length === 0, failures };
+    if (failures.length) {
+      logLine('INCOMPLETE: ' + failures.join('; '));
+      // BUILD 2061 (b): the aggregated list lands in the
+      // report file for Inno's abort message.
+      if (writeFailureReport(failures)) logLine('failure report written to ' + failureReportPath);
+    } else logLine('complete');
+    return { ok: failures.length === 0, failures, reportPath: failures.length ? failureReportPath : null };
   }
 
   return { runCleanup, stopProve, waitGone, queryState };
@@ -372,6 +418,6 @@ async function runUninstallCleanup(opts) {
 module.exports = {
   runUninstallCleanup, createCleanup,
   parseServiceNames, parseServiceState, isAWGTunnelService,
-  AWG_TUNNEL_PREFIX, OVPN_ADAPTER_NAME, SC_ABSENT,
+  AWG_TUNNEL_PREFIX, OVPN_ADAPTER_NAME, FAILURE_REPORT_NAME, SC_ABSENT,
   STOP_POLL_MS, STOP_TIMEOUT_MS, GONE_TIMEOUT_MS,
 };
