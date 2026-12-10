@@ -166,7 +166,7 @@ class EmberSettings extends StatelessWidget {
         else if (urMode)
           _UrSection(ur: ur)
         else
-          _MozillaSection(core: core, bootstrap: bootstrap),
+          _MozillaSection(core: core, bootstrap: bootstrap, settings: settings),
         // Build 2147: the Iran-features panel — every gate
         // DEFAULT OFF; off means the 2146 behaviour exactly.
         if (v2ray) ...[
@@ -1376,8 +1376,16 @@ class _RoutingListsRowState extends State<_RoutingListsRow> {
 }
 
 class _MozillaSection extends StatefulWidget {
-  const _MozillaSection({required this.core, this.bootstrap});
+  const _MozillaSection({
+    required this.core,
+    required this.settings,
+    this.bootstrap,
+  });
   final CoreController core;
+
+  /// Build 2181 (F2): the app settings, for the WARP-backup
+  /// gate (an AppSettings flag, not a core flag).
+  final AppSettings settings;
 
   /// Build 2095 (audit #62): see EmberSettings.bootstrap.
   final MozillaBootstrap? bootstrap;
@@ -1390,6 +1398,13 @@ class _MozillaSectionState extends State<_MozillaSection> {
   bool? _routing;
   bool? _doh;
   String? _transport;
+
+  /// Build 2181 (F1): the shared-relay pool flag and the
+  /// always-on relay flag (network.shared_relay_enabled /
+  /// network.api_relay_enabled). Same unknown-on-failure
+  /// doctrine as the fields above.
+  bool? _sharedRelay;
+  bool? _apiRelayEnabled;
 
   /// Build 2105 (Mozilla features 2–4): the IP-version policy
   /// (dns.ip_version) and the connect-time fast failover
@@ -1431,6 +1446,7 @@ class _MozillaSectionState extends State<_MozillaSection> {
       final servers = dns is Map ? dns['servers'] : null;
       final list = servers is List ? servers : const [];
       final proxy = settings['proxy'];
+      final network = settings['network'];
       if (mounted) {
         setState(() {
           _loadFailed = false;
@@ -1460,6 +1476,12 @@ class _MozillaSectionState extends State<_MozillaSection> {
             _ => 'auto',
           };
           _fastFailover = proxy is Map && proxy['fast_failover'] == true;
+          // Build 2181 (F1): absent is off (the core's zero
+          // value), never a guess.
+          _sharedRelay =
+              network is Map && network['shared_relay_enabled'] == true;
+          _apiRelayEnabled =
+              network is Map && network['api_relay_enabled'] == true;
         });
       }
     } catch (_) {
@@ -1473,6 +1495,8 @@ class _MozillaSectionState extends State<_MozillaSection> {
           _transport = null;
           _ipVersion = null;
           _fastFailover = null;
+          _sharedRelay = null;
+          _apiRelayEnabled = null;
         });
       }
     }
@@ -1665,6 +1689,64 @@ class _MozillaSectionState extends State<_MozillaSection> {
             trailing: _navChevron,
             onTap: () => unawaited(_load()),
           ),
+        // Build 2181 (F1): the shared Guardian relay pool —
+        // the core's fallback when Mozilla is blocked. Default
+        // off; no relay list is configured yet, so the pool is
+        // inert until the owner picks one (the note says so).
+        MapSettingRow(
+          label: l.emberMozillaBootstrapSharedRelayToggle,
+          subtitle: l.emberMozillaBootstrapSharedRelaySub,
+          trailing: Opacity(
+            opacity: _sharedRelay == null ? 0.5 : 1,
+            child: MapToggle(
+              value: _sharedRelay ?? false,
+              onChanged: _busy || _sharedRelay == null
+                  ? null
+                  : (v) => _edit((config) {
+                      final network = config['network'];
+                      if (network is Map<String, Object?>) {
+                        network['shared_relay_enabled'] = v;
+                      }
+                    }),
+            ),
+          ),
+        ),
+        // Build 2181 (F1): the always-on relay for
+        // control-plane requests — the saved relay carries
+        // Mozilla sign-in when the direct path is blocked.
+        // The relay card writes the same pair on save.
+        MapSettingRow(
+          label: l.emberMozillaBootstrapApiRelayToggle,
+          subtitle: l.emberMozillaBootstrapApiRelaySub,
+          trailing: Opacity(
+            opacity: _apiRelayEnabled == null ? 0.5 : 1,
+            child: MapToggle(
+              value: _apiRelayEnabled ?? false,
+              onChanged: _busy || _apiRelayEnabled == null
+                  ? null
+                  : (v) => _edit((config) {
+                      final network = config['network'];
+                      if (network is Map<String, Object?>) {
+                        network['api_relay_enabled'] = v;
+                      }
+                    }),
+            ),
+          ),
+        ),
+        // Build 2181 (F2): the WARP backup — when Mozilla
+        // fails to connect, WARP connects by itself instead.
+        // Default off; an AppSettings flag, so the toggle
+        // writes the app settings, not the core config.
+        MapSettingRow(
+          label: l.emberMozillaBootstrapWarpBackup,
+          subtitle: l.emberMozillaBootstrapWarpBackupSub,
+          trailing: MapToggle(
+            value: widget.settings.mozillaWarpBackupEnabled,
+            onChanged: (v) => widget.settings.update(
+              mozillaWarpBackupEnabled: v,
+            ),
+          ),
+        ),
         // Build 2095 (audit #13): the transport choice the
         // legacy settings page always had (proxy.transport
         // h2/h3) was missing from this section entirely.
@@ -2952,6 +3034,31 @@ class _XraySection extends StatelessWidget {
                   value: s.tunReuseOnReconnect,
                   onChanged: (v) async {
                     s.tunReuseOnReconnect = v;
+                    await _saveSection();
+                    // Build 2181 (F5): the Mozilla engine
+                    // reads the same switch through its
+                    // AndroidCore mirror — one setting gates
+                    // both engines' reconnect reuse.
+                    AndroidCore.tunReuseOnReconnect.value = v;
+                  },
+                ),
+              ),
+              // Build 2181 (F9): the L3 bridge — beside the
+              // TUN-reuse row above. Default OFF: off, every
+              // connect is exactly 2180's; on, a WireGuard /
+              // Tailscale connect runs through the libbox
+              // bridge service (TUN at L3, no SOCKS hop), and
+              // any other profile runs the normal path with
+              // a journaled note.
+              MapSettingRow(
+                label: AppLocalizations.of(context)
+                    .emberSettingsL3Bridge,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsL3BridgeOnlyWireguardTailscale,
+                trailing: MapToggle(
+                  value: s.l3BridgeEnabled,
+                  onChanged: (v) async {
+                    s.l3BridgeEnabled = v;
                     await _saveSection();
                   },
                 ),
@@ -6009,6 +6116,40 @@ class _IranFeatures2147PanelState extends State<_IranFeatures2147Panel> {
           AppLocalizations.of(context).emberSettingsWhenNothingHasProven,
           s.methodRacing,
           (v) => s.methodRacing = v,
+        ),
+        // Build 2181 (F4): sniff guard — adaptive
+        // first-packet hiding for TLS + QUIC handshakes,
+        // learning per path which relays need it. Off by
+        // default; the remember-relays sub-switch is off
+        // by default too (learning then lives only for
+        // the app run).
+        _toggle(
+          AppLocalizations.of(context).emberSettingsSniffGuard,
+          AppLocalizations.of(context).emberSettingsSniffGuardCaption,
+          s.sniffGuardEnabled,
+          (v) => s.sniffGuardEnabled = v,
+        ),
+        _toggle(
+          AppLocalizations.of(context)
+              .emberSettingsSniffGuardRememberRelays,
+          AppLocalizations.of(context)
+              .emberSettingsSniffGuardRememberCaption,
+          s.sniffGuardRememberRelays,
+          (v) => s.sniffGuardRememberRelays = v,
+        ),
+        // Build 2181 FIX (review M3): the masked-SNI-only
+        // sub-switch was default-true and invisible — no
+        // toggle, no UI text. It is a real toggle now, beside
+        // the guard: on (the upstream default), the guard
+        // applies only to profiles whose SNI is set and
+        // differs from the server address.
+        _toggle(
+          AppLocalizations.of(context)
+              .emberSettingsSniffGuardMaskedSniOnly,
+          AppLocalizations.of(context)
+              .emberSettingsSniffGuardMaskedSniOnlyCaption,
+          s.sniffGuardMaskedSniOnly,
+          (v) => s.sniffGuardMaskedSniOnly = v,
         ),
         // Build 2162 (item 1): priority failover, per group —
         // one toggle per subscription, in the same style.

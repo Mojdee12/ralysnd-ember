@@ -3063,6 +3063,40 @@ class XraySettings {
   /// path is byte-identical in behaviour to 2161.
   bool methodRacing = false;
 
+  /// Build 2181 (F4): sniff guard — adaptive first-packet
+  /// hiding for TLS + QUIC handshakes, learning per path
+  /// which relays need it (module: sniff_guard.dart).
+  /// TLS hiding rides the existing fragment outbound;
+  /// QUIC hiding rides the Hysteria2 noise decoy; a
+  /// transport with no hiding primitive gets nothing.
+  /// Default off: off, no hiding is ever emitted and the
+  /// connect path is byte-identical to 2180's.
+  bool sniffGuardEnabled = false;
+
+  /// Build 2181 (F4): the upstream "Only nodes with a
+  /// masked SNI" sub-switch — on (the default), the guard
+  /// applies only to profiles whose SNI is set and differs
+  /// from the server address. Off, every guardable TLS /
+  /// QUIC profile is eligible. Exposed as a real toggle in
+  /// the Iran-features panel (build 2181 FIX, review M3) —
+  /// it must never again be a true-by-default invisible
+  /// behaviour.
+  bool sniffGuardMaskedSniOnly = true;
+
+  /// Build 2181 (F4): the upstream "Remember relays across
+  /// restarts" sub-switch — off (the default), learning
+  /// lives only for the app run and is never written to
+  /// disk. On, the learned set persists in
+  /// [sniffGuardLearnedJson] and is restored at load.
+  bool sniffGuardRememberRelays = false;
+
+  /// Build 2181 (F4): the persisted learned set (the
+  /// store's `toJson`), read only when
+  /// [sniffGuardRememberRelays] is on. Corrupt text reads
+  /// as an empty store — learning restarts from the
+  /// initial rule.
+  String sniffGuardLearnedJson = '';
+
   /// B4: the paste importer recognises remote/inline routing
   /// rule-sets and imports them into the custom rule lists.
   bool rulesetImportEnabled = false;
@@ -3123,6 +3157,19 @@ class XraySettings {
   /// The TUN interface is reused on reconnect where the
   /// platform allows it.
   bool tunReuseOnReconnect = false;
+
+  /// Build 2181 (F9): the L3 bridge — with the gate on, a
+  /// WireGuard / Tailscale connect runs through the libbox
+  /// bridge service (TUN inbound fed by the VpnService fd,
+  /// pre-match `route` straight to the WireGuard/Tailscale
+  /// endpoint; no SOCKS hop, no `bridge` outbound) instead
+  /// of the Xray path. Default OFF: off, every connect is
+  /// exactly 2180's, and a non-WireGuard/Tailscale profile
+  /// with the gate on runs the normal path with a journaled
+  /// note (inert and honest — never a silent no-op, never
+  /// a bridge claim over a protocol the bridge cannot
+  /// carry).
+  bool l3BridgeEnabled = false;
 
   /// Feature #2: PMTU black-hole walk before tunnel start;
   /// the winning size feeds the session's tunnel MTU and is
@@ -3389,6 +3436,12 @@ class XraySettings {
     // Build 2162 gates (items 1, 6), all default off.
     'priorityFailoverGroupIds': priorityFailoverGroupIds,
     'methodRacing': methodRacing,
+    // Build 2181 (F4) sniff-guard gates, all default off
+    // (remember-relays off, masked-SNI-only on).
+    'sniffGuardEnabled': sniffGuardEnabled,
+    'sniffGuardMaskedSniOnly': sniffGuardMaskedSniOnly,
+    'sniffGuardRememberRelays': sniffGuardRememberRelays,
+    'sniffGuardLearnedJson': sniffGuardLearnedJson,
     'rulesetImportEnabled': rulesetImportEnabled,
     'warpPerNetworkLearning': warpPerNetworkLearning,
     'warpDeepSearchEnabled': warpDeepSearchEnabled,
@@ -3405,6 +3458,7 @@ class XraySettings {
     'serviceExceptionsJson': serviceExceptionsJson,
     'conflictWarningsEnabled': conflictWarningsEnabled,
     'tunReuseOnReconnect': tunReuseOnReconnect,
+    'l3BridgeEnabled': l3BridgeEnabled,
     'autoMtu': autoMtu,
     'autoMtuFound': autoMtuFound,
     'dpiLabRacing': dpiLabRacing,
@@ -3843,6 +3897,22 @@ class XraySettings {
     s.warpQuickStart = _storedBool(j, 'warpQuickStart', false);
     s.diagnosticsQrPull = _storedBool(j, 'diagnosticsQrPull', false);
     s.methodRacing = _storedBool(j, 'methodRacing', false);
+    s.sniffGuardEnabled = _storedBool(j, 'sniffGuardEnabled', false);
+    s.sniffGuardMaskedSniOnly = _storedBool(
+      j,
+      'sniffGuardMaskedSniOnly',
+      s.sniffGuardMaskedSniOnly,
+    );
+    s.sniffGuardRememberRelays = _storedBool(
+      j,
+      'sniffGuardRememberRelays',
+      false,
+    );
+    s.sniffGuardLearnedJson = _storedStr(
+      j,
+      'sniffGuardLearnedJson',
+      s.sniffGuardLearnedJson,
+    );
     s.rulesetImportEnabled = _storedBool(j, 'rulesetImportEnabled', false);
     s.warpPerNetworkLearning = _storedBool(
       j,
@@ -3899,6 +3969,7 @@ class XraySettings {
       false,
     );
     s.tunReuseOnReconnect = _storedBool(j, 'tunReuseOnReconnect', false);
+    s.l3BridgeEnabled = _storedBool(j, 'l3BridgeEnabled', false);
     s.autoMtu = _storedBool(j, 'autoMtu', s.autoMtu);
     s.autoMtuFound = _storedInt(j, 'autoMtuFound', s.autoMtuFound);
     s.dpiLabRacing = _storedBool(j, 'dpiLabRacing', s.dpiLabRacing);

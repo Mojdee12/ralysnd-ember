@@ -4069,6 +4069,12 @@ abstract class AppLocalizations {
   /// **'Leak warning: {leakWarning}'**
   String emberHomeLeakWarning(String leakWarning);
 
+  /// No description provided for @emberHomeL3BridgeTo.
+  ///
+  /// In en, this message translates to:
+  /// **'L3 bridge → {kind}'**
+  String emberHomeL3BridgeTo(String kind);
+
   /// No description provided for @emberHomeMobileNetwork.
   ///
   /// In en, this message translates to:
@@ -5759,6 +5765,18 @@ abstract class AppLocalizations {
   /// **'Reuse TUN on reconnect'**
   String get emberSettingsReuseTunOnReconnect;
 
+  /// No description provided for @emberSettingsL3Bridge.
+  ///
+  /// In en, this message translates to:
+  /// **'L3 bridge (WireGuard / Tailscale)'**
+  String get emberSettingsL3Bridge;
+
+  /// No description provided for @emberSettingsL3BridgeOnlyWireguardTailscale.
+  ///
+  /// In en, this message translates to:
+  /// **'WireGuard / Tailscale only — forwards TUN traffic at L3, no SOCKS hop'**
+  String get emberSettingsL3BridgeOnlyWireguardTailscale;
+
   /// No description provided for @emberSettingsRotateTlsFingerprint.
   ///
   /// In en, this message translates to:
@@ -6070,6 +6088,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Sniff TLS'**
   String get emberSettingsSniffTls;
+
+  /// No description provided for @emberSettingsSniffGuard.
+  ///
+  /// In en, this message translates to:
+  /// **'Sniff guard'**
+  String get emberSettingsSniffGuard;
+
+  /// No description provided for @emberSettingsSniffGuardCaption.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide the first TLS and QUIC handshake packet from relays that redirect by SNI, learning per path which relays need it; off by default'**
+  String get emberSettingsSniffGuardCaption;
+
+  /// No description provided for @emberSettingsSniffGuardRememberRelays.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember guarded relays'**
+  String get emberSettingsSniffGuardRememberRelays;
+
+  /// No description provided for @emberSettingsSniffGuardRememberCaption.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the learned list of guarded relays across restarts; off by default'**
+  String get emberSettingsSniffGuardRememberCaption;
+
+  /// No description provided for @emberSettingsSniffGuardMaskedSniOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Only masked-SNI profiles'**
+  String get emberSettingsSniffGuardMaskedSniOnly;
+
+  /// No description provided for @emberSettingsSniffGuardMaskedSniOnlyCaption.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply the guard only to profiles whose SNI is set and differs from the server address; on by default'**
+  String get emberSettingsSniffGuardMaskedSniOnlyCaption;
 
   /// No description provided for @emberSettingsSpeedInNotification.
   ///
@@ -6626,6 +6680,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Connected via {value}'**
   String emberShellConnectedVia(String value);
+
+  /// No description provided for @emberShellEngineSwitchRestartsTunnel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switching engines is a full restart — the current tunnel stops and the new engine connects from scratch.'**
+  String get emberShellEngineSwitchRestartsTunnel;
 
   /// No description provided for @emberShellConnectedViaLantern.
   ///
@@ -8834,6 +8894,108 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The RELAY_KEY secret of your Worker'**
   String get emberMozillaBootstrapTheRelayKeySecret;
+
+  /// No description provided for @emberMozillaBootstrapApiRelaySub.
+  ///
+  /// In en, this message translates to:
+  /// **'Route Mozilla sign-in requests through the saved relay when the direct path is blocked.'**
+  String get emberMozillaBootstrapApiRelaySub;
+
+  /// No description provided for @emberMozillaBootstrapApiRelayToggle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the relay for control-plane requests'**
+  String get emberMozillaBootstrapApiRelayToggle;
+
+  /// No description provided for @emberMozillaBootstrapCopyReport.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy report'**
+  String get emberMozillaBootstrapCopyReport;
+
+  /// No description provided for @emberMozillaBootstrapRelayTestCoreUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'The core could not be reached.'**
+  String get emberMozillaBootstrapRelayTestCoreUnreachable;
+
+  /// No description provided for @emberMozillaBootstrapRelayTestFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay test failed'**
+  String get emberMozillaBootstrapRelayTestFailed;
+
+  /// No description provided for @emberMozillaBootstrapRelayTestPassed.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay test passed'**
+  String get emberMozillaBootstrapRelayTestPassed;
+
+  /// No description provided for @emberMozillaBootstrapReportCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Report copied'**
+  String get emberMozillaBootstrapReportCopied;
+
+  /// No description provided for @emberMozillaBootstrapSharedRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared relay'**
+  String get emberMozillaBootstrapSharedRelay;
+
+  /// No description provided for @emberMozillaBootstrapSharedRelayCouldNot.
+  ///
+  /// In en, this message translates to:
+  /// **'The shared relay could not be turned on.'**
+  String get emberMozillaBootstrapSharedRelayCouldNot;
+
+  /// No description provided for @emberMozillaBootstrapSharedRelaySub.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the shared Guardian relay pool when Mozilla is blocked. No relay list is configured yet.'**
+  String get emberMozillaBootstrapSharedRelaySub;
+
+  /// No description provided for @emberMozillaBootstrapSharedRelayToggle.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared Guardian relay'**
+  String get emberMozillaBootstrapSharedRelayToggle;
+
+  /// No description provided for @emberMozillaBootstrapTestRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Test relay'**
+  String get emberMozillaBootstrapTestRelay;
+
+  /// No description provided for @emberMozillaBootstrapTesting.
+  ///
+  /// In en, this message translates to:
+  /// **'Testing…'**
+  String get emberMozillaBootstrapTesting;
+
+  /// No description provided for @emberMozillaBootstrapWarpBackup.
+  ///
+  /// In en, this message translates to:
+  /// **'WARP backup when Mozilla fails'**
+  String get emberMozillaBootstrapWarpBackup;
+
+  /// No description provided for @emberMozillaBootstrapWarpBackupFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Mozilla failed, and the WARP backup failed too.'**
+  String get emberMozillaBootstrapWarpBackupFailed;
+
+  /// No description provided for @emberMozillaBootstrapWarpBackupOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Mozilla failed — connected via WARP'**
+  String get emberMozillaBootstrapWarpBackupOn;
+
+  /// No description provided for @emberMozillaBootstrapWarpBackupSub.
+  ///
+  /// In en, this message translates to:
+  /// **'If Mozilla fails to connect, connect with WARP instead. Off by default.'**
+  String get emberMozillaBootstrapWarpBackupSub;
 
   /// No description provided for @emberMozillaBootstrapWhenMozillaIsBlocked.
   ///
@@ -17154,6 +17316,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Nothing learned on this network yet — run a diagnosis first.'**
   String get cfnetNoLearned;
+
+  /// No description provided for @emberXraySwitchKeepsTunnelRestartsConnections.
+  ///
+  /// In en, this message translates to:
+  /// **'Switching keeps the tunnel up, but current connections restart.'**
+  String get emberXraySwitchKeepsTunnelRestartsConnections;
 }
 
 class _AppLocalizationsDelegate

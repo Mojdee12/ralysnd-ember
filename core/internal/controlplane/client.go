@@ -53,7 +53,30 @@ var client = func() *http.Client {
 	}
 }()
 
-// SetTransport routes Firefox Accounts, Guardian, and Remote Settings
+// QuickTransport is the default transport that gives up on a server it
+// cannot connect to within wait (the connection and TLS each), so the
+// user's relay is tried then (service.relayFallback), rather than
+// waiting for the default's half a minute. Build 2181, upstream shape
+// with an Ember-native body: the upstream wraps the dial in its
+// Firefox-hello (firefoxtls/utls, not a dependency of this tree), while
+// this tree's control plane already talks to the same endpoints on a
+// plain transport — the fast-fail behaviour is what the fallback
+// needs, not the hello.
+func QuickTransport(wait time.Duration) *http.Transport {
+	t := defaultTransport.Clone()
+	t.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		return resolver.Dial(ctx, network, address)
+	}
+	t.TLSHandshakeTimeout = wait
+	return t
+}
+
+// UsesDefaultTransport reports whether no external transport has been
+// installed (build 2181: the shared-relay recovery only runs on the
+// built-in transport).
+func UsesDefaultTransport() bool { return client.Transport == defaultTransport }
 // requests through transport (nil restores the default transport). It must
 // be called before any control plane request is issued, because the client
 // is shared process-wide.

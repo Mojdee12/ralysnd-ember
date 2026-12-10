@@ -41,6 +41,12 @@ const _latinAllowlist = <String>{
   'tailscale', 'openconnect', 'sudoku', 'ssh', 'webrtc',
   'grpc', 'ws', 'http2', 'http3', 'ech', 'awg', 'wg',
   'hysteria2', 'socks5', 'host', 'port',
+  // Build 2181: 'guardian' — the Mozilla Guardian relay-pool
+  // brand name, kept Latin in the fa shared-relay strings
+  // like 'mozilla' and 'kumiho' above; 'tun' — the TUN
+  // interface token in the fa L3-bridge caption, same class
+  // as 'socks' and 'vpn'.
+  'guardian', 'tun',
 };
 
 CoreController _deadCore() {

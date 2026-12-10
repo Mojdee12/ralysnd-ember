@@ -51,9 +51,11 @@ func (d *Daemon) updateBootstrapConfig(mutate func(*config.Network)) (config.Con
 
 // handleBootstrapRelay saves (or clears) the Worker relay pair as a
 // bootstrap egress: POST /api/bootstrap/relay {"url","key"} — both
-// empty clears. The daemon validates and persists them; the key is
-// stored in the owner-only config, beside the dashboard password
-// hash, and is never echoed back.
+// empty clears. The daemon validates the pair and persists the URL;
+// the key lives in memory only (build 2181: the app keeps it in its
+// SecretStore vault and pushes it here and to /api/relay/key — it is
+// never written to config.json again, and never echoed back). A key
+// stored in an older config.json is cleared on the next save.
 func (s *dashboardServer) handleBootstrapRelay(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		URL string `json:"url"`
@@ -70,21 +72,27 @@ func (s *dashboardServer) handleBootstrapRelay(w http.ResponseWriter, r *http.Re
 	}
 	next, err := s.d.updateBootstrapConfig(func(n *config.Network) {
 		n.BootstrapRelayURL = body.URL
-		n.BootstrapRelayKey = body.Key
+		n.BootstrapRelayKey = ""
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	setRelayKey(body.Key)
 	if err := configureBootstrap(next.Network); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// No configureAPIRelay here: the always-on fallback reads
+	// network.api_relay, which this endpoint does not set (the app
+	// writes it through /api/settings), and the relay transport
+	// reads the in-memory key per request, so the key takes effect
+	// without a rebuild.
 	logx.Info("bootstrap relay saved set=%v", body.URL != "")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"relay_url":     next.Network.BootstrapRelayURL,
-		"relay_key_set": next.Network.BootstrapRelayKey != "",
+		"relay_key_set": body.Key != "",
 	})
 }
 
@@ -120,11 +128,21 @@ func (s *dashboardServer) handleBootstrapPrepare(w http.ResponseWriter, r *http.
 		_ = next
 		controlplane.SetBootstrapSocks(body.Socks)
 	case body.Relay:
-		if cfg.Network.BootstrapRelayURL == "" || cfg.Network.BootstrapRelayKey == "" {
+		// Build 2181 FIX (review M5): the key comes from memory
+		// (pushed by the app from its SecretStore vault), falling
+		// back to a legacy key still stored in an older
+		// config.json — the file key alone no longer proves a
+		// relay is saved, since 2181 saves store the URL with
+		// an empty file key by design.
+		key := relayKeyValue()
+		if key == "" {
+			key = cfg.Network.BootstrapRelayKey
+		}
+		if cfg.Network.BootstrapRelayURL == "" || key == "" {
 			writeError(w, http.StatusBadRequest, "no Worker relay is saved; save the relay URL and key first")
 			return
 		}
-		if err := controlplane.SetBootstrapRelay(cfg.Network.BootstrapRelayURL, cfg.Network.BootstrapRelayKey); err != nil {
+		if err := controlplane.SetBootstrapRelay(cfg.Network.BootstrapRelayURL, key); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

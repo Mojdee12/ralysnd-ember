@@ -102,6 +102,9 @@ func (p ipVersionPolicy) allows(addr netip.Addr) bool {
 // server answers queries for one configured DNS server.
 type server interface {
 	lookup(ctx context.Context, host string) ([]netip.Addr, time.Duration, error)
+	// exchange sends a DNS message and returns the reply as it is
+	// (build 2181: the ECH key lookup asks for HTTPS records raw).
+	exchange(ctx context.Context, msg []byte) ([]byte, error)
 	String() string
 }
 

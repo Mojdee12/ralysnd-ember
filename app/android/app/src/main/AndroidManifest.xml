@@ -278,6 +278,32 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="A VPN that carries the device's traffic through the URnetwork core." />
         </service>
+        <!-- The L3 bridge's VPN (build 2181, F9): the sing-box
+             libbox AAR (libs/libbox.aar, built from pinned
+             sing-box 1.14.4 source — see
+             engines/singbox/PROVENANCE.md) runs in-process in
+             its OWN process (:bridge), mirroring the
+             :psiphon / :lantern / :urnetwork precedent — two
+             gomobile Go runtimes in one process are
+             unsupported, and Mozilla's already lives in the
+             main process. All main-process interaction is
+             intent- and file-based (see BridgeVpnService's
+             published state file). Never up at the same time
+             as the other engines; the app turns one off
+             before another on. -->
+        <service
+            android:name=".BridgeVpnService"
+            android:process=":bridge"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="A VPN that carries the device's traffic through the sing-box L3 bridge." />
+        </service>
         <!-- The OpenVPN engine's VPN (build 2025): the OpenVPN 3
              core, rebuilt from source behind Ember's own JNI
              bridge, drives this service's TUN through its

@@ -242,6 +242,15 @@ class AndroidCore {
   /// core dies. Default false, the unchanged behaviour.
   static final killSwitch = ValueNotifier<bool>(false);
 
+  /// TUN reuse on reconnect for the Mozilla engine (build
+  /// 2181, F5): the XraySettings value, mirrored here like
+  /// [killSwitch] — the shell and the settings page keep it
+  /// in sync, and CoreService reads it from prefs on every
+  /// reconnect. The SAME setting gates the Xray path; there
+  /// is no second toggle. Default false, the unchanged
+  /// behaviour.
+  static final tunReuseOnReconnect = ValueNotifier<bool>(false);
+
   /// Turns the VPN on (asking the user for the VPN permission the first
   /// time) or off. It throws [VpnNotAllowed] when the user refuses.
   static Future<void> setOn(bool on) async {
@@ -250,6 +259,7 @@ class AndroidCore {
         'on': on,
         'mtu': tunnelMtu.value,
         'killSwitch': killSwitch.value,
+        'tunReuseOnReconnect': tunReuseOnReconnect.value,
       });
     } on PlatformException catch (e) {
       if (e.code == 'vpn_denied') throw const VpnNotAllowed();

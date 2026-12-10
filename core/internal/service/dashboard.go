@@ -223,6 +223,10 @@ func (s *dashboardServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/bootstrap/prepare", s.handleBootstrapPrepare)
 	mux.HandleFunc("POST /api/bootstrap/relay", s.handleBootstrapRelay)
 
+	// Build 2181: the relay connectivity test and the in-memory key push.
+	mux.HandleFunc("POST /api/relay/test", s.handleRelayTest)
+	mux.HandleFunc("POST /api/relay/key", s.handleRelayKey)
+
 	mux.HandleFunc("POST /api/signin", s.handleSignInStart)
 	mux.HandleFunc("GET /api/signin/{id}", s.handleSignInGet)
 	mux.HandleFunc("POST /api/signin/{id}", s.handleSignInAnswer)

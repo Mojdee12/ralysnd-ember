@@ -344,6 +344,38 @@ class CoreService : VpnService() {
         return true
     }
 
+    /**
+     * Build 2181 (F5): the shape of a startTunnel TUN —
+     * everything about this service's Builder call that
+     * decides the interface itself and is not a constant:
+     * the interface MTU, and a fingerprint of the per-app
+     * routing the Builder applies (CoreService's stored
+     * mode + Only/Bypass sets — applyApps reads the same
+     * store). The addresses, routes and DNS server are
+     * constants of startTunnel (172.19.0.1/30, 0.0.0.0/0,
+     * fdfe:dcba:9876::1/126, ::/0, 172.19.0.2), so equality
+     * here IS "same addresses/routes/MTU/apps". A reconnect
+     * whose shape differs in ANY field re-establishes —
+     * the Karing v1.2.27.3000 condition, verbatim.
+     */
+    private data class MozillaTunShape(
+        val mtu: Int,
+        val appsFingerprint: Int,
+    )
+
+    /** The per-app fingerprint [MozillaTunShape] compares:
+     *  the stored mode and both sets, order-free (the store
+     *  is a Set; sorted before hashing so an unchanged
+     *  choice fingerprints identically across starts).
+     *  The same shape as XrayVpnService's
+     *  tunAppsFingerprint, over this service's own store. */
+    private fun tunAppsFingerprint(): Int {
+        val mode = appMode(this)
+        val only = appSet(this, ONLY).sorted().joinToString(",")
+        val bypass = appSet(this, BYPASS).sorted().joinToString(",")
+        return listOf(mode, only, bypass).hashCode()
+    }
+
     /** Sets up the VPN interface and gives its device to the core. */
     private fun startTunnel(): Boolean {
         if (prepare(this) != null) {
@@ -351,13 +383,90 @@ class CoreService : VpnService() {
             Log.w(TAG, "the VPN has no permission")
             return false
         }
+        // The tunnel MTU (build 2038, queue 2f): the user's
+        // Settings choice, read from prefs so a service
+        // restarted by the system keeps it. The core's stack
+        // is told the same value before it takes the fd — the
+        // interface and the stack must agree.
+        val mtu = tunnelMtu(this)
+        // Build 2181 (F5): TUN reuse on reconnect — the
+        // Karing shape at the Kotlin service layer (Karing's
+        // core owns its TUN; Ember's is owned by this
+        // VpnService and handed to the Go core as a detached
+        // fd). Reuse needs ALL of: the Dart-supplied setting
+        // on, a live held dup, and an UNCHANGED shape.
+        //
+        // DROP, never direct, while the stack restarts: the
+        // mechanism is that the TUN INTERFACE NEVER GOES AWAY
+        // on this path. The Go core's StartTun stops
+        // the old stack first, then starts the new one on
+        // the given fd (mobile.go) — from that moment until
+        // the new stack starts, the interface has NO READER:
+        // the kernel queues packets written to it and drops
+        // them when the queue fills. Nothing reroutes direct,
+        // because the route that captures the traffic — the
+        // TUN itself — is never torn down. (The same
+        // no-reader blackhole the kill switch's hold relies
+        // on, build 2127 H4, here bounded to the reconnect
+        // instead of the retry wait.) The old stack closes
+        // the fd it owned; the service's held dup keeps the
+        // interface alive, and the fresh dup below is what
+        // the new stack owns and closes on its own Stop.
+        // Anything else — setting off, no dup, any shape
+        // field different — falls through to the full
+        // re-establish below, byte-for-byte the ≤2180
+        // behaviour.
+        val newShape = MozillaTunShape(mtu, tunAppsFingerprint())
+        val held = heldTun
+        if (tunReuseOnReconnect(this) && held != null && sessionTunShape == newShape) {
+            // Build 2181 FIX (review L1): the detached fd's int
+            // is tracked so the catch below can close it when
+            // the gomobile call throws before Go entry (-1 =
+            // never detached — the dup still owns it then).
+            var rawFd = -1
+            return try {
+                CrashLog.breadcrumb(this, "mozilla:tun-reused-on-reconnect")
+                Log.i(TAG, "reconnect with an unchanged TUN shape; " +
+                    "keeping the TUN and restarting the core stack only")
+                val fd = ParcelFileDescriptor.dup(held.fileDescriptor)
+                mobile.Mobile.setTunMTU(mtu)
+                rawFd = fd.detachFd()
+                mobile.Mobile.startTun(rawFd)
+                // The core runs again on the kept interface:
+                // the kill-switch hold is over. The held dup
+                // itself stays — it is the interface's anchor
+                // and the next reconnect's reuse source, and
+                // its shape still describes it.
+                killSwitchHeld = false
+                tunnelUpAt = System.currentTimeMillis()
+                true
+            } catch (e: Throwable) {
+                // Build 2181 FIX (review L1): the detached fd
+                // has no owner when the gomobile call throws
+                // BEFORE Go entry — close it, but ONLY on a
+                // LinkageError (UnsatisfiedLinkError /
+                // ExceptionInInitializerError: the JVM linker
+                // threw before any native code ran, so Go never
+                // took the fd). Any Go-side failure arrives as
+                // an ordinary exception AFTER Go's own error
+                // defer already closed the fd (mobile.go
+                // StartTun) — closing it again here could close
+                // a reused fd number.
+                if (e is LinkageError && rawFd >= 0) {
+                    runCatching { ParcelFileDescriptor.adoptFd(rawFd).close() }
+                }
+                // Same net as the establish path below
+                // (build 2070): record it, the start fails,
+                // and the caller turns the engine off — the
+                // interface stays up through the held dup
+                // until turnOff closes it, so a failed
+                // restart can never leak direct either.
+                CrashLog.append(this, "CoreService.startTunnel.reuse", e)
+                Log.e(TAG, "the VPN did not restart on the kept tunnel", e)
+                false
+            }
+        }
         return try {
-            // The tunnel MTU (build 2038, queue 2f): the user's
-            // Settings choice, read from prefs so a service
-            // restarted by the system keeps it. The core's stack
-            // is told the same value before it takes the fd — the
-            // interface and the stack must agree.
-            val mtu = tunnelMtu(this)
             val builder = Builder()
                 .setSession(getString(R.string.app_name))
                 .setMtu(mtu)
@@ -378,6 +487,9 @@ class CoreService : VpnService() {
             closeHeldTun()
             killSwitchHeld = false
             heldTun = ParcelFileDescriptor.dup(tun.fileDescriptor)
+            // Build 2181 (F5): the fresh interface's shape
+            // — the reuse branch above compares against it.
+            sessionTunShape = newShape
             mobile.Mobile.setTunMTU(mtu)
             mobile.Mobile.startTun(tun.detachFd())
             tunnelUpAt = System.currentTimeMillis()
@@ -579,6 +691,22 @@ class CoreService : VpnService() {
             prefs(context).edit().putBoolean(KILL_SWITCH, on).apply()
         }
 
+        private const val TUN_REUSE = "tun_reuse_on_reconnect"
+
+        /** TUN reuse on reconnect (build 2181, F5): the
+         *  XraySettings.tunReuseOnReconnect value, mirrored
+         *  here by MainActivity at each Mozilla connect
+         *  (the kill-switch pattern) — the SAME setting
+         *  gates the Xray path, no second toggle. Off when
+         *  never set: every reconnect re-establishes, as
+         *  before. */
+        fun tunReuseOnReconnect(context: Context) =
+            prefs(context).getBoolean(TUN_REUSE, false)
+
+        fun setTunReuseOnReconnect(context: Context, on: Boolean) {
+            prefs(context).edit().putBoolean(TUN_REUSE, on).apply()
+        }
+
         private const val TUNNEL_MTU = "tunnel_mtu"
 
         /** The tunnel MTU (build 2038, queue 2f): the user's Settings
@@ -750,7 +878,12 @@ class CoreService : VpnService() {
         // the retained TUN dup and whether a hold is in
         // place. The dup keeps the TUN device alive after
         // the core closes its own fd: the interface stays
-        // up with no reader, a blackhole.
+        // up with no reader, a blackhole. Build 2181 (F5):
+        // the same dup is the reconnect-reuse source — a
+        // fresh dup of it re-hands the kept interface to
+        // the core — and [sessionTunShape] records the
+        // interface it describes, so a reuse only happens
+        // when nothing about the tunnel changed.
         @Volatile
         var heldTun: ParcelFileDescriptor? = null
             internal set
@@ -759,6 +892,16 @@ class CoreService : VpnService() {
         var killSwitchHeld = false
             internal set
 
+        /** Build 2181 (F5): the shape of the TUN [heldTun]
+         *  describes — the MTU and the per-app routing
+         *  fingerprint (the two things about this service's
+         *  Builder call that are not constants). Written
+         *  when a fresh interface is established, cleared
+         *  wherever the dup closes, so a non-null shape
+         *  always describes the live held interface. */
+        @Volatile
+        private var sessionTunShape: MozillaTunShape? = null
+
         fun closeHeldTun() {
             try {
                 heldTun?.close()
@@ -766,6 +909,8 @@ class CoreService : VpnService() {
                 // Already closed.
             }
             heldTun = null
+            // Build 2181 (F5): the shape dies with its fd.
+            sessionTunShape = null
         }
 
         /** The core's data folder: accounts, settings, logs, the local token. */

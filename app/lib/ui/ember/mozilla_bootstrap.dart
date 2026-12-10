@@ -17,10 +17,12 @@ import '../../l10n/app_localizations.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../aether/aether_controller.dart';
 import '../../aether/aether_platform.dart';
 import '../../app_settings.dart';
+import '../../core/android_core.dart';
 import '../../core/core_api.dart';
 import '../../core/core_controller.dart';
 import '../../core/models.dart';
@@ -80,8 +82,26 @@ class MozillaBootstrap extends ChangeNotifier {
         'warp' => 'WARP',
         'relay' =>
           l?.emberMozillaBootstrapCloudflareRelay ?? 'Cloudflare relay',
+        'shared' =>
+          l?.emberMozillaBootstrapSharedRelay ?? 'Shared relay',
         _ => l?.emberMozillaBootstrapOff ?? 'Off',
       };
+
+  /// Whether the core's shared-relay pool is armed for
+  /// [donor] — only the 'shared' choice arms it. Pure, so
+  /// tests pin every donor (build 2181 FIX, review M1): a
+  /// user who tries 'shared' once and then switches donors
+  /// must not keep the pool armed in core config for every
+  /// later connect. The manifest URLs are empty today so
+  /// the pool is inert, but the flag goes live the moment
+  /// a manifest host is chosen.
+  static bool sharedRelayEnabledForDonor(String donor) =>
+      donor == 'shared';
+
+  /// The SecretStore vault key for the relay key (build 2181).
+  /// The key lives here and in the core's memory only — never in
+  /// AppSettings, never in a file, never in chat.
+  static const relayKeyVaultKey = 'mozilla_relay_key';
 
   /// The loopback SOCKS address of the chosen donor engine, or
   /// null for the choices that have none (off / relay).
@@ -225,6 +245,9 @@ class MozillaBootstrap extends ChangeNotifier {
     notifyListeners();
     try {
       if (donor == 'relay') {
+        // The core forgets the key on restart — re-push the
+        // vault key before the relay is needed (build 2181).
+        await pushRelayKey();
         await core.call((api) => api.prepareBootstrapRelay());
         // Build 2098 (post-2097 audit M3): the donor branch
         // below checks the generation after every await; the
@@ -234,6 +257,40 @@ class MozillaBootstrap extends ChangeNotifier {
         if (gen != _generation) return const BootstrapVerdict.cancelled();
         return const BootstrapVerdict.proceed();
       }
+      // Build 2181 (F1): the shared relay choice — no donor
+      // engine, no handoff. The core's own fallback + region
+      // recovery fetch the pass (through the shared pool when
+      // it is on, else the doubled-path direct retry); the
+      // choice turns the pool on for this handoff, so the
+      // connect does what the card promised. A failed write
+      // fails the handoff with a plain sentence.
+      //
+      // Build 2181 FIX (review M1): the flag is written on
+      // EVERY donor choice reaching this point, not only
+      // 'shared' — every other donor writes false, so a
+      // user who tried 'shared' once does not keep the pool
+      // armed after switching donors. 'relay' returned
+      // above and 'off' at the top, so the donors landing
+      // here are 'shared' and the donor engines.
+      try {
+        await core.editSettings((config) {
+          final network = config['network'];
+          if (network is Map<String, Object?>) {
+            network['shared_relay_enabled'] =
+                sharedRelayEnabledForDonor(donor);
+          }
+        });
+      } catch (_) {
+        return BootstrapVerdict.failed(
+          donor == 'shared'
+              ? (l?.emberMozillaBootstrapSharedRelayCouldNot ??
+                  'The shared relay could not be turned on.')
+              : (l?.emberMozillaBootstrapBootstrapFailed ??
+                  'Bootstrap failed.'),
+        );
+      }
+      if (gen != _generation) return const BootstrapVerdict.cancelled();
+      if (donor == 'shared') return const BootstrapVerdict.proceed();
       try {
         final startError = await _startDonor(l);
         if (gen != _generation) return const BootstrapVerdict.cancelled();
@@ -358,9 +415,37 @@ class MozillaBootstrap extends ChangeNotifier {
 
   /// Saves (or clears, when both are empty) the Worker relay pair
   /// in the core. Returns an error message, or null on success.
+  ///
+  /// Build 2181: the key never reaches a file. The URL is
+  /// persisted by the core; the key goes to the core's memory
+  /// only (the core's save clears any older file-stored key)
+  /// and to the SecretStore vault, from which [pushRelayKey]
+  /// re-pushes it after a core restart. The same pair arms the
+  /// core's always-on fallback (network.api_relay /
+  /// api_relay_enabled), so a 451 on the direct path rides the
+  /// relay without a handoff. A URL saved with an empty key
+  /// field keeps the vault key — the core's save clears its
+  /// memory copy, so it is re-pushed right after.
   Future<String?> saveRelay(String url, String key, [AppLocalizations? l]) async {
+    final trimmedUrl = url.trim();
+    final trimmedKey = key.trim();
     try {
-      await core.call((api) => api.saveBootstrapRelay(url.trim(), key));
+      await core.call((api) => api.saveBootstrapRelay(trimmedUrl, trimmedKey));
+      if (trimmedKey.isNotEmpty) {
+        await SecretStore.store(relayKeyVaultKey, trimmedKey);
+        await pushRelayKey();
+      } else if (trimmedUrl.isEmpty) {
+        await SecretStore.delete(relayKeyVaultKey);
+      } else {
+        await pushRelayKey();
+      }
+      await core.editSettings((config) {
+        final network = config['network'];
+        if (network is Map<String, Object?>) {
+          network['api_relay'] = trimmedUrl;
+          network['api_relay_enabled'] = trimmedUrl.isNotEmpty;
+        }
+      });
       return null;
     } on CoreApiException {
       // Build 2074 (audit item 6): the relay result is not
@@ -370,6 +455,194 @@ class MozillaBootstrap extends ChangeNotifier {
       return l?.emberMozillaBootstrapTheRelayCouldNot ?? 'The relay could not be saved — check the URL and key.';
     }
   }
+
+  /// Pushes the vault relay key into the core's memory (build
+  /// 2181): POST /api/relay/key. Best-effort — the core forgets
+  /// the key on restart, so the shell calls this at core start
+  /// and [saveRelay] / [prepareIfNeeded] call it before the
+  /// relay is needed. Returns false when there is no vault key
+  /// or the push failed; never throws.
+  Future<bool> pushRelayKey() async {
+    try {
+      final key = await SecretStore.load(relayKeyVaultKey);
+      if (key == null || key.isEmpty) return false;
+      await core.call((api) => api.pushRelayKey(key));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// One-time migration of a legacy relay key out of the
+  /// core's config.json (build 2181 FIX, review M5): a key
+  /// saved by a pre-2181 build sits plaintext in
+  /// `network.bootstrap_relay_key` and stays the working key
+  /// (the core falls back to it) until it is moved. Returns
+  /// true only when a legacy key was found and cleared;
+  /// false when there is nothing to migrate or any step
+  /// failed — never throws.
+  ///
+  /// Why Dart, not the core: only the app can reach the
+  /// SecretStore vault, so only the app can do the copy —
+  /// a Go-side clear at core start would destroy the key
+  /// before the app could copy it (vault empty + core
+  /// restart = key lost). The order is copy-first: the
+  /// vault copy lands (or a vault key already there wins —
+  /// the user may have re-saved since, and the newer key
+  /// must not be overwritten) BEFORE the file copy is
+  /// cleared, and a failed vault store aborts the clear —
+  /// the file copy is the only copy left then. The clear
+  /// goes through the core's own save (URL kept, key
+  /// empty), then the vault key is re-pushed so the relay
+  /// keeps working with no gap.
+  Future<bool> migrateLegacyRelayKey() async {
+    try {
+      final config = await core.settings();
+      final network = config['network'];
+      if (network is! Map<String, Object?>) return false;
+      final legacy = network['bootstrap_relay_key'] as String?;
+      if (legacy == null || legacy.isEmpty) return false;
+      final url = network['bootstrap_relay_url'] as String? ?? '';
+      final vaultKey = await SecretStore.load(relayKeyVaultKey);
+      if (vaultKey == null || vaultKey.isEmpty) {
+        final stored = await SecretStore.store(relayKeyVaultKey, legacy);
+        if (!stored) return false;
+      }
+      await core.call((api) => api.saveBootstrapRelay(url, ''));
+      await pushRelayKey();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Tests a relay (build 2181): POST /api/relay/test. [url]
+  /// defaults to the saved relay; [key] defaults to the typed
+  /// key when given, else the vault key. A core that cannot be
+  /// reached returns a failed result instead of throwing, so
+  /// the card can always render the report.
+  Future<RelayTestResult> testRelay({
+    String? url,
+    String? key,
+    AppLocalizations? l,
+  }) async {
+    try {
+      final probeKey = key != null && key.isNotEmpty
+          ? key
+          : await SecretStore.load(relayKeyVaultKey);
+      final j = await core.call(
+        (api) => api.testRelay(url: url, key: probeKey),
+      );
+      return RelayTestResult.fromJson(j);
+    } catch (_) {
+      return RelayTestResult(
+        ok: false,
+        host: url ?? '',
+        steps: [
+          RelayTestStep(
+            stage: 'connect',
+            status: 'error',
+            code: 'core_unreachable',
+            detail:
+                l?.emberMozillaBootstrapRelayTestCoreUnreachable ??
+                'The core could not be reached.',
+            elapsedMs: 0,
+          ),
+        ],
+      );
+    }
+  }
+}
+
+/// One stage of a relay test report (build 2181): the core's
+/// staged test (DNS → connect → TLS/ECH → secret → response).
+/// Pure, so tests can pin the parsing. The report carries only
+/// stage, status, code and detail — never the URL or the key —
+/// so [copyText] is safe to paste anywhere.
+class RelayTestStep {
+  const RelayTestStep({
+    required this.stage,
+    required this.status,
+    required this.code,
+    required this.detail,
+    required this.elapsedMs,
+  });
+
+  factory RelayTestStep.fromJson(Map<String, Object?> j) => RelayTestStep(
+    stage: j['stage']?.toString() ?? '',
+    status: j['status']?.toString() ?? '',
+    code: j['code']?.toString() ?? '',
+    detail: j['detail']?.toString() ?? '',
+    elapsedMs: j['elapsed_ms'] is num
+        ? (j['elapsed_ms'] as num).toInt()
+        : 0,
+  );
+
+  final String stage;
+  final String status;
+  final String code;
+  final String detail;
+  final int elapsedMs;
+
+  bool get passed => status == 'ok';
+  bool get skipped => status == 'skipped';
+}
+
+/// The whole relay test report (build 2181).
+class RelayTestResult {
+  const RelayTestResult({
+    required this.ok,
+    required this.host,
+    required this.steps,
+  });
+
+  factory RelayTestResult.fromJson(Map<String, Object?> j) {
+    final raw = j['steps'];
+    final steps = raw is List
+        ? raw
+              .whereType<Map<String, Object?>>()
+              .map(RelayTestStep.fromJson)
+              .toList()
+        : const <RelayTestStep>[];
+    return RelayTestResult(
+      ok: j['ok'] == true,
+      host: j['host']?.toString() ?? '',
+      steps: steps,
+    );
+  }
+
+  final bool ok;
+  final String host;
+  final List<RelayTestStep> steps;
+
+  /// The report as copyable text: stage lines only — the host
+  /// is the relay's own address (shown, never the key), and no
+  /// secret can appear because the model never holds one.
+  String copyText() {
+    final lines = <String>[
+      if (host.isNotEmpty) 'Relay: $host',
+      'Result: ${ok ? 'passed' : 'failed'}',
+    ];
+    for (final s in steps) {
+      final detail = s.detail.isEmpty ? '' : ' — ${s.detail}';
+      lines.add('${s.stage}: ${s.status}${s.code.isEmpty ? '' : ' (${s.code})'}$detail');
+    }
+    return lines.join('\n');
+  }
+}
+
+/// WARP as automatic backup when Mozilla fails (build 2181,
+/// F2). The pure decision: the backup runs only when the gate
+/// is on, Mozilla failed, and no fallback chain is already
+/// running (the chain handles WARP as a link itself, so the
+/// backup must never fire inside it). The shell consults this
+/// before every backup attempt, and tests pin it.
+abstract final class MozillaWarpBackup {
+  static bool shouldAttempt({
+    required bool gateOn,
+    required bool mozillaFailed,
+    required bool chainRunning,
+  }) => gateOn && mozillaFailed && !chainRunning;
 }
 
 /// The Bootstrap card on the Mozilla accounts page: the donor
@@ -389,6 +662,12 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
   final _key = TextEditingController();
   String? _relayNote;
   bool _saving = false;
+
+  /// Build 2181 (F1): the staged relay test's in-flight flag
+  /// and last report. The report never holds the URL or the
+  /// key, so it is safe to render and copy.
+  bool _testing = false;
+  RelayTestResult? _testResult;
 
   MozillaBootstrap get _b => widget.bootstrap;
 
@@ -416,6 +695,27 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
       _saving = false;
       _relayNote = error ?? AppLocalizations.of(context).emberMozillaBootstrapRelaySaved;
       if (error == null) _key.clear();
+    });
+  }
+
+  /// Runs the staged relay test (build 2181, F1): the typed URL
+  /// when present, else the saved relay; the typed key when
+  /// present, else the vault key. The report is rendered below
+  /// and copied without any secret.
+  Future<void> _testRelay() async {
+    setState(() {
+      _testing = true;
+      _testResult = null;
+    });
+    final result = await _b.testRelay(
+      url: _url.text.trim().isEmpty ? null : _url.text.trim(),
+      key: _key.text.isEmpty ? null : _key.text,
+      l: AppLocalizations.of(context),
+    );
+    if (!mounted) return;
+    setState(() {
+      _testing = false;
+      _testResult = result;
     });
   }
 
@@ -626,6 +926,89 @@ class _MozillaBootstrapCardState extends State<MozillaBootstrapCard> {
                 if (_relayNote != null) ...[
                   const SizedBox(height: 6),
                   Text(_relayNote!, style: Ember.caption),
+                ],
+                // Build 2181 (F1): the relay-connectivity test —
+                // the core's staged test (DNS → connect →
+                // TLS/ECH → secret → response, 30 s) with a
+                // per-stage report. The report never holds the
+                // key, so Copy report is safe to paste anywhere.
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    MapActionPill(
+                      icon: Icons.network_check_rounded,
+                      label: _testing
+                          ? AppLocalizations.of(context).emberMozillaBootstrapTesting
+                          : AppLocalizations.of(context).emberMozillaBootstrapTestRelay,
+                      busy: _testing,
+                      onTap: _testing ? null : _testRelay,
+                    ),
+                    if (_testResult != null) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _testResult!.ok
+                              ? AppLocalizations.of(context).emberMozillaBootstrapRelayTestPassed
+                              : AppLocalizations.of(context).emberMozillaBootstrapRelayTestFailed,
+                          style: Ember.caption.copyWith(
+                            color: _testResult!.ok ? Ember.orange : Colors.redAccent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                if (_testResult != null) ...[
+                  const SizedBox(height: 8),
+                  for (final step in _testResult!.steps)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            step.passed
+                                ? Icons.check_circle_rounded
+                                : step.skipped
+                                ? Icons.remove_circle_outline_rounded
+                                : Icons.error_rounded,
+                            size: 15,
+                            color: step.passed
+                                ? Ember.orange
+                                : step.skipped
+                                ? Ember.faint
+                                : Colors.redAccent,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              step.detail.isEmpty
+                                  ? '${step.stage}: ${step.status}'
+                                  : '${step.stage}: ${step.status} — ${step.detail}',
+                              style: Ember.caption,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 4),
+                  MapActionPill(
+                    icon: Icons.copy_rounded,
+                    label: AppLocalizations.of(context).emberMozillaBootstrapCopyReport,
+                    onTap: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: _testResult!.copyText()),
+                      );
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            AppLocalizations.of(context).emberMozillaBootstrapReportCopied,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ],
               ],
             ],

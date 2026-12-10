@@ -64,6 +64,15 @@ class MethodRaceCandidate {
 /// already in the list. Zapret candidates are excluded (see
 /// the file header). Capped at [methodRaceMaxCandidates].
 ///
+/// Build 2181 (W-XRAY): Lab candidates that ARE shape
+/// transforms (s0–s3 — profileWithCandidate delegates to
+/// profileWithShape for them) are skipped: racing them
+/// would grade the identical config twice and file the win
+/// in the wrong memory. The dedup key is namespaced
+/// ('shape:' / 'lab:') so a future Lab id that happens to
+/// equal a shape id is judged on its own namespace, not
+/// dropped by the shape's entry.
+///
 /// Fix round (N-1): Lab candidates are included ONLY when
 /// [includeLabCandidates] is true — the caller passes the
 /// profile's DPI Lab gate (settings.dpiLabEnabled). Racing
@@ -77,9 +86,16 @@ List<MethodRaceCandidate> methodRaceCandidates(
   bool includeLabCandidates = true,
 }) {
   final out = <MethodRaceCandidate>[];
-  final seen = <String>{shapeStock};
+  // Build 2181 (W-XRAY): the dedup key is namespaced —
+  // a Lab candidate id that happens to equal a shape id
+  // (or the stock id) is a different candidate in a
+  // different memory, and must not be dropped by the
+  // shape's entry. Before this the single `seen` set
+  // keyed on the bare id, so such a Lab candidate never
+  // raced and a later Lab opt-in could never trust it.
+  final seen = <String>{'shape:$shapeStock'};
   for (final shapeId in shapesFor(p)) {
-    if (!seen.add(shapeId)) continue;
+    if (!seen.add('shape:$shapeId')) continue;
     out.add(
       MethodRaceCandidate(
         id: shapeId,
@@ -93,7 +109,14 @@ List<MethodRaceCandidate> methodRaceCandidates(
   }
   for (final candidate in dpiLabCandidatesFor(p)) {
     if (isZapretCandidate(candidate.id)) continue;
-    if (!seen.add(candidate.id)) continue;
+    // Build 2181 (W-XRAY): a Lab candidate whose id is a
+    // shape id (s0–s3) IS that shape's transform
+    // (profileWithCandidate delegates to profileWithShape
+    // for them) — racing it would grade the identical
+    // config twice and file the win in the wrong memory.
+    // The shape half of the race already covers it.
+    if (seen.contains('shape:${candidate.id}')) continue;
+    if (!seen.add('lab:${candidate.id}')) continue;
     out.add(
       MethodRaceCandidate(
         id: candidate.id,

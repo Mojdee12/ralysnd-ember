@@ -45,6 +45,11 @@
     <exclude domain="file" path="crash.log.old" />
     <exclude domain="file" path="engine_claim" />
     <exclude domain="file" path="engine_claim.lock" />
+    <!-- Build 2181 (F9): the L3 bridge service's published state
+         file — live operational state, never rides a backup. -->
+    <exclude domain="file" path="bridge_state.json" />
+    <!-- Build 2181 (F9): the L3 bridge's libbox work dir. -->
+    <exclude domain="file" path="bridge/" />
     <!-- Build 2161 (pinning-test sweep): every other engine-state
          dir the Kotlin services create gets the whole-dir
          treatment xray//singbox//mieru/ already had, so the list

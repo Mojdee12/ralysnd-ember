@@ -244,7 +244,11 @@ void main() {
       final shell = File('lib/ui/ember/ember_shell.dart').readAsStringSync();
       // Build 2156 re-point: 11 -> 13 — the URnetwork
       // toggle adds its two branches like every toggle.
-      expect('_offerAlternative(context'.allMatches(shell).length, 13);
+      // Build 2181 re-point (F2): 13 -> 14 — the WARP-backup
+      // failure path offers the alternative too (the
+      // Mozilla-connect failure shows the real WARP error
+      // plus the alternative offer).
+      expect('_offerAlternative(context'.allMatches(shell).length, 14);
     });
   });
 

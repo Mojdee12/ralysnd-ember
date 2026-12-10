@@ -20,6 +20,32 @@
 /// bundled core may not accept in this position.
 library;
 
+/// Build 2181 (W-XRAY): FNV-64a over [s] (the SPEC 019
+/// sticky-hash function). BigInt arithmetic: the offset
+/// basis exceeds Dart's signed 64-bit literal range, and
+/// the hash must be identical on every platform the app
+/// runs on.
+int fnv64aHash(String s) {
+  var hash = BigInt.parse('cbf29ce484222325', radix: 16);
+  final prime = BigInt.parse('100000001b3', radix: 16);
+  final mask = BigInt.parse('ffffffffffffffff', radix: 16);
+  for (final unit in s.codeUnits) {
+    hash = ((hash ^ BigInt.from(unit)) * prime) & mask;
+  }
+  return hash.toSigned(64).toInt();
+}
+
+/// Build 2181 (W-XRAY): the SPEC 019 slot for [key] in a
+/// pool of [poolSize] slots — `slot[hash(key) % pool]`,
+/// FNV-64a. 0 when the pool is empty (no slot exists).
+int slotForKey(String key, int poolSize) {
+  if (poolSize <= 0) return 0;
+  final h = fnv64aHash(key);
+  // The hash is a signed 64-bit value; the slot is its
+  // unsigned remainder.
+  return (h & 0x7fffffffffffffff) % poolSize;
+}
+
 /// Build 2159 (B7): one node in a pool. [id] is the member
 /// profile's id; [address] is its server address as stored
 /// on the profile (`address:port` is composed by callers
@@ -112,6 +138,7 @@ class PoolSnapshot {
     required this.stickyMoves,
     required this.lastLatencyMs,
     required this.needsRebuild,
+    required this.slotNodes,
   });
 
   /// Node id → state, for every known node (members,
@@ -157,6 +184,17 @@ class PoolSnapshot {
   /// coordinator should rebuild it at the next safe point.
   /// Purely advisory: this machine never rebuilds anything.
   final bool needsRebuild;
+
+  /// Build 2181 (W-XRAY): the SPEC 019 slot table — one
+  /// node id per fixed slot index, in definition order. A
+  /// quarantined member's slot is held by the reserve that
+  /// replaced it (same index), so keys homed on the other
+  /// slots never move when one slot churns. This is the
+  /// `GetPool` view's `slot · node · delay` data: slot `i`
+  /// is `slotNodes[i]`, its delay is `lastLatencyMs` for
+  /// that id. Length always equals the definition's member
+  /// count.
+  final List<String> slotNodes;
 }
 
 class _NodeHealth {
@@ -194,6 +232,14 @@ class _NodeHealth {
 ///   (a probe that succeeds is proof of life).
 /// - Quarantine and suspect windows expire lazily: state
 ///   is re-evaluated on every call that carries a clock.
+/// - Build 2181 (W-XRAY): stickiness is the SPEC 019
+///   slot hash (FNV-64a, `slot[hash(key) % pool]`) — a key
+///   with no explicit home is homed on its slot, and a
+///   promoted reserve takes the exact slot it evicts, so
+///   keys on the other slots never move. The quarantine /
+///   suspect / live state machine itself is Ember's own
+///   (the verified SPEC 019 text names no quarantine
+///   state) and is labelled as such wherever it is shown.
 class BalancerPool {
   BalancerPool(
     this.definition, {
@@ -226,6 +272,13 @@ class BalancerPool {
   final Map<String, String> _sticky = {};
   final List<StickyMove> _stickyMoves = [];
   bool _needsRebuild = false;
+
+  /// Build 2181 (W-XRAY): slot replacements — dead member
+  /// id → the promoted reserve holding its exact slot
+  /// (SPEC 019: "a replacement takes the exact slot it
+  /// evicts"). Cleared when the dead node proves live
+  /// again (a successful probe), returning its slot to it.
+  final Map<String, String> _slotReplacements = {};
 
   _NodeHealth _of(String nodeId) {
     final h = _health[nodeId];
@@ -282,6 +335,8 @@ class BalancerPool {
       h.state = PoolNodeState.live;
       h.failureTimesMs.clear();
       h.quarantinedUntilMs = 0;
+      // A proved-live node retakes its own slot.
+      _slotReplacements.remove(nodeId);
       if (latencyMs != null) h.lastLatencyMs = latencyMs;
       return;
     }
@@ -303,6 +358,7 @@ class BalancerPool {
     _needsRebuild = true;
     // A reserve of live nodes replaces a dead pool member:
     // promote the first reserve that is not itself dead.
+    // It takes the dead node's exact slot (SPEC 019).
     if (_isActiveMember(h.node.id)) {
       for (final reserveId in definition.reserveIds) {
         if (_promotedReserveIds.contains(reserveId)) continue;
@@ -310,6 +366,7 @@ class BalancerPool {
         _refresh(r, nowMs);
         if (r.state == PoolNodeState.quarantined) continue;
         _promotedReserveIds.add(reserveId);
+        _slotReplacements[h.node.id] = reserveId;
         break;
       }
     }
@@ -321,7 +378,21 @@ class BalancerPool {
         if (e.value == h.node.id) e.key,
     ];
     if (stranded.isEmpty) return;
-    final target = _bestLiveNode(nowMs, exclude: h.node.id);
+    // Build 2181 (W-XRAY): the slot's replacement takes
+    // the stranded keys when it has proved live (a
+    // successful probe — an unprobed reserve has not earned
+    // the keys yet); otherwise the best live node does, as
+    // before.
+    String? target;
+    final replacement = _slotReplacements[h.node.id];
+    if (replacement != null) {
+      final rh = _of(replacement);
+      _refresh(rh, nowMs);
+      if (rh.state == PoolNodeState.live && rh.lastLatencyMs != null) {
+        target = replacement;
+      }
+    }
+    target ??= _bestLiveNode(nowMs, exclude: h.node.id);
     for (final key in stranded) {
       if (target == null) {
         // No live node at all: the key stays recorded
@@ -377,6 +448,18 @@ class BalancerPool {
     _sticky[key] = nodeId;
   }
 
+  /// Build 2181 (W-XRAY): the SPEC 019 slot table at
+  /// [nowMs] — the definition's member order with each
+  /// quarantined member replaced, at its exact index, by
+  /// the reserve holding its slot. Slot indices never move.
+  List<String> _slotNodes(int nowMs) {
+    _refreshAll(nowMs);
+    return [
+      for (final id in definition.memberIds)
+        _slotReplacements[id] ?? id,
+    ];
+  }
+
   /// Build 2159 (B7): pick the node the next connection
   /// should use. With [stickyKey], a live homed node wins;
   /// a key with no (or a dead) home is homed on the pick
@@ -392,6 +475,20 @@ class BalancerPool {
         final h = _of(homed);
         if (h.state == PoolNodeState.live && _isActiveMember(homed)) {
           return homed;
+        }
+      }
+      // Build 2181 (W-XRAY): a key with no home is homed
+      // by the SPEC 019 slot hash — slot[hash(key) % pool]
+      // — not by lowest latency, so a key keeps its slot
+      // while other slots churn. A dead slot falls through
+      // to the best live node below.
+      final slots = _slotNodes(nowMs);
+      if (slots.isNotEmpty) {
+        final slotNode = slots[slotForKey(stickyKey, slots.length)];
+        final h = _of(slotNode);
+        if (h.state == PoolNodeState.live) {
+          _sticky[stickyKey] = slotNode;
+          return slotNode;
         }
       }
     }
@@ -425,6 +522,7 @@ class BalancerPool {
           if (e.value.lastLatencyMs != null) e.key: e.value.lastLatencyMs!,
       },
       needsRebuild: _needsRebuild,
+      slotNodes: _slotNodes(nowMs),
     );
   }
 

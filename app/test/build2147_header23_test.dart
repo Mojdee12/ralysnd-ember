@@ -150,6 +150,11 @@ void main() {
     // tab — an engine page under the shell header.
     await tester.tap(find.text('Lantern'));
     await tester.pumpAndSettle();
+    // Build 2181 FIX (review M4): the full-restart notice
+    // is a floating 2 s SnackBar now, so it no longer
+    // overlays the bottom bar — the Locations tap lands at
+    // once, with no pump-past-the-SnackBar wait. (The old
+    // full-width SnackBar needed a 5 s pump here.)
     await tester.tap(find.byTooltip('Locations'));
     await tester.pumpAndSettle();
 

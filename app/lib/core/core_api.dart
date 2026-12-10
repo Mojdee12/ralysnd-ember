@@ -298,10 +298,31 @@ class CoreApi {
 
   /// Saves (or, with both empty, clears) the Worker relay pair as
   /// a bootstrap egress. The key goes only to the core on
-  /// loopback; the core stores it in its owner-only config and
-  /// never reports it back.
+  /// loopback; the core keeps it in memory only (build 2181 — it
+  /// no longer writes it to config.json) and never reports it
+  /// back. The app keeps the key in its SecretStore vault and
+  /// re-pushes it at core start.
   Future<void> saveBootstrapRelay(String url, String key) =>
       _json('POST', '/api/bootstrap/relay', {'url': url, 'key': key});
+
+  /// Tests a relay (build 2181): POST /api/relay/test. The core
+  /// runs the staged test (DNS → connect → TLS/ECH → secret →
+  /// response, 30 s) and returns the per-test report. [url] /
+  /// [key] override the saved relay for this probe only; the key
+  /// is never persisted by the core and never appears in the
+  /// report (only the stage, status, code and detail travel).
+  Future<Map<String, Object?>> testRelay({String? url, String? key}) =>
+      _json('POST', '/api/relay/test', {
+        'url': ?url,
+        'key': ?key,
+      }, _slow);
+
+  /// Pushes the relay key into the core's memory (build 2181):
+  /// POST /api/relay/key. The core never writes it to
+  /// config.json; the app keeps it in its SecretStore vault and
+  /// re-pushes it at core start (a restart forgets it).
+  Future<void> pushRelayKey(String key) =>
+      _json('POST', '/api/relay/key', {'key': key});
 
   Future<SignInState> signInState(String id) async =>
       SignInState.fromJson(await _json('GET', '/api/signin/${_seg(id)}'));

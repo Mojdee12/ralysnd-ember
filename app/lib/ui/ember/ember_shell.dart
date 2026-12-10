@@ -218,6 +218,34 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   /// only the UI-side supervision slows down.
   bool _foreground = true;
 
+  /// Build 2181 (F1): the core forgets the relay key on
+  /// restart, so the vault key is re-pushed the first time the
+  /// core answers. Best-effort and silent — the relay paths
+  /// push it again before they need it, so a missed push here
+  /// degrades to a direct retry, never to a broken connect.
+  /// Build 2181 FIX (review M5): the legacy migration runs
+  /// first, so a pre-2181 file key is copied to the vault
+  /// and cleared from config.json on the first answer after
+  /// upgrade, before the push.
+  void _pushRelayKeyWhenCoreReady() {
+    Future<void> migrateAndPush() async {
+      await _bootstrap.migrateLegacyRelayKey();
+      await _bootstrap.pushRelayKey();
+    }
+
+    if (core.status != null) {
+      unawaited(migrateAndPush());
+      return;
+    }
+    void listener() {
+      if (core.status == null) return;
+      core.removeListener(listener);
+      unawaited(migrateAndPush());
+    }
+
+    core.addListener(listener);
+  }
+
   /// Pushes the cadence state into every controller.
   void _applyCadence() {
     _xray.setForeground(_foreground);
@@ -324,6 +352,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _applyCadence();
+    // Build 2181 (F1): the core forgets the relay key on
+    // restart — re-push the vault key the first time it
+    // answers, so the always-on fallback can use it.
+    _pushRelayKeyWhenCoreReady();
     // Build 2161 (camouflage icon): re-assert the remembered
     // launcher face at every shell start — an OS component
     // reset (or a restore onto a new phone) must not silently
@@ -520,6 +552,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // Build 2127 (H4): the same mirror for the kill
         // switch (the Mozilla engine's hold reads it).
         AndroidCore.killSwitch.value = _xray.settings.killSwitch;
+        // Build 2181 (F5): the same mirror for TUN reuse
+        // (the Mozilla reconnect path reads it — the same
+        // setting that gates the Xray path).
+        AndroidCore.tunReuseOnReconnect.value =
+            _xray.settings.tunReuseOnReconnect;
         // Build 2093: the starred set becomes the shortcut set
         // once the profiles are loaded.
         unawaited(_xray.syncLauncherShortcuts());
@@ -939,8 +976,26 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           );
         }
         await stopXray();
+        // Build 2181 (F2): with the WARP-backup gate on, the
+        // connect goes through the backup path — Mozilla gets
+        // its full 45 s budget first, and only a failure after
+        // that falls back to WARP by itself. Gate off (the
+        // default) keeps today's behaviour byte-identical.
+        // Build 2181 FIX (review L3): the gate is skipped
+        // while the chain runs — that is covered, not a hole:
+        // the chain owns the fallback order
+        // ([_connectWithChain] tries each engine in the
+        // owner's chain, WARP included when it is in the
+        // chain, each with its own budget), so the standalone
+        // backup path must not ALSO fire and double-connect.
+        if (widget.settings.mozillaWarpBackupEnabled && !_chainRunning) {
+          await _toggleMozillaWithWarpBackup(context);
+        } else {
+          await core.setOn(true);
+        }
+      } else {
+        await core.setOn(false);
       }
-      await core.setOn(!on);
     } catch (e) {
       if (context.mounted && _showVpnDenied(context, e)) return;
       // Build 2070 (review §3.4): a plain line, not the raw
@@ -954,6 +1009,85 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       }
     } finally {
       if (mounted) setState(() => _mozBusy = false);
+    }
+  }
+
+  /// Build 2181 (F2): Mozilla connect with the WARP backup.
+  /// Mozilla gets the same 45 s budget the chain gives it
+  /// ([_tryConnectMode] case 0) plus the 10 s running poll, so
+  /// the core's own retry loop is never pre-empted — only a
+  /// failure after that budget triggers the backup. The backup
+  /// is a WARP connection by itself (the Aether engine, the
+  /// same 60 s budget as the chain's case 6); on success the
+  /// mode becomes 6, so the UI honestly shows WARP carrying
+  /// the session, and on failure the real WARP error is shown
+  /// (plus today's alternative-engine offer for mode 6).
+  Future<void> _toggleMozillaWithWarpBackup(BuildContext context) async {
+    final mozillaUp = await _connectWithBudget(
+      0,
+      core.setOn(true),
+      const Duration(seconds: 45),
+    );
+    var running = mozillaUp;
+    if (mozillaUp) {
+      running = false;
+      for (var i = 0; i < 20; i++) {
+        if (core.status?.state.phase == Phase.running) {
+          running = true;
+          break;
+        }
+        if (core.status?.state.phase == Phase.off) break;
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      running =
+          running || core.status?.state.phase == Phase.running;
+    }
+    if (running) return;
+    if (!MozillaWarpBackup.shouldAttempt(
+      gateOn: widget.settings.mozillaWarpBackupEnabled,
+      mozillaFailed: true,
+      chainRunning: _chainRunning,
+    )) {
+      return;
+    }
+    // Mozilla failed: stop it, then try WARP by itself.
+    await _disconnectMode(0);
+    var warpConnected = false;
+    String? warpError;
+    try {
+      final warpUp = await _connectWithBudget(
+        6,
+        _warp.connect(),
+        const Duration(seconds: 60),
+      );
+      warpConnected = warpUp && _warp.connected;
+      if (!warpConnected) warpError = _warp.lastError;
+    } catch (e) {
+      warpError = '$e';
+    }
+    if (!mounted) return;
+    if (warpConnected) {
+      setState(() => mode = 6);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              AppLocalizations.of(context).emberMozillaBootstrapWarpBackupOn,
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppLocalizations.of(context).emberMozillaBootstrapWarpBackupFailed,
+          ),
+        ),
+      );
+      _offerAlternative(context, 6, warpError ?? '');
     }
   }
 
@@ -1429,12 +1563,49 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     // WireGuard sections (one engine) stops nothing.
     final running = _runningMode;
     if (running != null && running != m && !_sameXraySection(running, m)) {
+      // Build 2181 (F10): a cross-engine switch is a FULL
+      // restart, not an in-place switch — the tunnel drops
+      // and the new engine connects from scratch. Labelled
+      // here (and journaled) so it is never mistaken for a
+      // seamless switch: there is no unifying connection
+      // object across engines, each owns its lifecycle.
+      _xray.diagnostics.add(
+        'engine',
+        'Switching engines is a full restart — the current '
+            'tunnel stops and the new engine connects from '
+            'scratch.',
+        ok: false,
+      );
+      // Build 2181 FIX (review M4): the label is the
+      // home-row switch line now, not a SnackBar. The old
+      // full-width SnackBar overlaid the bottom bar for ~4 s,
+      // so every bottom-bar tap after a switch did nothing
+      // until it dismissed — and a floating one does not fix
+      // it here: the bar is the shell's own composition in a
+      // Stack, not a Scaffold bottomNavigationBar, so a
+      // floating SnackBar still lays out over it (proven by
+      // the header23 test's hit test). The line is set AFTER
+      // the stop lands: the stop's own clearing
+      // (XrayController.disconnect clears switchNotice)
+      // would wipe a line set before it. It persists like
+      // the other switch lines until the next switch or
+      // disconnect, and the journal entry above keeps the
+      // record even on pages without the row.
       // Build 2096 (post-2095 audit M24): the stop joins
       // the serialization queue — unqueued, it raced the
       // power tap that followed the chip tap, and the
       // toggle evaluated state before the stop landed
-      // (the "tap power twice" swallow).
-      unawaited(_serialized(() => _disconnectMode(running)));
+      // (the "tap power twice" swallow). The queued stop
+      // below is the ONE stop (the notice chains off it).
+      final notice = AppLocalizations.of(context)
+          .emberShellEngineSwitchRestartsTunnel;
+      unawaited(
+        _serialized(() => _disconnectMode(running)).then((_) {
+          if (!mounted) return;
+          _xray.switchNotice = notice;
+          setState(() {});
+        }),
+      );
     }
     setState(() {
       if (m == mode && _tab != 0) {
@@ -2530,7 +2701,17 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         }
         return;
       }
+      // Build 2181 (F10): the generation the fallback
+      // guard below compares against.
+      final genWg = _xray.tunnelGen;
       if (await _xray.switchServer(nextWg)) return;
+      // Build 2181 (F10): a disconnect landing mid-switch
+      // must not be followed by a resurrecting full connect
+      // (the _switchOrConnect guard, applied here too), and
+      // the fallback is never silent — the switch's reason
+      // is shown before the full connect runs.
+      if (_xray.tunnelGen != genWg) return;
+      _showSwitchFallbackReason();
       _xray.select(nextWg);
       await _xray.connect();
       return;
@@ -2548,9 +2729,33 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       return;
     }
     final next = candidates.first;
+    // Build 2181 (F10): the generation the fallback guard
+    // below compares against.
+    final gen = _xray.tunnelGen;
     if (await _xray.switchServer(next)) return;
+    // Build 2181 (F10): a disconnect landing mid-switch
+    // must not be followed by a resurrecting full connect
+    // (the _switchOrConnect guard, applied here too), and
+    // the fallback is never silent — the switch's reason is
+    // shown before the full connect runs.
+    if (_xray.tunnelGen != gen) return;
+    _showSwitchFallbackReason();
     _xray.select(next);
     await _xray.connect();
+  }
+
+  /// Build 2181 (F10): shows the in-place switch's failure
+  /// reason when a server switch falls back to a full
+  /// reconnect — the fallback is never silent. The reason is
+  /// the controller's plain-words string, the same one the
+  /// home card shows; nothing is shown when the switch
+  /// failed only because the session ended meanwhile.
+  void _showSwitchFallbackReason() {
+    final reason = _xray.switchFailureReason;
+    if (reason.isEmpty || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(reason)),
+    );
   }
 
   /// An .ovpn file opened with / shared to Ember (build 2085,

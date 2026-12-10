@@ -11,6 +11,12 @@
     <string name="notification_rotate">Switch server</string>
     <string name="notification_pause">Pause</string>
     <string name="notification_resume">Resume</string>
+    <!-- Build 2181 (F9): the L3 bridge service's notification strings.
+         Same resource pattern as CoreService — no hardcoded user-facing
+         text in the service. -->
+    <string name="notification_bridge_channel">L3 bridge</string>
+    <string name="notification_bridge_connected">Connected — %1$s</string>
+    <string name="notification_bridge_connecting">Connecting… %1$s</string>
     <!-- The home-screen widget: its name and description in the widget
          picker, and what its button does (for screen readers). -->
     <string name="widget_label">Quick connect</string>

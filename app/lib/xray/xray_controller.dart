@@ -52,7 +52,10 @@ import 'hwid.dart';
 import '../regionhop/regionhop_client.dart';
 import '../urnetwork/urnetwork_client.dart';
 import 'balancer_pool.dart';
+import 'bridge_config.dart';
+import 'bridge_platform.dart';
 import 'dynamic_selection.dart';
+import 'sniff_guard.dart';
 import 'iran_features_2147.dart';
 import 'ruleset_import.dart';
 import 'sub_fetch.dart';
@@ -760,6 +763,28 @@ class XrayController extends ChangeNotifier {
   /// switched this session. (Build 2039, queue 2g.)
   String switchNotice = '';
 
+  /// The last in-place switch's failure, in plain words
+  /// (build 2181, F10): set on every refusal/failure of
+  /// [switchServer] that falls back to a full reconnect, so
+  /// the fallback is never silent, and shown on the V2Ray
+  /// home card next to [switchNotice]. Cleared when a switch
+  /// starts, when one succeeds, and on a manual disconnect —
+  /// NOT in [_stopTunnel], so it survives the fallback
+  /// connect and still names the failure afterwards (the
+  /// [adaptiveNotice] precedent). Empty when the last switch
+  /// worked or none ran.
+  String switchFailureReason = '';
+
+  /// Records a refused/failed in-place switch: the reason the
+  /// home card shows and the diagnostics journal keeps. The
+  /// caller falls back to a full reconnect after this — the
+  /// fallback is the path, the silence was the bug.
+  void _noteSwitchRefusal(String reason) {
+    switchFailureReason = reason;
+    diagnostics.add('switch', reason, ok: false);
+    notifyListeners();
+  }
+
   /// The profile a seamless switch is moving to right now
   /// (null when idle): the servers page shows its row busy.
   /// (Build 2039, queue 2g.)
@@ -772,6 +797,13 @@ class XrayController extends ChangeNotifier {
   /// to a full connect after the user (or a new connect)
   /// superseded it. (Build 2039.)
   int _tunnelGen = 0;
+
+  /// The session generation (build 2181, F10): the shell's
+  /// notification-rotate fallback guards on it, exactly as
+  /// [_switchOrConnect] does — a disconnect landing
+  /// mid-switch must not be followed by a resurrecting full
+  /// connect.
+  int get tunnelGen => _tunnelGen;
 
   /// Bumped when the exit line is invalidated by a switch, so a
   /// lookup started before the switch cannot land stale exit
@@ -1675,6 +1707,124 @@ class XrayController extends ChangeNotifier {
   String leakWarning = '';
   int _leakWarnedSinceMs = 0;
 
+  /// Build 2181 (F4): sniff guard — the per-path learning
+  /// store (in-memory for the app run; restored from
+  /// settings.sniffGuardLearnedJson at load only when
+  /// sniffGuardRememberRelays is on) and the guard
+  /// decision the live session was dialed with (kept so
+  /// watchdog rotations and switches rebuild the session
+  /// with the same hiding — a rotation must not silently
+  /// drop the guard mid-session). Cleared with the
+  /// session in disconnect().
+  SniffGuardStore _sniffGuardStore2181 = SniffGuardStore();
+  SniffGuardDecision? _sessionSniffGuard2181;
+
+  /// Build 2181 (F9): L3 bridge — whether the live session
+  /// runs through the libbox bridge service (not the Xray
+  /// core), and which endpoint kind carries it
+  /// ('wireguard' / 'tailscale'). The Home chain card
+  /// shows the bridge state only while this is true; the
+  /// flag clears with the session in [_stopTunnel]. The
+  /// last bridge refusal's plain-language reason ('' =
+  /// none): set when the gate is on but the selected
+  /// profile cannot bridge — the session runs the normal
+  /// path instead, and the reason is journaled, never
+  /// silent.
+  bool bridgeSessionActive = false;
+  String bridgeSessionKind = '';
+  String bridgeRefusal = '';
+
+  /// Build 2181 (F4): restores the learned guard set
+  /// after a settings load. Only when remember-relays is
+  /// on — off, learning starts fresh every run by design.
+  void _restoreSniffGuardStore2181() {
+    _sniffGuardStore2181 = settings.sniffGuardRememberRelays
+        ? _sniffGuardFromStored2181(settings.sniffGuardLearnedJson)
+        : SniffGuardStore();
+  }
+
+  /// Build 2181 (F4): decodes the persisted learned set;
+  /// corrupt text reads as an empty store — learning
+  /// restarts from the initial rule, never a crash.
+  static SniffGuardStore _sniffGuardFromStored2181(String text) {
+    if (text.isEmpty) return SniffGuardStore();
+    try {
+      return SniffGuardStore.fromJson(jsonDecode(text));
+    } catch (_) {
+      return SniffGuardStore();
+    }
+  }
+
+  /// Build 2181 (F4): the relay kind of one connect
+  /// attempt, in the guard's learning terms.
+  static SniffGuardRelayKind _sniffGuardKind2181({
+    required bool sidecarServed,
+    required bool chained,
+  }) => sidecarServed
+      ? SniffGuardRelayKind.socks
+      : chained
+      ? SniffGuardRelayKind.relay
+      : SniffGuardRelayKind.direct;
+
+  /// Build 2181 (F4): the guard decision for one attempt
+  /// against [p] (the stored profile — the learning key)
+  /// dialed as [dialProfile] (the shape/lab copy that
+  /// carries the handshake fields).
+  SniffGuardDecision _sniffGuardDecision2181({
+    required Profile p,
+    required Profile dialProfile,
+    required SniffGuardRelayKind kind,
+  }) => decideSniffGuard(
+    guardEnabled: settings.sniffGuardEnabled,
+    maskedSniOnly: settings.sniffGuardMaskedSniOnly,
+    store: _sniffGuardStore2181,
+    path: SniffGuardPath(profileId: p.id, kind: kind),
+    sni: dialProfile.sni,
+    address: dialProfile.address,
+    security: dialProfile.hasRealityTransportMismatch
+        ? 'tls'
+        : dialProfile.security,
+    network: dialProfile.network,
+    sidecarServed: servedViaSidecar(dialProfile),
+    isWireguard: dialProfile.protocol == Protocol.wireguard,
+    isHysteria2: dialProfile.protocol == Protocol.hysteria2,
+  );
+
+  /// Build 2181 (F4): records one attempt's outcome into
+  /// the learning store and persists it when
+  /// remember-relays is on. Only attempts the guard
+  /// actually decided ([SniffGuardDecision.applies]) are
+  /// recorded — an unguardable profile teaches nothing.
+  void _recordSniffGuardOutcome2181(
+    SniffGuardDecision decision, {
+    required bool success,
+  }) {
+    if (!decision.applies) return;
+    _sniffGuardStore2181.recordOutcome(
+      decision.path,
+      success: success,
+      guarded: decision.guarded,
+    );
+    if (settings.sniffGuardRememberRelays) {
+      settings.sniffGuardLearnedJson = jsonEncode(
+        _sniffGuardStore2181.toJson(),
+      );
+      unawaited(_save());
+    }
+  }
+
+  /// Build 2181 (F4): the live session's guard decision
+  /// for a config rebuild of [p] (watchdog rotation /
+  /// switch) — the decision the session was dialed with,
+  /// or none when the session carries no guard.
+  SniffGuardDecision _sessionSniffGuardFor2181(Profile p) {
+    final d = _sessionSniffGuard2181;
+    if (d == null || d.path.profileId != p.id || !d.guarded) {
+      return SniffGuardDecision.none;
+    }
+    return d;
+  }
+
   /// The local wstunnel forward port of the live session
   /// (build 2072): 0 unless this session's WireGuard profile
   /// runs over WebSocket. Config rotations must keep pointing
@@ -2364,6 +2514,9 @@ class XrayController extends ChangeNotifier {
             settings = XraySettings.fromJson(
               (doc['settings'] as Map).cast<String, dynamic>(),
             );
+            // Build 2181 (F4): restore the learned sniff
+            // guard set when remember-relays is on.
+            _restoreSniffGuardStore2181();
           }
           // Build 2095 (third-pass audit 1.1): is-checked
           // reads — a wrong-typed value must not abort the
@@ -6081,6 +6234,9 @@ class XrayController extends ChangeNotifier {
     profiles = newProfiles;
     subscriptions = newSubscriptions;
     settings = newSettings;
+    // Build 2181 (F4): a restore carries the restored
+    // learned sniff guard set when remember-relays is on.
+    _restoreSniffGuardStore2181();
     warpProfile = newWarpProfile;
     cfGoodIps = newCfGoodIps;
     shapeCache = newShapeCache;
@@ -8175,6 +8331,12 @@ class XrayController extends ChangeNotifier {
           wgWstunnelPort: _sessionWgWstunnelPort,
           sidecarSocksPort: _sessionSidecarPort,
           wgPeerProfiles: _wgPeersFor(p),
+          // Build 2181 (F4): the rotation rebuilds the live
+          // session with the guard it was dialed with.
+          sniffGuardFragment:
+              _sessionSniffGuardFor2181(p).tlsFragment,
+          sniffGuardQuicDecoy:
+              _sessionSniffGuardFor2181(p).quicDecoy,
           // Build 2105: the session's provider-DNS pins ride
           // every rotation (see _sessionProviderPins) — while
           // the feature is still on; a mid-session toggle-off
@@ -8219,6 +8381,12 @@ class XrayController extends ChangeNotifier {
         wgWstunnelPort: _sessionWgWstunnelPort,
         sidecarSocksPort: _sessionSidecarPort,
         wgPeerProfiles: _wgPeersFor(p),
+        // Build 2181 (F4): the rotation rebuilds the live
+        // session with the guard it was dialed with.
+        sniffGuardFragment:
+            _sessionSniffGuardFor2181(p).tlsFragment,
+        sniffGuardQuicDecoy:
+            _sessionSniffGuardFor2181(p).quicDecoy,
         // Build 2105: the session's provider-DNS pins ride
         // every rotation (see _sessionProviderPins) — while
         // the feature is still on; a mid-session toggle-off
@@ -9291,6 +9459,155 @@ class XrayController extends ChangeNotifier {
     throw StateError('wstunnel-failed');
   }
 
+  /// Build 2181 (F9): the L3 bridge connect. With
+  /// [XraySettings.l3BridgeEnabled] on and a bridgeable
+  /// profile (WireGuard / Tailscale), the session runs
+  /// through the libbox bridge service instead of the Xray
+  /// path: the config from bridge_config.dart starts
+  /// BridgeVpnService (the single VPN slot, EngineClaim
+  /// 'bridge'), and the session is adopted ONLY when the
+  /// libbox status stream proves traffic through the
+  /// tunnel ([BridgeState.trafficProven]) — the same
+  /// honesty rule as every other engine: a running service
+  /// alone is "Connecting…", never Connected.
+  ///
+  /// Returns true when a bridge session is live and proven.
+  /// Returns false for every other outcome — the profile
+  /// cannot bridge ([bridgeConfigError]), the service would
+  /// not start, or no traffic proved within budget — and
+  /// the caller runs the normal path instead, with the
+  /// plain-language reason in [bridgeRefusal] and the
+  /// diagnostics journal. A failed bridge never leaves a
+  /// half-started service behind: the stop runs before
+  /// returning false.
+  Future<bool> _connectBridge(Profile p) async {
+    final error = bridgeConfigError(p);
+    if (error != null) {
+      bridgeRefusal = error;
+      diagnostics.add('bridge', error, ok: false);
+      return false;
+    }
+    bridgeRefusal = '';
+    // Build 2095 (audit 2.1): a new connect episode — the
+    // generation bump invalidates any earlier attempt's
+    // proof poll, and a disconnect landing mid-poll bumps
+    // it again, so this attempt never stamps a session
+    // after the user stopped it.
+    _tunnelGen++;
+    final gen = _tunnelGen;
+    connecting = true;
+    notifyListeners();
+    try {
+      // One tunnel at a time: the Mozilla engine goes off
+      // first, then any running Xray session stops — the
+      // bridge service claims the single VPN slot after
+      // the previous owner is fully down (the same funnel
+      // _connectSelected uses).
+      await stopOtherEngine?.call();
+      if (state.running) await _stopTunnel();
+      if (_tunnelGen != gen) return false;
+      AppRouting routing;
+    try {
+      routing = await AndroidCore.appRouting();
+    } catch (_) {
+      // The stored routing is unreadable: bridge with no
+      // per-app lists (all apps) rather than failing the
+      // connect on a settings read.
+      routing = AppRouting(
+        onlyChosen: false,
+        bypass: {},
+        only: {},
+        suggested: {},
+      );
+    }
+    final lists = bridgePackageLists(
+      onlyChosen: routing.onlyChosen,
+      only: routing.only,
+      bypass: routing.bypass,
+    );
+    final config = buildBridgeConfig(
+      p,
+      mtu: settings.tunnelMtu,
+      includePackages: lists.include,
+      excludePackages: lists.exclude,
+    );
+    final started = await BridgePlatform.start(
+      jsonEncode(config),
+      name: p.name,
+      kind: p.protocol == Protocol.tailscale ? 'tailscale' : 'wireguard',
+      killSwitch: settings.killSwitch,
+      reuseTun: settings.tunReuseOnReconnect,
+      mtu: settings.tunnelMtu,
+      includePackages: lists.include,
+      excludePackages: lists.exclude,
+    );
+    if (!started) {
+      final st = await BridgePlatform.state();
+      bridgeRefusal =
+          'The L3 bridge would not start'
+          '${st.error.isEmpty ? '' : ': ${st.error}'}';
+      diagnostics.add('bridge', bridgeRefusal, ok: false);
+      return false;
+    }
+    // Proof poll (build 2116 doctrine): the bridge is
+    // adopted only on traffic, never on process start. A
+    // disconnect (or a superseding connect) landing inside
+    // the wait must not be followed by this attempt
+    // stamping a session — the generation check below.
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    var proven = false;
+    var upBytes = 0;
+    var downBytes = 0;
+    while (DateTime.now().isBefore(deadline)) {
+      if (_tunnelGen != gen) return false;
+      final st = await BridgePlatform.state();
+      if (!st.running) break;
+      if (st.trafficProven) {
+        proven = true;
+        upBytes = st.upBytes;
+        downBytes = st.downBytes;
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    if (!proven || _tunnelGen != gen) {
+      bridgeRefusal =
+          'The L3 bridge started but no traffic proved '
+          'through it within 30 s — the session runs on the '
+          'normal path instead.';
+      diagnostics.add('bridge', bridgeRefusal, ok: false);
+      await BridgePlatform.stop();
+      return false;
+    }
+    _expectRunning = true;
+    _connectedProfileId = p.id;
+    selectedProfileId = p.id;
+    bridgeSessionActive = true;
+    bridgeSessionKind =
+        p.protocol == Protocol.tailscale ? 'tailscale' : 'wireguard';
+    state = XrayState(
+      running: true,
+      name: p.name,
+      sinceMs: DateTime.now().millisecondsSinceEpoch,
+      upBytes: upBytes,
+      downBytes: downBytes,
+      verified: true,
+    );
+    diagnostics.add(
+      'bridge',
+      'L3 bridge to ${bridgeSessionKind == 'tailscale' ? 'Tailscale' : 'WireGuard'} '
+          'proven: traffic flowing through the tunnel.',
+      ok: true,
+    );
+    notifyListeners();
+    unawaited(_save());
+    return true;
+    } finally {
+      connecting = false;
+      notifyListeners();
+    }
+  }
+
   /// Connects a WireGuard profile with peer fallback (build
   /// 2032, the ENG1 behaviour on Ember's carrier): the chosen
   /// peer is tried first; when its tunnel carries nothing —
@@ -10301,16 +10618,37 @@ class XrayController extends ChangeNotifier {
 
   /// the full connect path. Never throws.
   Future<bool> switchServer(Profile next) async {
-    if (_switchBusy || connecting) return false;
-    if (!next.protocol.connectable) return false;
+    // Build 2181 (F10): a refusal clears the last failure
+    // first, then records its own — every false below
+    // names its reason (see _noteSwitchRefusal), so a
+    // caller falling back to a full reconnect never does
+    // so silently.
+    switchFailureReason = '';
+    if (_switchBusy || connecting) {
+      _noteSwitchRefusal('A switch is already in progress.');
+      return false;
+    }
+    if (!next.protocol.connectable) {
+      _noteSwitchRefusal('${next.name} cannot connect.');
+      return false;
+    }
     // Build 2075: a seamless rotation rebuilds the core
     // config in place — it cannot restart a sidecar engine
     // for a different profile, so a sidecar session (or a
     // sidecar target) takes the full connect path instead.
     if (_sessionSidecarPort != 0 || servedViaSidecar(next)) {
+      _noteSwitchRefusal(
+        'The session is served by the sing-box sidecar — '
+        'switching needs a full reconnect.',
+      );
       return false;
     }
     if (_connectedProfileId.isEmpty || _connectedProfileId == next.id) {
+      _noteSwitchRefusal(
+        _connectedProfileId.isEmpty
+            ? 'There is no live session to switch.'
+            : 'Already on ${next.name}.',
+      );
       return false;
     }
     if (!seamlessSwitchAllowed(
@@ -10320,6 +10658,27 @@ class XrayController extends ChangeNotifier {
       awgSession: awgSession,
       wstunnelSession: _sessionWgWstunnelPort != 0,
     )) {
+      // Build 2181 (F10): name the blocker — the caller
+      // cannot tell a WARP session from a chained one from
+      // a bare false.
+      _noteSwitchRefusal(
+        !state.running
+            ? 'The tunnel is not running — a switch needs a '
+                'live session.'
+            : warpSession
+                ? 'The session is a standalone WARP session — '
+                    'switching needs a full reconnect.'
+                : awgSession
+                    ? 'The session is AmneziaWG — switching '
+                        'needs a full reconnect.'
+                    : _sessionWgWstunnelPort != 0
+                        ? 'The session rides a wstunnel forwarder '
+                            'bound to the current peer — switching '
+                            'needs a full reconnect.'
+                        : 'The session is chained under '
+                            '${settings.underlay} — switching needs '
+                            'a full reconnect.',
+      );
       return false;
     }
     final gen = _tunnelGen;
@@ -10388,7 +10747,13 @@ class XrayController extends ChangeNotifier {
           dialProfile,
           await XrayPlatform.getDefaultGateway(),
         );
-        if (resolved == null) return false;
+        if (resolved == null) {
+          _noteSwitchRefusal(
+            'The network gateway is unavailable — the switch '
+            'to ${next.name} cannot dial.',
+          );
+          return false;
+        }
         dialProfile = resolved;
         // Fix round (W-3): this resolution happens while
         // Ember's own VPN is UP — journal it plainly. The
@@ -10415,10 +10780,26 @@ class XrayController extends ChangeNotifier {
       // under the provider pins per name.
       final pins = await _providerDnsPins(dialProfile);
       final serverPins = await _serverNamePins(dialProfile, journal: true);
+      // Build 2181 (F4): the switch rebuilds the session
+      // with the guard the live session was dialed with
+      // when the profile matches, else a fresh decision
+      // for the switched-to profile on the live path kind.
+      final switchGuard2181 = _sessionSniffGuardFor2181(next).guarded
+          ? _sessionSniffGuardFor2181(next)
+          : _sniffGuardDecision2181(
+              p: next,
+              dialProfile: dialProfile,
+              kind: _sniffGuardKind2181(
+                sidecarServed: false,
+                chained: settings.underlay != 'none',
+              ),
+            );
       final config = buildTunnelConfig(
         dialProfile,
         settings,
         serverHostPins: _mergedServerPins(serverPins, pins),
+        sniffGuardFragment: switchGuard2181.tlsFragment,
+        sniffGuardQuicDecoy: switchGuard2181.quicDecoy,
       );
       // Build 2127 (H1): the Zapret proxy's flags are
       // per-candidate — a rotation whose dial needs a
@@ -10430,6 +10811,10 @@ class XrayController extends ChangeNotifier {
       // the live session keeps running exactly as it was
       // and the caller falls back to a full connect.
       if (dialProfile.zapretStrategy != _sessionZapretStrategy) {
+        _noteSwitchRefusal(
+          'The switch needs a different ByeDPI hop — a full '
+          'reconnect restarts it.',
+        );
         return false;
       }
       // Count the old exit's tail into its own totals before
@@ -10441,7 +10826,12 @@ class XrayController extends ChangeNotifier {
       // a stopped core back to life for it.
       if (_tunnelGen != gen) return false;
       final rotated = await XrayPlatform.rotateConfig(config);
-      if (!rotated) return false;
+      if (!rotated) {
+        _noteSwitchRefusal(
+          'The core did not take the new config for ${next.name}.',
+        );
+        return false;
+      }
       if (_tunnelGen != gen) {
         // The disconnect (or a delete guard's disconnect)
         // landed INSIDE the rotate: the rotate respawned
@@ -10480,6 +10870,11 @@ class XrayController extends ChangeNotifier {
       _labDialActive = labCandidateId.isNotEmpty;
       _labDialCandidateId = labCandidateId;
       _labStandDownJournaled = false;
+      // Build 2181 (F4): the switched session carries the
+      // guard it was rebuilt with (its own decision when
+      // the profile changed, the old one when it matched).
+      _sessionSniffGuard2181 =
+          switchGuard2181.guarded ? switchGuard2181 : null;
       _resetWatchdogBases();
       _adaptiveFails = 0;
       adopted = true;
@@ -10491,14 +10886,26 @@ class XrayController extends ChangeNotifier {
       final deadline = DateTime.now().add(const Duration(seconds: 20));
       while (DateTime.now().isBefore(deadline)) {
         // Stopped by hand (or superseded by a full connect)
-        // meanwhile: never resurrect the tunnel.
+        // meanwhile: never resurrect the tunnel — and no
+        // reason is recorded, because the session ending is
+        // not a switch failure.
         if (_tunnelGen != gen) return false;
         try {
           state = await XrayPlatform.state();
         } catch (_) {
+          _noteSwitchRefusal(
+            'The session state could not be read while proving '
+            'the switch to ${next.name}.',
+          );
           return false;
         }
-        if (!state.running) return false;
+        if (!state.running) {
+          _noteSwitchRefusal(
+            'The core stopped while proving the switch to '
+            '${next.name}.',
+          );
+          return false;
+        }
         final ms = await XrayPlatform.tunnelCheck(
           settings.socksPort,
           socksUser: _lanUser,
@@ -10603,11 +11010,13 @@ class XrayController extends ChangeNotifier {
         notifyListeners();
         return true;
       }
-      diagnostics.add(
-        'switch',
+      // Build 2181 (F10): through the refusal recorder, so
+      // the home card names the failure too — the
+      // diagnostics entry alone is not a surface the user
+      // sees without opening diagnostics.
+      _noteSwitchRefusal(
         'Switch to ${next.name} failed ($e); falling back to a '
-            'full reconnect.',
-        ok: false,
+        'full reconnect.',
       );
       return false;
     } finally {
@@ -10702,6 +11111,27 @@ class XrayController extends ChangeNotifier {
       unawaited(_save());
     }
     final p = selected;
+    // Build 2181 (F9): the L3 bridge — with the gate on, a
+    // WireGuard / Tailscale connect runs through the libbox
+    // bridge service instead of the Xray path. A bridge
+    // attempt that proves traffic returns here; any bridge
+    // failure falls through to the normal path below, with
+    // the reason in bridgeRefusal and the journal — the
+    // bridge is an optimisation, never the only way to
+    // connect. A non-bridgeable profile with the gate on
+    // runs the normal path unchanged (inert and honest:
+    // the toggle promises the bridge only for WireGuard /
+    // Tailscale, and the journal says so for this connect).
+    if (settings.l3BridgeEnabled && p != null) {
+      if (isBridgeProfile(p)) {
+        if (await _connectBridge(p)) return;
+      } else {
+        bridgeRefusal =
+            'L3 bridge applies only to WireGuard / Tailscale '
+            'profiles — ${p.name} runs on the normal path.';
+        diagnostics.add('bridge', bridgeRefusal, ok: false);
+      }
+    }
     if (p != null && p.protocol == Protocol.wireguard) {
       await connectWireGuardWithFallback(p);
       return;
@@ -11618,6 +12048,21 @@ class XrayController extends ChangeNotifier {
           ok: false,
         );
       }
+      // Build 2181 (W-XRAY): the SPEC 019 `GetPool` view,
+      // fed by the Dart pool state (no core RPC exists in
+      // Xray) — one `slot · node · delay` entry per slot,
+      // journaled on every pool build so the Diagnostics
+      // export shows which nodes are actually in rotation.
+      // Quarantined slots read as `out` with no delay.
+      diagnostics.add(
+        'connect',
+        'Balancer pool: ${[
+          for (var i = 0; i < snapshot.slotNodes.length; i++)
+            'slot $i ${snapshot.slotNodes[i]} '
+                '${snapshot.quarantinedNodeIds.contains(snapshot.slotNodes[i]) ? 'out' : '${snapshot.lastLatencyMs[snapshot.slotNodes[i]] ?? 0} ms'}',
+        ].join(', ')}.',
+        ok: true,
+      );
       final outboundsByProfileId = <String, Map<String, dynamic>>{};
       for (final p in all) {
         final o = buildOutbound(
@@ -12847,6 +13292,10 @@ class XrayController extends ChangeNotifier {
     // issued its native start — the cancellation path below
     // uses it to stop a start that raced the disconnect.
     var startIssued = false;
+    // Build 2181 (F4): the sniff-guard decision for this
+    // attempt — declared outside the try so the catch can
+    // record a failed attempt into the learning store.
+    var guardDecision2181 = SniffGuardDecision.none;
     notifyListeners();
     try {
       // One tunnel at a time: the Mozilla engine goes off first.
@@ -13295,6 +13744,28 @@ class XrayController extends ChangeNotifier {
       // core carries the whole group behind an observatory +
       // leastPing balancer. Any failure to build it falls
       // back to the plain single-profile config below.
+      // Build 2181 (F4): sniff guard — decided once per
+      // attempt, from the stored profile (the learning
+      // key) and the dial copy (the handshake fields).
+      // A chained dial is a relay path; a sidecar-served
+      // profile is a SOCKS path (never guarded — the
+      // hiding is never sent through a SOCKS relay). The
+      // guard does not apply inside a balancer config
+      // (the pool compiles its own fragment); when the
+      // balancer takes over, the journal says so.
+      guardDecision2181 = _sniffGuardDecision2181(
+        p: p,
+        dialProfile: dialProfile,
+        kind: _sniffGuardKind2181(
+          sidecarServed: sidecarServed,
+          chained:
+              chained ||
+              warpChained ||
+              dnsttChained ||
+              olcrtcChained ||
+              dialProfile.zapretStrategy.isNotEmpty,
+        ),
+      );
       String? balancerConfig;
       if (p.subscriptionId.isNotEmpty &&
           // Build 2162 (item 8): a gateway-mode profile's
@@ -13380,6 +13851,15 @@ class XrayController extends ChangeNotifier {
         wgWstunnelPort: _sessionWgWstunnelPort,
         sidecarSocksPort: sidecarPort,
         wgPeerProfiles: _wgPeersFor(p),
+        // Build 2181 (F4): the guard's hiding rides the
+        // single-profile config only — a balancer config
+        // carries the pool's own fragment instead.
+        sniffGuardFragment: balancerConfig == null
+            ? guardDecision2181.tlsFragment
+            : false,
+        sniffGuardQuicDecoy: balancerConfig == null
+            ? guardDecision2181.quicDecoy
+            : false,
         // Build 2105: provider-DNS pins for the server
         // hostname (empty unless the feature is on and the
         // subscription's DNS answered). Kept on the
@@ -13397,6 +13877,31 @@ class XrayController extends ChangeNotifier {
         ),
       );
       checkAlive();
+      // Build 2181 (F4): journal what the guard actually
+      // did for this attempt — hiding, or nothing (the
+      // balancer took the config, or the path had no
+      // learning yet and started unprotected).
+      if (guardDecision2181.applies && guardDecision2181.guarded) {
+        if (balancerConfig != null) {
+          diagnostics.add(
+            'connect',
+            'Sniff guard: no hiding for ${p.name} on this '
+                'attempt — the balancer config carries the '
+                "pool's own fragment instead.",
+            ok: true,
+          );
+        } else {
+          diagnostics.add(
+            'connect',
+            'Sniff guard: hiding the first handshake packet '
+                'for ${p.name} '
+                '(${guardDecision2181.tlsFragment ? 'TLS fragment' : ''}'
+                '${guardDecision2181.tlsFragment && guardDecision2181.quicDecoy ? ' + ' : ''}'
+                '${guardDecision2181.quicDecoy ? 'QUIC decoy' : ''}).',
+            ok: true,
+          );
+        }
+      }
       // Build 2111: journal the session's effective remote DNS
       // servers once per connect, so a Diagnostics export shows
       // the list the core actually runs (the 2110 export is how
@@ -13586,6 +14091,13 @@ class XrayController extends ChangeNotifier {
       if (racedWin2162 != null) {
         _recordMethodRaceWin2162(p, racedWin2162);
       }
+      // Build 2181 (F4): the guard learns from this
+      // adoption — a session that came up proves the path
+      // as dialed, guarded or not. The session keeps the
+      // decision so rotations rebuild with the same hiding.
+      _recordSniffGuardOutcome2181(guardDecision2181, success: true);
+      _sessionSniffGuard2181 =
+          guardDecision2181.guarded ? guardDecision2181 : null;
       // Build 2098 (post-2097 audit M16): the session's
       // underlay, captured from THIS attempt's chain shape —
       // the underlay card names the session from this, never
@@ -13684,6 +14196,11 @@ class XrayController extends ChangeNotifier {
         }
         return;
       }
+      // Build 2181 (F4): a failed attempt teaches the
+      // guard — an unguarded failure marks the path as
+      // needing hiding. A cancelled attempt teaches
+      // nothing (it returned above).
+      _recordSniffGuardOutcome2181(guardDecision2181, success: false);
       lastError = e.toString();
       // Build 2149 (expansion 4): the day's report counts
       // the failed attempt, classified by its error code —
@@ -13764,6 +14281,10 @@ class XrayController extends ChangeNotifier {
     _adaptiveSwitches = 0;
     _priorityRecoverySwitches2162 = 0; // W-1 cap budget reset.
     adaptiveNotice = '';
+    // Build 2181 (F10): a manual disconnect ends the
+    // switch-failure notice too — the failure it pointed
+    // at is closed, like the adaptive notice above.
+    switchFailureReason = '';
     awgFallbackNotice = '';
     // Build 2107: a manual disconnect also ends any pending
     // DPI Lab offer — the failure it pointed at is closed.
@@ -13841,11 +14362,26 @@ class XrayController extends ChangeNotifier {
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     state = await XrayPlatform.state();
+    // Build 2181 (F9): the session-end funnel ends a bridge
+    // session too — whoever ended the session, the libbox
+    // service stops and the flag clears, so a later session
+    // never inherits a bridge stamp. The Xray stop above is
+    // a no-op when no Xray session runs, and the bridge stop
+    // is a no-op when no bridge session runs.
+    if (bridgeSessionActive) {
+      bridgeSessionActive = false;
+      bridgeSessionKind = '';
+      await BridgePlatform.stop();
+    }
     _connectedProfileId = '';
     // Build 2098 (post-2097 audit M16): the session's
     // captured underlay ends with the session.
     _sessionUnderlay = '';
     _sessionChainOverlay = '';
+    // Build 2181 (F4): the session's guard decision ends
+    // with it — a later session decides its own hiding
+    // from the learning store.
+    _sessionSniffGuard2181 = null;
     // Build 2092 (UI audit item 5): the cleared id reaches
     // the store with the stop, so a later adopt never
     // resurrects a dead session's profile.

@@ -725,6 +725,18 @@ class MainActivity : FlutterActivity() {
                             this,
                             call.argument<Boolean>("killSwitch") ?: false,
                         )
+                        // Build 2181 (F5): the TUN-reuse
+                        // consent, mirrored beside the kill
+                        // switch — the service's reconnect
+                        // path reads it from prefs, and it is
+                        // the SAME XraySettings
+                        // .tunReuseOnReconnect value that gates
+                        // the Xray path (no second toggle).
+                        CoreService.setTunReuseOnReconnect(
+                            this,
+                            call.argument<Boolean>("tunReuseOnReconnect")
+                                ?: false,
+                        )
                         // The first time, Android asks the user to allow the
                         // VPN; proxy mode needs no VPN. Build 2067: the
                         // prepare + consent launch were guarded with a
@@ -1329,6 +1341,55 @@ class MainActivity : FlutterActivity() {
                 }
                 "singboxState" -> {
                     inBackground(result) { SingBoxCore.state(this) }
+                }
+                // The L3 bridge (BridgeVpnService.kt, build 2181
+                // F9): sing-box libbox in the :bridge process.
+                // The Dart side passes the emitted config plus
+                // the session's display name/kind, kill switch,
+                // TUN-reuse consent, MTU and per-app lists; the
+                // prefs below are mirrored so the service's own
+                // paths (reuse decision, kill-switch hold) can
+                // read them after a system restart of the
+                // service — the setOn pattern (build 2038 /
+                // 2127 / F5).
+                "bridgeStart" -> {
+                    val config = call.argument<String>("config").orEmpty()
+                    if (config.isBlank()) {
+                        result.success(false)
+                    } else {
+                        askForNotifications()
+                        CoreService.setKillSwitch(
+                            this,
+                            call.argument<Boolean>("killSwitch") ?: false,
+                        )
+                        CoreService.setTunReuseOnReconnect(
+                            this,
+                            call.argument<Boolean>("reuseTun") ?: false,
+                        )
+                        CoreService.setTunnelMtu(
+                            this,
+                            call.argument<Int>("mtu") ?: 1500,
+                        )
+                        BridgeVpnService.start(
+                            this,
+                            config,
+                            call.argument<String>("name").orEmpty(),
+                            call.argument<String>("kind").orEmpty(),
+                            call.argument<Boolean>("killSwitch") ?: false,
+                            call.argument<List<String>>("includePackages")
+                                ?: emptyList(),
+                            call.argument<List<String>>("excludePackages")
+                                ?: emptyList(),
+                        )
+                        result.success(true)
+                    }
+                }
+                "bridgeStop" -> {
+                    BridgeVpnService.stop(this)
+                    result.success(null)
+                }
+                "bridgeState" -> {
+                    result.success(BridgeVpnService.publishedState(this))
                 }
                 // The Sudoku engine (SudokuBoxCore.kt,
                 // build 2127): Hiddify's sing-box fork as

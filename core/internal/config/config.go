@@ -5,6 +5,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,6 +270,29 @@ type Network struct {
 	// (scripts/relay: a Cloudflare Worker or a PHP file). The VPN traffic
 	// never uses it.
 	APIRelay         string `json:"api_relay"`
+	// APIRelayEnabled uses APIRelay (APIRelayInUse): while off, the
+	// address stays set. It controls only the personal relay,
+	// independently of the shared relay pool. Build 2181: OFF by
+	// default (standing law); upstream defaults it on.
+	APIRelayEnabled bool `json:"api_relay_enabled"`
+	// SharedRelayEnabled allows the manifest's shared Guardian relay
+	// pool after HTTP 451 is first retried directly with a doubled
+	// path. An enabled personal relay takes priority. Build 2181:
+	// OFF by default, and the manifest is empty until the owner
+	// provides an Ember-controlled one — the app never defaults to
+	// another project's relay pool.
+	SharedRelayEnabled bool `json:"shared_relay_enabled"`
+	// APIRelayECH hides the relay's name from the network with
+	// Encrypted Client Hello (TLS 1.3): "on" (or empty: with ECH
+	// when the relay's name has a key, otherwise without), "require"
+	// (no request without ECH), or "off".
+	APIRelayECH string `json:"api_relay_ech"`
+	// APIRelayECHConfig is where the ECH key comes from: empty, the
+	// HTTPS DNS record of the relay's own name; a name, that name's
+	// record (for a relay on Cloudflare, any Cloudflare name, such
+	// as cloudflare-ech.com); or the key itself, an ECHConfigList
+	// in base64.
+	APIRelayECHConfig string `json:"api_relay_ech_config"`
 	GuardianEndpoint string `json:"guardian_endpoint"`
 	// BootstrapSocks is the loopback SOCKS5 address ("127.0.0.1:1080") of
 	// another engine the app ran as a bootstrap donor (build 2034): when
@@ -281,8 +305,13 @@ type Network struct {
 	// requests rewritten to <base>/<original-host>/<path> with an
 	// X-Relay-Key header. An alternative bootstrap egress to
 	// BootstrapSocks; whichever the app configured last is the one the
-	// bootstrap retry uses. The key is a secret: config.json is
-	// owner-only, like the dashboard password hash it already holds.
+	// bootstrap retry uses. The key is a secret: since build 2181 it
+	// lives in the app's SecretStore vault and the core's memory only
+	// — never in config.json. BootstrapRelayKey is kept only as the
+	// read fallback for a key written by a pre-2181 build, until the
+	// app's one-time migration (build 2181 FIX, review M5) copies it
+	// to the vault and clears it from the file; new saves never
+	// write one.
 	BootstrapRelayURL string `json:"bootstrap_relay_url,omitempty"`
 	BootstrapRelayKey string `json:"bootstrap_relay_key,omitempty"`
 }
@@ -353,6 +382,7 @@ func Default() Config {
 		},
 		Network: Network{
 			GuardianEndpoint: guardian.DefaultEndpoint,
+			APIRelayECH:      RelayECHOn,
 		},
 		DNS: DNS{
 			Servers:          append([]string(nil), DefaultDNSServers...),
@@ -522,13 +552,20 @@ func ValidateBootstrapSocks(raw string) error {
 
 // ValidateBootstrapRelay checks the Worker relay pair: both empty
 // (none), or an https:// base URL (no credentials, query, or fragment
-// — the target is appended as path segments) with a non-empty key.
+// — the target is appended as path segments). The key may be empty
+// with a URL set: since build 2181 the key lives in the app's
+// SecretStore vault and the core's memory, never in config.json —
+// so a stored URL with an empty file key is the normal saved
+// state, not a half-configured pair (build 2181 FIX, review M5:
+// the old rule rejected exactly that state, so no relay save
+// could succeed and no legacy file key could ever be cleared).
+// A key with no URL is still an error (there is nowhere to send it).
 func ValidateBootstrapRelay(rawURL, key string) error {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" && strings.TrimSpace(key) == "" {
 		return nil
 	}
-	if rawURL == "" || strings.TrimSpace(key) == "" {
+	if rawURL == "" {
 		return errors.New("the relay URL and its key must be set together")
 	}
 	u, err := url.Parse(rawURL)
@@ -542,6 +579,57 @@ func ValidateBootstrapRelay(rawURL, key string) error {
 		return errors.New("relay URL must not carry credentials, a query, or a fragment")
 	}
 	return nil
+}
+
+// RelayECH values for network.api_relay_ech (build 2181, upstream 1.0.22).
+const (
+	RelayECHOff     = "off"
+	RelayECHOn      = "on"
+	RelayECHRequire = "require"
+)
+
+// APIRelayInUse is the relay the control-plane requests may use: empty
+// while the personal relay is off or unset.
+func (n Network) APIRelayInUse() string {
+	if !n.APIRelayEnabled {
+		return ""
+	}
+	return n.APIRelay
+}
+
+// SharedRelayInUse is independent of the personal relay's switch and saved
+// URL: an enabled personal relay takes priority over the shared pool.
+func (n Network) SharedRelayInUse() bool {
+	return n.SharedRelayEnabled && strings.TrimSpace(n.APIRelayInUse()) == ""
+}
+
+// ParseECHSource reads network.api_relay_ech_config: empty, a DNS name
+// whose HTTPS record holds the key, or the key itself, an ECHConfigList
+// in base64 (build 2181, upstream 1.0.22 verbatim).
+func ParseECHSource(raw string) (name string, key []byte, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil, nil
+	}
+	if strings.Contains(raw, ".") && !strings.ContainsAny(raw, "/+=") {
+		name = strings.TrimSuffix(strings.ToLower(raw), ".")
+		for _, label := range strings.Split(name, ".") {
+			if label == "" || len(label) > 63 || strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+				return "", nil, fmt.Errorf("%q is not a DNS name", raw)
+			}
+		}
+		return name, nil, nil
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if key, err = enc.DecodeString(raw); err == nil {
+			break
+		}
+	}
+	// An ECHConfigList is its own length, then the configs.
+	if err != nil || len(key) < 2 || int(key[0])<<8|int(key[1]) != len(key)-2 {
+		return "", nil, errors.New("neither a DNS name nor an ECH key (an ECHConfigList in base64)")
+	}
+	return "", key, nil
 }
 
 // ValidateRelay checks an API relay URL: empty (none), or https:// with a
@@ -642,6 +730,14 @@ func (c Config) Validate() error {
 	}
 	if err := ValidateRelay(c.Network.APIRelay); err != nil {
 		return fmt.Errorf("network.api_relay: %w", err)
+	}
+	switch c.Network.APIRelayECH {
+	case "", RelayECHOff, RelayECHOn, RelayECHRequire:
+	default:
+		return fmt.Errorf("network.api_relay_ech: %q is not off, on, or require", c.Network.APIRelayECH)
+	}
+	if _, _, err := ParseECHSource(c.Network.APIRelayECHConfig); err != nil {
+		return fmt.Errorf("network.api_relay_ech_config: %w", err)
 	}
 	if err := ValidateBootstrapSocks(c.Network.BootstrapSocks); err != nil {
 		return fmt.Errorf("network.bootstrap_socks: %w", err)

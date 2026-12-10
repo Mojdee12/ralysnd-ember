@@ -1371,6 +1371,14 @@
     }
   },
   "emberHomeLeakWarning": "Leak warning: {leakWarning}",
+  "emberHomeL3BridgeTo": "L3 bridge → {kind}",
+  "@emberHomeL3BridgeTo": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      }
+    }
+  },
   "@emberHomeLeakWarning": {
     "placeholders": {
       "leakWarning": {
@@ -1840,6 +1848,8 @@
   "emberSettingsResumeDownload": "Resume download",
   "emberSettingsRetry": "Retry",
   "emberSettingsReuseTunOnReconnect": "Reuse TUN on reconnect",
+  "emberSettingsL3Bridge": "L3 bridge (WireGuard / Tailscale)",
+  "emberSettingsL3BridgeOnlyWireguardTailscale": "WireGuard / Tailscale only — forwards TUN traffic at L3, no SOCKS hop",
   "emberSettingsRotateTlsFingerprint": "Rotate TLS fingerprint",
   "emberSettingsRoutingByNetworkType": "Routing by network type",
   "emberSettingsRoutingLists": "Routing lists",
@@ -1943,6 +1953,12 @@
   "emberSettingsSniffHttp": "Sniff HTTP",
   "emberSettingsSniffQuic": "Sniff QUIC",
   "emberSettingsSniffTls": "Sniff TLS",
+  "emberSettingsSniffGuard": "Sniff guard",
+  "emberSettingsSniffGuardCaption": "Hide the first TLS and QUIC handshake packet from relays that redirect by SNI, learning per path which relays need it; off by default",
+  "emberSettingsSniffGuardRememberRelays": "Remember guarded relays",
+  "emberSettingsSniffGuardRememberCaption": "Keep the learned list of guarded relays across restarts; off by default",
+  "emberSettingsSniffGuardMaskedSniOnly": "Only masked-SNI profiles",
+  "emberSettingsSniffGuardMaskedSniOnlyCaption": "Apply the guard only to profiles whose SNI is set and differs from the server address; on by default",
   "emberSettingsSpeedInNotification": "Speed in notification",
   "emberSettingsSplitLengthInBytes": "Split length in bytes",
   "emberSettingsSplitsTheTlsHello": "Splits the TLS hello across fragments on handshakes the sing-box engine terminates (TUIC, AnyTLS, Snell, Naive and diverted configs). Off: those hellos travel whole, as before.",
@@ -2106,6 +2122,7 @@
       }
     }
   },
+  "emberShellEngineSwitchRestartsTunnel": "Switching engines is a full restart — the current tunnel stops and the new engine connects from scratch.",
   "emberShellConnectedViaLantern": "Connected via Lantern",
   "emberShellConnectedViaOpenvpn": "Connected via OpenVPN",
   "emberShellConnectedViaPsiphon": "Connected via Psiphon",
@@ -2946,6 +2963,23 @@
   "emberMozillaBootstrapSaveRelay": "Save relay",
   "emberMozillaBootstrapTheRelayCouldNot": "The relay could not be saved — check the URL and key.",
   "emberMozillaBootstrapTheRelayKeySecret": "The RELAY_KEY secret of your Worker",
+  "emberMozillaBootstrapApiRelaySub": "Route Mozilla sign-in requests through the saved relay when the direct path is blocked.",
+  "emberMozillaBootstrapApiRelayToggle": "Use the relay for control-plane requests",
+  "emberMozillaBootstrapCopyReport": "Copy report",
+  "emberMozillaBootstrapRelayTestCoreUnreachable": "The core could not be reached.",
+  "emberMozillaBootstrapRelayTestFailed": "Relay test failed",
+  "emberMozillaBootstrapRelayTestPassed": "Relay test passed",
+  "emberMozillaBootstrapReportCopied": "Report copied",
+  "emberMozillaBootstrapSharedRelay": "Shared relay",
+  "emberMozillaBootstrapSharedRelayCouldNot": "The shared relay could not be turned on.",
+  "emberMozillaBootstrapSharedRelaySub": "Use the shared Guardian relay pool when Mozilla is blocked. No relay list is configured yet.",
+  "emberMozillaBootstrapSharedRelayToggle": "Shared Guardian relay",
+  "emberMozillaBootstrapTestRelay": "Test relay",
+  "emberMozillaBootstrapTesting": "Testing…",
+  "emberMozillaBootstrapWarpBackup": "WARP backup when Mozilla fails",
+  "emberMozillaBootstrapWarpBackupFailed": "Mozilla failed, and the WARP backup failed too.",
+  "emberMozillaBootstrapWarpBackupOn": "Mozilla failed — connected via WARP",
+  "emberMozillaBootstrapWarpBackupSub": "If Mozilla fails to connect, connect with WARP instead. Off by default.",
   "emberMozillaBootstrapWhenMozillaIsBlocked": "When Mozilla is blocked in this region (HTTP 451), one sign-in handoff through another route fetches the pass Mozilla needs; the tunnel itself always connects directly.",
   "emberOpenvpnPagesAuthFailed": "auth failed",
   "emberOpenvpnPagesAuthenticationFailed": "authentication failed",
@@ -6488,5 +6522,6 @@
   "cfnetStrategiesTitle": "CFNet strategies",
   "cfnetStrategiesCount": "{count} strategies in the catalog",
   "cfnetMethodsSkipped": "Methods are not measured in this build — no throwaway-core measure is wired, so they report SKIPPED.",
-  "cfnetNoLearned": "Nothing learned on this network yet — run a diagnosis first."
+  "cfnetNoLearned": "Nothing learned on this network yet — run a diagnosis first.",
+  "emberXraySwitchKeepsTunnelRestartsConnections": "Switching keeps the tunnel up, but current connections restart."
 }

@@ -680,6 +680,13 @@ Map<String, dynamic>? buildOutbound(
   bool fragment = false,
   String? echDialer,
   String fingerprintOverride = '',
+  // Build 2181 (F4): sniff guard — route this outbound
+  // through the fragment outbound (TLS first-packet
+  // hiding) and/or emit the Hysteria2 noise decoy (QUIC
+  // first-packet hiding). Both default false: off, the
+  // outbound is byte-identical to 2180's.
+  bool sniffGuardFragment = false,
+  bool sniffGuardQuicDecoy = false,
 }) {
   final out = <String, dynamic>{'tag': 'proxy'};
 
@@ -835,7 +842,10 @@ Map<String, dynamic>? buildOutbound(
       // transport_finalmask.go): settings.noise items of
       // {rand: size range, delay: range}.
       final udpMasks = <Map<String, dynamic>>[
-        if (s.hy2NoiseDecoy)
+        // Build 2181 (F4): the sniff guard's QUIC hiding
+        // is this same decoy, switched on per attempt by
+        // the guard decision instead of the global toggle.
+        if (s.hy2NoiseDecoy || sniffGuardQuicDecoy)
           {
             'type': 'noise',
             'settings': {
@@ -1047,7 +1057,10 @@ Map<String, dynamic>? buildOutbound(
     }
   }
 
-  if (fragment) {
+  // Build 2181 (F4): the sniff guard's TLS hiding rides
+  // this same fragment chain, switched on per attempt by
+  // the guard decision instead of the global toggle.
+  if (fragment || sniffGuardFragment) {
     final stream =
         (out['streamSettings'] as Map?)?.cast<String, dynamic>() ??
         <String, dynamic>{};
@@ -2228,6 +2241,11 @@ String buildTunnelConfig(
   int sidecarSocksPort = 0,
   List<Profile> wgPeerProfiles = const [],
   Map<String, List<String>> serverHostPins = const {},
+  // Build 2181 (F4): sniff guard — the per-attempt
+  // hiding flags from the guard decision. Both default
+  // false: off, the config is byte-identical to 2180's.
+  bool sniffGuardFragment = false,
+  bool sniffGuardQuicDecoy = false,
 }) {
   // Build 2127 (H1): the Zapret desync chain, keyed on
   // the profile copy's runtime marker (see
@@ -2260,6 +2278,8 @@ String buildTunnelConfig(
           s,
           fragment: s.fragmentEnabled || p.afTcpNoise,
           echDialer: echDialer,
+          sniffGuardFragment: sniffGuardFragment,
+          sniffGuardQuicDecoy: sniffGuardQuicDecoy,
           // Build 2065 (item 13): rotation fills an empty fingerprint
           // from the settings cursor; the cursor advances once per
           // user connect in XrayController, not per config build.
@@ -2321,12 +2341,24 @@ String buildTunnelConfig(
     // Build 2126 (D2): in FinalMask mode the fragment
     // half no longer needs the frag outbound — it is
     // emitted only for the noise half then, and omitted
-    // entirely when noise is off too.
-    if (p.afTcpNoise || (s.fragmentEnabled && !s.fragmentViaFinalmask))
+    // entirely when noise is off too. Build 2181 (F4):
+    // the sniff guard's fragment also needs the frag
+    // outbound (its dialerProxy points at it), even when
+    // the global fragment toggle is off — except in
+    // FinalMask mode with the global fragment on, where
+    // the proxy carries the fragment in its own finalmask
+    // and never chains to `frag`.
+    if (p.afTcpNoise ||
+        (sniffGuardFragment &&
+            !(s.fragmentViaFinalmask && s.fragmentEnabled)) ||
+        (s.fragmentEnabled && !s.fragmentViaFinalmask))
       _fragmentOutbound(
         s,
         noise: p.afTcpNoise,
-        fragment: s.fragmentEnabled && !s.fragmentViaFinalmask,
+        fragment:
+            (sniffGuardFragment &&
+                !(s.fragmentViaFinalmask && s.fragmentEnabled)) ||
+            (s.fragmentEnabled && !s.fragmentViaFinalmask),
         dialMode: p.dialMode,
       ),
   ];

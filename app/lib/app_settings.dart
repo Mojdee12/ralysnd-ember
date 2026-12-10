@@ -136,8 +136,10 @@ class AppSettings extends ChangeNotifier {
   /// the core learns the concrete egress on each prepare call.
   String mozillaBootstrap = 'off';
 
-  /// The bootstrap egress choices, in picker order.
-  static const bootstrapChoices = ['off', 'psiphon', 'v2ray', 'warp', 'relay'];
+  /// The bootstrap egress choices, in picker order. Build 2181:
+  /// 'shared' joins (the core's shared Guardian relay pool,
+  /// instead of a donor engine or the user's own relay).
+  static const bootstrapChoices = ['off', 'psiphon', 'v2ray', 'warp', 'relay', 'shared'];
 
   /// Ember 2's baked-in defaults (VPN mode, smart routing off, DoH on)
   /// have been applied to the core once.
@@ -173,6 +175,13 @@ class AppSettings extends ChangeNotifier {
   /// V2Ray, per the owner's stated chain.
   bool fallbackChainEnabled = false;
   List<int> fallbackChain = [2, 3, 6, 1];
+
+  /// WARP as automatic backup when Mozilla fails (build 2181, F2):
+  /// when on, a Mozilla connect that fails falls back to a WARP
+  /// connection by itself (the Aether engine). Default off; the
+  /// backup never auto-connects without this gate, and the UI
+  /// always says which engine is actually connected.
+  bool mozillaWarpBackupEnabled = false;
 
   /// Auto-connect triggers (build 2065, item 14): one master
   /// switch, off by default, with three triggers and a trusted
@@ -591,6 +600,7 @@ class AppSettings extends ChangeNotifier {
       transportPinned = j['transport_pinned'] == true;
       upstreamConnectionsPinned = j['upstream_connections_pinned'] == true;
       fallbackChainEnabled = j['fallback_chain_enabled'] == true;
+      mozillaWarpBackupEnabled = j['mozilla_warp_backup_enabled'] == true;
       if (j['fallback_chain'] case final List<Object?> v) {
         final chain = v
             .whereType<int>()
@@ -773,6 +783,7 @@ class AppSettings extends ChangeNotifier {
     bool? upstreamConnectionsPinned,
     bool? fallbackChainEnabled,
     List<int>? fallbackChain,
+    bool? mozillaWarpBackupEnabled,
     bool? emberAutoConnect,
     bool? autoConnectOnBoot,
     bool? autoConnectOnUntrustedWifi,
@@ -793,6 +804,8 @@ class AppSettings extends ChangeNotifier {
     this.fallbackChainEnabled =
         fallbackChainEnabled ?? this.fallbackChainEnabled;
     this.fallbackChain = fallbackChain ?? this.fallbackChain;
+    this.mozillaWarpBackupEnabled =
+        mozillaWarpBackupEnabled ?? this.mozillaWarpBackupEnabled;
     this.emberAutoConnect = emberAutoConnect ?? this.emberAutoConnect;
     this.autoConnectOnBoot = autoConnectOnBoot ?? this.autoConnectOnBoot;
     this.autoConnectOnUntrustedWifi =
@@ -923,6 +936,7 @@ class AppSettings extends ChangeNotifier {
         'upstream_connections_pinned': upstreamConnectionsPinned,
         'fallback_chain_enabled': fallbackChainEnabled,
         'fallback_chain': fallbackChain,
+        'mozilla_warp_backup_enabled': mozillaWarpBackupEnabled,
         'ember_auto_connect': emberAutoConnect,
         'ember_update_checked_ms': lastEmberUpdateCheckMs,
         'app_lock_pin_hash': appLockPinHash,

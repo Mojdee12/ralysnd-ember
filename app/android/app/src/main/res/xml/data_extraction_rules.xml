@@ -29,6 +29,8 @@
     <exclude domain="file" path="crash.log.old" />
     <exclude domain="file" path="engine_claim" />
     <exclude domain="file" path="engine_claim.lock" />
+    <exclude domain="file" path="bridge_state.json" />
+    <exclude domain="file" path="bridge/" />
     <exclude domain="file" path="psiphonbox/" />
     <exclude domain="file" path="senpai-work/" />
     <exclude domain="file" path="sudokubox/" />
@@ -61,6 +63,8 @@
     <exclude domain="file" path="crash.log.old" />
     <exclude domain="file" path="engine_claim" />
     <exclude domain="file" path="engine_claim.lock" />
+    <exclude domain="file" path="bridge_state.json" />
+    <exclude domain="file" path="bridge/" />
     <exclude domain="file" path="psiphonbox/" />
     <exclude domain="file" path="senpai-work/" />
     <exclude domain="file" path="sudokubox/" />

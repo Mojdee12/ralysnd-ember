@@ -53,6 +53,10 @@ const _dispositions = <String, (String, List<String>)>{
   'psiphonbox': ('dir', []),
   'sudokubox': ('dir', []),
   'olcrtc': ('dir', []),
+  // Build 2181 (F9): the L3 bridge's libbox work dir
+  // (BridgeCore.kt creates filesDir/bridge/) — engine state,
+  // re-created on demand.
+  'bridge': ('dir', []),
   'dnscrypt': ('dir', []),
   'dnstt': ('dir', []),
   'wstunnel': ('dir', []),
@@ -87,6 +91,10 @@ const _dispositions = <String, (String, List<String>)>{
   // Files at the filesDir root.
   'crash.log': ('file', []), // S-L1
   'crash.log.old': ('file', []), // S-L1 (rotation sibling)
+  // Build 2181 (F9): the L3 bridge service's published state —
+  // live operational state (running/ready/trafficProven), a
+  // restored copy would be stale, so it never rides a backup.
+  'bridge_state.json': ('file', []),
   // EngineClaim's arbitration state (build 2161 sweep): the
   // claim file and its lock are live operational state — a
   // restored copy would be stale arbitration data, so both

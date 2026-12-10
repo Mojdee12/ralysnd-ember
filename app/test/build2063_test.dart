@@ -143,7 +143,10 @@ void main() {
       // Senpai real-check session start passes the setting
       // too (a test session honours the kill switch like
       // every other start path).
-      expect('killSwitch: settings.killSwitch,'.allMatches(src).length, 4);
+      // Build 2181 re-point (F9): 4 -> 5 — the L3 bridge
+      // connect passes the setting to BridgePlatform.start
+      // as well.
+      expect('killSwitch: settings.killSwitch,'.allMatches(src).length, 5);
     });
 
     test('reconnect notices read the held flag from the live state', () {
@@ -296,9 +299,12 @@ void main() {
       // setOn mirror and the WG Tunnel setOn take it too.
       // Build 2156 re-point: 8 -> 9 — the URnetwork setOn
       // takes the flag too.
+      // Build 2181 re-point (F9): 9 -> 11 — the bridgeStart
+      // handler reads it twice (CoreService.setKillSwitch
+      // for the bridge path, then BridgeVpnService.start).
       expect('call.argument<Boolean>("killSwitch") ?: false'
           .allMatches(src)
-          .length, 9);
+          .length, 11);
     });
   });
 

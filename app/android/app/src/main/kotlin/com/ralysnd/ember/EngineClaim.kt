@@ -124,6 +124,10 @@ object EngineClaim {
     const val WARP = "warp"
     const val AETHER = "aether"
 
+    // Build 2181 (F9): the sing-box libbox L3 bridge
+    // (BridgeVpnService, its own :bridge process).
+    const val BRIDGE = "bridge"
+
     private const val FILE_NAME = "engine_claim"
 
     private fun file(context: Context) = File(context.filesDir, FILE_NAME)
@@ -380,6 +384,11 @@ object EngineClaim {
                 context,
                 Intent(context, UrVpnService::class.java)
                     .setAction(UrVpnService.ACTION_STOP),
+            )
+            BRIDGE -> stopByIntent(
+                context,
+                Intent(context, BridgeVpnService::class.java)
+                    .setAction(BridgeVpnService.ACTION_STOP),
             )
         }
     }

@@ -217,9 +217,12 @@ func (d *Daemon) StatusView() (StatusView, error) {
 		view.PassExpiresAt = passExpiry.Unix()
 	}
 	view.Bootstrap = &bootstrapView{
-		Egress:      string(controlplane.Bootstrap()),
-		RelayURL:    cfg.Network.BootstrapRelayURL,
-		RelayKeySet: cfg.Network.BootstrapRelayKey != "",
+		Egress:   string(controlplane.Bootstrap()),
+		RelayURL: cfg.Network.BootstrapRelayURL,
+		// Build 2181 FIX (review M5): the key lives in memory
+		// (vault-pushed) since 2181 — a relay is "set" when
+		// either the memory key or a legacy file key exists.
+		RelayKeySet: cfg.Network.BootstrapRelayKey != "" || relayKeyValue() != "",
 	}
 	view.DNS = dnsDescription(cfg.DNS)
 	view.Version = version.Current

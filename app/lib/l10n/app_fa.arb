@@ -719,6 +719,14 @@
   "emberHomeLastDelayTestFailed": "آخرین آزمون تأخیر ناموفق بود",
   "emberHomeLastSessionEnded": "نشست قبلی پایان یافت: {lastTeardownReason}",
   "emberHomeLeakWarning": "هشدار نشت: {leakWarning}",
+  "emberHomeL3BridgeTo": "پل L3 به {kind}",
+  "@emberHomeL3BridgeTo": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      }
+    }
+  },
   "emberHomeMobileNetwork": "شبکهٔ موبایل",
   "emberHomeMozillaIsNotAnswering": "Mozilla پاسخ نمی‌دهد",
   "emberHomeMozillaNeedsAnAccount": "Mozilla به حساب نیاز دارد",
@@ -999,6 +1007,8 @@
   "emberSettingsResumeDownload": "ادامهٔ دانلود",
   "emberSettingsRetry": "تلاش دوباره",
   "emberSettingsReuseTunOnReconnect": "استفادهٔ دوباره از TUN در اتصال مجدد",
+  "emberSettingsL3Bridge": "پل L3 (وایرگارد / تیلسکیل)",
+  "emberSettingsL3BridgeOnlyWireguardTailscale": "فقط وایرگارد / تیلسکیل — ترافیک TUN را در لایهٔ ۳ هدایت می‌کند، بدون هاپ SOCKS",
   "emberSettingsRotateTlsFingerprint": "چرخش اثر انگشت TLS",
   "emberSettingsRoutingByNetworkType": "مسیریابی بر اساس نوع شبکه",
   "emberSettingsRoutingLists": "فهرست‌های مسیریابی",
@@ -1051,6 +1061,12 @@
   "emberSettingsSniffHttp": "اسنیف HTTP",
   "emberSettingsSniffQuic": "اسنیف QUIC",
   "emberSettingsSniffTls": "اسنیف TLS",
+  "emberSettingsSniffGuard": "محافظ شنود",
+  "emberSettingsSniffGuardCaption": "اولین بستهٔ دست‌دهی TLS و QUIC را از رله‌هایی که با SNI هدایت می‌کنند پنهان می‌کند و برای هر مسیر یاد می‌گیرد کدام رله به آن نیاز دارد؛ پیش‌فرض خاموش است",
+  "emberSettingsSniffGuardRememberRelays": "به‌خاطر سپردن رله‌های محافظت‌شده",
+  "emberSettingsSniffGuardRememberCaption": "فهرست یادگرفته‌شدهٔ رله‌های محافظت‌شده را پس از راه‌اندازی دوباره نگه می‌دارد؛ پیش‌فرض خاموش است",
+  "emberSettingsSniffGuardMaskedSniOnly": "فقط پروفایل‌های با SNI ماسک‌شده",
+  "emberSettingsSniffGuardMaskedSniOnlyCaption": "محافظ فقط روی پروفایل‌هایی اعمال می‌شود که SNI آن‌ها تنظیم شده و با آدرس سرور فرق دارد؛ پیش‌فرض روشن است",
   "emberSettingsSpeedInNotification": "سرعت در اعلان",
   "emberSettingsSplitLengthInBytes": "طول تقسیم به بایت",
   "emberSettingsSplitsTheTlsHello": "سلام TLS را در دست‌دهی‌هایی که موتور sing-box خاتمه می‌دهد (TUIC و AnyTLS و Snell و Naive و پیکربندی‌های منحرف‌شده) بین تکه‌ها تقسیم می‌کند. خاموش: آن سلام‌ها مانند قبل یکپارچه سفر می‌کنند.",
@@ -1143,6 +1159,7 @@
   "emberShellCancel": "لغو",
   "emberShellConnectedNotAnswering": "متصل — پاسخ نمی‌دهد",
   "emberShellConnectedVia": "متصل شد از طریق {value}",
+  "emberShellEngineSwitchRestartsTunnel": "تعویض موتور یک راه‌اندازی کامل است — تونل فعلی متوقف می‌شود و موتور جدید از ابتدا وصل می‌شود.",
   "emberShellConnectedViaLantern": "متصل شد از طریق Lantern",
   "emberShellConnectedViaOpenvpn": "متصل شد از طریق OpenVPN",
   "emberShellConnectedViaPsiphon": "متصل شد از طریق Psiphon",
@@ -1505,6 +1522,23 @@
   "emberMozillaBootstrapSaveRelay": "ذخیرهٔ رله",
   "emberMozillaBootstrapTheRelayCouldNot": "رله ذخیره نشد — URL و کلید را بررسی کنید.",
   "emberMozillaBootstrapTheRelayKeySecret": "سکرت RELAY_KEY ورکر شما",
+  "emberMozillaBootstrapApiRelaySub": "درخواست‌های ورود Mozilla را وقتی مسیر مستقیم مسدود است از رلهٔ ذخیره‌شده عبور دهد.",
+  "emberMozillaBootstrapApiRelayToggle": "استفاده از رله برای درخواست‌های صفحهٔ کنترل",
+  "emberMozillaBootstrapCopyReport": "کپی گزارش",
+  "emberMozillaBootstrapRelayTestCoreUnreachable": "دسترسی به هسته ممکن نشد.",
+  "emberMozillaBootstrapRelayTestFailed": "تست رله ناموفق بود",
+  "emberMozillaBootstrapRelayTestPassed": "تست رله موفق بود",
+  "emberMozillaBootstrapReportCopied": "گزارش کپی شد",
+  "emberMozillaBootstrapSharedRelay": "رلهٔ مشترک",
+  "emberMozillaBootstrapSharedRelayCouldNot": "رلهٔ مشترک روشن نشد.",
+  "emberMozillaBootstrapSharedRelaySub": "وقتی Mozilla مسدود است از استخر رلهٔ مشترک Guardian استفاده شود. هنوز هیچ فهرست رله‌ای تنظیم نشده است.",
+  "emberMozillaBootstrapSharedRelayToggle": "رلهٔ مشترک Guardian",
+  "emberMozillaBootstrapTestRelay": "تست رله",
+  "emberMozillaBootstrapTesting": "در حال تست…",
+  "emberMozillaBootstrapWarpBackup": "پشتیبان WARP وقتی Mozilla ناموفق است",
+  "emberMozillaBootstrapWarpBackupFailed": "Mozilla ناموفق بود و پشتیبان WARP هم ناموفق بود.",
+  "emberMozillaBootstrapWarpBackupOn": "Mozilla ناموفق بود — با WARP وصل شد",
+  "emberMozillaBootstrapWarpBackupSub": "اگر Mozilla وصل نشد، به‌جای آن با WARP وصل شود. پیش‌فرض خاموش است.",
   "emberMozillaBootstrapWhenMozillaIsBlocked": "وقتی Mozilla در این منطقه مسدود است (HTTP 451)، یک تحویل ورود از طریق مسیری دیگر گذرنامهٔ مورد نیاز Mozilla را می‌گیرد؛ خود تونل همیشه مستقیم متصل می‌شود.",
   "emberOpenvpnPagesAuthFailed": "احراز ناموفق بود",
   "emberOpenvpnPagesAuthenticationFailed": "احراز هویت ناموفق بود",
@@ -2873,5 +2907,6 @@
   "cfnetStrategiesTitle": "استراتژی‌های CFNet",
   "cfnetStrategiesCount": "{count} استراتژی در کاتالوگ",
   "cfnetMethodsSkipped": "روش‌ها در این بیلد سنجیده نمی‌شوند — هیچ اندازه‌گیری با هستهٔ یک‌بارمصرف وصل نیست، پس SKIPPED گزارش می‌شوند.",
-  "cfnetNoLearned": "هنوز چیزی در این شبکه یاد گرفته نشده — اول یک تشخیص اجرا کنید."
+  "cfnetNoLearned": "هنوز چیزی در این شبکه یاد گرفته نشده — اول یک تشخیص اجرا کنید.",
+  "emberXraySwitchKeepsTunnelRestartsConnections": "تعویض سرور تونل را فعال نگه می‌دارد، اما اتصال‌های فعلی از نو شروع می‌شوند."
 }

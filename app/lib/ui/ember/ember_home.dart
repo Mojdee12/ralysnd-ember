@@ -417,7 +417,13 @@ class _V2rayHome extends StatelessWidget {
           }
           var noticeRows = 0;
           if (xray.adaptiveNotice.isNotEmpty) noticeRows++;
-          if (xray.switchNotice.isNotEmpty) noticeRows++;
+          // Build 2181 FIX (review M2): the switch row carries
+          // a second row now — the flows-restart note under
+          // the switch line — so it is priced as two rows.
+          if (xray.switchNotice.isNotEmpty) noticeRows += 2;
+          // Build 2181 (F10): the switch-failure row is
+          // priced like the other notice rows.
+          if (xray.switchFailureReason.isNotEmpty) noticeRows++;
           if (xray.providerDnsNotice.isNotEmpty) noticeRows++;
           if (xray.reconnectNotice.isNotEmpty) noticeRows++;
           if (xray.settings.dpiLabEnabled &&
@@ -773,6 +779,64 @@ class _V2rayHome extends StatelessWidget {
                           Expanded(
                             child: Text(
                               xray.switchNotice,
+                              style: Ember.caption,
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 2,
+                            ),
+                          ),
+                        ],
+                      ),
+                      // Build 2181 FIX (review M2): the switch
+                      // keeps the tunnel up but live flows do
+                      // not survive it — a user switching
+                      // mid-download / mid-call loses the live
+                      // flows. That was documented only in logs
+                      // and comments; the note rides the switch
+                      // row itself, on the Home card where the
+                      // switch is observed — never buried in
+                      // Settings.
+                      const SizedBox(height: 11),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.info_outline_rounded,
+                            size: 15,
+                            color: Ember.orange,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              l
+                                  .emberXraySwitchKeepsTunnelRestartsConnections,
+                              style: Ember.caption,
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 2,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    // Build 2181 (F10): the last in-place
+                    // switch's failure, in plain words — the
+                    // fallback to a full reconnect is never
+                    // silent. Survives the fallback connect
+                    // (it is not cleared in _stopTunnel) and
+                    // clears on the next switch attempt, a
+                    // successful switch, or a manual
+                    // disconnect.
+                    if (xray.switchFailureReason.isNotEmpty) ...[
+                      const SizedBox(height: 11),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.warning_amber_rounded,
+                            size: 15,
+                            color: Ember.orange,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              xray.switchFailureReason,
                               style: Ember.caption,
                               overflow: TextOverflow.ellipsis,
                               maxLines: 2,
@@ -1188,6 +1252,31 @@ class _UnderlayCard extends StatelessWidget {
                       height: 1.35,
                       color: Color(0xFFE5484D),
                     ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          // Build 2181 (F9): the live session's bridge state —
+          // shown only while a bridge session is proven
+          // (traffic flowing, bridgeSessionActive): the
+          // proof is the display condition, so a starting
+          // bridge still reads "Connecting…" above and
+          // never a premature bridge label.
+          if (live && xray.bridgeSessionActive) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.lan_rounded, size: 15, color: MapUi.dim),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    AppLocalizations.of(context).emberHomeL3BridgeTo(
+                      xray.bridgeSessionKind == 'tailscale'
+                          ? 'Tailscale'
+                          : 'WireGuard',
+                    ),
+                    style: Ember.dimStyle,
                   ),
                 ),
               ],

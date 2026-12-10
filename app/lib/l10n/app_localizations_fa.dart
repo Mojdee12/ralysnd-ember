@@ -2263,6 +2263,11 @@ class AppLocalizationsFa extends AppLocalizations {
   }
 
   @override
+  String emberHomeL3BridgeTo(String kind) {
+    return 'پل L3 به $kind';
+  }
+
+  @override
   String get emberHomeMobileNetwork => 'شبکهٔ موبایل';
 
   @override
@@ -3280,6 +3285,13 @@ class AppLocalizationsFa extends AppLocalizations {
       'استفادهٔ دوباره از TUN در اتصال مجدد';
 
   @override
+  String get emberSettingsL3Bridge => 'پل L3 (وایرگارد / تیلسکیل)';
+
+  @override
+  String get emberSettingsL3BridgeOnlyWireguardTailscale =>
+      'فقط وایرگارد / تیلسکیل — ترافیک TUN را در لایهٔ ۳ هدایت می‌کند، بدون هاپ SOCKS';
+
+  @override
   String get emberSettingsRotateTlsFingerprint => 'چرخش اثر انگشت TLS';
 
   @override
@@ -3462,6 +3474,29 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get emberSettingsSniffTls => 'اسنیف TLS';
+
+  @override
+  String get emberSettingsSniffGuard => 'محافظ شنود';
+
+  @override
+  String get emberSettingsSniffGuardCaption =>
+      'اولین بستهٔ دست‌دهی TLS و QUIC را از رله‌هایی که با SNI هدایت می‌کنند پنهان می‌کند و برای هر مسیر یاد می‌گیرد کدام رله به آن نیاز دارد؛ پیش‌فرض خاموش است';
+
+  @override
+  String get emberSettingsSniffGuardRememberRelays =>
+      'به‌خاطر سپردن رله‌های محافظت‌شده';
+
+  @override
+  String get emberSettingsSniffGuardRememberCaption =>
+      'فهرست یادگرفته‌شدهٔ رله‌های محافظت‌شده را پس از راه‌اندازی دوباره نگه می‌دارد؛ پیش‌فرض خاموش است';
+
+  @override
+  String get emberSettingsSniffGuardMaskedSniOnly =>
+      'فقط پروفایل‌های با SNI ماسک‌شده';
+
+  @override
+  String get emberSettingsSniffGuardMaskedSniOnlyCaption =>
+      'محافظ فقط روی پروفایل‌هایی اعمال می‌شود که SNI آن‌ها تنظیم شده و با آدرس سرور فرق دارد؛ پیش‌فرض روشن است';
 
   @override
   String get emberSettingsSpeedInNotification => 'سرعت در اعلان';
@@ -3796,6 +3831,10 @@ class AppLocalizationsFa extends AppLocalizations {
   String emberShellConnectedVia(String value) {
     return 'متصل شد از طریق $value';
   }
+
+  @override
+  String get emberShellEngineSwitchRestartsTunnel =>
+      'تعویض موتور یک راه‌اندازی کامل است — تونل فعلی متوقف می‌شود و موتور جدید از ابتدا وصل می‌شود.';
 
   @override
   String get emberShellConnectedViaLantern => 'متصل شد از طریق Lantern';
@@ -5167,6 +5206,65 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get emberMozillaBootstrapTheRelayKeySecret =>
       'سکرت RELAY_KEY ورکر شما';
+
+  @override
+  String get emberMozillaBootstrapApiRelaySub =>
+      'درخواست‌های ورود Mozilla را وقتی مسیر مستقیم مسدود است از رلهٔ ذخیره‌شده عبور دهد.';
+
+  @override
+  String get emberMozillaBootstrapApiRelayToggle =>
+      'استفاده از رله برای درخواست‌های صفحهٔ کنترل';
+
+  @override
+  String get emberMozillaBootstrapCopyReport => 'کپی گزارش';
+
+  @override
+  String get emberMozillaBootstrapRelayTestCoreUnreachable =>
+      'دسترسی به هسته ممکن نشد.';
+
+  @override
+  String get emberMozillaBootstrapRelayTestFailed => 'تست رله ناموفق بود';
+
+  @override
+  String get emberMozillaBootstrapRelayTestPassed => 'تست رله موفق بود';
+
+  @override
+  String get emberMozillaBootstrapReportCopied => 'گزارش کپی شد';
+
+  @override
+  String get emberMozillaBootstrapSharedRelay => 'رلهٔ مشترک';
+
+  @override
+  String get emberMozillaBootstrapSharedRelayCouldNot => 'رلهٔ مشترک روشن نشد.';
+
+  @override
+  String get emberMozillaBootstrapSharedRelaySub =>
+      'وقتی Mozilla مسدود است از استخر رلهٔ مشترک Guardian استفاده شود. هنوز هیچ فهرست رله‌ای تنظیم نشده است.';
+
+  @override
+  String get emberMozillaBootstrapSharedRelayToggle => 'رلهٔ مشترک Guardian';
+
+  @override
+  String get emberMozillaBootstrapTestRelay => 'تست رله';
+
+  @override
+  String get emberMozillaBootstrapTesting => 'در حال تست…';
+
+  @override
+  String get emberMozillaBootstrapWarpBackup =>
+      'پشتیبان WARP وقتی Mozilla ناموفق است';
+
+  @override
+  String get emberMozillaBootstrapWarpBackupFailed =>
+      'Mozilla ناموفق بود و پشتیبان WARP هم ناموفق بود.';
+
+  @override
+  String get emberMozillaBootstrapWarpBackupOn =>
+      'Mozilla ناموفق بود — با WARP وصل شد';
+
+  @override
+  String get emberMozillaBootstrapWarpBackupSub =>
+      'اگر Mozilla وصل نشد، به‌جای آن با WARP وصل شود. پیش‌فرض خاموش است.';
 
   @override
   String get emberMozillaBootstrapWhenMozillaIsBlocked =>
@@ -10359,4 +10457,8 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get cfnetNoLearned =>
       'هنوز چیزی در این شبکه یاد گرفته نشده — اول یک تشخیص اجرا کنید.';
+
+  @override
+  String get emberXraySwitchKeepsTunnelRestartsConnections =>
+      'تعویض سرور تونل را فعال نگه می‌دارد، اما اتصال‌های فعلی از نو شروع می‌شوند.';
 }

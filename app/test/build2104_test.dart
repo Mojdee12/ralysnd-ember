@@ -118,7 +118,9 @@ void main() {
       // gomobile core's own process, mirroring :psiphon).
       // Build 2156 re-point: UrVpnService gained
       // :urnetwork (its gomobile core's own process).
-      expect(processes, [':psiphon', ':lantern', ':urnetwork']);
+      // Build 2181 re-point (F9): BridgeVpnService gained
+      // :bridge (the libbox core's own process).
+      expect(processes, [':psiphon', ':lantern', ':urnetwork', ':bridge']);
     });
   });
 
@@ -346,7 +348,8 @@ void main() {
         // PIN UPDATED by build 2170: version pin re-pointed 2169 → 2170.
         // PIN UPDATED by build 2179: version pin re-pointed 2178 → 2179.
         // PIN UPDATED by build 2180: version pin re-pointed 2179 → 2180.
-        contains('version: 2.2.0+2180'),
+        // PIN UPDATED by build 2181: version pin re-pointed 2180 → 2181.
+        contains('version: 2.2.0+2181'),
       );
     });
   });

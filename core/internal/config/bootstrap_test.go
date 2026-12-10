@@ -24,8 +24,14 @@ func TestValidateBootstrapRelay(t *testing.T) {
 	if err := ValidateBootstrapRelay("https://ember-relay.example.workers.dev", "a-key"); err != nil {
 		t.Fatalf("valid pair: %v", err)
 	}
+	// Build 2181 FIX (review M5): a URL with an empty key is a
+	// valid STORED state — since 2181 the key lives in the
+	// vault/memory, never in config.json, so (URL, "") is what
+	// every relay save now stores.
+	if err := ValidateBootstrapRelay("https://relay.example", ""); err != nil {
+		t.Errorf("URL with an empty key must be valid (vault-held key): %v", err)
+	}
 	cases := [][2]string{
-		{"https://relay.example", ""},            // key missing
 		{"", "a-key"},                            // url missing
 		{"http://relay.example", "a-key"},        // not https
 		{"https://relay.example/?k=v", "a-key"},  // query

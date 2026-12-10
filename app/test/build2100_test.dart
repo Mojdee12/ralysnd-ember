@@ -168,7 +168,9 @@ void main() {
       // :awg stays retired.
       // Build 2156 re-point: UrVpnService gained
       // :urnetwork (its gomobile core's own process).
-      expect(processes, [':lantern', ':psiphon', ':urnetwork']);
+      // Build 2181 re-point (F9): BridgeVpnService gained
+      // :bridge (the libbox core's own process).
+      expect(processes, [':bridge', ':lantern', ':psiphon', ':urnetwork']);
       expect(manifest, isNot(contains('android:name=".AwgVpnService"')));
       expect(manifest, contains('android:name=".PsiphonVpnService"'));
     });

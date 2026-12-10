@@ -207,6 +207,12 @@ dependencies {
     // Java_go_* exports renamed (see build2156-progress.md).
     // Runs in the :urnetwork process (UrVpnService).
     implementation(files("libs/urnetwork.aar"))
+    // Build 2181 (F9): the sing-box libbox AAR for the L3
+    // bridge — built in-repo from pinned sing-box 1.14.4
+    // source (engines/singbox/build/build-libbox.sh; recipe
+    // and provenance in engines/singbox/PROVENANCE.md).
+    // Runs in the :bridge process (BridgeVpnService).
+    implementation(files("libs/libbox.aar"))
     // Build 2123 (S-1): the classes the Psiphon AAR references but
     // does not contain — the wf.* JSON mini-library (extracted
     // byte-faithful from MLM 1.2.46) plus the R8 outline-host shims

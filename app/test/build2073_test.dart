@@ -71,8 +71,12 @@ void main() {
       // android:process=":urnetwork" (its gomobile core's
       // own process, same reasoning) — the set is
       // {:psiphon, :lantern, :urnetwork}.
-      expect(occurrences(manifest, 'android:process'), 3,
-          reason: ':psiphon, :lantern and :urnetwork carry '
+      // Build 2181 re-point (F9): BridgeVpnService joins
+      // with android:process=":bridge" (the libbox core's
+      // own process, same reasoning) — the set is
+      // {:psiphon, :lantern, :urnetwork, :bridge}.
+      expect(occurrences(manifest, 'android:process'), 4,
+          reason: ':psiphon, :lantern, :urnetwork and :bridge carry '
               'process attributes');
     });
   });

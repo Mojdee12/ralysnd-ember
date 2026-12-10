@@ -67,9 +67,11 @@ void main() {
     });
 
     test('every picker choice is a valid stored value', () {
+      // Build 2181 (F1): 'shared' joins — the core's shared
+      // Guardian relay pool, chosen on the bootstrap card.
       expect(
         AppSettings.bootstrapChoices,
-        ['off', 'psiphon', 'v2ray', 'warp', 'relay'],
+        ['off', 'psiphon', 'v2ray', 'warp', 'relay', 'shared'],
       );
     });
   });
@@ -81,6 +83,8 @@ void main() {
       expect(MozillaBootstrap.donorName('v2ray'), 'V2Ray');
       expect(MozillaBootstrap.donorName('warp'), 'WARP');
       expect(MozillaBootstrap.donorName('relay'), 'Cloudflare relay');
+      // Build 2181 (F1): the shared Guardian relay pool.
+      expect(MozillaBootstrap.donorName('shared'), 'Shared relay');
       expect(MozillaBootstrap.donorName('???'), 'Off');
     });
   });

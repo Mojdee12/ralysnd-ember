@@ -2267,6 +2267,11 @@ class AppLocalizationsBn extends AppLocalizations {
   }
 
   @override
+  String emberHomeL3BridgeTo(String kind) {
+    return 'L3 bridge → $kind';
+  }
+
+  @override
   String get emberHomeMobileNetwork => 'Mobile network';
 
   @override
@@ -3284,6 +3289,13 @@ class AppLocalizationsBn extends AppLocalizations {
   String get emberSettingsReuseTunOnReconnect => 'Reuse TUN on reconnect';
 
   @override
+  String get emberSettingsL3Bridge => 'L3 bridge (WireGuard / Tailscale)';
+
+  @override
+  String get emberSettingsL3BridgeOnlyWireguardTailscale =>
+      'WireGuard / Tailscale only — forwards TUN traffic at L3, no SOCKS hop';
+
+  @override
   String get emberSettingsRotateTlsFingerprint => 'Rotate TLS fingerprint';
 
   @override
@@ -3467,6 +3479,27 @@ class AppLocalizationsBn extends AppLocalizations {
 
   @override
   String get emberSettingsSniffTls => 'Sniff TLS';
+
+  @override
+  String get emberSettingsSniffGuard => 'Sniff guard';
+
+  @override
+  String get emberSettingsSniffGuardCaption =>
+      'Hide the first TLS and QUIC handshake packet from relays that redirect by SNI, learning per path which relays need it; off by default';
+
+  @override
+  String get emberSettingsSniffGuardRememberRelays => 'Remember guarded relays';
+
+  @override
+  String get emberSettingsSniffGuardRememberCaption =>
+      'Keep the learned list of guarded relays across restarts; off by default';
+
+  @override
+  String get emberSettingsSniffGuardMaskedSniOnly => 'Only masked-SNI profiles';
+
+  @override
+  String get emberSettingsSniffGuardMaskedSniOnlyCaption =>
+      'Apply the guard only to profiles whose SNI is set and differs from the server address; on by default';
 
   @override
   String get emberSettingsSpeedInNotification => 'Speed in notification';
@@ -3804,6 +3837,10 @@ class AppLocalizationsBn extends AppLocalizations {
   String emberShellConnectedVia(String value) {
     return 'Connected via $value';
   }
+
+  @override
+  String get emberShellEngineSwitchRestartsTunnel =>
+      'Switching engines is a full restart — the current tunnel stops and the new engine connects from scratch.';
 
   @override
   String get emberShellConnectedViaLantern => 'Connected via Lantern';
@@ -5170,6 +5207,66 @@ class AppLocalizationsBn extends AppLocalizations {
   @override
   String get emberMozillaBootstrapTheRelayKeySecret =>
       'The RELAY_KEY secret of your Worker';
+
+  @override
+  String get emberMozillaBootstrapApiRelaySub =>
+      'Route Mozilla sign-in requests through the saved relay when the direct path is blocked.';
+
+  @override
+  String get emberMozillaBootstrapApiRelayToggle =>
+      'Use the relay for control-plane requests';
+
+  @override
+  String get emberMozillaBootstrapCopyReport => 'Copy report';
+
+  @override
+  String get emberMozillaBootstrapRelayTestCoreUnreachable =>
+      'The core could not be reached.';
+
+  @override
+  String get emberMozillaBootstrapRelayTestFailed => 'Relay test failed';
+
+  @override
+  String get emberMozillaBootstrapRelayTestPassed => 'Relay test passed';
+
+  @override
+  String get emberMozillaBootstrapReportCopied => 'Report copied';
+
+  @override
+  String get emberMozillaBootstrapSharedRelay => 'Shared relay';
+
+  @override
+  String get emberMozillaBootstrapSharedRelayCouldNot =>
+      'The shared relay could not be turned on.';
+
+  @override
+  String get emberMozillaBootstrapSharedRelaySub =>
+      'Use the shared Guardian relay pool when Mozilla is blocked. No relay list is configured yet.';
+
+  @override
+  String get emberMozillaBootstrapSharedRelayToggle => 'Shared Guardian relay';
+
+  @override
+  String get emberMozillaBootstrapTestRelay => 'Test relay';
+
+  @override
+  String get emberMozillaBootstrapTesting => 'Testing…';
+
+  @override
+  String get emberMozillaBootstrapWarpBackup =>
+      'WARP backup when Mozilla fails';
+
+  @override
+  String get emberMozillaBootstrapWarpBackupFailed =>
+      'Mozilla failed, and the WARP backup failed too.';
+
+  @override
+  String get emberMozillaBootstrapWarpBackupOn =>
+      'Mozilla failed — connected via WARP';
+
+  @override
+  String get emberMozillaBootstrapWarpBackupSub =>
+      'If Mozilla fails to connect, connect with WARP instead. Off by default.';
 
   @override
   String get emberMozillaBootstrapWhenMozillaIsBlocked =>
@@ -10369,4 +10466,8 @@ class AppLocalizationsBn extends AppLocalizations {
   @override
   String get cfnetNoLearned =>
       'Nothing learned on this network yet — run a diagnosis first.';
+
+  @override
+  String get emberXraySwitchKeepsTunnelRestartsConnections =>
+      'Switching keeps the tunnel up, but current connections restart.';
 }

@@ -32,7 +32,7 @@ func guardianDo(ctx context.Context, newRequest func() (*http.Request, error)) (
 		if err != nil {
 			return nil, err
 		}
-		resp, err := controlplane.Do(req)
+		resp, err := doWithRecovery(req)
 		if err != nil {
 			return nil, err
 		}

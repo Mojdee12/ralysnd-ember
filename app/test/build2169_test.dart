@@ -70,7 +70,8 @@ void main() {
     test('pubspec is build 2169', () {
       // PIN UPDATED by build 2179: version pin re-pointed 2178 → 2179.
       // PIN UPDATED by build 2180: version pin re-pointed 2179 → 2180.
-      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2180'));
+      // PIN UPDATED by build 2181: version pin re-pointed 2180 → 2181.
+      expect(_read('pubspec.yaml'), contains('version: 2.2.0+2181'));
     });
 
     test('M-1: the StartQueue seam owns the terminal destroy', () {
