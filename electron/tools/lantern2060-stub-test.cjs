@@ -42,7 +42,13 @@ const ok = (cond, name, extra) => {
   if (!cond) fails++;
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const sha256 = (buf) => crypto.createHash('sha256').update(
+  /* BUILD 2060 fix: hash the LF-normalized content, not the raw
+   * bytes — a Windows checkout converts these text files to CRLF
+   * and the raw hash then differs from the pinned LF hash even
+   * though the content is identical (CI 48586245989 failed all
+   * four S10 locks on CRLF bytes). The lock is about content. */
+  buf.toString('utf8').replace(/\r\n/g, '\n')).digest('hex');
 const read = (rel) => fs.readFileSync(path.join(rootDir, rel), 'utf8');
 
 /* ================= Part A: manager level ================= */
@@ -449,8 +455,12 @@ function partC() {
   ok(!fs.existsSync(path.join(rootDir, 'lantern-bridge', 'main.go')),
     'L2060-S9 lantern-bridge/ is absent — the stale novpn header died with the cut (Q1 moot)');
   /* SHA-256 hash locks: the four Lantern-owned files are
-   * byte-identical to v2059 (fe6979e). A hash change here means
-   * the keep was touched — it must carry a recorded reason. */
+   * content-identical to v2059 (fe6979e). A hash change here means
+   * the keep was touched — it must carry a recorded reason.
+   * BUILD 2060 fix: the hash is taken over LF-normalized content
+   * (see the sha256 helper) so a Windows CRLF checkout does not
+   * trip the lock — CI 48586245989 proved the raw-byte form fails
+   * on CRLF bytes while the content is identical. */
   const v2059 = {
     'electron/host/lantern-manager.js': 'af33a97222e1e72703bcc38fc0bafe2fa4a7b516597453c98f680059b619b096',
     'electron/tools/lantern2050-stub-test.cjs': '645e3ef0c88dfbb1b7e813d76ccbed4306b4567ac8247567030b99c913e5ed5f',
