@@ -36,6 +36,13 @@
  *    back-image alpha channel (RGBA), the embedded wizard-exe
  *    icon (go-winres, manifest none), and the OS-close graceful
  *    cancel in the post-Run cleanup.
+ *  - Phase 5 CI FIX ROUND (run 48511989381): the ISCC shim trap —
+ *    the Chocolatey shim ISCC.exe reports FileVersion 0.0.0.0 and
+ *    Get-Command finds it, so the gate MUST resolve the real
+ *    compiler (install locations, then the Inno uninstall key)
+ *    and re-read the version off THAT file before the pin judges
+ *    anything. The lock pins the order: first read, real-compiler
+ *    resolution keyed on the unverifiable version, re-read, pin.
  *
  * Node only, no ports, no processes. Exit code is the gate:
  * 0 = all green. */
@@ -273,10 +280,59 @@ function sectionWizard() {
   ok(entries === 53, 'WIZ: the stub list holds 53 suites (a silently dropped suite defeats the ran==listed assertion)', 'found ' + entries);
 }
 
+/* ---------- ISCC shim trap (Phase 5 CI fix round, run 48511989381) ---------- */
+function sectionIsccShim() {
+  const build = read(path.join(winWork, 'scripts', 'build-windows.ps1'));
+  /* The gate block: from the ISCC lookup to the dist mkdir that
+   * follows it. Every check below slices THIS block, so a gate
+   * that moved or vanished fails here rather than passing on
+   * stale text. */
+  const gateStart = build.indexOf("# Inno Setup's compiler");
+  const gateEnd = build.indexOf('New-Item -ItemType Directory -Force "$root\\dist"');
+  ok(gateStart >= 0 && gateEnd > gateStart,
+    'ISCC: the ISCC gate block is present and bounded in the build script');
+  if (gateStart < 0 || gateEnd <= gateStart) return;
+  const gate = build.slice(gateStart, gateEnd);
+  ok(gate.includes('0.0.0.0'),
+    'ISCC: the gate names the Chocolatey shim version (0.0.0.0) as the trigger — a version read straight off Get-Command is never trusted');
+  ok(gate.includes('Inno Setup 6_is1'),
+    'ISCC: the real compiler is resolved via the Inno uninstall registry key when the found version is unverifiable');
+  ok(gate.includes('WOW6432Node'),
+    'ISCC: the uninstall-key lookup covers the 32-bit view (Wow6432Node) — the 32-bit installer registers there on 64-bit Windows');
+  const locationsUses = gate.split('$isccLocations | Where-Object').length - 1;
+  ok(locationsUses === 2,
+    'ISCC: the install locations are consulted TWICE — the PATH-miss fallback AND the real-compiler re-resolution', 'found ' + locationsUses);
+  /* Order pins the fix: first read -> real-compiler resolution
+   * (keyed on the unverifiable version) -> re-read off the real
+   * file -> pin check. Reverting the gate to read the version
+   * straight off the Get-Command result deletes the middle two
+   * steps and trips every ordering check below. */
+  const firstRead = gate.indexOf('(Get-Item $iscc).VersionInfo.FileVersion');
+  const realAssign = gate.indexOf('$iscc = $isccReal');
+  const realGuard = gate.indexOf('if ($isccReal) {');
+  const secondRead = realAssign >= 0
+    ? gate.indexOf('(Get-Item $iscc).VersionInfo.FileVersion', realAssign)
+    : -1;
+  const pinCheck = gate.indexOf('$isccParts.Count -lt 3');
+  ok(firstRead >= 0 && realAssign > firstRead,
+    'ISCC: the real compiler is assigned AFTER the first version read (the shim version is read, then discarded, never judged)');
+  ok(gate.slice(firstRead, realAssign).includes('0.0.0.0'),
+    'ISCC: the re-resolution is keyed on the unverifiable version (0.0.0.0 / missing / unparseable) between the first read and the real assignment');
+  ok(realGuard >= 0 && realGuard < realAssign && secondRead > realAssign,
+    'ISCC: the version is re-read off the real compiler ONLY inside the if ($isccReal) guard — no real compiler, no re-read');
+  ok(pinCheck > secondRead && secondRead >= 0,
+    'ISCC: the 6.7.4 pin check runs AFTER the re-read — the throw judges the real compiler version, never the shim version');
+  ok(gate.includes('found ISCC $isccVersion at $iscc'),
+    'ISCC: the pin throw reports the (re-read) version and the path it came from');
+  ok(gate.includes('6.7.4') && gate.includes('Inno Setup 6.7.4 is required'),
+    'ISCC: the pin stays STRICT 6.7.4 exactly — no warn-only, no silent pass (an unverifiable version still fails loudly)');
+}
+
 sectionInstallerTruth();
 sectionIssDark();
 sectionDesktopIcon();
 sectionNoLaunch();
 sectionWizard();
+sectionIsccShim();
 console.log('repair2059-wizard: ' + count + ' checks, ' + fails + ' failures');
 process.exit(fails ? 1 : 0);

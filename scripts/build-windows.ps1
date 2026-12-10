@@ -54,10 +54,11 @@ $zip = "$root\dist\Ralysnd-Ember-$version-Windows-x64.zip"
 $setupName = "Ralysnd-Ember-$version-Windows-Setup-x64"
 
 # Inno Setup's compiler: ISCC on the PATH, else its usual places.
+$isccLocations = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
 if (-not $iscc) {
-    $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-        "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $iscc = $isccLocations | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 if (-not $iscc) { throw 'Inno Setup 6 is needed for the installer (winget install JRSoftware.InnoSetup)' }
 # BUILD 2059 (Phase 5, wizard spec): Inno 6.7.4 is PINNED — the
@@ -67,7 +68,43 @@ if (-not $iscc) { throw 'Inno Setup 6 is needed for the installer (winget instal
 # innosetup -y`, so this gate fails loudly if choco ever floats
 # past 6.7.4 instead of shipping against an unverified Inno.
 $isccVersion = (Get-Item $iscc).VersionInfo.FileVersion
-$isccParts = $isccVersion.Split('.')
+# BUILD 2059 (Phase 5, CI fix round — CI run 48511989381): the
+# Chocolatey SHIM (C:\ProgramData\Chocolatey\bin\ISCC.exe) carries
+# NO version info (FileVersion 0.0.0.0), and Get-Command DOES find
+# the shim — so the version read above was 0.0.0.0 even though the
+# real compiler was installed, and the pin below threw at
+# Locks-stage startup before any stage ran. A shim version is
+# therefore NEVER judged: when the found version is missing,
+# 0.0.0.0, or unparseable, the REAL compiler is resolved first —
+# the install locations, then the Inno uninstall key (both views:
+# the 32-bit installer registers under Wow6432Node on 64-bit
+# Windows) — the version is re-read off THAT file, and the
+# resolved real path is what the Package stage invokes (the shim
+# forwards, but the real path is unambiguous). Only when no real
+# compiler exists anywhere does the shim version stand — and then
+# the pin below fails loudly as before: an unverifiable version
+# must not ship.
+$isccUnverifiable = (-not $isccVersion) -or ($isccVersion -eq '0.0.0.0') -or
+    (($isccVersion.Split('.') | Where-Object { $_ -notmatch '^\d+$' }) -ne $null)
+if ($isccUnverifiable) {
+    $isccReal = $isccLocations | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $isccReal) {
+        foreach ($isccKey in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1')) {
+            $isccUninstall = Get-ItemProperty -Path $isccKey -ErrorAction SilentlyContinue
+            if ($isccUninstall -and $isccUninstall.InstallLocation) {
+                $isccCandidate = Join-Path $isccUninstall.InstallLocation 'ISCC.exe'
+                if (Test-Path $isccCandidate) { $isccReal = $isccCandidate; break }
+            }
+        }
+    }
+    if ($isccReal) {
+        $iscc = $isccReal
+        $isccVersion = (Get-Item $iscc).VersionInfo.FileVersion
+    }
+}
+$isccParts = @()
+if ($isccVersion) { $isccParts = $isccVersion.Split('.') }
 if ($isccParts.Count -lt 3 -or $isccParts[0] -ne '6' -or $isccParts[1] -ne '7' -or $isccParts[2] -ne '4') {
     throw "Inno Setup 6.7.4 is required (wizard spec pins it); found ISCC $isccVersion at $iscc"
 }
