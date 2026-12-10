@@ -9,6 +9,74 @@ import (
 	"time"
 )
 
+func TestSetupVersionFromName(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want string
+	}{
+		{`C:\x\Ralysnd-Ember-2.2.0-Windows-Setup-x64.exe`, "2.2.0"},
+		{`Ralysnd-Ember-2.2.0-Windows-Setup-x64.exe`, "2.2.0"},
+		{`Ralysnd-Ember-10.0.1-Windows-Setup-x64.exe`, "10.0.1"},
+		{`Ralysnd-Ember-Windows-Setup-x64.exe`, ""},
+		{`Ralysnd-Ember-2.2.0-Windows-Setup.exe`, ""},
+		{`Other-2.2.0-Windows-Setup-x64.exe`, ""},
+		{``, ""},
+	} {
+		if got := setupVersionFromName(c.name); got != c.want {
+			t.Fatalf("setupVersionFromName(%q) = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// G6-1 regression lock (BUILD 2059 Phase 6 scan): closeSetupGracefully
+// must ENUMERATE top-level windows and match the setup PID — never a
+// first-match lookup, which returns the first TMainForm system-wide.
+// With another Inno installer running concurrently, the first-match
+// form made the PID check fail closed and skipped the graceful
+// cancel (WM_CLOSE + rollback) even though OUR setup had its own
+// TMainForm — the cancel path then went straight to a forced kill.
+// Windows-only code, so this is a source lock (N3 shape): it reads
+// host_windows.go and pins the enumeration + PID match + class check.
+func TestCloseSetupGracefullyEnumeratesWindows(t *testing.T) {
+	src, err := os.ReadFile("host_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := string(src)
+	if strings.Contains(hs, "FindWindowW") {
+		t.Fatal("host_windows.go must not use a first-match window lookup (FindWindowW) — enumerate and match the PID instead")
+	}
+	if !strings.Contains(hs, "procEnumWindows") || !strings.Contains(hs, "EnumWindows") {
+		t.Fatal("host_windows.go must enumerate top-level windows (EnumWindows)")
+	}
+	start := strings.Index(hs, "func findSetupWindow(")
+	if start < 0 {
+		t.Fatal("findSetupWindow not found in host_windows.go")
+	}
+	fn := hs[start:]
+	end := strings.Index(fn, "\n}\n")
+	if end < 0 {
+		t.Fatal("findSetupWindow body not found")
+	}
+	fn = fn[:end]
+	if !strings.Contains(fn, "wpid") || !strings.Contains(fn, "!= pid") {
+		t.Fatal("findSetupWindow must match the window PID against the setup PID")
+	}
+	if !strings.Contains(fn, `"TMainForm"`) {
+		t.Fatal("findSetupWindow must check the TMainForm class")
+	}
+	if !strings.Contains(fn, "return 0") {
+		t.Fatal("findSetupWindow must stop enumerating once its window is found")
+	}
+	graceful := hs[strings.Index(hs, "func closeSetupGracefully("):]
+	if !strings.Contains(graceful, "findSetupWindow(ph.cmd.Process.Pid)") {
+		t.Fatal("closeSetupGracefully must resolve its window through findSetupWindow(setup PID)")
+	}
+	if !strings.Contains(graceful, "procPostMessageW.Call(hwnd, uintptr(wmClose)") {
+		t.Fatal("closeSetupGracefully must post WM_CLOSE to the enumerated window")
+	}
+}
+
 func TestParseManifest(t *testing.T) {
 	m, err := ParseManifest([]byte(`{"version":"2.2.0","totalFiles":214}`))
 	if err != nil {

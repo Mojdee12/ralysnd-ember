@@ -50,6 +50,9 @@
  *    in the gate code. The workflow step installs the pinned
  *    6.7.4 by direct checksum-verified download (choco's
  *    innosetup tops out at 6.7.1 and can never deliver the pin).
+ *  - Phase 6 scan (G6-3): the AppId GUID is one value in three
+ *    places (.iss AppId, wizard previous-install key, smoke
+ *    $smokeAppId) — pinned equal here.
  *
  * Node only, no ports, no processes. Exit code is the gate:
  * 0 = all green. */
@@ -285,6 +288,24 @@ function sectionWizard() {
   const listBlock = build.slice(build.indexOf('$stubSuites = @('), build.indexOf(')\n$stubSuitesRun'));
   const entries = (listBlock.match(/'[^']*-stub-test\.cjs'/g) || []).length;
   ok(entries === 53, 'WIZ: the stub list holds 53 suites (a silently dropped suite defeats the ran==listed assertion)', 'found ' + entries);
+
+  /* G6-3 (BUILD 2059 Phase 6 scan): the uninstall-registration
+   * AppId GUID lives as a literal in THREE places — the .iss
+   * AppId, the wizard's previousInstallDir lookup key, and the
+   * build script's smoke $smokeAppId. Nothing pinned them equal:
+   * if the .iss AppId ever changed, the wizard's upgrade lookup
+   * would silently return "" and default to Program Files, so an
+   * upgrade would install BESIDE the old tree instead of over
+   * it. These checks pin all three to the same value. */
+  const iss = read(path.join(installerDir, 'firefox-vpn.iss'));
+  const hostGo = read(path.join(wizardDir, 'host_windows.go'));
+  const guidIss = (iss.match(/AppId=\{\{([0-9A-Fa-f-]{36})\}/) || [])[1];
+  const guidHost = (hostGo.match(/emberUninstallKey = `[^`]*\{([0-9A-Fa-f-]{36})\}_is1`/) || [])[1];
+  const guidSmoke = (build.match(/\$smokeAppId = '\{([0-9A-Fa-f-]{36})\}_is1'/) || [])[1];
+  ok(guidIss && guidIss === guidHost,
+    'G6-3: the wizard previous-install key uses the same AppId GUID as the .iss AppId (a drift strands upgrades beside the old tree)', 'iss=' + guidIss + ' wizard=' + guidHost);
+  ok(guidIss && guidIss === guidSmoke,
+    'G6-3: the build-script smoke AppId uses the same GUID as the .iss AppId', 'iss=' + guidIss + ' smoke=' + guidSmoke);
 }
 
 /* ---------- ISCC pin gate (Phase 5 CI fix round 2, run 48515750776) ---------- */

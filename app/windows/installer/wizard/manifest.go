@@ -10,6 +10,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // Manifest is the build-time [Files] manifest, stamped by
@@ -43,3 +44,30 @@ func ParseManifest(data []byte) (Manifest, error) {
 
 // Installable reports whether this build can show real progress.
 func (m Manifest) Installable() bool { return m.TotalFiles > 0 }
+
+// setupVersionFromName extracts the version from a bundle setup-exe
+// filename (Ralysnd-Ember-<version>-Windows-Setup-x64.exe), or ""
+// when the name is not that shape. Portable so the glob-fallback
+// version check in findSetupExe is unit-testable on Linux (G6-2,
+// BUILD 2059 Phase 6 scan).
+func setupVersionFromName(name string) string {
+	// Separator-agnostic basename: the wizard runs on Windows
+	// (backslash paths) but this helper is unit-tested on Linux,
+	// where filepath.Base would not split a backslash path.
+	base := name
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	const pre = "Ralysnd-Ember-"
+	const suf = "-Windows-Setup-x64.exe"
+	if !strings.HasPrefix(base, pre) || !strings.HasSuffix(base, suf) {
+		return ""
+	}
+	// The version itself must be non-empty: without this, a bare
+	// "Ralysnd-Ember-Windows-Setup-x64.exe" (prefix and suffix
+	// overlapping on the dash) would slice out of range.
+	if len(base) <= len(pre)+len(suf) {
+		return ""
+	}
+	return base[len(pre) : len(base)-len(suf)]
+}

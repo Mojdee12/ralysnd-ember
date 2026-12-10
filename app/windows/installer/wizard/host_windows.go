@@ -34,7 +34,8 @@ var (
 	procReleaseCapture                = user32.NewProc("ReleaseCapture")
 	procSendMessageW                  = user32.NewProc("SendMessageW")
 	procPostMessageW                  = user32.NewProc("PostMessageW")
-	procFindWindowW                   = user32.NewProc("FindWindowW")
+	procEnumWindows                   = user32.NewProc("EnumWindows")
+	procGetClassNameW                 = user32.NewProc("GetClassNameW")
 	procGetWindowThreadProcessId      = user32.NewProc("GetWindowThreadProcessId")
 	procMessageBoxW                   = user32.NewProc("MessageBoxW")
 	procSHBrowseForFolderW            = shell32.NewProc("SHBrowseForFolderW")
@@ -181,7 +182,16 @@ func findSetupExe(exeDir, version, override string) (string, error) {
 	}
 	matches, _ := filepath.Glob(filepath.Join(exeDir, "Ralysnd-Ember-*-Windows-Setup-x64.exe"))
 	if len(matches) == 1 {
-		return matches[0], nil
+		// G6-2 (BUILD 2059 Phase 6 scan): the glob fallback used
+		// to accept ANY single match, so a stale different-version
+		// setup beside the wizard would install while the pages
+		// showed the manifest version. Require the version to
+		// match; anything else is an error, never a silent swap.
+		if ver := setupVersionFromName(matches[0]); ver == version {
+			return matches[0], nil
+		}
+		return "", fmt.Errorf("setup file beside the wizard is version %s, not %s — run with --setup <file>",
+			setupVersionFromName(matches[0]), version)
 	}
 	if len(matches) > 1 {
 		return "", fmt.Errorf("several setup files beside the wizard (%d) — run with --setup <file>", len(matches))
@@ -207,6 +217,39 @@ func runSetupInteractive(setupExe, lang string) int {
 	return 0
 }
 
+// findSetupWindow returns the top-level TMainForm window owned by
+// pid, or 0 when there is none. It ENUMERATES: a first-match lookup
+// returns the first TMainForm system-wide, so a concurrently-running
+// Inno installer could make the PID check fail closed and skip the
+// graceful cancel even though OUR setup has its own TMainForm —
+// the cancel path would then go straight to a forced kill and skip
+// Inno's rollback. Enumerating and matching the PID finds our
+// window regardless of what else is installing (G6-1, BUILD 2059
+// Phase 6 scan).
+func findSetupWindow(pid int) uintptr {
+	var found uintptr
+	classBuf := make([]uint16, 64)
+	cb := windows.NewCallback(func(hwnd, _ uintptr) uintptr {
+		var wpid uint32
+		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&wpid)))
+		if int(wpid) != pid {
+			return 1 // not our setup — keep looking
+		}
+		n, _, _ := procGetClassNameW.Call(hwnd,
+			uintptr(unsafe.Pointer(&classBuf[0])), uintptr(len(classBuf)))
+		if n == 0 {
+			return 1
+		}
+		if windows.UTF16ToString(classBuf[:n]) == "TMainForm" {
+			found = hwnd
+			return 0 // stop enumerating
+		}
+		return 1
+	})
+	procEnumWindows.Call(cb, 0)
+	return found
+}
+
 // closeSetupGracefully asks Inno to cancel itself: WM_CLOSE to its
 // main window (class TMainForm, verified to belong to our setup PID)
 // runs Inno's own cancel path — rollback of the partial install,
@@ -218,15 +261,11 @@ func closeSetupGracefully(ph *procHandle) bool {
 	if ph == nil || ph.cmd == nil || ph.cmd.Process == nil {
 		return false
 	}
-	className, _ := windows.UTF16PtrFromString("TMainForm")
-	hwnd, _, _ := procFindWindowW.Call(
-		uintptr(unsafe.Pointer(className)), 0)
+	// Enumerated by PID (findSetupWindow), never a first-match
+	// lookup: a foreign Inno window must not make the graceful
+	// path fail closed while our own TMainForm exists.
+	hwnd := findSetupWindow(ph.cmd.Process.Pid)
 	if hwnd == 0 {
-		return false
-	}
-	var pid uint32
-	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-	if int(pid) != ph.cmd.Process.Pid {
 		return false
 	}
 	procPostMessageW.Call(hwnd, uintptr(wmClose), 0, 0)
