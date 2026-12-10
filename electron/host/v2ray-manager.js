@@ -1,0 +1,352 @@
+'use strict';
+/* BUILD 2060 (engine-2060-v2ray) — host-side V2Ray manager.
+ *
+ * What this is: the host half of the rewritten V2Ray integration. The
+ * renderer half (renderer/v2ray-subs.js) owns subscriptions and the
+ * per-subscription ping UI; this module owns the things only the host
+ * can do honestly:
+ *   - fetchSubscription: fetch a subscription URL (timeout, redirect
+ *     cap, size cap, plain-language failure) — the built-in DarkPX /
+ *     Ermao lists come through here at runtime.
+ *   - pingProfile: REAL through-tunnel delay. A throwaway xray.exe
+ *     instance runs the profile's ready-built config on a scratch
+ *     SOCKS port (the src2 xray_platform.dart measureDelayEx shape:
+ *     one throwaway core per profile, a real HTTP request through its
+ *     SOCKS, ms or the real error — never a faked number). The child
+ *     is killed in a finally; nothing survives the call.
+ *   - speedTest: real through-tunnel download rate over the same
+ *     throwaway-core shape.
+ *   - validateConfig: `xray run -test` over the ready-built config
+ *     (temp file, deleted in a finally).
+ *   - readStats: the live up/down counters from the running core's
+ *     metrics endpoint (127.0.0.1:49201/debug/vars), for per-config
+ *     traffic accounting.
+ *
+ * The ready-built config TEXT comes from the caller (the renderer
+ * builds it with EmberProfiles.buildXrayConfig — the one config
+ * builder). This module never builds Xray JSON itself, so the two
+ * halves cannot drift apart.
+ *
+ * Seams (deps) are injectable so the stub test drives the pure logic
+ * without spawning anything: { corePaths, spawnImpl, httpsImpl,
+ * httpImpl, netImpl, tlsImpl, fsImpl, osImpl }. Defaults are the real
+ * Node modules. The integration router (host/integration.js, v2ray
+ * family) constructs this manager lazily with the shipped corePaths.
+ *
+ * Leaves-behind (security constraint): every verb is one-shot. A ping
+ * or speed test spawns one xray.exe that is killed before the verb
+ * resolves or rejects; validateConfig spawns one xray.exe that exits
+ * on its own. No firewall/WFP rule, no resident service, no live
+ * tunnel, no auto-connect, no traffic leak — after quit/reboot nothing
+ * of this module remains (the temp config file is deleted in a
+ * finally; the subscription fetch keeps no state). */
+
+const nodeHttps = require('https');
+const nodeHttp = require('http');
+const nodeNet = require('net');
+const nodeTls = require('tls');
+const nodeFs = require('fs');
+const nodeOs = require('os');
+const nodePath = require('path');
+const { spawn: nodeSpawn } = require('child_process');
+
+const DELAY_TEST_URL = 'https://www.google.com/generate_204';
+const FETCH_TIMEOUT_MS = 20000;
+const PING_TIMEOUT_MS = 15000;
+const MAX_REDIRECTS = 3;
+const MAX_SUB_BODY_BYTES = 5 * 1024 * 1024;
+const METRICS_PORT = 49201;
+
+/* parseMetricsVars(text) → { upBytes, downBytes } | null.
+ * Xray's /debug/vars serves JSON whose "stats" object carries keys of
+ * the form "outbound>>>proxy>>>traffic>>>uplink" / "...>>>downlink".
+ * Sum every matching key (a config may carry more than one proxy
+ * outbound). Returns null when the text is not that shape — the caller
+ * reports "stats unavailable", never a guessed zero. */
+function parseMetricsVars(text) {
+  let j;
+  try { j = JSON.parse(String(text || '')); } catch { return null; }
+  const stats = (j && j.stats) || null;
+  if (!stats || typeof stats !== 'object') return null;
+  let up = 0, down = 0, found = false;
+  for (const k of Object.keys(stats)) {
+    if (/>>>traffic>>>uplink$/.test(k) && typeof stats[k] === 'number') { up += stats[k]; found = true; }
+    if (/>>>traffic>>>downlink$/.test(k) && typeof stats[k] === 'number') { down += stats[k]; found = true; }
+  }
+  return found ? { upBytes: up, downBytes: down } : null;
+}
+
+/* SOCKS5 CONNECT over a plain Node socket: greeting → CONNECT to
+ * destHost:destPort → the raw socket, ready for TLS. Throws with a
+ * plain-language reason on any protocol failure. */
+function socks5Connect(netImpl, tlsImpl, socksHost, socksPort, destHost, destPort, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const socket = netImpl.connect({ host: socksHost, port: socksPort });
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return; settled = true;
+      try { socket.destroy(); } catch { /* already gone */ }
+      reject(err);
+    };
+    const timer = setTimeout(() => fail(new Error('SOCKS connect timed out after ' + Math.round(timeoutMs / 1000) + ' s')), timeoutMs);
+    socket.once('error', (e) => fail(new Error('SOCKS connect failed: ' + (e && e.message ? e.message : String(e)))));
+    socket.once('timeout', () => fail(new Error('SOCKS connect timed out')));
+    socket.setTimeout(timeoutMs);
+    const hostBuf = Buffer.from(destHost, 'utf8');
+    const req = Buffer.concat([
+      Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]),
+      hostBuf,
+      Buffer.from([(destPort >> 8) & 0xff, destPort & 0xff]),
+    ]);
+    const buf = [];
+    let stage = 0; // 0 = greeting reply (2 bytes), 1 = connect reply (10 bytes)
+    socket.on('data', (chunk) => {
+      buf.push(chunk);
+      const all = Buffer.concat(buf);
+      if (stage === 0 && all.length >= 2) {
+        if (all[0] !== 0x05 || all[1] !== 0x00) return fail(new Error('SOCKS proxy refused the connection (no-auth method not accepted)'));
+        buf.length = 0;
+        stage = 1;
+        socket.write(req);
+        return;
+      }
+      if (stage === 1 && all.length >= 10) {
+        if (all[0] !== 0x05 || all[1] !== 0x00) return fail(new Error('SOCKS proxy refused the tunnel (reply ' + all[1] + ')'));
+        clearTimeout(timer);
+        if (settled) return; settled = true;
+        socket.removeAllListeners('data');
+        resolve(socket);
+      }
+    });
+    socket.write(Buffer.from([0x05, 0x01, 0x00]));
+  });
+}
+
+/* One HTTPS GET through a SOCKS tunnel: returns { status, ms, bytes }.
+ * ms is measured from the first byte written to the first byte of the
+ * response — a real through-tunnel round trip, not a TCP handshake. */
+function httpsViaSocks(deps, socksHost, socksPort, url, timeoutMs) {
+  const u = new URL(url);
+  const destPort = Number(u.port) || 443;
+  const started = Date.now();
+  return socks5Connect(deps.netImpl, deps.tlsImpl, socksHost, socksPort, u.hostname, destPort, timeoutMs)
+    .then((socket) => new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return; settled = true;
+        try { socket.destroy(); } catch { /* gone */ }
+        reject(new Error('Request through the tunnel timed out after ' + Math.round(timeoutMs / 1000) + ' s'));
+      }, timeoutMs);
+      let tlsSocket;
+      try {
+        tlsSocket = deps.tlsImpl.connect({ socket, servername: u.hostname, rejectUnauthorized: true });
+      } catch (e) { clearTimeout(timer); return reject(new Error('TLS through the tunnel failed: ' + (e && e.message ? e.message : String(e)))); }
+      tlsSocket.once('error', (e) => {
+        if (settled) return; settled = true; clearTimeout(timer);
+        reject(new Error('TLS through the tunnel failed: ' + (e && e.message ? e.message : String(e))));
+      });
+      let firstByteAt = 0;
+      let bytes = 0;
+      let status = 0;
+      let head = Buffer.alloc(0);
+      tlsSocket.on('data', (chunk) => {
+        if (!firstByteAt) firstByteAt = Date.now();
+        bytes += chunk.length;
+        if (!status) {
+          head = Buffer.concat([head, chunk]);
+          const m = /^HTTP\/\S+\s+(\d{3})/.exec(head.toString('latin1'));
+          if (m) status = Number(m[1]);
+        }
+      });
+      tlsSocket.once('end', () => {
+        if (settled) return; settled = true; clearTimeout(timer);
+        resolve({ status, ms: (firstByteAt || Date.now()) - started, bytes });
+      });
+      tlsSocket.once('close', () => {
+        if (settled) return; settled = true; clearTimeout(timer);
+        resolve({ status, ms: (firstByteAt || Date.now()) - started, bytes });
+      });
+      const path = (u.pathname || '/') + (u.search || '');
+      tlsSocket.write('GET ' + path + ' HTTP/1.1\r\nHost: ' + u.hostname + '\r\nConnection: close\r\n\r\n');
+    }));
+}
+
+function createV2rayManager(deps) {
+  deps = deps || {};
+  const corePaths = deps.corePaths || null;
+  const spawnImpl = deps.spawnImpl || nodeSpawn;
+  const httpsImpl = deps.httpsImpl || nodeHttps;
+  const httpImpl = deps.httpImpl || nodeHttp;
+  const netImpl = deps.netImpl || nodeNet;
+  const tlsImpl = deps.tlsImpl || nodeTls;
+  const fsImpl = deps.fsImpl || nodeFs;
+  const osImpl = deps.osImpl || nodeOs;
+  const pathImpl = deps.pathImpl || nodePath;
+  const hostDeps = { netImpl, tlsImpl };
+
+  function xrayPath() {
+    if (!corePaths || typeof corePaths.path !== 'function') {
+      throw new Error('v2ray: the Xray core path is not wired in this build');
+    }
+    return corePaths.path('xray');
+  }
+
+  /* Wait until something accepts TCP on 127.0.0.1:port (the scratch
+   * SOCKS inbound), or throw. The child being gone is reported with
+   * its exit code when known. */
+  function waitForPort(port, child, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    return new Promise((resolve, reject) => {
+      const attempt = () => {
+        if (child.exitCode !== null && child.exitCode !== undefined) {
+          return reject(new Error('xray exited during start (code ' + child.exitCode + ')'));
+        }
+        if (Date.now() > deadline) return reject(new Error('xray SOCKS port ' + port + ' did not open within ' + Math.round(timeoutMs / 1000) + ' s'));
+        const s = netImpl.connect({ host: '127.0.0.1', port });
+        s.once('connect', () => { s.destroy(); resolve(); });
+        s.once('error', () => setTimeout(attempt, 150));
+        s.setTimeout(800);
+        s.once('timeout', () => { s.destroy(); setTimeout(attempt, 150); });
+      };
+      attempt();
+    });
+  }
+
+  function spawnThrowaway(configText, socksPort) {
+    const exe = xrayPath();
+    const child = spawnImpl(exe, ['run', '-config', 'stdin:'], { windowsHide: true });
+    let stderr = '';
+    if (child.stderr) child.stderr.on('data', (d) => { stderr += String(d).slice(-2000); });
+    const ready = waitForPort(socksPort, child, 10000).catch((e) => {
+      if (stderr.trim()) e.message += ' — xray said: ' + stderr.trim().slice(0, 300);
+      throw e;
+    });
+    try {
+      child.stdin.write(configText);
+      child.stdin.end();
+    } catch (e) { try { child.kill(); } catch { /* gone */ } throw new Error('could not feed the config to xray: ' + e.message); }
+    return { child, ready, stderr: () => stderr };
+  }
+
+  function killChild(child) {
+    try { if (child && !child.killed) child.kill(); } catch { /* already gone */ }
+  }
+
+  async function fetchSubscription(p) {
+    const url = String((p && p.url) || '');
+    if (!/^https?:\/\//i.test(url)) throw new Error('subscription URL must be http(s): ' + JSON.stringify(url.slice(0, 80)));
+    let current = url;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      const res = await new Promise((resolve, reject) => {
+        const req = httpsImpl.get(current, { timeout: FETCH_TIMEOUT_MS, headers: { 'User-Agent': 'Ralysnd-Ember/2060' } }, resolve);
+        req.once('timeout', () => { req.destroy(new Error('subscription fetch timed out after ' + Math.round(FETCH_TIMEOUT_MS / 1000) + ' s')); });
+        req.once('error', reject);
+      });
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers && res.headers.location) {
+        current = new URL(res.headers.location, current).toString();
+        res.resume();
+        continue;
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        throw new Error('subscription fetch failed: HTTP ' + res.statusCode + ' from ' + new URL(current).hostname);
+      }
+      const chunks = [];
+      let size = 0;
+      await new Promise((resolve, reject) => {
+        res.on('data', (d) => { size += d.length; if (size > MAX_SUB_BODY_BYTES) { res.destroy(); reject(new Error('subscription body exceeds the 5 MB cap')); } else chunks.push(d); });
+        res.once('end', resolve);
+        res.once('error', reject);
+      });
+      return { url: current, text: Buffer.concat(chunks).toString('utf8'), status: 200 };
+    }
+    throw new Error('subscription fetch failed: too many redirects (over ' + MAX_REDIRECTS + ')');
+  }
+
+  async function pingProfile(p) {
+    const configText = String((p && p.configText) || '');
+    const socksPort = Number((p && p.socksPort) || 0);
+    if (!configText) throw new Error('v2ray ping: no config text supplied');
+    if (!Number.isInteger(socksPort) || socksPort < 1 || socksPort > 65535) throw new Error('v2ray ping: no valid scratch SOCKS port supplied');
+    const url = String((p && p.url) || DELAY_TEST_URL);
+    const { child, ready } = spawnThrowaway(configText, socksPort);
+    try {
+      await ready;
+      const r = await httpsViaSocks(hostDeps, '127.0.0.1', socksPort, url, PING_TIMEOUT_MS);
+      if (!r.status) throw new Error('no HTTP response through the tunnel');
+      return { ms: r.ms, status: r.status };
+    } finally {
+      killChild(child);
+    }
+  }
+
+  async function speedTest(p) {
+    const configText = String((p && p.configText) || '');
+    const socksPort = Number((p && p.socksPort) || 0);
+    const url = String((p && p.url) || '');
+    if (!configText) throw new Error('v2ray speed test: no config text supplied');
+    if (!Number.isInteger(socksPort) || socksPort < 1 || socksPort > 65535) throw new Error('v2ray speed test: no valid scratch SOCKS port supplied');
+    if (!/^https?:\/\//i.test(url)) throw new Error('v2ray speed test: no valid test URL supplied');
+    const { child, ready } = spawnThrowaway(configText, socksPort);
+    try {
+      await ready;
+      const started = Date.now();
+      const r = await httpsViaSocks(hostDeps, '127.0.0.1', socksPort, url, 60000);
+      const secs = Math.max(0.001, (Date.now() - started) / 1000);
+      if (!r.status) throw new Error('no HTTP response through the tunnel');
+      return { bytesPerSecond: Math.round(r.bytes / secs), bytes: r.bytes, ms: Date.now() - started, status: r.status };
+    } finally {
+      killChild(child);
+    }
+  }
+
+  async function validateConfig(p) {
+    const configText = String((p && p.configText) || '');
+    if (!configText) throw new Error('v2ray validate: no config text supplied');
+    let cfg;
+    try { cfg = JSON.parse(configText); } catch (e) { throw new Error('v2ray validate: config is not valid JSON (' + e.message + ')'); }
+    if (!cfg || typeof cfg !== 'object' || !Array.isArray(cfg.outbounds)) throw new Error('v2ray validate: config has no outbounds list');
+    const exe = xrayPath();
+    const tmp = pathImpl.join(osImpl.tmpdir(), 'ember-v2ray-test-' + process.pid + '-' + Date.now() + '.json');
+    fsImpl.writeFileSync(tmp, configText, 'utf8');
+    try {
+      const out = await new Promise((resolve, reject) => {
+        const child = spawnImpl(exe, ['run', '-test', '-config', tmp], { windowsHide: true });
+        let stderr = '';
+        if (child.stderr) child.stderr.on('data', (d) => { stderr += String(d); });
+        const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } reject(new Error('xray config test timed out')); }, 15000);
+        child.once('error', (e) => { clearTimeout(timer); reject(new Error('could not start xray: ' + e.message)); });
+        child.once('close', (code) => {
+          clearTimeout(timer);
+          resolve({ code, stderr: stderr.slice(-2000) });
+        });
+      });
+      if (out.code !== 0) throw new Error('xray rejected the config (exit ' + out.code + '): ' + (out.stderr.trim().slice(0, 500) || 'no detail'));
+      return { valid: true };
+    } finally {
+      try { fsImpl.unlinkSync(tmp); } catch { /* already gone */ }
+    }
+  }
+
+  async function readStats(p) {
+    const port = Number((p && p.port) || METRICS_PORT);
+    const text = await new Promise((resolve, reject) => {
+      const req = httpImpl.get({ host: '127.0.0.1', port, path: '/debug/vars', timeout: 3000 }, (res) => {
+        if (res.statusCode !== 200) { res.resume(); return reject(new Error('metrics endpoint answered HTTP ' + res.statusCode)); }
+        const chunks = [];
+        res.on('data', (d) => chunks.push(d));
+        res.once('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        res.once('error', reject);
+      });
+      req.once('timeout', () => { req.destroy(new Error('metrics endpoint timed out')); });
+      req.once('error', reject);
+    });
+    const parsed = parseMetricsVars(text);
+    if (!parsed) throw new Error('metrics endpoint did not return Xray stats');
+    return parsed;
+  }
+
+  return { fetchSubscription, pingProfile, speedTest, validateConfig, readStats };
+}
+
+module.exports = { createV2rayManager, parseMetricsVars, DELAY_TEST_URL, METRICS_PORT, FETCH_TIMEOUT_MS, PING_TIMEOUT_MS };
