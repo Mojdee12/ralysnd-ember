@@ -259,6 +259,45 @@ async function sectionCleanup() {
     });
     ok(r && r.ok === true && Array.isArray(r.failures), 'G: runUninstallCleanup({deleteData}) -> {ok, failures[]}');
   }
+
+  // BUILD 2061 (W-UNINSTALL, b): the cleanup writes its
+  // aggregated failure list to
+  // <installRoot>\uninstall-cleanup-failures.txt so Inno can
+  // show it in the abort message instead of only an exit code
+  // — and removes any stale copy at the start, so a shown list
+  // is always this run's. A clean run writes no report. (Real
+  // fs here: no fsx override, so the report file lands on
+  // disk in a temp install root; the fake sc drives the
+  // failing tunnel.)
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uc-report-'));
+    const report = path.join(dir, 'uninstall-cleanup-failures.txt');
+    const services = new Map([['AmneziaWGTunnel$stuck', { state: 4, neverStop: true }]]);
+    const c = UC.createCleanup({
+      run: makeFakeSc(services, []),
+      log: () => {}, scExe: 'sc.exe', tapctlPath: '/nope/tapctl.exe',
+      installRoot: dir,
+      pollMs: 1, stopTimeoutMs: 20, goneTimeoutMs: 20,
+    });
+    const r = await c.runCleanup({ deleteData: false });
+    ok(!r.ok, 'R: a failing cleanup is still ok=false with the report on', JSON.stringify(r.failures));
+    ok(r.reportPath === report, 'R: the returned reportPath is <installRoot>\\uninstall-cleanup-failures.txt', String(r.reportPath));
+    ok(fs.existsSync(report) && fs.readFileSync(report, 'utf8').includes('AmneziaWGTunnel$stuck'),
+      'R: the failure report file names the stuck tunnel', fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : '<absent>');
+    // A clean run over a stale report removes it: an old list
+    // is never shown for a new run.
+    fs.writeFileSync(report, 'stale list from an earlier run');
+    const c2 = UC.createCleanup({
+      run: async () => ({ code: 0, stdout: '', stderr: '' }),
+      log: () => {}, scExe: 'sc.exe', tapctlPath: '/nope/tapctl.exe',
+      installRoot: dir,
+      pollMs: 1, stopTimeoutMs: 20, goneTimeoutMs: 20,
+    });
+    const r2 = await c2.runCleanup({ deleteData: false });
+    ok(r2.ok && !fs.existsSync(report) && r2.reportPath === null,
+      'R: a clean run removes a stale failure report and returns no reportPath (no old list is ever shown)');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /* ---------- Inno + build-script source pins ---------- */
@@ -327,6 +366,29 @@ function sectionPins() {
   const iCleanup = flat.indexOf('    RunUninstallCleanup;');
   const iAsk = flat.indexOf('DeleteAllData := AskDeleteAllData');
   ok(iAsk >= 0 && iCleanup > iAsk, 'H: keep/delete question asked once, before the cleanup consumes it');
+  // BUILD 2061 (W-UNINSTALL): the uninstaller closes the
+  // running app BEFORE the cleanup gates run
+  // (CloseApplications=force is install-only — the v2059
+  // uninstaller never did), stop-proves the TUN service
+  // before its uninstall verb, and surfaces the cleanup's
+  // aggregated failure list in the abort message instead of
+  // only an exit code.
+  const unins = flat.slice(flat.indexOf('procedure CurUninstallStepChanged'));
+  ok(unins.indexOf('StopRunningApp;') >= 0 && unins.indexOf('StopRunningApp;') < unins.indexOf('RunUninstallCleanup;'),
+    'U: usUninstall stops the running app before the cleanup gates run');
+  ok(unins.indexOf('RunUninstallCleanup;') < unins.indexOf('RemoveTunService;'),
+    'U: cleanup still runs before the TUN service removal');
+  ok(flat.includes('taskkill /IM') && flat.includes('taskkill /F /IM'),
+    'U: the app stop tries a graceful close (WM_CLOSE) first, then taskkill /F');
+  ok(flat.includes('The running Ralysnd Ember process did not stop'),
+    'U: a process that will not stop aborts the uninstall loudly instead of deleting under a live tunnel');
+  const rmTun = flat.slice(flat.indexOf('procedure RemoveTunService'), flat.indexOf('procedure RemoveTunService') + 2500);
+  ok(rmTun.indexOf('StopServiceAndWait(TunServiceName)') >= 0 && rmTun.indexOf('StopServiceAndWait(TunServiceName)') < rmTun.indexOf('RunServiceUninstall'),
+    'U: the TUN service is stop-proved before its uninstall verb runs');
+  ok(flat.includes('uninstall-cleanup-failures.txt') && flat.includes('function ReadCleanupFailureReport'),
+    'U: the cleanup failure list is read back into the abort message (not only an exit code)');
+  ok(flat.includes("RunServiceUninstall(ExpandConstant('{app}\\{#AppExe}'), 'uninstall cleanup'"),
+    'U: the cleanup verb still runs the app exe with --uninstall-cleanup');
   ok(flat.includes('ReRegisterOldService'), 'H: abort after step 4 re-registers the service from the still-present old binary');
   ok(flat.includes('RestartStoppedBundledServices'), 'H: abort before step 4 restarts still-registered services (2049 W7)');
   ok(flat.includes("RunServiceInstall(ExpandConstant('{app}\\core\\firefox-vpn-tun.exe')"), 'H: step 7 still installs FirefoxVPNTun (R-15)');
@@ -412,6 +474,26 @@ function sectionPins() {
     'I: FIX14 — the Inno log-tail helper exists and reads the last 60 lines');
   ok((build.match(/\(Get-SmokeInnoLogTail \$smoke/g) || []).length === 2,
     'I: FIX14 — the log tail is attached to BOTH Setup/uninstaller failure throws');
+  /* BUILD 2061 (W-UNINSTALL): the install-over smoke covers
+   * uninstall-with-app-running — the v2060 verdict's blocked
+   * uninstall. The app is left running by the 2061 leg, a
+   * dummy AmneziaWGTunnel$* service is registered, and the
+   * silent uninstall must close the app and remove the tunnel
+   * itself. The pre-uninstall process assertion is the
+   * coverage proof (a host that died on its own fails loudly
+   * instead of silently skipping the variant); the FIX12
+   * no-sc.exe-create pin above still holds — the dummy is
+   * registered with New-Service -BinaryPathName. */
+  ok(build.includes('harness2061-uninstall-running-leg.cjs'),
+    'I: 2061 — the smoke leaves the app running via the 2061 leg before the silent uninstall');
+  ok(build.includes("New-Service -Name 'AmneziaWGTunnel$smoke2061'"),
+    'I: 2061 — the smoke registers a dummy AmneziaWGTunnel$smoke2061 service (New-Service form, FIX12)');
+  ok(build.includes("if (-not (Get-Process 'Ralysnd Ember' -ErrorAction SilentlyContinue)) { throw 'SMOKE 2061: the app process is not running before the uninstall"),
+    'I: 2061 — the smoke asserts the app IS running before the uninstall (coverage proof, never a silent skip)');
+  ok(build.includes("if (Get-Process 'Ralysnd Ember' -ErrorAction SilentlyContinue) { throw 'SMOKE 2061: the app process survived the uninstall"),
+    'I: 2061 — the smoke asserts the uninstaller closed the running app');
+  ok(build.includes("if ($LASTEXITCODE -ne 1060) { throw 'SMOKE 2061: the dummy AmneziaWGTunnel$smoke2061 service survived the uninstall"),
+    'I: 2061 — the smoke asserts the cleanup removed the dummy AmneziaWG tunnel (sc query 1060)');
 
   // FIX 15 (2050 fix round 1) regression lock: CI run 21
   // (46623009831) was GREEN IN SUBSTANCE — every gate passed

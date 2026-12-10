@@ -235,6 +235,9 @@ const
   OldUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F3A2C1E-9B4D-4E7A-8C21-5D0F7B9E4A63}_is1';
   EmberServiceName = 'RalysndEmberService';
   TunServiceName = 'FirefoxVPNTun';
+  // BUILD 2061 (W-UNINSTALL): the app exe's image name, for
+  // the uninstall-time process stop (StopRunningApp below).
+  AppExeName = '{#AppExe}';
 
 // SameDir tells whether two folder spellings name one folder.
 // KNOWN LIMITATION (2053 adversarial review W5, documented,
@@ -1209,21 +1212,158 @@ begin
 end;
 
 // --- Uninstall (R-41/R-42) ------------------------------------
-// RunServiceUninstall is RunServiceInstall's mirror: it runs
-// one uninstall verb and CHECKS its exit code.
-function RunServiceUninstall(FileName, LabelName, Params: String): Boolean;
+// BUILD 2061 (W-UNINSTALL, a): stop the running app BEFORE the
+// uninstall gates run -----------------------------------------
+// The v2060 verdict's blocked uninstall ("اپ قبلی هم اصلا پاک
+// نمیشه"): CloseApplications=force is INSTALL-ONLY, so the
+// v2059 uninstaller ran RunUninstallCleanup + RemoveTunService
+// against a LIVE app — a live app holds its engines, its
+// AmneziaWG tunnels and the kill switch armed, and every one
+// of those gates then fails and aborts the whole uninstall.
+// The uninstaller now closes the app FIRST:
+//   1. taskkill (no /F): WM_CLOSE — the app's own quit path
+//      (main.js before-quit settleForQuit: engines stopped,
+//      kill switch disarmed by the app itself), 20 s to go.
+//   2. taskkill /F: the hung-app fallback, 10 s to go.
+//   3. Still there: ABORT LOUDLY (RaiseException) — the
+//      uninstall does NOT proceed to deletion while a tunnel
+//      may be live (R-41: never leave a live tunnel or
+//      auto-start service behind). Nothing is deleted, the app
+//      stays installed, and the message names the process and
+//      tells the user to close Ralysnd Ember (or reboot) and
+//      retry. A not-running app is the fast path: nothing is
+//      killed and nothing is waited on.
+// What is stopped, in order: the app exe only (its own quit
+// path stops its engine children; the /F fallback kills the
+// exe, and any orphaned engine child is then caught by the
+// gates below — the cleanup still removes every
+// AmneziaWGTunnel$* service, and the TUN service is still
+// stop-proved + uninstalled — never by deleting files under
+// it). The stop runs in silent uninstalls too (no UI there:
+// the abort surfaces as the uninstaller's exit code).
+
+// AppProcessRunning: tasklist filtered by image name, piped
+// to find — find exits 0 only when the name is present.
+// (tasklist alone exits 0 even with no match, so the find
+// is the verdict.)
+function AppProcessRunning: Boolean;
 var
   ResultCode: Integer;
+begin
+  Result := Exec(ExpandConstant('{cmd}'),
+    '/C tasklist /FI "IMAGENAME eq ' + AppExeName + '" /NH | find /I "' + AppExeName + '" >nul 2>&1',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+end;
+
+// WaitForAppGone polls AppProcessRunning (500 ms, Seconds
+// budget). True = the process is gone (or was never there).
+function WaitForAppGone(Seconds: Integer): Boolean;
+var
+  Tries: Integer;
+begin
+  Result := True;
+  for Tries := 0 to Seconds * 2 - 1 do
+  begin
+    if not AppProcessRunning then
+      Exit;
+    Sleep(500);
+  end;
+  Result := not AppProcessRunning;
+end;
+
+procedure StopRunningApp;
+var
+  ResultCode: Integer;
+begin
+  if not AppProcessRunning then
+  begin
+    Log('StopRunningApp: no running Ralysnd Ember process — nothing to stop');
+    Exit;
+  end;
+  Log('StopRunningApp: closing the running app (graceful taskkill first — WM_CLOSE, the app''s own quit path)');
+  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM "' + AppExeName + '" >nul 2>&1',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if WaitForAppGone(20) then
+  begin
+    Log('StopRunningApp: the app closed gracefully');
+    Exit;
+  end;
+  Log('StopRunningApp: the app did not close on WM_CLOSE — forcing it (taskkill /F)');
+  Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM "' + AppExeName + '" >nul 2>&1',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if WaitForAppGone(10) then
+  begin
+    Log('StopRunningApp: the app is gone after taskkill /F');
+    Exit;
+  end;
+  SuppressibleMsgBox('Ralysnd Ember is still running and did not close, so the uninstall is stopping before anything is deleted — deleting files under a live tunnel could leave a tunnel or service behind. Close Ralysnd Ember yourself (or restart Windows) and run the uninstall again.', mbCriticalError, MB_OK, IDOK);
+  RaiseException('The running Ralysnd Ember process did not stop; the uninstall is aborting with Ralysnd Ember still installed.');
+end;
+
+// ReadCleanupFailureReport — BUILD 2061 (W-UNINSTALL, b): the
+// cleanup writes its aggregated failure list (one per line) to
+// {app}\uninstall-cleanup-failures.txt when it fails, and
+// removes any stale copy when it starts, so a list shown here
+// is always this run's. Inno reads it back so the abort
+// message names the failures instead of showing only an exit
+// code. Returns '' when there is no report file (the cleanup
+// never wrote one — e.g. it died before running — or this is
+// not the cleanup verb). At most 8 lines are shown; the rest
+// are counted and the report path is named so the full list
+// stays findable in {app}.
+function ReadCleanupFailureReport(FileName: String): String;
+var
+  Lines: TArrayOfString;
+  I, Shown, Total: Integer;
+begin
+  Result := '';
+  if (FileName = '') or not FileExists(FileName) then
+    Exit;
+  if not LoadStringsFromFile(FileName, Lines) then
+    Exit;
+  Total := GetArrayLength(Lines);
+  Shown := Total;
+  if Shown > 8 then
+    Shown := 8;
+  for I := 0 to Shown - 1 do
+  begin
+    if Lines[I] <> '' then
+      Result := Result + #13#10 + '  - ' + Lines[I];
+  end;
+  if Total > 8 then
+    Result := Result + #13#10 + '  ... and ' + IntToStr(Total - 8) +
+      ' more — full list in ' + FileName;
+end;
+
+// RunServiceUninstall is RunServiceInstall's mirror: it runs
+// one uninstall verb and CHECKS its exit code.
+// BUILD 2061 (b): DetailFile names a failure-report file to
+// read into the abort message when the verb fails (the
+// cleanup's report); '' for verbs with no such report.
+function RunServiceUninstall(FileName, LabelName, Params, DetailFile: String): Boolean;
+var
+  ResultCode: Integer;
+  Msg, Detail: String;
 begin
   Result := Exec(FileName, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   if not Result then
   begin
-    SuppressibleMsgBox('The uninstaller could not start the ' + LabelName + ' uninstaller (' + FileName + '). It is still installed — Ralysnd Ember is NOT being uninstalled, so nothing is left pointing at deleted files. Run the uninstall again.', mbCriticalError, MB_OK, IDOK);
+    Msg := 'The uninstaller could not start the ' + LabelName + ' uninstaller (' + FileName + '). It is still installed — Ralysnd Ember is NOT being uninstalled, so nothing is left pointing at deleted files.';
+    Detail := ReadCleanupFailureReport(DetailFile);
+    if Detail <> '' then
+      Msg := Msg + #13#10 + 'The cleanup reported:' + Detail;
+    Msg := Msg + #13#10 + 'Run the uninstall again.';
+    SuppressibleMsgBox(Msg, mbCriticalError, MB_OK, IDOK);
     Exit;
   end;
   if ResultCode <> 0 then
   begin
-    SuppressibleMsgBox('Removing the ' + LabelName + ' failed (exit code ' + IntToStr(ResultCode) + '). It is still installed — Ralysnd Ember is NOT being uninstalled, so nothing is left pointing at deleted files. Run the uninstall again.', mbCriticalError, MB_OK, IDOK);
+    Msg := 'Removing the ' + LabelName + ' failed (exit code ' + IntToStr(ResultCode) + '). It is still installed — Ralysnd Ember is NOT being uninstalled, so nothing is left pointing at deleted files.';
+    Detail := ReadCleanupFailureReport(DetailFile);
+    if Detail <> '' then
+      Msg := Msg + #13#10 + 'The cleanup reported:' + Detail;
+    Msg := Msg + #13#10 + 'Run the uninstall again.';
+    SuppressibleMsgBox(Msg, mbCriticalError, MB_OK, IDOK);
     Result := False;
   end;
 end;
@@ -1257,16 +1397,32 @@ begin
   Params := '--disable-gpu --in-process-gpu --uninstall-cleanup';
   if DeleteAllData then
     Params := Params + ' --delete-data';
-  if not RunServiceUninstall(ExpandConstant('{app}\{#AppExe}'), 'uninstall cleanup', Params) then
+  // BUILD 2061 (b): the cleanup's failure report
+  // ({app}\uninstall-cleanup-failures.txt) is read back into
+  // the abort message when the verb fails.
+  if not RunServiceUninstall(ExpandConstant('{app}\{#AppExe}'), 'uninstall cleanup', Params,
+    ExpandConstant('{app}\uninstall-cleanup-failures.txt')) then
     RaiseException('The uninstall cleanup did not complete; the uninstall is aborting with Ralysnd Ember still installed.');
 end;
 
 // RemoveTunService removes the TUN service (R-15: its own
 // uninstall verb, unchanged). A failure raises and aborts the
 // uninstall before [UninstallDelete] deletes any file (F-13).
+// BUILD 2061 (W-UNINSTALL): the service is stop-proved BEFORE
+// its uninstall verb — the verb's own stop has a 20 s budget
+// and aborts the uninstall on failure, while this poll is the
+// 30 s proven shape. The app is already stopped by
+// StopRunningApp, so the service is idle; a service that will
+// not stop aborts loudly instead of deleting files under a
+// live tunnel (R-41).
 procedure RemoveTunService;
 begin
-  if not RunServiceUninstall(ExpandConstant('{app}\core\firefox-vpn-tun.exe'), 'TUN service', 'uninstall') then
+  if not StopServiceAndWait(TunServiceName) then
+  begin
+    SuppressibleMsgBox('The Ralysnd Ember TUN service (FirefoxVPNTun) did not stop, so the uninstall is stopping before anything is deleted. Close Ralysnd Ember, wait a few seconds, and run the uninstall again.', mbCriticalError, MB_OK, IDOK);
+    RaiseException('The TUN service did not stop; the uninstall is aborting with Ralysnd Ember still installed.');
+  end;
+  if not RunServiceUninstall(ExpandConstant('{app}\core\firefox-vpn-tun.exe'), 'TUN service', 'uninstall', '') then
     RaiseException('The TUN service did not uninstall; the uninstall is aborting with Ralysnd Ember still installed.');
 end;
 
@@ -1286,7 +1442,8 @@ begin
     MB_YESNO, [CustomMessage('DataKeep'), CustomMessage('DataDelete')], 0) = IDNO;
 end;
 
-// Uninstalling: the data question is asked and the cleanup +
+// Uninstalling: the data question is asked, the running app
+// is closed (BUILD 2061 StopRunningApp), and the cleanup +
 // service removal run FIRST (usUninstall — a failure aborts
 // loudly, F-13); the app's autostart entry goes, and so does a
 // Windows proxy setting the app left pointing at its own (now
@@ -1302,6 +1459,10 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     DeleteAllData := AskDeleteAllData;
+    // BUILD 2061 (W-UNINSTALL, a): close the running app
+    // FIRST — before the cleanup gates run — or a live app
+    // holds its tunnels/services and every gate fails.
+    StopRunningApp;
     RunUninstallCleanup;
     RemoveTunService;
     RegDeleteValue(HKCU, RunKey, '{#AppName}');

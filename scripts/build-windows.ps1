@@ -908,6 +908,29 @@ if (-not $elevated2050) {
         & node "$root\electron\tools\harness2050-firstlaunch-leg.cjs" $smokeNew
         if ($LASTEXITCODE -ne 0) { throw 'SMOKE: first-launch leg FAILED — the first 2050 launch did not read the migrated store' }
         Write-Host 'SMOKE: first-launch leg OK (packaged host read the migrated store)'
+        # BUILD 2061 (W-UNINSTALL): uninstall-with-app-running
+        # variant — the v2060 verdict's blocked uninstall. The
+        # app is launched AGAIN from the new tree and LEFT
+        # RUNNING (the first-launch leg above kills its host in
+        # finally, so the plain uninstall below would never
+        # exercise the running-app path), a dummy
+        # AmneziaWGTunnel$* service is registered STOPPED, and
+        # the silent uninstall must then complete: the 2061
+        # uninstaller closes the running app itself before its
+        # cleanup gates run, and the cleanup must enumerate +
+        # delete the dummy tunnel. The pre-uninstall assertions
+        # are the coverage proof — a host that died on its own
+        # fails here loudly instead of silently skipping the
+        # variant. (FIX12 shape: the dummy is registered with
+        # New-Service -BinaryPathName, never the native create
+        # call — the same svchost.exe placeholder form the
+        # STOPPED variant uses.)
+        New-Service -Name 'AmneziaWGTunnel$smoke2061' -BinaryPathName "`"$env:SystemRoot\System32\svchost.exe`"" -DisplayName 'AmneziaWG Tunnel (2061 smoke dummy)' -StartupType Manual | Out-Null
+        if (-not (Get-Service 'AmneziaWGTunnel$smoke2061' -ErrorAction SilentlyContinue)) { throw 'SMOKE 2061: the dummy AmneziaWGTunnel$smoke2061 service did not register' }
+        & node "$root\electron\tools\harness2061-uninstall-running-leg.cjs" $smokeNew
+        if ($LASTEXITCODE -ne 0) { throw 'SMOKE 2061: the uninstall-running leg FAILED — the app did not come up and stay running' }
+        if (-not (Get-Process 'Ralysnd Ember' -ErrorAction SilentlyContinue)) { throw 'SMOKE 2061: the app process is not running before the uninstall — the running-app variant did not happen' }
+        Write-Host 'SMOKE 2061: app is running + dummy AmneziaWGTunnel$smoke2061 registered; the silent uninstall must close the app and remove the tunnel itself'
         # Silent uninstall, keep semantics (R-42 exit-code gate).
         # TIER-(B) FIX 6 sweep note: unins000.exe is the Inno
         # uninstaller (not Chromium — no '--disable-gpu'); its
@@ -920,6 +943,14 @@ if (-not $elevated2050) {
         if (Test-Path "$smokeNew\Ralysnd Ember.exe") { throw 'SMOKE: the app exe survived the uninstall' }
         if (-not (Test-Path "$smokeNew\user-data\ember-state.json")) { throw 'SMOKE: a keep uninstall removed user-data (L-6 keep semantics)' }
         Write-Host 'SMOKE: silent uninstall OK (cleanup gate passed; keep semantics held)'
+        # BUILD 2061 (W-UNINSTALL): the running-app variant's
+        # own assertions — the uninstaller itself must have
+        # closed the running app, and the cleanup must have
+        # removed the dummy AmneziaWG tunnel it enumerated.
+        if (Get-Process 'Ralysnd Ember' -ErrorAction SilentlyContinue) { throw 'SMOKE 2061: the app process survived the uninstall (the 2061 app-stop did not close it)' }
+        & sc.exe query 'AmneziaWGTunnel$smoke2061' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 1060) { throw 'SMOKE 2061: the dummy AmneziaWGTunnel$smoke2061 service survived the uninstall (the cleanup did not remove it)' }
+        Write-Host 'SMOKE 2061: uninstall-with-app-running OK (running app closed by the uninstaller; dummy tunnel removed by the cleanup)'
         # BUILD 2059 (consolidation fix): the RUNNING-service variant is
         # RETIRED with the service itself. It built the frozen 2049
         # service from core/cmd/ember-service (go build -tags "ur_sdk")
@@ -934,6 +965,15 @@ if (-not $elevated2050) {
         # BUILD 2059: the RUNNING-variant seed-pipe / service.json
         # cleanup retired with the variant (see the retirement
         # note above); only the generic cleanup remains.
+        # BUILD 2061: the uninstall-with-app-running variant's
+        # own leftovers — the dummy tunnel (if the cleanup did
+        # not remove it) and a stray app process (if the
+        # uninstaller's app-stop did not close it).
+        if (Get-Service 'AmneziaWGTunnel$smoke2061' -ErrorAction SilentlyContinue) {
+            Stop-Service 'AmneziaWGTunnel$smoke2061' -ErrorAction SilentlyContinue
+            Remove-Service 'AmneziaWGTunnel$smoke2061' -ErrorAction SilentlyContinue
+        }
+        Get-Process 'Ralysnd Ember' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
             Stop-Service RalysndEmberService -ErrorAction SilentlyContinue
             Remove-Service RalysndEmberService -ErrorAction SilentlyContinue
