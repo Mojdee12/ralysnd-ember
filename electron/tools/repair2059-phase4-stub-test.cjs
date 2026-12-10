@@ -12,6 +12,11 @@
  *       re-creates an auto-start service;
  *   quit-settle WG/WARP stop MOOT after the cut (no WG/WARP
  *       driver survives — locked as "no manager reference").
+ *   Fix round (run 48486618392, §I): the TierB legs that spawn
+ *       the REAL bridge ((iv) + (xvi)) must wire the REAL
+ *       win-service seam into their TunManager, as main.js
+ *       does — a seam-less leg dies on the registered-but-
+ *       STOPPED service converge step 4 leaves behind.
  * The SCM is a scripted fake (services table + sc.exe verbs);
  * the Go changes are source-locked here (no Go toolchain on
  * Linux — compile proof is Windows CI TierB) and behaviour-
@@ -459,6 +464,50 @@ async function main() {
       'H1: quit-settle holds no reference to any WG/WARP manager (both drivers died in the Phase 1 cut — the brief step 1 is moot; residue is converge step 5 + the uninstall sweep)');
     const uc = read('electron/host/uninstall-cleanup.js');
     ok(uc.includes('removeAWGTunnels'), 'H2: the uninstall AWG sweep (D-18 residue duty) survives for its one upgrade cycle');
+  }
+
+  /* ---- I. TierB legs mirror the production host seam (D-02 fix
+   * round, run 48486618392) ----
+   * Legs (iv) + (xvi) bypass the production host and spawn the
+   * REAL bridge through their own TunManager. After T2 the
+   * service is RUNNING; converge step 4 (legs (ii)/(iii)
+   * launch the packaged host) stops it; the bridge's
+   * ensureService only INSTALLS a missing service and never
+   * starts a stopped one — so a seam-less leg dies on
+   * ErrNoService before UP. The production host wires the REAL
+   * win-service seam (main.js) and the legs must do the same;
+   * the seam's own behaviour is C1/C2/C7 — this section pins
+   * the WIRING, so the seam can never silently drop again. */
+  {
+    const tunLeg = read('electron/tools/harness2050-tun-leg.cjs');
+    ok(tunLeg.includes("require(path.join(hostDir, 'win-service'))") &&
+       /new TunManager\(\{[\s\S]*?tunService: createWinService\(\{ log \}\)/.test(tunLeg),
+      'I1: leg (iv) wires the REAL win-service seam into its TunManager (createWinService + tunService)');
+    const leg2054 = read('electron/tools/harness2054-mozilla-leg.cjs');
+    ok(leg2054.includes("require(path.join(ROOT, 'host', 'win-service'))") &&
+       /new TunManager\(\{[\s\S]*?tunService: createWinService\(\{ log: hostLog \}\)/.test(leg2054),
+      'I2: leg (xvi) wires the REAL win-service seam into its TunManager (createWinService + tunService)');
+  }
+  {
+    // I3: the CI sequence in miniature — service STOPPED (the
+    // state converge step 4 leaves after T2), a TunManager
+    // built the leg way (real createWinService over the fake
+    // SCM) starts it on demand, the bridge's UP line lands,
+    // and tun.stop() leaves the service STOPPED again.
+    const scm = fakeScm({ FirefoxVPNTun: { state: 1, binaryPath: '' } });
+    const svc = fastWinService(scm);
+    const proc = fakeProc();
+    const mgr = new TunManager({ proc, log: { log: () => {} }, emit: () => {},
+      adapterBytes: () => ({ up: 0, down: 0, ok: false }), tunService: svc });
+    const st = await mgr.start({ name: 'mozilla', socksPort: 10808 });
+    ok(st.state === 'starting' && scm.services.get('FirefoxVPNTun').state === 4,
+      'I3: the leg-shaped manager starts a STOPPED service on demand before the bridge spawns');
+    proc.line('tun-mozilla', 'stdout', 'UP Firefox index=7');
+    ok(mgr.state().state === 'up' && mgr.ifIndex === 7,
+      'I3: the UP line lands — the session reaches UP on the demand-started service');
+    const idle = await mgr.stop();
+    ok(idle.state === 'idle' && scm.services.get('FirefoxVPNTun').state === 1,
+      'I3: tun.stop leaves the service STOPPED again (D-02 — no resident RUNNING service, no session)');
   }
 
   console.log('---');

@@ -196,6 +196,22 @@ hold:
 // thing Setup does, and what the app does the first time TUN mode is
 // chosen (the installer's own administrator prompt appears). A
 // service installed for another user is reported, not fought.
+//
+// CONTRACT (BUILD 2059 Phase 4, D-02): installed-but-STOPPED is
+// NOT started here, by design — the service lifecycle belongs to
+// the host, which starts FirefoxVPNTun on demand before a TUN
+// session (electron/host/tun-manager.js _ensureTunServiceRunning,
+// over the win-service.js seam) and stops it again when the
+// session ends. Any caller that spawns this bridge MUST provide
+// that on-demand start itself: a registered-but-STOPPED service
+// makes hello() fail with ErrNoService ("the TUN service is not
+// running"). The TierB legs that spawn the bridge directly mirror
+// the host seam for exactly this reason (run 48486618392 — the
+// seam-less leg died on the service converge step 4 had stopped).
+// Do NOT "fix" this by starting a stopped service here: a
+// standalone bridge run would then leave a RUNNING service with
+// no owner to stop it — the resident-service outcome D-02 exists
+// to prevent.
 func ensureService() error {
 	installed, err := tunapi.Installed()
 	if err == nil && installed {

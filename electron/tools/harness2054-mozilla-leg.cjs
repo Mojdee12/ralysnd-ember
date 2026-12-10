@@ -212,6 +212,7 @@ const { createReaper } = require(path.join(ROOT, 'host', 'reap'));
 const { createBoundary } = require(path.join(ROOT, 'host', 'manager-boundary'));
 const { ProcManager } = require(path.join(ROOT, 'host', 'proc-manager'));
 const { TunManager } = require(path.join(ROOT, 'host', 'tun-manager'));
+const { createWinService } = require(path.join(ROOT, 'host', 'win-service'));
 const { LanternManager, isLanternDataPath } = require(path.join(ROOT, 'host', 'lantern-manager'));
 const { MozillaTailGate, attachMozillaTailer, captureMozillaOffset,
   mozillaLogDir, mozillaDataDirFromArgs } = require(path.join(ROOT, 'host', 'mozilla-tailer'));
@@ -324,8 +325,19 @@ async function buildHost() {
     skipSpawnDir: isLanternDataPath,
   });
   /* Part B needs appExeName = this process's own exe (the F3
-   * exemption under test); on Windows CI that is node.exe. */
-  const tunManager = new TunManager({ proc: procManager, log: hostLog, emit: () => {}, appExeName: path.basename(process.execPath) });
+   * exemption under test); on Windows CI that is node.exe.
+   * BUILD 2059 Phase 4 fix round (run 48486618392): this leg
+   * spawns the REAL bridge through its own TunManager, so —
+   * like the (iv) leg — it must mirror the production host
+   * and wire the REAL win-service seam (main.js). Without it
+   * the manager skips the on-demand start and the bridge's
+   * ensureService meets the service STOPPED (leg (iv)'s own
+   * tun.stop() stops it again per D-02, after converge step 4
+   * already stopped it once) — hello fails ErrNoService and
+   * both Part B sessions die before UP. With the seam the
+   * manager starts the stopped service on demand and stops it
+   * again at tun.stop(), leaving the runner STOPPED (D-02). */
+  const tunManager = new TunManager({ proc: procManager, log: hostLog, emit: () => {}, appExeName: path.basename(process.execPath), tunService: createWinService({ log: hostLog }) });
   const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager });
   async function mozillaStart(p) {
     const dataDirArg = mozillaDataDirFromArgs(p.args);

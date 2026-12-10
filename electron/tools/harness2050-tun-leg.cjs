@@ -23,6 +23,7 @@ const { createJobBackend } = require(path.join(hostDir, 'job-object'));
 const { createReaper } = require(path.join(hostDir, 'reap'));
 const { ProcManager } = require(path.join(hostDir, 'proc-manager'));
 const { TunManager, win32AdapterBytes } = require(path.join(hostDir, 'tun-manager'));
+const { createWinService } = require(path.join(hostDir, 'win-service'));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -51,7 +52,21 @@ async function main() {
   const stub = await socksStub(socksPort);
   const proc = new ProcManager({ corePaths, log, job: createJobBackend({ log }),
     reaper: createReaper({ log }), emit: () => {} });
-  const tun = new TunManager({ proc, log, emit: () => {} });
+  /* BUILD 2059 Phase 4 fix round (run 48486618392): this leg
+   * bypasses the production host, so it must mirror what the
+   * host does — main.js wires the REAL win-service seam into
+   * its TunManager (createWinService + tunService). Without
+   * it the leg's manager takes the skip-and-log branch and the
+   * bridge's ensureService (installed-but-STOPPED → return
+   * nil, never start) meets the service converge step 4 left
+   * STOPPED after T2 installed+started it (legs (ii)/(iii)
+   * launch the packaged host, whose converge stops a RUNNING
+   * service with no live session) — hello then fails with
+   * ErrNoService and the session never reaches UP. With the
+   * seam the manager starts the stopped service on demand
+   * before the bridge spawns and stops it again at tun.stop(),
+   * leaving the runner STOPPED (D-02) exactly as found. */
+  const tun = new TunManager({ proc, log, emit: () => {}, tunService: createWinService({ log }) });
   try {
     await tun.start({ name: 'xray', socksPort, skip: ['xray.exe'] });
     let st = tun.state();
