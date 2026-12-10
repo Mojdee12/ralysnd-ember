@@ -179,7 +179,7 @@ try {
 # this list: it builds its own fixtures and runs as its own
 # blocking gate immediately after the loop (see "HTTP-API
 # contract suite" below) — putting it in $stubSuites would
-# break the 53-count assertion and hide it among the stub
+# break the 52-count assertion and hide it among the stub
 # locks. (BUILD 2059: the probe2044 trio — probe2044.js /
 # probe2044-stub.cjs / run-probe2044.sh — was deleted with the
 # engine cut; the stub spoke the retired v1 service protocol
@@ -210,6 +210,10 @@ $stubSuites = @(
     'converge2050-stub-test.cjs',
     'quitsettle2050-stub-test.cjs',
     'lantern2050-stub-test.cjs',
+    # BUILD 2060 (engine phase): the Lantern keep-verbatim
+    # locks — the 51 checks that the v2059 Lantern surface
+    # is byte-identical and still reachable.
+    'lantern2060-stub-test.cjs',
     'integration2050-stub-test.cjs',
     # The repair2050 successor suite (WS-F): harness2050,
     # enumerated directly below — the R-36 gate's tier (a).
@@ -225,21 +229,29 @@ $stubSuites = @(
     'repair2052-stub-test.cjs',
     # BUILD 2053: the convicted-defect locks (M1–M5).
     # (repair2053-mozilla-stub-test.cjs deleted in Phase 3 —
-    # its locks are re-expressed as repair2059-mozilla-signin.)
+    # its locks are re-expressed as repair2059-mozilla-signin;
+    # BUILD 2060 deleted that too — re-expressed as
+    # mozilla2060-contract-test.cjs + T13.)
     'repair2053-m5-stub-test.cjs',
     # BUILD 2054: the Mozilla acceptance locks (F1 panel/sweep,
     # F2 donor ownership + traffic-proven verdict, F3 view bypass)
     # deleted in Phase 3 — re-expressed as
     # repair2059-mozilla-acceptance (this list), plus the M3
-    # failedFast + host-stop locks.
+    # failedFast + host-stop locks. (BUILD 2060 deleted
+    # repair2059-mozilla-acceptance — re-expressed as
+    # mozilla2060-contract-test.cjs + T8/T13.)
     # BUILD 2055: the Mozilla streaming-ping locks (deleted in
     # Phase 3 — re-expressed as repair2059-mozilla-ping), the
     # kill-switch locks (renderer + host/helper), the service-log
     # scrub + DACL locks, and the name-removal gate (WS5).
+    # (BUILD 2060 deleted repair2059-mozilla-ping — the ping
+    # locks live in mozilla2060-contract-test.cjs + T9.)
     # BUILD 2056 (WS-A): the Mozilla ping busy-state, refusal-
     # note and pass-gate locks + the connect-handoff (A4) lock
     # deleted in Phase 3 — re-expressed as
-    # repair2059-mozilla-pinggate (this list).
+    # repair2059-mozilla-pinggate (this list). (BUILD 2060
+    # deleted repair2059-mozilla-pinggate — re-expressed as
+    # mozilla2060-contract-test.cjs + T9.)
     # BUILD 2056 (WS-C): the problem-report completeness gate
     # (per-source sections, service.log tail, problem retention).
     'repair2056-report-stub-test.cjs',
@@ -277,19 +289,23 @@ $stubSuites = @(
     # and httpApi.stop() vs stalled sockets (L2).
     'repair2059-teardown-stub-test.cjs',
     # BUILD 2059 (Phase 3 fix round, H1/H2/M3/L1): the deleted
-    # Mozilla lock suites re-expressed — the acceptance locks
-    # (traffic proof, donor ownership, panel/sweep) + the
+    # BUILD 2060 (engine phase): the four repair2059 Mozilla
+    # lock suites below were DELETED with the tailer (the
+    # Mozilla worker's commit cbdc171) — the acceptance locks
+    # (traffic proof, donor ownership, panel/sweep), the
     # failedFast + host-stop + lanternLogs locks, the streaming
-    # ping locks (wire split: stream {codes, fresh, stream:true}
-    # vs batch {codes, fresh:true}), the ping busy-state /
-    # refusal-note / pass-gate locks, and the sign-in locks.
+    # ping locks, the ping busy-state / refusal-note /
+    # pass-gate locks, and the sign-in locks are re-expressed
+    # as the arman driver's contract test (28 checks) plus
+    # the HTTP-API contract suite's T8/T9/T13 Mozilla legs.
     # (The Phase 3 rebase's claim that these were "re-expressed
     # as contract tests T21/T22" was an overclaim: T21/T22 cover
     # bootstrap + PKCE sign-in + source pins only.)
-    'repair2059-mozilla-acceptance-stub-test.cjs',
-    'repair2059-mozilla-ping-stub-test.cjs',
-    'repair2059-mozilla-pinggate-stub-test.cjs',
-    'repair2059-mozilla-signin-stub-test.cjs',
+    'mozilla2060-contract-test.cjs',
+    # BUILD 2060 (engine phase): the V2Ray manager locks —
+    # the 115 checks over profiles.js, v2ray-subs.js and the
+    # v2ray-manager hostCall family (self-contained, ~1 s).
+    'v2ray2060-stub-test.cjs',
     # BUILD 2059 (Phase 4 PC-problem fixes, D-01/D-02/D-29):
     # the kill-switch static-reboot-clears locks, the TUN
     # demand-start seam + converge steps 4/5 locks, the
@@ -556,7 +572,7 @@ if ($Stage -in 'Full', 'ContractSuite') {
 # CONTRACT_SUITE_SLOW=1 runs the 120 s long-poll leg too (M2:
 # it never ran in CI before because no step set the flag —
 # this step is that step). It is deliberately NOT in
-# $stubSuites: that list's count assertion stays 53, and this
+# $stubSuites: that list's count assertion stays 52, and this
 # gate has its own step and failure message. A red suite fails
 # the build — a lock that only runs when a human remembers it
 # is not a lock.

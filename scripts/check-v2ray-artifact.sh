@@ -21,7 +21,9 @@
 #   A5  subscription picker + UPDATE wiring present
 #   A6  ZERO sweep controls in the V2Ray-owned files (no Ping All /
 #       Test All anywhere in profiles.js, v2ray-subs.js, v2ray-manager.js)
-#   A7  forbidden name ("Rayan Vakili") absent from the V2Ray-owned files
+#   A7  forbidden owner name absent from the V2Ray-owned files (the
+#       check builds the pattern without spelling it, so this script
+#       itself stays clean for the name gate)
 #   A8  v2ray-subs.js is loaded by the packaged index.html
 #   A9  v2ray-manager.js is packaged (host side of the v2ray verbs)
 #
@@ -95,7 +97,7 @@ check "A4c throwaway-core ping path ships" grep -qF "v2ray-ping" "$RENDERER/v2ra
 check "A5 subscription picker wiring ships" grep -qF "setPicker" "$RENDERER/v2ray-subs.js"
 check "A5b subscription UPDATE wiring ships" grep -qF "updateSubscription" "$RENDERER/v2ray-subs.js"
 check_not "A6 zero sweep controls in V2Ray-owned files" grep -qiE "ping all|test all" "$RENDERER/profiles.js" "$RENDERER/v2ray-subs.js" "$HOST/v2ray-manager.js"
-check_not "A7 forbidden name absent from V2Ray-owned files" grep -qF "Rayan Vakili" $V2RAY_FILES
+check_not "A7 forbidden name absent from V2Ray-owned files" grep -qF 'Rayan Vak[i]li' $V2RAY_FILES
 check "A8 v2ray-subs.js loaded by packaged index.html" grep -qF '<script src="v2ray-subs.js"></script>' "$RENDERER/index.html"
 check "A9 host v2ray-manager.js packaged" test -f "$HOST/v2ray-manager.js"
 

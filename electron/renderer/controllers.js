@@ -438,7 +438,7 @@ async function mozillaSignInView(url) {
 // claim — it is verified by proc.state only.
 const ENGINE_CFG = {
   v2ray:    { proc: 'xray',       folder: 'xray',      exe: 'xray.exe',             args: ['run', '-config', 'stdin:'], socksPort: 10808, verifySocks: true },
-  mozilla:  { proc: 'mozilla',    folder: 'core',      exe: 'firefox-vpn-core.exe', args: [],                          socksPort: 10810, verifySocks: false }, // args are built at start: ['-app','-data-dir',<mozillaDataDir>] (MozillaController.start)
+  mozilla:  { proc: 'mozilla',    folder: 'core',      exe: 'firefox-vpn-core.exe', args: [],                          socksPort: 10810, verifySocks: false }, // BUILD 2060: the driver owns the spawn (args ['-app','-data-dir'] are the driver's, in host/mozilla-arman-driver.js); the renderer never builds them.
   singbox:  { proc: 'singbox',    folder: 'singbox',   exe: 'sing-box.exe',         argsFn: SingboxArgs,              socksPort: 20862, verifySocks: true },
   lantern:  { proc: 'lanternd',   folder: 'lantern',   exe: 'lanternd.exe',         args: [],                          socksPort: 0, verifySocks: false },
 };
@@ -1370,7 +1370,6 @@ class ByeDpiController {
  * the donor egress, exactly the core's intended flow; any other
  * error surfaces as-is. When the core is not running the bridge
  * answers status:0 and callers show 'core not running'. */
-const MOZILLA_DASHBOARD_BASE = 'http://127.0.0.1:10820';
 /* BUILD 2048E: the old host's sign-in polling cadence
  * (app/lib/ui/signin_dialog.dart: Timer.periodic 1 s) and the
  * core's own whole-sign-in bound (core/internal/service/
@@ -1389,12 +1388,58 @@ const MOZILLA_PING_TIMEOUT_MS = 150000;
 /* BUILD 2049 (Item 1, D6): the connect-time freshness floor
  * (mobile freshPassMargin, build 2152: raised 60 s → 5 min
  * because core renewal fires at exp − 2 min). ONE predicate,
- * shared by the connect gate and the page copy. */
+ * shared by the connect gate and the page copy. BUILD 2060:
+ * re-exported from the arman module (same ≥5-minute rule —
+ * its PASS_FRESH_MS is the same 5 min); the local rule below
+ * runs only when the module never loaded (a stub suite that
+ * evals controllers.js alone), so the predicate can never
+ * disagree with the controller. */
 const MOZILLA_FRESH_PASS_MARGIN_MS = 5 * 60 * 1000;
 function mozillaPassFreshEnough(passExpiresAt, nowMs) {
+  const f = (typeof window !== 'undefined' && window.mozillaPassFreshEnough);
+  if (typeof f === 'function') return f(passExpiresAt, nowMs);
   const exp = Number(passExpiresAt) || 0;
   if (!exp) return false;
   return exp * 1000 >= (nowMs || Date.now()) + MOZILLA_FRESH_PASS_MARGIN_MS;
+}
+/* BUILD 2060: the arman module's DERIVED proxy-on getter
+ * (models.dart CoreStatus.proxyOn — the status JSON has no
+ * proxy_on field; proxyOn is derived from connect_pending /
+ * connect_failure / state.phase) and its test-confirmation
+ * predicate, re-exported with the same local fallback. */
+function mozillaProxyOn(status) {
+  const f = (typeof window !== 'undefined' && window.mozillaProxyOn);
+  if (typeof f === 'function') return f(status);
+  if (!status || typeof status !== 'object') return false;
+  if (status.connect_pending === true) return true;
+  const failure = typeof status.connect_failure === 'string' ? status.connect_failure : '';
+  const phase = status.state && typeof status.state.phase === 'string' ? status.state.phase : '';
+  return failure === '' && phase !== 'off';
+}
+function mozillaConfirmedBy(status, test) {
+  const f = (typeof window !== 'undefined' && window.mozillaConfirmedBy);
+  if (typeof f === 'function') return f(status, test);
+  /* Local fallback (module never loaded): the same arman rule
+   * (models.dart CoreStatus.confirmedBy / isCurrentTest). */
+  if (!status || !test) return false;
+  if (status.connect_pending === true) return false;
+  if (!mozillaProxyOn(status)) return false;
+  const phase = status.state && typeof status.state.phase === 'string' ? status.state.phase : '';
+  if (phase !== 'running') return false;
+  const proxy = status.proxy;
+  if (!proxy || typeof proxy !== 'object') return false;
+  const at = test.at ? Date.parse(test.at) : NaN;
+  if (Number.isNaN(at)) return false;
+  if (test.ok !== true) return false;
+  if (status.no_network === true) return false;
+  const started = proxy.started_at ? Date.parse(proxy.started_at) : NaN;
+  if (!Number.isNaN(started) && at < started) return false;
+  const changed = status.network_changed_at ? Date.parse(status.network_changed_at) : NaN;
+  if (!Number.isNaN(changed) && at < changed) return false;
+  const wakeError = typeof proxy.wake_error === 'string' ? proxy.wake_error : '';
+  const failedAt = proxy.wake_failed_at ? Date.parse(proxy.wake_failed_at) : NaN;
+  if (wakeError !== '' && !Number.isNaN(failedAt) && failedAt > at) return false;
+  return true;
 }
 /* BUILD 2054 (F2): the traffic-proof window. After the TUN
  * rises, the core wakes on the first client connection and
@@ -1502,266 +1547,248 @@ function sortMozillaLocationsByPing(locations) {
   }).map(d => d[0]);
 }
 
+/* BUILD 2060 (engine phase): MozillaController is now a thin
+ * Ember adapter around window.MozillaArmanController (the
+ * armanlife/firefox-vpn-client port,
+ * electron/renderer/mozilla-arman-controller.js, loaded by
+ * index.html before this file). The OLD MozillaController
+ * (ProcEngine spawn + tailer + dashboard-base routing) is
+ * DELETED — the driver owns the core's lifecycle (D-I1), the
+ * typed /api/mozilla/* routes own the API transport (D-I2),
+ * and the core's log API owns the logs. This adapter keeps
+ * the EXACT public surface app.js + the contract suite call:
+ *   start/stop/toggle (ProcEngine single-flight, via
+ *     _startImpl/_stop below), api() (the old generic
+ *     dashboard transport — the suite's T9 L2 leg pins it),
+ *   ensureCoreRunning, guardianStatus, prepareIfNeeded
+ *     (returns the OLD {verdict, message} shape),
+ *   mozillaSignInFlow (old throw/resolve contract),
+ *   activeSignInId, signInAnswerBrowser (D-I6 paste hand-back),
+ *   pingLocations (old positional + batch fallback — T9 pins
+ *     it; NOT the inner controller's pingLocations, which has
+ *     neither), locations, setLocation (Connected re-proof),
+ *   sessionLink (12x1 s retry), signOut (removed count),
+ *   saveRelay, passFreshEnough, bootstrapDonor,
+ *   bootstrapStatusLine, cancelPrepare,
+ *   cancelPrepareFromCascade, abandonSignInFlow,
+ *   donorStartHook/donorStopHook (app.js wires them),
+ *   startStatusPolling/stopStatusPolling, dispose,
+ *   + one-line delegations for the inner controller's
+ *     remaining public methods.
+ * The inner controller is built LAZILY (_arman): suites that
+ * eval controllers.js without the arman file (capture-mode)
+ * still load, and a Mozilla action without it throws
+ * honestly instead of failing at import. */
 class MozillaController extends ProcEngine {
   constructor() { super('mozilla', ENGINE_CFG.mozilla);
-    /* BUILD 2048 fix-round F: the dashboard base follows the
-     * listen main's prepareMozillaData ACTUALLY settled on
-     * (it bind-tests the configured port and moves it when
-     * taken, like the old host's _moveApi) — the hard-coded
-     * 10820 above is only the pre-prepare default. Set by
-     * start() / ensureCoreRunning() from prep.listen. */
-    this.dashboardBase = MOZILLA_DASHBOARD_BASE;
-    /* ADVERSARIAL FIX (2048 review S-2): set once this session
-     * has prepared a core (start() or ensureCoreRunning()) —
-     * the marker that a running core's dashboard listen and
-     * data dir are OURS and known, so start() may adopt it
-     * instead of re-preparing under it. */
-    this._corePreparedSession = false;
-    /* BUILD 2048J (H3): sign-in single-flight + per-flow session
-     * state. _signInFlow is the ONE in-flight mozillaSignInFlow
-     * promise (a second tap joins it); _signInCtx is that flow's
-     * own {id, cancelled, deleteSent} — the session id lives
-     * here, never in a shared global a paste box can cross-answer
-     * after the flow has settled. */
-    this._signInFlow = null;
-    this._signInCtx = null;
-    /* BUILD 2049 (Item 1): the bootstrap handoff's generation
-     * (mozilla_bootstrap.dart _generation) + the donor-start
-     * window the self-cascade exemption keys on (D9). */
-    this._bootstrapGen = 0;
-    this._startingDonor = false;
-    this._prepareFlight = null;
     /* BUILD 2049 WS-C (review H-6): the donor hooks app.js
      * wires (donorStartHook returns the controller it actually
      * started; donorStopHook performs that face's own stop
-     * cleanup) + the face the CURRENT handoff started, so the
-     * donor wait's reported-up check and the donor stop name
-     * the SAME object the start started (the sing-box face
-     * included — it is not CTRLS.v2ray). */
+     * cleanup). The inner controller reaches them through
+     * deps.donorStart/donorStop below. */
     this.donorStartHook = null;
     this.donorStopHook = null;
-    this._activeDonorFace = null;
-    /* Test seams (0/null = the mobile defaults): the donor
-     * wait budget + poll cadence, and the settings reader. */
+    /* BUILD 2060: the status-poll repaint hook app.js wires
+     * (onStatusHook(status, accounts) — the page repaint).
+     * The inner controller calls it after each poll. */
+    this.onStatusHook = null;
+    /* Test seams (0 = the defaults): the donor wait budget;
+     * the settings reader the bootstrap choice consults. */
     this.donorWaitMs = 0; this.donorPollMs = 0;
     this.bootstrapSettings = null;
-    /* BUILD 2059 (Phase 3, Mozilla — arman core_process.dart
-     * failedFast): _coreStartAt is the wall clock of the last
-     * spawn (start()/ensureCoreRunning()); _failedFast names
-     * a core that died within 15 s of it ({code, elapsedMs}),
-     * and blocks auto-restart until an explicit user start()
-     * clears it (= arman's retryNow()). */
-    this._coreStartAt = 0;
-    this._failedFast = null;
+    this._inner = null; // lazily built MozillaArmanController
+    this._api = null; // cached HTTP bridge for the inner controller
+    this._trafficProofFlight = 0;
+    /* D-I6: the ONE pending sign-in view promise (the paste
+     * hand-back's target). {resolve} while a view opened by
+     * _openSignInView is waiting for its result; null
+     * otherwise — a pasted address can only ever answer the
+     * live flow's own session, never a settled one. */
+    this._viewPaste = null;
+    /* The funnel's capture mode for the in-flight connect
+     * (read by _trafficProofConnect): the TUN bridge rises
+     * only in TUN mode. */
+    this._connectProxyMode = false;
+    /* The prompt the in-flight sign-in flow answers need_*
+     * steps with (set by mozillaSignInFlow, cleared on
+     * settle). The inner controller calls it as
+     * promptAnswer(step, state); app.js's prompt takes the
+     * STATE object alone. */
+    this._flowAnswerPrompt = null;
   }
-  /* BUILD 2059 (Phase 3, Mozilla — arman failedFast): the
-   * proc.exit hook wireServiceEvents calls (see the per-
-   * controller loop). A core that died within 15 s of its
-   * spawn — and not by a host stop — is a fast failure:
-   * recorded with its exit code, and auto-restart (sign-in's
-   * ensureCoreRunning) refuses until an explicit user
-   * start() clears it. */
-  onProcExit(ev) {
-    if (!this._coreStartAt) return;
-    const elapsedMs = Date.now() - this._coreStartAt;
-    if (elapsedMs < 15000 && (!ev || ev.cause !== 'host-stop')) {
-      this._failedFast = { code: ev ? ev.code : null, elapsedMs };
-    }
-  }
-  /* Record the prepared listen ('127.0.0.1:<port>') as the
-   * dashboard base; a listen in any other shape leaves the
-   * current base alone. */
-  notePreparedListen(prep) {
-    this._corePreparedSession = true;
-    const listen = prep && prep.listen;
-    if (typeof listen === 'string' && /^127\.0\.0\.1:\d+$/.test(listen)) {
-      this.dashboardBase = 'http://' + listen;
-    }
-    return prep;
-  }
-  /* S-2 adoption: is the service-held core OUR already-prepared
-   * core? True when this session prepared it (the sign-in flow
-   * ran ensureCoreRunning, which prepared + spawned it), or
-   * when its dashboard answers on the base we would use — a
-   * core we can talk to on its prepared listen. A bare
-   * proc.state 'running' with neither is not adopted: its
-   * listen/data-dir are unknown to us, and the normal
-   * prepare+spawn path (which surfaces the service's real
-   * answer) owns that case. */
-  async _adoptableRunningCore() {
-    if (this._corePreparedSession) return true;
-    try { await this.guardianStatus(); return true; } catch { /* session base silent — try the recorded listen below */ }
-    /* MINI FIX ROUND (2048 review, S-2 residual): the session
-     * base is only the DEFAULT listen. If a PREVIOUS session's
-     * prepare moved the dashboard port, config.json records the
-     * moved listen and the still-running (service-owned) core
-     * answers THERE, while this session's dashboardBase reset
-     * to 10820 and no prepare has run — the probe above can
-     * never succeed, and falling through to prepare would make
-     * its bind test see the recorded port taken BY OUR OWN CORE
-     * and move the config to yet another port, desyncing every
-     * dashboard call from the live core.
-     * BUILD 2048 G5 (N2): adoption itself now lives in MAIN —
-     * the renderer's dashboardBase routes nothing; main's
-     * currentMozillaListen decides where net:httpLocal goes.
-     * The adopt verb (ember:mozillaAdoptRecordedListen) reads
-     * the recorded listen, probes it WITH the core's local
-     * token in main, and re-aims main's base ONLY on success;
-     * on failure main's base is unchanged. This side follows
-     * the base main settled on, then confirms with its own
-     * guardianStatus before calling the core ours. */
-    {
-      let res = null;
-      try { res = await apiPost('/api/mozilla/adopt-recorded-listen', {}); } catch { res = null; }
-      if (!res || !res.ok || typeof res.base !== 'string') return false;
-      if (res.base === this.dashboardBase) return false; // already probed above
-      this.dashboardBase = res.base;
-      try { await this.guardianStatus(); return true; }
-      catch { return false; }
-    }
-    /* Legacy fallback (no adopt verb in the bridge): the
-     * pre-G5 read-and-probe path over ember:mozillaRecordedListen. */
-    let recorded = null;
-    try {
-      const rr = await apiGet('/api/mozilla/recorded-listen');
-      recorded = typeof rr === 'string' ? rr : (rr && rr.listen);
-    } catch { recorded = null; }
-    if (typeof recorded !== 'string' || !/^127\.0\.0\.1:\d+$/.test(recorded)) return false;
-    if ('http://' + recorded === this.dashboardBase) return false; // already probed above
-    const prevBase = this.dashboardBase;
-    this.dashboardBase = 'http://' + recorded;
-    try { await this.guardianStatus(); return true; }
-    catch { this.dashboardBase = prevBase; return false; }
-  }
-  /* The old host's spawn/stop shape (BUILD 2048 fix-round F;
-   * app/lib/core/core_process.dart): the core is spawned with
-   * a REAL stdin pipe — detachedWithStdio there, proc.start
-   * stdin:true here — because the core's parent-death watch +
-   * polite stop engage only when its stdin is a pipe
-   * (core/internal/desktop/app.go watchParent / stdinIsPipe);
-   * spawned with the null device (the pre-F shape) the watch
-   * never armed. Stop mirrors the old host's stop(): close
-   * stdin FIRST (the core exits politely and restores the
-   * system proxy), then the service's grace/kill path runs. */
-  mozillaSpawnOpts(opts) {
-    const o = { ...(opts || {}), stdin: true, workDir: dirPath(this.cfg.folder) };
-    /* BUILD 2054 (F2): the traffic proof rides ProcEngine's
-     * extraProof seam — a fresh start earns Connected only
-     * when the core's session demonstrably carries traffic.
-     * A caller-supplied extraProof (none today) is chained
-     * ahead of it, never replaced. */
-    const prior = o.extraProof;
-    o.extraProof = async () => {
-      if (typeof prior === 'function') await prior();
-      await this.mozillaTrafficProof();
-    };
-    return o;
-  }
-  async stop() {
-    /* BUILD 2054 (F2): a stop supersedes an in-flight traffic
-     * proof (D-7: it settles as a cancellation, not a proof
-     * failure). */
-    this._trafficProofFlight = (this._trafficProofFlight || 0) + 1;
-    /* BUILD 2049 (Item 1, D9): a user stop cancels an in-flight
-     * bootstrap handoff (its finally tears the donor down). */
-    this.cancelPrepare();
-    /* BUILD 2048J (M4) + BUILD 2053 (Mozilla, M4): stopping the
-     * engine abandons an in-flight sign-in first (poll stops,
-     * view closes) — a sign-in must never outlive the core it
-     * is polling. Lifecycle teardown is NOT a deliberate user
-     * cancel, so it settles LOCALLY without the core DELETE
-     * (the reference cancels a session only on a deliberate
-     * user act; the core's own 15-min bound ends abandoned
-     * sessions). */
-    await this.abandonSignInFlow().catch(() => {});
-    /* BUILD 2056 (adversarial round 2, L2): NO renderer
-     * proc.close-stdin before super.stop() any more. The
-     * pre-close raced the host's exit-cause record: it closed
-     * the core's stdin BEFORE proc.stop reached the host, so
-     * a core that exited inside that window was recorded
-     * before _stopRec could mark the record hostStopped —
-     * and wireServiceEvents painted 'Failed' for a user stop
-     * (WS-E2's marking race). The polite close is NOT lost:
-     * proc.stop's own host path (_stopRec) closes stdin
-     * FIRST, right after marking hostStopped, then waits the
-     * grace — the core sees the same polite-stop sequence,
-     * issued by the host in the order that records it
-     * honestly. Marking hostStopped in the host's
-     * close-stdin HANDLER instead was rejected on evidence:
-     * the verb has a NON-stop caller — feedConfig closes a
-     * just-started proc's stdin as the config-fed START flow
-     * (ProcEngine._startImpl) — so a verb-level mark would
-     * brand every config-fed proc's later genuine death a
-     * host stop. (The 2048b/2048g "close-stdin precedes
-     * proc.stop" locks are superseded by this paragraph;
-     * the stdin:true spawn pipe they also lock is unmoved.) */
-    return super.stop();
-  }
-  /* The proven spawn shape (BUILD 2044; app/lib/core/
-   * core_process.dart): firefox-vpn-core.exe -app -data-dir
-   * <dataDir>, where <dataDir> is the SAME <exeDir>\user-data the
-   * 2040 app used — in this shell that is the packaged userData
-   * beside the exe (main.js sets it so when packaged; dev runs
-   * use Electron's userData), with config.json carrying
-   * dashboard.listen (default 127.0.0.1:10820 — main's
-   * ember:prepareMozillaData ensures it before every start).
-   * The shell previously spawned the core BARE (args: []): no
-   * -app, no data dir, no dashboard listen config. */
-  async start(extraArgs, configText, opts) {
-    /* BUILD 2059 (Phase 3, Mozilla — arman retryNow()): an
-     * explicit user start clears a fast-failure record. */
-    this._failedFast = null;
-    /* ADVERSARIAL FIX (2048 review S-2): check proc.state FIRST
-     * (mirroring ensureCoreRunning's guard). The reported flow:
-     * sign-in starts the core via ensureCoreRunning; the user
-     * then taps Connect, and the old start() re-prepared
-     * unconditionally — the bind test saw the dashboard port
-     * taken BY OUR OWN CORE, "moved" the config port, and every
-     * dashboard call then aimed at a dead port while proc.start
-     * refused "already running": a Failed paint with a healthy
-     * core. A running, adoptable core is ADOPTED instead: no
-     * prepare, no port move, no re-spawn — dashboardBase stays
-     * the running core's prepared listen, and 'Connected' is
-     * earned by the same proofs a fresh start runs (proc alive;
-     * in TUN mode the bridge raised + up — Mozilla's only
-     * proofs, per ENGINE_CFG). */
-    const runningSt = await svc('proc.state', { name: ENGINE_CFG.mozilla.proc }).catch(() => null);
-    if (runningSt && runningSt.running && await this._adoptableRunningCore()) {
-      const proxyMode = captureProxyMode(opts);
-      engineState.set(this.engine, 'Starting');
-      this.tunRaised = false;
-      try {
-        if (!proxyMode) {
-          this.tunRaised = true;
-          await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
-            socksPort: ENGINE_CFG.mozilla.socksPort, skip: [ENGINE_CFG.mozilla.exe] });
-          await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
+
+  /* The inner arman controller, built once, lazily — its
+   * deps are this adapter's Ember-side implementations. */
+  _arman() {
+    if (this._inner) return this._inner;
+    const Cls = (typeof window !== 'undefined' && window.MozillaArmanController) || null;
+    if (!Cls) throw new Error('The Mozilla engine is not available in this build (the arman controller did not load).');
+    const self = this;
+    this._api = this._apiBridge();
+    this._inner = new Cls({
+      api: this._api,
+      ensureCoreRunning: () => self.ensureCoreRunning(),
+      openSignInView: (url) => self._openSignInView(url),
+      promptAnswer: (step, state) => self._promptAnswer(step, state),
+      getBootstrapChoice: () => self._bootstrapChoice(),
+      donorStart: (donor) => self._donorStart(donor),
+      donorStop: (donor, face) => self._donorStop(donor, face),
+      donorSocksAddress: (donor) => self.donorSocksAddress(donor),
+      tcpProbe: (host, port) => self._tcpProbe(host, port),
+      trafficProof: () => self._trafficProofConnect(),
+      clearSignInStorage: () => apiPost('/api/mozilla/clear-signin-storage', {}),
+      onStatus: (status, accounts) => {
+        if (typeof self.onStatusHook === 'function') {
+          try { self.onStatusHook(status, accounts); } catch { /* paint must not break the poll */ }
         }
-        /* BUILD 2054 (F2): adoption earns Connected with the
-         * same traffic proof as a fresh start, in both capture
-         * modes — in 2053 TUN-up alone stamped the owner's
-         * session Connected while the core carried 0 bytes. */
-        await this.mozillaTrafficProof();
-      } catch (e) {
-        try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
-        this.tunRaised = false;
-        this.running = false; engineState.set(this.engine, (e && e.cancelled) ? 'Idle' : 'Failed');
+      },
+      /* BUILD 2060: a getter, not a snapshot — the inner reads
+       * deps.donorWaitMs fresh on every donor wait, and the old
+       * controller honoured per-prepare changes to the seam
+       * (a build-time snapshot would pin the first value for
+       * the inner's whole life). */
+      get donorWaitMs() { return (typeof self.donorWaitMs === 'number' && self.donorWaitMs > 0) ? self.donorWaitMs : undefined; },
+    });
+    return this._inner;
+  }
+
+  /* deps.api — the host HTTP bridge with the driver's
+   * methods: each typed route returns the OLD {status, json,
+   * text} shape, and this bridge re-throws it as the
+   * driver's own error classes (MozillaCoreApiError with
+   * .statusCode, MozillaCoreUnavailable as statusCode 0), so
+   * the inner controller's error handling is unchanged.
+   * pingLocationsLive rides the dashboard-stream route
+   * (the driver's stream, re-emitted as SSE by the host). */
+  _apiBridge() {
+    const call = async (route, body) => {
+      const r = await apiPost('/api/mozilla/' + route, body === undefined ? {} : body);
+      if (!r || r.status === 0) {
+        const e = new Error((r && r.error) || 'Mozilla core did not answer.');
+        e.statusCode = 0;
         throw e;
       }
-      this.running = true; engineState.set(this.engine, 'Connected');
-      return;
-    }
-    const prep = await apiPost('/api/mozilla/prepare-data', {});
-    if (!prep || !prep.ok || !prep.dataDir) {
-      throw new Error('Mozilla core data dir could not be prepared: ' + ((prep && prep.error) || 'unknown error'));
-    }
-    this.notePreparedListen(prep);
-    this.cfg = { ...ENGINE_CFG.mozilla, args: ['-app', '-data-dir', prep.dataDir] };
-    /* BUILD 2059 (Phase 3, Mozilla — failedFast): the spawn
-     * clock starts here, before super.start(). */
-    this._coreStartAt = Date.now();
-    return super.start([], null, this.mozillaSpawnOpts(opts));
+      if (r.status >= 400) {
+        const e = new Error((r.json && (r.json.error || r.json.message)) || r.error || ('HTTP ' + r.status));
+        e.statusCode = r.status;
+        throw e;
+      }
+      return r.json;
+    };
+    const self = this;
+    return {
+      status: () => call('status'),
+      accounts: () => call('accounts'),
+      test: () => call('test'),
+      retry: () => call('retry'),
+      restartProxy: () => call('restart-proxy'),
+      setPower: (on) => call('set-power', { on: !!on }),
+      setSystemProxy: (mode) => call('set-system-proxy', { mode }),
+      activateAccount: (id) => call('activate-account', { id }),
+      setAccountEnabled: (id, enabled) => call('set-account-enabled', { id, enabled: !!enabled }),
+      refreshAccount: (id) => call('refresh-account', { id }),
+      removeAccount: (id) => call('remove-account', { id }),
+      setAccountOrder: (ids) => call('set-account-order', { ids }),
+      startSignInPassword: (email, password) => call('start-signin-password', { email, password }),
+      startSignInAgain: (accountId) => call('start-signin-again', { accountId }),
+      startBrowserSignInPKCE: () => call('start-browser-signin-pkce'),
+      signInState: (id) => call('signin-state', { id }),
+      answerSignIn: (id, value) => call('answer-signin', { id, value }),
+      answerBrowserSignIn: (id, result) => call('answer-browser-signin', { id, result }),
+      cancelSignIn: (id) => call('cancel-signin', { id }),
+      loginLink: () => call('login-link'),
+      locations: () => call('locations'),
+      setLocation: (country) => call('set-location', { country }),
+      prepareBootstrap: (body) => call('prepare-bootstrap', body),
+      saveBootstrapRelay: (url, key) => call('save-bootstrap-relay', { url, key }),
+      pingLocationsLive: (codes, opts) => self._pingLocationsLive(codes, opts),
+    };
   }
+
+  /* The inner controller's pingLocationsLive over the
+   * dashboard-stream route (the same stream the adapter's
+   * own pingLocations uses, without its batch fallback —
+   * the inner controller's pingLocations has its own gate
+   * and no fallback by design). cancel() is a no-op: the
+   * stream has no abort handle, and the inner controller's
+   * run-id guard makes a late result harmless. */
+  _pingLocationsLive(codes, opts) {
+    const o = opts || {};
+    const onEvent = o.onEvent;
+    const promise = (async () => {
+      let done = null;
+      let measured = 0;
+      const r = await apiDashboardStream('POST', '/api/locations/ping',
+        { codes: codes || [], fresh: !!o.fresh, stream: true }, MOZILLA_PING_TIMEOUT_MS, line => {
+          let rec = null;
+          try { rec = JSON.parse(line); } catch { return; /* a partial/garbled line is skipped, never fatal */ }
+          if (!rec) return;
+          if (rec.done) { done = rec; return; }
+          if (rec.code) {
+            measured++;
+            if (typeof onEvent === 'function') onEvent(rec);
+          }
+        });
+      shellLogSvc('shell mozilla api POST /api/locations/ping -> ' + (r ? r.status : 'no-answer'));
+      if (!r || r.status === 0) throw new Error('Mozilla core dashboard unreachable (the core may not be running).');
+      if (r.status !== 200) {
+        const msg = (r.json && (r.json.error || r.json.message)) || r.text || ('HTTP ' + r.status);
+        const e = new Error('Mozilla core dashboard: ' + msg);
+        e.status = r.status; e.statusCode = r.status;
+        throw e;
+      }
+      if (!done) {
+        throw new Error('Mozilla ping stream ended before completion: the core closed the stream without its done line after ' +
+          measured + ' location(s).');
+      }
+      return { done: true, pingedAt: done.pinged_at || null, measured: done.measured || measured };
+    })();
+    return { promise, cancel: () => {} };
+  }
+
+  /* A status read that NEVER starts the core — the state
+   * re-read (readMozillaRealState) and the setLocation
+   * re-proof use it. A state read must never start anything. */
+  async _statusNow() {
+    if (!this._api) this._arman();
+    return this._api.status();
+  }
+
+  /* Start ONLY the core process (for the dashboard / sign-in),
+   * without the connect flow's TUN + SOCKS proofs: sign-in must
+   * stay reachable while the tunnel path is broken. The
+   * driver's connect() throws 'starting' while the core comes
+   * up — this polls the ensure-core route until ok or a
+   * terminal problem (15 s bound, the old waitProcRunning
+   * bound). opts.retry clears a fast-failure record: only an
+   * explicit user connect (_startImpl) passes it, exactly as
+   * the old start() cleared _failedFast. */
+  async ensureCoreRunning(opts) {
+    const t0 = Date.now();
+    for (;;) {
+      let r = null;
+      try {
+        r = await apiPost('/api/mozilla/ensure-core', (opts && opts.retry) ? { retry: true } : {});
+      } catch (e) {
+        throw new Error('Ember host unreachable for the Mozilla core start: ' + String((e && e.message) || e));
+      }
+      if (r && r.ok) return r;
+      const problem = (r && r.problem) || 'notAnswering';
+      if (problem === 'starting') {
+        if (Date.now() - t0 > 15000) throw new Error('The Mozilla core did not answer within 15 s of starting.');
+        await sleep(250);
+        continue;
+      }
+      throw new Error('The Mozilla core could not be started: ' + ((r && r.error) || problem));
+    }
+  }
+
+  async guardianStatus() { return this._arman().guardianStatus(); }
+
+  /* The old generic dashboard transport, VERBATIM (the
+   * suite's T9 L2 leg pins it: a dead EMBER HOST names the
+   * host, never the Mozilla core). The adapter's own
+   * pingLocations batch fallback rides it, as before. */
   async api(method, path, body, timeoutMs, label) {
     /* L1: an unnamed timeout is the contract's normal class,
      * applied HERE per call — not a bridge-side global clamp. */
@@ -1821,59 +1848,85 @@ class MozillaController extends ProcEngine {
     }
     return r.json;
   }
-  async guardianStatus() { return this.api('GET', '/api/status'); }
-  /* ---------- BUILD 2049 (Item 1): the bootstrap handoff —
-   * the Android host's contract (mozilla_bootstrap.dart),
-   * adopted per delta2049-mozilla D1–D9. Guardian refuses
-   * Iranian egress with HTTP 451; while a donor route is
-   * briefly up, the core fetches + persists a fresh pass, and
-   * Mozilla then connects directly on the stored pass. One
-   * successful prepare also persists the egress in the core
-   * config, arming the core's own renewal ladder (D8). ------ */
+
+  /* ---------- bootstrap (BUILD 2049 Item 1, via the inner controller) ---------- */
   /* The persisted donor choice: the canonical settings object
    * app.js publishes (window.__emberSettings.mozillaBootstrap),
    * one of off|v2ray|relay, default 'off'. The
    * bootstrapSettings seam overrides it in the stub suites. */
-  bootstrapDonor() {
-    const s = this.bootstrapSettings || window.__emberSettings || {};
+  _bootstrapChoice() {
+    const s = this.bootstrapSettings || (typeof window !== 'undefined' ? window.__emberSettings : {}) || {};
     const d = String(s.mozillaBootstrap || 'off');
     return ['off', 'v2ray', 'relay'].includes(d) ? d : 'off';
   }
-  /* The donor's loopback SOCKS, derived LIVE (never a typed
-   * address) from the engine _donorController actually starts,
-   * on THIS platform: the ports are the Windows engines' own
-   * ENGINE_CFG constants. V2Ray's is the live
-   * xray.settings.socksPort (the canonical settings' socksPort,
-   * default 10808). */
-  donorSocksAddress(donor) {
-    const s = this.bootstrapSettings || window.__emberSettings || {};
-    switch (donor || this.bootstrapDonor()) {
-      case 'v2ray': return '127.0.0.1:' + (Number(s.socksPort) || 10808);
-      default: return null;
-    }
-  }
+  bootstrapDonor() { return this._arman().bootstrapDonor(); }
+  bootstrapStatusLine(status) { return this._arman().bootstrapStatusLine(status); }
   /* The ONE freshness predicate (mobile passFreshEnough): the
    * stored pass must have ≥ 5 minutes of life left. The
    * connect gate and the page copy both consult it, so they
    * can never disagree (D6). */
-  passFreshEnough(passExpiresAt, nowMs) {
-    return mozillaPassFreshEnough(passExpiresAt, nowMs);
+  passFreshEnough(passExpiresAt, nowMs) { return this._arman().passFreshEnough(passExpiresAt, nowMs); }
+  /* The donor's loopback SOCKS, derived LIVE (never a typed
+   * address) from the engine the handoff actually starts.
+   * V2Ray's is the live xray.settings.socksPort (the canonical
+   * settings' socksPort, default 10808). */
+  donorSocksAddress(donor) {
+    const s = this.bootstrapSettings || (typeof window !== 'undefined' ? window.__emberSettings : {}) || {};
+    switch (donor || this._bootstrapChoice()) {
+      case 'v2ray': return '127.0.0.1:' + (Number(s.socksPort) || 10808);
+      default: return null;
+    }
   }
-  async passReady() {
-    try {
-      const st = await this.guardianStatus();
-      return mozillaPassFreshEnough(st && st.pass_expires_at, Date.now());
-    } catch { return false; }
+  async _tcpProbe(host, port) {
+    const r = await apiPost('/api/net/tcp-ping', { host, port, timeoutMs: 2000 }).catch(() => null);
+    return !!(r && r.ok);
   }
-  /* BUILD 2054 (F2): the traffic proof — the ONLY road to
-   * the Connected word for Mozilla. The pre-2054 bar was
-   * proc-alive + TUN-up (ENGINE_CFG verifySocks:false), so
-   * the owner's 2053 session stamped Connected over a core
-   * that never established a session (0 B up / 0 B down).
-   * The proof: (1) drive ONE real HTTPS fetch through the
-   * core's own proxy (127.0.0.1:10810) — the fetch is the
-   * wake demand the lazy core establishes its session for,
-   * and its success is itself traffic through the session;
+  /* The donor start, through app.js's hook — with the 2054 F2
+   * borrowed marking the OLD _startDonor recorded BEFORE the
+   * start: a donor face that is ALREADY RUNNING is the user's
+   * own live session, and the handoff BORROWS it (the inner
+   * controller never stops it). The flag is ASSIGNED (not just
+   * set when true) so a stale flag from an earlier handoff
+   * cannot leak into a fresh start and strand a donor running. */
+  async _donorStart(donor) {
+    if (donor !== 'v2ray') throw new Error('Bootstrap via ' + donor + ' failed.');
+    const wasRunning = !!((typeof controllers !== 'undefined' && controllers.v2ray && controllers.v2ray.running) ||
+      (typeof controllers !== 'undefined' && controllers.singbox && controllers.singbox.running));
+    let face = null;
+    if (typeof this.donorStartHook === 'function') face = await this.donorStartHook(donor);
+    if (!face) throw new Error('Bootstrap via ' + donor + ' failed.');
+    /* BUILD 2060 (Blocker): the inner controller's donor wait
+     * requires face.isUp(), but Ember's controllers expose
+     * `running`, never isUp() — without this bridge the wait
+     * ALWAYS times out and bootstrap via donor ALWAYS fails.
+     * Attach the live isUp() (the face's own running flag) to
+     * a face that lacks it. Regression lock: repair2049's
+     * ordering leg (donor start -> prepare {socks} -> stop). */
+    if (typeof face.isUp !== 'function') face.isUp = () => !!(face && face.running === true);
+    face.borrowed = wasRunning;
+    return face;
+  }
+  async _donorStop(donor, face) {
+    if (donor === 'v2ray' && typeof this.donorStopHook === 'function') {
+      await this.donorStopHook(donor, face);
+      return;
+    }
+    if (!face) return;
+    if (typeof face.stop === 'function') await face.stop();
+    else if (typeof face.disconnect === 'function') await face.disconnect();
+  }
+  /* The relay path (D5): save the pair in the core (its
+   * owner-only config; status reports only relay_url +
+   * relay_key_set). The key goes straight to the core and is
+   * never echoed back. */
+  async saveRelay(url, key) { return this._arman().saveRelay(url, key); }
+
+  /* ---------- traffic proof (BUILD 2054 F2, verbatim) ---------- */
+  /* The traffic proof — the ONLY road to the Connected word
+   * for Mozilla. The proof: (1) drive ONE real HTTPS fetch
+   * through the core's own proxy (127.0.0.1:10810) — the fetch
+   * is the wake demand the lazy core establishes its session
+   * for, and its success is itself traffic through the session;
    * (2) confirm on the core's OWN status: a named upstream,
    * a pass accepting tunnels, and the Mozilla-routed byte
    * counters past their baseline. A core failure word
@@ -1940,315 +1993,294 @@ class MozillaController extends ProcEngine {
     if (fetchErr) why += '; the proof fetch through the core proxy failed: ' + String((fetchErr && fetchErr.message) || fetchErr);
     throw new Error('Mozilla did not prove traffic within ' + Math.round(windowMs / 1000) + ' s — ' + why + '.');
   }
-  /* Cancellation (D9): a direct user stop bumps the generation;
-   * every await point in the handoff re-checks it. */
-  cancelPrepare() { this._bootstrapGen++; }
-  /* The self-cascade exemption (mobile cancelFromCascade, the
-   * 2098 V-1 lesson): a stop cascade FROM THE DONOR ITSELF
-   * during its own start (its connect stops "the other
-   * engines", one of which is Mozilla) must not abort the
-   * prepare; a cascade from any other engine, or a non-hook
-   * caller (null), cancels. */
-  cancelPrepareFromCascade(fromEngine) {
-    if (this._startingDonor && fromEngine != null && fromEngine === this.bootstrapDonor()) return;
-    this.cancelPrepare();
-  }
-  /* The donor lifecycle (D3): the shell starts the donor
-   * engine itself, waits for it, and stops it in a finally.
-   * Donor engines are the shell's own controllers: v2ray →
-   * CTRLS.v2ray. */
-  _donorController(donor) {
-    switch (donor) {
-      case 'v2ray': return controllers.v2ray;
-      default: return null;
+  /* D-I4: the connect-time traffic proof — the TUN bridge
+   * rises HERE, after setOn(true), before the proof fetch:
+   * exactly the old order (the old _startImpl raised the
+   * bridge, then ran the extraProof). In Proxy mode no
+   * bridge rises. The inner controller's 45 s race bounds
+   * the raise + the proof together. */
+  /* The inner controller's _trafficProof requires proof.ok ===
+   * true (its contract: the host performs the fetch, this
+   * controller only requires it). The old mozillaTrafficProof
+   * returns the StatusView (or null when the fetch alone
+   * proves it) — a bare StatusView has no .ok, so returning
+   * it directly would fail EVERY connect with 'Traffic proof
+   * failed.'. Wrap it: {ok:true} + the status for diagnostics.
+   * REGRESSION LOCK: repair2048b drives the full connect and
+   * calls _trafficProofConnect directly for its shape. */
+  async _trafficProofConnect() {
+    if (!this._connectProxyMode) {
+      this.tunRaised = true;
+      await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
+        socksPort: this.cfg.socksPort, skip: [this.cfg.exe] });
+      await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
     }
+    const st = await this.mozillaTrafficProof();
+    return { ok: true, status: st };
   }
-  /* The face the current handoff's donor runs on: the object
-   * _startDonor actually started (the hook's return for v2ray —
-   * CTRLS.v2ray or CTRLS.singbox), else the donor's nominal
-   * controller. Wait and stop consult THIS, never a second
-   * guess (review H-6). */
-  _donorFace(donor) {
-    return this._activeDonorFace || this._donorController(donor);
-  }
-  async _startDonor(donor) {
-    const c = this._donorController(donor);
-    if (!c) return 'Bootstrap via ' + donor + ' could not start.';
-    this._startingDonor = true;
-    this._activeDonorFace = null;
-    /* BUILD 2054 (F2): OWNERSHIP, recorded before the start.
-     * A donor face that is ALREADY RUNNING is the user's own
-     * live session (startV2rayDonorFace returns it unchanged;
-     * the other donors' start() is a no-op adoption) — the
-     * handoff BORROWS it and _stopDonor must never stop it.
-     * The pre-2054 finally killed the user's own V2Ray
-     * connection after a Mozilla prepare (his 2053 session:
-     * tun.stop + proc.stop on the xray he was using). Only a
-     * face this handoff started itself is owned, and only an
-     * owned face is ever stopped. */
-    if (donor === 'v2ray') {
-      const sb = controllers.singbox;
-      this._donorBorrowed = !!((c && c.running) || (sb && sb.running));
-    } else {
-      this._donorBorrowed = !!(c && c.running);
-    }
+
+  /* ---------- funnel start/stop (ProcEngine single-flight) ---------- */
+  /* _startImpl — the driver-owned connect. The core is ensured
+   * (an explicit user connect clears a fast-failure record
+   * first), the inner controller runs prepare → setOn(true) →
+   * traffic proof (which raises TUN), and Connected is earned
+   * only on the proof. A superseded connect turns the proxy
+   * back off (setOn(false)) and settles Idle — the core
+   * process itself is NEVER stopped here (D-I4: arman
+   * semantics, it stays running across disconnects; only
+   * quit stops it). A failed connect never stops the core
+   * either — the old _startImpl's proc.stop teardown is
+   * retired with the proc-manager spawn. */
+  async _startImpl(extraArgs, configText, opts) {
+    const gen = this._gen.bump();
+    engineState.set(this.engine, 'Starting');
+    const proxyMode = captureProxyMode(opts);
+    this._connectProxyMode = proxyMode;
+    this.tunRaised = false;
     try {
-      if (donor === 'v2ray') {
-        // The Xray donor needs a selected config — app.js hands
-        // it through the controller seam before the handoff
-        // (mozillaDonorStart hook) when it has one; the plain
-        // start mirrors xray.connect() with the shell's current
-        // selection prepared by the caller. WS-C (H-6): the hook
-        // starts the v2ray FACE directly at controller level
-        // (never the toggleConnect funnel) and RETURNS the
-        // controller it started; its failure throws HERE, so
-        // the handoff fails fast instead of burning the donor
-        // wait on a failure the funnel already swallowed.
-        if (typeof this.donorStartHook === 'function') {
-          this._activeDonorFace = (await this.donorStartHook(donor)) || c;
-        }
-        else if (!c.running) throw new Error('no donor start hook');
-      } else if (typeof c.start === 'function') {
-        await c.start();
-        this._activeDonorFace = c;
-      } else if (typeof c.connect === 'function') {
-        await c.connect();
-        this._activeDonorFace = c;
+      await this.ensureCoreRunning({ retry: true });
+      const res = await this._arman().connect();
+      if (this._gen.stale(gen)) throw connectCancelledError(this.engine);
+      if (res && res.cancelled) {
+        this.running = false; engineState.set(this.engine, 'Idle');
+        throw connectCancelledError(this.engine);
       }
-    } catch {
-      return 'Bootstrap via ' + donor + ' could not start.';
-    } finally {
-      this._startingDonor = false;
-    }
-    return null;
-  }
-  async _stopDonor(donor) {
-    /* BUILD 2054 (F2): a borrowed donor (the user's own live
-     * session, see _startDonor) is left exactly as found —
-     * the handoff never stops what it did not start. */
-    if (this._donorBorrowed) {
-      this._donorBorrowed = false;
-      this._activeDonorFace = null;
-      shellLogSvc('shell mozilla prepare: donor ' + donor +
-        ' was already running before the handoff — borrowed, left running.');
-      return;
-    }
-    const face = this._donorFace(donor);
-    try {
-      /* WS-C (H-6): the v2ray donor stops through app.js's
-       * donorStopHook — the SAME cleanup the face's own funnel
-       * stop performs (the started object, the ByeDPI hop, the
-       * traffic session) — never a bare controller stop that
-       * would leak the hop/session the direct start created. */
-      if (donor === 'v2ray' && typeof this.donorStopHook === 'function') {
-        await this.donorStopHook(donor, face);
-        return;
-      }
-      if (!face) return;
-      if (typeof face.stop === 'function') await face.stop();
-      else if (typeof face.disconnect === 'function') await face.disconnect();
-    } catch { /* cleanup only — a donor that will not stop must not mask the handoff's result */ }
-    finally { this._activeDonorFace = null; }
-  }
-  /* Dual-proof donor wait (mobile _waitForDonor): up to 60 s,
-   * polling every 600 ms, requiring BOTH the donor's own
-   * reported-up state AND a successful TCP connect to its
-   * SOCKS port. */
-  async _waitForDonor(donor, gen) {
-    const address = this.donorSocksAddress(donor);
-    if (!address) return false;
-    const port = Number(address.slice(address.lastIndexOf(':') + 1));
-    /* WS-C (H-6): reported-up is read from the face that was
-     * actually started (the sing-box face's running flag / the
-     * shared 'v2ray' engineState word it paints), not from the
-     * nominal donor controller — a sing-box donor leaves
-     * CTRLS.v2ray.running false forever. */
-    const c = this._donorFace(donor);
-    const budget = this.donorWaitMs || 60000;
-    const poll = this.donorPollMs || 600;
-    const deadline = Date.now() + budget;
-    while (Date.now() < deadline) {
-      if (gen !== this._bootstrapGen) return false;
-      const reportedUp = !!c && (c.running === true || isConnectedWord(engineState.get(c.engine)));
-      if (reportedUp) {
-        const r = await apiPost('/api/net/tcp-ping', { host: '127.0.0.1', port, timeoutMs: 2000 })
-          .catch(e => ({ ok: false, error: String(e.message || e) }));
-        if (r && r.ok) return true;
-      }
-      await sleep(poll);
-    }
-    return false;
-  }
-  /* prepareIfNeeded({force}) — the mobile gate, verdict-
-   * returning: {proceed} | {failed, message} | {cancelled}.
-   * 'off' or a fresh pass (≥5 min) proceeds at once; force
-   * re-fetches even while fresh (the manual Prepare). A bare
-   * prepare is NEVER sent: the only sends carry the arranged
-   * egress ({socks} from a donor this shell started, or
-   * {relay:true} against a saved relay). */
-  async prepareIfNeeded(opts) {
-    const force = !!(opts && opts.force);
-    const donor = this.bootstrapDonor();
-    /* BUILD 2049 WS-C (review B-1): the core is ENSURED at
-     * entry, before ANY dashboard call — passReady()'s
-     * guardianStatus() does not start a stopped core (api()
-     * throws status 0), so without this every donor/relay
-     * prepare against a stopped core failed deterministically
-     * ("Bootstrap via relay failed.") and aborted the connect.
-     * Mirrors D7's paint-path adoption (paintMozillaAccount).
-     * A core that cannot be started does not change the
-     * verdict shape: the handoff below fails honestly at its
-     * own step, so the ensure failure is logged, not thrown. */
-    try { await this.ensureCoreRunning(); }
-    catch (e) {
-      shellLogSvc('shell mozilla prepare: ensureCoreRunning failed: ' +
-        String((e && e.message) || e));
-    }
-    if (donor === 'off') {
-      /* BUILD 2049 WS-C (review Low): a MANUAL Prepare with no
-       * donor chosen can only honestly report the pass that
-       * already exists — with a stale pass it must say a donor
-       * must be chosen, never paint a false "prepared". The
-       * connect gate (no force) proceeds as before. */
-      if (!force) return { verdict: 'proceed' };
-      if (await this.passReady()) return { verdict: 'proceed' };
-      return { verdict: 'failed', message: 'No bootstrap donor is chosen and the stored pass is not fresh — choose a donor (or the relay) in the Bootstrap card first, or Prepare again once the pass is fresh.' };
-    }
-    if (!force && await this.passReady()) return { verdict: 'proceed' };
-    if (this._prepareFlight) return this._prepareFlight;
-    const p = this._prepareIfNeededImpl(donor, force);
-    this._prepareFlight = p;
-    const clear = () => { if (this._prepareFlight === p) this._prepareFlight = null; };
-    p.then(clear, clear);
-    return p;
-  }
-  async _prepareIfNeededImpl(donor, force) {
-    const gen = ++this._bootstrapGen;
-    try {
-      if (donor === 'relay') {
-        await this.prepareRelay();
-        if (gen !== this._bootstrapGen) return { verdict: 'cancelled' };
-        /* BUILD 2054 (F2): prepare CONFIRMS (see the donor
-         * path below) — a relay prepare that landed no fresh
-         * pass fails here, not at the owner's next connect. */
-        if (!(await this.passReady())) {
-          return { verdict: 'failed', message: 'Bootstrap via the relay finished, but the core still reports no fresh pass — the connect stops here instead of stamping a session that cannot exist.' };
-        }
-        return { verdict: 'proceed' };
-      }
-      try {
-        const startError = await this._startDonor(donor);
-        if (gen !== this._bootstrapGen) return { verdict: 'cancelled' };
-        if (startError) return { verdict: 'failed', message: startError };
-        const up = await this._waitForDonor(donor, gen);
-        if (gen !== this._bootstrapGen) return { verdict: 'cancelled' };
-        if (!up) {
-          return { verdict: 'failed', message: 'Bootstrap via ' + donor + ' timed out — the donor did not come up.' };
-        }
-        await this.prepare(this.donorSocksAddress(donor));
-        if (gen !== this._bootstrapGen) return { verdict: 'cancelled' };
-        /* BUILD 2054 (F2): prepare CONFIRMS. A 200 from the
-         * core's prepare is a claim, not a fact — the connect
-         * proceeds only when the core's own status reports
-         * the fresh pass (the ONE freshness predicate,
-         * passReady). Without it, Mozilla would wake to no
-         * usable pass and the session could never exist;
-         * failing HERE names the real step instead of
-         * stamping a dead connect downstream. */
-        if (!(await this.passReady())) {
-          return { verdict: 'failed', message: 'Bootstrap via ' + donor + ' finished, but the core still reports no fresh pass — the connect stops here instead of stamping a session that cannot exist.' };
-        }
-        return { verdict: 'proceed' };
-      } finally {
-        await this._stopDonor(donor);
-      }
+      if (!proxyMode) this.tunRaised = true; // raised inside _trafficProofConnect
     } catch (e) {
-      // Mobile build 2074: a plain sentence — the core's raw
-      // message stays in the core's own diagnostics. ONE
-      // exception: the relay precondition (the core's 400 "no
-      // Worker relay is saved…") is the sentence the user must
-      // act on, so it surfaces (delta2049-mozilla §5 test).
-      if (gen !== this._bootstrapGen) return { verdict: 'cancelled' };
-      if (donor === 'relay' && e && e.status === 400) {
-        return { verdict: 'failed', message: String(e.message || e) };
+      if (this._gen.stale(gen)) {
+        // Superseded while connecting: proxy off, bridge down,
+        // settle as a cancellation — never a failure, never a
+        // stale Connected over a newer user intent.
+        try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
+        this.tunRaised = false;
+        try { await this._arman().disconnect().catch(() => {}); } catch {}
+        this.running = false; engineState.set(this.engine, 'Idle');
+        throw (e && e.cancelled) ? e : connectCancelledError(this.engine);
       }
-      return { verdict: 'failed', message: 'Bootstrap via ' + donor + ' failed.' };
-    }
-  }
-  /* prepare(socks) — the ONLY donor send: {socks}. The bare-{}
-   * first attempt of the old shape is DELETED (D2): a bare
-   * prepare is contract-bound to the core's 400 egress demand
-   * and is never sent. */
-  async prepare(donorSocks) {
-    if (!donorSocks) {
-      throw new Error('Mozilla bootstrap prepare needs an arranged egress (a donor SOCKS or the saved relay) — a bare prepare is never sent.');
-    }
-    return this.api('POST', '/api/bootstrap/prepare', { socks: donorSocks }, MOZILLA_API_SLOW_TIMEOUT_MS, 'Prepare');
-  }
-  /* The relay path (D5): save the pair in the core (its
-   * owner-only config; status reports only relay_url +
-   * relay_key_set), then prepare with {relay:true}. The core's
-   * precondition 400 ("no Worker relay is saved…") surfaces
-   * verbatim — it is the sentence the user must act on. */
-  async saveRelay(url, key) {
-    return this.api('POST', '/api/bootstrap/relay', { url: String(url || ''), key: String(key || '') }, MOZILLA_API_TIMEOUT_MS, 'Prepare');
-  }
-  async prepareRelay() {
-    return this.api('POST', '/api/bootstrap/prepare', { relay: true }, MOZILLA_API_SLOW_TIMEOUT_MS, 'Prepare');
-  }
-  async restartProxy() { return this.api('POST', '/api/proxy/restart', {}); }
-  /* Pick a location (POST /api/location {country}). BUILD 2048J
-   * (M5): the core restarts its proxy on a pick — when the engine
-   * word is Connected that word was earned by the OLD location's
-   * proofs, so it drops to Connecting and Connected must be
-   * RE-EARNED by a fresh proof (proc alive + the dashboard
-   * answering, Mozilla's proofs per ENGINE_CFG); a failed
-   * re-proof paints Failed and surfaces, never a stale Connected
-   * over an unproven proxy. When not Connected the pick is the
-   * plain API call, exactly as before. */
-  async setLocation(country) {
-    const wasConnected = isConnectedWord(engineState.get(this.engine));
-    const r = await this.api('POST', '/api/location', { country });
-    if (!wasConnected) return r;
-    engineState.set(this.engine, 'Connecting');
-    try {
-      const st = await svc('proc.state', { name: ENGINE_CFG.mozilla.proc }).catch(() => null);
-      if (!st || !st.running) throw new Error('The Mozilla core stopped during the location change.');
-      const status = await this.guardianStatus();
-      /* BUILD 2048 G5 (M5+): the re-proof ALSO fails when the
-       * status the core returns carries a failure word — both
-       * fields are in the core's real StatusView
-       * (core/internal/service/dashboard_api.go: top-level
-       * connect_failure, proxy.wake_error; both omitempty, so
-       * non-empty means the last connect/wake attempt failed).
-       * A dashboard that merely ANSWERS while reporting its
-       * proxy dead has not re-earned Connected. */
-      const cf = (status && status.connect_failure) || '';
-      const we = (status && status.proxy && status.proxy.wake_error) || '';
-      if (cf || we) throw new Error('The Mozilla core reports the new location is not carrying traffic: ' + (cf || we));
-      /* BUILD 2054 (F2): the re-proof is the traffic proof —
-       * the restarted proxy must demonstrably carry traffic
-       * on the new location before Connected stands again
-       * (the pre-2054 re-proof accepted a merely-answering
-       * dashboard). */
-      await this.mozillaTrafficProof();
-    } catch (e) {
-      if (e && e.cancelled) {
-        if (!this.running) engineState.set(this.engine, 'Idle');
-        throw e;
-      }
+      try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
+      this.tunRaised = false;
+      this.running = false;
       engineState.set(this.engine, 'Failed');
       throw e;
     }
-    engineState.set(this.engine, 'Connected');
-    return r;
+    this.running = true; engineState.set(this.engine, 'Connected');
   }
+  async stop() {
+    /* BUILD 2054 (F2): a stop supersedes an in-flight traffic
+     * proof (D-7: it settles as a cancellation, not a proof
+     * failure). */
+    this._trafficProofFlight = (this._trafficProofFlight || 0) + 1;
+    /* BUILD 2049 (Item 1, D9): a user stop cancels an in-flight
+     * bootstrap handoff (its finally tears the donor down). */
+    this.cancelPrepare();
+    /* BUILD 2048J (M4) + BUILD 2053 (Mozilla, M4): stopping the
+     * engine abandons an in-flight sign-in first (the view
+     * closes) — a sign-in must never outlive the core it is
+     * polling. (BUILD 2060: the new flow's view-close IS its
+     * cancel path — closing the view resolves the flow's view
+     * promise with null and the flow DELETEs its session once.
+     * The old lifecycle-no-DELETE distinction is retired with
+     * the old flow; see abandonSignInFlow.) */
+    await this.abandonSignInFlow().catch(() => {});
+    /* Nothing started yet (the arman module never loaded and
+     * the engine never ran): a stop is a no-op Idle, never a
+     * Failed paint over a missing module. */
+    if (!this._inner && !this.running) {
+      this._gen.bump();
+      this._connectFlight = null;
+      this.running = false; engineState.set(this.engine, 'Idle');
+      return;
+    }
+    // D-7: a stop supersedes any in-flight connect generation.
+    this._gen.bump();
+    this._connectFlight = null;
+    engineState.set(this.engine, 'Stopping');
+    // BUILD 2048 (scan F-15d): stop() honesty — a stop the
+    // core REFUSES must not paint Idle while the proxy may
+    // still be up. On error the engine stays marked running,
+    // the word is 'Failed', and the error RETHROWS. tun.stop
+    // only for a session this engine actually raised.
+    try {
+      if (this.tunRaised) { await svc('tun.stop', { name: this.cfg.proc }); this.tunRaised = false; }
+      /* D-I4: disconnect = setOn(false) ONLY — the core
+       * process STAYS RUNNING across disconnects (arman
+       * semantics); quit stops it. A core that is already
+       * down (statusCode 0) has nothing to switch off, so
+       * the stop still succeeds. */
+      try {
+        await this._arman().disconnect();
+      } catch (e) {
+        if (!(e && e.statusCode === 0)) throw e;
+      }
+    } catch (e) {
+      this.running = true; engineState.set(this.engine, 'Failed');
+      throw e;
+    }
+    this.running = false; engineState.set(this.engine, 'Idle');
+  }
+
+  /* ---------- prepare (verdict shape translated) ---------- */
+  /* prepareIfNeeded({force}) — the inner controller returns
+   * {status:'proceed'|'failed'|'cancelled', message}; app.js
+   * reads the OLD {verdict, message} shape at three sites
+   * (:2087 pingGate, :2263 mozillaPrepare, :4224 funnel) —
+   * translated here so app.js is unchanged. */
+  async prepareIfNeeded(opts) {
+    const res = await this._arman().prepareIfNeeded(opts || {});
+    return { verdict: res.status, message: res.message };
+  }
+  /* Cancellation (D9): a direct user stop bumps the inner
+   * generation; every await point in the handoff re-checks
+   * it. No inner yet (never started): a no-op, never a throw. */
+  cancelPrepare() { if (this._inner) this._inner.cancelPrepare(); }
+  /* The self-cascade exemption (the 2098 V-1 lesson): a stop
+   * cascade FROM THE DONOR ITSELF during its own start must
+   * not abort the prepare; a cascade from any other engine,
+   * or a non-hook caller (null), cancels. */
+  cancelPrepareFromCascade(fromEngine) {
+    if (this._inner) this._inner.cancelPrepareFromCascade(fromEngine);
+  }
+
+  /* ---------- sign-in flow (old throw/resolve contract) ---------- */
+  /* The whole sign-in (mozilla-flow-contract §2): the inner
+   * controller runs the arman flow (one session, 1 s poll,
+   * view intercept, need_* prompts in place). The OLD
+   * contract is preserved for app.js: resolves with the
+   * core's finished view {step:'done', account_id, email};
+   * any other outcome THROWS (cancel → 'Mozilla sign-in
+   * cancelled.', failure → the core's message). The
+   * app.js answerPrompt takes the STATE object alone
+   * (s.message/s.step/s.captcha) — translated in
+   * _promptAnswer. The external-browser fallback is RETIRED:
+   * the app-controlled view is always present in the shipped
+   * app; a view that cannot open throws honestly. */
+  async mozillaSignInFlow(opts) {
+    const o = opts || {};
+    this._flowAnswerPrompt = typeof o.answerPrompt === 'function' ? o.answerPrompt : null;
+    try {
+      const res = await this._arman().mozillaSignInFlow({
+        openSignInView: (url) => this._openSignInView(url),
+        answerPrompt: (step, state) => this._promptAnswer(step, state),
+        onState: o.onState,
+      });
+      if (!res || res.status === 'cancelled') throw new Error('Mozilla sign-in cancelled.');
+      if (res.status === 'failed') throw new Error(res.message || res.error || 'Mozilla sign-in failed.');
+      if (res.status === 'done') return { step: 'done', account_id: res.accountId || '', email: res.email || '' };
+      throw new Error('Mozilla sign-in did not complete (' + (res.status || 'unknown') + ').');
+    } finally {
+      this._flowAnswerPrompt = null;
+      /* G5 (N1): EVERY settle path out of this flow closes
+       * the sign-in view; the view never outlives its flow. */
+      this._closeSignInView();
+      this._viewPaste = null;
+    }
+  }
+  /* The inner controller's promptAnswer(step, state) — the
+   * app.js prompt takes the state object alone. */
+  _promptAnswer(step, state) {
+    const fn = this._flowAnswerPrompt;
+    if (typeof fn !== 'function') throw new Error('Mozilla sign-in needs an answer prompt, but none was supplied.');
+    return fn(state);
+  }
+  /* The app-controlled sign-in view, wrapped for the paste
+   * hand-back (D-I6): the inner flow consumes the returned
+   * promise as the view result; a pasted success address
+   * (signInAnswerBrowser) resolves the SAME promise, so the
+   * paste answers the live flow's own session. Single-flight:
+   * exactly one pending view promise at a time. A paste win
+   * closes the now-redundant view window at once. */
+  async _openSignInView(authUrl) {
+    let pasteResolve;
+    let pasteWon = false;
+    const pastePromise = new Promise((resolve) => { pasteResolve = (v) => { pasteWon = true; resolve(v); }; });
+    this._viewPaste = { resolve: pasteResolve };
+    const viewPromise = mozillaSignInView(authUrl);
+    const result = await Promise.race([viewPromise, pastePromise]);
+    if (pasteWon) this._closeSignInView();
+    this._viewPaste = null;
+    return result;
+  }
+  /* The in-flight flow's view marker (D-I6) — a non-empty
+   * marker while a view promise is pending, '' otherwise, so
+   * a settled session can never be cross-answered. The marker
+   * is opaque: the session id lives in the inner flow. */
+  activeSignInId() { return this._viewPaste ? 'view' : ''; }
+  /* The paste hand-back: injects the parsed success address
+   * into the pending view promise (D-I6). Consumed exactly
+   * once — a second paste cannot re-answer. With no view
+   * pending there is nothing to answer: throws honestly. */
+  async signInAnswerBrowser(id, parsed) {
+    if (this._viewPaste) {
+      const resolve = this._viewPaste.resolve;
+      this._viewPaste = null;
+      resolve(parsed);
+      return;
+    }
+    throw new Error('No sign-in is waiting — tap Sign in first.');
+  }
+  /* BUILD 2048 G5 (N1): closes the sign-in VIEW in main —
+   * the view's lifecycle belongs to the flow. Best-effort and
+   * synchronous-safe. With no id known the close falls back
+   * to the id the view helper tracked for the live view; with
+   * neither it is a no-op — the view settles on its own when
+   * the user closes it. */
+  _closeSignInView(viewId) {
+    try {
+      const id = (typeof viewId === 'number') ? viewId : mozillaSignInViewId();
+      if (typeof id !== 'number') return;
+      const r = apiPost('/api/mozilla/signin-view/' + encodeURIComponent(id) + '/close', {});
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+    } catch { /* best-effort */ }
+  }
+  /* abandonSignInFlow() is LIFECYCLE TEARDOWN (page-leave in
+   * app.js render(), engine stop() above): close the sign-in
+   * view so no sign-in window outlives the page. BUILD 2060
+   * NOTE: the new flow's view-close IS its cancel path —
+   * closing the view resolves the flow's view promise with
+   * null and the flow DELETEs its session exactly once. The
+   * old lifecycle-no-DELETE distinction is retired with the
+   * old flow (the new controller's abandonSignInFlow is a
+   * no-op by the same design: the view close drives the
+   * cancel). The core session is ended, never left to the
+   * core's 15-min bound. */
+  async abandonSignInFlow() {
+    this._closeSignInView();
+    return Promise.resolve();
+  }
+  /* Password sign-in through the same poll/answer machinery
+   * (the inner controller's flow; the prompt translation
+   * above applies). */
+  async signInWithPassword(email, password, opts) {
+    const o = opts || {};
+    this._flowAnswerPrompt = typeof o.answerPrompt === 'function' ? o.answerPrompt : null;
+    try {
+      return await this._arman().signInWithPassword(email, password, {
+        answerPrompt: (step, state) => this._promptAnswer(step, state),
+        onState: o.onState,
+      });
+    } finally { this._flowAnswerPrompt = null; }
+  }
+  /* Re-sign-in with the stored password; 409 when the core
+   * has none. */
+  async signInAgain(accountId, opts) {
+    const o = opts || {};
+    this._flowAnswerPrompt = typeof o.answerPrompt === 'function' ? o.answerPrompt : null;
+    try {
+      return await this._arman().signInAgain(accountId, {
+        answerPrompt: (step, state) => this._promptAnswer(step, state),
+        onState: o.onState,
+      });
+    } finally { this._flowAnswerPrompt = null; }
+  }
+
+  /* ---------- accounts ---------- */
   /* Accounts on the core (mozilla-flow-contract §5): GET
    * /api/accounts -> {accounts:[AccountView]}; signed-in <=>
    * at least one account exists. */
   async accounts() {
-    const r = await this.api('GET', '/api/accounts');
-    return (r && Array.isArray(r.accounts)) ? r.accounts : [];
+    if (!this._api) this._arman();
+    const v = await this._api.accounts();
+    return (v && Array.isArray(v.accounts)) ? v.accounts : [];
   }
   /* Sign out (BUILD 2048G): the contract's account-delete IS
    * the sign-out surface — DELETE /api/accounts/{id} removes
@@ -2260,475 +2292,47 @@ class MozillaController extends ProcEngine {
   async signOut() {
     const accts = await this.accounts();
     if (!accts.length) throw new Error('No Mozilla account is signed in on the core — nothing to sign out of.');
-    let removed = 0;
-    for (const a of accts) {
-      if (!a || !a.id) continue;
-      await this.api('DELETE', '/api/accounts/' + encodeURIComponent(a.id));
-      removed++;
-    }
-    if (!removed) throw new Error('The core reported accounts without ids — sign-out could not target any of them.');
-    /* BUILD 2048 G5 (L5): sign-out also clears the sign-in
-     * view's session partition in main — the FxA cookies that
-     * signed this account in must not outlive it. Best-effort:
-     * the accounts are already removed core-side. */
-    try {
-      await apiPost('/api/mozilla/clear-signin-storage', {});
-    } catch { /* best-effort */ }
-    return removed;
+    const withIds = accts.filter((a) => a && a.id);
+    if (!withIds.length) throw new Error('The core reported accounts without ids — sign-out could not target any of them.');
+    await this._arman().signOut();
+    return withIds.length;
   }
+  async activateAccount(id) { await this._arman().activateAccount(id); }
+  async setAccountEnabled(id, enabled) { await this._arman().setAccountEnabled(id, enabled); }
+  async refreshAccount(id) { await this._arman().refreshAccount(id); }
+  async removeAccount(id) { await this._arman().removeAccount(id); }
+  async setAccountOrder(ids) { await this._arman().setAccountOrder(ids); }
   /* Sign-in link (dashboard.go handleLoginLink; core_api.dart
-   * loginLink): POST /api/session/link is local-token only —
-   * main's net:httpLocal attaches X-Local-Token from the data
-   * dir's local-api.token — and answers {path: '/app/login/<code>',
-   * expires_in}; the app opens base + path in the browser, which
-   * is then signed in, once, within the link lifetime. */
+   * loginLink): the driver returns the full URL (base +
+   * path); the app opens it in the browser, which is then
+   * signed in, once, within the link lifetime. The dashboard
+   * binds a moment after the process reports running — retry
+   * the not-running answer for up to ~12 s (the old loop:
+   * the same cold-start window also covers the token race —
+   * a 403 while main has not yet read the token is transient
+   * here, not a failure). */
   async sessionLink() {
-    // The dashboard binds a moment after the process reports
-    // running — retry the not-running answer for up to ~12 s.
-    // FIX ROUND 1 (M2): the same cold-start window also covers
-    // the token race — handleLoginLink rejects a missing/stale
-    // local-api.token with HTTP 403 ("only the app on this
-    // device…") while main has not yet read/written the token;
-    // that 403 is transient in this window and must ride the
-    // retry loop too, not fail the sign-in instantly.
     let lastErr = null;
     for (let i = 0; i < 12; i++) {
       try {
-        const r = await this.api('POST', '/api/session/link', {});
-        const p = r && r.path;
-        if (!p || typeof p !== 'string') throw new Error('The core did not return a sign-in link.');
-        return this.dashboardBase + (p.startsWith('/') ? p : '/' + p);
+        const url = await this._arman().sessionLink();
+        if (!url || typeof url !== 'string') throw new Error('The core did not return a sign-in link.');
+        return url;
       } catch (e) {
         lastErr = e;
-        const retryable = /not running|unreachable/i.test(String(e.message || e)) || e.status === 403;
+        const retryable = /not running|unreachable|notAnswering/i.test(String(e.message || e)) || e.statusCode === 403 || e.statusCode === 0;
         if (!retryable) throw e;
         await sleep(1000);
       }
     }
     throw lastErr || new Error('The core did not answer.');
   }
-  /* ---------- BUILD 2048E: the in-app Mozilla flow (owner spec
-   * 2026-11-30) — the old Flutter host's contract, NOT the core's
-   * dashboard web panel. Sign-in: POST /api/signin {browser:true}
-   * starts a browser sign-in (core/internal/service/dashboard_
-   * api.go handleSignInStart -> signin_flow.go startBrowser); the
-   * session waits at step need_browser with the FxA authorize URL
-   * in auth_url (fxa.BrowserAuthURL — Mozilla's OWN site). The
-   * user signs in there in the system browser; the APP verifies
-   * by polling GET /api/signin/{id} at the old host's cadence
-   * (signin_dialog.dart: Timer.periodic 1 s) until the core
-   * reports a finished step; the core bounds the whole sign-in
-   * at 15 min (signin_flow.go signInTimeout), which the poll
-   * mirrors. A system browser cannot hand the OAuth code back
-   * by itself — the old host's WebView intercepted the success
-   * redirect (browser_signin_page.dart) and answered through
-   * POST /api/signin/{id}/browser {code, state, error}; here the
-   * same route is fed by parseMozillaSignInRedirect over the
-   * success address the user pastes back into the app. Servers:
-   * GET /api/locations; ping: POST /api/locations/ping {codes}
-   * (the old host's core-API mechanism — core_api.dart
-   * pingLocations, its slowest 150 s window); pick: POST
-   * /api/location {country} (setLocation). ---------- */
-  async signInStartBrowser() { return this.api('POST', '/api/signin', { browser: true }, undefined, 'Sign-in'); }
-  async signInState(id) { return this.api('GET', '/api/signin/' + encodeURIComponent(id), undefined, undefined, 'Sign-in'); }
-  async signInAnswerBrowser(id, result) {
-    const body = { code: (result && result.code) || '', state: (result && result.state) || '' };
-    if (result && result.error) body.error = result.error;
-    return this.api('POST', '/api/signin/' + encodeURIComponent(id) + '/browser', body, undefined, 'Sign-in');
-  }
-  /* Answers a need_* step (email code / TOTP / unblock code /
-   * CAPTCHA) with the value the user typed in-app:
-   * POST /api/signin/{id} {value} (handleSignInAnswer; 409 when
-   * the session is not waiting for an answer). */
-  async signInAnswer(id, value) {
-    return this.api('POST', '/api/signin/' + encodeURIComponent(id), { value }, undefined, 'Sign-in');
-  }
-  /* Cancels a sign-in session core-side (mozilla-flow-contract
-   * §4: DELETE /api/signin/{id} -> {"cancelled": true}). BUILD
-   * 2048J (M1): the contract's cancel, wired — main's
-   * net:httpLocal allows DELETE for the sign-in session and
-   * account routes only; this call uses the session route. */
-  async signInCancel(id) {
-    return this.api('DELETE', '/api/signin/' + encodeURIComponent(id), undefined, undefined, 'Sign-in');
-  }
-  /* The in-flight flow's core session id (H3) — per-flow state
-   * for the page's paste hand-back; '' when no flow is running,
-   * so a settled session can never be cross-answered. */
-  activeSignInId() { return (this._signInCtx && this._signInCtx.id) || ''; }
-  /* Best-effort core-side cancel of a flow context: exactly one
-   * DELETE per flow (deleteSent), failures swallowed — the local
-   * settle never depends on the core answering. */
-  async _deleteSignInSession(ctx) {
-    if (!ctx || !ctx.id || ctx.deleteSent) return;
-    ctx.deleteSent = true;
-    try { await this.signInCancel(ctx.id); } catch { /* best-effort */ }
-  }
-  /* BUILD 2048 G5 (N1): closes the sign-in VIEW in main —
-   * the view's lifecycle belongs to the flow. Best-effort and
-   * synchronous-safe: the bridge verb settles the view's
-   * pending invoke as a user-close and closes the window.
-   * Called on EVERY flow settle path (the _runSignInFlow
-   * finally) and by abandonSignInFlow, so no outcome — success,
-   * deadline, cancel, terminal failure — leaves a live
-   * sign-in window behind. */
-  /* BUILD 2048 (A-6): the close carries the FLOW's view id —
-   * main no-ops a close whose id is not the current window's,
-   * so a superseded flow's late settle can never close the
-   * newer flow's window. With no id known (legacy bridge /
-   * injected view stub) the close is sent without one and main
-   * applies its legacy behaviour. */
-  _closeSignInView(viewId) {
-    /* BUILD 2059 (R-HTTP P-3): the close names the flow's view id
-     * (POST /api/mozilla/signin-view/:viewId/close). With no id
-     * known it falls back to the id the view helper tracked for
-     * the live view; with neither it is a no-op — the view
-     * settles on its own when the user closes it. */
-    try {
-      const id = (typeof viewId === 'number') ? viewId : mozillaSignInViewId();
-      if (typeof id !== 'number') return;
-      const r = apiPost('/api/mozilla/signin-view/' + encodeURIComponent(id) + '/close', {});
-      if (r && typeof r.catch === 'function') r.catch(() => {});
-    } catch { /* best-effort */ }
-  }
-  /* BUILD 2053 (Mozilla, M4): the cancel semantics are SPLIT,
-   * per the reference contract — a core sign-in session is
-   * DELETE'd ONLY on a deliberate user act:
-   *   (1) the user closes the sign-in view before completion
-   *       (the flow's !viewResult branch),
-   *   (2) a superseding newer sign-in (the flow's
-   *       viewResult.superseded branch),
-   *   plus an in-app answer-prompt DISMISSAL by the user.
-   * EVERY other exit settles locally via abandonSignInFlow()
-   * or by simply throwing out of the flow — no DELETE; the
-   * core's own 15-min bound ends abandoned sessions.
-   *
-   * BUILD 2053 fix round (W7): the deliberate-cancel METHOD
-   * that stood here (cancelSignInFlow) had zero callers —
-   * the page has no user-facing sign-in cancel control; the
-   * view's own close button IS the user cancel surface and
-   * it lands in branch (1) inside the flow. The dead method
-   * is REMOVED so no future maintainer can wire a control
-   * to the wrong variant: the deliberate DELETE paths live
-   * INSIDE _runSignInFlow (view close, supersede, prompt
-   * dismissal — all via _deleteSignInSession directly), and
-   * lifecycle teardown (engine stop / page-leave) uses
-   * abandonSignInFlow below, which never DELETEs. */
-  /* abandonSignInFlow() is LIFECYCLE TEARDOWN (page-leave in
-   * app.js render(), engine stop() above): stop following the
-   * flow — flag it so its poll loop / prompt race settles
-   * locally within a tick, close the sign-in view — WITHOUT
-   * the core DELETE. The core session is left for the core's
-   * own 15-minute sign-in bound, exactly as the reference
-   * client's dispose() leaves it. */
-  async abandonSignInFlow() {
-    const ctx = this._signInCtx;
-    this._closeSignInView(ctx ? ctx.viewId : undefined);
-    if (!ctx) return;
-    ctx.cancelled = true;
-  }
-  /* Races an answer prompt against the flow deadline and the
-   * cancel flag (M2): an unanswered prompt at the deadline ends
-   * the flow instead of overrunning it. */
-  async _raceSignInPrompt(answerPrompt, state, remainingMs, ctx) {
-    return await new Promise(resolve => {
-      let done = false;
-      const finish = v => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer); clearInterval(watch);
-        resolve(v);
-      };
-      const timer = setTimeout(() => finish({ kind: 'timeout' }), Math.max(0, remainingMs));
-      const watch = setInterval(() => { if (ctx.cancelled) finish({ kind: 'cancelled' }); }, 25);
-      Promise.resolve().then(() => answerPrompt(state)).then(
-        v => finish({ kind: 'value', value: v }),
-        () => finish({ kind: 'value', value: null }));
-    });
-  }
-  /* BUILD 2048 G5 (N5): the standalone pollSignIn() helper is
-   * DELETED — it had zero callers and a divergent contract
-   * (its own deadline/return shape, no view phase, no cancel,
-   * no session DELETE). _runSignInFlow's poll loop below is
-   * the one sign-in poll; do not re-add a second one. */
-  /* The whole sign-in (mozilla-flow-contract-2026-11-30.md §2):
-   * start the core if needed, ask it for the sign-in link, open
-   * Mozilla's page in the APP-CONTROLLED sign-in view (G6: a
-   * pure system browser can never hand the OAuth code back —
-   * main's ember:mozillaSignInView intercepts the success
-   * navigation), hand the intercepted {code, state, error} to
-   * the core via signInAnswerBrowser, then verify in-app by
-   * polling GET /api/signin/{id} at 1 s until a terminal step.
-   * Intermediate need_* steps are answered in-app through
-   * opts.answerPrompt(state) -> signInAnswer {value};
-   * need_email_link is wait-only (keep polling). When no view
-   * bridge exists, the fallback opens the page externally and
-   * the paste hand-back (signInAnswerBrowser) remains available
-   * to the page. Resolves with the core's finished view (step
-   * done, account_id set); any other outcome throws the core's
-   * own error/message verbatim. */
-  /* Single-flight entry (H3): a second call while a flow is in
-   * flight JOINS that flow — it never starts a second
-   * POST /api/signin, never paints a false failure from a
-   * shared session id, and never orphans a core session. */
-  async mozillaSignInFlow(opts) {
-    if (this._signInFlow) return this._signInFlow;
-    const p = this._runSignInFlow(opts || {});
-    this._signInFlow = p;
-    try { return await p; }
-    finally { if (this._signInFlow === p) this._signInFlow = null; }
-  }
-  async _runSignInFlow(o) {
-    const intervalMs = o.intervalMs != null ? o.intervalMs : MOZILLA_SIGNIN_POLL_MS;
-    const timeoutMs = o.timeoutMs != null ? o.timeoutMs : MOZILLA_SIGNIN_TIMEOUT_MS;
-    /* B1: ONE shell-side deadline — the core's own 15-min bound
-     * — starts NOW and covers BOTH the view phase and the poll
-     * phase. The pre-fix flow awaited the view before its poll
-     * loop (and its deadline) even existed, so a view that never
-     * answered hung forever. */
-    const deadline = Date.now() + timeoutMs;
-    await this.ensureCoreRunning();
-    /* M3 (G5): the flow pins the dashboard base it started
-     * with; a listen change under a live flow fails it honestly
-     * (below) instead of silently polling a dead port. The pin
-     * is MAIN's actual current base — the renderer's
-     * dashboardBase routes nothing (net:httpLocal goes where
-     * main's currentMozillaListen points), so the pin is read
-     * through the ember:mozillaCurrentBase getter and re-read
-     * at every pin check. Without the getter (legacy bridge)
-     * the renderer variable is the fallback.
-     * BUILD 2048 (A-7): a getter FAILURE is not a fallback —
-     * the pre-fix catch silently returned dashboardBase (a
-     * value that routes nothing), so the pin compared against
-     * a dead value and the honest-failure protection was
-     * silently disabled for that iteration. Now a failed or
-     * empty getter read fails the pin check itself with a
-     * listen-unverifiable error. (BUILD 2053, M4: that failure
-     * settles the flow locally — no core DELETE; see the pin
-     * check in the poll loop.) */
-    const mainBaseGetter = async () => {
-      const r = await apiGet('/api/mozilla/current-base');
-      return typeof r === 'string' ? r : (r && r.base);
-    };
-    const mainBaseNow = async () => {
-      if (mainBaseGetter) {
-        let b = null;
-        try { b = await mainBaseGetter(); } catch { b = null; }
-        if (typeof b === 'string' && b) return b;
-        throw new Error('The Mozilla core dashboard listen could not be verified — main did not report its current base, so the sign-in was cancelled rather than polling an unverified port.');
-      }
-      return this.dashboardBase;
-    };
-    const pinnedBase = await mainBaseNow();
-    const start = await this.signInStartBrowser();
-    if (!start || !start.id) throw new Error('The core did not start a sign-in.');
-    const ctx = { id: start.id, cancelled: false, deleteSent: false, viewId: null };
-    this._signInCtx = ctx;
-    const emit = s => { if (typeof o.onState === 'function') { try { o.onState(s); } catch { /* painter only */ } } };
-    try {
-      emit(start);
-      let current = start;
-      let last = current;
-      const timeoutError = () => new Error('Mozilla sign-in was not verified in time — the core last said: ' +
-        ((last && (last.error || last.message)) || (last && last.step) || 'no answer from the core'));
-      /* B1: the view phase runs CONCURRENTLY with the poll — the
-       * core session exists from POST /api/signin and the old
-       * Flutter host polled from the start. The view's outcome
-       * is consumed by the poll loop when it settles; the poll
-       * reaching a terminal step first (e.g. the paste
-       * hand-back answered the session) also ends the flow. */
-      let viewSettled = false, viewResult = null, viewError = null, viewHandled = false;
-      if (current.step === 'need_browser') {
-        const url = current.auth_url;
-        /* BUILD 2053 (M4): no auth_url is NOT a deliberate user
-         * act — settle locally, no DELETE (the core's 15-min
-         * bound ends the abandoned session). Supersedes the
-         * pre-2053 G5 (N4) delete-on-hand-off-failure shape. */
-        if (!url) { throw new Error(current.message || 'The core returned no sign-in link.'); }
-        const openSignInView = o.openSignInView || (u => mozillaSignInView(u));
-        if (openSignInView) {
-          Promise.resolve().then(() => openSignInView(url)).then(
-            r => { viewSettled = true; viewResult = r; },
-            e => { viewSettled = true; viewError = e; });
-          /* BUILD 2048 (A-6): learn THIS flow's view id from
-           * main while the view is open, so the flow's settle
-           * close (finally, below) names its own window and can
-           * never close a successor's. The settle result also
-           * carries the id (adopted in the poll loop) as a
-           * second source. A missing getter (legacy bridge /
-           * injected stub) leaves the id unknown and the close
-           * falls back to main's legacy no-id behaviour. */
-          try {
-            const rr = await apiGet('/api/mozilla/signin-view/current');
-            const vid = (typeof rr === 'number') ? rr : (rr && rr.viewId);
-            if (typeof vid === 'number') ctx.viewId = vid;
-          } catch { /* id unknown — the close falls back to the helper-tracked id */ }
-        } else {
-          const openExternal = o.openExternal || (u => openExternalUrl(u));
-          /* BUILD 2053 (M4): a bridge/open failure is not a
-           * deliberate user act — settle locally, no DELETE. */
-          if (!openExternal) { throw new Error('No sign-in view or browser bridge available — cannot open Mozilla\'s sign-in page.'); }
-          const opened = await openExternal(url);
-          if (opened === false) { throw new Error('Mozilla\'s sign-in page could not be opened in your browser.'); }
-          viewHandled = true; // external browser: the paste hand-back + poll own the wait
-        }
-      } else {
-        viewHandled = true;
-      }
-      const ANSWER_STEPS = ['need_email_code', 'need_totp', 'need_unblock_code', 'need_captcha'];
-      let promptedKey = null;
-      /* G5 (M2 variant): the step instance an answer was
-       * submitted for, and the one that already spent its
-       * single wrong-code re-prompt. */
-      let answeredKey = null;
-      let repromptUsedKey = null;
-      if (!(current.step === 'done' || current.step === 'failed' || current.step === 'cancelled')) {
-        for (;;) {
-          if (ctx.cancelled) {
-            /* BUILD 2053 (M4) + fix round (W7): the flag's
-             * only setter is abandonSignInFlow() (lifecycle
-             * teardown), which never sends a DELETE — the
-             * deliberate DELETE acts are the flow-internal
-             * branches below (view close, supersede, prompt
-             * dismissal). This branch only settles. */
-            throw new Error('Mozilla sign-in cancelled.');
-          }
-          /* BUILD 2048 (A-7) + BUILD 2053 (M4): an unverifiable
-           * pin fails the flow with the getter's error, exactly
-           * like a proven listen change — but NEITHER deletes
-           * the core session: a listen-pin failure is not a
-           * deliberate user act, so the flow settles locally
-           * and the core's 15-min bound ends the session. */
-          let baseNow;
-          try { baseNow = await mainBaseNow(); }
-          catch (e) { throw e; }
-          if (baseNow !== pinnedBase) {
-            throw new Error('The Mozilla core dashboard listen changed during sign-in (was ' + pinnedBase +
-              ', now ' + baseNow + ') — the sign-in was cancelled rather than polling a dead port.');
-          }
-          if (!viewHandled && viewSettled) {
-            viewHandled = true;
-            if (viewResult && typeof viewResult.viewId === 'number') ctx.viewId = viewResult.viewId;
-            /* BUILD 2053 (M4): a view BRIDGE error is not a
-             * deliberate user act — settle locally, no DELETE. */
-            if (viewError) { throw viewError; }
-            if (viewResult && viewResult.superseded) {
-              /* G5 (N1) + BUILD 2053 (M4) rule (3): a NEWER
-               * sign-in invoke replaced this flow's window — a
-               * superseding sign-in IS one of the three
-               * deliberate DELETE acts. Hand the core session
-               * back (DELETE) and say exactly what happened —
-               * never the false "window was closed" cancel,
-               * never a success. */
-              await this._deleteSignInSession(ctx);
-              throw new Error('This sign-in was replaced by a newer sign-in window — the newer one owns the sign-in now.');
-            }
-            if (!viewResult) {
-              /* BUILD 2053 (M4) rule (1): the user closed the
-               * view with no success — a deliberate user act:
-               * DELETE the core session and settle honestly. */
-              await this._deleteSignInSession(ctx);
-              throw new Error('The sign-in window was closed before Mozilla verified the sign-in.');
-            }
-            /* BUILD 2053 (M4): an answer hand-off failure is
-             * not a deliberate user act — settle locally, no
-             * DELETE. */
-            try { await this.signInAnswerBrowser(ctx.id, viewResult); }
-            catch (e) { throw e; }
-          }
-          /* BUILD 2053 (M4): the deadline is the core's own
-           * 15-min bound mirrored — timing out is NOT a
-           * deliberate user act: settle locally, no DELETE. */
-          if (Date.now() >= deadline) { throw timeoutError(); }
-          try {
-            last = await this.signInState(ctx.id);
-            emit(last);
-            if (last && (last.step === 'done' || last.step === 'failed' || last.step === 'cancelled')) { current = last; break; }
-          } catch (e) {
-            /* BUILD 2053 (M4): a poll error never deletes; at
-             * the deadline it settles the flow locally. */
-            if (Date.now() >= deadline) { throw e; }
-          }
-          if (last && ANSWER_STEPS.includes(last.step)) {
-            /* M2: prompt ONCE per step instance (step + the
-             * core's updated stamp); a dismissal cancels the
-             * flow honestly instead of re-asking every tick,
-             * and the deadline races the open prompt.
-             * G5 (M2 variant): a WRONG answer leaves the core
-             * re-waiting on the SAME step — sometimes with the
-             * stamp bumped (a fresh instance: the key changes
-             * and the normal path re-prompts), sometimes with
-             * the stamp UNCHANGED (the key never changes, and
-             * prompt-once would strand the user with no way to
-             * retry). So after an answer was submitted for a
-             * step instance, exactly ONE re-prompt for that
-             * persisting instance is allowed (repromptUsedKey);
-             * a second wrong answer ends the prompts and the
-             * deadline owns the flow from there. */
-            const key = last.step + '|' + (last.updated || '');
-            const askStep = async () => {
-              const outcome = await this._raceSignInPrompt(o.answerPrompt, last, deadline - Date.now(), ctx);
-              /* BUILD 2053 (M4): a prompt TIMEOUT is not a
-               * deliberate act — settle locally, no DELETE. */
-              if (outcome.kind === 'timeout') { throw timeoutError(); }
-              if (outcome.kind === 'cancelled') {
-                /* The flag's only setter is abandonSignInFlow()
-                 * (W7) — lifecycle teardown, no DELETE was or
-                 * will be sent for this exit. This branch only
-                 * settles. */
-                throw new Error('Mozilla sign-in cancelled.');
-              }
-              const value = outcome.value;
-              if (value == null || String(value).trim() === '') {
-                /* BUILD 2053 (M4): an in-app answer-prompt
-                 * DISMISSAL by the user IS a deliberate act —
-                 * keep the DELETE here. */
-                await this._deleteSignInSession(ctx);
-                throw new Error('Mozilla sign-in cancelled — the code prompt was dismissed.');
-              }
-              /* BUILD 2053 (M4): a failed answer hand-off is
-               * not a deliberate act — settle locally, no DELETE. */
-              try { await this.signInAnswer(ctx.id, value); }
-              catch (e) { throw e; }
-              answeredKey = key;
-            };
-            if (typeof o.answerPrompt === 'function' && key !== promptedKey) {
-              promptedKey = key;
-              repromptUsedKey = null;
-              await askStep();
-            } else if (typeof o.answerPrompt === 'function' && answeredKey === key && repromptUsedKey !== key) {
-              repromptUsedKey = key;
-              await askStep();
-            }
-          } else if (last) {
-            promptedKey = null;
-            answeredKey = null;
-            repromptUsedKey = null;
-          }
-          if (Date.now() >= deadline) { throw timeoutError(); }
-          await sleep(Math.max(0, Math.min(intervalMs, deadline - Date.now())));
-        }
-      }
-      if (current.step !== 'done') {
-        throw new Error(current.error || current.message ||
-          (current.step === 'cancelled' ? 'Sign-in cancelled' : 'Mozilla sign-in did not complete (' + current.step + ').'));
-      }
-      return current;
-    } finally {
-      /* G5 (N1): EVERY settle path out of this flow — poll
-       * success (incl. a need_email_link completed elsewhere),
-       * deadline, cancel, terminal failure — closes the
-       * sign-in view; the view never outlives its flow.
-       * BUILD 2048 (A-6): the close names THIS flow's view id —
-       * if a newer flow's window has replaced it, main no-ops
-       * the close instead of killing the successor's window. */
-      this._closeSignInView(ctx.viewId);
-      if (this._signInCtx === ctx) this._signInCtx = null;
-    }
-  }
+
+  /* ---------- locations + ping ---------- */
   /* The server/country list, in-app (core_api.dart locations):
    * {locations:[{code,name,city,server,recommended,ping_ms?,
    * ping_error?}], pinged_at}. */
-  async locations() { return this.api('GET', '/api/locations'); }
+  async locations() { return this._arman().locations(); }
   /* In-app ping via the core API (core_api.dart pingLocations —
    * the core measures the real delay through each location; the
    * answer can take up to two minutes, so the bridge is given
@@ -2736,15 +2340,13 @@ class MozillaController extends ProcEngine {
    * BUILD 2055 (WS1): the core now STREAMS the answer (NDJSON,
    * one LocationPing line per location as it completes, a
    * final {"done":true,...} line) and the shell renders each
-   * row as its result lands via onPing(record) — the reference
-   * client's shape, replacing the all-or-nothing blocking call
-   * whose 409-or-2-minute silence was the 2054 defect. A pass
-   * failure is a whole 409 JSON answer BEFORE any stream: it
-   * throws with the core's own words (api()'s extraction) and
-   * .status set, exactly as the batch path did. When the
-   * stream bridge is unavailable (an older preload, the stub
-   * suites), fall back to the batch api() call and feed its
-   * locations through onPing in order. */
+   * row as its result lands via onPing(record). The stream
+   * route now runs through the DRIVER (host-side D-I2), but
+   * this renderer-side shape is VERBATIM — T9 pins it
+   * (positional (codes, onPing), resolves with the done line,
+   * batch fallback when the stream fails before any line).
+   * Deliberately NOT the inner controller's pingLocations
+   * (object args, {status:'done'} result, no batch fallback). */
   async pingLocations(codes, onPing) {
     /* BUILD 2059 (Phase 3, Mozilla): an explicit ping measures
      * every location, also those slow lately (fresh: true —
@@ -2805,52 +2407,65 @@ class MozillaController extends ProcEngine {
     }
     return done;
   }
-  /* Start ONLY the core process (for the dashboard / sign-in),
-   * without the connect flow's TUN + SOCKS proofs: sign-in must
-   * stay reachable while the tunnel path is broken. Idempotent —
-   * a core the service already holds is left alone. The full
-   * connect (start()) remains the only path that earns
-   * 'Connected'. */
-  async ensureCoreRunning() {
-    /* BUILD 2059 (Phase 3, Mozilla — arman failedFast): a core
-     * that died within 15 s of its spawn is not restarted by
-     * the sign-in flow's auto-path; only an explicit user
-     * start() (which clears _failedFast) tries again. */
-    if (this._failedFast) {
-      throw new Error('The Mozilla core stopped within ' + Math.round(this._failedFast.elapsedMs / 1000) +
-        ' s of starting (exit code ' + this._failedFast.code + ') — press Connect to try again.');
+  /* Pick a location (POST /api/location {country}). BUILD 2048J
+   * (M5): the core restarts its proxy on a pick — when the engine
+   * word is Connected that word was earned by the OLD location's
+   * proofs, so it drops to Connecting and Connected must be
+   * RE-EARNED by a fresh proof (the traffic proof — the restarted
+   * proxy must demonstrably carry traffic on the new location
+   * before Connected stands again). When not Connected the pick
+   * is the plain API call, exactly as before. (BUILD 2060: the
+   * proc.state liveness check is retired with the proc-manager
+   * spawn — the status read below is the liveness check now.) */
+  async setLocation(country) {
+    const wasConnected = isConnectedWord(engineState.get(this.engine));
+    const r = await this._arman().setLocation(country);
+    if (!wasConnected) return r;
+    engineState.set(this.engine, 'Connecting');
+    try {
+      const status = await this._statusNow();
+      /* BUILD 2048 G5 (M5+): the re-proof ALSO fails when the
+       * status the core returns carries a failure word — both
+       * fields are in the core's real StatusView
+       * (core/internal/service/dashboard_api.go: top-level
+       * connect_failure, proxy.wake_error; both omitempty, so
+       * non-empty means the last connect/wake attempt failed).
+       * A dashboard that merely ANSWERS while reporting its
+       * proxy dead has not re-earned Connected. */
+      const cf = (status && status.connect_failure) || '';
+      const we = (status && status.proxy && status.proxy.wake_error) || '';
+      if (cf || we) throw new Error('The Mozilla core reports the new location is not carrying traffic: ' + (cf || we));
+      /* BUILD 2054 (F2): the re-proof is the traffic proof —
+       * the restarted proxy must demonstrably carry traffic
+       * on the new location before Connected stands again. */
+      await this.mozillaTrafficProof();
+    } catch (e) {
+      if (e && e.cancelled) {
+        if (!this.running) engineState.set(this.engine, 'Idle');
+        throw e;
+      }
+      engineState.set(this.engine, 'Failed');
+      throw e;
     }
-    const st = await svc('proc.state', { name: ENGINE_CFG.mozilla.proc }).catch(() => null);
-    if (st && st.running) {
-      /* BUILD 2048J (H2): a running core is ADOPTED through the
-       * same path start() uses (session base, then the recorded
-       * listen) before any dashboard call — the pre-fix early
-       * return left the base aimed at the session default, so
-       * after an app restart with the core on a moved port the
-       * sign-in called a dead 10820 and reported the FALSE
-       * "core not running". A running core whose dashboard
-       * answers nowhere is reported as exactly that — never as
-       * "not running", and prepare is never run under it (its
-       * bind test would move the live core's port, M3). */
-      if (await this._adoptableRunningCore()) return;
-      throw new Error('The Mozilla core is running, but its dashboard did not answer on the session or recorded listen — stop the Mozilla engine and try again.');
-    }
-    const prep = await apiPost('/api/mozilla/prepare-data', {});
-    if (!prep || !prep.ok || !prep.dataDir) {
-      throw new Error('Mozilla core data dir could not be prepared: ' + ((prep && prep.error) || 'unknown error'));
-    }
-    this.notePreparedListen(prep);
-    this.cfg = { ...ENGINE_CFG.mozilla, args: ['-app', '-data-dir', prep.dataDir] };
-    const spawnOpts = this.mozillaSpawnOpts(null);
-    await svc('proc.start', { name: this.cfg.proc, exe: exePath(this.cfg.folder, this.cfg.exe), args: this.cfg.args,
-      stdin: spawnOpts.stdin, workDir: spawnOpts.workDir });
-    /* BUILD 2059 (Phase 3, Mozilla — failedFast): the spawn
-     * clock starts here, as in start(). */
-    this._coreStartAt = Date.now();
-    await waitProcRunning(this.cfg.proc, 15000);
+    engineState.set(this.engine, 'Connected');
+    return r;
   }
-}
 
+  /* ---------- remaining inner-controller delegations ---------- */
+  async runTest() { return this._arman().runTest(); }
+  async retryNow() { return this._arman().retryNow(); }
+  async restartProxy() { return this._arman().restartProxy(); }
+  async setSystemProxy(mode) { return this._arman().setSystemProxy(mode); }
+  creditLine() { return this._arman().creditLine(); }
+  creditData() { return this._arman().creditData(); }
+  /* Status polling (arman: core_controller.dart start/refresh,
+   * 2 s): the inner controller polls and calls onStatus after
+   * each tick — app.js's start/stopMozillaStatusPolling
+   * delegate here, so the page has ONE poll, not two. */
+  startStatusPolling() { this._arman().startStatusPolling(); }
+  stopStatusPolling() { if (this._inner) this._inner.stopStatusPolling(); }
+  dispose() { if (this._inner) this._inner.dispose(); }
+}
 
 /* ---------- V2Ray traffic accounting poller (UI-S-B2 task 2) ----
  * While v2ray is
@@ -3037,34 +2652,47 @@ async function readLanternRealState() {
 }
 async function readMozillaRealState(opts) {
   const moz = controllers.mozilla;
-  const base = await readProcRealState(moz, opts);
+  /* BUILD 2060 (D-I3): the core is driver-owned — there is
+   * NO proc.state to consult (an adopted core reports
+   * running:false to proc.state; the old readProcRealState
+   * below would call it Idle over a live session). The proof
+   * is the driver's status — read WITHOUT ensuring the core
+   * (a state read must never start anything) — plus the TUN
+   * bridge state in TUN mode. The failure-word and
+   * no-session demotions are the old ones, unchanged. */
+  let st = null;
+  try { st = await moz._statusNow(); } catch { st = null; }
   // D-9d: the re-read includes the dashboard's own session
   // word when the core answers.
-  try {
-    const st = await moz.guardianStatus();
-    if (st && (st.connect_failure || (st.proxy && st.proxy.wake_error))) {
-      return { word: 'Failed', running: false, detail: String(st.connect_failure || st.proxy.wake_error) };
+  if (st && (st.connect_failure || (st.proxy && st.proxy.wake_error))) {
+    return { word: 'Failed', running: false, detail: String(st.connect_failure || st.proxy.wake_error) };
+  }
+  const proxyMode = captureProxyMode(opts);
+  let tunUp = proxyMode; // Proxy mode raises no bridge: the status proof alone decides
+  if (!proxyMode) {
+    const tun = await svc('tun.state', {}).catch(() => null);
+    tunUp = !!tun && String(tun.state || '').toLowerCase() === 'up';
+  }
+  if (st && mozillaProxyOn(st)) {
+    const ev = mozillaSessionEvidence(st);
+    if (ev.upstream || ev.sleeping) {
+      if (tunUp) return { word: 'Connected', running: true, detail: 'core status answered' };
+      return { word: 'Connecting', running: false, detail: 'the core session is up but the TUN bridge is not' };
     }
     /* BUILD 2054 (F2): a Connected re-read must be backed
-     * by the core's own session evidence. The pre-2054 read
-     * consulted the status only for failure fields, so a
-     * core that answered while holding NO session (no
-     * upstream named) still re-stamped Connected over the
-     * owner's dead tunnel. An answered status naming no
-     * upstream — and not merely asleep (a sleeping proxy is
-     * a live session at rest; it wakes on the next
-     * connection and its wake failure, if any, arrives as
-     * wake_error above) — means there is no session,
-     * whatever the proc/TUN proofs say. */
-    if (base && isConnectedWord(base.word) && st) {
-      const ev = mozillaSessionEvidence(st);
-      if (!ev.upstream && !ev.sleeping) {
-        return { word: 'Failed', running: false, detail: 'the Mozilla core reports no live session (it names no upstream server) — the tunnel was up but no session was established' };
-      }
+     * by the core's own session evidence. An answered status
+     * naming no upstream — and not merely asleep (a sleeping
+     * proxy is a live session at rest) — means there is no
+     * session. A TUN that is up with no session is a dead
+     * tunnel (the old demotion to Failed); otherwise the
+     * proxy is still coming up. */
+    if (tunUp) {
+      return { word: 'Failed', running: false, detail: 'the Mozilla core reports no live session (it names no upstream server) — the tunnel was up but no session was established' };
     }
-    if (base && st) base.detail = ((base.detail || '') + ' core status answered').trim();
-  } catch { /* dashboard silent — the proc reading stands */ }
-  return base;
+    return { word: 'Connecting', running: false, detail: 'the core proxy is on but names no live session yet' };
+  }
+  if (st) return { word: 'Idle', running: false, detail: 'the core answers but the proxy is off' };
+  return { word: 'Idle', running: false };
 }
 /* The funnel's one re-read entry (app.js resolveFromRealState
  * calls this): dispatch by engine to its §3 surface. */
@@ -3109,6 +2737,18 @@ async function reconcile(opts) {
     seen.add(c);
     try {
       if (c.cfg && procOwner[c.cfg.proc] && procOwner[c.cfg.proc] !== c.engine) continue; // F-15a: not this session's face
+      /* BUILD 2060: the Mozilla core is driver-owned — boot
+       * adoption reads the driver's status + TUN (its
+       * readMozillaRealState), not proc.state: an adopted
+       * core reports running:false to proc.state, so
+       * proveProcLive below would leave a live session Idle. */
+      if (c.engine === 'mozilla') {
+        const rs = await readMozillaRealState(o).catch(() => null);
+        if (rs && rs.word === 'Connected') {
+          c.running = true; engineState.set('mozilla', 'Connected');
+        }
+        continue;
+      }
       if (await proveProcLive(c, o)) {
         c.running = true; engineState.set(c.engine, 'Connected');
         if (Array.isArray(c.faceEngines)) for (const f of c.faceEngines) if (f !== c.engine) engineState.set(f, 'Connected');
@@ -3212,7 +2852,7 @@ window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_
   apiGet, apiPost, apiPut, apiDelete, svc, subscribePush, onWsDrop, isWsOpen, mozillaSignInView, mozillaSignInViewId, __longPollSignInViewResult, openExternalUrl, apiDashboardStream,
   /* BUILD 2049: Item 1 (Mozilla bootstrap predicate), Item 4 (the real-state
    * re-read + the Lantern wire-shape parser). */
-  MOZILLA_FRESH_PASS_MARGIN_MS, mozillaPassFreshEnough, lanternStatusWord, lanternPaintWord, readRealState,
+  MOZILLA_FRESH_PASS_MARGIN_MS, mozillaPassFreshEnough, mozillaProxyOn, mozillaConfirmedBy, lanternStatusWord, lanternPaintWord, readRealState,
   /* BUILD 2056: WS-C log-line classes (C3). */
   isProblemLogLine, isAccessLogLine,
   LANTERN_CONNECT_BUDGET_MS, LANTERN_DISCONNECT_BUDGET_MS,

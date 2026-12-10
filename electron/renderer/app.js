@@ -266,6 +266,58 @@ function disableWithReason(el, reason) {
 function selectedProfile() {
   return (store.profiles || []).find(p => p.id === store.selectedProfileId) || null;
 }
+/* BUILD 2060 (D-I7): when the V2Ray page's subscription
+ * picker has a selection (a subscription, not 'all'), the
+ * connect path reads the selection from
+ * EmberV2raySubs.visibleProfiles(): the store's own selection
+ * wins when it is visible; otherwise the connect narrows to
+ * the picked subscription's best measured profile (fastest
+ * ping), else its first profile. The store's copy is
+ * preferred when the same id is stored (it carries
+ * engine/quarantine state). Returns null when the picker is
+ * 'all' or the module is absent — the caller then falls back
+ * to selectedProfile(). */
+function selectedProfileFromPicker() {
+  const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+  if (!S || typeof S.visibleProfiles !== 'function' || typeof S.getPicker !== 'function' || typeof S.bestOf !== 'function') return null;
+  const picked = S.getPicker();
+  if (!picked || picked === 'all') return null;
+  const visible = S.visibleProfiles() || [];
+  if (!visible.length) return null;
+  const sel = selectedProfile();
+  if (sel && visible.some((p) => p.id === sel.id)) return sel;
+  const best = S.bestOf(picked);
+  const candidate = (best && best.profile) || visible[0];
+  if (!candidate) return null;
+  return (store.profiles || []).find((p) => p.id === candidate.id) || candidate;
+}
+/* BUILD 2060 (D-I7): subscription updates feed fetched
+ * profiles into store.profiles, so the connect path, the
+ * Servers page and traffic accounting all see the same
+ * profiles the V2Ray page pings. A refresh REPLACES that
+ * subscription's members in the store (by subId) — it never
+ * appends a second copy. Profiles the user imported by hand
+ * (no subId) are never touched; a dangling selection is
+ * re-pointed at the first stored profile. */
+async function syncSubsProfilesToStore() {
+  const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+  if (!S || typeof S.allSubscriptions !== 'function' || typeof S.profilesOf !== 'function') return 0;
+  const keep = (store.profiles || []).filter((p) => !p.subId);
+  let added = 0;
+  for (const sub of S.allSubscriptions()) {
+    const fresh = S.profilesOf(sub.id) || [];
+    for (const p of fresh) keep.push(p);
+    added += fresh.length;
+  }
+  store.profiles = keep;
+  if ((!store.selectedProfileId || !keep.some((p) => p.id === store.selectedProfileId)) && keep.length) {
+    store.selectedProfileId = keep[0].id;
+    await storeSet('selectedProfileId', store.selectedProfileId);
+  }
+  await persistProfiles();
+  if (currentScreen === 'servers') renderServersPage();
+  return added;
+}
 function selectedProfileFor(engine) {
   const want = engine;
   const sel = selectedProfile();
@@ -631,16 +683,18 @@ function accountHTML() {
  * current when a connect tap lands. The interval is owned by
  * render(): started by the Mozilla page paint, stopped by
  * every render (stopMozillaStatusPolling above). */
-let mozillaStatusTimer = null;
+/* BUILD 2060: the status poll is the new controller's own
+ * startStatusPolling (2 s cadence, accounts every 3rd tick) —
+ * ONE poll, not app.js's telemetryEvery loop on top of it.
+ * The adapter's onStatusHook repaints the account card while
+ * the Mozilla page is shown; render() still stops the poll
+ * on every render, the page paint restarts it. */
 function stopMozillaStatusPolling() {
-  if (mozillaStatusTimer) { mozillaStatusTimer.stop(); mozillaStatusTimer = null; }
+  if (CTRLS.mozilla) CTRLS.mozilla.stopStatusPolling();
 }
 function startMozillaStatusPolling() {
   stopMozillaStatusPolling();
-  mozillaStatusTimer = telemetryEvery(() => {
-    if (currentScreen !== 'mozilla') { stopMozillaStatusPolling(); return; }
-    paintMozillaAccount().catch(() => {});
-  }, 2000);
+  if (CTRLS.mozilla) CTRLS.mozilla.startStatusPolling();
 }
 function render() {
   /* BUILD 2048 G5 (N3): a re-render dismisses an open SIGN-IN
@@ -903,6 +957,113 @@ function paintBarCells(eng, connected) {
   });
 }
 const ROUTING_LABELS = { 'global': 'Global', 'bypass-lan': 'Bypass LAN', 'bypass-iran': 'Bypass Iran', 'direct-all': 'Direct all' };
+/* BUILD 2060 (D-I7, 2g): the V2Ray page's subscription section
+ * (approved subs2 sample): a picker strip (All + one pill per
+ * subscription + UPDATE) and one card per subscription group —
+ * per-group Ping, server rows with the real measured ms (or the
+ * real error, never a placeholder), a Best footer, and "+N more
+ * in Servers". NO global sweep control anywhere on the page:
+ * ping is per-group (or per selected profile, the Ping chip in
+ * the Selected config card). Rows are the first 4 of the group
+ * in subscription order; the flag circle reuses the Servers
+ * page's protoGlyph (profiles carry no country field — the
+ * sample's DE/NL/GB codes are illustrative, not data).
+ * The module's members start empty: the first paint kicks one
+ * background fetch of all subscriptions, then feeds the
+ * fetched profiles into store.profiles. */
+let v2raySubsUpdating = false;
+let v2raySubsFetchedOnce = false;
+async function paintV2raySubs() {
+  const mount = document.getElementById('v2ray-subs');
+  if (!mount) return;
+  const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+  if (!S) { mount.innerHTML = '<div class="line">Subscription groups are not available in this build.</div>'; return; }
+  const groups = S.subscriptionGroups() || [];
+  const picker = S.getPicker();
+  const sel = selectedProfile();
+  const fmtTime = (ts) => {
+    if (!ts) return 'never';
+    const d = new Date(ts);
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  };
+  const pills = ['<span class="pill' + (picker === 'all' ? ' on' : '') + '" data-picker="all" data-ember-wired="1">All subscriptions</span>']
+    .concat(groups.map((g) => '<span class="pill' + (picker === g.id ? ' on' : '') + '" data-picker="' + esc(g.id) + '" data-ember-wired="1">' + esc(g.name) + '</span>')).join('');
+  const shown = picker === 'all' ? groups : groups.filter((g) => g.id === picker);
+  const cards = shown.map((g) => {
+    const rows = (g.profiles || []).slice(0, 4).map((r, i) => {
+      const isSel = sel && r.id === sel.id;
+      const isBest = g.best && r.name === g.best.name;
+      const ms = (typeof r.ms === 'number') ? r.ms + ' ms' : '\u2014';
+      const health = isSel ? '<div class="h sel">Selected</div>'
+        : isBest ? '<div class="h h-ok">Fast</div>'
+        : r.error ? '<div class="h" style="color:var(--red)">' + esc(String(r.error).slice(0, 40)) + '</div>' : '';
+      return '<div class="srow' + (i === 0 ? ' nb' : '') + '" data-profile="' + esc(r.id) + '" data-ember-wired="1">' +
+        '<span class="flag">' + esc(protoGlyph({ protocol: r.protocol })) + '</span>' +
+        '<div><div class="nm">' + esc(r.name) + '</div><div class="mt">' + esc((r.protocol || '').toUpperCase()) + (r.security ? ' \u00b7 ' + esc(r.security) : '') + ' \u00b7 ' + esc(r.address + ':' + r.port) + '</div></div>' +
+        '<div class="ping"><div class="p' + ((typeof r.ms === 'number' && r.ms < 300) ? ' h-ok' : '') + '">' + esc(ms) + '</div>' + health + '</div></div>';
+    }).join('');
+    const extra = Math.max(0, (g.profiles || []).length - 4);
+    const meta = (g.profiles || []).length + ' server' + ((g.profiles || []).length === 1 ? '' : 's') +
+      ' \u00b7 Updated ' + fmtTime(g.updatedAt) + (g.error ? ' \u00b7 ' + esc(String(g.error).slice(0, 60)) : '');
+    const foot = '<div class="sgfoot"><span>Best: ' + (g.best ? '<b>' + esc(g.best.name) + ' \u2014 ' + g.best.ms + ' ms</b>' : '<b>not measured yet</b>') +
+      '</span><span>' + (extra ? '+' + extra + ' more in Servers' : 'Servers holds the full list') + '</span></div>';
+    return '<div class="glass sgroup"><div class="sghead"><div><div class="sgname">' +
+      esc((g.builtin ? 'Built-in \u00b7 ' : '') + g.name) + '</div><div class="sgmeta">' + meta + '</div></div>' +
+      '<span class="btn btn-o" data-subping="' + esc(g.id) + '" data-ember-wired="1">Ping</span></div>' +
+      (rows || '<div class="line">No servers yet \u2014 tap Update to fetch this subscription.</div>') + foot + '</div>';
+  }).join('');
+  mount.innerHTML = '<div class="glass subpicker"><span class="pl">Subscriptions</span><div class="pills">' + pills +
+    '</div><span class="btn btn-o" data-subupdate="1" data-ember-wired="1">Update</span></div>' +
+    '<div class="subgrid">' + (cards || '<div class="line">No subscriptions yet.</div>') + '</div>';
+  mount.querySelectorAll('[data-picker]').forEach((el) => {
+    el.style.cursor = 'pointer';
+    el.onclick = () => { S.setPicker(el.dataset.picker); paintV2raySubs().catch(() => {}); };
+  });
+  const upd = mount.querySelector('[data-subupdate]');
+  if (upd) {
+    upd.style.cursor = 'pointer';
+    upd.onclick = async () => {
+      if (v2raySubsUpdating) return;
+      v2raySubsUpdating = true;
+      try {
+        await S.updateAllSubscriptions();
+        await syncSubsProfilesToStore();
+      } catch (e) { showSvcError(e); }
+      v2raySubsUpdating = false;
+      paintV2raySubs().catch(() => {});
+      if (currentScreen === 'v2ray') paintEnginePage();
+    };
+  }
+  mount.querySelectorAll('[data-subping]').forEach((el) => {
+    el.style.cursor = 'pointer';
+    el.onclick = async () => {
+      if (S.pingInFlight()) { showSvcNote('A ping run is already in progress.'); return; }
+      try {
+        await S.pingSubscription(el.dataset.subping, (m) => { if (m && m.done) paintV2raySubs().catch(() => {}); });
+      } catch (e) { showSvcError(e); }
+      paintV2raySubs().catch(() => {});
+    };
+  });
+  mount.querySelectorAll('[data-profile]').forEach((el) => {
+    el.style.cursor = 'pointer';
+    el.onclick = async () => {
+      store.selectedProfileId = el.dataset.profile;
+      await storeSet('selectedProfileId', store.selectedProfileId);
+      paintEnginePage();
+    };
+  });
+  /* First paint with no fetched data: one background fetch of
+   * all subscriptions (the module's members start empty). */
+  const total = groups.reduce((a, g) => a + (g.profiles || []).length, 0);
+  if (total === 0 && !v2raySubsUpdating && !v2raySubsFetchedOnce) {
+    v2raySubsFetchedOnce = true;
+    v2raySubsUpdating = true;
+    S.updateAllSubscriptions()
+      .then(() => syncSubsProfilesToStore())
+      .catch(() => {})
+      .finally(() => { v2raySubsUpdating = false; if (currentScreen === 'v2ray') paintV2raySubs().catch(() => {}); });
+  }
+}
 function paintEnginePage() {
   const eng = currentScreen;
   if (!ENGINES.includes(eng)) return;
@@ -936,8 +1097,7 @@ function paintEnginePage() {
     setStat(sess, 'exit', null);
     const line = sess && sess.querySelector('.line');
     if (line) line.textContent = 'Per-config traffic is counted and kept, as on Android — ' + profiles.length + ' config(s) on this machine.';
-    const subVal = krowVal(/subscriptions/i);
-    if (subVal) subVal.innerHTML = (store.subscriptions || []).length + ' list(s) <span class="chev">›</span>';
+    paintV2raySubs().catch(() => {});
     const rtVal = krowVal(/^routing$/i);
     if (rtVal) rtVal.innerHTML = esc(ROUTING_LABELS[settingGet('routingPreset')] || 'Global') + ' <span class="chev">›</span>';
     const dnsVal = krowVal(/^dns$/i);
@@ -1064,6 +1224,12 @@ function wireMozillaDonorHooks() {
   CTRLS.mozilla.donorStopHook = async (donor, face) => {
     if (donor !== 'v2ray') return;
     await stopV2rayDonorFace(face);
+  };
+  /* BUILD 2060: the controller's status poll reports each tick
+   * through this hook — repaint the account card while the
+   * Mozilla page is shown (the old loop's 2 s repaint). */
+  CTRLS.mozilla.onStatusHook = () => {
+    if (currentScreen === 'mozilla') paintMozillaAccount().catch(() => {});
   };
 }
 wireMozillaDonorHooks();
@@ -1842,18 +2008,17 @@ function mozillaAction(fn) {
  * so the paste hand-back below can only ever answer the live
  * flow's own session, never a settled or foreign one. */
 let mozillaSignInFlight = null;
-let mozillaSignInUsesView = false;
 async function mozillaSignIn() {
   if (mozillaSignInFlight) return mozillaSignInFlight;
   const p = (async () => {
     const st = await CTRLS.mozilla.mozillaSignInFlow({
-      // The contract path (G6): Mozilla's page opens in the
-      // app-controlled sign-in view; main intercepts the success
-      // navigation and the flow hands code+state to the core.
-      openSignInView: url => mozillaSignInView(url),
-      // Fallback only (no view bridge): system browser + the
-      // paste hand-back painted by paintMozillaSignInVerify.
-      openExternal: url => openExternalUrl(url),
+      /* BUILD 2060: the adapter opens its own app-controlled
+       * sign-in view (main intercepts the success navigation
+       * and the flow hands code+state to the core) — no view or
+       * browser options are passed any more; the adapter owns
+       * the view, and there is no external-browser fallback.
+       * The paste hand-back painted by paintMozillaSignInVerify
+       * is the only other way in. */
       // Intermediate need_* steps are answered in-app: the core's
       // own message is the prompt; the typed value goes back via
       // POST /api/signin/{id} {value}. BUILD 2048J (H4): a
@@ -1877,36 +2042,12 @@ async function mozillaSignIn() {
     return st;
   })();
   mozillaSignInFlight = p;
-  mozillaSignInUsesView = true; // the HTTP sign-in view helper is always present
-  /* BUILD 2048 G5 (L4): a flow starting NOW re-evaluates the
-   * disabled state of an already-painted paste-verify box —
-   * the box may have been painted by an earlier need_browser
-   * paint while no view flow was in flight. */
-  refreshMozillaVerifyDisabled();
   try { return await p; }
   finally {
     /* BUILD 2048 G5 (N3): the flow has settled — an answer
      * prompt it opened must not outlive it. */
     dismissEmberDialog();
-    if (mozillaSignInFlight === p) { mozillaSignInFlight = null; mozillaSignInUsesView = false; }
-  }
-}
-/* BUILD 2048 G5 (L4): re-evaluate the paste-verify box's
- * disabled state against the LIVE flight state (the view owns
- * the session while a view flow is in flight; the box is the
- * hand-back only in the no-view fallback). Safe to call when
- * no box is painted. */
-function refreshMozillaVerifyDisabled() {
-  const box = document.querySelector('.mozilla-verify');
-  if (!box) return;
-  const viewFlowInFlight = !!mozillaSignInFlight && mozillaSignInUsesView;
-  const input = box.querySelector('.mozilla-verify-input');
-  const btn = box.querySelector('.mozilla-verify-btn');
-  if (input) input.disabled = viewFlowInFlight;
-  if (btn) {
-    btn.disabled = viewFlowInFlight;
-    btn.style.opacity = viewFlowInFlight ? '0.5' : '';
-    btn.style.pointerEvents = viewFlowInFlight ? 'none' : '';
+    if (mozillaSignInFlight === p) { mozillaSignInFlight = null; }
   }
 }
 /* The verify box (BUILD 2048E): while a sign-in waits at
@@ -1931,19 +2072,12 @@ function paintMozillaSignInVerify() {
   card.appendChild(box);
   const btn = box.querySelector('.mozilla-verify-btn');
   const input = box.querySelector('.mozilla-verify-input');
-  /* BUILD 2048J (L4/H3): while the app-controlled VIEW flow is
-   * in flight, the view owns the session — the paste box is
-   * disabled so a pasted address cannot cross-answer the view
-   * flow's session. (In the no-view fallback the box stays
-   * enabled: there it IS the hand-back.) */
-  const viewFlowInFlight = !!mozillaSignInFlight && mozillaSignInUsesView;
-  if (input && viewFlowInFlight) input.disabled = true;
-  if (btn && viewFlowInFlight) { btn.disabled = true; btn.style.opacity = '0.5'; btn.style.pointerEvents = 'none'; }
+  /* BUILD 2060 (D-I6): the box is NEVER disabled during a
+   * view flow. The old guards existed to stop a paste
+   * cross-answering a DIFFERENT session; the new flow holds
+   * exactly ONE pending promise, so a paste can only answer
+   * the current flow's own session. */
   if (btn) btn.onclick = async () => {
-    /* G5 (L4): the guard reads the LIVE flight state, not the
-     * creation-time snapshot above — a flow may have started
-     * (or settled) after this box was painted. */
-    if (mozillaSignInFlight && mozillaSignInUsesView) return;
     try {
       const parsed = window.EmberControllers.parseMozillaSignInRedirect(input && input.value);
       if (!parsed) throw new Error('That is not Mozilla\u2019s sign-in success address — finish the sign-in on Mozilla\u2019s page and paste the address it lands on.');
@@ -4151,7 +4285,7 @@ async function toggleConnect(engine) {
       else {
         // The selected profile may be a sing-box profile even though
         // selectedProfileFor(engine) only matches engine 'v2ray'.
-        const sel = selectedProfile();
+        const sel = selectedProfileFromPicker() || selectedProfile();
         const p = (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) ? sel : selectedProfileFor(engine);
         if (!p) throw new Error('No ' + ENGINE_LABEL[engine] + ' config selected — import one on the Servers page first.');
         if (p.quarantined) throw new Error('Profile "' + p.name + '" is quarantined by the ping sweep — restore it on the Servers page first.');

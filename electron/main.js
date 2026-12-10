@@ -38,8 +38,13 @@ const { createBoundary, installUncaughtPolicy } = require('./host/manager-bounda
 const { ProcManager } = require('./host/proc-manager');
 const { TunManager } = require('./host/tun-manager');
 const { LanternManager, isLanternDataPath } = require('./host/lantern-manager');
-const { MozillaTailGate, attachMozillaTailer, captureMozillaOffset,
-  mozillaLogDir, mozillaDataDirFromArgs } = require('./host/mozilla-tailer');
+/* BUILD 2060 (engine phase): the Mozilla tailer is DELETED —
+ * the core's log API replaces file tailing (driver logs()
+ * polling, mozillaStartViaDriver below). The host constructs
+ * the arman driver here: MozillaCoreProcess owns the core's
+ * spawn/adopt/move/stop, MozillaCoreApi is the typed client
+ * the HTTP API exposes (see mozillaDriverApi). */
+const { MozillaCoreProcess, MozillaCoreApi, MozillaCoreLocator } = require('./host/mozilla-arman-driver');
 const { Converge } = require('./host/converge');
 const { QuitSettle } = require('./host/quit-settle');
 const { createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
@@ -113,15 +118,15 @@ function probeJobBackend() {
 let wsBroadcast = null;
 let httpApiPort = 0;
 const emitSvcEvent = (ev) => { try { if (typeof wsBroadcast === 'function') wsBroadcast(ev); } catch {} };
-/* BUILD 2050 (WS-B §5 item 3): the Mozilla drain-before-exit
- * gate sits at proc-manager's emit sink — a mozilla proc.exit
- * is delivered only after the log tailer's final drain, so
- * tailed lines always land first in the real host. */
-const mozillaGate = new MozillaTailGate({});
+/* BUILD 2050 (WS-B §5 item 3): RETIRED in BUILD 2060 — the
+ * Mozilla drain-before-exit gate died with the tailer (the
+ * driver polls the core's log API instead; see
+ * mozillaStartViaDriver). proc-manager's emit sink is the
+ * plain R-33 sink now. */
 const procManager = new ProcManager({
   corePaths, log: hostLog, boundary: hostBoundary,
   job: jobBackend, reaper: createReaper({ log: hostLog }),
-  emit: mozillaGate.wrapEmit(emitSvcEvent),
+  emit: emitSvcEvent,
   /* R-07 exception + WS-B §5 item 1: Lantern paths are NEVER
    * created by the generic ensureSpawnDirs — lantern-manager's
    * R-24 prepare/repair owns %ProgramData%\Lantern and its
@@ -159,30 +164,130 @@ const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager
 const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, log: hostLog });
 installUncaughtPolicy({ log: hostLog, settle: () => { try { quitSettle.syncSettle(); } catch {} } });
 
+/* ---------- BUILD 2060: Mozilla core, driver-owned ----------
+ * The arman driver (host/mozilla-arman-driver.js) owns the
+ * core's lifecycle: MozillaCoreProcess.connect() adopts a
+ * running core or spawns it (stdin-pipe leash, failedFast
+ * <15 s, port-move budget 3), stop() asks it to exit then
+ * closes stdin. proc-manager no longer spawns mozilla — the
+ * tailer + its gate died with the old shape (D-I1).
+ * Construction is LAZY: mozillaDataDir() reads app userData,
+ * which is only settled after the packaged setPath below, so
+ * the instance is built on first use (after app ready), never
+ * at module scope. */
+let _mozillaCoreProcess = null;
+function mozillaCoreProcess() {
+  if (!_mozillaCoreProcess) {
+    _mozillaCoreProcess = new MozillaCoreProcess({
+      executable: path.join(coreDir(), 'firefox-vpn-core.exe'),
+      dataDir: mozillaDataDir(),
+    });
+  }
+  return _mozillaCoreProcess;
+}
+/* The typed client, located per call: reads local-api.token +
+ * config.json listen fresh each time, so token rotation and a
+ * driver port-move are picked up without a restart. Throws
+ * MozillaCoreUnavailable ('notAnswering' when no core/token)
+ * when nothing answers — the typed routes shape that into the
+ * old {status:0, error} answer. */
+async function mozillaDriverApi() {
+  return MozillaCoreApi.locate(mozillaDataDir());
+}
+/* The proc.state shape for the driver-owned core (proc-manager
+ * no longer holds a 'mozilla' record). */
+function mozillaDriverState() {
+  const proc = mozillaCoreProcess();
+  const owned = proc.owned;
+  return { name: 'mozilla', running: owned, pid: owned ? proc.pid : null, exitCode: -1, exited: !owned };
+}
+/* Ensure the core is up, via the driver (the renderer's
+ * deps.ensureCoreRunning calls this through POST
+ * /api/mozilla/ensure-core). prepareMozillaData runs first:
+ * it still owns the corrupt-config honesty (backup + fail)
+ * and the live-core adoption the driver's connect() does not
+ * do. connect() then adopts or spawns; a 'starting' problem
+ * means "come back in a moment" — the renderer polls this
+ * route until ok or a terminal problem. On success the
+ * host's currentMozillaListen is re-aimed at the listen the
+ * driver actually settled on (a _moveApi port move writes
+ * config.json under us), and the logs() poller starts. */
+async function mozillaEnsureCore(opts) {
+  const prep = await prepareMozillaData();
+  if (!prep || !prep.ok) {
+    return { ok: false, problem: 'prepare', error: (prep && prep.error) || 'Mozilla core data dir could not be prepared.' };
+  }
+  const proc = mozillaCoreProcess();
+  if (opts && opts.retry) proc.retryNow();
+  try {
+    const api = await proc.connect();
+    try {
+      currentMozillaListen = await MozillaCoreLocator.dashboardListen(mozillaDataDir());
+    } catch { /* the base stays as prepared */ }
+    startMozillaLogPoll(api);
+    return { ok: true, base: api.endpoint.baseUri, owned: proc.owned };
+  } catch (e) {
+    if (e && e.name === 'MozillaCoreUnavailable') {
+      return { ok: false, problem: e.problem || 'notAnswering', error: e.message || String(e) };
+    }
+    throw e;
+  }
+}
+/* Polite driver stop (proc.stop mozilla + before-quit): ask
+ * the core to exit, then close stdin; the driver waits ≤3 s
+ * for the proxy to restore. The log poller stops with it. */
+async function mozillaStopDriverCore() {
+  const proc = mozillaCoreProcess();
+  stopMozillaLogPoll();
+  let api = null;
+  try { api = await mozillaDriverApi(); } catch { api = null; }
+  await proc.stop(api);
+  return mozillaDriverState();
+}
+/* BUILD 2060: the tailer's replacement — the core's log API,
+ * polled. GET /api/logs?after=<last entry id> returns the
+ * ring buffer's entries above it (core logx.Hub.Since); each
+ * entry rides the same proc.output event the tailer's lines
+ * used to, so the Logs page + service log see the core's
+ * lines unchanged. Polls every 2 s while the core is owned;
+ * a failed poll stops the poller (the next ensure-core
+ * restarts it) — a dead core never spins the timer. */
+let mozillaLogPollTimer = null;
+let mozillaLogAfter = 0;
+function startMozillaLogPoll(api) {
+  if (mozillaLogPollTimer) return;
+  mozillaLogAfter = 0;
+  const tick = async () => {
+    try {
+      const entries = await api.logs(mozillaLogAfter);
+      for (const e of entries || []) {
+        if (e && typeof e.id === 'number' && e.id > mozillaLogAfter) mozillaLogAfter = e.id;
+        if (e && typeof e.message === 'string') {
+          emitSvcEvent({ event: 'proc.output', data: { name: 'mozilla', line: e.message } });
+        }
+      }
+    } catch {
+      stopMozillaLogPoll();
+    }
+  };
+  mozillaLogPollTimer = setInterval(() => { tick().catch(() => {}); }, 2000);
+  tick().catch(() => {});
+}
+function stopMozillaLogPoll() {
+  if (mozillaLogPollTimer) { clearInterval(mozillaLogPollTimer); mozillaLogPollTimer = null; }
+}
+
 /* The transport edge (R-33, completed by WS-E): svc:call
  * routes proc.* to proc-manager and every other family to its
  * manager, in-process; shell.log (R-32) is a direct host-log
  * write with the service verb's sanitisation. There is no
- * pipe fallback: an unknown method rejects honestly. */
+ * pipe fallback: an unknown method rejects honestly.
+ * BUILD 2060: 'mozilla' procs are driver-owned (above) — the
+ * proc-manager verbs answer from the driver instead. */
 function mozillaStart(p) {
-  /* WS-B §5 item 3 (R-30): the S-8 offset capture happens
-   * BEFORE the spawn (the day file's size at the moment the
-   * start is requested); the tailer attaches after the spawn
-   * returns, primed at that offset, and its lines enter
-   * through proc-manager's ONE handleLine path. A spawn
-   * without -data-dir gets no tailer (logged, as Go does). */
-  const dataDir = mozillaDataDirFromArgs(p.args);
-  let logDir = null, off = 0;
-  if (dataDir) { logDir = mozillaLogDir(dataDir); off = captureMozillaOffset(logDir, () => new Date()); }
-  else hostLog.log('ember-host: mozilla spawn carries no -data-dir — no log tailer attached');
-  return procManager.start(withExeKey(p, corePaths)).then((st) => {
-    if (logDir) {
-      const rec = procManager.procs.get(String(p.name));
-      const tailer = attachMozillaTailer({ logDir, primeOffset: off, log: hostLog,
-        emitLine: (stream, line) => { if (rec) procManager.handleLine(rec, stream, line); } });
-      mozillaGate.attach(tailer);
-    }
-    return st;
+  return mozillaEnsureCore({}).then((r) => {
+    if (!r.ok) throw new Error('Mozilla core could not be started: ' + (r.error || r.problem));
+    return mozillaDriverState();
   });
 }
 const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, params) => {
@@ -190,19 +295,15 @@ const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, p
   switch (method) {
     case 'proc.start': return p.name === 'mozilla' ? mozillaStart(p) : procManager.start(withExeKey(p, corePaths));
     case 'proc.stop': {
-      if (p.name === 'mozilla') {
-        /* BUILD 2059 (Phase 3, Mozilla — arman core_process.dart
-         * stop()): a polite stop asks the core to exit FIRST
-         * (POST /api/app/exit, 3 s timeout, errors ignored —
-         * a core already gone answers nothing), THEN the
-         * service's stop path runs (procManager.stop closes
-         * stdin first per 2056 L2, grace, kill). */
-        try { await mozillaDashboard({ method: 'POST', path: '/api/app/exit', timeoutMs: 3000 }); } catch { /* the stop path below decides */ }
-      }
+      if (p.name === 'mozilla') return mozillaStopDriverCore();
       return procManager.stop(p.name);
     }
-    case 'proc.state': return procManager.state(p.name);
-    case 'proc.states': return procManager.states();
+    case 'proc.state': return p.name === 'mozilla' ? mozillaDriverState() : procManager.state(p.name);
+    case 'proc.states': {
+      const all = procManager.states();
+      all.push(mozillaDriverState());
+      return all;
+    }
     case 'proc.write': await procManager.write(p.name, p.line); return null;
     case 'proc.close-stdin': await procManager.closeStdin(p.name); return null;
     default: throw new Error('unknown proc method ' + String(method));
@@ -312,6 +413,11 @@ const httpApi = createHttpApi({
   backupExport, backupImport, writeEngineConfig,
   prepareMozillaData, mozillaRecordedListen, mozillaAdoptRecordedListen,
   mozillaCurrentBase: mozillaApiBase, mozillaClearSignInStorage, prepareLanternData, lanternLogs,
+  /* BUILD 2060: the arman driver, exposed through the HTTP API —
+   * mozillaEnsureCore (POST /api/mozilla/ensure-core) owns the
+   * core lifecycle; mozillaDriverApi locates the typed client
+   * the /api/mozilla/* routes call. */
+  mozillaEnsureCore, mozillaDriverApi,
   startSignInView: startMozillaSignInView,
   closeSignInViewById: closeMozillaSignInViewById,
   currentSignInViewId: () => mozillaSignInViewId,
@@ -1820,6 +1926,12 @@ else {
     if (NO_SYSTEM) { logNoSystem('the quit settle (before-quit held settle)'); return; }
     e.preventDefault();
     await quitSettle.settleForQuit();
+    /* BUILD 2060: the driver-owned Mozilla core is stopped
+     * politely here (exit POST + close stdin, ≤3 s) — the
+     * proc-manager stopAll above never sees it. A session-end
+     * quit never reaches this handler; there the stdin-pipe
+     * leash ends the core when this process dies. */
+    try { await mozillaStopDriverCore(); } catch {}
     quitSettled = true;
     app.quit();
   });

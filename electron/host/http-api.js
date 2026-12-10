@@ -410,12 +410,46 @@ function createHttpApi(deps) {
     res.end(data);
   }
 
-  /* ---------- route table (R-HTTP §2.2: 54 KEEP routes
-   * + the sign-in long-poll fallback) ----------
+  /* ---------- route table (R-HTTP §2.2: 57 pre-2060 routes
+   * + the sign-in long-poll fallback + BUILD 2060's 24
+   * typed Mozilla routes, the ensure-core route and the 5
+   * V2Ray routes = 87 entries) ----------
    * Handler ctx: { params, body }. A returned value becomes
    * {ok:true, result}; a throw becomes {ok:false, error}
    * (always HTTP 200, D-25). The J4 handler is the SSE
    * exception: it owns the response (sse: true). */
+  /* ---------- BUILD 2060: typed Mozilla routes ----------
+   * The arman driver (host/mozilla-arman-driver.js) is the
+   * Mozilla core's typed client. Each POST /api/mozilla/<name>
+   * below maps one driver method the renderer bridge needs,
+   * with the method's arguments in the JSON body. The generic
+   * dashboard + dashboard-stream routes stay (T8/T9 pin them;
+   * diagnostics surface). The result shape is the OLD api()
+   * shape {status, json, text}: a core HTTP error rides as
+   * {status, json:{error}} and a dead core as {status:0,
+   * error} — the renderer's bridge re-throws those as the
+   * driver's own error classes (MozillaCoreApiError with
+   * .statusCode, MozillaCoreUnavailable with .problem), so
+   * the controller's error handling is unchanged. Methods
+   * the controller never calls (settings, saveSettings,
+   * connections, routing, exitCore, openFolder, logs) get NO
+   * route — the host uses them in-process only. */
+  function mozBody(c) { return (c && c.body && typeof c.body === 'object') ? c.body : {}; }
+  async function mozillaTypedRoute(fn) {
+    try {
+      const api = await needFn('mozillaDriverApi')();
+      const json = await fn(api);
+      return { status: 200, json: json === undefined ? null : json };
+    } catch (e) {
+      if (e && typeof e.statusCode === 'number') {
+        return { status: e.statusCode, json: { error: e.message || ('HTTP ' + e.statusCode) } };
+      }
+      if (e && e.name === 'MozillaCoreUnavailable') {
+        return { status: 0, error: e.message || String(e) };
+      }
+      throw e;
+    }
+  }
   function needFn(name) {
     const fn = deps[name];
     if (typeof fn !== 'function') throw new Error('http-api: host dependency ' + name + ' is not wired');
@@ -473,6 +507,41 @@ function createHttpApi(deps) {
     { method: 'POST', pattern: ['api', 'net', 'fetch-text'], run: (c) => needFn('fetchText')(c.body) },
     { method: 'POST', pattern: ['api', 'mozilla', 'dashboard'], run: (c) => needFn('mozillaDashboard')(c.body) },
     { method: 'POST', pattern: ['api', 'mozilla', 'dashboard-stream'], sse: true, run: dashboardStreamRoute },
+    /* BUILD 2060: the typed Mozilla routes (driver methods the
+     * renderer bridge needs — see the helper above). */
+    { method: 'POST', pattern: ['api', 'mozilla', 'ensure-core'], run: (c) => needFn('mozillaEnsureCore')(mozBody(c)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'status'], run: () => mozillaTypedRoute((api) => api.status()) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'accounts'], run: () => mozillaTypedRoute((api) => api.accounts()) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'test'], run: () => mozillaTypedRoute((api) => api.test()) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'retry'], run: () => mozillaTypedRoute((api) => api.retry()) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'restart-proxy'], run: () => mozillaTypedRoute((api) => api.restartProxy()) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'set-power'], run: (c) => mozillaTypedRoute((api) => api.setPower(mozBody(c).on === true)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'set-system-proxy'], run: (c) => mozillaTypedRoute((api) => api.setSystemProxy(mozBody(c).mode)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'activate-account'], run: (c) => mozillaTypedRoute((api) => api.activateAccount(mozBody(c).id)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'set-account-enabled'], run: (c) => mozillaTypedRoute((api) => api.setAccountEnabled(mozBody(c).id, mozBody(c).enabled === true)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'refresh-account'], run: (c) => mozillaTypedRoute((api) => api.refreshAccount(mozBody(c).id)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'remove-account'], run: (c) => mozillaTypedRoute((api) => api.removeAccount(mozBody(c).id)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'set-account-order'], run: (c) => mozillaTypedRoute((api) => api.setAccountOrder(mozBody(c).ids)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'start-signin-password'], run: (c) => mozillaTypedRoute((api) => api.startSignInPassword(mozBody(c).email, mozBody(c).password)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'start-signin-again'], run: (c) => mozillaTypedRoute((api) => api.startSignInAgain(mozBody(c).accountId)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'start-browser-signin-pkce'], run: () => mozillaTypedRoute((api) => api.startBrowserSignInPKCE()) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'signin-state'], run: (c) => mozillaTypedRoute((api) => api.signInState(mozBody(c).id)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'answer-signin'], run: (c) => mozillaTypedRoute((api) => api.answerSignIn(mozBody(c).id, mozBody(c).value)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'answer-browser-signin'], run: (c) => mozillaTypedRoute((api) => api.answerBrowserSignIn(mozBody(c).id, mozBody(c).result)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'cancel-signin'], run: (c) => mozillaTypedRoute((api) => api.cancelSignIn(mozBody(c).id)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'login-link'], run: () => mozillaTypedRoute((api) => api.loginLink()) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'locations'], run: () => mozillaTypedRoute((api) => api.locations()) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'set-location'], run: (c) => mozillaTypedRoute((api) => api.setLocation(mozBody(c).country)) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'prepare-bootstrap'], run: (c) => mozillaTypedRoute((api) => api.prepareBootstrap(mozBody(c))) },
+    { method: 'POST', pattern: ['api', 'mozilla', 'save-bootstrap-relay'], run: (c) => mozillaTypedRoute((api) => api.saveBootstrapRelay(mozBody(c).url, mozBody(c).key)) },
+    /* BUILD 2060 (V2Ray): the five manager routes, exactly
+     * the v2ray worker's §Integration patch — each forwards
+     * to the v2ray-manager hostCall family. */
+    { method: 'POST', pattern: ['api', 'v2ray', 'fetch-subscription'], run: (c) => needFn('hostCall')('v2ray.fetchSubscription', c.body) },
+    { method: 'POST', pattern: ['api', 'v2ray', 'ping-profile'], run: (c) => needFn('hostCall')('v2ray.pingProfile', c.body) },
+    { method: 'POST', pattern: ['api', 'v2ray', 'speed-test'], run: (c) => needFn('hostCall')('v2ray.speedTest', c.body) },
+    { method: 'POST', pattern: ['api', 'v2ray', 'validate-config'], run: (c) => needFn('hostCall')('v2ray.validateConfig', c.body) },
+    { method: 'POST', pattern: ['api', 'v2ray', 'stats'], run: (c) => needFn('hostCall')('v2ray.readStats', c.body) },
     { method: 'POST', pattern: ['api', 'net', 'speed-test'], run: (c) => needFn('speedTest')(c.body) },
     { method: 'POST', pattern: ['api', 'net', 'dns-probe'], run: (c) => needFn('dnsProbe')(c.body) },
     // K. store / secrets — K4 (secrets.get) implemented: the
@@ -544,12 +613,61 @@ function createHttpApi(deps) {
    * sniffing: a line event is always a stream line, a final
    * event is always the whole answer (M5 — the old numeric
    * `status` field sniff is retired on both sides). */
+  /* BUILD 2060 (D-I2): the ping half of J4 — the driver's
+   * pingLocationsLive streams the vendored core's raw
+   * LocationPing lines; this route re-emits each as an SSE
+   * data event and the driver's {done} resolution as the done
+   * data line, then the final event — the renderer's view is
+   * byte-identical to the old generic stream (T9 pins it).
+   * A core HTTP error (e.g. the 409 no-pass refusal) rides
+   * as exactly ONE final event with its status + json.error;
+   * a dead core as {status:0, error}, which is what the
+   * renderer's batch fallback keys on. */
+  async function mozillaPingStreamRoute(ctx, res) {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+      'x-content-type-options': 'nosniff',
+    });
+    const sendLine = (obj) => {
+      try { res.write('data: ' + (typeof obj === 'string' ? obj : JSON.stringify(obj)) + '\n\n'); } catch {}
+    };
+    const sendFinal = (obj) => {
+      try { res.write('event: final\ndata: ' + (typeof obj === 'string' ? obj : JSON.stringify(obj)) + '\n\n'); } catch {}
+    };
+    const body = (ctx.body && ctx.body.body && typeof ctx.body.body === 'object') ? ctx.body.body : {};
+    const codes = Array.isArray(body.codes) ? body.codes : [];
+    const fresh = body.fresh === true;
+    try {
+      const api = await needFn('mozillaDriverApi')();
+      const { promise } = api.pingLocationsLive(codes, { fresh, onEvent: (loc) => sendLine(loc) });
+      const done = await promise;
+      sendLine({ done: true, pinged_at: (done && done.pingedAt) || null, measured: (done && done.measured) || 0 });
+      sendFinal({ status: 200, streamed: true });
+    } catch (e) {
+      if (e && typeof e.statusCode === 'number') {
+        sendFinal({ status: e.statusCode, json: { error: e.message || ('HTTP ' + e.statusCode) } });
+      } else {
+        sendFinal({ status: 0, error: String((e && e.message) || e) });
+      }
+    }
+    try { res.end(); } catch {}
+  }
+
   async function dashboardStreamRoute(ctx, req, res) {
     const validate = needFn('mozillaValidate');
     const v = validate(ctx.body, 'net:httpLocalStream', false);
     if (v.refusal) {
       sendJson(res, 200, okResult(v.refusal));
       return;
+    }
+    /* BUILD 2060 (D-I2): the ping path goes through the
+     * driver (above); every other path keeps the generic
+     * loopback stream. The validation above still guards
+     * both (H1 refusals are whole answers, unchanged). */
+    if (ctx.body && ctx.body.path === '/api/locations/ping') {
+      return mozillaPingStreamRoute(ctx, res);
     }
     res.writeHead(200, {
       'content-type': 'text/event-stream',

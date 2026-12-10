@@ -465,7 +465,17 @@ class MozillaArmanController {
         if (cancelled()) return { status: 'cancelled' };
         return prepared;
       }
-      if (donor === 'off') return { status: 'proceed' };
+      if (donor === 'off') {
+        /* BUILD 2060 (Low-3): the connect gate (force=false)
+         * already returned 'proceed' above, so reaching here
+         * means a FORCED (manual) prepare. With a fresh pass
+         * there is nothing to do (proceed); with a STALE pass
+         * and no donor there is no egress to bootstrap through
+         * — fail honestly and name the donor choice, never a
+         * false "prepared". Regression lock: repair2049e Low-3. */
+        if (this.passFreshEnough(status.pass_expires_at)) return { status: 'proceed' };
+        return { status: 'failed', message: 'Bootstrap via off failed: no donor is chosen to prepare through.' };
+      }
       return await this._prepareViaDonor(donor, gen);
     } catch (err) {
       if (cancelled()) return { status: 'cancelled' };
@@ -508,12 +518,25 @@ class MozillaArmanController {
     if (typeof this.deps.donorStart !== 'function') {
       throw new Error(`Bootstrap via ${donor} failed.`);
     }
-    const face = await this.deps.donorStart(donor);
+    /* BUILD 2060 (Blocker): the exemption window must open
+     * BEFORE the await — the donor's own cascade fires DURING
+     * its start (the hook runs the donor's start, which emits
+     * the cascade), and the old code set _startingDonor only
+     * after the await returned, so the exemption never applied
+     * and every self-cascade cancelled the prepare.
+     * Regression lock: repair2049's self-cascade leg. */
+    this._startingDonor = donor;
+    let face;
+    try {
+      face = await this.deps.donorStart(donor);
+    } catch (e) {
+      if (this._startingDonor === donor) this._startingDonor = null;
+      throw e;
+    }
     // The hook reports whether the donor was already live (borrowed) or was
     // started by this handoff (owned). Borrowed donors are never stopped.
     const owned = !(face && face.borrowed === true);
     this._activeDonorFace = face;
-    this._startingDonor = donor;
     return { face, owned };
   }
 
@@ -611,7 +634,7 @@ class MozillaArmanController {
     const started = await api.startBrowserSignInPKCE();
     const id = started && started.id;
     if (!id) throw new Error('Sign-in did not start.');
-    const ctx = { id, viewResult: undefined, viewDone: false, superseded: false };
+    const ctx = { id, viewResult: undefined, viewDone: false, superseded: false, viewOpenError: null };
     if (typeof onState === 'function') {
       try { onState(started); } catch { /* paint must not break the flow */ }
     }
@@ -634,7 +657,14 @@ class MozillaArmanController {
       viewOpened = true;
       viewPromise = openSignInView(authUrl).then(
         (result) => { ctx.viewResult = result; ctx.viewDone = true; return result; },
-        () => { ctx.viewResult = null; ctx.viewDone = true; return null; },
+        /* BUILD 2060 (M4): a view that FAILS TO OPEN is a host
+         * failure, not a user back-out — keep the rejection so
+         * the poll loop throws it WITHOUT a session DELETE
+         * (the old code mapped every rejection to null, so a
+         * refused open DELETEs the session like a deliberate
+         * cancel). A null RESULT (user closed the view) still
+         * takes the back-out branch below. */
+        (err) => { ctx.viewOpenError = err; ctx.viewDone = true; return null; },
       );
     } else {
       ctx.viewDone = true;
@@ -672,6 +702,9 @@ class MozillaArmanController {
           return { status: 'cancelled' };
         }
         if (state.step === SIGN_IN_STEPS.needBrowser && ctx.viewDone) {
+          /* BUILD 2060 (M4): the view never opened — fail with
+           * the host's own words, no session DELETE. */
+          if (ctx.viewOpenError) throw ctx.viewOpenError;
           // The view settled: hand the intercepted result to the core.
           // (Only reachable when a view was actually opened; without a view
           // the flow throws above instead of cancelling a session nobody
@@ -977,4 +1010,19 @@ if (typeof module !== 'undefined' && module.exports) {
     mozillaConfirmedBy,
     MozillaArmanController,
   };
+}
+
+// BUILD 2060 (integration): renderer (browser) export — the
+// shell loads this file with a <script> tag before
+// controllers.js, so the class + the shared helpers hang on
+// window for the controllers.js adapter. (Node contract tests
+// take the module.exports branch above; the suite's
+// evalRenderer loads this file sandboxed with a local module,
+// so BOTH branches fire there and the class lands on window
+// either way.)
+if (typeof window !== 'undefined') {
+  window.MozillaArmanController = MozillaArmanController;
+  window.mozillaPassFreshEnough = mozillaPassFreshEnough;
+  window.mozillaProxyOn = mozillaProxyOn;
+  window.mozillaConfirmedBy = mozillaConfirmedBy;
 }

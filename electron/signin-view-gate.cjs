@@ -3,7 +3,9 @@
  * CJS module with NO Electron imports — main.js requires it for
  * the ember:mozillaSignInView handler and the success
  * intercept, and the CI contract leg
- * (tools/harness2052-mozilla-contract-leg.cjs) requires the
+ * (BUILD 2060: tools/harness2052-mozilla-contract-leg.cjs was
+ * deleted with the tailer; the gate is now pinned by
+ * tools/mozilla2060-contract-test.cjs, which requires the
  * SAME module to pin the gate against the real core's issued
  * auth_url, so the gate can never again be coded against a doc
  * instead of the binary (the 2052 defect: main.js gated on

@@ -580,6 +580,10 @@ class MozillaCoreProcess {
 
   get owned() { return this._process !== null && this._running; }
 
+  // BUILD 2060 integration: the host's proc.state shape for a
+  // driver-owned core carries the child pid (null when not owned).
+  get pid() { return this._process ? this._process.pid : null; }
+
   get _stderrDetail() {
     const parts = [
       ...this._stderrFirst,

@@ -66,8 +66,7 @@ const { createBoundary } = require('../host/manager-boundary');
 const { ProcManager } = require('../host/proc-manager');
 const { TunManager } = require('../host/tun-manager');
 const { LanternManager, isLanternDataPath } = require('../host/lantern-manager');
-const { MozillaTailGate, attachMozillaTailer, captureMozillaOffset,
-  mozillaLogDir, mozillaDataDirFromArgs } = require('../host/mozilla-tailer');
+const { MozillaCoreProcess, MozillaCoreApi, MozillaCoreLocator } = require('../host/mozilla-arman-driver');
 const { createSvcRouter, withExeKey } = require('../host/integration');
 const { createKillswitchRun, killswitchExePath } = require('../host/killswitch-helper');
 const { loadMainBlocks, loadMainHandlers } = require('./main-blocks.cjs');
@@ -408,8 +407,13 @@ async function startFakeCore() {
       if (p === '/api/locations' && method === 'GET') return json(res, 200, { locations: [{ code: 'DE', name: 'Germany' }] });
       if (p === '/api/location' && method === 'POST') return json(res, 200, {});
       if (p === '/api/proxy/restart' && method === 'POST') return json(res, 200, {});
-      if (p === '/api/locations/ping' && method === 'POST') {
-        if (fakeCoreNoPass) return json(res, 409, { error: 'no usable pass: fixture has no Guardian pass' });
+      /* BUILD 2060: the host's logs() poller (the tailer's
+       * replacement) reads GET /api/logs?after=<id>; the
+       * fixture core keeps no log buffer, so it answers the
+       * empty ring — the poller proves its path without
+       * emitting lines. */
+      if (p === '/api/logs' && method === 'GET') return json(res, 200, { entries: [] });
+      if (p === '/api/locations/ping' && method === 'POST') {        if (fakeCoreNoPass) return json(res, 409, { error: 'no usable pass: fixture has no Guardian pass' });
         res.writeHead(200, { 'content-type': 'application/x-ndjson' });
         let body = {};
         try { body = JSON.parse(bodyText || '{}'); } catch {}
@@ -654,38 +658,105 @@ async function buildHost() {
    * their table keys exactly as on the packaged host. */
   corePaths = createCorePaths(INSTALL_ROOT || APP_ROOT);
   jobBackend = createJobBackend({ log: hostLog });
-  const mozillaGate = new MozillaTailGate({});
+  /* BUILD 2060: the tailer + its gate are DELETED — the
+   * Mozilla core is driver-owned in main.js (D-I1) and this
+   * replica mirrors it exactly (same functions, fixture
+   * data dir USER_DATA, fixture core dir APP_ROOT/core). */
   procManager = new ProcManager({
     corePaths, log: hostLog, boundary: hostBoundary, job: jobBackend,
-    reaper: createReaper({ log: hostLog }), emit: mozillaGate.wrapEmit(emitSvcEvent),
+    reaper: createReaper({ log: hostLog }), emit: emitSvcEvent,
     skipSpawnDir: isLanternDataPath,
   });
   tunManager = new TunManager({ proc: procManager, log: hostLog, emit: emitSvcEvent, appExeName: 'node' });
   lanternManager = new LanternManager({ corePaths, log: hostLog, procManager });
-  /* mozillaStart — main.js's verbatim shape (tailer offset captured
-   * BEFORE the spawn, tailer attached after, through the shared
-   * MozillaTailGate so a mozilla proc.exit waits for the drain). */
-  async function mozillaStart(p) {
-    const dataDir = mozillaDataDirFromArgs(p.args);
-    let logDir = null, off = 0;
-    if (dataDir) { logDir = mozillaLogDir(dataDir); off = captureMozillaOffset(logDir, () => new Date()); }
-    else hostLog.log('ember-host: mozilla spawn carries no -data-dir — no log tailer attached');
-    const st = await procManager.start(withExeKey(p, corePaths));
-    if (logDir) {
-      const rec = procManager.procs.get(String(p.name));
-      const tailer = attachMozillaTailer({ logDir, primeOffset: off, log: hostLog,
-        emitLine: (stream, line) => { if (rec) procManager.handleLine(rec, stream, line); } });
-      mozillaGate.attach(tailer);
+  let _mozillaCoreProcess = null;
+  function mozillaCoreProcess() {
+    if (!_mozillaCoreProcess) {
+      _mozillaCoreProcess = new MozillaCoreProcess({
+        executable: path.join(APP_ROOT, 'core', 'firefox-vpn-core.exe'),
+        dataDir: USER_DATA,
+      });
     }
-    return st;
+    return _mozillaCoreProcess;
+  }
+  async function mozillaDriverApi() {
+    return MozillaCoreApi.locate(USER_DATA);
+  }
+  function mozillaDriverState() {
+    const proc = mozillaCoreProcess();
+    const owned = proc.owned;
+    return { name: 'mozilla', running: owned, pid: owned ? proc.pid : null, exitCode: -1, exited: !owned };
+  }
+  async function mozillaEnsureCore(opts) {
+    const prep = await B.prepareMozillaData();
+    if (!prep || !prep.ok) {
+      return { ok: false, problem: 'prepare', error: (prep && prep.error) || 'Mozilla core data dir could not be prepared.' };
+    }
+    const proc = mozillaCoreProcess();
+    if (opts && opts.retry) proc.retryNow();
+    try {
+      const api = await proc.connect();
+      startMozillaLogPoll(api);
+      return { ok: true, base: api.endpoint.baseUri, owned: proc.owned };
+    } catch (e) {
+      if (e && e.name === 'MozillaCoreUnavailable') {
+        return { ok: false, problem: e.problem || 'notAnswering', error: e.message || String(e) };
+      }
+      throw e;
+    }
+  }
+  async function mozillaStopDriverCore() {
+    const proc = mozillaCoreProcess();
+    stopMozillaLogPoll();
+    let api = null;
+    try { api = await mozillaDriverApi(); } catch { api = null; }
+    await proc.stop(api);
+    return mozillaDriverState();
+  }
+  let mozillaLogPollTimer = null;
+  let mozillaLogAfter = 0;
+  function startMozillaLogPoll(api) {
+    if (mozillaLogPollTimer) return;
+    mozillaLogAfter = 0;
+    const tick = async () => {
+      try {
+        const entries = await api.logs(mozillaLogAfter);
+        for (const e of entries || []) {
+          if (e && typeof e.id === 'number' && e.id > mozillaLogAfter) mozillaLogAfter = e.id;
+          if (e && typeof e.message === 'string') {
+            emitSvcEvent({ event: 'proc.output', data: { name: 'mozilla', line: e.message } });
+          }
+        }
+      } catch {
+        stopMozillaLogPoll();
+      }
+    };
+    mozillaLogPollTimer = setInterval(() => { tick().catch(() => {}); }, 2000);
+    tick().catch(() => {});
+  }
+  function stopMozillaLogPoll() {
+    if (mozillaLogPollTimer) { clearInterval(mozillaLogPollTimer); mozillaLogPollTimer = null; }
+  }
+  function mozillaStart(p) {
+    return mozillaEnsureCore({}).then((r) => {
+      if (!r.ok) throw new Error('Mozilla core could not be started: ' + (r.error || r.problem));
+      return mozillaDriverState();
+    });
   }
   const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, params) => {
     const p = params || {};
     switch (method) {
       case 'proc.start': return p.name === 'mozilla' ? mozillaStart(p) : procManager.start(withExeKey(p, corePaths));
-      case 'proc.stop': return procManager.stop(p.name);
-      case 'proc.state': return procManager.state(p.name);
-      case 'proc.states': return procManager.states();
+      case 'proc.stop': {
+        if (p.name === 'mozilla') return mozillaStopDriverCore();
+        return procManager.stop(p.name);
+      }
+      case 'proc.state': return p.name === 'mozilla' ? mozillaDriverState() : procManager.state(p.name);
+      case 'proc.states': {
+        const all = procManager.states();
+        all.push(mozillaDriverState());
+        return all;
+      }
       case 'proc.write': await procManager.write(p.name, p.line); return null;
       case 'proc.close-stdin': await procManager.closeStdin(p.name); return null;
       default: throw new Error('unknown proc method ' + String(method));
@@ -717,6 +788,11 @@ async function buildHost() {
     mozillaAdoptRecordedListen: B.mozillaAdoptRecordedListen, mozillaCurrentBase: B.mozillaApiBase,
     mozillaClearSignInStorage: B.mozillaClearSignInStorage, prepareLanternData: B.prepareLanternData,
     lanternLogs: B.lanternLogs,
+    /* BUILD 2060: the arman driver, aimed at the fixture
+     * USER_DATA (the fake core's token + config live there)
+     * — the typed /api/mozilla/* routes and the ping-stream
+     * route call it. */
+    mozillaEnsureCore, mozillaDriverApi,
     startSignInView: B.startMozillaSignInView, closeSignInViewById: B.closeMozillaSignInViewById,
     currentSignInViewId: B.mozillaSignInViewId, waitSignInResult: B.waitMozillaSignInResult,
     windowMinimize: H.windowMinimize, windowMaximizeToggle: H.windowMaximizeToggle,
@@ -826,6 +902,21 @@ function evalRenderer() {
   global.window.dispatchEvent = () => {};
   global.location = { protocol: 'http:', host: '127.0.0.1:' + apiPort, hostname: '127.0.0.1' };
   eval(fs.readFileSync(path.join(ROOT, 'renderer', 'profiles.js'), 'utf8'));
+  /* BUILD 2060: the arman controller, loaded BEFORE
+   * controllers.js (the adapter reads window.
+   * MozillaArmanController at construction). Sandboxed
+   * Function with a local module — the file's CommonJS
+   * branch fires here (module is provided), so the class is
+   * taken from module.exports and hung on the stub window
+   * explicitly; plain eval would pollute this suite's own
+   * module.exports. */
+  const armanModule = { exports: {} };
+  new Function('module', 'exports', 'window',
+    fs.readFileSync(path.join(ROOT, 'renderer', 'mozilla-arman-controller.js'), 'utf8')
+  )(armanModule, armanModule.exports, global.window);
+  global.window.MozillaArmanController = armanModule.exports.MozillaArmanController
+    || global.window.MozillaArmanController;
+  ok(global.window.MozillaArmanController, 'renderer eval: mozilla-arman-controller loads');
   eval(fs.readFileSync(path.join(ROOT, 'renderer', 'controllers.js'), 'utf8'));
   EP = global.window.EmberProfiles;
   EC = global.window.EmberControllers;
