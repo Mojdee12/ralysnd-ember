@@ -263,12 +263,12 @@ let EC = null, CTRLS = null;
     ok(!/querySelectorAll\('#app \.pill, #app \.round'\)/.test(appSrc),
       'W6: the pill/round connect wiring is removed from wireControls');
     ok(!/querySelectorAll\('\.pill'\)/.test(appSrc), 'W6: the pill paint loop is removed');
-    ok(/id="route-connect"/.test(appSrc) && /routeBtn\.onclick = \(\) => toggleConnect/.test(appSrc),
-      'W6: the ONE connect control is #route-connect, bound to toggleConnect');
+    ok(/id="route-connect"/.test(Object.values(tpl).join(' ')) && /routeBtn\.onclick = \(\) => toggleConnect/.test(appSrc),
+      'W6: the ONE connect control is #route-connect (in the templates), bound to toggleConnect (2060 re-pin: the id moved out of dockHTML into the templates)');
     ok((appSrc.match(/toggleConnect\(engineOf/g) || []).length >= 1, 'W6: the card button resolves the page engine like the ring did');
-    const barstat = cssSrc.match(/\.barstat\{([^}]*)\}/);
-    ok(!!barstat && /min-width:0/.test(barstat[1]), 'W6: .barstat can shrink (min-width:0) — the bar cannot overflow');
-    ok(/\.fc \.b\{[^}]*text-overflow:ellipsis/.test(cssSrc), 'W6: the CONNECT sub-line ellipsises inside the floatcard (route4 re-pin: .cwrap (OLD) died with the bottom bar)');
+    const barstat = cssSrc.match(/\.stat\{([^}]*)\}/);
+    ok(!!barstat && /min-width:0/.test(barstat[1]), 'W6: .stat can shrink (min-width:0) — the session stats cannot overflow (2060 re-pin: the retired .barstat is the win-fresh .stat)');
+    ok(/#route-connect-sub\{[^}]*text-overflow:ellipsis/.test(cssSrc), 'W6: the CONNECT sub-line ellipsises inside the status panel (2060 re-pin: the floatcard is retired)');
     ok(/\.krow \.t\{[^}]*min-width:0/.test(cssSrc), 'W6: krow labels can shrink inside the frame (min-width:0)');
     ok(/\.krow \.val\{[^}]*text-overflow:ellipsis/.test(cssSrc), 'W6: krow values ellipsis instead of pushing labels off-frame');
     ok(!/\.ring\.pill\s*\{/.test(cssSrc) && !/\.ring-s\s*\{/.test(cssSrc), 'W6: the ring CONNECT CSS rules are deleted, not hidden (the .ring marker halo for map pins is a different, non-control rule and stays)');

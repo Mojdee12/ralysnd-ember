@@ -268,6 +268,12 @@ async function part2(EC) {
     sliceOf(appSrc, 'function pickQrImageFile', '/* ---------- small popup menu'),
     sliceOf(appSrc, 'function closeMenu()', '/* ---------- in-app dialogs'),
     sliceOf(appSrc, 'function emberDialog', '/* ---------- account page'),
+    /* BUILD 2060 win-fresh: accountHTML() calls shellHTML(), which
+     * calls railHTML() — both live between the dock block and
+     * accountHTML; without this chunk the eval throws
+     * "shellHTML is not defined". The slice starts at DOCK_ICONS
+     * because railHTML's icons come from it. */
+    sliceOf(appSrc, 'const DOCK_ICONS', 'function fmtElapsed'),
     sliceOf(appSrc, 'function accountHTML()', 'function render()'),
     sliceOf(appSrc, 'let winMaxGlyph = null;', '/* ---------- settings helpers'),
     sliceOf(appSrc, 'function gotoSettingsCard', '\n}\n') + '\n}',

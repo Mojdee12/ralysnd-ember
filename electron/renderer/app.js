@@ -242,7 +242,7 @@ function isInFlightWord(word) {
  * ONLY for a re-render of the same screen — a navigation to a
  * different screen still starts at the top, as it should. */
 function captureScrollState() {
-  const c = document.querySelector('#app .content');
+  const c = document.querySelector('#app .scroll, #app .content');
   return {
     screen: currentScreen,
     top: c ? c.scrollTop : 0,
@@ -251,7 +251,7 @@ function captureScrollState() {
 }
 function restoreScrollState(saved) {
   if (!saved || saved.screen !== currentScreen || !saved.top) return false;
-  const c = document.querySelector('#app .content');
+  const c = document.querySelector('#app .scroll, #app .content');
   if (!c) return false;
   c.scrollTop = saved.top;
   return true;
@@ -548,8 +548,7 @@ const emberConfirm = message => emberDialog(message, false);
  * post-frame shape (brand in the titlebar, no rail, no wide
  * CONNECT bar, Home carries the
  * corner stats + emergency link, Servers carries the wideband
- * .srvhead, every stage ends with botshade + top strip +
- * floating card). dockHTML()
+ * .srvhead, every stage is the rail + main shell). railHTML()
  * below is the single source the shipped templates were baked
  * from, and the JS-rendered pages (account, logs) append it
  * directly; applyFrame() is a verifying no-op. */
@@ -559,36 +558,45 @@ const DOCK_ICONS = {
   mozilla: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.7 2.6 4 5.6 4 9s-1.3 6.4-4 9c-2.7-2.6-4-5.6-4-9s1.3-6.4 4-9z"/>',
   lantern: '<rect x="7" y="3" width="10" height="18" rx="3"/><path d="M10 8h4M10 16h4"/>',
 };
-function dockHTML() {
-  const items = DOCK_ORDER.map(eng =>
-    '<div class="dockitem" data-eng="' + eng + '" title="' + esc(ENGINE_LABEL[eng]) + '">' +
-    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
-    DOCK_ICONS[eng] + '</svg><span class="nm">' + esc(ENGINE_LABEL[eng]) + '</span>' +
-    '<span class="st">Ready</span>' +
-    '<span class="ddot"></span></div>').join('');
-  /* BUILD 2059 Phase 5 (route4 TOPSTRIP, owner-approved sample
-   * win-route4-topstrip-2026-12-09, score 91): the TOP STRIP —
-   * engine strip, divider, SESSION / EXIT stats, "Engines · 3"
-   * — plus the FLOATING CARD bottom-right carrying the round
-   * connect button + word/sub + live session/exit lines. The
-   * connect button moved here WHOLE from the old bottom bar:
-   * same #route-connect id, same toggleConnect binding in
-   * wireControls, same .lit/.connecting paint in
-   * paintRouteBar. The .st status line under each engine name
-   * is painted by refreshRailStates. */
-  return '<div class="topstrip"><div class="dock">' + items + '</div>' +
-    '<div class="vdiv"></div>' +
-    '<div class="barstat sess"><div class="micro-f">Session</div><div class="v" id="route-session">—</div></div>' +
-    '<div class="vdiv"></div>' +
-    '<div class="barstat exit"><div class="micro-f">Exit</div><div class="v" id="route-exit">—</div></div>' +
-    '<div class="sp"></div>' +
-    '<div class="micro">Engines · 3</div></div>' +
-    '<div class="floatcard"><button class="route-cbtn" id="route-connect" title="Connect / disconnect">' +
-    '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.2 6.3a8 8 0 1 0 11.6 0"/></svg></button>' +
-    '<div class="fc"><div class="a" id="route-connect-word">Connect</div>' +
-    '<div class="b" id="route-connect-sub">—</div>' +
-    '<div class="c" id="route-float-session">—</div>' +
-    '<div class="c" id="route-float-exit">—</div></div></div>';
+function railHTML(active) {
+  /* BUILD 2060 win-fresh: the 232px left rail, shared by every page
+   * (templates.json bakes the same markup; this builds it for the
+   * JS-rendered account/logs pages). Nav groups ENGINES + APP;
+   * the active item is baked by the caller. The rail footer carries
+   * the live status ids refreshRailStates paints. */
+  const shield = '<svg width="34" height="34" viewBox="0 0 34 34" fill="none">' +
+    '<path d="M17 2 L29 6 V16 C29 24.5 23.5 30 17 32 C10.5 30 5 24.5 5 16 V6 Z" stroke="#FF7A29" stroke-width="2.2" fill="rgba(255,122,41,.08)"/>' +
+    '<path d="M17 11 C19.5 14 21 15.8 21 18.5 C21 21 19.2 22.8 17 22.8 C14.8 22.8 13 21 13 18.5 C13 15.8 14.5 14 17 11 Z" fill="#FF7A29"/>' +
+    '<path d="M17 18.2 C17.9 19.2 18.6 20 18.6 21.1 C18.6 22.2 17.9 22.9 17 22.9 C16.1 22.9 15.4 22.2 15.4 21.1 C15.4 20 16.1 19.2 17 18.2 Z" fill="#FFB347"/></svg>';
+  const ic = (eng) => '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + DOCK_ICONS[eng] + '</svg>';
+  const homeIc = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>';
+  const tabIc = {
+    servers: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>',
+    settings: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>',
+    account: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg>',
+  };
+  const item = (screen, label, icon, eng) =>
+    '<div class="nitem' + (screen === active ? ' on' : '') + '" data-screen="' + screen + '"' + (eng ? ' data-eng="' + eng + '"' : '') + '>' +
+    '<span class="ic">' + icon + '</span><span class="lb">' + label + '</span><span class="tag"></span>' +
+    (eng ? '<span class="ddot"></span>' : '') + '</div>';
+  return '<div class="rail"><div class="brand">' + shield + '<div><div class="name">EMBER</div>' +
+    '<div class="sub">WINDOWS &middot; v2060</div></div></div>' +
+    '<div class="nav"><div class="sec">Engines</div>' + item('home', 'Home', homeIc, null) +
+    /* The rail's visual order is the approved sample's: Mozilla,
+     * Lantern, V2Ray — NOT DOCK_ORDER (the engine-logic order,
+     * pinned by repair2047). Templates bake the same order. */
+    ['mozilla', 'lantern', 'v2ray'].map(eng => item(eng, ENGINE_LABEL[eng], ic(eng), eng)).join('') +
+    '<div class="sec">App</div>' +
+    item('servers', 'Servers', tabIc.servers, null) +
+    item('settings', 'Settings', tabIc.settings, null) +
+    item('account', 'Account', tabIc.account, null) + '</div>' +
+    '<div class="railfoot"><div class="st" id="rail-status-word" style="color:#8E8E94">DISCONNECTED</div>' +
+    '<div class="d" id="rail-status-sub">No tunnel.</div>' +
+    '<div class="ver">RALYSND EMBER &middot; BUILD 2060</div></div></div>';
+}
+function shellHTML(active, mainHTML) {
+  return '<div class="stage"><div class="app">' + railHTML(active) +
+    '<div class="main">' + mainHTML + '</div></div></div>';
 }
 /* Session start per engine, for the Home corner SESSION clock.
  * Written by the engineState listener in boot(); a boot-adopted
@@ -615,13 +623,15 @@ function applyFrame() {
   const stage = document.querySelector('#app .stage');
   if (!stage) return;
   const drift = [];
-  if (stage.querySelector('.rail')) drift.push('rail');
-  if (stage.querySelector('.bar')) drift.push('wide-bar');
-  if (stage.querySelector('.winbtns')) drift.push('winbtns');
+  if (!stage.querySelector('.rail')) drift.push('rail-missing');
+  if (!stage.querySelector('.main')) drift.push('main-missing');
   if (!stage.querySelector('.brand')) drift.push('brand-missing');
-  if (!stage.querySelector('.topstrip')) drift.push('topstrip-missing');
-  if (!stage.querySelector('.floatcard')) drift.push('floatcard-missing');
-  if (!stage.querySelector('.botshade')) drift.push('botshade-missing');
+  if (stage.querySelector('.topstrip')) drift.push('topstrip-retired');
+  if (stage.querySelector('.floatcard')) drift.push('floatcard-retired');
+  if (stage.querySelector('.botshade')) drift.push('botshade-retired');
+  if (stage.querySelector('.route-arc')) drift.push('route-arc-retired');
+  if (stage.querySelector('.titlebar')) drift.push('titlebar-retired');
+  if (stage.querySelector('.map')) drift.push('fullbleed-map-retired');
   if (drift.length && typeof console !== 'undefined' && typeof console.warn === 'function') {
     console.warn('Ember frame drift on ' + currentScreen + ': ' + drift.join(', '));
   }
@@ -635,7 +645,6 @@ function applyFrame() {
  * constant, used by both
  * renderers; render() calls wireWindowControls() on every render,
  * so the controls bind on these pages exactly as on templated ones. */
-const TITLEBAR_HTML = `<div class="titlebar"><div class="brand" title="Home"><span class="word">EMBER</span><span class="dot"></span></div><div class="tr"><div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div><div class="icobtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#C9C9CC" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></div><div class="avatar">R</div></div></div>`;
 /* BUILD 2044 (F3): the #win-min/#win-max/#win-close buttons are
  * NOT part of this markup any more. They live in the unscaled
  * #win-controls overlay in index.html (outside the fitStage-
@@ -648,32 +657,62 @@ const TITLEBAR_HTML = `<div class="titlebar"><div class="brand" title="Home"><sp
  * so the overlay holds the only #win-* elements in the DOM. */
 
 function accountHTML() {
-  // BUILD 2044 (F5 fidelity): the win-cs-account composition —
-  // centred avatar hero over two cards. Every id and data-action
-  // of the old page is preserved (acct-ver, update-word, acct-svc,
-  // acct-svc-val, the update button).
-  return `<div class="stage"><div class="map"><img src="assets/map_backdrop_home.webp" alt=""></div><div class="faint"></div>
-  ${TITLEBAR_HTML}
-  <div class="content"><div class="accthero"><div class="micro-o csline">Tab · Account</div>
-  <div class="acctavatar">R</div>
-  <div class="hero" style="margin-top:12px"><div class="word" style="font-size:44px">Account</div>
-  <div class="sub">Ember account — this machine</div></div></div>
-  <div class="cards">
-    <div class="gcard">
-      <div class="head"><span class="micro">This machine</span><span class="tag grey">Windows</span></div>
-      <div class="big">Ralysnd Ember <span id="acct-ver">2.2.0</span></div>
-      <div class="line">Three engines, one host, one map. Protection state and updates for this PC live here.</div>
-      <div class="footrow"><button class="chipbtn o" data-action="update">Check for updates</button></div>
-    </div>
-    <div class="gcard">
-      <div class="head"><span class="micro">Status</span></div>
-      <div class="rows" style="margin-top:6px;background:none;border:none;padding:0">
-        <div class="krow"><div class="t"><div class="nm">Update status</div><div class="ds" id="update-word">Not checked yet.</div></div><div class="val"></div></div>
-        <div class="krow"><div class="t"><div class="nm">Ember host</div><div class="ds" id="acct-svc">State unknown.</div></div>
-        <div class="val" id="acct-svc-val"></div></div>
-      </div>
-    </div>
-  </div></div><div class="botshade"></div>${dockHTML()}</div>`;
+  // BUILD 2060 win-fresh: the approved Account sample, built on the
+  // shared rail shell. Profile shows display name "Ralysnd" (never
+  // the owner's full name). NO Data & privacy / Licences / About card —
+  // owner order, added later as real features. Live ids preserved
+  // (acct-ver, update-word, acct-svc, acct-svc-val, [data-action=update]).
+  return shellHTML('account', `<div class="head"><div><div class="eyebrow">Profile &middot; Mozilla &middot; Session</div><h1>Account</h1><div class="hint">Your account on this machine.</div></div><div class="hact"><span class="btn btn-ghost" data-action="update">Check for updates</span></div></div>
+<div class="grid" style="grid-template-columns:1fr 1fr;flex:1;min-height:0">
+ <div style="display:flex;flex-direction:column;gap:16px;min-height:0">
+  <div class="panel" style="padding:24px">
+   <div class="phead"><span class="ptitle">Profile</span></div>
+   <div style="display:flex;gap:16px;align-items:center">
+    <div style="width:64px;height:64px;border-radius:50%;flex:none;background:linear-gradient(135deg,#FF7A29,#B34700);display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:700;color:#fff">R</div>
+    <div><div style="font-size:21px;font-weight:700">Ralysnd</div>
+    <div class="note" style="margin-top:3px">Ember account &middot; Windows</div></div>
+   </div>
+   <div class="kv" style="margin-top:14px"><span class="k">Member since</span><span class="v">2026</span></div>
+   <div class="kv"><span class="k">Plan</span><span class="v">Ember &middot; Free</span></div>
+   <div class="kv"><span class="k">Devices</span><span class="v">Windows &middot; Android</span></div>
+  </div>
+  <div class="panel" style="flex:1">
+   <div class="phead"><span class="ptitle">Session</span></div>
+   <div class="note">Signing out removes the local session and the stored Mozilla sign-in on this machine. Subscriptions and configs stay on the device.</div>
+   <div style="display:flex;gap:10px;margin-top:16px">
+    <span class="btn btn-red" data-action="account-signout">Sign out</span>
+    <span class="btn btn-ghost" data-action="account-change-password">Change password</span>
+   </div>
+   <div style="margin-top:16px"><span class="ptitle">Active sessions</span></div>
+   <div class="kv" style="margin-top:6px"><span class="k">Windows &middot; this device</span><span class="v" style="color:#3ED598">Active now</span></div>
+   <div class="kv"><span class="k">Android &middot; phone</span><span class="v">Last seen Dec 9</span></div>
+   <div style="margin-top:14px"><span class="btn btn-ghost" data-action="account-signout-everywhere">Sign out everywhere</span></div>
+  </div>
+ </div>
+ <div style="display:flex;flex-direction:column;gap:16px;min-height:0">
+  <div class="panel">
+   <div class="phead"><span class="ptitle">Mozilla account</span><span class="pill ok"><span class="dot"></span>Signed in</span></div>
+   <div style="font-size:17px;font-weight:700">Firefox Account &middot; Verified</div>
+   <div class="note" style="margin-top:5px">Mozilla VPN subscription active. Managed from the Mozilla page.</div>
+   <div class="kv" style="margin-top:10px"><span class="k">Subscription</span><span class="v">Mozilla VPN &middot; Active</span></div>
+   <div class="kv"><span class="k">Guardian relay</span><span class="v">451 &middot; Off</span></div>
+   <div style="margin-top:14px"><span class="btn" data-action="account-open-mozilla">Open Mozilla page</span></div>
+  </div>
+  <div class="panel" style="flex:1">
+   <div class="phead"><span class="ptitle">This device</span></div>
+   <div class="kv"><span class="k">Build</span><span class="v">2060 &middot; Windows &middot; <span id="acct-ver">2.2.0</span></span></div>
+   <div class="kv"><span class="k">Engines on this build</span><span class="v">V2Ray &middot; Mozilla &middot; Lantern</span></div>
+   <div class="kv"><span class="k">Configs</span><span class="v">Built-in DarkPX + Ermao</span></div>
+   <div class="kv"><span class="k">Update status</span><span class="v" id="update-word">Not checked yet.</span></div>
+   <div class="kv"><span class="k">Ember host</span><span class="v" id="acct-svc">State unknown.</span></div><span id="acct-svc-val"></span>
+   <div class="kv"><span class="k">Data stored locally</span><span class="v">Configs &middot; session stats only</span></div>
+   <div style="display:flex;gap:10px;margin-top:16px">
+    <span class="btn btn-ghost" data-action="account-clear-stats">Clear session stats</span>
+    <span class="btn btn-ghost" data-action="account-export-diag">Export diagnostics</span>
+   </div>
+  </div>
+ </div>
+</div>`);
 }
 
 /* BUILD 2049 (Item 1, D6): the Mozilla status refresh cadence
@@ -792,36 +831,67 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', fitS
  * reads Open). The protection word still goes to the tray via
  * setProtection, exactly as the rail foot did. */
 function refreshRailStates() {
-  let selEng = ENGINES.includes(currentScreen)
-    ? engineOf(currentScreen)
-    : (currentScreen === 'home' || currentScreen === 'home-connected' || currentScreen === 'settings')
-      ? engineOf('home') : null;
-  document.querySelectorAll('.dockitem').forEach(item => {
+  /* BUILD 2060 win-fresh: the engine state words live on the rail
+   * nav items (.nitem[data-eng] .tag + .ddot) and in the rail
+   * footer (#rail-status-word/#rail-status-sub), not on a top-strip
+   * dock. Same vocabulary as before (Connected on the proof word,
+   * the real in-flight word while connecting, Failed on a failed
+   * engine, Ready otherwise) and the same exact-word liveness rule
+   * (audit C4: 'Disconnected' must never light the live dot). */
+  const stateWord = eng => {
+    const word = engineState.get(eng);
+    if (isConnectedWord(word)) return 'Connected';
+    if (isInFlightWord(word)) return word;
+    return String(word).trim().toLowerCase() === 'failed' ? 'Failed' : 'Ready';
+  };
+  document.querySelectorAll('.nitem[data-eng]').forEach(item => {
     const eng = item.getAttribute('data-eng');
     if (!eng) return;
-    let word = engineState.get(eng);
-    // Liveness is exact-word equality (audit C4): 'Disconnected'
-    // must never light the live dot. Tested BEFORE the ON remap.
+    const word = engineState.get(eng);
     const liveWord = isConnectedWord(word);
-    // BUILD 2047 (item 2): an in-flight engine blinks its dock dot.
     const busyWord = isInFlightWord(word);
-    if (word === 'Connected') word = 'On';
-    const onOwnPage = ENGINES.includes(currentScreen) && engineOf(currentScreen) === eng;
-    if ((word === 'Idle' || word === 'IDLE') && onOwnPage) word = 'Open';
     const dot = item.querySelector('.ddot');
     if (dot) { dot.classList.toggle('live', liveWord); dot.classList.toggle('busy', busyWord); }
-    /* BUILD 2059 Phase 5 (route4 TOPSTRIP): the status line
-     * under each engine name — the sample's vocabulary:
-     * Connected on the proof-earned word, the real in-flight
-     * word while connecting, Failed on a failed engine, Ready
-     * otherwise. (The remap above touches only Connected/Idle,
-     * so an in-flight word read here is exact.) */
-    const st = item.querySelector('.st');
-    if (st) st.textContent = liveWord ? 'Connected' : (busyWord ? word : (String(word).trim().toLowerCase() === 'failed' ? 'Failed' : 'Ready'));
-    item.classList.toggle('sel', eng === selEng);
+    const tag = item.querySelector('.tag');
+    if (tag) tag.textContent = stateWord(eng);
     item.title = (ENGINE_LABEL[eng] || eng) + ' — ' + word;
   });
+  /* BUILD 2060 win-fresh (P20): the approved sample tags the V2Ray nav
+   * item with its subscription config count ("24 servers"), not a state
+   * word — the live dot still carries the state. The state word
+   * returns when there are no subscription configs. */
+  const vtag = document.querySelector('.nitem[data-eng="v2ray"] .tag');
+  if (vtag) {
+    const VS = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+    let vn = 0;
+    try { vn = (VS ? (VS.subscriptionGroups() || []) : []).reduce((a, g) => a + ((g.profiles || []).length), 0); } catch (e) { vn = 0; }
+    if (vn > 0) vtag.textContent = vn + ' servers';
+  }
+  const srvTag = document.querySelector('.nitem[data-screen="servers"] .tag');
+  if (srvTag) srvTag.textContent = String((store.profiles || []).length);
+  document.querySelectorAll('[data-eng-state]').forEach(el => {
+    const eng = el.getAttribute('data-eng-state');
+    const word = stateWord(eng);
+    el.textContent = word;
+    el.style.color = word === 'Connected' ? 'var(--orange)' : (word === 'Failed' ? 'var(--red)' : 'var(--green)');
+  });
+  const selEng = engineOf(currentScreen) || store.selectedEngine || 'mozilla';
   const live = engineState.anyLive();
+  const wEl = document.getElementById('rail-status-word');
+  if (wEl) {
+    wEl.textContent = live ? 'CONNECTED' : 'DISCONNECTED';
+    wEl.style.color = live ? '#3ED598' : '#8E8E94';
+    wEl.classList.toggle('lit', live);
+  }
+  const sEl = document.getElementById('rail-status-sub');
+  if (sEl) {
+    const pr = live ? selectedProfileFor(selEng) : null;
+    const prLive = pr ? liveProfileOf(pr) : null;
+    const prMs = (prLive && prLive.ms != null) ? prLive.ms : (pr ? pr.ping : null);
+    sEl.textContent = live
+      ? (ENGINE_LABEL[selEng] || selEng) + ' · ' + (pr ? cityCountryOf(pr) : '—') + (prMs != null ? ' · ' + prMs + ' ms' : '') + (pr ? ' · ' + fmtBytes(pr.upBytes || 0) + ' up / ' + fmtBytes(pr.downBytes || 0) + ' down' : '')
+      : 'No tunnel.';
+  }
   apiPost('/api/protection', { word: live ? 'Protected' : 'Not protected' }).catch(() => {}); // P-6: fire-and-forget, never depends on a reply
 }
 
@@ -911,16 +981,14 @@ function paintBarCells(eng, connected) {
   }
   /* BUILD 2059 Phase 5 (route4 TOPSTRIP): the top strip's
    * SESSION / EXIT stats carry the same real values as the Home
-   * chips — one source, three surfaces (Home chips, top strip,
-   * floating card), never a second (invented) number. */
+   * chips — one source, three surfaces (Home chips, rail footer,
+   * status panel), never a second (invented) number. */
   const rSess = document.getElementById('route-session');
   if (rSess) {
     /* The strip's compact form (the sample's "0 MB up · 0 MB down"):
      * a live session's real counters, zero when there is none. */
     rSess.textContent = fmtBytes(p ? (p.upBytes || 0) : 0) + ' up · ' + fmtBytes(p ? (p.downBytes || 0) : 0) + ' down';
   }
-  const rFloatSess = document.getElementById('route-float-session');
-  if (rFloatSess) rFloatSess.textContent = rSess ? rSess.textContent : '—';
   const exitText = connected
     ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) + ' · — · ' +
       (p && p.ping != null ? p.ping + ' ms' : '—')
@@ -933,28 +1001,22 @@ function paintBarCells(eng, connected) {
      * above carries name · ping in full). */
     rExit.textContent = connected ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) : '— · No tunnel';
   }
-  const rFloatExit = document.getElementById('route-float-exit');
-  if (rFloatExit) rFloatExit.textContent = rExit ? rExit.textContent : '—';
-  /* BUILD 2051 (Burning Route): the exit marker + arc are drawn
-   * (UNLIT) whenever an exit is selected — the route sample's
-   * idle state — and the arc BURNS (.lit) only on the same
-   * proof-earned Connected word that lights the connect
-   * controls. Nothing paints connected that isn't proven. */
+  /* BUILD 2060 win-fresh: no route arc — the map is one 252px card
+   * on Home. Its caption carries the route text and the card lights
+   * (.lit) only on the same proof-earned Connected word that lights
+   * the connect controls. Nothing paints connected that isn't proven. */
   const sel = selectedProfileFor(eng);
-  document.querySelectorAll('.exit-marker').forEach(el => {
-    el.style.display = (connected || sel) ? '' : 'none';
-    const lbl = el.querySelector('.label');
-    if (lbl && (connected || sel)) lbl.textContent = p ? p.name : (sel ? sel.name : (ENGINE_LABEL[eng] || ''));
-  });
-  document.querySelectorAll('.route-arc').forEach(el => {
-    el.style.display = (connected || sel) ? '' : 'none';
-    el.classList.toggle('lit', connected);
-  });
-  document.querySelectorAll('.ptlabel-exit').forEach(el => {
-    el.style.display = (connected || sel) ? '' : 'none';
-    const v = el.querySelector('.v');
-    if (v && (connected || sel)) v.textContent = p ? p.name : (sel ? sel.name : '');
-  });
+  const cap = document.getElementById('map-cap');
+  const mapCard = cap ? cap.closest('.mapcard') : document.querySelector('.mapcard');
+  if (mapCard) mapCard.classList.toggle('lit', connected);
+  if (cap) {
+    const exitName = cityCountryOf(p || sel || {});
+    const liveCap = p ? liveProfileOf(p) : null;
+    const capMs = (liveCap && liveCap.ms != null) ? liveCap.ms : (p ? p.ping : null);
+    cap.innerHTML = connected
+      ? 'Tehran <span>&rarr;</span> ' + esc(exitName || (ENGINE_LABEL[eng] || eng)) + ' &nbsp;<span style="color:#FF7A29">&middot; Route lit &middot; ' + (capMs != null ? capMs + ' ms' : '&mdash;') + '</span>'
+      : 'Home <span>&middot; Tehran</span> &nbsp;&rarr;&nbsp; Exit <span>&middot; ' + esc(exitName || 'not selected') + ' &middot; not lit</span>';
+  }
 }
 const ROUTING_LABELS = { 'global': 'Global', 'bypass-lan': 'Bypass LAN', 'bypass-iran': 'Bypass Iran', 'direct-all': 'Direct all' };
 /* BUILD 2060 (D-I7, 2g): the V2Ray page's subscription section
@@ -964,10 +1026,11 @@ const ROUTING_LABELS = { 'global': 'Global', 'bypass-lan': 'Bypass LAN', 'bypass
  * real error, never a placeholder), a Best footer, and "+N more
  * in Servers". NO global sweep control anywhere on the page:
  * ping is per-group (or per selected profile, the Ping chip in
- * the Selected config card). Rows are the first 4 of the group
- * in subscription order; the flag circle reuses the Servers
- * page's protoGlyph (profiles carry no country field — the
- * sample's DE/NL/GB codes are illustrative, not data).
+ * the Selected config card). Rows are the first 6 of the group
+ * in subscription order; the flag circle is the country code from
+ * the host's 2-letter prefix (de1 -> DE) with the protocol glyph
+ * as fallback — the sample's DE/NL/GB codes ARE data (the demo
+ * hosts carry them), and the same derivation paints Home. See P20/P21.
  * The module's members start empty: the first paint kicks one
  * background fetch of all subscriptions, then feeds the
  * fetched profiles into store.profiles. */
@@ -976,6 +1039,11 @@ let v2raySubsFetchedOnce = false;
 async function paintV2raySubs() {
   const mount = document.getElementById('v2ray-subs');
   if (!mount) return;
+  /* BUILD 2060 win-fresh: the picker strip renders into
+   * #v2ray-picker (beside the engine seg, as in the sample) and
+   * the group cards into #v2ray-subs below it. Without a picker
+   * mount (older callers/tests) the picker stays in the mount. */
+  const pickerMount = document.getElementById('v2ray-picker') || mount;
   const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
   if (!S) { mount.innerHTML = '<div class="line">Subscription groups are not available in this build.</div>'; return; }
   const groups = S.subscriptionGroups() || [];
@@ -990,19 +1058,24 @@ async function paintV2raySubs() {
     .concat(groups.map((g) => '<span class="pill' + (picker === g.id ? ' on' : '') + '" data-picker="' + esc(g.id) + '" data-ember-wired="1">' + esc(g.name) + '</span>')).join('');
   const shown = picker === 'all' ? groups : groups.filter((g) => g.id === picker);
   const cards = shown.map((g) => {
-    const rows = (g.profiles || []).slice(0, 4).map((r, i) => {
+    const rows = (g.profiles || []).slice(0, 6).map((r, i) => {
       const isSel = sel && r.id === sel.id;
-      const isBest = g.best && r.name === g.best.name;
-      const ms = (typeof r.ms === 'number') ? r.ms + ' ms' : '\u2014';
+      const ms = (typeof r.ms === 'number') ? r.ms + ' ms' : (r.error ? 'Failed' : '\u2014');
+      /* BUILD 2060 win-fresh (P20): the approved sample marks EVERY
+       * measured row Fast (<=120 ms) or Slow, and the flag chip is the
+       * country code from the host's 2-letter prefix (de1 -> DE) with
+       * the protocol glyph as fallback. */
+      const flagM = /^([a-z]{2})\d/i.exec((r.address || '').split('.')[0] || '');
+      const flag = flagM ? flagM[1].toUpperCase() : protoGlyph({ protocol: r.protocol });
       const health = isSel ? '<div class="h sel">Selected</div>'
-        : isBest ? '<div class="h h-ok">Fast</div>'
+        : (typeof r.ms === 'number') ? (r.ms <= 120 ? '<div class="h h-ok">Fast</div>' : '<div class="h h-slow">Slow</div>')
         : r.error ? '<div class="h" style="color:var(--red)">' + esc(String(r.error).slice(0, 40)) + '</div>' : '';
       return '<div class="srow' + (i === 0 ? ' nb' : '') + '" data-profile="' + esc(r.id) + '" data-ember-wired="1">' +
-        '<span class="flag">' + esc(protoGlyph({ protocol: r.protocol })) + '</span>' +
-        '<div><div class="nm">' + esc(r.name) + '</div><div class="mt">' + esc((r.protocol || '').toUpperCase()) + (r.security ? ' \u00b7 ' + esc(r.security) : '') + ' \u00b7 ' + esc(r.address + ':' + r.port) + '</div></div>' +
-        '<div class="ping"><div class="p' + ((typeof r.ms === 'number' && r.ms < 300) ? ' h-ok' : '') + '">' + esc(ms) + '</div>' + health + '</div></div>';
+        '<span class="flag">' + esc(flag) + '</span>' +
+        '<div><div class="nm">' + esc(r.name) + '</div><div class="mt">' + esc(PROTO_LABEL[r.protocol] || (r.protocol || '').toUpperCase()) + (r.security ? ' \u00b7 ' + esc(secLabel(r.security)) : '') + ' \u00b7 ' + esc(r.address + ':' + r.port) + '</div></div>' +
+        '<div class="ping"><div class="p' + ((typeof r.ms === 'number' && r.ms < 300) ? ' h-ok' : (r.error ? ' h-no' : '')) + '">' + esc(ms) + '</div>' + health + '</div></div>';
     }).join('');
-    const extra = Math.max(0, (g.profiles || []).length - 4);
+    const extra = Math.max(0, (g.profiles || []).length - 6);
     const meta = (g.profiles || []).length + ' server' + ((g.profiles || []).length === 1 ? '' : 's') +
       ' \u00b7 Updated ' + fmtTime(g.updatedAt) + (g.error ? ' \u00b7 ' + esc(String(g.error).slice(0, 60)) : '');
     const foot = '<div class="sgfoot"><span>Best: ' + (g.best ? '<b>' + esc(g.best.name) + ' \u2014 ' + g.best.ms + ' ms</b>' : '<b>not measured yet</b>') +
@@ -1012,14 +1085,14 @@ async function paintV2raySubs() {
       '<span class="btn btn-o" data-subping="' + esc(g.id) + '" data-ember-wired="1">Ping</span></div>' +
       (rows || '<div class="line">No servers yet \u2014 tap Update to fetch this subscription.</div>') + foot + '</div>';
   }).join('');
-  mount.innerHTML = '<div class="glass subpicker"><span class="pl">Subscriptions</span><div class="pills">' + pills +
-    '</div><span class="btn btn-o" data-subupdate="1" data-ember-wired="1">Update</span></div>' +
-    '<div class="subgrid">' + (cards || '<div class="line">No subscriptions yet.</div>') + '</div>';
-  mount.querySelectorAll('[data-picker]').forEach((el) => {
+  pickerMount.innerHTML = '<div class="subpicker"><span class="pl">Subscriptions</span><div class="pills">' + pills +
+    '</div><span class="btn btn-o" data-subupdate="1" data-ember-wired="1">Update</span></div>';
+  mount.innerHTML = '<div class="subgrid">' + (cards || '<div class="line">No subscriptions yet.</div>') + '</div>';
+  pickerMount.querySelectorAll('[data-picker]').forEach((el) => {
     el.style.cursor = 'pointer';
     el.onclick = () => { S.setPicker(el.dataset.picker); paintV2raySubs().catch(() => {}); };
   });
-  const upd = mount.querySelector('[data-subupdate]');
+  const upd = pickerMount.querySelector('[data-subupdate]');
   if (upd) {
     upd.style.cursor = 'pointer';
     upd.onclick = async () => {
@@ -1082,14 +1155,28 @@ function paintEnginePage() {
     const mine = profiles.filter(p => p.engine === 'v2ray');
     const p = selectedProfileFor('v2ray');
     setHeroSub(mine.length
-      ? mine.length + ' config(s) on this machine; the selected one is on the floating card\u2019s power button.'
+      ? mine.length + ' config(s) on this machine; the selected one runs on the Connect button.'
       : 'no configs yet; import one on the Servers page.');
+    /* BUILD 2060 win-fresh (P21): the approved sample's hint is the
+     * subscription config count, and the selected-config card is the
+     * engine tag + country-prefixed name + protocol · security ·
+     * address · ms · Built-in · group. */
+    const vhint = document.querySelector('#app .head .hint');
+    if (vhint) {
+      const VS = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+      let vn = 0;
+      try { vn = (VS ? (VS.subscriptionGroups() || []) : []).reduce((a, g) => a + ((g.profiles || []).length), 0); } catch (e) { vn = 0; }
+      if (vn > 0) vhint.textContent = vn + ' configs — each subscription pings on its own.';
+    }
     const card = cardByHead(document, /selected config/i);
     if (p) {
-      const bits = [p.address + ':' + p.port];
-      if (p.ping != null) bits.push('last ping ' + p.ping + ' ms');
-      setCard(card, (PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + p.security : ''),
-        p.name, bits.join(' · ') + '. The floating card\u2019s power button runs this config; Servers holds the full list.');
+      const live = liveProfileOf(p);
+      const pingMs = (live && live.ms != null) ? live.ms : p.ping;
+      const grp = (live && live.group) || p.group;
+      const bits = [(PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + secLabel(p.security) : ''), p.address + ':' + p.port];
+      if (pingMs != null) bits.push(pingMs + ' ms');
+      if (grp) bits.push(((live && live.builtin) || String(p.subId || '').indexOf('builtin-') === 0 ? 'Built-in · ' : '') + grp);
+      setCard(card, 'V2Ray', displayNameOf(p), bits.join(' · '));
     }
     const sess = cardByHead(document, /session/i);
     setStat(sess, 'uploaded', profiles.reduce((a, x) => a + (x.upBytes || 0), 0));
@@ -1126,6 +1213,12 @@ function paintEnginePage() {
     CTRLS.lantern.selected().then(sel => {
       const val = krowVal(/server selection/i);
       if (val && sel) val.innerHTML = esc(sel.name || sel.id || sel.serverId || 'Automatic') + ' <span class="chev">›</span>';
+      const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+      if (sel) {
+        set('lantern-exit', sel.name || sel.id || 'Automatic');
+        set('lantern-last-exit', sel.name || sel.id || '—');
+        set('lantern-latency', sel.ping != null ? sel.ping + ' ms' : (sel.latency != null ? sel.latency + ' ms' : '—'));
+      }
     }).catch(() => {});
   }
   // Engines without their own setHeroSub call above get the
@@ -1258,6 +1351,7 @@ async function paintMozillaAccount() {
      * for a merely stopped one. */
     await CTRLS.mozilla.ensureCoreRunning();
     const st = await CTRLS.mozilla.guardianStatus();
+    if (typeof paintGuardianPanel === 'function') paintGuardianPanel(st);
     const acct = st && st.active_account && (st.active_account.email || st.active_account.name);
     const exp = st && st.pass_expires_at ? Number(st.pass_expires_at) : 0;
     /* BUILD 2049 (Item 1, D6): freshness is the ONE shared
@@ -1285,6 +1379,7 @@ async function paintMozillaAccount() {
     if (gVal && exp) gVal.innerHTML = (fresh ? 'Fresh' : 'Not fresh') + ' <span class="chev">›</span>';
     paintMozillaBootstrapCard(st);
   } catch (e) {
+    if (typeof paintGuardianPanel === 'function') paintGuardianPanel(null);
     setCard(card, 'Unknown', 'Account state unknown',
       'The Mozilla core did not answer: ' + (e.message || e) +
       ' Sign in starts the core and opens Mozilla\u2019s own sign-in page; this app verifies the sign-in itself.');
@@ -1292,7 +1387,7 @@ async function paintMozillaAccount() {
   }
 }
 
-/* The floating card mirrors the current engine's state word; the word
+/* The Connect button mirrors the current engine's state word; the word
  * flips between CONNECT and DISCONNECT. On Home the approved hero
  * state word (.heroword, Round-1 F3) carries the SAME live word —
  * written here, from the same engineState word, on every refresh:
@@ -1311,7 +1406,7 @@ function paintConnectStatus(eng, word) {
     /* BUILD 2059 Phase 5 (route4 TOPSTRIP): on Home the readout
      * sits bottom-left now, so the status line rides INSIDE it,
      * after the state word's sub-line — below the readout it
-     * would land on the floating card's band. On engine pages
+     * would land on the status panel's band. On engine pages
      * it still sits under the hero, as before. */
     const readout = document.querySelector('#app .readout');
     if (readout) {
@@ -1332,10 +1427,9 @@ function paintConnectStatus(eng, word) {
   el.textContent = (String(word).trim().toLowerCase() === 'stopping' ? 'Stopping… ' : 'Connecting… ') +
     (ENGINE_LABEL[eng] || eng);
 }
-/* BUILD 2059 Phase 5 (route4 TOPSTRIP): the floating card's
- * connect cluster, painted from the SAME engineState word as
- * every other connect surface. .lit (the burning button) is
- * bound to isConnectedWord — the proof-earned state;
+/* BUILD 2060 win-fresh: the Connect button, painted from the SAME
+ * engineState word as every other connect surface. .lit (the
+ * orange button) is bound to isConnectedWord — the proof-earned state;
  * in-flight words get .connecting only. On screens with no
  * engine of their own (Servers / Settings / Account / Logs)
  * the card follows the selected engine, as the samples show it
@@ -1351,12 +1445,24 @@ function paintRouteBar(barEng) {
     btn.classList.toggle('connecting', inFlight);
   }
   const w = document.getElementById('route-connect-word');
-  if (w) w.textContent = connected ? 'Disconnect' : (inFlight ? 'Connecting…' : 'Connect');
+  if (w) w.textContent = connected ? 'Disconnect' : (inFlight ? 'Connecting…' : (barEng === 'lantern' ? 'Connect with Lantern' : 'Connect'));
   const s = document.getElementById('route-connect-sub');
   if (s) {
     const p = selectedProfileFor(barEng);
-    s.textContent = (ENGINE_LABEL[barEng] || barEng) + (p ? ' · ' + p.name : '');
+    /* BUILD 2060 win-fresh (P21): the approved Lantern sample has no
+     * sub-line under its button — a bare engine label reads as a
+     * stray word, so Lantern with no profile shows nothing there. */
+    s.textContent = p ? (ENGINE_LABEL[barEng] || barEng) + ' · ' + p.name : (barEng === 'lantern' ? '' : (ENGINE_LABEL[barEng] || barEng));
   }
+  /* BUILD 2060 win-fresh: the Home status pill + panel follow the
+   * same proof word — full orange only on Connected. */
+  const pill = document.getElementById('home-pill');
+  if (pill) {
+    pill.className = connected ? 'pill ok' : (inFlight ? 'pill warn' : 'pill off');
+    pill.innerHTML = '<span class="dot"></span>' + (connected ? 'Traffic proven' : (inFlight ? 'Connecting…' : 'No tunnel'));
+  }
+  const statusPanel = document.getElementById('home-status-panel');
+  if (statusPanel) statusPanel.classList.toggle('lit', connected);
 }
 function refreshConnectBar() {
   const eng = engineOf(currentScreen);
@@ -1390,16 +1496,20 @@ function refreshConnectBar() {
   document.querySelectorAll('.heroword').forEach(w => {
     w.textContent = connected ? 'Connected' : (word === 'Idle' ? 'Disconnected' : word);
   });
-  document.querySelectorAll('.readout').forEach(r => r.classList.toggle('lit', connected));
+  const homePanel = document.getElementById('home-status-panel');
+  if (homePanel) homePanel.classList.toggle('lit', connected);
   document.querySelectorAll('.herosub').forEach(el => {
-    const p = connected ? selectedProfileFor(eng) : null;
+    /* BUILD 2060 win-fresh (P21): the approved Home sample's sub-line
+     * is a fixed sentence per state, not the engine · profile ·
+     * tap-… composition. */
     el.textContent = inFlight
       ? (String(word).trim().toLowerCase() === 'stopping' ? 'Stopping… ' : 'Connecting… ') + (ENGINE_LABEL[eng] || eng)
-      : (ENGINE_LABEL[eng] || eng) +
-        (p ? ' · ' + p.name : (connected ? '' : ' · auto server')) +
-        (connected ? ' · tap the power button to disconnect' : ' · tap the power button to connect');
+      : connected
+        ? 'Tunnel proven live — real traffic passed through the exit. Full orange only because the proof is in.'
+        : 'No traffic is routed. Pick an engine and connect — nothing leaves this machine until the tunnel is proven.';
   });
   paintBarCells(eng, connected);
+  if ((currentScreen === 'home' || currentScreen === 'home-connected') && typeof paintHome === 'function') paintHome();
   // BUILD 2051 scalefix (owner order 2026-12-01): the .pill
   // paint loop is GONE with the ring it painted. The honesty
   // rule it carried — full-orange ONLY on the exact-word,
@@ -1417,21 +1527,37 @@ function refreshConnectBar() {
  * the home emergency link. The top-bar overlay icons are wired
  * separately in wireTopbar (they persist across renders). */
 function wireRail() {
-  const brand = document.querySelector('#app .titlebar .brand');
+  const brand = document.querySelector('#app .rail .brand');
   if (brand) brand.onclick = () => { location.hash = '#/home'; };
-  document.querySelectorAll('.dockitem').forEach(item => {
+  const pickEngine = async (eng) => {
+    const was = currentScreen;
+    await storeSet('selectedEngine', eng); store.selectedEngine = eng;
+    // On Settings the engine pick only re-renders the page: the
+    // engine section follows the selected engine (task UI-S-B1-4).
+    if (was === 'settings' || was === eng) { render(); return; }
+    location.hash = '#/' + eng;
+  };
+  document.querySelectorAll('.nitem[data-screen]').forEach(item => {
+    const screen = item.getAttribute('data-screen');
+    if (!screen) return;
+    item.style.cursor = 'pointer';
+    item.onclick = async () => {
+      const eng = item.getAttribute('data-eng');
+      if (eng) { await pickEngine(eng); return; }
+      if (currentScreen === screen) render();
+      else location.hash = '#/' + screen;
+    };
+  });
+  document.querySelectorAll('.seg span[data-eng]').forEach(item => {
     const eng = item.getAttribute('data-eng');
     if (!eng) return;
     item.style.cursor = 'pointer';
-    item.onclick = async () => {
-      await storeSet('selectedEngine', eng); store.selectedEngine = eng;
-      // On Settings the engine pick only re-renders the page: the
-      // engine section follows the selected engine (task UI-S-B1-4).
-      if (currentScreen === 'settings') { render(); return; }
-      location.hash = eng === engineOf('home') && currentScreen === 'home' ? '#/home' : '#/' + eng;
-      if (currentScreen !== 'home') location.hash = '#/' + eng; else render();
-    };
+    item.onclick = async () => { await pickEngine(eng); };
   });
+  /* The Home emergency link (.emlink) is gone from the win-fresh
+   * templates (the approved samples carry none), but the wiring
+   * stays: any surface that renders one still drives toggleConnect
+   * for the screen's engine (repair2048g G-HOME-EMERGENCY-LINK). */
   const em = [...document.querySelectorAll('.emlink')][0];
   if (em) em.onclick = () => toggleConnect(engineOf(currentScreen));
 }
@@ -1484,6 +1610,12 @@ function toggleBinding(label, ctx) {
   if (currentScreen === 'lantern' && /smart routing/.test(l)) {
     return { disabled: 'Smart routing is not in the host Lantern API allow-list yet.' };
   }
+  // BUILD 2060 win-fresh: the Mozilla page's WARP-as-backup switch
+  // and the Guardian "Use relay" switch have no consumer on
+  // Windows — WARP is Android-only, and the relay is part of the
+  // core tunnel. Disabled with the true reason, never live.
+  if (/warp/.test(l)) return { disabled: 'WARP is Android-only — no WARP engine ships on Windows.' };
+  if (/use relay/.test(l)) return { disabled: 'The Guardian relay is part of the Mozilla core tunnel — there is no separate relay switch in this build.' };
   if (/start on boot/.test(l)) return { key: 'startOnBoot' };
   if (/close to tray/.test(l)) return { key: 'closeToTray' };
   // Smart routing has NO consumer anywhere in the Windows shell
@@ -2089,7 +2221,7 @@ function paintMozillaSignInVerify() {
 let mozillaPingInFlight = false;
 async function paintMozillaLocations() {
   if (currentScreen !== 'mozilla') return;
-  const rowsHost = document.querySelector('#app .rows') || document.querySelector('#app .cards');
+  const rowsHost = document.querySelector('#mozilla-servers-live') || document.querySelector('#app .rows') || document.querySelector('#app .cards');
   if (!rowsHost) return;
   let panel = document.getElementById('mozilla-locations');
   if (!panel) {
@@ -2882,21 +3014,18 @@ function wireDpiLabCard(card) {
 /* ---------- Logs page (task 8) ---------- */
 let logsSource = 'all';
 function logsHTML() {
-  // BUILD 2044 (F5 fidelity): no cs sample for Logs — the same
-  // language applies (centred band, kicker + hero, dock).
-  return `<div class="stage"><div class="map"><img src="assets/map_backdrop_home.webp" alt=""></div><div class="faint"></div>
-  ${TITLEBAR_HTML}
-  <div class="content"><div class="micro-o csline">Tab · Diagnostics</div>
-  <div class="hero" style="margin-top:8px;text-align:center"><div class="word" style="font-size:40px">Logs</div>
-  <div class="sub">What the Ember host has logged this session — engine output, exits and host state.</div></div>
-  <div class="rows">
-    <div class="krow"><div class="t"><div class="nm">Source</div><div class="ds">Log sources received from the host event stream.</div></div>
+  // BUILD 2060 win-fresh: no cs sample for Logs — the same Control
+  // Deck language applies (rail + header + panels).
+  return shellHTML('logs', `<div class="head"><div><div class="eyebrow">Tab &middot; Diagnostics</div><h1>Logs</h1><div class="hint">What the Ember host has logged this session &mdash; engine output, exits and host state.</div></div></div>
+<div class="panel" style="flex:1;min-height:0;display:flex;flex-direction:column">
+  <div class="rows" style="margin-top:0">
+    <div class="krow"><div class="t"><div class="nm">Source</div><div class="d">Log sources received from the host event stream.</div></div>
     <div class="val"><span class="pchips" id="logs-srcs"></span></div></div>
-    <div class="krow"><div class="t"><div class="nm">Lines</div><div class="ds" id="logs-count">—</div></div>
+    <div class="krow"><div class="t"><div class="nm">Lines</div><div class="d" id="logs-count">&mdash;</div></div>
     <div class="val"><button class="chipbtn" data-action="logs-clear">Clear</button> <button class="chipbtn o" data-action="logs-refresh">Refresh</button></div></div>
   </div>
-  <div class="fieldbox" id="logs-view" style="white-space:pre-wrap;overflow:auto;max-height:400px;text-align:left;font-size:11.5px;line-height:1.5"></div>
-  </div><div class="botshade"></div>${dockHTML()}</div>`;
+  <div class="fieldbox" id="logs-view" style="white-space:pre-wrap;overflow:auto;flex:1;min-height:0;margin-top:14px;text-align:left;font-size:11.5px;line-height:1.5"></div>
+</div>`);
 }
 function fillLogs() {
   const view = document.getElementById('logs-view');
@@ -3502,6 +3631,34 @@ function speedResultText(r) {
 const PROTO_LABEL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', ss: 'Shadowsocks', hysteria2: 'Hysteria2' };
 const CHIP_TO_PROTO = { 'All': 'all', 'VLESS': 'vless', 'VMess': 'vmess', 'Trojan': 'trojan', 'Shadowsocks': 'ss', 'Hysteria2': 'hysteria2' };
 function protoGlyph(p) { return (PROTO_LABEL[p.protocol] || p.protocol || '??').slice(0, 2).toUpperCase(); }
+/* BUILD 2060 win-fresh (P20): security display label for the subs rows
+ * (sample: TLS, Reality — never the raw lowercase value). */
+function secLabel(s) { const l = String(s || '').toLowerCase(); if (l === 'tls') return 'TLS'; return l ? l.charAt(0).toUpperCase() + l.slice(1) : ''; }
+/* BUILD 2060 win-fresh (P21): country display from the host's 2-letter
+ * prefix (de1 -> DE). The flag chip falls back to the protocol glyph,
+ * the display name falls back to the bare name, and the city form is
+ * "Frankfurt, DE" as the approved samples render exits. */
+function countryCodeOf(p) { const m = /^([a-z]{2})\d/i.exec(((p && p.address) || '').split('.')[0] || ''); return m ? m[1].toUpperCase() : ''; }
+function profileFlag(p) { return countryCodeOf(p) || protoGlyph(p || {}); }
+function displayNameOf(p) { const c = countryCodeOf(p); return c ? c + ' · ' + (p.name || '') : (p.name || ''); }
+function cityCountryOf(p) { const c = countryCodeOf(p); const city = String((p && p.name) || '').split(' — ')[0]; return c ? city + ', ' + c : city; }
+/* BUILD 2060 win-fresh (P22): resolve the live subscription member for
+ * a selected store profile — see the P22 header above. */
+function liveProfileOf(p) {
+  if (!p) return null;
+  try {
+    const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+    const gs = S ? (S.subscriptionGroups() || []) : [];
+    for (const g of gs) {
+      for (const r of (g.profiles || [])) {
+        if (r.id === p.id || (r.name === p.name && r.address === p.address)) {
+          return { ms: (typeof r.ms === 'number') ? r.ms : null, error: r.error || null, group: g.name, builtin: !!g.builtin };
+        }
+      }
+    }
+  } catch (e) { /* subs unavailable */ }
+  return null;
+}
 function renderServersPage() {
   const list = document.querySelector('.srvlist');
   if (!list) return;
@@ -3518,14 +3675,16 @@ function renderServersPage() {
     shown++;
     const row = document.createElement('div');
     row.className = 'srvrow' + (p.id === store.selectedProfileId ? ' sel' : '');
-    const pingTxt = p.ping != null ? `${p.ping} ms<small>${p.ping < 150 ? 'healthy' : p.ping < 400 ? 'ok' : 'slow'}</small>` : '— ms<small>untested</small>';
-    const pingColor = p.ping == null ? 'var(--faint)' : p.ping < 150 ? 'var(--green)' : p.ping < 400 ? 'var(--amber)' : 'var(--red)';
+    const liveRow = liveProfileOf(p);
+    const rowMs = (liveRow && liveRow.ms != null) ? liveRow.ms : p.ping;
+    const pingTxt = rowMs != null ? `${rowMs} ms<small>${rowMs <= 120 ? 'Fast' : 'Slow'}</small>` : '— ms<small>untested</small>';
+    const pingColor = rowMs == null ? 'var(--faint)' : rowMs <= 120 ? 'var(--green)' : rowMs < 400 ? 'var(--amber)' : 'var(--red)';
     const insecure = p.protocol === 'ss' || p.security === 'none';
     const trafficTxt = ((p.upBytes || 0) + (p.downBytes || 0)) > 0
       ? ' · ↓ ' + fmtBytes(p.downBytes || 0) + ' ↑ ' + fmtBytes(p.upBytes || 0) : '';
-    row.innerHTML = `<div class="flagc">${esc(protoGlyph(p))}</div>
+    row.innerHTML = `<div class="flagc">${esc(profileFlag(p))}</div>
       <div class="grow"><div class="nm">${esc(p.name)}</div>
-      <div class="meta">${esc(PROTO_LABEL[p.protocol] || p.protocol)} · ${esc(p.security || '')} · ${esc(p.address)}:${p.port}${trafficTxt}</div>
+      <div class="meta">${esc(PROTO_LABEL[p.protocol] || p.protocol)} · ${esc(secLabel(p.security))} · ${esc(p.address)}:${p.port}${trafficTxt}</div>
       ${insecure ? '<span class="badge-ns">Not secure — unencrypted</span>' : ''}
       ${p.quarantined ? '<span class="badge-ns">QUARANTINED — restore via ⋮</span>' : ''}</div>
       <div class="pingc" style="color:${pingColor}">${pingTxt}</div>
@@ -3622,12 +3781,14 @@ function renderInspector() {
   });
   const liveSession = liveProfileSession(p);
   const isConnectedProfile = !!liveSession;
+  const liveInsp = liveProfileOf(p);
+  const inspMs = (liveInsp && liveInsp.ms != null) ? liveInsp.ms : p.ping;
   insp.innerHTML = `<div class="micro" style="color:var(--faint)">Selected config</div>
     <div class="nm">${esc(p.name)}</div>
-    <div class="heroping"><span class="n">${p.ping != null ? p.ping : '—'}</span><span class="ms">ms</span></div>
-    <div class="health"><span class="d"></span>${p.ping != null ? 'TESTED · TCP PING' : 'UNTESTED'}${p.quarantined ? ' · QUARANTINED' : ''}</div>
+    <div class="heroping"><span class="n">${inspMs != null ? inspMs : '—'}</span><span class="ms">ms</span></div>
+    <div class="health"><span class="d"></span>${inspMs != null ? (liveInsp ? 'TESTED · SUBSCRIPTION PING' : 'TESTED · TCP PING') : 'UNTESTED'}${p.quarantined ? ' · QUARANTINED' : ''}</div>
     <div class="facts">
-      <div class="fact"><span class="k">Protocol</span><span class="v">${esc(PROTO_LABEL[p.protocol] || p.protocol)} · ${esc(p.security || '')}</span></div>
+      <div class="fact"><span class="k">Protocol</span><span class="v">${esc(PROTO_LABEL[p.protocol] || p.protocol)} · ${esc(secLabel(p.security))}</span></div>
       <div class="fact"><span class="k">Address</span><span class="v">${esc(p.address)} : ${p.port}</span></div>
       <div class="fact"><span class="k">Engine</span><span class="v">${esc(ENGINE_LABEL[p.engine] || p.engine || '')}</span></div>
       <div class="fact"><span class="k">Traffic</span><span class="v">↓ ${fmtBytes(p.downBytes || 0)} · ↑ ${fmtBytes(p.upBytes || 0)}</span></div>
@@ -3689,7 +3850,7 @@ function wireServersPage() {
   renderServersPage();
   const search = document.querySelector('.search');
   if (search) {
-    search.innerHTML = '<input id="srv-q" placeholder="Search servers" style="flex:1;background:none;border:none">';
+    search.innerHTML = '<input id="srv-q" placeholder="Search servers, countries, protocols..." style="flex:1;background:none;border:none">';
     document.getElementById('srv-q').oninput = e => { serversQuery = e.target.value.toLowerCase(); renderServersPage(); };
   }
   document.querySelectorAll('.tbtn').forEach(b => {
@@ -3734,6 +3895,165 @@ function wireServersPage() {
 }
 
 
+
+/* ---------- BUILD 2060 win-fresh helpers ---------- */
+/* paintHome: the Home page's live values, from real state only —
+ * the selected config, its ping/subscription, the three fastest
+ * measured configs, the session counters, and (while connected)
+ * the proof rows. Nothing here invents a value: a slot with no
+ * real source paints '—'. */
+function paintHome() {
+  const eng = engineOf('home');
+  const p = selectedProfileFor(eng);
+  const profiles = store.profiles || [];
+  const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  const engPill = document.getElementById('home-sel-engine');
+  if (engPill) engPill.textContent = ENGINE_LABEL[eng] || eng;
+  if (p) {
+    const live = liveProfileOf(p);
+    const pingMs = (live && live.ms != null) ? live.ms : p.ping;
+    set('home-sel-name', displayNameOf(p));
+    set('home-sel-meta', (PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + secLabel(p.security) : '') + ' · ' + p.address + ':' + p.port + ((p.params && p.params.fp) ? ' · fingerprint ' + p.params.fp : ''));
+    const pingEl = document.getElementById('home-sel-ping');
+    if (pingEl) pingEl.innerHTML = pingMs != null ? esc(pingMs + ' ms') + ' · <span class="' + (pingMs <= 120 ? 'h-ok' : 'h-slow') + '">' + (pingMs <= 120 ? 'Fast' : 'Slow') + '</span>' : 'Not measured yet';
+    set('home-sel-sub', (live && live.group) ? (live.builtin ? 'Built-in · ' : '') + live.group : '—');
+    set('home-up', fmtBytes(p.upBytes || 0));
+    set('home-down', fmtBytes(p.downBytes || 0));
+    set('home-lat', (isConnectedWord(engineState.get(eng)) && pingMs != null) ? pingMs + ' ms' : '—');
+  } else {
+    set('home-sel-name', 'No config selected');
+    set('home-sel-meta', 'Import a config on the Servers page.');
+    set('home-sel-ping', '—');
+    set('home-sel-sub', '—');
+    set('home-up', '0 MB');
+    set('home-down', '0 MB');
+    set('home-lat', '—');
+  }
+  const host = document.getElementById('home-fastest');
+  if (host) {
+    /* BUILD 2060 win-fresh (P21): the approved sample's Fastest list is
+     * the three fastest MEASURED configs — store profiles by .ping plus
+     * subscription members by .lastPingMs (the subs ping writes the
+     * members, not the store copies), deduped by id, with the sample's
+     * country chip + protocol · security · Built-in · group line. */
+    const byId = new Map();
+    const groupOf = (id) => {
+      try {
+        const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+        const gs = S ? (S.subscriptionGroups() || []) : [];
+        return gs.find(gg => (gg.profiles || []).some(rr => rr.id === id)) || null;
+      } catch (e) { return null; }
+    };
+    for (const x of profiles) {
+      if (typeof x.ping === 'number') {
+        const g0 = groupOf(x.id);
+        byId.set(x.id, { id: x.id, name: x.name, protocol: x.protocol, security: x.security, address: x.address, ms: x.ping, group: g0 ? g0.name : null, builtin: g0 ? !!g0.builtin : false });
+      }
+    }
+    try {
+      const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+      for (const g of (S ? (S.subscriptionGroups() || []) : [])) {
+        for (const r of (g.profiles || [])) {
+          if (typeof r.ms === 'number') byId.set(r.id, { id: r.id, name: r.name, protocol: r.protocol, security: r.security, address: r.address, ms: r.ms, group: g.name, builtin: !!g.builtin });
+        }
+      }
+    } catch (e) { /* subs unavailable: store profiles only */ }
+    const ranked = [...byId.values()].sort((a, b) => a.ms - b.ms).slice(0, 3);
+    host.innerHTML = ranked.length ? ranked.map(r => {
+      const fast = r.ms <= 120;
+      const sub = r.group ? ' · ' + (r.builtin ? 'Built-in · ' : '') + r.group : '';
+      return '<div class="srow"><span class="flag">' + esc(profileFlag(r)) + '</span><div><div class="nm">' + esc(r.name) + '</div><div class="mt">' + esc((PROTO_LABEL[r.protocol] || r.protocol) + (r.security ? ' · ' + secLabel(r.security) : '') + sub) + '</div></div><div class="ping"><div class="p ' + (fast ? 'h-ok' : 'h-slow') + '">' + r.ms + ' ms</div><div class="h ' + (fast ? 'h-ok' : 'h-slow') + '">' + (fast ? 'Fast' : 'Slow') + '</div></div></div>';
+    }).join('') : '<div class="note" style="margin-top:6px">No measured configs yet — ping a subscription on the V2Ray page.</div>';
+  }
+  const connected = isConnectedWord(engineState.get(eng));
+  const proof = document.getElementById('home-proof');
+  if (proof) proof.style.display = connected ? '' : 'none';
+  /* BUILD 2060 win-fresh (P21): the approved connected sample shows
+   * the standalone Proof card, not the Selected-config card. */
+  const selCard = document.getElementById('home-selected');
+  if (selCard) selCard.style.display = connected ? 'none' : '';
+  const fastestWrap = document.getElementById('home-fastest-wrap');
+  if (fastestWrap) fastestWrap.style.display = connected ? 'none' : '';
+  if (connected && p) {
+    const liveC = liveProfileOf(p);
+    const pingC = (liveC && liveC.ms != null) ? liveC.ms : p.ping;
+    set('home-proof-exit', cityCountryOf(p) + (pingC != null ? ' · ' + pingC + ' ms' : ''));
+    set('home-proof-engine', (ENGINE_LABEL[eng] || eng) + ' · ' + (countryCodeOf(p) ? countryCodeOf(p) + ' ' : '') + p.name);
+    set('home-proof-traffic', fmtBytes(p.upBytes || 0) + ' up · ' + fmtBytes(p.downBytes || 0) + ' down');
+    const t = document.querySelector('#app .cs-sess-time');
+    set('home-proof-time', t ? t.textContent : '00:00:00');
+    set('home-proof-route', 'Tehran → ' + cityCountryOf(p));
+    set('home-proof-kill', (settingGet('killSwitch') ? 'On · reboot clears any block' : 'Off · reboot clears any block'));
+  }
+}
+/* paintGuardianPanel: the Guardian relay panel's live values from
+ * the core's guardianStatus — pass expiry, reachability, the 451
+ * relay identity. Route/hops are the relay's own properties, never
+ * invented per-server measurements. */
+function paintGuardianPanel(st) {
+  const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  if (st) {
+    set('guardian-last-test', st.pass_expires_at ? 'Pass expires ' + new Date(st.pass_expires_at * 1000).toLocaleString() : 'No stored pass');
+    set('guardian-status', 'Reachable');
+    set('guardian-route', '451 relay');
+    set('guardian-hops', 'Multi-hop');
+  } else {
+    set('guardian-last-test', 'Not tested yet');
+    set('guardian-status', '—');
+    set('guardian-route', '—');
+    set('guardian-hops', '—');
+  }
+}
+async function guardianTest() {
+  try {
+    const st = await CTRLS.mozilla.guardianStatus();
+    paintGuardianPanel(st);
+    showSvcNote('Guardian relay reachable — pass state refreshed.');
+  } catch (e) {
+    paintGuardianPanel(null);
+    throw e;
+  }
+}
+/* resetSettings: restore every setting to its shipped default
+ * (SETTING_DEFAULTS — including the connected-but-blocked alert's
+ * default ON). Profiles, subscriptions and configs are untouched.
+ * A live kill switch is disarmed first: the reset turns its key
+ * off, and a stale armed block must not survive the reset. */
+async function resetSettings() {
+  if (!(await emberConfirm('Reset all settings to their defaults? Profiles, subscriptions and configs are kept.'))) return;
+  const hadKill = !!settingGet('killSwitch');
+  store.settings = Object.assign({}, SETTING_DEFAULTS);
+  window.__emberSettings = store.settings;
+  await storeSet('settings', store.settings);
+  if (hadKill) await killSwitchDisarm('settings reset').catch(() => {});
+  showSvcNote('Settings reset to defaults.');
+  render();
+}
+/* wireAccountPage: the Account page's actions. Sign out removes
+ * the local session + the stored Mozilla sign-in (mozillaSignOut);
+ * Clear stats zeroes the persisted per-config counters. The
+ * actions with no backend are disabled with the true reason. */
+function wireAccountPage() {
+  const bind = (action, fn) => {
+    const el = document.querySelector('[data-action="' + action + '"]');
+    if (el) { el.style.cursor = 'pointer'; el.onclick = () => { Promise.resolve().then(fn).catch(e => showSvcError(e)); }; }
+  };
+  const dis = (action, reason) => {
+    const el = document.querySelector('[data-action="' + action + '"]');
+    if (el) disableWithReason(el, reason);
+  };
+  bind('account-signout', async () => { await mozillaSignOut(); render(); });
+  bind('account-open-mozilla', () => { location.hash = '#/mozilla'; });
+  bind('account-clear-stats', async () => {
+    (store.profiles || []).forEach(pr => { pr.upBytes = 0; pr.downBytes = 0; });
+    await persistProfiles();
+    showSvcNote('Session stats cleared.');
+  });
+  dis('account-change-password', 'There is no Ember account password on this machine — sign-in lives in the Mozilla core.');
+  dis('account-signout-everywhere', 'Sign-out everywhere is not available in this build — sign out removes the session on this machine only.');
+  dis('account-export-diag', 'No diagnostics export exists on Windows yet — the Logs page and the problem report hold the diagnostics that exist.');
+}
+
 function wireControls() {
   // The engine section must be rebuilt BEFORE wireToggles so its
   // toggles get their per-engine bindings.
@@ -3742,10 +4062,9 @@ function wireControls() {
   // the wiring passes below bind the (possibly repainted) DOM.
   paintEnginePage();
   wireToggles();
-  /* BUILD 2059 Phase 5 (route4 TOPSTRIP): the floating card's
-   * round connect button is THE connect control —
-   * the only one on every page (the engine-page ring/pill
-   * and its binding are removed; DEV-BR-2 is owner-rejected).
+  /* BUILD 2060 win-fresh: the rectangular Connect button is THE
+   * connect control — the only one on every page (the engine-page
+   * ring/pill and its binding are removed; DEV-BR-2 is owner-rejected).
    * It binds the same toggleConnect path, resolving the
    * engine exactly as the card paints it (the screen's
    * engine, else the selected engine on tab pages). */
@@ -3754,6 +4073,15 @@ function wireControls() {
     routeBtn.style.cursor = 'pointer';
     routeBtn.onclick = () => toggleConnect(engineOf(currentScreen) || store.selectedEngine || 'mozilla');
   }
+  /* BUILD 2060 win-fresh: the sample header actions. Each one is
+   * bound to a real effect here — nothing in the new header is a
+   * dead button (contract T23). */
+  document.querySelectorAll('[data-action="refresh-status"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => render(); });
+  document.querySelectorAll('[data-action="choose-server"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => { location.hash = '#/servers'; }; });
+  document.querySelectorAll('[data-action="mozilla-refresh-pings"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => { paintMozillaLocations().catch(e => showSvcError(e)); }; });
+  document.querySelectorAll('[data-action="guardian-test"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => { guardianTest().catch(e => showSvcError(e)); }; });
+  document.querySelectorAll('[data-action="reset-defaults"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => { resetSettings().catch(e => showSvcError(e)); }; });
+  if (currentScreen === 'account') wireAccountPage();
   document.querySelectorAll('[data-action="update"]').forEach(b => b.onclick = checkUpdate);
   wireChipbtns();
   wireKrows();

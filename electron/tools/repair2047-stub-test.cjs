@@ -47,24 +47,22 @@ function cls() {
 
 /* ================= 1 — dock =================
  * RE-PINNED at BUILD 2059 Phase 5 (route4 TOPSTRIP, owner-approved
- * sample win-route4-topstrip-2026-12-09, score 91): the bottom
- * OLD routebar is replaced by the TOP STRIP (top:88px, the engine
- * strip) + the FLOATING CARD bottom-right (bottom:30px, carrying
- * the round connect button). The 2047 invariant's substance is
- * preserved and re-pinned here: the frame is fixed and .content
- * is bottom-bounded ABOVE the floatcard band (bottom:172px =
- * 30 margin + 132 card + slack), so no page content ever
- * renders under it. */
-check('topstrip is the fixed top strip (top:88px)', /\.topstrip\{[^}]*top:88px;/.test(cssSrc));
-check('floatcard is the fixed bottom-right card (bottom:30px)', /\.floatcard\{[^}]*bottom:30px;/.test(cssSrc));
+ * BUILD 2060 win-fresh re-pin (owner-approved win-fresh samples,
+ * 2026-12-10): the TOP STRIP + FLOATING CARD are RETIRED — the
+ * frame is the solid 232px left rail + the .main content column.
+ * The 2047 invariant's substance is preserved and re-pinned here:
+ * the frame is fixed and .main is the bounded content column, so
+ * no page content ever renders under a floating control. */
+check('rail is the fixed left rail (width:232px)', /\.rail\{[^}]*width:232px;/.test(cssSrc));
+check('floatcard is GONE from CSS (retired with the route4 frame)', !/\.floatcard\s*\{/.test(cssSrc));
 check('dockwrap no longer floats at bottom:56px', !cssSrc.includes('bottom:56px'));
-check('content reserves the floatcard band (bottom:172px)', /\.content\{[^}]*bottom:172px;/.test(cssSrc));
+check('main is the bounded content column (padding 26px 30px 24px)', /\.main\{[^}]*padding:26px 30px 24px/.test(cssSrc));
 check('dock order is the kept engines only (v2ray, mozilla, lantern)',
   appSrc.includes("const DOCK_ORDER = ['v2ray', 'mozilla', 'lantern'];"));
 
 /* ================= 2 — connecting state ================= */
-check('card button connecting animation class exists in CSS (2051 scalefix re-pin: the pulse moved from the removed ring to the only connect control)',
-  cssSrc.includes('.route-cbtn.connecting{animation:ember-ring-pulse') && cssSrc.includes('.connect-status{'));
+check('connect button connecting animation class exists in CSS (2060 win-fresh re-pin: the pulse lives on the rectangular #route-connect, not the retired .route-cbtn)',
+  cssSrc.includes('#route-connect.connecting{animation:ember-dot-blink') && cssSrc.includes('.connect-status{'));
 check('toggleConnect paints Connecting synchronously at tap time',
   sliceOf(appSrc, 'async function toggleConnect', '} catch (e) {')
     .includes("engineState.set(engine, (c.running || isConnectedWord(engineState.get(engine))) ? 'Stopping' : 'Connecting');"));

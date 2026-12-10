@@ -329,9 +329,14 @@ function lockL6() {
   const templates = JSON.parse(fs.readFileSync(path.join(winWork, 'electron', 'renderer', 'templates.json'), 'utf8'));
   const lantern = templates.lantern || '';
   check(!/private/i.test(lantern), 'N1: Lantern template has no "private" copy at all');
-  check(lantern.includes('its exit, its rules'), 'N1: Lantern hero sub is automatic-only ("its exit, its rules")');
-  check(lantern.includes('Automatic picks the fastest public exit.'),
-    'N1: Lantern server-selection row is automatic-only');
+  /* BUILD 2060 win-fresh: the hero strip (which carried "its exit, its
+   * rules") and the server-selection row (which carried "Automatic picks
+   * the fastest public exit.") were removed in the reskin — the sample
+   * has neither. The automatic-only statement now lives in the
+   * How-connects panel, and the automatic exit in the Server panel. */
+  check(lantern.includes('No server picking needed'), 'N1: Lantern is automatic-only ("No server picking needed" in How-connects)');
+  check(lantern.includes('Auto &middot; fastest available'),
+    'N1: Lantern exit is automatic-only (Server panel)');
   check(!lantern.includes('Private always uses your server'),
     'N1: "Private always uses your server" is gone from the Lantern template');
   /* N2 (Phase 3 backup-buttons fix): the backup Save/Import code is

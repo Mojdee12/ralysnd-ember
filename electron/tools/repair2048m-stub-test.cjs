@@ -5,11 +5,12 @@
  *        values (the win-cs sample fixture retired with the
  *        2059 route2 re-pin) — app.css's .heroword / .ringwrap
  *        are pinned against the route values directly.
- *   A-5  templates.json SHIPS the Center Stage frame: the real
- *        render() path (real render + real applyFrame + real
- *        templates + real account/logs generators) paints a final
- *        DOM carrying the Center Stage markers and NONE of the
- *        rejected rail / wide-bar / winbtns markers, per screen;
+ *   A-5  templates.json SHIPS the win-fresh Control Deck frame
+ *        (BUILD 2060 re-pin): the real render() path (real render
+ *        + real applyFrame + real templates + real account/logs
+ *        generators) paints a final DOM carrying the rail + main
+ *        shell + brand and NONE of the retired topstrip /
+ *        floatcard / botshade / route-arc markers, per screen;
  *        applyFrame is a verifying no-op whose drift alarm fires
  *        on a resurrected old frame.
  *   A-6  sign-in view identity, against the REAL main handlers:
@@ -77,20 +78,20 @@ function sliceOf(hay, from, to) {
 }
 
 /* ================= A-4 — Home tokens equal the sample =================
- * RE-PINNED at BUILD 2059 Phase 5 (route4 TOPSTRIP, owner-approved
- * sample win-route4-topstrip-2026-12-09, score 91): the route
- * readout's .state is now 44px/200/11px (the 58px/200/12px values
- * were the 2026-12-01 route set, superseded by route4). Home
- * carries NO centre ring (the card button is its connect control).
- * The sample-equality lock against the vendored route fixture
- * lives in route2051-stub-test.cjs R-1/R-3; this block keeps the
- * A-4 slot asserting the CURRENT authority's values so the slot
- * cannot silently rot. */
+ * RE-PINNED at BUILD 2060 win-fresh (owner-approved win-fresh
+ * samples, 2026-12-10): the route4 readout .state (44px/200/11px)
+ * is RETIRED with the route4 frame. The win-fresh hero word is
+ * the sample's .big (44px/700/.5px, line-height 1), rendered
+ * all-caps by a text-transform on .heroword (the live paint
+ * writes mixed-case words). Home carries NO centre ring (the
+ * Connect button is its connect control). */
 {
-  const hero = cssSrc.match(/\.heroword\{font-size:(\d+)px;font-weight:(\d+);letter-spacing:(\d+)px;/);
-  ok(!!hero && hero[1] === '44' && hero[2] === '200' && hero[3] === '11',
-    'A-4 (2059 Phase 5 re-pin): .heroword equals the route4 readout .state (44px/200/11px)',
-    'app=' + (hero && hero.slice(1).join('/')));
+  const big = cssSrc.match(/\.big\{font-size:(\d+)px;font-weight:(\d+);letter-spacing:([.\d]+)px;/);
+  ok(!!big && big[1] === '44' && big[2] === '700' && big[3] === '.5',
+    'A-4 (2060 win-fresh re-pin): .big equals the win-fresh sample hero word (44px/700/.5px)',
+    'app=' + (big && big.slice(1).join('/')));
+  ok(/^\.heroword\{[^}]*text-transform:uppercase/m.test(cssSrc),
+    'A-4 (2060 win-fresh re-pin): .heroword renders all-caps like the sample');
   ok(!/\.ringwrap\{/.test(cssSrc) && !tpl.home.includes('ringwrap'),
     'A-4 (2051 re-pin): the centre ringwrap is GONE from CSS and the home template (route readout instead)');
 }
@@ -117,21 +118,26 @@ ok(!/engineLabel\s*\(/.test(appSrcCode),
 
 /* ================= A-5 — the shipped frame, through the real render() ================= */
 {
-  /* Static truth first: every shipped template already IS the frame. */
+  /* Static truth first: every shipped template already IS the frame.
+   * BUILD 2060 win-fresh re-pin: the Center Stage frame (brand +
+   * topstrip + floatcard + botshade) is RETIRED — the frame is the
+   * solid 232px left rail + the .main content column. The rejected
+   * markers are now the retired topstrip / floatcard / botshade /
+   * route-arc. */
   const ENGINES = ['v2ray', 'mozilla', 'lantern'];
   for (const [key, html] of Object.entries(tpl)) {
-    ok(html.includes('class="brand"') && html.includes('class="topstrip"') && html.includes('class="floatcard"') && html.includes('botshade'),
-      'A-5: template ' + key + ' ships brand + topstrip + floatcard + botshade');
-    ok(!/class="rail"/.test(html) && !html.includes('winbtns') && !/class="bar[ "]/.test(html),
-      'A-5: template ' + key + ' carries NONE of the rejected rail / wide-bar / winbtns markers');
+    ok(html.includes('class="rail"') && html.includes('class="main"') && html.includes('class="brand"'),
+      'A-5: template ' + key + ' ships the rail + main shell + brand (2060 win-fresh re-pin)');
+    ok(!html.includes('topstrip') && !html.includes('floatcard') && !html.includes('botshade') && !html.includes('route-arc'),
+      'A-5: template ' + key + ' carries NONE of the retired topstrip / floatcard / botshade / route-arc markers');
     if (ENGINES.includes(key)) {
       ok(!html.includes('ring ring-s pill'), 'A-5 (2051 scalefix re-pin, owner order 2026-12-01): engine template ' + key + ' carries NO ring — the card button is the only connect control');
     }
   }
-  ok(tpl.home.includes('readout') && tpl.home.includes('route-arc') && tpl.home.includes('emlink') && !tpl.home.includes('class="emergency"'),
-    'A-5: home ships the route readout + arc + emergency link, no .emergency block');
-  ok(tpl.servers.includes('srvhead') && tpl.servers.includes('content wideband'),
-    'A-5: servers ships the .srvhead inside .srvcols and the wideband content');
+  ok(tpl.home.includes('class="mapcard"') && tpl.home.includes('id="map-cap"') && tpl.home.includes('id="home-selected"') && tpl.home.includes('id="home-fastest"') && !tpl.home.includes('route-arc') && !tpl.home.includes('emlink'),
+    'A-5: home ships the 252px map card + caption + selected config + fastest list, no arc / no emergency link (2060 win-fresh re-pin)');
+  ok(tpl.servers.includes('class="search"') && tpl.servers.includes('srvlist') && tpl.servers.includes('fchip') && tpl.servers.includes('insp'),
+    'A-5: servers ships search + filter chips + the server list + the inspector (2060 win-fresh re-pin)');
 
   /* The real render path under a string-backed DOM stub: the
    * stub answers class queries by scanning the painted HTML, so
@@ -157,7 +163,10 @@ ok(!/engineLabel\s*\(/.test(appSrcCode),
     sliceOf(appSrc, 'function esc(s)', '\n}') + '\n}',
     sliceOf(appSrc, 'const DOCK_ORDER', '/* Session start per engine'),
     sliceOf(appSrc, 'function applyFrame()', '/* ---------- shared titlebar'),
-    sliceOf(appSrc, 'const TITLEBAR_HTML', 'function accountHTML()'),
+    /* BUILD 2060 win-fresh: TITLEBAR_HTML is deleted with the
+     * titlebar — chunk 4 is now the rail builders, which the
+     * JS-rendered pages (account/logs) call instead. */
+    sliceOf(appSrc, 'function railHTML(active)', 'function accountHTML()'),
     sliceOf(appSrc, 'function accountHTML()', 'function render()'),
     sliceOf(appSrc, 'function logsHTML()', 'function fillLogs()'),
     sliceOf(appSrc, 'function render()', '// The stage is a fixed 1440x900 composition'),
@@ -206,19 +215,22 @@ ok(!/engineLabel\s*\(/.test(appSrcCode),
       renderFn.setHash('#/' + scr);
       renderFn.render();
       const finalHtml = stage._html;
-      ok(renderFn.getScreen() === scr && finalHtml.includes('topstrip') && finalHtml.includes('floatcard') && finalHtml.includes('class="brand"'),
-        'A-5: render(' + scr + ') final DOM carries the frame (brand + topstrip + floatcard)',
+      ok(renderFn.getScreen() === scr && finalHtml.includes('class="rail"') && finalHtml.includes('class="main"') && finalHtml.includes('class="brand"'),
+        'A-5: render(' + scr + ') final DOM carries the frame (rail + main shell + brand)',
         'screen=' + renderFn.getScreen());
-      ok(!/class="rail"/.test(finalHtml) && !finalHtml.includes('winbtns') && !/class="bar[ "]/.test(finalHtml),
-        'A-5: render(' + scr + ') final DOM has NONE of the rejected rail / wide-bar / winbtns markers');
+      ok(!finalHtml.includes('topstrip') && !finalHtml.includes('floatcard') && !finalHtml.includes('botshade') && !finalHtml.includes('route-arc'),
+        'A-5: render(' + scr + ') final DOM has NONE of the retired topstrip / floatcard / botshade / route-arc markers');
       ok(warnings.length === 0, 'A-5: applyFrame verification is silent on the shipped ' + scr + ' frame', warnings.join(';'));
     }
-    /* The drift alarm: a resurrected old frame is NAMED, not mutated away. */
+    /* The drift alarm: a resurrected old frame is NAMED, not mutated away.
+     * BUILD 2060 win-fresh re-pin: the drifted DOM below carries a
+     * rail but no main column and no brand — applyFrame names
+     * exactly those two missing markers. */
     warnings.length = 0;
     stage._html = '<div class="rail"></div><div class="bar"></div>';
     renderFn.applyFrame();
-    ok(warnings.length === 1 && /rail/.test(warnings[0]) && /wide-bar/.test(warnings[0]),
-      'A-5: applyFrame names frame drift (rail / wide-bar) instead of silently mutating it away',
+    ok(warnings.length === 1 && /main-missing/.test(warnings[0]) && /brand-missing/.test(warnings[0]),
+      'A-5: applyFrame names frame drift (main / brand missing) instead of silently mutating it away',
       warnings.join(';'));
     ok(stage._html === '<div class="rail"></div><div class="bar"></div>',
       'A-5: applyFrame is a no-op — it did not mutate the drifted DOM');

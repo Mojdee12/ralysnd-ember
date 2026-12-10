@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Ralysnd Ember &mdash; Windows v2060 Fresh: Home</title>
+<style>
+:root{--bg:#0B0B0D;--rail:#0E0E10;--panel:#161618;--panel2:#1B1B1E;--line:#26262A;
+--line2:#333338;--text:#F4F4F2;--body:#C6C6C9;--dim:#8E8E94;--faint:#6B6B71;
+--orange:#FF7A29;--orange-d:#E56A1F;--green:#3ED598;--amber:#FFB347;--red:#FF6B5E;}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:1440px;height:900px;overflow:hidden;background:var(--bg);
+ font-family:"Segoe UI",Roboto,"Noto Sans",sans-serif;color:var(--text);
+ -webkit-font-smoothing:antialiased}
+.app{display:flex;width:1440px;height:900px}
+.rail{width:232px;flex:none;height:900px;background:var(--rail);
+ border-right:1px solid var(--line);display:flex;flex-direction:column;padding:22px 0 18px}
+.brand{display:flex;align-items:center;gap:11px;padding:0 22px 20px;border-bottom:1px solid var(--line)}
+.brand .name{font-size:17px;font-weight:700;letter-spacing:5px}
+.brand .sub{font-size:9.5px;font-weight:600;letter-spacing:2px;color:var(--dim);margin-top:3px}
+.nav{padding:14px 12px 0;flex:1}
+.nav .sec{font-size:9.5px;font-weight:700;letter-spacing:2.2px;color:var(--faint);
+ text-transform:uppercase;padding:10px 12px 7px}
+.nitem{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:10px;
+ margin-bottom:2px;border-left:3px solid transparent}
+.nitem .ic{width:20px;text-align:center;flex:none}
+.nitem .lb{font-size:14px;font-weight:600;flex:1}
+.nitem .tag{font-size:10px;font-weight:700;letter-spacing:1px;color:var(--faint)}
+.nitem.on{background:var(--panel2);border-left-color:var(--orange)}
+.nitem.on .lb{color:#fff}
+.nitem.on .tag{color:var(--orange)}
+.railfoot{margin:0 12px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.railfoot .st{font-size:12px;font-weight:700;letter-spacing:1.5px}
+.railfoot .d{font-size:11.5px;color:var(--dim);margin-top:5px;line-height:1.5}
+.railfoot .ver{font-size:10px;color:var(--faint);margin-top:10px;letter-spacing:1.5px}
+.main{flex:1;height:900px;padding:26px 30px 24px;overflow:hidden;display:flex;flex-direction:column}
+.head{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:18px;flex:none}
+.eyebrow{font-size:10.5px;font-weight:700;letter-spacing:2.6px;color:var(--orange);text-transform:uppercase}
+h1{font-size:30px;font-weight:700;letter-spacing:.2px;margin-top:6px}
+.head .hint{font-size:12.5px;color:var(--dim);margin-top:5px}
+.hact{display:flex;gap:10px;align-items:center}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+.phead{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+.ptitle{font-size:11px;font-weight:700;letter-spacing:2px;color:var(--dim);text-transform:uppercase}
+.pval{font-size:12px;font-weight:600;color:var(--body)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;
+ padding:10px 18px;border-radius:9px;border:1px solid var(--line2);
+ font-size:12px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;
+ color:var(--text);background:var(--panel2);white-space:nowrap}
+.btn-o{background:var(--orange);border-color:var(--orange);color:#14100C}
+.btn-ghost{background:transparent}
+.btn-red{border-color:rgba(255,107,94,.6);color:var(--red);background:rgba(255,107,94,.07)}
+.grid{display:grid;gap:16px}
+.kv{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-top:1px solid var(--line);font-size:13.5px}
+.kv:first-of-type{border-top:none}
+.kv .k{color:var(--dim)} .kv .v{font-weight:600}
+.kv .v .u{color:var(--dim);font-weight:400;font-size:12px}
+.big{font-size:44px;font-weight:700;letter-spacing:.5px;line-height:1}
+.big small{font-size:15px;color:var(--dim);font-weight:500}
+.statnum{font-size:30px;font-weight:700}
+.statlbl{font-size:10.5px;font-weight:700;letter-spacing:1.8px;color:var(--dim);text-transform:uppercase;margin-top:5px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;
+ font-size:11px;font-weight:700;letter-spacing:.8px;border:1px solid var(--line2);color:var(--body)}
+.pill .dot{width:7px;height:7px;border-radius:50%;background:currentColor}
+.pill.ok{color:var(--green);border-color:rgba(62,213,152,.4)}
+.pill.warn{color:var(--amber);border-color:rgba(255,179,71,.4)}
+.pill.off{color:var(--dim)}
+.pill.org{color:var(--orange);border-color:rgba(255,122,41,.5)}
+.tgl{width:46px;height:26px;border-radius:999px;background:#2E2E33;position:relative;flex:none;border:1px solid var(--line2)}
+.tgl::after{content:"";position:absolute;left:3px;top:2px;width:20px;height:20px;border-radius:50%;background:#8E8E94}
+.tgl.on{background:var(--orange);border-color:var(--orange)}
+.tgl.on::after{left:21px;background:#14100C}
+.srow{display:flex;align-items:center;gap:13px;padding:9px 0;border-top:1px solid var(--line)}
+.srow:first-of-type{border-top:none}
+.flag{width:36px;height:36px;border-radius:9px;flex:none;display:flex;align-items:center;justify-content:center;
+ background:var(--panel2);border:1px solid var(--line2);font-size:11px;font-weight:700;color:var(--body)}
+.srow .nm{font-size:14px;font-weight:600}
+.srow .mt{font-size:12px;color:var(--dim);margin-top:2px}
+.ping{margin-left:auto;text-align:right;flex:none}
+.ping .p{font-size:15px;font-weight:700}
+.ping .h{font-size:10.5px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;margin-top:2px}
+.h-ok{color:var(--green)} .h-slow{color:var(--amber)} .h-no{color:var(--faint)}
+.chip{padding:8px 15px;border-radius:999px;border:1px solid var(--line2);font-size:12.5px;font-weight:600;color:var(--dim)}
+.chip.on{border-color:var(--orange);color:var(--orange);background:rgba(255,122,41,.08)}
+.search{flex:1;display:flex;align-items:center;gap:10px;padding:11px 16px;border-radius:9px;
+ border:1px solid var(--line2);background:var(--panel2);color:var(--dim);font-size:13.5px}
+.seg{display:flex;border:1px solid var(--line2);border-radius:9px;overflow:hidden}
+.seg span{padding:10px 18px;font-size:12.5px;font-weight:700;color:var(--dim);border-right:1px solid var(--line2)}
+.seg span:last-child{border-right:none}
+.seg span.on{background:var(--orange);color:#14100C}
+.note{font-size:12.5px;color:var(--dim);line-height:1.55}
+.mapcard{border:1px solid var(--line);border-radius:14px;overflow:hidden;position:relative;flex:none}
+.mapcard img{width:100%;height:100%;object-fit:cover;display:block}
+.mapcard .cap{position:absolute;left:12px;bottom:12px;background:rgba(11,11,13,.85);
+ border:1px solid var(--line2);border-radius:8px;padding:7px 11px;font-size:11.5px;font-weight:600}
+.mapcard .cap span{color:var(--dim);font-weight:500}
+.bar{height:8px;border-radius:99px;background:#26262A;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--orange);border-radius:99px}
+</style></head>
+<body><div class="app">
+<div class="rail">
+<div class="brand"><svg width="34" height="34" viewBox="0 0 34 34" fill="none">
+<path d="M17 2 L29 6 V16 C29 24.5 23.5 30 17 32 C10.5 30 5 24.5 5 16 V6 Z" stroke="#FF7A29" stroke-width="2.2" fill="rgba(255,122,41,.08)"/>
+<path d="M17 11 C19.5 14 21 15.8 21 18.5 C21 21 19.2 22.8 17 22.8 C14.8 22.8 13 21 13 18.5 C13 15.8 14.5 14 17 11 Z" fill="#FF7A29"/>
+<path d="M17 18.2 C17.9 19.2 18.6 20 18.6 21.1 C18.6 22.2 17.9 22.9 17 22.9 C16.1 22.9 15.4 22.2 15.4 21.1 C15.4 20 16.1 19.2 17 18.2 Z" fill="#FFB347"/>
+</svg><div><div class="name">EMBER</div><div class="sub">WINDOWS &middot; v2060</div></div></div>
+<div class="nav"><div class="sec">Engines</div><div class="nitem on"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg></span><span class="lb">Home</span><span class="tag"></span></div><div class="nitem"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14 0 18M12 3c-3 3.5-3 14 0 18"/></svg></span><span class="lb">Mozilla</span><span class="tag">Ready</span></div><div class="nitem"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round"><path d="M9 3h6l1 5H8z"/><path d="M8 8h8v9a4 4 0 0 1-4 4 4 4 0 0 1-4-4z"/></svg></span><span class="lb">Lantern</span><span class="tag">Ready</span></div><div class="nitem"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg></span><span class="lb">V2Ray</span><span class="tag">24 servers</span></div><div class="sec">App</div><div class="nitem"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></span><span class="lb">Servers</span><span class="tag">24</span></div><div class="nitem"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></span><span class="lb">Settings</span><span class="tag"></span></div><div class="nitem"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C6C6C9" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg></span><span class="lb">Account</span><span class="tag"></span></div></div>
+<div class="railfoot"><div class="st" style="color:#8E8E94">DISCONNECTED</div>
+<div class="d">No tunnel. Session 0 MB up / 0 MB down.</div><div class="ver">RALYSND EMBER &middot; BUILD 2060</div></div>
+</div>
+<div class="main">
+<div class="head"><div><div class="eyebrow">Ralysnd Ember &middot; Control Deck</div><h1>Home</h1><div class="hint">Your connection, at a glance.</div></div>
+<div class="hact"><span class="btn btn-ghost">Refresh status</span></div></div>
+
+<div class="grid" style="grid-template-columns:1.35fr 1fr;flex:1;min-height:0">
+ <div style="display:flex;flex-direction:column;gap:16px;min-height:0">
+  <div class="panel" style="padding:24px">
+   <div class="phead"><span class="ptitle">Connection status</span><span class="pill off"><span class="dot"></span>No tunnel</span></div>
+   <div class="big" style="color:#8E8E94">DISCONNECTED</div>
+   <div class="note" style="margin-top:10px">No traffic is routed. Pick an engine and connect &mdash; nothing leaves this machine until the tunnel is proven.</div>
+   <div style="display:flex;gap:10px;margin-top:20px">
+    <span class="btn btn-o" style="padding:15px 26px;font-size:13px">Connect</span>
+    <span class="btn btn-ghost" style="padding:15px 20px">Choose server</span>
+   </div>
+  </div>
+  <div class="panel" style="flex:1">
+   <div class="phead"><span class="ptitle">Selected config</span><span class="pill org">V2Ray</span></div>
+   <div style="font-size:19px;font-weight:700">DE &middot; Frankfurt &mdash; Reality 01</div>
+   <div class="note" style="margin-top:5px">VLESS &middot; Reality &middot; de1.example.net:443 &middot; fingerprint chrome</div>
+   <div class="kv" style="margin-top:8px"><span class="k">Last ping</span><span class="v">84 ms <span class="u">&middot; Fast</span></span></div>
+   <div class="kv"><span class="k">Subscription</span><span class="v">Built-in &middot; DarkPX</span></div>
+   <div class="kv"><span class="k">Routing</span><span class="v">v2rayNG defaults, verbatim</span></div>
+   <div style="margin-top:14px"><span class="ptitle">Fastest right now</span></div>
+   <div class="srow"><span class="flag">DE</span><div><div class="nm">Frankfurt &mdash; Reality 01</div><div class="mt">VLESS &middot; Reality &middot; Built-in &middot; DarkPX</div></div><div class="ping"><div class="p h-ok">84 ms</div><div class="h h-ok">Fast</div></div></div>
+   <div class="srow"><span class="flag">GB</span><div><div class="nm">London &mdash; Reality 05</div><div class="mt">VLESS &middot; Reality &middot; Built-in &middot; DarkPX</div></div><div class="ping"><div class="p h-ok">88 ms</div><div class="h h-ok">Fast</div></div></div>
+   <div class="srow"><span class="flag">NL</span><div><div class="nm">Amsterdam &mdash; Reality 02</div><div class="mt">VLESS &middot; Reality &middot; Built-in &middot; DarkPX</div></div><div class="ping"><div class="p h-ok">96 ms</div><div class="h h-ok">Fast</div></div></div>
+  </div>
+ </div>
+ <div style="display:flex;flex-direction:column;gap:16px;min-height:0">
+  <div class="mapcard" style="height:252px"><img src="map_backdrop_home.webp" alt="">
+   <div class="cap">Home <span>&middot; Tehran</span> &nbsp;&rarr;&nbsp; Exit <span>&middot; Frankfurt, DE &middot; not lit</span></div></div>
+  <div class="panel">
+   <div class="phead"><span class="ptitle">Session</span><span class="pval">Today</span></div>
+   <div style="display:flex;gap:34px">
+    <div><div class="statnum">0 <small style="font-size:14px;color:#8E8E94">MB</small></div><div class="statlbl">Uploaded</div></div>
+    <div><div class="statnum">0 <small style="font-size:14px;color:#8E8E94">MB</small></div><div class="statlbl">Downloaded</div></div>
+    <div><div class="statnum">&mdash;</div><div class="statlbl">Latency</div></div>
+   </div>
+  </div>
+  <div class="panel" style="flex:1">
+   <div class="phead"><span class="ptitle">Engine readiness</span></div>
+   <div class="kv"><span class="k">V2Ray &middot; Xray core</span><span class="v" style="color:#3ED598">Ready</span></div>
+   <div class="kv"><span class="k">Mozilla &middot; Firefox VPN</span><span class="v" style="color:#3ED598">Ready</span></div>
+   <div class="kv"><span class="k">Lantern &middot; Radiance</span><span class="v" style="color:#3ED598">Ready</span></div>
+  </div>
+ </div>
+</div>
+</div></div></body></html>
