@@ -511,17 +511,56 @@ async function buildHost() {
     ok(!!moz && typeof moz.pingLocations === 'function' && typeof moz.mozillaTrafficProof === 'function',
       'A0: shell MozillaController loaded (ping + traffic proof present)');
 
-    /* ---- A2: ping against the real handler ---- */
+    /* ---- A2: ping against the real handler ----
+     * BUILD 2059 (Phase 3) fix — CI run 48469127216: the
+     * first ok failed NOT on the 409 (409 passes the
+     * status check, and the second ok passed) but on the
+     * whole-body equality: the leg, restored verbatim
+     * from the pre-rebase tree (801437d), expected the
+     * pre-rebase body {codes:['DE']} only, while the
+     * rebased controller sends the Phase 3 upstream
+     * contract {codes, fresh:true, stream:true}
+     * (controllers.js pingLocations; upstream arman
+     * core_api.dart:466 jsonEncode({'codes': codes,
+     * 'fresh': fresh, 'stream': true})). The body check
+     * is now per-field against that contract — codes
+     * exact, fresh + stream true — never whole-body
+     * equality against a stale shape.
+     * The 409 itself is the handler's DOCUMENTED honest
+     * refusal for a fabricated account: handleLocationPing
+     * (dashboard_api.go) answers "a failure before
+     * anything is written is HTTP 409 naming the pass
+     * state, in either mode", and with a fabricated
+     * account no pass can ever be acquired — the wake /
+     * offPass refresh sends the fabricated refresh token
+     * to the real FxA, which answers HTTP 400 errno 107
+     * ("Invalid parameter in request body", validation
+     * keys [""]: the token VALUE is not a real token;
+     * the request itself is well-formed — fxa.go
+     * fxaRefreshToken sends client_id, grant_type,
+     * refresh_token, scope; errno 107 is explicitly NOT
+     * ErrReauthRequired, fxa.go Is()). Linux repro on
+     * the real core (go1.27.4 build of this tree,
+     * fabricated seed as written by writeSeedStore):
+     * POST {codes:[DE], fresh:true, stream:true} AND
+     * the batch {codes:[DE], fresh:true} both answer
+     * HTTP 409 naming the pass state ("no usable pass:
+     * refresh request: ..."); the CI text differs only
+     * because CI reaches the real FxA (400/107) while
+     * this sandbox's egress TLS-intercepts it. So the
+     * second ok now pins status 409 — the handler's own
+     * refusal — instead of any >= 400. */
     exchanges.length = 0;
     let pingErr = null, pingRes = null;
     try { pingRes = await moz.pingLocations(['DE']); } catch (e) { pingErr = e; }
     const pingEx = exchanges.find((x) => x.path === '/api/locations/ping');
-    ok(!!pingEx && pingEx.method === 'POST' && JSON.stringify(pingEx.body) === JSON.stringify({ codes: ['DE'] }) &&
+    ok(!!pingEx && pingEx.method === 'POST' && pingEx.body && JSON.stringify(pingEx.body.codes) === JSON.stringify(['DE']) &&
+       pingEx.body.fresh === true && pingEx.body.stream === true &&
        pingEx.status !== 404 && pingEx.status !== 415 && pingEx.status !== 0,
-      'A2: shell pingLocations reaches the REAL ping handler (POST {codes:[DE]}, handler-answered)',
+      'A2: shell pingLocations reaches the REAL ping handler (POST {codes:[DE], fresh:true, stream:true}, handler-answered)',
       JSON.stringify(pingEx || null) + ' err=' + (pingErr && pingErr.message));
-    ok(!!pingRes || (!!pingErr && typeof pingErr.status === 'number' && pingErr.status >= 400),
-      'A2: with only a fabricated account the ping outcome is the core\'s own answer/refusal — never silence or a fake result',
+    ok(!pingRes && !!pingErr && pingErr.status === 409 && /^Mozilla core dashboard: /.test(pingErr.message || ''),
+      'A2: with only a fabricated account the ping outcome is the core\'s own 409 refusal naming the pass state (handler contract: a pre-stream pass failure is HTTP 409) — never silence or a fake result',
       'res=' + JSON.stringify(pingRes) + ' err=' + (pingErr && (pingErr.status + ' ' + pingErr.message)));
 
     /* ---- A3: the verdict against the real core ---- */
