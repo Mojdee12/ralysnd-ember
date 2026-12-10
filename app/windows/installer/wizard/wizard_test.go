@@ -21,10 +21,152 @@ func TestSetupVersionFromName(t *testing.T) {
 		{`Ralysnd-Ember-2.2.0-Windows-Setup.exe`, ""},
 		{`Other-2.2.0-Windows-Setup-x64.exe`, ""},
 		{``, ""},
+		// BUILD 2060: the inner Inno setup exe (the primary
+		// Setup exe is the wizard with the payload embedded)
+		// carries the same version under the -inner suffix.
+		{`Ralysnd-Ember-2.2.0-Windows-Setup-x64-inner.exe`, "2.2.0"},
+		{`C:\x\Ralysnd-Ember-10.0.1-Windows-Setup-x64-inner.exe`, "10.0.1"},
+		{`Ralysnd-Ember-Windows-Setup-x64-inner.exe`, ""},
 	} {
 		if got := setupVersionFromName(c.name); got != c.want {
 			t.Fatalf("setupVersionFromName(%q) = %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// BUILD 2060 regression lock — the v2059 defect, prime suspect for
+// the owner's "wizard same as before" verdict: when the WebView2
+// runtime was missing, main() silently ran the STOCK Inno wizard
+// (runSetupInteractiveFallback / runSetupInteractive). That path is
+// DELETED. This lock fails if any stock-Inno launch returns in
+// either Windows file, and pins the replacement: the Evergreen
+// bootstrapper recovery (newWebView -> installWebView2Runtime,
+// one retry) and the explicit error screen (msgBox + exit 1) when
+// recovery fails. A wizard that silently becomes the old wizard
+// is worse than a wizard that says it cannot run.
+func TestNoStockInnoFallback(t *testing.T) {
+	for _, f := range []string{"main_windows.go", "host_windows.go", "webview2_setup_windows.go"} {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(src)
+		for _, banned := range []string{
+			"runSetupInteractiveFallback",
+			"runSetupInteractive",
+			"falling back to the stock Inno wizard",
+			"stock Inno wizard is the resilience path",
+		} {
+			if strings.Contains(s, banned) {
+				t.Fatalf("%s must not contain %q — the stock-Inno fallback is deleted in BUILD 2060", f, banned)
+			}
+		}
+	}
+	main, err := os.ReadFile("main_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := string(main)
+	if !strings.Contains(m, "newWebView(webview2.WebViewOptions{") {
+		t.Fatal("main() must create its view through newWebView (bootstrapper recovery + retry), not NewWithOptions directly")
+	}
+	if !strings.Contains(m, "WebView2 runtime, and it could not be installed") {
+		t.Fatal("main() must show the explicit WebView2-missing error screen when recovery fails")
+	}
+	recovery, err := os.ReadFile("webview2_setup_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := string(recovery)
+	for _, need := range []string{
+		"func newWebView(opts webview2.WebViewOptions) (webview2.WebView, string)",
+		"func installWebView2Runtime() (bool, string)",
+		"func downloadWebView2Bootstrapper(",
+		"webView2BootstrapperURL", "/silent", "/install",
+		"NewWithOptions(opts); wv != nil", // the retry after the install
+		`return false, "download"`, `return false, "install"`, `return nil, "missing"`,
+	} {
+		if !strings.Contains(r, need) {
+			t.Fatalf("webview2_setup_windows.go must contain %q (bootstrapper recovery + one retry + distinct failure stages)", need)
+		}
+	}
+	// The recovery must be attempted BEFORE the error screen: the
+	// newWebView call precedes the msgBox in main().
+	if strings.Index(m, "newWebView(webview2.WebViewOptions{") > strings.Index(m, "WebView2 runtime, and it could not be installed") {
+		t.Fatal("main() must attempt recovery (newWebView) before showing the WebView2-missing error")
+	}
+}
+
+// BUILD 2060 regression lock — the primary Setup exe IS the wizard
+// with the Inno setup.exe embedded (build tag ember_embed_setup).
+// Without the tag the stub must return nil (tree builds never
+// carry a payload), and the payload file must never be checked
+// into the tree (a ~180 MB blob in the repo).
+func TestEmbeddedPayloadStub(t *testing.T) {
+	if p := embeddedSetupPayload(); len(p) != 0 {
+		t.Fatalf("embeddedSetupPayload() without the ember_embed_setup tag must be nil, got %d bytes", len(p))
+	}
+}
+
+func TestEmbeddedPayloadNotInTree(t *testing.T) {
+	if _, err := os.Stat("setup_payload.exe"); err == nil {
+		t.Fatal("setup_payload.exe must never be in the tree — it lives only in the Package stage's staging copy")
+	}
+}
+
+// BUILD 2060 source lock (GLM second opinion): the embedded
+// setup payload is ~180 MB, so main() must check free disk space
+// BEFORE extracting it (256 MB margin) and refuse with an
+// explicit error — never a half-written setup file.
+func TestEmbeddedPayloadDiskCheck(t *testing.T) {
+	src, err := os.ReadFile("main_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := string(src)
+	extract := strings.Index(m, "os.WriteFile(payloadPath, payload, 0o600)")
+	check := strings.Index(m, "freeDiskBytes(os.TempDir())")
+	if extract < 0 || check < 0 {
+		t.Fatal("main() must check freeDiskBytes(TempDir) before writing the embedded payload")
+	}
+	if check > extract {
+		t.Fatal("the free-disk check must precede the payload write")
+	}
+	if !strings.Contains(m, "uint64(len(payload))+256<<20") {
+		t.Fatal("the free-disk check must cover the payload plus a 256 MB margin")
+	}
+	host, err := os.ReadFile("host_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(host), "func freeDiskBytes(dir string) (uint64, error)") {
+		t.Fatal("host_windows.go must provide freeDiskBytes (GetDiskFreeSpaceExW)")
+	}
+}
+
+// beside-exe names (the plain setup exe and the -inner exe the
+// 2060 bundle ships), with the exact-name check first and the
+// version-pinned glob fallback covering the -inner shape too.
+// findSetupExe is Windows-only, so this is a source lock.
+// BUILD 2060 source lock — findSetupExe must resolve BOTH
+// beside-exe names (the plain setup exe and the -inner exe the
+// 2060 bundle ships), with the exact-name check first and the
+// version-pinned glob fallback covering the -inner shape too.
+// findSetupExe is Windows-only, so this is a source lock.
+func TestFindSetupExeInnerName(t *testing.T) {
+	src, err := os.ReadFile("host_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	if !strings.Contains(s, `fmt.Sprintf("Ralysnd-Ember-%s-Windows-Setup-x64-inner.exe", version)`) {
+		t.Fatal("findSetupExe must try the exact -inner beside-exe name")
+	}
+	if !strings.Contains(s, `filepath.Glob(filepath.Join(exeDir, "Ralysnd-Ember-*-Windows-Setup-x64*.exe"))`) {
+		t.Fatal("findSetupExe glob fallback must cover the -inner shape (Ralysnd-Ember-*-Windows-Setup-x64*.exe)")
+	}
+	if !strings.Contains(s, `no Ralysnd-Ember-*-Windows-Setup-x64*.exe beside the wizard in %s`) {
+		t.Fatal("findSetupExe missing-file error must name the -inner-capable glob")
 	}
 }
 

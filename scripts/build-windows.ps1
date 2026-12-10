@@ -7,16 +7,32 @@
 #   sessions with; ember-tun-bridge.exe — the proxy-mode TUN
 #   helper), and one folder per engine sidecar beside the app;
 # - Ralysnd-Ember-<version>-Windows-x64.zip: the portable app;
-# - Ralysnd-Ember-<version>-Windows-Setup-x64.exe: the installer
+# - Ralysnd-Ember-<version>-Windows-Setup-x64-inner.exe: the installer
 #   (app\windows\installer\firefox-vpn.iss, Inno Setup 6),
 #   per-machine; it registers ONLY the TUN service
-#   (core\firefox-vpn-tun.exe install).
+#   (core\firefox-vpn-tun.exe install). Built by ISCC, then renamed
+#   -inner (see the Package stage); the primary Setup name belongs
+#   to the wizard (next bullet).
+# - Ralysnd-Ember-<version>-Windows-Setup-x64.exe: the PRIMARY
+#   Setup exe — the wizard itself (Go + WebView2,
+#   app\windows\installer\wizard) with the Inno setup.exe
+#   embedded (build tag ember_embed_setup), so the single file
+#   the user downloads always shows the approved wizard. It
+#   extracts the payload to Temp and drives it silently.
+#   BUILD 2060: v2059's plain Setup exe was the stock Inno
+#   installer — the wizard existed only inside the Setup.zip —
+#   and that must never repeat.
+# - Ralysnd-Ember-<version>-Windows-Setup-x64-inner.exe: the
+#   Inno setup exe proper, shipped only inside the Setup.zip
+#   beside Install-Ralysnd-Ember.exe, and driven directly by
+#   the install-over smoke. It is excluded from the CI upload
+#   (windows.yml) so no one downloads it by mistake.
 # - Install-Ralysnd-Ember.exe: the unique installer wizard
 #   front-end (Go + WebView2, app\windows\installer\wizard) that
-#   drives the setup exe silently; its name deliberately does
-#   NOT match the CI glob dist\*Setup*.exe.
+#   drives the setup exe beside it silently; its name
+#   deliberately does NOT match the CI glob dist\*Setup*.exe.
 # - Ralysnd-Ember-<version>-Windows-Setup.zip: the SHIPPED bundle
-#   — the wizard exe + the setup exe (matches the CI glob
+#   — the wizard exe + the inner setup exe (matches the CI glob
 #   dist\*.zip, so it is uploaded automatically).
 # BUILD 2050: there is no ember-service.exe anymore — the Go
 # service is retired (delta2050-architecture.md): the elevated
@@ -599,6 +615,15 @@ try {
     $setupName = "Ralysnd-Ember-$version-Windows-Setup-x64"
     & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$app" "/DOutputDir=$root\dist" "/DOutputName=$setupName" "$root\app\windows\installer\firefox-vpn.iss"
     if ($LASTEXITCODE -ne 0) { throw 'the installer did not build' }
+    # BUILD 2060: the Inno setup exe is renamed -inner the moment
+    # it is built. The name Ralysnd-Ember-<version>-Windows-Setup-x64.exe
+    # belongs to the wizard from here on (the primary Setup exe,
+    # built below with the payload embedded) — v2059 shipped the
+    # stock Inno installer under that name and users saw the old
+    # wizard. The -inner exe is the zip bundle's copy and the
+    # smoke's target; it never ships under the primary name.
+    $setupInnerName = "$setupName-inner"
+    Rename-Item "$root\dist\$setupName.exe" "$root\dist\$setupInnerName.exe"
 
     # --- BUILD 2059 (Phase 5): the unique installer wizard ---
     # The wizard is built from a STAGING COPY of the module (never
@@ -671,13 +696,80 @@ try {
         $env:GOOS = $oldGoos; $env:CGO_ENABLED = $oldCgo
         Remove-Item -Recurse -Force $wizardStage -ErrorAction SilentlyContinue
     }
-    Compress-Archive -Path $wizardExe, "$root\dist\$setupName.exe" -DestinationPath $bundleZip -CompressionLevel Optimal -Force
+    # --- BUILD 2060: the primary Setup exe IS the wizard ---
+    # v2059 shipped the wizard only inside the Setup.zip; the
+    # plain Setup exe was the stock Inno installer, so users saw
+    # the old wizard. The primary Setup exe is now a SECOND wizard
+    # build from a second staging copy, with the Inno setup exe
+    # embedded as setup_payload.exe (build tag ember_embed_setup;
+    # the payload file lives only in staging, never in the tree —
+    # TestEmbeddedPayloadNotInTree locks that). At runtime it
+    # extracts the payload to Temp and drives it silently, exactly
+    # like the zip wizard does with the setup exe beside it. The
+    # shape deliberately mirrors the first build above (same
+    # manifest stamp, same go-winres icon step, same windowsgui
+    # link) so the two exes differ only in the payload.
+    $wizardStage2 = "$root\dist\.wizard-stage2-$version"
+    $setupExePrimary = "$root\dist\$setupName.exe"
+    Remove-Item -Recurse -Force $wizardStage2 -ErrorAction SilentlyContinue
+    Copy-Item -Path "$root\app\windows\installer\wizard" -Destination $wizardStage2 -Recurse
+    @{ version = $version; totalFiles = $totalFiles } | ConvertTo-Json -Compress |
+        Set-Content -Path "$wizardStage2\web\manifest.json" -NoNewline
+    Copy-Item -Path "$root\dist\$setupInnerName.exe" -Destination "$wizardStage2\setup_payload.exe"
+    Copy-Item -Path "$root\app\windows\installer\app_icon.ico" -Destination "$wizardStage2\ember-icon.ico"
+    $oldGoos = $env:GOOS; $oldCgo = $env:CGO_ENABLED
+    Push-Location $wizardStage2
+    try {
+        $env:GOOS = 'windows'; $env:CGO_ENABLED = '0'
+        $winresCmd = Get-Command go-winres -ErrorAction SilentlyContinue
+        $winres = $null
+        if ($winresCmd) {
+            $winresMod = & go version -m $winresCmd.Source 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($winresMod -match 'github\.com/tc-hib/go-winres\s+v0\.3\.3(\s|$)')) {
+                $winres = $winresCmd.Source
+            } else {
+                Write-Host 'go-winres on PATH is not v0.3.3 — installing the pinned version'
+            }
+        }
+        if (-not $winres) {
+            & go install github.com/tc-hib/go-winres@v0.3.3
+            if ($LASTEXITCODE -ne 0) { throw 'go-winres is required for the wizard icon (go install failed)' }
+            $winres = Join-Path (& go env GOPATH) 'bin\go-winres.exe'
+        }
+        & $winres simply --arch amd64 --manifest none --icon ember-icon.ico --out rsrc.syso --no-suffix
+        if ($LASTEXITCODE -ne 0) { throw 'go-winres did not embed the wizard icon' }
+        if (-not (Test-Path 'rsrc.syso')) { throw 'go-winres produced no rsrc.syso' }
+        & go build -tags ember_embed_setup -trimpath -ldflags "-H=windowsgui" -o $setupExePrimary .
+        if ($LASTEXITCODE -ne 0) { throw 'the primary Setup exe (wizard with the embedded payload) did not build' }
+    } finally {
+        Pop-Location
+        $env:GOOS = $oldGoos; $env:CGO_ENABLED = $oldCgo
+        Remove-Item -Recurse -Force $wizardStage2 -ErrorAction SilentlyContinue
+    }
+    # BUILD 2060 gates: the primary Setup exe must BE the wizard
+    # (a Go binary, module ember-wizard) with the payload embedded
+    # — never the Inno binary under the wizard's name. All three
+    # fail the build; a gate that only warns would ship the v2059
+    # defect again.
+    $setupMod = & go version -m $setupExePrimary 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not ($setupMod -match 'ember-wizard')) {
+        throw 'the primary Setup exe is not the wizard (go version -m reports no ember-wizard module) — the stock Inno installer must never ship as Setup again'
+    }
+    $setupInnerSize = (Get-Item "$root\dist\$setupInnerName.exe").Length
+    $setupPrimarySize = (Get-Item $setupExePrimary).Length
+    if ($setupPrimarySize -le $setupInnerSize) {
+        throw "the primary Setup exe ($setupPrimarySize B) is not larger than the inner setup exe ($setupInnerSize B) — the payload is not embedded"
+    }
+    if ((Get-FileHash $setupExePrimary -Algorithm SHA256).Hash -eq (Get-FileHash "$root\dist\$setupInnerName.exe" -Algorithm SHA256).Hash) {
+        throw 'the primary Setup exe is byte-identical to the inner setup exe — the wizard build did not run'
+    }
+    Compress-Archive -Path $wizardExe, "$root\dist\$setupInnerName.exe" -DestinationPath $bundleZip -CompressionLevel Optimal -Force
 } finally { Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue }
 
 # The "Built ..." summary lives inside the Package stage: it
 # references $zip/$setupName, which the Package stage defines.
 Write-Host "Built $out"
-foreach ($f in $zip, "$root\dist\$setupName.exe", "$root\dist\Install-Ralysnd-Ember.exe", "$root\dist\Ralysnd-Ember-$version-Windows-Setup.zip") {
+foreach ($f in $zip, "$root\dist\$setupName.exe", "$root\dist\$setupInnerName.exe", "$root\dist\Install-Ralysnd-Ember.exe", "$root\dist\Ralysnd-Ember-$version-Windows-Setup.zip") {
     Write-Host ("Built {0} ({1:N1} MB)" -f $f, ((Get-Item $f).Length / 1MB))
 }
 } # end STAGE Package
@@ -758,6 +850,14 @@ if (-not $elevated2050) {
             -DisplayName 'Ralysnd Ember Service' -StartupType Manual | Out-Null
         Write-Host 'SMOKE: seeded 2049 per-user install + RalysndEmberService registration'
         # The silent per-machine upgrade (S2.8 steps 1-7).
+        # BUILD 2060: the smoke drives the INNER Inno setup exe
+        # directly ($setupName-inner.exe), NOT the primary Setup
+        # exe — the primary exe is the wizard (WebView2 GUI) and
+        # cannot run headless on the runner. The install logic
+        # under test is the .iss either way; the wizard-Setup exe
+        # itself is proven by the Package-stage gates (go
+        # version -m module check + payload size + hash) and by
+        # the PC verification (a real wizard-driven install).
         # TIER-(B) FIX 6 sweep note: this Start-Process launches
         # the Inno Setup binary, NOT the packaged Electron exe —
         # it is not a Chromium process, so '--disable-gpu' does
@@ -765,7 +865,7 @@ if (-not $elevated2050) {
         # switches unpredictably). The smoke's only packaged-exe
         # launch is the first-launch leg below, which goes
         # through the shared launcher and carries the flag.
-        $smokeSetup = Start-Process "$root\dist\$setupName.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeSetupLog1" -Wait -PassThru -WindowStyle Hidden
+        $smokeSetup = Start-Process "$root\dist\$setupName-inner.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeSetupLog1" -Wait -PassThru -WindowStyle Hidden
         if ($smokeSetup.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the seeded 2049 install FAILED (exit $($smokeSetup.ExitCode))" + (Get-SmokeInnoLogTail $smokeSetupLog1) }
         & sc.exe query RalysndEmberService 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 1060) { throw 'SMOKE: RalysndEmberService is still registered after the upgrade (S2.8 step 4)' }

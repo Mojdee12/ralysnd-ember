@@ -25,6 +25,13 @@
  *    sweep), the mobile-map PNG (1600x1120, not the stand-in back
  *    image), the dev manifest placeholder (unstamped wizard refuses
  *    an install), and the build-script manifest + bundle step.
+ *  - BUILD 2060: the stock-Inno fallback is DELETED (a missing
+ *    WebView2 triggers the Evergreen bootstrapper install + one
+ *    retry, then an explicit error — never the old wizard), and
+ *    the primary Setup exe IS the wizard with the Inno setup
+ *    embedded (build tag ember_embed_setup; the inner setup exe
+ *    is -inner, zip-only, smoke-driven, and excluded from the CI
+ *    upload).
  *  - The ISCC 6.7.4 pin gate in the build script, the wizard stub
  *    registration, and the 53-entry stub-list count (a suite
  *    silently dropped from the list defeats the list's own
@@ -210,8 +217,37 @@ function sectionWizard() {
     'WIZ: the Finished page is shown only on a real Inno exit 0');
   ok(mainGo.includes('closeSetupGracefully') && mainGo.includes('forcedKill'),
     'WIZ: Cancel asks Inno to cancel itself first (WM_CLOSE, exit 5); a forced kill says so on the failure state');
-  ok(mainGo.includes('NewWithOptions') && mainGo.includes('runSetupInteractiveFallback'),
-    'WIZ: a missing WebView2 falls back to the stock Inno dark wizard (not a failure)');
+  /* BUILD 2060 — the stock-Inno fallback is DELETED (the v2059
+   * defect, prime suspect for "wizard same as before"): a missing
+   * WebView2 runtime NEVER launches the stock Inno wizard. The
+   * replacement is the Evergreen bootstrapper install + one retry
+   * (webview2_setup_windows.go), then an explicit Ember error
+   * screen and a non-zero exit. */
+  const wizardGo = ['main_windows.go', 'host_windows.go', 'webview2_setup_windows.go']
+    .map((f) => read(path.join(wizardDir, f))).join('\n');
+  ok(!wizardGo.includes('runSetupInteractiveFallback') && !wizardGo.includes('runSetupInteractive'),
+    'WIZ2060: no stock-Inno fallback remains anywhere in the wizard Go source (neither the fallback nor the interactive launcher)');
+  ok(mainGo.includes('newWebView(webview2.WebViewOptions{'),
+    'WIZ2060: main() creates its view through newWebView (bootstrapper recovery + retry), not NewWithOptions directly');
+  ok(mainGo.includes('WebView2 runtime, and it could not be installed'),
+    'WIZ2060: a failed recovery shows the explicit WebView2-missing error screen (no silent fallback, no install attempt)');
+  const recoveryGo = read(path.join(wizardDir, 'webview2_setup_windows.go'));
+  ok(recoveryGo.includes('webView2BootstrapperURL') && recoveryGo.includes('go.microsoft.com/fwlink') &&
+     recoveryGo.includes('/silent') && recoveryGo.includes('/install'),
+    'WIZ2060: the recovery downloads the Microsoft Evergreen bootstrapper and runs it /silent /install');
+  ok(recoveryGo.includes('func newWebView(') && recoveryGo.includes('installWebView2Runtime()') &&
+     recoveryGo.includes('NewWithOptions(opts); wv != nil'),
+    'WIZ2060: the recovery retries the view creation once after the bootstrapper install');
+  ok(fs.existsSync(path.join(wizardDir, 'payload_embed.go')) &&
+     fs.existsSync(path.join(wizardDir, 'payload_stub.go')),
+    'WIZ2060: the embedded-payload pair exists (tagged embed + untagged stub)');
+  ok(!fs.existsSync(path.join(wizardDir, 'setup_payload.exe')),
+    'WIZ2060: no setup_payload.exe is checked into the tree (it lives only in the Package stage staging copy)');
+  ok(read(path.join(wizardDir, 'payload_embed.go')).includes('//go:embed setup_payload.exe') &&
+     read(path.join(wizardDir, 'payload_embed.go')).includes('ember_embed_setup'),
+    'WIZ2060: the tagged payload file embeds setup_payload.exe under the ember_embed_setup tag');
+  ok(mainGo.includes('embeddedSetupPayload()') && mainGo.includes('ember-setup-payload-'),
+    'WIZ2060: main() extracts an embedded payload to Temp when the binary carries one');
 
   const build = read(path.join(winWork, 'scripts', 'build-windows.ps1'));
   ok(build.includes('6.7.4') && build.includes('Inno Setup 6.7.4 is required'),
@@ -252,6 +288,35 @@ function sectionWizard() {
     'N2/R3-1: the version check matches the exact v0.3.3 module stamp, anchored — v0.3.30 / v0.3.3-beta must not pass');
   ok(build.includes('Compress-Archive -Path $wizardExe'),
     'WIZ: the Package stage bundles the wizard exe + setup exe into the shipped zip');
+  /* BUILD 2060 packaging — the primary Setup exe IS the wizard
+   * (v2059 shipped the wizard only inside the zip; the plain
+   * Setup exe was the stock Inno installer). The Inno setup exe
+   * is renamed -inner at build time; a second wizard build with
+   * the payload embedded takes the primary Setup name; three
+   * gates prove the primary exe is the wizard (Go module check,
+   * payload size, hash); the zip carries the -inner exe; the
+   * smoke drives the -inner exe (the wizard GUI cannot run
+   * headless); the workflow upload excludes the -inner exe so
+   * no one downloads the stock installer by mistake. */
+  ok(build.includes('Rename-Item "$root\\dist\\$setupName.exe" "$root\\dist\\$setupInnerName.exe"'),
+    'WIZ2060: the Package stage renames the Inno setup exe to -inner the moment ISCC builds it (the primary Setup name belongs to the wizard from there on)');
+  ok(build.includes('setup_payload.exe') && build.includes('-tags ember_embed_setup') &&
+     build.includes('& go build -tags ember_embed_setup'),
+    'WIZ2060: the Package stage builds the primary Setup exe as a second wizard build with the Inno setup embedded (setup_payload.exe, -tags ember_embed_setup)');
+  ok(build.includes('go version -m $setupExePrimary') && build.includes('ember-wizard'),
+    'WIZ2060: the Package stage gates the primary Setup exe on go version -m reporting the ember-wizard module (never the Inno binary under the wizard name)');
+  ok(build.includes('$setupPrimarySize -le $setupInnerSize') &&
+     build.includes('the payload is not embedded'),
+    'WIZ2060: the Package stage gates the primary Setup exe on being larger than the inner setup exe (the payload is embedded)');
+  ok(build.includes('(Get-FileHash $setupExePrimary -Algorithm SHA256).Hash -eq (Get-FileHash "$root\\dist\\$setupInnerName.exe" -Algorithm SHA256).Hash'),
+    'WIZ2060: the Package stage gates the primary Setup exe on not being byte-identical to the inner setup exe');
+  ok(build.includes('Compress-Archive -Path $wizardExe, "$root\\dist\\$setupInnerName.exe"'),
+    'WIZ2060: the shipped zip bundles the wizard exe + the -inner setup exe (not the primary name twice)');
+  ok(build.includes('Start-Process "$root\\dist\\$setupName-inner.exe"'),
+    'WIZ2060: the install-over smoke drives the -inner Inno setup exe directly (the primary exe is the wizard GUI and cannot run headless)');
+  const workflow = read(path.join(winWork, '.github', 'workflows', 'windows.yml'));
+  ok(workflow.includes('!dist/*-inner.exe'),
+    'WIZ2060: the CI upload excludes the -inner exe (it ships only inside the Setup.zip; no one downloads the stock installer by mistake)');
 
   /* Phase 5 scan fix locks (F1/F2/F9): the close-after-end, the
    * upgrade percent, and the OS-close graceful cancel. */

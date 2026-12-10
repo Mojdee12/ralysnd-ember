@@ -56,6 +56,8 @@
     After the install ends (Finished page, or the failure state)
     the x / CLOSE pill just closes the wizard: there is no live
     process left to cancel.
+  - step indicator #9AA0A6 + dark gradient scrim behind the 44px top
+    bar (approved-sample fix round 1, 2026-12-10 — see welcome.html).
 -->
 <html><head><meta charset="utf-8"><style>
 *{margin:0;padding:0;box-sizing:border-box}
@@ -66,10 +68,10 @@ body{font-family:"Segoe UI","Helvetica Neue",Arial,sans-serif;background:#050607
 .bgmap{position:absolute;inset:0;background:url(__MAP_URI__) center/cover no-repeat;
   pointer-events:none}
 .top{position:absolute;top:0;left:0;right:0;height:44px;display:flex;align-items:center;
-  padding:0 22px;border-bottom:1px solid #14171A;z-index:3}
+  padding:0 22px;background:linear-gradient(180deg,rgba(5,6,7,.85),rgba(5,6,7,.45) 70%,rgba(5,6,7,0));border-bottom:1px solid #14171A;z-index:3}
 .top img{width:18px;height:18px;margin-right:10px}
 .top .brand{font-size:10px;letter-spacing:4px;color:#8A9097;font-weight:600}
-.top .step{margin-left:auto;font-size:10px;letter-spacing:3px;color:#5A6067}
+.top .step{margin-left:auto;font-size:10px;letter-spacing:3px;color:#9AA0A6}
 .top .x{margin-left:18px;font-size:15px;color:#8A9097;background:none;border:none;
   font-family:inherit;cursor:pointer;padding:0 2px}
 .stage{position:absolute;inset:44px 0 0 0;z-index:2;display:flex;flex-direction:column;

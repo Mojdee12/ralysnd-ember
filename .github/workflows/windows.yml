@@ -171,10 +171,18 @@ jobs:
           try { netstat -ano | Select-Object -First 60 | Write-Host } catch { Write-Host "netstat failed: $_" }
           try { Get-PSDrive C | Format-Table Used, Free | Out-String | Write-Host } catch { Write-Host "disk check failed: $_" }
 
+      # BUILD 2060: the primary Setup exe IS the wizard (with the
+      # Inno setup embedded); the -inner Inno setup exe ships only
+      # inside the Setup.zip and must NOT be uploaded as its own
+      # artifact — a user downloading it by mistake would get the
+      # stock Inno wizard, the v2059 defect. The `!` exclusion
+      # below keeps it out of the artifact while the zip still
+      # carries it for the bundle wizard.
       - uses: actions/upload-artifact@v7
         with:
           name: ember-windows
           path: |
             dist/*.zip
             dist/*Setup*.exe
+            !dist/*-inner.exe
           if-no-files-found: error

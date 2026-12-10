@@ -1,4 +1,4 @@
-# Ember installer wizard — Phase 5 (build 2059)
+# Ember installer wizard — Phase 5 (build 2059), BUILD 2060 packaging + recovery
 
 Route F: a Go + WebView2 front-end that renders the 4 approved
 wizard pages and runs the proven Inno `firefox-vpn.iss` setup.exe
@@ -7,13 +7,29 @@ does. What it owns: the page flow, the folder/shortcut choices,
 real file progress from the build-time manifest, Cancel (graceful
 Inno cancel first, forced kill only after a timeout — and then it
 says so), the Finished gate (only on a real exit 0), and the
-WebView2-missing fallback (the stock Inno 6.7.4 dark wizard,
-interactive).
+WebView2-missing recovery (Evergreen bootstrapper install + one
+retry, then an explicit error — BUILD 2060 DELETED the v2059
+silent fallback to the stock Inno wizard; see
+webview2_setup_windows.go and the TestNoStockInnoFallback lock).
+
+BUILD 2060 packaging: the PRIMARY Setup exe IS this wizard with
+the Inno setup.exe embedded (build tag ember_embed_setup; the
+payload lives only in the Package stage's staging copy, never in
+the tree). The plain Install-Ralysnd-Ember.exe (zip bundle) drives
+the setup exe beside it; the primary Setup exe extracts its
+embedded payload to Temp first (free-disk check before the write,
+payload removed on exit).
 
 ## Layout
 
 - `main_windows.go` — page flow, the `ember` JS bridge, install
-  orchestration, the progress loop, the cancel path, the fallback.
+  orchestration, the progress loop, the cancel path, the embedded
+  payload extraction, and the WebView2-missing error screen.
+- `webview2_setup_windows.go` — the WebView2-missing recovery:
+  Evergreen bootstrapper download + silent install behind a small
+  native progress window, one retry of the view creation, distinct
+  download/install/missing failure stages. The stock Inno wizard
+  is NEVER launched from here or anywhere else.
 - `host_windows.go` — the only Win32 surface: DPI awareness, the
   frameless window, drag, the native folder picker, the OS
   language, the previous-install lookup, setup.exe location, the
@@ -55,11 +71,27 @@ on purpose. No `.syso` ever enters the tree.
 The exe is `windowsgui` (no console flash) and ships beside the
 Inno setup exe in `dist\Ralysnd-Ember-<version>-Windows-Setup.zip`.
 
+BUILD 2060 — the primary Setup exe: the Package stage builds a
+SECOND wizard binary from a second staging copy with the Inno
+setup exe embedded as `setup_payload.exe`
+(`go build -tags ember_embed_setup`), named
+`Ralysnd-Ember-<version>-Windows-Setup-x64.exe`. Three gates prove
+it is the wizard, not the Inno binary: `go version -m` reports
+the ember-wizard module, it is larger than the inner setup exe,
+and its SHA-256 differs. The Inno setup exe is renamed
+`-inner` at build time and ships only inside the zip; the CI
+upload excludes it (windows.yml). The install-over smoke drives
+the -inner exe directly (the wizard GUI cannot run headless).
+
 Local checks (Linux):
 
     go test ./...
     GOOS=windows go vet ./...
     GOOS=windows go build -ldflags -H=windowsgui -o /tmp/Install-Ralysnd-Ember.exe .
+    # tagged (payload) build, from a staging copy with a payload file:
+    #   cp -r . /tmp/wiz-stage && cp <setup.exe> /tmp/wiz-stage/setup_payload.exe
+    #   GOOS=windows go build -tags ember_embed_setup -o /tmp/Setup.exe /tmp/wiz-stage
+    #   go version -m /tmp/Setup.exe   # must report ember-wizard
 
 ## Behaviour contract
 
@@ -106,7 +138,18 @@ Local checks (Linux):
   leaves behind after quit/reboot: nothing — no service, no
   firewall/WFP rule, no tunnel, no auto-start. The INSTALL it
   drives leaves exactly what the `.iss` leaves (per-machine app
-  + demand-start `FirefoxVPNTun` service, Phase 4).
+  + demand-start `FirefoxVPNTun` service, Phase 4). The primary
+  Setup exe additionally extracts its embedded Inno setup.exe to
+  `%TEMP%\ember-setup-payload-<pid>.exe` at startup (after a free
+  disk-space check: payload + 256 MB) and removes it best-effort
+  on exit — including on the WebView2-missing error path — so no
+  ~180 MB temp file lingers. A bootstrapper download leaves
+  `%TEMP%\ember-webview2-bootstrapper-<pid>.exe` only if the
+  wizard is killed mid-install; it is removed after the install
+  attempt. The bootstrapper itself, when it runs, installs the
+  Microsoft Edge WebView2 runtime machine-wide (Microsoft's own
+  installer, its own UAC prompt) — the one thing this wizard ever
+  installs besides the app, and only when the runtime is missing.
 
 ## UNTESTED on Linux (PC verification required)
 
@@ -125,17 +168,24 @@ Local checks (Linux):
   CommandLineToArgvW-style parsing by construction — see
   `lang.go` — but never observed against a real setup.exe).
 - Drag on the frameless window; DPI scaling at 125%/150%.
-- The WebView2-missing fallback; Inno 6.7.4 compiling the edited
-  `.iss` with the dark directives + art files; the bundle zip
-  contents; `includetitlebar` rendering on Windows 11; the
-  fallback wizard's background stretch.
+- The WebView2-missing recovery on a PC with no runtime: the
+  bootstrapper download + silent install behind the native
+  progress window, the one retry, the explicit error screen on
+  failure (offline machine, declined UAC, still-missing runtime),
+  and the native progress window itself at 125%/150%.
+- The primary Setup exe on a PC: it IS the wizard (no stock Inno
+  UI at any point), the embedded payload extracts and installs,
+  the payload temp file is gone afterwards.
+- Inno 6.7.4 compiling the edited `.iss` with the dark directives
+  + art files; the bundle zip contents; `includetitlebar`
+  rendering on Windows 11.
 
 ## Known limitations
 
 - The small wizard image ships as a single 58×58 file. Inno
   scales a single file; the 6.7 small-image DPI table could not
   be verified, so the DPI list is for quality, not correctness.
-- The fallback wizard's back image (`WizardBackImageOpacity=150`)
+- The uninstaller's back image (`WizardBackImageOpacity=150`)
   now carries an alpha channel (RGBA, pixels unchanged) — the
   7.1.1 history documents the no-alpha blend as broken since
   introduction — but whether pinned 6.7.4 applies the blend is

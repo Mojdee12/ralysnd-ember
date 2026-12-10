@@ -5,7 +5,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"unsafe"
 
@@ -26,7 +25,7 @@ var (
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
-	procSetProcessDPIAware             = user32.NewProc("SetProcessDPIAware")
+	procSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
 	procGetWindowLongPtrW             = user32.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtrW             = user32.NewProc("SetWindowLongPtrW")
 	procSetWindowPos                  = user32.NewProc("SetWindowPos")
@@ -42,24 +41,25 @@ var (
 	procSHGetPathFromIDListW          = shell32.NewProc("SHGetPathFromIDListW")
 	procCoTaskMemFree                 = ole32.NewProc("CoTaskMemFree")
 	procGetUserDefaultUILanguage      = kernel32.NewProc("GetUserDefaultUILanguage")
+	procGetDiskFreeSpaceExW           = kernel32.NewProc("GetDiskFreeSpaceExW")
 )
 
 const (
-	wsCaption     = 0x00C00000
-	wsSysMenu     = 0x00080000
-	wsThickFrame  = 0x00040000
-	wsMinimizeBox = 0x00020000
-	wsMaximizeBox = 0x00010000
-	swpNoMove     = 0x0002
-	swpNoZOrder   = 0x0004
-	swpFrameChanged = 0x0020
-	smCxScreen    = 0
-	smCyScreen    = 1
-	wmClose       = 0x0010
-	wmNCLButtonDown = 0x00A1
-	htCaption     = 2
-	mbOK          = 0x00000000
-	mbIconError   = 0x00000010
+	wsCaption           = 0x00C00000
+	wsSysMenu           = 0x00080000
+	wsThickFrame        = 0x00040000
+	wsMinimizeBox       = 0x00020000
+	wsMaximizeBox       = 0x00010000
+	swpNoMove           = 0x0002
+	swpNoZOrder         = 0x0004
+	swpFrameChanged     = 0x0020
+	smCxScreen          = 0
+	smCyScreen          = 1
+	wmClose             = 0x0010
+	wmNCLButtonDown     = 0x00A1
+	htCaption           = 2
+	mbOK                = 0x00000000
+	mbIconError         = 0x00000010
 	bifReturnOnlyFSDirs = 0x00000001
 	bifNewDialogStyle   = 0x00000040
 	bffmInitialized     = 1
@@ -161,9 +161,11 @@ func defaultInstallDir() string {
 
 // findSetupExe locates the Inno setup.exe the wizard drives. The
 // bundle ships it beside the wizard exe as
-// Ralysnd-Ember-<version>-Windows-Setup-x64.exe; --setup overrides.
-// A missing setup.exe is a startup failure, never a wizard that
-// pretends to install.
+// Ralysnd-Ember-<version>-Windows-Setup-x64.exe, or — since BUILD
+// 2060, when the primary Setup exe IS the wizard with the payload
+// embedded — as Ralysnd-Ember-<version>-Windows-Setup-x64-inner.exe
+// (the zip bundle's copy). --setup overrides. A missing setup.exe
+// is a startup failure, never a wizard that pretends to install.
 func findSetupExe(exeDir, version, override string) (string, error) {
 	if override != "" {
 		if st, err := os.Stat(override); err == nil && !st.IsDir() {
@@ -175,12 +177,19 @@ func findSetupExe(exeDir, version, override string) (string, error) {
 		}
 		return "", fmt.Errorf("setup file not found: %s", override)
 	}
-	exact := filepath.Join(exeDir,
-		fmt.Sprintf("Ralysnd-Ember-%s-Windows-Setup-x64.exe", version))
-	if st, err := os.Stat(exact); err == nil && !st.IsDir() {
-		return exact, nil
+	// BUILD 2060: two beside-exe names — the plain setup exe
+	// (pre-2060 bundles) and the -inner exe (the 2060 bundle,
+	// whose primary Setup exe is the wizard itself).
+	for _, name := range []string{
+		fmt.Sprintf("Ralysnd-Ember-%s-Windows-Setup-x64.exe", version),
+		fmt.Sprintf("Ralysnd-Ember-%s-Windows-Setup-x64-inner.exe", version),
+	} {
+		p := filepath.Join(exeDir, name)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p, nil
+		}
 	}
-	matches, _ := filepath.Glob(filepath.Join(exeDir, "Ralysnd-Ember-*-Windows-Setup-x64.exe"))
+	matches, _ := filepath.Glob(filepath.Join(exeDir, "Ralysnd-Ember-*-Windows-Setup-x64*.exe"))
 	if len(matches) == 1 {
 		// G6-2 (BUILD 2059 Phase 6 scan): the glob fallback used
 		// to accept ANY single match, so a stale different-version
@@ -196,25 +205,7 @@ func findSetupExe(exeDir, version, override string) (string, error) {
 	if len(matches) > 1 {
 		return "", fmt.Errorf("several setup files beside the wizard (%d) — run with --setup <file>", len(matches))
 	}
-	return "", fmt.Errorf("no Ralysnd-Ember-*-Windows-Setup-x64.exe beside the wizard in %s", exeDir)
-}
-
-// runSetupInteractive is the WebView2-missing fallback (spec §3.1):
-// launch the stock Inno 6.7.4 dark wizard itself — interactive, no
-// /VERYSILENT — and return its exit code. The stock wizard (not a
-// failure) is the resilience path.
-func runSetupInteractive(setupExe, lang string) int {
-	cmd := newCmd(setupExe, "/LANG="+lang)
-	if err := cmd.Start(); err != nil {
-		return -1
-	}
-	if err := cmd.Wait(); err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			return ee.ExitCode()
-		}
-		return -1
-	}
-	return 0
+	return "", fmt.Errorf("no Ralysnd-Ember-*-Windows-Setup-x64*.exe beside the wizard in %s", exeDir)
 }
 
 // findSetupWindow returns the top-level TMainForm window owned by
@@ -325,4 +316,25 @@ func exeDir() string {
 		return "."
 	}
 	return filepath.Dir(exe)
+}
+
+// freeDiskBytes returns the bytes available to the caller on the
+// volume holding dir (GetDiskFreeSpaceExW, lpFreeBytesAvailable).
+// BUILD 2060 (GLM second opinion): the embedded setup payload is
+// ~180 MB — the wizard checks room BEFORE extracting it, so a
+// full disk fails with an explicit error instead of a half-written
+// setup file. A query failure is an error, never a silent zero:
+// the caller then lets the write fail loudly instead.
+func freeDiskBytes(dir string) (uint64, error) {
+	path, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return 0, err
+	}
+	var free uint64
+	r, _, _ := procGetDiskFreeSpaceExW.Call(
+		uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&free)), 0, 0)
+	if r == 0 {
+		return 0, fmt.Errorf("could not read free disk space for %s", dir)
+	}
+	return free, nil
 }

@@ -25,7 +25,13 @@ import (
 // progress from the build-time manifest, Cancel (graceful Inno cancel
 // first, forced kill only after a timeout — and then it says so),
 // the Finished gate (only on a real exit 0), and the WebView2-missing
-// fallback (the stock Inno dark wizard, interactive).
+// recovery (Evergreen bootstrapper install + retry, then an explicit
+// error — the stock Inno wizard is NEVER shown; see
+// webview2_setup_windows.go and the TestNoStockInnoFallback lock).
+// The setup.exe it drives is either embedded in this binary (the
+// primary Setup exe, build tag ember_embed_setup — see
+// payload_embed.go), the --setup override, or the setup exe beside
+// the wizard exe (the zip bundle).
 
 const (
 	winWidth  = 800
@@ -436,9 +442,48 @@ func main() {
 	}
 	log.Printf("wizard start: version %s totalFiles %d", manifest.Version, manifest.TotalFiles)
 
+	// BUILD 2060: the primary Setup exe IS this wizard with the
+	// Inno setup.exe embedded (build tag ember_embed_setup — the
+	// payload lives in setup_payload.exe at build time, never in
+	// the tree). Extract it to Temp and drive it; the extracted
+	// file is removed in the post-Run cleanup below. A --setup
+	// override outranks the payload (explicit beats embedded);
+	// without either, the setup exe beside the wizard exe is
+	// used (the zip bundle).
+	payloadPath := ""
+	if payload := embeddedSetupPayload(); len(payload) > 0 {
+		// BUILD 2060 (GLM second opinion): a ~180 MB payload
+		// needs room — refuse with an explicit error instead of
+		// a half-written file. The 256 MB margin covers the
+		// payload plus Inno's own temp use. A free-space query
+		// failure is NOT fatal here: the write below then fails
+		// loudly instead.
+		if free, ferr := freeDiskBytes(os.TempDir()); ferr == nil && free < uint64(len(payload))+256<<20 {
+			msgBox("There is not enough free disk space to run Setup (the installer needs room for its setup file in the Temp folder). Free some space and run Setup again.", "Ralysnd Ember Setup")
+			os.Exit(1)
+		}
+		payloadPath = filepath.Join(os.TempDir(), fmt.Sprintf("ember-setup-payload-%d.exe", os.Getpid()))
+		if err := os.WriteFile(payloadPath, payload, 0o600); err != nil {
+			msgBox("The installer wizard could not prepare its setup file: "+err.Error(), "Ralysnd Ember Setup")
+			os.Exit(1)
+		}
+		log.Printf("embedded setup payload extracted: %s (%d bytes)", payloadPath, len(payload))
+	}
+
 	exeDir := exeDir()
-	setupExe, err := findSetupExe(exeDir, manifest.Version, setupOverride)
+	var setupExe string
+	switch {
+	case setupOverride != "":
+		setupExe, err = findSetupExe(exeDir, manifest.Version, setupOverride)
+	case payloadPath != "":
+		setupExe = payloadPath
+	default:
+		setupExe, err = findSetupExe(exeDir, manifest.Version, "")
+	}
 	if err != nil {
+		if payloadPath != "" {
+			_ = os.Remove(payloadPath)
+		}
 		msgBox("The installer wizard cannot find its setup file:\n"+err.Error(), "Ralysnd Ember Setup")
 		os.Exit(1)
 	}
@@ -462,10 +507,10 @@ func main() {
 	wz.shieldURI = dataURI(assetShield)
 	wz.iconURI = dataURI(assetIcon16)
 
-	wv := webview2.NewWithOptions(webview2.WebViewOptions{
-		Debug:    false,
+	wv, failStage := newWebView(webview2.WebViewOptions{
+		Debug:     false,
 		AutoFocus: true,
-		DataPath: filepath.Join(os.TempDir(), fmt.Sprintf("ember-wizard-%d", os.Getpid())),
+		DataPath:  filepath.Join(os.TempDir(), fmt.Sprintf("ember-wizard-%d", os.Getpid())),
 		WindowOptions: webview2.WindowOptions{
 			Title:  "Ralysnd Ember Setup",
 			Width:  winWidth,
@@ -474,10 +519,34 @@ func main() {
 		},
 	})
 	if wv == nil {
-		// WebView2 runtime missing: the stock Inno 6.7.4 dark wizard
-		// is the resilience path (spec §3.1), not a failure.
-		log.Printf("WebView2 unavailable — falling back to the stock Inno wizard")
-		os.Exit(runSetupInteractiveFallback(setupExe, lang))
+		// BUILD 2060: the WebView2 runtime is still missing after
+		// the Evergreen bootstrapper recovery (see
+		// webview2_setup_windows.go). Show an explicit Ember
+		// error and exit non-zero. The stock Inno wizard is
+		// NEVER launched — not silently, not as a fallback:
+		// the v2059 silent fallback is the prime suspect for
+		// the owner's "wizard same as before" verdict, and a
+		// wizard that silently becomes the old wizard is worse
+		// than a wizard that says it cannot run.
+		if payloadPath != "" {
+			_ = os.Remove(payloadPath)
+		}
+		var detail string
+		switch failStage {
+		case "download":
+			// The bootstrapper is a web stub: it fetches the
+			// ~150 MB runtime at install time, so an offline
+			// machine cannot recover.
+			detail = "The WebView2 runtime could not be downloaded. Check your internet connection and run Setup again."
+		case "install":
+			// Most often a declined UAC prompt from the
+			// bootstrapper's own elevation request.
+			detail = "The WebView2 runtime could not be installed. If you declined the permission prompt, run Setup again and accept it."
+		default:
+			detail = "The WebView2 runtime is still not available after installing it."
+		}
+		msgBox("Ralysnd Ember Setup needs the Microsoft Edge WebView2 runtime, and it could not be installed on this computer.\n\n"+detail+"\n\nIf the problem continues, install \"Microsoft Edge WebView2 Runtime\" from Microsoft and run Setup again.", "Ralysnd Ember Setup")
+		os.Exit(1)
 	}
 	wz.wv = wv
 	wz.dataDir = filepath.Join(os.TempDir(), fmt.Sprintf("ember-wizard-%d", os.Getpid()))
@@ -540,20 +609,11 @@ func main() {
 	if wz.dataDir != "" {
 		_ = os.RemoveAll(wz.dataDir)
 	}
+	// The embedded setup payload (primary Setup exe only) is
+	// removed best-effort now that no setup.exe is running: it
+	// is a ~180 MB temp file and must not linger in Temp.
+	if payloadPath != "" {
+		_ = os.Remove(payloadPath)
+	}
 	os.Exit(0)
-}
-
-// runSetupInteractiveFallback runs the stock Inno wizard and maps its
-// outcome onto the wizard's exit code (0 = installed or cleanly
-// cancelled by the user in the stock wizard; 1 = it could not run).
-func runSetupInteractiveFallback(setupExe, lang string) int {
-	code := runSetupInteractive(setupExe, lang)
-	if code < 0 {
-		msgBox("Setup could not be started.", "Ralysnd Ember Setup")
-		return 1
-	}
-	if code == 2 || code == 5 {
-		return 0 // user cancelled in the stock wizard
-	}
-	return code
 }
