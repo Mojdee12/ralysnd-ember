@@ -772,7 +772,25 @@ class MainActivity : FlutterActivity() {
                         )
                     }
                 }
-                "isRunning" -> result.success(mobile.Mobile.running())
+                // Build 2182 (defense-in-depth only — the
+                // fix itself is the libbox plugin-dex move):
+                // the running() probe touches the gomobile
+                // class, so a static-init failure throws
+                // here; it crosses the channel as an error
+                // instead of killing the app (2070 pattern).
+                "isRunning" -> {
+                    val probed = MobileRunning.probe { mobile.Mobile.running() }
+                    if (probed.isSuccess) {
+                        result.success(probed.getOrNull())
+                    } else {
+                        result.error(
+                            "core_init_failed",
+                            probed.exceptionOrNull()?.message
+                                ?: "the core did not start",
+                            null,
+                        )
+                    }
+                }
                 "connectionMode" -> result.success(CoreService.connectionMode(this))
                 "showSpeed" -> result.success(CoreService.showSpeed(this))
                 "setShowSpeed" -> {

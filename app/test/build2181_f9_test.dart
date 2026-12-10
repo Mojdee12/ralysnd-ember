@@ -414,8 +414,10 @@ void main() {
   });
 
   group('build 2181 FIX (review H1) — proof needs downlink, not uplink', () {
+    // Build 2182: BridgeCore.kt moved into the plugin dex
+    // (libbox-plugin-src); the proof rule below is unchanged.
     String bridgeCore() => File(
-      'android/app/src/main/kotlin/com/ralysnd/ember/BridgeCore.kt',
+      'android/libbox-plugin-src/com/ralysnd/ember/bridgeplugin/BridgeCore.kt',
     ).readAsStringSync();
 
     test('uplink-only bytes do NOT prove the session', () {

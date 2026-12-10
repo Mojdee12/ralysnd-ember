@@ -71,6 +71,14 @@ android {
             // — see SenpaiCore.kt) — no strip, so the packaged
             // bytes stay hash-verifiable against the extract.
             keepDebugSymbols += "**/libsenpai_lml.so"
+            // Build 2182: libbox.so (from libs/libbox.aar,
+            // sing-box 1.14.4; sha256 e9eee7ff… — see
+            // libbox-plugin-src/README.md) ships from
+            // jniLibs/arm64-v8a for the :bridge plugin
+            // loader. The vendored .so is already stripped;
+            // the keep is a guard so AGP never trims the
+            // bytes the recorded sha256 is verified against.
+            keepDebugSymbols += "**/libbox.so"
             // Build 2156 (URnetwork engine): the vendor SDK's
             // gomobile lib, shaded (go/ -> ur/, libgojni.so ->
             // liburcore.so, the 6 shared Java_go_* JNI exports
@@ -207,12 +215,14 @@ dependencies {
     // Java_go_* exports renamed (see build2156-progress.md).
     // Runs in the :urnetwork process (UrVpnService).
     implementation(files("libs/urnetwork.aar"))
-    // Build 2181 (F9): the sing-box libbox AAR for the L3
-    // bridge — built in-repo from pinned sing-box 1.14.4
-    // source (engines/singbox/build/build-libbox.sh; recipe
-    // and provenance in engines/singbox/PROVENANCE.md).
-    // Runs in the :bridge process (BridgeVpnService).
-    implementation(files("libs/libbox.aar"))
+    // Build 2182: the libbox AAR is NO LONGER on the main
+    // classpath — its go.* classes in the main dex killed
+    // Mozilla's core at startup (2182 cause). The AAR file
+    // stays in libs/ as the BUILD INPUT for the plugin dex
+    // (app/android/libbox-plugin-src/build-libbox-plugin.sh
+    // extracts its classes.jar); libbox.so ships from
+    // src/main/jniLibs/arm64-v8a instead.
+    // (libs/libbox.aar intentionally NOT an implementation dep.)
     // Build 2123 (S-1): the classes the Psiphon AAR references but
     // does not contain — the wf.* JSON mini-library (extracted
     // byte-faithful from MLM 1.2.46) plus the R8 outline-host shims

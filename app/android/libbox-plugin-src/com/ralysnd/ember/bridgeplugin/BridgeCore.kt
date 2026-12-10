@@ -1,4 +1,4 @@
-package com.ralysnd.ember
+package com.ralysnd.ember.bridgeplugin
 
 import android.content.Context
 import android.util.Log
@@ -23,6 +23,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Build 2181 (F9): the in-process libbox lifecycle for the L3
  * bridge, living in the :bridge process (see BridgeVpnService).
+ *
+ * Build 2182: moved into the plugin dex
+ * (com.ralysnd.ember.bridgeplugin, assets/libbox-bridge.dex)
+ * — this file MUST NOT be compiled into the main dex: its
+ * libbox imports would put libbox's go.* back on the main
+ * classpath and kill Mozilla's core at startup (2182 cause).
+ * The main dex reaches it only through BridgeEngine, via
+ * reflection from BridgeVpnService.
  *
  * API note — the design §6.2 sketch named `Libbox.setup`,
  * `new Service(...)`, `start()`, `stop()`, `close()`; the
@@ -199,9 +207,9 @@ class BridgeCore(
             appVersion = try {
                 context.packageManager.getPackageInfo(
                     context.packageName, 0,
-                ).versionName ?: "2181"
+                ).versionName ?: "2182"
             } catch (_: Exception) {
-                "2181"
+                "2182"
             }
         }
         Libbox.setup(options)

@@ -1,4 +1,4 @@
-package com.ralysnd.ember
+package com.ralysnd.ember.bridgeplugin
 
 import android.content.Context
 import android.net.ConnectivityManager
@@ -33,6 +33,12 @@ import java.net.NetworkInterface as JNetworkInterface
  * bridge. The SFA split: this wrapper owns everything EXCEPT
  * OpenTun, which only the owning VpnService can perform — the
  * service supplies [openTun] and [protectFd] as lambdas.
+ *
+ * Build 2182: moved into the plugin dex
+ * (com.ralysnd.ember.bridgeplugin, assets/libbox-bridge.dex)
+ * — this file MUST NOT be compiled into the main dex (see
+ * BridgeCore.kt). The openTun lambda now comes from
+ * BridgeEngine, which owns the TUN state.
  *
  * Two methods carry the F9 design's verdicts (see
  * build2181-f9-design.md):

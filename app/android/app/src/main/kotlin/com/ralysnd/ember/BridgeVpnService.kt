@@ -8,14 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.util.Log
-import io.nekohasekai.libbox.RoutePrefix
-import io.nekohasekai.libbox.RoutePrefixIterator
-import io.nekohasekai.libbox.StringIterator
-import io.nekohasekai.libbox.TunOptions
+import dalvik.system.DexClassLoader
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -32,6 +32,28 @@ import java.util.concurrent.atomic.AtomicBoolean
  * — the same reason Psiphon and Lantern run in their own
  * processes. The main process talks to it by intent (start /
  * stop) and reads the published state file (bridgeState).
+ *
+ * Build 2182: libbox NO LONGER lives in the main dex.
+ * The 2181 build shipped libbox.aar on the main classpath,
+ * so the main dex's go.Seq was libbox's copy (loading
+ * "box"), and Mozilla's core died at startup with an
+ * UnsatisfiedLinkError in a static initializer — the app
+ * opened on a black screen and closed, with no error.
+ * The fix mirrors the Lantern plugin-dex pattern
+ * (LanternVpnService): the libbox bindings ship as
+ * assets/libbox-plugin.dex and Ember's bridge code
+ * (BridgeCore, BridgePlatformInterface, BridgeEngine) as
+ * assets/libbox-bridge.dex, both loaded ONLY here, in
+ * the :bridge process, through a process-wide singleton
+ * child-first DexClassLoader (BridgeHandle below). This
+ * file — the only bridge class in the main dex — holds
+ * NO libbox reference at all: no import, no type in any
+ * signature, no string naming a libbox class except the
+ * two asset filenames and the BridgeEngine class name
+ * used for the reflective load. libbox.so ships under
+ * jniLibs/arm64-v8a (arm64-only, as the 2181 APK was)
+ * so the child loader's nativeLibraryDir search path
+ * resolves it.
  *
  * FD handling copies F5's settled state machine from
  * CoreService.startTunnel: a held dup of the TUN fd plus a
@@ -189,14 +211,10 @@ class BridgeVpnService : VpnService() {
         }
     }
 
-    /** The shape of this service's TUN — MTU + per-app fingerprint (F5 pattern). */
-    private data class BridgeTunShape(
-        val mtu: Int,
-        val appsFingerprint: Int,
-    )
-
-    private var heldTun: ParcelFileDescriptor? = null
-    private var sessionTunShape: BridgeTunShape? = null
+    /** The shape of this service's TUN — MTU + per-app fingerprint (F5 pattern).
+     *  Build 2182: the shape and the held fd live in
+     *  BridgeEngine (plugin dex); this service only asks
+     *  the handle whether a held TUN exists. */
 
     @Volatile
     private var running = false
@@ -226,44 +244,77 @@ class BridgeVpnService : VpnService() {
     private var sessionKind: String = ""
     private var sessionKillSwitch: Boolean = false
     private var startedAtMs: Long = 0L
-    private var core: BridgeCore? = null
+    /** Created on the first start, in the :bridge process
+     *  only — never in the main process, never before a
+     *  start. Null until then, so onDestroy/onRevoke on a
+     *  never-started service touch no classloader. */
+    private var bridgeHandle: BridgeHandle? = null
     private val starting = AtomicBoolean(false)
 
-    private val platformInterface by lazy {
-        BridgePlatformInterface(
-            context = this,
-            openTun = { options -> openTun(options) },
-            protectFd = { fd -> protect(fd) },
-        )
+    // -- BridgeEngine listener events (via the Proxy below) ---------------------
+
+    private fun onBridgeTrafficProven(up: Long, down: Long) {
+        trafficProven = true
+        ready = true
+        upBytes = up
+        downBytes = down
+        stage = "connected"
+        publishState()
+        updateNotification()
     }
 
-    private val coreListener = object : BridgeCore.Listener {
-        override fun onTrafficProven(up: Long, down: Long) {
-            trafficProven = true
-            ready = true
-            upBytes = up
-            downBytes = down
-            stage = "connected"
-            publishState()
-            updateNotification()
-        }
+    private fun onBridgeTrafficTotals(up: Long, down: Long) {
+        upBytes = up
+        downBytes = down
+        publishState()
+    }
 
-        override fun onTrafficTotals(up: Long, down: Long) {
-            upBytes = up
-            downBytes = down
-            publishState()
-        }
+    private fun onBridgeServiceStopRequested() {
+        stopBridge()
+    }
 
-        override fun onServiceStopRequested() {
-            stopBridge()
-        }
+    private fun onBridgeFatalError(message: String) {
+        error = message
+        stage = "error"
+        publishState()
+        updateNotification()
+    }
 
-        override fun onFatalError(message: String) {
-            error = message
-            stage = "error"
-            publishState()
-            updateNotification()
-        }
+    /**
+     * The listener the plugin dex calls back on: a
+     * java.lang.reflect.Proxy over the child-loaded
+     * BridgeCore.Listener interface. Only primitives and
+     * String cross the boundary, so no libbox type is
+     * ever cast on this side. Built here (not in the
+     * handle) so the handler can call the service's own
+     * private methods.
+     */
+    private fun createListenerProxy(): Any {
+        val loader = BridgeHandle.loaderFor(this)
+        val iface = loader.loadClass(
+            "com.ralysnd.ember.bridgeplugin.BridgeCore\$Listener",
+        )
+        return Proxy.newProxyInstance(
+            loader,
+            arrayOf(iface),
+            InvocationHandler { _, method, args ->
+                when (method.name) {
+                    "onTrafficProven" -> onBridgeTrafficProven(
+                        (args?.getOrNull(0) as? Long) ?: 0L,
+                        (args?.getOrNull(1) as? Long) ?: 0L,
+                    )
+                    "onTrafficTotals" -> onBridgeTrafficTotals(
+                        (args?.getOrNull(0) as? Long) ?: 0L,
+                        (args?.getOrNull(1) as? Long) ?: 0L,
+                    )
+                    "onServiceStopRequested" -> onBridgeServiceStopRequested()
+                    "onFatalError" -> onBridgeFatalError(
+                        (args?.getOrNull(0) as? String) ?: "",
+                    )
+                }
+                null
+            },
+        )
     }
 
     override fun onCreate() {
@@ -292,7 +343,10 @@ class BridgeVpnService : VpnService() {
     override fun onRevoke() {
         // The system tore the interface down; the held dup is
         // dead with it — close it and release the claim.
-        closeHeldTun()
+        try {
+            bridgeHandle?.closeHeldTun()
+        } catch (_: Throwable) {
+        }
         killSwitchHeld = false
         EngineClaim.release(this, EngineClaim.BRIDGE)
         stopBridge()
@@ -300,12 +354,16 @@ class BridgeVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        val handle = bridgeHandle
+        bridgeHandle = null
         try {
-            core?.close()
-        } catch (_: Exception) {
+            handle?.close()
+        } catch (_: Throwable) {
         }
-        core = null
-        closeHeldTun()
+        try {
+            handle?.closeHeldTun()
+        } catch (_: Throwable) {
+        }
         EngineClaim.release(this, EngineClaim.BRIDGE)
         super.onDestroy()
     }
@@ -326,15 +384,31 @@ class BridgeVpnService : VpnService() {
         publishState()
         Thread {
             try {
-                val created = BridgeCore(this, platformInterface, coreListener)
-                core = created
-                created.start(configJson)
+                // Build 2182: the engine lives in the plugin
+                // dexes — created (and its native library
+                // bound) here, in the :bridge process only.
+                // initialize() installs the dexes, asserts
+                // go.Seq came from the child loader, and only
+                // then is start() called.
+                val handle = bridgeHandle ?: BridgeHandle(this).also {
+                    bridgeHandle = it
+                }
+                handle.initialize(createListenerProxy())
+                handle.start(
+                    configJson,
+                    CoreService.tunReuseOnReconnect(this),
+                )
                 // libbox accepted the config; the TUN inbound
                 // calls openTun on its own thread. Proof comes
                 // via onTrafficProven, never from this return.
                 stage = "waiting-proof"
                 publishState()
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable, not Exception: a linkage failure
+                // at the plugin boundary is evidence, not
+                // silence (2070 pattern) — the session must
+                // land in stage=error, never hang on
+                // "starting".
                 Log.e(TAG, "bridge start failed", e)
                 CrashLog.append(this, "BridgeVpnService.start", e)
                 error = e.message ?: "libbox start failed"
@@ -349,27 +423,27 @@ class BridgeVpnService : VpnService() {
     }
 
     private fun stopBridge() {
-        if (!running && core == null && !killSwitchHeld) {
+        if (!running && bridgeHandle == null && !killSwitchHeld) {
             stopSelf()
             return
         }
         running = false
         ready = false
         trafficProven = false
+        val handle = bridgeHandle
         try {
-            core?.stop()
+            handle?.stop()
         } catch (e: Exception) {
             Log.w(TAG, "bridge core stop failed", e)
         }
         try {
-            core?.close()
+            handle?.close()
         } catch (_: Exception) {
         }
-        core = null
         // Kill-switch hold (2127 H4 shape): the core is gone
         // but the held dup keeps the interface up with no
         // reader — a blackhole, never a leak direct.
-        if (sessionKillSwitch && heldTun != null) {
+        if (sessionKillSwitch && handle?.hasHeldTun() == true) {
             killSwitchHeld = true
             stage = "kill-switch-held"
             publishState()
@@ -378,8 +452,11 @@ class BridgeVpnService : VpnService() {
             stopForeground(STOP_FOREGROUND_DETACH)
             return
         }
-        closeHeldTun()
-        sessionTunShape = null
+        try {
+            handle?.closeHeldTun()
+        } catch (_: Exception) {
+        }
+        bridgeHandle = null
         killSwitchHeld = false
         stage = ""
         error = ""
@@ -387,115 +464,6 @@ class BridgeVpnService : VpnService() {
         EngineClaim.release(this, EngineClaim.BRIDGE)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
-    }
-
-    private fun closeHeldTun() {
-        try {
-            heldTun?.close()
-        } catch (_: Exception) {
-        }
-        heldTun = null
-    }
-
-    // -- OpenTun (called by libbox on its Go thread) ----------------------------
-
-    /**
-     * Establishes the VpnService TUN from libbox's TunOptions
-     * and hands libbox a dup of the fd. The shape check is
-     * F5's: an unchanged shape reuses the held interface —
-     * the TUN never goes away on that path. The interface's
-     * own ParcelFileDescriptor is kept as heldTun (the
-     * kill-switch anchor and the next reuse's source); the
-     * raw fd returned here is libbox's to own — the SFA
-     * shape (detachFd), one fd per start, process-lifetime.
-     */
-    private fun openTun(options: TunOptions): Int {
-        if (prepare(this) != null) {
-            throw Exception("no VPN permission")
-        }
-        val mtu = options.mtu.coerceIn(1280, 1500)
-        val fingerprint = tunAppsFingerprint(options)
-        val newShape = BridgeTunShape(mtu, fingerprint)
-        val held = heldTun
-        if (CoreService.tunReuseOnReconnect(this) && held != null &&
-            sessionTunShape == newShape
-        ) {
-            Log.i(TAG, "reusing the held TUN (unchanged shape)")
-            CrashLog.breadcrumb(this, "bridge:tun-reused-on-reconnect")
-            killSwitchHeld = false
-            return ParcelFileDescriptor.dup(held.fileDescriptor).detachFd()
-        }
-        val builder = Builder()
-            .setSession(getString(R.string.app_name))
-            .setMtu(mtu)
-        drainPrefixes(options.inet4Address).forEach { prefix ->
-            builder.addAddress(prefix.address(), prefix.prefix())
-        }
-        drainPrefixes(options.inet6Address).forEach { prefix ->
-            builder.addAddress(prefix.address(), prefix.prefix())
-        }
-        drainPrefixes(options.inet4RouteAddress).forEach { prefix ->
-            builder.addRoute(prefix.address(), prefix.prefix())
-        }
-        drainPrefixes(options.inet6RouteAddress).forEach { prefix ->
-            builder.addRoute(prefix.address(), prefix.prefix())
-        }
-        val dnsMode = try {
-            options.dnsMode?.value
-        } catch (_: Exception) {
-            null
-        }
-        if (dnsMode == io.nekohasekai.libbox.Libbox.DNSModeHijack ||
-            dnsMode == io.nekohasekai.libbox.Libbox.DNSModeNative
-        ) {
-            drainStrings(options.dnsServerAddress).forEach { server ->
-                builder.addDnsServer(server)
-            }
-        }
-        drainStrings(options.includePackage).forEach { pkg ->
-            try {
-                builder.addAllowedApplication(pkg)
-            } catch (e: Exception) {
-                Log.w(TAG, "cannot allow $pkg", e)
-            }
-        }
-        drainStrings(options.excludePackage).forEach { pkg ->
-            try {
-                builder.addDisallowedApplication(pkg)
-            } catch (e: Exception) {
-                Log.w(TAG, "cannot disallow $pkg", e)
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false)
-        }
-        val tun = builder.establish() ?: throw Exception("VpnService establish() returned null")
-        closeHeldTun()
-        killSwitchHeld = false
-        heldTun = ParcelFileDescriptor.dup(tun.fileDescriptor)
-        sessionTunShape = newShape
-        // detachFd transfers the fd to libbox (SFA shape); the
-        // held dup above keeps the interface alive.
-        return tun.detachFd()
-    }
-
-    private fun tunAppsFingerprint(options: TunOptions): Int {
-        val include = drainStrings(options.includePackage).sorted().joinToString(",")
-        val exclude = drainStrings(options.excludePackage).sorted().joinToString(",")
-        return listOf(include, exclude).hashCode()
-    }
-
-    /** gobind iterators are plain hasNext/next interfaces — drain them to lists. */
-    private fun drainStrings(iterator: StringIterator): List<String> {
-        val out = mutableListOf<String>()
-        while (iterator.hasNext()) out.add(iterator.next())
-        return out
-    }
-
-    private fun drainPrefixes(iterator: RoutePrefixIterator): List<RoutePrefix> {
-        val out = mutableListOf<RoutePrefix>()
-        while (iterator.hasNext()) out.add(iterator.next())
-        return out
     }
 
     // -- State publication (Psiphon pattern) -------------------------------------
@@ -571,6 +539,199 @@ class BridgeVpnService : VpnService() {
             getSystemService(NotificationManager::class.java)
                 ?.notify(NOTIFICATION_ID, notification())
         } catch (_: Exception) {
+        }
+    }
+}
+
+/**
+ * The reflective handle on the plugin dexes' BridgeEngine —
+ * the main dex has no compile-time dependency on libbox or
+ * on any bridge-plugin class (the Lantern shape, cf.
+ * LanternVpnService.LanternBridge). All calls run on the
+ * service's bridge-start thread or its stop path; the
+ * engine's libbox calls can block on the network.
+ *
+ * The classloader is a PROCESS-WIDE SINGLETON (2130
+ * lesson, Lantern): the :bridge process outlives service
+ * instances, and Android allows a native library to be
+ * loaded by only ONE classloader per process — a second
+ * DexClassLoader over the same dexes would make go.Seq's
+ * loadLibrary throw UnsatisfiedLinkError ("already opened
+ * by ClassLoader…") for every later bridge operation.
+ * The loader retains no service reference — the
+ * DexClassLoader's parent is the app classloader.
+ */
+private class BridgeHandle(private val service: VpnService) {
+    private var engine: Any? = null
+
+    private fun classLoader(): ClassLoader = sharedClassLoader(service)
+
+    companion object {
+        @Volatile
+        private var sharedLoader: ClassLoader? = null
+
+        /** The process-wide plugin loader (see class doc). */
+        fun loaderFor(service: VpnService): ClassLoader = sharedClassLoader(service)
+
+        @Synchronized
+        private fun sharedClassLoader(service: VpnService): ClassLoader {
+            sharedLoader?.let { return it }
+            val dir = service.getDir("libbox-code", Context.MODE_PRIVATE)
+            val paths = mutableListOf<String>()
+            for (asset in listOf("libbox-plugin.dex", "libbox-bridge.dex")) {
+                val target = File(dir, asset)
+                installDex(service, asset, target)
+                paths += target.absolutePath
+            }
+            val created = ChildLoader(
+                paths.joinToString(":"),
+                service.getDir("libbox-opt", Context.MODE_PRIVATE).absolutePath,
+                service.applicationInfo.nativeLibraryDir,
+                service.classLoader,
+            )
+            sharedLoader = created
+            return created
+        }
+
+        /** Copies one dex asset to app-private read-only storage
+         *  (LML's install discipline, as in LanternBridge):
+         *  tmp file, sync, rename, read-only. A byte-identical
+         *  existing copy is kept. */
+        private fun installDex(service: VpnService, asset: String, target: File) {
+            val bytes = service.assets.open(asset).use { it.readBytes() }
+            if (target.isFile && target.readBytes().contentEquals(bytes)) return
+            val tmp = File(target.parentFile, "$asset.tmp")
+            if (tmp.exists()) tmp.delete()
+            FileOutputStream(tmp).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            if (target.exists()) target.delete()
+            check(tmp.renameTo(target)) { "Cannot install libbox code" }
+            if (target.canWrite()) target.setReadOnly()
+        }
+    }
+
+    private fun invoke(name: String, types: Array<Class<*>>, vararg args: Any?): Any? {
+        val target = engine ?: throw IllegalStateException("Bridge is not initialized")
+        try {
+            return target.javaClass.getMethod(name, *types).invoke(target, *args)
+        } catch (e: InvocationTargetException) {
+            val cause = e.cause
+            if (cause is Exception) throw cause
+            throw IllegalStateException("Bridge native operation failed", cause)
+        }
+    }
+
+    /** Loads BridgeEngine and runs its initialize()
+     *  (idempotent inside the engine: native bind +
+     *  go.Seq loader self-check). The [listener] is the
+     *  Proxy the service built over the child-loaded
+     *  BridgeCore.Listener interface. */
+    @Synchronized
+    fun initialize(listener: Any) {
+        if (engine == null) {
+            val cls = classLoader().loadClass(
+                "com.ralysnd.ember.bridgeplugin.BridgeEngine",
+            )
+            val listenerIface = classLoader().loadClass(
+                "com.ralysnd.ember.bridgeplugin.BridgeCore\$Listener",
+            )
+            engine = cls.getConstructor(
+                VpnService::class.java,
+                String::class.java,
+                listenerIface,
+            ).newInstance(
+                service,
+                service.getString(R.string.app_name),
+                listener,
+            )
+        }
+        invoke("initialize", emptyArray())
+    }
+
+    fun start(configJson: String, tunReuse: Boolean) {
+        invoke(
+            "start",
+            arrayOf(String::class.java, Boolean::class.java),
+            configJson, tunReuse,
+        )
+    }
+
+    fun stop() {
+        invoke("stop", emptyArray())
+    }
+
+    /**
+     * Closes the libbox core (command client + server).
+     * Unlike LanternBridge.close(), this deliberately does
+     * NOT drop the engine: the held TUN dup lives inside
+     * the engine, and stopBridge() must still ask it
+     * hasHeldTun() after the close (the 2181 order was
+     * stop → close → hold check). The handle itself is
+     * dropped by the service when the session is fully
+     * over; a later start() on the same engine builds a
+     * fresh BridgeCore.
+     */
+    fun close() {
+        try {
+            invoke("close", emptyArray())
+        } catch (_: Throwable) {
+            // Closing is best-effort; the process is the
+            // core's container either way.
+        }
+    }
+
+    fun hasHeldTun(): Boolean =
+        try {
+            invoke("hasHeldTun", emptyArray()) as? Boolean ?: false
+        } catch (_: Throwable) {
+            // Not initialized (or the engine died): no held
+            // TUN to keep, so the hold branch must not run.
+            false
+        }
+
+    fun isKillSwitchHeld(): Boolean =
+        try {
+            invoke("isKillSwitchHeld", emptyArray()) as? Boolean ?: false
+        } catch (_: Throwable) {
+            false
+        }
+
+    fun closeHeldTun() {
+        try {
+            invoke("closeHeldTun", emptyArray())
+        } catch (_: Throwable) {
+            // Best-effort; a dead engine holds no fd.
+        }
+    }
+
+    /** Child-first for the plugin's own packages, so the
+     *  bindings' go.* never resolves to the main dex's
+     *  Mozilla copies (LML's ChildLoader, verbatim shape). */
+    private class ChildLoader(
+        dexPath: String,
+        optimizedDirectory: String,
+        librarySearchPath: String?,
+        parent: ClassLoader,
+    ) : DexClassLoader(dexPath, optimizedDirectory, librarySearchPath, parent) {
+        override fun loadClass(name: String, resolve: Boolean): Class<*> {
+            if (name.startsWith("go.") || name.startsWith("io.nekohasekai.libbox.") ||
+                name.startsWith("com.ralysnd.ember.bridgeplugin.")
+            ) {
+                findLoadedClass(name)?.let {
+                    if (resolve) resolveClass(it)
+                    return it
+                }
+                try {
+                    val found = findClass(name)
+                    if (resolve) resolveClass(found)
+                    return found
+                } catch (_: ClassNotFoundException) {
+                    // Fall through to the parent.
+                }
+            }
+            return super.loadClass(name, resolve)
         }
     }
 }
