@@ -2438,8 +2438,22 @@ test('T21 mozilla real core — bootstrap prepare/relay + PKCE sign-in start/can
     const token = fs.readFileSync(tokenPath, 'utf8').trim();
     ok(token.length > 0, 'real core wrote a local-api.token');
     const base = 'http://127.0.0.1:' + port;
+    /* BUILD 2059 (Phase 3, T21 fix): coreCall uses the BARE fetch,
+     * not the suite-wide wrapper above it. The wrapper stamps
+     * Origin: BASE — the HOST's port — onto every call, and the
+     * core's guard (core/internal/service/dashboard.go guard,
+     * originMatchesHost: u.Host must equal r.Host, port included)
+     * refuses a POST whose Origin port is not the core's own with
+     * 403 "cross-origin request refused". That is what CI run
+     * 48461760366 hit: GET /api/status passed (the origin check
+     * is non-GET only) and the first POST, prepare, 403'd. The
+     * real host calls the core exactly this way — no Origin
+     * (electron/main.js httpLocalFetchInit: content-type +
+     * x-local-token only; Node fetch sends no Origin) — and the
+     * guard accepts Origin-less POSTs, so the bare call is the
+     * production shape, not a weakening. */
     const coreCall = async (method, p, body) => {
-      const res = await fetch(base + p, { method, headers: { 'x-local-token': token, 'content-type': 'application/json' },
+      const res = await realFetch(base + p, { method, headers: { 'x-local-token': token, 'content-type': 'application/json' },
         body: body !== undefined ? JSON.stringify(body) : undefined });
       const text = await res.text();
       let json = null;
