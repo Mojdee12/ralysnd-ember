@@ -1,0 +1,18 @@
+<!--
+  Mozilla engine credit — owner order 2026-12-10 ~16:12
+  («موزیلا کپی کن از arman کامل اسمشو تو اپ میزنیم»).
+
+  INTEGRATION (coordinator): paste this fragment into the Mozilla engine
+  template in electron/renderer/templates.json ('mozilla' entry), inside the
+  Mozilla page (e.g. at the end of the account card or as a footer row), and
+  into the About/credits card when it is built. Do NOT hide it in a log file
+  or a code comment — it must render on the Mozilla page in the app.
+
+  The same text is exported as MOZILLA_CREDIT_TEXT from
+  electron/renderer/mozilla-arman-controller.js and as MOZILLA_CREDIT.text
+  from electron/host/mozilla-arman-driver.js, so the page can also render it
+  from controller data (creditLine() / creditData()).
+-->
+<div class="mozilla-credit" data-credit="armanlife">
+  <span class="micro">Mozilla VPN engine by armanlife — firefox-vpn-client</span>
+</div>
