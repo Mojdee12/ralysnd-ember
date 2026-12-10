@@ -264,6 +264,25 @@ function sectionTierB() {
     'G: the Lantern leg runs at the REAL leaf-pinned %ProgramData%\\Lantern — never a fixture path');
   ok(ps1.includes('ownership REPAIRED'), 'G: the Lantern leg requires the ownership REPAIRED host-log line');
   ok(ps1.includes('harness2050-jobobject-leg.cjs'), 'G: leg (i) runs the standalone Job Object artefact');
+  /* BUILD 2059 (Phase 3, CI run 48465461427): Phase 3 deleted
+   * four Mozilla legs (2050-mozilla, 2052-contract, 2053-store,
+   * 2054-mozilla) but never updated this script, so TierB died
+   * on the first missing module — while this suite stayed
+   * green, because section G pinned leg FUNCTION names, never
+   * the leg FILES. Every Invoke-LegNode target must resolve
+   * to a file beside this suite, or the gate fails HERE. */
+  const legInvocations = [...ps1.matchAll(/Invoke-LegNode\s+'([^']+\.cjs)'/g)].map((m) => m[1]);
+  const knownLegFiles = ['harness2050-jobobject-leg.cjs', 'harness2050-lantern-leg.cjs', 'harness2050-tun-leg.cjs',
+    'harness2050-mozilla-leg.cjs', 'harness2050-r35-leg.cjs', 'harness2052-mozilla-contract-leg.cjs',
+    'harness2053-mozilla-store-leg.cjs', 'harness2054-mozilla-leg.cjs', 'harness2055-leg.cjs'];
+  ok(legInvocations.length === 10, 'G: tier-b invokes exactly the ten known leg calls (lantern twice; got ' + legInvocations.length + ')',
+    JSON.stringify(legInvocations));
+  ok(JSON.stringify([...new Set(legInvocations)].sort()) === JSON.stringify([...knownLegFiles].sort()),
+    'G: tier-b leg files are exactly the nine known legs — a deleted leg with a live invocation fails here, not on the runner',
+    JSON.stringify([...new Set(legInvocations)].sort()));
+  for (const legFile of legInvocations) {
+    ok(fs.existsSync(path.join(__dirname, legFile)), 'G: tier-b leg file exists: ' + legFile);
+  }
   ok(ps1.includes('throw'), 'G: tier-b legs fail by throwing — BLOCKING in the pipeline, never warn-only');
   const build = fs.readFileSync(path.join(winWork, 'scripts', 'build-windows.ps1'), 'utf8');
   ok(build.includes('harness2050-stub-test.cjs'), 'G: build-windows.ps1 enumerates the tier-(a) harness suite in the stub list');

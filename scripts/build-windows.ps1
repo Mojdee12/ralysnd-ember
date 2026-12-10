@@ -307,11 +307,18 @@ Write-Host 'Go targeted lock OK (BUILD 2058 L-1)'
 # above (harness2050-stub-test.cjs, BLOCKING like every lock
 # there). Tier (b) — the real-machine legs
 # (electron\tools\harness2050-tierb.ps1: Job Object, Lantern
-# fabricated-SID repair + h2c call, TUN session, wg/warp
-# stores + 2047 migration, GetIfEntry2) — needs the packaged
-# tree, so it is invoked BLOCKING after the sidecars are
-# staged (see "R-36 harness tier-(b)" below). No engine may
-# be declared migrated until its leg runs.
+# fabricated-SID repair + h2c call, TUN session, GetIfEntry2,
+# Mozilla parent-death (viii), R-35 blocked-main (ix), the
+# Mozilla contract (xii, 2052), account-store migration (xiv,
+# 2053), Mozilla acceptance + F3 routing (xvi, 2054), and the
+# 2055 contracts (xvii)) — needs the packaged tree, so it is
+# invoked BLOCKING after the sidecars are staged (see "R-36
+# harness tier-(b)" below). No engine may be declared
+# migrated until its leg runs. (BUILD 2059 Phase 3, CI run
+# 48465461427: the four Mozilla legs were deleted with no
+# tierb update and TierB died on the missing module — the
+# leg-file list is now pinned in harness2050-stub-test.cjs §G,
+# so a deleted leg fails the stub loop, not the runner.)
 
 # --- STAGE: Build (sections 5-8: shell + cores + sidecars + dep audit) ---
 if ($Stage -in 'Full', 'Build') {
@@ -483,7 +490,7 @@ if (-not $elevatedTierB) {
 } else {
     & "$root\electron\tools\harness2050-tierb.ps1" -InstallRoot $out
     if ($LASTEXITCODE -ne 0) { throw 'R-36 harness tier-(b) FAILED' }
-    Write-Host 'R-36 harness tier-(b) OK (Job Object, Lantern repair + h2c, TUN, GetIfEntry2)'
+    Write-Host 'R-36 harness tier-(b) OK (Job Object, Lantern repair + h2c, TUN, GetIfEntry2, Mozilla parent-death + contract + store + acceptance, R-35, 2055)'
 }
 } # end STAGE TierB
 
