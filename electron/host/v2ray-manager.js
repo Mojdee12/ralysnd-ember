@@ -646,16 +646,44 @@ function createV2rayManager(deps) {
     if (!Number.isFinite(v) || v <= 0) return PING_CONCURRENCY_DEFAULT;
     return Math.max(1, Math.min(32, Math.floor(v)));
   }
-  /* The renderer builds each config with a placeholder SOCKS port;
-   * the slot that measures it owns the real port, so the inbound
-   * port is rewritten here (mechanical, both core shapes). */
+  /* The renderer builds each config with a placeholder SOCKS port
+   * (POOL_PORT_BASE); the slot that measures it owns the real
+   * port, so the inbound port is rewritten here (mechanical,
+   * both core shapes).
+   * BUILD 2064 fix F1 (M-2): rewrite ONLY Ember's proof inbound
+   * — the one tagged 'ember-proof-socks' (full custom config),
+   * else the SOCKS inbound on the placeholder port (regular /
+   * custom-outbound / sing-box shapes, and a reused user SOCKS
+   * the builder placed on the placeholder). The old first-socks
+   * rewrite moved a custom config's OWN socks inbound when it
+   * preceded the proof inbound, leaving every concurrent slot
+   * bound to the placeholder. Anything else refuses by name
+   * instead of rewriting the wrong inbound. */
   function rewriteSocksPort(configText, port) {
     let cfg;
     try { cfg = JSON.parse(configText); } catch (e) { throw new Error('ping config is not valid JSON (' + e.message + ')'); }
     const inbounds = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
-    const socks = inbounds.find((i) => i && (i.protocol === 'socks' || i.type === 'socks'));
-    if (!socks) throw new Error('ping config has no SOCKS inbound to measure through');
-    if (socks.protocol === 'socks') socks.port = port; else socks.listen_port = port;
+    const isSocks = (i) => i && (String(i.protocol || '').toLowerCase() === 'socks' ||
+      String(i.type || '').toLowerCase() === 'socks');
+    const socksPortOf = (i) => Number(i.protocol !== undefined ? i.port : i.listen_port);
+    let socks = inbounds.find((i) => isSocks(i) && i.tag === 'ember-proof-socks');
+    if (!socks) {
+      const atPlaceholder = inbounds.filter((i) => isSocks(i) &&
+        socksPortOf(i) === POOL_PORT_BASE);
+      if (atPlaceholder.length > 1) {
+        throw new Error('ping config has ' + atPlaceholder.length +
+          ' SOCKS inbounds on the placeholder port ' + POOL_PORT_BASE +
+          ' — refusing to guess which one to measure through');
+      }
+      socks = atPlaceholder[0] || null;
+    }
+    if (!socks) {
+      throw new Error('ping config has no Ember proof SOCKS inbound ' +
+        '(ember-proof-socks) or placeholder SOCKS inbound on port ' +
+        POOL_PORT_BASE + ' to measure through — refusing to rewrite ' +
+        'another inbound');
+    }
+    if (socks.protocol !== undefined) socks.port = port; else socks.listen_port = port;
     return JSON.stringify(cfg);
   }
   function tcpPrefilter(address, port) {
