@@ -79,7 +79,7 @@
  * or reboot (BFE stop clears static objects); no persistent
  * firewall rule, no resident service, no auto-connect is
  * added by this coverage. */
-const { findAdapterIndex, defaultAdapterTable } = require('./tun-manager');
+const { findAdapterIndex, defaultAdapterTable, defaultAdapterBytes } = require('./tun-manager');
 const { TUN_SERVICE_NAME, SERVICE_STATE } = require('./win-service');
 
 const MOZILLA_ADAPTER_NAME = 'Firefox VPN';   // tunservice.AdapterName (adapter_windows.go)
@@ -231,6 +231,20 @@ function createSvcRouter(deps) {
       case 'lantern.start': snapshotLanternBaseline(); return m.lantern.start(withExeKey(p, corePaths));
       case 'lantern.stop': lanternBaseline = null; return m.lantern.stop();
       case 'lantern.state': return m.lantern.state();
+      case 'lantern.adapterStats': {
+        /* BUILD 2063 (H-6): real session bytes for Lantern.
+         * The daemon exposes no counters, but its TUN adapter
+         * does (GetIfEntry2 In/OutOctets, the tun-manager
+         * counters shape). The adapter is the same
+         * baseline-identified one the kill switch arms on;
+         * unidentified = named refusal, never guessed bytes.
+         * deps.adapterBytes is the test seam. */
+        const idx = identifyLanternAdapter(ifTable(), lanternBaseline);
+        const read = typeof deps.adapterBytes === 'function' ? deps.adapterBytes : defaultAdapterBytes();
+        const r = read(idx);
+        if (!r || !r.ok) throw new Error('lantern: adapter counters unavailable for interface ' + idx);
+        return { interfaceIndex: idx, upBytes: r.up, downBytes: r.down };
+      }
       case 'lantern.call': {
         const path = String(p.path || '');
         if (path === '/vpn/connect' && !lanternBaseline) snapshotLanternBaseline();

@@ -627,6 +627,7 @@ async function svc(method, params) {
     case 'lantern.stop': return apiPost('/api/lantern/stop', p);
     case 'lantern.state': return apiGet('/api/lantern/state');
     case 'lantern.call': return apiPost('/api/lantern/call', p);
+    case 'lantern.adapterStats': return apiGet('/api/lantern/adapter-stats'); // BUILD 2063 (H-6)
     case 'killswitch.arm': return apiPost('/api/killswitch/arm', p);
     case 'killswitch.disarm': return apiPost('/api/killswitch/disarm', p);
     case 'killswitch.state': return apiGet('/api/killswitch/state');
@@ -843,6 +844,9 @@ class ProcEngine {
           // bridge; the service validates it and never returns 9000.
           await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
             socksPort: this.cfg.socksPort, skip: [this.cfg.exe],
+            // BUILD 2063 (W-E, O-2): per-app rule (null = off,
+            // the default) — host-validated in tun-manager.
+            perApp: (opts && opts.perApp) || null,
             mtu: (opts && Number.isInteger(opts.mtu)) ? opts.mtu : 0 });
           // The TUN session must prove itself up before 'Connected'
           // is earned (audit W2) — for every TUN user, Mozilla
@@ -1031,6 +1035,36 @@ function lanternPaintWord(word) {
     default: return '';
   }
 }
+/* BUILD 2063 (W-E, H-6): Lantern through-tunnel proof. The
+ * daemon's "connected" word alone is the proof class that
+ * failed V2Ray (B-2) — Connected now requires traffic proof:
+ * a real HTTPS fetch over the SYSTEM route (which Lantern's
+ * TUN captures; radiance exposes no SOCKS) to Cloudflare's
+ * trace endpoint, AND — when the pre-connect exit IP was
+ * learned — a DIFFERENT exit IP after connect. The exit
+ * change is what distinguishes "tunnel carries traffic" from
+ * "daemon says connected but routes never captured and the
+ * fetch went direct". Same provider family as the V2Ray/
+ * Mozilla proof; no new destination class, nothing recorded
+ * beyond the session's exit name (the IPs themselves are
+ * never persisted — privacy law). */
+function lanternProofVerdict(v) {
+  const o = v || {};
+  if (!o.fetchOk) return { ok: false, reason: 'a real HTTPS fetch over the system route failed' };
+  if (o.baselineIp && o.exitIp && o.baselineIp === o.exitIp) {
+    return { ok: false, reason: 'the exit IP did not change — traffic is not going through Lantern' };
+  }
+  return { ok: true, reason: o.baselineIp ? 'exit IP changed and fetch succeeded' : 'fetch succeeded (no baseline exit IP to compare)' };
+}
+async function systemExitIp(boundMs) {
+  const fetchTrace = apiPost('/api/net/fetch-text', { url: EXIT_IP_TRACE_URL })
+    .then(t => {
+      const m = t && t.ok && typeof t.text === 'string' ? /^ip=(.+)$/m.exec(t.text) : null;
+      return m ? m[1].trim() : null;
+    }).catch(() => null);
+  if (!boundMs) return fetchTrace;
+  return Promise.race([fetchTrace, sleep(boundMs).then(() => null)]);
+}
 const LANTERN_CONNECT_BUDGET_MS = 240000;
 const LANTERN_DISCONNECT_BUDGET_MS = 30000;
 class LanternEngine {
@@ -1046,6 +1080,9 @@ class LanternEngine {
     this._connectFlight = null; this._disconnectFlight = null;
     this.connectBudgetMs = 0; this.disconnectBudgetMs = 0;
     this.pollPauseMs = 0;      // 0 = 1500 (inside the 1–2 s band)
+    this.proofAttempts = 0;    // BUILD 2063 (H-6): 0 = 3 proof attempts (test seam)
+    this._statsBase = null;    // adapter counters at proof time (session bytes)
+    this.lastSessionBytes = null; // {upBytes, downBytes} of the last closed session, or null
   }
   get running() { return this._vpnWord === 'connected'; }
   /* The daemon's last known VPN word ('' = never read). */
@@ -1185,6 +1222,12 @@ class LanternEngine {
        * the call's late settlement is only logged/reconciled,
        * never gating the poll. Its rejection is caught on the
        * floating promise, so nothing escapes unhandled. */
+      /* BUILD 2063 (H-6): learn the direct exit IP BEFORE the
+       * tunnel captures routes (bounded, best effort — a slow
+       * or blocked trace never blocks the connect; the proof
+       * then rests on the fetch alone and says so). */
+      const baselineIp = await systemExitIp(6000);
+      if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
       const connectCall = this.call('POST', '/vpn/connect', {});
       /* BUILD 2052 (W2): the verdict gate the 2049 shape missed.
        * While the connect POST is IN FLIGHT, a status read of
@@ -1212,8 +1255,22 @@ class LanternEngine {
         if (word) {
           lastWord = word;
           if (word === 'connected') {
+            /* BUILD 2063 (H-6): daemon word is necessary, not
+             * sufficient — prove traffic before Connected. */
+            const proof = await this._trafficProof(baselineIp, gen);
+            if (!proof.ok) {
+              shellLogSvc('shell lantern proof FAILED: ' + proof.reason + ' — disconnecting, not stamping Connected');
+              await this.call('POST', '/vpn/disconnect', {}).catch(() => null);
+              this._vpnWord = 'disconnected';
+              engineState.set('lantern', 'Failed');
+              throw new Error('Lantern reported connected, but traffic was not proven through its tunnel (' +
+                proof.reason + '). The session was disconnected instead of showing Connected.');
+            }
+            shellLogSvc('shell lantern proof ok: ' + proof.reason);
+            this._statsBase = await svc('lantern.adapterStats', {}).catch(() => null);
+            this.lastSessionBytes = null;
             engineState.set('lantern', 'Connected');
-            return { ok: true, word };
+            return { ok: true, word, proof };
           }
           if ((word === 'disconnected' || word === 'error') && connectSettled) {
             engineState.set('lantern', 'Failed');
@@ -1242,6 +1299,20 @@ class LanternEngine {
       throw e;
     }
   }
+  /* BUILD 2063 (H-6): up to 3 proof attempts (routes may
+   * settle a moment after the daemon word flips). */
+  async _trafficProof(baselineIp, gen) {
+    const attempts = this.proofAttempts || 3;
+    let verdict = { ok: false, reason: 'no proof attempt ran' };
+    for (let i = 0; i < attempts; i++) {
+      if (gen !== undefined && this._gen.stale(gen)) throw connectCancelledError('Lantern');
+      const exitIp = await systemExitIp(12000);
+      verdict = lanternProofVerdict({ fetchOk: !!exitIp, baselineIp, exitIp });
+      if (verdict.ok) return verdict;
+      if (i + 1 < attempts) await sleep(this.pollPauseMs || 1500);
+    }
+    return verdict;
+  }
   /* BUILD 2049 (Item 4, D-6): disconnect resolves like connect —
    * issue the call, then poll status until 'disconnected' (or
    * the daemon reports not-running) within a bounded budget →
@@ -1262,6 +1333,20 @@ class LanternEngine {
     const pause = this.pollPauseMs || 1500;
     const deadline = Date.now() + budget;
     let callErr = null;
+    /* BUILD 2063 (H-6): session bytes from the adapter counters
+     * BEFORE disconnect tears the adapter down. Unidentified
+     * adapter / unavailable counters leave lastSessionBytes
+     * null — the session record then honestly shows no bytes. */
+    if (this._statsBase) {
+      const nowStats = await svc('lantern.adapterStats', {}).catch(() => null);
+      if (nowStats && nowStats.interfaceIndex === this._statsBase.interfaceIndex) {
+        this.lastSessionBytes = {
+          upBytes: Math.max(0, (nowStats.upBytes || 0) - (this._statsBase.upBytes || 0)),
+          downBytes: Math.max(0, (nowStats.downBytes || 0) - (this._statsBase.downBytes || 0)),
+        };
+      }
+      this._statsBase = null;
+    }
     await this.call('POST', '/vpn/disconnect', {}).catch(e => { callErr = e; return null; });
     for (;;) {
       let word = '';
@@ -2173,7 +2258,8 @@ class MozillaController extends ProcEngine {
     if (!this._connectProxyMode) {
       this.tunRaised = true;
       await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
-        socksPort: this.cfg.socksPort, skip: [this.cfg.exe] });
+        socksPort: this.cfg.socksPort, skip: [this.cfg.exe],
+        perApp: this._connectPerApp || null, mtu: this._connectMtu || 0 });
       await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
     }
     const st = await this.mozillaTrafficProof();
@@ -2197,6 +2283,11 @@ class MozillaController extends ProcEngine {
     engineState.set(this.engine, 'Starting');
     const proxyMode = captureProxyMode(opts);
     this._connectProxyMode = proxyMode;
+    /* BUILD 2063 (W-E, O-2 + B-1): the TUN bridge raised inside
+     * _trafficProofConnect must carry the same per-app rule and
+     * MTU the connect site chose — neither was forwarded. */
+    this._connectPerApp = (opts && opts.perApp) || null;
+    this._connectMtu = (opts && Number.isInteger(opts.mtu)) ? opts.mtu : 0;
     this.tunRaised = false;
     try {
       await this.ensureCoreRunning({ retry: true });
@@ -3130,7 +3221,7 @@ window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_
   apiGet, apiPost, apiPut, apiDelete, svc, subscribePush, onWsDrop, isWsOpen, mozillaSignInView, mozillaSignInViewId, __longPollSignInViewResult, openExternalUrl, apiDashboardStream,
   /* BUILD 2049: Item 1 (Mozilla bootstrap predicate), Item 4 (the real-state
    * re-read + the Lantern wire-shape parser). */
-  MOZILLA_FRESH_PASS_MARGIN_MS, mozillaPassFreshEnough, mozillaProxyOn, mozillaConfirmedBy, lanternStatusWord, lanternPaintWord, readRealState,
+  MOZILLA_FRESH_PASS_MARGIN_MS, mozillaPassFreshEnough, mozillaProxyOn, mozillaConfirmedBy, lanternStatusWord, lanternPaintWord, lanternProofVerdict, readRealState,
   /* BUILD 2056: WS-C log-line classes (C3). */
   isProblemLogLine, isAccessLogLine,
   LANTERN_CONNECT_BUDGET_MS, LANTERN_DISCONNECT_BUDGET_MS,

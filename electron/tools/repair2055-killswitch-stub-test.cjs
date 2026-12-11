@@ -220,15 +220,15 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
      * + lantern engine row); app.js carries no KILLSWITCH_COPY
      * const anymore. */
     const tpl = JSON.parse(tplSrc);
-    const COPY = 'guards V2Ray and Mozilla sessions only; other engines are not covered.';
+    const COPY = 'guards V2Ray, Mozilla and Lantern sessions.'; // BUILD 2063 (H-3)
     check(!/KILLSWITCH_COPY/.test(appSrc),
       '(i) no KILLSWITCH_COPY const remains in app.js (the copy moved to templates.json)');
     check(new RegExp(COPY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(tpl.settings || ''),
-      '(i) the settings kill-switch row names the coverage exactly (V2Ray + Mozilla; other engines not covered)');
-    check(/Kill switch<\/div><div class="ds">Block traffic if the tunnel drops — guards V2Ray and Mozilla sessions only; other engines are not covered\.<\/div>/.test(tpl.lantern || ''),
+      '(i) the settings kill-switch row names the coverage exactly (V2Ray + Mozilla + Lantern, BUILD 2063 H-3)');
+    check(/Kill switch<\/div><div class="ds">Block traffic if the tunnel drops — guards V2Ray, Mozilla and Lantern sessions\.<\/div>/.test(tpl.lantern || ''),
       '(i) the lantern engine row carries the same coverage copy in the new krow markup');
-    check(JSON.stringify(F.KILLSWITCH_ENGINES) === JSON.stringify(['v2ray', 'mozilla']),
-      '(i) the covered set is exactly {v2ray, mozilla} in ONE place (KILLSWITCH_ENGINES)');
+    check(JSON.stringify(F.KILLSWITCH_ENGINES) === JSON.stringify(['v2ray', 'mozilla', 'lantern']),
+      '(i) the covered set is exactly {v2ray, mozilla, lantern} in ONE place (KILLSWITCH_ENGINES)');
   }
 
   /* ================= (ii) Connected stamp arms ================= */
@@ -244,8 +244,8 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
       '(ii) setting ON + mozilla Connected stamp → killswitch.arm {engine:mozilla}');
     resetS();
     await F.killSwitchArm('lantern');
-    check(ksCalls('killswitch.arm').length === 0,
-      '(ii) an UNCOVERED engine (lantern) never arms');
+    check(ksCalls('killswitch.arm').length === 1 && ksCalls('killswitch.arm')[0].params.engine === 'lantern',
+      '(ii) BUILD 2063 (H-3): lantern Connected stamp arms (host identifies its adapter or refuses by name)');
     resetS();
     store = { settings: { killSwitch: false }, profiles: [] };
     await F.killSwitchArm('v2ray');
@@ -272,8 +272,8 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
     engineState.set('mozilla', 'Idle');
     resetS();
     await F.killSwitchUserDisconnected('lantern');
-    check(ksCalls('killswitch.disarm').length === 0,
-      '(iii) an UNCOVERED engine disconnect never disarms');
+    check(ksCalls('killswitch.disarm').length === 1,
+      '(iii) BUILD 2063 (H-3): lantern user disconnect disarms (last covered session)');
     /* Regression lock (integration, repair2049d O-1b): with the
      * setting OFF nothing was ever armed, so a covered
      * disconnect must make NO disarm call at all — a needless

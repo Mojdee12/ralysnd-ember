@@ -237,7 +237,11 @@ async function partB() {
     hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
     speedTest: async () => ({ ok: true, bytes: 1000, ms: 5 }),
-    fetchText: async () => ({ ok: true, text: 'x' }),
+    /* BUILD 2063 (H-6): the through-tunnel proof reads the
+     * Cloudflare trace over the system route — the stub's exit
+     * IP changes exactly when the daemon word is connected,
+     * modelling routes captured by Lantern's TUN. */
+    fetchText: async () => ({ ok: true, text: 'ip=' + (S.connectPosts > 0 ? '203.0.113.9' : '198.51.100.7') + '\n' }),
     mozillaDashboard: async () => ({ status: 404, json: {}, text: '' }),
   });
   try {

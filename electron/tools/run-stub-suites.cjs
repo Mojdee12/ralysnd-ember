@@ -106,6 +106,7 @@ const SUITES = [
   // suite and runs wherever the build is verified).
   'build2062-stub-test.cjs',
   'build2063-wa-stub-test.cjs',
+  'build2063-we-stub-test.cjs',
   // HTTP contract suites (the ps1 runs http-api-contract
   // separately, deliberately outside the 52-count; the matrix
   // runs both — keep them here so one command is the sweep).

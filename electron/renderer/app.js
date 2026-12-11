@@ -195,6 +195,8 @@ const SETTING_DEFAULTS = {
   autoReconnect: false, reconnectDelaySec: 10, reconnectAttempts: 3,
   inTunnelDnsOnly: false, clearLogOnExit: false, updateCheckOnLaunch: false,
   notifications: false, fragmentRandomGeometry: false,
+  // BUILD 2063 (W-E, O-2): per-app routing, DEFAULT OFF (mirror main.js).
+  perAppEnabled: false, perAppMode: 'exclude', perAppApps: [],
   // FIX-ROUND2: the owner's standing exception (Android 2151) —
   // the connected-but-blocked alert ships DEFAULT ON, unlike
   // every other Ember-added feature. Consumer: blockedWatcher
@@ -377,7 +379,12 @@ async function rehydrateProfileCredentials() {
  * adapter index for. KILLSWITCH_ENGINES must match the host
  * resolver's coverage; an engine outside it is never armed, its
  * disconnect never disarms, and the Settings copy says so plainly. */
-const KILLSWITCH_ENGINES = ['v2ray', 'mozilla'];
+/* BUILD 2063 (W-E, H-3): Lantern is covered too — the host
+ * identifies its adapter by baseline diff (integration.js
+ * identifyLanternAdapter) and refuses by name when it cannot;
+ * killSwitchArm surfaces that refusal, so an unprotected
+ * Lantern session is never silent. */
+const KILLSWITCH_ENGINES = ['v2ray', 'mozilla', 'lantern'];
 function killSwitchCovered(engine) { return KILLSWITCH_ENGINES.includes(engine); }
 function killSwitchAnyCoveredLive() {
   return KILLSWITCH_ENGINES.some(e => isConnectedWord(engineState.get(e)));
@@ -462,7 +469,7 @@ async function killSwitchReconcileOnBoot() {
   if (st && st.armed && !killSwitchAnyCoveredLive()) {
     try {
       await killSwitchCall('killswitch.disarm', {});
-      shellLog('shell killswitch reconcile: released a stale kill switch left armed by a previous session — no live V2Ray/Mozilla session at start');
+      shellLog('shell killswitch reconcile: released a stale kill switch left armed by a previous session — no live covered session at start');
     } catch (e) {
       shellLog('shell killswitch reconcile: stale release failed: ' + (e && e.message ? e.message : String(e)));
     }
@@ -1822,6 +1829,18 @@ function paintUnprovenAdoptionBanner(eng) {
  * word 'Failed' with the proof's plain sentence) — 'Connected' is
  * never stamped on a tunnel that carried no bytes. The proof result
  * (ms) is kept on window.__emberV2rayProof for the Home page. */
+/* BUILD 2063 (W-E, O-2): the per-app rule for a connect, or
+ * null when off (the default). Applies to the TUN sessions
+ * Ember owns (V2Ray/sing-box/Mozilla via the bridge); Lantern
+ * owns its own TUN and its daemon API has no per-app surface,
+ * so Lantern is not per-app routed — the Settings panel says
+ * so plainly. Host validation (tun-manager normalizePerApp)
+ * is the authority; this only shapes the rule. */
+function perAppOpts() {
+  if (settingGet('perAppEnabled') !== true) return null;
+  const apps = Array.isArray(settingGet('perAppApps')) ? settingGet('perAppApps') : [];
+  return { mode: settingGet('perAppMode') === 'include' ? 'include' : 'exclude', apps: apps.slice() };
+}
 function v2rayProofOpts(socksPort) {
   const port = Number(socksPort) || 10808;
   return {
@@ -1874,7 +1893,7 @@ async function startV2rayDonorFace() {
       clashSecret,
     });
     CTRLS.singbox.clashSecret = clashSecret;
-    await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts(20862) });
+    await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(20862) });
     trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
     return sb;
   }
@@ -1912,7 +1931,7 @@ async function startV2rayDonorFace() {
       mux: settingGet('mux') === true,
       hop,
     });
-    await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts((CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort')) });
+    await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts((CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort')) });
   } catch (e) {
     if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
     throw e;
@@ -2350,6 +2369,89 @@ async function wireLanAuthToggle(tgl) {
       }
     } catch (e) { showSvcError(e); }
   };
+}
+/* BUILD 2063 (W-E, O-2): per-app routing panel. Win-fresh
+ * classes only (srow/pchip/btn/fieldbox/note). The rule:
+ * exclude = listed apps bypass the tunnel; include = only
+ * listed apps use it. Applies on the next V2Ray/Mozilla
+ * connect (the TUN session carries it; nothing persists in
+ * WFP/routes after quit — the session dies with the tunnel).
+ * Lantern owns its own TUN with no per-app API, and the kill
+ * switch (when on) blocks direct traffic, overriding bypass
+ * — both stated in the panel, never silently. */
+function perAppSummary() {
+  if (settingGet('perAppEnabled') !== true) return 'Off';
+  const apps = Array.isArray(settingGet('perAppApps')) ? settingGet('perAppApps') : [];
+  return (settingGet('perAppMode') === 'include' ? 'Only ' : 'Bypass ') + apps.length + (apps.length === 1 ? ' app' : ' apps');
+}
+function togglePerAppPanel(row, paintSummary) {
+  const existing = row.parentNode.querySelector('#per-app-panel');
+  if (existing) { existing.remove(); return; }
+  const panel = document.createElement('div');
+  panel.id = 'per-app-panel';
+  panel.style.cssText = 'margin:8px 0 4px;border:1px solid var(--line2);border-radius:9px;padding:10px 12px';
+  row.after(panel);
+  const renderPanel = () => {
+    const on = settingGet('perAppEnabled') === true;
+    const mode = settingGet('perAppMode') === 'include' ? 'include' : 'exclude';
+    const apps = Array.isArray(settingGet('perAppApps')) ? settingGet('perAppApps') : [];
+    panel.innerHTML =
+      '<div class="srow" style="justify-content:space-between;border-top:none"><div><div class="t">Per-app routing</div>' +
+      '<div class="d note">Applies on the next V2Ray or Mozilla connect. Lantern is not per-app routed (its daemon owns its tunnel).</div></div>' +
+      '<span class="tgl' + (on ? ' on' : '') + '" id="per-app-toggle" style="cursor:pointer"></span></div>' +
+      '<div class="pchips">' +
+      '<span class="pchip' + (mode === 'exclude' ? ' sel' : '') + '" data-per-app-mode="exclude" style="cursor:pointer">Listed apps bypass</span>' +
+      '<span class="pchip' + (mode === 'include' ? ' sel' : '') + '" data-per-app-mode="include" style="cursor:pointer">Only listed apps</span></div>' +
+      '<div style="margin-top:8px">' + (apps.length ? apps.map(a =>
+        '<div class="kv"><span class="k">' + esc(a) + '</span><span class="v" data-per-app-remove="' + esc(a) + '" style="cursor:pointer">Remove</span></div>').join('')
+        : '<div class="note">No apps listed yet — add an executable file name, for example telegram.exe.</div>') + '</div>' +
+      '<div style="display:flex;gap:7px;margin-top:8px"><input class="fieldbox" id="per-app-input" placeholder="app.exe" style="flex:1">' +
+      '<span class="btn btn-o" id="per-app-add" style="cursor:pointer">Add</span></div>' +
+      '<div class="note" style="margin-top:8px">File name only, ending .exe. In Only mode, unlisted and unidentified apps go direct. ' +
+      'The kill switch, when on, blocks direct traffic and overrides bypass. Nothing is left behind after quit: the rule lives in the tunnel session only.</div>';
+    panel.querySelector('#per-app-toggle').onclick = async () => {
+      const next = !(settingGet('perAppEnabled') === true);
+      const list = Array.isArray(settingGet('perAppApps')) ? settingGet('perAppApps') : [];
+      if (next && settingGet('perAppMode') === 'include' && !list.length) {
+        showSvcError(new Error('Add at least one app first — Only mode with an empty list would tunnel nothing.'));
+        return;
+      }
+      await persistSetting('perAppEnabled', next);
+      paintSummary(); renderPanel();
+      showSvcNote('Per-app routing ' + (next ? 'on' : 'off') + ' — applies on the next V2Ray or Mozilla connect.');
+    };
+    panel.querySelectorAll('[data-per-app-mode]').forEach(chip => {
+      chip.onclick = async () => { await persistSetting('perAppMode', chip.getAttribute('data-per-app-mode')); paintSummary(); renderPanel(); };
+    });
+    panel.querySelectorAll('[data-per-app-remove]').forEach(el => {
+      el.onclick = async () => {
+        const name = el.getAttribute('data-per-app-remove');
+        const list = (settingGet('perAppApps') || []).filter(a => a !== name);
+        await persistSetting('perAppApps', list);
+        if (!list.length && settingGet('perAppMode') === 'include' && settingGet('perAppEnabled') === true) {
+          await persistSetting('perAppEnabled', false);
+          showSvcNote('Per-app routing turned off — Only mode needs at least one app.');
+        }
+        paintSummary(); renderPanel();
+      };
+    });
+    const add = async () => {
+      const input = panel.querySelector('#per-app-input');
+      const name = String(input.value || '').trim();
+      if (!name) return;
+      if (/[\\/:*?"<>|]/.test(name) || !/^[A-Za-z0-9][A-Za-z0-9 ._+\-]{0,127}\.exe$/i.test(name)) {
+        showSvcError(new Error('"' + name + '" is not an executable file name (name only, ending .exe, no path).'));
+        return;
+      }
+      const list = Array.isArray(settingGet('perAppApps')) ? settingGet('perAppApps').slice() : [];
+      if (!list.some(a => a.toLowerCase() === name.toLowerCase())) list.push(name);
+      await persistSetting('perAppApps', list);
+      paintSummary(); renderPanel();
+    };
+    panel.querySelector('#per-app-add').onclick = add;
+    panel.querySelector('#per-app-input').onkeydown = e => { if (e.key === 'Enter') add(); };
+  };
+  renderPanel();
 }
 /* BUILD 2062 (appearance/H-4, O-4): prompt-based editor for the
  * custom DNS hosts list. Text form: "host=ip[,ip]; host2=ip".
@@ -4158,7 +4260,7 @@ function wireSettingsPage() {
      * the row was a dead control. Only this row falls back to
      * .pval: the other .pval rows (Language, Theme, Version, …)
      * are inert display values by design and stay unwired. */
-    const val = row.querySelector('.val') || (l === 'show connection log' ? row.querySelector('.pval') : null);
+    const val = row.querySelector('.val') || ((l === 'show connection log' || l === 'split tunneling') ? row.querySelector('.pval') : null); // BUILD 2063 (O-2): split row carries .pval
     if (!val || val.querySelector('.tgl') || val.querySelector('.pchip') || val.querySelector('.fieldbox') || val.querySelector('input')) return;
     const dis = r => disableWithReason(val, r);
     // FIX-ROUND3: go() binds BOTH the .val control and the whole
@@ -4179,7 +4281,13 @@ function wireSettingsPage() {
     if (/language/.test(l)) dis('English only in this build — the whole app is English by the owner\u2019s ruling.');
     else if (/check for updates/.test(l)) go(checkUpdate);
     else if (/update channel/.test(l)) dis('Only the stable channel exists: the updater reads the GitHub releases list for the newest Windows build.');
-    else if (/per-app routing/.test(l)) dis('Android-only concept — no Windows equivalent, as the row itself says.');
+    else if (/split tunneling|per-app routing/.test(l)) {
+      // BUILD 2063 (W-E, O-2): live per-app panel (win-fresh
+      // styled, injected under the row). Default OFF.
+      const paint = () => { val.textContent = perAppSummary() + ' ›'; };
+      paint();
+      go(async () => { togglePerAppPanel(row, paint); });
+    }
     else if (/launcher shortcuts/.test(l)) {
       // UI-S-B2 task 9: the global shortcut toggle — main registers
       // Ctrl+Alt+E (applyShortcut runs on every settings save too).
@@ -5942,6 +6050,12 @@ async function closeLanternSession() {
   if (!currentLanternSession) return;
   const s = currentLanternSession; currentLanternSession = null;
   s.endedAt = new Date().toISOString();
+  /* BUILD 2063 (H-6): real adapter-counter bytes captured by
+   * the controller at disconnect; null stays null (honest). */
+  try {
+    const b = CTRLS.lantern && CTRLS.lantern.lastSessionBytes;
+    if (b) { s.upBytes = b.upBytes; s.downBytes = b.downBytes; }
+  } catch {}
   try {
     const sel = await CTRLS.lantern.selected();
     if (sel) {
@@ -5953,18 +6067,11 @@ async function closeLanternSession() {
   await persistLanternSessions();
   paintLanternSessions();
 }
-/* BUILD 2062 (H-3): the kill switch covers V2Ray + Mozilla
- * only — a Lantern connect with the switch ON gets no protection
- * and no warning today. Warn once per Lantern session, at the
- * Connected transition (boot adoption included). Lantern WFP
- * coverage itself is NOT in this build: the daemon exposes no
- * TUN adapter identity (its API is /vpn/status, /vpn/connect,
- * /vpn/disconnect only), and the kill-switch design forbids
- * arming with a guessed interface index. */
-function warnLanternKillSwitchGap(eng, word) {
-  if (eng !== 'lantern' || !isConnectedWord(word)) return;
-  if (settingGet('killSwitch')) showSvcNote('Kill switch is on, but it does not cover Lantern sessions — only V2Ray and Mozilla. Your Lantern traffic has no kill-switch protection.');
-}
+/* BUILD 2063 (W-E, H-3): Lantern IS kill-switch covered now
+ * (KILLSWITCH_ENGINES + host baseline-diff identification).
+ * The old warnLanternKillSwitchGap is gone: protection either
+ * arms, or killSwitchArm surfaces the named refusal — never a
+ * silent unprotected session, never a guessed interface. */
 /* BUILD 2062 (H-7): Proxy capture mode sets the Windows
  * system proxy — V2Ray only. On the transition INTO Connected
  * with tunMode off, the system proxy points at the live
@@ -6059,10 +6166,11 @@ function paintLanternSessions() {
     }
   }
   const last = closed[0] || null;
-  /* Download/Upload stay "—": the daemon reports no byte counts,
-   * and the Speed & data panel is labelled "Last session". */
-  set('lantern-last-down', '—');
-  set('lantern-last-up', '—');
+  /* BUILD 2063 (H-6): Download/Upload are the last session's
+   * adapter-counter bytes when recorded; "—" only when the
+   * adapter could not be identified (never fabricated). */
+  set('lantern-last-down', last && last.downBytes != null ? fmtBytes(last.downBytes) : '—');
+  set('lantern-last-up', last && last.upBytes != null ? fmtBytes(last.upBytes) : '—');
   set('lantern-last-latency', last && last.latencyMs != null ? last.latencyMs + ' ms' : '—');
   const today = new Date().toDateString();
   const todayMin = closed.filter(s => new Date(s.startedAt).toDateString() === today)
@@ -6159,7 +6267,13 @@ async function toggleConnect(engine) {
   engineState.set(engine, (c.running || isConnectedWord(engineState.get(engine))) ? 'Stopping' : 'Connecting');
   try {
     if (engine === 'lantern') {
-      if (wasConnected) await c.disconnect(); else await c.connect(store.lantern && store.lantern.selectedServer);
+      if (wasConnected) {
+        await c.disconnect();
+        // BUILD 2063 (H-3): Lantern is kill-switch covered —
+        // a deliberate disconnect releases it (last covered
+        // session only, killSwitchUserDisconnected decides).
+        await killSwitchUserDisconnected(engine);
+      } else await c.connect(store.lantern && store.lantern.selectedServer);
     } else if (engine === 'v2ray') {
       const sb = CTRLS.singbox; // sing-box second core (hy2/tuic/naive/snell/anytls profiles)
       if (c.running || (sb && sb.running)) {
@@ -6197,7 +6311,7 @@ async function toggleConnect(engine) {
             clashSecret,
           });
           CTRLS.singbox.clashSecret = clashSecret;
-          await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts(20862) });
+          await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(20862) });
           trafficSession = { engine, profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
           refreshRailStates(); refreshConnectBar();
           return;
@@ -6238,7 +6352,7 @@ async function toggleConnect(engine) {
             mux: settingGet('mux') === true,
             hop,
           });
-          await c.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts((c.cfg && c.cfg.socksPort) || settingGet('socksPort')) });
+          await c.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts((c.cfg && c.cfg.socksPort) || settingGet('socksPort')) });
         } catch (e) {
           if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
           throw e;
@@ -6264,7 +6378,7 @@ async function toggleConnect(engine) {
        * Mozilla too — toggle forwards opts to ProcEngine.start,
        * which forwards opts.mtu to tun.start. Without this the
        * Settings row was dead for Mozilla (and for sing-box). */
-      await c.toggle(undefined, undefined, { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0 });
+      await c.toggle(undefined, undefined, { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts() });
     } else {
       // mozilla disconnect (ProcEngine family)
       const ksWasConnected = wasConnected;
@@ -6539,7 +6653,6 @@ async function boot() {
    * Connected through engineState). */
   engineState.on((eng, word) => lanternSessionOnWord(eng, word));
   /* BUILD 2062 (H-3): Lantern kill-switch gap warning, same transitions. */
-  engineState.on((eng, word) => warnLanternKillSwitchGap(eng, word));
   /* BUILD 2062 (H-7): Proxy capture mode sets the Windows
    * system proxy for V2Ray, same transitions (boot adoption
    * included). */

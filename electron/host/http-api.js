@@ -483,6 +483,7 @@ function createHttpApi(deps) {
     { method: 'POST', pattern: ['api', 'lantern', 'start'], run: (c) => needFn('hostCall')('lantern.start', c.body) },
     { method: 'POST', pattern: ['api', 'lantern', 'stop'], run: (c) => needFn('hostCall')('lantern.stop', {}) },
     { method: 'GET', pattern: ['api', 'lantern', 'state'], run: () => needFn('hostCall')('lantern.state', {}) },
+    { method: 'GET', pattern: ['api', 'lantern', 'adapter-stats'], run: () => needFn('hostCall')('lantern.adapterStats', {}) }, // BUILD 2063 (H-6)
     { method: 'POST', pattern: ['api', 'lantern', 'call'], run: lanternCallRoute },
     /* BUILD 2059 Phase 3: GET /api/lantern/status is the
      * daemon-status alias over the same allowlisted pair
@@ -540,6 +541,7 @@ function createHttpApi(deps) {
      * to the v2ray-manager hostCall family. */
     { method: 'POST', pattern: ['api', 'v2ray', 'fetch-subscription'], run: (c) => needFn('hostCall')('v2ray.fetchSubscription', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'ping-profile'], run: (c) => needFn('hostCall')('v2ray.pingProfile', c.body) },
+    { method: 'POST', pattern: ['api', 'v2ray', 'cancel-ping-run'], run: (c) => needFn('hostCall')('v2ray.cancelPingRun', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'speed-test'], run: (c) => needFn('hostCall')('v2ray.speedTest', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'validate-config'], run: (c) => needFn('hostCall')('v2ray.validateConfig', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'stats'], run: (c) => needFn('hostCall')('v2ray.readStats', c.body) },

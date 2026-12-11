@@ -537,6 +537,9 @@ const DEFAULT_STATE = {
     // real consumer; a key with no consumer is not added (see the
     // phase report's remainder list). Ember-added features stay
     // DEFAULT OFF; DNS/LAN defaults stay v2rayNG's.
+    perAppEnabled: false,     // BUILD 2063 (W-E, O-2): per-app routing — DEFAULT OFF; consumer: app.js perAppOpts -> controllers tun.start perApp -> tun-manager normalizePerApp
+    perAppMode: 'exclude',    // BUILD 2063 (O-2): 'exclude' = listed apps bypass the tunnel; 'include' = only listed apps use it
+    perAppApps: [],           // BUILD 2063 (O-2): executable file names, e.g. ['telegram.exe']
     dnsHosts: [],             // BUILD 2062 (O-4): custom DNS hosts [{host, addresses}] — consumer: profiles.js resolveDnsHosts → buildXrayConfig dns.hosts; empty by default (no pinning)
     autoReconnect: false,     // BUILD 2062 (appearance/H-4): re-dial after an unexpected drop — consumer: app.js auto-reconnect watcher; DEFAULT OFF
     reconnectDelaySec: 10,    // BUILD 2062: seconds before a reconnect attempt

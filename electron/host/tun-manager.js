@@ -651,5 +651,5 @@ class TunManager {
 }
 
 module.exports = { TunManager, bridgeFailureMessage, win32AdapterBytes, NAME_RE, normalizePerApp,
-  win32AdapterTable, defaultAdapterTable, parseIfRow, findAdapterIndex, IF_SWEEP_MAX,
+  win32AdapterTable, defaultAdapterTable, defaultAdapterBytes, parseIfRow, findAdapterIndex, IF_SWEEP_MAX,
   IF_ROW2_IN_OCTETS_OFF, IF_ROW2_OUT_OCTETS_OFF };
