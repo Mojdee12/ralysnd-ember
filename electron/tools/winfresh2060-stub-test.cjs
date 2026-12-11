@@ -330,10 +330,10 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
     'W-7: paintV2raySubs renders the picker beside the seg and the groups below, with UPDATE');
   ok(tpl.mozilla.includes('armanlife') && tpl.mozilla.includes('Refresh pings') && !/ping all/i.test(tpl.mozilla),
     'W-7: Mozilla page credits armanlife and offers per-row "Refresh pings" (never "Ping all")');
-  ok(appSrc.includes('WARP is Android-only'),
-    'W-7: the WARP-as-backup toggle is disabled with the true reason (WARP is Android-only)');
-  ok(/Kill switch<\/div><div class="ds">Block traffic if the tunnel drops — guards V2Ray and Mozilla sessions only; other engines are not covered\.<\/div>/.test(tpl.lantern),
-    'W-7: the Lantern page states the kill-switch coverage (V2Ray + Mozilla only) — the same lock repair2048g/repair2055 pin');
+  ok(!appSrc.includes('WARP is Android-only') && !/WARP as backup/i.test(JSON.stringify(tpl)),
+    'W-7: no WARP-as-backup toggle or disabled backstop remains (BUILD 2063 H-4 remainder: wire-or-remove; WARP is Android-only, row absent)');
+  ok(/Kill switch<\/div><div class="ds">Block traffic if the tunnel drops — guards V2Ray, Mozilla and Lantern sessions\.<\/div>/.test(tpl.lantern),
+    'W-7: the Lantern page states the kill-switch coverage (V2Ray + Mozilla + Lantern, BUILD 2063 W-E)');
   const acctSrc = stripComments(extractFn(appSrc, 'accountHTML'));
   ok(acctSrc.includes('Ralysnd') && !acctSrc.includes('Data & privacy') && !acctSrc.includes('Licences') && !acctSrc.includes('About'),
     'W-7: Account page shows "Ralysnd" and NO Data & privacy / Licences / About card (owner order)');
@@ -358,7 +358,7 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
   for (const copy of ['Blocks all traffic if the tunnel drops. Reboot clears it.',
     'Never connects on its own unless you turn this on.',
     'Nothing auto-starts unless you turn this on.',
-    'Choose which apps bypass the tunnel.',
+    'Per-app routing for V2Ray and Mozilla. Off by default.', // BUILD 2063 (O-2): row is live per-app routing now, copy states the truth
     'Live log of connects, drops and retries.',
     'No traffic leaks around the VPN.',
     'Nothing about a session survives closing the app.',

@@ -265,6 +265,10 @@ async function part2(EC) {
     sliceOf(appSrc, 'function esc(s)', '/* BUILD 2047 (item 2)'),
     sliceOf(appSrc, 'function disableWithReason', '/* ---------- import (B-3)'),
     sliceOf(appSrc, 'async function importLinksText', '/* QR image import'),
+    /* BUILD 2063 (W-A NEW-1 sibling): importSubscription calls
+     * safeSubscriptionName, which lives by the backup code —
+     * pull it verbatim or the harness throws ReferenceError. */
+    sliceOf(appSrc, 'function safeSubscriptionName', 'function backupStrippedStore'),
     sliceOf(appSrc, 'function pickQrImageFile', '/* ---------- small popup menu'),
     sliceOf(appSrc, 'function closeMenu()', '/* ---------- in-app dialogs'),
     sliceOf(appSrc, 'function emberDialog', '/* ---------- account page'),
@@ -625,13 +629,13 @@ async function part2(EC) {
     t2(!!fetchCall && fetchCall[1] === 'https://sub.example.com/feed'
       && fetchCall[2] && fetchCall[2]['x-hwid'] === 'HWID-1',
       'Add subscription: body fetched via net:fetchText WITH the inherited x-hwid header', JSON.stringify(fetchCall));
-    t2(store.profiles.filter(p => p.group === 'https://sub.example.com/feed').length === 2
+    t2(store.profiles.filter(p => p.group === 'sub.example.com').length === 2
       && store.subscriptions.length === 1 && (await subscriptionUrl(store.subscriptions[0])) === 'https://sub.example.com/feed',
-      'Add subscription: configs added under the group; the subscription record persisted (URL vaulted, recoverable via subscriptionUrl — C-1, no longer inline)');
+      'Add subscription: configs added under the host-only group (never the URL — NEW-1); record persisted, URL vaulted/recoverable via subscriptionUrl (C-1)');
     fetchPlan.fn = async () => ({ ok: true, text: Buffer.from(VLESS2).toString('base64') });
     const note = await importSubscription('https://sub.example.com/feed', store.subscriptions[0]);
-    t2(store.profiles.filter(p => p.group === 'https://sub.example.com/feed').length === 1
-      && store.profiles.find(p => p.group === 'https://sub.example.com/feed').name === 'NodeB',
+    t2(store.profiles.filter(p => p.group === 'sub.example.com').length === 1
+      && store.profiles.find(p => p.group === 'sub.example.com').name === 'NodeB',
       'Subscription refetch: the previous group members are replaced, not duplicated', note);
     // Boot refresh gating: toggle off -> nothing; fresh -> skip; stale -> fetch
     calls.length = 0;

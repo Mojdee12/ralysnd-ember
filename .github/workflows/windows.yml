@@ -129,7 +129,7 @@ jobs:
           # a consumer is named; see the stage split note.)
           EMBER_REGIONHOP_DEFAULTS_B64: ${{ secrets.EMBER_REGIONHOP_DEFAULTS_B64 }}
         # BUILD 2062 (scan M-1): pass the build number explicitly — the ps1 default is the same 2062, so a future default drift cannot silently mis-stamp build.json.
-        run: ./scripts/build-windows.ps1 -Stage Build -BuildNumber 2062
+        run: ./scripts/build-windows.ps1 -Stage Build -BuildNumber 2063
 
       - name: ContractSuite
         shell: pwsh
@@ -148,12 +148,12 @@ jobs:
       - name: Package
         shell: pwsh
         timeout-minutes: 20
-        run: ./scripts/build-windows.ps1 -Stage Package -BuildNumber 2062
+        run: ./scripts/build-windows.ps1 -Stage Package -BuildNumber 2063
 
       - name: Smoke
         shell: pwsh
         timeout-minutes: 15
-        run: ./scripts/build-windows.ps1 -Stage Smoke -BuildNumber 2062
+        run: ./scripts/build-windows.ps1 -Stage Smoke -BuildNumber 2063
 
       # Diagnostics dump (GLM second opinion 2026-12-09): runs
       # even when an earlier step failed or timed out, so a hang

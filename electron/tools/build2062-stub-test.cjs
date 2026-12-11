@@ -145,9 +145,9 @@ check('APP-A footer Home shows session counters', appSrc.includes("Session ' + f
 check('APP-A footer Servers shows config count', appSrc.includes("No tunnel. ' + n + ' configs ready.'"));
 check('APP-A footer Settings counts optional features', appSrc.includes('All optional features off.'));
 check('APP-A footer Mozilla/Account use the signed-in tri-state', appSrc.includes('mozillaAccountState'));
-check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>2061 &middot;/.test(src('renderer/templates.json')) && !/v2061|BUILD 2061/.test(appSrc));
-  check('SCAN M-1 the build stamp is 2062 in both places (ps1 default + CI Build stage passes it explicitly)',
-    /\$BuildNumber = 2062/.test(src('../scripts/build-windows.ps1')) && /-Stage Build -BuildNumber 2062/.test(src('../.github/workflows/windows.yml')));
+check('APP-A version stamps are 2063 (templates + app.js) [re-pinned BUILD 2063 W-F; BUILD 2062 history comments in app.js are not stamps]', !/v206[12]|BUILD 206[12]|>206[12] &middot;/.test(src('renderer/templates.json')) && !/v206[12]|BUILD 2061|BUILD 2062<\/div>|>2062 &middot;/.test(appSrc) && /v2063/.test(src('renderer/templates.json')) && /BUILD 2063<\/div>/.test(appSrc));
+  check('SCAN M-1 the build stamp is 2063 in both places (ps1 default + CI Build stage passes it explicitly) [re-pinned BUILD 2063 W-F]',
+    /\$BuildNumber = 2063/.test(src('../scripts/build-windows.ps1')) && /-Stage Build -BuildNumber 2063/.test(src('../.github/workflows/windows.yml')));
   check('SCAN M-2 paintV2raySubs reuses profileFlag (no second flag regex — ab1/go9 never stamp a fabricated flag)',
     /const flag = profileFlag\(r\);/.test(appSrc) && (appSrc.match(/\[a-z\]\{2\}/g) || []).length === 1);
   check('SCAN L-7 dist artifact filenames carry the build number (setup + portable zip + bundle zip)',
@@ -169,9 +169,9 @@ check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>
     /\$builtArtifacts = @\(\$zip, "\$root\\dist\\\$setupName\.exe", "\$root\\dist\\\$setupInnerName\.exe", \$wizardExe, \$bundleZip\)/.test(src('../scripts/build-windows.ps1')) &&
     /\$missingArtifacts = @\(\$builtArtifacts \| Where-Object \{ -not \(Test-Path \$_\) \}\)/.test(src('../scripts/build-windows.ps1')) &&
     /throw \("Package did not produce expected artifact\(s\): "/.test(src('../scripts/build-windows.ps1')));
-  check('CI-REPAIR CI passes -BuildNumber explicitly to Package and Smoke (filenames carry it; no default dependence)',
-    /-Stage Package -BuildNumber 2062/.test(src('../.github/workflows/windows.yml')) &&
-    /-Stage Smoke -BuildNumber 2062/.test(src('../.github/workflows/windows.yml')));
+  check('CI-REPAIR CI passes -BuildNumber explicitly to Package and Smoke (filenames carry it; no default dependence) [2063 W-F]',
+    /-Stage Package -BuildNumber 2063/.test(src('../.github/workflows/windows.yml')) &&
+    /-Stage Smoke -BuildNumber 2063/.test(src('../.github/workflows/windows.yml')));
   // ---------- BUILD 2062 CI hardening (run 48749221583, twice): flutter-action unzip exit 127 ----------
   // The windows-latest runner image lost `unzip` from the
   // flutter-action bash PATH, so setup.sh died extracting the
@@ -199,9 +199,9 @@ check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>
     /SOCKS_PROOF_FALLBACK_URL/.test(ctrlSrc) && /failed on both proof hosts \(Cloudflare, Google\)/.test(ctrlSrc));
   // ---------- BUILD 2062 FIX (review W-2): the Tunnel MTU choice reaches sing-box + Mozilla ----------
   check('REVIEW W-2 both sing-box connect sites pass the Tunnel MTU (was dropped: tun.start defaulted to 0)',
-    (appSrc.match(/startWithConfig\(JSON\.stringify\(sbCfg, null, 1\), \{ proxyMode, mtu: Number\(settingGet\('tunnelMtu'\)\) \|\| 0, \.\.\.v2rayProofOpts\(20862\) \}\)/g) || []).length === 2);
+    (appSrc.match(/startWithConfig\(JSON\.stringify\(sbCfg, null, 1\), \{ proxyMode, mtu: Number\(settingGet\('tunnelMtu'\)\) \|\| 0, perApp: perAppOpts\(\), \.\.\.v2rayProofOpts\(20862\) \}\)/g) || []).length === 2); // BUILD 2063 (O-2): per-app opts join the same object
   check('REVIEW W-2 the Mozilla connect toggle passes the Tunnel MTU',
-    /await c\.toggle\(undefined, undefined, \{ proxyMode, mtu: Number\(settingGet\('tunnelMtu'\)\) \|\| 0 \}\);/.test(appSrc));
+    /await c\.toggle\(undefined, undefined, \{ proxyMode, mtu: Number\(settingGet\('tunnelMtu'\)\) \|\| 0, perApp: perAppOpts\(\) \}\);/.test(appSrc)); // BUILD 2063 (O-2)
   check('REVIEW W-2 ProcEngine forwards opts.mtu to tun.start (0 = Automatic -> service default 1400)',
     /mtu: \(opts && Number\.isInteger\(opts\.mtu\)\) \? opts\.mtu : 0/.test(ctrlSrc));
 check('APP-A exit-IP probe exists (host verb + trace URL)', src('main.js').includes('fetchTextViaSocksNet') && src('host/http-api.js').includes("pattern: ['api', 'net', 'fetch-text-via-socks']") && src('renderer/controllers.js').includes('cdn-cgi/trace'));
@@ -477,7 +477,7 @@ function loadSubs(stub) {
   const fragCfg = P.buildXrayConfig(dnsProfile, { fragment: { enabled: true, randomGeometry: true } });
   check('H-4 fragment on → finalmask emitted on the proxy outbound', !!(fragCfg.outbounds && fragCfg.outbounds[0] && fragCfg.outbounds[0].streamSettings && fragCfg.outbounds[0].streamSettings.finalmask));
   const muxCfg = P.buildXrayConfig(dnsProfile, { mux: true });
-  check('H-4 mux on → mux emitted on the proxy outbound', !!(muxCfg.outbounds && muxCfg.outbounds[0] && muxCfg.outbounds[0].mux && muxCfg.outbounds[0].mux.enabled === true));
+  check('H-4 mux on → multiplex emitted on the proxy outbound [BUILD 2063 W-F: vless/vmess use settings.multiplex, legacy mux ignored by v26.12.8]', !!(muxCfg.outbounds && muxCfg.outbounds[0] && ((muxCfg.outbounds[0].settings && muxCfg.outbounds[0].settings.multiplex && muxCfg.outbounds[0].settings.multiplex.enabled === true) || (muxCfg.outbounds[0].mux && muxCfg.outbounds[0].mux.enabled === true))));
   // 3-card template structure
   const tpl = JSON.parse(fs.readFileSync(path.join(ROOT, 'renderer', 'templates.json'), 'utf8'));
   const st = tpl.settings;
@@ -496,7 +496,7 @@ function loadSubs(stub) {
 
   /* ---------- M-2: Guardian relay test — the Test button runs the real test ---------- */
   check('M-2 Test button runs CTRLS.mozilla.runTest (a real HTTPS request through the tunnel), not a status refresh', /const t = await CTRLS\.mozilla\.runTest\(\)/.test(appSrc) && /paintGuardianPanel\(st, t\)/.test(appSrc));
-  check('M-2 paintGuardianPanel gates route/hops on a measured test (last_test or the fresh result)', /const measured = test \|\| \(st && st\.last_test\)/.test(appSrc) && /measured && measured\.ok \? \('451 relay'/.test(appSrc));
+  check('M-2 paintGuardianPanel gates route/hops on a measured test (last_test or the fresh result) [BUILD 2063 W-F: baked 451 count removed]', /const measured = test \|\| \(st && st\.last_test\)/.test(appSrc) && /measured && measured\.ok \? \('Guardian relay'/.test(appSrc) && !/'451 relay'/.test(appSrc));
   check('M-2 a failed test paints Failed with the core error, never Reachable', appSrc.includes("measured.ok ? 'Reachable' : 'Failed: ' + (measured.error"));
   check('M-2 no test yet paints Not tested / — (no stamped Reachable from a bare status call)', /measured \? \(measured\.ok/.test(appSrc) && /'Not tested'/.test(appSrc));
   // paintGuardianPanel functional: extract the function, drive it with a fake document
@@ -517,13 +517,13 @@ function loadSubs(stub) {
     check('M-2 status with no test paints Not tested (route/hops —, never a stamped 451)', v.status === 'Not tested' && v.route === '—' && v.hops === '—', JSON.stringify(v));
     vm.runInContext('__pg({ pass_expires_at: 1790000000 }, { at: "2026-12-11T06:00:00Z", ok: true, total_ms: 212, exit_country: "DE", exit_city: "Frankfurt" })', pgCtx);
     v = pgVals();
-    check('M-2 a passing test paints the measured latency + exit (451 relay · DE / Frankfurt)', v.last.includes('212 ms') && v.status === 'Reachable' && v.route === '451 relay · DE / Frankfurt' && v.hops === 'Multi-hop', JSON.stringify(v));
+    check('M-2 a passing test paints the measured latency + exit (Guardian relay · DE / Frankfurt) [BUILD 2063 W-F]', v.last.includes('212 ms') && v.status === 'Reachable' && v.route === 'Guardian relay · DE / Frankfurt' && v.hops === 'Multi-hop', JSON.stringify(v));
     vm.runInContext('__pg({ pass_expires_at: 1790000000 }, { at: "2026-12-11T06:00:00Z", ok: false, total_ms: 0, error: "no Worker relay is saved" })', pgCtx);
     v = pgVals();
     check('M-2 a failing test paints Failed with the core error + route/hops —', v.status === 'Failed: no Worker relay is saved' && v.route === '—' && v.hops === '—', JSON.stringify(v));
     vm.runInContext('__pg({ pass_expires_at: 1790000000, last_test: { at: "2026-12-11T05:00:00Z", ok: true, total_ms: 96, exit_country: "NL" } })', pgCtx);
     v = pgVals();
-    check('M-2 the core stored last_test paints without a fresh test run', v.last.includes('96 ms') && v.route === '451 relay · NL', JSON.stringify(v));
+    check('M-2 the core stored last_test paints without a fresh test run [BUILD 2063 W-F]', v.last.includes('96 ms') && v.route === 'Guardian relay · NL', JSON.stringify(v));
   }
 
   /* ---------- M-3: sing-box traffic accounting via the clash API ---------- */
@@ -537,7 +537,7 @@ function loadSubs(stub) {
   check('M-3 both V2Ray connect sites generate a fresh secret + pass it to the builder + store it on the controller', (appSrc.match(/newClashSecret\(\)/g) || []).length >= 2 && (appSrc.match(/clashSecret\s*[},]/g) || []).length >= 2 && (appSrc.match(/CTRLS\.singbox\.clashSecret = clashSecret/g) || []).length >= 2);
   check('M-3 newClashSecret is 32 hex chars from crypto randomness, never persisted', /function newClashSecret/.test(appSrc) && /getRandomValues/.test(appSrc) && !/storeSet\('.*[Cc]lash/.test(appSrc) && !/clashSecret/.test(src('main.js').split('DEFAULT_STATE')[0] || ''));
   check('M-3 SingboxEngine.stop clears the secret with the session', /this\.clashSecret = null/.test(ctrlsSrc));
-  check('M-3 Xray metrics inbound is gated on the accounting flag (loopback-only, totals-only)', /if \(accounting\)/.test(src('renderer/profiles.js')) && /port: 49201/.test(src('renderer/profiles.js')));
+  check('M-3 Xray metrics inbound is gated on the accounting flag (loopback-only, totals-only; per-session port BUILD 2063 W-F)', /if \(accounting\)/.test(src('renderer/profiles.js')) && /metricsPort/.test(src('renderer/profiles.js')) && /allocateMetricsPort/.test(appSrc));
   // fetchTextNet functional: extract + vm, stub fetch records headers
   const ftMatch = src('main.js').match(/async function fetchTextNet\(opts\) \{/);
   check('M-3 fetchTextNet extractable for the functional check', !!ftMatch);
@@ -787,9 +787,10 @@ function loadSubs(stub) {
   check('M-7 no live consumer of either key remains (only the 2047 mis-binding history comment + the loadState shed)', (appSrc.match(/sweepAutoCut/g) || []).length === 1 && (appSrc.match(/sweepThreshold/g) || []).length === 0 && (mainSrc.match(/sweepAutoCut/g) || []).length === 2 && (mainSrc.match(/sweepThreshold/g) || []).length === 2);
   check('H-4 Settings template keeps the "What Ember leaves behind" footer', st.includes('What Ember leaves behind') && st.includes('no persistent firewall rule'));
   check('H-4 Settings template has the Advanced intro + pruned setgrid', st.includes('Advanced — every other working control') && st.includes('class="setgrid"'));
-  for (const dead of ['Start on boot', 'Per-app routing', 'Fallback chain', 'Leak test', 'Block ads & trackers', 'Smart routing', 'Fragment via FinalMask', 'Sudoku', 'Traffic history', 'Stall failover window', 'Mux concurrency', 'Dedicated browser port']) {
+  for (const dead of ['Start on boot', 'Fallback chain', 'Leak test', 'Block ads & trackers', 'Smart routing', 'Fragment via FinalMask', 'Sudoku', 'Traffic history', 'Stall failover window', 'Mux concurrency', 'Dedicated browser port']) {
     check('H-4 Settings template dropped dead row "' + dead + '"', !st.includes(dead), dead);
   }
+  check('H-4 Per-app routing is a LIVE row now (BUILD 2063 O-2, wired in val loop)', st.includes('Per-app routing') && /split tunneling\|per-app routing/.test(appSrc));
   check('H-4 Settings template divs balance', (st.match(/<div\b/g) || []).length === (st.match(/<\/div>/g) || []).length);
   check('H-4 old hero line gone (only the Advanced hero remains)', !st.includes('New features stay') && (st.match(/Engine section follows the selected engine/g) || []).length === 1);
 
@@ -804,7 +805,7 @@ function loadSubs(stub) {
   check('C Account local "Sign out" kept', appSrc.includes("bind('account-signout'"));
   check('C Account "Export diagnostics" is a live bind now (not dis)', appSrc.includes("bind('account-export-diag'") && !appSrc.includes("dis('account-export-diag'"));
   check('C exportDiagnostics defined + saves the secret-free report via the save-dialog path', /async function exportDiagnostics/.test(appSrc) && /ember-diagnostics\.txt/.test(appSrc) && /buildProblemReport\(\)/.test(appSrc) && /\/api\/reports\/save-text/.test(appSrc));
-  check('C toggleBinding keeps the warp/use-relay backstops (disabled, never live)', /\/warp\//.test(appSrc) && /\/use relay\//.test(appSrc));
+  check('C toggleBinding warp/use-relay disabled backstops REMOVED (BUILD 2063 H-4 remainder: wire-or-remove, rows absent from every template)', !/disableWithReason\(row, 'WARP is not part/.test(appSrc) && !/disableWithReason\(row, 'Relay selection is not available/.test(appSrc));
 
   /* ---------- H-6: Lantern session recording ---------- */
   const lt = tpl.lantern;
@@ -813,7 +814,7 @@ function loadSubs(stub) {
   }
   check('H-6 Lantern template keeps the empty-state note', lt.includes('No sessions recorded yet'));
   check('H-6 Lantern template no longer claims data is untracked', !lt.includes('Not tracked in this build') && !lt.includes('Data used today') && !lt.includes('Data this session') && !lt.includes('Data this week'));
-  check('H-6 Lantern kill-switch row untouched (pinned copy + .ds markup)', lt.includes('Block traffic if the tunnel drops — guards V2Ray and Mozilla sessions only; other engines are not covered.') && lt.includes('class="ds"'));
+  check('H-6 Lantern kill-switch row copy states full coverage (BUILD 2063 W-E: Lantern covered) + .ds markup', lt.includes('Block traffic if the tunnel drops — guards V2Ray, Mozilla and Lantern sessions.') && lt.includes('class="ds"'));
   check('H-6 main.js DEFAULT_STATE declares lanternSessions', /lanternSessions:\s*\[\]/.test(mainSrc));
   check('H-6 lanternSessions carried by backups', appSrc.includes("'lanternSessions'") && /BACKUP_STORE_KEYS[\s\S]{0,400}lanternSessions/.test(appSrc));
   check('H-6 recorder wired on engine words (boot adoption included)', /engineState\.on\(\(eng, word\) => lanternSessionOnWord\(eng, word\)\)/.test(appSrc));
@@ -929,9 +930,8 @@ function loadSubs(stub) {
   const khSrc = src('host/killswitch-helper.js');
   check('H-3 killswitchDisarmSync exported', khSrc.includes('killswitchDisarmSync') && /module\.exports = \{[^}]*killswitchDisarmSync/.test(khSrc));
   check('H-3 main.js wires one shared run fn into the settle + router', /const killswitchRun = createKillswitchRun/.test(mainSrc) && /killswitch: \{ disarm:/.test(mainSrc) && /killswitchRun,/.test(mainSrc));
-  check('H-3 Lantern connect-time gap warning exists', /function warnLanternKillSwitchGap/.test(appSrc) && /does not cover Lantern sessions/.test(appSrc));
-  check('H-3 Lantern warning registered on engine words', /engineState\.on\(\(eng, word\) => warnLanternKillSwitchGap\(eng, word\)\)/.test(appSrc));
-  check('H-3 Lantern still NOT in the kill-switch coverage (no silent claim)', /KILLSWITCH_ENGINES = \['v2ray', 'mozilla'\]/.test(appSrc));
+  check('H-3 Lantern gap warning REMOVED because Lantern is covered (BUILD 2063 W-E)', !/function warnLanternKillSwitchGap/.test(appSrc));
+  check('H-3 Lantern IS in the kill-switch coverage (BUILD 2063 W-E)', /KILLSWITCH_ENGINES = \['v2ray', 'mozilla', 'lantern'\]/.test(appSrc));
   // killswitchDisarmSync functional: fake helper exes that print the real JSON shape
   const KH = require(path.join(ROOT, 'host', 'killswitch-helper.js'));
   const h3tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2062-ks-'));
@@ -1594,7 +1594,7 @@ function loadSubs(stub) {
      * Kill switch note, which the sample already uses for coverage
      * ('...with the true V2Ray/Mozilla coverage kept after it'). */
     const tpl4 = JSON.parse(src('renderer/templates.json'));
-    const COPY4 = 'guards V2Ray and Mozilla sessions only; other engines are not covered.';
+    const COPY4 = 'guards V2Ray, Mozilla and Lantern sessions.'; // BUILD 2063 (W-E): Lantern covered
     check('FIX4 KS1 the Settings Kill switch note carries the exact coverage sentence',
       tpl4.settings.includes(COPY4));
     check('FIX4 KS1 the Settings kill-switch row stays the win-fresh sample verbatim (coverage lives in the note, not the row)',
@@ -1772,7 +1772,7 @@ function loadSubs(stub) {
     check('FIX MATRIX-4 importBackup() calls the same function (no second copy)', (appSrc.match(/markInterruptedLanternSessions\(\)/g) || []).length >= 3);
   }
   // MATRIX-6: the 3-card "Show connection log" row is wired.
-  check('FIX MATRIX-6 val loop falls back to .pval for the Show-connection-log row', /l === 'show connection log' \? row\.querySelector\('\.pval'\)/.test(appSrc));
+  check('FIX MATRIX-6 val loop falls back to .pval for Show-connection-log/split-tunneling/window-behaviour rows [BUILD 2063]', /l === 'show connection log' \|\| l === 'split tunneling' \|\| l === 'window behaviour'/.test(appSrc));
   check('FIX MATRIX-6 the Show-connection-log branch still navigates to #/logs', /show connection log\/.*#\/logs/.test(appSrc));
   // MATRIX-3: literal middle dot in the textContent paints.
   check('FIX MATRIX-3 Lantern time-this-session uses a literal middle dot (no &middot; in textContent)', appSrc.includes("+ ' · connected'") && appSrc.includes("+ ' · last session'") && appSrc.includes("'0 min · not connected'"));
