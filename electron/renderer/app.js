@@ -150,6 +150,9 @@ async function rehydrateProfileCredentials() {
     if (typeof sub.url === 'string' && sub.url) {
       try { await secretsSet('suburl:' + String(sub.id || ''), sub.url); migrated = true; } catch {}
     }
+    if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) {
+      try { await secretsSet('suburlfb:' + String(sub.id || ''), sub.fallbackUrl); migrated = true; } catch {}
+    }
   }
   if (migrated) {
     await persistProfiles().catch(() => {});
@@ -437,7 +440,25 @@ function normalizeSubscription(s) {
   if (s.lastFetchedAt === undefined) s.lastFetchedAt = s.updatedAt || 0;
   return s;
 }
-async function fetchSubscriptionBody(url, hwid) {
+async function fetchSubscriptionBody(url, hwid, opts) {
+  // BUILD 2062 (O-3): the host v2ray.fetchSubscription verb honours
+  // the certificate pin + fallback URL. When it is unavailable AND a
+  // pin/fallback is set, fail loudly instead of fetching unpinned
+  // through the plain fetch-text path.
+  const o = opts || {};
+  if (o.pin || o.fallbackUrl) {
+    try {
+      const r = await CTRLS.svc('v2ray.fetchSubscription', { url, hwid: hwid || '', pin: o.pin || '', fallbackUrl: o.fallbackUrl || '' });
+      if (r && typeof r.text === 'string') return r.text;
+      throw new Error('Subscription fetch returned no text');
+    } catch (e) {
+      const m = String((e && e.message) || e);
+      if (/Unknown service method|HTTP 404|HTTP 405|Cannot POST|not found/i.test(m)) {
+        throw new Error('This subscription has a certificate pin / fallback URL, but the host fetch that checks them is not available in this build — fetch refused rather than unpinned.');
+      }
+      throw e;
+    }
+  }
   // The main-process fetch (no CORS limit on subscription hosts).
   const headers = hwid ? { 'x-hwid': hwid } : undefined;
   const r = await apiPost('/api/net/fetch-text', { url, headers });
@@ -467,20 +488,39 @@ async function persistSubscriptions() {
     if (typeof sub.url === 'string' && sub.url) {
       try { await secretsSet('suburl:' + String(sub.id || ''), sub.url); } catch {}
     }
+    /* BUILD 2062 (O-3): the fallback URL may carry a token too — it
+     * is vaulted under 'suburlfb:<id>' like the primary URL. The
+     * certificate pin is a public fingerprint, not a secret, so it
+     * stays in the state record. */
+    if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) {
+      try { await secretsSet('suburlfb:' + String(sub.id || ''), sub.fallbackUrl); } catch {}
+    }
     delete pub.url;
+    delete pub.fallbackUrl;
     pubs.push(pub);
   }
   store.subscriptions = pubs;
   await storeSet('subscriptions', pubs);
 }
+/* Resolve a subscription's vaulted fallback URL ('' when none). */
+async function subscriptionFallbackUrl(sub) {
+  if (!sub) return '';
+  if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) return sub.fallbackUrl;
+  try {
+    const v = await secretsGet('suburlfb:' + String(sub.id || ''));
+    if (typeof v === 'string' && v) return v;
+  } catch {}
+  return '';
+}
 async function importSubscription(url, existing) {
   const sub = existing ? normalizeSubscription(existing)
-    : { id: 'sub-' + Date.now(), name: url, updatedAt: 0,
+    : { id: 'sub-' + Date.now(), name: url, updatedAt: 0, pin: '',
         hwid: settingGet('hwid') || '', autoUpdate: false, lastFetchedAt: 0 };
   // A refetch resolves the vaulted URL when the caller did not pass one.
   if (!url) url = await subscriptionUrl(sub);
   if (!url) throw new Error('Subscription "' + sub.name + '" has no URL stored — add it again.');
-  const body = await fetchSubscriptionBody(url, sub.hwid || '');
+  const fallbackUrl = await subscriptionFallbackUrl(sub);
+  const body = await fetchSubscriptionBody(url, sub.hwid || '', { pin: sub.pin || '', fallbackUrl });
   const { profiles, errors } = EP.parseSubscriptionBody(body);
   if (!profiles.length) throw new Error('No usable configs in that subscription' + (errors.length ? ' (' + errors.length + ' unparseable lines)' : ''));
   if (existing) {
@@ -3852,7 +3892,7 @@ function serverGroups() {
     const bySubId = new Map(subs.map(g => [g.id, g]));
     for (const p of profiles) {
       const sub = p.subId ? bySubId.get(p.subId) : null;
-      if (sub) addTo('sub:' + sub.id, (sub.builtin ? 'Built-in \u00b7 ' : '') + sub.name, sub.builtin, p);
+      if (sub) { addTo('sub:' + sub.id, (sub.builtin ? 'Built-in \u00b7 ' : '') + sub.name, sub.builtin, p); const gg = byId.get('sub:' + sub.id); if (gg) gg.subId = sub.id; }
       else addTo('imported', 'Imported', false, p);
     }
     // A subscription with members only in the module (not yet synced
@@ -3941,6 +3981,59 @@ function buildServerRow(p) {
   };
   return row;
 }
+/* BUILD 2062 (O-3): the per-subscription menu — certificate pin,
+ * fallback URL, remove. The pin is a SHA-256 fingerprint (public,
+ * stored in the state record); the fallback URL may carry a token
+ * and is vaulted (suburlfb:<id>). Built-ins cannot be removed. */
+function subscriptionMenuItems(g) {
+  const subId = g.subId;
+  const builtin = !!g.builtin;
+  const getSub = () => {
+    let sub = (store.subscriptions || []).find(x => x.id === subId);
+    if (!sub) {
+      sub = { id: subId, name: g.name.replace(/^Built-in · /, ''), updatedAt: 0, pin: '',
+        hwid: settingGet('hwid') || '', autoUpdate: false, lastFetchedAt: 0 };
+      store.subscriptions = [...(store.subscriptions || []), sub];
+    }
+    return normalizeSubscription(sub);
+  };
+  return [
+    { label: 'Certificate pin…', fn: async () => {
+        const sub = getSub();
+        const cur = sub.pin || '';
+        const v = await emberPrompt('Certificate pin (SHA-256 fingerprint, 64 hex chars; empty clears it):', cur);
+        if (v == null) return;
+        const pin = String(v).replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+        if (pin && !/^[0-9a-f]{64}$/.test(pin)) { showSvcError(new Error('Not a SHA-256 fingerprint — 64 hex characters are needed.')); return; }
+        sub.pin = pin;
+        await persistSubscriptions();
+        showSvcNote(pin ? 'Certificate pin saved for ' + sub.name + '.' : 'Certificate pin cleared for ' + sub.name + '.');
+      } },
+    { label: 'Fallback URL…', fn: async () => {
+        const sub = getSub();
+        const cur = await subscriptionFallbackUrl(sub);
+        const v = await emberPrompt('Fallback subscription URL (tried when the primary fails; empty clears it):', cur);
+        if (v == null) return;
+        const u = String(v).trim();
+        if (u && !/^https?:\/\//i.test(u)) { showSvcError(new Error('Fallback URL must start with http(s)://')); return; }
+        sub.fallbackUrl = u;
+        await persistSubscriptions();
+        showSvcNote(u ? 'Fallback URL saved for ' + sub.name + '.' : 'Fallback URL cleared for ' + sub.name + '.');
+      } },
+    ...(builtin ? [] : [{ label: 'Remove subscription', fn: async () => {
+        if (!(await emberConfirm('Remove subscription "' + g.name + '" and its ' + g.profiles.length + ' config(s)?'))) return;
+        const removed = (store.profiles || []).filter(p => p.subId === subId);
+        store.profiles = (store.profiles || []).filter(p => p.subId !== subId);
+        for (const pr of removed) await deleteProfileCredentials(pr.id);
+        store.subscriptions = (store.subscriptions || []).filter(x => x.id !== subId);
+        try { await secretsDelete('suburl:' + subId); } catch {}
+        try { await secretsDelete('suburlfb:' + subId); } catch {}
+        await persistProfiles();
+        await persistSubscriptions();
+        renderServersPage();
+      } }]),
+  ];
+}
 function renderServersPage() {
   const wrap = document.querySelector('.srvgroups');
   if (!wrap) return;
@@ -4015,8 +4108,17 @@ function renderServersPage() {
     const head = document.createElement('div');
     head.className = 'phead';
     head.innerHTML = '<span class="ptitle">' + esc(g.name + ' · ' + g.profiles.length) + '</span>' +
-      '<span class="pval">' + (best != null ? 'Best ' + best + ' ms' : 'Not measured yet') + '</span>';
+      '<span class="pval">' + (best != null ? 'Best ' + best + ' ms' : 'Not measured yet') + '</span>' +
+      (g.subId ? '<span class="kebab" title="Subscription options">⋮</span>' : '');
     panel.appendChild(head);
+    if (g.subId) {
+      const gk = head.querySelector('.kebab');
+      gk.style.cursor = 'pointer';
+      gk.onclick = (ev) => {
+        ev.stopPropagation();
+        showMenu(gk, subscriptionMenuItems(g));
+      };
+    }
     for (const p of g.profiles.slice(0, showN)) {
       if (rendered >= SERVERS_RENDER_CAP) break;
       panel.appendChild(buildServerRow(p));

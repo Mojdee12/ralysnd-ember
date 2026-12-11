@@ -232,16 +232,52 @@ function createV2rayManager(deps) {
     try { if (child && !child.killed) child.kill(); } catch { /* already gone */ }
   }
 
+  /* BUILD 2062 (O-3): per-subscription certificate pin + fallback URL.
+   * pin is a SHA-256 fingerprint (64 hex chars, colons/spaces ignored);
+   * checkPin reads the peer certificate off the live TLS socket and
+   * compares fingerprint256 — a mismatch, or a pin that cannot be
+   * checked (no certificate readable), FAILS the fetch, never falls
+   * back to an unpinned fetch. fallbackUrl is tried once, with the
+   * same pin, when the primary fails for any reason. */
+  function normalizePin(pin) {
+    return String(pin || '').replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+  }
+  function checkPin(res, pin, host) {
+    if (!pin) return;
+    const fp = normalizePin(pin);
+    if (!/^[0-9a-f]{64}$/.test(fp)) throw new Error('subscription certificate pin is not a SHA-256 fingerprint (64 hex chars)');
+    let cert = null;
+    try { cert = res.socket && res.socket.getPeerCertificate ? res.socket.getPeerCertificate() : null; } catch { cert = null; }
+    const got = cert && cert.fingerprint256 ? normalizePin(cert.fingerprint256) : '';
+    if (!got) throw new Error('subscription fetch from ' + host + ': the server certificate could not be read, so the pin cannot be checked — fetch refused');
+    if (got !== fp) throw new Error('subscription fetch from ' + host + ': the server certificate does not match the pinned fingerprint — fetch refused');
+  }
   async function fetchSubscription(p) {
     const url = String((p && p.url) || '');
     if (!/^https?:\/\//i.test(url)) throw new Error('subscription URL must be http(s): ' + JSON.stringify(url.slice(0, 80)));
+    const pin = normalizePin(p && p.pin);
+    if (p && p.pin && !/^[0-9a-f]{64}$/.test(pin)) throw new Error('subscription certificate pin is not a SHA-256 fingerprint (64 hex chars)');
+    const fallbackUrl = String((p && p.fallbackUrl) || '');
+    if (fallbackUrl && !/^https?:\/\//i.test(fallbackUrl)) throw new Error('subscription fallback URL must be http(s)');
+    const hwid = String((p && p.hwid) || '');
+    const headers = { 'User-Agent': 'Ralysnd-Ember/2061' };
+    if (hwid) headers['x-hwid'] = hwid;
+    let lastErr = null;
+    for (const attemptUrl of [url, fallbackUrl].filter(Boolean)) {
+      try { return await fetchSubscriptionOnce(attemptUrl, pin, headers); }
+      catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error('subscription fetch failed');
+  }
+  async function fetchSubscriptionOnce(url, pin, headers) {
     let current = url;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const res = await new Promise((resolve, reject) => {
-        const req = httpsImpl.get(current, { timeout: FETCH_TIMEOUT_MS, headers: { 'User-Agent': 'Ralysnd-Ember/2061' } }, resolve);
+        const req = httpsImpl.get(current, { timeout: FETCH_TIMEOUT_MS, headers }, resolve);
         req.once('timeout', () => { req.destroy(new Error('subscription fetch timed out after ' + Math.round(FETCH_TIMEOUT_MS / 1000) + ' s')); });
         req.once('error', reject);
       });
+      checkPin(res, pin, new URL(current).hostname);
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers && res.headers.location) {
         current = new URL(res.headers.location, current).toString();
         res.resume();

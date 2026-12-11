@@ -84,6 +84,7 @@ function parseVless(u) {
       alpn: q.alpn || '', path: q.path || '', host: q.host || '',
       serviceName: q.serviceName || '', headerType: q.headerType || '',
       quicSecurity, quicKey,
+      seed: q.seed || '', // BUILD 2062 (O-1): KCP seed link parameter
       allowInsecure: q.allowInsecure === '1' || q.insecure === '1',
     },
   };
@@ -463,6 +464,19 @@ function streamSettings(p) {
       key: pr.quicKey || pr.path || '',
       header: { type: pr.headerType || 'none' },
     };
+  }
+  else if (net === 'kcp') {
+    /* BUILD 2062 (O-1): KCP transport (src2 config_builder.dart:219-231,
+     * verbatim shape): mtu 1350, tti 50, uplink 12, downlink 100,
+     * congestion off, buffers 2/2, header from headerType, seed from
+     * the link's seed parameter (or the path, src2's seed carrier). */
+    ss.kcpSettings = {
+      mtu: 1350, tti: 50, uplinkCapacity: 12, downlinkCapacity: 100,
+      congestion: false, readBufferSize: 2, writeBufferSize: 2,
+      header: { type: pr.headerType || 'none' },
+    };
+    const seed = pr.seed || pr.path || '';
+    if (seed) ss.kcpSettings.seed = seed;
   }
   else if (net === 'tcp' && pr.headerType === 'http') ss.tcpSettings = { header: { type: 'http' } };
   return ss;
@@ -964,6 +978,7 @@ function buildShareLink(p) {
       if (pr.quicSecurity) q.set('security', pr.quicSecurity);
       if (pr.quicKey) q.set('key', pr.quicKey);
     }
+    if (pr.network === 'kcp' && pr.seed) q.set('seed', pr.seed); // BUILD 2062 (O-1)
     return withQ('vless://' + encodeURIComponent(pr.uuid || '') + '@' + p.address + ':' + p.port);
   }
   if (p.protocol === 'vmess') {
@@ -1069,7 +1084,9 @@ function parseConfigJson(text) {
     host: ((ss.wsSettings || {}).headers || {}).Host || (ss.xhttpSettings || {}).host || (ss.quicSettings || {}).security || '',
     serviceName: (ss.grpcSettings || {}).serviceName || '',
     headerType: (ss.tcpSettings || {}).header && ss.tcpSettings.header.type === 'http' ? 'http'
-      : (ss.quicSettings || {}).header && ss.quicSettings.header.type || '',
+      : (ss.quicSettings || {}).header && ss.quicSettings.header.type
+      || (ss.kcpSettings || {}).header && ss.kcpSettings.header.type || '',
+    seed: (ss.kcpSettings || {}).seed || '', // BUILD 2062 (O-1): KCP readback
     allowInsecure: !!((ss.tlsSettings || {}).allowInsecure),
     publicKey: (ss.realitySettings || {}).publicKey || '',
     shortId: (ss.realitySettings || {}).shortId || '',

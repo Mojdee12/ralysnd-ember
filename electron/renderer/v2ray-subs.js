@@ -219,9 +219,31 @@
    * endpoint (20 s timeout, redirect follow, 8 MB cap — the same
    * endpoint app.js already uses for subscription fetches). The
    * failure text is the real one. */
+  /* BUILD 2062 (O-3): the fetch honours the subscription's pin +
+   * fallback URL through the host verb when they are set; the plain
+   * fetch-text path is used only when neither is set (a pin that
+   * cannot be checked is a refusal, never a silent unpinned fetch). */
+  function subscriptionFallbackUrl(sub) {
+    if (!sub) return Promise.resolve('');
+    if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) return Promise.resolve(sub.fallbackUrl);
+    return vaultGet('suburlfb:' + String(sub.id || '')).then(function (v) { return (typeof v === 'string' && v) ? v : ''; });
+  }
   async function fetchBody(sub) {
     var url = await subscriptionUrl(sub);
     if (!url) throw new Error(sub.name + ': no subscription URL stored — add it again');
+    var pin = (sub && sub.pin) || '';
+    var fallbackUrl = await subscriptionFallbackUrl(sub);
+    if (pin || fallbackUrl) {
+      try {
+        var vr = await svc('v2ray.fetchSubscription', { url: url, pin: pin, fallbackUrl: fallbackUrl });
+        var vtext = (vr && vr.text) || '';
+        if (!vtext) throw new Error(sub.name + ': subscription fetch returned no text');
+        return vtext;
+      } catch (e) {
+        if (!isMissingRouteError(e)) throw e;
+        throw new Error(sub.name + ': certificate pin / fallback URL cannot be checked — the host fetch is not available in this build');
+      }
+    }
     var r = await apiPost('/api/net/fetch-text', { url: url });
     var text = (r && (r.text || r.body)) || '';
     if (!text) throw new Error(sub.name + ': subscription fetch returned no text');
