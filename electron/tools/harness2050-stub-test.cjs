@@ -46,7 +46,19 @@ const ok = (cond, name, extra) => {
   if (!cond) fails++;
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const tmpRoot = () => fs.mkdtempSync(path.join(os.tmpdir(), 'harness2050-'));
+/* BUILD 2062 FIX (matrix MATRIX3-2): every tmpRoot dir this suite
+ * makes is registered and removed when the suite ends — the
+ * sectionSurface stand-in exe alone is a ~122M copy of the node
+ * binary, and four accumulated harness2050-* dirs (~488M) filled
+ * the 512M /tmp tmpfs mid-sweep in round 3, zeroing suite logs
+ * and killing the runner. Removal is best-effort (force, catch):
+ * a section that already removed its own dir is a no-op. */
+const __tmpRoots = [];
+const tmpRoot = () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'harness2050-'));
+  __tmpRoots.push(d);
+  return d;
+};
 
 const { createTestControl, isTestMode, TOKEN_FILE_NAME } = require(path.join(hostDir, 'test-control'));
 const { createProcessSeam } = require(path.join(hostDir, 'reap'));
@@ -739,6 +751,12 @@ async function sectionDisableGpu() {
   } catch (e) {
     fails++;
     console.log('FAIL suite crashed :: ' + ((e && e.stack) || e));
+  } finally {
+    /* BUILD 2062 FIX (matrix MATRIX3-2): remove every temp dir
+     * this suite made (see tmpRoot above) so a sequential sweep
+     * cannot fill /tmp. The runner also sweeps stale dirs between
+     * suites; this is the suite's own half of the hygiene. */
+    for (const d of __tmpRoots) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
   }
   console.log('harness2050: ' + count + ' checks, ' + fails + ' failures');
   process.exit(fails ? 1 : 0);

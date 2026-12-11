@@ -19,3 +19,7 @@ electron/dist/
 # "C:\ProgramData" folder in the tree (ProgramData unset there).
 # Never commit it: the path is invalid on Windows checkouts.
 /C:*
+
+# Local stub-suite sweep logs (electron/tools/run-stub-suites.cjs
+# writes per-suite logs here; never commit them).
+electron/tools/.suite-runs/

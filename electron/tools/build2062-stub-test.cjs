@@ -1502,6 +1502,25 @@ function loadSubs(stub) {
   check('FIX2 MATRIX2-2 Home Subscription falls back to the profile own group when live groups are empty',
     /const subGrp = \(live && live\.group\) \|\| p\.group;/.test(appSrc) && /set\('home-sel-sub', subGrp/.test(appSrc));
 
+  /* ---------- FIX-ROUND-3 (matrix MATRIX3-2): the sweep cannot fill /tmp ---------- */
+  {
+    const runnerSrc = src('tools/run-stub-suites.cjs');
+    check('FIX3 MATRIX3-2 the batch runner exists and mirrors the ps1 suite list (52) + build2062 + both contract suites',
+      /capture-mode-stub-test\.cjs/.test(runnerSrc) && /repair2059-wizard-stub-test\.cjs/.test(runnerSrc) &&
+      /build2062-stub-test\.cjs/.test(runnerSrc) && /http-api-contract-suite\.cjs/.test(runnerSrc) &&
+      /contract-suite\.cjs/.test(runnerSrc) && (runnerSrc.match(/^  '[a-z0-9\-]+\.cjs',$/gm) || []).length >= 55);
+    check('FIX3 MATRIX3-2 the runner df-checks the temp dir before every suite and aborts when still short',
+      /freeMb\(opts\.tmpDir\)/.test(runnerSrc) && /minFreeMb/.test(runnerSrc) && /ABORT: /.test(runnerSrc));
+    check('FIX3 MATRIX3-2 the runner cleans the suites own temp prefixes between suites (harness/conv first)',
+      /cleanTempDirs\(opts\.tmpDir\)/.test(runnerSrc) && /'harness2050-', 'conv2050-', 'ember2050-'/.test(runnerSrc));
+    check('FIX3 MATRIX3-2 the runner captures every suite log outside /tmp (git-ignored .suite-runs)',
+      /\.suite-runs/.test(runnerSrc) && fs.readFileSync(path.join(REPO, '.gitignore'), 'utf8').includes('electron/tools/.suite-runs/'));
+    const harnessSrc = src('tools/harness2050-stub-test.cjs');
+    check('FIX3 MATRIX3-2 harness2050 registers every tmpRoot dir and removes them all in a finally at suite end',
+      /const __tmpRoots = \[\];/.test(harnessSrc) && /__tmpRoots\.push\(d\);/.test(harnessSrc) &&
+      /finally \{[\s\S]{0,400}for \(const d of __tmpRoots\) \{ try \{ fs\.rmSync\(d, \{ recursive: true, force: true \}\); \} catch \{\} \}/.test(harnessSrc));
+  }
+
   /* ---------- FIX-ROUND-3 (matrix MATRIX3-1): V2Ray cards fall back to the persisted record ---------- */
   {
     const paintSrc = fixFn('paintV2raySubs');
