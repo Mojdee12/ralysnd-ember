@@ -491,13 +491,27 @@ class ConnectGeneration {
 /* The honesty-gate fetch: a real HTTPS fetch through the engine's
  * own SOCKS, via the SAME speedTest bridge. */
 const SOCKS_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
+const SOCKS_PROOF_FALLBACK_URL = 'https://www.google.com/generate_204';
 const EXIT_IP_TRACE_URL = 'https://www.cloudflare.com/cdn-cgi/trace';
 async function fetchThroughSocksProof(socksPort, label) {
-  const r = await apiPost('/api/net/speed-test', { socksPort, url: SOCKS_PROOF_URL })
+  let r = await apiPost('/api/net/speed-test', { socksPort, url: SOCKS_PROOF_URL })
     .catch(e => ({ ok: false, error: String(e.message || e) }));
   if (!r || !r.ok) {
+    /* BUILD 2062 FIX (review W-1): the proof was single-vendor —
+     * a Cloudflare outage or block failed the proof even with a
+     * working tunnel, and the 60 s bound was spent on one host.
+     * Before declaring the tunnel unproven, try a second vendor's
+     * generate_204 through the SAME SOCKS port (a real HTTPS
+     * round-trip, 15 s bound via fetch-text-via-socks). Only when
+     * BOTH vendors fail is the tunnel unproven. */
+    const started = Date.now();
+    const f = await apiPost('/api/net/fetch-text-via-socks', { socksPort, url: SOCKS_PROOF_FALLBACK_URL })
+      .catch(() => null);
+    if (f && f.ok) r = { ok: true, bytes: 0, ms: Date.now() - started, mbps: 0, via: 'fallback' };
+  }
+  if (!r || !r.ok) {
     throw new Error(label + ' reported its tunnel up, but a real HTTPS fetch through its SOCKS (127.0.0.1:' +
-      socksPort + ') failed: ' + ((r && r.error) || 'unknown error'));
+      socksPort + ') failed on both proof hosts (Cloudflare, Google): ' + ((r && r.error) || 'unknown error'));
   }
   /* BUILD 2062 (appearance, B-2): the proof also learns the exit IP —
    * a second small fetch through the SAME SOCKS port, to Cloudflare's

@@ -70,6 +70,7 @@ check('B-1 Settings MTU row cycles Automatic (1400)', src('renderer/app.js').inc
 
 /* ---------- B-2: V2Ray through-tunnel proof on all four connect sites ---------- */
 const appSrc = src('renderer/app.js');
+const ctrlSrc = src('renderer/controllers.js');
 const proofSites = (appSrc.match(/v2rayProofOpts\(/g) || []).length;
 check('B-2 v2rayProofOpts used at 4 connect sites (+1 definition = 5)', proofSites === 5, 'found ' + proofSites);
 check('B-2 proof opts demand proofBeforeTun', /function v2rayProofOpts[\s\S]{0,400}proofBeforeTun:\s*true/.test(appSrc));
@@ -157,6 +158,11 @@ check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>
     /account-edit-profile/.test(appSrc) && appSrc.includes("openExternalUrl('https://accounts.firefox.com/settings')"));
   check('SCAN M-3 importSubscription refetches an existing URL instead of duplicating it (vault-resolved)',
     /for \(const s of \(store\.subscriptions \|\| \[\]\)\) \{[\s\S]{0,200}await subscriptionUrl\(s\)/.test(appSrc) && appSrc.includes('if (s && (await subscriptionUrl(s)) === url) { existing = s; break; }'));
+  // ---------- BUILD 2062 FIX (review W-1): the B-2 proof falls back to a second vendor ----------
+  check('REVIEW W-1 proof fallback URL is a different vendor (Google generate_204, not Cloudflare)',
+    /const SOCKS_PROOF_FALLBACK_URL = 'https:\/\/www\.google\.com\/generate_204'/.test(ctrlSrc));
+  check('REVIEW W-1 fetchThroughSocksProof tries the fallback before throwing (both hosts named in the error)',
+    /SOCKS_PROOF_FALLBACK_URL/.test(ctrlSrc) && /failed on both proof hosts \(Cloudflare, Google\)/.test(ctrlSrc));
 check('APP-A exit-IP probe exists (host verb + trace URL)', src('main.js').includes('fetchTextViaSocksNet') && src('host/http-api.js').includes("pattern: ['api', 'net', 'fetch-text-via-socks']") && src('renderer/controllers.js').includes('cdn-cgi/trace'));
 check('APP-A proof attaches exitIp, paint reads it', src('renderer/controllers.js').includes('r.exitIp') && appSrc.includes('__emberExitIp'));
 check('APP-A V2Ray has one merged Routing & DNS card', src('renderer/templates.json').includes('Routing &amp; DNS') && appSrc.includes("getElementById('v2ray-routing-val')") && appSrc.includes("getElementById('v2ray-dns-val')"));
@@ -1360,6 +1366,59 @@ function loadSubs(stub) {
     // the O-3 block above (httpsStubFor + fakeRes, two-macrotask
     // delivery); duplicating it here would only re-test the same
     // surface. L-5 keeps the fetchSubscriptionOnce source pin above.
+  }
+
+  // ---------- BUILD 2062 FIX (review W-1): proof fallback, functional ----------
+  {
+    const extractCtrl = (name) => {
+      const start = ctrlSrc.search(new RegExp('(?:async )?function ' + name + '\\('));
+      if (start < 0) return null;
+      const open = ctrlSrc.indexOf('{', start);
+      if (open < 0) return null;
+      let depth = 0;
+      for (let k = open; k < ctrlSrc.length; k++) {
+        const ch = ctrlSrc[k];
+        if (ch === '{') depth++;
+        else if (ch === '}') { depth--; if (depth === 0) return ctrlSrc.slice(start, k + 1); }
+      }
+      return null;
+    };
+    const w1Ctx = vm.createContext({
+      console, Buffer,
+      window: {},
+      SOCKS_PROOF_URL: 'https://speed.cloudflare.com/__down?bytes=1000',
+      SOCKS_PROOF_FALLBACK_URL: 'https://www.google.com/generate_204',
+      EXIT_IP_TRACE_URL: 'https://www.cloudflare.com/cdn-cgi/trace',
+      __calls: [],
+      apiPost: async (path, body) => {
+        w1Ctx.__calls.push(body.url);
+        if (body.url.includes('speed.cloudflare.com')) return w1Ctx.__primary;
+        if (body.url.includes('generate_204')) return w1Ctx.__fallback;
+        if (body.url.includes('cdn-cgi/trace')) return { ok: true, text: 'ip=1.2.3.4\n' };
+        return { ok: false, error: 'unknown url' };
+      },
+    });
+    const proofFn = extractCtrl('fetchThroughSocksProof');
+    if (!proofFn) throw new Error('W-1: could not extract fetchThroughSocksProof');
+    vm.runInContext(proofFn, w1Ctx);
+    check('REVIEW W-1 primary proof passes without touching the fallback',
+      await (async () => {
+        vm.runInContext("__calls = []; __primary = { ok: true, bytes: 1000, ms: 42, mbps: 1 }; __fallback = { ok: false, error: 'n/a' };", w1Ctx);
+        const r = await vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx);
+        return r && r.ok && r.ms === 42 && vm.runInContext('__calls', w1Ctx).length === 2; // primary + exit-IP trace, no fallback
+      })());
+    check('REVIEW W-1 primary failure falls back to Google and proves the tunnel',
+      await (async () => {
+        vm.runInContext("__calls = []; __primary = { ok: false, error: 'Cloudflare blocked' }; __fallback = { ok: true, text: '' };", w1Ctx);
+        const r = await vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx);
+        return r && r.ok && r.via === 'fallback' && typeof r.ms === 'number' && vm.runInContext('__calls', w1Ctx).some(u => u.includes('generate_204'));
+      })());
+    check('REVIEW W-1 both hosts failing throws naming both vendors',
+      await (async () => {
+        vm.runInContext("__calls = []; __primary = { ok: false, error: 'Cloudflare blocked' }; __fallback = { ok: false, error: 'Google blocked' };", w1Ctx);
+        try { await vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx); return false; }
+        catch (e) { return /both proof hosts \(Cloudflare, Google\)/.test(String(e && e.message || e)); }
+      })());
   }
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
   process.exit(fail ? 1 : 0);
