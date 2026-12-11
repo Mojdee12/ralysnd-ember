@@ -542,6 +542,32 @@ function loadSubs(stub) {
     check('M-8 sync() clears a standing note on disconnect', /standing dead-metrics note clears with it/.test(ctrlsSrc));
   }
 
+  /* ---------- LOW L-1..L-5 ---------- */
+  // L-1: flag chips derive the country ONLY from a real ISO alpha-2 code now
+  check('L-1 countryCodeOf returns a real ISO code (de1 → DE)', /ISO_ALPHA2/.test(appSrc) && /ISO_ALPHA2\.has\(c\) \? c : ''/.test(appSrc));
+  const ccStart = appSrc.indexOf('const PROTO_LABEL = {');
+  check('L-1 countryCodeOf extractable for the functional check', ccStart >= 0);
+  if (ccStart >= 0) {
+    const ccEnd = appSrc.indexOf('/* BUILD 2060 win-fresh (P22)', ccStart);
+    const ccSrc = appSrc.slice(ccStart, ccEnd);
+    const ccCtx = { console };
+    vm.createContext(ccCtx);
+    vm.runInContext(ccSrc, ccCtx);
+    const fns = ccCtx;
+    check('L-1 de1 → DE, nl2 → NL, us1 → US', fns.countryCodeOf({ address: 'de1.example.net' }) === 'DE' && fns.countryCodeOf({ address: 'nl2.example.net' }) === 'NL' && fns.countryCodeOf({ address: 'us1.example.net' }) === 'US');
+    check('L-1 a non-country prefix (ab1, go9) is NOT stamped as a country', fns.countryCodeOf({ address: 'ab1.example.net' }) === '' && fns.countryCodeOf({ address: 'go9.example.net' }) === '');
+    check('L-1 unknown prefix falls back to the protocol glyph, never a fabricated flag', fns.profileFlag({ address: 'ab1.example.net', protocol: 'vless' }) === 'VL' && fns.displayNameOf({ address: 'ab1.example.net', name: 'Node' }) === 'Node');
+    check('L-1 the ISO set holds 249 codes', (appSrc.match(/const ISO_ALPHA2 = new Set\(\('([^']+)'\)\.split\(' '\)\)/) || [null, ''])[1].split(' ').length === 249);
+  }
+  // L-2: update-check User-Agent is a plain identifier, no secret — verified, no change
+  check('L-2 checkUpdates sends a plain identifier User-Agent (no secret, no account id)', /'User-Agent': 'RalysndEmber\/2\.2\.0'/.test(mainSrc));
+  // L-3: Electron + koffi FFI offsets are tier-(b) proof only on this VM — recorded UNPROVEN, no code change possible here
+  check('L-3 koffi offsets are pinned authoritatively in code (the live Windows read stays UNPROVEN on this VM)', /GetIfEntry2/.test(src('host/tun-manager.js')));
+  // L-4: dev artefacts are git-ignored / not user-facing
+  check('L-4 electron/dist is git-ignored (dev artefact, not shipped)', (() => { try { return require('child_process').execSync('git check-ignore electron/dist', { cwd: REPO }).toString().trim() === 'electron/dist'; } catch { return false; } })());
+  // L-5: Logs Clear follows the 2171 clear-all rule (O-6); the M-1 owner decision stays open
+  check('L-5 Logs Clear follows the 2171 clear-all rule (O-6) — the M-1 decision is still open, not pre-empted silently', /LOG_CLEAR_RULE = 'clear-all'/.test(src('host/host-log.js')));
+
   /* ---------- M-4: boot adoption leaves a running engine painted Idle ---------- */
   check('M-4 reconcile records an unproven adoption only when proc.state says the proc IS running (both paths)', (ctrlsSrc.match(/if \(st && st\.running\) recordUnprovenAdoption/g) || []).length === 2);
   check('M-4 Lantern records an unproven adoption when the daemon is up but its word is unreadable', /recordUnprovenAdoption\('lantern', 'lantern', 'the daemon is running but its VPN state could not be read at boot'\)/.test(ctrlsSrc));

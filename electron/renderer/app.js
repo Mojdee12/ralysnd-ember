@@ -4133,8 +4133,14 @@ function secLabel(s) { const l = String(s || '').toLowerCase(); if (l === 'tls')
 /* BUILD 2060 win-fresh (P21): country display from the host's 2-letter
  * prefix (de1 -> DE). The flag chip falls back to the protocol glyph,
  * the display name falls back to the bare name, and the city form is
- * "Frankfurt, DE" as the approved samples render exits. */
-function countryCodeOf(p) { const m = /^([a-z]{2})\d/i.exec(((p && p.address) || '').split('.')[0] || ''); return m ? m[1].toUpperCase() : ''; }
+ * "Frankfurt, DE" as the approved samples render exits.
+ * BUILD 2062 (L-1): the prefix alone is not a country — a host like
+ * ab1.example.com used to stamp "AB" as if it were a country code.
+ * The code is returned ONLY when the prefix is a real ISO 3166-1
+ * alpha-2 code; anything else falls back to the protocol glyph (the
+ * honest "no country known" marker), never a fabricated flag. */
+const ISO_ALPHA2 = new Set(('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW').split(' '));
+function countryCodeOf(p) { const m = /^([a-z]{2})\d/i.exec(((p && p.address) || '').split('.')[0] || ''); const c = m ? m[1].toUpperCase() : ''; return ISO_ALPHA2.has(c) ? c : ''; }
 function profileFlag(p) { return countryCodeOf(p) || protoGlyph(p || {}); }
 function displayNameOf(p) { const c = countryCodeOf(p); return c ? c + ' · ' + (p.name || '') : (p.name || ''); }
 function cityCountryOf(p) { const c = countryCodeOf(p); const city = String((p && p.name) || '').split(' — ')[0]; return c ? city + ', ' + c : city; }
