@@ -412,7 +412,14 @@
   function buildProbeConfig(profile, socksPort) {
     if (!P) throw new Error('v2ray subscriptions: profile support is not loaded');
     var text;
-    if (profile.engine === 'singbox') {
+    /* BUILD 2064 (M-1): a full custom config probes verbatim
+     * (+ the named proof SOCKS on the scratch port) — ping,
+     * speed, DNS-probe and validate all measure the config
+     * as written, privacy/conflict refusals included. */
+    if (profile.protocol === 'custom') {
+      text = JSON.stringify(P.buildCustomXrayConfig(profile,
+        { socksPort: socksPort, proofUdp: false }).config);
+    } else if (profile.engine === 'singbox') {
       text = JSON.stringify(P.buildSingboxConfig(profile, settingsForPing(), { socksPort: socksPort }));
     } else {
       text = JSON.stringify(P.buildXrayConfig(profile, Object.assign(settingsForPing(), { socksPort: socksPort })));
@@ -504,7 +511,6 @@
     if (!P) throw new Error('v2ray subscriptions: profile support is not loaded');
     var o = opts || {};
     var port = o.socksPort || scratchPort();
-    var configText = buildProbeConfig(profile, port);
     var result = null;
     var directMissing = false;
     var fail = function (msg, viaTunnel) {
@@ -515,6 +521,15 @@
       profile.viaTunnel = viaTunnel === true;
       return { ms: null, error: String(msg), viaTunnel: viaTunnel === true };
     };
+    var configText;
+    try {
+      configText = buildProbeConfig(profile, port);
+    } catch (e) {
+      /* BUILD 2064 (M-1): a build refusal (custom privacy /
+       * conflict gate) is a named measurement failure, never
+       * a throw that aborts the run. */
+      return fail(String((e && e.message) || e), true);
+    }
     try {
       var r = await svc('v2ray.pingProfile', { configText: configText, socksPort: port, runId: o.runId || '', engine: profile.engine === 'singbox' ? 'singbox' : 'xray' }); // H-R2
       result = { ms: Number(r.ms), status: r.status || 0, viaTunnel: true };
@@ -536,7 +551,12 @@
          * was refused): fall back to a plain TCP connect, labelled
          * honestly as NOT through the tunnel. A core that started and
          * then died or failed the fetch is a real failure. */
-        if (directMissing && /ENOENT|spawn|could not (start|spawn)|executable|unknown binary/i.test(msg2)) {
+        if (directMissing && (profile.protocol === 'custom' || profile.protocol === 'custom-outbound')) {
+          /* BUILD 2064 (M-1): no TCP fallback number for a
+           * custom profile — it would measure only the first
+           * outbound's server, not the config. Named failure. */
+          return fail('The Xray core could not start, so this custom profile cannot be measured (' + msg2 + ')', false);
+        } else if (directMissing && /ENOENT|spawn|could not (start|spawn)|executable|unknown binary/i.test(msg2)) {
           var tcp = await apiPost('/api/net/tcp-ping', { host: profile.address, port: profile.port, timeoutMs: 8000 });
           if (tcp && tcp.ok === true && typeof tcp.ms === 'number') {
             result = { ms: Number(tcp.ms), viaTunnel: false };
@@ -577,7 +597,13 @@
     var params = profile.params || {};
     var network = String(params.network || '').toLowerCase();
     var alpn = String(params.alpn || '');
-    return !(profile.engine === 'singbox' || network === 'kcp' || network === 'quic' ||
+    /* BUILD 2064 (M-1): no TCP pre-filter for custom
+     * profiles — the first outbound is not necessarily the
+     * exit the routing picks, so a TCP failure there would
+     * mislabel the whole config. The real through-tunnel
+     * measurement decides. */
+    return !(profile.protocol === 'custom' || profile.protocol === 'custom-outbound' ||
+        profile.engine === 'singbox' || network === 'kcp' || network === 'quic' ||
         /(^|,)\s*h3\s*(,|$)/.test(alpn) || !profile.address || !profile.port);
   }
   async function tcpPrefilter(profile) {
@@ -875,17 +901,23 @@
     });
   }
 
-  /* Import: a pasted block. Raw Xray JSON → one profile; otherwise
-   * every line is tried as a share link (bad lines are reported, never
-   * fatal). Returns {profiles, errors}. */
+  /* Import: a pasted block. Raw Xray JSON (a full config, a
+   * single outbound, or an array of either) → verbatim
+   * custom profile(s), BUILD 2064 (M-1); otherwise every
+   * line is tried as a share link / JSON line (bad lines are
+   * reported, never fatal). Returns {profiles, errors}. */
   function importFromText(text) {
     if (!P) throw new Error('v2ray subscriptions: profile support is not loaded');
     var t = String(text || '').trim();
     if (!t) throw new Error('Nothing to import');
     if (/^proxies\s*:/m.test(t)) return P.parseClashYaml(t); // BUILD 2062 (O-5): Clash YAML
-    if (t[0] === '{') {
-      try { return { profiles: [P.parseConfigJson(t)], errors: [] }; }
-      catch (e) { return { profiles: [], errors: [String((e && e.message) || e)] }; }
+    if (t[0] === '{' || t[0] === '[') {
+      var jsonParsed = P.parseCustomJsonList(t);
+      /* JSON-lines also starts with '{': a whole-text syntax
+       * failure falls through to per-line parsing. */
+      if (jsonParsed.profiles.length || !/valid JSON/.test(jsonParsed.errors[0] || '')) {
+        return jsonParsed;
+      }
     }
     var parsed = P.parseSubscriptionBody(t);
     return { profiles: parsed.profiles, errors: parsed.errors };
@@ -914,7 +946,17 @@
   function exportSubscriptionText(id) {
     var list = profilesOf(id);
     var lines = list.map(function (p) {
-      try { return shareProfile(p); } catch (e) { return ''; }
+      try {
+        var share = shareProfile(p);
+        /* BUILD 2064 (M-1): a custom profile exports as ONE
+         * compact JSON line, which the JSON-lines import
+         * reads back verbatim — never a multi-line block
+         * that would shatter the line format. */
+        if (p.protocol === 'custom' || p.protocol === 'custom-outbound') {
+          return JSON.stringify(JSON.parse(share));
+        }
+        return share;
+      } catch (e) { return ''; }
     }).filter(Boolean);
     return lines.join('\n');
   }

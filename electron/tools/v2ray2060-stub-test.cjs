@@ -193,9 +193,17 @@ const rawJson = JSON.stringify({
   ],
 });
 const imp = P.parseConfigJson(rawJson);
-check('T7 raw JSON import (vless+reality)', imp.protocol === 'vless' && imp.address === 'imp.example.net' && imp.params.uuid === '44444444-5555-6666-7777-888888888888' && imp.params.flow === 'xtls-rprx-vision' && imp.params.publicKey === 'PK' && imp.configText === rawJson);
+/* BUILD 2064 (M-1): raw JSON imports VERBATIM as a custom
+ * profile — never reduced to its first outbound. */
+check('T7 raw JSON import is a verbatim custom profile', imp.protocol === 'custom' && imp.address === 'imp.example.net' && imp.configText === rawJson &&
+  JSON.parse(imp.configText).outbounds.length === 2);
+/* The fixture inbound has no "listen" (= all interfaces):
+ * connect-build refuses it by name (privacy law). */
+check('T7 wildcard inbound refused by name at build', throws(() =>
+  P.buildCustomXrayConfig(imp, { socksPort: 10808 }), /only runs loopback listeners/));
 check('T7 invalid JSON throws', throws(() => P.parseConfigJson('{nope'), /valid JSON/));
-check('T7 no usable outbound throws', throws(() => P.parseConfigJson(JSON.stringify({ outbounds: [{ protocol: 'freedom', tag: 'direct' }] })), /No usable server outbound/));
+check('T7 empty outbounds throws by name', throws(() => P.parseConfigJson(JSON.stringify({ outbounds: [] })), /empty "outbounds"/));
+check('T7 freedom-only config imports verbatim (proof gates it)', P.parseConfigJson(JSON.stringify({ outbounds: [{ protocol: 'freedom', tag: 'direct' }] })).protocol === 'custom');
 
 /* ---------- T8: subscription body ---------- */
 const subBody = Buffer.from([VLESS_REALITY, VMESS, 'not-a-link', TROJAN].join('\n')).toString('base64');
@@ -312,7 +320,7 @@ function makeStub(speedTestImpl) {
   check('T10 bestOf', S.bestOf('builtin-darkpx').ms === 84);
   const groups = S.subscriptionGroups();
   check('T10 subscriptionGroups shape (subs2 sample)', groups.length === 3 && groups[0].name === 'DarkPX' && groups[0].builtin === true && groups[0].count === 2 && groups[0].best.ms === 84 && groups[0].profiles.length === 2);
-  check('T10 importFromText (JSON)', S.importFromText(rawJson).profiles[0].protocol === 'vless');
+  check('T10 importFromText (JSON)', S.importFromText(rawJson).profiles[0].protocol === 'custom');
   check('T10 importFromText (links)', S.importFromText(VLESS_REALITY + '\nbad-link').profiles.length === 1);
   check('T10 shareProfile round-trips', P.parseLink(S.shareProfile(P.parseLink(VLESS_REALITY))).address === 'de1.example.net');
   check('T10 exportSubscriptionText', S.exportSubscriptionText('builtin-darkpx').split('\n').length === 2);

@@ -16,7 +16,9 @@
  *     sing-box second core (src2 singbox_config.dart: the shadowtls-out
  *     detour pair), never built for Xray.
  *   - buildShareLink / parseConfigJson: share/export and raw-Xray-JSON file
- *     import (v2rayNG completeness items 8.3/8.5).
+ *     import (v2rayNG completeness items 8.3/8.5). BUILD 2064 (M-1):
+ *     raw JSON imports VERBATIM as custom / custom-outbound profiles
+ *     (PattNG CUSTOM shape) — never reduced to a first outbound.
  * Kept verbatim (proven shapes, not rewritten): the share-link parsers,
  * parseSubscriptionBody, the DNS preset catalogue, the sing-box builders,
  * the ByeDPI hop chain and the traffic-accounting block.
@@ -841,7 +843,13 @@ function dedupeProfiles(profiles) {
   let duplicates = 0;
   for (const p of (profiles || [])) {
     const pr = (p && p.params) || {};
-    const key = [p.protocol || '', p.address || '', p.port || '', pr.uuid || pr.password || pr.psk || pr.username || ''].join('|');
+    /* BUILD 2064 (M-1): custom profiles dedupe on their raw
+     * JSON identity — two verbatim configs to the same first
+     * server with different routing/credentials are not
+     * duplicates. */
+    const key = isCustomProfile(p)
+      ? [p.protocol, customConfigHash(p.configText)].join('|')
+      : [p.protocol || '', p.address || '', p.port || '', pr.uuid || pr.password || pr.psk || pr.username || ''].join('|');
     if (seen.has(key)) { duplicates++; continue; }
     seen.add(key);
     out.push(p);
@@ -855,9 +863,33 @@ function parseSubscriptionBody(body) {
   let text = String(body || '');
   if (looksLikeBase64(text)) { try { text = b64DecodeText(text); } catch { /* keep raw */ } }
   const profiles = [], errors = [];
+  /* BUILD 2064 (M-1): a subscription body that IS JSON — one
+   * full custom config / single outbound, or an array of
+   * them — imports as verbatim custom profiles, never as
+   * failed link lines. */
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const parsed = parseCustomJsonList(trimmed);
+    /* A JSON-lines body also starts with '{' but is not one
+     * JSON value: a whole-body syntax failure falls through
+     * to per-line parsing (compact JSON lines + links). */
+    if (parsed.profiles.length || !/valid JSON/.test(parsed.errors[0] || '')) {
+      const dedupedJson = dedupeProfiles(parsed.profiles);
+      return { profiles: dedupedJson.profiles, errors: parsed.errors,
+        duplicates: dedupedJson.duplicates };
+    }
+  }
   for (const line of text.split(/\r?\n/)) {
     const t = line.trim();
     if (!t) continue;
+    /* JSON-lines subscriptions: one compact custom config /
+     * outbound per line. The error label never echoes the
+     * line — it carries credentials. */
+    if (t.startsWith('{')) {
+      try { profiles.push(parseCustomJson(t)); }
+      catch (e) { errors.push('JSON config: ' + e.message); }
+      continue;
+    }
     try { profiles.push(parseLink(t)); } catch (e) { errors.push(t.slice(0, 40) + '…: ' + e.message); }
   }
   const deduped = dedupeProfiles(profiles);
@@ -1316,6 +1348,20 @@ function remoteDnsList(v) {
  * Every protocol below is the PattNG OutSettingsBean shape. */
 function outboundFor(p) {
   const pr = p.params || {};
+  /* BUILD 2064 (M-1): a custom outbound clones verbatim
+   * (unknown keys preserved, tag already 'proxy'); a full
+   * custom config has no single outbound and can never be a
+   * pool/chain/routing member (PattNG exclusion shape). */
+  if (p.protocol === CUSTOM_OUTBOUND_PROTOCOL) {
+    validateCustomProfile(p);
+    const raw = JSON.parse(p.configText);
+    raw.tag = 'proxy';
+    return raw;
+  }
+  if (p.protocol === CUSTOM_PROTOCOL) {
+    throw new Error('"' + (p.name || 'Custom config') +
+      '" is a verbatim custom config — it runs as a whole and cannot be a pool member, chain hop or routing target');
+  }
   const stream = streamSettings(p);
   if (p.protocol === 'vless') {
     const settings = { address: p.address, port: p.port, id: pr.uuid,
@@ -2114,6 +2160,17 @@ function compileSingboxRules(rules) {
 
 function buildXrayConfig(profile, opts) {
   const o = opts || {};
+  /* BUILD 2064 (M-1): a full custom config runs verbatim
+   * (+ at most the named proof SOCKS inbound); Ember
+   * DNS/routing/settings do not apply to it and the connect
+   * note says so. A custom outbound rides the generated
+   * config below, with incompatible features refused. */
+  if (profile && profile.protocol === CUSTOM_PROTOCOL) {
+    return buildCustomXrayConfig(profile, o).config;
+  }
+  if (profile && profile.protocol === CUSTOM_OUTBOUND_PROTOCOL) {
+    assertCustomCompatible(profile, o);
+  }
   const socksPort = o.socksPort || 10808;
   const lanSharing = o.lanSharing === true;
   const listen = lanSharing ? '0.0.0.0' : (o.listenAddress || '127.0.0.1');
@@ -2144,10 +2201,18 @@ function buildXrayConfig(profile, opts) {
     if (!mp || mp.engine === 'singbox') {
       throw new Error('Balancer pool member "' + ((mp && mp.name) || '?') + '" runs on the sing-box core and cannot join an Xray pool — pick Xray profiles for the pool');
     }
+    /* BUILD 2064 (M-1): custom profiles never join the pool
+     * (PattNG routing-target/chain exclusion shape). */
+    if (isCustomProfile(mp)) {
+      throw new Error('Balancer pool member "' + (mp.name || '?') + '" is a custom profile and cannot join the pool — pick regular Xray profiles for the pool');
+    }
   }
   const chainProfile = o.chainProfile || null;
   if (chainProfile && chainProfile.engine === 'singbox') {
     throw new Error('Chain hop "' + (chainProfile.name || '?') + '" runs on the sing-box core and cannot be an Xray chain hop — pick an Xray profile');
+  }
+  if (chainProfile && isCustomProfile(chainProfile)) {
+    throw new Error('Chain hop "' + (chainProfile.name || '?') + '" is a custom profile and cannot be a chain hop — pick a regular Xray profile');
   }
   const poolInfo = poolOn
     ? { selector: [POOL_MEMBER_PREFIX], strategy: poolStrategy, fallbackTag: POOL_MEMBER_PREFIX + '1' }
@@ -2762,6 +2827,13 @@ function b64EncodeText(s) {
 function encName(p) { return encodeURIComponent(p.name || (p.protocol + ' ' + p.address)); }
 function buildShareLink(p) {
   const pr = p.params || {};
+  /* BUILD 2064 (M-1): a custom profile shares as its raw
+   * JSON text — there is no link form that could carry it
+   * without discarding sections. */
+  if (isCustomProfile(p)) {
+    validateCustomProfile(p);
+    return p.configText;
+  }
   const q = new URLSearchParams();
   const withQ = (base) => {
     const s = q.toString();
@@ -2928,148 +3000,452 @@ function buildShareLink(p) {
   throw new Error('No share link for protocol ' + p.protocol);
 }
 
-/* ---------- raw Xray JSON config import (BUILD 2060, 8.3) ----------
- * Import a raw Xray JSON config file: take the first usable outbound
- * (vless/vmess/trojan/shadowsocks/socks — anything else is not a
- * single-server profile) and return a profile for it, keeping the
- * original text on `configText` for inspection. Stream settings are
- * read the same way streamSettings() writes them, so an exported
- * buildXrayConfig round-trips. Anything unusable throws with the
- * reason — never a half profile. */
-function parseConfigJson(text) {
-  let j;
-  try { j = JSON.parse(String(text || '')); } catch { throw new Error('Not a valid JSON config'); }
-  const outbounds = Array.isArray(j.outbounds) ? j.outbounds : [];
-  const usable = outbounds.find(o => o && ['vless', 'vmess', 'trojan', 'shadowsocks', 'socks', 'http', 'wireguard', 'masque'].includes(o.protocol) && o.settings);
-  if (!usable) throw new Error('No usable server outbound in this config (vless/vmess/trojan/shadowsocks/socks/http/wireguard/masque)');
-  const ss = usable.streamSettings || {};
-  const tls = ss.tlsSettings || {}, reality = ss.realitySettings || {};
-  /* BUILD 2063 (C-4/C-5): KCP seed/header read back from the
-   * mkcp-legacy finalmask masks (and the legacy kcpSettings fields
-   * of an old config); every C-5 field reads back too. */
-  const udpMasks = (ss.finalmask && Array.isArray(ss.finalmask.udp)) ? ss.finalmask.udp : [];
-  const legacyMasks = udpMasks.filter(m => m && m.type === 'mkcp-legacy');
-  const seedMask = legacyMasks.find(m => m.settings && m.settings.value && !m.settings.header);
-  const headerMask = legacyMasks.find(m => m.settings && m.settings.header);
-  const stream = {
-    network: ss.network || 'tcp',
-    sni: tls.serverName || reality.serverName || '',
-    fp: tls.fingerprint || reality.fingerprint || '',
-    alpn: Array.isArray(tls.alpn) ? tls.alpn.join(',') : '',
-    path: (ss.wsSettings || {}).path || (ss.httpupgradeSettings || {}).path ||
-      (ss.xhttpSettings || {}).path || (ss.httpSettings || {}).path ||
-      (ss.masqueSettings || {}).path || (ss.quicSettings || {}).key ||
-      (((ss.tcpSettings || {}).header || {}).request || {}).path?.[0] || '',
-    host: (ss.wsSettings || {}).host || ((ss.wsSettings || {}).headers || {}).Host ||
-      (ss.httpupgradeSettings || {}).host || (ss.xhttpSettings || {}).host ||
-      (Array.isArray((ss.httpSettings || {}).host) ? ss.httpSettings.host.join(',') : (ss.httpSettings || {}).host) ||
-      (ss.masqueSettings || {}).host || (ss.quicSettings || {}).security ||
-      ((((ss.tcpSettings || {}).header || {}).request || {}).headers || {}).Host?.[0] || '',
-    serviceName: (ss.grpcSettings || {}).serviceName || '',
-    mode: (ss.grpcSettings || {}).multiMode ? 'multi' : '',
-    authority: (ss.grpcSettings || {}).authority || '',
-    xhttpMode: (ss.xhttpSettings || {}).mode || '',
-    xhttpExtra: (ss.xhttpSettings || {}).extra || '',
-    headerType: (ss.tcpSettings || {}).header && ss.tcpSettings.header.type === 'http' ? 'http'
-      : (ss.quicSettings || {}).header && ss.quicSettings.header.type
-      || (headerMask && (headerMask.settings.header === 'wechat' ? 'wechat-video' : headerMask.settings.header))
-      || (ss.kcpSettings || {}).header && ss.kcpSettings.header.type || '',
-    seed: (seedMask && seedMask.settings.value) || (ss.kcpSettings || {}).seed || '',
-    kcpMtu: (ss.kcpSettings || {}).mtu || 0, kcpTti: (ss.kcpSettings || {}).tti || 0,
-    allowInsecure: !!tls.allowInsecure,
-    publicKey: reality.publicKey || '', shortId: reality.shortId || '',
-    spiderX: reality.spiderX || '', mldsa65Verify: reality.mldsa65Verify || '',
-    echConfigList: tls.echConfigList || '',
-    verifyPeerCertByName: tls.verifyPeerCertByName || '',
-    pinnedPeerCertSha256: tls.pinnedPeerCertSha256 || '',
-    cipherSuites: tls.cipherSuites || '',
-    curvePreferences: Array.isArray(tls.curvePreferences) ? tls.curvePreferences.join(',') : '',
-    enableSessionResumption: !!tls.enableSessionResumption,
-    finalMask: (ss.network === 'kcp' && legacyMasks.length === udpMasks.length && !(ss.finalmask || {}).tcp)
-      ? '' : (ss.finalmask || ''),
-    dialMode: (ss.sockopt || {}).dialMode || '',
-    tcpUserTimeout: (ss.sockopt || {}).tcpUserTimeout || 0,
-    quicSecurity: (ss.quicSettings || {}).security || '',
-    quicKey: (ss.quicSettings || {}).key || '',
-  };
-  /* ECH outbound readback: echSockopt.dialerProxy names an
-   * appended outbound in the same config. */
-  const echTag = (tls.echSockopt || {}).dialerProxy || '';
-  if (echTag) {
-    const eo = outbounds.find(o => o && o.tag === echTag);
-    if (eo) stream.echOutbound = eo;
-  }
-  const security = ss.security || (usable.protocol === 'masque' ? 'tls' : 'none');
-  const tag = usable.tag || '';
-  const base = { engine: 'v2ray', name: tag || ('Imported ' + usable.protocol), security,
-    params: Object.assign({ network: stream.network }, stream) };
-  /* BUILD 2063 (K-1): flat settings (current core) AND legacy
-   * nested vnext/servers (old configs) both read. */
-  const st = usable.settings || {};
-  const flat = (nested) => Object.assign({}, nested || {}, st);
-  if (usable.protocol === 'vless' || usable.protocol === 'vmess') {
-    const v = (st.vnext || [])[0] || {};
-    const u = Object.assign({}, (v.users || [])[0] || {}, st);
-    const address = st.address || v.address, port = st.port || v.port || 443;
-    if (!address || !u.id) throw new Error(usable.protocol + ' outbound has no server or UUID');
-    const extra = usable.protocol === 'vless'
-      ? { uuid: u.id, encryption: u.encryption || 'none', flow: u.flow || '' }
-      : { uuid: u.id, alterId: u.alterId || 0, cipher: u.security || 'auto' };
-    return normalizeProfile(Object.assign(base, { id: newId(), protocol: usable.protocol,
-      address, port, params: Object.assign(base.params, extra),
-      configText: String(text || '') }));
-  }
-  if (usable.protocol === 'wireguard') {
-    const peer = (st.peers || [])[0] || {};
-    const ep = String(peer.endpoint || '');
-    const m = /^\[(.+)\]:(\d+)$/.exec(ep) || /^(.+):(\d+)$/.exec(ep);
-    if (!st.secretKey || !m) throw new Error('WireGuard outbound has no secretKey or peer endpoint');
-    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'wireguard',
-      address: m[1], port: Number(m[2]),
-      params: Object.assign(base.params, { secretKey: st.secretKey,
-        publicKey: peer.publicKey || '', preSharedKey: peer.preSharedKey || '',
-        localAddress: Array.isArray(st.address) ? st.address.join(',') : '',
-        mtu: st.mtu || 1420,
-        remoteDNS: Array.isArray(st.remoteDNS) ? st.remoteDNS.join(',') : '',
-        reserved: Array.isArray(st.reserved) ? st.reserved.join(',') : '' }),
-      configText: String(text || '') }));
-  }
-  if (usable.protocol === 'masque') {
-    if (!st.address) throw new Error('MASQUE outbound has no server');
-    const warp = (ss.masqueSettings || {}).warp || {};
-    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'masque',
-      address: st.address, port: st.port || 443,
-      params: Object.assign(base.params, { secretKey: warp.privateKey || '',
-        publicKey: warp.publicKey || '',
-        localAddress: Array.isArray(warp.address) ? warp.address.join(',') : '',
-        remoteDNS: Array.isArray(st.remoteDNS) ? st.remoteDNS.join(',') : '',
-        headers: (ss.masqueSettings || {}).headers || '' }),
-      configText: String(text || '') }));
-  }
-  const s = flat((st.servers || [])[0]);
-  if (!s.address) throw new Error(usable.protocol + ' outbound has no server');
-  if (usable.protocol === 'trojan') {
-    if (!s.password) throw new Error('Trojan outbound has no password');
-    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'trojan',
-      address: s.address, port: s.port || 443,
-      params: Object.assign(base.params, { password: s.password, flow: s.flow || '' }),
-      configText: String(text || '') }));
-  }
-  if (usable.protocol === 'shadowsocks') {
-    if (!s.method) throw new Error('Shadowsocks outbound has no method');
-    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'ss',
-      address: s.address, port: s.port || 443,
-      params: Object.assign(base.params, { method: s.method, password: s.password || '' }),
-      configText: String(text || '') }));
-  }
-  const user = (s.users || [])[0] || {};
-  return normalizeProfile(Object.assign(base, { id: newId(), protocol: usable.protocol,
-    address: s.address, port: s.port || (usable.protocol === 'http' ? 8080 : 1080),
-    params: Object.assign(base.params, {
-      username: s.user || user.user || '', password: s.pass || user.pass || '' }),
-    configText: String(text || '') }));
+/* ---------- BUILD 2064 (M-1): verbatim custom profiles ----------
+ * PattNG CUSTOM / CUSTOM_OUTBOUND (fmt/CustomFmt.kt,
+ * fmt/CustomOutboundFmt.kt, CoreConfigManager
+ * buildV2rayCustomConfig), adapted to Ember's proof-before-
+ * Connected architecture. The 2060 parseConfigJson reduced a
+ * raw Xray JSON config to its first usable outbound and
+ * silently discarded every other outbound/routing/DNS
+ * section — that reduction is REMOVED. Now:
+ *   - protocol 'custom': a full Xray config, stored raw on
+ *     configText (a credential top key — vault-split, never
+ *     plaintext state) and run as written. The only Ember
+ *     addition is the proof SOCKS inbound Ember's TUN bridge
+ *     and through-tunnel proof need: an exact compatible
+ *     user SOCKS inbound on the controller port is reused,
+ *     otherwise ONE named 'ember-proof-socks' loopback
+ *     no-auth SOCKS inbound is injected. Conflicting
+ *     tag/port/auth/listen shapes refuse by name, never a
+ *     silent rewrite. No stats/metrics injection (PattNG
+ *     injects per preference; Ember does not): absent
+ *     stats/metrics = traffic counters honestly unavailable.
+ *   - protocol 'custom-outbound': one raw outbound object,
+ *     stored raw retagged 'proxy' (PattNG taggedAsProxy),
+ *     unknown keys preserved, cloned verbatim into Ember's
+ *     generated config. Ember DNS/routing apply around it;
+ *     features that would rewrite the outbound (mux,
+ *     fragment, chain/hop dialerProxy, pool catch-all)
+ *     refuse by name.
+ * Privacy law refusals (full custom, at build/connect):
+ * access log, log file paths, dnsLog, debug/info loglevel,
+ * api section/inbound, reverse, non-loopback listeners
+ * (absent listen = wildcard), a user tun inbound (Ember
+ * owns the TUN), metrics listener conflicts, duplicate
+ * tags. Loopback dokodemo/freedom as written is allowed;
+ * the proof still gates Connected. */
+const CUSTOM_PROTOCOL = 'custom';
+const CUSTOM_OUTBOUND_PROTOCOL = 'custom-outbound';
+const EMBER_PROOF_INBOUND_TAG = 'ember-proof-socks';
+function isCustomProtocol(protocol) {
+  return protocol === CUSTOM_PROTOCOL || protocol === CUSTOM_OUTBOUND_PROTOCOL;
 }
-
+function isCustomProfile(p) { return !!p && isCustomProtocol(p.protocol); }
+/* Stable identity hash for dedup/traffic-carry: two custom
+ * configs to the same first server are NOT duplicates. */
+function customConfigHash(text) {
+  const s = String(text || '');
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < s.length; i++) {
+    h1 = Math.imul(h1 ^ s.charCodeAt(i), 0x01000193) >>> 0;
+    h2 = Math.imul(h2 + s.charCodeAt(i), 0x85ebca6b) >>> 0;
+  }
+  return s.length + '-' + h1.toString(16) + h2.toString(16);
+}
+function isPlainJsonObject(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+/* Classify one parsed JSON value. Returns 'custom' or
+ * 'custom-outbound'; anything else throws a NAMED reason —
+ * nothing is silently discarded or half-imported. */
+function classifyCustomJson(obj) {
+  if (!isPlainJsonObject(obj)) {
+    throw new Error('Custom JSON must be an object: a full Xray config with an "outbounds" array, or a single outbound with "protocol" and "settings"');
+  }
+  if ('outbounds' in obj) {
+    if (!Array.isArray(obj.outbounds)) {
+      throw new Error('Custom config "outbounds" is not an array — a full Xray config needs "outbounds": [ … ]');
+    }
+    if (!obj.outbounds.length) {
+      throw new Error('Custom config has an empty "outbounds" array — there is no outbound to run');
+    }
+    obj.outbounds.forEach((o, i) => {
+      if (!isPlainJsonObject(o) || typeof o.protocol !== 'string' || !o.protocol) {
+        throw new Error('Custom config outbound ' + (i + 1) + ' has no "protocol" — every outbound needs one');
+      }
+    });
+    return CUSTOM_PROTOCOL;
+  }
+  if (typeof obj.protocol === 'string' && obj.protocol) {
+    if (!isPlainJsonObject(obj.settings)) {
+      throw new Error('Custom outbound "' + obj.protocol + '" has no "settings" object — a single outbound needs "protocol" and "settings" (for a full config, wrap it in "outbounds": [ … ])');
+    }
+    return CUSTOM_OUTBOUND_PROTOCOL;
+  }
+  if ('inbounds' in obj || 'routing' in obj || 'dns' in obj) {
+    throw new Error('This JSON looks like a full Xray config but has no "outbounds" array — nothing to run');
+  }
+  throw new Error('Unrecognised JSON: expected a full Xray config with an "outbounds" array, or a single outbound with "protocol" and "settings"');
+}
+/* Display identity from one outbound (flat or legacy nested
+ * settings) — name/address/port/security for the Servers
+ * row only; the config itself is never reduced to this. */
+function outboundDisplayOf(o) {
+  const st = (o && isPlainJsonObject(o.settings)) ? o.settings : {};
+  const vnext = Array.isArray(st.vnext) ? (st.vnext[0] || {}) : {};
+  const server = Array.isArray(st.servers) ? (st.servers[0] || {}) : {};
+  let address = st.address || vnext.address || server.address || '';
+  let port = Number(st.port || vnext.port || server.port) || 0;
+  if (!address && Array.isArray(st.peers) && st.peers[0]) {
+    const m = /^\[(.+)\]:(\d+)$/.exec(String(st.peers[0].endpoint || '')) ||
+      /^(.+):(\d+)$/.exec(String(st.peers[0].endpoint || ''));
+    if (m) { address = m[1]; port = Number(m[2]) || 0; }
+  }
+  const security = (o && o.streamSettings && o.streamSettings.security) || '';
+  return { address: String(address || ''), port, security: String(security || ''),
+    protocol: String((o && o.protocol) || '') };
+}
+function firstProxyOutbound(outbounds) {
+  return (outbounds || []).find(o => o && !['freedom', 'blackhole', 'dns'].includes(o.protocol)) ||
+    (outbounds || [])[0] || null;
+}
+/* Build a custom profile from a parsed object + its source
+ * text. Full config: text stored verbatim (outer whitespace
+ * trimmed). Custom outbound: retagged 'proxy' first key,
+ * every other key as written (PattNG taggedAsProxy). */
+function makeCustomProfile(obj, text) {
+  const kind = classifyCustomJson(obj);
+  if (kind === CUSTOM_PROTOCOL) {
+    const first = firstProxyOutbound(obj.outbounds);
+    const disp = outboundDisplayOf(first);
+    const fallback = 'Custom config' + (disp.protocol ? ' · ' + disp.protocol : '') +
+      (disp.address ? ' ' + disp.address : '');
+    const name = safeDisplayName(
+      safeName(obj.remarks || (first && first.tag) || '', fallback), fallback);
+    return normalizeProfile({
+      id: newId(), name, protocol: CUSTOM_PROTOCOL, engine: 'v2ray',
+      address: disp.address, port: disp.port, security: disp.security || 'none',
+      group: '', params: { outboundProtocol: disp.protocol },
+      configText: String(text || '').trim(),
+    });
+  }
+  const retagged = { tag: 'proxy' };
+  for (const k of Object.keys(obj)) if (k !== 'tag') retagged[k] = obj[k];
+  const disp = outboundDisplayOf(obj);
+  const fallback = 'Custom outbound · ' + disp.protocol +
+    (disp.address ? ' ' + disp.address : '');
+  const name = safeDisplayName(
+    safeName(obj.tag && obj.tag !== 'proxy' ? obj.tag : '', fallback), fallback);
+  return normalizeProfile({
+    id: newId(), name, protocol: CUSTOM_OUTBOUND_PROTOCOL, engine: 'v2ray',
+    address: disp.address, port: disp.port, security: disp.security || 'none',
+    group: '', params: { outboundProtocol: disp.protocol },
+    configText: JSON.stringify(retagged, null, 2),
+  });
+}
+function parseCustomJson(text) {
+  let j;
+  try { j = JSON.parse(String(text || '')); }
+  catch { throw new Error('Not a valid JSON config — check the JSON syntax'); }
+  if (Array.isArray(j)) {
+    throw new Error('This JSON is an array of ' + j.length + ' config(s) — import it as a list (paste import handles arrays), nothing was imported from it here');
+  }
+  return makeCustomProfile(j, text);
+}
+/* Import-surface list form: one object, or a JSON array of
+ * full configs / single outbounds (PattNG array shape).
+ * Returns { profiles, errors } — a bad entry is reported by
+ * position with its named reason, never silently dropped,
+ * and its content is never echoed into the error. */
+function parseCustomJsonList(text) {
+  let j;
+  try { j = JSON.parse(String(text || '')); }
+  catch { return { profiles: [], errors: ['Not a valid JSON config — check the JSON syntax'] }; }
+  const entries = Array.isArray(j) ? j : [j];
+  if (!entries.length) return { profiles: [], errors: ['This JSON array is empty — no configs in it'] };
+  const profiles = [], errors = [];
+  entries.forEach((entry, i) => {
+    try {
+      profiles.push(makeCustomProfile(entry,
+        Array.isArray(j) ? JSON.stringify(entry, null, 2) : text));
+    } catch (e) {
+      errors.push((Array.isArray(j) ? 'Entry ' + (i + 1) + ': ' : '') + e.message);
+    }
+  });
+  return { profiles, errors };
+}
+/* Back-compat name: raw Xray JSON import. Since 2064 this
+ * returns a verbatim custom profile, never a reduced
+ * first-outbound profile. */
+function parseConfigJson(text) { return parseCustomJson(text); }
+/* Structural validation of a stored custom profile (editor
+ * save / validateProfile). Connect-time privacy/conflict
+ * refusals live in buildCustomXrayConfig. */
+function validateCustomProfile(p) {
+  if (!isCustomProfile(p)) throw new Error('Not a custom profile');
+  if (typeof p.configText !== 'string' || !p.configText.trim()) {
+    throw new Error('This ' + (p.protocol === CUSTOM_PROTOCOL ? 'custom config' : 'custom outbound') +
+      ' has no JSON stored — re-import it (its vault entry may be missing)');
+  }
+  let j;
+  try { j = JSON.parse(p.configText); }
+  catch { throw new Error('The stored custom JSON is not valid JSON — edit it or re-import the profile'); }
+  const kind = classifyCustomJson(j);
+  if (kind !== p.protocol) {
+    throw new Error('This profile is a ' +
+      (p.protocol === CUSTOM_PROTOCOL ? 'full custom config' : 'custom outbound') +
+      ' but the JSON is a ' + (kind === CUSTOM_PROTOCOL ? 'full config with "outbounds"' : 'single outbound') +
+      ' — import that JSON as a new profile instead of changing this profile\'s type');
+  }
+  return p;
+}
+/* Editor save for custom profiles: name/group + raw JSON.
+ * Identity, subscription membership, traffic and ping
+ * survive; display fields re-derive from the new JSON. */
+function applyCustomProfileEdits(original, values) {
+  const v = values || {};
+  const protocol = (original && original.protocol) || CUSTOM_PROTOCOL;
+  const text = typeof v.configText === 'string' ? v.configText : '';
+  if (!text.trim()) throw new Error('The custom JSON is empty — paste a full Xray config or a single outbound');
+  const made = parseCustomJson(text); // named structural errors
+  if (made.protocol !== protocol) {
+    throw new Error('This profile is a ' +
+      (protocol === CUSTOM_PROTOCOL ? 'full custom config' : 'custom outbound') +
+      ' but the pasted JSON is a ' +
+      (made.protocol === CUSTOM_PROTOCOL ? 'full config with "outbounds"' : 'single outbound') +
+      ' — import that JSON as a new profile instead');
+  }
+  const p = Object.assign({}, original || {}, made);
+  p.id = (original && original.id) || made.id;
+  p.name = safeDisplayName(safeName(v.name || '', made.name), made.name);
+  if (typeof v.group === 'string') p.group = v.group.trim();
+  else if (original && typeof original.group === 'string') p.group = original.group;
+  for (const k of ['subId', 'upBytes', 'downBytes', 'ping', 'lastPingMs',
+    'failStreak', 'quarantined', 'lastPingError', 'viaTunnel']) {
+    if (original && original[k] !== undefined) p[k] = original[k];
+  }
+  delete p.link; // a custom profile's share text is its JSON, never a stale link
+  return normalizeProfile(p);
+}
+function isLoopbackListen(listen) {
+  const s = String(listen == null ? '' : listen).trim().toLowerCase()
+    .replace(/^\[(.*)\]$/, '$1');
+  return s === 'localhost' || s === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(s);
+}
+/* Ember features that cannot ride a custom profile. Returns
+ * human labels; the builder and the connect sites refuse by
+ * name when the list is non-empty. */
+function customIncompatibleFeatures(profile, opts) {
+  const o = opts || {};
+  const bad = [];
+  if (o.pool && Array.isArray(o.pool.profiles) && o.pool.profiles.length) bad.push('the balancer pool');
+  if (o.chainProfile) bad.push('the proxy chain');
+  if (o.hop && o.hop.host && o.hop.port) bad.push('the ByeDPI hop');
+  if (profile && profile.protocol === CUSTOM_PROTOCOL) {
+    const rules = Array.isArray(o.customRules) ? o.customRules : [];
+    if (rules.some(r => r && r.enabled !== false)) bad.push('custom routing rules');
+  }
+  if (profile && profile.protocol === CUSTOM_OUTBOUND_PROTOCOL) {
+    if (o.fragment && o.fragment.enabled === true) bad.push('fragment');
+    if (o.mux === true) bad.push('mux');
+  }
+  return bad;
+}
+function assertCustomCompatible(profile, opts) {
+  const bad = customIncompatibleFeatures(profile, opts);
+  if (bad.length) {
+    throw new Error('"' + (profile.name || 'Custom profile') + '" is a ' +
+      (profile.protocol === CUSTOM_PROTOCOL ? 'verbatim custom config' : 'custom outbound') +
+      ' — ' + bad.join(', ') + ' cannot apply to it. Turn ' +
+      (bad.length === 1 ? 'it' : 'them') + ' off in Settings, or pick a regular profile.');
+  }
+}
+/* Privacy/conflict gate for a full custom config. Throws
+ * named refusals; returns nothing when the config may run. */
+function assertCustomConfigRunnable(cfg) {
+  const log = isPlainJsonObject(cfg.log) ? cfg.log : null;
+  if (log) {
+    if (typeof log.access === 'string' && log.access.trim()) {
+      throw new Error('Custom config refused: log.access is set — an access log records every destination. Remove "access" from the log section (privacy).');
+    }
+    if (typeof log.error === 'string' && log.error.trim()) {
+      throw new Error('Custom config refused: log.error names a log file path. Remove "error" from the log section — Ember keeps core logs in its own log view only.');
+    }
+    if (log.dnsLog === true) {
+      throw new Error('Custom config refused: log.dnsLog records DNS queries. Set it to false or remove it (privacy).');
+    }
+    const level = String(log.loglevel || '').toLowerCase();
+    if (level === 'debug' || level === 'info') {
+      throw new Error('Custom config refused: loglevel "' + level + '" records accepted destinations in the core log. Use "warning", "error" or "none" (privacy).');
+    }
+  }
+  if ('api' in cfg) {
+    throw new Error('Custom config refused: the "api" section opens an unauthenticated control API. Remove it.');
+  }
+  if ('reverse' in cfg) {
+    throw new Error('Custom config refused: the "reverse" section is not supported in Ember. Remove it.');
+  }
+  const inbounds = cfg.inbounds === undefined ? [] : cfg.inbounds;
+  if (!Array.isArray(inbounds)) {
+    throw new Error('Custom config "inbounds" is not an array — fix it or remove the section');
+  }
+  const seenInboundTags = new Set();
+  inbounds.forEach((ib, i) => {
+    if (!isPlainJsonObject(ib) || typeof ib.protocol !== 'string' || !ib.protocol) {
+      throw new Error('Custom config inbound ' + (i + 1) + ' has no "protocol"');
+    }
+    if (ib.protocol === 'api') {
+      throw new Error('Custom config refused: an "api" inbound opens an unauthenticated control API. Remove it.');
+    }
+    if (ib.protocol === 'tun') {
+      throw new Error('Custom config refused: it carries its own "tun" inbound, but Ember provides the TUN bridge itself. Remove the tun inbound — Ember feeds the tunnel through its proof SOCKS inbound.');
+    }
+    if (ib.tag) {
+      if (seenInboundTags.has(ib.tag)) {
+        throw new Error('Custom config has two inbounds tagged "' + ib.tag + '" — tags must be unique');
+      }
+      seenInboundTags.add(ib.tag);
+    }
+    if (!isLoopbackListen(ib.listen)) {
+      throw new Error('Custom config refused: inbound "' + (ib.tag || ib.protocol) + '" listens on ' +
+        (ib.listen ? '"' + ib.listen + '"' : 'all interfaces (no "listen")') +
+        ' — Ember only runs loopback listeners. Set "listen": "127.0.0.1" on it.');
+    }
+    const st = isPlainJsonObject(ib.settings) ? ib.settings : {};
+    if (st.ip && !isLoopbackListen(st.ip)) {
+      throw new Error('Custom config refused: inbound "' + (ib.tag || ib.protocol) +
+        '" binds its UDP relay to "' + st.ip + '" — loopback only.');
+    }
+  });
+  const seenOutboundTags = new Set();
+  (cfg.outbounds || []).forEach(o => {
+    if (o && o.tag) {
+      if (seenOutboundTags.has(o.tag)) {
+        throw new Error('Custom config has two outbounds tagged "' + o.tag + '" — tags must be unique');
+      }
+      seenOutboundTags.add(o.tag);
+    }
+  });
+  if (cfg.metrics !== undefined && !isPlainJsonObject(cfg.metrics)) {
+    throw new Error('Custom config "metrics" is not an object — fix it or remove the section');
+  }
+  if (cfg.stats !== undefined && !isPlainJsonObject(cfg.stats)) {
+    throw new Error('Custom config "stats" is not an object — fix it or remove the section');
+  }
+}
+/* The user metrics port, when the config carries one Ember
+ * may poll: metrics.listen (loopback) or a loopback
+ * dokodemo-door inbound named by metrics.tag. Conflicting
+ * or non-loopback metrics listeners refuse by name. */
+function customMetricsPort(cfg, proofPort) {
+  const metrics = isPlainJsonObject(cfg.metrics) ? cfg.metrics : null;
+  if (!metrics) return 0;
+  let port = 0;
+  if (typeof metrics.listen === 'string' && metrics.listen.trim()) {
+    const m = /^(?:\[(.+)\]|([^:]+)):(\d+)$/.exec(metrics.listen.trim());
+    if (!m) {
+      throw new Error('Custom config metrics.listen "' + metrics.listen + '" is not in host:port form');
+    }
+    const host = m[1] || m[2];
+    port = Number(m[3]);
+    if (!isLoopbackListen(host)) {
+      throw new Error('Custom config refused: metrics.listen "' + metrics.listen + '" is not loopback — traffic stats must stay on this machine.');
+    }
+  } else if (metrics.tag) {
+    const ib = (cfg.inbounds || []).find(x => x && x.tag === metrics.tag &&
+      x.protocol === 'dokodemo-door');
+    if (ib) port = Number(ib.port) || 0;
+  }
+  if (port) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('Custom config metrics port ' + port + ' is not a valid port');
+    }
+    if (port === proofPort) {
+      throw new Error('Custom config refused: its metrics port ' + port +
+        ' collides with Ember\'s proof SOCKS port. Move the metrics listener to another loopback port.');
+    }
+    const clash = (cfg.inbounds || []).find(x => x && Number(x.port) === port &&
+      !(metrics.tag && x.tag === metrics.tag && x.protocol === 'dokodemo-door'));
+    if (clash) {
+      throw new Error('Custom config refused: its metrics port ' + port +
+        ' collides with inbound "' + (clash.tag || clash.protocol) + '". Move one of them.');
+    }
+  }
+  return port;
+}
+/* Build the runnable config for a custom profile.
+ * Returns { config, proofInbound: {tag, port, injected},
+ * metricsPort, trafficAvailable }. Full custom: the user
+ * config as written plus at most the one named proof SOCKS
+ * inbound. Custom outbound: Ember's generated config around
+ * the verbatim outbound. */
+function buildCustomXrayConfig(profile, opts) {
+  const o = opts || {};
+  validateCustomProfile(profile);
+  assertCustomCompatible(profile, o);
+  const proofPort = Number(o.socksPort) || 10808;
+  if (!Number.isInteger(proofPort) || proofPort < 1 || proofPort > 65535) {
+    throw new Error('Proof SOCKS port must be an integer in 1-65535');
+  }
+  if (profile.protocol === CUSTOM_OUTBOUND_PROTOCOL) {
+    const config = buildXrayConfig(profile, o);
+    const accounting = o.trafficAccounting !== false;
+    return { config,
+      proofInbound: { tag: 'socks-in', port: proofPort, injected: false },
+      metricsPort: accounting ? ((Number.isInteger(o.metricsPort) &&
+        o.metricsPort >= 1024 && o.metricsPort <= 65535) ? o.metricsPort : 49201) : 0,
+      trafficAvailable: accounting };
+  }
+  const cfg = JSON.parse(profile.configText);
+  classifyCustomJson(cfg);
+  assertCustomConfigRunnable(cfg);
+  const metricsPort = customMetricsPort(cfg, proofPort);
+  const inbounds = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
+  const atProofPort = inbounds.filter(ib => Number(ib.port) === proofPort);
+  const namedProof = inbounds.find(ib => ib.tag === EMBER_PROOF_INBOUND_TAG);
+  const exactSocks = ib => {
+    if (!ib || ib.protocol !== 'socks' || Number(ib.port) !== proofPort) return false;
+    if (!isLoopbackListen(ib.listen)) return false;
+    const st = isPlainJsonObject(ib.settings) ? ib.settings : {};
+    if (st.auth && st.auth !== 'noauth') return false;
+    if (Array.isArray(st.accounts) && st.accounts.length) return false;
+    if (o.proofUdp === true && st.udp === false) return false;
+    const ss = ib.streamSettings;
+    if (ss && ((ss.security && ss.security !== 'none') ||
+        (ss.network && ss.network !== 'tcp'))) return false;
+    return true;
+  };
+  let proofInbound;
+  const reusable = atProofPort.find(exactSocks);
+  if (reusable) {
+    proofInbound = { tag: reusable.tag || '', port: proofPort, injected: false };
+  } else if (atProofPort.length) {
+    const ib = atProofPort[0];
+    const st = isPlainJsonObject(ib.settings) ? ib.settings : {};
+    const why = ib.protocol !== 'socks'
+      ? 'it is a "' + ib.protocol + '" inbound, not SOCKS'
+      : (st.auth && st.auth !== 'noauth') || (Array.isArray(st.accounts) && st.accounts.length)
+        ? 'it requires SOCKS authentication Ember cannot present'
+        : (o.proofUdp === true && st.udp === false)
+          ? 'it has UDP relay off, which the TUN bridge needs'
+          : 'it is not a plain loopback no-auth SOCKS inbound';
+    throw new Error('Custom config refused: inbound "' + (ib.tag || ib.protocol) +
+      '" already uses port ' + proofPort + ', Ember\'s proof/TUN SOCKS port, and ' + why +
+      '. Move that inbound to another port or make it a plain loopback no-auth SOCKS inbound — Ember never rewrites it silently.');
+  } else if (namedProof) {
+    throw new Error('Custom config refused: it already has an inbound tagged "' +
+      EMBER_PROOF_INBOUND_TAG + '" on port ' + (namedProof.port || '?') +
+      ' — that tag is Ember\'s proof SOCKS inbound. Rename that inbound.');
+  } else {
+    if (!Array.isArray(cfg.inbounds)) cfg.inbounds = [];
+    cfg.inbounds.push({ tag: EMBER_PROOF_INBOUND_TAG, listen: '127.0.0.1',
+      port: proofPort, protocol: 'socks',
+      settings: { auth: 'noauth', udp: true } });
+    proofInbound = { tag: EMBER_PROOF_INBOUND_TAG, port: proofPort, injected: true };
+  }
+  return { config: cfg, proofInbound, metricsPort,
+    trafficAvailable: !!(isPlainJsonObject(cfg.stats) && metricsPort) };
+}
 /* parseMetricsVars(text) → { upBytes, downBytes } | null (BUILD 2060).
  * Xray's /debug/vars serves JSON whose "stats" object carries keys of
  * the form "outbound>>>proxy>>>traffic>>>uplink" / "...>>>downlink".
@@ -3117,12 +3493,30 @@ const PROFILE_PROTOCOLS = ['vless', 'vmess', 'trojan', 'ss', 'socks', 'http',
 const PROFILE_PROTOCOL_LABELS = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan',
   ss: 'Shadowsocks', socks: 'SOCKS', http: 'HTTP', wireguard: 'WireGuard',
   masque: 'MASQUE', hysteria2: 'Hysteria2', tuic: 'TUIC', naive: 'NaiveProxy',
-  snell: 'Snell', anytls: 'AnyTLS' };
+  snell: 'Snell', anytls: 'AnyTLS',
+  /* BUILD 2064 (M-1): custom types are not in
+   * PROFILE_PROTOCOLS (the manual-add protocol picker) —
+   * they are created by JSON import / the custom editor. */
+  custom: 'Custom config', 'custom-outbound': 'Custom outbound' };
 const SINGBOX_PROTOCOLS = ['hysteria2', 'tuic', 'naive', 'snell', 'anytls'];
 function editorField(key, label, section, type, extra) {
   return Object.assign({ key, label, section, type: type || 'text' }, extra || {});
 }
 function profileEditorFields(protocol) {
+  /* BUILD 2064 (M-1): the custom editor is name/group + the
+   * raw JSON (masked like other secret JSON until Show
+   * secrets). Type is fixed — no protocol picker. */
+  if (isCustomProtocol(protocol)) {
+    return [
+      editorField('name', 'Name', 'Server'),
+      editorField('group', 'Group', 'Server'),
+      editorField('configText',
+        protocol === CUSTOM_PROTOCOL
+          ? 'Custom Xray config (JSON, runs verbatim)'
+          : 'Custom outbound (JSON, unknown keys kept)',
+        'Custom JSON', 'json', { secret: true, required: true, rows: 16 }),
+    ];
+  }
   const F = [];
   const server = (secOptions) => {
     F.push(editorField('name', 'Name', 'Server'));
@@ -3309,6 +3703,11 @@ function profileEditorFields(protocol) {
 const EDITOR_TOP_KEYS = ['name', 'protocol', 'address', 'port', 'security', 'group'];
 function profileEditorValues(p) {
   const pr = (p && p.params) || {};
+  /* BUILD 2064 (M-1): custom values are name/group/raw JSON. */
+  if (p && isCustomProtocol(p.protocol)) {
+    return { protocol: p.protocol, name: p.name || '', group: p.group || '',
+      configText: p.configText || '' };
+  }
   const values = {};
   for (const f of profileEditorFields(p.protocol)) {
     if (f.key === 'shadowTlsHost') values[f.key] = (pr.shadowTls && pr.shadowTls.host) || '';
@@ -3326,6 +3725,18 @@ function profileEditorValues(p) {
   return values;
 }
 function blankProfile(protocol) {
+  /* BUILD 2064 (M-1): blank custom profile for the editor's
+   * Add-custom flow. id '' marks it new to the editor. */
+  if (isCustomProtocol(protocol)) {
+    return normalizeProfile({
+      id: '', name: protocol === CUSTOM_PROTOCOL ? 'Custom config' : 'Custom outbound',
+      protocol, engine: 'v2ray', address: '', port: 0, security: 'none',
+      group: '', params: { outboundProtocol: '' },
+      configText: protocol === CUSTOM_PROTOCOL
+        ? '{\n  "outbounds": [\n    {\n      "tag": "proxy",\n      "protocol": "vless",\n      "settings": { "address": "", "port": 443, "id": "" }\n    },\n    { "tag": "direct", "protocol": "freedom" }\n  ]\n}'
+        : '{\n  "tag": "proxy",\n  "protocol": "vless",\n  "settings": { "address": "", "port": 443, "id": "" }\n}',
+    });
+  }
   const proto = PROFILE_PROTOCOLS.includes(protocol) ? protocol : 'vless';
   const ports = { vless: 443, vmess: 443, trojan: 443, ss: 8388, socks: 1080,
     http: 8080, wireguard: 51820, masque: 443, hysteria2: 443, tuic: 443,
@@ -3351,6 +3762,14 @@ function blankProfile(protocol) {
  * the editor open on error. */
 function applyProfileEdits(original, values) {
   const v = values || {};
+  /* BUILD 2064 (M-1): custom edits go through the raw-JSON
+   * path; the type cannot change in the editor. */
+  if (original && isCustomProtocol(original.protocol)) {
+    return applyCustomProfileEdits(original, v);
+  }
+  if (isCustomProtocol(v.protocol)) {
+    return applyCustomProfileEdits(blankProfile(v.protocol), v);
+  }
   const protocol = PROFILE_PROTOCOLS.includes(v.protocol) ? v.protocol
     : (original && original.protocol);
   if (!protocol) throw new Error('Pick a protocol');
@@ -3399,6 +3818,9 @@ function applyProfileEdits(original, values) {
 }
 function validateProfile(p) {
   if (!p || typeof p !== 'object') throw new Error('No profile');
+  /* BUILD 2064 (M-1): custom profiles validate structurally;
+   * privacy/conflict refusals surface at build/connect. */
+  if (isCustomProtocol(p.protocol)) return validateCustomProfile(p);
   if (!PROFILE_PROTOCOLS.includes(p.protocol)) throw new Error('Unknown protocol "' + p.protocol + '"');
   const pr = p.params || {};
   const label = PROFILE_PROTOCOL_LABELS[p.protocol] || p.protocol;
@@ -3450,4 +3872,10 @@ window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedup
   validateRoutingRule, validateRoutingRules, compileRoutingRules, compileSingboxRules, ROUTING_OUTBOUND_TAGS, safeDisplayName,
   BALANCER_STRATEGIES, POOL_TAG, POOL_MEMBER_PREFIX, POOL_MAX_MEMBERS,
   profileEditorFields, profileEditorValues, applyProfileEdits, validateProfile, blankProfile,
-  PROFILE_PROTOCOLS, PROFILE_PROTOCOL_LABELS };
+  PROFILE_PROTOCOLS, PROFILE_PROTOCOL_LABELS,
+  /* BUILD 2064 (M-1): verbatim custom profiles. */
+  CUSTOM_PROTOCOL, CUSTOM_OUTBOUND_PROTOCOL, EMBER_PROOF_INBOUND_TAG,
+  isCustomProtocol, isCustomProfile, customConfigHash,
+  parseCustomJson, parseCustomJsonList, validateCustomProfile,
+  applyCustomProfileEdits, buildCustomXrayConfig,
+  customIncompatibleFeatures, assertCustomCompatible };

@@ -130,8 +130,11 @@
           isDark: function (row, col) { return qr.isDark(row, col); } };
       } catch (e) { lastErr = e; }
     }
-    throw new Error('This share link is too long for a QR code (' +
-      String(text).length + ' characters) — use Copy share link instead.' +
+    /* BUILD 2064 (M-1): named too-large refusal — a custom
+     * config JSON usually exceeds QR capacity; Copy is the
+     * share path then. */
+    throw new Error('Too large for a QR code (' +
+      String(text).length + ' characters) — use Copy instead.' +
       (lastErr ? '' : ''));
   }
 

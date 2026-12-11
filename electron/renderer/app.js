@@ -580,7 +580,14 @@ function selectedProfileFromPicker() {
  * update). Before any replacement, carry the counters from the old
  * objects to the fresh ones by the same identity key selection
  * already uses (subId + name + address + port). */
-function profileIdentityKey(p) { return [p.subId || '', p.name || '', p.address || '', p.port || ''].join('|'); }
+function profileIdentityKey(p) {
+  /* BUILD 2064 (M-1): custom identity includes the raw JSON
+   * hash — same name/first-server customs are distinct. */
+  if (EP.isCustomProfile && EP.isCustomProfile(p)) {
+    return [p.subId || '', p.protocol, EP.customConfigHash(p.configText)].join('|');
+  }
+  return [p.subId || '', p.name || '', p.address || '', p.port || ''].join('|');
+}
 function carryTrafficCounters(freshList, oldList) {
   const byKey = new Map();
   for (const p of (oldList || [])) {
@@ -654,6 +661,26 @@ async function addProfiles(list) {
 
 /* ---------- import (B-3) ---------- */
 async function importLinksText(text) {
+  /* BUILD 2064 (M-1): pasted JSON — a full Xray config, a
+   * single outbound, or an array of either — imports as
+   * verbatim custom profile(s). Nothing is reduced to a
+   * first outbound; bad entries are named, never dropped
+   * silently. (QR payloads ride this same path.) */
+  const trimmedImport = String(text || '').trim();
+  if (trimmedImport.startsWith('{') || trimmedImport.startsWith('[')) {
+    const parsed = EP.parseCustomJsonList(trimmedImport);
+    /* JSON-lines also starts with '{': a whole-text syntax
+     * failure falls through to the per-line path below. */
+    if (parsed.profiles.length || !/valid JSON/.test(parsed.errors[0] || '')) {
+    if (!parsed.profiles.length) throw new Error(parsed.errors[0] || 'Nothing importable in that JSON.');
+    const deduped = EP.dedupeProfiles(parsed.profiles);
+    await addProfiles(deduped.profiles);
+    return deduped.profiles.length + ' custom config(s) imported' +
+      (deduped.duplicates ? ' (' + deduped.duplicates + ' duplicate(s) skipped)' : '') +
+      (parsed.errors.length ? ' — ' + parsed.errors.length + ' entr' +
+        (parsed.errors.length === 1 ? 'y' : 'ies') + ' skipped: ' + parsed.errors[0] : '');
+    }
+  }
   /* BUILD 2062 (O-5): a pasted Clash YAML block (proxies:) imports
    * through the bundled YAML parser, not the link parser. */
   if (/^proxies\s*:/m.test(String(text || ''))) {
@@ -665,6 +692,13 @@ async function importLinksText(text) {
   const lines = String(text || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   const added = [], errs = [];
   for (const line of lines) {
+    /* BUILD 2064 (M-1): a compact JSON line among links is a
+     * custom config/outbound; its error never echoes it. */
+    if (line.startsWith('{')) {
+      try { added.push(EP.parseCustomJson(line)); }
+      catch (e) { errs.push('JSON config: ' + e.message); }
+      continue;
+    }
     try { added.push(EP.parseLink(line)); } catch (e) { errs.push(e.message); }
   }
   if (!added.length) throw new Error(errs[0] || 'Nothing importable in that text.');
@@ -1891,7 +1925,8 @@ function paintEnginePage() {
       const live = liveProfileOf(p);
       const pingMs = (live && live.ms != null) ? live.ms : p.ping;
       const grp = (live && live.group) || p.group;
-      const bits = [(PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + secLabel(p.security) : ''), p.address + ':' + p.port];
+      const bits = [(PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + secLabel(p.security) : ''),
+        p.address ? p.address + ':' + p.port : 'verbatim JSON']; // BUILD 2064 (M-1)
       if (pingMs != null) bits.push(pingMs + ' ms');
       if (grp) bits.push(((live && live.builtin) || String(p.subId || '').indexOf('builtin-') === 0 ? 'Built-in · ' : '') + grp);
       setCard(card, 'V2Ray', displayNameOf(p), bits.join(' · '));
@@ -2053,7 +2088,8 @@ function poolProfilesForConnect(profile) {
   const measuredMs = x => (typeof x.ping === 'number' ? x.ping
     : (typeof x.lastPingMs === 'number' ? x.lastPingMs : null));
   const members = (store.profiles || [])
-    .filter(x => x && x.engine !== 'singbox' && !x.quarantined &&
+    /* BUILD 2064 (M-1): custom profiles never join the pool. */
+    .filter(x => x && x.engine !== 'singbox' && !EP.isCustomProfile(x) && !x.quarantined &&
       measuredMs(x) !== null &&
       (!profile || x.id !== profile.id) &&
       (subId ? x.subId === subId : true))
@@ -2076,6 +2112,8 @@ function chainProfileForConnect(profile) {
   if (!hop) throw new Error('Proxy chain is on but no hop profile is chosen — pick one in Settings (Routing) or turn the chain off.');
   if (profile && hop.id === profile.id) throw new Error('Proxy chain hop cannot be the selected profile itself — pick a different hop in Settings.');
   if (hop.engine === 'singbox') throw new Error('Chain hop "' + hop.name + '" runs on the sing-box core and cannot be an Xray chain hop — pick an Xray profile.');
+  /* BUILD 2064 (M-1): custom profiles cannot be the hop. */
+  if (EP.isCustomProfile(hop)) throw new Error('Chain hop "' + hop.name + '" is a custom profile and cannot be a chain hop — pick a regular Xray profile in Settings.');
   if (hop.quarantined) throw new Error('Chain hop "' + hop.name + '" is quarantined — restore it on the Servers page or pick another hop.');
   return hop;
 }
@@ -2147,6 +2185,61 @@ function singboxConnectOpts(extra) {
     customRules: customRulesList(), // BUILD 2063 (F-1): translated, untranslatable fails by name
   }, extra || {});
 }
+/* BUILD 2064 (M-1): the custom-profile connect plan, shared
+ * by both V2Ray connect sites (donor face + toggleConnect).
+ * Incompatible Ember features refuse BY NAME before anything
+ * starts (no ByeDPI hop is ever started for a custom
+ * profile); the verbatim build itself refuses privacy /
+ * conflict shapes by name (profiles.js). The proof path is
+ * unchanged: ProcEngine SOCKS proof on the controller port,
+ * TUN bridge, through-TUN proof — Connected is still earned
+ * only by traffic. */
+function customConnectPlan(p, socksPort, proxyMode, lanAuth) {
+  const bad = [];
+  if (settingGet('poolEnabled') === true) bad.push('the balancer pool');
+  if (settingGet('chainEnabled') === true) bad.push('the proxy chain');
+  if (settingGet('byedpiHop') === true) bad.push('the ByeDPI hop');
+  if (p.protocol === EP.CUSTOM_PROTOCOL &&
+      customRulesList().some(r => r && r.enabled !== false)) bad.push('custom routing rules');
+  if (p.protocol === EP.CUSTOM_OUTBOUND_PROTOCOL) {
+    if (settingGet('fragment') === true) bad.push('fragment');
+    if (settingGet('mux') === true) bad.push('mux');
+  }
+  if (bad.length) {
+    throw new Error('"' + p.name + '" is a ' +
+      (p.protocol === EP.CUSTOM_PROTOCOL ? 'verbatim custom config' : 'custom outbound') +
+      ' — ' + bad.join(', ') + ' cannot apply to it. Turn ' +
+      (bad.length === 1 ? 'it' : 'them') + ' off in Settings, or pick a regular profile.');
+  }
+  const opts = xrayConnectOpts({
+    socksPort, lanAuth: lanAuth || null, hop: null,
+    proofUdp: !proxyMode,
+  }, p);
+  return EP.buildCustomXrayConfig(p, opts);
+}
+/* After a custom connect proves: state plainly what ran,
+ * what Ember added, and whether counters exist. The
+ * metrics port is noted only when counters are real; 0 =
+ * honestly unavailable (the poller stays quiet). */
+function noteCustomConnected(p, built) {
+  noteMetricsPortConnected(built.trafficAvailable ? built.metricsPort : 0);
+  shellLog('shell custom connect profile=' + p.name + ' protocol=' + p.protocol +
+    ' proofInbound=' + (built.proofInbound.tag || '(untagged)') +
+    ' injected=' + built.proofInbound.injected +
+    ' trafficAvailable=' + built.trafficAvailable);
+  if (p.protocol === EP.CUSTOM_PROTOCOL) {
+    showSvcNote('Custom config connected verbatim — Ember DNS, routing preset and sniffing settings do not apply to it. ' +
+      (built.proofInbound.injected
+        ? 'Ember added its loopback proof SOCKS inbound (' + EP.EMBER_PROOF_INBOUND_TAG + ') for the tunnel proof. '
+        : 'Your loopback SOCKS inbound is used for the tunnel proof. ') +
+      (built.trafficAvailable ? 'Traffic counters come from the config\'s own stats/metrics.'
+        : 'Traffic counters are unavailable: the config has no stats/metrics section' +
+          (Number(settingGet('sessionBudgetMb')) > 0
+            ? ', so the session data budget cannot be enforced for it.' : '.')));
+  } else {
+    showSvcNote('Custom outbound connected — your outbound runs as written; Ember DNS and routing apply around it.');
+  }
+}
 /* H-R6: does per-app routing send Ember's own process (the
  * proof fetch runs in the main process) direct? Include mode
  * tunnels only listed apps; exclude mode bypasses listed. */
@@ -2214,26 +2307,41 @@ async function startV2rayDonorFace() {
     trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
     return sb;
   }
-  if (!['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'wireguard', 'masque'].includes(p.protocol)) { // BUILD 2063 (C-5)
+  if (!['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'wireguard', 'masque',
+    EP.CUSTOM_PROTOCOL, EP.CUSTOM_OUTBOUND_PROTOCOL].includes(p.protocol)) { // BUILD 2063 (C-5) + 2064 (M-1)
     throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
   }
   const lanPass = settingGet('lanSharing')
     ? await secretsGet('lanAuthPass').catch(() => null) : null;
+  const donorSocksPort = (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort');
+  /* BUILD 2064 (M-1): custom profiles build verbatim through
+   * the shared plan (named refusals before anything starts);
+   * the proof path below is the same one regular profiles
+   * earn Connected through. */
+  const customBuilt = EP.isCustomProfile(p)
+    ? customConnectPlan(p, donorSocksPort, proxyMode,
+        lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null)
+    : null;
   let hop = null;
-  if (settingGet('byedpiHop') === true) {
+  if (!customBuilt && settingGet('byedpiHop') === true) {
     await BYEDPI.startForHop();
     v2rayHopActive = true;
     hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
   }
   try {
-    const connectOpts = xrayConnectOpts({
-      socksPort: (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort'),
-      lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
-      hop,
-    }, p); // BUILD 2063 (F-1/F-5)
-    const cfg = EP.buildXrayConfig(p, connectOpts);
-    await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts((CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort')) });
-    noteMetricsPortConnected(connectOpts.metricsPort); // M-R8: only on success
+    if (customBuilt) {
+      await CTRLS.v2ray.start([], JSON.stringify(customBuilt.config, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(donorSocksPort) });
+      noteCustomConnected(p, customBuilt);
+    } else {
+      const connectOpts = xrayConnectOpts({
+        socksPort: donorSocksPort,
+        lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
+        hop,
+      }, p); // BUILD 2063 (F-1/F-5)
+      const cfg = EP.buildXrayConfig(p, connectOpts);
+      await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(donorSocksPort) });
+      noteMetricsPortConnected(connectOpts.trafficAccounting === false ? 0 : connectOpts.metricsPort); // M-R8: only on success; 0 = counters off by setting
+    }
   } catch (e) {
     if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
     throw e;
@@ -2866,7 +2974,7 @@ function injectPoolChainRow() {
       '<div class="kv"><span class="k">Hop config</span><span class="v" id="chain-hop" style="cursor:pointer">' +
         esc(hop ? hop.name : 'Not chosen') + ' ›</span></div>' +
       '<div class="note" style="margin-top:8px">Applies on the next V2Ray connect. Rules with a balancer tag resolve to this pool. ' +
-      'Sing-box configs cannot join the pool or be the hop. Nothing is left behind after quit.</div>';
+      'Sing-box and custom configs cannot join the pool or be the hop. Nothing is left behind after quit.</div>';
     const rerender = () => { paint(); renderPanel(); };
     panel.querySelector('#pool-toggle').onclick = async () => {
       await persistSetting('poolEnabled', !poolOn); rerender();
@@ -2895,7 +3003,8 @@ function injectPoolChainRow() {
       showSvcNote('Proxy chain ' + (!chainOn ? 'on' : 'off') + ' — applies on the next V2Ray connect.');
     };
     panel.querySelector('#chain-hop').onclick = e => {
-      const candidates = (store.profiles || []).filter(x => x && x.engine !== 'singbox' && !x.quarantined).slice(0, 40);
+      /* BUILD 2064 (M-1): custom profiles are never hop candidates. */
+      const candidates = (store.profiles || []).filter(x => x && x.engine !== 'singbox' && !EP.isCustomProfile(x) && !x.quarantined).slice(0, 40);
       if (!candidates.length) { showSvcError(new Error('No Xray configs available to be the hop — import one on the Servers page first.')); return; }
       showMenu(e.currentTarget, candidates.map(x => ({
         label: x.name + ' (' + (x.protocol || '?') + ')',
@@ -3077,7 +3186,16 @@ function renderRoutingPanel(panel, paintSummary) {
  * (validation + link regeneration) and persistProfiles (the
  * vault split — credentials never persist plaintext). */
 function openProfileEditor(original) {
-  const isNew = !original;
+  /* BUILD 2064 (M-1): a blank custom profile (id '') is new. */
+  const isNew = !original || !original.id;
+  const isCustom = !!(original && EP.isCustomProfile(original));
+  /* A custom config that connect would refuse (privacy /
+   * conflict gate) says so in the editor, before connect. */
+  let customRefusal = '';
+  if (isCustom && original.id) {
+    try { EP.buildCustomXrayConfig(original, { socksPort: 10808, proofUdp: true }); }
+    catch (e) { customRefusal = String(e.message || e); }
+  }
   let values = EP.profileEditorValues(original || EP.blankProfile('vless'));
   let showSecrets = false;
   const wrap = document.createElement('div');
@@ -3127,11 +3245,11 @@ function openProfileEditor(original) {
         if (f.secret && !showSecrets) {
           const has = v != null && v !== '' && !(typeof v === 'object' && !Object.keys(v).length);
           return '<label class="note" style="grid-column:1 / -1">' + esc(f.label) + req +
-            '<textarea class="fieldbox" data-pe-key="' + f.key + '" data-pe-masked="1" rows="3" style="width:100%" autocomplete="off" spellcheck="false" readonly>' +
+            '<textarea class="fieldbox" data-pe-key="' + f.key + '" data-pe-masked="1" rows="' + (f.rows || 3) + '" style="width:100%" autocomplete="off" spellcheck="false" readonly>' +
             (has ? '•••••••• (hidden — Show secrets reveals)' : '') + '</textarea></label>';
         }
         return '<label class="note" style="grid-column:1 / -1">' + esc(f.label) + req +
-          '<textarea class="fieldbox" data-pe-key="' + f.key + '" rows="3" style="width:100%" autocomplete="off" spellcheck="false">' +
+          '<textarea class="fieldbox" data-pe-key="' + f.key + '" rows="' + (f.rows || 3) + '" style="width:100%" autocomplete="off" spellcheck="false">' +
           esc(typeof v === 'object' && v ? JSON.stringify(v, null, 1) : (v || '')) + '</textarea></label>';
       }
       /* M-R4: mask by the secret FLAG (path/serviceName are
@@ -3144,15 +3262,28 @@ function openProfileEditor(original) {
     const unknown = original
       ? Object.keys(original.params || {}).filter(k =>
           !fields.some(f => f.key === k) &&
-          !['shadowTls'].includes(k))
+          !['shadowTls', 'outboundProtocol'].includes(k))
       : [];
     panel.innerHTML =
       '<div class="micro-o">' + (isNew ? 'Add profile manually' : 'Edit profile') + '</div>' +
       '<div style="font-size:17px;font-weight:700;margin-top:4px">' +
-      esc(isNew ? 'New profile' : (original.name || 'Profile')) + '</div>' +
-      '<div class="note" style="margin-top:4px">Every field the link parsers carry. ' +
-      'Credentials stay in the encrypted vault; the share link is regenerated from these fields on save. ' +
-      'Saving checks the profile builds a valid core config — it does not test the connection.' +
+      esc(isNew && !isCustom ? 'New profile' : ((original && original.name) || 'Profile')) + '</div>' +
+      '<div class="note" style="margin-top:4px">' +
+      (isCustom
+        ? (original.protocol === EP.CUSTOM_PROTOCOL
+          ? 'This config runs <b>verbatim</b> — every outbound, routing and DNS section as written. ' +
+            'Ember DNS, routing preset, sniffing and traffic-accounting settings do not apply to it; ' +
+            'Ember only reuses your loopback SOCKS inbound or adds its named proof SOCKS inbound (' +
+            EP.EMBER_PROOF_INBOUND_TAG + ') for the tunnel proof. The balancer pool, proxy chain, ByeDPI hop ' +
+            'and custom routing rules refuse by name while this profile is selected. ' +
+            'The raw JSON stays in the encrypted vault.'
+          : 'This outbound runs <b>as written</b>, unknown keys kept. Ember DNS, routing preset and ' +
+            'custom routing rules apply around it; the balancer pool, proxy chain, ByeDPI hop, mux and ' +
+            'fragment refuse by name while this profile is selected. The raw JSON stays in the encrypted vault.') +
+          (customRefusal ? ' <b>Connect will refuse this config: ' + esc(customRefusal) + '</b>' : '')
+        : 'Every field the link parsers carry. ' +
+          'Credentials stay in the encrypted vault; the share link is regenerated from these fields on save. ' +
+          'Saving checks the profile builds a valid core config — it does not test the connection.') +
       (original && original.subId
         ? ' <b>This is a subscription profile: the next subscription update overwrites these edits.</b>' : '') +
       (unknown.length ? ' Extra stored fields kept as-is: ' + esc(unknown.join(', ')) + '.' : '') +
@@ -3195,7 +3326,9 @@ function openProfileEditor(original) {
         }
         close();
         showSvcNote((isNew ? 'Profile added: "' : 'Profile saved: "') + edited.name +
-          '" — credentials are in the vault; applies on the next connect.');
+          (EP.isCustomProfile(edited)
+            ? '" — the raw JSON is in the vault; applies on the next connect.'
+            : '" — credentials are in the vault; applies on the next connect.'));
         refreshRailStates();
         if (currentScreen === 'servers') renderServersPage(); else render();
       } catch (e) {
@@ -3215,7 +3348,9 @@ async function copyShareLink(p) {
     else if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(EP.buildShareLink(p));
     } else throw new Error('Clipboard is unavailable in this build.');
-    showSvcNote('Share link copied for "' + p.name + '" — it contains the profile credentials; share it only with who should use it.');
+    showSvcNote(EP.isCustomProfile(p)
+      ? 'Custom config JSON copied for "' + p.name + '" — it contains the profile credentials; share it only with who should use it.'
+      : 'Share link copied for "' + p.name + '" — it contains the profile credentials; share it only with who should use it.');
   } catch (e) { showSvcError(e); }
 }
 function showProfileQr(p) {
@@ -3231,11 +3366,13 @@ function showProfileQr(p) {
     '<div class="micro-o">Share QR code</div>' +
     '<div style="font-size:16px;font-weight:700;margin-top:4px">' + esc(p.name || 'Profile') + '</div>' +
     '<div class="note" style="margin:6px 0 12px">Scan with another Ember / Xray client. ' +
-    'The code carries the profile credentials.</div>' +
+    'The code carries the profile credentials.' +
+    (EP.isCustomProfile(p) ? ' A custom config only fits a QR code when its JSON is small.' : '') + '</div>' +
     '<canvas id="profile-qr-canvas" style="background:#fff;border-radius:10px"></canvas>' +
     '<div class="note" id="profile-qr-error" style="color:var(--red);margin-top:8px;display:none"></div>' +
     '<div style="display:flex;gap:8px;justify-content:center;margin-top:14px">' +
-    '<span class="btn" id="profile-qr-copy" style="cursor:pointer">Copy share link</span>' +
+    '<span class="btn" id="profile-qr-copy" style="cursor:pointer">' +
+    (EP.isCustomProfile(p) ? 'Copy config JSON' : 'Copy share link') + '</span>' +
     '<span class="btn btn-o" id="profile-qr-close" style="cursor:pointer">Close</span></div>';
   wrap.appendChild(panel);
   document.body.appendChild(wrap);
@@ -3248,7 +3385,8 @@ function showProfileQr(p) {
   const canvas = panel.querySelector('#profile-qr-canvas');
   if (!window.EmberQr || typeof window.EmberQr.encodeToCanvas !== 'function') {
     const err = panel.querySelector('#profile-qr-error');
-    err.textContent = 'QR generation is unavailable in this build — use Copy share link.';
+    err.textContent = 'QR generation is unavailable in this build — use ' +
+      (EP.isCustomProfile(p) ? 'Copy config JSON.' : 'Copy share link.');
     err.style.display = 'block';
     return;
   }
@@ -3375,6 +3513,12 @@ function syncTogglesForKey(key, value) {
 /* ---------- chip buttons on engine pages ---------- */
 async function pingProfileInto(p, el) {
   if (!p) { showSvcError(new Error('No profile selected to ping.')); return; }
+  /* BUILD 2064 (M-1): no single server to TCP-ping — named,
+   * never a ping to an empty host or a misleading number. */
+  if (!p.address || !p.port) {
+    showSvcError(new Error('"' + p.name + '" has no single server address to TCP-ping — use the subscription Ping for a through-tunnel measurement.'));
+    return;
+  }
   const old = el.textContent;
   el.textContent = 'Pinging…';
   const r = await apiPost('/api/net/tcp-ping', { host: p.address, port: p.port, timeoutMs: 3000 }).catch(e => ({ ok: false, error: String(e.message || e) }));
@@ -5912,19 +6056,24 @@ async function speedTestProfile(p) {
     const port = (live.ctrl && live.ctrl.cfg && live.ctrl.cfg.socksPort) || settingGet('socksPort');
     return apiPost('/api/net/speed-test', { socksPort: port, url: SPEED_TEST_URL });
   }
-  if (!['vless', 'vmess', 'trojan', 'ss', 'socks'].includes(p.protocol)) {
+  if (!['vless', 'vmess', 'trojan', 'ss', 'socks',
+    EP.CUSTOM_PROTOCOL, EP.CUSTOM_OUTBOUND_PROTOCOL].includes(p.protocol)) {
     throw new Error('Speed test runs on the Xray engine — "' + p.name + '" (' + p.protocol + ') cannot be speed-tested.');
   }
   const { exePath } = window.EmberControllers;
-  const cfg = EP.buildXrayConfig(p, {
-    dnsHosts: settingGet('dnsHosts') || [],
-    socksPort: SPEED_TEST_PORT,
-    remoteDns: settingGet('remoteDns'), domainStrategy: settingGet('domainStrategy'),
-    routingPreset: settingGet('routingPreset'), sniffing: settingGet('sniffing'),
-    fakeDns: settingGet('fakeDns'), dnsPreset: settingGet('dnsPreset'),
-    dnsTransport: settingGet('dnsTransport'), localDns: settingGet('localDns'),
-    listenAddress: settingGet('listenAddress'), trafficAccounting: false,
-  });
+  /* BUILD 2064 (M-1): a full custom config speed-tests
+   * verbatim (+ proof SOCKS on the scratch port). */
+  const cfg = p.protocol === EP.CUSTOM_PROTOCOL
+    ? EP.buildCustomXrayConfig(p, { socksPort: SPEED_TEST_PORT }).config
+    : EP.buildXrayConfig(p, {
+      dnsHosts: settingGet('dnsHosts') || [],
+      socksPort: SPEED_TEST_PORT,
+      remoteDns: settingGet('remoteDns'), domainStrategy: settingGet('domainStrategy'),
+      routingPreset: settingGet('routingPreset'), sniffing: settingGet('sniffing'),
+      fakeDns: settingGet('fakeDns'), dnsPreset: settingGet('dnsPreset'),
+      dnsTransport: settingGet('dnsTransport'), localDns: settingGet('localDns'),
+      listenAddress: settingGet('listenAddress'), trafficAccounting: false,
+    });
   const name = 'xray-speedtest';
   try {
     await svc('proc.start', { name, exe: exePath('xray', 'xray.exe'),
@@ -5958,19 +6107,24 @@ async function dnsPingProfile(p, dnsChain) {
       .catch(e => ({ ok: false, error: String(e.message || e) }));
     return { r, dnsServer };
   }
-  if (!['vless', 'vmess', 'trojan', 'ss', 'socks'].includes(p.protocol)) {
+  if (!['vless', 'vmess', 'trojan', 'ss', 'socks',
+    EP.CUSTOM_PROTOCOL, EP.CUSTOM_OUTBOUND_PROTOCOL].includes(p.protocol)) {
     throw new Error('"' + p.name + '" (' + p.protocol + ') has no Xray scratch instance to probe through — connect it first.');
   }
   const { exePath } = window.EmberControllers;
-  const cfg = EP.buildXrayConfig(p, {
-    dnsHosts: settingGet('dnsHosts') || [],
-    socksPort: SPEED_TEST_PORT,
-    remoteDns: settingGet('remoteDns'), domainStrategy: settingGet('domainStrategy'),
-    routingPreset: settingGet('routingPreset'), sniffing: settingGet('sniffing'),
-    fakeDns: settingGet('fakeDns'), dnsPreset: settingGet('dnsPreset'),
-    dnsTransport: settingGet('dnsTransport'), localDns: settingGet('localDns'),
-    listenAddress: settingGet('listenAddress'), trafficAccounting: false,
-  });
+  /* BUILD 2064 (M-1): DNS probe rides the verbatim config's
+   * own routing (the probe enters via the proof SOCKS). */
+  const cfg = p.protocol === EP.CUSTOM_PROTOCOL
+    ? EP.buildCustomXrayConfig(p, { socksPort: SPEED_TEST_PORT }).config
+    : EP.buildXrayConfig(p, {
+      dnsHosts: settingGet('dnsHosts') || [],
+      socksPort: SPEED_TEST_PORT,
+      remoteDns: settingGet('remoteDns'), domainStrategy: settingGet('domainStrategy'),
+      routingPreset: settingGet('routingPreset'), sniffing: settingGet('sniffing'),
+      fakeDns: settingGet('fakeDns'), dnsPreset: settingGet('dnsPreset'),
+      dnsTransport: settingGet('dnsTransport'), localDns: settingGet('localDns'),
+      listenAddress: settingGet('listenAddress'), trafficAccounting: false,
+    });
   const name = 'xray-speedtest';
   try {
     await svc('proc.start', { name, exe: exePath('xray', 'xray.exe'),
@@ -5991,7 +6145,8 @@ function speedResultText(r) {
 }
 
 /* ---------- Servers page (B-3/H-5) ---------- */
-const PROTO_LABEL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', ss: 'Shadowsocks', hysteria2: 'Hysteria2' };
+const PROTO_LABEL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', ss: 'Shadowsocks', hysteria2: 'Hysteria2',
+  /* BUILD 2064 (M-1) */ custom: 'Custom config', 'custom-outbound': 'Custom outbound' };
 function protoGlyph(p) { return (PROTO_LABEL[p.protocol] || p.protocol || '??').slice(0, 2).toUpperCase(); }
 /* BUILD 2060 win-fresh (P20): security display label for the subs rows
  * (sample: TLS, Reality — never the raw lowercase value). */
@@ -6084,12 +6239,24 @@ function buildServerRow(p) {
   const rowMs = serverRowMs(p);
   const pingTxt = rowMs != null ? `${rowMs} ms<small>${rowMs <= 120 ? 'Fast' : 'Slow'}</small>` : '— ms<small>untested</small>';
   const pingColor = rowMs == null ? 'var(--faint)' : rowMs <= 120 ? 'var(--green)' : rowMs < 400 ? 'var(--amber)' : 'var(--red)';
-  const insecure = p.protocol === 'ss' || p.security === 'none';
+  /* BUILD 2064 (M-1): custom rows state what runs; the
+   * unencrypted badge never guesses from a derived security. */
+  const isCustom = EP.isCustomProfile(p);
+  const insecure = !isCustom && (p.protocol === 'ss' || p.security === 'none');
   const trafficTxt = ((p.upBytes || 0) + (p.downBytes || 0)) > 0
     ? ' · ↓ ' + fmtBytes(p.downBytes || 0) + ' ↑ ' + fmtBytes(p.upBytes || 0) : '';
+  const metaTxt = p.protocol === EP.CUSTOM_PROTOCOL
+    ? 'Custom config · runs verbatim' + (p.address ? ' · ' + p.address + ':' + p.port : '')
+    : p.protocol === EP.CUSTOM_OUTBOUND_PROTOCOL
+      ? 'Custom outbound · ' + ((p.params && p.params.outboundProtocol) || 'raw') +
+        (p.address ? ' · ' + p.address + ':' + p.port : '')
+      : (PROTO_LABEL[p.protocol] || p.protocol) + ' · ' + secLabel(p.security) +
+        ' · ' + p.address + ':' + p.port;
   row.innerHTML = `<div class="flagc">${esc(profileFlag(p))}</div>
     <div class="grow"><div class="nm">${esc(p.name)}</div>
-    <div class="meta">${esc(PROTO_LABEL[p.protocol] || p.protocol)} · ${esc(secLabel(p.security))} · ${esc(p.address)}:${p.port}${trafficTxt}</div>
+    <div class="meta">${esc(metaTxt)}${trafficTxt}</div>
+    ${p.protocol === EP.CUSTOM_PROTOCOL ? '<span class="badge-ns">Verbatim JSON — Ember DNS/routing settings do not apply</span>' : ''}
+    ${p.protocol === EP.CUSTOM_OUTBOUND_PROTOCOL ? '<span class="badge-ns">Raw outbound — Ember DNS/routing apply around it</span>' : ''}
     ${insecure ? '<span class="badge-ns">Not secure — unencrypted</span>' : ''}
     ${p.quarantined ? '<span class="badge-ns">QUARANTINED — restore via ⋮</span>' : ''}</div>
     <div class="pingc" style="color:${pingColor}">${pingTxt}</div>
@@ -6131,7 +6298,7 @@ function buildServerRow(p) {
           await persistProfiles(); renderServersPage();
         } },
       { label: 'Edit…', fn: () => openProfileEditor(p) }, // BUILD 2063 (F-2)
-      { label: 'Copy share link', fn: () => copyShareLink(p) }, // BUILD 2063 (F-3)
+      { label: EP.isCustomProfile(p) ? 'Copy config JSON' : 'Copy share link', fn: () => copyShareLink(p) }, // BUILD 2063 (F-3) + 2064 (M-1)
       { label: 'Show QR code', fn: () => showProfileQr(p) }, // BUILD 2063 (F-3)
       { label: 'Rename', fn: async () => {
           const name = await emberPrompt('Rename profile', p.name);
@@ -6438,7 +6605,7 @@ function wireServersPage() {
         { label: 'Sort: fastest first' + (settingGet('serversSort') === 'fastest' ? ' ✓' : ''),
           fn: async () => { await persistSetting('serversSort', 'fastest'); renderServersPage(); } },
         { label: 'All protocols', fn: () => { serversFilter = 'all'; renderServersPage(); } }];
-      for (const [label, key] of [['VLESS', 'vless'], ['VMess', 'vmess'], ['Trojan', 'trojan'], ['Shadowsocks', 'ss'], ['Hysteria2', 'hysteria2']]) {
+      for (const [label, key] of [['VLESS', 'vless'], ['VMess', 'vmess'], ['Trojan', 'trojan'], ['Shadowsocks', 'ss'], ['Hysteria2', 'hysteria2'], ['Custom config', 'custom'], ['Custom outbound', 'custom-outbound']]) {
         items.push({ label, fn: () => { serversFilter = key; renderServersPage(); } });
       }
       showMenu(b, items);
@@ -6449,12 +6616,15 @@ function wireServersPage() {
     b.style.cursor = 'pointer';
     if (/import/i.test(label)) {
       b.onclick = () => showMenu(b, [
-        { label: 'Paste link…', fn: async () => {
-            const text = await emberPrompt('Paste one or more config links (vless://, vmess://, trojan://, ss://):');
+        { label: 'Paste link or JSON…', fn: async () => {
+            const text = await emberPrompt('Paste config links (vless://, vmess://, trojan://, ss://), a full Xray JSON config, or a single outbound JSON:');
             if (!text) return;
             try { showSvcNote(await importLinksText(text)); } catch (e) { showSvcError(e); }
           } },
         { label: 'Add manually…', fn: () => openProfileEditor(null) }, // BUILD 2063 (F-2)
+        /* BUILD 2064 (M-1): raw-JSON editor entry points. */
+        { label: 'Add custom config…', fn: () => openProfileEditor(EP.blankProfile(EP.CUSTOM_PROTOCOL)) },
+        { label: 'Add custom outbound…', fn: () => openProfileEditor(EP.blankProfile(EP.CUSTOM_OUTBOUND_PROTOCOL)) },
         { label: 'QR image…', fn: () => pickQrImageFile() },
         { label: 'Add subscription…', fn: async () => {
             const url = await emberPrompt('Subscription URL:');
@@ -6531,7 +6701,7 @@ function paintHome() {
     const live = liveProfileOf(p);
     const pingMs = (live && live.ms != null) ? live.ms : p.ping;
     set('home-sel-name', displayNameOf(p));
-    set('home-sel-meta', (PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + secLabel(p.security) : '') + ' · ' + p.address + ':' + p.port + ((p.params && p.params.fp) ? ' · fingerprint ' + p.params.fp : ''));
+    set('home-sel-meta', (PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + secLabel(p.security) : '') + (p.address ? ' · ' + p.address + ':' + p.port : ' · verbatim JSON') + ((p.params && p.params.fp) ? ' · fingerprint ' + p.params.fp : ''));
     const pingEl = document.getElementById('home-sel-ping');
     if (pingEl) pingEl.innerHTML = pingMs != null ? esc(pingMs + ' ms') + ' · <span class="' + (pingMs <= 120 ? 'h-ok' : 'h-slow') + '">' + (pingMs <= 120 ? 'Fast' : 'Slow') + '</span>' : 'Not measured yet';
     /* BUILD 2062 FIX (matrix MATRIX2-2): the Subscription row used
@@ -7600,30 +7770,45 @@ async function toggleConnect(engine) {
           refreshRailStates(); refreshConnectBar();
           return;
         }
-        if (!['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'wireguard', 'masque'].includes(p.protocol)) { // BUILD 2063 (F-1): donor-site parity
+        if (!['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'wireguard', 'masque',
+          EP.CUSTOM_PROTOCOL, EP.CUSTOM_OUTBOUND_PROTOCOL].includes(p.protocol)) { // BUILD 2063 (F-1): donor-site parity + 2064 (M-1)
           throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
         }
         // LAN auth password comes from the vault, never the store.
         const lanPass = settingGet('lanSharing')
           ? await secretsGet('lanAuthPass').catch(() => null) : null;
+        const toggleSocksPort = (c.cfg && c.cfg.socksPort) || settingGet('socksPort');
+        /* BUILD 2064 (M-1): custom profiles build verbatim
+         * through the shared plan — named refusals land
+         * before the ByeDPI hop or the core ever starts; the
+         * proof path is the same one regular profiles use. */
+        const customBuilt = EP.isCustomProfile(p)
+          ? customConnectPlan(p, toggleSocksPort, proxyMode,
+              lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null)
+          : null;
         // ByeDPI hop (task 8): start ciadpi for the hop BEFORE
         // building the config that chains through it; torn down
         // on disconnect and on any connect failure below.
         let hop = null;
-        if (settingGet('byedpiHop') === true) {
+        if (!customBuilt && settingGet('byedpiHop') === true) {
           await BYEDPI.startForHop();
           v2rayHopActive = true;
           hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
         }
         try {
-          const connectOpts = xrayConnectOpts({
-            socksPort: (c.cfg && c.cfg.socksPort) || settingGet('socksPort'),
-            lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
-            hop,
-          }, p); // BUILD 2063 (F-1/F-5)
-          const cfg = EP.buildXrayConfig(p, connectOpts);
-          await c.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts((c.cfg && c.cfg.socksPort) || settingGet('socksPort')) });
-          noteMetricsPortConnected(connectOpts.metricsPort); // M-R8
+          if (customBuilt) {
+            await c.start([], JSON.stringify(customBuilt.config, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(toggleSocksPort) });
+            noteCustomConnected(p, customBuilt);
+          } else {
+            const connectOpts = xrayConnectOpts({
+              socksPort: toggleSocksPort,
+              lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
+              hop,
+            }, p); // BUILD 2063 (F-1/F-5)
+            const cfg = EP.buildXrayConfig(p, connectOpts);
+            await c.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(toggleSocksPort) });
+            noteMetricsPortConnected(connectOpts.trafficAccounting === false ? 0 : connectOpts.metricsPort); // M-R8; 0 = counters off by setting
+          }
         } catch (e) {
           if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
           throw e;

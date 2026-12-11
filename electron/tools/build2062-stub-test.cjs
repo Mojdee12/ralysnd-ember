@@ -72,7 +72,8 @@ check('B-1 Settings MTU row cycles Automatic (1400)', src('renderer/app.js').inc
 const appSrc = src('renderer/app.js');
 const ctrlSrc = src('renderer/controllers.js');
 const proofSites = (appSrc.match(/v2rayProofOpts\(/g) || []).length;
-check('B-2 v2rayProofOpts used at 4 connect sites (+1 definition = 5)', proofSites === 5, 'found ' + proofSites);
+/* BUILD 2064 (M-1): +2 custom connect branches (donor + toggle). */
+check('B-2 v2rayProofOpts used at 6 connect sites (+1 definition = 7)', proofSites === 7, 'found ' + proofSites);
 check('B-2 proof opts demand proofBeforeTun', /function v2rayProofOpts[\s\S]{0,400}proofBeforeTun:\s*true/.test(appSrc));
 check('B-2 proof fetches through the SOCKS port (speed.cloudflare.com)', src('renderer/controllers.js').includes('speed.cloudflare.com/__down?bytes=1000'));
 check('B-2 fetchThroughSocksProof exported', src('renderer/controllers.js').includes('fetchThroughSocksProof,'));

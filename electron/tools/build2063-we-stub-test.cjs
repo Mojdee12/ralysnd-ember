@@ -112,8 +112,9 @@ async function bridgeArgs(perApp) {
   check('H-3 renderer covers lantern in KILLSWITCH_ENGINES',
     /KILLSWITCH_ENGINES = \['v2ray', 'mozilla', 'lantern'\]/.test(app));
   check('H-3 old not-covered warning gone', !app.includes('does not cover Lantern'));
-  check('O-2 perAppOpts at 5 connect sites (4 V2Ray + Mozilla)',
-    (app.match(/perApp: perAppOpts\(\)/g) || []).length === 5,
+  /* BUILD 2064 (M-1): +2 custom connect branches. */
+  check('O-2 perAppOpts at 7 connect sites (6 V2Ray + Mozilla)',
+    (app.match(/perApp: perAppOpts\(\)/g) || []).length === 7,
     'found ' + (app.match(/perApp: perAppOpts\(\)/g) || []).length);
   check('O-2 defaults OFF in main + renderer mirror',
     /perAppEnabled: false/.test(src('main.js')) && /perAppEnabled: false/.test(app));

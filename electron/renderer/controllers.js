@@ -2946,7 +2946,12 @@ const trafficPoller = {
     } else {
       /* BUILD 2063 (PattNG low): the session's metrics port is
        * allocated per connect (app.js allocateMetricsPort);
-       * 49201 is only the pre-allocation fallback. */
+       * 49201 is only the pre-allocation fallback.
+       * BUILD 2064 (M-1): an explicit 0 means counters are
+       * honestly unavailable this session (custom config
+       * without stats/metrics, or accounting off) — stay
+       * quiet, never poll a stale port or raise the alarm. */
+      if (typeof window !== 'undefined' && window.__emberMetricsPort === 0) return;
       const metricsPort = (typeof window !== 'undefined' && Number(window.__emberMetricsPort)) || 49201;
       r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:' + metricsPort + '/debug/vars' }).catch(() => null);
       if (!r || !r.ok) { this.noteFailure('endpoint'); return; }
