@@ -1007,7 +1007,7 @@ function refreshRailStates() {
     const prMs = (prLive && prLive.ms != null) ? prLive.ms : (pr ? pr.ping : null);
     sEl.textContent = live
       ? (ENGINE_LABEL[selEng] || selEng) + ' · ' + (pr ? cityCountryOf(pr) : '—') + (prMs != null ? ' · ' + prMs + ' ms' : '') + (pr ? ' · ' + fmtBytes(pr.upBytes || 0) + ' up / ' + fmtBytes(pr.downBytes || 0) + ' down' : '')
-      : 'No tunnel.';
+      : 'No tunnel. ' + (store.profiles || []).length + ' configs ready.';
   }
   apiPost('/api/protection', { word: live ? 'Protected' : 'Not protected' }).catch(() => {}); // P-6: fire-and-forget, never depends on a reply
 }
@@ -3795,7 +3795,6 @@ function speedResultText(r) {
 
 /* ---------- Servers page (B-3/H-5) ---------- */
 const PROTO_LABEL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', ss: 'Shadowsocks', hysteria2: 'Hysteria2' };
-const CHIP_TO_PROTO = { 'All': 'all', 'VLESS': 'vless', 'VMess': 'vmess', 'Trojan': 'trojan', 'Shadowsocks': 'ss', 'Hysteria2': 'hysteria2' };
 function protoGlyph(p) { return (PROTO_LABEL[p.protocol] || p.protocol || '??').slice(0, 2).toUpperCase(); }
 /* BUILD 2060 win-fresh (P20): security display label for the subs rows
  * (sample: TLS, Reality — never the raw lowercase value). */
@@ -3825,97 +3824,224 @@ function liveProfileOf(p) {
   } catch (e) { /* subs unavailable */ }
   return null;
 }
-function renderServersPage() {
-  const list = document.querySelector('.srvlist');
-  if (!list) return;
+let serversGroup = 'all'; // BUILD 2062 (B-5): the chip filter — all | v2ray | mozilla | lantern | fast
+const serversExpanded = new Set(); // group ids showing all their rows (not just the first 12)
+const SERVERS_GROUP_ROWS = 12; // rows shown per group before "+N more" (the sample shows 12)
+/* BUILD 2062 (B-5): the Servers page is the approved win-fresh
+ * grouped view — TWO subscription columns (one panel per
+ * subscription group, "Built-in · DarkPX · N" + "Best NN ms"),
+ * filter chips (All / V2Ray / Mozilla / Lantern / Fast < 100 ms),
+ * ADD SUBSCRIPTION + FILTER buttons, search. The old flat list +
+ * right inspector is gone: the sample has neither, and the
+ * inspector's jobs moved to where the sample puts them — Connect
+ * and Ping live in each row's kebab menu, per-subscription Ping
+ * on the V2Ray page, DNS on the Settings page. Rows stay capped
+ * (B-4: 200 rendered rows max; 12 per group before "+N more"). */
+function serverGroups() {
+  const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
   const profiles = store.profiles || [];
-  list.innerHTML = '';
-  const head = document.createElement('div');
-  head.className = 'growhead';
-  head.innerHTML = `<div><span class="micro">My configs</span><div class="ds">${profiles.length} config(s) stored on this device</div></div>`;
-  list.appendChild(head);
-  /* BUILD 2062 (B-4): the list is CAPPED — at most
-   * SERVERS_RENDER_CAP rows are built per paint. A DarkPX refresh
-   * puts ~5,215 profiles in the store; rendering one DOM row per
-   * profile froze the page. The footer row below says exactly how
-   * many matching configs were left out; the filter / search
-   * narrows to the rest. */
-  const SERVERS_RENDER_CAP = 200;
-  let shown = 0, matched = 0;
-  for (const p of profiles) {
-    if (serversFilter !== 'all' && p.protocol !== serversFilter) continue;
-    if (serversQuery && !(p.name + ' ' + p.address + ' ' + p.protocol).toLowerCase().includes(serversQuery)) continue;
-    matched++;
-    if (shown >= SERVERS_RENDER_CAP) continue;
-    shown++;
-    const row = document.createElement('div');
-    row.className = 'srvrow' + (p.id === store.selectedProfileId ? ' sel' : '');
-    const liveRow = liveProfileOf(p);
-    const rowMs = (liveRow && liveRow.ms != null) ? liveRow.ms : p.ping;
-    const pingTxt = rowMs != null ? `${rowMs} ms<small>${rowMs <= 120 ? 'Fast' : 'Slow'}</small>` : '— ms<small>untested</small>';
-    const pingColor = rowMs == null ? 'var(--faint)' : rowMs <= 120 ? 'var(--green)' : rowMs < 400 ? 'var(--amber)' : 'var(--red)';
-    const insecure = p.protocol === 'ss' || p.security === 'none';
-    const trafficTxt = ((p.upBytes || 0) + (p.downBytes || 0)) > 0
-      ? ' · ↓ ' + fmtBytes(p.downBytes || 0) + ' ↑ ' + fmtBytes(p.upBytes || 0) : '';
-    row.innerHTML = `<div class="flagc">${esc(profileFlag(p))}</div>
-      <div class="grow"><div class="nm">${esc(p.name)}</div>
-      <div class="meta">${esc(PROTO_LABEL[p.protocol] || p.protocol)} · ${esc(secLabel(p.security))} · ${esc(p.address)}:${p.port}${trafficTxt}</div>
-      ${insecure ? '<span class="badge-ns">Not secure — unencrypted</span>' : ''}
-      ${p.quarantined ? '<span class="badge-ns">QUARANTINED — restore via ⋮</span>' : ''}</div>
-      <div class="pingc" style="color:${pingColor}">${pingTxt}</div>
-      <span class="kebab" title="Rename / delete">⋮</span>`;
-    row.style.cursor = 'pointer';
-    row.onclick = async () => {
-      store.selectedProfileId = p.id;
-      await storeSet('selectedProfileId', p.id);
-      renderServersPage();
-    };
-    const kebab = row.querySelector('.kebab');
-    kebab.onclick = ev => {
-      ev.stopPropagation();
-      showMenu(kebab, [
-        ...(p.quarantined ? [{ label: 'Restore from quarantine', fn: async () => {
-            p.quarantined = false; p.failStreak = 0;
-            await persistProfiles(); renderServersPage();
-            showSvcNote('"' + p.name + '" restored from quarantine.');
-          } }] : []),
-        { label: 'Reset traffic', fn: async () => {
-            p.upBytes = 0; p.downBytes = 0;
-            await persistProfiles(); renderServersPage();
-          } },
-        { label: 'Rename', fn: async () => {
-            const name = await emberPrompt('Rename profile', p.name);
-            if (!name || !name.trim()) return;
-            p.name = name.trim();
-            await persistProfiles(); renderServersPage();
-          } },
-        { label: 'Delete', fn: async () => {
-            if (!(await emberConfirm('Delete "' + p.name + '"?'))) return;
-            store.profiles = (store.profiles || []).filter(x => x.id !== p.id);
-            await deleteProfileCredentials(p.id);
-            if (store.selectedProfileId === p.id) {
-              store.selectedProfileId = store.profiles.length ? store.profiles[0].id : null;
-              await storeSet('selectedProfileId', store.selectedProfileId);
-            }
-            await persistProfiles(); renderServersPage();
-          } },
-      ]);
-    };
-    list.appendChild(row);
+  const byId = new Map();
+  const groups = [];
+  const addTo = (key, title, builtin, p) => {
+    let g = byId.get(key);
+    if (!g) { g = { id: key, name: title, builtin: !!builtin, profiles: [] }; byId.set(key, g); groups.push(g); }
+    g.profiles.push(p);
+  };
+  if (S && typeof S.subscriptionGroups === 'function') {
+    const subs = S.subscriptionGroups() || [];
+    const bySubId = new Map(subs.map(g => [g.id, g]));
+    for (const p of profiles) {
+      const sub = p.subId ? bySubId.get(p.subId) : null;
+      if (sub) addTo('sub:' + sub.id, (sub.builtin ? 'Built-in \u00b7 ' : '') + sub.name, sub.builtin, p);
+      else addTo('imported', 'Imported', false, p);
+    }
+    // A subscription with members only in the module (not yet synced
+    // to the store) still gets its panel, from the module's rows.
+    for (const g of subs) {
+      if (!byId.has('sub:' + g.id) && (g.profiles || []).length) {
+        const mg = { id: 'sub:' + g.id, name: (g.builtin ? 'Built-in \u00b7 ' : '') + g.name, builtin: !!g.builtin,
+          profiles: (g.profiles || []).map(r => (store.profiles || []).find(x => x.id === r.id) || null).filter(Boolean) };
+        if (mg.profiles.length) { byId.set(mg.id, mg); groups.push(mg); }
+      }
+    }
+  } else {
+    for (const p of profiles) addTo('g:' + (p.group || 'Imported'), p.group || 'Imported', false, p);
   }
-  if (matched > shown) {
-    const more = document.createElement('div');
-    more.className = 'srvrow';
-    more.innerHTML = '<div class="grow"><div class="nm">Showing ' + shown + ' of ' + matched + ' matching configs</div><div class="meta">Use the filter or search above to narrow the list — the rest are stored and pingable from the V2Ray page.</div></div>';
-    list.appendChild(more);
+  return groups;
+}
+function serverRowMs(p) {
+  const live = liveProfileOf(p);
+  if (live && live.ms != null) return live.ms;
+  if (typeof p.lastPingMs === 'number') return p.lastPingMs;
+  return (p.ping != null) ? p.ping : null;
+}
+function buildServerRow(p) {
+  const row = document.createElement('div');
+  row.className = 'srvrow' + (p.id === store.selectedProfileId ? ' sel' : '');
+  const rowMs = serverRowMs(p);
+  const pingTxt = rowMs != null ? `${rowMs} ms<small>${rowMs <= 120 ? 'Fast' : 'Slow'}</small>` : '— ms<small>untested</small>';
+  const pingColor = rowMs == null ? 'var(--faint)' : rowMs <= 120 ? 'var(--green)' : rowMs < 400 ? 'var(--amber)' : 'var(--red)';
+  const insecure = p.protocol === 'ss' || p.security === 'none';
+  const trafficTxt = ((p.upBytes || 0) + (p.downBytes || 0)) > 0
+    ? ' · ↓ ' + fmtBytes(p.downBytes || 0) + ' ↑ ' + fmtBytes(p.upBytes || 0) : '';
+  row.innerHTML = `<div class="flagc">${esc(profileFlag(p))}</div>
+    <div class="grow"><div class="nm">${esc(p.name)}</div>
+    <div class="meta">${esc(PROTO_LABEL[p.protocol] || p.protocol)} · ${esc(secLabel(p.security))} · ${esc(p.address)}:${p.port}${trafficTxt}</div>
+    ${insecure ? '<span class="badge-ns">Not secure — unencrypted</span>' : ''}
+    ${p.quarantined ? '<span class="badge-ns">QUARANTINED — restore via ⋮</span>' : ''}</div>
+    <div class="pingc" style="color:${pingColor}">${pingTxt}</div>
+    <span class="kebab" title="Connect / ping / rename / delete">⋮</span>`;
+  row.style.cursor = 'pointer';
+  row.onclick = async () => {
+    store.selectedProfileId = p.id;
+    await storeSet('selectedProfileId', p.id);
+    renderServersPage();
+  };
+  const kebab = row.querySelector('.kebab');
+  kebab.onclick = ev => {
+    ev.stopPropagation();
+    showMenu(kebab, [
+      { label: 'Connect', fn: async () => {
+          store.selectedProfileId = p.id;
+          await storeSet('selectedProfileId', p.id);
+          if (p.engine) { await storeSet('selectedEngine', p.engine); store.selectedEngine = p.engine; }
+          toggleConnect(p.engine || 'v2ray');
+        } },
+      { label: 'Ping (TCP)', fn: async () => {
+          await pingProfileInto(p, { textContent: '' });
+          showSvcNote(p.name + ': ' + (p.ping != null ? p.ping + ' ms (TCP, not through the tunnel)' : 'ping failed'));
+          renderServersPage();
+        } },
+      ...(p.quarantined ? [{ label: 'Restore from quarantine', fn: async () => {
+          p.quarantined = false; p.failStreak = 0;
+          await persistProfiles(); renderServersPage();
+          showSvcNote('"' + p.name + '" restored from quarantine.');
+        } }] : []),
+      { label: 'Reset traffic', fn: async () => {
+          p.upBytes = 0; p.downBytes = 0;
+          await persistProfiles(); renderServersPage();
+        } },
+      { label: 'Rename', fn: async () => {
+          const name = await emberPrompt('Rename profile', p.name);
+          if (!name || !name.trim()) return;
+          p.name = name.trim();
+          await persistProfiles(); renderServersPage();
+        } },
+      { label: 'Delete', fn: async () => {
+          if (!(await emberConfirm('Delete "' + p.name + '"?'))) return;
+          store.profiles = (store.profiles || []).filter(x => x.id !== p.id);
+          await deleteProfileCredentials(p.id);
+          if (store.selectedProfileId === p.id) {
+            store.selectedProfileId = store.profiles.length ? store.profiles[0].id : null;
+            await storeSet('selectedProfileId', store.selectedProfileId);
+          }
+          await persistProfiles(); renderServersPage();
+        } },
+    ]);
+  };
+  return row;
+}
+function renderServersPage() {
+  const wrap = document.querySelector('.srvgroups');
+  if (!wrap) return;
+  const profiles = store.profiles || [];
+  /* --- filter chips (sample: All / V2Ray / Mozilla / Lantern /
+   * Fast < 100 ms, each with its real count). Mozilla carries no
+   * count: its locations exist only after sign-in on the Mozilla
+   * page, so the chip shows no invented number. --- */
+  const fastCount = profiles.filter(p => { const m = serverRowMs(p); return m != null && m < 100; }).length;
+  const chipsEl = document.getElementById('srv-chips');
+  if (chipsEl) {
+    const chips = [
+      ['all', 'All · ' + profiles.length],
+      ['v2ray', 'V2Ray · ' + profiles.filter(p => (p.engine || 'v2ray') === 'v2ray' || p.engine === 'singbox').length],
+      ['mozilla', 'Mozilla'],
+      ['lantern', 'Lantern · Auto'],
+      ['fast', 'Fast < 100 ms · ' + fastCount],
+    ];
+    chipsEl.innerHTML = chips.map(([k, label]) =>
+      '<span class="chip' + (serversGroup === k ? ' on' : '') + '" data-chip="' + k + '">' + esc(label) + '</span>').join('');
+    chipsEl.querySelectorAll('[data-chip]').forEach(el => {
+      el.style.cursor = 'pointer';
+      el.onclick = () => { serversGroup = el.dataset.chip; renderServersPage(); };
+    });
   }
-  if (!shown) {
+  wrap.innerHTML = '';
+  const SERVERS_RENDER_CAP = 200; // B-4 cap, carried over from the flat list
+  let rendered = 0;
+  const passFilters = (p) => {
+    if (serversFilter !== 'all' && p.protocol !== serversFilter) return false;
+    if (serversQuery && !(p.name + ' ' + p.address + ' ' + p.protocol).toLowerCase().includes(serversQuery)) return false;
+    if (serversGroup === 'fast') { const m = serverRowMs(p); return m != null && m < 100; }
+    if (serversGroup === 'v2ray') return (p.engine || 'v2ray') === 'v2ray' || p.engine === 'singbox';
+    return true;
+  };
+  /* Mozilla / Lantern chips: no server rows live here — Mozilla's
+   * locations are on the Mozilla page (after sign-in) and Lantern
+   * picks its own exit. The panel says so and links there; it never
+   * invents locations. */
+  if (serversGroup === 'mozilla' || serversGroup === 'lantern') {
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    panel.style.cssText = 'padding:12px 20px;grid-column:1 / -1';
+    const isMoz = serversGroup === 'mozilla';
+    panel.innerHTML = '<div class="phead"><span class="ptitle">' + (isMoz ? 'Mozilla · locations' : 'Lantern · Auto') + '</span></div>' +
+      '<div class="note">' + (isMoz
+        ? 'Mozilla locations live on the Mozilla page — sign in there to see them with live pings. Servers lists V2Ray configs only.'
+        : 'Lantern chooses its own exit automatically — there is no server list to pick from. Its status and sessions are on the Lantern page.') + '</div>' +
+      '<div style="margin-top:12px"><span class="btn btn-o" data-goto="' + (isMoz ? 'mozilla' : 'lantern') + '">' +
+      'Open ' + (isMoz ? 'Mozilla' : 'Lantern') + '</span></div>';
+    panel.querySelector('[data-goto]').onclick = (e) => { location.hash = '#/' + e.target.dataset.goto; };
+    wrap.appendChild(panel);
+    return;
+  }
+  const groups = serverGroups().map(g => ({ ...g, profiles: g.profiles.filter(passFilters) }))
+    .filter(g => g.profiles.length);
+  if (!groups.length) {
     const empty = document.createElement('div');
-    empty.className = 'srvrow';
-    empty.innerHTML = '<div class="grow"><div class="nm">No configs yet</div><div class="meta">Use Import above — paste a link or add a subscription.</div></div>';
-    list.appendChild(empty);
+    empty.className = 'panel';
+    empty.style.cssText = 'padding:12px 20px;grid-column:1 / -1';
+    empty.innerHTML = '<div class="nm">No configs yet</div><div class="meta">Use Import above — paste a link — or Add subscription for a list.</div>';
+    wrap.appendChild(empty);
+    return;
   }
-  renderInspector();
+  for (const g of groups) {
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    panel.style.cssText = 'padding:12px 20px;overflow:hidden';
+    const best = g.profiles.reduce((m, p) => { const ms = serverRowMs(p); return (ms != null && (m == null || ms < m)) ? ms : m; }, null);
+    const expanded = serversExpanded.has(g.id);
+    const showN = expanded ? g.profiles.length : Math.min(SERVERS_GROUP_ROWS, g.profiles.length);
+    const head = document.createElement('div');
+    head.className = 'phead';
+    head.innerHTML = '<span class="ptitle">' + esc(g.name + ' · ' + g.profiles.length) + '</span>' +
+      '<span class="pval">' + (best != null ? 'Best ' + best + ' ms' : 'Not measured yet') + '</span>';
+    panel.appendChild(head);
+    for (const p of g.profiles.slice(0, showN)) {
+      if (rendered >= SERVERS_RENDER_CAP) break;
+      panel.appendChild(buildServerRow(p));
+      rendered++;
+    }
+    if (g.profiles.length > showN || rendered >= SERVERS_RENDER_CAP) {
+      const foot = document.createElement('div');
+      foot.className = 'sgfoot';
+      const left = g.profiles.length - showN;
+      foot.innerHTML = '<span>' + (left > 0 ? '+' + left + ' more in this group — tap to show all' : 'Showing all ' + g.profiles.length + ' in this group') + '</span>';
+      if (left > 0) {
+        foot.style.cursor = 'pointer';
+        foot.onclick = () => { serversExpanded.add(g.id); renderServersPage(); };
+      }
+      panel.appendChild(foot);
+    }
+    wrap.appendChild(panel);
+  }
+  if (rendered >= SERVERS_RENDER_CAP) {
+    const note = document.createElement('div');
+    note.className = 'panel';
+    note.style.cssText = 'padding:12px 20px;grid-column:1 / -1';
+    note.innerHTML = '<div class="meta">Showing the first ' + SERVERS_RENDER_CAP + ' rows — use the filter or search to narrow the list.</div>';
+    wrap.appendChild(note);
+  }
 }
 /* BUILD 2048 (scan F-17 remainder): the ACTUAL live session for a
  * profile, or null. The Servers inspector's DNS-ping gating (and
@@ -4035,6 +4161,28 @@ function wireServersPage() {
     search.innerHTML = '<input id="srv-q" placeholder="Search servers, countries, protocols..." style="flex:1;background:none;border:none">';
     document.getElementById('srv-q').oninput = e => { serversQuery = e.target.value.toLowerCase(); renderServersPage(); };
   }
+  /* BUILD 2062 (B-5): the header buttons — ADD SUBSCRIPTION (the
+   * sample's button) prompts for a URL and imports it; FILTER opens
+   * the protocol filter menu (the old protocol chips' job); Import
+   * keeps the paste-link / QR / add-subscription menu. */
+  document.querySelectorAll('[data-act="addsub"]').forEach(b => {
+    b.style.cursor = 'pointer';
+    b.onclick = async () => {
+      const url = await emberPrompt('Subscription URL:');
+      if (!url) return;
+      try { showSvcNote(await importSubscription(url.trim())); } catch (e) { showSvcError(e); }
+    };
+  });
+  document.querySelectorAll('[data-act="filter"]').forEach(b => {
+    b.style.cursor = 'pointer';
+    b.onclick = () => {
+      const items = [{ label: 'All protocols', fn: () => { serversFilter = 'all'; renderServersPage(); } }];
+      for (const [label, key] of [['VLESS', 'vless'], ['VMess', 'vmess'], ['Trojan', 'trojan'], ['Shadowsocks', 'ss'], ['Hysteria2', 'hysteria2']]) {
+        items.push({ label, fn: () => { serversFilter = key; renderServersPage(); } });
+      }
+      showMenu(b, items);
+    };
+  });
   document.querySelectorAll('.tbtn').forEach(b => {
     const label = b.textContent.trim();
     b.style.cursor = 'pointer';
@@ -4065,15 +4213,8 @@ function wireServersPage() {
       b.onclick = () => gotoSettingsCard('DNS');
     } else disableWithReason(b, 'No action is bound to this button in this build.');
   });
-  document.querySelectorAll('.fchip').forEach(chip => {
-    const key = CHIP_TO_PROTO[chip.textContent.trim()];
-    chip.style.cursor = 'pointer';
-    chip.onclick = () => {
-      serversFilter = key || 'all';
-      document.querySelectorAll('.fchip').forEach(c => c.classList.toggle('sel', c === chip));
-      renderServersPage();
-    };
-  });
+  /* The filter chips are rendered by renderServersPage into
+   * #srv-chips (B-5) — no static .fchip wiring remains. */
 }
 
 
