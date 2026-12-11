@@ -682,6 +682,16 @@ async function subscriptionFallbackUrl(sub) {
   return '';
 }
 async function importSubscription(url, existing) {
+  /* BUILD 2062 FIX (scan M-3): re-adding a URL that is already a
+   * subscription refetches THAT subscription instead of creating
+   * a second record for the same URL. The stored URL is resolved
+   * from the vault (subscriptionUrl), so a vaulted URL is caught
+   * too — the same gap as v2ray-subs addSubscription. */
+  if (!existing && url) {
+    for (const s of (store.subscriptions || [])) {
+      if (s && (await subscriptionUrl(s)) === url) { existing = s; break; }
+    }
+  }
   const sub = existing ? normalizeSubscription(existing)
     : { id: 'sub-' + Date.now(), name: url, updatedAt: 0, pin: '',
         hwid: settingGet('hwid') || '', autoUpdate: false, lastFetchedAt: 0 };

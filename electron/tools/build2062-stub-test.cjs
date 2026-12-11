@@ -155,6 +155,8 @@ check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>
     appSrc.indexOf("if (v && currentScreen === 'home'") > appSrc.indexOf('telemetryEvery'));
   check('SCAN L-3 Edit profile opens the Firefox account settings (the only real profile-edit destination)',
     /account-edit-profile/.test(appSrc) && appSrc.includes("openExternalUrl('https://accounts.firefox.com/settings')"));
+  check('SCAN M-3 importSubscription refetches an existing URL instead of duplicating it (vault-resolved)',
+    /for \(const s of \(store\.subscriptions \|\| \[\]\)\) \{[\s\S]{0,200}await subscriptionUrl\(s\)/.test(appSrc) && appSrc.includes('if (s && (await subscriptionUrl(s)) === url) { existing = s; break; }'));
 check('APP-A exit-IP probe exists (host verb + trace URL)', src('main.js').includes('fetchTextViaSocksNet') && src('host/http-api.js').includes("pattern: ['api', 'net', 'fetch-text-via-socks']") && src('renderer/controllers.js').includes('cdn-cgi/trace'));
 check('APP-A proof attaches exitIp, paint reads it', src('renderer/controllers.js').includes('r.exitIp') && appSrc.includes('__emberExitIp'));
 check('APP-A V2Ray has one merged Routing & DNS card', src('renderer/templates.json').includes('Routing &amp; DNS') && appSrc.includes("getElementById('v2ray-routing-val')") && appSrc.includes("getElementById('v2ray-dns-val')"));

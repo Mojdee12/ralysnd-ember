@@ -170,7 +170,7 @@
 
   function allSubscriptions() {
     var builtins = P ? P.getBuiltinSubscriptions() : [];
-    return builtins.concat(userSubs.map(function (s) { return { id: s.id, name: s.name, url: s.url, builtin: false }; }));
+    return builtins.concat(userSubs.map(function (s) { return { id: s.id, name: s.name, url: s.url, vaulted: !!s.vaulted, builtin: false }; }));
   }
   function findSubscription(id) {
     var all = allSubscriptions();
@@ -178,10 +178,22 @@
     return null;
   }
 
-  function addSubscription(name, url) {
+  async function addSubscription(name, url) {
     var u = String(url || '').trim();
     if (!/^https?:\/\//i.test(u)) throw new Error('Subscription URL must start with http(s)://');
-    if (allSubscriptions().some(function (s) { return s.url === u; })) throw new Error('This subscription URL is already added');
+    /* BUILD 2062 FIX (scan M-3): the duplicate check must see
+     * VAULTED urls too. After a reload a vaulted sub carries no
+     * in-memory url (loadRegistry strips it), so the old
+     * in-memory-only check let the same URL be re-added every
+     * time. Resolve each vaulted entry from the vault before
+     * comparing (async — the only caller in the tree is the
+     * v2ray2060 stub test, updated to await). */
+    var all = allSubscriptions();
+    for (var i = 0; i < all.length; i++) {
+      var s = all[i];
+      var su = s.url || (s.vaulted ? await subscriptionUrl(s) : '');
+      if (su === u) throw new Error('This subscription URL is already added');
+    }
     var sub = { id: newSubId(), name: String(name || u).slice(0, 80), url: u, builtin: false };
     userSubs.push(sub);
     saveRegistry();

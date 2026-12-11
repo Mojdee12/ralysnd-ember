@@ -53,6 +53,10 @@ function throws(fn, re) {
   try { fn(); return false; }
   catch (e) { return re ? re.test(String(e && e.message || e)) : true; }
 }
+async function rejectsAsync(fn, re) {
+  try { await fn(); return false; }
+  catch (e) { return re ? re.test(String(e && e.message || e)) : true; }
+}
 
 /* ---------- load profiles.js in a sandbox ---------- */
 function loadProfiles() {
@@ -201,9 +205,9 @@ check('T9 DNS cloudflare udp', eq(P.resolveDnsServers({ dnsPreset: 'cloudflare',
 check('T9 DNS custom + local fallback', eq(P.resolveDnsServers({ remoteDns: 'https://dns.google/dns-query', localDns: '8.8.8.8' }), ['https://dns.google/dns-query', '8.8.8.8']));
 
 /* ---------- T10: v2ray-subs (stubbed host) ---------- */
-function loadSubs(stub) {
+function loadSubs(stub, sharedStore) {
   const src = fs.readFileSync(path.join(ROOT, 'renderer', 'v2ray-subs.js'), 'utf8');
-  const store = {};
+  const store = sharedStore || {};
   const sandbox = {
     console, URL, URLSearchParams, TextDecoder, TextEncoder,
     atob: (s) => Buffer.from(s, 'base64').toString('binary'),
@@ -230,14 +234,27 @@ function loadSubs(stub) {
 const subBodyB64 = Buffer.from([VLESS_REALITY, VMESS].join('\n')).toString('base64');
 function makeStub(speedTestImpl) {
   const calls = [];
+  const vault = {};
   return {
-    calls,
+    calls, vault,
     async svc(method, params) {
       calls.push({ method, params });
       if (method.startsWith('v2ray.')) throw new Error('Ember host error for /api/v2ray/ping-profile (HTTP 404)');
       if (method === 'proc.start' || method === 'proc.stop' || method === 'proc.write' || method === 'proc.close-stdin') return null;
       if (method === 'proc.state') return { running: true };
       throw new Error('Unknown service method: ' + method);
+    },
+    async apiGet(pathName) {
+      if (pathName.startsWith('/api/secrets/')) return vault[decodeURIComponent(pathName.slice('/api/secrets/'.length))] ?? null;
+      throw new Error('Ember host error for ' + pathName + ' (HTTP 404)');
+    },
+    async apiPut(pathName, body) {
+      if (pathName.startsWith('/api/secrets/')) { vault[decodeURIComponent(pathName.slice('/api/secrets/'.length))] = body.value; return true; }
+      throw new Error('Ember host error for ' + pathName + ' (HTTP 404)');
+    },
+    async apiDelete(pathName) {
+      if (pathName.startsWith('/api/secrets/')) { delete vault[decodeURIComponent(pathName.slice('/api/secrets/'.length))]; return true; }
+      throw new Error('Ember host error for ' + pathName + ' (HTTP 404)');
     },
     async apiPost(pathName, body) {
       calls.push({ apiPost: pathName, body });
@@ -254,13 +271,26 @@ function makeStub(speedTestImpl) {
 
 (async () => {
   const stub = makeStub();
-  const S = loadSubs(stub);
+  const sharedStore = {}; // one localStorage across the reload below
+  const S = loadSubs(stub, sharedStore);
   check('T10 registry lists built-ins first', S.allSubscriptions()[0].id === 'builtin-darkpx' && S.allSubscriptions()[1].id === 'builtin-ermao');
   check('T10 built-in remove refused', throws(() => S.removeSubscription('builtin-darkpx'), /cannot be removed/));
-  const user = S.addSubscription('My List', 'https://example.com/sub.txt');
+  const user = await S.addSubscription('My List', 'https://example.com/sub.txt');
   check('T10 user sub added', S.allSubscriptions().length === 3 && S.findSubscription(user.id).name === 'My List');
-  check('T10 duplicate URL refused', throws(() => S.addSubscription('Dup', 'https://example.com/sub.txt'), /already added/));
-  check('T10 bad URL refused', throws(() => S.addSubscription('Bad', 'ftp://x'), /http\(s\)/));
+  check('T10 duplicate URL refused', await rejectsAsync(() => S.addSubscription('Dup', 'https://example.com/sub.txt'), /already added/));
+  check('T10 bad URL refused', await rejectsAsync(() => S.addSubscription('Bad', 'ftp://x'), /http\(s\)/));
+  /* BUILD 2062 FIX (scan M-3): a VAULTED url is still a duplicate.
+   * After the vault confirms, the registry holds {vaulted:true}
+   * with no url; a fresh load (same localStorage + same vault)
+   * must still refuse the same URL — the old in-memory-only
+   * check let it be re-added after every reload. */
+  await new Promise(r => setTimeout(r, 50)); // let the vaultPut confirm + strip the in-memory url
+  const vaultedRow = S.allSubscriptions().find(x => x.id === user.id);
+  check('T10 vaulted sub keeps its url out of the registry', vaultedRow && vaultedRow.vaulted === true && !vaultedRow.url);
+  check('T10 M-3 setup: vault holds the url', stub.vault['suburl:' + user.id] === 'https://example.com/sub.txt');
+  const SReload = loadSubs(stub, sharedStore); // reload: same registry, same vault
+  check('T10 reloaded registry still shows the vaulted sub (no url)', SReload.allSubscriptions().some(x => x.id === user.id && x.vaulted === true && !x.url));
+  check('T10 M-3 vaulted duplicate URL refused after reload', await rejectsAsync(() => SReload.addSubscription('Dup', 'https://example.com/sub.txt'), /already added/));
   const upd = await S.updateSubscription('builtin-darkpx');
   check('T10 update built-in (2 configs)', upd.count === 2 && upd.errors.length === 0);
   check('T10 members tagged with subId+group', S.profilesOf('builtin-darkpx').every(p => p.subId === 'builtin-darkpx' && p.group === 'DarkPX'));
