@@ -119,8 +119,8 @@ const kcpProfile = P.parseLink(kcpLink);
 check('O-1 KCP link parses network + seed', kcpProfile.params.network === 'kcp' && kcpProfile.params.seed === 'SEED123');
 const kcpCfg = P.buildXrayConfig(kcpProfile, {});
 const kcpSs = kcpCfg.outbounds[0].streamSettings;
-check('O-1 KCP emits src2 shape (mtu 1350, tti 50, up 12, down 100, no congestion, buffers 2/2)', kcpSs.network === 'kcp' && kcpSs.kcpSettings && kcpSs.kcpSettings.mtu === 1350 && kcpSs.kcpSettings.tti === 50 && kcpSs.kcpSettings.uplinkCapacity === 12 && kcpSs.kcpSettings.downlinkCapacity === 100 && kcpSs.kcpSettings.congestion === false && kcpSs.kcpSettings.readBufferSize === 2 && kcpSs.kcpSettings.writeBufferSize === 2);
-check('O-1 KCP header + seed emitted', kcpSs.kcpSettings.header.type === 'none' && kcpSs.kcpSettings.seed === 'SEED123');
+check('O-1 KCP emits PattNG shape (mtu 1350, tti 50, up 12, down 100, no congestion, buffers 1/1) — BUILD 2063 C-4', kcpSs.network === 'kcp' && kcpSs.kcpSettings && kcpSs.kcpSettings.mtu === 1350 && kcpSs.kcpSettings.tti === 50 && kcpSs.kcpSettings.uplinkCapacity === 12 && kcpSs.kcpSettings.downlinkCapacity === 100 && kcpSs.kcpSettings.congestion === false && kcpSs.kcpSettings.readBufferSize === 1 && kcpSs.kcpSettings.writeBufferSize === 1);
+check('O-1 KCP seed emitted as mkcp-legacy finalmask (BUILD 2063 C-4: kcpSettings.header/seed are ignored by the core)', eq(kcpSs.finalmask.udp, [{ type: 'mkcp-legacy', settings: { value: 'SEED123' } }]) && !('seed' in kcpSs.kcpSettings) && !('header' in kcpSs.kcpSettings));
 const kcpRebuilt = P.parseLink(P.buildShareLink(kcpProfile));
 check('O-1 KCP seed survives share-link round-trip', kcpRebuilt.params.network === 'kcp' && kcpRebuilt.params.seed === 'SEED123');
 
@@ -1836,7 +1836,7 @@ function loadSubs(stub) {
       return null;
     };
     const profCtx = vm.createContext({ console, Buffer, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob });
-    for (const fn of ['resolveDnsHosts', 'profileSecretsOf', 'collectExtraSecrets', 'isCredentialKeyName', 'isSecretValue', 'clashEntryToProfile', 'parseLink', 'b64EncodeText', 'b64DecodeText', 'parseVmess', 'normalizeProfile', 'newId', 'safeName', 'validPort']) {
+    for (const fn of ['resolveDnsHosts', 'profileSecretsOf', 'collectExtraSecrets', 'isCredentialKeyName', 'isSecretValue', 'clashEntryToProfile', 'parseLink', 'b64EncodeText', 'b64DecodeText', 'parseVmess', 'normalizeProfile', 'newId', 'safeName', 'validPort', 'parseJsonObjectField', 'streamParamsFromQuery', 'streamParamsToQuery', 'parseVless', 'parseTrojan', 'parseSs', 'parseShadowTlsPlugin', 'parseSocksHttp', 'parseWireguard', 'parseMasque', 'credOf', 'truthyQ', 'singboxBase', 'parseHysteria2', 'parseTuic', 'parseNaive', 'parseSnell', 'parseAnytls']) { // BUILD 2063 (W-D): parseLink's full parser set
       const code = extractFrom(profSrc, fn);
       if (code) vm.runInContext(code, profCtx);
     }

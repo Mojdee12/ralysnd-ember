@@ -526,9 +526,10 @@ const DEFAULT_STATE = {
     // v2rayNG's default (on, http/tls), the rest are Ember features and
     // therefore DEFAULT OFF / neutral per the owner's law.
     sniffing: true, fakeDns: false,
-    routingPreset: 'global', domainStrategy: 'IPIfNonMatch',
+    routingPreset: 'global', domainStrategy: 'AsIs', // BUILD 2063 (C-1): v2rayNG/PattNG default
     // DNS defaults = v2rayNG's own, verbatim.
-    remoteDns: 'https://dns.google/dns-query',
+    remoteDns: 'https://8.8.8.8/dns-query', // BUILD 2063 (C-2): v2rayNG verbatim (AppConfig DNS_PROXY)
+    dnsSplit: false, dnsHijack53: false, // BUILD 2063 (C-3): opt-in DNS structure, DEFAULT OFF; consumer: app.js connect opts -> profiles.js buildXrayConfig
     localDns: '8.8.8.8',
     socksPort: 10808,
     tunnelMtu: 0,            // BUILD 2062 (B-1): Tunnel MTU — 0 = Automatic (service default 1400), else 1280/1400/1500; consumer: app.js Tunnel MTU row + controllers.js tun.start opts.mtu → tun-manager → bridge -mtu → tunservice sessionMTU
@@ -588,6 +589,15 @@ function loadState() {
    * state here, so no stale dead key survives a load+save. */
   delete stateCache.settings.sweepAutoCut;
   delete stateCache.settings.sweepThreshold;
+  /* BUILD 2063 (C-2): migrate the pre-2063 DNS default literal to
+   * the v2rayNG-verbatim one — ONLY when it is held as the default
+   * pairing (dnsPreset 'google'/absent). An explicit custom choice
+   * (dnsPreset 'custom', incl. the Global chip) is never touched,
+   * and any other remoteDns value is left exactly as stored. */
+  if (stateCache.settings.remoteDns === 'https://dns.google/dns-query' &&
+      (stateCache.settings.dnsPreset === 'google' || stateCache.settings.dnsPreset === undefined)) {
+    stateCache.settings.remoteDns = 'https://8.8.8.8/dns-query';
+  }
   return stateCache;
 }
 function saveState() {

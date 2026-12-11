@@ -62,6 +62,57 @@ function safeName(s, fallback) {
 
 /* ---------- share-link parsers ---------- */
 
+
+/* BUILD 2063 (C-5): the PattNG FmtBase.getItemFormQuery field set —
+ * every transport/security field a share link can carry, read once
+ * for every protocol instead of per-parser subsets that dropped
+ * them. Query names are PattNG's verbatim: mode (grpc multi /
+ * xhttp mode), extra (xhttp), authority, fm (per-profile
+ * finalmask JSON), dialMode, tut (tcpUserTimeout), ech
+ * (echConfigList), echOutbound, vcn (verifyPeerCertByName), pcs
+ * (pinnedPeerCertSha256), pqv (mldsa65Verify), cs (cipherSuites),
+ * cp (curvePreferences), esr (enableSessionResumption), mtu/tti
+ * (KCP). fm/extra/echOutbound are stored as parsed OBJECTS when
+ * they are valid JSON objects (the builder emits objects; a raw
+ * string is kept verbatim and the builder parses or fails loudly
+ * — never silently dropped). */
+function parseJsonObjectField(v) {
+  if (v == null || v === '') return '';
+  if (typeof v === 'object') return v;
+  try { const j = JSON.parse(String(v)); return (j && typeof j === 'object') ? j : String(v); }
+  catch { return String(v); }
+}
+function streamParamsFromQuery(q) {
+  q = q || {};
+  return {
+    mode: q.mode || '', authority: q.authority || '',
+    xhttpMode: q.mode || '', xhttpExtra: parseJsonObjectField(q.extra || ''),
+    finalMask: parseJsonObjectField(q.fm || q.finalmask || q.finalMask || ''),
+    dialMode: q.dialMode || '',
+    tcpUserTimeout: Number(q.tut) > 0 ? Number(q.tut) : 0,
+    echConfigList: q.ech || '', echOutbound: parseJsonObjectField(q.echOutbound || ''),
+    verifyPeerCertByName: q.vcn || '', pinnedPeerCertSha256: q.pcs || '',
+    mldsa65Verify: q.pqv || '', cipherSuites: q.cs || '',
+    curvePreferences: q.cp || '', enableSessionResumption: q.esr === '1',
+    kcpMtu: Number(q.mtu) > 0 ? Number(q.mtu) : 0,
+    kcpTti: Number(q.tti) > 0 ? Number(q.tti) : 0,
+  };
+}
+/* The inverse: write the C-5 fields back into a share-link query
+ * (PattNG FmtBase.getQueryDic names), only when set. */
+function streamParamsToQuery(pr, q) {
+  const put = (k, v) => { if (v !== '' && v != null && v !== false && v !== 0) q.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v)); };
+  put('authority', pr.authority); put('ech', pr.echConfigList);
+  put('echOutbound', pr.echOutbound); put('vcn', pr.verifyPeerCertByName);
+  put('pcs', pr.pinnedPeerCertSha256); put('pqv', pr.mldsa65Verify);
+  put('cs', pr.cipherSuites); put('cp', pr.curvePreferences);
+  if (pr.enableSessionResumption) q.set('esr', '1');
+  put('fm', pr.finalMask); put('dialMode', pr.dialMode);
+  put('tut', pr.tcpUserTimeout); put('mtu', pr.kcpMtu); put('tti', pr.kcpTti);
+  if (pr.network === 'grpc') put('mode', pr.mode);
+  if (pr.network === 'xhttp' || pr.network === 'splithttp') { put('mode', pr.xhttpMode || pr.mode); put('extra', pr.xhttpExtra); }
+}
+
 function parseVless(u) {
   const uuid = decodeURIComponent(u.username || '');
   if (!uuid) throw new Error('VLESS link has no UUID');
@@ -86,6 +137,7 @@ function parseVless(u) {
       quicSecurity, quicKey,
       seed: q.seed || '', // BUILD 2062 (O-1): KCP seed link parameter
       allowInsecure: q.allowInsecure === '1' || q.insecure === '1',
+      ...streamParamsFromQuery(q), // BUILD 2063 (C-5)
     },
   };
 }
@@ -112,7 +164,21 @@ function parseVmess(link) {
       uuid: j.id || '', alterId: Number(j.aid) || 0, cipher: j.scy || 'auto',
       network: j.net || 'tcp', sni: j.sni || '', fp: j.fp || '', alpn: j.alpn || '',
       path: j.path || '', host: j.host || '', headerType: j.type || '',
-      allowInsecure: false,
+      /* BUILD 2063 (C-5): PattNG VmessFmt field set — grpc carries
+       * mode in type, serviceName in path, authority in host; KCP
+       * seed in path; cs/cp/esr/vcn/pcs/dialMode/tut verbatim. */
+      serviceName: (j.net === 'grpc') ? (j.path || '') : (j.serviceName || ''),
+      mode: (j.net === 'grpc') ? (j.type || '') : (j.mode || ''),
+      authority: (j.net === 'grpc') ? (j.host || '') : (j.authority || ''),
+      seed: (j.net === 'kcp') ? (j.path || '') : (j.seed || ''),
+      cipherSuites: j.cs || '', curvePreferences: j.cp || '',
+      enableSessionResumption: j.esr === '1',
+      verifyPeerCertByName: j.vcn || '', pinnedPeerCertSha256: j.pcs || '',
+      echConfigList: j.ech || '', mldsa65Verify: j.pqv || '',
+      dialMode: j.dialMode || '', tcpUserTimeout: Number(j.tut) > 0 ? Number(j.tut) : 0,
+      xhttpMode: j.mode || '', xhttpExtra: parseJsonObjectField(j.extra || ''),
+      finalMask: parseJsonObjectField(j.fm || ''),
+      allowInsecure: j.insecure === '1',
     },
   };
 }
@@ -128,8 +194,10 @@ function parseTrojan(u) {
     params: {
       password, network: q.type || 'tcp', sni: q.sni || u.hostname, fp: q.fp || '',
       alpn: q.alpn || '', path: q.path || '', host: q.host || '',
-      serviceName: q.serviceName || '', flow: q.flow || '',
+      serviceName: q.serviceName || '', flow: q.flow || '', headerType: q.headerType || '',
+      seed: q.seed || '',
       allowInsecure: q.allowInsecure === '1' || q.insecure === '1',
+      ...streamParamsFromQuery(q), // BUILD 2063 (C-5)
     },
   };
 }
@@ -233,9 +301,11 @@ function parseSs(link) {
    * shadowtls-out detour pair, src2 singbox_config.dart:30-56). Any
    * other plugin stays unapplied, exactly as before. */
   let shadowTls = null;
+  let ssQuery = {};
   if (qIdx >= 0) {
     try {
       const qp = new URLSearchParams(rest.slice(qIdx + 1));
+      ssQuery = Object.fromEntries(qp.entries()); // BUILD 2063 (C-5)
       /* URLSearchParams already percent-decodes the value — no second
        * decode (a second decodeURIComponent would throw on a password
        * carrying '%' and drop a valid plugin). */
@@ -281,10 +351,34 @@ function parseSs(link) {
    * (src2 singbox_config.dart: the SS outbound detours through the
    * shadowtls-out front; Xray has no shadowtls outbound, so the profile
    * must never be built for Xray). Without the plugin it stays Xray. */
+  /* BUILD 2063 (C-5): Shadowsocks carries its stream settings like
+   * every other protocol (PattNG toOutboundShadowsocks runs
+   * populateTransportSettings + populateTlsSettings). Transport /
+   * security come from the link query (type/security/sni/host/
+   * path/...); the SIP002 obfs=http plugin maps to tcp+http header
+   * (PattNG ShadowsocksFmt.parseSip002). */
+  let ssNet = ssQuery.type || 'tcp', ssHeader = ssQuery.headerType || '';
+  let ssHost = ssQuery.host || '', ssPath = ssQuery.path || '';
+  if (ssQuery.plugin && ssQuery.plugin.includes('obfs=http')) {
+    const pairs = {};
+    for (const pair of ssQuery.plugin.split(';')) {
+      const i = pair.indexOf('=');
+      if (i > 0) pairs[pair.slice(0, i)] = pair.slice(i + 1);
+    }
+    ssNet = 'tcp'; ssHeader = 'http';
+    ssHost = pairs['obfs-host'] || ssHost; ssPath = pairs.path || ssPath;
+  }
   return {
-    protocol: 'ss', engine: shadowTls ? 'singbox' : 'v2ray', address: host, port, security: 'none',
+    protocol: 'ss', engine: shadowTls ? 'singbox' : 'v2ray', address: host, port,
+    security: ssQuery.security || 'none',
     name: name || ('Shadowsocks ' + host),
-    params: { method, password, shadowTls },
+    params: { method, password, shadowTls, network: ssNet, headerType: ssHeader,
+      host: ssHost, path: ssPath, sni: ssQuery.sni || '', fp: ssQuery.fp || '',
+      alpn: ssQuery.alpn || '', serviceName: ssQuery.serviceName || '',
+      seed: ssQuery.seed || '', publicKey: ssQuery.pbk || '', shortId: ssQuery.sid || '',
+      spiderX: ssQuery.spx || '',
+      allowInsecure: ssQuery.allowInsecure === '1' || ssQuery.insecure === '1',
+      ...streamParamsFromQuery(ssQuery) },
   };
 }
 
@@ -485,6 +579,66 @@ function normalizeProfile(p) {
     lastPingMs: null, failStreak: 0, quarantined: false }, p);
 }
 
+
+/* BUILD 2063 (C-5): socks:// (PattNG SocksFmt: userinfo plain
+ * user:pass or base64(user:pass)), http:// proxy, wireguard://
+ * (WireguardFmt) and masque:// (MasqueFmt) link parsers. All run
+ * on the shipped Xray core (flat settings, see outboundFor). */
+function parseSocksHttp(u, protocol) {
+  if (!u.hostname) throw new Error(protocol + ' link has no server host');
+  const q = Object.fromEntries(u.searchParams.entries());
+  let username = decodeURIComponent(u.username || '');
+  let password = decodeURIComponent(u.password || '');
+  if (username && !password && !u.password) {
+    /* PattNG SocksFmt: a lone userinfo without ':' is base64. */
+    try {
+      const dec = b64DecodeText(username);
+      const c = dec.indexOf(':');
+      if (c > 0) { password = dec.slice(c + 1); username = dec.slice(0, c); }
+    } catch { /* plain username, no password */ }
+  }
+  return {
+    protocol, engine: 'v2ray', address: u.hostname,
+    port: validPort(Number(u.port) || (protocol === 'http' ? 8080 : 1080), protocol),
+    security: 'none',
+    name: safeName(decodeURIComponent(u.hash.replace(/^#/, '')), protocol + ' ' + u.hostname),
+    params: { username, password, network: 'tcp', ...streamParamsFromQuery(q) },
+  };
+}
+function parseWireguard(u) {
+  const q = Object.fromEntries(u.searchParams.entries());
+  if (!u.hostname) throw new Error('WireGuard link has no server host');
+  const secretKey = decodeURIComponent(u.username || '');
+  if (!secretKey) throw new Error('WireGuard link has no secret key');
+  return {
+    protocol: 'wireguard', engine: 'v2ray', address: u.hostname,
+    port: validPort(Number(u.port) || 51820, 'WireGuard'), security: 'none',
+    name: safeName(decodeURIComponent(u.hash.replace(/^#/, '')), 'WireGuard ' + u.hostname),
+    params: { secretKey, publicKey: q.publickey || '',
+      preSharedKey: q.presharedkey || '', localAddress: q.address || '',
+      mtu: Number(q.mtu) > 0 ? Number(q.mtu) : 1420,
+      remoteDNS: q.dns || '', reserved: q.reserved || '0,0,0',
+      network: 'tcp', ...streamParamsFromQuery(q) },
+  };
+}
+function parseMasque(u) {
+  const q = Object.fromEntries(u.searchParams.entries());
+  if (!u.hostname) throw new Error('MASQUE link has no server host');
+  const alpn = (q.alpn || 'h3').trim() || 'h3';
+  if (alpn !== 'h2' && alpn !== 'h3') throw new Error('MASQUE link alpn must be h2 or h3');
+  return {
+    protocol: 'masque', engine: 'v2ray', address: u.hostname,
+    port: validPort(Number(u.port) || 443, 'MASQUE'), security: 'tls',
+    name: safeName(decodeURIComponent(u.hash.replace(/^#/, '')), 'MASQUE ' + u.hostname),
+    params: { secretKey: decodeURIComponent(u.username || ''),
+      publicKey: q.publickey || '', localAddress: q.address || '',
+      remoteDNS: q.dns || '', headers: parseJsonObjectField(q.headers || ''),
+      network: 'masque', sni: q.sni || '', host: q.host || '', path: q.path || '',
+      fp: q.fp || '', alpn, allowInsecure: false,
+      ...streamParamsFromQuery(q) },
+  };
+}
+
 function parseLink(raw) {
   const link = String(raw || '').trim();
   if (!link) throw new Error('Empty link');
@@ -492,7 +646,9 @@ function parseLink(raw) {
   if (link.startsWith('vless://') || link.startsWith('trojan://') || link.startsWith('ss://') ||
       link.startsWith('hy2://') || link.startsWith('hysteria2://') || link.startsWith('tuic://') ||
       link.startsWith('naive+https://') || link.startsWith('naive://') ||
-      link.startsWith('snell://') || link.startsWith('anytls://')) {
+      link.startsWith('snell://') || link.startsWith('anytls://') ||
+      link.startsWith('socks://') || link.startsWith('socks5://') || link.startsWith('socks4://') ||
+      link.startsWith('http://') || link.startsWith('wireguard://') || link.startsWith('masque://')) {
     let u;
     try { u = new URL(link); } catch { throw new Error('Link is not a valid URL'); }
     const p = link.startsWith('vless://') ? parseVless(u)
@@ -502,10 +658,14 @@ function parseLink(raw) {
       : link.startsWith('tuic://') ? parseTuic(u)
       : (link.startsWith('naive+https://') || link.startsWith('naive://')) ? parseNaive(u)
       : link.startsWith('snell://') ? parseSnell(u)
-      : parseAnytls(u);
+      : link.startsWith('anytls://') ? parseAnytls(u)
+      : (link.startsWith('socks://') || link.startsWith('socks5://') || link.startsWith('socks4://')) ? parseSocksHttp(u, 'socks')
+      : link.startsWith('http://') ? parseSocksHttp(u, 'http')
+      : link.startsWith('wireguard://') ? parseWireguard(u)
+      : parseMasque(u);
     return normalizeProfile(Object.assign(p, { id: newId(), link }));
   }
-  throw new Error('Unsupported link scheme (vless://, vmess://, trojan://, ss://, hy2://, hysteria2://, tuic://, naive+https://, snell://, anytls:// only)');
+  throw new Error('Unsupported link scheme (vless://, vmess://, trojan://, ss://, socks://, http://, wireguard://, masque://, hy2://, hysteria2://, tuic://, naive+https://, snell://, anytls:// only)');
 }
 
 /* BUILD 2062 (H-1): subscription dedup. A duplicate is the
@@ -765,32 +925,114 @@ function clashEntryToProfile(e) {
 
 /* ---------- profile → Xray config ---------- */
 
+/* BUILD 2063 (C-5/C-4): streamSettings carries every field PattNG
+ * populateTransportSettings + populateTlsSettings carry, in the
+ * PattNG shapes. C-4 PROVEN against the shipped-family binary
+ * (patterniha v26.12.8, run -test + core source KCPConfig.Build):
+ * kcpSettings.header/seed are parsed and then IGNORED — the old
+ * Ember shape silently lost seed/header. The live shape is
+ * finalmask.udp mkcp-legacy masks (seed mask first, header mask
+ * second, wechat-video→wechat, dns header value = host), exactly
+ * PattNG's. A per-profile finalMask (fm) replaces the generated
+ * finalmask wholesale, PattNG's rule; an invalid fm string fails
+ * the build loudly instead of PattNG's log-and-keep (a dropped
+ * mask would silently change the wire shape). */
+function finalMaskObject(pr) {
+  const fm = pr.finalMask;
+  if (fm === '' || fm == null) return null;
+  const obj = parseJsonObjectField(fm);
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new Error('Profile finalMask is not a valid JSON object');
+  }
+  return obj;
+}
 function streamSettings(p) {
   const pr = p.params || {};
-  const net = pr.network || 'tcp';
+  let net = pr.network || 'tcp';
+  if (p.protocol === 'masque') net = 'masque';
   const ss = { network: net };
   const security = p.security || 'none';
-  if (security === 'tls') {
-    ss.security = 'tls';
-    ss.tlsSettings = {
-      serverName: pr.sni || p.address, fingerprint: pr.fp || 'chrome',
-      allowInsecure: !!pr.allowInsecure,
+  if (security === 'tls' || security === 'reality') {
+    ss.security = security;
+    const tls = {
+      serverName: pr.sni || (security === 'tls' ? p.address : ''),
+      fingerprint: pr.fp || 'chrome',
+      /* K-1: allowInsecure=true is REMOVED in the v26.12.8 core
+       * (error by name; pcs/vcn are the replacement). PattNG rule:
+       * a pin present forces it off. Without a pin, fail the build
+       * loudly here rather than emit a config the core rejects —
+       * and never silently turn verification back on. */
+      allowInsecure: false,
     };
-    if (pr.alpn) ss.tlsSettings.alpn = pr.alpn.split(',').map(s => s.trim()).filter(Boolean);
-  } else if (security === 'reality') {
-    ss.security = 'reality';
-    ss.realitySettings = {
-      serverName: pr.sni || '', fingerprint: pr.fp || 'chrome',
-      publicKey: pr.publicKey || '', shortId: pr.shortId || '', spiderX: pr.spiderX || '/',
-    };
+    if (security === 'tls' && pr.allowInsecure && !pr.pinnedPeerCertSha256) {
+      throw new Error('This profile sets allowInsecure, which the shipped Xray core removed — add a peer cert pin (pcs) or verify name (vcn) to the profile, or remove allowInsecure from its link');
+    }
+    if (pr.alpn) tls.alpn = pr.alpn.split(',').map(x => x.trim()).filter(Boolean);
+    if (pr.cipherSuites) tls.cipherSuites = pr.cipherSuites;
+    if (pr.curvePreferences) tls.curvePreferences = pr.curvePreferences.split(',').map(x => x.trim()).filter(Boolean);
+    if (pr.enableSessionResumption) tls.enableSessionResumption = true;
+    if (pr.echConfigList) tls.echConfigList = pr.echConfigList;
+    if (pr.verifyPeerCertByName) tls.verifyPeerCertByName = pr.verifyPeerCertByName;
+    if (pr.pinnedPeerCertSha256) tls.pinnedPeerCertSha256 = pr.pinnedPeerCertSha256;
+    if (security === 'reality') {
+      tls.publicKey = pr.publicKey || ''; tls.shortId = pr.shortId || '';
+      tls.spiderX = pr.spiderX || '/';
+      if (pr.mldsa65Verify) tls.mldsa65Verify = pr.mldsa65Verify;
+      ss.realitySettings = tls;
+    } else {
+      /* ECH outbound: PattNG serializes the profile's echOutbound
+       * JSON into tlsSettings.echSockopt.dialerProxy + an appended
+       * outbound. Ember carries the object verbatim as echOutbound
+       * when the core accepts it — proven by run -test in the
+       * 2063 log; a string that is not a JSON object fails loudly. */
+      if (pr.echOutbound) {
+        /* PattNG EchOutbound.serialize: the echOutbound is a whole
+         * Xray outbound; tlsSettings.echSockopt.dialerProxy names
+         * its tag and buildXrayConfig appends it after every other
+         * outbound. Tag rules are PattNG's validate(). */
+        const eo = parseJsonObjectField(pr.echOutbound);
+        if (!eo || typeof eo !== 'object' || Array.isArray(eo)) {
+          throw new Error('Profile echOutbound is not a valid JSON object');
+        }
+        if (!pr.echConfigList) throw new Error('Profile echOutbound needs an echConfigList (ech) beside it');
+        const tag = typeof eo.tag === 'string' ? eo.tag : '';
+        if (!tag || tag === 'direct' || tag === 'block' || tag.startsWith('proxy')) {
+          throw new Error('Profile echOutbound tag must be non-empty and not direct/block/proxy*');
+        }
+        tls.echSockopt = { dialerProxy: tag };
+      }
+      ss.tlsSettings = tls;
+    }
   }
-  if (net === 'ws') ss.wsSettings = { path: pr.path || '/', headers: pr.host ? { Host: pr.host } : {} };
-  else if (net === 'grpc') ss.grpcSettings = { serviceName: pr.serviceName || '', multiMode: false };
-  else if (net === 'xhttp' || net === 'splithttp') { ss.network = 'xhttp'; ss.xhttpSettings = { path: pr.path || '/', host: pr.host || '' }; }
+  if (net === 'ws') ss.wsSettings = { path: pr.path || '/', host: pr.host || '',
+    headers: pr.host ? { Host: pr.host } : {} };
+  else if (net === 'httpupgrade') ss.httpupgradeSettings = { path: pr.path || '/', host: pr.host || '' };
+  else if (net === 'grpc') ss.grpcSettings = { serviceName: pr.serviceName || '',
+    multiMode: pr.mode === 'multi', authority: pr.authority || '',
+    idle_timeout: 60, health_check_timeout: 20 };
+  else if (net === 'xhttp' || net === 'splithttp') {
+    ss.network = 'xhttp';
+    ss.xhttpSettings = { path: pr.path || '/', host: pr.host || '' };
+    const xm = pr.xhttpMode || pr.mode || '';
+    if (xm) ss.xhttpSettings.mode = xm;
+    if (pr.xhttpExtra) {
+      const ex = parseJsonObjectField(pr.xhttpExtra);
+      if (!ex || typeof ex !== 'object' || Array.isArray(ex)) {
+        throw new Error('Profile xhttp extra is not a valid JSON object');
+      }
+      ss.xhttpSettings.extra = ex;
+    }
+  }
+  else if (net === 'h2' || net === 'http') {
+    /* PattNG shape verbatim. NOTE (K-1): the v26.12.8 core REMOVED
+     * the h2/http transport — such a profile now fails at core
+     * start with the core's own removed-feature error instead of
+     * silently dropping host/path. Fields are carried, not lost. */
+    ss.network = 'h2';
+    ss.httpSettings = { host: String(pr.host || '').split(',').map(x => x.trim()).filter(Boolean),
+      path: pr.path || '/' };
+  }
   else if (net === 'quic') {
-    /* QUIC (src2 config_builder.dart:230-236): security/key come from
-     * the link's security/key parameters, which the parser reads into
-     * host/path (parseVless quicSecurity/quicKey). */
     ss.quicSettings = {
       security: pr.quicSecurity || pr.host || 'none',
       key: pr.quicKey || pr.path || '',
@@ -798,53 +1040,149 @@ function streamSettings(p) {
     };
   }
   else if (net === 'kcp') {
-    /* BUILD 2062 (O-1): KCP transport (src2 config_builder.dart:219-231,
-     * verbatim shape): mtu 1350, tti 50, uplink 12, downlink 100,
-     * congestion off, buffers 2/2, header from headerType, seed from
-     * the link's seed parameter (or the path, src2's seed carrier). */
     ss.kcpSettings = {
-      mtu: 1350, tti: 50, uplinkCapacity: 12, downlinkCapacity: 100,
-      congestion: false, readBufferSize: 2, writeBufferSize: 2,
-      header: { type: pr.headerType || 'none' },
+      mtu: pr.kcpMtu > 0 ? pr.kcpMtu : 1350, tti: pr.kcpTti > 0 ? pr.kcpTti : 50,
+      uplinkCapacity: 12, downlinkCapacity: 100,
+      congestion: false, readBufferSize: 1, writeBufferSize: 1,
     };
     const seed = pr.seed || pr.path || '';
-    if (seed) ss.kcpSettings.seed = seed;
+    const udp = [];
+    udp.push(seed ? { type: 'mkcp-legacy', settings: { value: seed } }
+                  : { type: 'mkcp-legacy' });
+    const ht = pr.headerType || '';
+    if (ht && ht !== 'none') {
+      const settings = { header: ht === 'wechat-video' ? 'wechat' : ht };
+      if (ht === 'dns' && pr.host) settings.value = pr.host;
+      udp.push({ type: 'mkcp-legacy', settings });
+    }
+    ss.finalmask = { udp };
   }
-  else if (net === 'tcp' && pr.headerType === 'http') ss.tcpSettings = { header: { type: 'http' } };
+  else if (net === 'masque') {
+    ss.masqueSettings = {};
+    if (pr.host) ss.masqueSettings.host = pr.host;
+    if (pr.path) ss.masqueSettings.path = pr.path;
+    if (pr.headers) {
+      const h = parseJsonObjectField(pr.headers);
+      if (!h || typeof h !== 'object' || Array.isArray(h)) {
+        throw new Error('MASQUE headers is not a valid JSON object');
+      }
+      ss.masqueSettings.headers = h;
+    }
+    if (pr.secretKey || pr.publicKey) {
+      ss.masqueSettings.warp = { privateKey: pr.secretKey || '',
+        publicKey: pr.publicKey || '',
+        address: splitAddressList(pr.localAddress,
+          ['172.16.0.2/32', '2606:4700:110:8a36::2/128']) };
+    }
+  }
+  else if (net === 'tcp' && pr.headerType === 'http') {
+    /* PattNG createTcpHttpRequest: full request object with
+     * host/path, not header type alone. */
+    const req = { version: '1.1', method: 'GET',
+      path: [pr.path || '/'],
+      headers: { Host: pr.host ? [pr.host] : [],
+        'User-Agent': ['Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36'],
+        'Accept-Encoding': ['gzip, deflate'], Connection: ['keep-alive'], Pragma: 'no-cache' } };
+    ss.tcpSettings = { header: { type: 'http', request: req } };
+  }
+  /* Per-profile finalmask replaces the generated one (PattNG). */
+  const fm = finalMaskObject(pr);
+  if (fm) ss.finalmask = fm;
+  /* dialMode + tcpUserTimeout ride sockopt (PattNG applyDialMode). */
+  if (pr.dialMode || pr.tcpUserTimeout > 0) {
+    ss.sockopt = Object.assign({}, ss.sockopt || {});
+    if (pr.dialMode) ss.sockopt.dialMode = pr.dialMode;
+    if (pr.tcpUserTimeout > 0) ss.sockopt.tcpUserTimeout = pr.tcpUserTimeout;
+  }
   return ss;
 }
+function splitAddressList(v, fallback) {
+  const list = String(v || '').split(',').map(x => x.trim()).filter(Boolean);
+  return list.length ? list : fallback.slice();
+}
+/* WireGuard/MASQUE remoteDNS: only IP literals reach the core
+ * (PattNG wireguardRemoteDns — the core netip-parses each entry
+ * and dies on anything else); default Cloudflare pair set. */
+function remoteDnsList(v) {
+  const isIp = a => {
+    const bare = (a.startsWith('[') && a.endsWith(']')) ? a.slice(1, -1) : a;
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(bare)) return bare.split('.').every(o => Number(o) <= 255 && !(o.length > 1 && o[0] === '0'));
+    return bare.includes(':') && /^[0-9a-fA-F:]+$/.test(bare);
+  };
+  const list = String(v || '').split(',').map(x => x.trim()).filter(Boolean)
+    .map(a => (a.startsWith('[') && a.endsWith(']')) ? a.slice(1, -1) : a)
+    .filter(isIp);
+  return list.length ? list : ['1.1.1.1', '1.0.0.1', '2606:4700:4700::1111', '2606:4700:4700::1001'];
+}
 
+/* BUILD 2063 (K-1): FLAT outbound settings. The v26.12.8 core
+ * REMOVED nested settings.vnext / settings.servers (proven:
+ * run -test rejects them by name; PattNG already emits flat).
+ * Every protocol below is the PattNG OutSettingsBean shape. */
 function outboundFor(p) {
   const pr = p.params || {};
   const stream = streamSettings(p);
   if (p.protocol === 'vless') {
-    return { protocol: 'vless', tag: 'proxy', settings: { vnext: [{
-      address: p.address, port: p.port,
-      users: [{ id: pr.uuid, encryption: pr.encryption || 'none', flow: pr.flow || '' }],
-    }] }, streamSettings: stream };
+    const settings = { address: p.address, port: p.port, id: pr.uuid,
+      encryption: pr.encryption || 'none' };
+    if (pr.flow) settings.flow = pr.flow;
+    return { protocol: 'vless', tag: 'proxy', settings, streamSettings: stream };
   }
   if (p.protocol === 'vmess') {
-    return { protocol: 'vmess', tag: 'proxy', settings: { vnext: [{
-      address: p.address, port: p.port,
-      users: [{ id: pr.uuid, alterId: pr.alterId || 0, security: pr.cipher || 'auto' }],
-    }] }, streamSettings: stream };
+    return { protocol: 'vmess', tag: 'proxy',
+      settings: { address: p.address, port: p.port, id: pr.uuid,
+        security: pr.cipher || 'auto' },
+      streamSettings: stream };
   }
   if (p.protocol === 'trojan') {
-    return { protocol: 'trojan', tag: 'proxy', settings: { servers: [{
-      address: p.address, port: p.port, password: pr.password, flow: pr.flow || '',
-    }] }, streamSettings: stream };
+    const settings = { address: p.address, port: p.port, password: pr.password };
+    if (pr.flow) settings.flow = pr.flow;
+    return { protocol: 'trojan', tag: 'proxy', settings, streamSettings: stream };
   }
   if (p.protocol === 'ss') {
-    return { protocol: 'shadowsocks', tag: 'proxy', settings: { servers: [{
-      address: p.address, port: p.port, method: pr.method, password: pr.password,
-    }] } };
+    /* C-5: streamSettings included — SS over ws/tls/grpc etc. is
+     * no longer silently built as plain SS. */
+    return { protocol: 'shadowsocks', tag: 'proxy',
+      settings: { address: p.address, port: p.port, method: pr.method, password: pr.password },
+      streamSettings: stream };
   }
-  if (p.protocol === 'socks') {
-    // Plain SOCKS5 server profile. params.username/password carry
-    // the relay auth when the relay requires it.
-    const server = { address: p.address, port: p.port };
-    if (pr.username) server.users = [{ user: pr.username, pass: pr.password || '' }];
-    return { protocol: 'socks', tag: 'proxy', settings: { servers: [server] } };
+  if (p.protocol === 'socks' || p.protocol === 'http') {
+    const settings = { address: p.address, port: p.port };
+    if (pr.username) { settings.user = pr.username; settings.pass = pr.password || ''; }
+    const out = { protocol: p.protocol, tag: 'proxy', settings };
+    /* PattNG: finalMask/dialMode on socks/http streamSettings. */
+    if (stream.finalmask || stream.sockopt) {
+      out.streamSettings = {};
+      if (stream.finalmask) out.streamSettings.finalmask = stream.finalmask;
+      if (stream.sockopt) out.streamSettings.sockopt = stream.sockopt;
+    }
+    return out;
+  }
+  if (p.protocol === 'wireguard') {
+    const peer = { publicKey: pr.publicKey || '',
+      endpoint: (String(p.address).includes(':') && !String(p.address).startsWith('[')
+        ? '[' + p.address + ']' : p.address) + ':' + p.port };
+    if (pr.preSharedKey) peer.preSharedKey = pr.preSharedKey;
+    const settings = { secretKey: pr.secretKey || '',
+      address: splitAddressList(pr.localAddress,
+        ['172.16.0.2/32', '2606:4700:110:8f81:d551:a0:532e:a2b3/128']),
+      peers: [peer], mtu: pr.mtu > 0 ? pr.mtu : 1420,
+      remoteDNS: remoteDnsList(pr.remoteDNS) };
+    const reserved = String(pr.reserved || '').split(',').map(x => x.trim())
+      .filter(Boolean).map(Number);
+    if (reserved.length && reserved.every(n => Number.isInteger(n))) settings.reserved = reserved;
+    const out = { protocol: 'wireguard', tag: 'proxy', settings };
+    if (stream.finalmask || stream.sockopt) {
+      out.streamSettings = {};
+      if (stream.finalmask) out.streamSettings.finalmask = stream.finalmask;
+      if (stream.sockopt) out.streamSettings.sockopt = stream.sockopt;
+    }
+    return out;
+  }
+  if (p.protocol === 'masque') {
+    return { protocol: 'masque', tag: 'proxy',
+      settings: { address: p.address, port: p.port, remoteDNS: remoteDnsList(pr.remoteDNS) },
+      streamSettings: stream };
   }
   throw new Error('No Xray outbound for protocol ' + p.protocol);
 }
@@ -857,7 +1195,7 @@ function outboundFor(p) {
  * endpoints are not verified anywhere in this tree; use
  * dnsPreset:'custom' + settings.remoteDns for them. */
 const DNS_PRESETS = {
-  google:     { doh: 'https://dns.google/dns-query',          udp: '8.8.8.8', tcp: '8.8.8.8' },
+  google:     { doh: 'https://8.8.8.8/dns-query',          udp: '8.8.8.8', tcp: '8.8.8.8' }, // BUILD 2063 (C-2): v2rayNG verbatim literal (AppConfig DNS_PROXY)
   cloudflare: { doh: 'https://cloudflare-dns.com/dns-query',  udp: '1.1.1.1', tcp: '1.1.1.1' },
 };
 /* Resolve the Xray dns.servers list from the canonical settings:
@@ -876,6 +1214,26 @@ const DNS_PRESETS = {
  *                     when provided and different from the remote
  *                     entry (v2rayNG's local-DNS fallback role).
  * Returns the Google default when nothing is configured at all. */
+/* BUILD 2063 (C-3): DoH/private-DNS host pins (PattNG
+ * buildDnsHostsFromRoutingRules + AppConfig address lists) — the
+ * resolver hostnames resolve without a bootstrap lookup. Applied
+ * only with the opt-in DNS structure (dnsSplit/dohHostPins);
+ * user dnsHosts always win over a pin. */
+const DOH_HOST_PINS = {
+  'dns.google': ['8.8.8.8', '8.8.4.4', '2001:4860:4860::8888', '2001:4860:4860::8844'],
+  'cloudflare-dns.com': ['104.16.248.249', '104.16.249.249', '2606:4700::6810:f8f9', '2606:4700::6810:f9f9'],
+  'one.one.one.one': ['1.1.1.1', '1.0.0.1', '2606:4700:4700::1111', '2606:4700:4700::1001'],
+  '1dot1dot1dot1.cloudflare-dns.com': ['1.1.1.1', '1.0.0.1', '2606:4700:4700::1111', '2606:4700:4700::1001'],
+  'dns.cloudflare.com': ['162.159.61.8', '172.64.41.8', '2a06:98c1:52::8', '2803:f800:53::8'],
+  'engage.cloudflareclient.com': ['162.159.192.1', '2606:4700:d0::a29f:c001'],
+  'dns.alidns.com': ['223.5.5.5', '223.6.6.6', '2400:3200::1', '2400:3200:baba::1'],
+  'doh.pub': ['1.12.12.12', '120.53.53.53'],
+  'dot.pub': ['1.12.12.12', '120.53.53.53'],
+  'dns.quad9.net': ['9.9.9.9', '149.112.112.112', '2620:fe::fe', '2620:fe::9'],
+  'dns.sb': ['45.11.45.11', '185.222.222.222', '2a09::', '2a11::'],
+  'common.dot.dns.yandex.net': ['77.88.8.8', '77.88.8.1', '2a02:6b8::feed:0ff', '2a02:6b8:0:1::feed:0ff'],
+  'domain:googleapis.cn': 'googleapis.com',
+};
 function resolveDnsServers(o) {
   const transport = o.dnsTransport || 'doh';
   let remote = '';
@@ -1017,7 +1375,21 @@ function buildXrayConfig(profile, opts) {
    * leaves the tunnel even on the direct-all preset. Under the
    * global preset the catch-all already proxies it; the rule is the
    * guarantee, not a behaviour change there. */
-  if (o.inTunnelDnsOnly) rules.push({ type: 'field', port: '53', outboundTag: 'proxy' });
+  /* BUILD 2063 (C-3): opt-in DNS structure, DEFAULT OFF (the
+   * v2rayNG-verbatim default config is unchanged without it):
+   *   opts.dnsSplit    domestic/remote split (PattNG
+   *     buildDnsFromRoutingRules): domestic server object tagged
+   *     'domestic-dns' for direct domains, skipFallback, DNS-module
+   *     routing rules (domestic→direct, dns→proxy) prepended,
+   *     dns.tag 'dns', disableFallbackIfMatch true, DoH host pins.
+   *   opts.dnsHijack53 dns-out outbound (userLevel 12 + policy
+   *     level 12, PattNG configureLocalDns) + port-53 → dns-out
+   *     rule on the SOCKS inbound. Implied by dnsSplit.
+   *   opts.domesticDns domestic resolver (default PattNG
+   *     DNS_DIRECT 'localhost'); opts.dohHostPins pins alone. */
+  const dnsSplit = o.dnsSplit === true;
+  const dnsHijack = dnsSplit || o.dnsHijack53 === true;
+  if (o.inTunnelDnsOnly && !dnsHijack) rules.push({ type: 'field', port: '53', outboundTag: 'proxy' });
   const preset = o.routingPreset || 'global';
   if (preset === 'direct-all') {
     rules.push({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' });
@@ -1027,7 +1399,12 @@ function buildXrayConfig(profile, opts) {
     }
     if (preset === 'bypass-iran') {
       rules.push({ type: 'field', ip: ['geoip:ir'], outboundTag: 'direct' });
-      rules.push({ type: 'field', domain: ['geosite:ir'], outboundTag: 'direct' });
+      /* BUILD 2063 (C-3, binary-proven): 'geosite:ir' does not
+       * exist in the shipped geosite.dat (core: illegal domain
+       * rule, EOF) — the bypass-iran preset could never start.
+       * PattNG's Iran whitelist uses domain:ir +
+       * geosite:category-ir; same shape here. */
+      rules.push({ type: 'field', domain: ['domain:ir', 'geosite:category-ir'], outboundTag: 'direct' });
     }
     rules.push({ type: 'field', network: 'tcp,udp', outboundTag: 'proxy' });
   }
@@ -1094,17 +1471,27 @@ function buildXrayConfig(profile, opts) {
       : String(fint);
     const fm = Object.assign({}, (proxyOutbound.streamSettings || {}).finalmask || {});
     const tcpMasks = Array.isArray(fm.tcp) ? fm.tcp.slice() : [];
+    /* BUILD 2063 (K-1, binary-proven): the v26.12.8 core reads
+     * lengths/delays as []Int32Range — the old string form is
+     * rejected by name. Emit one-element arrays. */
     tcpMasks.push({ type: 'fragment',
-      settings: { packets: frag.packets || 'tlshello', lengths, delays } });
+      settings: { packets: frag.packets || 'tlshello', lengths: [lengths], delays: [delays] } });
     fm.tcp = tcpMasks;
     proxyOutbound.streamSettings = Object.assign({}, proxyOutbound.streamSettings || {}, { finalmask: fm });
   }
   if (o.hop && o.hop.host && o.hop.port) {
     ensureDialerProxy(proxyOutbound, 'byedpi-hop');
     outbounds.unshift({ tag: 'byedpi-hop', protocol: 'socks',
-      settings: { servers: [{ address: String(o.hop.host), port: Number(o.hop.port) }] } });
+      settings: { address: String(o.hop.host), port: Number(o.hop.port) } }); // BUILD 2063 (K-1): flat
   }
   if (accounting) outbounds.push({ protocol: 'freedom', tag: 'metrics' });
+  if (dnsHijack) outbounds.push({ protocol: 'dns', tag: 'dns-out', settings: { userLevel: 12 } });
+  /* BUILD 2063 (C-5): ECH outbound appended after every other
+   * outbound, exactly as written (PattNG EchOutbound.serialize);
+   * streamSettings already pointed echSockopt.dialerProxy at it. */
+  if ((profile.params || {}).echOutbound && (profile.security || 'none') === 'tls') {
+    outbounds.push(parseJsonObjectField(profile.params.echOutbound));
+  }
   const logLevel = ['debug', 'info', 'warning', 'error', 'none'].includes(o.logLevel) ? o.logLevel : 'warning';
   const cfg = {
     log: { loglevel: logLevel },
@@ -1116,18 +1503,21 @@ function buildXrayConfig(profile, opts) {
         : { enabled: true, destOverride: o.fakeDns ? ['http', 'tls', 'fakedns'] : ['http', 'tls'] },
     }],
     outbounds,
-    routing: { domainStrategy: o.domainStrategy || 'IPIfNonMatch', rules },
+    routing: { domainStrategy: o.domainStrategy || 'AsIs', rules }, // BUILD 2063 (C-1): v2rayNG/PattNG default
   };
-  if (accounting) {
-    cfg.stats = {};
+  if (accounting || dnsHijack) {
+    if (accounting) cfg.stats = {};
     cfg.policy = {
-      levels: { '0': { statsUserUplink: false, statsUserDownlink: false, uplinkOnly: 0, downlinkOnly: 0 } },
+      levels: { '0': { statsUserUplink: false, statsUserDownlink: false, uplinkOnly: 0, downlinkOnly: 0 },
+        ...(dnsHijack ? { '12': { connIdle: 12, uplinkOnly: 0, downlinkOnly: 0 } } : {}) },
       system: { statsInboundUplink: false, statsInboundDownlink: false,
         statsOutboundUplink: true, statsOutboundDownlink: true },
     };
-    cfg.metrics = { tag: 'metrics' };
-    cfg.inbounds.push({ tag: 'metrics', listen: '127.0.0.1', port: 49201,
-      protocol: 'dokodemo-door', settings: { address: '127.0.0.1' } });
+    if (accounting) {
+      cfg.metrics = { tag: 'metrics' };
+      cfg.inbounds.push({ tag: 'metrics', listen: '127.0.0.1', port: 49201,
+        protocol: 'dokodemo-door', settings: { address: '127.0.0.1' } });
+    }
   }
   // FakeDNS shape aligned to src2's config_builder.dart (the proven
   // host; scan-2048 G2 lane-block): poolSize 65535, 'fakedns' first in
@@ -1136,7 +1526,38 @@ function buildXrayConfig(profile, opts) {
   const dnsServers = resolveDnsServers(o);
   if (o.fakeDns) dnsServers.unshift('fakedns');
   const dnsHosts = resolveDnsHosts(o); // BUILD 2062 (O-4)
-  if (dnsServers.length || dnsHosts) {
+  if (dnsSplit || dnsHijack || o.dohHostPins === true) {
+    /* C-3 opt-in structure (see dnsSplit note above). Remote
+     * servers stay the resolved list minus the local fallback
+     * entry, which becomes the domestic server instead. */
+    const domestic = String(o.domesticDns || o.localDns || 'localhost').trim() || 'localhost';
+    const remote = dnsServers.filter(x => x !== domestic);
+    const servers = [];
+    if (dnsSplit) {
+      const directDomains = [];
+      for (const r of customRules) {
+        if (r.outboundTag === 'direct' && Array.isArray(r.domain)) directDomains.push(...r.domain);
+      }
+      if (preset === 'bypass-iran') directDomains.push('domain:ir', 'geosite:category-ir');
+      if (!directDomains.length) directDomains.push('domain:ir', 'geosite:category-ir');
+      servers.push({ address: domestic, domains: [...new Set(directDomains)],
+        skipFallback: true, tag: 'domestic-dns' });
+    }
+    servers.push(...remote);
+    cfg.dns = { servers, tag: 'dns', disableFallbackIfMatch: true };
+    const hosts = Object.assign({}, DOH_HOST_PINS, dnsHosts || {});
+    cfg.dns.hosts = hosts;
+    /* DNS-module routing first, so user rules cannot hijack DNS
+     * queries (PattNG configureDns); port-53 hijack ahead of the
+     * preset catch-alls but after metrics. */
+    const dnsRules = [];
+    if (dnsSplit) dnsRules.push({ type: 'field', inboundTag: ['domestic-dns'], outboundTag: 'direct' });
+    dnsRules.push({ type: 'field', inboundTag: ['dns'],
+      outboundTag: preset === 'direct-all' ? 'direct' : 'proxy' });
+    if (dnsHijack) dnsRules.push({ type: 'field', inboundTag: ['socks-in'], port: '53', outboundTag: 'dns-out' });
+    const metricsAt = rules.findIndex(r => Array.isArray(r.inboundTag) && r.inboundTag.includes('metrics'));
+    rules.splice(metricsAt >= 0 ? metricsAt + 1 : 0, 0, ...dnsRules);
+  } else if (dnsServers.length || dnsHosts) {
     cfg.dns = {};
     if (dnsServers.length) cfg.dns.servers = dnsServers;
     if (dnsHosts) cfg.dns.hosts = dnsHosts;
@@ -1391,6 +1812,7 @@ function buildShareLink(p) {
       if (pr.quicKey) q.set('key', pr.quicKey);
     }
     if (pr.network === 'kcp' && pr.seed) q.set('seed', pr.seed); // BUILD 2062 (O-1)
+    streamParamsToQuery(pr, q); // BUILD 2063 (C-5)
     return withQ('vless://' + encodeURIComponent(pr.uuid || '') + '@' + p.address + ':' + p.port);
   }
   if (p.protocol === 'vmess') {
@@ -1398,7 +1820,15 @@ function buildShareLink(p) {
       id: pr.uuid || '', aid: String(pr.alterId || 0), scy: pr.cipher || 'auto',
       net: pr.network || 'tcp', type: pr.headerType || 'none', host: pr.host || '',
       path: pr.path || '', tls: p.security || 'none', sni: pr.sni || '',
-      fp: pr.fp || '', alpn: pr.alpn || '' };
+      fp: pr.fp || '', alpn: pr.alpn || '',
+      cs: pr.cipherSuites || '', cp: pr.curvePreferences || '',
+      esr: pr.enableSessionResumption ? '1' : '',
+      vcn: pr.verifyPeerCertByName || '', pcs: pr.pinnedPeerCertSha256 || '',
+      ech: pr.echConfigList || '', pqv: pr.mldsa65Verify || '',
+      dialMode: pr.dialMode || '', tut: pr.tcpUserTimeout ? String(pr.tcpUserTimeout) : '',
+      insecure: pr.allowInsecure ? '1' : '0' };
+    if (pr.network === 'grpc') { j.type = pr.mode || ''; j.path = pr.serviceName || ''; j.host = pr.authority || ''; }
+    if (pr.network === 'kcp' && pr.seed) j.path = pr.seed;
     return 'vmess://' + b64EncodeText(JSON.stringify(j));
   }
   if (p.protocol === 'trojan') {
@@ -1411,7 +1841,10 @@ function buildShareLink(p) {
     if (pr.host) q.set('host', pr.host);
     if (pr.serviceName) q.set('serviceName', pr.serviceName);
     if (pr.flow) q.set('flow', pr.flow);
+    if (pr.headerType) q.set('headerType', pr.headerType);
+    if (pr.seed) q.set('seed', pr.seed);
     if (pr.allowInsecure) q.set('allowInsecure', '1');
+    streamParamsToQuery(pr, q); // BUILD 2063 (C-5)
     return withQ('trojan://' + encodeURIComponent(pr.password || '') + '@' + p.address + ':' + p.port);
   }
   if (p.protocol === 'ss') {
@@ -1425,7 +1858,54 @@ function buildShareLink(p) {
       const s = q.toString();
       return base + '?' + s + '#' + encName(p);
     }
-    return base + '#' + encName(p);
+    /* BUILD 2063 (C-5): SS stream fields ride the query. */
+    if (p.security && p.security !== 'none') q.set('security', p.security);
+    if (pr.network && pr.network !== 'tcp') q.set('type', pr.network);
+    if (pr.sni) q.set('sni', pr.sni);
+    if (pr.fp) q.set('fp', pr.fp);
+    if (pr.alpn) q.set('alpn', pr.alpn);
+    if (pr.path) q.set('path', pr.path);
+    if (pr.host) q.set('host', pr.host);
+    if (pr.serviceName) q.set('serviceName', pr.serviceName);
+    if (pr.headerType) q.set('headerType', pr.headerType);
+    if (pr.seed) q.set('seed', pr.seed);
+    if (pr.publicKey) q.set('pbk', pr.publicKey);
+    if (pr.shortId) q.set('sid', pr.shortId);
+    if (pr.spiderX) q.set('spx', pr.spiderX);
+    if (pr.allowInsecure) q.set('allowInsecure', '1');
+    streamParamsToQuery(pr, q);
+    const qs = q.toString();
+    return base + (qs ? '?' + qs : '') + '#' + encName(p);
+  }
+  if (p.protocol === 'socks' || p.protocol === 'http') {
+    streamParamsToQuery(pr, q);
+    const user = pr.username
+      ? encodeURIComponent(pr.username) + (pr.password ? ':' + encodeURIComponent(pr.password) : '') + '@' : '';
+    return withQ(p.protocol + '://' + user + p.address + ':' + p.port);
+  }
+  if (p.protocol === 'wireguard') {
+    q.set('publickey', pr.publicKey || '');
+    if (pr.reserved) q.set('reserved', String(pr.reserved).replace(/\s+/g, ''));
+    q.set('address', String(pr.localAddress || '').replace(/\s+/g, ''));
+    if (pr.mtu) q.set('mtu', String(pr.mtu));
+    if (pr.preSharedKey) q.set('presharedkey', pr.preSharedKey);
+    if (pr.remoteDNS) q.set('dns', String(pr.remoteDNS).replace(/\s+/g, ''));
+    streamParamsToQuery(pr, q);
+    return withQ('wireguard://' + encodeURIComponent(pr.secretKey || '') + '@' + p.address + ':' + p.port);
+  }
+  if (p.protocol === 'masque') {
+    q.set('security', 'tls'); q.set('type', 'masque');
+    if (pr.sni) q.set('sni', pr.sni);
+    if (pr.fp) q.set('fp', pr.fp);
+    q.set('alpn', pr.alpn || 'h3');
+    if (pr.host) q.set('host', pr.host);
+    if (pr.path) q.set('path', pr.path);
+    if (pr.publicKey) q.set('publickey', pr.publicKey);
+    q.set('address', pr.localAddress || '');
+    q.set('dns', pr.remoteDNS || '');
+    if (pr.headers) q.set('headers', typeof pr.headers === 'object' ? JSON.stringify(pr.headers) : String(pr.headers));
+    streamParamsToQuery(pr, q);
+    return withQ('masque://' + encodeURIComponent(pr.secretKey || '') + '@' + p.address + ':' + p.port);
   }
   if (p.protocol === 'hysteria2') {
     if (pr.sni) q.set('sni', pr.sni);
@@ -1484,72 +1964,133 @@ function parseConfigJson(text) {
   let j;
   try { j = JSON.parse(String(text || '')); } catch { throw new Error('Not a valid JSON config'); }
   const outbounds = Array.isArray(j.outbounds) ? j.outbounds : [];
-  const usable = outbounds.find(o => o && ['vless', 'vmess', 'trojan', 'shadowsocks', 'socks'].includes(o.protocol) && o.settings);
-  if (!usable) throw new Error('No usable server outbound in this config (vless/vmess/trojan/shadowsocks/socks)');
+  const usable = outbounds.find(o => o && ['vless', 'vmess', 'trojan', 'shadowsocks', 'socks', 'http', 'wireguard', 'masque'].includes(o.protocol) && o.settings);
+  if (!usable) throw new Error('No usable server outbound in this config (vless/vmess/trojan/shadowsocks/socks/http/wireguard/masque)');
   const ss = usable.streamSettings || {};
+  const tls = ss.tlsSettings || {}, reality = ss.realitySettings || {};
+  /* BUILD 2063 (C-4/C-5): KCP seed/header read back from the
+   * mkcp-legacy finalmask masks (and the legacy kcpSettings fields
+   * of an old config); every C-5 field reads back too. */
+  const udpMasks = (ss.finalmask && Array.isArray(ss.finalmask.udp)) ? ss.finalmask.udp : [];
+  const legacyMasks = udpMasks.filter(m => m && m.type === 'mkcp-legacy');
+  const seedMask = legacyMasks.find(m => m.settings && m.settings.value && !m.settings.header);
+  const headerMask = legacyMasks.find(m => m.settings && m.settings.header);
   const stream = {
     network: ss.network || 'tcp',
-    sni: (ss.tlsSettings || {}).serverName || (ss.realitySettings || {}).serverName || '',
-    fp: (ss.tlsSettings || {}).fingerprint || (ss.realitySettings || {}).fingerprint || '',
-    alpn: Array.isArray((ss.tlsSettings || {}).alpn) ? ss.tlsSettings.alpn.join(',') : '',
-    path: (ss.wsSettings || {}).path || (ss.xhttpSettings || {}).path || (ss.quicSettings || {}).key || '',
-    host: ((ss.wsSettings || {}).headers || {}).Host || (ss.xhttpSettings || {}).host || (ss.quicSettings || {}).security || '',
+    sni: tls.serverName || reality.serverName || '',
+    fp: tls.fingerprint || reality.fingerprint || '',
+    alpn: Array.isArray(tls.alpn) ? tls.alpn.join(',') : '',
+    path: (ss.wsSettings || {}).path || (ss.httpupgradeSettings || {}).path ||
+      (ss.xhttpSettings || {}).path || (ss.httpSettings || {}).path ||
+      (ss.masqueSettings || {}).path || (ss.quicSettings || {}).key ||
+      (((ss.tcpSettings || {}).header || {}).request || {}).path?.[0] || '',
+    host: (ss.wsSettings || {}).host || ((ss.wsSettings || {}).headers || {}).Host ||
+      (ss.httpupgradeSettings || {}).host || (ss.xhttpSettings || {}).host ||
+      (Array.isArray((ss.httpSettings || {}).host) ? ss.httpSettings.host.join(',') : (ss.httpSettings || {}).host) ||
+      (ss.masqueSettings || {}).host || (ss.quicSettings || {}).security ||
+      ((((ss.tcpSettings || {}).header || {}).request || {}).headers || {}).Host?.[0] || '',
     serviceName: (ss.grpcSettings || {}).serviceName || '',
+    mode: (ss.grpcSettings || {}).multiMode ? 'multi' : '',
+    authority: (ss.grpcSettings || {}).authority || '',
+    xhttpMode: (ss.xhttpSettings || {}).mode || '',
+    xhttpExtra: (ss.xhttpSettings || {}).extra || '',
     headerType: (ss.tcpSettings || {}).header && ss.tcpSettings.header.type === 'http' ? 'http'
       : (ss.quicSettings || {}).header && ss.quicSettings.header.type
+      || (headerMask && (headerMask.settings.header === 'wechat' ? 'wechat-video' : headerMask.settings.header))
       || (ss.kcpSettings || {}).header && ss.kcpSettings.header.type || '',
-    seed: (ss.kcpSettings || {}).seed || '', // BUILD 2062 (O-1): KCP readback
-    allowInsecure: !!((ss.tlsSettings || {}).allowInsecure),
-    publicKey: (ss.realitySettings || {}).publicKey || '',
-    shortId: (ss.realitySettings || {}).shortId || '',
-    spiderX: (ss.realitySettings || {}).spiderX || '',
+    seed: (seedMask && seedMask.settings.value) || (ss.kcpSettings || {}).seed || '',
+    kcpMtu: (ss.kcpSettings || {}).mtu || 0, kcpTti: (ss.kcpSettings || {}).tti || 0,
+    allowInsecure: !!tls.allowInsecure,
+    publicKey: reality.publicKey || '', shortId: reality.shortId || '',
+    spiderX: reality.spiderX || '', mldsa65Verify: reality.mldsa65Verify || '',
+    echConfigList: tls.echConfigList || '',
+    verifyPeerCertByName: tls.verifyPeerCertByName || '',
+    pinnedPeerCertSha256: tls.pinnedPeerCertSha256 || '',
+    cipherSuites: tls.cipherSuites || '',
+    curvePreferences: Array.isArray(tls.curvePreferences) ? tls.curvePreferences.join(',') : '',
+    enableSessionResumption: !!tls.enableSessionResumption,
+    finalMask: (ss.network === 'kcp' && legacyMasks.length === udpMasks.length && !(ss.finalmask || {}).tcp)
+      ? '' : (ss.finalmask || ''),
+    dialMode: (ss.sockopt || {}).dialMode || '',
+    tcpUserTimeout: (ss.sockopt || {}).tcpUserTimeout || 0,
     quicSecurity: (ss.quicSettings || {}).security || '',
     quicKey: (ss.quicSettings || {}).key || '',
   };
-  const security = ss.security || 'none';
+  /* ECH outbound readback: echSockopt.dialerProxy names an
+   * appended outbound in the same config. */
+  const echTag = (tls.echSockopt || {}).dialerProxy || '';
+  if (echTag) {
+    const eo = outbounds.find(o => o && o.tag === echTag);
+    if (eo) stream.echOutbound = eo;
+  }
+  const security = ss.security || (usable.protocol === 'masque' ? 'tls' : 'none');
   const tag = usable.tag || '';
   const base = { engine: 'v2ray', name: tag || ('Imported ' + usable.protocol), security,
     params: Object.assign({ network: stream.network }, stream) };
-  if (usable.protocol === 'vless') {
-    const v = (usable.settings.vnext || [])[0] || {};
-    const u = (v.users || [])[0] || {};
-    if (!v.address || !u.id) throw new Error('VLESS outbound has no server or UUID');
-    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'vless',
-      address: v.address, port: v.port || 443,
-      params: Object.assign(base.params, { uuid: u.id, encryption: u.encryption || 'none', flow: u.flow || '' }),
+  /* BUILD 2063 (K-1): flat settings (current core) AND legacy
+   * nested vnext/servers (old configs) both read. */
+  const st = usable.settings || {};
+  const flat = (nested) => Object.assign({}, nested || {}, st);
+  if (usable.protocol === 'vless' || usable.protocol === 'vmess') {
+    const v = (st.vnext || [])[0] || {};
+    const u = Object.assign({}, (v.users || [])[0] || {}, st);
+    const address = st.address || v.address, port = st.port || v.port || 443;
+    if (!address || !u.id) throw new Error(usable.protocol + ' outbound has no server or UUID');
+    const extra = usable.protocol === 'vless'
+      ? { uuid: u.id, encryption: u.encryption || 'none', flow: u.flow || '' }
+      : { uuid: u.id, alterId: u.alterId || 0, cipher: u.security || 'auto' };
+    return normalizeProfile(Object.assign(base, { id: newId(), protocol: usable.protocol,
+      address, port, params: Object.assign(base.params, extra),
       configText: String(text || '') }));
   }
-  if (usable.protocol === 'vmess') {
-    const v = (usable.settings.vnext || [])[0] || {};
-    const u = (v.users || [])[0] || {};
-    if (!v.address || !u.id) throw new Error('VMess outbound has no server or UUID');
-    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'vmess',
-      address: v.address, port: v.port || 443,
-      params: Object.assign(base.params, { uuid: u.id, alterId: u.alterId || 0, cipher: u.security || 'auto' }),
+  if (usable.protocol === 'wireguard') {
+    const peer = (st.peers || [])[0] || {};
+    const ep = String(peer.endpoint || '');
+    const m = /^\[(.+)\]:(\d+)$/.exec(ep) || /^(.+):(\d+)$/.exec(ep);
+    if (!st.secretKey || !m) throw new Error('WireGuard outbound has no secretKey or peer endpoint');
+    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'wireguard',
+      address: m[1], port: Number(m[2]),
+      params: Object.assign(base.params, { secretKey: st.secretKey,
+        publicKey: peer.publicKey || '', preSharedKey: peer.preSharedKey || '',
+        localAddress: Array.isArray(st.address) ? st.address.join(',') : '',
+        mtu: st.mtu || 1420,
+        remoteDNS: Array.isArray(st.remoteDNS) ? st.remoteDNS.join(',') : '',
+        reserved: Array.isArray(st.reserved) ? st.reserved.join(',') : '' }),
       configText: String(text || '') }));
   }
+  if (usable.protocol === 'masque') {
+    if (!st.address) throw new Error('MASQUE outbound has no server');
+    const warp = (ss.masqueSettings || {}).warp || {};
+    return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'masque',
+      address: st.address, port: st.port || 443,
+      params: Object.assign(base.params, { secretKey: warp.privateKey || '',
+        publicKey: warp.publicKey || '',
+        localAddress: Array.isArray(warp.address) ? warp.address.join(',') : '',
+        remoteDNS: Array.isArray(st.remoteDNS) ? st.remoteDNS.join(',') : '',
+        headers: (ss.masqueSettings || {}).headers || '' }),
+      configText: String(text || '') }));
+  }
+  const s = flat((st.servers || [])[0]);
+  if (!s.address) throw new Error(usable.protocol + ' outbound has no server');
   if (usable.protocol === 'trojan') {
-    const s = (usable.settings.servers || [])[0] || {};
-    if (!s.address || !s.password) throw new Error('Trojan outbound has no server or password');
+    if (!s.password) throw new Error('Trojan outbound has no password');
     return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'trojan',
       address: s.address, port: s.port || 443,
       params: Object.assign(base.params, { password: s.password, flow: s.flow || '' }),
       configText: String(text || '') }));
   }
   if (usable.protocol === 'shadowsocks') {
-    const s = (usable.settings.servers || [])[0] || {};
-    if (!s.address || !s.method) throw new Error('Shadowsocks outbound has no server or method');
+    if (!s.method) throw new Error('Shadowsocks outbound has no method');
     return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'ss',
       address: s.address, port: s.port || 443,
       params: Object.assign(base.params, { method: s.method, password: s.password || '' }),
       configText: String(text || '') }));
   }
-  const s = (usable.settings.servers || [])[0] || {};
-  if (!s.address) throw new Error('SOCKS outbound has no server');
-  return normalizeProfile(Object.assign(base, { id: newId(), protocol: 'socks',
-    address: s.address, port: s.port || 1080,
+  const user = (s.users || [])[0] || {};
+  return normalizeProfile(Object.assign(base, { id: newId(), protocol: usable.protocol,
+    address: s.address, port: s.port || (usable.protocol === 'http' ? 8080 : 1080),
     params: Object.assign(base.params, {
-      username: (s.users || [])[0] ? s.users[0].user : '', password: (s.users || [])[0] ? s.users[0].pass : '' }),
+      username: s.user || user.user || '', password: s.pass || user.pass || '' }),
     configText: String(text || '') }));
 }
 
@@ -1573,4 +2114,4 @@ function parseMetricsVars(text) {
   return found ? { upBytes: up, downBytes: down } : null;
 }
 
-window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedupeProfiles, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS, CREDENTIAL_TOP_KEYS };
+window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedupeProfiles, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, DOH_HOST_PINS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS, CREDENTIAL_TOP_KEYS };

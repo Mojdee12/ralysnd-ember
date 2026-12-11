@@ -123,7 +123,7 @@ check('T3 plain ss stays xray', P.parseLink(SS_LEGACY).engine === 'v2ray');
 const cfgDefault = P.buildXrayConfig(pv, {});
 check('T4 defaults: no mux, no fragment', !('mux' in cfgDefault.outbounds[0]) && !cfgDefault.outbounds.some(o => o.tag === 'fragment'));
 check('T4 defaults: loglevel warning', cfgDefault.log.loglevel === 'warning');
-check('T4 defaults: DNS google DoH', eq(cfgDefault.dns.servers, ['https://dns.google/dns-query']));
+check('T4 defaults: DNS google DoH', eq(cfgDefault.dns.servers, ['https://8.8.8.8/dns-query'])); // BUILD 2063 (C-2)
 check('T4 defaults: routing global (proxy catch-all)', cfgDefault.routing.rules.some(r => r.outboundTag === 'proxy'));
 check('T4 defaults: stats + metrics inbound 49201', cfgDefault.stats !== undefined && cfgDefault.inbounds.some(i => i.tag === 'metrics' && i.port === 49201));
 check('T4 defaults: sniffing http/tls', cfgDefault.inbounds[0].sniffing.enabled === true && eq(cfgDefault.inbounds[0].sniffing.destOverride, ['http', 'tls']));
@@ -138,13 +138,13 @@ check('T4 per-profile muxOverride off beats global on', !('mux' in P.buildXrayCo
  * the Xray-core tutorial, freedom page, and src2's finalmask emission). */
 const cfgFrag = P.buildXrayConfig(pv, { fragment: { enabled: true } });
 const fragMask = cfgFrag.outbounds[0].streamSettings.finalmask.tcp[0];
-check('T4 fragment emits a finalmask fragment mask (no fragment outbound)', !cfgFrag.outbounds.some(o => o.protocol === 'fragment') && fragMask.type === 'fragment' && fragMask.settings.packets === 'tlshello' && fragMask.settings.lengths === '100' && fragMask.settings.delays === '10');
+check('T4 fragment emits a finalmask fragment mask (no fragment outbound)', !cfgFrag.outbounds.some(o => o.protocol === 'fragment') && fragMask.type === 'fragment' && fragMask.settings.packets === 'tlshello' && eq(fragMask.settings.lengths, ['100']) && eq(fragMask.settings.delays, ['10'])); // BUILD 2063 (K-1): []Int32Range
 check('T4 fragment mask rides beside realitySettings', cfgFrag.outbounds[0].streamSettings.security === 'reality' && cfgFrag.outbounds[0].streamSettings.realitySettings.publicKey === 'PUBLICKEY');
 check('T4 REGRESSION LOCK: no stock fragment outbound ever (Xray has no such protocol)', !P.buildXrayConfig(pv, { fragment: { enabled: true } }).outbounds.some(o => o.protocol === 'fragment') && !P.buildXrayConfig(pv, { fragment: { enabled: true }, hop: { host: '127.0.0.1', port: 20864 } }).outbounds.some(o => o.protocol === 'fragment'));
 const cfgFragHop = P.buildXrayConfig(pv, { fragment: { enabled: true, length: 120, interval: 12, randomGeometry: true }, hop: { host: '127.0.0.1', port: 20864 } });
 const proxyOut = cfgFragHop.outbounds.find(o => o.tag === 'proxy');
 check('T4 fragment+hop: mask on proxy, proxy still dials through hop', proxyOut.streamSettings.finalmask.tcp[0].type === 'fragment' && proxyOut.streamSettings.sockopt.dialerProxy === 'byedpi-hop' && cfgFragHop.outbounds.some(o => o.tag === 'byedpi-hop'));
-check('T4 fragment random geometry', proxyOut.streamSettings.finalmask.tcp[0].settings.lengths === '60-240' && proxyOut.streamSettings.finalmask.tcp[0].settings.delays === '6-24');
+check('T4 fragment random geometry', eq(proxyOut.streamSettings.finalmask.tcp[0].settings.lengths, ['60-240']) && eq(proxyOut.streamSettings.finalmask.tcp[0].settings.delays, ['6-24']));
 const cfgRules = P.buildXrayConfig(pv, { customRules: [{ type: 'field', domain: ['geosite:category-ads-all'], outboundTag: 'block' }] });
 check('T4 custom rule prepended first', cfgRules.routing.rules[0].outboundTag === 'block' && cfgRules.routing.rules[0].domain[0] === 'geosite:category-ads-all');
 check('T4 malformed custom rule throws (never silently dropped)', throws(() => P.buildXrayConfig(pv, { customRules: [{ type: 'field' }] }), /outboundTag/));
@@ -198,9 +198,9 @@ check('T8 base64 sub body parses (3 good, 1 bad, never fatal)', parsed.profiles.
 check('T8 plain-text sub body parses', P.parseSubscriptionBody(VLESS_REALITY + '\n' + TROJAN).profiles.length === 2);
 
 /* ---------- T9: DNS ---------- */
-check('T9 DNS empty opts → v2rayNG default Google DoH (BUILD 2060)', eq(P.resolveDnsServers({}), ['https://dns.google/dns-query']));
+check('T9 DNS empty opts → v2rayNG default Google DoH (BUILD 2060)', eq(P.resolveDnsServers({}), ['https://8.8.8.8/dns-query']));
 check('T9 DNS explicit custom + empty remoteDns → no servers', eq(P.resolveDnsServers({ dnsPreset: 'custom' }), []));
-check('T9 DNS google preset', eq(P.resolveDnsServers({ dnsPreset: 'google' }), ['https://dns.google/dns-query']));
+check('T9 DNS google preset', eq(P.resolveDnsServers({ dnsPreset: 'google' }), ['https://8.8.8.8/dns-query']));
 check('T9 DNS cloudflare udp', eq(P.resolveDnsServers({ dnsPreset: 'cloudflare', dnsTransport: 'udp' }), ['1.1.1.1']));
 check('T9 DNS custom + local fallback', eq(P.resolveDnsServers({ remoteDns: 'https://dns.google/dns-query', localDns: '8.8.8.8' }), ['https://dns.google/dns-query', '8.8.8.8']));
 

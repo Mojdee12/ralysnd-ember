@@ -566,6 +566,32 @@ async function fetchThroughSocksProof(socksPort, label) {
     });
   return r;
 }
+/* BUILD 2063 (K-2): through-TUN proof. The B-2 proof fetches
+ * through the engine SOCKS BEFORE the bridge rises; a bridge that
+ * reports 'up' but blackholes (or routes around the tunnel) still
+ * painted Connected. After waitTunUp, one real HTTPS fetch over
+ * the SYSTEM route (main-process fetch-text, no SOCKS) must
+ * succeed — with the TUN up that fetch rides the bridge. Two
+ * vendors, same as the SOCKS proof; both failing throws, and the
+ * ProcEngine catch tears down TUN + proc and stamps Failed,
+ * never Connected. */
+async function fetchThroughTunProof(label) {
+  const started = Date.now();
+  let r = await apiPost('/api/net/fetch-text', { url: EXIT_IP_TRACE_URL })
+    .catch(e => ({ ok: false, error: String(e.message || e) }));
+  if (!r || !r.ok) {
+    const f = await apiPost('/api/net/fetch-text', { url: SOCKS_PROOF_FALLBACK_URL })
+      .catch(e => ({ ok: false, error: String(e.message || e) }));
+    if (f && f.ok) r = f;
+    else if (f && f.error) r = { ok: false, error: ((r && r.error) || 'unknown') + '; fallback: ' + f.error };
+  }
+  if (!r || !r.ok) {
+    throw new Error(label + ' TUN bridge reported up, but a real HTTPS fetch over the system route (through the TUN) failed on both proof hosts (Cloudflare, Google): ' +
+      ((r && r.error) || 'unknown error'));
+  }
+  const m = typeof r.text === 'string' ? /^ip=(.+)$/m.exec(r.text) : null;
+  return { ok: true, ms: Date.now() - started, exitIp: m ? m[1].trim() : null, via: 'tun' };
+}
 /* shell.log from the controllers (app.js's shellLog is the same
  * verb): fire-and-forget instrumentation into service.log. */
 function shellLogSvc(line) {
@@ -852,6 +878,14 @@ class ProcEngine {
           // is earned (audit W2) — for every TUN user, Mozilla
           // included (its only other proof is proc.state).
           await waitTunUp(TUN_VERIFY_TIMEOUT_MS);
+          /* BUILD 2063 (K-2): through-TUN proof after the bridge
+           * rises (opts.tunProof, v2rayProofOpts). Failure throws
+           * into the teardown catch below — Connected is never
+           * stamped on a blackholing bridge. */
+          if (opts && typeof opts.tunProof === 'function') {
+            await opts.tunProof();
+            if (this._gen.stale(gen)) throw connectCancelledError(this.engine);
+          }
         }
         if (!proofFirst) {
           if (this.cfg.verifySocks) await waitSocksAnswer(this.cfg.socksPort, VERIFY_TIMEOUT_MS);
@@ -3213,7 +3247,7 @@ function wireServiceEvents() {
   subscribePush('proc.output', data => handleSvcEvent({ event: 'proc.output', data }));
   subscribePush('proc.exit', data => handleSvcEvent({ event: 'proc.exit', data }));
 }
-window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, isConnectedWord, reconcile, captureProxyMode, exePath, dirPath, feedConfig, waitProcRunning, waitSocksAnswer, waitTunUp, ProcEngine, fetchThroughSocksProof, bumpSocksProofGeneration,
+window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, isConnectedWord, reconcile, captureProxyMode, exePath, dirPath, feedConfig, waitProcRunning, waitSocksAnswer, waitTunUp, ProcEngine, fetchThroughSocksProof, fetchThroughTunProof, bumpSocksProofGeneration,
   /* BUILD 2062 (M-4): boot adoption left a running engine painted
    * Idle with no explanation — the record + its banner in app.js. */
   unprovenAdoptions, recordUnprovenAdoption, clearUnprovenAdoption,

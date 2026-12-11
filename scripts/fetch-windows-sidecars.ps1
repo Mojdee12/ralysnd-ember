@@ -20,17 +20,26 @@
 #                interface is created (PLAN.md §3/§6)
 #
 # Pinned versions (bump deliberately, with the hashes):
-#   patterniha/xray-core @ 12fd84e5a9d90b6c98320dc34da6208b22e374b3
-#     (= XTLS v26.11.1 + dialMode/Finalmask/+one; the exact commit
-#     Android build 2032+ ships)
-#     https://github.com/patterniha/xray-core/archive/12fd84e.zip
-#     SHA-256 127ea187f9707ae1ff45330c8653847fd2062630c7edc115248a923b3f7e452f
-#     (GitHub's archive of the commit, hashed 2026-11-12; built
-#     with the ambient Go — CI pins go 1.27.2 via core/go.mod)
-#   Xray-core v26.10.21 release zip — GEO DATA ONLY (geoip/geosite)
-#     https://github.com/XTLS/Xray-core/releases/download/v26.10.21/Xray-windows-64.zip
-#     SHA-256 fc58c39ee2f2717b4c54d28d374362389e5319b20ae44aea76ea45a5243ec827
-#     (the release's own Xray-windows-64.zip.dgst, checked 2026-11-01)
+#   patterniha/xray-core @ 6de03d0cd7fd487ba9744d0e6cb8ead686a0e7ca
+#     (= patterniha release v26.12.8, published 2026-12-09, the
+#     latest release at BUILD 2063 K-1; dialMode/Finalmask/+one.
+#     Supersedes 12fd84e = v26.11.1-base. CONFIG-SHAPE DELTA the
+#     builder now emits: flat outbound settings (nested
+#     vnext/servers REMOVED), h2/http + quic transports REMOVED,
+#     allowInsecure=true REMOVED, kcp header/seed ignored
+#     (mkcp-legacy finalmask) — all proven against the v26.12.8
+#     binary + source, see build2063-wd-log.md)
+#     https://github.com/patterniha/Xray-core/archive/6de03d0.zip
+#     SHA-256 eb299e4237c393d7a643de088d120b4ed6fd0c1341889403399207b1977b552e
+#     (GitHub's archive of the commit, hashed 2026-12-11; built
+#     with the ambient Go — CI pins go 1.27.2 via core/go.mod,
+#     the fork's go.mod asks for go 1.27)
+#   patterniha v26.12.8 release zip — GEO DATA ONLY (geoip/geosite,
+#     same release as the core, so geo data cannot lag the pin)
+#     https://github.com/patterniha/Xray-core/releases/download/v26.12.8/Xray-windows-64.zip
+#     SHA-256 c0d2d605b91e4b1ce0c88416303e8725e7bc36caf7309ca23a5ab8ced4e5f639
+#     (matches the release's own Xray-windows-64.zip.dgst,
+#     verified 2026-12-11)
 #   Wintun 0.14.1
 #     https://www.wintun.net/builds/wintun-0.14.1.zip
 #     SHA-256 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
@@ -147,8 +156,8 @@ function Get-Verified([string]$Url, [string]$Sha256, [string]$OutFile) {
 try {
     $xrayZip = Join-Path $tmp 'Xray-windows-64.zip'
     Get-Verified `
-        'https://github.com/XTLS/Xray-core/releases/download/v26.10.21/Xray-windows-64.zip' `
-        'fc58c39ee2f2717b4c54d28d374362389e5319b20ae44aea76ea45a5243ec827' `
+        'https://github.com/patterniha/Xray-core/releases/download/v26.12.8/Xray-windows-64.zip' `
+        'c0d2d605b91e4b1ce0c88416303e8725e7bc36caf7309ca23a5ab8ced4e5f639' `
         $xrayZip
     $xrayDir = Join-Path $tmp 'xray'
     Expand-Archive -Path $xrayZip -DestinationPath $xrayDir -Force
@@ -177,12 +186,12 @@ try {
     # via core/go.mod; the fork's go.mod asks for go 1.27).
     $forkZip = Join-Path $tmp 'xray-core-patterniha.zip'
     Get-Verified `
-        'https://github.com/patterniha/xray-core/archive/12fd84e.zip' `
-        '127ea187f9707ae1ff45330c8653847fd2062630c7edc115248a923b3f7e452f' `
+        'https://github.com/patterniha/Xray-core/archive/6de03d0.zip' `
+        'eb299e4237c393d7a643de088d120b4ed6fd0c1341889403399207b1977b552e' `
         $forkZip
     $forkDir = Join-Path $tmp 'xray-fork'
     Expand-Archive -Path $forkZip -DestinationPath $forkDir -Force
-    $forkSrc = Join-Path $forkDir 'Xray-core-12fd84e5a9d90b6c98320dc34da6208b22e374b3'
+    $forkSrc = Join-Path $forkDir 'Xray-core-6de03d0cd7fd487ba9744d0e6cb8ead686a0e7ca'
     Push-Location $forkSrc
     try {
         $env:GOOS = 'windows'
@@ -482,7 +491,7 @@ try {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 
-Write-Host "Sidecars in $dest (Xray-core v26.10.21, Wintun 0.14.1):"
+Write-Host "Sidecars in $dest (patterniha Xray-core v26.12.8 geo data, Wintun 0.14.1):"
 Get-ChildItem $dest | ForEach-Object { Write-Host ("  {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }
 foreach ($pair in @(
     @($singboxDest, 'sing-box v1.14.4'),

@@ -179,9 +179,10 @@ const SETTING_DEFAULTS = {
   // main.js DEFAULT_STATE.
   tunMode: true,
   mozillaBootstrap: 'off', // BUILD 2049 (Item 1): mirrors main.js DEFAULT_STATE.settings — the Mozilla bootstrap donor choice
-  remoteDns: 'https://dns.google/dns-query', localDns: '8.8.8.8', socksPort: 10808,
+  remoteDns: 'https://8.8.8.8/dns-query', localDns: '8.8.8.8', socksPort: 10808, // BUILD 2063 (C-2): v2rayNG verbatim
   startOnBoot: false, closeToTray: false,
-  sniffing: true, fakeDns: false, routingPreset: 'global', domainStrategy: 'IPIfNonMatch',
+  sniffing: true, fakeDns: false, routingPreset: 'global', domainStrategy: 'AsIs', // BUILD 2063 (C-1)
+  dnsSplit: false, dnsHijack53: false, // BUILD 2063 (C-3): opt-in DNS structure, DEFAULT OFF
   // 2042 Phase 3 (UI-S-A keys; consumers in profiles.js / controllers.js).
   autoConnect: false,
   dnsPreset: 'google', dnsTransport: 'doh', localDns: '8.8.8.8',
@@ -1850,6 +1851,12 @@ function v2rayProofOpts(socksPort) {
       try { window.__emberV2rayProof = { ok: true, ms: (r && r.ms) || null, exitIp: (r && r.exitIp) || null, at: Date.now() }; } catch {}
       return r;
     },
+    /* BUILD 2063 (K-2): through-TUN proof after the bridge rises. */
+    tunProof: async () => {
+      const r = await CTRLS.fetchThroughTunProof('V2Ray');
+      try { window.__emberV2rayTunProof = { ok: true, ms: (r && r.ms) || null, exitIp: (r && r.exitIp) || null, at: Date.now() }; } catch {}
+      return r;
+    },
   };
 }
 /* BUILD 2062 (M-3): the sing-box clash API secret — 32 hex chars
@@ -1897,7 +1904,7 @@ async function startV2rayDonorFace() {
     trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
     return sb;
   }
-  if (!['vless', 'vmess', 'trojan', 'ss', 'socks'].includes(p.protocol)) {
+  if (!['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'wireguard', 'masque'].includes(p.protocol)) { // BUILD 2063 (C-5)
     throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
   }
   const lanPass = settingGet('lanSharing')
@@ -1924,6 +1931,9 @@ async function startV2rayDonorFace() {
       lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
       trafficAccounting: settingGet('trafficAccounting'),
       dnsHosts: settingGet('dnsHosts') || [],
+      dnsSplit: settingGet('dnsSplit') === true, // BUILD 2063 (C-3), default OFF
+      dnsHijack53: settingGet('dnsHijack53') === true,
+      inTunnelDnsOnly: settingGet('inTunnelDnsOnly') === true,
       /* BUILD 2062 (appearance/H-4, M-1): the Advanced TLS
        * fragmentation / Mux toggles were dead (keys, zero
        * consumers) — wired into the builder here. */
@@ -4095,7 +4105,7 @@ function wireLogsPage() {
 
 /* ---------- Settings page ---------- */
 const DNS_PRESET_URLS = {
-  'Global': 'https://dns.google/dns-query',
+  'Global': 'https://8.8.8.8/dns-query', // BUILD 2063 (C-2)
   'Shecan': 'https://free.shecan.ir/dns-query',
   'Electro': '78.157.42.100,78.157.42.101',
   '403.online': '10.202.10.202,10.202.10.102',

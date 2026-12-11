@@ -341,7 +341,7 @@
       dnsTransport: s.dnsTransport || 'doh',
       localDns: s.localDns || '',
       remoteDns: s.remoteDns || '',
-      domainStrategy: s.domainStrategy || 'IPIfNonMatch',
+      domainStrategy: s.domainStrategy || 'AsIs', // BUILD 2063 (C-1)
       sniffing: s.sniffing !== false,
       fakeDns: s.fakeDns === true,
       dnsHosts: (s.dnsHosts || []), // BUILD 2062 (O-4): probes honour custom DNS hosts
