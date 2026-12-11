@@ -462,54 +462,122 @@ function parseSubscriptionBody(body) {
  * Returns { profiles, errors } — bad entries are reported, never
  * fatal. Types: vmess, vless, trojan, ss, hysteria2, tuic.
  * Anything else is an error naming the type. */
+/* Split a flow collection's top-level commas (commas inside
+ * quotes or nested {} / [] do not split). */
+function clashFlowSplit(inner) {
+  const parts = [];
+  let depth = 0, sq = false, dq = false, cur = '';
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (sq) { cur += ch; if (ch === "'") sq = false; continue; }
+    if (dq) { cur += ch; if (ch === '\\') { cur += inner[++i] || ''; continue; } if (ch === '"') dq = false; continue; }
+    if (ch === "'") { sq = true; cur += ch; continue; }
+    if (ch === '"') { dq = true; cur += ch; continue; }
+    if (ch === '{' || ch === '[') depth++;
+    if (ch === '}' || ch === ']') depth--;
+    if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim() !== '' || parts.length) parts.push(cur);
+  return parts;
+}
 function clashYamlScalar(raw) {
   let v = String(raw || '').trim();
-  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+  if ((v.startsWith('"') && v.endsWith('"') && v.length >= 2) || (v.startsWith("'") && v.endsWith("'") && v.length >= 2)) {
     v = v.slice(1, -1);
     return v.replace(/\\"/g, '"');
+  }
+  /* BUILD 2062 FIX (review W-4): inline flow collections are
+   * VALUES, not opaque strings — {path: /x, headers: {Host: h}}
+   * parses to a real object (so ws-opts keeps its path/host),
+   * and [h2, http/1.1] to an array. */
+  if (v.startsWith('{') && v.endsWith('}')) {
+    const obj = {};
+    for (const part of clashFlowSplit(v.slice(1, -1))) {
+      const i = part.indexOf(':');
+      if (i < 0) continue;
+      obj[part.slice(0, i).trim()] = clashYamlScalar(part.slice(i + 1));
+    }
+    return obj;
+  }
+  if (v.startsWith('[') && v.endsWith(']')) {
+    return clashFlowSplit(v.slice(1, -1)).map(x => clashYamlScalar(x));
   }
   if (v === 'true') return true;
   if (v === 'false') return false;
   if (/^-?\d+$/.test(v)) return Number(v);
   return v;
 }
+/* Strip a trailing # comment — but only a # OUTSIDE quotes and
+ * preceded by whitespace (or at the start). A # inside a quoted
+ * value ('p#ss', "abc#def") is data, never a comment: the old
+ * line.replace(/#.*$/, '') corrupted it into a broken quote. */
+function clashStripComment(line) {
+  let sq = false, dq = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (sq) { if (ch === "'") sq = false; continue; }
+    if (dq) { if (ch === '\\') { i++; continue; } if (ch === '"') dq = false; continue; }
+    if (ch === "'") { sq = true; continue; }
+    if (ch === '"') { dq = true; continue; }
+    if (ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) return line.slice(0, i);
+  }
+  return line;
+}
 function parseClashYaml(text) {
   const lines = String(text || '').split(/\r?\n/);
-  let inProxies = false, proxiesIndent = -1;
+  /* BUILD 2062 FIX (review W-4): a tab-indented file is REJECTED
+   * loudly, never read as zero proxies. The old parser counted
+   * only spaces for indent, so every tab-indented line looked
+   * top-level and the file came back {profiles: [], errors: []}
+   * — the import then threw the misleading 'Nothing importable'. */
+  for (let i = 0; i < lines.length; i++) {
+    if (/^[ \t]*\t/.test(lines[i]) && lines[i].trim()) {
+      return { profiles: [], errors: ['Clash YAML uses tab indentation (line ' + (i + 1) + ') — YAML requires spaces; no proxies were read. Re-indent the file with spaces and import again.'], duplicates: 0 };
+    }
+  }
+  let inProxies = false;
   const entries = [];
-  let cur = null, curIndent = -1, subKey = null, subIndent = -1;
-  const flush = () => { if (cur) entries.push(cur); cur = null; subKey = null; };
+  let cur = null, curIndent = -1;
+  /* Indent stack for nested maps: [{indent, obj}] — a key at a
+   * deeper indent than the stack top nests under it, to ANY
+   * depth. The old single subKey only nested one level, so
+   * ws-opts.headers.Host landed as a sibling of headers and
+   * was never read (the ws host was silently lost). */
+  let stack = [];
+  const flush = () => { if (cur) entries.push(cur); cur = null; stack = []; };
   for (const rawLine of lines) {
-    const line = rawLine.replace(/#.*$/, '');
+    const line = clashStripComment(rawLine);
     if (!line.trim()) continue;
     const indent = line.match(/^ */)[0].length;
     const t = line.trim();
     if (indent === 0) {
-      if (/^proxies\s*:/.test(t)) { inProxies = true; proxiesIndent = 0; flush(); continue; }
+      if (/^proxies\s*:/.test(t)) { inProxies = true; flush(); continue; }
       if (inProxies) { inProxies = false; flush(); }
       continue;
     }
     if (!inProxies) continue;
     if (/^-\s/.test(t)) {
       flush();
-      cur = {}; curIndent = indent; subKey = null;
+      cur = {}; curIndent = indent; stack = [];
       const rest = t.slice(1).trim();
       if (rest) {
         const m = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(rest);
-        if (m) cur[m[1]] = clashYamlScalar(m[2]);
+        if (m) {
+          if (m[2] === '') { cur[m[1]] = {}; stack.push({ indent: indent + 2, obj: cur[m[1]] }); }
+          else cur[m[1]] = clashYamlScalar(m[2]);
+        }
       }
       continue;
     }
     if (!cur) continue;
+    if (indent <= curIndent) { flush(); continue; }
     const m = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(t);
     if (!m) continue;
-    if (indent > curIndent && subKey && indent > subIndent) {
-      cur[subKey][m[1]] = clashYamlScalar(m[2]);
-      continue;
-    }
-    if (m[2] === '') { subKey = m[1]; subIndent = indent; cur[subKey] = {}; continue; }
-    subKey = null;
-    cur[m[1]] = clashYamlScalar(m[2]);
+    while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+    const parent = stack.length ? stack[stack.length - 1].obj : cur;
+    if (m[2] === '') { parent[m[1]] = {}; stack.push({ indent, obj: parent[m[1]] }); continue; }
+    parent[m[1]] = clashYamlScalar(m[2]);
   }
   flush();
   const profiles = [], errors = [];
@@ -531,7 +599,8 @@ function clashEntryToProfile(e) {
   const net = String(e.network || 'tcp').toLowerCase();
   const sni = String(e.servername || e.sni || '');
   const wsPath = String(e['ws-path'] || e['ws-opts'] && e['ws-opts'].path || '');
-  const wsHost = (e['ws-headers'] && e['ws-headers'].Host) || (e['ws-headers'] && e['ws-headers'].host) || '';
+  const wsHost = (e['ws-headers'] && e['ws-headers'].Host) || (e['ws-headers'] && e['ws-headers'].host) ||
+    (e['ws-opts'] && e['ws-opts'].headers && (e['ws-opts'].headers.Host || e['ws-opts'].headers.host)) || '';
   if (type === 'vmess') {
     const j = { v: '2', ps: name, add: server, port: String(port), id: String(e.uuid || ''),
       aid: String(e.alterId != null ? e.alterId : 0), scy: String(e.cipher || 'auto'),

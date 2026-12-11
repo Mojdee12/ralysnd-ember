@@ -210,6 +210,19 @@ check('O-5 Clash vmess keeps uuid + TLS', clash.profiles[0].protocol === 'vmess'
 check('O-5 Clash vless keeps kcp network', clash.profiles[1].protocol === 'vless' && clash.profiles[1].params.network === 'kcp' && clash.profiles[1].port === 8443);
 check('O-5 Clash trojan keeps password', clash.profiles[2].protocol === 'trojan' && clash.profiles[2].params.password === 'trojan-pass');
 check('O-5 Clash unsupported type + missing server are errors, never fatal', clash.errors.length === 2 && /wireguard/.test(clash.errors.join(' ')) && /no server/.test(clash.errors.join(' ')));
+  /* ---------- REVIEW W-4: Clash YAML parser — no silent corruption/drops ---------- */
+  const clashHash = P.parseClashYaml(['proxies:', '  - name: Hash Trojan', '    type: trojan', '    server: tr.example.net', '    port: 443', '    password: "p#ss#word" # trailing comment', '    sni: tr.example.net # comment'].join('\n'));
+  check('REVIEW W-4 a # inside a quoted value is data, not a comment (password keeps p#ss#word)', clashHash.profiles.length === 1 && clashHash.profiles[0].params.password === 'p#ss#word', JSON.stringify(clashHash.profiles.map(x => x.params.password)) + ' / ' + clashHash.errors.join(';'));
+  const clashComment = P.parseClashYaml(['proxies:', '  - name: C', '    type: vless', '    server: vl.example.net # the host', '    port: 443', '    uuid: 22222222-3333-4444-5555-666666666666'].join('\n'));
+  check('REVIEW W-4 a # comment after an unquoted value is still stripped', clashComment.profiles.length === 1 && clashComment.profiles[0].address === 'vl.example.net');
+  const clashTabs = P.parseClashYaml('proxies:\n\t- name: Tabbed\n\t  type: vless\n\t  server: vl.example.net\n\t  port: 443\n\t  uuid: 22222222-3333-4444-5555-666666666666\n');
+  check('REVIEW W-4 a tab-indented file is rejected loudly (0 profiles + an error naming tabs, never a silent empty result)', clashTabs.profiles.length === 0 && clashTabs.errors.length === 1 && /tab indentation/.test(clashTabs.errors[0]), clashTabs.errors.join(';'));
+  const clashFlow = P.parseClashYaml(['proxies:', '  - name: Flow WS', '    type: vless', '    server: vl.example.net', '    port: 443', '    uuid: 22222222-3333-4444-5555-666666666666', '    network: ws', '    ws-opts: {path: /sock, headers: {Host: ws.example.net}}'].join('\n'));
+  check('REVIEW W-4 a flow map ws-opts keeps its path + nested Host (not a dropped string)', clashFlow.profiles.length === 1 && clashFlow.profiles[0].params.path === '/sock' && clashFlow.profiles[0].params.host === 'ws.example.net', JSON.stringify(clashFlow.profiles.map(x => x.params)) + ' / ' + clashFlow.errors.join(';'));
+  const clashNest = P.parseClashYaml(['proxies:', '  - name: Nested WS', '    type: vless', '    server: vl.example.net', '    port: 443', '    uuid: 22222222-3333-4444-5555-666666666666', '    network: ws', '    ws-opts:', '      path: /sock', '      headers:', '        Host: ws.example.net'].join('\n'));
+  check('REVIEW W-4 a nested block map ws-opts.headers.Host survives (arbitrary depth, not one level)', clashNest.profiles.length === 1 && clashNest.profiles[0].params.path === '/sock' && clashNest.profiles[0].params.host === 'ws.example.net', JSON.stringify(clashNest.profiles.map(x => x.params)) + ' / ' + clashNest.errors.join(';'));
+  const clashReality = P.parseClashYaml(['proxies:', '  - name: Reality', '    type: vless', '    server: vl.example.net', '    port: 443', '    uuid: 22222222-3333-4444-5555-666666666666', '    reality-opts:', '      public-key: PK123', '      short-id: SID1'].join('\n'));
+  check('REVIEW W-4 nested reality-opts still parse (no regression from the indent stack)', clashReality.profiles.length === 1 && /pbk=PK123/.test(clashReality.profiles[0].link || '') && /sid=SID1/.test(clashReality.profiles[0].link || ''));
 
 /* ---------- B-4 (functional): per-sub ping cap over a 60-config sub ---------- */
 function loadSubs(stub) {
