@@ -126,7 +126,9 @@ type Message struct {
 	// sends to the core, on the SOCKS5 server's UDP ASSOCIATE; it refuses UDP
 	// to others.
 	UDPPorts []PortRange `json:"udp_ports,omitempty"`
-	// MTU (open) is the adapter's MTU (tun.mtu); 0 keeps the service's own.
+	// MTU (open) is the adapter's MTU (tun.mtu); 0 is automatic and
+	// means the service's default session MTU (1400 since BUILD 2062,
+	// B-1 — never 9000, which blackholes bulk traffic on DPI paths).
 	MTU int `json:"mtu,omitempty"`
 	// Code and Message (error, failed) say why.
 	Code    string `json:"code,omitempty"`

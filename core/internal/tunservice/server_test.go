@@ -588,3 +588,32 @@ func TestDNSOverTCPIsAnsweredWithoutTheCore(t *testing.T) {
 	}
 	f.app.Close()
 }
+
+// BUILD 2062 (B-1) REGRESSION LOCK — the 9000-byte default MTU is the
+// prime suspect for "connected but nothing works" (PMTU blackhole on
+// DPI paths that drop ICMP Fragmentation-Needed). 0 (automatic) and
+// any out-of-range ask must resolve to 1400, never 9000; an explicit
+// in-range ask is honoured unchanged.
+func TestSessionMTUDefault1400(t *testing.T) {
+	cases := []struct {
+		asked int
+		want  int
+	}{
+		{asked: 0, want: 1400},     // the default config asks 0
+		{asked: -1, want: 1400},    // nonsense asks fall back, never 9000
+		{asked: 1279, want: 1400},  // below the IPv6 floor
+		{asked: 9001, want: 1400},  // above the adapter ceiling
+		{asked: 1280, want: 1280},  // explicit asks are honoured
+		{asked: 1400, want: 1400},
+		{asked: 1500, want: 1500},
+		{asked: 9000, want: 9000},
+	}
+	for _, c := range cases {
+		if got := sessionMTU(c.asked); got != c.want {
+			t.Errorf("sessionMTU(%d) = %d, want %d", c.asked, got, c.want)
+		}
+	}
+	if defaultSessionMTU != 1400 {
+		t.Errorf("defaultSessionMTU = %d, want 1400", defaultSessionMTU)
+	}
+}

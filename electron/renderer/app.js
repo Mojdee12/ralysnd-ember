@@ -1301,7 +1301,7 @@ async function startV2rayDonorFace() {
       trafficAccounting: settingGet('trafficAccounting'),
       hop,
     });
-    await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode });
+    await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0 });
   } catch (e) {
     if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
     throw e;
@@ -3259,7 +3259,23 @@ function wireSettingsPage() {
       // applyShortcut follow-up) is what row clicks run too.
       t.onclick = async () => { await orig(); await apiPost('/api/shortcut', { on: settingGet('globalShortcut') === true }).catch(() => {}); };
     }
-    else if (/tunnel mtu/.test(l)) dis('No MTU consumer exists: Xray has no MTU knob and the host tun.start contract carries no MTU field.');
+    else if (/tunnel mtu/.test(l)) {
+      // BUILD 2062 (B-1): a WORKING control. Cycles Automatic (the
+      // TUN service default, 1400) → 1280 → 1400 → 1500; the value is
+      // persisted as settings.tunnelMtu and forwarded at connect
+      // time (controllers.js tun.start opts.mtu → tun-manager →
+      // bridge -mtu → tunservice sessionMTU). Applies to the next
+      // connect; a live tunnel keeps its MTU until reconnect.
+      const MTU_CHOICES = [0, 1280, 1400, 1500];
+      const mtuLabel = v => (v === 0 ? 'Automatic (1400)' : String(v));
+      val.textContent = mtuLabel(Number(settingGet('tunnelMtu')) || 0) + ' ›';
+      go(async () => {
+        const cur = Number(settingGet('tunnelMtu')) || 0;
+        const next = MTU_CHOICES[(MTU_CHOICES.indexOf(cur) + 1) % MTU_CHOICES.length];
+        await persistSetting('tunnelMtu', next);
+        val.textContent = mtuLabel(next) + ' ›';
+      });
+    }
     else if (/fallback chain/.test(l)) dis('No fallback-chain engine exists on Windows yet.');
     else if (/custom chains/.test(l)) dis('Arbitrary custom chains are not implemented on Windows yet — the only chain that exists is the fixed ByeDPI desync hop (Advanced card).');
     else if (/leak test/.test(l)) dis('The leak test is not implemented on Windows yet — no probe is wired.');

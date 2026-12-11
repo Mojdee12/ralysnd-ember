@@ -501,9 +501,12 @@ function resolveDnsServers(o) {
  *                   lanSharing, the inbound then requires SOCKS
  *                   username/password auth.
  * tunnelMtu is deliberately NOT consumed here: Xray's config has
- * no MTU knob (MTU belongs to the TUN layer, whose service
- * contract — tun.start{name,exe,socksPort,skip} — has no MTU
- * field either). See the Phase 3 remainder list. */
+ * no MTU knob (MTU belongs to the TUN layer). BUILD 2062 (B-1):
+ * the TUN layer now HAS a knob — settings.tunnelMtu (0 = Automatic,
+ * service default 1400) is forwarded at connect time through
+ * controllers.js tun.start opts.mtu → tun-manager → bridge -mtu →
+ * tunservice sessionMTU, so the Settings Tunnel MTU row is a
+ * working control. See the Phase 3 remainder list. */
 function buildXrayConfig(profile, opts) {
   const o = opts || {};
   const socksPort = o.socksPort || 10808;

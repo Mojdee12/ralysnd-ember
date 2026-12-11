@@ -57,14 +57,18 @@ const replyTimeout = 30 * time.Second
 
 func main() {
 	proxy := flag.String("proxy", "", "the SOCKS5 proxy the TUN forwards to (host:port)")
+	// BUILD 2062 (B-1): the session MTU. 0 (the default) is automatic
+	// and lets the TUN service apply its default session MTU (1400);
+	// an explicit 1280..9000 is asked for verbatim.
+	mtu := flag.Int("mtu", 0, "the TUN adapter MTU (0 = automatic, 1400)")
 	var skips stringList
 	flag.Var(&skips, "skip", "an executable file name the service sends outside the TUN (repeatable)")
 	flag.Parse()
 	if *proxy == "" {
-		fmt.Fprintln(os.Stderr, "usage: ember-tun-bridge -proxy host:port [-skip exe.exe ...]")
+		fmt.Fprintln(os.Stderr, "usage: ember-tun-bridge -proxy host:port [-mtu N] [-skip exe.exe ...]")
 		os.Exit(2)
 	}
-	os.Exit(run(*proxy, []string(skips)))
+	os.Exit(run(*proxy, []string(skips), *mtu))
 }
 
 type stringList []string
@@ -75,8 +79,8 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-func run(proxy string, skips []string) int {
-	fmt.Fprintf(os.Stderr, "ember-tun-bridge %s: start proxy=%s skip=%v\n", version.Current, proxy, skips)
+func run(proxy string, skips []string, mtu int) int {
+	fmt.Fprintf(os.Stderr, "ember-tun-bridge %s: start proxy=%s skip=%v mtu=%d\n", version.Current, proxy, skips, mtu)
 	if err := ensureService(); err != nil {
 		fmt.Printf("ERROR service-missing %s\n", err)
 		return 1
@@ -94,7 +98,7 @@ func run(proxy string, skips []string) int {
 		programs = append(programs, tunapi.Program{Name: name})
 	}
 	reply, err := ask(conn, tunapi.Message{
-		Type: tunapi.TypeOpen, Proxy: proxy, Programs: programs,
+		Type: tunapi.TypeOpen, Proxy: proxy, Programs: programs, MTU: mtu,
 	})
 	if err == nil && (reply.Type != tunapi.TypeOpened || reply.Interface == nil) {
 		err = fmt.Errorf("unexpected reply %q", reply.Type)

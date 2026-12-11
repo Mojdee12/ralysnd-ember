@@ -88,8 +88,10 @@ type Tun struct {
 	// too); by default it is refused, and apps fall back to TCP.
 	QUIC bool `json:"quic,omitempty"`
 	// MTU is the VPN interface's MTU (the phone's VPN and the desktop's TUN
-	// adapter), MinTunMTU to MaxTunMTU; 0 keeps each one's own (1500 on the
-	// phone, 9000 on the desktop).
+	// adapter), MinTunMTU to MaxTunMTU; 0 is automatic — the desktop TUN
+	// service then uses its default session MTU (1400 since BUILD 2062,
+	// B-1; the old "9000 on the desktop" reading of this comment was
+	// wrong: 0 never meant 9000, and the service no longer returns it).
 	MTU int `json:"mtu,omitempty"`
 }
 

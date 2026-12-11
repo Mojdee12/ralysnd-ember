@@ -329,6 +329,15 @@ class TunManager {
       this._log('ember-service: tun.start name=' + p.name + ' REFUSED: bad socks port ' + p.socksPort);
       throw new Error('bad socks port ' + p.socksPort);
     }
+    /* BUILD 2062 (B-1): the session MTU. 0 (or absent) is automatic
+     * — the bridge asks 0 and the TUN service applies its default
+     * (1400). An explicit ask must be an integer in 1280..9000;
+     * anything else is a named refusal, never a silent 9000. */
+    const mtu = (p.mtu === undefined || p.mtu === null) ? 0 : p.mtu;
+    if (!Number.isInteger(mtu) || (mtu !== 0 && (mtu < 1280 || mtu > 9000))) {
+      this._log('ember-service: tun.start name=' + p.name + ' REFUSED: bad MTU ' + p.mtu);
+      throw new Error('bad TUN MTU ' + p.mtu + ' (0 for automatic, or 1280..9000)');
+    }
     if (this.cur.state === 'starting' || this.cur.state === 'up') {
       const owner = this.cur.name;
       this._log('ember-service: tun.start name=' + p.name + ' REFUSED: TUN already held by ' + owner);
@@ -357,6 +366,7 @@ class TunManager {
       this._log('ember-service: tun.start name=' + p.name + ': no TUN service seam is wired in this build — the bridge must find the service running (skip-and-log)');
     }
     const args = ['-proxy', '127.0.0.1:' + p.socksPort];
+    if (mtu !== 0) args.push('-mtu', String(mtu));
     for (const s of skip) args.push('-skip', String(s));
     const procName = this.procLabel(p.name);
     try {

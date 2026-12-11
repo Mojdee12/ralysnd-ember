@@ -737,8 +737,12 @@ class ProcEngine {
         }
         if (!proxyMode) {
           this.tunRaised = true;
+          // BUILD 2062 (B-1): forward the user's Tunnel MTU choice
+          // (opts.mtu, 0 = Automatic → service default 1400) to the
+          // bridge; the service validates it and never returns 9000.
           await svc('tun.start', { name: this.cfg.proc, exe: exePath('core', TUN_EXE),
-            socksPort: this.cfg.socksPort, skip: [this.cfg.exe] });
+            socksPort: this.cfg.socksPort, skip: [this.cfg.exe],
+            mtu: (opts && Number.isInteger(opts.mtu)) ? opts.mtu : 0 });
           // The TUN session must prove itself up before 'Connected'
           // is earned (audit W2) — for every TUN user, Mozilla
           // included (its only other proof is proc.state).

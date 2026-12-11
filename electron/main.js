@@ -482,6 +482,7 @@ const DEFAULT_STATE = {
     remoteDns: 'https://dns.google/dns-query',
     localDns: '8.8.8.8',
     socksPort: 10808,
+    tunnelMtu: 0,            // BUILD 2062 (B-1): Tunnel MTU — 0 = Automatic (service default 1400), else 1280/1400/1500; consumer: app.js Tunnel MTU row + controllers.js tun.start opts.mtu → tun-manager → bridge -mtu → tunservice sessionMTU
     mozillaBootstrap: 'off',    // BUILD 2049 (Item 1): the persisted Mozilla bootstrap donor choice — 'off'|'v2ray'|'relay' (mobile AppSettings.mozillaBootstrap, default 'off'); consumer: controllers.js MozillaController.bootstrapDonor
     // 2042 Phase 3 (UI-S-A foundations). Every key below names its
     // real consumer; a key with no consumer is not added (see the

@@ -20,14 +20,26 @@ import (
 	"github.com/armanlife/firefox-vpn-client/core/internal/tunstack"
 )
 
-// adapterMTU is the TUN adapter's MTU; AdapterName (adapter_*.go) its name.
+// adapterMTU is the TUN adapter's MTU ceiling; AdapterName (adapter_*.go)
+// its name. BUILD 2062 (B-1): the session default is NOT 9000 — a
+// 9000-byte MTU on a DPI network that drops ICMP Fragmentation-Needed
+// silently kills bulk traffic while small packets pass (the PMTU
+// blackhole behind "connected but nothing works"). The default session
+// MTU is 1400; 9000 remains only the upper bound for an explicit ask.
 const adapterMTU = 9000
 
+// defaultSessionMTU is the MTU a session gets when the caller asks for
+// 0 (automatic) or an out-of-range value. 1400 leaves headroom for
+// tunnel overhead on a 1500-byte path and keeps the TCP MSS bounded
+// by the same value (tunstack segments by MTU; there is no separate
+// MSS-clamp hook in the stack, so the MTU is the clamp).
+const defaultSessionMTU = 1400
+
 // sessionMTU is the MTU a core asks for (tun.mtu), within bounds, or
-// adapterMTU.
+// defaultSessionMTU when the ask is 0 (automatic) or out of range.
 func sessionMTU(asked int) int {
 	if asked < 1280 || asked > adapterMTU {
-		return adapterMTU
+		return defaultSessionMTU
 	}
 	return asked
 }
