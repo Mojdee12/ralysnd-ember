@@ -2638,14 +2638,31 @@ const trafficPoller = {
      * session → no counters (as before, never invented). A
      * missing clash API in the shipped binary degrades the same
      * way (fetch fails → return), so this never breaks an Xray
-     * session. */
+     * session.
+     * BUILD 2062 FIX (review W-6): a REFUSED clash fetch is a
+     * CAPABILITY fact, not a transient fault — nothing listens
+     * on 49202, so this binary has no clash API (the
+     * with_clash_api build tag is unverified from this VM and
+     * the fix does not depend on it). The old code fed every
+     * refusal through noteFailure('endpoint'), so after 2 ticks
+     * the 'Traffic counters are not updating' alarm stood for
+     * the WHOLE session and told the user to reconnect — which
+     * can never fix a missing API. A refused fetch now records
+     * clashApiAbsent for this session and returns quietly: no
+     * counters, no alarm, no failStreak. An HTTP answer (401 /
+     * 404) or a garbage body still means the endpoint EXISTS
+     * but is unhealthy → noteFailure('endpoint') as before. */
     const sbLive = typeof controllers !== 'undefined' && controllers.singbox && controllers.singbox.running;
     let r = null, totals = null;
     if (sbLive) {
       const secret = controllers.singbox.clashSecret;
       if (!secret) { this.noteFailure('adopted'); return; }
+      if (this.clashApiAbsent) return; // probed absent this session — no counters, no alarm
       r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:49202/connections', headers: { authorization: 'Bearer ' + secret } }).catch(() => null);
-      if (!r || !r.ok) { this.noteFailure('endpoint'); return; }
+      if (!r || !r.ok) {
+        if (r && !r.ok && /ECONNREFUSED|fetch failed|refused/i.test(String(r.error || ''))) { this.clashApiAbsent = true; return; }
+        this.noteFailure('endpoint'); return;
+      }
       totals = this.parseClashTotals(r.text);
     } else {
       r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:49201/debug/vars' }).catch(() => null);
@@ -2669,11 +2686,13 @@ const trafficPoller = {
     const live = isConnectedWord(engineState.get('v2ray'));
     if (live && !this.timer) {
       this.last = null;
+      this.clashApiAbsent = false; // a new session re-probes the capability
       this.failStreak = 0; this.failReason = null;
       this.timer = telemetryEvery(() => { this.tick().catch(() => {}); }, 5000);
       this.tick().catch(() => {});
     } else if (!live && this.timer) {
       this.timer.stop(); this.timer = null; this.last = null;
+      this.clashApiAbsent = false;
       /* BUILD 2062 (M-8): a disconnect ends the session — a
        * standing dead-metrics note clears with it, never
        * outliving the session it described. */

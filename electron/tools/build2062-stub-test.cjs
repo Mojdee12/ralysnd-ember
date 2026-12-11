@@ -1493,6 +1493,71 @@ function loadSubs(stub) {
       fsMod.existsSync(pathMod.join(engDir, 'keepme')) && vm.runInContext('clearStaleEngineConfigs()', w5Ctx).removed === 0);
     fsMod.rmSync(tmpDir, { recursive: true, force: true });
   }
+
+  // ---------- BUILD 2062 FIX (review W-6): a refused clash fetch is a capability, not an alarm ----------
+  {
+    const tpStart = ctrlSrc.indexOf('const trafficPoller = {');
+    if (tpStart < 0) throw new Error('W-6: could not find trafficPoller');
+    const tpOpen = ctrlSrc.indexOf('{', tpStart);
+    let depth = 0, tpEnd = -1;
+    for (let k = tpOpen; k < ctrlSrc.length; k++) {
+      const ch = ctrlSrc[k];
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { tpEnd = k + 1; break; } }
+    }
+    const w6Ctx = vm.createContext({
+      console, Buffer,
+      window: {},
+      controllers: { singbox: { running: true, clashSecret: 's3cr3t' } },
+      __apiCalls: 0,
+      __deadCalls: [],
+      __mode: 'refused',
+      apiPost: async () => {
+        w6Ctx.__apiCalls++;
+        if (w6Ctx.__mode === 'refused') return { ok: false, error: 'fetch failed' };
+        if (w6Ctx.__mode === 'http401') return { ok: false, error: 'HTTP 401' };
+        if (w6Ctx.__mode === 'garbage') return { ok: true, text: 'not json at all' };
+        return { ok: true, text: JSON.stringify({ uploadTotal: 100, downloadTotal: 200 }) };
+      },
+    });
+    w6Ctx.window.EmberControllers = { onMetricsDead: (dead, reason) => { w6Ctx.__deadCalls.push([dead, reason]); } };
+    vm.runInContext(ctrlSrc.slice(tpStart, tpEnd), w6Ctx);
+    check('REVIEW W-6 a refused clash fetch records the capability (no alarm, no fail streak)',
+      await (async () => {
+        await vm.runInContext('trafficPoller.tick()', w6Ctx);
+        return vm.runInContext('trafficPoller.clashApiAbsent', w6Ctx) === true &&
+          vm.runInContext('trafficPoller.failStreak', w6Ctx) === 0 &&
+          vm.runInContext('__deadCalls', w6Ctx).length === 0;
+      })());
+    check('REVIEW W-6 once absent, later ticks stop probing (no repeated refused fetches)',
+      await (async () => {
+        const before = vm.runInContext('__apiCalls', w6Ctx);
+        await vm.runInContext('trafficPoller.tick()', w6Ctx);
+        return vm.runInContext('__apiCalls', w6Ctx) === before;
+      })());
+    check('REVIEW W-6 an HTTP 401 still alarms after 2 ticks (endpoint exists but unhealthy)',
+      await (async () => {
+        vm.runInContext("trafficPoller.clashApiAbsent = false; trafficPoller.failStreak = 0; trafficPoller.metricsDeadNoted = false; __deadCalls = []; __mode = 'http401';", w6Ctx);
+        await vm.runInContext('trafficPoller.tick()', w6Ctx);
+        await vm.runInContext('trafficPoller.tick()', w6Ctx);
+        const dead = vm.runInContext('__deadCalls', w6Ctx);
+        return dead.length === 1 && dead[0][0] === true && dead[0][1] === 'endpoint';
+      })());
+    check('REVIEW W-6 a garbage body from a live endpoint still alarms (not mistaken for absent)',
+      await (async () => {
+        vm.runInContext("trafficPoller.clashApiAbsent = false; trafficPoller.failStreak = 0; trafficPoller.metricsDeadNoted = false; __deadCalls = []; __mode = 'garbage';", w6Ctx);
+        await vm.runInContext('trafficPoller.tick()', w6Ctx);
+        await vm.runInContext('trafficPoller.tick()', w6Ctx);
+        return vm.runInContext('__deadCalls', w6Ctx).length === 1;
+      })());
+    check('REVIEW W-6 a good sample after failures clears the alarm',
+      await (async () => {
+        vm.runInContext("__mode = 'good';", w6Ctx);
+        await vm.runInContext('trafficPoller.tick()', w6Ctx);
+        const dead = vm.runInContext('__deadCalls', w6Ctx);
+        return vm.runInContext('trafficPoller.failStreak', w6Ctx) === 0 && dead.length === 2 && dead[1][0] === false;
+      })());
+  }
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('SUITE CRASH: ' + (e && e.stack || e)); process.exit(1); });
