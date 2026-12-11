@@ -550,6 +550,17 @@ async function sectionLegHang() {
       'U: no bare `& node harness2061-uninstall-running-leg.cjs` invocation remains (the form that hung run 48678853995)');
     ok(build.includes("SMOKE: $Label TIMED OUT after 180 s (bounded wait)"),
       'U: the leg timeout throws LOUDLY (never a silent skip)');
+    // The leg's stderr print must be null-safe: Get-Content
+    // -Raw returns $null for an EMPTY file, and .Trim() on
+    // $null throws — run 48688627495 died exactly here, one
+    // second after the leg PASSED with empty stderr, before
+    // the uninstall ever started. Read once into a variable
+    // and guard the .Trim() behind a truthiness check.
+    ok(!build.includes('(Get-Content $smokeLegErr -Raw).Trim()'),
+      'U: no .Trim() is called directly on Get-Content -Raw of the leg stderr (empty file yields $null)');
+    ok(build.includes('$legErrText = if (Test-Path $smokeLegErr)') &&
+      build.includes("if ($legErrText -and $legErrText.Trim() -ne '')"),
+      'U: the leg stderr is read once into $legErrText and .Trim() is guarded by truthiness');
   }
   // (d) Behavioural proof of the mechanism, Linux-runnable.
   // FIX-LEG-SURVIVAL: the parent now uses the DAEMONIZE shape

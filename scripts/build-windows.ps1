@@ -1013,7 +1013,8 @@ if (-not $elevated2050) {
         $smokeLeg = Start-Process node -ArgumentList "`"$root\electron\tools\harness2061-uninstall-running-leg.cjs`"", "`"$smokeNew`"" -PassThru -NoNewWindow -RedirectStandardOutput $smokeLegOut -RedirectStandardError $smokeLegErr
         Wait-SmokeBoundedLeg -Proc $smokeLeg -Label 'uninstall-running leg'
         if (Test-Path $smokeLegOut) { Write-Host (Get-Content $smokeLegOut -Raw) }
-        if ((Test-Path $smokeLegErr) -and ((Get-Content $smokeLegErr -Raw).Trim() -ne '')) { Write-Host (Get-Content $smokeLegErr -Raw) }
+        $legErrText = if (Test-Path $smokeLegErr) { Get-Content $smokeLegErr -Raw } else { $null }
+        if ($legErrText -and $legErrText.Trim() -ne '') { Write-Host $legErrText }
         if ($smokeLeg.ExitCode -ne 0) { throw 'SMOKE 2061: the uninstall-running leg FAILED — the app did not come up and stay running' }
         if (-not (Get-Process 'Ralysnd Ember' -ErrorAction SilentlyContinue)) { throw 'SMOKE 2061: the app process is not running before the uninstall — the running-app variant did not happen' }
         Write-Host 'SMOKE 2061: app is running + dummy AmneziaWGTunnel$smoke2061 registered; the silent uninstall must close the app and remove the tunnel itself'
