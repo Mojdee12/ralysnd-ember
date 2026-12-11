@@ -503,6 +503,14 @@ const EXIT_IP_TRACE_URL = 'https://www.cloudflare.com/cdn-cgi/trace';
  * after the proof returns, so at launch it is still the previous
  * session's object.) */
 let socksProofGeneration = 0;
+/* BUILD 2062 FIX (review R3-W2 / scan L-NEW-3): the generation is
+ * also bumped on disconnect — otherwise a trace landing AFTER
+ * disconnect passes the stale check (nothing bumped it) and
+ * resurrects window.__emberExitIp with the dead session's IP,
+ * which the next connect then paints until its own trace lands.
+ * Exported so the boot engineState listener (app.js) expires the
+ * generation in the same branch that deletes the proof globals. */
+function bumpSocksProofGeneration() { socksProofGeneration++; }
 async function fetchThroughSocksProof(socksPort, label) {
   const traceGen = ++socksProofGeneration;
   /* BUILD 2062 FIX (review W-8): the proof fetch is bounded to
@@ -3080,7 +3088,7 @@ function wireServiceEvents() {
   subscribePush('proc.output', data => handleSvcEvent({ event: 'proc.output', data }));
   subscribePush('proc.exit', data => handleSvcEvent({ event: 'proc.exit', data }));
 }
-window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, isConnectedWord, reconcile, captureProxyMode, exePath, dirPath, feedConfig, waitProcRunning, waitSocksAnswer, waitTunUp, ProcEngine, fetchThroughSocksProof,
+window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, isConnectedWord, reconcile, captureProxyMode, exePath, dirPath, feedConfig, waitProcRunning, waitSocksAnswer, waitTunUp, ProcEngine, fetchThroughSocksProof, bumpSocksProofGeneration,
   /* BUILD 2062 (M-4): boot adoption left a running engine painted
    * Idle with no explanation — the record + its banner in app.js. */
   unprovenAdoptions, recordUnprovenAdoption, clearUnprovenAdoption,

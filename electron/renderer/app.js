@@ -6187,9 +6187,15 @@ async function boot() {
          * session-scoped — clear them when the engine leaves
          * Connected, so a stale __emberV2rayProof.at / __emberExitIp
          * can never be painted for a later session that reaches
-         * Connected without running a proof. */
+         * Connected without running a proof.
+         * BUILD 2062 FIX (review R3-W2 / scan L-NEW-3): expire the
+         * trace generation here too — otherwise a trace landing
+         * AFTER this disconnect passes the stale check (nothing
+         * bumped it) and resurrects __emberExitIp with the dead
+         * session's IP. */
         try { delete window.__emberV2rayProof; } catch {}
         try { delete window.__emberExitIp; } catch {}
+        try { if (window.EmberControllers && typeof window.EmberControllers.bumpSocksProofGeneration === 'function') window.EmberControllers.bumpSocksProofGeneration(); } catch {}
       }
     }
     refreshRailStates(); refreshConnectBar();

@@ -1399,7 +1399,7 @@ function loadSubs(stub) {
       /verifiedAgoText\(proofAt, eng\)/.test(appSrc) && /verifiedAgoText\(proofVerifiedAt\(eng\), eng\)/.test(appSrc));
   }
   check('FIX2 L-NEW-2 proof globals are cleared when an engine leaves Connected',
-    /delete sessionStartByEngine\[eng\];[\s\S]{0,600}delete window\.__emberV2rayProof;[\s\S]{0,200}delete window\.__emberExitIp;/.test(appSrc));
+    /delete sessionStartByEngine\[eng\];[\s\S]{0,1200}delete window\.__emberV2rayProof;[\s\S]{0,200}delete window\.__emberExitIp;/.test(appSrc));
   check('FIX2 MATRIX2-2 Home Subscription falls back to the profile own group when live groups are empty',
     /const subGrp = \(live && live\.group\) \|\| p\.group;/.test(appSrc) && /set\('home-sel-sub', subGrp/.test(appSrc));
 
@@ -1658,6 +1658,12 @@ function loadSubs(stub) {
     const proofFn = extractCtrl('fetchThroughSocksProof');
     if (!proofFn) throw new Error('W-1: could not extract fetchThroughSocksProof');
     vm.runInContext(proofFn, w1Ctx);
+    /* FIX-ROUND-3 (R3-W2 / scan L-NEW-3): the disconnect bumper
+     * lives in module scope in controllers.js — the ctx carries
+     * the same counter, so the extracted bumper operates on it. */
+    const bumpFn = extractCtrl('bumpSocksProofGeneration');
+    if (!bumpFn) throw new Error('R3-W2: could not extract bumpSocksProofGeneration');
+    vm.runInContext(bumpFn, w1Ctx);
     check('REVIEW W-1 primary proof passes without touching the fallback',
       await (async () => {
         vm.runInContext("__calls = []; __traceHang = true; __primary = { ok: true, bytes: 1000, ms: 42, mbps: 1 }; __fallback = { ok: false, error: 'n/a' };", w1Ctx);
@@ -1709,6 +1715,32 @@ function loadSubs(stub) {
         vm.runInContext("__traceDelayMs = 0; __traceIp = '1.2.3.4';", w1Ctx);
         return kept;
       })());
+    check('FIX3 R3-W2/L-NEW-3 a trace landing after a disconnect bump never resurrects __emberExitIp',
+      await (async () => {
+        // Session N's trace is slow (60 ms); a disconnect bumps
+        // the generation before it lands — the old code (no bump
+        // on disconnect) would re-create the global with the dead
+        // session's IP here.
+        vm.runInContext("delete window.__emberExitIp; delete window.__emberV2rayProof; __traceHang = false; __traceDelayMs = 60; __traceIp = '9.9.9.9'; __calls = []; __primary = { ok: true, bytes: 1000, ms: 42, mbps: 1 };", w1Ctx);
+        const r = await vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx);
+        if (!r || !r.ok) return false;
+        vm.runInContext('bumpSocksProofGeneration()', w1Ctx); // the disconnect
+        await new Promise(rr => setTimeout(rr, 120));
+        if (vm.runInContext('window.__emberExitIp', w1Ctx) !== undefined) return false;
+        // The mechanism still works for the next session: a fresh
+        // proof's trace lands normally.
+        vm.runInContext("__traceDelayMs = 0; __traceIp = '2.2.2.2';", w1Ctx);
+        const r2 = await vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx);
+        if (!r2 || !r2.ok) return false;
+        await new Promise(rr => setTimeout(rr, 50));
+        const landed = vm.runInContext('window.__emberExitIp', w1Ctx) === '2.2.2.2';
+        vm.runInContext("__traceIp = '1.2.3.4';", w1Ctx);
+        return landed;
+      })());
+    check('FIX3 R3-W2/L-NEW-3 bumpSocksProofGeneration is exported on EmberControllers',
+      /bumpSocksProofGeneration,/.test(ctrlSrc) && /function bumpSocksProofGeneration\(\) \{ socksProofGeneration\+\+; \}/.test(ctrlSrc));
+    check('FIX3 R3-W2/L-NEW-3 the boot listener bumps the generation when an engine leaves Connected',
+      /delete window\.__emberExitIp;[\s\S]{0,400}bumpSocksProofGeneration\(\)/.test(appSrc));
   check('REVIEW W-8 the proof fetch is bounded to 10 s (not the 60 s speed-test default)',
     /apiPost\('\/api\/net\/speed-test', \{ socksPort, url: SOCKS_PROOF_URL, timeoutMs: 10000 \}\)/.test(ctrlSrc));
   check('REVIEW W-8 speedTestNet honours opts.timeoutMs (default stays 60 s for real speed tests)',
