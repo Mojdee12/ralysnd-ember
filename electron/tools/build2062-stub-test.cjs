@@ -593,6 +593,41 @@ function loadSubs(stub) {
     await c3.__mount.prepended[0].children[1].onclick();
     check('M-4 Lantern banner Disconnect calls the daemon disconnect', c3.__stopped === 'lantern' && c3.__mount.prepended[0].children[0].textContent.includes('Lantern is still running'), String(c3.__stopped));
   }
+
+  /* ---------- M-5: daily problem report content (trace to the redaction step) ---------- */
+  check('M-5 the daily report uses the SAME secret-free buildProblemReport as Export diagnostics', /text: await buildProblemReport\(\)/.test(appSrc) && /maybeDailyReport/.test(appSrc) && /text: await buildProblemReport\(\)/.test(appSrc.split('async function saveProblemReport')[1] || ''));
+  check('M-5 the daily report is gated on dailyProblemReport (default OFF) and written once per date', /if \(settingGet\('dailyProblemReport'\) !== true\) return;/.test(appSrc) && /if \(store\.lastDailyReportDate === today\) return;/.test(appSrc));
+  check('M-5 the LAN password is vault-only, never a settings key (so it can never reach the report)', !/lanAuthPass:/.test(src('main.js').split('DEFAULT_STATE')[1].split('};')[0] || '') && /lives ONLY in the safeStorage vault under the secret key 'lanAuthPass'/.test(src('main.js')));
+  check('M-5 the report redacts secret settings keys (pass/secret/token/key/hwid)', /REPORT_SECRET_KEY_RE = \/pass\|secret\|token\|key\|hwid\/i/.test(appSrc) && /\[excluded\]/.test(appSrc));
+  // buildProblemReport functional: extract + vm with stubbed seams, check the redaction
+  const bpStart = appSrc.indexOf('async function buildProblemReport() {');
+  check('M-5 buildProblemReport extractable for the functional check', bpStart >= 0);
+  if (bpStart >= 0) {
+    let depth = 0, end = -1;
+    for (let i = bpStart; i < appSrc.length; i++) {
+      const ch = appSrc[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+    }
+    const helpers = appSrc.slice(appSrc.indexOf('const REPORT_SECRET_KEY_RE'), appSrc.indexOf('async function buildProblemReport'));
+    const bpSrc = helpers + '\n' + appSrc.slice(bpStart, end);
+    const bpCtx = {
+      console, Date, JSON,
+      meta: { version: '2062', platform: 'win32' },
+      ENGINES: ['v2ray', 'mozilla', 'lantern'],
+      engineState: { get: (e) => (e === 'v2ray' ? 'Connected' : 'Idle') },
+      selectedProfile: () => ({ name: 'DarkPX #1', protocol: 'vless' }),
+      store: { settings: { remoteDns: 'https://cloudflare-dns.com/dns-query', lanAuthUser: 'bob', lanSharing: true, somePassword: 'hunter2', apiToken: 'tok-1', hwid: 'HWID-9', dnsHosts: [{ host: 'example.local', addresses: ['10.0.0.1'] }] } },
+      svc: async () => ({ error: 'no answer from the host' }),
+      LOGS: { keys: () => [], problemLines: () => [], recentLines: () => [] },
+    };
+    vm.createContext(bpCtx);
+    await vm.runInContext(bpSrc + '\n(async () => { this.__report = await buildProblemReport(); })();', bpCtx);
+    const rep = bpCtx.__report;
+    check('M-5 report carries engine words + selected profile NAME + protocol only (no link/address)', rep.includes('v2ray: Connected') && rep.includes('DarkPX #1 (vless)') && !rep.includes('vless://') && !rep.includes('hunter2'), rep.slice(0, 400));
+    check('M-5 report redacts secret settings values ([excluded]), keeps the plain ones', rep.includes('somePassword: [excluded]') && rep.includes('apiToken: [excluded]') && rep.includes('hwid: [excluded]') && rep.includes('remoteDns: "https://cloudflare-dns.com/dns-query"'), rep.slice(rep.indexOf('Settings:'), rep.indexOf('Settings:') + 500));
+    check('M-5 report names the LAN username (documented: a username, password is vault-only)', rep.includes('lanAuthUser: "bob"'), rep.slice(rep.indexOf('Settings:'), rep.indexOf('Settings:') + 500));
+  }
   check('H-4 Settings template keeps the "What Ember leaves behind" footer', st.includes('What Ember leaves behind') && st.includes('no persistent firewall rule'));
   check('H-4 Settings template has the Advanced intro + pruned setgrid', st.includes('Advanced — every other working control') && st.includes('class="setgrid"'));
   for (const dead of ['Start on boot', 'Per-app routing', 'Fallback chain', 'Leak test', 'Block ads & trackers', 'Smart routing', 'Fragment via FinalMask', 'Sudoku', 'Traffic history', 'Stall failover window', 'Mux concurrency', 'Dedicated browser port']) {
