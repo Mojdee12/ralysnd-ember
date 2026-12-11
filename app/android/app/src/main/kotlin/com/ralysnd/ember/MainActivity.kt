@@ -1728,11 +1728,24 @@ class MainActivity : FlutterActivity() {
                 "xrayRealPathFetch" -> {
                     // Build 2166: this fetch rides the VPN network
                     // itself (the real TUN path), unlike the
-                    // loopback testers above.
+                    // loopback testers above. Build 2189: the
+                    // name resolves through the live core's
+                    // SOCKS port (DoH), never the system
+                    // resolver — from this disallowed UID it
+                    // silently answers from the carrier network
+                    // (DPI block-page addresses).
                     val url = call.argument<String>("url") ?: ""
                     val minBytes = call.argument<Int>("minBytes") ?: 32768
                     val timeoutMs = call.argument<Int>("timeoutMs") ?: 12000
-                    inBackground(result) { XrayTester.realPathFetch(this, url, minBytes, timeoutMs) }
+                    val socksPort = call.argument<Int>("socksPort") ?: 10808
+                    val socksUser = call.argument<String>("socksUser") ?: ""
+                    val socksPass = call.argument<String>("socksPass") ?: ""
+                    inBackground(result) {
+                        XrayTester.realPathFetch(
+                            this, url, minBytes, timeoutMs,
+                            socksPort, socksUser, socksPass,
+                        )
+                    }
                 }
                 "xrayMeasureDelayEx" -> {
                     val config = call.argument<String>("config") ?: ""
@@ -3066,10 +3079,23 @@ class MainActivity : FlutterActivity() {
                 return
             }
             inBackgroundErr(pending, "pick_read_failed") {
-                val file = java.io.File(cacheDir, "qr-pick-${System.currentTimeMillis()}.img")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    file.outputStream().use { output -> input.copyTo(output) }
-                } ?: throw IllegalStateException("unreadable")
+                // Build 2189 (strict-analysis P-1, privacy
+                // law): this cache copy of the picked QR
+                // image carries full profile credentials.
+                // decodeQrValuesFromImageFile deletes it in
+                // its finally; a copy that fails halfway
+                // deletes its partial file here instead of
+                // leaving it for the birth sweep. nanoTime
+                // keeps the name unique per pick.
+                val file = java.io.File(cacheDir, "qr-pick-${System.nanoTime()}.img")
+                try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        file.outputStream().use { output -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("unreadable")
+                } catch (e: Throwable) {
+                    runCatching { file.delete() }
+                    throw e
+                }
                 file.absolutePath
             }
             return

@@ -411,7 +411,13 @@ class _PairingImportPageState extends State<PairingImportPage> {
   /// may arrive as screenshots.
   Future<void> _fromGallery() async {
     final path = await XrayPlatform.pickImageFile();
-    if (path == null || !mounted) return;
+    if (path == null) return;
+    if (!mounted) {
+      // Build 2189 (P-1): never strand the credential
+      // cache copy on unmount.
+      await deleteQrPickCopy(path);
+      return;
+    }
     final values = await decodeQrValuesFromImageFile(path);
     if (!mounted) return;
     if (values.isEmpty) {

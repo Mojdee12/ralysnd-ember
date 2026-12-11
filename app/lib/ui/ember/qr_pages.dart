@@ -2,6 +2,7 @@
 /// in the Ember sheet/dialog styling.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -622,7 +623,13 @@ class _ScannerPageState extends State<_ScannerPage> {
                       label: AppLocalizations.of(context).emberPairingFromGallery,
                       onTap: () async {
                         final path = await XrayPlatform.pickImageFile();
-                        if (path == null || !mounted) return;
+                        if (path == null) return;
+                        if (!mounted) {
+                          // Build 2189 (P-1): never strand the
+                          // credential cache copy on unmount.
+                          await deleteQrPickCopy(path);
+                          return;
+                        }
                         final value = (await decodeQrValuesFromImageFile(
                           path,
                         )).firstOrNull;
@@ -658,6 +665,16 @@ class _ScannerPageState extends State<_ScannerPage> {
 /// "no codes" instead of escaping as an unhandled async
 /// throw (build 2095 created the controller inline, never
 /// disposed it, and let analyzeImage's throws fly).
+///
+/// Build 2189 (strict-analysis P-1, privacy law): [path]
+/// is the app's own cacheDir copy of the picked image
+/// (qr-pick-*.img, written by MainActivity) and the image
+/// is a profile share-link QR or pairing code — full
+/// credentials. Nothing deleted the copy, so one
+/// accumulated per pick until the OS purged the cache.
+/// The copy is now deleted in the finally, after the
+/// scanner is disposed; both callers (this page, pairing)
+/// route through here, so both are covered.
 Future<List<String>> decodeQrValuesFromImageFile(String path) async {
   final controller = MobileScannerController();
   try {
@@ -669,7 +686,28 @@ Future<List<String>> decodeQrValuesFromImageFile(String path) async {
   } catch (_) {
     return const [];
   } finally {
-    await controller.dispose();
+    try {
+      await controller.dispose();
+    } finally {
+      await deleteQrPickCopy(path);
+    }
+  }
+}
+
+/// Build 2189 (P-1): delete the app's own qr-pick cache
+/// copy. The name guard means an arbitrary user path can
+/// never be deleted through here — only the exact
+/// qr-pick-*.img shape MainActivity writes into cacheDir.
+/// A failed delete leaves the file for the main-process
+/// birth sweep (EmberApplication.sweepStaleQrPicks), never
+/// an exception into the decode that just ran.
+Future<void> deleteQrPickCopy(String path) async {
+  final name = path.split(Platform.pathSeparator).last;
+  if (!name.startsWith('qr-pick-') || !name.endsWith('.img')) return;
+  try {
+    await File(path).delete();
+  } catch (_) {
+    // Swept at next process birth.
   }
 }
 

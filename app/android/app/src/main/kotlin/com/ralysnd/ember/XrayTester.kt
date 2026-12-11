@@ -25,6 +25,29 @@ import java.net.URL
 object XrayTester {
     private const val TAG = "XrayTester"
 
+    // Build 2189 (review M-2): deadline watchdog for the
+    // blocking phases a per-read timeout cannot bound — a
+    // dripping untrusted exit resets the per-read clock
+    // indefinitely during the TLS handshake / DoH header
+    // phase, wedging MainActivity's single worker thread.
+    // The watchdog closes the socket/connection at the
+    // total deadline; the blocked call then throws and
+    // surfaces as the existing tls/dns failure.
+    private val watchdog =
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "ember-proof-watchdog").apply { isDaemon = true }
+        }
+
+    private fun armWatchdog(
+        delayMs: Int,
+        action: () -> Unit,
+    ): java.util.concurrent.ScheduledFuture<*> =
+        watchdog.schedule(
+            { runCatching { action() } },
+            delayMs.coerceAtLeast(1).toLong(),
+            java.util.concurrent.TimeUnit.MILLISECONDS,
+        )
+
     // Build 2125 (audit A25-06 / P-10): the last CUMULATIVE
     // counter values this process has reported, per
     // "<apiPort>|<counter>". The stats queries no longer
@@ -1783,8 +1806,8 @@ object XrayTester {
     /**
      * Build 2166: one real HTTPS fetch bound to the VPN
      * network itself (ConnectivityManager TRANSPORT_VPN), so
-     * its DNS and packets cross the TUN and the selected
-     * bridge exactly like user traffic — unlike the loopback
+     * its packets cross the TUN and the selected bridge
+     * exactly like user traffic — unlike the loopback
      * testers above, which talk to a core's SOCKS port and
      * never cross the bridge. Blocking I/O: the caller runs
      * it via the inBackground wrapper. Returns ok 1/0, ms
@@ -1792,110 +1815,364 @@ object XrayTester {
      * none was seen) and a plain error word ('' when ok) —
      * never an exception message, which could carry host
      * details.
+     *
+     * Build 2189 (owner device report, proof/Lab verdicts
+     * false-failed on a working tunnel): the fetch used to
+     * be network.openConnection(URL), whose DNS half is
+     * access-checked per UID in netd. Ember is disallowed
+     * from its own VPN, so resolving the proof host on the
+     * VPN netId silently fell back to the carrier resolver,
+     * which answers blocked names with the DPI block-page
+     * address (10.10.34.35 in xray.log) — the bound socket
+     * then crossed the TUN carrying a poisoned destination
+     * and failed fast, every session, every Lab candidate.
+     * Allowed apps (tunnel DNS) browsed fine. The name is
+     * now resolved through the live core instead: a DoH
+     * JSON query over the loopback SOCKS ([socksPort],
+     * remote DNS, TLS to the DoH host), then the fetch
+     * connects by IP literal on a socket bound to the VPN
+     * network, with SNI and HTTPS endpoint identification
+     * against the real host. No system-resolver lookup
+     * happens on the VPN netId, so there is nothing for
+     * the fallback to poison; the fetch still crosses
+     * TUN + bridge + core + exit, and a dead bridge/core/
+     * server still fails. Redirects are followed (up to 3,
+     * each hop re-resolved and re-verified the same way —
+     * the old HttpURLConnection followed them, and e.g.
+     * YouTube answers 302 to a consent host from some
+     * exits). Error words name the stage (dns/connect/tls/
+     * http-N/short-body/timeout/no-vpn) instead of one
+     * blanket "io". Every read is deadline- and size-
+     * bounded: configs are untrusted and this runs on the
+     * single worker thread.
      */
     fun realPathFetch(
         context: Context,
         url: String,
         minBytes: Int,
         timeoutMs: Int,
+        socksPort: Int,
+        socksUser: String = "",
+        socksPass: String = "",
     ): Map<String, Any> {
-        var conn: HttpURLConnection? = null
-        var total = 0
-        var status = -1
-        try {
-            val cm = context.getSystemService(
-                Context.CONNECTIVITY_SERVICE,
-            ) as? ConnectivityManager
-            val network = cm?.allNetworks?.firstOrNull { candidate ->
-                cm?.getNetworkCapabilities(candidate)
-                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-            } ?: return mapOf(
-                "ok" to 0,
-                "ms" to -1,
-                "bytes" to 0,
-                "status" to -1,
-                "error" to "no-vpn",
-            )
-            val connection = network.openConnection(URL(url)) as HttpURLConnection
-            conn = connection
-            connection.connectTimeout = timeoutMs
-            connection.readTimeout = timeoutMs
-            connection.instanceFollowRedirects = true
-            connection.requestMethod = "GET"
-            connection.setRequestProperty(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
-                    "AppleWebKit/537.36 (KHTML, like Gecko) " +
-                    "Chrome/131.0.0.0 Safari/537.36",
-            )
-            connection.setRequestProperty("Accept", "text/html")
-            val start = SystemClock.elapsedRealtime()
-            status = connection.responseCode
-            if (status != 200) {
-                return mapOf(
-                    "ok" to 0,
-                    "ms" to -1,
-                    "bytes" to 0,
-                    "status" to status,
-                    "error" to "http-$status",
-                )
-            }
-            val input = connection.inputStream
-            val buffer = ByteArray(8192)
-            while (true) {
-                if (SystemClock.elapsedRealtime() - start > timeoutMs) {
-                    return mapOf(
-                        "ok" to 0,
-                        "ms" to -1,
-                        "bytes" to total,
-                        "status" to status,
-                        "error" to "timeout",
-                    )
-                }
-                val read = input.read(buffer)
-                if (read == -1) break
-                total += read
-                if (total >= minBytes) {
-                    return mapOf(
-                        "ok" to 1,
-                        "ms" to (SystemClock.elapsedRealtime() - start).toInt(),
-                        "bytes" to total,
-                        "status" to status,
-                        "error" to "",
-                    )
-                }
-                if (SystemClock.elapsedRealtime() - start > timeoutMs) {
-                    return mapOf(
-                        "ok" to 0,
-                        "ms" to -1,
-                        "bytes" to total,
-                        "status" to status,
-                        "error" to "timeout",
-                    )
-                }
-            }
-            return mapOf(
-                "ok" to 0,
-                "ms" to -1,
-                "bytes" to total,
-                "status" to status,
-                "error" to "short-body",
-            )
+        val start = SystemClock.elapsedRealtime()
+        fun remaining(): Int =
+            (timeoutMs - (SystemClock.elapsedRealtime() - start)).toInt()
+        fun fail(error: String, bytes: Int = 0, status: Int = -1) = mapOf(
+            "ok" to 0,
+            "ms" to -1,
+            "bytes" to bytes,
+            "status" to status,
+            "error" to error,
+        )
+        val cm = context.getSystemService(
+            Context.CONNECTIVITY_SERVICE,
+        ) as? ConnectivityManager
+        val network = cm?.allNetworks?.firstOrNull { candidate ->
+            cm?.getNetworkCapabilities(candidate)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        } ?: return fail("no-vpn")
+        var target = try {
+            URL(url)
         } catch (e: Exception) {
-            return mapOf(
-                "ok" to 0,
-                "ms" to -1,
-                "bytes" to total,
-                "status" to status,
-                "error" to "io",
-            )
-        } finally {
-            try {
-                conn?.disconnect()
+            return fail("dns")
+        }
+        var redirects = 0
+        while (true) {
+            val host = target.host
+            val port = if (target.port > 0) target.port else 443
+            val path = target.file.ifEmpty { "/" }
+            // Resolve through the core (see the doc above):
+            // DoH JSON over the loopback SOCKS, first answer
+            // set that yields an IPv4 literal wins. Auth is
+            // clear-after-probe like tunnelCheck/exitInfo.
+            val addresses = try {
+                setSocksAuth(socksUser, socksPass, socksPort)
+                resolveViaCoreDoh(host, socksPort) { remaining() }
+            } finally {
+                setSocksAuth("", "", socksPort)
+            }
+            if (addresses.isEmpty()) return fail("dns")
+            var lastError = "connect"
+            var redirectTo: String? = null
+            for (address in addresses) {
+                if (remaining() <= 0) return fail("timeout")
+                var plain: Socket? = null
+                var tls: javax.net.ssl.SSLSocket? = null
+                try {
+                    val socket = Socket()
+                    plain = socket
+                    network.bindSocket(socket)
+                    socket.connect(
+                        InetSocketAddress(address, port),
+                        remaining().coerceAtLeast(1),
+                    )
+                    val factory =
+                        javax.net.ssl.SSLSocketFactory.getDefault()
+                            as javax.net.ssl.SSLSocketFactory
+                    val ssl = factory.createSocket(
+                        socket,
+                        host,
+                        port,
+                        true,
+                    ) as javax.net.ssl.SSLSocket
+                    tls = ssl
+                    val params = ssl.sslParameters
+                    params.serverNames =
+                        listOf(javax.net.ssl.SNIHostName(host))
+                    params.endpointIdentificationAlgorithm = "HTTPS"
+                    ssl.sslParameters = params
+                    ssl.soTimeout = remaining().coerceAtLeast(1)
+                    val handshakeWatchdog = armWatchdog(remaining()) {
+                        socket.close()
+                    }
+                    try {
+                        ssl.startHandshake()
+                    } catch (e: Exception) {
+                        lastError = "tls"
+                        continue
+                    } finally {
+                        handshakeWatchdog.cancel(false)
+                    }
+                    val request = "GET $path HTTP/1.1\r\n" +
+                        "Host: $host\r\n" +
+                        "User-Agent: Mozilla/5.0 (Windows NT 10.0; " +
+                        "Win64; x64) AppleWebKit/537.36 (KHTML, like " +
+                        "Gecko) Chrome/131.0.0.0 Safari/537.36\r\n" +
+                        "Accept: text/html\r\n" +
+                        "Connection: close\r\n\r\n"
+                    ssl.outputStream.write(
+                        request.toByteArray(Charsets.US_ASCII),
+                    )
+                    ssl.outputStream.flush()
+                    val input = ssl.inputStream
+                    val buffer = ByteArray(8192)
+                    var total = 0
+                    var status = -1
+                    var head = ""
+                    var headDone = false
+                    while (true) {
+                        if (remaining() <= 0) {
+                            return fail("timeout", total, status)
+                        }
+                        ssl.soTimeout = remaining().coerceAtLeast(1)
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        if (!headDone) {
+                            head += String(
+                                buffer,
+                                0,
+                                read,
+                                Charsets.US_ASCII,
+                            )
+                            if (status == -1) {
+                                val firstLine = head.lineSequence()
+                                    .firstOrNull { it.isNotBlank() }
+                                if (firstLine != null &&
+                                    head.contains("\r\n")
+                                ) {
+                                    status = firstLine.split(" ")
+                                        .getOrNull(1)
+                                        ?.toIntOrNull() ?: 0
+                                    if (status == 0) {
+                                        return fail("http-0", total, 0)
+                                    }
+                                }
+                            }
+                            if (head.contains("\r\n\r\n")) {
+                                headDone = true
+                                if (status == -1) {
+                                    return fail("http-0", total, 0)
+                                }
+                                if (status in 300..399) {
+                                    redirectTo = head
+                                        .substringBefore("\r\n\r\n")
+                                        .lineSequence()
+                                        .firstOrNull {
+                                            it.startsWith(
+                                                "Location:",
+                                                ignoreCase = true,
+                                            )
+                                        }
+                                        ?.substringAfter(":")
+                                        ?.trim()
+                                    if (redirectTo.isNullOrEmpty()) {
+                                        return fail(
+                                            "http-$status",
+                                            total,
+                                            status,
+                                        )
+                                    }
+                                    break
+                                }
+                                if (status != 200) {
+                                    return fail(
+                                        "http-$status",
+                                        total,
+                                        status,
+                                    )
+                                }
+                            } else if (head.length > 16384) {
+                                return fail("http-0", total, status)
+                            }
+                        }
+                        if (total >= minBytes && status == 200) {
+                            return mapOf(
+                                "ok" to 1,
+                                "ms" to (SystemClock.elapsedRealtime() -
+                                    start).toInt(),
+                                "bytes" to total,
+                                "status" to status,
+                                "error" to "",
+                            )
+                        }
+                    }
+                    if (redirectTo != null) break
+                    return fail(
+                        if (status in 300..399) {
+                            "http-$status"
+                        } else {
+                            "short-body"
+                        },
+                        total,
+                        status,
+                    )
+                } catch (e: Exception) {
+                    lastError = if (e is java.net.SocketTimeoutException) {
+                        "timeout"
+                    } else {
+                        "connect"
+                    }
+                } finally {
+                    try {
+                        tls?.close()
+                    } catch (e: Exception) {
+                        // Already gone.
+                    }
+                    try {
+                        plain?.close()
+                    } catch (e: Exception) {
+                        // Already gone.
+                    }
+                }
+            }
+            val next = redirectTo ?: return fail(lastError)
+            if (redirects >= 3) return fail("http-3xx")
+            redirects++
+            target = try {
+                URL(target, next)
             } catch (e: Exception) {
-                // Already gone.
+                return fail("http-3xx")
+            }
+            if (target.protocol != "https") return fail("http-3xx")
+        }
+    }
+
+    /**
+     * Build 2189: resolve [host] to IPv4 literals through
+     * the live core — a DoH JSON query over the loopback
+     * SOCKS (the SOCKS handshake carries the DoH hostname,
+     * the core resolves and dials it at the exit, TLS
+     * authenticates the answer). Two well-known endpoints,
+     * first answer set with an A record wins; empty when
+     * neither answers within the caller's remaining budget.
+     * Never the system resolver: from this disallowed UID
+     * it silently answers from the carrier network (see
+     * [realPathFetch]). Reads are deadline- and size-
+     * bounded (64 KiB): an untrusted exit dripping the
+     * response must not wedge the single worker thread.
+     * Answers are validated as canonical dotted quads —
+     * anything else would be treated as a hostname and
+     * resolved by the system resolver at connect time.
+     */
+    private fun resolveViaCoreDoh(
+        host: String,
+        socksPort: Int,
+        remainingMs: () -> Int,
+    ): List<String> {
+        for (endpoint in listOf(
+            "https://cloudflare-dns.com/dns-query",
+            "https://dns.google/resolve",
+        )) {
+            if (remainingMs() <= 0) return emptyList()
+            try {
+                val conn = openViaSocks(
+                    URL("$endpoint?name=$host&type=A"),
+                    socksPort,
+                )
+                conn.connectTimeout = remainingMs().coerceAtLeast(1)
+                conn.readTimeout = remainingMs().coerceAtLeast(1)
+                conn.setRequestProperty(
+                    "Accept",
+                    "application/dns-json",
+                )
+                val dohWatchdog = armWatchdog(remainingMs()) {
+                    conn.disconnect()
+                }
+                if (remainingMs() <= 0) {
+                    // disconnect() before the engine exists is
+                    // a no-op on Android; never enter the
+                    // header phase with an expired budget.
+                    dohWatchdog.cancel(false)
+                    conn.disconnect()
+                    continue
+                }
+                val responseCode = try {
+                    conn.responseCode
+                } finally {
+                    dohWatchdog.cancel(false)
+                }
+                if (responseCode != 200) {
+                    conn.disconnect()
+                    continue
+                }
+                val body = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                val input = conn.inputStream
+                var capped = false
+                while (true) {
+                    if (remainingMs() <= 0) {
+                        capped = true
+                        break
+                    }
+                    conn.readTimeout = remainingMs().coerceAtLeast(1)
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    if (body.size() + read > 65536) {
+                        capped = true
+                        break
+                    }
+                    body.write(buffer, 0, read)
+                }
+                conn.disconnect()
+                if (capped) continue
+                val text = body.toString("UTF-8")
+                val answers = org.json.JSONObject(text)
+                    .optJSONArray("Answer") ?: continue
+                val out = mutableListOf<String>()
+                for (i in 0 until answers.length()) {
+                    val answer = answers.optJSONObject(i) ?: continue
+                    if (answer.optInt("type") != 1) continue
+                    val data = answer.optString("data")
+                    val octets = data.split(".")
+                    if (octets.size == 4 && octets.all { part ->
+                            part.isNotEmpty() &&
+                                part.all { it in '0'..'9' } &&
+                                (part.length == 1 ||
+                                    !part.startsWith("0")) &&
+                                (part.toIntOrNull() ?: 256) <= 255
+                        }
+                    ) {
+                        out.add(data)
+                    }
+                }
+                if (out.isNotEmpty()) return out
+            } catch (e: Exception) {
+                // Try the next endpoint; empty is the verdict.
             }
         }
+        return emptyList()
     }
 
     /**

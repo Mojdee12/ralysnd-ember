@@ -56,8 +56,8 @@ String _fnBody(String src, String marker) {
 
 void main() {
   group('build 2188 — A-1 test-config credential retention', () {
-    test('pubspec is 2.2.0+2188', () {
-      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2188'));
+    test('pubspec is 2.2.0+2189', () {
+      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2189'));
     });
 
     test('startInstance: unique name, returns file, cleans failures', () {
@@ -222,6 +222,20 @@ void main() {
         isTrue,
         reason: 'sweep must stay inside the main-process block',
       );
+    });
+
+    test('deleteQuietly catches Throwable (2189 A-1L)', () {
+      // The catch is the exact one-line fix review R-3
+      // prescribed; the 2188 lock asserted the call sites
+      // but never the catch itself, so mutating it to
+      // Exception left the lock green (2188 strict A-1L).
+      final body = _fnBody(_src(_testerPath), 'private fun deleteQuietly(');
+      expect(
+        body.contains('catch (e: Throwable)'),
+        isTrue,
+        reason: 'an Error from delete must not mask the test outcome',
+      );
+      expect(body.contains('catch (e: Exception)'), isFalse);
     });
   });
 }

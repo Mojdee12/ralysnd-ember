@@ -486,9 +486,15 @@ bool adoptionProofDue({
 /// proof's bridge-crossing target — the connect path's own
 /// exit-identity target family (exitInfo already reads this
 /// host through the loopback SOCKS), fetched bound to the
-/// VPN network so its DNS and packets cross the TUN and the
+/// VPN network so its packets cross the TUN and the
 /// selected bridge exactly like user traffic (see
-/// [XrayPlatform.realPathFetch]).
+/// [XrayPlatform.realPathFetch]). Build 2189: the name
+/// resolves through the live core (DoH over SOCKS), never
+/// the system resolver — from this disallowed UID a system
+/// lookup on the VPN netId silently falls back to the
+/// carrier resolver and its DPI block-page answers, which
+/// false-failed every proof on the owner's carrier while
+/// real traffic flowed (10.10.34.35 accepts in xray.log).
 const proofBridgeFetchUrl = 'https://www.cloudflare.com/cdn-cgi/trace';
 const proofBridgeFetchMinBytes = 32;
 const proofBridgeFetchTimeoutMs = 12000;
@@ -986,7 +992,10 @@ class XrayController extends ChangeNotifier {
     diagnostics.add(
       'connect',
       'Connected but blocked — the tunnel is up, but no '
-          'traffic is getting through this config.',
+          'traffic is getting through this config.'
+          '${_lastProofFetchError.isEmpty ? '' : ' '
+              '(proof fetch failed at the '
+              '$_lastProofFetchError stage)'}',
       ok: false,
     );
   }
@@ -12115,10 +12124,26 @@ class XrayController extends ChangeNotifier {
         url: dpiLabRealCheckUrl,
         minBytes: dpiLabRealCheckMinBytes,
         timeoutMs: dpiLabRealCheckTimeoutMs,
+        socksPort: settings.socksPort,
+        socksUser: _lanUser,
+        socksPass: _lanPass,
       );
       if (r == null) return null;
       if (r.error == 'no-vpn') return null;
-      return r.ok ? RealPathOutcome.pass(r.ms) : const RealPathOutcome.fail();
+      if (!r.ok) {
+        // Build 2189: name the failure stage in the journal
+        // (dns/connect/tls/http-N/short-body/timeout) —
+        // the blanket fail hid the poisoned-DNS root cause
+        // for three builds.
+        diagnostics.add(
+          'dpilab',
+          'The real check fetch failed at the ${r.error} '
+              'stage (${r.bytes} bytes, status ${r.status}).',
+          ok: false,
+        );
+        return const RealPathOutcome.fail();
+      }
+      return RealPathOutcome.pass(r.ms);
     } catch (_) {
       // Build 2166: any other throw means the check could
       // not run — never fabricate a verdict from it.
@@ -13647,8 +13672,10 @@ class XrayController extends ChangeNotifier {
   /// Build 2167 (WS1, scan finding A-H1): ONE bridge-
   /// crossing proof fetch — [proofBridgeFetchUrl] bound to
   /// the VPN network (see [XrayPlatform.realPathFetch]), so
-  /// the fetch's DNS and packets cross the TUN and the
-  /// selected bridge exactly like user traffic. The verdict
+  /// the fetch's packets cross the TUN and the selected
+  /// bridge exactly like user traffic; the name resolves
+  /// through the live core (build 2189, see
+  /// [proofBridgeFetchUrl]). The verdict
   /// is [bridgeFetchProves]: a fetch that could not run
   /// (null) never passes. This is the ONLY evidence that
   /// may stamp the data-plane proof from build 2167 on:
@@ -13656,13 +13683,23 @@ class XrayController extends ChangeNotifier {
   /// app is excluded from its own TUN), so they survive
   /// below as diagnostics/pre-checks only — they can trigger
   /// this fetch, never replace its verdict.
+  /// Build 2189: the last bridge-proof fetch's error stage
+  /// ('' when it passed or never ran) — journaled once by
+  /// [journalBlockedAlert] so a blocked verdict names why
+  /// the proof did not land instead of hiding it.
+  String _lastProofFetchError = '';
+
   Future<bool> _bridgeProofPass(void Function() checkAlive) async {
     final r = await XrayPlatform.realPathFetch(
       url: proofBridgeFetchUrl,
       minBytes: proofBridgeFetchMinBytes,
       timeoutMs: proofBridgeFetchTimeoutMs,
+      socksPort: settings.socksPort,
+      socksUser: _lanUser,
+      socksPass: _lanPass,
     );
     checkAlive();
+    _lastProofFetchError = (r == null || r.ok) ? '' : r.error;
     return bridgeFetchProves(r);
   }
 
@@ -13714,6 +13751,11 @@ class XrayController extends ChangeNotifier {
     void Function() checkAlive, {
     bool freshProof = false,
   }) async {
+    // Build 2189: the journaled proof-failure stage belongs
+    // to THIS proof run — clear any previous session's
+    // stage so a failure that never reaches the bridge
+    // fetch cannot be attributed a stale one.
+    _lastProofFetchError = '';
     // Build 2126 (audit A26-01): a FRESH proof must not
     // consult the cached [exitInfo] — the connect-time
     // value is never cleared mid-session, so the loop

@@ -1,0 +1,677 @@
+// Build 2189 — owner device report 2026-12-12 (v2188):
+// the session proof never landed and every DPI Lab real
+// check failed in ~1 s while YouTube played through the
+// same tunnel. Root cause (build2189-proof-diagnosis.md):
+// the bridge-crossing fetch used
+// Network.openConnection(URL), whose DNS half is
+// access-checked per UID in netd. Ember is disallowed
+// from its own VPN, so resolving the proof/Lab host on
+// the VPN netId silently fell back to the carrier
+// resolver, which answers blocked names with the DPI
+// block-page address (10.10.34.35 accepts in xray.log);
+// the bound socket crossed the TUN carrying a poisoned
+// destination and failed fast, every session, every Lab
+// candidate. Allowed apps use tunnel DNS and browse
+// fine; SOCKS probes carry the domain to the core.
+//
+// Fix locked here (source shape): the name resolves
+// through the live core (DoH JSON over the loopback
+// SOCKS), the fetch connects by IP literal on a socket
+// bound to the VPN network, TLS carries SNI + HTTPS
+// endpoint identification against the real host, and no
+// system-resolver lookup (openConnection/getAllByName)
+// or trust-all override survives in the fetch path.
+// Failure stages are named (dns/connect/tls/http-N/
+// short-body/timeout/no-vpn) and journaled at both Dart
+// call sites instead of one blanket fail.
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+String _src(String rel) => File(rel).readAsStringSync();
+
+const _testerPath =
+    'android/app/src/main/kotlin/com/ralysnd/ember/XrayTester.kt';
+const _mainPath =
+    'android/app/src/main/kotlin/com/ralysnd/ember/MainActivity.kt';
+const _controllerPath = 'lib/xray/xray_controller.dart';
+const _platformPath = 'lib/xray/xray_platform.dart';
+
+/// Nesting-aware comment strip (2189 review L-2/L-5
+/// precedent): commented-out code can never satisfy a
+/// shape lock.
+String _code(String src) {
+  final out = StringBuffer();
+  var depth = 0;
+  var i = 0;
+  while (i < src.length) {
+    if (depth > 0) {
+      if (src.startsWith('/*', i)) {
+        depth++;
+        i += 2;
+      } else if (src.startsWith('*/', i)) {
+        depth--;
+        i += 2;
+      } else {
+        if (src[i] == '\n') out.write('\n');
+        i++;
+      }
+    } else if (src.startsWith('/*', i)) {
+      depth = 1;
+      i += 2;
+    } else if (src.startsWith('//', i)) {
+      while (i < src.length && src[i] != '\n') {
+        i++;
+      }
+    } else if (src[i] == '"' || src[i] == "'") {
+      // String literal: copy verbatim (a // inside
+      // "https://..." is not a comment).
+      final quote = src[i];
+      final triple = src.startsWith(quote * 3, i);
+      final end = triple ? quote * 3 : quote;
+      var j = i + end.length;
+      while (j < src.length) {
+        if (!triple && src[j] == '\\') {
+          j += 2;
+          continue;
+        }
+        if (src.startsWith(end, j)) {
+          j += end.length;
+          break;
+        }
+        if (!triple && src[j] == '\n') break;
+        j++;
+      }
+      out.write(src.substring(i, j));
+      i = j;
+    } else {
+      out.write(src[i]);
+      i++;
+    }
+  }
+  return out.toString();
+}
+
+String _flat(String src) => _code(src).replaceAll(RegExp(r'\s+'), ' ');
+
+/// The Kotlin region from [start] marker to [end] marker
+/// (exclusive), comment-stripped and whitespace-flattened.
+String _region(String src, String start, String end) {
+  final code = _code(src);
+  final at = code.indexOf(start);
+  if (at < 0) throw StateError('missing $start');
+  final until = code.indexOf(end, at);
+  if (until <= at) throw StateError('missing $end after $start');
+  return code.substring(at, until).replaceAll(RegExp(r'\s+'), ' ');
+}
+
+void main() {
+  group('2189 proof fetch — resolve via core, connect by IP', () {
+    final tester = _src(_testerPath);
+    final fetch = _region(
+      tester,
+      'fun realPathFetch(',
+      'private fun resolveViaCoreDoh(',
+    );
+    final resolve = _region(
+      tester,
+      'private fun resolveViaCoreDoh(',
+      'fun exitInfo(',
+    );
+
+    test('the fetch binds its socket to the VPN network and '
+        'connects to the resolved IP literal', () {
+      expect(fetch, contains('network.bindSocket(socket)'));
+      expect(
+        fetch,
+        contains('InetSocketAddress(address, port)'),
+      );
+      expect(fetch, contains('resolveViaCoreDoh(host, socksPort)'));
+    });
+
+    test('no system-resolver lookup survives in the fetch path', () {
+      for (final region in [fetch, resolve]) {
+        expect(region, isNot(contains('openConnection')));
+        expect(region, isNot(contains('getAllByName')));
+      }
+    });
+
+    test('TLS carries SNI and HTTPS endpoint identification '
+        'against the real host, with no trust-all override', () {
+      expect(fetch, contains('SNIHostName(host)'));
+      expect(
+        fetch,
+        contains('endpointIdentificationAlgorithm = "HTTPS"'),
+      );
+      for (final region in [fetch, resolve]) {
+        expect(region, isNot(contains('HostnameVerifier')));
+        expect(region, isNot(contains('X509TrustManager')));
+        expect(region, isNot(contains('checkServerTrusted')));
+      }
+    });
+
+    test('resolution is DoH over the loopback SOCKS', () {
+      expect(resolve, contains('cloudflare-dns.com/dns-query'));
+      expect(resolve, contains('dns.google/resolve'));
+      expect(resolve, contains('openViaSocks('));
+      expect(resolve, contains('application/dns-json'));
+    });
+
+    test('failure stages are named, not one blanket io', () {
+      for (final token in [
+        '"dns"',
+        '"connect"',
+        '"tls"',
+        '"short-body"',
+        '"timeout"',
+        '"no-vpn"',
+      ]) {
+        expect(fetch, contains(token), reason: 'missing $token');
+      }
+      expect(fetch, contains(r'"http-$status"'));
+      expect(fetch, isNot(contains('"io"')));
+    });
+
+    test('the verdict sequence is chained, not just present '
+        '(2189 review L-15)', () {
+      // bind BEFORE connect, to the resolved literal.
+      expect(
+        fetch,
+        contains(
+          'network.bindSocket(socket) socket.connect( '
+          'InetSocketAddress(address, port),',
+        ),
+      );
+      // SNI + endpoint identification actually applied.
+      expect(
+        fetch,
+        contains(
+          'params.endpointIdentificationAlgorithm = "HTTPS" '
+          'ssl.sslParameters = params',
+        ),
+      );
+      expect(
+        fetch,
+        contains('if (addresses.isEmpty()) return fail("dns")'),
+      );
+      expect(
+        fetch,
+        contains(
+          'if (total >= minBytes && status == 200) { '
+          'return mapOf( "ok" to 1,',
+        ),
+      );
+      expect(fetch, contains('if (status != 200) {'));
+      expect(fetch, contains(r'return fail( "http-$status",'));
+    });
+
+    test('the DoH query shape is pinned (2189 review L-16)', () {
+      expect(
+        resolve,
+        contains(r'URL("$endpoint?name=$host&type=A")'),
+      );
+      expect(
+        resolve,
+        contains('if (answer.optInt("type") != 1) continue'),
+      );
+    });
+
+    test('reads are deadline- and size-bounded '
+        '(2189 review M-1/L-11)', () {
+      expect(resolve, contains('body.size() + read > 65536'));
+      expect(
+        resolve,
+        contains('conn.readTimeout = remainingMs().coerceAtLeast(1)'),
+      );
+      expect(resolve, isNot(contains('readText()')));
+      expect(
+        fetch,
+        contains('ssl.soTimeout = remaining().coerceAtLeast(1)'),
+      );
+      expect(fetch, contains('head.length > 16384'));
+    });
+
+    test('redirects are followed, bounded, https-only '
+        '(2189 review L-12)', () {
+      expect(fetch, contains('if (redirects >= 3)'));
+      expect(fetch, contains('target.protocol != "https"'));
+      expect(fetch, contains('"Location:"'));
+    });
+
+    test('answers are canonical dotted quads '
+        '(2189 review L-13)', () {
+      expect(resolve, contains('octets.size == 4'));
+      expect(resolve, contains('<= 255'));
+    });
+
+    test('reachability is anchored head-to-loop '
+        '(2189 review L-19)', () {
+      expect(
+        fetch,
+        contains(
+          'fun realPathFetch( context: Context, url: String, '
+          'minBytes: Int, timeoutMs: Int, socksPort: Int, '
+          'socksUser: String = "", socksPass: String = "", '
+          '): Map<String, Any> { val start = '
+          'SystemClock.elapsedRealtime()',
+        ),
+      );
+      expect(
+        fetch,
+        contains(
+          'if (addresses.isEmpty()) return fail("dns") '
+          'var lastError = "connect" '
+          'var redirectTo: String? = null '
+          'for (address in addresses) {',
+        ),
+      );
+      expect(
+        resolve,
+        contains(
+          'private fun resolveViaCoreDoh( host: String, '
+          'socksPort: Int, remainingMs: () -> Int, '
+          '): List<String> { for (endpoint in listOf(',
+        ),
+      );
+      expect(resolve, contains('optString("data")'));
+      expect(
+        resolve,
+        contains('if (out.isNotEmpty()) return out'),
+      );
+    });
+
+    test('fix code is sequence-locked, caps delimited '
+        '(2189 review L-20)', () {
+      // Read loops: deadline check -> refresh -> read.
+      expect(
+        fetch,
+        contains(
+          'if (remaining() <= 0) { '
+          'return fail("timeout", total, status) } '
+          'ssl.soTimeout = remaining().coerceAtLeast(1) '
+          'val read = input.read(buffer)',
+        ),
+      );
+      expect(
+        resolve,
+        contains(
+          'conn.readTimeout = remainingMs().coerceAtLeast(1) '
+          'val read = input.read(buffer) '
+          'if (read == -1) break '
+          'if (body.size() + read > 65536) { '
+          'capped = true',
+        ),
+      );
+      expect(fetch, contains('head.length > 16384) {'));
+      expect(resolve, contains('octets.size == 4 &&'));
+      expect(resolve, contains('<= 255 }'));
+      // Redirect tail chained.
+      expect(
+        fetch,
+        contains(
+          'redirects++ target = try { URL(target, next) }',
+        ),
+      );
+      expect(
+        fetch,
+        contains(
+          '.substringBefore("\\r\\n\\r\\n") '
+          '.lineSequence()',
+        ),
+      );
+      expect(fetch, contains('?.substringAfter(":")'));
+      // Quad predicate whole, ASCII digits only (L-18).
+      expect(resolve, contains("it in '0'..'9'"));
+      expect(
+        resolve,
+        contains('!part.startsWith("0")'),
+      );
+      // TLS peer name is the real host; status token index.
+      expect(
+        fetch,
+        contains('factory.createSocket( socket, host, port,'),
+      );
+      expect(fetch, contains('.getOrNull(1)'));
+      expect(fetch, isNot(contains('"http--1"')));
+      // Watchdogs armed for handshake + DoH headers (M-2).
+      expect(
+        fetch,
+        contains(
+          'val handshakeWatchdog = armWatchdog(remaining()) { '
+          'socket.close() }',
+        ),
+      );
+      expect(
+        resolve,
+        contains(
+          'val dohWatchdog = armWatchdog(remainingMs()) { '
+          'conn.disconnect() }',
+        ),
+      );
+    });
+
+    test('watchdog chained to blocking calls + implementation '
+        '(2189 review L-23)', () {
+      expect(
+        fetch,
+        contains(
+          'val handshakeWatchdog = armWatchdog(remaining()) { '
+          'socket.close() } try { ssl.startHandshake() } '
+          'catch (e: Exception) { lastError = "tls" continue } '
+          'finally { handshakeWatchdog.cancel(false) }',
+        ),
+      );
+      expect(
+        resolve,
+        contains(
+          'val dohWatchdog = armWatchdog(remainingMs()) { '
+          'conn.disconnect() } if (remainingMs() <= 0) {',
+        ),
+      );
+      expect(
+        resolve,
+        contains(
+          'val responseCode = try { conn.responseCode } '
+          'finally { dohWatchdog.cancel(false) } '
+          'if (responseCode != 200) {',
+        ),
+      );
+      final watchdog = _region(
+        tester,
+        'private val watchdog =',
+        'private val cumulativeSeen',
+      );
+      expect(watchdog, contains('newSingleThreadScheduledExecutor'));
+      expect(watchdog, contains('isDaemon = true'));
+      expect(
+        watchdog,
+        contains(
+          'watchdog.schedule( { runCatching { action() } }, '
+          'delayMs.coerceAtLeast(1).toLong(),',
+        ),
+      );
+    });
+
+    test('remaining fix tokens chained (2189 review L-24)', () {
+      expect(
+        fetch,
+        contains(
+          '.firstOrNull { it.isNotBlank() }',
+        ),
+      );
+      expect(fetch, contains('?.toIntOrNull() ?: 0'));
+      expect(
+        fetch,
+        contains(
+          'it.startsWith( "Location:", ignoreCase = true, )',
+        ),
+      );
+      expect(fetch, contains('if (redirectTo.isNullOrEmpty()) {'));
+      expect(
+        resolve,
+        contains(
+          'if (octets.size == 4 && octets.all { part -> '
+          'part.isNotEmpty() && '
+          "part.all { it in '0'..'9' } && "
+          '(part.length == 1 || !part.startsWith("0")) && '
+          '(part.toIntOrNull() ?: 256) <= 255 } ) { '
+          'out.add(data) }',
+        ),
+      );
+      expect(resolve, contains('body.write(buffer, 0, read)'));
+      expect(resolve, contains('if (capped) continue'));
+      // Middles anchored: no stray return between the head
+      // anchor and the resolve, nor in the endpoint loop
+      // head (L-10 style segment checks).
+      final fetchMiddle = fetch.substring(
+        fetch.indexOf('var redirects = 0'),
+        fetch.indexOf('val addresses = try {'),
+      );
+      expect(fetchMiddle, isNot(contains('return')));
+      final resolveMiddle = resolve.substring(
+        resolve.indexOf('for (endpoint in listOf('),
+        resolve.indexOf('if (remainingMs() <= 0) return emptyList()'),
+      );
+      expect(resolveMiddle, isNot(contains('return')));
+    });
+
+    test('fix bodies + watchdog unit pinned '
+        '(2189 review L-25)', () {
+      expect(
+        fetch,
+        contains(
+          r'if (status in 300..399) { "http-$status" } '
+          'else { "short-body" }',
+        ),
+      );
+      expect(
+        resolve,
+        contains(
+          'if (remainingMs() <= 0) { '
+          'dohWatchdog.cancel(false) conn.disconnect() '
+          'continue }',
+        ),
+      );
+      final watchdog = _region(
+        tester,
+        'private val watchdog =',
+        'private val cumulativeSeen',
+      );
+      expect(
+        watchdog,
+        contains(
+          'delayMs.coerceAtLeast(1).toLong(), '
+          'java.util.concurrent.TimeUnit.MILLISECONDS,',
+        ),
+      );
+    });
+
+    test('whole-region exit counts (2189 review L-26)', () {
+      int count(String region, String word) =>
+          RegExp('\\b$word\\b').allMatches(region).length;
+      expect(count(fetch, 'return'), 16);
+      expect(count(fetch, 'continue'), 1);
+      expect(count(fetch, 'break'), 3);
+      expect(count(resolve, 'return'), 3);
+      expect(count(resolve, 'continue'), 6);
+      expect(count(resolve, 'break'), 3);
+    });
+
+    test('honesty tokens chained (2189 review L-27)', () {
+      expect(
+        fetch,
+        contains(
+          'hasTransport(NetworkCapabilities.TRANSPORT_VPN) '
+          '== true',
+        ),
+      );
+      expect(
+        fetch,
+        contains(
+          'val port = if (target.port > 0) target.port '
+          'else 443',
+        ),
+      );
+      expect(
+        fetch,
+        contains(
+          'status = firstLine.split(" ") .getOrNull(1) '
+          '?.toIntOrNull() ?: 0',
+        ),
+      );
+      expect(fetch, contains('?.substringAfter(":") ?.trim()'));
+    });
+
+    test('sweep chains: every honesty token contiguous '
+        '(2189 review L-28/L-29)', () {
+      for (final chain in [
+        'fun fail(error: String, bytes: Int = 0, '
+            'status: Int = -1) = mapOf( "ok" to 0, '
+            '"ms" to -1, "bytes" to bytes, '
+            '"status" to status, "error" to error, )',
+        'fun remaining(): Int = (timeoutMs - '
+            '(SystemClock.elapsedRealtime() - start)).toInt()',
+        'val network = cm?.allNetworks?.firstOrNull '
+            '{ candidate -> '
+            'cm?.getNetworkCapabilities(candidate) '
+            '?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) '
+            '== true } ?: return fail("no-vpn")',
+        'val host = target.host val port = '
+            'if (target.port > 0) target.port else 443 '
+            'val path = target.file.ifEmpty { "/" }',
+        'if (remaining() <= 0) return fail("timeout") '
+            'var plain: Socket? = null '
+            'var tls: javax.net.ssl.SSLSocket? = null '
+            'try { val socket = Socket() plain = socket '
+            'network.bindSocket(socket) socket.connect( '
+            'InetSocketAddress(address, port), '
+            'remaining().coerceAtLeast(1), )',
+        'true, ) as javax.net.ssl.SSLSocket tls = ssl '
+            'val params = ssl.sslParameters '
+            'params.serverNames = '
+            'listOf(javax.net.ssl.SNIHostName(host))',
+        'ssl.soTimeout = remaining().coerceAtLeast(1) '
+            'val handshakeWatchdog = armWatchdog(remaining())',
+        r'val request = "GET $path HTTP/1.1\r\n" + '
+            r'"Host: $host\r\n" +',
+        'ssl.outputStream.write( '
+            'request.toByteArray(Charsets.US_ASCII), ) '
+            'ssl.outputStream.flush() '
+            'val input = ssl.inputStream',
+        'var total = 0 var status = -1 var head = "" '
+            'var headDone = false while (true) {',
+        'val read = input.read(buffer) '
+            'if (read == -1) break total += read '
+            'if (!headDone) { head += String( buffer, 0, '
+            'read, Charsets.US_ASCII, )',
+        'if (status == -1) { val firstLine = '
+            'head.lineSequence() '
+            '.firstOrNull { it.isNotBlank() } '
+            'if (firstLine != null && '
+            r'head.contains("\r\n") ) { '
+            'status = firstLine.split(" ") .getOrNull(1) '
+            '?.toIntOrNull() ?: 0 if (status == 0) { '
+            'return fail("http-0", total, 0) }',
+        r'if (head.contains("\r\n\r\n")) { '
+            'headDone = true if (status == -1) { '
+            'return fail("http-0", total, 0) } '
+            'if (status in 300..399) { redirectTo = head',
+        'if (redirectTo != null) break return fail(',
+        '"ok" to 1, "ms" to '
+            '(SystemClock.elapsedRealtime() - start).toInt(), '
+            '"bytes" to total, "status" to status, '
+            '"error" to "", )',
+      ]) {
+        expect(fetch, contains(chain), reason: chain);
+      }
+      for (final chain in [
+        'conn.connectTimeout = remainingMs().coerceAtLeast(1) '
+            'conn.readTimeout = remainingMs().coerceAtLeast(1) '
+            'conn.setRequestProperty( "Accept", '
+            '"application/dns-json", )',
+        'var capped = false while (true) { '
+            'if (remainingMs() <= 0) { capped = true break }',
+        'val text = body.toString("UTF-8") '
+            'val answers = org.json.JSONObject(text) '
+            '.optJSONArray("Answer") ?: continue '
+            'val out = mutableListOf<String>() '
+            'for (i in 0 until answers.length()) { '
+            'val answer = answers.optJSONObject(i) ?: continue',
+        'val data = answer.optString("data") '
+            'val octets = data.split(".") '
+            'if (octets.size == 4 &&',
+      ]) {
+        expect(resolve, contains(chain), reason: chain);
+      }
+      final watchdog = _region(
+        tester,
+        'private val watchdog =',
+        'private val cumulativeSeen',
+      );
+      expect(
+        watchdog,
+        contains(
+          'private fun armWatchdog( delayMs: Int, '
+          'action: () -> Unit, '
+          '): java.util.concurrent.ScheduledFuture<*> = '
+          'watchdog.schedule(',
+        ),
+      );
+    });
+
+    test('SOCKS auth for the DoH query is clear-after-probe', () {
+      expect(
+        fetch,
+        contains(
+          'setSocksAuth(socksUser, socksPass, socksPort) '
+          'resolveViaCoreDoh(host, socksPort) { remaining() } '
+          '} finally { setSocksAuth("", "", socksPort) }',
+        ),
+      );
+    });
+  });
+
+  group('2189 proof fetch — Dart wiring', () {
+    test('both call sites pass the live SOCKS port and LAN auth', () {
+      final controller = _flat(_src(_controllerPath));
+      final calls = <String>[];
+      var at = 0;
+      while (true) {
+        at = controller.indexOf('XrayPlatform.realPathFetch(', at);
+        if (at < 0) break;
+        final end = controller.indexOf(');', at);
+        calls.add(controller.substring(at, end));
+        at = end;
+      }
+      expect(calls.length, 2);
+      for (final call in calls) {
+        expect(call, contains('socksPort: settings.socksPort'));
+        expect(call, contains('socksUser: _lanUser'));
+        expect(call, contains('socksPass: _lanPass'));
+      }
+    });
+
+    test('the platform channel carries the SOCKS arguments', () {
+      final platform = _flat(_src(_platformPath));
+      expect(platform, contains("'socksPort': socksPort"));
+      expect(platform, contains("'socksUser': socksUser"));
+      expect(platform, contains("'socksPass': socksPass"));
+    });
+
+    test('MainActivity forwards the SOCKS arguments', () {
+      final main = _region(
+        _src(_mainPath),
+        '"xrayRealPathFetch"',
+        '"xrayMeasureDelayEx"',
+      );
+      expect(main, contains('call.argument<Int>("socksPort")'));
+      expect(main, contains('socksPort, socksUser, socksPass'));
+    });
+
+    test('the journaled stage is cleared per proof run '
+        '(2189 review L-14)', () {
+      final controller = _flat(_src(_controllerPath));
+      expect(
+        controller,
+        contains(
+          "bool freshProof = false, }) async { "
+          "_lastProofFetchError = ''; if (freshProof) {",
+        ),
+      );
+    });
+
+    test('failure stages are journaled at both call sites', () {
+      final controller = _flat(_src(_controllerPath));
+      expect(
+        controller,
+        contains('The real check fetch failed at the'),
+      );
+      expect(controller, contains('_lastProofFetchError'));
+      expect(
+        controller,
+        contains('proof fetch failed at the'),
+      );
+    });
+  });
+}

@@ -128,6 +128,16 @@ class EmberApplication : Application() {
             // live main-process test. Guarded like the
             // reaps above — a sweep must never break a birth.
             runCatching { XrayTester.sweepStaleTestConfigs(this) }
+            // Build 2189 (strict-analysis P-1, privacy law):
+            // sweep stale gallery QR-pick cache copies
+            // (qr-pick-*.img, full profile credentials)
+            // earlier builds left in cacheDir indefinitely.
+            // At birth no pick of this process exists, so
+            // every match is stale; MAIN process only, so
+            // the :psiphon birth can never sweep under a
+            // live main-process pick. Guarded like the
+            // sweeps above — never break a birth.
+            runCatching { sweepStaleQrPicks(this) }
         }
     }
 
@@ -149,6 +159,35 @@ class EmberApplication : Application() {
             onFailure: (Throwable) -> Unit,
         ): Boolean =
             runCatching { install() }.onFailure(onFailure).isSuccess
+
+        /**
+         * Build 2189 (strict-analysis P-1): one-time sweep
+         * of stale gallery QR-pick copies at main-process
+         * birth — the qr-pick-*.img files earlier builds
+         * copied into cacheDir and never deleted (the
+         * image is a profile share-link QR or pairing
+         * code: full credentials, indefinite retention).
+         * At birth no pick of THIS process exists yet, so
+         * every match is stale by construction. Only the
+         * qr-pick-*.img family is matched (prefix +
+         * suffix, non-recursive); anything else in
+         * cacheDir is untouched. Called guarded from
+         * onCreate, main process only.
+         */
+        internal fun sweepStaleQrPicks(context: Context) {
+            val files = context.cacheDir.listFiles() ?: return
+            for (file in files) {
+                val name = file.name
+                if (name.startsWith("qr-pick-") && name.endsWith(".img")) {
+                    try {
+                        file.delete()
+                    } catch (e: Throwable) {
+                        // One undeletable file never stops
+                        // the sweep or the birth.
+                    }
+                }
+            }
+        }
     }
 
     /** This process's name ("com.ralysnd.ember" for the main
