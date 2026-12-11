@@ -4108,9 +4108,12 @@ function collectOutboundDialTargets(settings) {
  * on 26.12.8 (controls: no-xray fetch 000, direct 200):
  * keys are domain-rule matchers — plain exact, full:
  * exact, domain: suffix (apex + subdomains, dot
- * boundary), keyword: substring, regexp: pattern,
- * geosite: list — with the domain part case-insensitive
- * and the prefix case-sensitive; a trailing-dot or
+ * boundary; a dot-prefixed value domain:.example.net
+ * is a dot-suffix — subdomains only, apex excluded,
+ * F7 H-1R5 binary-verified), keyword: substring,
+ * regexp: pattern, geosite: list — with the domain
+ * part case-insensitive and the prefix case-sensitive;
+ * a trailing-dot or
  * space-padded plain key matches nothing, while a
  * trailing-dot / upper-case / space-padded dial address
  * still matches the exact key. Values are a string or an
@@ -4121,12 +4124,21 @@ function collectOutboundDialTargets(settings) {
  * IPs (0177.0.0.1, 127.0.0.1., localhost) still refuse
  * through isLoopbackDialAddress normalization —
  * fail-closed, and no working config maps so. A
- * geosite:/uncompilable-regexp key cannot be evaluated
- * from the config text; it counts as "unknown" and only
- * refuses in the narrow re-entry combination (loopback
- * value + hostname dial target at an own inbound port),
- * never on its own — a geosite:ads -> 127.0.0.1 block
- * entry with no such dial target builds. */
+ * geosite: key cannot be evaluated from the config
+ * text; it counts as "unknown" and only refuses in the
+ * narrow re-entry combination (loopback value +
+ * hostname dial target at an own inbound port), never
+ * on its own — a geosite:ads -> 127.0.0.1 block entry
+ * with no such dial target builds. F7 H-1R5: regexp:
+ * keys are ALWAYS unknown, even when JS compiles them —
+ * the core's RE2 and JS diverge on constructs both
+ * accept (POSIX classes [[:alpha:]], Unicode classes
+ * \p{L}, \A/\z/\a, \Q..\E, possessives, …), so a JS
+ * no-match proves nothing about the core (binary-
+ * verified fetch 200 for the POSIX and \p{L} spellings
+ * the old JS evaluation missed). A regexp: entry
+ * therefore refuses only in the same narrow re-entry
+ * combination as geosite:; standalone it builds. */
 function customDnsHostsEntries(cfg) {
   if (!cfg || cfg.dns === undefined || cfg.dns === null) return [];
   if (!isPlainJsonObject(cfg.dns)) {
@@ -4156,8 +4168,8 @@ function normalizeDialHostname(address) {
   return String(address == null ? '' : address).trim().toLowerCase()
     .replace(/\.+$/, '');
 }
-/* true / false / 'unknown' (geosite: and friends, or a
- * regexp JS cannot compile — RE2-only constructs). */
+/* true / false / 'unknown' (geosite: and friends, and
+ * every regexp: key — RE2-vs-JS divergence, F7 H-1R5). */
 function dnsHostsKeyMatches(key, hostname) {
   const host = normalizeDialHostname(hostname);
   if (key.startsWith('full:')) {
@@ -4165,17 +4177,76 @@ function dnsHostsKeyMatches(key, hostname) {
   }
   if (key.startsWith('domain:')) {
     const d = key.slice(7).toLowerCase();
+    /* F7 H-1R5: a dot-prefixed value is a dot-suffix in
+     * the core — subdomains match, the apex does not
+     * (host.endsWith('.example.net') is false for the
+     * apex 'example.net' itself). domain:..example.net
+     * stays a non-match for real hostnames, as in the
+     * core (binary-verified fetch 000). */
+    if (d.startsWith('.')) return host.endsWith(d);
     return host === d || host.endsWith('.' + d);
   }
   if (key.startsWith('keyword:')) {
     return host.includes(key.slice(8).toLowerCase());
   }
-  if (key.startsWith('regexp:')) {
-    try { return new RegExp(key.slice(7)).test(host); }
-    catch { return 'unknown'; }
-  }
+  if (key.startsWith('regexp:')) return 'unknown';
   if (key.includes(':')) return 'unknown'; // geosite: etc.
   return key.toLowerCase() === host;
+}
+/* F7 H-1R5 (proof hosts only): positive-only regexp
+ * evaluation. regexp: keys are unknown for re-entry
+ * (above), but a pattern that provably matches a proof
+ * host and maps it to loopback still refuses by name,
+ * closing the round-5 Low spellings
+ * (regexp:^[[:alpha:]]+\.cloudflare\.com$ and friends)
+ * and preserving the F6 evaluable-regexp proof refusal.
+ * The known RE2 constructs are translated to JS first
+ * (POSIX classes, \p/\P via the u flag, \A/\z, \a,
+ * \Q..\E, (?P<name>, (?P=name), leading (?flags),
+ * possessive quantifiers, \C). This is deliberately
+ * NOT an equivalence proof: a translated match refuses
+ * (over-approximation can only refuse a loopback proof
+ * mapping, which has no legit use), while a no-match
+ * or an untranslatable/uncompilable pattern builds
+ * under the cert argument, exactly like geosite:. */
+function regexpHostsKeyMatchesProofHost(pattern, hostname) {
+  let p = String(pattern);
+  const posix = {
+    alnum: 'A-Za-z0-9', alpha: 'A-Za-z', ascii: '\\x00-\\x7f',
+    blank: ' \\t', cntrl: '\\x00-\\x1f\\x7f', digit: '0-9',
+    graph: '!-~', lower: 'a-z', print: ' -~',
+    punct: '!-/:-@\\[-`{-~', space: '\\s', upper: 'A-Z',
+    word: 'A-Za-z0-9_', xdigit: 'A-Fa-f0-9',
+  };
+  p = p.replace(/\[:(\^?)([a-z]+):\]/g, (m, neg, name) =>
+    Object.prototype.hasOwnProperty.call(posix, name)
+      ? (neg ? '^' + posix[name] : posix[name]) : m);
+  p = p.replace(/\\Q([\s\S]*?)(?:\\E|$)/g, (m, lit) =>
+    lit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  p = p.replace(/\(\?P<([A-Za-z_][A-Za-z0-9_]*)>/g, '(?<$1>')
+    .replace(/\(\?P=([A-Za-z_][A-Za-z0-9_]*)\)/g, '\\k<$1>')
+    .replace(/\\A/g, '^').replace(/\\z/g, '$')
+    .replace(/\\a/g, '\\x07').replace(/\\C/g, '.')
+    .replace(/([*+?]|\{\d+(?:,\d*)?\})\+/g, '$1');
+  let flags = '';
+  let m;
+  while ((m = /^\(\?([A-Za-z-]*)(?::|\))/.exec(p)) && !p.startsWith('(?:') &&
+      !p.startsWith('(?=') && !p.startsWith('(?!') &&
+      !p.startsWith('(?<')) {
+    if (!m[0].endsWith(')')) break; // (?flags:...) — JS handles it
+    const [add, remove] = m[1].split('-');
+    if (/x/.test(m[1])) return false; // extended mode: not translated
+    for (const f of add || '') {
+      if ('ims'.includes(f) && !flags.includes(f)) flags += f;
+      else if (f !== 'U') return false;
+    }
+    for (const f of remove || '') flags = flags.replace(f, '');
+    p = p.slice(m[0].length);
+  }
+  const host = normalizeDialHostname(hostname);
+  try { return new RegExp(p, flags + 'u').test(host); } catch { /* fall through */ }
+  if (/\\[pP]/.test(p)) return false;
+  try { return new RegExp(p, flags).test(host); } catch { return false; }
 }
 /* Does dns.hosts resolve this hostname to a loopback
  * spelling (directly, in an array, or through a chained
@@ -4195,24 +4266,28 @@ function dnsHostsResolvesLoopback(entries, hostname, seen) {
     const match = dnsHostsKeyMatches(entry.key, host);
     if (match === false) continue;
     for (const raw of entry.values) {
-      const value = raw.trim();
-      if (!value) continue;
-      let hit = isLoopbackDialAddress(value);
-      if (!hit && !value.includes(':') &&
-          !numericIpv4Values(value.replace(/\.+$/, ''))) {
-        /* Hostname value: chain through the same map
-         * (branch-local visited copy, so an earlier
-         * unevaluable entry cannot mask a later exact
-         * chain through the same alias). */
-        hit = dnsHostsResolvesLoopback(entries, value, new Set(visited)).loopback;
-      }
-      if (hit) {
+      if (dnsHostsValueResolvesLoopback(entries, raw, visited)) {
         if (match === true) return { loopback: true, unknown: false, key: entry.key };
         unknownKey = entry.key;
       }
     }
   }
   return { loopback: false, unknown: !!unknownKey, key: unknownKey };
+}
+/* One hosts value: a loopback spelling, or a hostname
+ * chaining through the same map to one. */
+function dnsHostsValueResolvesLoopback(entries, raw, visited) {
+  const value = String(raw == null ? '' : raw).trim();
+  if (!value) return false;
+  if (isLoopbackDialAddress(value)) return true;
+  if (value.includes(':') ||
+      numericIpv4Values(value.replace(/\.+$/, ''))) return false;
+  /* Hostname value: chain through the same map
+   * (branch-local visited copy, so an earlier
+   * unevaluable entry cannot mask a later exact
+   * chain through the same alias). */
+  return dnsHostsResolvesLoopback(entries, value,
+    new Set(visited || [])).loopback;
 }
 /* F6 H-1R3 (proof hosts): dns.hosts mapping an Ember
  * proof host itself to loopback refuses by name. The
@@ -4227,19 +4302,33 @@ function dnsHostsResolvesLoopback(entries, hostname, seen) {
  * can only break the proof or attempt to poison the
  * exit-IP/ping reads, has no legit use, and refuses.
  * Unevaluable keys (geosite:google -> loopback) build
- * under the same cert argument — documented residual. */
+ * under the same cert argument — documented residual.
+ * F7 H-1R5: regexp: keys are unknown in the matcher, so
+ * they get the positive-only translated check
+ * (regexpHostsKeyMatchesProofHost) here — a pattern that
+ * provably matches a proof host and maps it to loopback
+ * (directly or through a chained hostname value) refuses
+ * in the dot-suffix/POSIX/Unicode spellings too. */
 const CUSTOM_PROOF_HOSTS = ['speed.cloudflare.com', 'www.google.com',
   'www.cloudflare.com', 'api.ipify.org'];
 function assertDnsHostsNotProofLoopback(entries) {
+  const refuse = (key, host) => {
+    throw new Error('Custom config refused: dns.hosts entry "' +
+      key.slice(0, 80) + '" maps Ember\'s proof host "' + host +
+      '" to loopback — the tunnel proof fetches that host over HTTPS, ' +
+      'so the mapping can only break the proof or poison its exit-IP ' +
+      'read. Remove the mapping (pinning the host to a public IP is ' +
+      'allowed).');
+  };
   for (const host of CUSTOM_PROOF_HOSTS) {
     const r = dnsHostsResolvesLoopback(entries, host);
-    if (r.loopback) {
-      throw new Error('Custom config refused: dns.hosts entry "' +
-        r.key.slice(0, 80) + '" maps Ember\'s proof host "' + host +
-        '" to loopback — the tunnel proof fetches that host over HTTPS, ' +
-        'so the mapping can only break the proof or poison its exit-IP ' +
-        'read. Remove the mapping (pinning the host to a public IP is ' +
-        'allowed).');
+    if (r.loopback) refuse(r.key, host);
+    for (const entry of entries || []) {
+      if (!entry.key.startsWith('regexp:')) continue;
+      if (!regexpHostsKeyMatchesProofHost(entry.key.slice(7), host)) continue;
+      if (entry.values.some(v => dnsHostsValueResolvesLoopback(entries, v))) {
+        refuse(entry.key, host);
+      }
     }
   }
 }
