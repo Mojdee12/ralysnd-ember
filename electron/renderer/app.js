@@ -1251,6 +1251,28 @@ function paintEnginePage() {
  * (fail-fast), and the starter RETURNS the controller it
  * actually started — the same object the donor wait reads
  * and the donor stop stops. */
+/* BUILD 2062 (B-2): the V2Ray through-tunnel proof options, shared
+ * by every V2Ray/sing-box connect site (donor face + toggle funnel).
+ * proofBeforeTun runs the fetch BEFORE the TUN bridge rises, so a
+ * dead tunnel never captures the machine; extraProof is the same
+ * real-HTTPS-fetch honesty gate Mozilla uses (fetchThroughSocksProof
+ * via /api/net/speed-test, 1000 bytes from speed.cloudflare.com).
+ * A failed proof tears the start down exactly like any other proof
+ * failure (ProcEngine._startImpl catch: tun stopped, proc stopped,
+ * word 'Failed' with the proof's plain sentence) — 'Connected' is
+ * never stamped on a tunnel that carried no bytes. The proof result
+ * (ms) is kept on window.__emberV2rayProof for the Home page. */
+function v2rayProofOpts(socksPort) {
+  const port = Number(socksPort) || 10808;
+  return {
+    proofBeforeTun: true,
+    extraProof: async () => {
+      const r = await CTRLS.fetchThroughSocksProof(port, 'V2Ray');
+      try { window.__emberV2rayProof = { ok: true, ms: (r && r.ms) || null, at: Date.now() }; } catch {}
+      return r;
+    },
+  };
+}
 async function startV2rayDonorFace() {
   const sb = CTRLS.singbox; // sing-box second core (hy2/tuic/naive/snell/anytls profiles)
   if (CTRLS.v2ray.running) return CTRLS.v2ray;
@@ -1269,7 +1291,7 @@ async function startV2rayDonorFace() {
       listenAddress: settingGet('listenAddress'),
       lanSharing: settingGet('lanSharing'),
     });
-    await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode });
+    await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, ...v2rayProofOpts(20862) });
     trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
     return sb;
   }
@@ -1301,7 +1323,7 @@ async function startV2rayDonorFace() {
       trafficAccounting: settingGet('trafficAccounting'),
       hop,
     });
-    await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0 });
+    await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts((CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort')) });
   } catch (e) {
     if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
     throw e;
@@ -4656,7 +4678,7 @@ async function toggleConnect(engine) {
             listenAddress: settingGet('listenAddress'),
             lanSharing: settingGet('lanSharing'),
           });
-          await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode });
+          await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, ...v2rayProofOpts(20862) });
           trafficSession = { engine, profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
           refreshRailStates(); refreshConnectBar();
           return;
@@ -4693,7 +4715,7 @@ async function toggleConnect(engine) {
             trafficAccounting: settingGet('trafficAccounting'),
             hop,
           });
-          await c.start([], JSON.stringify(cfg, null, 1), { proxyMode });
+          await c.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts((c.cfg && c.cfg.socksPort) || settingGet('socksPort')) });
         } catch (e) {
           if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
           throw e;

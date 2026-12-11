@@ -436,6 +436,14 @@ async function mozillaSignInView(url) {
 // verifySocks: the engine serves SOCKS on socksPort, so 'Connected'
 // requires a real TCP answer there. Mozilla serves no SOCKS we may
 // claim — it is verified by proc.state only.
+// BUILD 2062 (B-2): verifySocks alone is NOT the V2Ray proof any
+// more. Every V2Ray/sing-box connect site in app.js passes
+// proofBeforeTun + extraProof (v2rayProofOpts): one real HTTPS fetch
+// through the engine's own SOCKS must succeed BEFORE the TUN bridge
+// rises and before 'Connected' is stamped — the same proof class
+// Mozilla's _trafficProof already required. A SOCKS port answering
+// proves only that xray is alive locally; the fetch proves bytes
+// actually flow through the remote server.
 const ENGINE_CFG = {
   v2ray:    { proc: 'xray',       folder: 'xray',      exe: 'xray.exe',             args: ['run', '-config', 'stdin:'], socksPort: 10808, verifySocks: true },
   mozilla:  { proc: 'mozilla',    folder: 'core',      exe: 'firefox-vpn-core.exe', args: [],                          socksPort: 10810, verifySocks: false }, // BUILD 2060: the driver owns the spawn (args ['-app','-data-dir'] are the driver's, in host/mozilla-arman-driver.js); the renderer never builds them.
@@ -2851,7 +2859,7 @@ function wireServiceEvents() {
   subscribePush('proc.output', data => handleSvcEvent({ event: 'proc.output', data }));
   subscribePush('proc.exit', data => handleSvcEvent({ event: 'proc.exit', data }));
 }
-window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, isConnectedWord, reconcile, captureProxyMode, exePath, dirPath, feedConfig, waitProcRunning, waitSocksAnswer, waitTunUp, ProcEngine,
+window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, isConnectedWord, reconcile, captureProxyMode, exePath, dirPath, feedConfig, waitProcRunning, waitSocksAnswer, waitTunUp, ProcEngine, fetchThroughSocksProof,
   /* BUILD 2059 (R-HTTP): the shared HTTP transport + push channel. */
   apiGet, apiPost, apiPut, apiDelete, svc, subscribePush, onWsDrop, isWsOpen, mozillaSignInView, mozillaSignInViewId, __longPollSignInViewResult, openExternalUrl, apiDashboardStream,
   /* BUILD 2049: Item 1 (Mozilla bootstrap predicate), Item 4 (the real-state
