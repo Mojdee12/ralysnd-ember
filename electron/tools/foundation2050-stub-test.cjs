@@ -215,7 +215,10 @@ async function sectionProcManager(tmp) {
   // R-05 env merge-over + exit record + proc.exit payload.
   const st = await pm.start({ name: 'xray', exe: 'xray', args: [stubScript], env: { STUB_MODE: 'echo-env', STUB_MERGED: 'spec-wins' } });
   ok(st.running && st.pid > 0, 'C: start returns a running state with a pid');
-  await sleep(400);
+  // BUILD 2064 sweep flake: fixed 400 ms raced child exit under VM
+  // load (concurrent Android suite). Poll for the exit event with a
+  // deadline — same assertions, honest wait.
+  for (let i = 0; i < 200 && !events.some((e) => e.event === 'proc.exit' && e.data.name === 'xray'); i++) await sleep(50);
   ok(outLines('xray').includes('MERGED=spec-wins'), 'C: spec env reaches the child (merge-over)');
   ok(outLines('xray').includes('HOSTVAR=from-host'), 'C: host env reaches the child (merge base)');
   const exitEv = events.find((e) => e.event === 'proc.exit' && e.data.name === 'xray');
