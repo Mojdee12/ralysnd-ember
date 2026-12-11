@@ -719,14 +719,27 @@ async function startHost() {
 
     /* ----- M3: prepare never port-moves a live core ----- */
     const srv = net.createServer();
-    await new Promise(r => srv.listen(10820, '127.0.0.1', r));
-    const cfgBefore = fs.readFileSync(path.join(tmp, 'config.json'), 'utf8');
-    const prep = await B.prepareMozillaData();
-    srv.close();
-    ok(!!prep && prep.ok === true && prep.listen === '127.0.0.1:10820' &&
-       fs.readFileSync(path.join(tmp, 'config.json'), 'utf8') === cfgBefore,
-      'M3: prepare with a dashboard answering at the configured listen keeps it (adoption rule — no port move under a live core)',
-      JSON.stringify(prep));
+    /* BUILD 2062 FIX4 (MATRIX3-3): the listen promise rejects on
+     * error instead of leaving an unhandled 'error' event — a busy
+     * 10820 fails this ONE check instead of killing the suite
+     * with an uncaught EADDRINUSE. */
+    let m3ListenErr = null;
+    try {
+      await new Promise((res, rej) => { srv.once('error', rej); srv.listen(10820, '127.0.0.1', res); });
+    } catch (e) { m3ListenErr = e; }
+    if (m3ListenErr) {
+      ok(false,
+        'M3: prepare with a dashboard answering at the configured listen keeps it (adoption rule — no port move under a live core)',
+        'listen 127.0.0.1:10820 failed: ' + (m3ListenErr && m3ListenErr.message || m3ListenErr));
+    } else {
+      const cfgBefore = fs.readFileSync(path.join(tmp, 'config.json'), 'utf8');
+      const prep = await B.prepareMozillaData();
+      srv.close();
+      ok(!!prep && prep.ok === true && prep.listen === '127.0.0.1:10820' &&
+         fs.readFileSync(path.join(tmp, 'config.json'), 'utf8') === cfgBefore,
+        'M3: prepare with a dashboard answering at the configured listen keeps it (adoption rule — no port move under a live core)',
+        JSON.stringify(prep));
+    }
 
     /* ----- B1/H1/L5: the sign-in window, executed ----- */
     const view1 = B.startMozillaSignInView(AUTH_URL);

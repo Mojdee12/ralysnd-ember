@@ -1521,6 +1521,35 @@ function loadSubs(stub) {
       /finally \{[\s\S]{0,400}for \(const d of __tmpRoots\) \{ try \{ fs\.rmSync\(d, \{ recursive: true, force: true \}\); \} catch \{\} \}/.test(harnessSrc));
   }
 
+  /* ---------- FIX-ROUND-4 (killswitch locks + MATRIX3-3) ---------- */
+  {
+    /* KS1 decision (recorded in the FIX4 log): the win-fresh sample
+     * pins the Settings row copy VERBATIM ('Blocks all traffic if
+     * the tunnel drops. Reboot clears it.' — winfresh2060 W-7), so
+     * the coverage sentence does NOT go in the row; it goes in the
+     * Kill switch note, which the sample already uses for coverage
+     * ('...with the true V2Ray/Mozilla coverage kept after it'). */
+    const tpl4 = JSON.parse(src('renderer/templates.json'));
+    const COPY4 = 'guards V2Ray and Mozilla sessions only; other engines are not covered.';
+    check('FIX4 KS1 the Settings Kill switch note carries the exact coverage sentence',
+      tpl4.settings.includes(COPY4));
+    check('FIX4 KS1 the Settings kill-switch row stays the win-fresh sample verbatim (coverage lives in the note, not the row)',
+      tpl4.settings.includes('Blocks all traffic if the tunnel drops. Reboot clears it.') &&
+      tpl4.settings.includes('Kill switch note: the block is static'));
+    /* KS2: the (vii) pin allows exactly the MATRIX-5
+     * syncTogglesForKey line between persistSetting and the WS3
+     * comment — product order persist → repaint → flip. */
+    const ksSrc = src('tools/repair2055-killswitch-stub-test.cjs');
+    check('FIX4 KS2 the (vii) pin allows the syncTogglesForKey line between persistSetting and the WS3 comment',
+      ksSrc.includes('(?:syncTogglesForKey'));
+    /* MATRIX3-3: the M3 listen rejects on error — a busy 10820
+     * fails one check instead of crashing the suite. */
+    const jSrc = src('tools/repair2048j-stub-test.cjs');
+    check('FIX4 MATRIX3-3 the M3 listen attaches an error handler (busy 10820 fails the check, never an uncaught EADDRINUSE)',
+      /srv\.once\('error', rej\)/.test(jSrc) && /m3ListenErr/.test(jSrc) &&
+      /new Promise\(\(res, rej\) => \{ srv\.once\('error', rej\); srv\.listen\(10820/.test(jSrc));
+  }
+
   /* ---------- FIX-ROUND-3 (matrix MATRIX3-1): V2Ray cards fall back to the persisted record ---------- */
   {
     const paintSrc = fixFn('paintV2raySubs');
