@@ -2,7 +2,7 @@ name: firefox_vpn
 description: "Cross-platform shell for the Go VPN core"
 publish_to: 'none'
 
-version: 2.2.0+2182
+version: 2.2.0+2183
 
 environment:
   sdk: ^3.13.5
@@ -51,6 +51,15 @@ flutter:
     # The Xray core's geo data (assets/geo; from the AndroidLibXrayLite
     # assets, themselves the v2fly geo files), for the routing presets.
     - assets/geo/
+    # The Mozilla core's routing lists (assets/mozilla-geo): the
+    # Chocolate4U lists the core's own defaults name, plus iran.dat
+    # for the default Iran preset's ext:iran.dat:ir rule. The v2fly
+    # files in assets/geo do NOT work here — their geosite.dat has
+    # no ir tag, so the core's router refuses them. CoreService
+    # seeds these into files/core/routing/ at core start (build
+    # 2183); see assets/mozilla-geo/README.md for sources and
+    # checksums.
+    - assets/mozilla-geo/
     # Open-source license texts (the AGPL-3.0 full text for the
     # EmberWarp core, build 2030).
     - assets/licenses/

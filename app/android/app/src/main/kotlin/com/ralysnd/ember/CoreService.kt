@@ -839,6 +839,18 @@ class CoreService : VpnService() {
         private const val NOTIFICATION_ID = 1
         private const val TAG = "CoreService"
 
+        // Build 2183: the Mozilla routing lists bundled in the APK's
+        // Flutter assets (assets/mozilla-geo/), with their exact byte
+        // counts — the seed installs a list only when the one on disk
+        // is missing, empty, or shorter than the bundled copy, and
+        // refuses a copy whose size does not match. Keep in sync with
+        // assets/mozilla-geo/README.md.
+        private val routingListSeeds = listOf(
+            "geosite.dat" to 8391762L,
+            "geoip.dat" to 16652205L,
+            "iran.dat" to 3544781L,
+        )
+
         // Build 2055 (audit B-H5): country at 10 s, speed at
         // 5 s — the speed is a 3 s-averaged value already, and
         // the country changes rarely; the notification still
@@ -1001,6 +1013,15 @@ class CoreService : VpnService() {
                 File(context.getExternalFilesDir(null), "import").takeIf { it.exists() }?.deleteRecursively()
             }
             try {
+                // Build 2183: seed the Mozilla routing lists before the
+                // core starts, so routing can load on first run without
+                // the download the owner's network cannot complete (the
+                // lists never arrived; routing stayed off with
+                // everything through the proxy). A failure here never
+                // stops the start — the core's own download ladder
+                // remains the fallback, and the missing lists stay
+                // visible in Settings with a retry.
+                seedRoutingLists(context)
                 mobile.Mobile.start(dataDir(context).absolutePath, on)
             } catch (e: Throwable) {
                 // Build 2070: Throwable + crash.log (was Exception
@@ -1011,6 +1032,54 @@ class CoreService : VpnService() {
                 return e.message ?: "the core did not start"
             }
             return null
+        }
+
+        /**
+         * Seeds the Mozilla core's routing lists (`files/core/routing/`)
+         * from the bundled copies in the APK's Flutter assets, when a
+         * list is missing, empty, or shorter than the bundled copy.
+         * Build 2183: the core downloads these lists on first run from
+         * the URLs pinned in its own defaults, but that download fails
+         * on networks where the list hosts are unreachable — the lists
+         * then never exist and routing never activates, with everything
+         * through the proxy. The bundled files are the lists the core's
+         * defaults name (Chocolate4U, plus iran.dat for the default
+         * Iran preset's ext:iran.dat:ir rule); the Xray v2fly files in
+         * assets/geo do NOT work here — their geosite.dat has no ir
+         * tag, so the core's router refuses them. Only absence is
+         * filled: a downloaded list is never overwritten, and a
+         * failed refresh keeps the seeded copy (the core replaces a
+         * file only after a complete, readable download). Each copy
+         * goes through a temp file + rename, so a kill mid-copy
+         * leaves the previous file, never a torn one; a failure is
+         * logged and never stops the core start.
+         */
+        private fun seedRoutingLists(context: Context) {
+            val routingDir = File(dataDir(context), "routing").apply { mkdirs() }
+            for ((name, expectedBytes) in routingListSeeds) {
+                val target = File(routingDir, name)
+                if (target.isFile && target.length() >= expectedBytes) continue
+                try {
+                    val tmp = File(routingDir, "$name.tmp")
+                    context.assets.open("flutter_assets/assets/mozilla-geo/$name").use { input ->
+                        tmp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    val copied = tmp.length()
+                    if (copied != expectedBytes) {
+                        tmp.delete()
+                        Log.w(TAG, "bundled routing list $name is $copied bytes, expected $expectedBytes; not installed")
+                        continue
+                    }
+                    if (!tmp.renameTo(target)) {
+                        tmp.delete()
+                        Log.w(TAG, "could not install the bundled routing list $name")
+                        continue
+                    }
+                    Log.i(TAG, "installed the bundled routing list $name ($expectedBytes bytes)")
+                } catch (e: Exception) {
+                    Log.w(TAG, "seeding the bundled routing list $name failed", e)
+                }
+            }
         }
 
         /**

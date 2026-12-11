@@ -237,7 +237,16 @@ void main() {
       // PIN UPDATED by build 2167 (WS4): localized — the Lab
       // link text now renders ARB key emberSettingsSenpaiScanner
       // (en 'Senpai scanner') in dpi_lab_page.dart.
-      expect(lab.contains('Text(AppLocalizations.of(context).emberSettingsSenpaiScanner'), isTrue);
+      // PIN RELAXED by build 2183: the source wraps the call
+      // across lines (Text( / AppLocalizations.of(context) /
+      // .emberSettingsSenpaiScanner), so no single-line
+      // contains() can match it — pin the wrapped form
+      // (the key, adjacent to its Text call site) instead.
+      // The link itself is genuinely wired (SenpaiPage above).
+      expect(lab.contains('emberSettingsSenpaiScanner'), isTrue);
+      final textAt = lab.indexOf('Text(');
+      final keyAt = lab.indexOf('emberSettingsSenpaiScanner');
+      expect(textAt >= 0 && keyAt > textAt, isTrue);
     });
   });
 

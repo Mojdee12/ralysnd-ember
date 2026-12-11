@@ -890,6 +890,10 @@ class AppLocalizationsTr extends AppLocalizations {
   String get verboseLogs => 'Ayrıntılı günlükler';
 
   @override
+  String get verboseLogsWarning =>
+      'Detailed logs record every destination you connect to.';
+
+  @override
   String get webDashboard => 'Web paneli';
 
   @override
@@ -1890,11 +1894,11 @@ class AppLocalizationsTr extends AppLocalizations {
 
   @override
   String get smartIranSubtitle =>
-      'Iranian sites and apps go direct, without the VPN (not active yet)';
+      'Iranian sites and apps go direct, without the VPN';
 
   @override
   String get smartIranExplain =>
-      'Designed to, on every connection method of the app: (1) Iranian apps such as banks, Snapp, Divar, Bale and Rubika stay entirely outside the VPN and never see it; (2) Iran\'s IP ranges leave the tunnel; (3) every .ir domain and tens of thousands of other Iranian sites (even those hosted abroad) open directly. Domestic sites get faster, use no VPN data, and the ones that refuse VPNs work. Not active in this build yet — the engine hook lands in a later build, so turning the switch on now changes no traffic.';
+      'Designed to, on every connection method of the app: (1) Iranian apps such as banks, Snapp, Divar, Bale and Rubika stay entirely outside the VPN and never see it; (2) Iran\'s IP ranges leave the tunnel; (3) every .ir domain and tens of thousands of other Iranian sites (even those hosted abroad) open directly. Domestic sites get faster, use no VPN data, and the ones that refuse VPNs work. Applies from the next connect after you turn it on.';
 
   @override
   String get smartIranLists => 'Lists';
@@ -2781,7 +2785,7 @@ class AppLocalizationsTr extends AppLocalizations {
 
   @override
   String get emberSettingsDynamicProtocolSelection =>
-      'Dynamic protocol selection';
+      'Dynamic protocol selection (V2Ray only)';
 
   @override
   String get emberSettingsEmberBackup => 'Ember backup';
@@ -3227,7 +3231,7 @@ class AppLocalizationsTr extends AppLocalizations {
 
   @override
   String get emberSettingsReTestEveryConfig =>
-      'Re-test every config with the real delay test on a schedule while the app runs';
+      'Re-test the selected subscription with the real delay test on a schedule while the app runs';
 
   @override
   String get emberSettingsReceiveFromAnotherDevice =>
@@ -4963,6 +4967,10 @@ class AppLocalizationsTr extends AppLocalizations {
   String get emberServersStopPing => 'Stop ping';
 
   @override
+  String get emberServersStoppingPreviousScanTapAgain =>
+      'Stopping the previous scan — tap again to ping';
+
+  @override
   String emberServersSubscriptionsCouldNotRefresh(String failing) {
     return '$failing subscriptions could not refresh automatically — their lists may be out of date.';
   }
@@ -5246,6 +5254,10 @@ class AppLocalizationsTr extends AppLocalizations {
   @override
   String get emberMozillaBootstrapSharedRelaySub =>
       'Use the shared Guardian relay pool when Mozilla is blocked. No relay list is configured yet.';
+
+  @override
+  String get emberMozillaBootstrapSharedRelayNoHost =>
+      'Shared relay: no relay host configured — the pool has no nodes yet.';
 
   @override
   String get emberMozillaBootstrapSharedRelayToggle => 'Shared Guardian relay';
@@ -7088,6 +7100,10 @@ class AppLocalizationsTr extends AppLocalizations {
 
   @override
   String get emberXrayLogsPageDraftRule => 'Draft rule';
+
+  @override
+  String get emberXrayLogsPageEmberDiagnosticsBundle =>
+      'Ember diagnostics bundle';
 
   @override
   String get emberXrayLogsPageNoLogsYet => 'No logs yet';

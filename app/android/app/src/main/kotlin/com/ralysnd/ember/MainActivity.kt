@@ -149,7 +149,17 @@ class MainActivity : FlutterActivity() {
         if (intent?.getStringExtra("ember_action") == "stop" &&
             EmberIntentNonce.matches(this, intent)
         ) {
-            WgTunnelEngine.stopFromNotification(this)
+            // Build 2183 (item 4): guarded — stop() builds
+            // the backend lazily when it is missing, so a
+            // throwing backend constructor must not kill a
+            // cold start launched from the notification.
+            runCatching { WgTunnelEngine.stopFromNotification(this) }
+                .onFailure { e ->
+                    CrashLog.breadcrumb(
+                        this,
+                        "stopFromNotification failed at birth: ${e.message}",
+                    )
+                }
         }
         // Build 2085 (audit F-H15): an .ovpn file opened with /
         // shared to Ember may be what launched the app — read it
@@ -193,7 +203,15 @@ class MainActivity : FlutterActivity() {
         if (intent.getStringExtra("ember_action") == "stop" &&
             EmberIntentNonce.matches(this, intent)
         ) {
-            WgTunnelEngine.stopFromNotification(this)
+            // Build 2183 (item 4): guarded, as in onCreate —
+            // the same lazily-built backend behind the stop.
+            runCatching { WgTunnelEngine.stopFromNotification(this) }
+                .onFailure { e ->
+                    CrashLog.breadcrumb(
+                        this,
+                        "stopFromNotification failed on new intent: ${e.message}",
+                    )
+                }
         }
         // Build 2095 (audit #38): a config link while the app
         // is already running.

@@ -80,6 +80,17 @@ class _LogsPageState extends State<LogsPage> {
   /// logging.verbose in the core's settings; null until read.
   bool? _verbose;
 
+  /// Build 2183 (privacy): verbose logging is a per-run
+  /// diagnostic, never a sticky setting — the core's own
+  /// docs call it privacy-sensitive ("Verbose logs CONNECT
+  /// destinations", config.go:345-346, log.go:16). The first
+  /// LogsPage read of an app run that finds it ON turns it
+  /// back OFF; a user who turns it on again in the same run
+  /// keeps it until the run ends (the flag below), so the
+  /// reset fires on restart / after the session, never
+  /// under the hand that just switched it on.
+  static bool _verboseAutoResetDone2183 = false;
+
   @override
   void initState() {
     super.initState();
@@ -142,12 +153,34 @@ class _LogsPageState extends State<LogsPage> {
     try {
       final config = await widget.core.settings();
       final logging = config['logging'];
+      final on = logging is Map<String, Object?>
+          ? logging['verbose'] == true
+          : false;
+      // Build 2183 (privacy): the per-run auto-reset — a
+      // verbose flag left on by a previous run is switched
+      // off silently (best-effort; a failed write leaves
+      // the switch showing the true state, never a lie).
+      if (on && !_verboseAutoResetDone2183) {
+        _verboseAutoResetDone2183 = true;
+        try {
+          await widget.core.editSettings((config) {
+            final logging = config['logging'];
+            if (logging is Map<String, Object?>) {
+              logging['verbose'] = false;
+            } else {
+              config['logging'] = <String, Object?>{'verbose': false};
+            }
+          });
+          if (mounted) {
+            setState(() => _verbose = false);
+          }
+          return;
+        } on Exception {
+          // Fall through: the switch shows ON, honestly.
+        }
+      }
       if (mounted) {
-        setState(
-          () => _verbose = logging is Map<String, Object?>
-              ? logging['verbose'] == true
-              : false,
-        );
+        setState(() => _verbose = on);
       }
     } on Exception {
       // The chip stays hidden.
@@ -228,6 +261,17 @@ class _LogsPageState extends State<LogsPage> {
           _clearButton(l),
         ],
       ),
+      // Build 2183 (privacy): the verbose switch's warning —
+      // shown while it is on, on both layouts. Verbose logs
+      // record every CONNECT destination; the user turns it
+      // on knowing that, not finding out from a log paste.
+      if (_verbose == true) ...[
+        const SizedBox(height: 6),
+        Text(
+          l.verboseLogsWarning,
+          style: TextStyle(fontSize: Ember.fontSmall, color: Ember.warn),
+        ),
+      ],
     ],
   );
 
@@ -266,6 +310,15 @@ class _LogsPageState extends State<LogsPage> {
             ),
         ],
       ),
+      // Build 2183 (privacy): the verbose switch's warning —
+      // same line as the wide layout (see _wideTools).
+      if (_verbose == true) ...[
+        const SizedBox(height: 6),
+        Text(
+          l.verboseLogsWarning,
+          style: TextStyle(fontSize: Ember.fontSmall, color: Ember.warn),
+        ),
+      ],
     ],
   );
 

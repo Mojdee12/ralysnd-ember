@@ -1257,6 +1257,36 @@ class _UnderlayCard extends StatelessWidget {
               ],
             ),
           ],
+          // Build 2183 (leak baseline): "no baseline yet" —
+          // the gate is on and a session runs, but no direct
+          // baseline exists to compare against, so the check
+          // is blind for this session. Amber, never the red
+          // leak alarm above; it clears when a baseline lands
+          // or the session ends.
+          if (xray.leakBaselineNote.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.info_outline_rounded,
+                  size: 15,
+                  color: Color(0xFFFFB020),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    xray.leakBaselineNote,
+                    style: const TextStyle(
+                      fontSize: Ember.fontSmall,
+                      height: 1.35,
+                      color: Color(0xFFFFB020),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           // Build 2181 (F9): the live session's bridge state —
           // shown only while a bridge session is proven
           // (traffic flowing, bridgeSessionActive): the

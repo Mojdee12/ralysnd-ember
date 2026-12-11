@@ -887,6 +887,10 @@ class AppLocalizationsFa extends AppLocalizations {
   String get verboseLogs => 'لاگ کامل';
 
   @override
+  String get verboseLogsWarning =>
+      'Detailed logs record every destination you connect to.';
+
+  @override
   String get webDashboard => 'داشبورد وب';
 
   @override
@@ -1884,11 +1888,11 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get smartIranSubtitle =>
-      'سایت‌ها و برنامه‌های ایرانی بدون VPN، مستقیم (هنوز فعال نیست)';
+      'سایت‌ها و برنامه‌های ایرانی بدون VPN، مستقیم';
 
   @override
   String get smartIranExplain =>
-      'قرار است با روشن بودن، در همهٔ روش‌های اتصال برنامه: (۱) برنامه‌های ایرانی مثل بانک‌ها، اسنپ، دیوار، بله و روبیکا کاملاً بیرون از VPN می‌مانند و VPN را نمی‌بینند؛ (۲) آی‌پی‌های ایران از تونل بیرون می‌روند؛ (۳) همهٔ دامنه‌های .ir و ده‌ها هزار سایت ایرانی دیگر (حتی آن‌هایی که خارج از ایران میزبانی می‌شوند) مستقیم باز می‌شوند. سرعت سایت‌های داخلی بالا می‌رود، حجم VPN مصرف نمی‌شود و سایت‌هایی که با VPN باز نمی‌شوند درست کار می‌کنند. در این بیلد هنوز فعال نیست — اتصال موتور در بیلد بعدی می‌آید؛ روشن کردنش الان هیچ ترافیکی را عوض نمی‌کند.';
+      'قرار است با روشن بودن، در همهٔ روش‌های اتصال برنامه: (۱) برنامه‌های ایرانی مثل بانک‌ها، اسنپ، دیوار، بله و روبیکا کاملاً بیرون از VPN می‌مانند و VPN را نمی‌بینند؛ (۲) آی‌پی‌های ایران از تونل بیرون می‌روند؛ (۳) همهٔ دامنه‌های .ir و ده‌ها هزار سایت ایرانی دیگر (حتی آن‌هایی که خارج از ایران میزبانی می‌شوند) مستقیم باز می‌شوند. سرعت سایت‌های داخلی بالا می‌رود، حجم VPN مصرف نمی‌شود و سایت‌هایی که با VPN باز نمی‌شوند درست کار می‌کنند. از اتصال بعدیِ بعد از روشن کردن اعمال می‌شود.';
 
   @override
   String get smartIranLists => 'فهرست‌ها';
@@ -3219,7 +3223,7 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get emberSettingsReTestEveryConfig =>
-      'هر پیکربندی را با آزمون تأخیر واقعی طبق زمان‌بندی، تا وقتی برنامه اجراست، دوباره بیازما';
+      'اشتراک انتخاب‌شده را با آزمون تأخیر واقعی طبق زمان‌بندی، تا وقتی برنامه اجراست، دوباره بیازما';
 
   @override
   String get emberSettingsReceiveFromAnotherDevice => 'دریافت از دستگاه دیگر';
@@ -4957,6 +4961,10 @@ class AppLocalizationsFa extends AppLocalizations {
   String get emberServersStopPing => 'توقف پینگ';
 
   @override
+  String get emberServersStoppingPreviousScanTapAgain =>
+      'اسکن قبلی در حال توقف است — برای پینگ دوباره بزنید';
+
+  @override
   String emberServersSubscriptionsCouldNotRefresh(String failing) {
     return '$failing اشتراک نتوانستند به‌صورت خودکار تازه شوند — فهرست‌هایشان ممکن است قدیمی باشد.';
   }
@@ -5240,6 +5248,10 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get emberMozillaBootstrapSharedRelaySub =>
       'وقتی Mozilla مسدود است از استخر رلهٔ مشترک Guardian استفاده شود. هنوز هیچ فهرست رله‌ای تنظیم نشده است.';
+
+  @override
+  String get emberMozillaBootstrapSharedRelayNoHost =>
+      'Shared relay: no relay host configured — the pool has no nodes yet.';
 
   @override
   String get emberMozillaBootstrapSharedRelayToggle => 'رلهٔ مشترک Guardian';
@@ -7074,6 +7086,9 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get emberXrayLogsPageDraftRule => 'پیش‌نویس قاعده';
+
+  @override
+  String get emberXrayLogsPageEmberDiagnosticsBundle => 'بستهٔ عیب‌یابی امبر';
 
   @override
   String get emberXrayLogsPageNoLogsYet => 'هنوز گزارشی نیست';

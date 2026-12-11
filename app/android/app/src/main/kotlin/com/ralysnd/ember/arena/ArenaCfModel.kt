@@ -35,7 +35,6 @@ enum class TunnelShape(val key: String) {
     XHTTP_H2_FRAG("xhttp_h2_frag"),     // HTTP/2 packet-up with the tlshello fragmentation
     MASQUE_H2("masque_h2"),     // Aether MASQUE over HTTP/2 (not an Xray TLS shape)
     WARP("warp"),               // WARP WireGuard directly
-    CHAIN_TOR("chain_tor"),     // WARP outer, Tor inner
     CHAIN_PSIPHON("chain_psiphon"), // WARP outer, Psiphon inner
 }
 

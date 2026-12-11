@@ -66,10 +66,15 @@ class LocationList {
         for (final l in (j['locations'] as List<Object?>? ?? const []))
           Location.fromJson(_map(l)),
       ],
-      pingedAt = _time(j['pinged_at']);
+      pingedAt = _time(j['pinged_at']),
+      // Build 2183: why the last server-list fetch failed ('' when it
+      // worked) — shown on the Servers page instead of the failure
+      // living only in the core's journal.
+      fetchError = _str(j['fetch_error']);
 
   final List<Location> locations;
   final DateTime? pingedAt;
+  final String fetchError;
 }
 
 /// A line of the core's log (`GET /api/logs`).

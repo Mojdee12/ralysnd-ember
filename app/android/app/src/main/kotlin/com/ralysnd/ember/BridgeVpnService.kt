@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import android.os.Process
 import android.util.Log
 import dalvik.system.DexClassLoader
 import org.json.JSONObject
@@ -128,6 +129,33 @@ class BridgeVpnService : VpnService() {
             val intent = Intent(context, BridgeVpnService::class.java)
                 .setAction(ACTION_STOP)
             context.startService(intent)
+        }
+
+        /**
+         * Build 2183 (L1): whether a bridge start failure is a
+         * STICKY init failure — a linkage failure in the
+         * plugin boundary (go/Seq static init, a missing
+         * native library). The plugin loader is process-wide
+         * (BridgeHandle.sharedLoader), so the JVM caches the
+         * failed init and a retry in this process fails
+         * identically; only a fresh process recovers. Walks
+         * the cause chain: a static-init failure arrives
+         * wrapped (ExceptionInInitializerError over the
+         * UnsatisfiedLinkError), and a reflective call wraps
+         * it once more (InvocationTargetException).
+         */
+        internal fun isStickyBridgeInitFailure(e: Throwable): Boolean {
+            var cur: Throwable? = e
+            while (cur != null) {
+                if (cur is UnsatisfiedLinkError ||
+                    cur is NoClassDefFoundError ||
+                    cur is ExceptionInInitializerError
+                ) {
+                    return true
+                }
+                cur = cur.cause
+            }
+            return false
         }
 
         private fun workDir(context: Context) = context.filesDir
@@ -305,8 +333,22 @@ class BridgeVpnService : VpnService() {
         return Proxy.newProxyInstance(
             loader,
             arrayOf(iface),
-            InvocationHandler { _, method, args ->
+            InvocationHandler { proxy, method, args ->
                 when (method.name) {
+                    // Build 2183 (L2): the Object methods must
+                    // not fall through to null — a null
+                    // hashCode/equals breaks any map or set
+                    // holding the listener, and a null toString
+                    // breaks logging. Identity semantics: the
+                    // proxy equals only itself.
+                    "hashCode" ->
+                        return@InvocationHandler System.identityHashCode(proxy)
+                    "equals" ->
+                        return@InvocationHandler (proxy === args?.getOrNull(0))
+                    "toString" -> return@InvocationHandler (
+                        "BridgeListenerProxy@" +
+                            Integer.toHexString(System.identityHashCode(proxy))
+                        )
                     "onTrafficProven" -> onBridgeTrafficProven(
                         (args?.getOrNull(0) as? Long) ?: 0L,
                         (args?.getOrNull(1) as? Long) ?: 0L,
@@ -448,13 +490,19 @@ class BridgeVpnService : VpnService() {
                 // libbox accepted the config; the TUN inbound
                 // calls openTun on its own thread. Proof comes
                 // via onTrafficProven, never from this return.
-                // Guarded: a stop landing between the check
-                // above and this publish must not overwrite
-                // stopBridge()'s final snapshot with
-                // stage="waiting-proof".
-                if (running) {
-                    stage = "waiting-proof"
-                    publishState()
+                // Build 2183 (M3): the guard and the publish
+                // happen under statePublishLock, the same lock
+                // stopBridge() clears `running` under — a stop
+                // landing between the check above and this
+                // publish must not overwrite stopBridge()'s
+                // final snapshot with stage="waiting-proof".
+                // (synchronized is re-entrant: publishState()
+                // takes the same lock again below.)
+                synchronized(statePublishLock) {
+                    if (running) {
+                        stage = "waiting-proof"
+                        publishState()
+                    }
                 }
             } catch (e: Throwable) {
                 // Throwable, not Exception: a linkage failure
@@ -469,6 +517,30 @@ class BridgeVpnService : VpnService() {
                 publishState()
                 updateNotification()
                 stopBridge()
+                // Build 2183 (L1): a linkage/init failure is
+                // STICKY — the plugin loader is process-wide
+                // (BridgeHandle.sharedLoader), so a retry in
+                // this process fails identically. Drop the
+                // poisoned process so the next start builds a
+                // fresh loader; the error is re-published
+                // first (stopBridge clears the state below),
+                // so it stays surfaced in the state file and
+                // the diagnostics bundle, never silent. Never
+                // while a kill-switch hold is live: killing
+                // the process would close the held TUN dup and
+                // drop the blackhole. A non-linkage failure
+                // keeps the process — the engine may still be
+                // startable, and a restart loop on a
+                // deterministic config failure helps nobody.
+                if (!killSwitchHeld && isStickyBridgeInitFailure(e)) {
+                    stage = "error"
+                    publishState()
+                    CrashLog.breadcrumb(
+                        this,
+                        "bridge: poisoned-process exit after sticky init failure",
+                    )
+                    Process.killProcess(Process.myPid())
+                }
             } finally {
                 starting.set(false)
             }
@@ -480,9 +552,18 @@ class BridgeVpnService : VpnService() {
             stopSelf()
             return
         }
-        running = false
-        ready = false
-        trafficProven = false
+        // Build 2183 (M3): the flag clear happens under
+        // statePublishLock, the same lock the start thread's
+        // guarded waiting-proof publish takes (see
+        // startBridge) — the two are one atomic pair with
+        // the final publish below, so no interleaving can
+        // leave a stale stage="waiting-proof" over the
+        // stopped snapshot.
+        synchronized(statePublishLock) {
+            running = false
+            ready = false
+            trafficProven = false
+        }
         val handle = bridgeHandle
         try {
             handle?.stop()
@@ -511,9 +592,11 @@ class BridgeVpnService : VpnService() {
         }
         bridgeHandle = null
         killSwitchHeld = false
-        stage = ""
-        error = ""
-        publishState()
+        synchronized(statePublishLock) {
+            stage = ""
+            error = ""
+            publishState()
+        }
         EngineClaim.release(this, EngineClaim.BRIDGE)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -761,7 +844,21 @@ private class BridgeHandle(private val service: VpnService) {
 
     /** Child-first for the plugin's own packages, so the
      *  bindings' go.* never resolves to the main dex's
-     *  Mozilla copies (LML's ChildLoader, verbatim shape). */
+     *  Mozilla copies (LML's ChildLoader, verbatim shape).
+     *
+     *  Build 2183 (L5): the prefix list is FIXED, not
+     *  derived from the dex at build time — deriving it
+     *  would need a codegen task parsing the plugin dexes,
+     *  but the dexes are assembled AFTER Kotlin compiles
+     *  (from the AARs), so the derivation would have to
+     *  read the AARs' classes instead: a fragile build-time
+     *  dependency for a set that is fixed by the
+     *  gomobile/libbox packaging, not by app code. It
+     *  changes only when the plugin packaging changes, and
+     *  that is exactly what scripts/check-2182-gomobile.sh
+     *  gates (class counts, plus the recorded AAR sha256
+     *  since 2183) — a packaging change fails the gate
+     *  before this list can silently go stale. */
     private class ChildLoader(
         dexPath: String,
         optimizedDirectory: String,

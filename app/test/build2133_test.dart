@@ -242,20 +242,25 @@ void main() {
 
   group('card summary rendering', () {
     test('the summary line renders Best / Last ping / Not tested yet', () {
-      // PIN UPDATED by build 2165 (the owner's approved
-      // dense-list redesign): the card's Best/Last-ping
-      // summary LINE is consolidated away — the band
-      // shows updated-ago + health instead, per the
-      // approved render. What must not regress is the
-      // RECORDING the line displayed: both ping paths
-      // still write the three fields on the sub (the
-      // band's own ping here; the servers chip ping is
-      // pinned in the group above), and the models
-      // persistence is pinned by the next test but one.
+      // PIN UPDATED by build 2183: the line is BACK — the
+      // build 2165 consolidation (the band shows updated-ago
+      // + health instead) left the recorded summary unread
+      // by any UI, so a per-sub run looked like nothing
+      // happened. The band renders it under its own actions
+      // now (pingSummaryText: Best + Last, or 'Not tested
+      // yet'), per the approved v5 design. The RECORDING
+      // below is unchanged: both ping paths still write the
+      // three fields on the sub (the band's own ping here;
+      // the servers chip ping is pinned in the group above),
+      // and the models persistence is pinned by the next
+      // test but one.
       final accounts = read('lib/ui/ember/ember_accounts.dart');
       final at = accounts.indexOf('Future<void> _pingSub(Subscription sub)');
       expect(at, greaterThanOrEqualTo(0));
-      final body = accounts.substring(at, at + 1200);
+      // PIN UPDATED by build 2183: the window grows
+      // 1200 -> 2000 — the tap-during-scan guard (stop the
+      // other scan and say so) sits above the record lines.
+      final body = accounts.substring(at, at + 2000);
       expect(
         body,
         contains('sub.lastPingMs = DateTime.now().millisecondsSinceEpoch;'),
@@ -263,6 +268,17 @@ void main() {
       expect(body, contains("sub.bestPingName = best?.displayName ?? '';"));
       expect(body, contains('sub.bestPingMs = best?.delayMs ?? -1;'));
       expect(body, contains('await xray.save();'));
+      // Build 2183: the band READS the fields it records —
+      // the summary line under its own actions.
+      final bandAt = accounts.indexOf(
+        '// Build 2183 (per-sub ping render): the Best /',
+      );
+      expect(bandAt, greaterThanOrEqualTo(0));
+      final bandBody = accounts.substring(bandAt, bandAt + 800);
+      expect(bandBody, contains('pingSummaryText('));
+      expect(bandBody, contains('sub.bestPingName,'));
+      expect(bandBody, contains('sub.bestPingMs,'));
+      expect(bandBody, contains('sub.lastPingMs,'));
     });
 
     test(
@@ -312,6 +328,6 @@ void main() {
     // PIN UPDATED by build 2180: version pin re-pointed 2179 → 2180.
     // PIN UPDATED by build 2181: version pin re-pointed 2180 → 2181.
     // PIN UPDATED by build 2182: version pin re-pointed 2181 → 2182.
-    expect(pubspec, contains('version: 2.2.0+2182'));
+    expect(pubspec, contains('version: 2.2.0+2183'));
   });
 }

@@ -9,6 +9,12 @@ import kotlinx.coroutines.flow.StateFlow
  * StoreCatalog / StoreWorkers) is NOT copied. Only the shapes ArenaEngine.plan
  * and prepare() read are kept, always empty — so the race's UPDATE prep never
  * fires (no Store in Ember); INSTALL / NONE work donor-verbatim.
+ *
+ * B-2183: SUPERSEDED for UPDATE — plan() now reads the ArenaUpdateCheck survey
+ * snapshot and prepare() redeploys through ArenaUpdateCheck.install, so a stale
+ * panel is actually updated and "Updated" is never stamped on a no-op. This
+ * object is retained only so nothing that still references the shape breaks;
+ * nothing in the race reads rows/jobs any more.
  */
 data class StoreItem(val id: String)
 data class StoreRow(

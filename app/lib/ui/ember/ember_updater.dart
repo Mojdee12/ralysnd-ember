@@ -29,6 +29,7 @@ import 'package:flutter/foundation.dart';
 import '../../app_info.dart';
 import '../../app_settings.dart';
 import '../../core/android_core.dart';
+import '../../xray/delta_update.dart';
 import '../../xray/sha256.dart';
 
 /// The release feed: the latest release of the app's own repo.
@@ -92,6 +93,9 @@ class EmberRelease {
     required this.apkUrl,
     required this.apkSize,
     this.apkDigest = '',
+    this.deltaUrl = '',
+    this.deltaSize = 0,
+    this.deltaDigest = '',
   });
 
   final String tag;
@@ -112,6 +116,19 @@ class EmberRelease {
   /// 2116, AB-07 — until now the size was the only
   /// integrity check).
   final String apkDigest;
+
+  /// Build 2183 (feature #1): the release's delta
+  /// (incremental) package, when it ships one — the asset
+  /// `RalysndEmber2-<from>-to-<to>.delta`, a patch over
+  /// the previous build's APK. '' = the release ships no
+  /// delta and the updater downloads the whole APK.
+  final String deltaUrl;
+
+  /// The delta asset's byte size (0 = unpublished) and its
+  /// feed SHA-256 ('' = unpublished), same normalization
+  /// as [apkDigest].
+  final int deltaSize;
+  final String deltaDigest;
 
   /// True when the release's tag carries no build number
   /// (build 2127, A26-21): the offer is shown with words
@@ -145,6 +162,9 @@ EmberRelease? parseLatestRelease(Object? json, {AppLocalizations? l10n}) {
   String? apkUrl;
   var apkSize = 0;
   var apkDigest = '';
+  // Build 2183 (feature #1): the release's delta asset,
+  // when it ships one — picked by name, never by position.
+  final delta = pickEmberDeltaAsset(assets);
   for (final a in assets) {
     if (a is Map && a['name'] == emberUpdateAssetName) {
       final url = a['browser_download_url'];
@@ -176,6 +196,9 @@ EmberRelease? parseLatestRelease(Object? json, {AppLocalizations? l10n}) {
     apkUrl: apkUrl,
     apkSize: apkSize,
     apkDigest: apkDigest,
+    deltaUrl: delta?.url ?? '',
+    deltaSize: delta?.size ?? 0,
+    deltaDigest: delta?.digest ?? '',
   );
 }
 
@@ -255,6 +278,21 @@ bool emberUpdateInitialUrlAllowed(String url) {
   if (uri.host.toLowerCase() != 'github.com') return true;
   return RegExp(
     r'^/Mojdee12/ralysnd-ember/releases/download/[^/]+/RalysndEmber2[^/]*\.apk$',
+  ).hasMatch(uri.path);
+}
+
+/// Build 2183 (feature #1): the same initial-URL rule for
+/// a delta asset — this repo's own release-asset shape, but
+/// a `.delta` file instead of an `.apk`. Redirect hops keep
+/// the host-only [emberUpdateUrlAllowed], exactly as for
+/// the full download.
+bool emberUpdateDeltaUrlAllowed(String url) {
+  if (!emberUpdateUrlAllowed(url)) return false;
+  final uri = Uri.tryParse(url);
+  if (uri == null) return false;
+  if (uri.host.toLowerCase() != 'github.com') return true;
+  return RegExp(
+    r'^/Mojdee12/ralysnd-ember/releases/download/[^/]+/RalysndEmber2[^/]*\.delta$',
   ).hasMatch(uri.path);
 }
 
@@ -417,6 +455,17 @@ class EmberUpdater extends ChangeNotifier {
   /// silently; the Install offer now says "unverified"
   /// for such a download instead of implying a check ran.
   bool downloadedVerified = false;
+
+  /// Build 2183 (feature #1): true when the offered file
+  /// arrived via the delta path (patched from the current
+  /// build's APK) rather than a whole download.
+  bool deltaUsed = false;
+
+  /// Build 2183 (feature #1): why the last delta attempt
+  /// fell back to the whole download ('' = no delta was
+  /// attempted, or the last attempt succeeded). Never an
+  /// error state on its own — the fallback IS the behaviour.
+  String lastDeltaFallback = '';
   String errorText = '';
 
   /// Build 2098 (Item C): the installed package's own
@@ -973,6 +1022,174 @@ class EmberUpdater extends ChangeNotifier {
     return apk.toLowerCase() == own.toLowerCase();
   }
 
+  /// Build 2183 (feature #1): the delta attempt for [r].
+  /// Returns true when download() should stop here: either
+  /// the patched APK is ready (downloaded state), or the
+  /// user cancelled mid-delta (available state). Returns
+  /// false when the whole download should run: delta off,
+  /// no delta asset, no base APK, or any verification
+  /// failure — each recorded in [lastDeltaFallback], never
+  /// an error state. The patched file passes the same
+  /// gates as a fresh download (feed size + digest, then
+  /// the signing-cert check) before Install is offered.
+  Future<bool> _tryDeltaDownload(
+    EmberRelease r,
+    String startChannel,
+  ) async {
+    if (!settings.deltaUpdatesEnabled) return false;
+    if (r.deltaUrl.isEmpty) {
+      lastDeltaFallback = 'the release ships no delta package';
+      return false;
+    }
+    final base = await _findBaseApkForDelta();
+    if (base == null) {
+      lastDeltaFallback =
+          'no APK of the current build is kept in updates/ to patch from';
+      return false;
+    }
+    final urlAllowed =
+        urlPolicyOverride?.call(r.deltaUrl) ??
+        emberUpdateDeltaUrlAllowed(r.deltaUrl);
+    if (!urlAllowed) {
+      lastDeltaFallback = 'the delta download address was refused';
+      return false;
+    }
+    Uint8List? deltaBytes;
+    final proxy = localProxyResolver?.call();
+    for (final viaProxy in [if (proxy != null) proxy, null]) {
+      final candidate = _client(proxy: viaProxy);
+      try {
+        final resp = await _openGetChecked(
+          candidate,
+          r.deltaUrl,
+          rangeFrom: 0,
+        );
+        if (resp.statusCode != 200) {
+          try {
+            await resp.drain<void>();
+          } catch (_) {}
+          continue;
+        }
+        final builder = BytesBuilder(copy: false);
+        var overLimit = false;
+        await for (final chunk in resp.timeout(downloadStallTimeout)) {
+          if (_downloadCancelled) break;
+          builder.add(chunk);
+          if (builder.length > emberUpdateApkMaxBytes) {
+            overLimit = true;
+            break;
+          }
+        }
+        if (_downloadCancelled) {
+          _set(EmberUpdateState.available);
+          return true;
+        }
+        if (overLimit) continue;
+        deltaBytes = builder.takeBytes();
+        break;
+      } catch (_) {
+        // Next transport, or fall through to the whole download.
+      } finally {
+        candidate.close(force: true);
+      }
+    }
+    if (deltaBytes == null) {
+      lastDeltaFallback = 'the delta package could not be downloaded';
+      return false;
+    }
+    if (r.deltaDigest.isNotEmpty) {
+      final hasher = Sha256()..add(deltaBytes);
+      if (hasher.hex() != r.deltaDigest) {
+        lastDeltaFallback = 'the delta package did not match its checksum';
+        return false;
+      }
+    }
+    Uint8List baseBytes;
+    try {
+      baseBytes = await base.readAsBytes();
+    } catch (_) {
+      lastDeltaFallback =
+          'the kept APK of the current build could not be read';
+      return false;
+    }
+    final patched = applyEmberDelta(baseBytes, deltaBytes);
+    if (patched == null) {
+      lastDeltaFallback = 'the delta package did not apply to this build';
+      return false;
+    }
+    if (!verifyPatchedApk(
+      patched,
+      expectedSize: r.apkSize,
+      expectedDigest: r.apkDigest,
+    )) {
+      lastDeltaFallback =
+          'the patched file did not match the release (size or checksum)';
+      return false;
+    }
+    final dir = Directory('$dataDir${Platform.pathSeparator}updates');
+    final part = File(
+      '${dir.path}${Platform.pathSeparator}RalysndEmber2-${r.tag}.apk.part',
+    );
+    final target = File(
+      '${dir.path}${Platform.pathSeparator}RalysndEmber2-${r.tag}.apk',
+    );
+    try {
+      await dir.create(recursive: true);
+      await part.writeAsBytes(patched, flush: true);
+    } catch (_) {
+      lastDeltaFallback = 'the patched file could not be written';
+      return false;
+    }
+    if (!await _signingCertMatches(part.path)) {
+      await part.delete().catchError((_) => part);
+      lastDeltaFallback =
+          'the patched file was not signed with this app\'s release key';
+      return false;
+    }
+    if (settings.updateChannel != startChannel) {
+      await part.delete().catchError((_) => part);
+      _set(EmberUpdateState.idle);
+      return true;
+    }
+    try {
+      if (await target.exists()) await target.delete();
+      await part.rename(target.path);
+    } catch (_) {
+      lastDeltaFallback = 'the patched file could not be put in place';
+      return false;
+    }
+    downloadedPath = target.path;
+    downloadedVerified = true;
+    deltaUsed = true;
+    progress = 1;
+    resumableBytes = 0;
+    _set(EmberUpdateState.downloaded);
+    return true;
+  }
+
+  /// The base APK a delta patches from: the current build's
+  /// APK kept in updates/ by the one-previous-build sweep.
+  /// Null when none is kept — the delta path then falls
+  /// back to the whole download.
+  Future<File?> _findBaseApkForDelta() async {
+    final current = currentBuild;
+    if (current == null) return null;
+    try {
+      final dir = Directory('$dataDir${Platform.pathSeparator}updates');
+      if (!await dir.exists()) return null;
+      await for (final e in dir.list()) {
+        if (e is! File || !e.path.endsWith('.apk')) continue;
+        final name = e.uri.pathSegments.last;
+        final m = RegExp(r'^RalysndEmber2-(.+)\.apk$').firstMatch(name);
+        if (m == null) continue;
+        if (buildFromReleaseTag(m.group(1)!) == current) return e;
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
+
   /// Downloads the available release's APK with progress, into
   /// `dataDir/updates/` (files/core/updates/ on Android — the
   /// folder ember_file_paths.xml exposes to the installer).
@@ -1005,6 +1222,12 @@ class EmberUpdater extends ChangeNotifier {
     _downloadCancelled = false;
     progress = 0;
     _set(EmberUpdateState.downloading);
+    // Build 2183 (feature #1): the delta path first — when
+    // it succeeds (or the user cancels) download() stops
+    // here; otherwise the whole download below runs.
+    deltaUsed = false;
+    lastDeltaFallback = '';
+    if (await _tryDeltaDownload(r, startChannel)) return;
     final dir = Directory('$dataDir${Platform.pathSeparator}updates');
     // Build 2125 (audit A25-09 / P-20): the part file is
     // named for THIS release, so a kept part can only ever

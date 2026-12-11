@@ -223,9 +223,18 @@ void main() {
     test('the gallery route exists on the receive page '
         '(pin, L15)', () {
       final src = File('lib/ui/ember/pairing.dart').readAsStringSync();
+      // Build 2183: the page localizes its labels — the
+      // pin follows the localization key and the handler,
+      // and the English render still reads 'From gallery'
+      // / 'Start over'.
       expect(src, contains('decodeQrValuesFromImageFile'));
-      expect(src, contains("'From gallery'"));
-      expect(src, contains("'Start over'"));
+      expect(src, contains('_fromGallery'));
+      expect(src, contains('emberPairingFromGallery'));
+      expect(src, contains('emberPairingStartOver'));
+      final en =
+          File('lib/l10n/app_localizations_en.dart').readAsStringSync();
+      expect(en, contains("=> 'From gallery'"));
+      expect(en, contains("=> 'Start over'"));
     });
   });
 
@@ -255,11 +264,26 @@ void main() {
   group('L21 — editor caps (pin)', () {
     test('aid and bandwidth carry the module maxima', () {
       final src = File('lib/ui/ember/profile_editor.dart').readAsStringSync();
-      expect(src, contains("check('aid', 'Alter ID', min: 0, max: 65535)"));
-      expect(src, contains("check('upMbps', 'Upload speed', min: 0, max: 100000)"));
+      // Build 2183: the labels are localized — the pin
+      // follows the localized call form and keeps the
+      // maxima (aid 65535, up/down 100000) exact.
       expect(
         src,
-        contains("check('downMbps', 'Download speed', min: 0, max: 100000)"),
+        contains(
+          "check('aid', AppLocalizations.of(context).emberProfileEditorAlterId, min: 0, max: 65535)",
+        ),
+      );
+      expect(
+        src,
+        contains(
+          "check('upMbps', AppLocalizations.of(context).emberProfileEditorUploadSpeed, min: 0, max: 100000)",
+        ),
+      );
+      expect(
+        src,
+        contains(
+          "check('downMbps', AppLocalizations.of(context).emberProfileEditorDownloadSpeed, min: 0, max: 100000)",
+        ),
       );
     });
   });

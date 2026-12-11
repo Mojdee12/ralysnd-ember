@@ -1085,7 +1085,6 @@ class _OpenVpnServersViewState extends State<OpenVpnServersView> {
 
   @override
   Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
     // Build 2095 (owner-reported appearance fix): the same
     // container-level frosted backing as the V2Ray list —
     // these profile rows (MapGlass blur: false) rendered on
@@ -1121,23 +1120,10 @@ class _OpenVpnServersViewState extends State<OpenVpnServersView> {
                           // duplicated the shell header's BACK
                           // on this shell tab. BACK is the one
                           // way out.
-                          actions: [
-                            if (openvpn.pinging)
-                              const SizedBox(
-                                width: 19,
-                                height: 19,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Ember.orange,
-                                ),
-                              )
-                            else
-                              MapGhostButton(
-                                icon: Icons.bolt_rounded,
-                                label: l.pingAll,
-                                onTap: () => unawaited(openvpn.pingAll()),
-                              ),
-                          ],
+                          // Build 2183: the Ping-all action is
+                          // removed (owner order — no Ping All /
+                          // Test All); each profile still carries
+                          // its own delay, tested per profile.
                         ),
                         const SizedBox(height: 8),
                         Text(

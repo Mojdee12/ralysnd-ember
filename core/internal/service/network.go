@@ -164,9 +164,9 @@ const (
 )
 
 // relayFallback sends each control-plane request directly, and through the
-// user's relay when that cannot work: no connection to the server within
-// directWait (nothing was sent, so nothing is sent twice), or Mozilla
-// refusing the region (HTTP 451). After such a request the next ones go
+// user's relay when that cannot work: nothing was sent within
+// directWait (no connection, or the TLS handshake stalled before the
+// request went out), or Mozilla refusing the region (HTTP 451). After such a request the next ones go
 // through the relay first for relayFirstFor, or until the network
 // changes, so only the first waits; then directly again. A relay that
 // cannot be reached falls back to the direct way the same way. So a relay
@@ -212,9 +212,9 @@ func (t *relayFallback) RoundTrip(req *http.Request) (*http.Response, error) {
 	return retry, retryErr
 }
 
-// try sends req through rt. why is set when another way may be tried: the
-// server could not be reached (no connection: nothing was sent), or the
-// answer is HTTP 451 (closed).
+// try sends req through rt. why is set when another way may be tried:
+// nothing was sent — no connection, or the TLS handshake stalled
+// before the request went out — or the answer is HTTP 451 (closed).
 func (t *relayFallback) try(rt http.RoundTripper, req *http.Request) (*http.Response, string, error) {
 	out := req.Clone(req.Context())
 	if req.Body != nil && req.GetBody != nil {
@@ -224,14 +224,22 @@ func (t *relayFallback) try(rt http.RoundTripper, req *http.Request) (*http.Resp
 		}
 		out.Body = body
 	}
-	var connected atomic.Bool
+	// wrote reports whether the request bytes went out. A failure
+	// before that point sent nothing, so the request may be tried
+	// another way; a failure after it may already have been acted
+	// on, so it must not be sent twice. Build 2183: this used to be
+	// GotConn (no TCP connection yet), which missed the TLS
+	// handshake stalling after the TCP connection was made — the
+	// server-list fetch failed exactly that way ("TLS handshake
+	// timeout") and the relay was never tried.
+	var wrote atomic.Bool
 	out = out.WithContext(httptrace.WithClientTrace(out.Context(), &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		WroteRequest: func(httptrace.WroteRequestInfo) { wrote.Store(true) },
 	}))
 	resp, err := rt.RoundTrip(out)
 	retryable := req.Body == nil || req.GetBody != nil
 	switch {
-	case err != nil && !connected.Load() && req.Context().Err() == nil && retryable:
+	case err != nil && !wrote.Load() && req.Context().Err() == nil && retryable:
 		return nil, logx.Err(err), err
 	case err == nil && resp.StatusCode == http.StatusUnavailableForLegalReasons && retryable:
 		resp.Body.Close()

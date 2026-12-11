@@ -337,6 +337,20 @@ class _DiagnosisPage2147State extends State<DiagnosisPage2147> {
         remedy: diagnosisRemedyFor(_remedyIdFor(stage.title)),
       ));
     }
+    // Build 2183 (feature #3): the confirmed freeze is its
+    // own rung — "session froze after N seconds" — with
+    // the MTU remedy, not folded into a generic failure.
+    // The retry button below (build() reads the same
+    // finding) is the one-tap lowered-MTU retry.
+    final freeze = xray.lastFreezeFinding;
+    if (freeze != null) {
+      rungs.add((
+        step: freeze.title,
+        ok: false,
+        finding: freeze.detail,
+        remedy: diagnosisRemedyFor('bulk'),
+      ));
+    }
     if (mounted) {
       setState(() {
         _running = false;
@@ -366,6 +380,26 @@ class _DiagnosisPage2147State extends State<DiagnosisPage2147> {
           ),
         ),
         const SizedBox(height: 8),
+        // Build 2183 (feature #3/#4): the one-tap
+        // lowered-MTU retry for a confirmed freeze — shown
+        // whenever the controller holds a freeze finding,
+        // with or without a fresh diagnosis run.
+        if (xray.lastFreezeFinding != null)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: _running
+                  ? null
+                  : () async {
+                      await xray.retryWithLoweredMtu();
+                      if (mounted) setState(() {});
+                    },
+              child: Text(
+                'Retry with lower MTU '
+                '(${xray.lastFreezeFinding!.loweredMtu})',
+              ),
+            ),
+          ),
         for (final rung in _rungs)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),

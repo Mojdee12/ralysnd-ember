@@ -548,9 +548,13 @@ class LanternController extends ChangeNotifier {
       return false;
     }
     privateName = tag;
-    final location = await geolocateLanternServer(link.ip);
-    privateCountry = location?.country ?? '';
-    privateCode = location?.code ?? '';
+    // Build 2183 (privacy): no geo lookup here anymore —
+    // the automatic geo.getiantem.org call that filled
+    // privateCountry/privateCode is dropped (see
+    // lantern_private.dart); the VIP label stays plain "VIP"
+    // and no server IP leaves the phone for a label.
+    privateCountry = '';
+    privateCode = '';
     await _persistOptions();
     return true;
   }

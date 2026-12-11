@@ -31,7 +31,7 @@ void main() {
       expect(MozillaBootstrap.donorName('shared'), 'Shared relay');
     });
 
-    test('statusLine promises the shared handoff on next connect', () {
+    test('statusLine says honestly that shared has no relay host', () {
       final line = MozillaBootstrap.statusLine(
         donor: 'shared',
         connected: false,
@@ -40,7 +40,14 @@ void main() {
         passExpiresAt: 0,
         now: DateTime.fromMillisecondsSinceEpoch(0),
       );
-      expect(line, 'Bootstrap via Shared relay on next connect');
+      // Build 2183 (F1): the 2181 pin promised a handoff
+      // through the shared pool — but the pool's manifest is
+      // EMPTY by design, so 'shared' arms zero nodes. The
+      // line now says no relay host is configured instead.
+      expect(
+        line,
+        'Shared relay: no relay host configured — the pool has no nodes yet.',
+      );
     });
   });
 

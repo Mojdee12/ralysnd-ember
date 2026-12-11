@@ -2865,6 +2865,11 @@ class _XraySection extends StatelessWidget {
               // Build 2159 (B5): dynamic protocol selection —
               // beside the other automatic-selection settings
               // (fallback groups, auto-fastest). Default OFF.
+              // Build 2183 (F8): the label says V2Ray-only —
+              // Mozilla has no auto-select: its transport is
+              // exactly h1/h2/h3 (Go config.go validates only
+              // those three), so this switch must never read
+              // as a Mozilla h2/h3 auto-select.
               MapSettingRow(
                 label: AppLocalizations.of(context)
                     .emberSettingsDynamicProtocolSelection,
@@ -4212,6 +4217,24 @@ class _XraySection extends StatelessWidget {
                       },
                     ),
                 ],
+              ),
+              // Build 2183 (feature #7): the subscription
+              // update pipeline — after each refresh, one
+              // background task auto-tests the refreshed
+              // profiles, auto-deletes the dead, auto-sorts
+              // by delay and dedupes the fetch (keeps one
+              // copy, counts the rest). DEFAULT OFF.
+              MapSettingRow(
+                label: 'Subscription update pipeline',
+                subtitle:
+                    'After each refresh: test the new configs, delete the dead ones, sort by delay, and drop duplicate copies.',
+                trailing: MapToggle(
+                  value: s.subPipelineEnabled,
+                  onChanged: (v) async {
+                    s.subPipelineEnabled = v;
+                    await _saveSection();
+                  },
+                ),
               ),
               // Build 2134 (leg 2): the automatic per-device
               // HWID switch — default OFF; while off, fetches
@@ -5775,6 +5798,21 @@ class _AppUpdatesPanelState extends State<_AppUpdatesPanel> {
               ),
             ),
             MapSettingRow(
+              label: 'Delta updates',
+              subtitle:
+                  'Download only the changed part of a new build when the release ships a delta package; otherwise download the whole APK.',
+              trailing: MapToggle(
+                value: u.settings.deltaUpdatesEnabled,
+                onChanged: (v) {
+                  // Build 2183 (feature #1): DEFAULT OFF —
+                  // bound straight to the AppSettings field;
+                  // a bare update() carries the notify + save.
+                  u.settings.deltaUpdatesEnabled = v;
+                  unawaited(u.settings.update());
+                },
+              ),
+            ),
+            MapSettingRow(
               label: AppLocalizations.of(context).emberInfoCheckUpdates,
               subtitle: stateLine,
               divider:
@@ -6068,11 +6106,20 @@ class _IranFeatures2147PanelState extends State<_IranFeatures2147Panel> {
         // Build 2161 (mobile queue, Top 5): leak detection
         // warnings — baseline-vs-exit comparison while a
         // session runs.
+        // Build 2183: enabling the gate captures a baseline
+        // at once when no session runs (a fresh install or a
+        // mid-session enable otherwise has no baseline and
+        // the check silently returns); while a session runs
+        // the capture no-ops and the Home card says "no
+        // baseline yet" until the next disconnect.
         _toggle(
           AppLocalizations.of(context).emberSettingsLeakDetectionWarnings,
           AppLocalizations.of(context).emberSettingsKeepAReadingOf,
           s.leakWarnings,
-          (v) => s.leakWarnings = v,
+          (v) {
+            s.leakWarnings = v;
+            if (v) widget.xray.captureLeakBaselineNow();
+          },
         ),
         // Build 2162 (item 2): STUN / NAT-type diagnostic —
         // the guided check gains a STUN stage (cone /

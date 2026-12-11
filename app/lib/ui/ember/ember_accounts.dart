@@ -6,7 +6,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../core/core_api.dart';
@@ -17,6 +16,7 @@ import '../../xray/sub_fetcher.dart';
 import '../../xray/sub_fetch.dart';
 import '../../xray/xray_controller.dart';
 import '../../xray/xray_models.dart';
+import '../format.dart' hide maskEmail;
 import '../signin_dialog.dart';
 import 'ember_dialogs.dart';
 import 'ember_format.dart';
@@ -850,7 +850,23 @@ class _V2raySubsState extends State<_V2raySubs> {
   /// funnel runs, Ping is Stop.
   Future<void> _pingSub(Subscription sub) async {
     if (xray.scanRunning) {
+      // Build 2183: a tap during another scan used to stop
+      // it and run nothing — Ping looked dead. Stop the
+      // other scan and SAY so; the next tap runs this
+      // subscription. Our own run still toggles off silently
+      // (the button reads Stop while it runs).
+      final ownRun = _bandPinging;
       xray.stopTestAll();
+      if (!ownRun && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              AppLocalizations.of(context)
+                  .emberServersStoppingPreviousScanTapAgain,
+            ),
+          ),
+        );
+      }
       return;
     }
     final members = xray.profilesOf(sub);
@@ -1176,6 +1192,30 @@ String _subUpdatedAgo(int lastUpdatedMs, AppLocalizations l) {
   if (d < 3600 * 1000) return l.emberAccountsUpdatedMinAgo((latDigits(d ~/ 60000)).toString());
   if (d < 86400 * 1000) return l.emberAccountsUpdatedHAgo((latDigits(d ~/ 3600000)).toString());
   return l.emberAccountsUpdatedDAgo((latDigits(d ~/ 86400000)).toString());
+}
+
+/// Build 2183 (per-sub ping render): one group's recorded
+/// ping summary as a single line — "Best: NAME · MS ms ·
+/// Last ping: AGO", or 'Not tested yet' when no run has
+/// completed. The fields were written since build 2133 and
+/// never read by any UI; the Accounts band and the Servers
+/// group header share these words (same fields, same line).
+/// The "ago" reuses formatSince's words (Latin digits).
+String pingSummaryText(
+  AppLocalizations l,
+  String bestName,
+  int bestMs,
+  int lastPingMs,
+) {
+  if (lastPingMs <= 0) return l.notTestedYet;
+  final parts = <String>[];
+  if (bestMs >= 0) parts.add(l.bestPingResult(bestName, bestMs));
+  parts.add(
+    l.lastPingLabel(
+      formatSince(l, DateTime.fromMillisecondsSinceEpoch(lastPingMs)),
+    ),
+  );
+  return parts.join(' · ');
 }
 
 /// Build 2165: the selected subscription's compact summary
@@ -1512,6 +1552,23 @@ class _SubBandState extends State<_SubBand> {
                   ],
                 ),
               ],
+            ),
+            // Build 2183 (per-sub ping render): the Best /
+            // Last-ping summary this band's Ping records,
+            // under the card's own actions — the approved
+            // v5 design's "results under its own card".
+            // The fields were written since build 2133 and
+            // never read by any UI until now.
+            const SizedBox(height: 8),
+            Text(
+              pingSummaryText(
+                l,
+                sub.bestPingName,
+                sub.bestPingMs,
+                sub.lastPingMs,
+              ),
+              style: Ember.caption,
+              overflow: TextOverflow.ellipsis,
             ),
           ],
         ),

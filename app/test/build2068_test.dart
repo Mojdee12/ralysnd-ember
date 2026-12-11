@@ -347,9 +347,13 @@ void main() {
       // its .old joins too — rotation runs at every session
       // start, so a retry after a death moves the panic stack
       // to .old, and the paste must still show it.
+      // Build 2183 (diag bundle, per-session xray.log,
+      // reason named): xray.log.old joins too — the >1 MB
+      // rotation moves a failed session's evidence here,
+      // and the export must still reach it.
       expect(
         xray.contains(
-          "'xray.log', 'tunlink.log', 'awg.log', 'awg-stderr.log', 'awg-stderr.log.old', 'crash.log'",
+          "'xray.log', 'xray.log.old', 'tunlink.log', 'awg.log', 'awg-stderr.log', 'awg-stderr.log.old', 'crash.log'",
         ),
         isTrue,
       );

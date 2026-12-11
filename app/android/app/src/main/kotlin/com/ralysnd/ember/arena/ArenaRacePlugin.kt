@@ -16,6 +16,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -197,6 +199,17 @@ class ArenaRacePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
         io.execute {
             try {
+                // B-2183: the staleness survey, bounded, BEFORE planning — the donor runs it
+                // when the race screen opens; here arenaStart is the first moment Kotlin
+                // holds the account, so it runs here. A survey that fails or times out
+                // leaves rows empty: plan() then yields NONE for installed panels and the
+                // race proceeds on the live versions — never a false UPDATE, never a false
+                // "Updated" stamp. The survey never blocks the race past the bound.
+                runBlocking {
+                    withTimeoutOrNull(60_000) {
+                        runCatching { ArenaUpdateCheck.refresh(ctx, account) }
+                    }
+                }
                 val preps = ArenaEngine.plan(ctx, account)
                 ArenaEngine.start(ctx, account, mode, preps)
                 answer(result, mapOf("accepted" to true))

@@ -16,6 +16,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:firefox_vpn/app_settings.dart';
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 import 'package:firefox_vpn/ui/ember/app_lock.dart';
 import 'package:firefox_vpn/xray/lantern_import.dart';
 import 'package:firefox_vpn/xray/xray_controller.dart';
@@ -118,6 +119,13 @@ proxies:
       s.update(appLockPinHash: pinHashOf('123456'));
       await tester.pumpWidget(
         MaterialApp(
+          // Build 2183: the lock page reads its strings
+          // through AppLocalizations.of — without the
+          // delegates the page throws at build and no
+          // keypad ever renders (the 2180-baseline
+          // failure: null-check at app_lock.dart:441).
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockPage(settings: s, onUnlocked: () => unlocked = true),
         ),
       );
@@ -138,6 +146,8 @@ proxies:
       // cooldown is still in force.
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockPage(settings: s, onUnlocked: () => unlocked = true),
         ),
       );
@@ -157,6 +167,8 @@ proxies:
       s.update(appLockPinHash: pinHashOf('123456'));
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppLockPage(settings: s, onUnlocked: () => unlocked = true),
         ),
       );

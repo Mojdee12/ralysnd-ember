@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -139,6 +140,75 @@ func TestRelayFallbackNoConnectThenDirect(t *testing.T) {
 	resp.Body.Close()
 	if string(body) != "direct" || len(relayBase2.calls) != 0 {
 		t.Fatalf("direct success must not touch the relay: body=%q relayCalls=%d", body, len(relayBase2.calls))
+	}
+}
+
+// Build 2183: a TLS handshake that stalls after the TCP connection
+// was made must retry through the relay — the old GotConn condition
+// missed exactly this, so the owner's server-list fetch failed with
+// "TLS handshake timeout" and the relay was never tried. The stub
+// fires the trace callbacks a real transport would, so the test
+// exercises the condition try() actually reads.
+func TestRelayFallbackTLSHandshakeTimeoutThenRelay(t *testing.T) {
+	directCalls := 0
+	direct := &stubRoundTripper{respond: func(req *http.Request) (*http.Response, error) {
+		directCalls++
+		if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.GotConn != nil {
+			trace.GotConn(httptrace.GotConnInfo{})
+		}
+		return nil, errors.New("net/http: TLS handshake timeout")
+	}}
+	relayCalls := 0
+	relayBase := &stubRoundTripper{respond: func(req *http.Request) (*http.Response, error) {
+		relayCalls++
+		return respFor(t, http.StatusOK, `ok`), nil
+	}}
+	relayURL, _ := url.Parse("https://relay.example.workers.dev")
+	fb := &relayFallback{
+		direct: direct,
+		relay:  &relayTransport{relay: relayURL, base: relayBase},
+	}
+	resp, err := fb.RoundTrip(newFallbackTestRequest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || directCalls != 1 || relayCalls != 1 {
+		t.Fatalf("TLS handshake timeout must recover through the relay, got status=%d direct=%d relay=%d", resp.StatusCode, directCalls, relayCalls)
+	}
+}
+
+// The other side of the same condition: once the request bytes went
+// out, a failure must NOT be retried through the relay — the request
+// may already have been acted on.
+func TestRelayFallbackWrittenRequestNotRetried(t *testing.T) {
+	relayCalls := 0
+	relayBase := &stubRoundTripper{respond: func(req *http.Request) (*http.Response, error) {
+		relayCalls++
+		return respFor(t, http.StatusOK, `relay`), nil
+	}}
+	direct := &stubRoundTripper{respond: func(req *http.Request) (*http.Response, error) {
+		if trace := httptrace.ContextClientTrace(req.Context()); trace != nil {
+			if trace.GotConn != nil {
+				trace.GotConn(httptrace.GotConnInfo{})
+			}
+			if trace.WroteRequest != nil {
+				trace.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+		}
+		return nil, errors.New("read: connection reset by peer")
+	}}
+	relayURL, _ := url.Parse("https://relay.example.workers.dev")
+	fb := &relayFallback{
+		direct: direct,
+		relay:  &relayTransport{relay: relayURL, base: relayBase},
+	}
+	_, err := fb.RoundTrip(newFallbackTestRequest(t))
+	if err == nil {
+		t.Fatal("a failure after the request was written must be returned, not retried")
+	}
+	if relayCalls != 0 {
+		t.Fatalf("a written request must never go through the relay, got %d relay calls", relayCalls)
 	}
 }
 

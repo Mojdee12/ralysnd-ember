@@ -60,7 +60,27 @@ class EmberApplication : Application() {
         // restoring. The :psiphon process never runs the
         // backend and skips this.
         if (currentProcessName() == packageName) {
-            WgTunnelEngine.install(this)
+            // Build 2183 (item 4): GUARDED — install() builds
+            // TunnelBackend (BackendRuntime.install, file I/O,
+            // provider, network monitor, always-on callback,
+            // plus a coroutine restoring tunnels with a 15 s
+            // timeout), and any of those steps can throw. An
+            // uncaught throw in Application.onCreate kills the
+            // process before the first frame — the 2181 crash
+            // class. A failed backend install is recorded as a
+            // breadcrumb and the app keeps starting; WireGuard
+            // then builds its backend lazily on first use (or
+            // not at all) instead of the app dying at birth.
+            // See installWgBackendGuarded + WgBackendInstallGuardTest.
+            installWgBackendGuarded(
+                install = { WgTunnelEngine.install(this) },
+                onFailure = { e ->
+                    CrashLog.breadcrumb(
+                        this,
+                        "wg-backend install failed at birth: ${e.message}",
+                    )
+                },
+            )
             // Build 2125 (audit A25-18 / P-25): reap helper
             // orphans at process birth. Each helper's
             // reapOrphan used to run only from its own
@@ -99,6 +119,26 @@ class EmberApplication : Application() {
             // instead; see SenpaiCore).
             runCatching { SenpaiCore.reapOrphan(this) }
         }
+    }
+
+    companion object {
+        /**
+         * Build 2183 (item 4): the guarded eager WG-backend
+         * install — the seam [onCreate] calls, and the one
+         * WgBackendInstallGuardTest drives. [install] is the
+         * real [WgTunnelEngine.install] in production; the
+         * test passes a throwing lambda. Returns true when
+         * the backend installed, false when it threw (the
+         * failure goes to [onFailure], never out of the
+         * call — the app must reach its first frame either
+         * way). The reporter is a parameter (not a direct
+         * CrashLog call) so the test needs no Context.
+         */
+        internal fun installWgBackendGuarded(
+            install: () -> Unit,
+            onFailure: (Throwable) -> Unit,
+        ): Boolean =
+            runCatching { install() }.onFailure(onFailure).isSuccess
     }
 
     /** This process's name ("com.ralysnd.ember" for the main

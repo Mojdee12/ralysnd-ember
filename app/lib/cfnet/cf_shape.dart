@@ -199,7 +199,6 @@ bool cfShapeApply(
       return _applyXhttp(stream, tls, network, 'h2', 'packet-up', fragment: true);
     case TunnelShape.masqueH2:
     case TunnelShape.warp:
-    case TunnelShape.chainTor:
     case TunnelShape.chainPsiphon:
       return false;
   }
@@ -277,7 +276,6 @@ Map<String, String?> cfShapeLinkParams(ShapeSpec spec, String network) {
     case TunnelShape.asIs:
     case TunnelShape.masqueH2:
     case TunnelShape.warp:
-    case TunnelShape.chainTor:
     case TunnelShape.chainPsiphon:
       return {};
     case TunnelShape.chrome:

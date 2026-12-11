@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The race director: preparation, the rounds, the live state the screens draw, and the session
@@ -89,12 +88,15 @@ object ArenaEngine {
      * update what the Store says is behind on this account, leave the rest alone.
      */
     fun plan(context: Context, account: CloudAccount, panels: List<ArenaPanel> = ArenaPanels.ALL): List<Prep> {
-        val rows = StoreManager.rows.value
+        // B-2183: the behind-check is a survey snapshot (ArenaUpdateCheck.refresh, run bounded
+        // before planning at arenaStart); plan itself stays synchronous, as the donor Store
+        // rows value was. The 2180 stub read StoreManager.rows — always empty — so UPDATE
+        // could never be planned; that read is gone.
+        val rows = ArenaUpdateCheck.rows(account.accountId)
         return panels.map { p ->
             when {
                 !p.installed(context, account) -> Prep(p, Action.INSTALL)
-                p.storeId != null && rows.firstOrNull { it.item.id == p.storeId }?.deployments
-                    ?.any { it.accountId == account.accountId && it.behind } == true -> Prep(p, Action.UPDATE)
+                p.storeId != null && rows.any { it.storeId == p.storeId && it.behind } -> Prep(p, Action.UPDATE)
                 else -> Prep(p, Action.NONE)
             }
         }
@@ -157,6 +159,16 @@ object ArenaEngine {
 
     private fun racing() = _state.value.lanes.filter { it.lane == Lane.RACING || it.lane == Lane.READY }
 
+    /**
+     * B-2183: the UPDATE lane note. "Updated" is stamped ONLY when the redeploy reported
+     * success (err == null); any error is shown as "Not updated; racing as is: <err>" and
+     * the panel still races on whatever version is live after. A failed or skipped update
+     * can never read as an update.
+     */
+    internal fun updateNote(err: String?): String =
+        err?.let { e -> tr("به‌روز نشد؛ با نسخهٔ فعلی: ", "Not updated; racing as is: ") + e }
+            ?: tr("به‌روز شد", "Updated")
+
     /** Install and update, one panel at a time; a failure takes that panel out, not the race. */
     private suspend fun prepare(context: Context, account: CloudAccount, preps: List<Prep>) {
         preps.forEachIndexed { i, p ->
@@ -172,14 +184,12 @@ object ArenaEngine {
                 Action.UPDATE -> {
                     lane(p.panel.id) { it.copy(lane = Lane.PIT, note = tr("به‌روزرسانی…", "Updating…")) }
                     val id = p.panel.storeId!!
-                    StoreManager.install(context, id)
-                    // The Store's own job: wait for it, and race on whatever version is live after.
-                    withTimeoutOrNull(180_000) {
-                        delay(500)
-                        while (StoreManager.jobs.value[id]?.running == true) delay(500)
-                    }
-                    val err = StoreManager.jobs.value[id]?.error
-                    lane(p.panel.id) { it.copy(lane = Lane.READY, note = err?.let { e -> tr("به‌روز نشد؛ با نسخهٔ فعلی: ", "Not updated; racing as is: ") + e } ?: tr("به‌روز شد", "Updated")) }
+                    // B-2183: redeploy through the panel's own deployer, awaited directly
+                    // (ArenaUpdateCheck.install returns the error, or null on success).
+                    // The 2180 shape called the no-op StoreManager.install, waited on a
+                    // job that never ran, and stamped "Updated" with nothing done.
+                    val err = ArenaUpdateCheck.install(context, id, account)
+                    lane(p.panel.id) { it.copy(lane = Lane.READY, note = updateNote(err)) }
                 }
             }
         }

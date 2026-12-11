@@ -10,10 +10,13 @@
 /// the feature changes nothing until the owner turns it on
 /// (standing law + the 2026-11-21 verdict).
 ///
-/// Build 2176 (review H1): the switch is NOT active yet — the
-/// engine hooks (Xray injection, VPN-builder routes, transport
-/// feed) are deferred, so turning it on changes no traffic in
-/// this build. The wording on this page says so plainly.
+/// Build 2183: the switch IS active — the Xray injection, the
+/// bridge transport feed and the bridge per-app lists all read
+/// the saved prefs, so turning it on changes traffic from the
+/// next connect; the Xray path's app-level exclusion is the
+/// native hook in XrayVpnService.applyApps via SmartIranNative
+/// (same smart_iran.json, in-memory merge, user BYPASS sets
+/// never written), so Iranian apps stay outside the TUN too.
 ///
 /// Strings are literals for now: the `smartIran*` ARB keys are
 /// staged in `app_en.arb` / `app_fa.arb` for the coordinator's
@@ -186,7 +189,7 @@ class _SmartIranPageState extends State<SmartIranPage> {
               children: [
                 MapSettingRow(
                   label: 'Smart Iran Routing',
-                  subtitle: 'Iranian sites and apps go direct, without the VPN (not active yet)',
+                  subtitle: 'Iranian sites and apps go direct, without the VPN',
                   trailing: EmberToggle(
                     value: prefs.enabled,
                     onChanged: _setEnabled,
@@ -204,7 +207,7 @@ class _SmartIranPageState extends State<SmartIranPage> {
               'Iranian sites (even those hosted abroad) open '
               'directly. Domestic sites get faster, use no VPN '
               'data, and the ones that refuse VPNs work. Applies '
-              'Not active in this build yet — the engine hook lands in a later build, so turning the switch on now changes no traffic.',
+              'from the next connect after you turn it on.',
               style: Ember.caption,
             ),
             const SizedBox(height: 14),

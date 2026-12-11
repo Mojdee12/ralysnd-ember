@@ -18,6 +18,7 @@ import '../../l10n/app_localizations.dart';
 import '../../xray/log_rule.dart';
 import '../../xray/rule_builder_model.dart';
 import '../../xray/xray_controller.dart';
+import '../../xray/xray_platform.dart';
 import 'ember_theme.dart';
 import 'map_widgets.dart';
 import 'rule_builder_page.dart';
@@ -340,32 +341,71 @@ class _XrayLogsPageState extends State<XrayLogsPage> {
               if (!empty && text.isNotEmpty)
                 Align(
                   alignment: AlignmentDirectional.centerEnd,
-                  child: TextButton.icon(
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(0, 48),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                    ),
-                    onPressed: () async {
-                      // Build 2119 (audit F-20): the
-                      // diagnostics bundle rides the
-                      // self-clearing clipboard like every
-                      // other secret copy in the app — up
-                      // to 2118 this one Copy All left the
-                      // whole export sitting on the
-                      // world-readable clipboard forever.
-                      await copySensitive(text);
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(l.logsCopied)),
-                        );
-                      }
-                    },
-                    icon: const Icon(
-                      Icons.copy_rounded,
-                      size: 16,
-                      color: Ember.dim,
-                    ),
-                    label: Text(l.copyAll, style: Ember.caption),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Build 2183 (diag bundle F6): the
+                      // one-tap Share — the session header +
+                      // journal + xray.log tail + redacted
+                      // effective config, composed by the
+                      // controller and handed to the share
+                      // sheet. User-initiated only, like the
+                      // daily report's Send; nothing here
+                      // uploads anything on its own.
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        onPressed: () async {
+                          final bundle = await widget.xray
+                              .diagnosticsBundle();
+                          if (!context.mounted) return;
+                          await XrayPlatform.shareText(
+                            bundle,
+                            title: AppLocalizations.of(
+                              context,
+                            ).emberXrayLogsPageEmberDiagnosticsBundle,
+                          );
+                        },
+                        icon: const Icon(
+                          Icons.share_outlined,
+                          size: 16,
+                          color: Ember.dim,
+                        ),
+                        label: Text(
+                          l.emberSettingsShare,
+                          style: Ember.caption,
+                        ),
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        onPressed: () async {
+                          // Build 2119 (audit F-20): the
+                          // diagnostics bundle rides the
+                          // self-clearing clipboard like every
+                          // other secret copy in the app — up
+                          // to 2118 this one Copy All left the
+                          // whole export sitting on the
+                          // world-readable clipboard forever.
+                          await copySensitive(text);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(l.logsCopied)),
+                            );
+                          }
+                        },
+                        icon: const Icon(
+                          Icons.copy_rounded,
+                          size: 16,
+                          color: Ember.dim,
+                        ),
+                        label: Text(l.copyAll, style: Ember.caption),
+                      ),
+                    ],
                   ),
                 ),
               Expanded(

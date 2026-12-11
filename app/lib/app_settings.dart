@@ -86,6 +86,17 @@ class AppSettings extends ChangeNotifier {
   /// whatever choice it stored.
   bool autoUpdate = false;
 
+  /// Build 2183 (feature #1): delta (incremental) update
+  /// packages — download only the changed part of the new
+  /// build instead of the whole APK. DEFAULT OFF: off, the
+  /// updater always downloads whole (the pre-2183
+  /// behaviour); on, it tries the release's `.delta` asset
+  /// first and falls back to the whole APK when there is
+  /// none or the patched file fails verification. No
+  /// release ships a delta asset yet, so the toggle is
+  /// inert until CI publishes one.
+  bool deltaUpdatesEnabled = false;
+
   /// Build 2095 (feature 13 — update channels): 'stable'
   /// reads the repo's latest release; 'beta' reads the
   /// newest release including pre-releases. Default stable.
@@ -559,6 +570,7 @@ class AppSettings extends ChangeNotifier {
       autostart = j['autostart'] == true;
       autoConnect = j['auto_connect'] == true;
       autoUpdate = j['auto_update'] == true;
+      deltaUpdatesEnabled = j['delta_updates'] == true;
       if (j['update_channel'] case final String v) {
         updateChannel = v == 'beta' ? 'beta' : 'stable';
       }
@@ -770,6 +782,7 @@ class AppSettings extends ChangeNotifier {
     bool? autostart,
     bool? autoConnect,
     bool? autoUpdate,
+    bool? deltaUpdatesEnabled,
     String? updateChannel,
     int? sessionBudgetMb,
     List<ChainEntry>? chains,
@@ -849,6 +862,8 @@ class AppSettings extends ChangeNotifier {
         hiddenConnectionColumns ?? this.hiddenConnectionColumns;
     this.udpNotice = udpNotice ?? this.udpNotice;
     this.autoUpdate = autoUpdate ?? this.autoUpdate;
+    this.deltaUpdatesEnabled =
+        deltaUpdatesEnabled ?? this.deltaUpdatesEnabled;
     this.updateChannel = updateChannel ?? this.updateChannel;
     this.sessionBudgetMb = sessionBudgetMb ?? this.sessionBudgetMb;
     this.chains = chains ?? this.chains;
@@ -923,6 +938,7 @@ class AppSettings extends ChangeNotifier {
         'autostart': autostart,
         'auto_connect': autoConnect,
         'auto_update': autoUpdate,
+        'delta_updates': deltaUpdatesEnabled,
         'update_channel': updateChannel,
         'session_budget_mb': sessionBudgetMb,
         'chains': [for (final c in chains) c.toJson()],

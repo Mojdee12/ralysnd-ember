@@ -1659,6 +1659,12 @@ abstract class AppLocalizations {
   /// **'Detailed logs'**
   String get verboseLogs;
 
+  /// No description provided for @verboseLogsWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Detailed logs record every destination you connect to.'**
+  String get verboseLogsWarning;
+
   /// No description provided for @webDashboard.
   ///
   /// In en, this message translates to:
@@ -3414,13 +3420,13 @@ abstract class AppLocalizations {
   /// No description provided for @smartIranSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Iranian sites and apps go direct, without the VPN (not active yet)'**
+  /// **'Iranian sites and apps go direct, without the VPN'**
   String get smartIranSubtitle;
 
   /// No description provided for @smartIranExplain.
   ///
   /// In en, this message translates to:
-  /// **'Designed to, on every connection method of the app: (1) Iranian apps such as banks, Snapp, Divar, Bale and Rubika stay entirely outside the VPN and never see it; (2) Iran\'s IP ranges leave the tunnel; (3) every .ir domain and tens of thousands of other Iranian sites (even those hosted abroad) open directly. Domestic sites get faster, use no VPN data, and the ones that refuse VPNs work. Not active in this build yet — the engine hook lands in a later build, so turning the switch on now changes no traffic.'**
+  /// **'Designed to, on every connection method of the app: (1) Iranian apps such as banks, Snapp, Divar, Bale and Rubika stay entirely outside the VPN and never see it; (2) Iran\'s IP ranges leave the tunnel; (3) every .ir domain and tens of thousands of other Iranian sites (even those hosted abroad) open directly. Domestic sites get faster, use no VPN data, and the ones that refuse VPNs work. Applies from the next connect after you turn it on.'**
   String get smartIranExplain;
 
   /// No description provided for @smartIranLists.
@@ -4924,7 +4930,7 @@ abstract class AppLocalizations {
   /// No description provided for @emberSettingsDynamicProtocolSelection.
   ///
   /// In en, this message translates to:
-  /// **'Dynamic protocol selection'**
+  /// **'Dynamic protocol selection (V2Ray only)'**
   String get emberSettingsDynamicProtocolSelection;
 
   /// No description provided for @emberSettingsEmberBackup.
@@ -5660,7 +5666,7 @@ abstract class AppLocalizations {
   /// No description provided for @emberSettingsReTestEveryConfig.
   ///
   /// In en, this message translates to:
-  /// **'Re-test every config with the real delay test on a schedule while the app runs'**
+  /// **'Re-test the selected subscription with the real delay test on a schedule while the app runs'**
   String get emberSettingsReTestEveryConfig;
 
   /// No description provided for @emberSettingsReceiveFromAnotherDevice.
@@ -8499,6 +8505,12 @@ abstract class AppLocalizations {
   /// **'Stop ping'**
   String get emberServersStopPing;
 
+  /// No description provided for @emberServersStoppingPreviousScanTapAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping the previous scan — tap again to ping'**
+  String get emberServersStoppingPreviousScanTapAgain;
+
   /// No description provided for @emberServersSubscriptionsCouldNotRefresh.
   ///
   /// In en, this message translates to:
@@ -8954,6 +8966,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Use the shared Guardian relay pool when Mozilla is blocked. No relay list is configured yet.'**
   String get emberMozillaBootstrapSharedRelaySub;
+
+  /// No description provided for @emberMozillaBootstrapSharedRelayNoHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared relay: no relay host configured — the pool has no nodes yet.'**
+  String get emberMozillaBootstrapSharedRelayNoHost;
 
   /// No description provided for @emberMozillaBootstrapSharedRelayToggle.
   ///
@@ -11879,6 +11897,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Draft rule'**
   String get emberXrayLogsPageDraftRule;
+
+  /// No description provided for @emberXrayLogsPageEmberDiagnosticsBundle.
+  ///
+  /// In en, this message translates to:
+  /// **'Ember diagnostics bundle'**
+  String get emberXrayLogsPageEmberDiagnosticsBundle;
 
   /// No description provided for @emberXrayLogsPageNoLogsYet.
   ///

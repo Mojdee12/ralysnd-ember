@@ -2,6 +2,7 @@ package com.ralysnd.ember.arena
 
 import android.content.Context
 import java.io.InputStream
+import java.security.MessageDigest
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,9 +33,43 @@ object StoreFiles {
         open(context, asset).bufferedReader().use { it.readText() }
 }
 
+/**
+ * B-2183 port of the donor's `StoreVersions` (donor store/StoreNet.kt),
+ * verbatim: the numeric version compare the behind-check uses when both
+ * sides carry a version string.
+ */
+object StoreVersions {
+
+    private fun parts(v: String): List<Long> =
+        Regex("""\d+""").findAll(v).map { it.value.toLongOrNull() ?: 0L }.toList()
+
+    /** -1, 0, 1 — or null when either side carries no number at all. */
+    fun compare(a: String?, b: String?): Int? {
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return null
+        val x = parts(a)
+        val y = parts(b)
+        if (x.isEmpty() || y.isEmpty()) return null
+        for (i in 0 until maxOf(x.size, y.size)) {
+            val p = x.getOrElse(i) { 0L }
+            val q = y.getOrElse(i) { 0L }
+            if (p != q) return if (p > q) 1 else -1
+        }
+        return 0
+    }
+
+    fun newer(a: String?, b: String?): Boolean = compare(a, b) == 1
+
+    fun major(v: String?): Long? = v?.let { parts(it).firstOrNull() }
+}
+
 object StoreNet {
 
     private const val API = "https://api.github.com"
+
+    /** B-2183 port of the donor's `StoreNet.sha256(text)` (donor store/StoreNet.kt), verbatim. */
+    fun sha256(text: String): String =
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     fun getText(context: Context, url: String, maxBytes: Int = 4 * 1024 * 1024): String {
         val req = Request.Builder().url(url)

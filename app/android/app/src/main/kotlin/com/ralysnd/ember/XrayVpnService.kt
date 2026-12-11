@@ -325,7 +325,14 @@ class XrayVpnService : VpnService() {
             .sorted().joinToString(",")
         val bypass = CoreService.appSet(this, CoreService.BYPASS)
             .sorted().joinToString(",")
-        return listOf(mode, only, bypass).hashCode()
+        // Build 2183 (Smart Iran Layer 1): the outside list
+        // is part of the interface's shape — without it a
+        // Smart Iran toggle would reuse a TUN built for the
+        // other set. OFF it reads empty, a constant, so the
+        // reuse decision is unchanged from the pre-2183 one.
+        val smartIran = SmartIranNative.loadOutsideApps(this)
+            .sorted().joinToString(",")
+        return listOf(mode, only, bypass, smartIran).hashCode()
     }
 
     private var wstunnelFails = 0
@@ -1412,6 +1419,7 @@ class XrayVpnService : VpnService() {
         // 1. The Xray core subprocess.
         val xrayLog = File(dir, "xray.log")
         rotateLogIfLarge(xrayLog)
+        appendXrayLogMarker("start")
         xrayProcess = ProcessBuilder(
             libPath("libxray.so"), "run", "-c", configFile.absolutePath,
         )
@@ -1920,7 +1928,19 @@ class XrayVpnService : VpnService() {
         }
     }
 
-    /** Which apps use the VPN: the same stored choice as the Mozilla engine's. */
+    /** Which apps use the VPN: the same stored choice as the Mozilla engine's.
+     *  Build 2183 (Smart Iran Layer 1): the outside-apps list
+     *  joins the effective sets — in memory only, from
+     *  [SmartIranNative.loadOutsideApps] (the Dart side's
+     *  `<filesDir>/smart_iran.json`, read at builder time).
+     *  Exclude mode: outside apps are disallowed with the
+     *  user's BYPASS set. Include mode: they are filtered
+     *  OUT of the allow list, and if that leaves nothing
+     *  installed the fall-through below disallows them with
+     *  the BYPASS set, as before. Smart Iran OFF: the
+     *  outside list is empty and this is byte-for-byte the
+     *  pre-2183 behaviour. The user's BYPASS / ONLY sets
+     *  are never written here. */
     private fun applyApps(builder: Builder) {
         fun each(packages: Set<String>, add: (String) -> Unit) {
             for (pkg in packages) {
@@ -1931,9 +1951,16 @@ class XrayVpnService : VpnService() {
                 }
             }
         }
-        if (CoreService.appMode(this) == CoreService.MODE_INCLUDE) {
+        val mode = CoreService.appMode(this)
+        val sets = SmartIranNative.effectiveSets(
+            mode,
+            CoreService.appSet(this, CoreService.ONLY),
+            CoreService.appSet(this, CoreService.BYPASS),
+            SmartIranNative.loadOutsideApps(this),
+        )
+        if (mode == CoreService.MODE_INCLUDE) {
             var added = 0
-            each(CoreService.appSet(this, CoreService.ONLY) - packageName) {
+            each(sets.include - packageName) {
                 builder.addAllowedApplication(it)
                 added++
             }
@@ -1950,7 +1977,7 @@ class XrayVpnService : VpnService() {
             )
         }
         builder.addDisallowedApplication(packageName)
-        each(CoreService.appSet(this, CoreService.BYPASS) - packageName) {
+        each(sets.exclude - packageName) {
             builder.addDisallowedApplication(it)
         }
     }
@@ -2538,6 +2565,7 @@ class XrayVpnService : VpnService() {
         }
         xrayProcess?.let { ProcessKill.kill(it) }
         xrayProcess = null
+        appendXrayLogMarker("end")
         // Build 2049: verify the SOCKS port is actually free
         // before respawning. kill() now confirms the old core's
         // death, but a core leaked by an earlier service
@@ -2574,6 +2602,7 @@ class XrayVpnService : VpnService() {
         }
         val xrayLog = File(dir, "xray.log")
         rotateLogIfLarge(xrayLog)
+        appendXrayLogMarker("restart")
         val spawned = try {
             ProcessBuilder(
                 libPath("libxray.so"), "run", "-c", configFile.absolutePath,
@@ -3086,6 +3115,7 @@ class XrayVpnService : VpnService() {
         tunProcess = null
         xrayProcess?.let { ProcessKill.kill(it) }
         xrayProcess = null
+        appendXrayLogMarker("end")
         // The TUN fd: closed on a real stop, kept on a
         // kill-switch hold (build 2063) — the held interface
         // is what blocks traffic until the reconnect lands.
@@ -3142,6 +3172,32 @@ class XrayVpnService : VpnService() {
             if (file.exists() && file.length() > 1024 * 1024) {
                 file.renameTo(File(file.parentFile, "${file.name}.old"))
             }
+        } catch (e: Exception) {
+            // Logging must never break the tunnel.
+        }
+    }
+
+    /**
+     * Build 2183 (diag bundle, per-session markers): a
+     * timestamped session boundary line in xray.log, so a
+     * diagnostics export can cut the log to the exact
+     * failed session — the 2026-12-11 export could not,
+     * because xray.log carried no session boundary at all.
+     * "start" carries the pinned core version; "restart"
+     * marks a watchdog respawn inside the session; "end"
+     * marks the old core's death (stop, reconnect, or
+     * restart). Appended, never truncating; failures are
+     * swallowed like the rotation helpers'.
+     */
+    private fun appendXrayLogMarker(kind: String) {
+        try {
+            val stamp = java.text.SimpleDateFormat(
+                "yyyy-MM-dd HH:mm:ss",
+                java.util.Locale.US,
+            ).format(java.util.Date())
+            val version = if (kind == "start") " · Xray $XRAY_CORE_VERSION" else ""
+            File(workDir(this), "xray.log")
+                .appendText("—— session $kind $stamp$version ——\n")
         } catch (e: Exception) {
             // Logging must never break the tunnel.
         }
@@ -3329,6 +3385,12 @@ class XrayVpnService : VpnService() {
         private const val CHANNEL = "xray_status"
         private const val NOTIFICATION_ID = 2
         private const val TAG = "XrayVpnService"
+        // Build 2183 (diag bundle F7): the bundled Xray
+        // core's pinned version — patterniha's XTLS build.
+        // The Dart side's xrayCoreVersion is the same pin;
+        // a core swap updates both, never one alone.
+        private const val XRAY_CORE_VERSION =
+            "XTLS v26.11.1 (patterniha/xray-core @ 12fd84e)"
         private const val MTU = 1500
 
         /** Build 2080: the initial ChainSupervisor grace for a

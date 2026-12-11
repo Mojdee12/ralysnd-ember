@@ -141,14 +141,14 @@ class _MozillaServers extends StatefulWidget {
 class _MozillaServersState extends State<_MozillaServers> {
   List<Location> _locations = [];
   bool _loading = true;
-  bool _pinging = false;
   String _query = '';
 
   // Build 2074 (audit item 17): a failed load is its own
-  // state (with Retry), not "no servers found"; a failed
-  // Ping-all marks the numbers it left behind as stale.
+  // state (with Retry), not "no servers found".
+  // Build 2183: the Ping-all button is removed (owner
+  // order — no Ping All / Test All); the stale marker it
+  // fed is gone with it.
   bool _loadFailed = false;
-  bool _pingsStale = false;
 
   @override
   void initState() {
@@ -181,27 +181,6 @@ class _MozillaServersState extends State<_MozillaServers> {
           _loadFailed = true;
         });
       }
-    }
-  }
-
-  Future<void> _pingAll() async {
-    setState(() => _pinging = true);
-    try {
-      final list = await widget.core.call(
-        (api) => api.pingLocations([for (final l in _locations) l.code]),
-      );
-      if (mounted) {
-        setState(() {
-          _locations = list.locations;
-          _pingsStale = false;
-        });
-      }
-    } catch (_) {
-      // Build 2074 (audit item 17): the old numbers stay, but
-      // they are marked stale — they no longer look fresh.
-      if (mounted) setState(() => _pingsStale = true);
-    } finally {
-      if (mounted) setState(() => _pinging = false);
     }
   }
 
@@ -281,23 +260,10 @@ class _MozillaServersState extends State<_MozillaServers> {
                       // the same screen (the A48-04 class,
                       // removed from WireGuard in 2149). The
                       // shell BACK is the one way out.
-                      actions: [
-                        if (_pinging)
-                          const SizedBox(
-                            width: 19,
-                            height: 19,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Ember.orange,
-                            ),
-                          )
-                        else
-                          MapGhostButton(
-                            icon: Icons.bolt_rounded,
-                            label: l.pingAll,
-                            onTap: () => unawaited(_pingAll()),
-                          ),
-                      ],
+                      // Build 2183: the Ping-all action is
+                      // removed (owner order — no Ping All /
+                      // Test All); locations keep the pings
+                      // the load fetched.
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -457,7 +423,6 @@ class _MozillaServersState extends State<_MozillaServers> {
                         (selection.isEmpty && shown[i].recommended),
                     onTap: () => _pick(shown[i].code),
                     divider: i < shown.length - 1,
-                    stale: _pingsStale,
                   ),
                   childCount: shown.length,
                 ),
@@ -529,7 +494,6 @@ class _LocationRow extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.divider = true,
-    this.stale = false,
   });
   final Location location;
   final bool selected;
@@ -538,11 +502,6 @@ class _LocationRow extends StatelessWidget {
   /// A hairline under an UNSELECTED row (unselected rows wear no
   /// box in sample 5 — dividers on the sheet instead).
   final bool divider;
-
-  /// Build 2074 (audit item 17): the last Ping-all failed, so
-  /// this row's ping is an old number — rendered dimmed and
-  /// labelled stale instead of looking fresh.
-  final bool stale;
 
   @override
   Widget build(BuildContext context) {
@@ -582,14 +541,9 @@ class _LocationRow extends StatelessWidget {
             '${latDigits(ms)} ${l.msUnit}',
             style: TextStyle(
               fontSize: Ember.fontBody,
-              // Build 2074 (audit item 17): stale pings dim.
-              color: stale ? MapUi.faint : mapPingColor(ms),
+              color: mapPingColor(ms),
             ),
           ),
-          if (stale) ...[
-            const SizedBox(width: 5),
-            Text('stale', style: Ember.caption.copyWith(color: MapUi.faint)),
-          ],
         ] else if (location.pingError.isNotEmpty) ...[
           Text(
             AppLocalizations.of(context).emberServersFailed,
@@ -1008,7 +962,26 @@ class _V2rayServersState extends State<_V2rayServers> {
     required void Function(String bestName, int bestMs) record,
   }) async {
     if (xray.scanRunning) {
+      // Build 2183: a tap during another scan used to stop
+      // it and run nothing — the group Ping looked dead.
+      // Stop the other scan and SAY so; the next tap runs
+      // this group. Our own run still toggles off silently
+      // (the button reads Stop while it runs).
+      final ownRun = _pingGroupKey == key;
       if (_pingGroupKey == key) xray.stopTestAll();
+      if (!ownRun) {
+        xray.stopTestAll();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                AppLocalizations.of(context)
+                    .emberServersStoppingPreviousScanTapAgain,
+              ),
+            ),
+          );
+        }
+      }
       return;
     }
     if (members.isEmpty) return;
@@ -1124,6 +1097,26 @@ class _V2rayServersState extends State<_V2rayServers> {
                   .where((s) => 'sub:${s.id}' == _groupSel)
                   .firstOrNull
             : null;
+        // Build 2183: the selected group's recorded ping
+        // summary (the same line as the Accounts band) —
+        // the Manual group reads the loose fields on
+        // settings. Null when no group is selected, so the
+        // row below renders only in the scoped-ping state.
+        final String? groupPingSummary = pingKeyF == null
+            ? null
+            : selSubF != null
+            ? pingSummaryText(
+                l,
+                selSubF.bestPingName,
+                selSubF.bestPingMs,
+                selSubF.lastPingMs,
+              )
+            : pingSummaryText(
+                l,
+                xray.settings.looseBestPingName,
+                xray.settings.looseBestPingMs,
+                xray.settings.looseLastPingMs,
+              );
         // The pushed page's top row state (pageLead mode):
         // derived exactly like _StatusStrip below.
         final stripOn = xray.state.running && !xray.warpSession;
@@ -1313,21 +1306,14 @@ class _V2rayServersState extends State<_V2rayServers> {
                               if (v == 'keepFastest') {
                                 unawaited(_keepFastestFlow());
                               }
-                              if (v == 'pingGroup' &&
-                                  pingKeyF != null &&
-                                  pingMembersF != null &&
-                                  pingRecordF != null) {
-                                unawaited(
-                                  _pingGroup(
-                                    key: pingKeyF,
-                                    members: pingMembersF,
-                                    record: pingRecordF,
-                                  ),
-                                );
-                              }
-                              if (v == 'pingSweep') {
-                                unawaited(_runPingSweep2147());
-                              }
+                              // Build 2183: the Sort menu's
+                              // 'Ping this group' item is gone —
+                              // the group ping is a visible action
+                              // under the chip strip now — and the
+                              // global 'Ping sweep all configs'
+                              // item is gone with it (owner order:
+                              // no Ping All / Test All, per-group
+                              // ping only).
                               if (v == 'updateSubs') {
                                 unawaited(_updateAllSubs2170());
                               }
@@ -1383,19 +1369,6 @@ class _V2rayServersState extends State<_V2rayServers> {
                                   value: 'keepFastest',
                                   child: Text(AppLocalizations.of(context).emberServersKeepFastestN),
                                 ),
-                              if (pingKeyF != null)
-                                PopupMenuItem(
-                                  value: 'pingGroup',
-                                  child: Text(
-                                    _pingGroupKey == pingKeyF
-                                        ? AppLocalizations.of(context).emberServersStopPing
-                                        : AppLocalizations.of(context).emberServersPingThisGroup,
-                                  ),
-                                ),
-                               PopupMenuItem(
-                                value: 'pingSweep',
-                                child: Text(AppLocalizations.of(context).emberServersPingSweepAllConfigs),
-                              ),
                               // Build 2170 (F2): the
                               // subscription actions the 2168
                               // verdict found missing on this
@@ -1520,6 +1493,57 @@ class _V2rayServersState extends State<_V2rayServers> {
                           ],
                         ),
                       ),
+                      // Build 2183: the selected group's ping,
+                      // visible — the summary the group ping
+                      // records (the same line as the Accounts
+                      // band) plus its own Ping / Stop action.
+                      // The Sort menu used to bury this behind
+                      // ⋮, and the only always-visible ping was
+                      // the global sweep, removed below. The
+                      // button hides when the group has nothing
+                      // to ping — an empty group is not a dead
+                      // button; the summary still says so.
+                      // pingKeyF / pingMembersF / pingRecordF
+                      // are all set exactly when
+                      // groupPingSummary is non-null.
+                      if (groupPingSummary != null) ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                groupPingSummary,
+                                style: Ember.caption,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (pingMembersF != null &&
+                                pingMembersF.isNotEmpty)
+                              TextButton(
+                                onPressed: () => unawaited(
+                                  _pingGroup(
+                                    key: pingKeyF!,
+                                    members: pingMembersF,
+                                    record: pingRecordF!,
+                                  ),
+                                ),
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  minimumSize: const Size(0, 40),
+                                ),
+                                child: Text(
+                                  _pingGroupKey == pingKeyF
+                                      ? AppLocalizations.of(context)
+                                            .emberServersStopPing
+                                      : AppLocalizations.of(context)
+                                            .emberServersPingThisGroup,
+                                  style: _headerActionStyle,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       // The protocol chips, slimmed to one compact row so
                       // the config rows get the panel's height.
@@ -1784,11 +1808,6 @@ class _V2rayServersState extends State<_V2rayServers> {
     );
   }
 
-  /// Build 2147 (feature #21a): the V2Ray page's manual
-  /// ping sweep — every config delay-tested once; the
-  /// tallies land in a snackbar.
-  bool _sweeping2147 = false;
-
   /// Build 2170 (F2): the Sort menu's subscription update
   /// runs — busy state that cannot stack (the build 2092
   /// item-28 standard the Subscriptions page's own buttons
@@ -1882,24 +1901,14 @@ class _V2rayServersState extends State<_V2rayServers> {
     }
   }
 
-  Future<void> _runPingSweep2147() async {
-    if (_sweeping2147) return;
-    setState(() => _sweeping2147 = true);
-    try {
-      final r = await xray.runPingSweep();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              AppLocalizations.of(context).emberServersPingSweepTestedAnswered((r.tested).toString(), (r.answered).toString(), (r.cut).toString()),
-            ),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _sweeping2147 = false);
-    }
-  }
+  // Build 2183: the V2Ray page's manual ping sweep
+  // (build 2147, feature #21a — every config delay-tested
+  // once, tallies in a snackbar) is removed — a global ping
+  // over every config is a Ping All by another name (owner
+  // order: no Ping All / Test All, per-group ping only).
+  // The automatic 2147 housekeeping sweep
+  // (xray.runPingSweep, controller-side) is untouched;
+  // only this page's manual trigger is gone.
 }
 
 extension<T> on Iterable<T> {

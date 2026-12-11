@@ -33,6 +33,9 @@ class _ServersPageState extends State<ServersPage> {
   DateTime? _pingedAt;
   String _country = '';
   bool _testing = false;
+  // Build 2183: why the last server-list fetch failed ('' when it
+  // worked) — shown on this page instead of journal-only.
+  String _fetchError = '';
 
   /// The choice being saved ('' recommended, 'fastest', or a code).
   String? _busy;
@@ -54,6 +57,7 @@ class _ServersPageState extends State<ServersPage> {
       setState(() {
         _locations = list.locations;
         _pingedAt = list.pingedAt;
+        _fetchError = list.fetchError;
         if (config['proxy'] case {'country': final String country}) {
           _country = country;
         }
@@ -198,6 +202,19 @@ class _ServersPageState extends State<ServersPage> {
           Padding(
             padding: const EdgeInsetsDirectional.fromSTEB(4, 0, 4, 8),
             child: Text(delayLine, style: muted),
+          ),
+        // Build 2183: a failed server-list refresh is shown here, in
+        // plain words, instead of living only in the core's journal.
+        // With locations it means the list is the last saved one.
+        if (_fetchError.isNotEmpty)
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(4, 0, 4, 8),
+            child: Text(
+              _fetchError,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
           ),
         if (_locations == null)
           const Padding(

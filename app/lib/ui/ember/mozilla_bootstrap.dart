@@ -177,6 +177,16 @@ class MozillaBootstrap extends ChangeNotifier {
       'relay' =>
         l?.emberMozillaBootstrapBootstrapViaCloudflareRelay ??
         'Bootstrap via Cloudflare relay on next connect',
+      // Build 2183 (F1): the shared pool's manifest is EMPTY
+      // by design (auto_relay.go:26-30) — picking 'shared'
+      // arms a pool with zero nodes, so the line must say no
+      // relay host is configured instead of promising a
+      // handoff through a pool that cannot carry one. No host
+      // is invented here; the settings toggle carries the
+      // same note (emberMozillaBootstrapSharedRelaySub).
+      'shared' =>
+        l?.emberMozillaBootstrapSharedRelayNoHost ??
+        'Shared relay: no relay host configured — the pool has no nodes yet.',
       _ =>
         l?.emberMozillaBootstrapBootstrapViaOnNext(donorName(donor, l)) ??
         'Bootstrap via ${donorName(donor)} on next connect',

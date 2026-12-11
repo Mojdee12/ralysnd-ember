@@ -198,7 +198,7 @@ class AndroidCore {
   /// Opens a client of the core, starting the core (off) when it does not
   /// run; it throws [CoreUnavailable] until the core answers.
   Future<CoreApi> connect() async {
-    if (await _channel.invokeMethod<bool>('isRunning') != true) {
+    if (await _probeRunning() != true) {
       try {
         await _channel.invokeMethod<void>('startCore');
       } on PlatformException catch (e) {
@@ -224,6 +224,29 @@ class AndroidCore {
     } on CoreUnavailable {
       // Started, and its API is still coming up.
       throw const CoreUnavailable(CoreProblem.starting);
+    }
+  }
+
+  /// Build 2183 (L3): the isRunning probe. MainActivity's
+  /// handler surfaces a core-init failure as
+  /// PlatformException('core_init_failed') (a static-init
+  /// throw crossing the channel instead of killing the app,
+  /// the 2182 defense-in-depth half); it maps to
+  /// [CoreUnavailable] here, like the startCore failure
+  /// below — it must never propagate raw, or
+  /// CoreController's poll counts it as an API error and
+  /// retries into a spin.
+  Future<bool?> _probeRunning() async {
+    try {
+      return await _channel.invokeMethod<bool>('isRunning');
+    } on PlatformException catch (e) {
+      if (e.code == 'core_init_failed') {
+        throw CoreUnavailable(
+          CoreProblem.exited,
+          e.message ?? 'the core did not start',
+        );
+      }
+      rethrow;
     }
   }
 

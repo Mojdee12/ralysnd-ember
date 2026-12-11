@@ -1971,6 +1971,32 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
                 if (_p.security == 'tls' || _p.security == 'reality') ...[
                   _text('sni', 'SNI'),
                   _text('alpn', 'ALPN'),
+                  // Build 2183 (feature #8): the per-profile
+                  // TLS/uTLS fingerprint choice — Chrome /
+                  // Firefox / Safari / Edge, or Auto (empty:
+                  // no explicit fingerprint). The picker
+                  // writes the same `fingerprint` field the
+                  // free-text row below edits, so a custom
+                  // value typed there still saves; the picker
+                  // reads Auto for any value outside the
+                  // four, and the link parser already
+                  // preserves `fp` from share links.
+                  _dropdown<String>(
+                    AppLocalizations.of(context).emberProfileEditorFingerprintUtls,
+                    tlsFingerprintChoices.contains(_v('fingerprint'))
+                        ? _v('fingerprint')
+                        : '',
+                    const [
+                      ('', 'Auto'),
+                      ('chrome', 'Chrome'),
+                      ('firefox', 'Firefox'),
+                      ('safari', 'Safari'),
+                      ('edge', 'Edge'),
+                    ],
+                    (v) => setState(
+                      () => _fields['fingerprint']?.text = v,
+                    ),
+                  ),
                   _text(
                     'fingerprint',
                     AppLocalizations.of(context).emberProfileEditorFingerprintUtls,

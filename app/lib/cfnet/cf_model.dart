@@ -196,7 +196,6 @@ enum TunnelShape {
   xhttpH2Frag('xhttp_h2_frag'),
   masqueH2('masque_h2'),
   warp('warp'),
-  chainTor('chain_tor'),
   chainPsiphon('chain_psiphon');
 
   const TunnelShape(this.key);

@@ -131,7 +131,7 @@ object CfShape {
             TunnelShape.XHTTP_H2_STREAM -> applyXhttp(stream, tls, network, "h2", "stream-up", fragment = false)
             TunnelShape.XHTTP_H11 -> applyXhttp(stream, tls, network, "http/1.1", "packet-up", fragment = false)
             TunnelShape.XHTTP_H2_FRAG -> applyXhttp(stream, tls, network, "h2", "packet-up", fragment = true)
-            TunnelShape.MASQUE_H2, TunnelShape.WARP, TunnelShape.CHAIN_TOR, TunnelShape.CHAIN_PSIPHON -> false
+            TunnelShape.MASQUE_H2, TunnelShape.WARP, TunnelShape.CHAIN_PSIPHON -> false
         }
     }
 
@@ -198,7 +198,7 @@ object CfShape {
         val xhttp = network in ShapeSpec.XHTTP_NETWORKS
         return when (spec.shape) {
             TunnelShape.AS_IS, TunnelShape.MASQUE_H2, TunnelShape.WARP,
-            TunnelShape.CHAIN_TOR, TunnelShape.CHAIN_PSIPHON -> emptyMap()
+            TunnelShape.CHAIN_PSIPHON -> emptyMap()
             TunnelShape.CHROME, TunnelShape.FIREFOX, TunnelShape.SAFARI, TunnelShape.RANDOMIZED,
             TunnelShape.IOS, TunnelShape.EDGE, TunnelShape.ANDROID -> plain + ("fp" to spec.shape.key)
             // `cs` is what turns the `unsafe` fingerprint on (CfUnfilter.shape), and with it the ALPN
