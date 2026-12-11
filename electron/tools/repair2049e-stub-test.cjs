@@ -321,6 +321,15 @@ function extractFn(src, marker) {
       extractFn(appSrc, 'function noteMetricsPortConnected'),
       extractFn(appSrc, 'function xrayConnectOpts'),
       extractFn(appSrc, 'function singboxConnectOpts'),
+      /* BUILD 2064 (M-1): startV2rayDonorFace now routes custom
+       * profiles through customConnectPlan (named refusals before
+       * anything starts) and notes the connect via
+       * noteCustomConnected — both live outside the donor chunk,
+       * so pull them verbatim too (H-6c died with "Bootstrap via
+       * v2ray failed", hop 0/0, without them: EP.isCustomProfile
+       * was undefined on the harness stub below). */
+      extractFn(appSrc, 'function customConnectPlan'),
+      extractFn(appSrc, 'function noteCustomConnected'),
       extractFn(appSrc, 'function v2rayProofOpts'),
       extractFn(appSrc, 'function newClashSecret'),
       extractFn(appSrc, 'async function startV2rayDonorFace'),
@@ -341,6 +350,16 @@ function extractFn(src, marker) {
     const EP = {
       buildXrayConfig: () => ({}),
       buildSingboxConfig: () => ({}),
+      /* BUILD 2064 (M-1): the custom-profile surface the donor
+       * face now consults — constants + predicate mirror
+       * profiles.js verbatim (CUSTOM_PROTOCOL='custom',
+       * CUSTOM_OUTBOUND_PROTOCOL='custom-outbound'); the builder
+       * stub is never reached by H-6b/H-6c's regular profiles. */
+      CUSTOM_PROTOCOL: 'custom',
+      CUSTOM_OUTBOUND_PROTOCOL: 'custom-outbound',
+      isCustomProfile: p => !!p && (p.protocol === 'custom' || p.protocol === 'custom-outbound'),
+      buildCustomXrayConfig: () => { throw new Error('harness: custom builder not stubbed'); },
+      EMBER_PROOF_INBOUND_TAG: 'ember-proof-socks',
     };
     const BYEDPI = { socksPort: 12345, startForHop: async () => { S.hopStarts++; }, stopForHop: async () => { S.hopStops++; } };
     const appSettings = { tunMode: false };       // proxyMode for the donor faces

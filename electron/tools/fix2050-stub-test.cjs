@@ -404,6 +404,23 @@ const SYNC_IO_DISPOSITIONS = [
   ['host/http-api.js', 'mkdirSync', '#22', 'port-file directory creation, once per process start'],
   ['host/http-api.js', 'writeFileSync', '#22', 'port-file write, once per process start — must be on disk before the window opens (durability-before-open, cf. #4)'],
   ['host/http-api.js', 'unlinkSync', '#22', 'port-file removal, once per server shutdown'],
+  /* host/geo-assets.js — audit site #29 (BUILD 2064 L-1).
+   * Verified per site 2026-12-12: update/reset are Settings-click
+   * only (nothing fetches or writes by default); status/assetDir
+   * are the read legs — assetDir runs per Xray spawn (connect +
+   * ping/speed/validate throwaways), so its cost is one small
+   * meta.json read + two stats, with the .dat hash reads cached
+   * by ino+ctime+mtime+size (hashCache) and only re-read on
+   * change. Writes are bounded by the 64 MiB zip/.dat caps. */
+  ['host/geo-assets.js', 'readFileSync', '#29 (BUILD 2064 L-1)', 'meta.json (small, own-written) per status/assetDir read; geoip/geosite .dat only on hashCache miss (ino+ctime+mtime+size key) — per-spawn cost is the meta read + stats, never a per-spawn re-hash of MBs'],
+  ['host/geo-assets.js', 'statSync', '#29 (BUILD 2064 L-1)', 'the two .dat stats that key the hash cache + size check in readGeneration — the #1/#2 cache-key cost, per status/assetDir'],
+  ['host/geo-assets.js', 'existsSync', '#29 (BUILD 2064 L-1)', 'status() meta.json presence probe (bundled-vs-incomplete wording) + update activation swap checks — click/status cadence, fixed paths'],
+  ['host/geo-assets.js', 'mkdirSync', '#29 (BUILD 2064 L-1)', 'update only (Settings click): geo-assets base + staging dir creation — staging the validated pair IS the operation'],
+  ['host/geo-assets.js', 'writeFileSync', '#29 (BUILD 2064 L-1)', 'update only: the two capped (64 MiB) .dat files + meta.json into staging, and the small xray -test config in coreTestPair — user-initiated, bounded, never a poll/connect leg'],
+  ['host/geo-assets.js', 'renameSync', '#29 (BUILD 2064 L-1)', 'update only: atomic activation swap (current->swap-old->previous, staging->current) with restore-on-failure — rename atomicity is the correctness property, async would not improve it'],
+  ['host/geo-assets.js', 'rmSync', '#29 (BUILD 2064 L-1)', 'reset (Settings click) deletes current+previous generations; update/reset sweep staging leftovers — explicit user action, own userData subtree only'],
+  ['host/geo-assets.js', 'readdirSync', '#29 (BUILD 2064 L-1)', 'sweepStaging: one readdir of the geo-assets base dir on update/reset to drop crash-leftover staging-* dirs — tiny own dir, click cadence'],
+  ['host/geo-assets.js', 'unlinkSync', '#29 (BUILD 2064 L-1)', 'coreTestPair temp test-config removal on settle/error — brackets one user-initiated xray -test invocation (cf. #24)'],
 ];
 /* BUILD 2062 FIX (audit #25): the ONLY allowed sync spawns — the
  * sync-settle helpers, session-end quit path only (async cannot run

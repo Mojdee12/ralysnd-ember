@@ -675,11 +675,21 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
      appSrc.includes("lanSharing: settingGet('lanSharing')") &&
      toggleConnectSrc.includes('xrayConnectOpts('),
     'E LAN auth chain: toggleConnect reads the password from the vault ONLY, pairs it with settings.lanAuthUser, and passes lanAuth+lanSharing into buildXrayConfig (emitted auth proven in A)');
-  ok(toggleConnectSrc.includes("if (settingGet('byedpiHop') === true) {") &&
+  /* BUILD 2064 (M-1 custom profiles): the hop guard gained
+   * !customBuilt — a custom profile refuses the hop BY NAME in
+   * customConnectPlan before anything starts, so the hop is
+   * never started for it. For NON-custom profiles the chain is
+   * unchanged: startForHop still precedes buildXrayConfig in
+   * toggleConnect, hop still chains 127.0.0.1:BYEDPI.socksPort,
+   * stopForHop still runs on disconnect and on connect failure. */
+  ok(toggleConnectSrc.includes("if (!customBuilt && settingGet('byedpiHop') === true) {") &&
      toggleConnectSrc.includes('await BYEDPI.startForHop();') &&
+     toggleConnectSrc.indexOf('await BYEDPI.startForHop();') <
+       toggleConnectSrc.indexOf('EP.buildXrayConfig(p, connectOpts)') &&
      toggleConnectSrc.includes('hop = { host: \'127.0.0.1\', port: BYEDPI.socksPort };') &&
-     (toggleConnectSrc.match(/BYEDPI\.stopForHop\(\)/g) || []).length >= 2,
-    'E ByeDPI hop chain: toggleConnect starts ciadpi BEFORE building the config, chains through 127.0.0.1:20864, and stops the hop on disconnect AND on connect failure');
+     (toggleConnectSrc.match(/BYEDPI\.stopForHop\(\)/g) || []).length >= 2 &&
+     appSrc.includes("if (settingGet('byedpiHop') === true) bad.push('the ByeDPI hop');"),
+    'E ByeDPI hop chain: toggleConnect starts ciadpi BEFORE building the config, chains through 127.0.0.1:20864, and stops the hop on disconnect AND on connect failure (BUILD 2064: custom profiles refuse the hop by name in customConnectPlan, never start it)');
   ok(appSrc.includes("fakeDns: settingGet('fakeDns')") && appSrc.includes("domainStrategy: settingGet('domainStrategy')") &&
      appSrc.includes("sniffing: settingGet('sniffing')") && appSrc.includes("remoteDns: settingGet('remoteDns')") &&
      appSrc.includes("localDns: settingGet('localDns')") && toggleConnectSrc.includes('xrayConnectOpts('),

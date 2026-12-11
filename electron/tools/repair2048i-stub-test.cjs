@@ -603,9 +603,16 @@ async function part2(EC) {
     menuItem(menu, 'All protocols').onclick({ stopPropagation() {} });
     t2(serversFilter === 'all', 'Servers filter menu: All protocols restores the filter');
     bImport.onclick(); menu = lastMenu();
-    t2(!!menuItem(menu, 'Paste link…') && !!menuItem(menu, 'QR image…') && !!menuItem(menu, 'Add subscription…'),
-      'Import menu: Paste link / file / QR image / Add subscription all offered');
-    menuItem(menu, 'Paste link…').onclick({ stopPropagation() {} }); await tick();
+    /* BUILD 2064 (M-1 custom import): the paste entry was renamed
+     * 'Paste link or JSON…' (it now also accepts a full Xray JSON
+     * config / single outbound) and the menu gained Add manually /
+     * Add custom config / Add custom outbound. The paste/QR/
+     * subscription effects below are exercised unchanged. */
+    t2(!!menuItem(menu, 'Paste link or JSON…') && !!menuItem(menu, 'Add manually…') &&
+       !!menuItem(menu, 'Add custom config…') && !!menuItem(menu, 'Add custom outbound…') &&
+       !!menuItem(menu, 'QR image…') && !!menuItem(menu, 'Add subscription…'),
+      'Import menu: Paste link or JSON / Add manually / Add custom config / Add custom outbound / QR image / Add subscription all offered (BUILD 2064 rename + custom entries)');
+    menuItem(menu, 'Paste link or JSON…').onclick({ stopPropagation() {} }); await tick();
     dlg = lastDialog(); parts = dialogParts(dlg);
     parts.input.value = VLESS; parts.ok.click(); await tick();
     t2(store.profiles.length === 1 && store.profiles[0].name === 'NodeA' && store.profiles[0].engine === 'v2ray',
