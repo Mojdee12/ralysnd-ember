@@ -146,7 +146,7 @@ const proxyOut = cfgFragHop.outbounds.find(o => o.tag === 'proxy');
 check('T4 fragment+hop: mask on proxy, proxy still dials through hop', proxyOut.streamSettings.finalmask.tcp[0].type === 'fragment' && proxyOut.streamSettings.sockopt.dialerProxy === 'byedpi-hop' && cfgFragHop.outbounds.some(o => o.tag === 'byedpi-hop'));
 check('T4 fragment random geometry', eq(proxyOut.streamSettings.finalmask.tcp[0].settings.lengths, ['60-240']) && eq(proxyOut.streamSettings.finalmask.tcp[0].settings.delays, ['6-24']));
 const cfgRules = P.buildXrayConfig(pv, { customRules: [{ type: 'field', domain: ['geosite:category-ads-all'], outboundTag: 'block' }] });
-check('T4 custom rule prepended first', cfgRules.routing.rules[0].outboundTag === 'block' && cfgRules.routing.rules[0].domain[0] === 'geosite:category-ads-all');
+check('T4 custom rule before preset, after internal metrics (BUILD 2063 F-1)', cfgRules.routing.rules[0].outboundTag === 'metrics' && cfgRules.routing.rules[1].outboundTag === 'block' && cfgRules.routing.rules[1].domain[0] === 'geosite:category-ads-all' && cfgRules.routing.rules[cfgRules.routing.rules.length - 1].outboundTag === 'proxy');
 check('T4 malformed custom rule throws (never silently dropped)', throws(() => P.buildXrayConfig(pv, { customRules: [{ type: 'field' }] }), /outboundTag/));
 const pvQuic = P.parseLink('vless://11111111-2222-3333-4444-555555555555@q.example.net:443?security=aes-128-gcm&key=QUICKEY&type=quic#QUIC');
 const cfgQuic = P.buildXrayConfig(pvQuic, {});

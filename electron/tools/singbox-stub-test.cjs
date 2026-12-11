@@ -81,7 +81,7 @@ throws('naive without credentials fails import', () => EP.parseLink('naive+https
 throws('unknown scheme still fails import', () => EP.parseLink('foo://x@y:1#z'), /Unsupported/);
 
 /* ---------- buildSingboxConfig: shape per protocol ---------- */
-const SETTINGS = { remoteDns: 'https://dns.google/dns-query', dnsPreset: 'google', dnsTransport: 'doh', localDns: '8.8.8.8' };
+const SETTINGS = { remoteDns: 'https://8.8.8.8/dns-query', /* BUILD 2063 (C-2) v2rayNG verbatim */ dnsPreset: 'google', dnsTransport: 'doh', localDns: '8.8.8.8' };
 const built = {};
 for (const [key, profile] of Object.entries({ hysteria2: hy, tuic: tu, naive: nv, snell: sn, anytls: at })) {
   const cfg = EP.buildSingboxConfig(profile, SETTINGS);
@@ -94,7 +94,7 @@ for (const [key, profile] of Object.entries({ hysteria2: hy, tuic: tu, naive: nv
   check(key + ' config: outbound type/server/port', !!out && out.type === key &&
     out.server === profile.address && out.server_port === profile.port, JSON.stringify(out));
   check(key + ' config: dns carries the app resolver as an https server',
-    Array.isArray(cfg.dns && cfg.dns.servers) && cfg.dns.servers.some(s => s.type === 'https' && s.server === 'dns.google'),
+    Array.isArray(cfg.dns && cfg.dns.servers) && cfg.dns.servers.some(s => s.type === 'https' && s.server === '8.8.8.8'),
     JSON.stringify(cfg.dns));
 }
 check('hysteria2 outbound: obfs + server_ports + tls h3', (() => {

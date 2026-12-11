@@ -368,10 +368,24 @@ function createHttpApi(deps) {
     try { rel = decodeURIComponent(pathname); } catch { return sendJson(res, 400, { ok: false, error: 'bad path' }); }
     if (rel.includes('\0')) return sendJson(res, 400, { ok: false, error: 'bad path' });
     const isIndex = rel === '/' || rel === '/index.html';
+    /* BUILD 2063 (F-3): the two vendored QR libraries live in
+     * node_modules beside renderer/ and lazy-load from
+     * ../node_modules/... — over HTTP that resolves to
+     * /node_modules/... here, which the renderer-only static
+     * root 404d (QR image import could never load jsQR in
+     * the shipped app; the probe caught it). Exact allowlist
+     * only — no other path leaves renderer/. */
+    const VENDORED = {
+      '/node_modules/jsqr/dist/jsQR.js': ['jsqr', 'dist', 'jsQR.js'],
+      '/node_modules/qrcode-generator/qrcode.js': ['qrcode-generator', 'qrcode.js'],
+    };
+    const vendored = VENDORED[rel];
     const file = isIndex
       ? path.join(rendererDir, 'index.html')
-      : path.resolve(rendererDir, '.' + rel);
-    if (!isIndex && !(file === rendererDir || file.startsWith(rendererDir + path.sep))) {
+      : vendored
+        ? path.join(rendererDir, '..', 'node_modules', ...vendored)
+        : path.resolve(rendererDir, '.' + rel);
+    if (!isIndex && !vendored && !(file === rendererDir || file.startsWith(rendererDir + path.sep))) {
       return sendJson(res, 404, { ok: false, error: 'not found' });
     }
     let data;

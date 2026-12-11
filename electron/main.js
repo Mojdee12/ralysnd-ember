@@ -530,6 +530,7 @@ const DEFAULT_STATE = {
     // DNS defaults = v2rayNG's own, verbatim.
     remoteDns: 'https://8.8.8.8/dns-query', // BUILD 2063 (C-2): v2rayNG verbatim (AppConfig DNS_PROXY)
     dnsSplit: false, dnsHijack53: false, // BUILD 2063 (C-3): opt-in DNS structure, DEFAULT OFF; consumer: app.js connect opts -> profiles.js buildXrayConfig
+    customRules: [],         // BUILD 2063 (F-1): user routing rules [{id,name,enabled,domain,ip,port,network,protocol,inboundTag,outboundTag,balancerTag}]; consumer: app.js connect opts -> profiles.js compileRoutingRules/compileSingboxRules; empty = preset only, default config unchanged
     localDns: '8.8.8.8',
     socksPort: 10808,
     tunnelMtu: 0,            // BUILD 2062 (B-1): Tunnel MTU — 0 = Automatic (service default 1400), else 1280/1400/1500; consumer: app.js Tunnel MTU row + controllers.js tun.start opts.mtu → tun-manager → bridge -mtu → tunservice sessionMTU

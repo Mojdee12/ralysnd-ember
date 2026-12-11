@@ -10,6 +10,7 @@
       "host/**",
       "renderer/**",
       "node_modules/jsqr/dist/jsQR.js",
+      "node_modules/qrcode-generator/qrcode.js",
       "assets/**",
       "package.json"
     ],
@@ -36,6 +37,7 @@
   "version": "2.2.0",
   "dependencies": {
     "jsqr": "^1.4.0",
-    "koffi": "^3.3.8"
+    "koffi": "^3.3.8",
+    "qrcode-generator": "1.4.4"
   }
 }

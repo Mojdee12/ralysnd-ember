@@ -1,5 +1,6 @@
 'use strict';
-/* QR image decoding for the Servers import menu (2042).
+/* QR image decoding for the Servers import menu (2042) +
+ * QR generation for profile share (BUILD 2063, F-3).
  *
  * Self-registering on window as window.EmberQr — loaded by the
  * renderer like the other plain-script modules (script tag in
@@ -24,6 +25,18 @@
  *     long edge is at most 2048 px) -> getImageData -> the core.
  * Both return the decoded payload verbatim (a proxy link, or
  * several links one per line) or null when no QR code is found.
+ *
+ * Generation (F-3): the encoder is qrcode-generator 1.4.4
+ * (Kazuhiko Arase, MIT, pinned dependency like jsQR; its
+ * single file ships via the electron-builder "files" entry
+ * and lazy-loads the same way). Byte mode with a UTF-8
+ * stringToBytes, auto version (typeNumber 0), ECC M with an
+ * L fallback for long links; beyond version-40 capacity it
+ * throws a named error instead of drawing a broken code.
+ *   EmberQr.encodeModules(text) -> Promise<{count,isDark}>
+ *   EmberQr.encodeToCanvas(text, canvas, targetPx)
+ *     Integer module scale + 4-module quiet zone, black on
+ *     white (scannable beats on-brand for a QR code).
  */
 (function () {
   var MAX_EDGE = 2048;
@@ -84,10 +97,72 @@
     }
   }
 
+  var encodeLoadPromise = null;
+  function ensureEncoder() {
+    if (typeof window.qrcode === 'function') return Promise.resolve(window.qrcode);
+    if (encodeLoadPromise) return encodeLoadPromise;
+    encodeLoadPromise = new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = '../node_modules/qrcode-generator/qrcode.js';
+      s.onload = function () {
+        if (typeof window.qrcode === 'function') resolve(window.qrcode);
+        else reject(new Error('QR encoder loaded but did not register a global.'));
+      };
+      s.onerror = function () { reject(new Error('Could not load the QR encoder (qrcode-generator).')); };
+      document.head.appendChild(s);
+    });
+    return encodeLoadPromise;
+  }
+
+  async function encodeModules(text) {
+    var qrcode = await ensureEncoder();
+    qrcode.stringToBytes = function (s) {
+      return Array.from(new TextEncoder().encode(String(s)));
+    };
+    var lastErr = null;
+    for (var i = 0; i < 2; i++) {
+      var ecc = i === 0 ? 'M' : 'L';
+      try {
+        var qr = qrcode(0, ecc);
+        qr.addData(String(text), 'Byte');
+        qr.make();
+        return { count: qr.getModuleCount(), ecc: ecc,
+          isDark: function (row, col) { return qr.isDark(row, col); } };
+      } catch (e) { lastErr = e; }
+    }
+    throw new Error('This share link is too long for a QR code (' +
+      String(text).length + ' characters) — use Copy share link instead.' +
+      (lastErr ? '' : ''));
+  }
+
+  async function encodeToCanvas(text, canvas, targetPx) {
+    var enc = await encodeModules(text);
+    var quiet = 4;
+    var total = enc.count + quiet * 2;
+    var scale = Math.max(2, Math.floor((targetPx || 264) / total));
+    var size = total * scale;
+    canvas.width = size; canvas.height = size;
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#000000';
+    for (var row = 0; row < enc.count; row++) {
+      for (var col = 0; col < enc.count; col++) {
+        if (enc.isDark(row, col)) {
+          ctx.fillRect((col + quiet) * scale, (row + quiet) * scale, scale, scale);
+        }
+      }
+    }
+    return { modules: enc.count, ecc: enc.ecc, size: size };
+  }
+
   window.EmberQr = {
     decodeFromImageData: decodeFromImageData,
     decodeFromFile: decodeFromFile,
+    encodeModules: encodeModules,
+    encodeToCanvas: encodeToCanvas,
     // Exposed so tests/coordinators can await decoder readiness.
     _ready: ensureJsQR,
+    _encoderReady: ensureEncoder,
   };
 })();

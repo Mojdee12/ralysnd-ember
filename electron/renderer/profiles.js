@@ -1330,6 +1330,289 @@ function parseDnsHostsText(text) {
   resolveDnsHosts({ dnsHosts: list });
   return list;
 }
+
+/* ---------- BUILD 2063 (F-1): custom routing rules ----------
+ * The user-rule shape the Settings editor persists in
+ * settings.customRules (PattNG RoutingEditActivity field set,
+ * src2 rule_builder_model.dart matcher kinds):
+ *   { id, name, enabled, domain[], ip[], port, network[],
+ *     protocol[], inboundTag[], outboundTag, balancerTag }
+ * A field rule is an AND across fields, OR inside each list;
+ * first match wins; user rules run after the internal
+ * metrics/DNS-module rules and before the preset rules.
+ * Bare domain tokens compile to domain: (suffix match, the
+ * src2 semantics — Xray's bare-string keyword match would
+ * surprise); full:/keyword:/regexp:/geosite: pass verbatim.
+ * Legacy raw Xray field rules ({type:'field', ...}, the 2060
+ * builder shape) still compile verbatim after validation.
+ * Validation is total and named: an invalid ENABLED rule
+ * fails the config build with the rule's name — never
+ * silently dropped (a dropped rule routes traffic the user
+ * meant to steer) and never silently applied. Disabled rules
+ * are skipped at compile (the editor validates on save and
+ * on enable, so a disabled invalid rule cannot sneak in).
+ * Balancer tags compile to routing.balancers with a
+ * single-outbound selector (['proxy']) until F-5 lands a
+ * real pool — the editor says so; the core shape is real. */
+const ROUTING_OUTBOUND_TAGS = ['proxy', 'direct', 'block'];
+const ROUTING_PROTOCOLS = ['http', 'tls', 'quic', 'bittorrent'];
+const ROUTING_INBOUND_TAGS = ['socks-in'];
+function routingRuleLabel(r, i) {
+  const n = r && typeof r.name === 'string' ? r.name.trim() : '';
+  return n ? 'Routing rule "' + n + '"' : 'Custom routing rule ' + (i + 1);
+}
+function ruleList(v) {
+  const raw = Array.isArray(v) ? v : (typeof v === 'string' ? v.split(/[\n,]+/) : []);
+  const out = [];
+  for (const x of raw) {
+    const s = String(x == null ? '' : x).trim();
+    if (s && !out.includes(s)) out.push(s);
+  }
+  return out;
+}
+function isIpv4Literal(a) {
+  return /^\d+\.\d+\.\d+\.\d+$/.test(a) &&
+    a.split('.').every(o => Number(o) <= 255 && !(o.length > 1 && o[0] === '0'));
+}
+function isIpv6Literal(a) {
+  if (!a.includes(':') || !/^[0-9a-fA-F:.]+$/.test(a)) return false;
+  if ((a.match(/::/g) || []).length > 1) return false;
+  const halves = a.split('::');
+  let groups = 0;
+  for (const half of halves) {
+    if (!half) continue;
+    for (const g of half.split(':')) {
+      if (g.includes('.')) { if (!isIpv4Literal(g)) return false; groups += 2; }
+      else if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return false;
+      else groups++;
+    }
+  }
+  return halves.length === 2 ? groups <= 7 : groups === 8;
+}
+function validateDomainToken(tok, label) {
+  const hostOk = h => /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(h);
+  if (tok.startsWith('geosite:')) {
+    if (!/^geosite:[A-Za-z0-9!@._-]+$/.test(tok)) throw new Error(label + ': bad geosite token "' + tok + '"');
+    return tok;
+  }
+  if (tok.startsWith('regexp:')) {
+    try { new RegExp(tok.slice(7)); } catch { throw new Error(label + ': regexp domain "' + tok + '" does not compile'); }
+    if (tok.length === 7) throw new Error(label + ': empty regexp domain');
+    return tok;
+  }
+  if (tok.startsWith('keyword:')) {
+    if (tok.length === 8 || /\s/.test(tok)) throw new Error(label + ': bad keyword domain "' + tok + '"');
+    return tok;
+  }
+  for (const p of ['full:', 'domain:']) {
+    if (tok.startsWith(p)) {
+      if (!hostOk(tok.slice(p.length))) throw new Error(label + ': bad domain "' + tok + '"');
+      return tok;
+    }
+  }
+  if (!hostOk(tok)) {
+    throw new Error(label + ': bad domain "' + tok + '" — use a domain, or full:/keyword:/regexp:/geosite: prefixes');
+  }
+  return 'domain:' + tok;
+}
+function validateIpToken(tok, label) {
+  if (tok.startsWith('geoip:')) {
+    if (!/^geoip:[A-Za-z0-9!@._-]+$/.test(tok)) throw new Error(label + ': bad geoip token "' + tok + '"');
+    return tok;
+  }
+  const slash = tok.lastIndexOf('/');
+  if (slash > 0) {
+    const addr = tok.slice(0, slash), bits = tok.slice(slash + 1);
+    const v4 = isIpv4Literal(addr), v6 = !v4 && isIpv6Literal(addr);
+    if (!v4 && !v6) throw new Error(label + ': bad IP/CIDR "' + tok + '"');
+    if (!/^\d+$/.test(bits) || Number(bits) > (v4 ? 32 : 128)) {
+      throw new Error(label + ': bad CIDR prefix in "' + tok + '"');
+    }
+    return tok;
+  }
+  if (!isIpv4Literal(tok) && !isIpv6Literal(tok)) {
+    throw new Error(label + ': bad IP "' + tok + '" — use an IP, a CIDR, or geoip:');
+  }
+  return tok;
+}
+function parsePortSpec(spec, label) {
+  const out = [];
+  for (const tok of String(spec || '').split(',').map(s => s.trim()).filter(Boolean)) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(tok);
+    if (!m) throw new Error(label + ': bad port "' + tok + '" — use 443, 80,443 or 1000-2000');
+    const lo = Number(m[1]), hi = m[2] ? Number(m[2]) : lo;
+    if (lo < 1 || hi > 65535 || lo > hi) throw new Error(label + ': port range "' + tok + '" is outside 1-65535 or reversed');
+    out.push({ lo, hi });
+  }
+  return out;
+}
+/* Validate + normalize one user rule. Throws a named error.
+ * Returns the persistable shape (editor save + compile share
+ * this, so what saves is exactly what compiles). */
+function validateRoutingRule(r, i) {
+  const label = routingRuleLabel(r, i || 0);
+  if (!r || typeof r !== 'object' || Array.isArray(r)) throw new Error(label + ' is not an object');
+  const domain = ruleList(r.domain).map(t => validateDomainToken(t, label));
+  const ip = ruleList(r.ip).map(t => validateIpToken(t, label));
+  const portRanges = parsePortSpec(r.port || '', label);
+  const port = portRanges.map(x => x.lo === x.hi ? String(x.lo) : x.lo + '-' + x.hi).join(',');
+  const network = ruleList(r.network).map(s => s.toLowerCase());
+  for (const n of network) {
+    if (n !== 'tcp' && n !== 'udp') throw new Error(label + ': bad network "' + n + '" — tcp and/or udp');
+  }
+  const protocol = ruleList(r.protocol).map(s => s.toLowerCase());
+  for (const p of protocol) {
+    if (!ROUTING_PROTOCOLS.includes(p)) {
+      throw new Error(label + ': bad protocol "' + p + '" — ' + ROUTING_PROTOCOLS.join(', ') + ' (sniffed)');
+    }
+  }
+  const inboundTag = ruleList(r.inboundTag);
+  for (const t of inboundTag) {
+    if (!ROUTING_INBOUND_TAGS.includes(t)) {
+      throw new Error(label + ': unknown inbound tag "' + t + '" — this build has one user inbound: socks-in');
+    }
+  }
+  const outboundTag = typeof r.outboundTag === 'string' ? r.outboundTag.trim() : '';
+  const balancerTag = typeof r.balancerTag === 'string' ? r.balancerTag.trim() : '';
+  if (outboundTag && balancerTag) throw new Error(label + ' has both an outbound and a balancer tag — pick one');
+  if (!outboundTag && !balancerTag) throw new Error(label + ' has no outboundTag (proxy, direct, block, or a balancer tag)');
+  if (outboundTag && !ROUTING_OUTBOUND_TAGS.includes(outboundTag)) {
+    throw new Error(label + ': unknown outboundTag "' + outboundTag + '" — proxy, direct or block');
+  }
+  if (balancerTag && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(balancerTag)) {
+    throw new Error(label + ': bad balancer tag "' + balancerTag + '"');
+  }
+  const matchers = [domain.length, ip.length, portRanges.length, network.length, protocol.length, inboundTag.length]
+    .filter(Boolean).length;
+  if (!matchers) {
+    throw new Error(label + ' has no matcher — it would catch all traffic. Add a domain, IP, port, network, protocol or inbound, or use a routing preset');
+  }
+  /* Near-catch-alls are catch-alls: a sole matcher covering
+   * everything shadows every later rule and the preset. */
+  if (matchers === 1) {
+    if (portRanges.length === 1 && portRanges[0].lo === 1 && portRanges[0].hi === 65535) {
+      throw new Error(label + ' matches every port — that is a catch-all. Narrow it, or use a routing preset');
+    }
+    if (ip.includes('0.0.0.0/0') && ip.includes('::/0')) {
+      throw new Error(label + ' matches every IP — that is a catch-all. Narrow it, or use a routing preset');
+    }
+    if (network.length === 2) {
+      throw new Error(label + ' matches tcp+udp with nothing else — that is a catch-all. Add another matcher, or use a routing preset');
+    }
+    if (inboundTag.length) {
+      throw new Error(label + ' matches the whole socks-in inbound — that is a catch-all. Add another matcher, or use a routing preset');
+    }
+  }
+  return {
+    id: typeof r.id === 'string' ? r.id : '',
+    name: typeof r.name === 'string' ? r.name.trim().slice(0, 80) : '',
+    enabled: r.enabled !== false,
+    domain, ip, port, network, protocol, inboundTag, outboundTag, balancerTag,
+  };
+}
+function validateRoutingRules(rules) {
+  if (!Array.isArray(rules)) throw new Error('Custom routing rules must be a list');
+  return rules.map((r, i) => (r && r.type === 'field') ? r : validateRoutingRule(r, i));
+}
+/* Compile persisted rules to Xray field rules + balancers.
+ * Disabled user rules are skipped; enabled invalid rules
+ * throw. Raw {type:'field'} rules (2060 shape) pass verbatim
+ * after the same outbound/matcher checks. */
+function compileRoutingRules(rules) {
+  const out = [], balancers = [];
+  const addBalancer = tag => {
+    if (!balancers.some(b => b.tag === tag)) {
+      balancers.push({ tag, selector: ['proxy'], strategy: { type: 'random' } });
+    }
+  };
+  (Array.isArray(rules) ? rules : []).forEach((r, i) => {
+    const label = routingRuleLabel(r, i);
+    if (r && r.type === 'field') {
+      const hasOut = typeof r.outboundTag === 'string' && r.outboundTag;
+      const hasBal = typeof r.balancerTag === 'string' && r.balancerTag;
+      if (!hasOut && !hasBal) throw new Error(label + ' has no outboundTag');
+      if (hasOut && hasBal) throw new Error(label + ' has both an outbound and a balancer tag — pick one');
+      if (hasOut && !ROUTING_OUTBOUND_TAGS.concat(['byedpi-hop', 'metrics', 'dns-out']).includes(r.outboundTag)) {
+        throw new Error(label + ': unknown outboundTag "' + r.outboundTag + '"');
+      }
+      const hasMatcher = ['domain', 'ip', 'port', 'network', 'protocol', 'inboundTag', 'source', 'sourcePort', 'user', 'attrs']
+        .some(k => r[k] != null && r[k] !== '' && !(Array.isArray(r[k]) && !r[k].length));
+      if (!hasMatcher) throw new Error(label + ' has no matcher — it would catch all traffic');
+      if (hasBal) addBalancer(r.balancerTag);
+      out.push(r);
+      return;
+    }
+    if (r && r.enabled === false) return;
+    const n = validateRoutingRule(r, i);
+    const rule = { type: 'field' };
+    if (n.domain.length) rule.domain = n.domain;
+    if (n.ip.length) rule.ip = n.ip;
+    if (n.port) rule.port = n.port;
+    if (n.network.length) rule.network = n.network.join(',');
+    if (n.protocol.length) rule.protocol = n.protocol;
+    if (n.inboundTag.length) rule.inboundTag = n.inboundTag;
+    if (n.balancerTag) { rule.balancerTag = n.balancerTag; addBalancer(n.balancerTag); }
+    else rule.outboundTag = n.outboundTag;
+    out.push(rule);
+  });
+  return { rules: out, balancers };
+}
+/* Translate compiled field rules to sing-box route rules
+ * (1.14 shape, binary-proven: sniff action first so domain /
+ * protocol matchers see the sniffed destination, block is
+ * action:'reject', direct needs a direct outbound). Anything
+ * sing-box cannot express fails by rule name — a rule is
+ * never silently dropped on the sing-box path either. */
+function compileSingboxRules(rules) {
+  const compiled = compileRoutingRules(rules);
+  if (!compiled.rules.length) return { rules: [], needsDirect: false };
+  const out = [{ action: 'sniff' }];
+  let needsDirect = false;
+  compiled.rules.forEach((r, i) => {
+    const label = 'Custom routing rule ' + (i + 1);
+    if (r.balancerTag) throw new Error(label + ' uses balancer "' + r.balancerTag + '", which sing-box profiles cannot run — disable it or connect an Xray profile');
+    const sb = {};
+    for (const tok of ruleList(r.domain)) {
+      if (tok.startsWith('geosite:')) throw new Error(label + ' uses ' + tok + ', which sing-box profiles cannot run — disable it or connect an Xray profile');
+      if (tok.startsWith('full:')) (sb.domain = sb.domain || []).push(tok.slice(5));
+      else if (tok.startsWith('domain:')) (sb.domain_suffix = sb.domain_suffix || []).push(tok.slice(7));
+      else if (tok.startsWith('keyword:')) (sb.domain_keyword = sb.domain_keyword || []).push(tok.slice(8));
+      else if (tok.startsWith('regexp:')) (sb.domain_regex = sb.domain_regex || []).push(tok.slice(7));
+      else (sb.domain_keyword = sb.domain_keyword || []).push(tok); // raw bare = Xray keyword semantics
+    }
+    for (const tok of ruleList(r.ip)) {
+      if (tok.startsWith('geoip:')) throw new Error(label + ' uses ' + tok + ', which sing-box profiles cannot run — disable it or connect an Xray profile');
+      const cidr = tok.includes('/') ? tok : tok + (isIpv6Literal(tok) ? '/128' : '/32');
+      (sb.ip_cidr = sb.ip_cidr || []).push(cidr);
+    }
+    if (r.port) {
+      for (const x of parsePortSpec(String(r.port), label)) {
+        if (x.lo === x.hi) (sb.port = sb.port || []).push(x.lo);
+        else (sb.port_range = sb.port_range || []).push(x.lo + ':' + x.hi);
+      }
+    }
+    if (r.network) sb.network = ruleList(r.network);
+    if (r.protocol) {
+      const protos = ruleList(r.protocol);
+      for (const p of protos) {
+        if (p === 'bittorrent') throw new Error(label + ' matches protocol bittorrent, which sing-box cannot sniff — disable it or connect an Xray profile');
+      }
+      sb.protocol = protos;
+    }
+    if (r.inboundTag) {
+      const tags = ruleList(r.inboundTag);
+      if (tags.some(t => t !== 'socks-in')) throw new Error(label + ' matches an inbound sing-box profiles do not have — disable it or connect an Xray profile');
+      sb.inbound = ['in'];
+    }
+    if (r.outboundTag === 'block') sb.action = 'reject';
+    else if (r.outboundTag === 'direct') { sb.outbound = 'direct'; needsDirect = true; }
+    else if (r.outboundTag === 'proxy') sb.outbound = 'proxy';
+    else throw new Error(label + ' routes to "' + r.outboundTag + '", which sing-box profiles cannot run');
+    out.push(sb);
+  });
+  return { rules: out, needsDirect };
+}
+
 function buildXrayConfig(profile, opts) {
   const o = opts || {};
   const socksPort = o.socksPort || 10808;
@@ -1341,18 +1624,19 @@ function buildXrayConfig(profile, opts) {
     socksSettings.accounts = [{ user: String(o.lanAuth.user), pass: String(o.lanAuth.pass) }];
   }
   const rules = [];
-  /* BUILD 2060 — custom routing rules (v2rayNG completeness 3.2;
-   * src2 rule_builder_model.dart): user rules are prepended BEFORE the
-   * preset rules, in the user's order, so they always win. A malformed
-   * rule fails the build loudly with its index — never silently dropped
-   * (a dropped rule would route traffic the user meant to steer). */
+  /* BUILD 2060 + BUILD 2063 (F-1) — custom routing rules: the
+   * editor's user rules (settings.customRules) compile via
+   * compileRoutingRules and run in the user's order BEFORE
+   * the preset rules, so they always win over the preset —
+   * but AFTER the internal metrics / DNS-module / in-tunnel
+   * DNS rules below, which a user rule must never hijack
+   * (the 2060 shape prepended raw rules ahead of metrics).
+   * A malformed enabled rule fails the build loudly with its
+   * name — never silently dropped. No rules (or all
+   * disabled) compiles to nothing: the default config is
+   * byte-identical to the pre-editor shape. */
   const customRules = Array.isArray(o.customRules) ? o.customRules : [];
-  customRules.forEach((r, i) => {
-    if (!r || typeof r !== 'object' || typeof r.outboundTag !== 'string' || !r.outboundTag) {
-      throw new Error('Custom routing rule ' + (i + 1) + ' has no outboundTag');
-    }
-    rules.push(r);
-  });
+  const compiledCustom = compileRoutingRules(customRules);
   /* BUILD 2060 — log level (v2rayNG completeness 9.1): 'warning' is the
    * v2rayNG default; anything outside the allowlist falls back to it
    * rather than emitting a level Xray rejects. */
@@ -1390,6 +1674,10 @@ function buildXrayConfig(profile, opts) {
   const dnsSplit = o.dnsSplit === true;
   const dnsHijack = dnsSplit || o.dnsHijack53 === true;
   if (o.inTunnelDnsOnly && !dnsHijack) rules.push({ type: 'field', port: '53', outboundTag: 'proxy' });
+  /* BUILD 2063 (F-1): user rules after the internal rules
+   * above (the DNS-module rules splice in after metrics
+   * below, still ahead of these), before the preset. */
+  for (const r of compiledCustom.rules) rules.push(r);
   const preset = o.routingPreset || 'global';
   if (preset === 'direct-all') {
     rules.push({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' });
@@ -1503,7 +1791,8 @@ function buildXrayConfig(profile, opts) {
         : { enabled: true, destOverride: o.fakeDns ? ['http', 'tls', 'fakedns'] : ['http', 'tls'] },
     }],
     outbounds,
-    routing: { domainStrategy: o.domainStrategy || 'AsIs', rules }, // BUILD 2063 (C-1): v2rayNG/PattNG default
+    routing: { domainStrategy: o.domainStrategy || 'AsIs', rules,
+      ...(compiledCustom.balancers.length ? { balancers: compiledCustom.balancers } : {}) }, // BUILD 2063 (C-1/F-1)
   };
   if (accounting || dnsHijack) {
     if (accounting) cfg.stats = {};
@@ -1535,7 +1824,7 @@ function buildXrayConfig(profile, opts) {
     const servers = [];
     if (dnsSplit) {
       const directDomains = [];
-      for (const r of customRules) {
+      for (const r of compiledCustom.rules) { // BUILD 2063 (F-1): compiled domains (bare -> domain:)
         if (r.outboundTag === 'direct' && Array.isArray(r.domain)) directDomains.push(...r.domain);
       }
       if (preset === 'bypass-iran') directDomains.push('domain:ir', 'geosite:category-ir');
@@ -1698,6 +1987,18 @@ function buildSingboxConfig(profile, settings, opts) {
     outbounds,
     route: { final: 'proxy' },
   };
+  /* BUILD 2063 (F-1): custom routing rules on the sing-box
+   * path — translated by compileSingboxRules (sniff first,
+   * block = reject action, direct outbound added only when
+   * a rule routes direct). Untranslatable rules (geosite /
+   * geoip / balancer / bittorrent) throw by name here, at
+   * connect, never silently dropped. No rules = the exact
+   * pre-editor shape (no route.rules key). */
+  const sbRules = compileSingboxRules(Array.isArray(o.customRules) ? o.customRules : []);
+  if (sbRules.rules.length) {
+    cfg.route.rules = sbRules.rules;
+    if (sbRules.needsDirect) outbounds.push({ type: 'direct', tag: 'direct' });
+  }
   /* BUILD 2062 (M-3): sing-box traffic accounting. The Xray
    * metrics poller reads 127.0.0.1:49201/debug/vars, which
    * sing-box does not serve — sing-box sessions reported no
@@ -2114,4 +2415,363 @@ function parseMetricsVars(text) {
   return found ? { upBytes: up, downBytes: down } : null;
 }
 
-window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedupeProfiles, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, DOH_HOST_PINS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS, CREDENTIAL_TOP_KEYS };
+
+/* ---------- BUILD 2063 (F-2): profile editor model ----------
+ * Schema-driven full-field editor (PattNG ServerActivity
+ * field set = every field the parsers above carry after
+ * C-5). Pure model here; app.js renders it. Rules:
+ *  - profileEditorFields(protocol) -> descriptors
+ *    {key,label,section,type,options?,secret?,hint?}; key is
+ *    a params key, or a top-level key (name/address/port/
+ *    security/group/protocol), or a shadowTls pseudo-key.
+ *  - profileEditorValues(p) -> flat string/bool values.
+ *  - applyProfileEdits(original, values) -> NEW profile:
+ *    unknown params/top fields preserved verbatim, engine
+ *    recomputed, link regenerated via buildShareLink (the
+ *    credential-bearing link stays a vault field through
+ *    splitProfileSecrets on persist — never plaintext).
+ *  - validateProfile(p) throws named errors, never echoing
+ *    a credential value; it also builds the core config so
+ *    builder-level rejections (allowInsecure, bad
+ *    finalMask, missing sing-box fields) surface at save,
+ *    not at connect. Building is not connecting: a profile
+ *    can still fail on the wire, and the editor says so.
+ *  - blankProfile(protocol) for manual add. */
+const PROFILE_PROTOCOLS = ['vless', 'vmess', 'trojan', 'ss', 'socks', 'http',
+  'wireguard', 'masque', 'hysteria2', 'tuic', 'naive', 'snell', 'anytls'];
+const PROFILE_PROTOCOL_LABELS = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan',
+  ss: 'Shadowsocks', socks: 'SOCKS', http: 'HTTP', wireguard: 'WireGuard',
+  masque: 'MASQUE', hysteria2: 'Hysteria2', tuic: 'TUIC', naive: 'NaiveProxy',
+  snell: 'Snell', anytls: 'AnyTLS' };
+const SINGBOX_PROTOCOLS = ['hysteria2', 'tuic', 'naive', 'snell', 'anytls'];
+function editorField(key, label, section, type, extra) {
+  return Object.assign({ key, label, section, type: type || 'text' }, extra || {});
+}
+function profileEditorFields(protocol) {
+  const F = [];
+  const server = (secOptions) => {
+    F.push(editorField('name', 'Name', 'Server'));
+    F.push(editorField('protocol', 'Protocol', 'Server', 'select',
+      { options: PROFILE_PROTOCOLS.map(p => [p, PROFILE_PROTOCOL_LABELS[p]]) }));
+    F.push(editorField('address', 'Server address', 'Server'));
+    F.push(editorField('port', 'Port', 'Server', 'number'));
+    if (secOptions) F.push(editorField('security', 'Security', 'Server', 'select',
+      { options: secOptions.map(s => [s, s === 'tls' ? 'TLS' : s === 'reality' ? 'Reality' : 'None']) }));
+    F.push(editorField('group', 'Group', 'Server'));
+  };
+  const stream = () => {
+    F.push(editorField('network', 'Transport', 'Transport', 'select',
+      { options: ['tcp', 'ws', 'httpupgrade', 'grpc', 'xhttp', 'splithttp', 'h2', 'http', 'quic', 'kcp'].map(n => [n, n]) }));
+    F.push(editorField('host', 'Host', 'Transport'));
+    F.push(editorField('path', 'Path', 'Transport', 'text', { secret: true }));
+    F.push(editorField('serviceName', 'gRPC service name', 'Transport', 'text', { secret: true }));
+    F.push(editorField('headerType', 'Header type', 'Transport'));
+    F.push(editorField('mode', 'Mode (gRPC multi / XHTTP)', 'Transport'));
+    F.push(editorField('authority', 'gRPC authority', 'Transport'));
+    F.push(editorField('xhttpMode', 'XHTTP mode', 'Transport'));
+    F.push(editorField('xhttpExtra', 'XHTTP extra (JSON)', 'Transport', 'json'));
+    F.push(editorField('seed', 'KCP seed', 'Transport', 'password', { secret: true }));
+    F.push(editorField('kcpMtu', 'KCP MTU (0 = default)', 'Transport', 'number'));
+    F.push(editorField('kcpTti', 'KCP TTI (0 = default)', 'Transport', 'number'));
+    F.push(editorField('quicSecurity', 'QUIC security', 'Transport'));
+    F.push(editorField('quicKey', 'QUIC key', 'Transport', 'password', { secret: true }));
+  };
+  const tls = () => {
+    F.push(editorField('sni', 'SNI', 'TLS'));
+    F.push(editorField('fp', 'Fingerprint (uTLS)', 'TLS'));
+    F.push(editorField('alpn', 'ALPN', 'TLS'));
+    F.push(editorField('allowInsecure', 'Allow insecure (removed by the core — needs a pin)', 'TLS', 'bool'));
+    F.push(editorField('publicKey', 'Reality public key', 'TLS'));
+    F.push(editorField('shortId', 'Reality short ID', 'TLS', 'password', { secret: true }));
+    F.push(editorField('spiderX', 'Reality spiderX', 'TLS', 'password', { secret: true }));
+    F.push(editorField('mldsa65Verify', 'ML-DSA-65 verify (pqv)', 'TLS'));
+    F.push(editorField('echConfigList', 'ECH config list', 'TLS'));
+    F.push(editorField('echOutbound', 'ECH outbound (JSON)', 'TLS', 'json'));
+    F.push(editorField('verifyPeerCertByName', 'Verify peer cert by name (vcn)', 'TLS'));
+    F.push(editorField('pinnedPeerCertSha256', 'Pinned peer cert SHA-256 (pcs)', 'TLS'));
+    F.push(editorField('cipherSuites', 'Cipher suites (cs)', 'TLS'));
+    F.push(editorField('curvePreferences', 'Curve preferences (cp)', 'TLS'));
+    F.push(editorField('enableSessionResumption', 'Enable session resumption (esr)', 'TLS', 'bool'));
+  };
+  /* socks/http/wireguard/masque parsers also carry the C-5
+   * streamParamsFromQuery set — the editor must show every
+   * field the parser carries, even where the builder only
+   * consumes finalmask/sockopt for these protocols. */
+  const streamAdvanced = () => {
+    F.push(editorField('network', 'Transport', 'Transport'));
+    F.push(editorField('mode', 'Mode', 'Transport'));
+    F.push(editorField('authority', 'Authority', 'Transport'));
+    F.push(editorField('xhttpMode', 'XHTTP mode', 'Transport'));
+    F.push(editorField('xhttpExtra', 'XHTTP extra (JSON)', 'Transport', 'json'));
+    F.push(editorField('kcpMtu', 'KCP MTU (0 = default)', 'Transport', 'number'));
+    F.push(editorField('kcpTti', 'KCP TTI (0 = default)', 'Transport', 'number'));
+    F.push(editorField('echConfigList', 'ECH config list', 'TLS'));
+    F.push(editorField('echOutbound', 'ECH outbound (JSON)', 'TLS', 'json'));
+    F.push(editorField('verifyPeerCertByName', 'Verify peer cert by name (vcn)', 'TLS'));
+    F.push(editorField('pinnedPeerCertSha256', 'Pinned peer cert SHA-256 (pcs)', 'TLS'));
+    F.push(editorField('mldsa65Verify', 'ML-DSA-65 verify (pqv)', 'TLS'));
+    F.push(editorField('cipherSuites', 'Cipher suites (cs)', 'TLS'));
+    F.push(editorField('curvePreferences', 'Curve preferences (cp)', 'TLS'));
+    F.push(editorField('enableSessionResumption', 'Enable session resumption (esr)', 'TLS', 'bool'));
+  };
+  const advanced = () => {
+    F.push(editorField('finalMask', 'FinalMask (JSON)', 'Advanced', 'json'));
+    F.push(editorField('dialMode', 'Dial mode', 'Advanced'));
+    F.push(editorField('tcpUserTimeout', 'TCP user timeout (tut, 0 = default)', 'Advanced', 'number'));
+    F.push(editorField('muxOverride', 'Mux override', 'Advanced', 'select',
+      { options: [['', 'Inherit global'], ['on', 'On'], ['off', 'Off']] }));
+  };
+  switch (protocol) {
+    case 'vless':
+      server(['none', 'tls', 'reality']);
+      F.push(editorField('uuid', 'UUID', 'Credentials', 'password', { secret: true, required: true }));
+      F.push(editorField('encryption', 'Encryption', 'Credentials'));
+      F.push(editorField('flow', 'Flow', 'Credentials'));
+      stream(); tls(); advanced(); break;
+    case 'vmess':
+      server(['none', 'tls']);
+      F.push(editorField('uuid', 'UUID', 'Credentials', 'password', { secret: true, required: true }));
+      F.push(editorField('alterId', 'Alter ID', 'Credentials', 'number'));
+      F.push(editorField('cipher', 'Cipher', 'Credentials'));
+      stream(); tls(); advanced(); break;
+    case 'trojan':
+      server(['tls', 'none', 'reality']);
+      F.push(editorField('password', 'Password', 'Credentials', 'password', { secret: true, required: true }));
+      F.push(editorField('flow', 'Flow', 'Credentials'));
+      stream(); tls(); advanced(); break;
+    case 'ss':
+      server(['none', 'tls', 'reality']);
+      F.push(editorField('method', 'Method', 'Credentials', 'text', { required: true }));
+      F.push(editorField('password', 'Password', 'Credentials', 'password', { secret: true, required: true }));
+      F.push(editorField('shadowTlsHost', 'ShadowTLS host (empty = no ShadowTLS)', 'Credentials'));
+      F.push(editorField('shadowTlsPassword', 'ShadowTLS password', 'Credentials', 'password', { secret: true }));
+      F.push(editorField('shadowTlsVersion', 'ShadowTLS version', 'Credentials', 'number'));
+      stream(); tls(); advanced(); break;
+    case 'socks': case 'http':
+      server(null);
+      F.push(editorField('username', 'Username', 'Credentials', 'password', { secret: true }));
+      F.push(editorField('password', 'Password', 'Credentials', 'password', { secret: true }));
+      streamAdvanced(); advanced(); break;
+    case 'wireguard':
+      server(null);
+      F.push(editorField('secretKey', 'Secret key', 'Credentials', 'password', { secret: true, required: true }));
+      F.push(editorField('publicKey', 'Peer public key', 'Credentials'));
+      F.push(editorField('preSharedKey', 'Pre-shared key', 'Credentials', 'password', { secret: true }));
+      F.push(editorField('localAddress', 'Local addresses', 'Transport'));
+      F.push(editorField('mtu', 'MTU', 'Transport', 'number'));
+      F.push(editorField('remoteDNS', 'Remote DNS (IPs)', 'Transport'));
+      F.push(editorField('reserved', 'Reserved (a,b,c)', 'Transport'));
+      streamAdvanced(); advanced(); break;
+    case 'masque':
+      server(null);
+      F.push(editorField('secretKey', 'Secret key (WARP)', 'Credentials', 'password', { secret: true }));
+      F.push(editorField('publicKey', 'Public key', 'Credentials'));
+      F.push(editorField('localAddress', 'Local addresses', 'Transport'));
+      F.push(editorField('remoteDNS', 'Remote DNS (IPs)', 'Transport'));
+      F.push(editorField('headers', 'Headers (JSON)', 'Transport', 'json'));
+      F.push(editorField('host', 'Host', 'Transport'));
+      F.push(editorField('path', 'Path', 'Transport', 'text', { secret: true }));
+      F.push(editorField('sni', 'SNI', 'TLS'));
+      F.push(editorField('fp', 'Fingerprint (uTLS)', 'TLS'));
+      F.push(editorField('alpn', 'ALPN', 'TLS', 'select', { options: [['h3', 'h3'], ['h2', 'h2']] }));
+      F.push(editorField('allowInsecure', 'Allow insecure', 'TLS', 'bool'));
+      streamAdvanced(); advanced(); break;
+    case 'hysteria2':
+      server(null);
+      F.push(editorField('password', 'Password', 'Credentials', 'password', { secret: true, required: true }));
+      F.push(editorField('sni', 'SNI', 'TLS'));
+      F.push(editorField('alpn', 'ALPN', 'TLS'));
+      F.push(editorField('fp', 'Fingerprint (uTLS)', 'TLS'));
+      F.push(editorField('allowInsecure', 'Allow insecure', 'TLS', 'bool'));
+      F.push(editorField('obfs', 'Obfuscation', 'Transport'));
+      F.push(editorField('obfsPassword', 'Obfuscation password', 'Transport', 'password', { secret: true }));
+      F.push(editorField('mport', 'Port hopping (mport)', 'Transport'));
+      F.push(editorField('upMbps', 'Up Mbps (0 = unset)', 'Transport', 'number'));
+      F.push(editorField('downMbps', 'Down Mbps (0 = unset)', 'Transport', 'number'));
+      break;
+    case 'tuic':
+      server(null);
+      F.push(editorField('uuid', 'UUID', 'Credentials', 'password', { secret: true, required: true }));
+      F.push(editorField('password', 'Password', 'Credentials', 'password', { secret: true }));
+      F.push(editorField('congestionControl', 'Congestion control', 'Transport'));
+      F.push(editorField('udpRelayMode', 'UDP relay mode', 'Transport'));
+      F.push(editorField('heartbeat', 'Heartbeat', 'Transport'));
+      F.push(editorField('zeroRttHandshake', '0-RTT handshake', 'Transport', 'bool'));
+      F.push(editorField('udpOverStream', 'UDP over stream', 'Transport', 'bool'));
+      F.push(editorField('sni', 'SNI', 'TLS'));
+      F.push(editorField('alpn', 'ALPN', 'TLS'));
+      F.push(editorField('disableSni', 'Disable SNI', 'TLS', 'bool'));
+      F.push(editorField('allowInsecure', 'Allow insecure', 'TLS', 'bool'));
+      break;
+    case 'naive':
+      server(null);
+      F.push(editorField('username', 'Username', 'Credentials', 'password', { secret: true }));
+      F.push(editorField('password', 'Password', 'Credentials', 'password', { secret: true }));
+      F.push(editorField('sni', 'SNI', 'TLS'));
+      F.push(editorField('insecureConcurrency', 'Insecure concurrency (0 = unset)', 'Transport', 'number'));
+      F.push(editorField('quic', 'QUIC', 'Transport', 'bool'));
+      break;
+    case 'snell':
+      server(null);
+      F.push(editorField('psk', 'PSK', 'Credentials', 'password', { secret: true, required: true }));
+      F.push(editorField('version', 'Version', 'Transport', 'number'));
+      F.push(editorField('obfs', 'Obfuscation', 'Transport'));
+      F.push(editorField('obfsHost', 'Obfuscation host', 'Transport'));
+      break;
+    case 'anytls':
+      server(null);
+      F.push(editorField('password', 'Password', 'Credentials', 'password', { secret: true, required: true }));
+      F.push(editorField('sni', 'SNI', 'TLS'));
+      F.push(editorField('alpn', 'ALPN', 'TLS'));
+      F.push(editorField('fp', 'Fingerprint (uTLS)', 'TLS'));
+      F.push(editorField('allowInsecure', 'Allow insecure', 'TLS', 'bool'));
+      break;
+    default:
+      throw new Error('No editor for protocol ' + protocol);
+  }
+  return F;
+}
+const EDITOR_TOP_KEYS = ['name', 'protocol', 'address', 'port', 'security', 'group'];
+function profileEditorValues(p) {
+  const pr = (p && p.params) || {};
+  const values = {};
+  for (const f of profileEditorFields(p.protocol)) {
+    if (f.key === 'shadowTlsHost') values[f.key] = (pr.shadowTls && pr.shadowTls.host) || '';
+    else if (f.key === 'shadowTlsPassword') values[f.key] = (pr.shadowTls && pr.shadowTls.password) || '';
+    else if (f.key === 'shadowTlsVersion') values[f.key] = (pr.shadowTls && pr.shadowTls.version) || 3;
+    else if (EDITOR_TOP_KEYS.includes(f.key)) values[f.key] = p[f.key] == null ? '' : p[f.key];
+    else {
+      const v = pr[f.key];
+      values[f.key] = v == null ? (f.type === 'bool' ? false : '') : v;
+    }
+    if (f.type === 'json' && values[f.key] && typeof values[f.key] === 'object') {
+      values[f.key] = JSON.stringify(values[f.key], null, 1);
+    }
+  }
+  return values;
+}
+function blankProfile(protocol) {
+  const proto = PROFILE_PROTOCOLS.includes(protocol) ? protocol : 'vless';
+  const ports = { vless: 443, vmess: 443, trojan: 443, ss: 8388, socks: 1080,
+    http: 8080, wireguard: 51820, masque: 443, hysteria2: 443, tuic: 443,
+    naive: 443, snell: 443, anytls: 443 };
+  const p = normalizeProfile({
+    id: newId(), name: '', protocol: proto, address: '', port: ports[proto],
+    security: ['trojan', 'masque', 'hysteria2', 'tuic', 'naive', 'anytls'].includes(proto) ? 'tls' : 'none',
+    engine: SINGBOX_PROTOCOLS.includes(proto) ? 'singbox' : 'v2ray', group: '', params: {},
+  });
+  if (proto === 'vless') p.params = { uuid: '', encryption: 'none', flow: '', network: 'tcp' };
+  if (proto === 'vmess') p.params = { uuid: '', alterId: 0, cipher: 'auto', network: 'tcp' };
+  if (proto === 'ss') p.params = { method: 'aes-256-gcm', password: '', network: 'tcp' };
+  if (proto === 'wireguard') p.params = { secretKey: '', publicKey: '', mtu: 1420, reserved: '0,0,0' };
+  if (proto === 'masque') p.params = { alpn: 'h3', network: 'masque' };
+  if (proto === 'snell') p.params = { psk: '', version: 4 };
+  return p;
+}
+/* Merge editor values into a profile. Unknown params and
+ * top-level bookkeeping (id, subId, traffic, ping) survive;
+ * the link is regenerated from the edited fields so share /
+ * QR always carry what the editor shows. Throws named
+ * validation errors (validateProfile) — the caller keeps
+ * the editor open on error. */
+function applyProfileEdits(original, values) {
+  const v = values || {};
+  const protocol = PROFILE_PROTOCOLS.includes(v.protocol) ? v.protocol
+    : (original && original.protocol);
+  if (!protocol) throw new Error('Pick a protocol');
+  const p = Object.assign({}, original || blankProfile(protocol));
+  const pr = Object.assign({}, (original && original.params) || {});
+  p.protocol = protocol;
+  for (const f of profileEditorFields(protocol)) {
+    if (!(f.key in v)) continue;
+    let val = v[f.key];
+    if (f.type === 'bool') val = val === true || val === 'true' || val === '1';
+    else if (f.type === 'number') {
+      val = val === '' || val == null ? 0 : Number(val);
+      if (!Number.isFinite(val)) throw new Error(f.label + ' must be a number');
+      val = Math.floor(val);
+    } else if (f.type === 'json') {
+      const t = typeof val === 'string' ? val.trim() : val;
+      if (!t) val = '';
+      else {
+        const parsed = parseJsonObjectField(t);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error(f.label + ' is not a valid JSON object');
+        }
+        val = parsed;
+      }
+    } else val = (typeof val === 'string' && !f.secret) ? val.trim() : val; // secrets verbatim
+    if (f.key === 'shadowTlsHost' || f.key === 'shadowTlsPassword' || f.key === 'shadowTlsVersion') continue;
+    if (EDITOR_TOP_KEYS.includes(f.key)) p[f.key] = val;
+    else pr[f.key] = val;
+  }
+  if (protocol === 'ss') {
+    const host = typeof v.shadowTlsHost === 'string' ? v.shadowTlsHost.trim() : '';
+    if (host) {
+      pr.shadowTls = { host,
+        password: typeof v.shadowTlsPassword === 'string' ? v.shadowTlsPassword : '',
+        version: Number(v.shadowTlsVersion) || 3 };
+    } else pr.shadowTls = null;
+  }
+  p.params = pr;
+  p.engine = (SINGBOX_PROTOCOLS.includes(protocol) || (protocol === 'ss' && pr.shadowTls))
+    ? 'singbox' : 'v2ray';
+  if (!p.security) p.security = 'none';
+  if (!p.name) p.name = (PROFILE_PROTOCOL_LABELS[protocol] || protocol) + ' ' + (p.address || '');
+  validateProfile(p);
+  p.link = buildShareLink(p);
+  return normalizeProfile(p);
+}
+function validateProfile(p) {
+  if (!p || typeof p !== 'object') throw new Error('No profile');
+  if (!PROFILE_PROTOCOLS.includes(p.protocol)) throw new Error('Unknown protocol "' + p.protocol + '"');
+  const pr = p.params || {};
+  const label = PROFILE_PROTOCOL_LABELS[p.protocol] || p.protocol;
+  if (!p.address || /\s/.test(String(p.address))) throw new Error(label + ' profile needs a server address (no spaces)');
+  if (!Number.isInteger(p.port) || p.port < 1 || p.port > 65535) {
+    throw new Error(label + ' profile port must be an integer in 1-65535');
+  }
+  for (const f of profileEditorFields(p.protocol)) {
+    if (f.required && !String(pr[f.key] || '').trim()) {
+      throw new Error(label + ' profile needs ' + f.label.toLowerCase());
+    }
+  }
+  if (p.protocol === 'naive' && !pr.username && !pr.password) {
+    throw new Error('NaiveProxy profile needs a username or password');
+  }
+  if (['vless', 'vmess', 'trojan', 'ss'].includes(p.protocol)) {
+    if (!['none', 'tls', 'reality'].includes(p.security || 'none')) {
+      throw new Error(label + ' security must be none, tls or reality');
+    }
+    const nets = ['tcp', 'ws', 'httpupgrade', 'grpc', 'xhttp', 'splithttp', 'h2', 'http', 'quic', 'kcp'];
+    if (pr.network && !nets.includes(pr.network)) throw new Error(label + ' transport "' + pr.network + '" is not supported');
+  }
+  if (p.protocol === 'masque' && pr.alpn && !['h2', 'h3'].includes(pr.alpn)) {
+    throw new Error('MASQUE ALPN must be h2 or h3');
+  }
+  if (p.protocol === 'snell' && pr.version && (!Number.isInteger(pr.version) || pr.version < 1 || pr.version > 6)) {
+    throw new Error('Snell version must be an integer in 1-6');
+  }
+  if (p.protocol === 'hysteria2' && pr.mport && !singboxServerPorts(pr.mport).length) {
+    throw new Error('Hysteria2 port hopping (mport) is not a valid port list/range');
+  }
+  for (const k of ['alterId', 'kcpMtu', 'kcpTti', 'tcpUserTimeout', 'upMbps', 'downMbps', 'insecureConcurrency']) {
+    if (pr[k] != null && pr[k] !== '' && (!Number.isInteger(pr[k]) || pr[k] < 0)) {
+      throw new Error(label + ' field ' + k + ' must be a non-negative integer');
+    }
+  }
+  if (p.protocol === 'wireguard' && pr.mtu && (pr.mtu < 576 || pr.mtu > 9000)) {
+    throw new Error('WireGuard MTU must be in 576-9000');
+  }
+  /* Build the real core config: builder rejections surface
+   * here with their own named errors. */
+  if (p.engine === 'singbox' || SINGBOX_PROTOCOLS.includes(p.protocol) ||
+      (p.protocol === 'ss' && pr.shadowTls)) buildSingboxConfig(p, {});
+  else buildXrayConfig(p, {});
+  return p;
+}
+
+window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedupeProfiles, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, DOH_HOST_PINS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS, CREDENTIAL_TOP_KEYS,
+  validateRoutingRule, validateRoutingRules, compileRoutingRules, compileSingboxRules, ROUTING_OUTBOUND_TAGS,
+  profileEditorFields, profileEditorValues, applyProfileEdits, validateProfile, blankProfile,
+  PROFILE_PROTOCOLS, PROFILE_PROTOCOL_LABELS };

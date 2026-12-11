@@ -183,6 +183,7 @@ const SETTING_DEFAULTS = {
   startOnBoot: false, closeToTray: false,
   sniffing: true, fakeDns: false, routingPreset: 'global', domainStrategy: 'AsIs', // BUILD 2063 (C-1)
   dnsSplit: false, dnsHijack53: false, // BUILD 2063 (C-3): opt-in DNS structure, DEFAULT OFF
+  customRules: [], // BUILD 2063 (F-1): user routing rules, empty = preset only (mirror main.js)
   // 2042 Phase 3 (UI-S-A keys; consumers in profiles.js / controllers.js).
   autoConnect: false,
   dnsPreset: 'google', dnsTransport: 'doh', localDns: '8.8.8.8',
@@ -1888,6 +1889,47 @@ function perAppOpts() {
   const apps = Array.isArray(settingGet('perAppApps')) ? settingGet('perAppApps') : [];
   return { mode: settingGet('perAppMode') === 'include' ? 'include' : 'exclude', apps: apps.slice() };
 }
+/* BUILD 2063 (F-1): ONE connect-opts builder for both V2Ray
+ * connect sites (donor face + toggleConnect), so a setting
+ * can never reach one site and miss the other (the toggle
+ * site had already drifted: no C-3 DNS opts, no
+ * http/wireguard/masque protocols). Custom routing rules
+ * ride here; probe configs (ping / speed / DNS ping)
+ * deliberately exclude them — a measurement must not be
+ * steered by the rules it is measuring around. */
+function xrayConnectOpts(extra) {
+  return Object.assign({
+    remoteDns: settingGet('remoteDns'),
+    domainStrategy: settingGet('domainStrategy'),
+    routingPreset: settingGet('routingPreset'),
+    sniffing: settingGet('sniffing'),
+    fakeDns: settingGet('fakeDns'),
+    dnsPreset: settingGet('dnsPreset'),
+    dnsTransport: settingGet('dnsTransport'),
+    localDns: settingGet('localDns'),
+    listenAddress: settingGet('listenAddress'),
+    lanSharing: settingGet('lanSharing'),
+    trafficAccounting: settingGet('trafficAccounting'),
+    dnsHosts: settingGet('dnsHosts') || [],
+    dnsSplit: settingGet('dnsSplit') === true, // BUILD 2063 (C-3), default OFF
+    dnsHijack53: settingGet('dnsHijack53') === true,
+    inTunnelDnsOnly: settingGet('inTunnelDnsOnly') === true,
+    customRules: customRulesList(), // BUILD 2063 (F-1)
+    fragment: settingGet('fragment') ? { enabled: true, randomGeometry: !!settingGet('fragmentRandomGeometry') } : undefined,
+    mux: settingGet('mux') === true,
+  }, extra || {});
+}
+function singboxConnectOpts(extra) {
+  return Object.assign({
+    remoteDns: settingGet('remoteDns'),
+    dnsPreset: settingGet('dnsPreset'),
+    dnsTransport: settingGet('dnsTransport'),
+    localDns: settingGet('localDns'),
+    listenAddress: settingGet('listenAddress'),
+    lanSharing: settingGet('lanSharing'),
+    customRules: customRulesList(), // BUILD 2063 (F-1): translated, untranslatable fails by name
+  }, extra || {});
+}
 function v2rayProofOpts(socksPort) {
   const port = Number(socksPort) || 10808;
   return {
@@ -1936,15 +1978,7 @@ async function startV2rayDonorFace() {
      * singbox-config.json, deleted on stop, and renderer
      * memory). The poller reads it off the controller instance. */
     const clashSecret = newClashSecret();
-    const sbCfg = EP.buildSingboxConfig(p, {
-      remoteDns: settingGet('remoteDns'),
-      dnsPreset: settingGet('dnsPreset'),
-      dnsTransport: settingGet('dnsTransport'),
-      localDns: settingGet('localDns'),
-      listenAddress: settingGet('listenAddress'),
-      lanSharing: settingGet('lanSharing'),
-      clashSecret,
-    });
+    const sbCfg = EP.buildSingboxConfig(p, singboxConnectOpts({ clashSecret })); // BUILD 2063 (F-1)
     CTRLS.singbox.clashSecret = clashSecret;
     await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(20862) });
     trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
@@ -1962,31 +1996,11 @@ async function startV2rayDonorFace() {
     hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
   }
   try {
-    const cfg = EP.buildXrayConfig(p, {
+    const cfg = EP.buildXrayConfig(p, xrayConnectOpts({
       socksPort: (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort'),
-      remoteDns: settingGet('remoteDns'),
-      domainStrategy: settingGet('domainStrategy'),
-      routingPreset: settingGet('routingPreset'),
-      sniffing: settingGet('sniffing'),
-      fakeDns: settingGet('fakeDns'),
-      dnsPreset: settingGet('dnsPreset'),
-      dnsTransport: settingGet('dnsTransport'),
-      localDns: settingGet('localDns'),
-      listenAddress: settingGet('listenAddress'),
-      lanSharing: settingGet('lanSharing'),
       lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
-      trafficAccounting: settingGet('trafficAccounting'),
-      dnsHosts: settingGet('dnsHosts') || [],
-      dnsSplit: settingGet('dnsSplit') === true, // BUILD 2063 (C-3), default OFF
-      dnsHijack53: settingGet('dnsHijack53') === true,
-      inTunnelDnsOnly: settingGet('inTunnelDnsOnly') === true,
-      /* BUILD 2062 (appearance/H-4, M-1): the Advanced TLS
-       * fragmentation / Mux toggles were dead (keys, zero
-       * consumers) — wired into the builder here. */
-      fragment: settingGet('fragment') ? { enabled: true, randomGeometry: !!settingGet('fragmentRandomGeometry') } : undefined,
-      mux: settingGet('mux') === true,
       hop,
-    });
+    })); // BUILD 2063 (F-1)
     await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts((CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort')) });
   } catch (e) {
     if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
@@ -2525,6 +2539,405 @@ async function editDnsHosts() {
     render();
   } catch (e) { showSvcError(e); }
 }
+
+/* ---------- BUILD 2063 (F-1): custom routing rules editor ----------
+ * Settings → Routing card gains a "Custom routing rules" row
+ * (injected like the per-app panel, win-fresh srow/pchip/btn
+ * shapes only). Rules persist in settings.customRules (the
+ * user-rule shape profiles.js validateRoutingRule owns) and
+ * apply on the next V2Ray connect — Xray field rules, and
+ * translated sing-box route rules for sing-box profiles.
+ * Every mutation validates the whole list before persisting;
+ * an invalid rule is shown inline and never saved. */
+function customRulesList() {
+  const v = settingGet('customRules');
+  return Array.isArray(v) ? v : [];
+}
+function customRulesSummary() {
+  const list = customRulesList();
+  if (!list.length) return 'None';
+  const on = list.filter(r => r && r.enabled !== false).length;
+  return list.length + (list.length === 1 ? ' rule' : ' rules') + ' · ' + on + ' on';
+}
+function routingRuleSummary(r) {
+  const parts = [];
+  const list = v => Array.isArray(v) ? v : (v ? [v] : []);
+  if (list(r.domain).length) parts.push(list(r.domain).join(', '));
+  if (list(r.ip).length) parts.push(list(r.ip).join(', '));
+  if (r.port) parts.push('port ' + r.port);
+  if (list(r.network).length) parts.push(list(r.network).join('+'));
+  if (list(r.protocol).length) parts.push(list(r.protocol).join(', '));
+  if (list(r.inboundTag).length) parts.push('in ' + list(r.inboundTag).join(', '));
+  const dest = r.balancerTag ? 'balancer ' + r.balancerTag : (r.outboundTag || 'proxy');
+  const s = (parts.join(' · ') || 'no matcher') + ' → ' + dest;
+  return s.length > 110 ? s.slice(0, 107) + '…' : s;
+}
+let routingEditIndex = -1; // -1 list only, -2 new rule, >=0 editing that index
+function injectRoutingRulesRow() {
+  const card = findCard('Routing');
+  if (!card || card.querySelector('#custom-rules-row')) return;
+  const row = document.createElement('div');
+  row.className = 'srow'; row.id = 'custom-rules-row';
+  row.innerHTML = '<div><div class="t">Custom routing rules</div>' +
+    '<div class="d">Your rules run before the preset — domain / IP / port / protocol to proxy, direct, block or a balancer</div></div>' +
+    '<span class="val" id="custom-rules-val" style="cursor:pointer"></span>';
+  card.appendChild(row);
+  const panel = document.createElement('div');
+  panel.id = 'custom-rules-panel';
+  panel.style.cssText = 'display:none;margin:8px 0 4px;border:1px solid var(--line2);border-radius:9px;padding:10px 12px';
+  card.appendChild(panel);
+  const paint = () => {
+    const val = row.querySelector('#custom-rules-val');
+    if (val) val.textContent = customRulesSummary() + ' ›';
+  };
+  paint();
+  const toggle = () => {
+    const open = panel.style.display !== 'none';
+    panel.style.display = open ? 'none' : 'block';
+    if (!open) { routingEditIndex = -1; renderRoutingPanel(panel, paint); }
+  };
+  row.style.cursor = 'pointer';
+  row.onclick = e => {
+    if (e && e.target && e.target.closest && e.target.closest('#custom-rules-panel')) return;
+    toggle();
+  };
+  panel.onclick = e => { if (e) e.stopPropagation(); };
+}
+function openRoutingRulesEditor() {
+  gotoSettingsCard('Routing');
+  setTimeout(() => {
+    injectRoutingRulesRow();
+    const panel = document.getElementById('custom-rules-panel');
+    const row = document.getElementById('custom-rules-row');
+    if (panel && panel.style.display === 'none' && row) row.click();
+    if (row) row.scrollIntoView({ block: 'center' });
+  }, 60);
+}
+function renderRoutingPanel(panel, paintSummary) {
+  const list = customRulesList();
+  const escAttr = esc;
+  let html = '';
+  if (!list.length && routingEditIndex !== -2) {
+    html += '<div class="note">No custom rules yet. Add one to steer matching traffic to the proxy, direct, or block — ' +
+      'for example domain <b>ads.example.com</b> → block, or <b>domain:ir</b> → direct. ' +
+      'Rules apply on the next V2Ray connect.</div>';
+  }
+  list.forEach((r, i) => {
+    const on = r.enabled !== false;
+    html += '<div class="kv" style="align-items:flex-start;gap:10px">' +
+      '<div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13px">' +
+      esc(r.name || ('Rule ' + (i + 1))) + (on ? '' : ' <span style="color:var(--faint)">(off)</span>') + '</div>' +
+      '<div class="note" style="font-size:11.5px;word-break:break-all">' + esc(routingRuleSummary(r)) + '</div></div>' +
+      '<span class="tgl' + (on ? ' on' : '') + '" data-cr-toggle="' + i + '" title="Enable / disable" style="cursor:pointer"></span>' +
+      '<span class="v" data-cr-up="' + i + '" title="Move up" style="cursor:pointer' + (i === 0 ? ';opacity:.3' : '') + '">↑</span>' +
+      '<span class="v" data-cr-down="' + i + '" title="Move down" style="cursor:pointer' + (i === list.length - 1 ? ';opacity:.3' : '') + '">↓</span>' +
+      '<span class="v" data-cr-edit="' + i + '" style="cursor:pointer;color:var(--orange)">Edit</span>' +
+      '<span class="v" data-cr-del="' + i + '" style="cursor:pointer;color:var(--red)">Delete</span></div>';
+  });
+  if (routingEditIndex === -1) {
+    html += '<div style="margin-top:10px;display:flex;gap:8px;align-items:center">' +
+      '<span class="btn btn-o" id="cr-add" style="cursor:pointer">Add rule</span>' +
+      '<span class="note">First match wins, in list order, before the preset. ' +
+      'Rules steer connections; DNS lookups still follow the DNS settings. ' +
+      'Sing-box profiles run translated rules — geosite/geoip/balancer rules fail that connect by name instead of being dropped.</span></div>';
+  } else {
+    const r = routingEditIndex === -2
+      ? { name: '', enabled: true, domain: [], ip: [], port: '', network: [], protocol: [], inboundTag: [], outboundTag: 'proxy', balancerTag: '' }
+      : list[routingEditIndex];
+    const lines = v => (Array.isArray(v) ? v : []).join('\n');
+    const chip = (group, val, label) =>
+      '<span class="pchip' + ((r[group] || []).includes(val) ? ' sel' : '') +
+      '" data-cr-chip="' + group + ':' + val + '" style="cursor:pointer">' + label + '</span>';
+    const dest = r.balancerTag ? 'balancer' : (r.outboundTag || 'proxy');
+    html += '<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px">' +
+      '<div class="micro-o">' + (routingEditIndex === -2 ? 'New rule' : 'Edit rule') + '</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;margin-top:8px">' +
+      '<label class="note">Name<input class="fieldbox" id="cr-name" value="' + escAttr(r.name || '') + '" placeholder="Block ads" autocomplete="off"></label>' +
+      '<label class="note">Send to<select class="fieldbox" id="cr-dest" style="width:100%">' +
+      [['proxy', 'Proxy'], ['direct', 'Direct'], ['block', 'Block'], ['balancer', 'Balancer tag…']]
+        .map(([v, l]) => '<option value="' + v + '"' + (dest === v ? ' selected' : '') + '>' + l + '</option>').join('') +
+      '</select></label>' +
+      '<label class="note" id="cr-balancer-wrap" style="' + (dest === 'balancer' ? '' : 'display:none') +
+      '">Balancer tag<input class="fieldbox" id="cr-balancer" value="' + escAttr(r.balancerTag || '') + '" placeholder="pool-1" autocomplete="off">' +
+      '<span class="note">Single-outbound pool for now — routes via proxy until balancer pools land.</span></label>' +
+      '<label class="note">Domains, one per line (bare = suffix; full: / keyword: / regexp: / geosite:)' +
+      '<textarea class="fieldbox" id="cr-domain" rows="3" style="width:100%" placeholder="ads.example.com&#10;geosite:category-ads-all">' +
+      esc(lines(r.domain)) + '</textarea></label>' +
+      '<label class="note">IPs / CIDRs / geoip:, one per line' +
+      '<textarea class="fieldbox" id="cr-ip" rows="3" style="width:100%" placeholder="10.0.0.0/8&#10;geoip:ir">' +
+      esc(lines(r.ip)) + '</textarea></label>' +
+      '<label class="note">Ports (443, 80,443, 1000-2000)<input class="fieldbox" id="cr-port" value="' +
+      escAttr(r.port || '') + '" placeholder="8443" autocomplete="off"></label>' +
+      '<label class="note">Inbound tag (only socks-in exists)<input class="fieldbox" id="cr-inbound" value="' +
+      escAttr((r.inboundTag || []).join(', ')) + '" placeholder="socks-in" autocomplete="off"></label>' +
+      '<div class="note">Network<div class="pchips">' + chip('network', 'tcp', 'TCP') + chip('network', 'udp', 'UDP') + '</div></div>' +
+      '<div class="note">Sniffed protocol<div class="pchips">' +
+      chip('protocol', 'http', 'HTTP') + chip('protocol', 'tls', 'TLS') +
+      chip('protocol', 'quic', 'QUIC') + chip('protocol', 'bittorrent', 'BitTorrent') + '</div></div>' +
+      '</div>' +
+      '<div class="note" id="cr-error" style="color:var(--red);margin-top:8px;display:none"></div>' +
+      '<div style="margin-top:10px;display:flex;gap:8px">' +
+      '<span class="btn btn-o" id="cr-save" style="cursor:pointer">Save rule</span>' +
+      '<span class="btn" id="cr-cancel" style="cursor:pointer">Cancel</span></div></div>';
+  }
+  panel.innerHTML = html;
+  const rerender = () => { paintSummary(); renderRoutingPanel(panel, paintSummary); };
+  const persist = async next => {
+    const norm = EP.validateRoutingRules(next);
+    await persistSetting('customRules', norm);
+    rerender();
+  };
+  panel.querySelectorAll('[data-cr-toggle]').forEach(el => {
+    el.onclick = async () => {
+      const i = Number(el.getAttribute('data-cr-toggle'));
+      const next = customRulesList().map((r, j) => j === i ? Object.assign({}, r, { enabled: r.enabled === false }) : r);
+      try { await persist(next); showSvcNote('Routing rule ' + (next[i].enabled ? 'on' : 'off') + ' — applies on the next V2Ray connect.'); }
+      catch (e) { showSvcError(e); }
+    };
+  });
+  const move = async (i, d) => {
+    const next = customRulesList().slice();
+    const j = i + d;
+    if (j < 0 || j >= next.length) return;
+    [next[i], next[j]] = [next[j], next[i]];
+    try { await persist(next); } catch (e) { showSvcError(e); }
+  };
+  panel.querySelectorAll('[data-cr-up]').forEach(el => { el.onclick = () => move(Number(el.getAttribute('data-cr-up')), -1); });
+  panel.querySelectorAll('[data-cr-down]').forEach(el => { el.onclick = () => move(Number(el.getAttribute('data-cr-down')), 1); });
+  panel.querySelectorAll('[data-cr-edit]').forEach(el => {
+    el.onclick = () => { routingEditIndex = Number(el.getAttribute('data-cr-edit')); rerender(); };
+  });
+  panel.querySelectorAll('[data-cr-del]').forEach(el => {
+    el.onclick = async () => {
+      const i = Number(el.getAttribute('data-cr-del'));
+      const r = customRulesList()[i];
+      if (!(await emberConfirm('Delete routing rule "' + (r.name || ('Rule ' + (i + 1))) + '"?'))) return;
+      try { await persist(customRulesList().filter((_, j) => j !== i)); showSvcNote('Routing rule deleted — applies on the next V2Ray connect.'); }
+      catch (e) { showSvcError(e); }
+    };
+  });
+  const add = panel.querySelector('#cr-add');
+  if (add) add.onclick = () => { routingEditIndex = -2; rerender(); };
+  const cancel = panel.querySelector('#cr-cancel');
+  if (cancel) cancel.onclick = () => { routingEditIndex = -1; rerender(); };
+  panel.querySelectorAll('[data-cr-chip]').forEach(el => {
+    el.onclick = () => el.classList.toggle('sel');
+  });
+  const destSel = panel.querySelector('#cr-dest');
+  if (destSel) destSel.onchange = () => {
+    const wrap = panel.querySelector('#cr-balancer-wrap');
+    if (wrap) wrap.style.display = destSel.value === 'balancer' ? '' : 'none';
+  };
+  const save = panel.querySelector('#cr-save');
+  if (save) save.onclick = async () => {
+    const errEl = panel.querySelector('#cr-error');
+    const chips = group => [...panel.querySelectorAll('[data-cr-chip^="' + group + ':"]')]
+      .filter(c => c.classList.contains('sel')).map(c => c.getAttribute('data-cr-chip').slice(group.length + 1));
+    const dest = panel.querySelector('#cr-dest').value;
+    const cur = routingEditIndex >= 0 ? customRulesList()[routingEditIndex] : null;
+    const rule = {
+      id: (cur && cur.id) || ('rule-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)),
+      name: panel.querySelector('#cr-name').value.trim(),
+      enabled: cur ? cur.enabled !== false : true,
+      domain: panel.querySelector('#cr-domain').value.split(/[\n,]+/).map(s => s.trim()).filter(Boolean),
+      ip: panel.querySelector('#cr-ip').value.split(/[\n,]+/).map(s => s.trim()).filter(Boolean),
+      port: panel.querySelector('#cr-port').value.trim(),
+      network: chips('network'), protocol: chips('protocol'),
+      inboundTag: panel.querySelector('#cr-inbound').value.split(/[\n,]+/).map(s => s.trim()).filter(Boolean),
+      outboundTag: dest === 'balancer' ? '' : dest,
+      balancerTag: dest === 'balancer' ? panel.querySelector('#cr-balancer').value.trim() : '',
+    };
+    try {
+      const next = customRulesList().slice();
+      if (routingEditIndex === -2) next.push(rule); else next[routingEditIndex] = rule;
+      await persist(next);
+      routingEditIndex = -1;
+      rerender();
+      showSvcNote('Routing rule saved — applies on the next V2Ray connect.');
+    } catch (e) {
+      if (errEl) { errEl.textContent = String(e.message || e); errEl.style.display = 'block'; }
+      else showSvcError(e);
+    }
+  };
+}
+
+/* ---------- BUILD 2063 (F-2/F-3): profile editor, share, QR ----------
+ * Full-field editor over profiles.js profileEditorFields.
+ * Secrets render masked (Show secrets reveals), autocomplete
+ * off, nothing is logged; save goes through applyProfileEdits
+ * (validation + link regeneration) and persistProfiles (the
+ * vault split — credentials never persist plaintext). */
+function openProfileEditor(original) {
+  const isNew = !original;
+  let values = EP.profileEditorValues(original || EP.blankProfile('vless'));
+  let showSecrets = false;
+  const wrap = document.createElement('div');
+  wrap.className = 'ember-dialog-wrap';
+  wrap.id = 'profile-editor-wrap';
+  const panel = document.createElement('div');
+  panel.className = 'ember-dialog';
+  panel.style.cssText = 'width:min(760px,94vw);max-height:88vh;overflow:auto';
+  wrap.appendChild(panel);
+  document.body.appendChild(wrap);
+  const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = ev => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+  document.addEventListener('keydown', onKey, true);
+  wrap.addEventListener('mousedown', ev => { if (ev.target === wrap) close(); });
+  const collect = () => {
+    const out = Object.assign({}, values);
+    panel.querySelectorAll('[data-pe-key]').forEach(el => {
+      const k = el.getAttribute('data-pe-key');
+      out[k] = el.type === 'checkbox' ? el.checked : el.value;
+    });
+    return out;
+  };
+  const renderForm = () => {
+    const fields = EP.profileEditorFields(values.protocol || 'vless');
+    const sections = [];
+    for (const f of fields) if (!sections.includes(f.section)) sections.push(f.section);
+    const fieldHtml = f => {
+      const v = values[f.key];
+      const req = f.required ? ' *' : '';
+      if (f.type === 'bool') {
+        return '<label class="note" style="display:flex;gap:8px;align-items:center;padding-top:18px">' +
+          '<input type="checkbox" data-pe-key="' + f.key + '"' + (v ? ' checked' : '') +
+          ' style="accent-color:var(--orange);width:16px;height:16px">' + esc(f.label) + '</label>';
+      }
+      if (f.type === 'select') {
+        return '<label class="note">' + esc(f.label) + req +
+          '<select class="fieldbox" data-pe-key="' + f.key + '" style="width:100%">' +
+          f.options.map(([val, lab]) => '<option value="' + esc(val) + '"' +
+            (String(v == null ? '' : v) === String(val) ? ' selected' : '') + '>' + esc(lab) + '</option>').join('') +
+          '</select></label>';
+      }
+      if (f.type === 'json') {
+        return '<label class="note" style="grid-column:1 / -1">' + esc(f.label) + req +
+          '<textarea class="fieldbox" data-pe-key="' + f.key + '" rows="3" style="width:100%" autocomplete="off" spellcheck="false">' +
+          esc(typeof v === 'object' && v ? JSON.stringify(v, null, 1) : (v || '')) + '</textarea></label>';
+      }
+      const type = f.type === 'password' && !showSecrets ? 'password' : 'text';
+      return '<label class="note">' + esc(f.label) + req +
+        '<input class="fieldbox" data-pe-key="' + f.key + '" type="' + type + '" value="' +
+        esc(v == null ? '' : v) + '" autocomplete="off" spellcheck="false"></label>';
+    };
+    const unknown = original
+      ? Object.keys(original.params || {}).filter(k =>
+          !fields.some(f => f.key === k) &&
+          !['shadowTls'].includes(k))
+      : [];
+    panel.innerHTML =
+      '<div class="micro-o">' + (isNew ? 'Add profile manually' : 'Edit profile') + '</div>' +
+      '<div style="font-size:17px;font-weight:700;margin-top:4px">' +
+      esc(isNew ? 'New profile' : (original.name || 'Profile')) + '</div>' +
+      '<div class="note" style="margin-top:4px">Every field the link parsers carry. ' +
+      'Credentials stay in the encrypted vault; the share link is regenerated from these fields on save. ' +
+      'Saving checks the profile builds a valid core config — it does not test the connection.' +
+      (original && original.subId
+        ? ' <b>This is a subscription profile: the next subscription update overwrites these edits.</b>' : '') +
+      (unknown.length ? ' Extra stored fields kept as-is: ' + esc(unknown.join(', ')) + '.' : '') +
+      '</div>' +
+      sections.map(sec =>
+        '<div class="micro" style="margin-top:14px">' + esc(sec) + '</div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;margin-top:6px">' +
+        fields.filter(f => f.section === sec).map(fieldHtml).join('') + '</div>').join('') +
+      '<div class="note" id="pe-error" style="color:var(--red);margin-top:10px;display:none"></div>' +
+      '<div style="display:flex;gap:8px;align-items:center;margin-top:14px">' +
+      '<span class="pchip' + (showSecrets ? ' sel' : '') + '" id="pe-show-secrets" style="cursor:pointer">Show secrets</span>' +
+      '<span style="flex:1"></span>' +
+      '<span class="btn" id="pe-cancel" style="cursor:pointer">Cancel</span>' +
+      '<span class="btn btn-o" id="pe-save" style="cursor:pointer">' + (isNew ? 'Add profile' : 'Save profile') + '</span></div>';
+    const protoSel = panel.querySelector('[data-pe-key="protocol"]');
+    if (protoSel) protoSel.onchange = () => {
+      values = collect();
+      values.protocol = protoSel.value;
+      const blank = EP.profileEditorValues(EP.blankProfile(protoSel.value));
+      for (const k of Object.keys(blank)) if (values[k] === undefined || values[k] === '') values[k] = blank[k];
+      if (!values.port) values.port = blank.port;
+      if (blank.security === 'tls' && values.security === 'none') values.security = 'tls';
+      renderForm();
+    };
+    panel.querySelector('#pe-show-secrets').onclick = () => {
+      values = collect(); showSecrets = !showSecrets; renderForm();
+    };
+    panel.querySelector('#pe-cancel').onclick = close;
+    panel.querySelector('#pe-save').onclick = async () => {
+      const errEl = panel.querySelector('#pe-error');
+      try {
+        const edited = EP.applyProfileEdits(original, collect());
+        if (isNew) {
+          await addProfiles([edited]);
+          store.selectedProfileId = edited.id;
+          await storeSet('selectedProfileId', edited.id);
+        } else {
+          store.profiles = (store.profiles || []).map(p => p.id === edited.id ? edited : p);
+          await persistProfiles();
+        }
+        close();
+        showSvcNote((isNew ? 'Profile added: "' : 'Profile saved: "') + edited.name +
+          '" — credentials are in the vault; applies on the next connect.');
+        refreshRailStates();
+        if (currentScreen === 'servers') renderServersPage(); else render();
+      } catch (e) {
+        if (errEl) { errEl.textContent = String(e.message || e); errEl.style.display = 'block'; }
+        else showSvcError(e);
+      }
+    };
+    const first = panel.querySelector('[data-pe-key="name"]');
+    if (first) first.focus();
+  };
+  renderForm();
+}
+async function copyShareLink(p) {
+  try {
+    const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+    if (S && typeof S.copyProfileLink === 'function') await S.copyProfileLink(p);
+    else if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(EP.buildShareLink(p));
+    } else throw new Error('Clipboard is unavailable in this build.');
+    showSvcNote('Share link copied for "' + p.name + '" — it contains the profile credentials; share it only with who should use it.');
+  } catch (e) { showSvcError(e); }
+}
+function showProfileQr(p) {
+  let link;
+  try { link = EP.buildShareLink(p); } catch (e) { showSvcError(e); return; }
+  const wrap = document.createElement('div');
+  wrap.className = 'ember-dialog-wrap';
+  wrap.id = 'profile-qr-wrap';
+  const panel = document.createElement('div');
+  panel.className = 'ember-dialog';
+  panel.style.cssText = 'width:min(380px,92vw);text-align:center';
+  panel.innerHTML =
+    '<div class="micro-o">Share QR code</div>' +
+    '<div style="font-size:16px;font-weight:700;margin-top:4px">' + esc(p.name || 'Profile') + '</div>' +
+    '<div class="note" style="margin:6px 0 12px">Scan with another Ember / Xray client. ' +
+    'The code carries the profile credentials.</div>' +
+    '<canvas id="profile-qr-canvas" style="background:#fff;border-radius:10px"></canvas>' +
+    '<div class="note" id="profile-qr-error" style="color:var(--red);margin-top:8px;display:none"></div>' +
+    '<div style="display:flex;gap:8px;justify-content:center;margin-top:14px">' +
+    '<span class="btn" id="profile-qr-copy" style="cursor:pointer">Copy share link</span>' +
+    '<span class="btn btn-o" id="profile-qr-close" style="cursor:pointer">Close</span></div>';
+  wrap.appendChild(panel);
+  document.body.appendChild(wrap);
+  const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = ev => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+  document.addEventListener('keydown', onKey, true);
+  wrap.addEventListener('mousedown', ev => { if (ev.target === wrap) close(); });
+  panel.querySelector('#profile-qr-close').onclick = close;
+  panel.querySelector('#profile-qr-copy').onclick = () => copyShareLink(p);
+  const canvas = panel.querySelector('#profile-qr-canvas');
+  if (!window.EmberQr || typeof window.EmberQr.encodeToCanvas !== 'function') {
+    const err = panel.querySelector('#profile-qr-error');
+    err.textContent = 'QR generation is unavailable in this build — use Copy share link.';
+    err.style.display = 'block';
+    return;
+  }
+  window.EmberQr.encodeToCanvas(link, canvas, 264).catch(e => {
+    const err = panel.querySelector('#profile-qr-error');
+    if (err) { err.textContent = String(e.message || e); err.style.display = 'block'; }
+    canvas.style.display = 'none';
+  });
+}
+
 /* Session data budget (UI-S-B2 task 2): the toggle is backed by
  * settings.sessionBudgetMb — ON means a budget > 0 is set (prompt
  * for MB when turning on); OFF zeroes it. The traffic loop in
@@ -4204,6 +4617,7 @@ function markLocalDnsSelection() {
   });
 }
 function wireSettingsPage() {
+  injectRoutingRulesRow(); // BUILD 2063 (F-1): custom-rules row + editor in the Routing card
   // BUILD 2047 (item 4): wireEngineSection is NOT called here any
   // more — see wireControls. Calling it here rebuilt the engine
   // section after wireToggles and killed its toggle bindings.
@@ -4305,6 +4719,7 @@ function wireSettingsPage() {
   });
   /* --- chevron .val rows, per card --- */
   document.querySelectorAll('#app .srow').forEach(row => {
+    if (row.id === 'custom-rules-row') return; // BUILD 2063 (F-1): self-wired by injectRoutingRulesRow
     if (row.closest('.engine-section')) return; // wired by wireEngineSection
     const card = cardTitleOf(row);
     if (card === 'DPI Lab' || card === 'Logs') return; // dedicated wiring below
@@ -4398,8 +4813,8 @@ function wireSettingsPage() {
       // give it the same whole-row binding.
       bindSrowValRow(row, val, () => { cycleDomainStrategy().catch(e => showSvcError(e)); });
     }
-    else if (/custom rules/.test(l)) dis('No custom-rules editor on Windows yet.');
-    else if (/direct domains|direct ips|blocked domains|proxied domains/.test(l)) dis('No rules editor on Windows yet — the routing presets above are what the builder consumes.');
+    else if (/custom rules/.test(l)) go(() => openRoutingRulesEditor()); // BUILD 2063 (F-1)
+    else if (/direct domains|direct ips|blocked domains|proxied domains/.test(l)) go(() => openRoutingRulesEditor()); // BUILD 2063 (F-1): facets of the same editor
     else if (/fragment packets|fragment length|fragment interval/.test(l)) dis('Fragmentation is not emitted by the Xray config builder in this build.');
     else if (/byedpi strategy/.test(l)) go(() => gotoSettingsCard('DPI Lab'));
     else if (/mux concurrency/.test(l)) dis('Mux is not emitted by the config builder in this build.');
@@ -4911,7 +5326,7 @@ function buildServerRow(p) {
     ${insecure ? '<span class="badge-ns">Not secure — unencrypted</span>' : ''}
     ${p.quarantined ? '<span class="badge-ns">QUARANTINED — restore via ⋮</span>' : ''}</div>
     <div class="pingc" style="color:${pingColor}">${pingTxt}</div>
-    <span class="kebab" title="Connect / ping / rename / delete">⋮</span>`;
+    <span class="kebab" title="Connect / ping / edit / share / delete">⋮</span>`;
   row.style.cursor = 'pointer';
   row.onclick = async () => {
     store.selectedProfileId = p.id;
@@ -4948,6 +5363,9 @@ function buildServerRow(p) {
           p.upBytes = 0; p.downBytes = 0;
           await persistProfiles(); renderServersPage();
         } },
+      { label: 'Edit…', fn: () => openProfileEditor(p) }, // BUILD 2063 (F-2)
+      { label: 'Copy share link', fn: () => copyShareLink(p) }, // BUILD 2063 (F-3)
+      { label: 'Show QR code', fn: () => showProfileQr(p) }, // BUILD 2063 (F-3)
       { label: 'Rename', fn: async () => {
           const name = await emberPrompt('Rename profile', p.name);
           if (!name || !name.trim()) return;
@@ -5220,6 +5638,7 @@ function wireServersPage() {
             if (!text) return;
             try { showSvcNote(await importLinksText(text)); } catch (e) { showSvcError(e); }
           } },
+        { label: 'Add manually…', fn: () => openProfileEditor(null) }, // BUILD 2063 (F-2)
         { label: 'QR image…', fn: () => pickQrImageFile() },
         { label: 'Add subscription…', fn: async () => {
             const url = await emberPrompt('Subscription URL:');
@@ -6357,22 +6776,14 @@ async function toggleConnect(engine) {
           // from the per-session clash API (secret below) — the
           // session no longer honestly shows none.
           const clashSecret = newClashSecret();
-          const sbCfg = EP.buildSingboxConfig(p, {
-            remoteDns: settingGet('remoteDns'),
-            dnsPreset: settingGet('dnsPreset'),
-            dnsTransport: settingGet('dnsTransport'),
-            localDns: settingGet('localDns'),
-            listenAddress: settingGet('listenAddress'),
-            lanSharing: settingGet('lanSharing'),
-            clashSecret,
-          });
+          const sbCfg = EP.buildSingboxConfig(p, singboxConnectOpts({ clashSecret })); // BUILD 2063 (F-1)
           CTRLS.singbox.clashSecret = clashSecret;
           await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(20862) });
           trafficSession = { engine, profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
           refreshRailStates(); refreshConnectBar();
           return;
         }
-        if (!['vless', 'vmess', 'trojan', 'ss', 'socks'].includes(p.protocol)) {
+        if (!['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'wireguard', 'masque'].includes(p.protocol)) { // BUILD 2063 (F-1): donor-site parity
           throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
         }
         // LAN auth password comes from the vault, never the store.
@@ -6388,26 +6799,11 @@ async function toggleConnect(engine) {
           hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
         }
         try {
-          const cfg = EP.buildXrayConfig(p, {
+          const cfg = EP.buildXrayConfig(p, xrayConnectOpts({
             socksPort: (c.cfg && c.cfg.socksPort) || settingGet('socksPort'),
-            remoteDns: settingGet('remoteDns'),
-            domainStrategy: settingGet('domainStrategy'),
-            routingPreset: settingGet('routingPreset'),
-            sniffing: settingGet('sniffing'),
-            fakeDns: settingGet('fakeDns'),
-            dnsPreset: settingGet('dnsPreset'),
-            dnsTransport: settingGet('dnsTransport'),
-            localDns: settingGet('localDns'),
-            listenAddress: settingGet('listenAddress'),
-            lanSharing: settingGet('lanSharing'),
             lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
-            trafficAccounting: settingGet('trafficAccounting'),
-      dnsHosts: settingGet('dnsHosts') || [],
-            /* BUILD 2062 (appearance/H-4, M-1): fragment/mux wired (see donor site). */
-            fragment: settingGet('fragment') ? { enabled: true, randomGeometry: !!settingGet('fragmentRandomGeometry') } : undefined,
-            mux: settingGet('mux') === true,
             hop,
-          });
+          })); // BUILD 2063 (F-1)
           await c.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts((c.cfg && c.cfg.socksPort) || settingGet('socksPort')) });
         } catch (e) {
           if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }

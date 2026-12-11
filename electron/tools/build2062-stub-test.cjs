@@ -470,8 +470,10 @@ function loadSubs(stub) {
   // fragment + mux now wired at the two real connect sites (probes excluded)
   const fragSites = (appSrc.match(/fragment: settingGet\('fragment'\)/g) || []).length;
   const muxSites = (appSrc.match(/mux: settingGet\('mux'\) === true/g) || []).length;
-  check('H-4 fragment passed at both real buildXrayConfig connect sites', fragSites === 2, 'found ' + fragSites);
-  check('H-4 mux passed at both real buildXrayConfig connect sites', muxSites === 2, 'found ' + muxSites);
+  // BUILD 2063 (F-1): both connect sites share xrayConnectOpts — fragment/mux live once in the helper, both sites call it.
+  const xrayOptsSites = (appSrc.match(/EP\.buildXrayConfig\(p, xrayConnectOpts\(/g) || []).length;
+  check('H-4 fragment passed at both real buildXrayConfig connect sites', fragSites === 1 && xrayOptsSites === 2, 'frag ' + fragSites + ' sites ' + xrayOptsSites);
+  check('H-4 mux passed at both real buildXrayConfig connect sites', muxSites === 1 && xrayOptsSites === 2, 'mux ' + muxSites + ' sites ' + xrayOptsSites);
   const fragCfg = P.buildXrayConfig(dnsProfile, { fragment: { enabled: true, randomGeometry: true } });
   check('H-4 fragment on → finalmask emitted on the proxy outbound', !!(fragCfg.outbounds && fragCfg.outbounds[0] && fragCfg.outbounds[0].streamSettings && fragCfg.outbounds[0].streamSettings.finalmask));
   const muxCfg = P.buildXrayConfig(dnsProfile, { mux: true });
@@ -532,7 +534,7 @@ function loadSubs(stub) {
   check('M-3 clash_api emitted with a per-session secret (loopback 49202)', !!(sbCfgSecret.experimental && sbCfgSecret.experimental.clash_api && sbCfgSecret.experimental.clash_api.external_controller === '127.0.0.1:49202' && sbCfgSecret.experimental.clash_api.secret === 'aabbccddeeff00112233445566778899'), JSON.stringify(sbCfgSecret.experimental));
   const sbCfgPlain = P.buildSingboxConfig(sbProfile, {});
   check('M-3 no secret → no clash API section (throwaway/ping configs never open it)', !sbCfgPlain.experimental);
-  check('M-3 both V2Ray connect sites generate a fresh secret + pass it to the builder + store it on the controller', (appSrc.match(/newClashSecret\(\)/g) || []).length >= 2 && (appSrc.match(/clashSecret,/g) || []).length >= 2 && (appSrc.match(/CTRLS\.singbox\.clashSecret = clashSecret/g) || []).length >= 2);
+  check('M-3 both V2Ray connect sites generate a fresh secret + pass it to the builder + store it on the controller', (appSrc.match(/newClashSecret\(\)/g) || []).length >= 2 && (appSrc.match(/clashSecret\s*[},]/g) || []).length >= 2 && (appSrc.match(/CTRLS\.singbox\.clashSecret = clashSecret/g) || []).length >= 2);
   check('M-3 newClashSecret is 32 hex chars from crypto randomness, never persisted', /function newClashSecret/.test(appSrc) && /getRandomValues/.test(appSrc) && !/storeSet\('.*[Cc]lash/.test(appSrc) && !/clashSecret/.test(src('main.js').split('DEFAULT_STATE')[0] || ''));
   check('M-3 SingboxEngine.stop clears the secret with the session', /this\.clashSecret = null/.test(ctrlsSrc));
   check('M-3 Xray metrics inbound is gated on the accounting flag (loopback-only, totals-only)', /if \(accounting\)/.test(src('renderer/profiles.js')) && /port: 49201/.test(src('renderer/profiles.js')));
