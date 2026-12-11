@@ -466,7 +466,43 @@ function isCredentialKeyName(k) {
     .split(/[^A-Za-z0-9]+/).filter(Boolean).map(x => x.toLowerCase());
   /* preSharedKey segments to pre/shared/key — `key` catches it;
    * apiKey -> api/key likewise. */
-  return segs.some(seg => CREDENTIAL_SEGMENTS.has(seg));
+  if (segs.some(seg => CREDENTIAL_SEGMENTS.has(seg))) return true;
+  /* BUILD 2063 fix2 (RR-6): lowercase CONCATENATED credential
+   * names carry no segment boundary — accesstoken / authvalue /
+   * sessionid / bearertoken / clientsecret persisted verbatim.
+   * Match the concatenated forms (and token/secret/password
+   * suffixes) on the separator-stripped lowercase name, without
+   * substring-matching `key`/`auth` alone (monkey/authority
+   * stay public, L-R1). */
+  const flat = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (['accesstoken', 'refreshtoken', 'idtoken', 'authtoken',
+    'bearertoken', 'sessionid', 'sessiontoken', 'sessionkey',
+    'clientsecret', 'appsecret', 'authvalue', 'authcode',
+    'authkey', 'privatekey', 'presharedkey', 'secretkey',
+    'apikey', 'accesskey', 'sharedsecret'].includes(flat)) return true;
+  return /(token|secret|password|passwd)$/.test(flat) && flat.length > 6;
+}
+/* BUILD 2063 fix2 (RR-6): a display name/group must never carry
+ * a credential token, schemed or not. `vless:SENT@host`,
+ * `token=SENT`, `user:pass@host`, a bare JWT — all are the
+ * L-R2 leak without `://`. Returns the host when one is
+ * recoverable, else the fallback; clean names pass through. */
+function safeDisplayName(value, fallback) {
+  const n = String(value == null ? '' : value).trim();
+  if (!n) return fallback;
+  const credAssign = /(?:^|[\s?&;,])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|auth|token|password|passwd|secret|uuid|psk|api[_-]?key|credential|session)\s*=/i;
+  const jwt = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/;
+  if (/:\/\//.test(n)) {
+    try { return new URL(n).hostname || fallback; } catch { return fallback; }
+  }
+  if (credAssign.test(n) || jwt.test(n)) return fallback;
+  /* scheme:secret@host or user:pass@host (no //): keep host. */
+  const at = n.lastIndexOf('@');
+  if (at > 0 && n.slice(0, at).includes(':')) {
+    const host = n.slice(at + 1).split(/[\s/?#]/)[0].replace(/:\d+$/, '');
+    return /^[A-Za-z0-9.-]+$/.test(host) ? host : fallback;
+  }
+  return n;
 }
 /* BUILD 2063 fix (H-R1/S-2): opaque fields are vaulted
  * WHOLESALE — string or object, any nesting. A raw-string
@@ -503,6 +539,14 @@ function collectExtraSecrets(obj, prefix, out) {
     if (isDangerousSegment(k)) continue;
     const v = obj[k];
     const segPath = prefix.concat([Array.isArray(obj) ? Number(k) : k]);
+    /* BUILD 2063 fix2 (RR-6): opaque keys are wholesale at ANY
+     * depth — params.opts.headers:[{name,value}] persisted
+     * because only top-level params.headers was vaulted. The
+     * whole subtree rides extra at its path; merge restores it. */
+    if (OPAQUE_PARAM_KEYS.includes(k) && isOpaqueValue(v)) {
+      out[JSON.stringify(segPath)] = v;
+      continue;
+    }
     if (v && typeof v === 'object') { collectExtraSecrets(v, segPath, out); continue; }
     if (isCredentialKeyName(k) && isSecretValue(v)) out[JSON.stringify(segPath)] = v;
   }
@@ -514,6 +558,7 @@ function scrubExtraSecrets(obj) {
   for (const k of Object.keys(obj)) {
     if (isDangerousSegment(k)) continue;
     const v = obj[k];
+    if (OPAQUE_PARAM_KEYS.includes(k) && isOpaqueValue(v)) continue; // RR-6: any depth
     if (v && typeof v === 'object') { out[k] = scrubExtraSecrets(v); continue; }
     if (isCredentialKeyName(k)) continue;
     out[k] = v;
@@ -558,7 +603,14 @@ function profileSecretsOf(p) {
   const extraTop = {};
   for (const k of Object.keys(p)) {
     if (k === 'params' || k === 'credRef' || CREDENTIAL_TOP_KEYS.includes(k)) continue;
-    if (!isDangerousSegment(k) && isCredentialKeyName(k) && isSecretValue(p[k])) extraTop[k] = p[k];
+    if (isDangerousSegment(k)) continue;
+    if (OPAQUE_PARAM_KEYS.includes(k) && isOpaqueValue(p[k])) {
+      extraTop[JSON.stringify([k])] = p[k]; // RR-6: opaque at top level too
+    } else if (p[k] && typeof p[k] === 'object') {
+      /* RR-6 sibling: a nested top-level bag (opts.headers,
+       * meta.accesstoken) collects by path like params does. */
+      collectExtraSecrets(p[k], [k], extraTop);
+    } else if (isCredentialKeyName(k) && isSecretValue(p[k])) extraTop[k] = p[k];
   }
   if (Object.keys(extraParams).length || Object.keys(extraTop).length) {
     secrets.extra = { params: extraParams, top: extraTop };
@@ -586,10 +638,10 @@ function splitProfileSecrets(p) {
    * credential in a display field — persist only the host (or
    * a plain fallback), never the token. */
   for (const k of ['name', 'group']) {
-    if (typeof pub[k] === 'string' && /:\/\//.test(pub[k])) {
-      let host = '';
-      try { host = new URL(pub[k].trim()).hostname; } catch { host = ''; }
-      pub[k] = host || (k === 'name' ? 'Profile' : '');
+    if (typeof pub[k] === 'string') {
+      /* RR-6: schemeless tokens (vless:SENT@host, token=SENT)
+       * scrub exactly like the :// form (L-R2). */
+      pub[k] = safeDisplayName(pub[k], k === 'name' ? 'Profile' : '');
     }
   }
   if (Object.keys(secrets).length) pub.credRef = 'cred:' + String(p.id || '');
@@ -634,7 +686,20 @@ function mergeProfileSecrets(pub, secrets) {
   for (const k of CREDENTIAL_TOP_KEYS) if (isSecretValue(s[k])) out[k] = s[k];
   if (extra.top && typeof extra.top === 'object') {
     for (const k of Object.keys(extra.top)) {
-      if (!isDangerousSegment(k)) out[k] = extra.top[k]; // M-R1
+      if (k.startsWith('[')) {
+        /* RR-6: path-encoded nested top-level secrets. */
+        let parts = null;
+        try { const parsed = JSON.parse(k); if (Array.isArray(parsed)) parts = parsed; } catch { parts = null; }
+        if (!parts || !parts.length || parts.some(isDangerousSegment)) continue;
+        let node = out;
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (!node[parts[i]] || typeof node[parts[i]] !== 'object') {
+            node[parts[i]] = (typeof parts[i + 1] === 'number' || /^\d+$/.test(String(parts[i + 1]))) ? [] : {};
+          }
+          node = node[parts[i]];
+        }
+        node[parts[parts.length - 1]] = extra.top[k];
+      } else if (!isDangerousSegment(k)) out[k] = extra.top[k]; // M-R1
     }
   }
   return out;
@@ -1030,18 +1095,26 @@ const RESERVED_OUTBOUND_TAGS = new Set(['direct', 'block', 'metrics',
   'dns-out', 'dns', 'domestic-dns', 'chain-hop', 'byedpi-hop',
   'ember-pool', 'socks-in', 'http-in', 'fragment']);
 function validateEchOutboundTag(tag) {
-  if (!tag || RESERVED_OUTBOUND_TAGS.has(tag) ||
-      tag.startsWith('proxy') || tag.startsWith('pool-')) {
+  /* BUILD 2063 fix2 (RR-7): compare the NORMALIZED tag — trim,
+   * casefold, underscore→dash — so ` pool-9` / `POOL-9` /
+   * `pool_9` / `chain-hop ` cannot slip past the reserved check
+   * and reopen H-R4 if a future selector ever normalizes. The
+   * tag itself is returned trimmed (dialerProxy must name the
+   * appended outbound exactly). */
+  const raw = typeof tag === 'string' ? tag.trim() : '';
+  const norm = raw.toLowerCase().replace(/_/g, '-');
+  if (!raw || RESERVED_OUTBOUND_TAGS.has(norm) ||
+      norm.startsWith('proxy') || norm.startsWith('pool-') || norm === 'pool') {
     throw new Error('Profile echOutbound tag must be non-empty and not an Ember internal tag (direct/block/metrics/dns-out/chain-hop/byedpi-hop/ember-pool/proxy*/pool-*)');
   }
-  return tag;
+  return raw;
 }
 function echOutboundObject(pr) {
   const eo = parseJsonObjectField(pr.echOutbound);
   if (!eo || typeof eo !== 'object' || Array.isArray(eo)) {
     throw new Error('Profile echOutbound is not a valid JSON object');
   }
-  validateEchOutboundTag(typeof eo.tag === 'string' ? eo.tag : '');
+  eo.tag = validateEchOutboundTag(typeof eo.tag === 'string' ? eo.tag : '');
   return eo;
 }
 function streamSettings(p) {
@@ -1098,8 +1171,7 @@ function streamSettings(p) {
           throw new Error('Profile echOutbound is not a valid JSON object');
         }
         if (!pr.echConfigList) throw new Error('Profile echOutbound needs an echConfigList (ech) beside it');
-        const tag = typeof eo.tag === 'string' ? eo.tag : '';
-        validateEchOutboundTag(tag);
+        const tag = validateEchOutboundTag(typeof eo.tag === 'string' ? eo.tag : '');
         tls.echSockopt = { dialerProxy: tag };
       }
       ss.tlsSettings = tls;
@@ -1560,15 +1632,119 @@ function parsePortSpec(spec, label) {
 /* Validate + normalize one user rule. Throws a named error.
  * Returns the persistable shape (editor save + compile share
  * this, so what saves is exactly what compiles). */
-function isUniversalDomainToken(tok) {
-  if (tok.startsWith('regexp:')) {
-    const body = tok.slice(7).replace(/^\^/, '').replace(/\$$/, '');
-    return ['.*', '.+', '[\\s\\S]*', '[\\s\\S]+', '(.|\\n)*', '(.|\\s)*'].includes(body);
+/* BUILD 2063 fix2 (RR-2): universality is SEMANTIC, not a
+ * spelling list. The old exact-token checks accepted split-IP
+ * catch-alls (0.0.0.0/1 + 128.0.0.0/1, ::/1 + 8000::/1) and
+ * regexp encodings (.{0,}, [^]*, (.*), \S*, [a-z0-9.-]*) —
+ * binary-proven to compile and route everything direct.
+ * IP: interval-union coverage of a whole address family.
+ * Domain: a probe set of representative valid hostnames —
+ * the token SET is universal when every probe (or every
+ * dotted FQDN probe) is matched by some token, which also
+ * catches keyword/regexp unions that tile the space.
+ * geoip:/geosite: named categories stay narrowing (their
+ * contents are the core's data), but an inverse geoip:!/…
+ * complement matches nearly everything and is universal. */
+function ipTokenInterval(tok) {
+  if (tok.startsWith('geoip:')) return null;
+  const slash = tok.lastIndexOf('/');
+  const addr = slash > 0 ? tok.slice(0, slash) : tok;
+  if (isIpv4Literal(addr)) {
+    let v = 0n;
+    for (const o of addr.split('.')) v = (v << 8n) | BigInt(Number(o));
+    const bits = slash > 0 ? Number(tok.slice(slash + 1)) : 32;
+    const host = 32 - bits;
+    const start = host === 32 ? 0n : (v >> BigInt(host)) << BigInt(host);
+    return { family: 4, start, end: start + (1n << BigInt(host)) - 1n };
   }
-  if (tok.startsWith('keyword:')) return tok.length <= 9; // keyword: + <=1 char matches nearly every host
+  if (isIpv6Literal(addr)) {
+    const halves = addr.split('::');
+    const expand = (half) => {
+      if (!half) return [];
+      const out = [];
+      for (const g of half.split(':')) {
+        if (g.includes('.')) {
+          const o = g.split('.').map(Number);
+          out.push((o[0] << 8) | o[1], (o[2] << 8) | o[3]);
+        } else out.push(parseInt(g, 16));
+      }
+      return out;
+    };
+    const left = expand(halves[0]);
+    const right = halves.length === 2 ? expand(halves[1]) : [];
+    const groups = halves.length === 2
+      ? left.concat(new Array(8 - left.length - right.length).fill(0), right)
+      : left;
+    let v = 0n;
+    for (const g of groups) v = (v << 16n) | BigInt(g);
+    const bits = slash > 0 ? Number(tok.slice(slash + 1)) : 128;
+    const host = 128 - bits;
+    const start = host === 128 ? 0n : (v >> BigInt(host)) << BigInt(host);
+    return { family: 6, start, end: start + (1n << BigInt(host)) - 1n };
+  }
+  return null;
+}
+function ipTokensCoverAll(tokens) {
+  if (tokens.some(t => /^geoip:!/.test(t))) return true;
+  for (const family of [4, 6]) {
+    const ivs = tokens.map(ipTokenInterval).filter(x => x && x.family === family)
+      .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+    if (!ivs.length) continue;
+    const max = family === 4 ? (1n << 32n) - 1n : (1n << 128n) - 1n;
+    let next = 0n;
+    let covered = true;
+    for (const iv of ivs) {
+      if (iv.start > next) { covered = false; break; }
+      if (iv.end >= next) next = iv.end + 1n;
+      if (next > max) break;
+    }
+    if (covered && next > max) return true;
+  }
   return false;
 }
-function isUniversalIpToken(tok) { return tok === '0.0.0.0/0' || tok === '::/0'; }
+const DOMAIN_PROBE_HOSTS = ['a', 'ab', 'localhost', 'x.y',
+  'example.com', 'www.example.org', 'a-b.example.net',
+  '123.example.io', 'xn--nxasmq5b.example.ir', 'z9.q7.example.de',
+  'host123.sub.domain.example.xyz', 'mail-server-01.example.top',
+  'a1b2c3.example.site', 'node42.example.online',
+  'kxmprtvz.example.info', 'q.example.biz', 'w8.example.me'];
+function domainTokenMatchesHost(tok, host) {
+  if (tok.startsWith('geosite:')) return tok.startsWith('geosite:!');
+  if (tok.startsWith('keyword:')) return host.includes(tok.slice(8).toLowerCase());
+  if (tok.startsWith('full:')) return host === tok.slice(5).toLowerCase();
+  if (tok.startsWith('domain:')) {
+    const d = tok.slice(7).toLowerCase();
+    return host === d || host.endsWith('.' + d);
+  }
+  if (tok.startsWith('regexp:')) {
+    try { return new RegExp(tok.slice(7)).test(host); } catch { return false; }
+  }
+  return host.includes(tok.toLowerCase()); // raw bare token = Xray keyword semantics
+}
+function domainTokensCoverAll(tokens) {
+  if (!tokens.length) return false;
+  const matches = (host) => tokens.some(t => domainTokenMatchesHost(t, host));
+  if (DOMAIN_PROBE_HOSTS.every(matches)) return true;
+  /* Every dotted FQDN probe matched = every real internet
+   * hostname matched (single-label intranet names aside) —
+   * the same near-catch-all bar keyword:<1 char> already had. */
+  return DOMAIN_PROBE_HOSTS.filter(h => h.includes('.')).every(matches);
+}
+function isUniversalDomainToken(tok) { return domainTokensCoverAll([tok]); }
+function isUniversalIpToken(tok) { return ipTokensCoverAll([tok]); }
+/* BUILD 2063 fix2 (RR-3): a user balancer tag must never
+ * duplicate Ember's pool balancer (ember-pool) or any internal
+ * outbound/inbound tag — normalized like the ECH tag check. */
+function validateBalancerTag(tag, label) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(tag)) {
+    throw new Error(label + ': bad balancer tag "' + tag + '"');
+  }
+  const norm = tag.toLowerCase().replace(/_/g, '-');
+  if (RESERVED_OUTBOUND_TAGS.has(norm) || norm.startsWith('pool-') ||
+      norm.startsWith('proxy') || norm === 'pool') {
+    throw new Error(label + ': balancer tag "' + tag + '" is reserved for Ember\'s own pool/internal outbounds — pick another name');
+  }
+}
 function portRangesCoverAll(ranges) {
   if (!ranges.length) return false;
   const sorted = ranges.slice().sort((a, b) => a.lo - b.lo);
@@ -1610,15 +1786,13 @@ function validateRoutingRule(r, i) {
   if (outboundTag && !ROUTING_OUTBOUND_TAGS.includes(outboundTag)) {
     throw new Error(label + ': unknown outboundTag "' + outboundTag + '" — proxy, direct or block');
   }
-  if (balancerTag && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(balancerTag)) {
-    throw new Error(label + ': bad balancer tag "' + balancerTag + '"');
-  }
+  if (balancerTag) validateBalancerTag(balancerTag, label); // RR-3: ember-pool/internal reserved
   const groups = [
-    { present: domain.length > 0, universal: domain.some(isUniversalDomainToken), what: 'every domain (regexp:.* / keyword: catch-all)' },
-    { present: ip.length > 0, universal: ip.some(isUniversalIpToken), what: 'every IP (0.0.0.0/0 or ::/0)' },
+    { present: domain.length > 0, universal: domainTokensCoverAll(domain), what: 'every domain (regexp/keyword catch-all)' },
+    { present: ip.length > 0, universal: ipTokensCoverAll(ip), what: 'every IP (full-range CIDR set)' },
     { present: portRanges.length > 0, universal: portRangesCoverAll(portRanges), what: 'every port (1-65535)' },
     { present: network.length > 0, universal: network.length === 2, what: 'tcp+udp' },
-    { present: protocol.length > 0, universal: false, what: '' },
+    { present: protocol.length > 0, universal: ROUTING_PROTOCOLS.every(x => protocol.includes(x)), what: 'every sniffed protocol' },
     { present: inboundTag.length > 0, universal: true, what: 'the whole inbound' },
   ].filter(g => g.present);
   if (!groups.length) {
@@ -1664,9 +1838,7 @@ function validateRawFieldRule(r, i) {
   if (hasOut && !ROUTING_OUTBOUND_TAGS.concat(['byedpi-hop']).includes(r.outboundTag)) {
     throw new Error(label + ': unknown outboundTag "' + r.outboundTag + '"');
   }
-  if (hasBal && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(r.balancerTag)) {
-    throw new Error(label + ': bad balancer tag "' + r.balancerTag + '"');
-  }
+  if (hasBal) validateBalancerTag(r.balancerTag, label); // RR-3
   if (r.domainMatcher != null && !['hybrid', 'linear', 'mphash'].includes(r.domainMatcher)) {
     throw new Error(label + ': bad domainMatcher "' + r.domainMatcher + '"');
   }
@@ -1696,13 +1868,13 @@ function validateRawFieldRule(r, i) {
     attrsPresent = true;
   }
   const groups = [
-    { present: domain.length > 0, universal: domain.some(isUniversalDomainToken), what: 'every domain (regexp:.* catch-all)' },
-    { present: ip.length > 0, universal: ip.some(isUniversalIpToken), what: 'every IP (0.0.0.0/0 or ::/0)' },
-    { present: source.length > 0, universal: source.some(isUniversalIpToken), what: 'every source IP' },
+    { present: domain.length > 0, universal: domainTokensCoverAll(domain), what: 'every domain (regexp/keyword catch-all)' },
+    { present: ip.length > 0, universal: ipTokensCoverAll(ip), what: 'every IP (full-range CIDR set)' },
+    { present: source.length > 0, universal: ipTokensCoverAll(source), what: 'every source IP' },
     { present: portRanges.length > 0, universal: portRangesCoverAll(portRanges), what: 'every port (1-65535)' },
     { present: sourcePortRanges.length > 0, universal: portRangesCoverAll(sourcePortRanges), what: 'every source port' },
     { present: network.length > 0, universal: network.length === 2, what: 'tcp+udp' },
-    { present: protocol.length > 0, universal: false, what: '' },
+    { present: protocol.length > 0, universal: ROUTING_PROTOCOLS.every(x => protocol.includes(x)), what: 'every sniffed protocol' },
     { present: user.length > 0, universal: false, what: '' },
     { present: inboundTag.length > 0, universal: true, what: 'the whole inbound' },
     /* attrs semantics cannot be proven narrowing here, so an
@@ -1740,13 +1912,19 @@ function compileRoutingRules(rules, poolInfo) {
   };
   (Array.isArray(rules) ? rules : []).forEach((r, i) => {
     const label = routingRuleLabel(r, i);
+    /* BUILD 2063 fix2 (RR-3): disabled means disabled for raw
+     * rules too — the raw branch used to return before this
+     * skip, so a rule marked enabled:false still routed
+     * traffic (Xray ignores the unknown field). Enabling goes
+     * through validateRoutingRules in the editor, so a disabled
+     * invalid/catch-all raw rule cannot sneak in on enable. */
+    if (r && r.enabled === false) return;
     if (r && r.type === 'field') {
       validateRawFieldRule(r, i); // H-R5: same checks as editor rules
       if (typeof r.balancerTag === 'string' && r.balancerTag) addBalancer(r.balancerTag);
       out.push(r);
       return;
     }
-    if (r && r.enabled === false) return;
     const n = validateRoutingRule(r, i);
     const rule = { type: 'field' };
     if (n.domain.length) rule.domain = n.domain;
@@ -3152,7 +3330,7 @@ function validateProfile(p) {
 }
 
 window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedupeProfiles, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, DOH_HOST_PINS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS, CREDENTIAL_TOP_KEYS,
-  validateRoutingRule, validateRoutingRules, compileRoutingRules, compileSingboxRules, ROUTING_OUTBOUND_TAGS,
+  validateRoutingRule, validateRoutingRules, compileRoutingRules, compileSingboxRules, ROUTING_OUTBOUND_TAGS, safeDisplayName,
   BALANCER_STRATEGIES, POOL_TAG, POOL_MEMBER_PREFIX, POOL_MAX_MEMBERS,
   profileEditorFields, profileEditorValues, applyProfileEdits, validateProfile, blankProfile,
   PROFILE_PROTOCOLS, PROFILE_PROTOCOL_LABELS };
