@@ -415,8 +415,28 @@ function parseLink(raw) {
   throw new Error('Unsupported link scheme (vless://, vmess://, trojan://, ss://, hy2://, hysteria2://, tuic://, naive+https://, snell://, anytls:// only)');
 }
 
+/* BUILD 2062 (H-1): subscription dedup. A duplicate is the
+ * SAME endpoint with the SAME credential (protocol + address +
+ * port + uuid/password) — two accounts on one server are NOT
+ * duplicates (different credentials), and the same config in two
+ * DIFFERENT subscriptions is not deduped here (dedup is per body,
+ * where the Android export's 231 duplicates lived). Returns
+ * { profiles, duplicates } — duplicates is the count dropped. */
+function dedupeProfiles(profiles) {
+  const seen = new Set(), out = [];
+  let duplicates = 0;
+  for (const p of (profiles || [])) {
+    const pr = (p && p.params) || {};
+    const key = [p.protocol || '', p.address || '', p.port || '', pr.uuid || pr.password || ''].join('|');
+    if (seen.has(key)) { duplicates++; continue; }
+    seen.add(key);
+    out.push(p);
+  }
+  return { profiles: out, duplicates };
+}
 /* Parse a whole subscription body (already fetched). Returns
- * { profiles, errors } — bad lines are reported, never fatal. */
+ * { profiles, errors, duplicates } — bad lines are reported, never
+ * fatal; duplicate lines are dropped and counted (H-1). */
 function parseSubscriptionBody(body) {
   let text = String(body || '');
   if (looksLikeBase64(text)) { try { text = b64DecodeText(text); } catch { /* keep raw */ } }
@@ -426,7 +446,8 @@ function parseSubscriptionBody(body) {
     if (!t) continue;
     try { profiles.push(parseLink(t)); } catch (e) { errors.push(t.slice(0, 40) + '…: ' + e.message); }
   }
-  return { profiles, errors };
+  const deduped = dedupeProfiles(profiles);
+  return { profiles: deduped.profiles, errors, duplicates: deduped.duplicates };
 }
 
 /* ---------- Clash YAML import (BUILD 2062, O-5) ---------- */
@@ -496,7 +517,8 @@ function parseClashYaml(text) {
     try { profiles.push(clashEntryToProfile(e)); }
     catch (err) { errors.push((e.name || 'unnamed entry') + ': ' + (err && err.message ? err.message : String(err))); }
   }
-  return { profiles, errors };
+  const deduped = dedupeProfiles(profiles); // BUILD 2062 (H-1): same dedup as subscription bodies
+  return { profiles: deduped.profiles, errors, duplicates: deduped.duplicates };
 }
 function clashEntryToProfile(e) {
   const name = String(e.name || '').trim();
@@ -1369,4 +1391,4 @@ function parseMetricsVars(text) {
   return found ? { upBytes: up, downBytes: down } : null;
 }
 
-window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS };
+window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedupeProfiles, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS };

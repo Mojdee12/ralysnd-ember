@@ -261,8 +261,8 @@
       p.group = sub.name;
       return p;
     });
-    members[sub.id] = { profiles: profiles, updatedAt: now(), error: parsed.errors.length ? parsed.errors.join('; ') : null, totalLines: parsed.profiles.length + parsed.errors.length };
-    return { sub: sub, count: profiles.length, errors: parsed.errors };
+    members[sub.id] = { profiles: profiles, updatedAt: now(), error: parsed.errors.length ? parsed.errors.join('; ') : null, totalLines: parsed.profiles.length + parsed.errors.length + (parsed.duplicates || 0), duplicates: parsed.duplicates || 0 };
+    return { sub: sub, count: profiles.length, errors: parsed.errors, duplicates: parsed.duplicates || 0 };
   }
 
   async function updateAllSubscriptions() {

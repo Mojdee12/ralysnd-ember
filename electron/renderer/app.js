@@ -370,6 +370,26 @@ function selectedProfileFromPicker() {
  * appends a second copy. Profiles the user imported by hand
  * (no subId) are never touched; a dangling selection is
  * re-pointed at the first stored profile. */
+/* BUILD 2062 (H-1): traffic-counter carry-over. A refresh
+ * re-parses subscription bodies into FRESH profile objects, which
+ * used to reset every per-config upBytes/downBytes to zero ("Per-
+ * config traffic counted and kept" silently reset on every
+ * update). Before any replacement, carry the counters from the old
+ * objects to the fresh ones by the same identity key selection
+ * already uses (subId + name + address + port). */
+function profileIdentityKey(p) { return [p.subId || '', p.name || '', p.address || '', p.port || ''].join('|'); }
+function carryTrafficCounters(freshList, oldList) {
+  const byKey = new Map();
+  for (const p of (oldList || [])) {
+    const k = profileIdentityKey(p);
+    if (!byKey.has(k)) byKey.set(k, p);
+  }
+  for (const p of (freshList || [])) {
+    const old = byKey.get(profileIdentityKey(p));
+    if (old) { p.upBytes = old.upBytes || 0; p.downBytes = old.downBytes || 0; }
+  }
+  return freshList;
+}
 async function syncSubsProfilesToStore() {
   const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
   if (!S || typeof S.allSubscriptions !== 'function' || typeof S.profilesOf !== 'function') return 0;
@@ -379,18 +399,19 @@ async function syncSubsProfilesToStore() {
    * pick was lost on every refresh. Preserve the pick by identity
    * (subId + name + address + port) instead. */
   const selBefore = selectedProfile();
-  const selKey = selBefore ? [selBefore.subId || '', selBefore.name || '', selBefore.address || '', selBefore.port || ''].join('|') : null;
-  const keep = (store.profiles || []).filter((p) => !p.subId);
+  const selKey = selBefore ? profileIdentityKey(selBefore) : null;
+  const oldProfiles = store.profiles || [];
+  const keep = oldProfiles.filter((p) => !p.subId);
   let added = 0;
   for (const sub of S.allSubscriptions()) {
-    const fresh = S.profilesOf(sub.id) || [];
+    const fresh = carryTrafficCounters(S.profilesOf(sub.id) || [], oldProfiles); // BUILD 2062 (H-1)
     for (const p of fresh) keep.push(p);
     added += fresh.length;
   }
   store.profiles = keep;
   let reselected = false;
   if (selKey) {
-    const same = keep.find((p) => [p.subId || '', p.name || '', p.address || '', p.port || ''].join('|') === selKey);
+    const same = keep.find((p) => profileIdentityKey(p) === selKey);
     if (same && same.id !== store.selectedProfileId) { store.selectedProfileId = same.id; reselected = true; }
   }
   if ((!store.selectedProfileId || !keep.some((p) => p.id === store.selectedProfileId)) && keep.length) {
@@ -426,7 +447,7 @@ async function importLinksText(text) {
     const parsed = EP.parseClashYaml(text);
     if (!parsed.profiles.length) throw new Error(parsed.errors[0] || 'Nothing importable in that Clash file.');
     await addProfiles(parsed.profiles);
-    return parsed.profiles.length + ' config(s) imported' + (parsed.errors.length ? ' — ' + parsed.errors.length + ' entr' + (parsed.errors.length === 1 ? 'y' : 'ies') + ' skipped: ' + parsed.errors[0] : '');
+    return parsed.profiles.length + ' config(s) imported' + (parsed.duplicates ? ' (' + parsed.duplicates + ' duplicate(s) skipped)' : '') + (parsed.errors.length ? ' — ' + parsed.errors.length + ' entr' + (parsed.errors.length === 1 ? 'y' : 'ies') + ' skipped: ' + parsed.errors[0] : '');
   }
   const lines = String(text || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   const added = [], errs = [];
@@ -434,8 +455,11 @@ async function importLinksText(text) {
     try { added.push(EP.parseLink(line)); } catch (e) { errs.push(e.message); }
   }
   if (!added.length) throw new Error(errs[0] || 'Nothing importable in that text.');
-  await addProfiles(added);
-  return added.length + ' config(s) imported' + (errs.length ? ' — ' + errs.length + ' line(s) skipped: ' + errs[0] : '');
+  /* BUILD 2062 (H-1): the same dedup as subscription bodies —
+   * pasting one link twice must not create two configs. */
+  const deduped = EP.dedupeProfiles(added);
+  await addProfiles(deduped.profiles);
+  return deduped.profiles.length + ' config(s) imported' + (deduped.duplicates ? ' (' + deduped.duplicates + ' duplicate(s) skipped)' : '') + (errs.length ? ' — ' + errs.length + ' line(s) skipped: ' + errs[0] : '');
 }
 /* Subscriptions (UI-S-B2 task 5): entries are
  * {id, name, url, updatedAt, hwid, autoUpdate, lastFetchedAt} —
@@ -533,7 +557,7 @@ async function importSubscription(url, existing) {
   if (!url) throw new Error('Subscription "' + sub.name + '" has no URL stored — add it again.');
   const fallbackUrl = await subscriptionFallbackUrl(sub);
   const body = await fetchSubscriptionBody(url, sub.hwid || '', { pin: sub.pin || '', fallbackUrl });
-  const { profiles, errors } = EP.parseSubscriptionBody(body);
+  const { profiles, errors, duplicates } = EP.parseSubscriptionBody(body);
   if (!profiles.length) throw new Error('No usable configs in that subscription' + (errors.length ? ' (' + errors.length + ' unparseable lines)' : ''));
   if (existing) {
     // Refetch replaces the subscription's previous group members:
@@ -543,6 +567,7 @@ async function importSubscription(url, existing) {
     const removed = (store.profiles || []).filter(p => p.subId ? p.subId === sub.id : p.group === url);
     store.profiles = (store.profiles || []).filter(p => p.subId ? p.subId !== sub.id : p.group !== url);
     for (const p of removed) await deleteProfileCredentials(p.id);
+    carryTrafficCounters(profiles, removed); // BUILD 2062 (H-1): counters survive the refetch
   }
   profiles.forEach(p => { p.subId = sub.id; p.group = sub.name; });
   await addProfiles(profiles);
@@ -552,7 +577,8 @@ async function importSubscription(url, existing) {
     store.subscriptions = [...(store.subscriptions || []), sub];
   }
   await persistSubscriptions();
-  return profiles.length + ' config(s) imported from the subscription';
+  // BUILD 2062 (H-1): the dedup report — duplicates skipped, not silently swallowed.
+  return profiles.length + ' config(s) imported from the subscription' + (duplicates ? ' (' + duplicates + ' duplicate(s) skipped)' : '');
 }
 /* Boot refresh (task 5): when subscriptionAutoUpdate is on,
  * refetch every subscription whose lastFetchedAt is older than

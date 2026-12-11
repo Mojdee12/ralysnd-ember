@@ -454,6 +454,45 @@ function loadSubs(stub) {
     h6ctx.store.lanternSessions = [];
     vm.runInContext('paintLanternSessions()', h6ctx);
     check('H-6 paint: empty list keeps the honest empty-state note', /No sessions recorded yet/.test(els['lantern-sessions'].innerHTML));
+
+  /* ---------- H-1: subscription dedup + traffic counters survive refresh ---------- */
+  const dupBody = [
+    'vless://11111111-2222-3333-4444-555555555555@de1.example.net:443?encryption=none&type=tcp#One',
+    'vless://11111111-2222-3333-4444-555555555555@de1.example.net:443?encryption=none&type=tcp#One-again',
+    'vless://22222222-2222-3333-4444-555555555555@de1.example.net:443?encryption=none&type=tcp#SameServerOtherUser',
+    'vless://11111111-2222-3333-4444-555555555555@nl1.example.net:443?encryption=none&type=tcp#OtherServer',
+    'not-a-link-at-all',
+  ].join('\n');
+  const dupParsed = P.parseSubscriptionBody(dupBody);
+  check('H-1 parseSubscriptionBody dedupes identical endpoint+credential', dupParsed.profiles.length === 3, 'got ' + dupParsed.profiles.length);
+  check('H-1 parseSubscriptionBody counts the dropped duplicate', dupParsed.duplicates === 1, 'got ' + dupParsed.duplicates);
+  check('H-1 same server, different credential is NOT a duplicate', dupParsed.profiles.some(x => x.name === 'SameServerOtherUser'));
+  check('H-1 bad lines still reported, never fatal', dupParsed.errors.length === 1);
+  check('H-1 dedupeProfiles exported', typeof P.dedupeProfiles === 'function');
+  const clashDup = P.parseClashYaml('proxies:\n  - name: A\n    type: vless\n    server: de1.example.net\n    port: 443\n    uuid: 11111111-2222-3333-4444-555555555555\n  - name: A2\n    type: vless\n    server: de1.example.net\n    port: 443\n    uuid: 11111111-2222-3333-4444-555555555555\n');
+  check('H-1 Clash YAML dedupes too', clashDup.profiles.length === 1 && clashDup.duplicates === 1, 'profiles=' + clashDup.profiles.length + ' dups=' + clashDup.duplicates);
+  // carryTrafficCounters functional (pure — extract from app.js like toggleBinding)
+  const ctcMatch = appSrc.match(/function carryTrafficCounters\(freshList, oldList\) \{([\s\S]*?)\n\}/);
+  check('H-1 carryTrafficCounters extractable', !!ctcMatch);
+  if (ctcMatch) {
+    const ctcCtx = { console, Map };
+    vm.createContext(ctcCtx);
+    vm.runInContext('var __ctc = ' + ctcMatch[0].replace('function carryTrafficCounters', 'function') + ';', ctcCtx);
+    vm.runInContext('var __pik = ' + appSrc.match(/function profileIdentityKey\(p\) \{[^}]*\}/)[0].replace('function profileIdentityKey', 'function') + ';', ctcCtx);
+    // carryTrafficCounters references profileIdentityKey by name — rebind it in-context
+    vm.runInContext('var profileIdentityKey = __pik;', ctcCtx);
+    const oldList = [{ subId: 's1', name: 'A', address: 'de1', port: 443, upBytes: 12345, downBytes: 67890 }, { subId: 's1', name: 'B', address: 'nl1', port: 443, upBytes: 1, downBytes: 2 }];
+    const freshList = [{ subId: 's1', name: 'A', address: 'de1', port: 443 }, { subId: 's1', name: 'C', address: 'fr1', port: 443 }];
+    vm.runInContext('var __old = ' + JSON.stringify(oldList) + '; var __fresh = ' + JSON.stringify(freshList) + ';', ctcCtx);
+    vm.runInContext('__ctc(__fresh, __old);', ctcCtx);
+    const res = vm.runInContext('__fresh', ctcCtx);
+    check('H-1 counters carried to the fresh object with the same identity', res[0].upBytes === 12345 && res[0].downBytes === 67890, JSON.stringify(res[0]));
+    check('H-1 fresh config with no old match keeps zero counters', (res[1].upBytes || 0) === 0 && (res[1].downBytes || 0) === 0);
+  }
+  check('H-1 syncSubsProfilesToStore carries counters', /carryTrafficCounters\(S\.profilesOf\(sub\.id\)/.test(appSrc));
+  check('H-1 importSubscription refetch carries counters from removed members', /carryTrafficCounters\(profiles, removed\)/.test(appSrc));
+  check('H-1 import result reports duplicates skipped', /duplicate\(s\) skipped/.test(appSrc));
+  check('H-1 v2ray-subs members + result carry duplicates', src('renderer/v2ray-subs.js').includes('duplicates: parsed.duplicates'));
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
