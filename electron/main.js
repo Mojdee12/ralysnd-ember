@@ -1567,14 +1567,24 @@ function windowIsMaximized() { return !!(win && !win.isDestroyed() && win.isMaxi
  * are the renderer's job (it owns the store shape). App lock needs
  * NO main-process support: the PIN hash is renderer data, storable
  * through the existing store:set / secret:set bridges. */
-async function backupExport() {
+async function backupExport(opts) {
+  /* BUILD 2063 (NEW-3): the renderer builds the payload — plain
+   * (credential-stripped) or encrypted-complete — and hands the
+   * exact text here; main only asks where and writes it. The
+   * loadState() fallback keeps older renderer/host pairings
+   * working. A text payload is size-capped like engine configs. */
+  const text = opts && typeof opts.text === 'string' ? opts.text : null;
+  if (text !== null && text.length > 64 * 1024 * 1024) {
+    return { ok: false, error: 'Backup payload exceeds the 64 MiB cap.' };
+  }
   const r = await dialog.showSaveDialog(win, {
-    title: 'Export Ember backup', defaultPath: 'ember-backup.json',
+    title: opts && opts.encrypted ? 'Export Ember encrypted backup' : 'Export Ember backup',
+    defaultPath: opts && opts.encrypted ? 'ember-backup-encrypted.json' : 'ember-backup.json',
     filters: [{ name: 'Ember backup', extensions: ['json'] }],
   });
   if (r.canceled || !r.filePath) return { ok: false, cancelled: true };
   try {
-    fs.writeFileSync(r.filePath, JSON.stringify(loadState(), null, 1));
+    fs.writeFileSync(r.filePath, text !== null ? text : JSON.stringify(loadState(), null, 1));
     return { ok: true, path: r.filePath };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 }

@@ -938,17 +938,33 @@ class ProcEngine {
  * secret, and the traffic poller reads its /connections snapshot. */
 class SingboxEngine extends ProcEngine {
   constructor() { super('v2ray', ENGINE_CFG.singbox); }
-  /* BUILD 2062 (B-3): the sing-box config file carries the profile's
-   * credentials in plaintext under userData/engine-configs/, so a
-   * stop deletes it — a stopped session leaves no credential file
-   * behind. Best effort (a missing file is already gone); a delete
-   * failure never masks a stop failure. */
+  /* BUILD 2062 (B-3) + BUILD 2063 (NEW-6): the sing-box config file
+   * carries the profile's credentials in plaintext under
+   * userData/engine-configs/, so a stop deletes it — a stopped
+   * session leaves no credential file behind. ORDER (NEW-6): the
+   * engine stops FIRST and the config is deleted only after the
+   * stop succeeds — deleting first left a still-running core
+   * config-less when the stop then failed, and the swallowed
+   * delete error hid a credential file left on disk. Now: a stop
+   * failure propagates with the config still in place (the boot
+   * sweep covers crash residue); a delete failure after a good
+   * stop is logged loudly AND thrown, never silent — the caller
+   * learns a credential file remains. A missing file is already
+   * gone (host returns deleted:false, not an error). */
   async stop() {
-    try { await apiDelete('/api/engine-configs/singbox-config.json'); } catch {}
+    const result = await super.stop();
     /* BUILD 2062 (M-3): the per-session clash API secret dies
      * with the session — a later poll never reuses a stale one. */
     this.clashSecret = null;
-    return super.stop();
+    try {
+      await apiDelete('/api/engine-configs/singbox-config.json');
+    } catch (e) {
+      const msg = 'sing-box stopped, but its credential config file could not be deleted (' +
+        String((e && e.message) || e) + ') — it remains in the engine-configs folder and will be removed on the next launch.';
+      shellLogSvc('shell singbox config DELETE FAILED after stop: ' + String((e && e.message) || e));
+      throw new Error(msg);
+    }
+    return result;
   }
   async startWithConfig(configText, opts) {
     const written = await apiPost('/api/engine-configs', { name: 'singbox-config.json', text: String(configText) });
@@ -956,7 +972,25 @@ class SingboxEngine extends ProcEngine {
     if (!configPath) throw new Error('The sing-box config file was not written.');
     // Forward the caller's opts (proxyMode included) alongside the
     // config path ProcEngine's argsFn needs (FIX-ROUND4).
-    return super.start([], null, { ...(opts || {}), configPath });
+    try {
+      return await super.start([], null, { ...(opts || {}), configPath });
+    } catch (e) {
+      /* BUILD 2063 (NEW-6 sibling): a FAILED connect tears the proc
+       * down inside ProcEngine.start, bypassing stop() — without
+       * this, the plaintext credential config outlived every
+       * failed sing-box connect until the next boot sweep. The
+       * proc is already down here, so delete now; a delete failure
+       * is logged and named in the thrown error, never swallowed,
+       * and never masks the original connect failure. */
+      this.clashSecret = null;
+      try { await apiDelete('/api/engine-configs/singbox-config.json'); }
+      catch (delErr) {
+        shellLogSvc('shell singbox config DELETE FAILED after failed start: ' + String((delErr && delErr.message) || delErr));
+        throw new Error(String((e && e.message) || e) +
+          ' (Also: the sing-box credential config file could not be deleted and remains in the engine-configs folder until the next launch.)');
+      }
+      throw e;
+    }
   }
 }
 

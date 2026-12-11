@@ -719,6 +719,18 @@ async function persistSubscriptions() {
   const toWrite = {};
   for (const sub of subs) {
     const pub = Object.assign({}, sub);
+    /* BUILD 2063 (NEW-1 sibling): scrub a URL-shaped name (legacy
+     * name = url) out of the persisted record and out of profile
+     * groups that copied it — the URL itself is vaulted below. */
+    if (typeof pub.name === 'string' && /^https?:\/\//i.test(pub.name)) {
+      const oldName = pub.name;
+      pub.name = safeSubscriptionName(oldName, '');
+      let groupFixed = false;
+      for (const prof of (store.profiles || [])) {
+        if (prof.group === oldName) { prof.group = pub.name; groupFixed = true; }
+      }
+      if (groupFixed) persistProfiles().catch(() => {});
+    }
     if (typeof sub.url === 'string' && sub.url) toWrite['suburl:' + String(sub.id || '')] = sub.url;
     if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) toWrite['suburlfb:' + String(sub.id || '')] = sub.fallbackUrl;
     pairs.push({ sub, pub });
@@ -770,7 +782,7 @@ async function importSubscription(url, existing) {
     }
   }
   const sub = existing ? normalizeSubscription(existing)
-    : { id: 'sub-' + Date.now(), name: url, updatedAt: 0, pin: '',
+    : { id: 'sub-' + Date.now(), name: safeSubscriptionName('', url), updatedAt: 0, pin: '',
         hwid: settingGet('hwid') || '', autoUpdate: false, lastFetchedAt: 0 };
   // A refetch resolves the vaulted URL when the caller did not pass one.
   if (!url) url = await subscriptionUrl(sub);
@@ -3420,17 +3432,160 @@ async function appLockGate() {
   });
 }
 
-/* ---------- backup / restore (task 6) ---------- */
+/* ---------- backup / restore (task 6; BUILD 2063 NEW-3) ----------
+ * Two export kinds, both user-initiated only (privacy law):
+ *   exportBackup() — PLAIN backup: settings + profile/subscription
+ *     lists with credentials STRIPPED by construction (the payload
+ *     is built through splitProfileSecrets here, so even a legacy
+ *     inline credential or a vault-failure fallback copy in the
+ *     state file never rides along). It does NOT contain profile
+ *     credentials, share links, raw config text, subscription
+ *     URLs, the LAN-sharing password or the app-lock PIN — the
+ *     note after export says exactly that (the pre-2063 warning
+ *     claimed the opposite, NEW-3).
+ *   exportEncryptedBackup() — COMPLETE backup: the same stripped
+ *     store PLUS the vault entries for profiles (cred:<id>) and
+ *     subscriptions (suburl:/suburlfb:), encrypted under a user
+ *     passphrase (PBKDF2-SHA256 + AES-256-GCM, WebCrypto). Default
+ *     OFF in the only sense that matters: nothing is encrypted or
+ *     exported until the user picks this menu item and types a
+ *     passphrase. LAN password + app-lock PIN stay excluded even
+ *     here (a restored PIN could lock the user out; both are
+ *     re-entered, and the restore report says so).
+ * Restore reports exactly what was NOT restored: profiles left
+ * without credentials and subscriptions left without a URL are
+ * counted against the backup's vault section AND this machine's
+ * existing vault (a same-machine restore finds its vault intact),
+ * never silently dropped. */
+/* BUILD 2063 (NEW-1 sibling): a subscription's NAME must never be
+ * its URL — the URL is a credential (it may carry a token), and
+ * the name is persisted in ember-state.json, the localStorage
+ * registry, profile groups and plain backups. A URL-shaped name
+ * becomes the host only. */
+function safeSubscriptionName(name, url) {
+  const n = String(name || '').trim();
+  const candidate = /^https?:\/\//i.test(n) ? n : (n ? '' : String(url || ''));
+  if (!candidate) return n || 'Subscription';
+  try { return new URL(candidate).hostname || 'Subscription'; }
+  catch { return 'Subscription'; }
+}
+function backupStrippedStore(whole) {
+  const out = {};
+  const src = (whole && typeof whole === 'object') ? whole : {};
+  for (const k of Object.keys(src)) out[k] = src[k];
+  out.profiles = (Array.isArray(src.profiles) ? src.profiles : [])
+    .map(p => EP.splitProfileSecrets(p).pub);
+  out.subscriptions = (Array.isArray(src.subscriptions) ? src.subscriptions : [])
+    .map(s => {
+      const pub = Object.assign({}, s);
+      delete pub.url; delete pub.fallbackUrl;
+      if (typeof pub.name === 'string' && /^https?:\/\//i.test(pub.name)) {
+        pub.name = safeSubscriptionName(pub.name, '');
+      }
+      return pub;
+    });
+  return out;
+}
 async function exportBackup() {
-  const r = await apiPost('/api/backup/export', {});
+  const whole = await storeGet();
+  const payload = backupStrippedStore(whole);
+  const r = await apiPost('/api/backup/export', { text: JSON.stringify(payload, null, 1) });
   if (!r || r.cancelled) return;
   if (!r.ok) throw new Error(r.error || 'Backup export failed.');
-  // FIX-ADV M1 — honesty, both directions: the file is a
-  // PLAIN-TEXT credential dump (profile UUIDs/passwords/keys,
-  // subscription URLs), and it silently OMITS the vault-held secrets, so a
-  // restore is not complete without re-entering them.
-  showSvcNote('Backup exported to ' + r.path + '. WARNING: this file contains profile credentials in PLAIN TEXT — guard it like a key file. ' +
-    'Vault-held items are NOT included (the LAN-sharing password, the app-lock PIN) — they must be re-entered after a restore.');
+  showSvcNote('Backup exported to ' + r.path + '. This plain backup contains settings and the profile/subscription lists WITHOUT credentials: ' +
+    'profile UUIDs/passwords/keys, share links, raw config text and subscription URLs are NOT included (they stay in the encrypted vault on this computer), ' +
+    'and neither are the LAN-sharing password or the app-lock PIN. Restoring it on another computer gives profiles that cannot connect until their links or subscriptions are re-imported. ' +
+    'For a complete copy, use "Export encrypted backup" in the Backup & restore menu.');
+}
+/* --- encrypted complete backup (NEW-3) --- */
+const BACKUP_KDF_ITERATIONS = 310000;
+function backupB64(bytes) {
+  let bin = '';
+  const arr = new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i += 0x8000) bin += String.fromCharCode.apply(null, arr.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function backupUnb64(text) {
+  const bin = atob(String(text || ''));
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+async function backupDeriveKey(passphrase, salt, iterations) {
+  const material = await crypto.subtle.importKey('raw',
+    new TextEncoder().encode(String(passphrase)), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
+    material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function encryptBackupPayload(payload, passphrase) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await backupDeriveKey(passphrase, salt, BACKUP_KDF_ITERATIONS);
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key,
+    new TextEncoder().encode(JSON.stringify(payload)));
+  return { emberEncryptedBackup: 1, kdf: 'PBKDF2-SHA256', iterations: BACKUP_KDF_ITERATIONS,
+    salt: backupB64(salt), iv: backupB64(iv), ciphertext: backupB64(cipher) };
+}
+async function decryptBackupEnvelope(envelope, passphrase) {
+  const iterations = Number(envelope && envelope.iterations) || BACKUP_KDF_ITERATIONS;
+  if (!envelope || envelope.emberEncryptedBackup !== 1 ||
+      typeof envelope.salt !== 'string' || typeof envelope.iv !== 'string' ||
+      typeof envelope.ciphertext !== 'string' || iterations < 100000 || iterations > 5000000) {
+    throw new Error('That file is not a valid Ember encrypted backup.');
+  }
+  const key = await backupDeriveKey(passphrase, backupUnb64(envelope.salt), iterations);
+  let plain;
+  try {
+    plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: backupUnb64(envelope.iv) }, key,
+      backupUnb64(envelope.ciphertext));
+  } catch {
+    throw new Error('The passphrase is wrong, or the encrypted backup file is damaged — nothing was restored.');
+  }
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+async function exportEncryptedBackup() {
+  const pass = await emberPrompt('Passphrase for the encrypted backup (at least 8 characters). ' +
+    'It protects every profile credential and subscription URL in the file — without it the backup cannot be restored:', '', 'password');
+  if (pass == null) return;
+  if (String(pass).length < 8) throw new Error('The backup passphrase must be at least 8 characters — nothing was exported.');
+  const again = await emberPrompt('Type the backup passphrase again:', '', 'password');
+  if (again == null) return;
+  if (again !== pass) throw new Error('The two passphrases do not match — nothing was exported.');
+  const whole = await storeGet();
+  const stripped = backupStrippedStore(whole);
+  /* Vault section: profile credentials + subscription URLs only.
+   * In-memory profiles/subs are the fallback source when a vault
+   * read comes back empty (legacy inline / vault-failure copy). */
+  const vault = {};
+  for (const p of (store.profiles || [])) {
+    const key = 'cred:' + String(p.id || '');
+    let value = null;
+    try { value = await secretsGet(key); } catch {}
+    if (typeof value !== 'string' || !value) {
+      const secrets = EP.profileSecretsOf(p);
+      if (Object.keys(secrets).length) value = JSON.stringify(secrets);
+    }
+    if (typeof value === 'string' && value) vault[key] = value;
+  }
+  for (const s of (store.subscriptions || [])) {
+    for (const [prefix, inline] of [['suburl:', s.url], ['suburlfb:', s.fallbackUrl]]) {
+      const key = prefix + String(s.id || '');
+      let value = null;
+      try { value = await secretsGet(key); } catch {}
+      if ((typeof value !== 'string' || !value) && typeof inline === 'string' && inline) value = inline;
+      if (typeof value === 'string' && value) vault[key] = value;
+    }
+  }
+  const envelope = await encryptBackupPayload({ store: stripped, vault }, pass);
+  const r = await apiPost('/api/backup/export',
+    { text: JSON.stringify(envelope, null, 1), encrypted: true });
+  if (!r || r.cancelled) return;
+  if (!r.ok) throw new Error(r.error || 'Encrypted backup export failed.');
+  showSvcNote('Encrypted backup exported to ' + r.path + ' — it contains the settings, profiles, subscriptions, ' +
+    'profile credentials and subscription URLs, encrypted with your passphrase. ' +
+    'The LAN-sharing password and app-lock PIN are NOT included and must be re-entered after a restore. ' +
+    'Keep the passphrase safe: without it this backup cannot be restored.');
 }
 /* FIX-ADV M2: the canonical top-level store keys a backup may
  * carry — main.js DEFAULT_STATE's keys (version, selectedEngine,
@@ -3454,11 +3609,48 @@ function backupProfileValid(p) {
     || (typeof p.confText === 'string' && !!p.confText)
     || (typeof p.configText === 'string' && !!p.configText);
 }
+/* BUILD 2063 (NEW-3): exactly what a restore did NOT bring back.
+ * A profile counts as credential-less when it carries no inline
+ * secret, the backup's vault section has no cred:<id> for it, and
+ * this machine's vault has none either (existingVaultKeys). A
+ * subscription counts as URL-less the same way (inline url,
+ * backup suburl:<id>, or existing vault). Pure — locked by the
+ * build2063-wa suite. */
+function backupMissingReport(profiles, subscriptions, backupVault, existingVaultKeys) {
+  const bv = (backupVault && typeof backupVault === 'object') ? backupVault : {};
+  const existing = existingVaultKeys instanceof Set ? existingVaultKeys : new Set(existingVaultKeys || []);
+  let profilesWithoutCredentials = 0;
+  for (const p of (profiles || [])) {
+    const inline = EP.profileSecretsOf(p);
+    if (Object.keys(inline).length) continue;
+    const key = 'cred:' + String(p.id || '');
+    if (typeof bv[key] === 'string' && bv[key]) continue;
+    if (existing.has(key)) continue;
+    profilesWithoutCredentials++;
+  }
+  let subscriptionsWithoutUrl = 0;
+  for (const s of (subscriptions || [])) {
+    if (typeof s.url === 'string' && s.url) continue;
+    const key = 'suburl:' + String(s.id || '');
+    if (typeof bv[key] === 'string' && bv[key]) continue;
+    if (existing.has(key)) continue;
+    subscriptionsWithoutUrl++;
+  }
+  return { profilesWithoutCredentials, subscriptionsWithoutUrl };
+}
 async function importBackup() {
   const r = await apiPost('/api/backup/import', {});
   if (!r || r.cancelled) return;
   if (!r.ok) throw new Error(r.error || 'Backup import failed.');
-  const d = r.data;
+  let d = r.data;
+  let backupVault = null;
+  if (d && typeof d === 'object' && !Array.isArray(d) && d.emberEncryptedBackup === 1) {
+    const pass = await emberPrompt('This backup is encrypted — type its passphrase:', '', 'password');
+    if (pass == null) return;
+    const payload = await decryptBackupEnvelope(d, pass);
+    d = payload && payload.store;
+    backupVault = (payload && payload.vault && typeof payload.vault === 'object') ? payload.vault : {};
+  }
   if (!d || typeof d !== 'object' || Array.isArray(d) ||
       !d.settings || typeof d.settings !== 'object' || Array.isArray(d.settings) ||
       !Array.isArray(d.profiles)) {
@@ -3499,9 +3691,41 @@ async function importBackup() {
       clean.subscriptions = subs;
     }
   }
+  /* BUILD 2063 (NEW-3): validate the encrypted backup's vault
+   * section BEFORE transplanting — only cred:/suburl:/suburlfb:
+   * string entries may enter this machine's vault; anything else
+   * is dropped and counted, never written. */
+  const vaultToWrite = {};
+  if (backupVault) {
+    for (const k of Object.keys(backupVault)) {
+      if (/^(cred|suburl|suburlfb):/.test(k) && typeof backupVault[k] === 'string' && backupVault[k]) {
+        vaultToWrite[k] = backupVault[k];
+      } else dropped++;
+    }
+  }
+  /* What will still be missing after this restore, counted
+   * against the backup vault section + this machine's vault. */
+  let existingVaultKeys = new Set();
+  try {
+    const listed = await secretsListKeys();
+    if (listed && Array.isArray(listed.keys)) existingVaultKeys = new Set(listed.keys);
+  } catch {}
+  const missing = backupMissingReport(profiles, clean.subscriptions || [], vaultToWrite, existingVaultKeys);
   if (!(await emberConfirm('Replace ALL Ember data (settings, profiles, subscriptions) with this backup?'))) return;
   for (const k of Object.keys(clean)) await storeSet(k, clean[k]);
   store = await storeGet();
+  /* Vault entries land BEFORE rehydration so restored profiles
+   * merge their credentials in this same session. A vault write
+   * failure is loud: the affected profiles stay credential-less
+   * and the report below already counts only what the backup
+   * carried, so name the failure explicitly. */
+  let vaultWriteFailed = 0;
+  if (Object.keys(vaultToWrite).length) {
+    try {
+      const written = await vaultPutMany(vaultToWrite);
+      vaultWriteFailed = (written && Array.isArray(written.failed)) ? written.failed.length : 0;
+    } catch { vaultWriteFailed = Object.keys(vaultToWrite).length; }
+  }
   /* BUILD 2062 FIX (MATRIX-4): same marking/restore as boot() —
    * one function, not a second copy (see markInterruptedLanternSessions). */
   markInterruptedLanternSessions();  /* BUILD 2062 (B-3): rehydrate profile credentials from the DPAPI
@@ -3513,7 +3737,18 @@ async function importBackup() {
   try { await rehydrateProfileCredentials(); } catch {}
   window.__emberSettings = store.settings || {};
   render();
-  showSvcNote('Backup imported — ' + profiles.length + ' profile(s) imported, ' + dropped + ' invalid entr' + (dropped === 1 ? 'y' : 'ies') + ' dropped.');
+  let note = 'Backup imported — ' + profiles.length + ' profile(s) imported, ' + dropped + ' invalid entr' + (dropped === 1 ? 'y' : 'ies') + ' dropped.';
+  if (missing.profilesWithoutCredentials) {
+    note += ' ' + missing.profilesWithoutCredentials + ' profile(s) were restored WITHOUT credentials and cannot connect — re-import their links or refresh their subscription.';
+  }
+  if (missing.subscriptionsWithoutUrl) {
+    note += ' ' + missing.subscriptionsWithoutUrl + ' subscription(s) were restored WITHOUT their URL and cannot refresh — re-add them.';
+  }
+  if (vaultWriteFailed) {
+    note += ' ' + vaultWriteFailed + ' credential entr' + (vaultWriteFailed === 1 ? 'y' : 'ies') + ' from the backup could not be written to the vault — those profiles stay without credentials until re-imported.';
+  }
+  note += ' The LAN-sharing password and app-lock PIN are never part of a backup and must be re-entered if you use them.';
+  showSvcNote(note);
 }
 
 
@@ -4111,6 +4346,7 @@ function wireSettingsPage() {
       val.style.cursor = 'pointer';
       const openBackupMenu = () => showMenu(val, [
         { label: 'Export backup…', fn: () => { exportBackup().catch(e => showSvcError(e)); } },
+        { label: 'Export encrypted backup (with credentials)…', fn: () => { exportEncryptedBackup().catch(e => showSvcError(e)); } },
         { label: 'Import backup…', fn: () => { importBackup().catch(e => showSvcError(e)); } },
       ]);
       val.onclick = e => { if (e && e.stopPropagation) e.stopPropagation(); openBackupMenu(); };

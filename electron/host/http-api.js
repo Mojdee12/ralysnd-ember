@@ -591,7 +591,7 @@ function createHttpApi(deps) {
     { method: 'POST', pattern: ['api', 'protection'], run: (c) => needFn('setProtection')(c.body.word) },
     { method: 'POST', pattern: ['api', 'reports', 'save-text'], run: (c) => needFn('saveTextFile')(c.body) },
     { method: 'POST', pattern: ['api', 'reports', 'daily'], run: (c) => needFn('saveDailyReport')(c.body) },
-    { method: 'POST', pattern: ['api', 'backup', 'export'], run: () => needFn('backupExport')() },
+    { method: 'POST', pattern: ['api', 'backup', 'export'], run: (c) => needFn('backupExport')(c.body) },
     { method: 'POST', pattern: ['api', 'backup', 'import'], run: () => needFn('backupImport')() },
     { method: 'POST', pattern: ['api', 'engine-configs'], run: async (c) => ({ path: await needFn('writeEngineConfig')(c.body) }) },
     { method: 'DELETE', pattern: ['api', 'engine-configs', ':name'], run: async (c) => await needFn('deleteEngineConfig')({ name: c.params.name }) },

@@ -79,7 +79,7 @@ check('B-2 fetchThroughSocksProof exported', src('renderer/controllers.js').incl
 check('B-2 ProcEngine runs the proof before the TUN rises', /proofBeforeTun/.test(src('renderer/controllers.js')));
 
 /* ---------- B-3: credentials out of the persistable profile form ---------- */
-check('B-3 credential keys are uuid/password/quicKey', eq(P.CREDENTIAL_PARAM_KEYS, ['uuid', 'password', 'quicKey']));
+check('B-3 credential keys cover every parser credential field (2063 NEW-1)', eq(P.CREDENTIAL_PARAM_KEYS, ['uuid', 'password', 'psk', 'obfsPassword', 'quicKey', 'seed', 'username', 'path', 'serviceName', 'shortId', 'spiderX']));
 const secretProfile = P.parseLink('vless://11111111-2222-3333-4444-555555555555@de1.example.net:443?encryption=none&security=tls&sni=example.com&type=tcp#Secret%20One');
 secretProfile.params.password = 'hunter2';
 const split = P.splitProfileSecrets(secretProfile);
@@ -1836,11 +1836,11 @@ function loadSubs(stub) {
       return null;
     };
     const profCtx = vm.createContext({ console, Buffer, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob });
-    for (const fn of ['resolveDnsHosts', 'profileSecretsOf', 'clashEntryToProfile', 'parseLink', 'b64EncodeText', 'b64DecodeText', 'parseVmess', 'normalizeProfile', 'newId', 'safeName', 'validPort']) {
+    for (const fn of ['resolveDnsHosts', 'profileSecretsOf', 'collectExtraSecrets', 'isCredentialKeyName', 'isSecretValue', 'clashEntryToProfile', 'parseLink', 'b64EncodeText', 'b64DecodeText', 'parseVmess', 'normalizeProfile', 'newId', 'safeName', 'validPort']) {
       const code = extractFrom(profSrc, fn);
       if (code) vm.runInContext(code, profCtx);
     }
-    vm.runInContext("const CREDENTIAL_PARAM_KEYS = ['uuid', 'password', 'quicKey'];", profCtx);
+    vm.runInContext("const CREDENTIAL_PARAM_KEYS = " + JSON.stringify(P.CREDENTIAL_PARAM_KEYS) + "; const CREDENTIAL_TOP_KEYS = " + JSON.stringify(P.CREDENTIAL_TOP_KEYS) + "; const CREDENTIAL_KEY_RE = /(password|passwd|psk|uuid|secret|token|seed|private|preshared|pre-shared|credential|auth|authorization|api[-_]?key|obfs[-_]?password|plugin|key)$/i;", profCtx);
     check('SCAN L-5 resolveDnsHosts accepts 1.2.3.4 + 2001:db8::1, rejects 999.999.999.999 + deadbeef',
       (() => {
         try {

@@ -1,0 +1,341 @@
+'use strict';
+/* BUILD 2063 worker W-A regression locks: NEW-1 (credential split
+ * totality per parser + migration), NEW-3 (truthful plain backup,
+ * encrypted complete backup, exact restore report), NEW-6
+ * (sing-box stop ordering + delete-failure honesty).
+ * Run: node electron/tools/build2063-wa-stub-test.cjs */
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.join(__dirname, '..');
+let pass = 0, fail = 0;
+function check(name, cond, detail) {
+  if (cond) { pass++; console.log('PASS ' + name); }
+  else { fail++; console.log('FAIL ' + name + (detail ? ' — ' + detail : '')); }
+}
+function src(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
+
+const sandbox = { console, URL, URLSearchParams, TextDecoder, TextEncoder,
+  atob: s => Buffer.from(s, 'base64').toString('binary'),
+  btoa: s => Buffer.from(s, 'binary').toString('base64') };
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(src('renderer/profiles.js'), sandbox, { filename: 'profiles.js' });
+const P = sandbox.EmberProfiles;
+
+/* ---------- NEW-1: per-parser probe ---------- */
+/* Every parser, with a unique sentinel in EVERY credential field
+ * it can carry. The public half must contain none of them; the
+ * merge must restore every non-empty field (lossless round-trip),
+ * and the built core config from the merged profile must equal
+ * the config from the original. */
+const vmessJson = Buffer.from(JSON.stringify({ v: '2', ps: 'VM', add: 'vm.example.net',
+  port: '443', id: 'SENT-vmess-uuid', aid: '0', scy: 'auto', net: 'ws', type: 'none',
+  host: 'cdn.example.net', path: '/SENT-vmess-path', tls: 'tls', sni: 'vm.example.net' })).toString('base64');
+const CASES = [
+  ['vless', 'vless://SENT-vless-uuid@vl.example.net:443?security=reality&pbk=PUBKEYOK&sid=SENT-shortid&spx=%2FSENT-spider&sni=vl.example.net&type=grpc&serviceName=SENT-service#VL',
+    ['SENT-vless-uuid', 'SENT-shortid', 'SENT-spider', 'SENT-service']],
+  ['vless-kcp', 'vless://SENT-kcp-uuid@kcp.example.net:443?type=kcp&seed=SENT-kcp-seed&path=SENT-kcp-seed&headerType=srtp#KCP',
+    ['SENT-kcp-uuid', 'SENT-kcp-seed']],
+  ['vless-quic', 'vless://SENT-quic-uuid@q.example.net:443?type=quic&security=aes-128-gcm&key=SENT-quic-key&path=SENT-quic-key#Q',
+    ['SENT-quic-uuid', 'SENT-quic-key']],
+  ['vless-ws', 'vless://SENT-ws-uuid@ws.example.net:443?security=tls&type=ws&path=%2FSENT-ws-path&host=cdn.example.net#WS',
+    ['SENT-ws-uuid', 'SENT-ws-path']],
+  ['vmess', 'vmess://' + vmessJson, ['SENT-vmess-uuid', 'SENT-vmess-path']],
+  ['trojan', 'trojan://SENT-trojan-pass@tr.example.net:443?security=tls&type=ws&path=%2FSENT-trojan-path#TR',
+    ['SENT-trojan-pass', 'SENT-trojan-path']],
+  ['ss', 'ss://' + Buffer.from('aes-256-gcm:SENT-ss-pass').toString('base64') + '@ss.example.net:8388#SS',
+    ['SENT-ss-pass']],
+  ['ss-shadowtls', 'ss://' + Buffer.from('aes-256-gcm:SENT-ss2-pass').toString('base64') +
+    '@ss2.example.net:8388?plugin=' + encodeURIComponent('shadow-tls;host=front.example.net;password=SENT-shadow-pass;version=3') + '#SS2',
+    ['SENT-ss2-pass', 'SENT-shadow-pass']],
+  ['hysteria2', 'hysteria2://SENT-hy2-pass@hy.example.net:443?obfs=salamander&obfs-password=SENT-obfs-pass#HY',
+    ['SENT-hy2-pass', 'SENT-obfs-pass']],
+  ['tuic', 'tuic://SENT-tuic-uuid:SENT-tuic-pass@tu.example.net:443#TU',
+    ['SENT-tuic-uuid', 'SENT-tuic-pass']],
+  ['naive', 'naive+https://SENT-naive-user:SENT-naive-pass@nv.example.net:443#NV',
+    ['SENT-naive-user', 'SENT-naive-pass']],
+  ['snell', 'snell://SENT-snell-psk@sn.example.net:443?version=4&obfs=http&obfs-host=front.example.net#SN',
+    ['SENT-snell-psk']],
+  ['anytls', 'anytls://SENT-anytls-pass@at.example.net:443#AT', ['SENT-anytls-pass']],
+];
+for (const [label, link, sentinels] of CASES) {
+  const profile = P.parseLink(link);
+  const { pub, secrets } = P.splitProfileSecrets(profile);
+  const pubJson = JSON.stringify(pub);
+  check('NEW-1 ' + label + ': no credential sentinel in public half',
+    sentinels.every(s => !pubJson.includes(s)), pubJson);
+  check('NEW-1 ' + label + ': credRef present', typeof pub.credRef === 'string' && pub.credRef.startsWith('cred:'));
+  const merged = P.mergeProfileSecrets(pub, secrets);
+  const restored = sentinels.every(s => JSON.stringify(merged).includes(s));
+  check('NEW-1 ' + label + ': merge restores every credential', restored, JSON.stringify(merged.params));
+  /* Builder equivalence: merged profile builds the identical core
+   * config as the original (the connect path sees no loss). */
+  let same = true;
+  try {
+    const build = p => p.engine === 'singbox'
+      ? JSON.stringify(P.buildSingboxConfig(p, {}))
+      : JSON.stringify(P.buildXrayConfig(p, {}));
+    same = build(merged) === build(profile);
+  } catch (e) { same = false; }
+  check('NEW-1 ' + label + ': merged profile builds identical core config', same);
+  check('NEW-1 ' + label + ': share link round-trips after merge',
+    P.buildShareLink(merged) === P.buildShareLink(profile));
+}
+/* Reality publicKey is public material and stays visible. */
+{
+  const { pub } = P.splitProfileSecrets(P.parseLink(CASES[0][1]));
+  check('NEW-1 reality publicKey stays in public half (not a credential)',
+    pub.params.publicKey === 'PUBKEYOK');
+}
+/* Raw Xray JSON import: configText + every outbound kind. */
+for (const [label, outbound, sentinels] of [
+  ['vless', { protocol: 'vless', tag: 't', settings: { vnext: [{ address: 'a.example.net', port: 443, users: [{ id: 'SENT-json-uuid' }] }] },
+    streamSettings: { network: 'kcp', kcpSettings: { seed: 'SENT-json-seed', header: { type: 'none' } } } },
+    ['SENT-json-uuid', 'SENT-json-seed']],
+  ['trojan', { protocol: 'trojan', tag: 't', settings: { servers: [{ address: 'a.example.net', port: 443, password: 'SENT-json-trojan' }] } },
+    ['SENT-json-trojan']],
+  ['shadowsocks', { protocol: 'shadowsocks', tag: 't', settings: { servers: [{ address: 'a.example.net', port: 8388, method: 'aes-256-gcm', password: 'SENT-json-ss' }] } },
+    ['SENT-json-ss']],
+  ['socks', { protocol: 'socks', tag: 't', settings: { servers: [{ address: 'a.example.net', port: 1080, users: [{ user: 'SENT-json-user', pass: 'SENT-json-pass' }] }] } },
+    ['SENT-json-user', 'SENT-json-pass']],
+]) {
+  const profile = P.parseConfigJson(JSON.stringify({ outbounds: [outbound] }));
+  const { pub, secrets } = P.splitProfileSecrets(profile);
+  check('NEW-1 configJson ' + label + ': no sentinel (incl. configText) in public half',
+    sentinels.every(s => !JSON.stringify(pub).includes(s)) && !('configText' in pub), JSON.stringify(pub));
+  const merged = P.mergeProfileSecrets(pub, secrets);
+  check('NEW-1 configJson ' + label + ': merge restores credentials + configText',
+    sentinels.every(s => JSON.stringify(merged).includes(s)) && typeof merged.configText === 'string');
+}
+/* Clash YAML import carries the same fields through parseLink. */
+{
+  const yaml = ['proxies:',
+    '  - name: ClashHy', '    type: hysteria2', '    server: hy.example.net', '    port: 443',
+    '    password: SENT-clash-pass', '    obfs: salamander', '    obfs-password: SENT-clash-obfs'].join('\n');
+  const { profiles } = P.parseClashYaml(yaml);
+  const { pub } = P.splitProfileSecrets(profiles[0]);
+  check('NEW-1 clash hysteria2: password + obfs-password scrubbed',
+    profiles.length === 1 && !JSON.stringify(pub).includes('SENT-clash'));
+}
+/* Generic future-field scrub: unknown credential-named fields,
+ * nested opts, auth headers, plugin blobs, top-level tokens. */
+{
+  const future = { id: 'p-future', protocol: 'futureproto', engine: 'singbox',
+    address: 'f.example.net', port: 443, name: 'F', security: 'tls',
+    params: { privateKey: 'SENT-future-priv', presharedKey: 'SENT-future-psk2',
+      apiToken: 'SENT-future-token', plugin: 'SENT-future-plugin',
+      tlsOpts: { clientKey: 'SENT-future-nested' },
+      headers: { Authorization: 'Bearer SENT-future-header', 'X-Custom': 'SENT-future-x' },
+      finalMask: { udp: [{ type: 'mkcp-legacy', settings: { seed: 'SENT-future-fmseed' } }] },
+      method: 'aes-256-gcm', sni: 'f.example.net' },
+    authToken: 'SENT-future-top', confText: 'SENT-future-conf' };
+  const { pub, secrets } = P.splitProfileSecrets(future);
+  check('NEW-1 generic: future credential fields scrubbed from public half',
+    !JSON.stringify(pub).includes('SENT-future'), JSON.stringify(pub));
+  const merged = P.mergeProfileSecrets(pub, secrets);
+  check('NEW-1 generic: merge restores future fields losslessly',
+    merged.params.privateKey === 'SENT-future-priv' &&
+    merged.params.tlsOpts.clientKey === 'SENT-future-nested' &&
+    merged.params.headers.Authorization === 'Bearer SENT-future-header' &&
+    merged.authToken === 'SENT-future-top' && merged.confText === 'SENT-future-conf' &&
+    merged.params.finalMask.udp[0].settings.seed === 'SENT-future-fmseed' &&
+    merged.params.method === 'aes-256-gcm');
+}
+/* Migration: pre-2063 store (inline NEW-1 fields + old vault entry
+ * with only uuid/password/link) merges losslessly, and the next
+ * split vaults everything. */
+{
+  const legacyPub = { id: 'p-legacy', protocol: 'hysteria2', engine: 'singbox',
+    address: 'hy.example.net', port: 443, name: 'Legacy', security: 'tls',
+    credRef: 'cred:p-legacy',
+    params: { sni: '', obfs: 'salamander', obfsPassword: 'SENT-legacy-obfs' } };
+  const oldVault = { password: 'SENT-legacy-pass', link: 'hysteria2://SENT-legacy-pass@hy.example.net:443' };
+  const inline = P.profileSecretsOf(legacyPub);
+  check('NEW-1 migration: inline obfsPassword detected as secret (migration triggers)',
+    inline.obfsPassword === 'SENT-legacy-obfs');
+  const merged = P.mergeProfileSecrets(legacyPub, Object.assign({}, oldVault, inline));
+  check('NEW-1 migration: old vault + inline merge losslessly',
+    merged.params.password === 'SENT-legacy-pass' && merged.params.obfsPassword === 'SENT-legacy-obfs' &&
+    typeof merged.link === 'string');
+  const resplit = P.splitProfileSecrets(merged);
+  check('NEW-1 migration: re-split public half is clean, secrets complete',
+    !JSON.stringify(resplit.pub).includes('SENT-legacy') &&
+    resplit.secrets.password === 'SENT-legacy-pass' && resplit.secrets.obfsPassword === 'SENT-legacy-obfs');
+  /* Snell legacy: psk was never vaulted pre-2063. */
+  const snellLegacy = { id: 'p-sn', protocol: 'snell', engine: 'singbox', address: 'sn.example.net',
+    port: 443, name: 'SN', security: 'none', params: { psk: 'SENT-legacy-psk', version: 4 } };
+  const snSplit = P.splitProfileSecrets(snellLegacy);
+  check('NEW-1 migration: legacy snell psk vaulted on next persist',
+    !JSON.stringify(snSplit.pub).includes('SENT-legacy-psk') && snSplit.secrets.psk === 'SENT-legacy-psk');
+}
+
+/* ---------- NEW-3 + NEW-6 need async ---------- */
+(async () => {
+  /* Extract the real backup section from app.js with host stubs. */
+  const appSrc = src('renderer/app.js');
+  const bStart = appSrc.indexOf('/* ---------- backup / restore');
+  const bEnd = appSrc.indexOf('/* ---------- DPI Lab strategy scan');
+  check('NEW-3 backup section extractable', bStart >= 0 && bEnd > bStart);
+  const notes = [];
+  const vault = new Map();
+  const promptQueue = [];
+  let store = null;
+  let exportBody = null;
+  let importData = null;
+  const ctx = {
+    console, URL, URLSearchParams, TextEncoder, TextDecoder,
+    btoa: s => Buffer.from(s, 'binary').toString('base64'),
+    atob: s => Buffer.from(s, 'base64').toString('binary'),
+    crypto: require('crypto').webcrypto,
+    EP: P,
+    window: {},
+    showSvcNote: m => notes.push(String(m)),
+    emberPrompt: async () => (promptQueue.length ? promptQueue.shift() : null),
+    emberConfirm: async () => true,
+    storeGet: async () => JSON.parse(JSON.stringify(store)),
+    storeSet: async (k, v) => { store[k] = v; return true; },
+    secretsGet: async k => (vault.has(k) ? vault.get(k) : null),
+    secretsListKeys: async () => ({ keys: [...vault.keys()] }),
+    vaultPutMany: async entries => {
+      for (const [k, v] of Object.entries(entries)) vault.set(k, v);
+      return { written: Object.keys(entries), failed: [] };
+    },
+    markInterruptedLanternSessions: () => {},
+    rehydrateProfileCredentials: async () => {},
+    render: () => {},
+    apiPost: async (url, body) => {
+      if (url === '/api/backup/export') { exportBody = body; return { ok: true, path: 'C:\\backup.json' }; }
+      if (url === '/api/backup/import') return { ok: true, data: importData };
+      return { ok: true };
+    },
+  };
+  ctx.store = null;
+  vm.createContext(ctx);
+  /* `store` is a free variable in app.js; bind it via a getter on
+   * the context so the harness can swap it. */
+  Object.defineProperty(ctx, 'store', { get: () => store, set: v => { store = v; } });
+  vm.runInContext(appSrc.slice(bStart, bEnd) +
+    '\n;({ exportBackup, exportEncryptedBackup, importBackup, encryptBackupPayload, decryptBackupEnvelope, backupMissingReport, backupStrippedStore, safeSubscriptionName })',
+    ctx, { filename: 'app-backup.js' });
+  const B = vm.runInContext('({ exportBackup, exportEncryptedBackup, importBackup, encryptBackupPayload, decryptBackupEnvelope, backupMissingReport, backupStrippedStore, safeSubscriptionName })', ctx);
+
+  const profile = P.parseLink('snell://SENT-bk-psk@sn.example.net:443#BK');
+  const { pub, secrets } = P.splitProfileSecrets(profile);
+  store = { version: 3, settings: { fakeDns: true }, profiles: [pub],
+    subscriptions: [{ id: 'sub1', name: 'https://subs.example.net/list?token=SENT-sub-token', vaulted: true }],
+    selectedProfileId: pub.id };
+  vault.set(pub.credRef, JSON.stringify(secrets));
+  vault.set('suburl:sub1', 'https://subs.example.net/list?token=SENT-sub-token');
+
+  /* Plain export: stripped by construction + truthful note. */
+  notes.length = 0;
+  await B.exportBackup();
+  check('NEW-3 plain export payload carries no credential / sub URL / token name',
+    exportBody && !exportBody.text.includes('SENT-') && !exportBody.encrypted, exportBody && exportBody.text);
+  check('NEW-3 plain export note is truthful (NOT included, encrypted option named)',
+    notes.some(n => /WITHOUT credentials/.test(n) && /NOT included/.test(n) &&
+      /encrypted backup/i.test(n) && !/contains profile credentials in PLAIN TEXT/.test(n)), notes.join(' | '));
+
+  /* Encrypted export: envelope only, decrypts to complete payload. */
+  promptQueue.push('correct horse battery', 'correct horse battery');
+  notes.length = 0;
+  await B.exportEncryptedBackup();
+  const envelope = JSON.parse(exportBody.text);
+  check('NEW-3 encrypted export is an envelope with no plaintext secret',
+    envelope.emberEncryptedBackup === 1 && !exportBody.text.includes('SENT-'));
+  const payload = await B.decryptBackupEnvelope(envelope, 'correct horse battery');
+  check('NEW-3 encrypted payload restores vault section (cred + suburl)',
+    payload.vault[pub.credRef].includes('SENT-bk-psk') &&
+    payload.vault['suburl:sub1'].includes('SENT-sub-token') &&
+    !JSON.stringify(payload.store).includes('SENT-'));
+  let wrongThrew = false;
+  try { await B.decryptBackupEnvelope(envelope, 'wrong passphrase'); } catch (e) { wrongThrew = /passphrase is wrong/.test(e.message); }
+  check('NEW-3 wrong passphrase refuses with plain sentence', wrongThrew);
+  promptQueue.push('short');
+  let shortThrew = false;
+  try { await B.exportEncryptedBackup(); } catch (e) { shortThrew = /at least 8/.test(e.message); }
+  check('NEW-3 short passphrase refused before export', shortThrew);
+
+  /* Restore report: plain backup on a fresh machine (empty vault)
+   * names exactly what is missing. */
+  const plainPayload = JSON.parse(JSON.stringify(B.backupStrippedStore(store)));
+  vault.clear();
+  store = { settings: {}, profiles: [], subscriptions: [] };
+  importData = plainPayload;
+  notes.length = 0;
+  await B.importBackup();
+  check('NEW-3 plain restore reports 1 profile without credentials + 1 sub without URL',
+    notes.some(n => /1 profile\(s\) were restored WITHOUT credentials/.test(n) &&
+      /1 subscription\(s\) were restored WITHOUT their URL/.test(n) &&
+      /LAN-sharing password and app-lock PIN/.test(n)), notes.join(' | '));
+
+  /* Encrypted restore on a fresh machine: vault written, nothing
+   * missing in the report. */
+  store = { settings: {}, profiles: [], subscriptions: [] };
+  importData = envelope;
+  promptQueue.push('correct horse battery');
+  notes.length = 0;
+  await B.importBackup();
+  check('NEW-3 encrypted restore writes vault entries',
+    (vault.get(pub.credRef) || '').includes('SENT-bk-psk') &&
+    (vault.get('suburl:sub1') || '').includes('SENT-sub-token'));
+  check('NEW-3 encrypted restore reports nothing missing',
+    notes.some(n => /Backup imported/.test(n) && !/WITHOUT credentials/.test(n) && !/WITHOUT their URL/.test(n)),
+    notes.join(' | '));
+  check('NEW-3 safeSubscriptionName strips URL to host',
+    B.safeSubscriptionName('https://subs.example.net/list?token=x', '') === 'subs.example.net' &&
+    B.safeSubscriptionName('My Sub', 'https://x.example/') === 'My Sub');
+
+  /* ---------- NEW-6: sing-box stop ordering (effect) ---------- */
+  const ctrlSrc = src('renderer/controllers.js');
+  const cStart = ctrlSrc.indexOf('class SingboxEngine');
+  const cEnd = ctrlSrc.indexOf('\n}\n', cStart) + 3;
+  check('NEW-6 SingboxEngine extractable', cStart >= 0 && cEnd > cStart);
+  const order = [];
+  let stopFails = false, deleteFails = false, startFails = false;
+  const logs = [];
+  class FakeProcEngine {
+    constructor(engine, cfg) { this.engine = engine; this.cfg = cfg; }
+    async stop() { order.push('stop'); if (stopFails) throw new Error('proc.stop refused'); }
+    async start() { order.push('start'); if (startFails) throw new Error('connect proof failed'); }
+  }
+  const sctx = { console, ENGINE_CFG: { singbox: {} }, ProcEngine: FakeProcEngine,
+    apiDelete: async () => { order.push('delete'); if (deleteFails) throw new Error('file locked'); return { deleted: true }; },
+    apiPost: async () => { order.push('write'); return { path: 'C:\\cfg\\singbox-config.json' }; },
+    shellLogSvc: line => logs.push(String(line)) };
+  vm.createContext(sctx);
+  const SingboxEngine = vm.runInContext(ctrlSrc.slice(cStart, cEnd) + '\n;SingboxEngine', sctx);
+
+  order.length = 0;
+  await new SingboxEngine().stop();
+  check('NEW-6 stop runs before config delete', JSON.stringify(order) === '["stop","delete"]', order.join(','));
+
+  order.length = 0; stopFails = true;
+  let stopErr = null;
+  try { await new SingboxEngine().stop(); } catch (e) { stopErr = e; }
+  check('NEW-6 failed stop does NOT delete the config, error propagates',
+    stopErr && /refused/.test(stopErr.message) && JSON.stringify(order) === '["stop"]', order.join(','));
+  stopFails = false;
+
+  order.length = 0; deleteFails = true; logs.length = 0;
+  let delErr = null;
+  try { await new SingboxEngine().stop(); } catch (e) { delErr = e; }
+  check('NEW-6 delete failure after good stop is thrown + logged, never silent',
+    delErr && /could not be deleted/.test(delErr.message) &&
+    logs.some(l => /DELETE FAILED/.test(l)) && JSON.stringify(order) === '["stop","delete"]',
+    (delErr && delErr.message) + ' logs=' + logs.join('|'));
+  deleteFails = false;
+
+  order.length = 0; startFails = true;
+  let startErr = null;
+  try { await new SingboxEngine().startWithConfig('{}', {}); } catch (e) { startErr = e; }
+  check('NEW-6 failed connect deletes credential config, original error kept',
+    startErr && /connect proof failed/.test(startErr.message) &&
+    JSON.stringify(order) === '["write","start","delete"]', order.join(','));
+  startFails = false;
+
+  console.log('\nbuild2063-wa: ' + pass + ' pass, ' + fail + ' fail');
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

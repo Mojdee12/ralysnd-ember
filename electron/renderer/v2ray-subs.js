@@ -135,6 +135,16 @@
     if (!CTRLS || typeof CTRLS.apiDelete !== 'function') return Promise.resolve(false);
     return Promise.resolve().then(function () { return CTRLS.apiDelete('/api/secrets/' + encodeURIComponent(key)); }).then(function () { return true; }).catch(function () { return false; });
   }
+  /* BUILD 2063 (NEW-1 sibling): a subscription NAME must never be
+   * its URL — the URL is a credential and the name persists in the
+   * localStorage registry. URL-shaped names become the host. */
+  function safeSubName(name, url) {
+    var n = String(name || '').trim();
+    var candidate = /^https?:\/\//i.test(n) ? n : (n ? '' : String(url || ''));
+    if (!candidate) return n || 'Subscription';
+    try { return new URL(candidate).hostname || 'Subscription'; }
+    catch (e) { return 'Subscription'; }
+  }
   function subscriptionUrl(sub) {
     if (!sub) return Promise.resolve('');
     if (typeof sub.url === 'string' && sub.url) return Promise.resolve(sub.url);
@@ -151,8 +161,8 @@
             (typeof s.url === 'string' && /^https?:\/\//i.test(s.url)));
         }).map(function (s) {
           return s.vaulted === true
-            ? { id: String(s.id || newSubId()), name: String(s.name || s.id || 'Subscription'), vaulted: true, builtin: false }
-            : { id: String(s.id || newSubId()), name: String(s.name || s.url), url: s.url, builtin: false };
+            ? { id: String(s.id || newSubId()), name: safeSubName(s.name || s.id || 'Subscription', ''), vaulted: true, builtin: false }
+            : { id: String(s.id || newSubId()), name: safeSubName(s.name || '', s.url), url: s.url, builtin: false };
         });
       }
     } catch (e) { userSubs = []; }
@@ -194,7 +204,7 @@
       var su = s.url || (s.vaulted ? await subscriptionUrl(s) : '');
       if (su === u) throw new Error('This subscription URL is already added');
     }
-    var sub = { id: newSubId(), name: String(name || u).slice(0, 80), url: u, builtin: false };
+    var sub = { id: newSubId(), name: safeSubName(name || '', u).slice(0, 80), url: u, builtin: false };
     userSubs.push(sub);
     saveRegistry();
     /* Vault the URL, then strip it from the registry once the vault

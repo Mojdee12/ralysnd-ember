@@ -226,7 +226,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     toggles: sliceOf(appSrc, 'function engineToggleBinding', 'function wireToggles()'),
     pin: sliceOf(appSrc, 'const APP_LOCK_PIN_KEY', 'async function wireAppLockRows'),
     gate: sliceOf(appSrc, 'async function appLockGate() {', '/* ---------- backup / restore'),
-    backup: sliceOf(appSrc, 'async function exportBackup() {', '/* ---------- DPI Lab strategy scan'), // the DPI-scan consts belong to the scan chunk, not backup (their overlap re-declared DPI_SCAN_URL — stale since before the cut, verified against HEAD)
+    backup: sliceOf(appSrc, '/* ---------- backup / restore', '/* ---------- DPI Lab strategy scan'), // the DPI-scan consts belong to the scan chunk, not backup (their overlap re-declared DPI_SCAN_URL — stale since before the cut, verified against HEAD)
     subs: sliceOf(appSrc, 'function normalizeSubscription(s) {', 'function pickQrImageFile()'), // BUILD 2059: handleImportFiles (.conf/.ovpn import) died with the WG/OVPN cut — the subscription block now ends at the next function
     traffic: sliceOf(appSrc, 'let trafficSession = null;', 'if (window.EmberControllers) window.EmberControllers.onTraffic'),
     report: sliceOf(appSrc, 'const REPORT_SECRET_KEY_RE', 'function fmtBytes'),
@@ -296,6 +296,8 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     async function secretsGet(k) { return secretsMap.has(k) ? secretsMap.get(k) : null; }
     async function secretsSet(k, v) { secretsMap.set(k, v); return true; }
     async function secretsHas(k) { return secretsMap.has(k) && !!secretsMap.get(k); }
+    async function secretsListKeys() { return { keys: [...secretsMap.keys()] }; }
+    async function vaultPutMany(entries) { for (const [k, v] of Object.entries(entries)) secretsMap.set(k, v); return { written: Object.keys(entries), failed: [] }; }
     let apiPost = async (url, body) => {
       if (url === '/api/net/fetch-text') { fetchCalls.push([body && body.url, body && body.headers]); return { ok: true, text: R.subBody || '' }; }
       if (url === '/api/net/tcp-ping') return { ok: false };
@@ -475,7 +477,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
       try { await importBackup(); } catch (e) { corruptErr = e; }
       R.out.backupCorrupt = corruptErr && corruptErr.message;
       await exportBackup();
-      R.out.exportNote = notes.some(n => /PLAIN TEXT/.test(n) && /NOT included/.test(n));
+      R.out.exportNote = notes.some(n => /WITHOUT credentials/.test(n) && /NOT included/.test(n) && /encrypted backup/i.test(n));
       /* --- gotoSettingsCard navigation --- */
       currentScreen = 'servers'; location.hash = '#/servers';
       gotoSettingsCard('DPI Lab');
@@ -575,7 +577,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   ok(R.out.backupSettings && R.out.backupSettings.fakeDns === true,
     'C Backup round-trip: restored settings are live in the store after import (deep-equal on the seeded key)');
   ok(/not an Ember backup/.test(R.out.backupCorrupt || ''), 'C Backup import: a file without a settings object + profiles list is refused before anything is transplanted', R.out.backupCorrupt);
-  ok(R.out.exportNote === true, 'C Backup export: the honesty note (plain-text credentials, vault items NOT included) is shown');
+  ok(R.out.exportNote === true, 'C Backup export: the honesty note (credentials NOT included, encrypted option named — 2063 NEW-3) is shown');
   ok(R.out.navAway.hash === '#/settings' && R.out.navAway.pending === 'DPI Lab',
     'C Navigation: gotoSettingsCard from another screen navigates to Settings and remembers the target card');
   ok(R.out.navHere.scrolled === 1 && R.out.navHere.pending === null,

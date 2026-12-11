@@ -309,27 +309,85 @@ function parseShadowTlsPlugin(plugin) {
   return { host: kv.host || '', password: kv.password || '', version };
 }
 
-/* BUILD 2062 (B-3) — credentials live in the DPAPI vault, NEVER in
- * ember-state.json (the Android 2159 pattern). A profile's secrets
- * are exactly: the params keys uuid / password / quicKey, the
- * shadow-tls plugin password nested in params.shadowTls, and the
- * profile's own `link` (a share link IS the credential, verbatim).
- * Everything else (name, address, port, method, cipher, stream
- * settings, traffic counters, ping results) is non-secret and may
- * persist in the store.
+/* BUILD 2062 (B-3) + BUILD 2063 (NEW-1) — credentials live in the
+ * DPAPI vault, NEVER in ember-state.json (the Android 2159 pattern).
+ * NEW-1 audit (every parser in this file, field by field):
+ *   vless   uuid, quicKey, seed, path, serviceName, shortId, spiderX
+ *           (path carries the QUIC key / KCP seed in legacy links and
+ *           is a secret path on ws/xhttp; serviceName is its gRPC
+ *           equivalent; shortId/spiderX are Reality auth material.
+ *           publicKey is a PUBLIC key and stays; sni/host/fp/alpn/
+ *           flow/encryption/headerType are addressing/selectors.)
+ *   vmess   uuid, path, serviceName (same path reasoning)
+ *   trojan  password, path, serviceName
+ *   ss      password, shadowTls.password (nested)
+ *   hy2     password, obfsPassword
+ *   tuic    uuid, password
+ *   naive   username, password
+ *   snell   psk
+ *   anytls  password
+ *   socks   username, password (raw-JSON import)
+ *   top     link (a share link IS the credential), configText and
+ *           confText (raw imported config text carries everything)
+ * Future parsers: any params/top-level key whose NAME is
+ * credential-class (password/psk/uuid/secret/token/seed/private/
+ * preshared/obfs-password/*key except publicKey/auth/credential)
+ * is scrubbed generically into secrets.extra and restored by
+ * merge — a new protocol field cannot silently re-open NEW-1.
  *   splitProfileSecrets(p) → { pub, secrets }: pub is the persistable
- *     form — credential keys removed, `link` removed, `credRef`
+ *     form — credential keys removed, raw texts removed, `credRef`
  *     ('cred:' + id) marking that a vault entry holds the secrets.
  *   mergeProfileSecrets(pub, secrets) → the full in-memory profile
  *     (used at boot rehydration and before any build/share call).
+ *     Old vault entries ({uuid,password,quicKey,shadowTlsPassword,
+ *     link}) merge unchanged; inline NEW-1 fields in an old store
+ *     are picked up by profileSecretsOf and migrated losslessly.
  *   profileSecretsOf(p) → the secrets object for a full profile.
  * The split is pure and total: JSON.stringify(splitProfileSecrets(p).pub)
- * contains no credential value. Callers must persist ONLY pub and
- * vault the secrets under the credRef key (app.js persistProfiles).
- * Legacy profiles already on disk still carry the secrets inline;
- * boot rehydration treats an inline credential as the secret source
- * and the next persist rewrites the store clean (migration). */
-const CREDENTIAL_PARAM_KEYS = ['uuid', 'password', 'quicKey'];
+ * contains no credential value (locked per parser by
+ * electron/tools/build2063-wa-stub-test.cjs). Callers must persist
+ * ONLY pub and vault the secrets under the credRef key
+ * (app.js persistProfiles). */
+const CREDENTIAL_PARAM_KEYS = ['uuid', 'password', 'psk', 'obfsPassword', 'quicKey',
+  'seed', 'username', 'path', 'serviceName', 'shortId', 'spiderX'];
+const CREDENTIAL_TOP_KEYS = ['link', 'configText', 'confText'];
+const CREDENTIAL_KEY_RE = /(password|passwd|psk|uuid|secret|token|seed|private|preshared|pre-shared|credential|auth|authorization|api[-_]?key|obfs[-_]?password|plugin|key)$/i;
+function isCredentialKeyName(k) {
+  return k !== 'publicKey' && CREDENTIAL_KEY_RE.test(String(k || ''));
+}
+function isSecretValue(v) {
+  return (typeof v === 'string' && v !== '') || typeof v === 'number' || typeof v === 'boolean';
+}
+/* Collect generic credential-class fields from a params object
+ * (recursing into nested maps like shadowTls / future opts maps),
+ * skipping the explicit keys already handled flat. Returns a
+ * dotted-path → value map. */
+function collectExtraSecrets(obj, prefix, out) {
+  if (!obj || typeof obj !== 'object') return out;
+  for (const k of Object.keys(obj)) {
+    const v = obj[k];
+    const dotted = prefix ? prefix + '.' + k : k;
+    /* Recurse into nested maps AND arrays (opaque objects like
+     * finalMask/xhttpExtra nest settings inside arrays — a seed
+     * in finalMask.udp[0].settings.seed is still a credential). */
+    if (v && typeof v === 'object') { collectExtraSecrets(v, dotted, out); continue; }
+    /* A headers map can carry an Authorization value under any
+     * header name — every value in it is credential-class. */
+    const inHeaders = /(^|\.)headers$/i.test(prefix);
+    if ((inHeaders || isCredentialKeyName(k)) && isSecretValue(v)) out[dotted] = v;
+  }
+  return out;
+}
+function scrubExtraSecrets(obj, inHeaders) {
+  if (!obj || typeof obj !== 'object') return obj;
+  const out = Array.isArray(obj) ? obj.slice() : Object.assign({}, obj);
+  for (const k of Object.keys(out)) {
+    const v = out[k];
+    if (v && typeof v === 'object') { out[k] = scrubExtraSecrets(v, /^headers$/i.test(k)); continue; }
+    if (inHeaders || isCredentialKeyName(k)) delete out[k];
+  }
+  return out;
+}
 function profileSecretsOf(p) {
   if (!p || typeof p !== 'object') return {};
   const pr = (p.params && typeof p.params === 'object') ? p.params : {};
@@ -341,13 +399,30 @@ function profileSecretsOf(p) {
       typeof pr.shadowTls.password === 'string' && pr.shadowTls.password !== '') {
     secrets.shadowTlsPassword = pr.shadowTls.password;
   }
-  if (typeof p.link === 'string' && p.link !== '') secrets.link = p.link;
+  for (const k of CREDENTIAL_TOP_KEYS) {
+    if (typeof p[k] === 'string' && p[k] !== '') secrets[k] = p[k];
+  }
+  /* Generic remainder: credential-named fields the explicit list
+   * does not name (future parsers, nested opts maps). Explicit
+   * flat keys and shadowTls.password are already captured above,
+   * so they are not duplicated into extra. */
+  const extraParams = collectExtraSecrets(pr, '', {});
+  for (const k of CREDENTIAL_PARAM_KEYS) delete extraParams[k];
+  delete extraParams['shadowTls.password'];
+  const extraTop = {};
+  for (const k of Object.keys(p)) {
+    if (k === 'params' || k === 'credRef' || CREDENTIAL_TOP_KEYS.includes(k)) continue;
+    if (isCredentialKeyName(k) && isSecretValue(p[k])) extraTop[k] = p[k];
+  }
+  if (Object.keys(extraParams).length || Object.keys(extraTop).length) {
+    secrets.extra = { params: extraParams, top: extraTop };
+  }
   return secrets;
 }
 function splitProfileSecrets(p) {
   if (!p || typeof p !== 'object') return { pub: p, secrets: {} };
   const secrets = profileSecretsOf(p);
-  const pub = Object.assign({}, p);
+  let pub = Object.assign({}, p);
   if (pub.params && typeof pub.params === 'object') {
     const pr = Object.assign({}, pub.params);
     for (const k of CREDENTIAL_PARAM_KEYS) delete pr[k];
@@ -356,9 +431,10 @@ function splitProfileSecrets(p) {
       delete st.password;
       pr.shadowTls = st;
     }
-    pub.params = pr;
+    pub.params = scrubExtraSecrets(pr);
   }
-  delete pub.link;
+  for (const k of CREDENTIAL_TOP_KEYS) delete pub[k];
+  pub = scrubExtraSecrets(pub);
   if (Object.keys(secrets).length) pub.credRef = 'cred:' + String(p.id || '');
   else delete pub.credRef;
   return { pub, secrets };
@@ -367,15 +443,32 @@ function mergeProfileSecrets(pub, secrets) {
   if (!pub || typeof pub !== 'object') return pub;
   const out = Object.assign({}, pub);
   const s = (secrets && typeof secrets === 'object') ? secrets : {};
-  if (out.params && typeof out.params === 'object') {
-    const pr = Object.assign({}, out.params);
+  const pr = (out.params && typeof out.params === 'object') ? Object.assign({}, out.params) : null;
+  if (pr) {
     for (const k of CREDENTIAL_PARAM_KEYS) if (typeof s[k] === 'string') pr[k] = s[k];
     if (typeof s.shadowTlsPassword === 'string' && pr.shadowTls && typeof pr.shadowTls === 'object') {
       pr.shadowTls = Object.assign({}, pr.shadowTls, { password: s.shadowTlsPassword });
     }
-    out.params = pr;
   }
-  if (typeof s.link === 'string') out.link = s.link;
+  const extra = (s.extra && typeof s.extra === 'object') ? s.extra : {};
+  if (pr && extra.params && typeof extra.params === 'object') {
+    for (const dotted of Object.keys(extra.params)) {
+      const parts = dotted.split('.');
+      let node = pr;
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (!node[parts[i]] || typeof node[parts[i]] !== 'object') {
+          node[parts[i]] = /^\d+$/.test(parts[i + 1]) ? [] : {};
+        }
+        node = node[parts[i]];
+      }
+      node[parts[parts.length - 1]] = extra.params[dotted];
+    }
+  }
+  if (pr) out.params = pr;
+  for (const k of CREDENTIAL_TOP_KEYS) if (typeof s[k] === 'string') out[k] = s[k];
+  if (extra.top && typeof extra.top === 'object') {
+    for (const k of Object.keys(extra.top)) out[k] = extra.top[k];
+  }
   return out;
 }
 
@@ -427,7 +520,7 @@ function dedupeProfiles(profiles) {
   let duplicates = 0;
   for (const p of (profiles || [])) {
     const pr = (p && p.params) || {};
-    const key = [p.protocol || '', p.address || '', p.port || '', pr.uuid || pr.password || ''].join('|');
+    const key = [p.protocol || '', p.address || '', p.port || '', pr.uuid || pr.password || pr.psk || pr.username || ''].join('|');
     if (seen.has(key)) { duplicates++; continue; }
     seen.add(key);
     out.push(p);
@@ -1480,4 +1573,4 @@ function parseMetricsVars(text) {
   return found ? { upBytes: up, downBytes: down } : null;
 }
 
-window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedupeProfiles, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS };
+window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedupeProfiles, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS, CREDENTIAL_TOP_KEYS };
