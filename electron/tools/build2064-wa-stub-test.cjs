@@ -1117,6 +1117,161 @@ check('F4 tiling legit partial direct sets still build',
       routing: { rules: rules.map(r => ({ type: 'field', ...r })) } }),
       { socksPort: 10808 }).proofInbound.injected === true));
 
+/* ---------- BUILD 2064 fix F8: adversarial round-6 H-1R6 ---------- */
+/* The first-freedom credit over-approximated: a narrowed
+ * proxy rule (process/attrs/localPort/localIP/sourceIP/
+ * vlessRoute, domain/protocol/single-family-IP heuristics)
+ * satisfied the check while general traffic defaulted to
+ * the freedom first outbound (binary-proven 200 general /
+ * 000 proof per shape). Credit is exact-only now. */
+const advCreditCfg = (credit, opts) => {
+  opts = opts || {};
+  const proxy = { tag: 'proxy', protocol: 'vless',
+    settings: { address: 'de.example.net', port: 443, id: UUID, encryption: 'none' } };
+  const direct = { tag: 'direct', protocol: 'freedom' };
+  return {
+    inbounds: [{ tag: 'socks-in', listen: '127.0.0.1', port: 10808,
+      protocol: 'socks', settings: { auth: 'noauth', udp: true },
+      sniffing: { enabled: opts.sniffing !== false,
+        destOverride: ['http', 'tls'] } }],
+    outbounds: opts.proxyFirst ? [proxy, direct] : [direct, proxy],
+    routing: Object.assign({ rules: [
+      { type: 'field', domain: ['domain:speed.cloudflare.com',
+        'domain:www.google.com', 'domain:cloudflare.com',
+        'domain:www.cloudflare.com', 'domain:api.ipify.org'],
+        outboundTag: 'proxy' },
+      credit] }, opts.routing || {}),
+  };
+};
+const creditRule = o => Object.assign(
+  { type: 'field', outboundTag: 'proxy' }, o);
+const creditBuild = (credit, opts) => P.buildCustomXrayConfig(
+  P.parseCustomJson(JSON.stringify(advCreditCfg(credit, opts))),
+  { socksPort: 10808, proofUdp: true });
+const creditRefused = (credit, opts) => throws(
+  () => creditBuild(credit, opts), /first outbound "direct" is freedom/);
+check('F8 H-1R6 narrowed credit rules refuse (process/attrs/local*/sourceIP/vlessRoute)',
+  [
+    { process: ['nope.exe'] }, { process: ['curl'] },
+    { attrs: { method: 'POST' } }, { attrs: { method: 'GET' } },
+    { attrs: { ':method': 'POST' } }, { attrs: { host: 'nope' } },
+    { localPort: '1-2' }, { localIP: ['10.0.0.0/8'] },
+    { sourceIP: ['10.0.0.0/8'] }, { vlessRoute: 443 }, { vlessRoute: 0 },
+    /* Full-range spellings of the same fields earn no
+     * credit either — the fields are narrowing for credit
+     * as a class, however wide the value. */
+    { localPort: '1-65535' }, { localIP: ['0.0.0.0/0', '::/0'] },
+    { sourceIP: ['0.0.0.0/0', '::/0'] },
+  ].every(o => creditRefused(creditRule(o))));
+check('F8 H-1R6 partial-coverage credit refuses (domain/protocol/single-family/TLD)',
+  creditRefused(creditRule({ domain: ['regexp:.*'] }), { sniffing: false }) &&
+  creditRefused(creditRule({ domain: ['regexp:.*'] })) &&
+  creditRefused(creditRule(
+    { protocol: ['http', 'tls', 'quic', 'bittorrent'] }), { sniffing: false }) &&
+  creditRefused(creditRule({ ip: ['0.0.0.0/0'] })) &&
+  creditRefused(creditRule({ ip: ['::/0'] })) &&
+  creditRefused(creditRule({ source: ['0.0.0.0/0'] })) &&
+  creditRefused(creditRule({ domain: ['regexp:\\.[a-z]{2,5}$'] })) &&
+  creditRefused(creditRule({ domain: ['keyword:'] })) &&
+  creditRefused(creditRule({ ip: ['geoip:!cn'] })) &&
+  creditRefused(creditRule({ ip: ['0.0.0.0/0', '::/0', 'geoip:ir'] })) &&
+  /* Malformed CIDR bits refuse by name, never crash. */
+  creditRefused(creditRule({ ip: ['0.0.0.0/abc', '::/0'] })) &&
+  creditRefused(creditRule({ ip: ['0.0.0.0/33', '::/0'] })) &&
+  /* Dest-IP earns no credit even both-family: AsIs it
+   * cannot match a domain destination, IPIfNonMatch a
+   * core-unresolvable name still falls through (both
+   * binary-proven 200 general / 000 proof). */
+  creditRefused(creditRule({ ip: ['0.0.0.0/0', '::/0'] })) &&
+  creditRefused(creditRule(
+    { ip: ['0.0.0.0/1', '128.0.0.0/1', '::/1', '8000::/1'] })) &&
+  creditRefused(creditRule({ ip: ['0.0.0.0/0', '::/0'] }),
+    { routing: { domainStrategy: 'IPIfNonMatch' } }) &&
+  creditRefused(creditRule(
+    { network: 'tcp,udp', ip: ['0.0.0.0/0', '::/0'] })));
+check('F8 H-1R6 unknown/empty/user/inboundTag credit keys refuse; dangling target refuses',
+  creditRefused(creditRule({ network: 'tcp,udp', zzzUnknown: 1 })) &&
+  creditRefused(creditRule({ network: 'tcp,udp', name: 'all' })) &&
+  creditRefused(creditRule({ network: 'tcp,udp', domain: [] })) &&
+  creditRefused(creditRule({ network: 'tcp,udp', process: [] })) &&
+  creditRefused(creditRule({ network: 'tcp,udp', attrs: {} })) &&
+  creditRefused(creditRule({ user: ['someone'] })) &&
+  creditRefused(creditRule({ inboundTag: ['socks-in'] })) &&
+  creditRefused(creditRule({ inboundTag: [''] })) &&
+  creditRefused({ type: 'field', network: 'tcp,udp', outboundTag: 'nope' }) &&
+  creditRefused({ type: 'field', network: 'tcp,udp' }) &&
+  creditRefused({ type: 'field', network: 'tcp,udp',
+    outboundTag: 'proxy', balancerTag: 'bal' },
+    { routing: { balancers: [{ tag: 'bal', selector: ['proxy'] }] } }) &&
+  creditRefused({ type: 'field', network: 'tcp,udp', outboundTag: ' proxy' }) &&
+  creditRefused({ type: 'field', network: 'tcp,udp', balancerTag: 'nope' }));
+check('F8 H-1R6 inexact exact-field spellings refuse (network/port partial or core-inert)',
+  [
+    { network: 'tcp' }, { network: ' tcp,udp ' }, { network: ['tcp,udp'] },
+    { network: ['tcp ', 'udp'] }, { network: 'tcp,udp,foo' },
+    { network: 'tcp;udp' }, { network: '' },
+    { port: '443' }, { port: '1-65534' }, { port: '2-65535' },
+    { port: ['1-65535'] }, { port: '1-99999' }, { port: '' },
+    { sourcePort: '1024-65535' },
+    { network: 'tcp,udp', port: '443' },
+    { network: 'tcp,udp', ip: ['0.0.0.0/0'] },
+  ].every(o => creditRefused(creditRule(o))));
+check('F8 H-1R6 case variants of the honoured matcher fields refuse by name',
+  ['Process', 'LOCALPORT', 'LocalIp', 'SOURCEIP', 'VlessRoute', 'ATTRS']
+    .every(k => {
+      const o = {}; o[k] = k === 'ATTRS' ? { method: 'POST' } : ['nope.exe'];
+      return throws(() => creditBuild(creditRule(o)),
+        /is a case variant of the Xray key/);
+    }) &&
+  /* The walk bites proxy-first too — the key is gated
+   * wherever it sits, not only in the credit position. */
+  throws(() => creditBuild(creditRule({ Process: ['nope.exe'] }),
+    { proxyFirst: true }), /is a case variant of the Xray key "process"/));
+check('F8 H-1R6 genuine universal proxy credit builds (freedom-first)',
+  [
+    { network: 'tcp,udp' }, { network: 'TCP,UDP' }, { network: 'udp,tcp' },
+    { network: ['tcp', 'udp'] }, { network: 'tcp, udp' },
+    { port: '1-65535' }, { port: '0-65535' }, { sourcePort: '1-65535' },
+    { source: ['0.0.0.0/0', '::/0'] },
+    { source: ['0.0.0.0/1', '128.0.0.0/1', '::/1', '8000::/1'] },
+    { domainMatcher: 'hybrid', network: 'tcp,udp' },
+    {},
+  ].every(o => creditBuild(creditRule(o)).proofInbound.tag === 'socks-in') &&
+  creditBuild({ type: 'field', network: 'tcp,udp', balancerTag: 'bal' },
+    { routing: { balancers: [{ tag: 'bal', selector: ['proxy'] }] } })
+    .proofInbound.tag === 'socks-in');
+check('F8 H-1R6 legit neighbours build (proxy-first narrowed; narrowed + real catch-all)',
+  creditBuild(creditRule({ process: ['nope.exe'] }), { proxyFirst: true })
+    .proofInbound.tag === 'socks-in' &&
+  creditBuild(creditRule({ attrs: { method: 'POST' } }), { proxyFirst: true })
+    .proofInbound.tag === 'socks-in' &&
+  (() => { const c = advCreditCfg(creditRule({ process: ['nope.exe'] }));
+    c.routing.rules.push(creditRule({ network: 'tcp,udp' }));
+    return P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(c)),
+      { socksPort: 10808, proofUdp: true }).proofInbound.tag === 'socks-in'; })());
+check('F8 H-1R6 direct-side over-approximation stays fail-closed (process/attrs/localPort -> direct)',
+  [
+    { process: ['nope.exe'] }, { attrs: { method: 'POST' } },
+    { localPort: '1-2' }, { domain: ['regexp:\\.[a-z]{2,5}$'] },
+  ].every(o => throws(() => creditBuild(
+      Object.assign({ type: 'field', outboundTag: 'direct' }, o),
+      { proxyFirst: true }), /matches all traffic and routes it direct/)));
+/* F8 Low: a canonical IP-literal dial at an own-inbound
+ * port is never remapped by dns.hosts (binary-verified),
+ * so an unknown loopback hosts entry no longer refuses
+ * it; hostname dials keep the refusal. */
+check('F8 Low public/private/v6 IP-literal dial at own port + unknown hosts builds; hostname refuses',
+  hostsBuild({ 'regexp:^node\\.example\\.net$': '127.0.0.1' },
+    '203.0.113.9', 11083) &&
+  hostsBuild({ 'geosite:category-ads-all': '127.0.0.1' }, '203.0.113.9', 11083) &&
+  hostsBuild({ '203.0.113.9': '127.0.0.1' }, '203.0.113.9', 11083) &&
+  hostsBuild({ 'regexp:^node\\.example\\.net$': '127.0.0.1' },
+    '192.168.1.1', 11083) &&
+  hostsBuild({ 'regexp:^node\\.example\\.net$': '127.0.0.1' },
+    '2606:4700:4700::1111', 11083) &&
+  hostsRefused({ 'regexp:^node\\.example\\.net$': '127.0.0.1' },
+    'node.example.net', 11083));
+
 /* ---------- F1 M-2: host batch rewrites the PROOF inbound ---------- */
 async function hostBatchLocks() {
   const M = require(path.join(ROOT, 'host', 'v2ray-manager.js'));
@@ -1243,6 +1398,7 @@ const bin = process.env.EMBER_XRAY_BIN;
         'speed.cloudflare.com': '104.16.0.1' }))),
       { socksPort: 10808, proofUdp: true });
     const selectorSpaceBuilt = balBuild(['direct ']);
+    const creditBuilt = creditBuild(creditRule({ network: 'tcp,udp' }));
     for (const [label, cfg] of [
       ['full custom verbatim + proof inbound', built.config],
       ['custom outbound generated', obBuilt.config],
@@ -1255,6 +1411,7 @@ const bin = process.env.EMBER_XRAY_BIN;
       ['F5 legit remote shadowsocks pair shape', remoteSsBuilt.config],
       ['F6 legit dns.hosts remote mapping + proof-host public pin', hostsRemoteBuilt.config],
       ['F6 legit selector ["direct "] raw prefix', selectorSpaceBuilt.config],
+      ['F8 legit freedom-first + universal proxy credit', creditBuilt.config],
     ]) {
       const r = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
         { input: JSON.stringify(cfg), encoding: 'utf8', timeout: 20000 });
@@ -1318,6 +1475,16 @@ const bin = process.env.EMBER_XRAY_BIN;
         advHostsCfg({ 'regexp:^[[:alpha:]]+\\.example\\.net$': '127.0.0.1' })],
       ['F7 H-1R5 real binary accepts raw Unicode regexp hosts shape (gate must refuse it)',
         advHostsCfg({ 'regexp:^\\p{L}+\\.example\\.net$': '127.0.0.1' })],
+      /* F8 H-1R6: the narrowed-credit shapes likewise load
+       * in the core (live fetch 200 general / 000 proof
+       * each, rig-verified) — the builder first-freedom
+       * refusal above is the only barrier. */
+      ['F8 H-1R6 real binary accepts raw process-credit shape (gate must refuse it)',
+        advCreditCfg(creditRule({ process: ['nope.exe'] }))],
+      ['F8 H-1R6 real binary accepts raw attrs-credit shape (gate must refuse it)',
+        advCreditCfg(creditRule({ attrs: { method: 'POST' } }))],
+      ['F8 H-1R6 real binary accepts raw Process case-variant shape (gate must refuse it)',
+        advCreditCfg(creditRule({ Process: ['nope.exe'] }))],
     ]) {
       const rawF6 = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
         { input: JSON.stringify(rawCfg), encoding: 'utf8', timeout: 20000 });
