@@ -548,8 +548,6 @@ const DEFAULT_STATE = {
     // documented again at its consumer in profiles.js.
     trafficAccounting: true,    // consumer: profiles.js buildXrayConfig (stats/policy/metrics inbound)
     sessionBudgetMb: 0,         // consumer: app.js traffic loop (0 = no budget; >0 disconnects past the budget)
-    sweepAutoCut: false,        // BUILD 2060: consumer removed (pingAllProfiles deleted — owner order, no global ping); key retained so stored settings still parse
-    sweepThreshold: 3,          // BUILD 2060: consumer removed with pingAllProfiles; key retained for stored settings
     subscriptionAutoUpdate: false, // consumer: app.js boot (refetch stale subscriptions on launch)
     subRefreshHours: 24,        // consumer: app.js boot subscription refresh interval
     hwid: '',                   // consumer: app.js importSubscription (default x-hwid for new subscriptions; per-subscription hwid wins)
@@ -567,6 +565,15 @@ function loadState() {
   try { stateCache = Object.assign({}, DEFAULT_STATE, JSON.parse(fs.readFileSync(stateFile(), 'utf8'))); }
   catch { stateCache = JSON.parse(JSON.stringify(DEFAULT_STATE)); }
   stateCache.settings = Object.assign({}, DEFAULT_STATE.settings, stateCache.settings || {});
+  /* BUILD 2062 (M-7): sweepAutoCut/sweepThreshold are dead — their
+   * only consumer (pingAllProfiles) was deleted in 2060 by owner
+   * order, and the keys were retained "so stored settings still
+   * parse". The merge above never validates keys (unknown stored
+   * keys are carried harmlessly), so the retention bought nothing;
+   * the keys are removed from the defaults and shed from stored
+   * state here, so no stale dead key survives a load+save. */
+  delete stateCache.settings.sweepAutoCut;
+  delete stateCache.settings.sweepThreshold;
   return stateCache;
 }
 function saveState() {

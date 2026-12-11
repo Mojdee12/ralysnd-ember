@@ -636,6 +636,12 @@ function loadSubs(stub) {
   check('M-6 wizard shows an explicit error and exits non-zero — never a silent fallback to the stock wizard', /os\.Exit\(1\)/.test(wizMain) && /NEVER launched — not silently, not as a fallback/.test(wizMain));
   check('M-6 the bootstrapper is a web stub (Evergreen fwlink), not a bundled runtime — offline fallback is REMAINING, pending the owner size decision', /webView2BootstrapperURL = "https:\/\/go\.microsoft\.com\/fwlink\/p\/\?LinkId=2124703"/.test(wizSetup) && /~150 MB runtime at install time/.test(wizMain));
   check('M-6 wizard names the install failure (declined UAC) separately from the download failure', /case "install":/.test(wizMain) && /declined the permission prompt/.test(wizMain));
+
+  /* ---------- M-7: sweepAutoCut/sweepThreshold dead keys ---------- */
+  check('M-7 dead keys removed from main DEFAULT_STATE.settings', !/sweepAutoCut/.test(mainSrc.split('engineSettings')[0].split('settings: {')[1] || '') && !/sweepThreshold/.test(mainSrc.split('engineSettings')[0].split('settings: {')[1] || ''));
+  check('M-7 dead keys removed from renderer SETTING_DEFAULTS', !/sweepAutoCut/.test(appSrc.split('SETTING_DEFAULTS')[1].split('};')[0] || '') && !/sweepThreshold/.test(appSrc.split('SETTING_DEFAULTS')[1].split('};')[0] || ''));
+  check('M-7 loadState sheds the dead keys from stored state (the merge never validated keys, so nothing breaks)', /delete stateCache\.settings\.sweepAutoCut;\s*\n\s*delete stateCache\.settings\.sweepThreshold;/.test(mainSrc));
+  check('M-7 no live consumer of either key remains (only the 2047 mis-binding history comment + the loadState shed)', (appSrc.match(/sweepAutoCut/g) || []).length === 1 && (appSrc.match(/sweepThreshold/g) || []).length === 0 && (mainSrc.match(/sweepAutoCut/g) || []).length === 2 && (mainSrc.match(/sweepThreshold/g) || []).length === 2);
   check('H-4 Settings template keeps the "What Ember leaves behind" footer', st.includes('What Ember leaves behind') && st.includes('no persistent firewall rule'));
   check('H-4 Settings template has the Advanced intro + pruned setgrid', st.includes('Advanced — every other working control') && st.includes('class="setgrid"'));
   for (const dead of ['Start on boot', 'Per-app routing', 'Fallback chain', 'Leak test', 'Block ads & trackers', 'Smart routing', 'Fragment via FinalMask', 'Sudoku', 'Traffic history', 'Stall failover window', 'Mux concurrency', 'Dedicated browser port']) {

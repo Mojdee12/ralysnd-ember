@@ -72,7 +72,6 @@ const SETTING_DEFAULTS = {
   dpiLabEnabled: false,
   // UI-S-B2 keys (mirror main.js DEFAULT_STATE.settings).
   trafficAccounting: true, sessionBudgetMb: 0,
-  sweepAutoCut: false, sweepThreshold: 3,
   subscriptionAutoUpdate: false, subRefreshHours: 24, hwid: '',
   globalShortcut: false,
   // BUILD 2062 (appearance/H-4): mirror of main.js DEFAULT_STATE.settings.
