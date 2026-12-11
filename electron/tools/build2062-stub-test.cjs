@@ -170,6 +170,18 @@ check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>
   check('CI-REPAIR CI passes -BuildNumber explicitly to Package and Smoke (filenames carry it; no default dependence)',
     /-Stage Package -BuildNumber 2062/.test(src('../.github/workflows/windows.yml')) &&
     /-Stage Smoke -BuildNumber 2062/.test(src('../.github/workflows/windows.yml')));
+  // ---------- BUILD 2062 CI hardening (run 48749221583, twice): flutter-action unzip exit 127 ----------
+  // The windows-latest runner image lost `unzip` from the
+  // flutter-action bash PATH, so setup.sh died extracting the
+  // SDK and the build never ran. Nothing in the Windows build
+  // consumes Flutter (Electron + Go; every ps1 stage invokes
+  // only npm/node, go, ISCC, pwsh; FLUTTER_* existed only in
+  // windows.yml) — the step was removed, and this lock pins
+  // that no flutter setup creeps back into the workflow.
+  check('CI-HARDEN windows workflow has no flutter-action step and no FLUTTER env (nothing consumes Flutter; runner unzip loss killed CI twice)',
+    !/flutter-action/.test(src('../.github/workflows/windows.yml')) &&
+    !/FLUTTER_VERSION/.test(src('../.github/workflows/windows.yml')) &&
+    !/\bflutter\b/i.test(src('../scripts/build-windows.ps1')));
   check('SCAN L-1 paintHome sets the Verified-ago line from the real proof time and shows Switch server only when connected',
     /proofVerifiedAt\(eng\)/.test(appSrc) && /home-proof-verified/.test(appSrc) && /home-switch-server/.test(appSrc) && /verifiedAgoText\(proofVerifiedAt\(eng\), eng\)/.test(appSrc));
   check('SCAN L-1 the 1 s tick refreshes the Verified-ago line (not behind the clock early-return)',

@@ -17,9 +17,6 @@ on:
 permissions:
   contents: read
 
-env:
-  FLUTTER_VERSION: 3.47.7 # the same pin as .github/workflows/build.yml
-
 jobs:
   build:
     runs-on: windows-latest # VS 2022 + Windows SDK included
@@ -39,11 +36,19 @@ jobs:
           go-version-file: core/go.mod # go 1.27.4, the core's own pin
           cache-dependency-path: core/go.sum
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+      # BUILD 2062 CI hardening (runs 48749221583, twice):
+      # NO Flutter setup step — nothing in this build consumes
+      # it. The Windows app is Electron + the Go core/service;
+      # every build-windows.ps1 stage (Locks/Build/ContractSuite/
+      # TierB/Package/Smoke) invokes only npm/node, go, ISCC and
+      # pwsh, and FLUTTER_* appeared nowhere in the tree except
+      # this workflow (verified by grep, 2026-12-11). The step
+      # was a leftover from the Flutter-shell era and became a
+      # hard failure when the windows-latest runner image lost
+      # `unzip` from the action's bash PATH (setup.sh line 54,
+      # exit 127 — SDK downloaded, never extracted, build never
+      # ran). Removing the dead step removes the failure class;
+      # a build2062 lock pins its absence.
 
       # Inno Setup 6.7.4, PINNED (wizard spec §6.1: "Pin Inno Setup
       # 6.7.4 in CI (download from jrsoftware.org, verify the
