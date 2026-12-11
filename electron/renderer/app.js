@@ -75,6 +75,10 @@ const SETTING_DEFAULTS = {
   sweepAutoCut: false, sweepThreshold: 3,
   subscriptionAutoUpdate: false, subRefreshHours: 24, hwid: '',
   globalShortcut: false,
+  // BUILD 2062 (appearance/H-4): mirror of main.js DEFAULT_STATE.settings.
+  autoReconnect: false, reconnectDelaySec: 10, reconnectAttempts: 3,
+  inTunnelDnsOnly: false, clearLogOnExit: false, updateCheckOnLaunch: false,
+  notifications: false, fragmentRandomGeometry: false,
   // FIX-ROUND2: the owner's standing exception (Android 2151) —
   // the connected-but-blocked alert ships DEFAULT ON, unlike
   // every other Ember-added feature. Consumer: blockedWatcher
@@ -1520,6 +1524,11 @@ async function startV2rayDonorFace() {
       lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
       trafficAccounting: settingGet('trafficAccounting'),
       dnsHosts: settingGet('dnsHosts') || [],
+      /* BUILD 2062 (appearance/H-4, M-1): the Advanced TLS
+       * fragmentation / Mux toggles were dead (keys, zero
+       * consumers) — wired into the builder here. */
+      fragment: settingGet('fragment') ? { enabled: true, randomGeometry: !!settingGet('fragmentRandomGeometry') } : undefined,
+      mux: settingGet('mux') === true,
       hop,
     });
     await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts((CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort')) });
@@ -1851,7 +1860,7 @@ function toggleBinding(label, ctx) {
   // core tunnel. Disabled with the true reason, never live.
   if (/warp/.test(l)) return { disabled: 'WARP is Android-only — no WARP engine ships on Windows.' };
   if (/use relay/.test(l)) return { disabled: 'The Guardian relay is part of the Mozilla core tunnel — there is no separate relay switch in this build.' };
-  if (/start on boot/.test(l)) return { key: 'startOnBoot' };
+  if (/start on boot|start with windows/.test(l)) return { key: 'startOnBoot' }; // BUILD 2062 (appearance/H-4): the sample's wording is "Start with Windows" 
   if (/close to tray/.test(l)) return { key: 'closeToTray' };
   // Smart routing has NO consumer anywhere in the Windows shell
   // or service (audit W11): an honest disabled-with-reason row,
@@ -1862,6 +1871,22 @@ function toggleBinding(label, ctx) {
   // and arms/disarms the service's persistent rules by user
   // intent, so this row is a live toggle on the canonical key.
   if (/kill switch/.test(l)) return { key: 'killSwitch' };
+  /* BUILD 2062 (appearance/H-4): the Privacy card's "Block outside
+   * the tunnel" is the same guarantee as the kill switch (no traffic
+   * leaks around the VPN) — one key, shown in two cards. */
+  if (/block outside the tunnel/.test(l)) return { key: 'killSwitch' };
+  if (/in-tunnel dns only/.test(l)) return { key: 'inTunnelDnsOnly' };
+  if (/clear connection log on exit/.test(l)) return { key: 'clearLogOnExit' };
+  if (/check for updates/.test(l)) return { key: 'updateCheckOnLaunch' };
+  if (/^minimize to tray/.test(l)) return { key: 'closeToTray' };
+  if (/^notifications$/.test(l)) return { key: 'notifications' };
+  /* BUILD 2062 (appearance/H-4): Usage analytics / Crash reports
+   * are STATEMENT rows, not controls — no telemetry or crash upload
+   * exists in this build (privacy law), so there is nothing to turn
+   * on. The toggle paints OFF with the reason, never a live switch
+   * that would promise a capability. */
+  if (/usage analytics/.test(l)) return { disabled: 'No usage data is collected or sent — there is no analytics switch to turn on.' };
+  if (/crash reports/.test(l)) return { disabled: 'No crash reports are collected or sent in this build.' };
   if (/smart routing/.test(l)) return { disabled: 'Smart routing is not wired on Windows yet — nothing in the app consumes it.' };
   if (/daily problem report/.test(l)) return { key: 'dailyProblemReport' };
   if (/fakedns/.test(l)) return { key: 'fakeDns' };
@@ -1879,12 +1904,13 @@ function toggleBinding(label, ctx) {
   // ("no account sign-in in the shell yet") was STALE. The true claim
   // is narrower: no consumer reads a browser-fallback setting.
   if (/browser sign-in fallback/.test(l)) return { disabled: 'No browser-fallback setting is consumed in this build — Mozilla sign-in runs in the app\u2019s own sign-in view, with a paste-the-success-address fallback on the Mozilla page.' };
-  // BUILD 2048 (G2 label-truth): the Advanced card's "Auto-reconnect"
-  // row promises reconnect-after-a-drop; the only consumer of the
-  // autoConnect key is boot (Connect on startup). Never bind this
-  // label to that key — the drop-reconnect it names does not exist,
-  // exactly as its Reconnect delay / attempts neighbours state.
-  if (/^auto-reconnect/.test(l)) return { disabled: 'Auto-reconnect after a drop is not implemented on Windows yet — the live switch is Connect on startup, which connects only when Ember opens.' };
+  /* BUILD 2062 (appearance/H-4): Auto-reconnect IS implemented now
+   * (app.js auto-reconnect watcher: re-dials the same engine after
+   * an unexpected drop, bounded by reconnectAttempts / delay) — the
+   * 2048 note above is superseded. The 3-card row's label
+   * "Reconnect automatically" binds the same key. */
+  if (/^auto-reconnect/.test(l)) return { key: 'autoReconnect' };
+  if (/^reconnect automatically/.test(l)) return { key: 'autoReconnect' };
   // BUILD 2048 (G2 reason-truth): sing-box fragmentation is not a
   // generic unknown — buildSingboxConfig emits no fragmentation
   // option at all and no Settings key is consumed for it.
@@ -1895,6 +1921,12 @@ function toggleBinding(label, ctx) {
   if (/rotate tls fingerprint/.test(l)) return { disabled: 'No fingerprint rotation is consumed in this build — the uTLS fingerprint is fixed per profile in profiles.js (the profile\u2019s fp, default chrome) and does not rotate per session.' };
   if (/session data budget/.test(l)) return { custom: 'sessionBudget' };
   if (/byedpi desync hop/.test(l)) return { key: 'byedpiHop' };
+  /* BUILD 2062 (appearance/H-4, M-1): TLS fragmentation and Mux were
+   * dead toggles (keys existed, zero consumers). They are wired now:
+   * the connect sites pass fragment/mux into buildXrayConfig. */
+  if (/^tls fragmentation$/.test(l)) return { key: 'fragment' };
+  if (/^mux$/.test(l)) return { key: 'mux' };
+  if (/randomized fragment geometry/.test(l)) return { key: 'fragmentRandomGeometry' };
   if (/block ads/.test(l)) return { disabled: 'No ad/tracker blocklist is consumed by the Xray config builder in this build.' };
   if (/disable dns cache/.test(l)) return { disabled: 'Xray DNS cache control is not exposed by the config builder in this build.' };
   if (/dns fallback/.test(l)) return { disabled: 'No separate fallback switch is consumed: the builder already appends Local DNS as the additional resolver.' };
@@ -1933,6 +1965,22 @@ async function wireLanAuthToggle(tgl) {
       }
     } catch (e) { showSvcError(e); }
   };
+}
+/* BUILD 2062 (appearance/H-4, O-4): prompt-based editor for the
+ * custom DNS hosts list. Text form: "host=ip[,ip]; host2=ip".
+ * Parsed + validated by profiles.js parseDnsHostsText (throws
+ * naming the bad entry); empty text clears the list. Applies on
+ * the next V2Ray connect. */
+async function editDnsHosts() {
+  const cur = (settingGet('dnsHosts') || []).map(e => e.host + '=' + (Array.isArray(e.addresses) ? e.addresses.join(',') : e.addresses)).join('; ');
+  const v = await emberPrompt('Custom DNS hosts — one per entry, host=ip[,ip], entries separated by ";". Empty clears the list:', cur);
+  if (v == null) return;
+  try {
+    const list = EP.parseDnsHostsText(v);
+    await persistSetting('dnsHosts', list);
+    showSvcNote(list.length ? ('Custom DNS hosts saved: ' + list.length + ' host(s) — applies on the next V2Ray connect.') : 'Custom DNS hosts cleared.');
+    render();
+  } catch (e) { showSvcError(e); }
 }
 /* Session data budget (UI-S-B2 task 2): the toggle is backed by
  * settings.sessionBudgetMb — ON means a budget > 0 is set (prompt
@@ -2229,14 +2277,12 @@ function makeToggle(valEl, key) {
  * Every row is either bound to a real consumer (the same bindings
  * the engine pages use) or disabled-with-reason. No fiction. */
 const ENGINE_SECTION_ROWS = {
+  /* BUILD 2062 (appearance/H-4, M-1): the v2ray engine section kept
+   * five dead toggles (UDP relay, Sniff HTTP/TLS/QUIC, Block QUIC)
+   * and a dead Tunnel-bridge val — all disabled-with-reason, none
+   * with a consumer. Removed; Sniffing is the only live row. */
   v2ray: [
-    { t: 'UDP relay', d: 'Relay UDP through the selected server', type: 'tgl' },
     { t: 'Sniffing', d: 'http / tls · QUIC sniffing off', type: 'tgl' },
-    { t: 'Sniff HTTP', d: 'Sniff HTTP host headers', type: 'tgl' },
-    { t: 'Sniff TLS', d: 'Sniff TLS SNI', type: 'tgl' },
-    { t: 'Sniff QUIC', d: 'Sniff QUIC — off by default', type: 'tgl' },
-    { t: 'Block QUIC', d: 'Block all UDP/443 so apps fall back to TCP', type: 'tgl' },
-    { t: 'Tunnel bridge', d: 'Hev (default) or legacy tunlink — the 2155 A/B switch', type: 'val', val: 'Hev ›', act: 'dis', reason: 'The Windows TUN is owned by the Ember host (ember-tun-bridge); the Android Hev/tunlink A/B switch does not exist on Windows.' },
   ],
   mozilla: [
     { t: 'Core', d: 'Bundled Mozilla core (firefox-vpn-core)', type: 'val', val: 'Bundled', act: 'info' },
@@ -2245,10 +2291,11 @@ const ENGINE_SECTION_ROWS = {
     { t: 'Sign-in & account', d: 'Sign in on Mozilla\u2019s own page; the app verifies it and loads locations in-app (no dashboard)', type: 'val', val: 'Sign in ›', act: 'mozillaSignIn' },
     { t: 'Core web dashboard', d: 'Diagnostics only \u2014 the core\u2019s own web panel; sign-in and locations live in the app', type: 'val', val: 'Open \u203a', act: 'mozillaDashboard' },
   ],
+  /* BUILD 2062 (appearance/H-4, M-1): Lantern's Smart routing toggle
+   * and Private-servers val were both dead (no host allow-list).
+   * Removed; Server selection is the only live row. */
   lantern: [
-    { t: 'Smart routing', d: 'Route only some traffic via the private server', type: 'tgl' },
     { t: 'Server selection', d: 'Which Lantern server carries the session — cycles the daemon list', type: 'val', val: 'Cycle ›', act: 'lanternServer' },
-    { t: 'Private servers', d: 'Your own Lantern server', type: 'val', val: '›', act: 'dis', reason: 'Private servers are not in the host Lantern API allow-list yet.' },
   ],
 };
 function buildEngineSection() {
@@ -3529,6 +3576,7 @@ function wireSettingsPage() {
     else if (/leak test/.test(l)) dis('The leak test is not implemented on Windows yet — no probe is wired.');
     else if (/filtering probe/.test(l)) dis('The filtering probe is not implemented on Windows yet.');
     else if (/logs/.test(l) && card === 'Automation & diagnostics') go(() => { location.hash = '#/logs'; });
+    else if (/show connection log/.test(l)) go(() => { location.hash = '#/logs'; });
     else if (/app lock/.test(l)) { /* wired by wireAppLockRows below */ }
     else if (/sync via github/.test(l)) dis('GitHub sync is not implemented on Windows yet.');
     else if (/settings vault/.test(l)) { /* static status text, not a control */ }
@@ -3562,7 +3610,39 @@ function wireSettingsPage() {
     else if (/fallback groups/.test(l)) dis('Fallback groups are not implemented on Windows yet.');
     else if (/delay test timeout/.test(l)) dis('The ping timeout is fixed at 3 s in this build.');
     else if (/health test interval/.test(l)) dis('Scheduled health tests are not implemented on Windows yet.');
-    else if (/reconnect delay|reconnect attempts/.test(l)) dis('Auto-reconnect is not implemented on Windows yet.');
+    else if (/reconnect delay/.test(l)) {
+      // BUILD 2062 (appearance/H-4): live — cycles 5/10/30/60 s.
+      const opts = [5, 10, 30, 60];
+      const paint = () => { val.textContent = (Number(settingGet('reconnectDelaySec')) || 10) + ' s ›'; };
+      paint();
+      go(async () => {
+        const cur = Number(settingGet('reconnectDelaySec')) || 10;
+        const next = opts[(opts.indexOf(cur) + 1) % opts.length];
+        await persistSetting('reconnectDelaySec', next);
+        paint();
+      });
+    }
+    else if (/reconnect attempts/.test(l)) {
+      // BUILD 2062 (appearance/H-4): live — cycles 1/3/5/10.
+      const opts = [1, 3, 5, 10];
+      const paint = () => { val.textContent = String(Number(settingGet('reconnectAttempts')) || 3) + ' ›'; };
+      paint();
+      go(async () => {
+        const cur = Number(settingGet('reconnectAttempts')) || 3;
+        const next = opts[(opts.indexOf(cur) + 1) % opts.length];
+        await persistSetting('reconnectAttempts', next);
+        paint();
+      });
+    }
+    else if (/custom dns hosts/.test(l)) {
+      // BUILD 2062 (appearance/H-4, O-4): the editor for settings.dnsHosts.
+      const paint = () => {
+        const list = settingGet('dnsHosts') || [];
+        val.textContent = (list.length ? list.length + ' host' + (list.length === 1 ? '' : 's') : 'None') + ' ›';
+      };
+      paint();
+      go(async () => { await editDnsHosts(); paint(); });
+    }
     else if (/^username$/.test(l)) {
       val.textContent = (settingGet('lanAuthUser') || 'Not set') + ' ›';
       go(async () => {
@@ -3683,6 +3763,11 @@ function wireSettingsPage() {
     b.style.cursor = 'pointer';
     b.onclick = () => { saveProblemReport().catch(e => showSvcError(e)); };
   });
+  /* BUILD 2062 (appearance/H-4): the App card's Window behaviour
+   * value is derived from closeToTray — Tray when the window hides
+   * to the tray, "Close app" when closing quits. */
+  const wb = document.getElementById('settings-window-behaviour');
+  if (wb) wb.textContent = settingGet('closeToTray') ? 'Tray' : 'Close app';
 }
 
 /* ---------- problem report (UI-S-B2 task 6) ----------
@@ -5022,6 +5107,7 @@ async function resolveFromRealState(engine, phase) {
  * settles as cancelled), the word resolves to Idle, and NO
  * dialog opens: a user cancel is not a failure. */
 async function cancelInFlightConnect(engine, c) {
+  userStoppedEngine[engine] = true; // BUILD 2062 (appearance/H-4): a deliberate cancel is a user stop
   shellLog('shell toggleConnect engine=' + engine + ' second tap during Connecting = deliberate cancel');
   try {
     if (engine === 'lantern') await c.disconnect();
@@ -5040,6 +5126,56 @@ async function cancelInFlightConnect(engine, c) {
   engineState.set(engine, 'Idle');
   showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' connect cancelled.');
   refreshRailStates(); refreshConnectBar();
+}
+/* BUILD 2062 (appearance/H-4): auto-reconnect policy + notifications.
+ * autoReconnectState tracks the one in-flight retry (single-engine
+ * design — only one engine is live at a time, so one timer is
+ * enough); autoReconnectWasLive marks engines that reached
+ * Connected in this session; userStoppedEngine records a
+ * user-initiated stop per engine (set by toggleConnect's disconnect
+ * path and by cancelInFlightConnect, cleared when a connect starts)
+ * so a deliberate disconnect is never re-dialled. */
+let autoReconnectState = { timer: null, attempts: 0, engine: null };
+let autoReconnectWasLive = {};
+let userStoppedEngine = {};
+function notifyIfEnabled(title, body) {
+  if (!settingGet('notifications')) return;
+  try {
+    if (typeof Notification === 'undefined') return;
+    new Notification(title, { body: String(body || '') });
+  } catch {}
+}
+function autoReconnectOnWord(eng, word) {
+  if (!eng) return;
+  if (isConnectedWord(word)) {
+    autoReconnectWasLive[eng] = true;
+    if (autoReconnectState.timer) { clearTimeout(autoReconnectState.timer); autoReconnectState.timer = null; }
+    if (autoReconnectState.engine === eng) { autoReconnectState.attempts = 0; autoReconnectState.engine = null; }
+    notifyIfEnabled('Connected', (ENGINE_LABEL[eng] || eng) + ' is connected.');
+    return;
+  }
+  if (String(word) !== 'Failed') return;
+  notifyIfEnabled('Connection failed', (ENGINE_LABEL[eng] || eng) + ' failed.');
+  if (!settingGet('autoReconnect')) return;
+  if (!autoReconnectWasLive[eng]) return; // never connected here — nothing to re-dial
+  if (userStoppedEngine[eng]) return;     // the user stopped it on purpose
+  if (autoReconnectState.timer) return;    // a retry is already scheduled
+  const maxAttempts = Number(settingGet('reconnectAttempts')) || 3;
+  if (autoReconnectState.attempts >= maxAttempts) {
+    showSvcNote((ENGINE_LABEL[eng] || eng) + ' reconnect gave up after ' + maxAttempts + ' attempts — tap Connect to retry.');
+    autoReconnectState.attempts = 0;
+    return;
+  }
+  const delayMs = (Number(settingGet('reconnectDelaySec')) || 10) * 1000;
+  autoReconnectState.engine = eng;
+  autoReconnectState.timer = setTimeout(() => {
+    autoReconnectState.timer = null;
+    if (isConnectedWord(engineState.get(eng))) return; // connected meanwhile — never disconnect a live session
+    if (userStoppedEngine[eng]) return;
+    autoReconnectState.attempts++;
+    toggleConnect(eng).catch(() => {});
+  }, delayMs);
+  showSvcNote((ENGINE_LABEL[eng] || eng) + ' failed — reconnecting in ' + Math.round(delayMs / 1000) + ' s (attempt ' + (autoReconnectState.attempts + 1) + ' of ' + maxAttempts + ').');
 }
 async function toggleConnect(engine) {
   if (!engine || !CTRLS[engine]) return;
@@ -5092,6 +5228,17 @@ async function toggleConnect(engine) {
   // test could NEVER be true — tapping DISCONNECT re-connected.
   // The branch now tests this captured value.
   const wasConnected = isConnectedWord(engineState.get(engine));
+  /* BUILD 2062 (appearance/H-4): the auto-reconnect flag — a
+   * deliberate disconnect suppresses re-dial; starting a connect
+   * clears it (and any pending retry timer for this engine). */
+  if (wasConnected) userStoppedEngine[engine] = true;
+  else {
+    delete userStoppedEngine[engine];
+    if (autoReconnectState.timer && autoReconnectState.engine === engine) {
+      clearTimeout(autoReconnectState.timer); autoReconnectState.timer = null;
+      autoReconnectState.attempts = 0; autoReconnectState.engine = null;
+    }
+  }
   const togglePhase = wasConnected ? 'disconnect' : 'connect';
   engineState.set(engine, (c.running || isConnectedWord(engineState.get(engine))) ? 'Stopping' : 'Connecting');
   try {
@@ -5167,6 +5314,9 @@ async function toggleConnect(engine) {
             lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
             trafficAccounting: settingGet('trafficAccounting'),
       dnsHosts: settingGet('dnsHosts') || [],
+            /* BUILD 2062 (appearance/H-4, M-1): fragment/mux wired (see donor site). */
+            fragment: settingGet('fragment') ? { enabled: true, randomGeometry: !!settingGet('fragmentRandomGeometry') } : undefined,
+            mux: settingGet('mux') === true,
             hop,
           });
           await c.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts((c.cfg && c.cfg.socksPort) || settingGet('socksPort')) });
@@ -5330,6 +5480,7 @@ async function checkUpdate() {
     return;
   }
   if (r.available) {
+    notifyIfEnabled('Update available', 'Ralysnd Ember ' + r.version + ' is available.');
     if (word) word.textContent = `Version ${r.version} is available (${r.name}).`;
     if (await emberConfirm(`Ralysnd Ember ${r.version} is available. Open the download page?`)) openExternalUrl(r.url);
   } else if (word) word.textContent = r.reason || 'You are up to date.';
@@ -5438,6 +5589,13 @@ async function boot() {
    * disconnect paths and the Settings toggle release it (the
    * driver at the top of this file). */
   engineState.on((eng, word) => { if (eng && isConnectedWord(word)) killSwitchArm(eng).catch(() => {}); });
+  /* BUILD 2062 (appearance/H-4): auto-reconnect + notifications ride
+   * the same word transitions. */
+  engineState.on((eng, word) => autoReconnectOnWord(eng, word));
+  subscribePush('update.available', async d => {
+    notifyIfEnabled('Update available', 'Ralysnd Ember ' + (d.version || '') + ' is available.');
+    if (d && d.url && await emberConfirm('Ralysnd Ember ' + (d.version || '') + ' is available. Open the download page?')) openExternalUrl(d.url);
+  });
   // Home corner SESSION clock tick (1 s): repaints only the time
   // span when Home is on screen with a live session.
   telemetryEvery(() => {

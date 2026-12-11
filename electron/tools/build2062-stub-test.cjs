@@ -305,6 +305,86 @@ function loadSubs(stub) {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 
+  /* ---------- Appearance-B (H-4): Settings 3-card rebuild ---------- */
+  const mainSrc = src('main.js');
+  const NEW_KEYS = ['autoReconnect', 'reconnectDelaySec', 'reconnectAttempts', 'inTunnelDnsOnly', 'clearLogOnExit', 'updateCheckOnLaunch', 'notifications', 'fragmentRandomGeometry'];
+  for (const k of NEW_KEYS) {
+    check('H-4 settings key ' + k + ' in main.js defaults', new RegExp(k + ':\\s*(false|10|3)').test(mainSrc), k);
+    check('H-4 settings key ' + k + ' mirrored in app.js SETTING_DEFAULTS', new RegExp(k + ':\\s*(false|10|3)').test(appSrc), k);
+  }
+  check('H-4 clearLogOnExit consumed on quit (before-quit + session-end)', /clearLogOnExit/.test(mainSrc) && (mainSrc.match(/clearLogOnExit/g) || []).length >= 3);
+  check('H-4 updateCheckOnLaunch consumed in whenReady (checkUpdates + update.available emit)', /updateCheckOnLaunch/.test(mainSrc) && mainSrc.includes("event: 'update.available'"));
+  check('H-4 renderer subscribes to update.available', appSrc.includes("subscribePush('update.available'"));
+  check('H-4 notifyIfEnabled defined + gated on the notifications setting', /function notifyIfEnabled/.test(appSrc) && /settingGet\('notifications'\)/.test(appSrc));
+  check('H-4 auto-reconnect state machine present', /autoReconnectOnWord/.test(appSrc) && /userStoppedEngine/.test(appSrc) && /autoReconnectState/.test(appSrc));
+  check('H-4 auto-reconnect listener registered on engine words', /engineState\.on\(\(eng, word\) => autoReconnectOnWord\(eng, word\)\)/.test(appSrc));
+  check('H-4 toggleConnect sets the user-stop flag on disconnect', /if \(wasConnected\) userStoppedEngine\[engine\] = true;/.test(appSrc));
+  check('H-4 cancelInFlightConnect sets the user-stop flag', /cancelInFlightConnect[\s\S]{0,300}userStoppedEngine\[engine\] = true/.test(appSrc));
+  check('H-4 reconnect delay/attempts are live cycles (no dead dis branch)', !/Auto-reconnect is not implemented on Windows yet/.test(appSrc) && /reconnectDelaySec/.test(appSrc) && /reconnectAttempts/.test(appSrc));
+  check('H-4 editDnsHosts defined + wired from the val loop', /function editDnsHosts/.test(appSrc) && /custom dns hosts/.test(appSrc) && /parseDnsHostsText/.test(appSrc));
+  check('H-4 window-behaviour value painted from closeToTray', /getElementById\('settings-window-behaviour'\)/.test(appSrc));
+  // toggleBinding functional: every 3-card toggle label binds to a live key or an honest disabled reason
+  const tbMatch = appSrc.match(/function toggleBinding\(label, ctx\) \{([\s\S]*?)\n\}/);
+  check('H-4 toggleBinding extractable for the functional check', !!tbMatch);
+  if (tbMatch) {
+    const tbCtx = { currentScreen: 'settings', console };
+    vm.createContext(tbCtx);
+    vm.runInContext('var __tb = ' + tbMatch[0].replace('function toggleBinding', 'function') + ';', tbCtx);
+    const expected = {
+      'Kill switch': 'killSwitch', 'Auto-connect on launch': 'autoConnect', 'Reconnect automatically': 'autoReconnect',
+      'Start with Windows': 'startOnBoot', 'Block outside the tunnel': 'killSwitch', 'In-tunnel DNS only': 'inTunnelDnsOnly',
+      'Clear connection log on exit': 'clearLogOnExit', 'Check for updates': 'updateCheckOnLaunch',
+      'Minimize to tray': 'closeToTray', 'Notifications': 'notifications',
+    };
+    for (const [label, key] of Object.entries(expected)) {
+      let r = null;
+      try { r = vm.runInContext('__tb(' + JSON.stringify(label.toLowerCase()) + ',{})', tbCtx); } catch (e) { r = null; }
+      check('H-4 3-card toggle "' + label + '" binds to ' + key, r && r.key === key, JSON.stringify(r));
+    }
+    for (const label of ['Usage analytics', 'Crash reports']) {
+      let r = null;
+      try { r = vm.runInContext('__tb(' + JSON.stringify(label.toLowerCase()) + ',{})', tbCtx); } catch (e) { r = null; }
+      check('H-4 3-card statement "' + label + '" is honestly disabled (no fake toggle)', r && typeof r.disabled === 'string' && r.disabled.length > 10, JSON.stringify(r));
+    }
+  }
+  // inTunnelDnsOnly builder rule functional (port 53 -> proxy, ahead of the direct-all catch-all)
+  const dnsProfile = P.parseLink('vless://11111111-2222-3333-4444-555555555555@de1.example.net:443?encryption=none&type=tcp#ITD');
+  const itdCfg = P.buildXrayConfig(dnsProfile, { inTunnelDnsOnly: true, routingPreset: 'direct-all' });
+  const itdRules = (itdCfg.routing && itdCfg.routing.rules) || [];
+  const p53 = itdRules.findIndex(r => r.port === '53' && r.outboundTag === 'proxy');
+  const directAll = itdRules.findIndex(r => r.network === 'tcp,udp' && r.outboundTag === 'direct');
+  check('H-4 inTunnelDnsOnly emits a port-53 → proxy rule', p53 !== -1);
+  check('H-4 port-53 rule sits ahead of the direct-all catch-all', p53 !== -1 && directAll !== -1 && p53 < directAll, 'p53=' + p53 + ' direct=' + directAll);
+  const noItdCfg = P.buildXrayConfig(dnsProfile, { routingPreset: 'direct-all' });
+  check('H-4 no inTunnelDnsOnly → no port-53 rule', !((noItdCfg.routing.rules || []).some(r => r.port === '53')));
+  // parseDnsHostsText functional
+  check('H-4 parseDnsHostsText parses host=ip[,ip]; host2=ip', eq(P.parseDnsHostsText('example.com=1.2.3.4,2001:db8::1; other.net=9.9.9.9'), [{ host: 'example.com', addresses: ['1.2.3.4', '2001:db8::1'] }, { host: 'other.net', addresses: ['9.9.9.9'] }]));
+  check('H-4 parseDnsHostsText empty → []', eq(P.parseDnsHostsText(''), []));
+  check('H-4 parseDnsHostsText bad entry throws naming it', throws(() => P.parseDnsHostsText('example.com=999.999.999.999'), /example\.com/));
+  // fragment + mux now wired at the two real connect sites (probes excluded)
+  const fragSites = (appSrc.match(/fragment: settingGet\('fragment'\)/g) || []).length;
+  const muxSites = (appSrc.match(/mux: settingGet\('mux'\) === true/g) || []).length;
+  check('H-4 fragment passed at both real buildXrayConfig connect sites', fragSites === 2, 'found ' + fragSites);
+  check('H-4 mux passed at both real buildXrayConfig connect sites', muxSites === 2, 'found ' + muxSites);
+  const fragCfg = P.buildXrayConfig(dnsProfile, { fragment: { enabled: true, randomGeometry: true } });
+  check('H-4 fragment on → finalmask emitted on the proxy outbound', !!(fragCfg.outbounds && fragCfg.outbounds[0] && fragCfg.outbounds[0].streamSettings && fragCfg.outbounds[0].streamSettings.finalmask));
+  const muxCfg = P.buildXrayConfig(dnsProfile, { mux: true });
+  check('H-4 mux on → mux emitted on the proxy outbound', !!(muxCfg.outbounds && muxCfg.outbounds[0] && muxCfg.outbounds[0].mux && muxCfg.outbounds[0].mux.enabled === true));
+  // 3-card template structure
+  const tpl = JSON.parse(fs.readFileSync(path.join(ROOT, 'renderer', 'templates.json'), 'utf8'));
+  const st = tpl.settings;
+  check('H-4 Settings template has the 3-card grid (Connection/Privacy/App)', /ptitle">Connection</.test(st) && /ptitle">Privacy</.test(st) && /ptitle">App</.test(st));
+  for (const label of ['Kill switch', 'Auto-connect on launch', 'Reconnect automatically', 'Start with Windows', 'Split tunneling', 'Show connection log', 'Block outside the tunnel', 'In-tunnel DNS only', 'Usage analytics', 'Crash reports', 'Clear connection log on exit', 'Local log storage', 'Check for updates', 'Minimize to tray', 'Notifications', 'Window behaviour', 'Custom DNS hosts']) {
+    check('H-4 Settings template has row "' + label + '"', st.includes(label), label);
+  }
+  check('H-4 Settings template keeps the "What Ember leaves behind" footer', st.includes('What Ember leaves behind') && st.includes('no persistent firewall rule'));
+  check('H-4 Settings template has the Advanced intro + pruned setgrid', st.includes('Advanced — every other working control') && st.includes('class="setgrid"'));
+  for (const dead of ['Start on boot', 'Per-app routing', 'Fallback chain', 'Leak test', 'Block ads & trackers', 'Smart routing', 'Fragment via FinalMask', 'Sudoku', 'Traffic history', 'Stall failover window', 'Mux concurrency', 'Dedicated browser port']) {
+    check('H-4 Settings template dropped dead row "' + dead + '"', !st.includes(dead), dead);
+  }
+  check('H-4 Settings template divs balance', (st.match(/<div\b/g) || []).length === (st.match(/<\/div>/g) || []).length);
+  check('H-4 old hero line gone (only the Advanced hero remains)', !st.includes('New features stay') && (st.match(/Engine section follows the selected engine/g) || []).length === 1);
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('SUITE CRASH: ' + (e && e.stack || e)); process.exit(1); });

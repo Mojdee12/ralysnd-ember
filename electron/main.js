@@ -494,6 +494,14 @@ const DEFAULT_STATE = {
     // phase report's remainder list). Ember-added features stay
     // DEFAULT OFF; DNS/LAN defaults stay v2rayNG's.
     dnsHosts: [],             // BUILD 2062 (O-4): custom DNS hosts [{host, addresses}] — consumer: profiles.js resolveDnsHosts → buildXrayConfig dns.hosts; empty by default (no pinning)
+    autoReconnect: false,     // BUILD 2062 (appearance/H-4): re-dial after an unexpected drop — consumer: app.js auto-reconnect watcher; DEFAULT OFF
+    reconnectDelaySec: 10,    // BUILD 2062: seconds before a reconnect attempt
+    reconnectAttempts: 3,     // BUILD 2062: reconnect attempts before giving up
+    inTunnelDnsOnly: false,   // BUILD 2062 (appearance/H-4): explicit port-53 → proxy rule — consumer: profiles.js buildXrayConfig
+    clearLogOnExit: false,    // BUILD 2062 (appearance/H-4): truncate service.log on quit — consumer: main.js before-quit / session-end
+    updateCheckOnLaunch: false, // BUILD 2062 (appearance/H-4, H-8): check GitHub releases on launch — consumer: main.js whenReady (result via 'update.available' push)
+    notifications: false,     // BUILD 2062 (appearance/H-4): connect / drop / update notices — consumer: app.js notifyIfEnabled
+    fragmentRandomGeometry: false, // BUILD 2062 (appearance/H-4, M-1): vary fragment sizes per connection — consumer: app.js connect sites' fragment option
     dnsPreset: 'google',        // 'google' | 'cloudflare' | 'custom' — consumer: profiles.js resolveDnsServers (preset 'google' + transport 'doh' resolves to the remoteDns default above, so the default config is unchanged)
     dnsTransport: 'doh',        // 'doh' | 'udp' | 'tcp' — consumer: profiles.js resolveDnsServers
     listenAddress: '127.0.0.1', // consumer: profiles.js buildXrayConfig (SOCKS inbound listen when lanSharing is off)
@@ -1978,6 +1986,10 @@ else {
      * quit never reaches this handler; there the stdin-pipe
      * leash ends the core when this process dies. */
     try { await mozillaStopDriverCore(); } catch {}
+    /* BUILD 2062 (appearance/H-4): Clear connection log on exit —
+     * the setting's consumer. Best-effort, sync, last: the log is
+     * truncated only after the settle + driver stop above. */
+    try { if (stateCache.settings && stateCache.settings.clearLogOnExit) clearServiceLog({}); } catch {}
     quitSettled = true;
     app.quit();
   });
@@ -1990,6 +2002,9 @@ else {
     try { fs.unlinkSync(httpApi.portFile); } catch {}
     if (NO_SYSTEM) { logNoSystem('the quit settle (session-end sync settle)'); return; }
     quitSettle.syncSettle();
+    /* BUILD 2062 (appearance/H-4): same clear-on-exit consumer as
+     * before-quit — session-end never fires before-quit. */
+    try { if (stateCache.settings && stateCache.settings.clearLogOnExit) clearServiceLog({}); } catch {}
   });
   app.whenReady().then(async () => {
     loadState(); migratePcFix2059Settings(); applySettingsSideEffects();
@@ -2011,6 +2026,17 @@ else {
       return;
     }
     createWindow();
+    /* BUILD 2062 (appearance/H-4, H-8): update check on launch —
+     * only when the setting is on (DEFAULT OFF). The result reaches
+     * the renderer as an 'update.available' push; no update means
+     * silence, exactly like the manual check's up-to-date path. */
+    try {
+      if (stateCache.settings && stateCache.settings.updateCheckOnLaunch) {
+        checkUpdates().then(r => {
+          if (r && r.available) emitSvcEvent({ v: 1, event: 'update.available', data: { version: r.version, url: r.url, name: r.name } });
+        }).catch(() => {});
+      }
+    } catch {}
     /* BUILD 2050 (R-40, WS-B §5 item 4): converge-on-start
      * repairs what a previous run left behind. Skipped entirely
      * under EMBER2050_NO_SYSTEM=1 (R-36 tier a).

@@ -772,6 +772,22 @@ function resolveDnsHosts(o) {
   }
   return hosts;
 }
+/* BUILD 2062 (appearance/H-4): the Settings DNS-hosts editor's
+ * parser — "host=ip[,ip]; host2=ip" text into the [{host, addresses}]
+ * shape resolveDnsHosts validates. Throws naming the bad entry. */
+function parseDnsHostsText(text) {
+  const entries = String(text || '').split(';').map(x => x.trim()).filter(Boolean);
+  const list = [];
+  for (const e of entries) {
+    const eq = e.indexOf('=');
+    if (eq <= 0) throw new Error('Custom DNS hosts: expected host=ip — bad entry: ' + JSON.stringify(e));
+    const host = e.slice(0, eq).trim();
+    const addrs = e.slice(eq + 1).split(',').map(a => a.trim()).filter(Boolean);
+    list.push({ host, addresses: addrs });
+  }
+  resolveDnsHosts({ dnsHosts: list });
+  return list;
+}
 function buildXrayConfig(profile, opts) {
   const o = opts || {};
   const socksPort = o.socksPort || 10808;
@@ -812,6 +828,12 @@ function buildXrayConfig(profile, opts) {
    * pre-B2 shape is emitted. */
   const accounting = o.trafficAccounting !== false;
   if (accounting) rules.push({ type: 'field', inboundTag: ['metrics'], outboundTag: 'metrics' });
+  /* BUILD 2062 (appearance/H-4): In-tunnel DNS only — an explicit
+   * port-53 → proxy rule ahead of the preset rules, so DNS never
+   * leaves the tunnel even on the direct-all preset. Under the
+   * global preset the catch-all already proxies it; the rule is the
+   * guarantee, not a behaviour change there. */
+  if (o.inTunnelDnsOnly) rules.push({ type: 'field', port: '53', outboundTag: 'proxy' });
   const preset = o.routingPreset || 'global';
   if (preset === 'direct-all') {
     rules.push({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' });
@@ -1347,4 +1369,4 @@ function parseMetricsVars(text) {
   return found ? { upBytes: up, downBytes: down } : null;
 }
 
-window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS };
+window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS };
