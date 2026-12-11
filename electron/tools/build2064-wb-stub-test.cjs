@@ -1,0 +1,288 @@
+'use strict';
+/* BUILD 2064 (W-B: M-2 duplicate ECH tags + L-4 domainStrategy
+ * migration + L-6/FV-4 credential-name residuals + L-7 raw bare
+ * domain + L-8 FV-1/FV-2/FV-3) — sentinel locks.
+ * Run: node electron/tools/build2064-wb-stub-test.cjs */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const vm = require('vm');
+const ROOT = path.join(__dirname, '..');
+let pass = 0, fail = 0;
+function check(name, cond, detail) {
+  if (cond) { pass++; console.log('PASS ' + name); }
+  else { fail++; console.log('FAIL ' + name + (detail ? ' — ' + detail : '')); }
+}
+function eq(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+function throws(fn, re) { try { fn(); return false; } catch (e) { return re.test(String(e && e.message || e)); } }
+const sandbox = { console, URL, URLSearchParams, TextDecoder, TextEncoder,
+  atob: s => Buffer.from(s, 'base64').toString('binary'),
+  btoa: s => Buffer.from(s, 'binary').toString('base64') };
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(path.join(ROOT, 'renderer', 'profiles.js'), 'utf8'), sandbox, { filename: 'profiles.js' });
+const P = sandbox.EmberProfiles;
+const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+const UUID = '11111111-2222-3333-4444-555555555555';
+
+/* ---------- M-2: duplicate ECH outbound tags ---------- */
+const echProf = (host, echObj) => P.parseLink(
+  `vless://${UUID}@${host}:443?security=tls&sni=${host}&ech=ECHLIST` +
+  `&echOutbound=${encodeURIComponent(JSON.stringify(echObj))}#x`);
+const echDialer = (cfg, tag) => {
+  const ob = cfg.outbounds.find(o => o.tag === tag);
+  return ob && ob.streamSettings && ob.streamSettings.tlsSettings &&
+    ob.streamSettings.tlsSettings.echSockopt &&
+    ob.streamSettings.tlsSettings.echSockopt.dialerProxy;
+};
+{
+  /* Identical same-template ECH on main + 2 pool + chain. */
+  const tmpl = { tag: 'ech-out', protocol: 'freedom', settings: { domainStrategy: 'AsIs' } };
+  const cfg = P.buildXrayConfig(echProf('main.example.net', tmpl), {
+    pool: { profiles: [echProf('p1.example.net', tmpl), echProf('p2.example.net', tmpl)] },
+    chainProfile: echProf('hop.example.net', tmpl),
+  });
+  const echObs = cfg.outbounds.filter(o => o.tag.startsWith('ech-out'));
+  const tags = cfg.outbounds.map(o => o.tag);
+  check('M-2 identical main+pool+chain ECH dedupes to one outbound',
+    echObs.length === 1 && echObs[0].tag === 'ech-out', JSON.stringify(tags));
+  check('M-2 every owner dialerProxy names the single ECH outbound',
+    ['proxy', 'pool-1', 'pool-2', 'chain-hop'].every(t => echDialer(cfg, t) === 'ech-out'));
+  check('M-2 no duplicate outbound tags in the whole config',
+    new Set(tags).size === tags.length, JSON.stringify(tags));
+  /* Key-order-only difference is still identical. */
+  const reordered = { settings: { domainStrategy: 'AsIs' }, protocol: 'freedom', tag: 'ech-out' };
+  const cfg2 = P.buildXrayConfig(echProf('main.example.net', reordered), {
+    pool: { profiles: [echProf('p1.example.net', tmpl), echProf('p2.example.net', tmpl)] },
+  });
+  check('M-2 key-order-only ECH difference dedupes',
+    cfg2.outbounds.filter(o => o.tag.startsWith('ech-out')).length === 1);
+}
+{
+  /* Distinct objects, one tag: rename + rewrite each owner. */
+  const mk = (addr) => ({ tag: 'ech-out', protocol: 'socks',
+    settings: { address: addr, port: 1080 } });
+  const cfg = P.buildXrayConfig(echProf('main.example.net', mk('10.0.0.1')), {
+    pool: { profiles: [echProf('p1.example.net', mk('10.0.0.2')),
+      echProf('p2.example.net', mk('10.0.0.3'))] },
+    chainProfile: echProf('hop.example.net', mk('10.0.0.4')),
+  });
+  const tags = cfg.outbounds.map(o => o.tag);
+  const byAddr = {};
+  for (const o of cfg.outbounds) {
+    if (o.settings && o.settings.address) byAddr[o.settings.address] = o.tag;
+  }
+  check('M-2 distinct same-tag ECH objects all appended, tags unique',
+    new Set(tags).size === tags.length &&
+    ['10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4'].every(a => byAddr[a]),
+    JSON.stringify(tags));
+  check('M-2 each owner dialerProxy rewritten to its own ECH object',
+    echDialer(cfg, 'proxy') === byAddr['10.0.0.1'] &&
+    echDialer(cfg, 'pool-1') === byAddr['10.0.0.2'] &&
+    echDialer(cfg, 'pool-2') === byAddr['10.0.0.3'] &&
+    echDialer(cfg, 'chain-hop') === byAddr['10.0.0.4'],
+    JSON.stringify({ proxy: echDialer(cfg, 'proxy'), byAddr }));
+  /* Rename skips a tag another ECH object already owns. */
+  const cfg3 = P.buildXrayConfig(echProf('main.example.net', mk('10.0.0.1')), {
+    pool: { profiles: [
+      echProf('p1.example.net', mk('10.0.0.2')),
+      echProf('p2.example.net', { tag: 'ech-out-2', protocol: 'socks',
+        settings: { address: '10.0.0.3', port: 1080 } }),
+    ] },
+  });
+  const tags3 = cfg3.outbounds.map(o => o.tag);
+  check('M-2 rename skips an existing ech-out-2 tag',
+    new Set(tags3).size === tags3.length &&
+    echDialer(cfg3, 'proxy') === 'ech-out-3' &&
+    echDialer(cfg3, 'pool-2') === 'ech-out-2', JSON.stringify(tags3));
+  /* Single profile: shape unchanged. */
+  const single = P.buildXrayConfig(echProf('main.example.net', mk('10.0.0.9')), {});
+  check('M-2 single-profile ECH shape unchanged',
+    single.outbounds.filter(o => o.tag === 'ech-out').length === 1 &&
+    echDialer(single, 'proxy') === 'ech-out');
+}
+
+/* ---------- L-6 / FV-4: credential-name residuals ---------- */
+{
+  const SENT = 'SENTINEL-2064-WB';
+  const names = ['passphrase', 'pwd', 'pin', 'otp', 'username2', 'user',
+    'login', 'clientId', 'client_id', 'sid', 'spx', 'password1a'];
+  const prof = { id: 'p1', name: 'DE Frankfurt 1', protocol: 'vless',
+    address: 'de.example.net', port: 443, security: 'tls', engine: 'v2ray',
+    group: 'tokenizer node',
+    params: { network: 'tcp', sni: 'de.example.net', flow: 'xtls-rprx-vision',
+      publicKey: 'PUBKEY', pinnedPeerCertSha256: 'PINHASH',
+      enableSessionResumption: true, headerCount: 3, headersList: 'x',
+      monkey: 'banana', authority: 'example.net',
+      opts: {}, headers2: { 'X-Custom': SENT }, httpHeaderz: { 'X-Z': SENT } } };
+  for (const n of names) prof.params.opts[n] = SENT + '-' + n;
+  const { pub, secrets } = P.splitProfileSecrets(prof);
+  const pubJson = JSON.stringify(pub);
+  check('L-6/FV-4 residual names absent from public half',
+    !pubJson.includes(SENT), pubJson);
+  const merged = P.mergeProfileSecrets(pub, secrets);
+  check('L-6/FV-4 merge restores every residual byte-for-byte',
+    names.every(n => merged.params.opts[n] === SENT + '-' + n) &&
+    eq(merged.params.headers2, { 'X-Custom': SENT }) &&
+    eq(merged.params.httpHeaderz, { 'X-Z': SENT }));
+  check('L-6 legitimate public fields stay public (no overbroad match)',
+    pub.id === 'p1' && pub.address === 'de.example.net' &&
+    pub.params.publicKey === 'PUBKEY' &&
+    pub.params.pinnedPeerCertSha256 === 'PINHASH' &&
+    pub.params.enableSessionResumption === true &&
+    pub.params.headerCount === 3 && pub.params.headersList === 'x' &&
+    pub.params.monkey === 'banana' && pub.params.authority === 'example.net' &&
+    pub.params.sni === 'de.example.net' && pub.params.flow === 'xtls-rprx-vision');
+  check('L-6 clean display names kept verbatim',
+    pub.name === 'DE Frankfurt 1' && pub.group === 'tokenizer node');
+  for (const bad of ['DE (token: ' + SENT + ')', 'x-token: ' + SENT,
+      'DE [passphrase: ' + SENT + ']', 'node pin=' + SENT]) {
+    const r = P.splitProfileSecrets(Object.assign({}, prof,
+      { name: bad, params: { network: 'tcp' } }));
+    check('FV-4 credential name token scrubbed: ' + bad.split(':')[0],
+      !JSON.stringify(r.pub).includes(SENT) && r.pub.name === 'Profile');
+  }
+}
+
+/* ---------- L-7: raw bare domain normalization ---------- */
+{
+  const compiled = P.compileRoutingRules([
+    { type: 'field', domain: ['com'], outboundTag: 'direct' },
+    { type: 'field', domain: ['e'], outboundTag: 'block' },
+    { type: 'field', domain: ['keyword:com', 'full:a.example.net'], outboundTag: 'proxy' },
+  ]).rules;
+  check('L-7 raw bare com/e compile to domain: suffix, not keyword',
+    eq(compiled[0].domain, ['domain:com']) && eq(compiled[1].domain, ['domain:e']),
+    JSON.stringify(compiled));
+  check('L-7 raw prefixed tokens pass verbatim',
+    eq(compiled[2].domain, ['keyword:com', 'full:a.example.net']));
+  const validated = P.validateRoutingRules([
+    { type: 'field', domain: 'example.com, example.org', outboundTag: 'direct' }]);
+  check('L-7 validateRoutingRules returns normalized raw rule',
+    eq(validated[0].domain, ['domain:example.com', 'domain:example.org']));
+  const sb = P.compileSingboxRules([
+    { type: 'field', domain: ['com'], outboundTag: 'direct' }]);
+  check('L-7 sing-box translation sees suffix, not keyword',
+    eq(sb.rules[1].domain_suffix, ['com']) && !sb.rules[1].domain_keyword,
+    JSON.stringify(sb.rules));
+}
+
+/* ---------- L-8 FV-1: universal-second-group tiling ---------- */
+{
+  const bad = [
+    [{ ip: ['0.0.0.0/1'], port: '1-65535', outboundTag: 'direct' },
+     { ip: ['128.0.0.0/1'], port: '1-65535', outboundTag: 'direct' }],
+    [{ domain: ['regexp:\\.[a-z]{2}$'], network: ['tcp', 'udp'], outboundTag: 'direct' },
+     { domain: ['regexp:\\.[a-z]{3,}$'], network: ['tcp', 'udp'], outboundTag: 'direct' }],
+    [{ type: 'field', ip: ['0.0.0.0/1'], inboundTag: ['socks-in'], outboundTag: 'direct' },
+     { type: 'field', ip: ['128.0.0.0/1'], inboundTag: ['socks-in'], outboundTag: 'direct' }],
+    [{ domain: ['regexp:\\.[a-z]{2,}$'], port: '1-1000', outboundTag: 'direct' },
+     { domain: ['regexp:\\.[a-z]{2,}$'], port: '1001-65535', outboundTag: 'direct' }],
+  ];
+  bad.forEach((rules, i) =>
+    check('FV-1 universal-second-group tiling ' + (i + 1) + ' rejected',
+      throws(() => P.compileRoutingRules(rules), /catch-all/) &&
+      throws(() => P.validateRoutingRules(rules), /catch-all/)));
+  const good = [
+    [{ ip: ['0.0.0.0/1'], port: '1-65535', outboundTag: 'direct' }],
+    [{ ip: ['0.0.0.0/1'], domain: ['domain:ir'], outboundTag: 'direct' },
+     { ip: ['128.0.0.0/1'], domain: ['domain:ir'], outboundTag: 'direct' }],
+    [{ ip: ['0.0.0.0/1'], port: '443', outboundTag: 'direct' },
+     { ip: ['128.0.0.0/1'], port: '443', outboundTag: 'direct' }],
+  ];
+  good.forEach((rules, i) =>
+    check('FV-1 narrowed near-miss ' + (i + 1) + ' still accepted',
+      P.compileRoutingRules(rules).rules.length === rules.length));
+}
+
+/* ---------- L-8 FV-2: untrimmed direct tag pools ---------- */
+{
+  const tilingEditor = [
+    { ip: ['0.0.0.0/1'], outboundTag: ' direct ' },
+    { ip: ['128.0.0.0/1'], outboundTag: 'direct' }];
+  const tilingRaw = [
+    { type: 'field', ip: ['0.0.0.0/1'], outboundTag: ' direct ' },
+    { type: 'field', ip: ['128.0.0.0/1'], outboundTag: ' direct ' }];
+  check('FV-2 untrimmed editor direct tiling rejected (compile+validate)',
+    throws(() => P.compileRoutingRules(tilingEditor), /catch-all/) &&
+    throws(() => P.validateRoutingRules(tilingEditor), /catch-all/));
+  check('FV-2 untrimmed raw direct tiling rejected (compile+validate)',
+    throws(() => P.compileRoutingRules(tilingRaw), /catch-all/) &&
+    throws(() => P.validateRoutingRules(tilingRaw), /catch-all/));
+  const single = P.compileRoutingRules([
+    { type: 'field', domain: ['example.com'], outboundTag: ' direct ' }]).rules;
+  check('FV-2 single narrowed untrimmed direct compiles trimmed',
+    single.length === 1 && single[0].outboundTag === 'direct');
+}
+
+/* ---------- L-8 FV-3: TLD-shape / enumeration tightening ---------- */
+{
+  for (const q of ['{2,5}', '{2,3}', '{3,5}', '{4,6}']) {
+    check('FV-3 sole direct regexp TLD ' + q + ' rejected',
+      throws(() => P.compileRoutingRules(
+        [{ domain: ['regexp:\\.[a-z]' + q + '$'], outboundTag: 'direct' }]), /catch-all/));
+  }
+  const wideEnum = 'com org net io ir de me xyz top site online info biz ' +
+    'ru cn us uk fr es it br au ca jp tv';
+  check('FV-3 wide TLD enumeration rejected',
+    throws(() => P.compileRoutingRules([{ domain: wideEnum.split(' ')
+      .map(x => 'domain:' + x), outboundTag: 'direct' }]), /catch-all/));
+  /* Documented inherent threshold (see profiles.js FV-3):
+   * below 3/4 dotted probes AND below 3 whole TLD lengths. */
+  const threshold = [
+    { domain: ['regexp:\\.[a-z]{2}$'], outboundTag: 'direct' },
+    { domain: ['regexp:\\.[a-z]{3}$'], outboundTag: 'direct' },
+    { domain: ['domain:com', 'domain:org', 'domain:net', 'domain:io'], outboundTag: 'direct' },
+    { domain: ['keyword:.com', 'keyword:.org', 'keyword:.net', 'keyword:.io'], outboundTag: 'direct' },
+    { domain: ['domain:ir', 'domain:cn'], outboundTag: 'direct' },
+    { domain: ['geosite:cn'], outboundTag: 'direct' },
+    { domain: ['regexp:^.*\\.example\\.com$'], outboundTag: 'direct' },
+  ];
+  threshold.forEach((rule, i) =>
+    check('FV-3 threshold/legit rule ' + (i + 1) + ' still accepted',
+      P.compileRoutingRules([rule]).rules.length === 1));
+}
+
+/* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */
+{
+  check('L-4 migration present in main loadState with applied flag',
+    mainSrc.includes('domainStrategy2064MigrationApplied') &&
+    mainSrc.includes("stateCache.settings.domainStrategy === 'IPIfNonMatch'"));
+  const { loadMainHandlers } = require('./main-blocks.cjs');
+  const loadWith = (stored) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2064wb-'));
+    try {
+      if (stored) fs.writeFileSync(path.join(dir, 'ember-state.json'),
+        JSON.stringify(stored));
+      const h = loadMainHandlers(mainSrc, {
+        app: { isPackaged: false, getPath: () => dir },
+        fs, path,
+        dialog: {}, safeStorage: {}, session: {}, shell: {},
+        globalShortcut: {}, fetch: async () => { throw new Error('no'); },
+        net: {}, https: {}, emitSvcEvent: () => {}, refreshTray: () => {},
+        win: null, SHOOT: false, mozillaDashboardPort: 0,
+      });
+      return h.loadState();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+  const migrated = loadWith({ settings: { domainStrategy: 'IPIfNonMatch' } });
+  check('L-4 stored IPIfNonMatch (old default) migrates to AsIs once',
+    migrated.settings.domainStrategy === 'AsIs' &&
+    migrated.domainStrategy2064MigrationApplied === true);
+  const explicit = loadWith({ domainStrategy2064MigrationApplied: true,
+    settings: { domainStrategy: 'IPIfNonMatch' } });
+  check('L-4 explicit IPIfNonMatch after migration is preserved',
+    explicit.settings.domainStrategy === 'IPIfNonMatch');
+  const onDemand = loadWith({ settings: { domainStrategy: 'IPOnDemand' } });
+  check('L-4 IPOnDemand (never a default) is never migrated',
+    onDemand.settings.domainStrategy === 'IPOnDemand' &&
+    onDemand.domainStrategy2064MigrationApplied === true);
+  const fresh = loadWith(null);
+  check('L-4 fresh store defaults AsIs + v2rayNG DNS verbatim',
+    fresh.settings.domainStrategy === 'AsIs' &&
+    fresh.settings.remoteDns === 'https://8.8.8.8/dns-query' &&
+    fresh.settings.localDns === '8.8.8.8');
+}
+
+console.log('\nbuild2064-wb: ' + pass + ' pass, ' + fail + ' fail');
+process.exit(fail ? 1 : 0);

@@ -425,7 +425,9 @@ function parseShadowTlsPlugin(plugin) {
  *           confText (raw imported config text carries everything)
  * Future parsers: any params/top-level key whose NAME is
  * credential-class (password/psk/uuid/secret/token/seed/private/
- * preshared/obfs-password/*key except publicKey/auth/credential)
+ * preshared/obfs-password/*key except publicKey/auth/credential,
+ * plus BUILD 2064 L-6 passphrase/pwd/pin/otp/username/user/
+ * login/clientid/sid/spx and FV-4 counter/variant spellings)
  * is scrubbed generically into secrets.extra and restored by
  * merge — a new protocol field cannot silently re-open NEW-1.
  *   splitProfileSecrets(p) → { pub, secrets }: pub is the persistable
@@ -457,7 +459,16 @@ const CREDENTIAL_TOP_KEYS = ['link', 'configText', 'confText'];
 const CREDENTIAL_SEGMENTS = new Set(['password', 'passwd', 'psk', 'uuid',
   'secret', 'token', 'seed', 'private', 'preshared', 'credential',
   'credentials', 'auth', 'authorization', 'apikey', 'obfs', 'plugin',
-  'session', 'bearer', 'cookie', 'signature', 'key', 'path', 'servicename']);
+  'session', 'bearer', 'cookie', 'signature', 'key', 'path', 'servicename',
+  /* BUILD 2064 (L-6): residuals a future parser field could use —
+   * passphrase/pwd/pin/otp/username/user/login/clientid/sid/spx
+   * persisted in the public half. Over-vaulting is lossless
+   * (merge restores byte-for-byte); segment matching keeps
+   * pinnedPeerCertSha256 (pinned != pin), publicKey and
+   * enableSessionResumption public. `id` alone stays public
+   * (the profile id is a public identifier, not a credential). */
+  'passphrase', 'pwd', 'pin', 'otp', 'username', 'user', 'login',
+  'clientid', 'sid', 'spx']);
 function isCredentialKeyName(k) {
   const name = String(k || '');
   if (name === 'publicKey' || name === 'enableSessionResumption') return false;
@@ -469,7 +480,10 @@ function isCredentialKeyName(k) {
   const segs = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .split(/[^A-Za-z0-9]+/).filter(Boolean)
-    .map(x => x.toLowerCase().replace(/\d+$/, ''));
+    /* BUILD 2064 (FV-4): digit+letter suffixes too — password1a
+     * is the same credential with a counter+variant; stripping
+     * \d+[a-z]?$ leaves monkey1a/authority2a public. */
+    .map(x => x.toLowerCase().replace(/\d+[a-z]?$/, ''));
   /* preSharedKey segments to pre/shared/key — `key` catches it;
    * apiKey -> api/key likewise. */
   if (segs.some(seg => CREDENTIAL_SEGMENTS.has(seg))) return true;
@@ -480,13 +494,16 @@ function isCredentialKeyName(k) {
    * suffixes) on the separator-stripped lowercase name, without
    * substring-matching `key`/`auth` alone (monkey/authority
    * stay public, L-R1). */
-  const flat = name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/\d+$/, ''); // RR2-4: apikey2 -> apikey
+  const flat = name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/\d+[a-z]?$/, ''); // RR2-4/FV-4: apikey2/password1a -> apikey/password
   if (['accesstoken', 'refreshtoken', 'idtoken', 'authtoken',
     'bearertoken', 'sessionid', 'sessiontoken', 'sessionkey',
     'clientsecret', 'appsecret', 'authvalue', 'authcode',
     'authkey', 'privatekey', 'presharedkey', 'secretkey',
-    'apikey', 'accesskey', 'sharedsecret'].includes(flat)) return true;
-  return /(token|secret|password|passwd)$/.test(flat) && flat.length > 6;
+    'apikey', 'accesskey', 'sharedsecret',
+    /* BUILD 2064 (L-6): client_id/client-id segment to
+     * client+id, so the flat form is the match. */
+    'clientid'].includes(flat)) return true;
+  return /(token|secret|password|passwd|passphrase)$/.test(flat) && flat.length > 6;
 }
 /* BUILD 2063 fix2 (RR-6): a display name/group must never carry
  * a credential token, schemed or not. `vless:SENT@host`,
@@ -500,7 +517,14 @@ function safeDisplayName(value, fallback) {
    * are the same leak as token=… — `token: SENTINEL`,
    * `Authorization: Bearer SENTINEL` and a bare
    * `Bearer SENTINEL` name/group persisted verbatim. */
-  const credAssign = /(?:^|[\s?&;,])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|authorization|auth|token|password|passwd|secret|uuid|psk|api[_-]?key|credential|session|bearer)\s*[:=]/i;
+  /* BUILD 2064 (FV-4/L-6): parenthesised/bracketed and
+   * hyphen-prefixed assignments are the same leak —
+   * `DE (token: X)`, `x-token: X` persisted verbatim; the
+   * L-6 names (passphrase/pwd/pin/otp/username/user/login/
+   * client-id/sid/spx) count in display names too. Clean
+   * names (`DE Frankfurt 1`, `tokenizer node`) still pass:
+   * the name must be followed by [:=]. */
+  const credAssign = /(?:^|[\s?&;,(\[-])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|authorization|auth|token|password|passwd|passphrase|pwd|pin|otp|username|user|login|client[_-]?id|sid|spx|secret|uuid|psk|api[_-]?key|credential|session|bearer)\s*[:=]/i;
   const bearerScheme = /\bbearer\s+\S{4,}/i;
   const jwt = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/;
   if (/:\/\//.test(n)) {
@@ -532,7 +556,13 @@ const OPAQUE_PARAM_KEYS = ['finalMask', 'xhttpExtra', 'echOutbound', 'headers'];
  * merge restores it byte-for-byte, so nothing is lost. */
 function isOpaqueParamKey(k) {
   if (OPAQUE_PARAM_KEYS.includes(k)) return true;
-  return /headers?$/.test(String(k || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
+  /* BUILD 2064 (FV-4): counter/variant spellings of a header
+   * bag — headers2, httpHeaderz — vault wholesale like
+   * headers; a single trailing counter/variant char only, so
+   * headerCount/headersList stay public. */
+  const flat = String(k || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+    .replace(/\d+[a-z]?$/, '');
+  return /headers?[a-z]?$/.test(flat) && /headers?/.test(flat);
 }
 function isOpaqueValue(v) {
   if (typeof v === 'string') return v !== '';
@@ -1539,7 +1569,8 @@ function parseDnsHostsText(text) {
  * src2 semantics — Xray's bare-string keyword match would
  * surprise); full:/keyword:/regexp:/geosite: pass verbatim.
  * Legacy raw Xray field rules ({type:'field', ...}, the 2060
- * builder shape) still compile verbatim after validation.
+ * builder shape) compile after validation, normalized
+ * (BUILD 2064 L-7: bare domains -> domain: suffix, tags trimmed).
  * Validation is total and named: an invalid ENABLED rule
  * fails the config build with the rule's name — never
  * silently dropped (a dropped rule routes traffic the user
@@ -1744,7 +1775,15 @@ const DOMAIN_PROBE_HOSTS = ['a', 'ab', 'localhost',
   'host123.sub.domain.example.xyz', 'mail-server-01.example.top',
   'a1b2c3.example.site', 'node42.example.online',
   'kxmprtvz.example.info', 'q.example.biz', 'w8.example.me',
-  'cdn7.assets.example.museum', 'r2-d2.example.travel'];
+  'cdn7.assets.example.museum', 'r2-d2.example.travel',
+  /* BUILD 2064 (FV-3): non-example SLDs across ccTLD/gTLD
+   * space, so the dotted-probe fraction below measures TLD
+   * coverage rather than the word "example". */
+  'wikipedia.org', 'github.io', 'amazon.de', 'yandex.ru', 'baidu.cn',
+  'aparat.ir', 'digikala.com', 'zoom.us', 'bbc.co.uk', 'lemonde.fr',
+  'elpais.es', 'corriere.it', 'uol.com.br', 'smh.com.au', 'cbc.ca',
+  'nhk.or.jp', 'naver.com', 'kakao.com', 'twitch.tv', 'spotify.com',
+  'netflix.com', 'adobe.com', 'oracle.com', 'salesforce.com'];
 function domainTokenMatchesHost(tok, host) {
   /* RR2-1: geosite:geolocation-!cn (inverse category, also
    * with an @attr suffix) matches nearly every non-CN domain —
@@ -1765,26 +1804,50 @@ function domainTokenMatchesHost(tok, host) {
 }
 function domainTokensCoverAll(tokens) {
   if (!tokens.length) return false;
-  /* BUILD 2063 fix3 (RR2-3, recorded threshold): enumerating
-   * common TLDs (domain:com/org/net/io/ir/de/...) or keyword
-   * unions (.com/.org/.net/.io) covers most real traffic yet
-   * misses rare-TLD probes, so no finite probe set proves it
-   * universal, and a TLD-count bar would block legit
-   * multi-country direct rules (domain:ir + domain:cn + ...).
-   * That enumeration is therefore an inherent, editor-visible
-   * threshold — the user also has a legit direct-all preset,
-   * and plain restore resets customRules wholesale, so it is
-   * not a silent crafted-backup vector. Two-rule TILING that
-   * does tile the whole space is caught cross-rule below. */
   /* A <=1-char keyword matches nearly every host (the old
    * bar) even if a probe happens to lack that character. */
   if (tokens.some(t => t.startsWith('keyword:') && t.length <= 9)) return true;
   const matches = (host) => tokens.some(t => domainTokenMatchesHost(t, host));
   if (DOMAIN_PROBE_HOSTS.every(matches)) return true;
+  const dotted = DOMAIN_PROBE_HOSTS.filter(h => h.includes('.'));
   /* Every dotted FQDN probe matched = every real internet
    * hostname matched (single-label intranet names aside) —
    * the same near-catch-all bar keyword:<1 char> already had. */
-  return DOMAIN_PROBE_HOSTS.filter(h => h.includes('.')).every(matches);
+  if (dotted.every(matches)) return true;
+  /* BUILD 2064 (FV-3): tighten the recorded finite-probe
+   * threshold as far as honestly possible. A sole direct
+   * regexp:\.[a-z]{2,5}$ / {2,3}$ and wide TLD enumerations
+   * were accepted because a few long-TLD probes missed.
+   * Two semantic bars now apply, either is near-catch-all:
+   *  (a) >= 3/4 of dotted probes matched (the probe set
+   *      spans ccTLD/gTLD/long-TLD space; legit multi-country
+   *      rules like domain:ir+domain:cn match a small
+   *      fraction, and a named geosite category matches
+   *      none by construction);
+   *  (b) every generated host matched for >= 3 distinct TLD
+   *      lengths 2..8 (a TLD-shape regexp like {3,5} covers
+   *      whole lengths whatever letters the TLD uses; a
+   *      specific-domain regexp covers none).
+   * What remains inherent, precisely: token sets covering
+   * < 3/4 of dotted probes AND < 3 whole TLD lengths —
+   * e.g. domain:com/org/net/io enumeration, keyword unions
+   * (.com/.org/.net/.io), regexp:\.[a-z]{2}$ (all ccTLDs),
+   * regexp:\.[a-z]{3}$ — are accepted. They are
+   * editor-visible, plain restore resets customRules
+   * wholesale, and the legit direct-all preset sits beside
+   * them, so none is a silent crafted-backup vector; no
+   * finite probe set distinguishes them from a deliberate
+   * multi-country direct rule. */
+  if (dotted.filter(matches).length * 4 >= dotted.length * 3) return true;
+  let lengthsCovered = 0;
+  for (let len = 2; len <= 8; len++) {
+    const tlds = ['a'.repeat(len), 'qzxwvuts'.slice(0, len),
+      'mkprtvza'.slice(0, len)];
+    const hosts = [];
+    for (const tld of tlds) hosts.push('node7.' + tld, 'www.node7.' + tld);
+    if (hosts.every(matches)) lengthsCovered++;
+  }
+  return lengthsCovered >= 3;
 }
 function isUniversalDomainToken(tok) { return domainTokensCoverAll([tok]); }
 function isUniversalIpToken(tok) { return ipTokensCoverAll([tok]); }
@@ -1889,14 +1952,21 @@ function validateRawFieldRule(r, i) {
   for (const k of Object.keys(r)) {
     if (!RAW_RULE_KEYS.has(k)) throw new Error(label + ': unknown raw rule field "' + k + '" — raw rules may only carry the known matcher fields');
   }
-  const hasOut = typeof r.outboundTag === 'string' && r.outboundTag;
-  const hasBal = typeof r.balancerTag === 'string' && r.balancerTag;
+  /* BUILD 2064 (FV-2): tags are trimmed before every check,
+   * exactly as the editor validator trims them — an
+   * untrimmed ' direct ' is the direct tag, pooled by the
+   * cross-rule union and compiled trimmed, never a distinct
+   * tag that slips past either check. */
+  const outboundTag = typeof r.outboundTag === 'string' ? r.outboundTag.trim() : '';
+  const balancerTag = typeof r.balancerTag === 'string' ? r.balancerTag.trim() : '';
+  const hasOut = !!outboundTag;
+  const hasBal = !!balancerTag;
   if (!hasOut && !hasBal) throw new Error(label + ' has no outboundTag');
   if (hasOut && hasBal) throw new Error(label + ' has both an outbound and a balancer tag — pick one');
-  if (hasOut && !ROUTING_OUTBOUND_TAGS.concat(['byedpi-hop']).includes(r.outboundTag)) {
+  if (hasOut && !ROUTING_OUTBOUND_TAGS.concat(['byedpi-hop']).includes(outboundTag)) {
     throw new Error(label + ': unknown outboundTag "' + r.outboundTag + '"');
   }
-  if (hasBal) validateBalancerTag(r.balancerTag, label); // RR-3
+  if (hasBal) validateBalancerTag(balancerTag, label); // RR-3
   if (r.domainMatcher != null && !['hybrid', 'linear', 'mphash'].includes(r.domainMatcher)) {
     throw new Error(label + ': bad domainMatcher "' + r.domainMatcher + '"');
   }
@@ -1944,47 +2014,82 @@ function validateRawFieldRule(r, i) {
     throw new Error(label + ' matches ' + groups.map(g => g.what).join(' + ') +
       ' — that is a catch-all. Narrow it, or use a routing preset');
   }
-  return r;
+  /* BUILD 2064 (L-7): return the NORMALIZED rule, not r
+   * verbatim. A raw bare domain token ('com', 'e') kept
+   * Xray keyword semantics (substring match over most
+   * hostnames) while the editor compiles bare tokens to
+   * domain: suffix matches; raw tokens now go through
+   * validateDomainToken's return value like editor rules,
+   * so 'com' compiles to domain:com and 'e' to domain:e.
+   * Tags ride trimmed (FV-2). Every other field passes
+   * through exactly as written. */
+  const out = Object.assign({}, r);
+  if (domain.length) out.domain = domain;
+  if (hasOut) out.outboundTag = outboundTag; else delete out.outboundTag;
+  if (hasBal) out.balancerTag = balancerTag; else delete out.balancerTag;
+  return out;
 }
 /* BUILD 2063 fix3 (RR2-3): cross-rule union for DIRECT rules.
  * Per-rule validation cannot see two sole-matcher direct rules
  * tiling the whole space between them (ip 0.0.0.0/1 in one,
  * 128.0.0.0/1 in the next; protocol http+tls then
  * quic+bittorrent; port halves; tcp then udp; domain tokens
- * whose union matches every probe). Enabled direct rules with
- * exactly ONE matcher group are pooled by group kind and the
- * union must not be universal — the same bar a single rule
- * already faces. A rule with a second, narrowing group is not
- * pooled (its traffic is genuinely narrowed), and block/proxy
- * tiling is not a leak direction. Disabled rules never pool. */
+ * whose union matches every probe). Enabled direct rules are
+ * pooled by group kind and the union must not be universal —
+ * the same bar a single rule already faces. Block/proxy
+ * tiling is not a leak direction. Disabled rules never pool.
+ * BUILD 2064 (FV-1): a rule is pooled by its ONE
+ * non-universal group when every other group is universal —
+ * two rules each carrying a tiling half plus port 1-65535
+ * (or tcp+udp, or the whole inbound) tile exactly like the
+ * sole-matcher pair and compiled before. A second genuinely
+ * narrowing group (incl. user/attrs, whose narrowing cannot
+ * be pooled) still keeps the rule out of the pool: its
+ * traffic is genuinely narrowed.
+ * BUILD 2064 (FV-2): the direct test uses the TRIMMED tag,
+ * matching both validators' normalization, so an untrimmed
+ * ' direct ' editor/raw rule pools like 'direct'. */
 function validateDirectRuleUnion(rules) {
   const byKind = { domain: [], ip: [], source: [], port: [],
     sourcePort: [], network: [], protocol: [] };
   (Array.isArray(rules) ? rules : []).forEach((r, i) => {
     if (!r || typeof r !== 'object' || Array.isArray(r) || r.enabled === false) return;
-    if (r.outboundTag !== 'direct') return;
+    if (typeof r.outboundTag !== 'string' || r.outboundTag.trim() !== 'direct') return;
     const label = routingRuleLabel(r, i);
+    /* [kind, values, universal, poolable] */
     const groups = [];
     const domain = ruleList(r.domain);
-    if (domain.length) groups.push(['domain', domain.map(t => validateDomainToken(t, label))]);
+    if (domain.length) {
+      const toks = domain.map(t => validateDomainToken(t, label));
+      groups.push(['domain', toks, domainTokensCoverAll(toks), true]);
+    }
     const ip = ruleList(r.ip);
-    if (ip.length) groups.push(['ip', ip.map(t => validateIpToken(t, label))]);
+    if (ip.length) {
+      const toks = ip.map(t => validateIpToken(t, label));
+      groups.push(['ip', toks, ipTokensCoverAll(toks), true]);
+    }
     const source = ruleList(r.source);
-    if (source.length) groups.push(['source', source.map(t => validateIpToken(t, label))]);
+    if (source.length) {
+      const toks = source.map(t => validateIpToken(t, label));
+      groups.push(['source', toks, ipTokensCoverAll(toks), true]);
+    }
     const portRanges = parsePortSpec(r.port == null ? '' : String(r.port), label);
-    if (portRanges.length) groups.push(['port', portRanges]);
+    if (portRanges.length) groups.push(['port', portRanges, portRangesCoverAll(portRanges), true]);
     const sourcePortRanges = parsePortSpec(r.sourcePort == null ? '' : String(r.sourcePort), label);
-    if (sourcePortRanges.length) groups.push(['sourcePort', sourcePortRanges]);
+    if (sourcePortRanges.length) groups.push(['sourcePort', sourcePortRanges, portRangesCoverAll(sourcePortRanges), true]);
     const network = ruleList(r.network).map(x => x.toLowerCase());
-    if (network.length) groups.push(['network', network]);
+    if (network.length) groups.push(['network', network,
+      network.includes('tcp') && network.includes('udp'), true]);
     const protocol = ruleList(r.protocol).map(x => x.toLowerCase());
-    if (protocol.length) groups.push(['protocol', protocol]);
-    if (ruleList(r.inboundTag).length) groups.push(['inboundTag', []]);
-    if (ruleList(r.user).length) groups.push(['user', []]);
-    if (r.attrs != null) groups.push(['attrs', []]);
-    if (groups.length !== 1) return;
-    const kind = groups[0][0];
-    if (byKind[kind]) byKind[kind].push(...groups[0][1]);
+    if (protocol.length) groups.push(['protocol', protocol,
+      ROUTING_PROTOCOLS.every(x => protocol.includes(x)), true]);
+    if (ruleList(r.inboundTag).length) groups.push(['inboundTag', [], true, false]);
+    if (ruleList(r.user).length) groups.push(['user', [], false, false]);
+    if (r.attrs != null) groups.push(['attrs', [], false, false]);
+    const narrowing = groups.filter(g => !g[2]);
+    if (narrowing.length !== 1) return; // 0 = per-rule catch-all; >=2 = genuinely narrowed
+    const [kind, values, , poolable] = narrowing[0];
+    if (poolable && byKind[kind]) byKind[kind].push(...values);
   });
   const checks = [
     [domainTokensCoverAll(byKind.domain), 'every domain'],
@@ -2005,13 +2110,13 @@ function validateDirectRuleUnion(rules) {
 function validateRoutingRules(rules) {
   if (!Array.isArray(rules)) throw new Error('Custom routing rules must be a list');
   const out = rules.map((r, i) => (r && r.type === 'field') ? validateRawFieldRule(r, i) : validateRoutingRule(r, i));
-  validateDirectRuleUnion(rules); // RR2-3: two-rule tiling
+  validateDirectRuleUnion(out); // RR2-3/FV-2: pool the NORMALIZED rules
   return out;
 }
 /* Compile persisted rules to Xray field rules + balancers.
  * Disabled user rules are skipped; enabled invalid rules
- * throw. Raw {type:'field'} rules (2060 shape) pass verbatim
- * after the same outbound/matcher checks. */
+ * throw. Raw {type:'field'} rules (2060 shape) compile
+ * normalized (L-7/FV-2) after the same checks. */
 function compileRoutingRules(rules, poolInfo) {
   validateDirectRuleUnion(rules); // RR2-3: built config gets the same cross-rule bar
   const out = [], balancers = [];
@@ -2037,9 +2142,12 @@ function compileRoutingRules(rules, poolInfo) {
      * invalid/catch-all raw rule cannot sneak in on enable. */
     if (r && r.enabled === false) return;
     if (r && r.type === 'field') {
-      validateRawFieldRule(r, i); // H-R5: same checks as editor rules
-      if (typeof r.balancerTag === 'string' && r.balancerTag) addBalancer(r.balancerTag);
-      out.push(r);
+      /* BUILD 2064 (L-7/FV-2): compile the NORMALIZED raw
+       * rule (bare domains -> domain: suffix, tags trimmed),
+       * never the verbatim input. */
+      const raw = validateRawFieldRule(r, i); // H-R5: same checks as editor rules
+      if (raw.balancerTag) addBalancer(raw.balancerTag);
+      out.push(raw);
       return;
     }
     const n = validateRoutingRule(r, i);
@@ -2321,6 +2429,54 @@ function buildXrayConfig(profile, opts) {
       { sockopt: Object.assign({}, (outbound.streamSettings || {}).sockopt || {},
         { dialerProxy: tag }) });
   }
+  /* BUILD 2064 (M-2): ECH outbounds are appended per profile
+   * (main + pool members + chain hop), and same-template
+   * profiles carry the SAME echOutbound tag — the build
+   * emitted 3 outbounds sharing one tag, each profile's
+   * echSockopt.dialerProxy naming it (core behaviour for
+   * duplicate tags unproven: reject vs first-wins).
+   * appendEchOutbound dedupes IDENTICAL ECH objects by tag
+   * (canonical-JSON equality, key order aside): one outbound
+   * is appended and every owner's dialerProxy names it.
+   * DISTINCT objects colliding on one tag are renamed
+   * uniquely (tag-2, tag-3, … — never an existing outbound
+   * tag, re-validated against the reserved set) and that
+   * owner's echSockopt.dialerProxy is rewritten to match. */
+  const echRegistry = []; // { canonical, finalTag }
+  const canonicalJson = (v) => {
+    if (Array.isArray(v)) return '[' + v.map(canonicalJson).join(',') + ']';
+    if (v && typeof v === 'object') {
+      return '{' + Object.keys(v).sort()
+        .map(k => JSON.stringify(k) + ':' + canonicalJson(v[k])).join(',') + '}';
+    }
+    return JSON.stringify(v);
+  };
+  function appendEchOutbound(ownerOutbound, ownerProfile) {
+    if (!((ownerProfile.params || {}).echOutbound &&
+        (ownerProfile.security || 'none') === 'tls')) return;
+    const eo = echOutboundObject(ownerProfile.params);
+    const canonical = canonicalJson(eo);
+    const setDialer = (tag) => {
+      const ss = ownerOutbound.streamSettings || {};
+      const tls = ss.tlsSettings || {};
+      tls.echSockopt = Object.assign({}, tls.echSockopt || {}, { dialerProxy: tag });
+      ss.tlsSettings = tls;
+      ownerOutbound.streamSettings = ss;
+    };
+    const identical = echRegistry.find(e => e.canonical === canonical);
+    if (identical) { setDialer(identical.finalTag); return; }
+    if (outbounds.some(ob => ob.tag === eo.tag)) {
+      let n = 2;
+      let candidate = eo.tag + '-' + n;
+      while (outbounds.some(ob => ob.tag === candidate)) {
+        n++; candidate = eo.tag + '-' + n;
+      }
+      eo.tag = validateEchOutboundTag(candidate);
+    }
+    echRegistry.push({ canonical, finalTag: eo.tag });
+    outbounds.push(eo);
+    setDialer(eo.tag);
+  }
   if (fragmentOn) {
     const flen = Number(frag.length) || 100;
     const fint = Number(frag.interval) || 10;
@@ -2358,9 +2514,7 @@ function buildXrayConfig(profile, opts) {
     if (o.hop && o.hop.host && o.hop.port) ensureDialerProxy(chainOutbound, 'byedpi-hop');
     ensureDialerProxy(proxyOutbound, 'chain-hop');
     outbounds.push(chainOutbound);
-    if ((chainProfile.params || {}).echOutbound && (chainProfile.security || 'none') === 'tls') {
-      outbounds.push(echOutboundObject(chainProfile.params));
-    }
+    appendEchOutbound(chainOutbound, chainProfile); // BUILD 2064 (M-2)
     memberDialer = 'chain-hop';
   } else if (o.hop && o.hop.host && o.hop.port) {
     memberDialer = 'byedpi-hop';
@@ -2379,19 +2533,18 @@ function buildXrayConfig(profile, opts) {
       ob.tag = POOL_MEMBER_PREFIX + (i + 1);
       if (memberDialer) ensureDialerProxy(ob, memberDialer);
       outbounds.push(ob);
-      if ((mp.params || {}).echOutbound && (mp.security || 'none') === 'tls') {
-        outbounds.push(echOutboundObject(mp.params));
-      }
+      appendEchOutbound(ob, mp); // BUILD 2064 (M-2)
     });
   }
   if (accounting) outbounds.push({ protocol: 'freedom', tag: 'metrics' });
   if (dnsHijack) outbounds.push({ protocol: 'dns', tag: 'dns-out', settings: { userLevel: 12 } });
   /* BUILD 2063 (C-5): ECH outbound appended after every other
    * outbound, exactly as written (PattNG EchOutbound.serialize);
-   * streamSettings already pointed echSockopt.dialerProxy at it. */
-  if ((profile.params || {}).echOutbound && (profile.security || 'none') === 'tls') {
-    outbounds.push(echOutboundObject(profile.params));
-  }
+   * streamSettings already pointed echSockopt.dialerProxy at it.
+   * BUILD 2064 (M-2): identical main/pool/chain ECH objects
+   * dedupe to the first appended copy; distinct same-tag
+   * objects rename + rewrite dialerProxy (appendEchOutbound). */
+  appendEchOutbound(proxyOutbound, profile); // BUILD 2064 (M-2)
   const logLevel = ['debug', 'info', 'warning', 'error', 'none'].includes(o.logLevel) ? o.logLevel : 'warning';
   /* BUILD 2063 (H-4 + PattNG lows): per-protocol sniffing
    * switches (Sniff HTTP/TLS default ON = current shape and
