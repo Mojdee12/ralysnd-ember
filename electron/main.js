@@ -212,8 +212,15 @@ const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, 
    * cores through the same svc verb the Stop button uses.
    * svcRouter is constructed below; the closure runs at quit,
    * after construction. Leaves behind: nothing. */
-  ping: { cancel: () => svcRouter('v2ray.cancelPingRun', {}).catch(() => {}),
-    cancelSync: () => { try { svcRouter('v2ray.cancelPingRun', {}); } catch {} } },
+  /* RR-4: cancelPingRunSync's body (kill + synchronous
+   * credential-temp unlink) executes synchronously through
+   * the async svc wrappers; engine-configs (sing-box connect
+   * + renderer fallback ping configs) clear in the same sync
+   * breath, so no credential file survives quit/session-end. */
+  ping: { cancel: () => svcRouter('v2ray.cancelPingRun', {}).catch(() => {})
+      .then(() => { try { clearStaleEngineConfigs(); } catch {} }),
+    cancelSync: () => { try { svcRouter('v2ray.cancelPingRunSync', {}); } catch {}
+      try { clearStaleEngineConfigs(); } catch {} } },
   killswitch: { disarm: () => killswitchRun('disarm'), disarmSync: () => killswitchDisarmSync(killswitchExe) },
   sysproxy: { restore: () => (sysproxyServer ? sysproxyRun('restore', { server: sysproxyServer }) : Promise.resolve({ restored: true, ours: false })),
     restoreSync: () => (sysproxyServer ? sysproxyRestoreSync(sysproxyExe, sysproxyServer) : true) } });
@@ -1723,7 +1730,7 @@ function writeEngineConfig(opts) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, name);
   const tmp = file + '.tmp';
-  fs.writeFileSync(tmp, text);
+  fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 }); // RR-4: credential config, owner-only
   fs.renameSync(tmp, file);
   return file;
 }
@@ -1754,19 +1761,29 @@ function deleteEngineConfig(opts) {
  * one readdir); only regular files inside that one directory
  * are removed — subdirectories are left alone. */
 function clearStaleEngineConfigs() {
+  let removed = 0;
   try {
     const dir = path.join(app.getPath('userData'), 'engine-configs');
-    if (!fs.existsSync(dir)) return { removed: 0 };
-    let removed = 0;
-    for (const name of fs.readdirSync(dir)) {
-      try {
-        const file = path.join(dir, name);
-        if (fs.statSync(file).isFile()) { fs.unlinkSync(file); removed++; }
-      } catch { /* one unreadable entry never blocks the sweep */ }
+    if (fs.existsSync(dir)) {
+      for (const name of fs.readdirSync(dir)) {
+        try {
+          const file = path.join(dir, name);
+          if (fs.statSync(file).isFile()) { fs.unlinkSync(file); removed++; }
+        } catch { /* one unreadable entry never blocks the sweep */ }
+      }
     }
-    if (removed) hostLog.log('ember-host: removed ' + removed + ' stale engine config(s) left by a previous run');
-    return { removed };
-  } catch { return { removed: 0 }; }
+  } catch { /* best effort */ }
+  /* RR-4: crash leftovers of the manager's credential temp
+   * files in os.tmpdir() — boot sweep (single-instance app,
+   * so no live peer owns them) + quit clear share this. */
+  try {
+    for (const name of fs.readdirSync(os.tmpdir())) {
+      if (!/^ember-(singbox-ping|v2ray-test)-.+\.json$/.test(name)) continue;
+      try { fs.unlinkSync(path.join(os.tmpdir(), name)); removed++; } catch {}
+    }
+  } catch { /* best effort */ }
+  if (removed) hostLog.log('ember-host: removed ' + removed + ' stale engine config(s) left by a previous run');
+  return { removed };
 }
 /* Mozilla dashboard port helpers (BUILD 2048 fix-round F) —
  * ports.dart / core_process.dart's _moveApi, ported: the old

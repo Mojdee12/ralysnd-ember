@@ -318,6 +318,7 @@ function createSvcRouter(deps) {
       case 'v2ray.fetchSubscription': return cachedV2ray.fetchSubscription(p);
       case 'v2ray.pingProfile': return cachedV2ray.pingProfile(p);
       case 'v2ray.cancelPingRun': return cachedV2ray.cancelPingRun(p);
+      case 'v2ray.cancelPingRunSync': return cachedV2ray.cancelPingRunSync(p); // RR-4 quit-sync body
       case 'v2ray.pingBatch': return cachedV2ray.pingBatch(p);
       case 'v2ray.pingBatchState': return cachedV2ray.pingBatchState(p);
       case 'v2ray.speedTest': return cachedV2ray.speedTest(p);

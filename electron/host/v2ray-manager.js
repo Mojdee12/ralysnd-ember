@@ -50,6 +50,7 @@ const nodeFs = require('fs');
 const nodeOs = require('os');
 const nodePath = require('path');
 const { spawn: nodeSpawn } = require('child_process');
+const nodeCrypto = require('crypto');
 
 const DELAY_TEST_URL = 'https://www.google.com/generate_204';
 const FETCH_TIMEOUT_MS = 20000;
@@ -197,6 +198,54 @@ function createV2rayManager(deps) {
    * no longer orphan up to 16 credential-holding cores. */
   const job = deps.job || null;
   const allChildren = new Set();
+  /* BUILD 2063 fix2 (RR-4): credential temp files are TRACKED.
+   * sing-box ping/validate configs carry profile credentials;
+   * deletion used to live only in an async finally after
+   * awaitChildExit, so quit-sync (session-end / crash settle)
+   * exited with the file on disk. Now: random name, mode 0600,
+   * synchronous unlink in cancelPingRunSync (the quit path),
+   * and a boot sweep for crash leftovers. A failed unlink
+   * (Windows: core still holds the file) stays tracked so the
+   * finally/boot sweep retries — never silently forgotten. */
+  const tempFiles = new Set();
+  const childTemp = new Map(); // child -> temp path
+  function writeTempConfig(prefix, configText) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const tmp = pathImpl.join(osImpl.tmpdir(),
+        prefix + process.pid + '-' + nodeCrypto.randomBytes(12).toString('hex') + '.json');
+      try {
+        fsImpl.writeFileSync(tmp, configText, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        tempFiles.add(tmp);
+        return tmp;
+      } catch (e) {
+        if (e && e.code === 'EEXIST') continue;
+        throw e;
+      }
+    }
+    throw new Error('could not create a private temp config file');
+  }
+  function unlinkTemp(tmp) {
+    if (!tmp) return true;
+    try { fsImpl.unlinkSync(tmp); tempFiles.delete(tmp); return true; }
+    catch (e) {
+      if (e && e.code === 'ENOENT') { tempFiles.delete(tmp); return true; }
+      return false; // stays tracked; finally/boot sweep retries
+    }
+  }
+  function sweepStaleTempConfigs() {
+    let removed = 0;
+    try {
+      if (typeof fsImpl.readdirSync !== 'function') return { removed };
+      for (const name of fsImpl.readdirSync(osImpl.tmpdir())) {
+        if (!/^ember-(singbox-ping|v2ray-test)-.+\.json$/.test(name)) continue;
+        const file = pathImpl.join(osImpl.tmpdir(), name);
+        if (tempFiles.has(file)) continue; // live this session
+        if (unlinkTemp(file)) removed++;
+      }
+    } catch { /* sweep never blocks construction */ }
+    return { removed };
+  }
+  sweepStaleTempConfigs(); // RR-4: crash leftovers die at manager birth (single-instance app)
   function assignToJob(child) {
     allChildren.add(child);
     if (child && typeof child.once === 'function') {
@@ -261,7 +310,12 @@ function createV2rayManager(deps) {
       sock.once('connect', () => done(new Error('scratch SOCKS port ' + port +
         ' is already in use — refusing to measure through a core this run did not start')));
       sock.once('error', () => done(null));
-      sock.setTimeout(600, () => done(null));
+      /* RR-8: silence is not proof of free — a localhost
+       * connect to a closed port refuses at once; a timeout
+       * means something is filtering/holding the port, and
+       * measuring could attribute another core's tunnel. */
+      sock.setTimeout(1000, () => done(new Error('scratch SOCKS port ' + port +
+        ' did not answer or refuse within 1 s — refusing to measure through a port that cannot be proven free')));
     });
   }
   function awaitChildExit(child, timeoutMs) {
@@ -289,10 +343,7 @@ function createV2rayManager(deps) {
     let tmp = null;
     let args;
     if (engine === 'singbox') {
-      tmp = pathImpl.join(osImpl.tmpdir(),
-        'ember-singbox-ping-' + process.pid + '-' + Date.now() + '-' +
-        Math.floor(Math.random() * 1e9) + '.json');
-      fsImpl.writeFileSync(tmp, configText, 'utf8');
+      tmp = writeTempConfig('ember-singbox-ping-', configText); // RR-4 tracked/random/0600
       args = ['run', '-c', tmp];
     } else {
       args = ['run', '-config', 'stdin:'];
@@ -301,9 +352,10 @@ function createV2rayManager(deps) {
     try {
       child = spawnImpl(exe, args, { windowsHide: true });
     } catch (e) {
-      if (tmp) { try { fsImpl.unlinkSync(tmp); } catch {} }
+      if (tmp) unlinkTemp(tmp);
       throw e;
     }
+    if (tmp) childTemp.set(child, tmp);
     assignToJob(child);
     let stderr = '';
     if (child.stderr) child.stderr.on('data', (d) => { stderr += String(d).slice(-2000); });
@@ -318,7 +370,7 @@ function createV2rayManager(deps) {
         child.stdin.end();
       } catch (e) { try { child.kill(); } catch { /* gone */ } throw new Error('could not feed the config to xray: ' + e.message); }
     }
-    const cleanup = () => { if (tmp) { try { fsImpl.unlinkSync(tmp); } catch {} tmp = null; } };
+    const cleanup = () => { if (tmp) { unlinkTemp(tmp); childTemp.delete(child); tmp = null; } };
     return { child, ready, stderr: () => stderr, cleanup };
   }
 
@@ -368,7 +420,13 @@ function createV2rayManager(deps) {
       if (at < cutoff && !pingRuns.has(id)) cancelledRuns.delete(id);
     }
   }
-  async function cancelPingRun(p) {
+  /* RR-4: the cancel body is SYNCHRONOUS — quit-sync
+   * (session-end/crash settle) runs it through the async svc
+   * wrappers, whose bodies execute synchronously up to this
+   * call, so children are killed AND credential temp files
+   * unlinked before the process can exit. cancelPingRun is
+   * the async verb shape over the same body. */
+  function cancelPingRunSync(p) {
     const runId = String((p && p.runId) || '');
     pruneCancelledRuns();
     let killed = 0;
@@ -377,7 +435,10 @@ function createV2rayManager(deps) {
       const batch = pingBatches.get(runId);
       if (batch) batch.cancelled = true;
       const set = pingRuns.get(runId);
-      if (set) for (const child of [...set]) { killChild(child); killed++; }
+      if (set) for (const child of [...set]) {
+        killChild(child); killed++;
+        unlinkTemp(childTemp.get(child)); // RR-4 sync
+      }
     } else {
       /* No run named (quit/session-end): cancel every batch
        * and kill EVERY throwaway child this manager holds —
@@ -386,9 +447,11 @@ function createV2rayManager(deps) {
       for (const batch of pingBatches.values()) batch.cancelled = true;
       for (const id of pingRuns.keys()) cancelledRuns.set(id, Date.now());
       for (const child of [...allChildren]) { killChild(child); killed++; }
+      for (const tmp of [...tempFiles]) unlinkTemp(tmp); // RR-4: every tracked credential file, now
     }
     return { cancelled: killed };
   }
+  async function cancelPingRun(p) { return cancelPingRunSync(p); }
   function activePingChildren() {
     let n = 0;
     for (const set of pingRuns.values()) n += set.size;
@@ -532,13 +595,17 @@ function createV2rayManager(deps) {
       if (pingRunCancelled(runId)) throw new Error('ping cancelled');
       throw e;
     } finally {
-      unregister();
       killChild(child);
       /* M-R8: slot reuse waits for the actual exit (bounded,
        * SIGKILL escalation) — the next core on this port can
-       * never be answered by the dying previous one. */
+       * never be answered by the dying previous one.
+       * RR-8: unregister AFTER exit+cleanup — dropping the
+       * registration first let activePingChildren() read 0
+       * while the core was still dying, admitting a new batch
+       * onto its slot ports early. */
       await awaitChildExit(child, 2500);
       if (cleanup) cleanup();
+      unregister();
     }
   }
 
@@ -637,7 +704,11 @@ function createV2rayManager(deps) {
        * polls state every ~200 ms, so it never expires. */
       if (b.finished && (b.finishedAt || b.createdAt) < now - 5 * 60 * 1000) pingBatches.delete(id);
       else if (!b.finished && (b.lastSeenAt || b.createdAt) < now - 5 * 60 * 1000) {
-        b.cancelled = true;
+        /* RR-8: unseen-expiry cancels for real — children
+         * killed, run marked cancelled (late measurements
+         * refuse), temp files unlinked — not just a flag on a
+         * deleted batch while cores run to ping timeout. */
+        cancelPingRunSync({ runId: id });
         pingBatches.delete(id);
       }
     }
@@ -740,11 +811,11 @@ function createV2rayManager(deps) {
      * (`check -c`), never xray run -test. */
     const engine = p && p.engine === 'singbox' ? 'singbox' : 'xray';
     const exe = corePathFor(engine);
-    const tmp = pathImpl.join(osImpl.tmpdir(), 'ember-v2ray-test-' + process.pid + '-' + Date.now() + '.json');
-    fsImpl.writeFileSync(tmp, configText, 'utf8');
+    const tmp = writeTempConfig('ember-v2ray-test-', configText); // RR-4 tracked/random/0600
     try {
       const out = await new Promise((resolve, reject) => {
         const child = spawnImpl(exe, engine === 'singbox' ? ['check', '-c', tmp] : ['run', '-test', '-config', tmp], { windowsHide: true });
+        childTemp.set(child, tmp);
         assignToJob(child); // H-R3
         let stderr = '';
         if (child.stderr) child.stderr.on('data', (d) => { stderr += String(d); });
@@ -758,7 +829,7 @@ function createV2rayManager(deps) {
       if (out.code !== 0) throw new Error((engine === 'singbox' ? 'sing-box' : 'xray') + ' rejected the config (exit ' + out.code + '): ' + (out.stderr.trim().slice(0, 500) || 'no detail'));
       return { valid: true };
     } finally {
-      try { fsImpl.unlinkSync(tmp); } catch { /* already gone */ }
+      unlinkTemp(tmp);
     }
   }
 
@@ -780,7 +851,7 @@ function createV2rayManager(deps) {
     return parsed;
   }
 
-  return { fetchSubscription, pingProfile, pingBatch, pingBatchState, cancelPingRun, activePingChildren, speedTest, validateConfig, readStats };
+  return { fetchSubscription, pingProfile, pingBatch, pingBatchState, cancelPingRun, cancelPingRunSync, activePingChildren, speedTest, validateConfig, readStats, sweepStaleTempConfigs, tempFileCount: () => tempFiles.size };
 }
 
 module.exports = { createV2rayManager, parseMetricsVars, DELAY_TEST_URL, METRICS_PORT, FETCH_TIMEOUT_MS, PING_TIMEOUT_MS, PING_CONCURRENCY_DEFAULT };
