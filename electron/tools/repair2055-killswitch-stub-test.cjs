@@ -204,8 +204,9 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
     check(!!b2 && b2.key === 'killSwitch' && !b2.disabled,
       '(i) engineToggleBinding returns {key:killSwitch} — the engine-section path is live too', JSON.stringify(b2));
     const b3 = F.toggleBinding('Smart routing', {});
-    check(!!b3 && !!b3.disabled && /Smart routing is not wired/.test(b3.disabled),
-      '(i) smartRouting keeps its honest-disable untouched', JSON.stringify(b3));
+    check(!!b3 && !!b3.disabled && !/Smart routing is not wired/.test(b3.disabled) &&
+      !/smartRouting: (true|false)/.test(appSrc),
+      '(i) smartRouting dead key + row REMOVED (BUILD 2063 H-4 wire-or-remove); only the generic guard remains', JSON.stringify(b3));
     check(!/Kill switch is not wired on Windows yet/.test(appSrc),
       '(i) the old kill-switch honest-disable text is GONE from app.js');
     await F.persistSetting('killSwitch', true);

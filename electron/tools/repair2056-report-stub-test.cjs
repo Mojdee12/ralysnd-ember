@@ -194,6 +194,7 @@ try {
   const reConst = appSrc.slice(reStart, appSrc.indexOf(';', reStart) + 1);
   const src = [
     reConst,
+    extractFn(appSrc, 'function scrubReportLogLine'), // BUILD 2063 (M-5): report lines scrubbed
     extractFn(appSrc, 'function reportLogLineText'),
     extractFn(appSrc, 'function pushReportLogSection'),
     extractFn(appSrc, 'async function buildProblemReport'),
