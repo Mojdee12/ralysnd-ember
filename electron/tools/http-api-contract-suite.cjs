@@ -2711,8 +2711,18 @@ test('T23 web-UI dead-route locks — no dropped-route calls, no dead buttons, e
   const allPaths = new Set([...byMethod.values()].flatMap((s) => [...s]));
   const registrations = [...dash.matchAll(/HandleFunc\("([A-Z]+) (\/api\/[^"]+)"/g)];
   eq(byMethod.size, 4, 'mux uses 4 methods across its /api/ routes (GET/POST/DELETE/PUT)');
-  eq(registrations.length, 42, 'mux registers 42 /api/ route registrations (got ' + registrations.length + ')');
-  eq(allPaths.size, 36, 'mux registers 36 unique /api/ paths (got ' + allPaths.size + ')');
+  /* BUILD 2064 (L-9): +1 registration / +1 unique path — POST
+   * /api/settings/reset, the upstream armanlife 1.0.22 endpoint
+   * ported with its Go test (TestDashboardSettingsReset). It sits
+   * in the same mux handler() whose whole return is s.guard(mux),
+   * so it carries the neighbours' auth/CSRF guard; the vendored
+   * web UI still must not call it (dead-list above — uncalled,
+   * additive only, cf. build2062 H-2). The BUILD 2064 geo routes
+   * are in electron/host/http-api.js, NOT this Go mux. */
+  eq(registrations.length, 43, 'mux registers 43 /api/ route registrations (42 + BUILD 2064 L-9 POST /api/settings/reset; got ' + registrations.length + ')');
+  eq(allPaths.size, 37, 'mux registers 37 unique /api/ paths (36 + /api/settings/reset; got ' + allPaths.size + ')');
+  ok(byMethod.get('POST') && byMethod.get('POST').has('/api/settings/reset'),
+    'the 43rd registration is POST /api/settings/reset (BUILD 2064 L-9), registered in the guarded mux');
   const norm = (p) => p.split('?')[0].replace(/\$\{[^}]*\}/g, '{id}');
   /* The only ${action} call site passes activate/refresh (checked
    * below); expand it before the generic ${...} -> {id} fold. */

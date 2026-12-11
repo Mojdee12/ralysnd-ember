@@ -356,9 +356,13 @@ function sectionWizard() {
   const entries = (listBlock.match(/'[^']*-stub-test\.cjs'/g) || []).length;
   /* BUILD 2060: 53 - 4 deleted Mozilla stubs + 1 lantern2060 +
    * 1 v2ray2060 = 51. mozilla2060-contract-test.cjs is IN the
-   * list (52 entries) but does NOT match the -stub-test.cjs
-   * pattern — it is a contract test, counted by its own suite. */
-  ok(entries === 51, 'WIZ: the stub list holds 51 stub suites (a silently dropped suite defeats the ran==listed assertion)', 'found ' + entries);
+   * list but does NOT match the -stub-test.cjs pattern — it is
+   * a contract test, counted by its own suite. BUILD 2064
+   * (coordinator gate): +11 sentinel suites registered in
+   * build-windows.ps1 (build2062 + build2063-wa..wf +
+   * build2064-wa..wd) so CI gates them, not only the local
+   * sweep = 62. */
+  ok(entries === 62, 'WIZ: the stub list holds 62 stub suites (51 + 11 BUILD 2064-registered 2062/2063/2064 sentinels; a silently dropped suite defeats the ran==listed assertion)', 'found ' + entries);
 
   /* G6-3 (BUILD 2059 Phase 6 scan): the uninstall-registration
    * AppId GUID lives as a literal in THREE places — the .iss
