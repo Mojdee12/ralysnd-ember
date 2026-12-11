@@ -118,6 +118,16 @@ class EmberApplication : Application() {
             // launch (its state file makes the run resumable
             // instead; see SenpaiCore).
             runCatching { SenpaiCore.reapOrphan(this) }
+            // Build 2188 (strict-analysis A-1, privacy law):
+            // sweep stale delay-test config files (full
+            // profile credentials) that earlier builds left
+            // in filesDir/xray/test/ indefinitely. At birth
+            // no test instance of this process exists, so
+            // every match is stale; MAIN process only, so
+            // the :psiphon birth can never sweep under a
+            // live main-process test. Guarded like the
+            // reaps above — a sweep must never break a birth.
+            runCatching { XrayTester.sweepStaleTestConfigs(this) }
         }
     }
 

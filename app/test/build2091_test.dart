@@ -370,8 +370,10 @@ void main() {
       );
       expect(fn, contains('takeFreePort()'));
       expect(fn, contains('startInstance(context, config, port)'));
-      expect(fn, contains('kill(proc)'));
-      expect(fn, contains('configFile.delete()'));
+      // Build 2188 (A-1): kill + deleteQuietly on the
+      // unique per-invocation config startInstance returns.
+      expect(fn, contains('kill(instance.proc)'));
+      expect(fn, contains('deleteQuietly(instance.configFile)'));
       // Test cores are noauth: any LAN-sharing credentials
       // left by a live-tunnel probe are cleared first.
       expect(fn, contains('setSocksAuth("", "", port)'));

@@ -162,7 +162,10 @@ void main() {
       expect('startInstance'.allMatches(body), hasLength(1));
       expect(body, contains('enduranceOnPort(port)'));
       expect(body, contains('exitInfo(port)'));
-      expect(body, contains('configFile.delete()'));
+      // Build 2188 (A-1): the delete is deleteQuietly on
+      // the unique per-invocation file startInstance
+      // returns, in the finally after the kill.
+      expect(body, contains('deleteQuietly(instance.configFile)'));
     });
 
     test('the port is bind-probed free before use', () {

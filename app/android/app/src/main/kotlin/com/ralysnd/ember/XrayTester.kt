@@ -58,6 +58,75 @@ object XrayTester {
     private var nextPort = 11080
 
     /**
+     * Build 2188 (strict-analysis A-1, privacy law): a
+     * throwaway test instance and the temp config file it
+     * was started from. The file carries the profile's full
+     * credentials, so ownership travels with the process:
+     * [startInstance] writes it under a UNIQUE
+     * per-invocation name and every caller deletes it in
+     * its finally after the kill. Before this build the
+     * delay/endurance/speed paths never deleted theirs —
+     * up to 91 rotating config-<port>.json files with
+     * profile credentials persisted in filesDir/xray/test/
+     * indefinitely (16 per wave at ping-16), while the
+     * sandbox/service/dns/stun siblings already deleted.
+     */
+    class TestInstance(val proc: Process, val configFile: File)
+
+    /** Build 2188 (review R-2): monotonic discriminator so
+     *  unique test-config names never rest on nanoTime
+     *  granularity alone (16 threads can read the same
+     *  nanoTime on coarse clocks). */
+    private val testConfigSeq = java.util.concurrent.atomic.AtomicLong(0)
+
+    private fun uniqueTestConfigName(prefix: String): String =
+        "$prefix-${System.nanoTime()}-${testConfigSeq.incrementAndGet()}.json"
+
+    /** Best-effort delete of a credential-bearing temp
+     *  config: a failure leaves the file for the birth
+     *  sweep ([sweepStaleTestConfigs]), never an exception
+     *  into the test that just ran. */
+    private fun deleteQuietly(file: File) {
+        try {
+            file.delete()
+        } catch (e: Throwable) {
+            // Swept at next process birth. Throwable, not
+            // Exception (review R-3): an Error here must
+            // not mask the test's own outcome either.
+        }
+    }
+
+    /**
+     * Build 2188 (A-1): one-time sweep of stale test
+     * configs at main-process birth — the config-*.json /
+     * validate*.json files earlier builds left behind in
+     * filesDir/xray/test/ (full profile credentials,
+     * indefinite retention). At birth no test instance of
+     * THIS process exists yet, so every match is stale by
+     * construction. Only the two credential families are
+     * matched (prefix + .json, plus their AtomicFile
+     * .tmp scratch siblings — a kill mid-write leaves
+     * config-<port>-<nano>.<pid>.<tid>.tmp holding the
+     * same credentials, and AtomicFile.sweepOrphans is
+     * only ever called on filesDir itself, never here);
+     * test logs and anything else in the dir are
+     * untouched. Called guarded from EmberApplication,
+     * main process only.
+     */
+    fun sweepStaleTestConfigs(context: Context) {
+        val dir = File(XrayVpnService.workDir(context), "test")
+        val files = dir.listFiles() ?: return
+        for (file in files) {
+            val name = file.name
+            if ((name.endsWith(".json") || name.endsWith(".tmp")) &&
+                (name.startsWith("config-") || name.startsWith("validate"))
+            ) {
+                deleteQuietly(file)
+            }
+        }
+    }
+
+    /**
      * LAN sharing (build 2062, feature queue #2): the SOCKS
      * username/password auth for the live tunnel's
      * password-protected inbound. `java.net` asks the default
@@ -189,7 +258,7 @@ object XrayTester {
         } else {
             0L
         }
-        val proc = startInstance(context, config, port, budgetMs)
+        val instance = startInstance(context, config, port, budgetMs)
             ?: return mapOf("ms" to -1L, "ip" to "", "countryCode" to "")
         try {
             var best = Long.MAX_VALUE
@@ -230,7 +299,11 @@ object XrayTester {
                 "countryCode" to (exit?.get("countryCode") ?: ""),
             )
         } finally {
-            kill(proc)
+            try {
+                kill(instance.proc)
+            } finally {
+                deleteQuietly(instance.configFile)
+            }
         }
     }
 
@@ -250,11 +323,15 @@ object XrayTester {
         if (port < 0) return failed
         val config = configJson.replace("\"port\": 0", "\"port\": $port")
             .replace("\"port\":0", "\"port\":$port")
-        val proc = startInstance(context, config, port) ?: return failed
+        val instance = startInstance(context, config, port) ?: return failed
         try {
             return enduranceOnPort(port)
         } finally {
-            kill(proc)
+            try {
+                kill(instance.proc)
+            } finally {
+                deleteQuietly(instance.configFile)
+            }
         }
     }
 
@@ -379,22 +456,10 @@ object XrayTester {
         if (port < 0) return failed("no free port for the sandbox test")
         val config = configJson.replace("\"port\": 0", "\"port\": $port")
             .replace("\"port\":0", "\"port\":$port")
-        val configFile = File(
-            File(XrayVpnService.workDir(context), "test"),
-            "config-$port.json",
-        )
-        val proc = startInstance(context, config, port)
-            ?: run {
-                try {
-                    configFile.delete()
-                } catch (e: Exception) {
-                    // A leftover temp config is overwritten by
-                    // the next test on this port.
-                }
-                return failed(
-                    "the sandbox core did not start — the config may be rejected",
-                )
-            }
+        val instance = startInstance(context, config, port)
+            ?: return failed(
+                "the sandbox core did not start — the config may be rejected",
+            )
         try {
             var best = Long.MAX_VALUE
             repeat(2) {
@@ -419,12 +484,10 @@ object XrayTester {
                 "error" to "",
             )
         } finally {
-            kill(proc)
             try {
-                configFile.delete()
-            } catch (e: Exception) {
-                // A leftover temp config is overwritten by the
-                // next test on this port.
+                kill(instance.proc)
+            } finally {
+                deleteQuietly(instance.configFile)
             }
         }
     }
@@ -462,22 +525,10 @@ object XrayTester {
         if (port < 0) return failed("no free port for the service check")
         val config = configJson.replace("\"port\": 0", "\"port\": $port")
             .replace("\"port\":0", "\"port\":$port")
-        val configFile = File(
-            File(XrayVpnService.workDir(context), "test"),
-            "config-$port.json",
-        )
-        val proc = startInstance(context, config, port)
-            ?: run {
-                try {
-                    configFile.delete()
-                } catch (e: Exception) {
-                    // A leftover temp config is overwritten by
-                    // the next test on this port.
-                }
-                return failed(
-                    "the service-check core did not start — the config may be rejected",
-                )
-            }
+        val instance = startInstance(context, config, port)
+            ?: return failed(
+                "the service-check core did not start — the config may be rejected",
+            )
         try {
             // Test cores are noauth: clear any LAN-sharing
             // credentials left by a live-tunnel probe, the
@@ -501,12 +552,10 @@ object XrayTester {
                 pool.shutdownNow()
             }
         } finally {
-            kill(proc)
             try {
-                configFile.delete()
-            } catch (e: Exception) {
-                // A leftover temp config is overwritten by the
-                // next test on this port.
+                kill(instance.proc)
+            } finally {
+                deleteQuietly(instance.configFile)
             }
         }
     }
@@ -623,23 +672,12 @@ object XrayTester {
         }
         val config = configJson.replace("\"port\": 0", "\"port\": $port")
             .replace("\"port\":0", "\"port\":$port")
-        val configFile = File(
-            File(XrayVpnService.workDir(context), "test"),
-            "config-$port.json",
-        )
-        val proc = startInstance(context, config, port)
-            ?: run {
-                try {
-                    configFile.delete()
-                } catch (e: Exception) {
-                    // Overwritten by the next test on this port.
-                }
-                return mapOf(
-                    "ok" to 0,
-                    "error" to "the DNS-ping core did not start — the config may be rejected",
-                    "results" to clean.associateWith { -1L },
-                )
-            }
+        val instance = startInstance(context, config, port)
+            ?: return mapOf(
+                "ok" to 0,
+                "error" to "the DNS-ping core did not start — the config may be rejected",
+                "results" to clean.associateWith { -1L },
+            )
         try {
             setSocksAuth("", "", port)
             return mapOf(
@@ -650,11 +688,10 @@ object XrayTester {
                 },
             )
         } finally {
-            kill(proc)
             try {
-                configFile.delete()
-            } catch (e: Exception) {
-                // Overwritten by the next test on this port.
+                kill(instance.proc)
+            } finally {
+                deleteQuietly(instance.configFile)
             }
         }
     }
@@ -691,23 +728,12 @@ object XrayTester {
         }
         val config = configJson.replace("\"port\": 0", "\"port\": $port")
             .replace("\"port\":0", "\"port\":$port")
-        val configFile = File(
-            File(XrayVpnService.workDir(context), "test"),
-            "config-$port.json",
-        )
-        val proc = startInstance(context, config, port)
-            ?: run {
-                try {
-                    configFile.delete()
-                } catch (e: Exception) {
-                    // Overwritten by the next test on this port.
-                }
-                return mapOf(
-                    "ok" to 0,
-                    "error" to "the STUN-test core did not start — the config may be rejected",
-                    "results" to clean.associateWith { "" },
-                )
-            }
+        val instance = startInstance(context, config, port)
+            ?: return mapOf(
+                "ok" to 0,
+                "error" to "the STUN-test core did not start — the config may be rejected",
+                "results" to clean.associateWith { "" },
+            )
         try {
             setSocksAuth("", "", port)
             val results = mutableMapOf<String, String>()
@@ -717,11 +743,10 @@ object XrayTester {
             }
             return mapOf("ok" to 1, "error" to "", "results" to results)
         } finally {
-            kill(proc)
             try {
-                configFile.delete()
-            } catch (e: Exception) {
-                // Overwritten by the next test on this port.
+                kill(instance.proc)
+            } finally {
+                deleteQuietly(instance.configFile)
             }
         }
     }
@@ -1589,7 +1614,7 @@ object XrayTester {
         if (port < 0) return -1
         val config = configJson.replace("\"port\": 0", "\"port\": $port")
             .replace("\"port\":0", "\"port\":$port")
-        val proc = startInstance(context, config, port) ?: return -1
+        val instance = startInstance(context, config, port) ?: return -1
         try {
             val url = URL("https://speed.cloudflare.com/__down?bytes=50000000")
             val conn = openViaSocks(url, port)
@@ -1613,7 +1638,11 @@ object XrayTester {
             Log.w(TAG, "speed test failed", e)
             return -1
         } finally {
-            kill(proc)
+            try {
+                kill(instance.proc)
+            } finally {
+                deleteQuietly(instance.configFile)
+            }
         }
     }
 
@@ -1633,7 +1662,7 @@ object XrayTester {
         if (port < 0) return -1
         val config = configJson.replace("\"port\": 0", "\"port\": $port")
             .replace("\"port\":0", "\"port\":$port")
-        val proc = startInstance(context, config, port) ?: return -1
+        val instance = startInstance(context, config, port) ?: return -1
         try {
             val url = URL("https://speed.cloudflare.com/__up")
             val conn = openViaSocks(url, port)
@@ -1667,7 +1696,11 @@ object XrayTester {
             Log.w(TAG, "upload speed test failed", e)
             return -1
         } finally {
-            kill(proc)
+            try {
+                kill(instance.proc)
+            } finally {
+                deleteQuietly(instance.configFile)
+            }
         }
     }
 
@@ -1682,7 +1715,11 @@ object XrayTester {
     fun validateConfig(context: Context, configJson: String): String? {
         val dir = XrayVpnService.workDir(context).apply { mkdirs() }
         val testDir = File(dir, "test").apply { mkdirs() }
-        val configFile = File(testDir, "validate.json")
+        // Build 2188 (A-1): unique per invocation, deleted
+        // in the finally below — the fixed validate.json
+        // kept the profile credentials on disk forever
+        // and raced concurrent validations.
+        val configFile = File(testDir, uniqueTestConfigName("validate"))
         // Build 2060 (grouped sweep): the -test process was never
         // reaped on the exception path — a readText() throw left a
         // libxray process running with no owner. The process is now
@@ -1717,7 +1754,11 @@ object XrayTester {
             Log.w(TAG, "config validation failed to run", e)
             "config validation failed: ${e.message}"
         } finally {
-            proc?.destroyForcibly()
+            try {
+                proc?.destroyForcibly()
+            } finally {
+                deleteQuietly(configFile)
+            }
         }
     }
 
@@ -2111,9 +2152,15 @@ object XrayTester {
         configJson: String,
         port: Int,
         budgetMs: Long = 0,
-    ): Process? {
+    ): TestInstance? {
         val dir = File(XrayVpnService.workDir(context), "test").apply { mkdirs() }
-        val configFile = File(dir, "config-$port.json")
+        // Build 2188 (A-1): UNIQUE per-invocation name. The
+        // bare config-$port.json was inherited/overwritten
+        // across rotation wrap, so no caller could safely
+        // delete it; a unique name makes the caller's
+        // finally-delete race-free against a same-port
+        // successor (16-wide ping included).
+        val configFile = File(dir, uniqueTestConfigName("config-$port"))
         return try {
             // Build 2071: atomic write, as in validateConfig.
             AtomicFile.writeText(configFile, configJson)
@@ -2132,12 +2179,16 @@ object XrayTester {
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(log))
                 .start()
             val waitMs = if (budgetMs > 0) minOf(12000L, budgetMs) else 12000L
-            if (waitForPort(proc, port, waitMs)) proc else {
+            if (waitForPort(proc, port, waitMs)) {
+                TestInstance(proc, configFile)
+            } else {
                 kill(proc)
+                deleteQuietly(configFile)
                 null
             }
         } catch (e: Exception) {
             Log.e(TAG, "the test instance did not start", e)
+            deleteQuietly(configFile)
             null
         }
     }
