@@ -178,6 +178,25 @@ async function main() {
     const r = await qs.settleForQuit();
     ok(r.sysproxyRestored === false && proc.stopAllCalls === 1, 'QS H-7 restore failure is logged, settle still completes');
   }
+  /* ---- L-4/W-10: the flag keys off ours === false, not the
+   * (nonexistent) restored field ---- */
+  {
+    const order = [];
+    const proc = { async stopAll() { order.push('proc.stopAll'); } };
+    const sysproxy = { async restore() { return { enabled: true, server: '127.0.0.1:10808', ours: true, taken: false, takenBy: '' }; } };
+    const qs = new QuitSettle({ proc, log: { log: () => {} }, sysproxy });
+    const r = await qs.settleForQuit();
+    ok(r.sysproxyRestored === false, 'QS L-4 restore that leaves our setting in place (ours:true) reports NOT restored', JSON.stringify(r));
+  }
+  {
+    const proc = { async stopAll() {} };
+    const sysproxy = { async restore() { return { restored: true }; } };
+    const qs = new QuitSettle({ proc, log: { log: () => {} }, sysproxy });
+    const r = await qs.settleForQuit();
+    ok(r.sysproxyRestored === false, 'QS L-4 a result carrying only restored:true (no ours field) reports NOT restored — the old vacuous-true case', JSON.stringify(r));
+  }
+  {
+  }
 
   /* ---- H-7: syncSettle restores synchronously (session-end path) ---- */
   {

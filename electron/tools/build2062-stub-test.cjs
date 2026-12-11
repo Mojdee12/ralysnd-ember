@@ -147,6 +147,12 @@ check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>
     /\$BuildNumber = 2062/.test(src('../scripts/build-windows.ps1')) && /-Stage Build -BuildNumber 2062/.test(src('../.github/workflows/windows.yml')));
   check('SCAN M-2 paintV2raySubs reuses profileFlag (no second flag regex — ab1/go9 never stamp a fabricated flag)',
     /const flag = profileFlag\(r\);/.test(appSrc) && (appSrc.match(/\[a-z\]\{2\}/g) || []).length === 1);
+  check('SCAN L-7 dist artifact filenames carry the build number (setup + portable zip + bundle zip)',
+    /Ralysnd-Ember-\$version-b\$BuildNumber-Windows-Setup-x64/.test(src('../scripts/build-windows.ps1')) && /Ralysnd-Ember-\$version-b\$BuildNumber-Windows-x64\.zip/.test(src('../scripts/build-windows.ps1')) && /Ralysnd-Ember-\$version-b\$BuildNumber-Windows-Setup\.zip/.test(src('../scripts/build-windows.ps1')));
+  check('SCAN L-1 paintHome sets the Verified-ago line from the real proof time and shows Switch server only when connected',
+    /proofVerifiedAt\(eng\)/.test(appSrc) && /home-proof-verified/.test(appSrc) && /home-switch-server/.test(appSrc) && /verifiedAgoText\(proofVerifiedAt\(eng\)\)/.test(appSrc));
+  check('SCAN L-1 the 1 s tick refreshes the Verified-ago line (not behind the clock early-return)',
+    appSrc.indexOf("if (v && currentScreen === 'home'") > appSrc.indexOf('telemetryEvery'));
 check('APP-A exit-IP probe exists (host verb + trace URL)', src('main.js').includes('fetchTextViaSocksNet') && src('host/http-api.js').includes("pattern: ['api', 'net', 'fetch-text-via-socks']") && src('renderer/controllers.js').includes('cdn-cgi/trace'));
 check('APP-A proof attaches exitIp, paint reads it', src('renderer/controllers.js').includes('r.exitIp') && appSrc.includes('__emberExitIp'));
 check('APP-A V2Ray has one merged Routing & DNS card', src('renderer/templates.json').includes('Routing &amp; DNS') && appSrc.includes("getElementById('v2ray-routing-val')") && appSrc.includes("getElementById('v2ray-dns-val')"));

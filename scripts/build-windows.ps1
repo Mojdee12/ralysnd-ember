@@ -66,8 +66,8 @@ if (($Stage -eq 'Full' -or $Stage -eq 'Build') -and (Test-Path $out)) { throw "$
 # defined here for every stage: the Smoke stage locates the
 # installer by $setupName, and the Package stage re-assigns the
 # identical values below.
-$zip = "$root\dist\Ralysnd-Ember-$version-Windows-x64.zip"
-$setupName = "Ralysnd-Ember-$version-Windows-Setup-x64"
+$zip = "$root\dist\Ralysnd-Ember-$version-b$BuildNumber-Windows-x64.zip"
+$setupName = "Ralysnd-Ember-$version-b$BuildNumber-Windows-Setup-x64" # BUILD 2062 (scan L-7): the build number is in the filename
 
 # Inno Setup's compiler: ISCC on the PATH, else its usual places.
 $isccLocations = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
@@ -638,7 +638,7 @@ try {
     $zip = "$root\dist\Ralysnd-Ember-$version-Windows-x64.zip"
     Compress-Archive -Path $app -DestinationPath $zip -CompressionLevel Optimal -Force
 
-    $setupName = "Ralysnd-Ember-$version-Windows-Setup-x64"
+    $setupName = "Ralysnd-Ember-$version-b$BuildNumber-Windows-Setup-x64" # BUILD 2062 (scan L-7): same name as the top-level assignment
     & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$app" "/DOutputDir=$root\dist" "/DOutputName=$setupName" "$root\app\windows\installer\firefox-vpn.iss"
     if ($LASTEXITCODE -ne 0) { throw 'the installer did not build' }
     # BUILD 2060: the Inno setup exe is renamed -inner the moment
@@ -663,7 +663,7 @@ try {
     # is bundled beside the setup exe in the shipped zip.
     $wizardStage = "$root\dist\.wizard-stage-$version"
     $wizardExe = "$root\dist\Install-Ralysnd-Ember.exe"
-    $bundleZip = "$root\dist\Ralysnd-Ember-$version-Windows-Setup.zip"
+    $bundleZip = "$root\dist\Ralysnd-Ember-$version-b$BuildNumber-Windows-Setup.zip" # BUILD 2062 (scan L-7)
     Remove-Item -Recurse -Force $wizardStage -ErrorAction SilentlyContinue
     Copy-Item -Path "$root\app\windows\installer\wizard" -Destination $wizardStage -Recurse
     $totalFiles = (Get-ChildItem $app -File -Recurse).Count

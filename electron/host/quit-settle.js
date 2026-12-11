@@ -113,7 +113,17 @@ class QuitSettle {
       if (this.sysproxy && typeof this.sysproxy.restore === 'function') {
         try {
           const r = await this.sysproxy.restore();
-          result.sysproxyRestored = !!(r && r.restored !== false);
+          /* BUILD 2062 FIX (scan L-4 / review W-10): the helper
+           * JSON carries no `restored` field ({enabled, server,
+           * ours, taken, takenBy}), so `r.restored !== false`
+           * was true for EVERY result — success, failure, or a
+           * proxy held by another program. The flag keys off
+           * `ours === false` (our setting is gone) — the same
+           * predicate the sync helper returns, and the mirror of
+           * the killswitch line (r.armed === false). The
+           * no-server restore in main.js returns ours:false too,
+           * so the no-op path still reports restored. */
+          result.sysproxyRestored = !!(r && r.ours === false);
           this._log('ember-host: quit settle: system proxy restored (ours=' + String(r && r.ours) + ')');
         } catch (e) {
           this._log('ember-host: quit settle: system-proxy restore FAILED: ' +

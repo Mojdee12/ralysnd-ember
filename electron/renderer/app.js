@@ -4790,6 +4790,26 @@ function wireServersPage() {
  * measured configs, the session counters, and (while connected)
  * the proof rows. Nothing here invents a value: a slot with no
  * real source paints '—'. */
+/* BUILD 2062 FIX (scan L-1): the "Verified … ago" line's source.
+ * V2Ray carries the exact proof timestamp (__emberV2rayProof.at,
+ * stamped when the through-tunnel proof succeeded); every engine
+ * falls back to the session start, which the engineState listener
+ * stamps on the transition INTO Connected — and Connected is only
+ * painted on a completed proof, so that transition is the verify
+ * moment for Mozilla/Lantern too. */
+function proofVerifiedAt(eng) {
+  try {
+    if (eng === 'v2ray' && window.__emberV2rayProof && window.__emberV2rayProof.at) return window.__emberV2rayProof.at;
+  } catch {}
+  return sessionStartByEngine[eng] || null;
+}
+function verifiedAgoText(at) {
+  if (!at) return '—';
+  const s = Math.max(0, Math.floor((Date.now() - at) / 1000));
+  if (s < 5) return 'Verified just now';
+  if (s < 60) return 'Verified ' + s + ' s ago';
+  return 'Verified ' + Math.floor(s / 60) + ' min ago';
+}
 function paintHome() {
   const eng = engineOf('home');
   const p = selectedProfileFor(eng);
@@ -4862,6 +4882,16 @@ function paintHome() {
   if (selCard) selCard.style.display = connected ? 'none' : '';
   const fastestWrap = document.getElementById('home-fastest-wrap');
   if (fastestWrap) fastestWrap.style.display = connected ? 'none' : '';
+  /* BUILD 2062 FIX (scan L-1): the sample's "Verified … ago" line
+   * over Proof of connection, from the real proof time — the
+   * V2Ray through-tunnel proof's own timestamp when present,
+   * else the session start (Connected is only ever painted on a
+   * completed proof, so the connect transition IS the verify
+   * moment). The 1 s clock tick below keeps it fresh. */
+  const proofAt = connected ? proofVerifiedAt(eng) : null;
+  set('home-proof-verified', connected ? verifiedAgoText(proofAt) : '—');
+  const swBtn = document.getElementById('home-switch-server');
+  if (swBtn) swBtn.style.display = connected ? '' : 'none';
   if (connected && p) {
     const liveC = liveProfileOf(p);
     const pingC = (liveC && liveC.ms != null) ? liveC.ms : p.ping;
@@ -6154,11 +6184,20 @@ async function boot() {
   // Home corner SESSION clock tick (1 s): repaints only the time
   // span when Home is on screen with a live session.
   telemetryEvery(() => {
-    const t = document.querySelector('.cs-sess-time');
-    if (!t) return;
     const eng = engineOf(currentScreen);
-    const start = eng ? sessionStartByEngine[eng] : null;
-    t.textContent = start ? fmtElapsed(Date.now() - start) : '00:00:00';
+    const t = document.querySelector('.cs-sess-time');
+    if (t) {
+      const start = eng ? sessionStartByEngine[eng] : null;
+      t.textContent = start ? fmtElapsed(Date.now() - start) : '00:00:00';
+    }
+    /* BUILD 2062 FIX (scan L-1): the "Verified … ago" line ages
+     * with the same tick, or it would freeze at the paint time.
+     * It must NOT sit behind the clock element's early return:
+     * the clock span is absent on some screens, and the line
+     * would never refresh there (caught by the L-1 browser
+     * probe: the line froze at "12 s ago" while seconds passed). */
+    const v = document.getElementById('home-proof-verified');
+    if (v && currentScreen === 'home' && eng && isConnectedWord(engineState.get(eng))) v.textContent = verifiedAgoText(proofVerifiedAt(eng));
   }, 1000);
   window.addEventListener('hashchange', render);
   const dismiss = document.getElementById('svcdismiss');

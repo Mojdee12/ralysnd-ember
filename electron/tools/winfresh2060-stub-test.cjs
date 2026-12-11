@@ -347,6 +347,21 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
   ok(!/Traffic & groups/.test(tpl.settings), 'W-7: the dropped section is exactly Traffic & groups');
   ok(!/About/.test(tpl.settings) && /leaves behind/i.test(tpl.settings),
     'W-7: Settings has no About card and keeps the "What Ember leaves behind" strip');
+  /* BUILD 2062 FIX (scan L-2): the 3-card descriptions are the
+   * SAMPLE copy verbatim (win-fresh-settings-2026-12-10.html),
+   * not paraphrases — including the kill-switch crash-survival
+   * note, with the true V2Ray/Mozilla coverage kept after it. */
+  for (const copy of ['Blocks all traffic if the tunnel drops. Reboot clears it.',
+    'Never connects on its own unless you turn this on.',
+    'Nothing auto-starts unless you turn this on.',
+    'Choose which apps bypass the tunnel.',
+    'Live log of connects, drops and retries.',
+    'No traffic leaks around the VPN.',
+    'Nothing about a session survives closing the app.',
+    'Interface language.', 'Black + ember orange.',
+    'Kill switch note: the block is static']) {
+    ok(tpl.settings.includes(copy), 'W-7: Settings copy is the sample verbatim: ' + copy);
+  }
   ok(!/[\u0600-\u06FF\uFB50-\uFDFF\u06F0-\u06F9\u0660-\u0669]/.test(JSON.stringify(tpl)),
     'W-7: English UI, Latin digits only in the new templates');
 }
