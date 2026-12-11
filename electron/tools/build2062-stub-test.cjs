@@ -1550,6 +1550,21 @@ function loadSubs(stub) {
       /new Promise\(\(res, rej\) => \{ srv\.once\('error', rej\); srv\.listen\(10820/.test(jSrc));
   }
 
+  /* ---------- FIX-ROUND-5 (R4-W1 note + L-NEW-5 sweep guard) ---------- */
+  {
+    /* R4-W1: killSwitchReconcileOnBoot() releases a stale armed
+     * state when the app opens, so 'Only a reboot clears it' was
+     * false. The note now says reopening releases it and a reboot
+     * also clears it; the row stays the win-fresh sample verbatim
+     * (winfresh2060 W-7) and is re-pinned here so a future note
+     * edit cannot drag the row with it. */
+    const tpl5 = JSON.parse(src('renderer/templates.json'));
+    check('FIX5 R4-W1 the Kill switch note no longer claims only a reboot clears it (reconcile releases it on app open)',
+      tpl5.settings.includes('Reopening the app releases it; a reboot also clears it') &&
+      !tpl5.settings.includes('Only a reboot clears it'));
+    check('FIX5 R4-W1 the Settings kill-switch row stays the win-fresh sample verbatim',
+      tpl5.settings.includes('Blocks all traffic if the tunnel drops. Reboot clears it.'));
+  }
   /* ---------- FIX-ROUND-3 (matrix MATRIX3-1): V2Ray cards fall back to the persisted record ---------- */
   {
     const paintSrc = fixFn('paintV2raySubs');
