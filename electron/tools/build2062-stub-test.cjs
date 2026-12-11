@@ -1081,22 +1081,39 @@ function loadSubs(stub) {
   check('H-9 build stages the whole xray sidecar folder into the shipped tree (xray.exe REQUIRED)', ps1.includes('Copy-Item "$scDir\\*" "$out\\$($sc[0])" -Recurse -Force') && ps1.includes("@('xray', 'xray.exe'") && ps1.includes('REQUIRED sidecar missing'));
   const iss = srcRepo('app/windows/installer/firefox-vpn.iss');
   check('H-9 installer ships the whole staged tree recursively (the .dat files ride along)', /Source: "\{#SourceDir\}\\\*"; DestDir: "\{app\}"; Excludes: "user-data,portable"; Flags: ignoreversion recursesubdirs/.test(iss));
-  /* BUILD 2064 (L-1) deliberately updates this lock: the geo
-   * user-asset update sets XRAY_LOCATION_ASSET in exactly one
-   * host module (geo-assets.js xrayEnv), applied by BOTH spawn
-   * owners (proc-manager connect/scratch + v2ray-manager
-   * throwaway) so every Xray spawn reads the same validated
-   * pair; bundled = variable stripped (assets beside the exe).
-   * Renderer, main wiring, and packaging still never name it. */
-  check('H-9/L-1 XRAY_LOCATION_ASSET lives only in host/geo-assets.js (renderer/main/packaging never name it)',
-    !/XRAY_LOCATION_ASSET/.test(src('main.js')) && !/XRAY_LOCATION_ASSET/.test(appSrc) &&
-    !/XRAY_LOCATION_ASSET/.test(ps1) && !/XRAY_LOCATION_ASSET/.test(fetchPs1) &&
-    /env\.XRAY_LOCATION_ASSET = dir/.test(src('host/geo-assets.js')) &&
-    /delete env\.XRAY_LOCATION_ASSET/.test(src('host/geo-assets.js')));
-  check('H-9/L-1 both Xray spawn owners apply geoAssets.xrayEnv (proc-manager + v2ray-manager)',
-    /resolved\.key === 'xray'[^}]*geoAssets\.xrayEnv\(env\)/.test(src('host/proc-manager.js')) &&
-    /geoAssets\.xrayEnv\(process\.env\)/.test(src('host/v2ray-manager.js')) &&
-    /env: xraySpawnEnv\(engine\)/.test(src('host/v2ray-manager.js')));
+  /* BUILD 2064 (L-1) + fix F2 (adversarial L-h): this lock
+   * used to claim XRAY_LOCATION_ASSET "lives only in
+   * host/geo-assets.js" — false: v2ray-manager's fallback
+   * strip names it too, and proc-manager names it in a
+   * comment. The honest lock: the variable is ASSIGNED only
+   * in geo-assets.js (xrayEnv + coreTestPair); v2ray-manager
+   * names it only in the case-variant strip comparison and
+   * never assigns it; proc-manager never assigns/strips it
+   * (comment only); renderer, main wiring, and packaging
+   * never name it. Both spawn owners apply geoAssets.xrayEnv
+   * (checked on the actual function slices, not a [^}]* span). */
+  {
+    const geoSrc = src('host/geo-assets.js');
+    const vmSrc = src('host/v2ray-manager.js');
+    const pmSrc = src('host/proc-manager.js');
+    check('H-9/L-1/F2 L-h XRAY_LOCATION_ASSET assigned only in geo-assets; v2ray-manager strips only; renderer/main/packaging never name it',
+      !/XRAY_LOCATION_ASSET/.test(src('main.js')) && !/XRAY_LOCATION_ASSET/.test(appSrc) &&
+      !/XRAY_LOCATION_ASSET/.test(ps1) && !/XRAY_LOCATION_ASSET/.test(fetchPs1) &&
+      /env\.XRAY_LOCATION_ASSET = dir/.test(geoSrc) &&
+      /toUpperCase\(\) === 'XRAY_LOCATION_ASSET'/.test(geoSrc) &&
+      /toUpperCase\(\) === 'XRAY_LOCATION_ASSET'/.test(vmSrc) &&
+      !/\.XRAY_LOCATION_ASSET\s*=/.test(vmSrc) &&
+      !/\.XRAY_LOCATION_ASSET\s*=/.test(pmSrc) &&
+      !/delete [^;]*XRAY_LOCATION_ASSET/.test(pmSrc));
+    const pmAt = pmSrc.indexOf("resolved.key === 'xray'");
+    const vmFnAt = vmSrc.indexOf('function xraySpawnEnv');
+    const vmFn = vmFnAt >= 0 ? vmSrc.slice(vmFnAt, vmSrc.indexOf('\n  }', vmFnAt)) : '';
+    check('H-9/L-1/F2 L-h both Xray spawn owners apply geoAssets.xrayEnv (function slices)',
+      pmAt >= 0 && pmSrc.slice(pmAt, pmAt + 400).includes('geoAssets.xrayEnv(env)') &&
+      vmFn.includes('geoAssets.xrayEnv(process.env)') &&
+      vmFn.includes("toUpperCase() === 'XRAY_LOCATION_ASSET'") &&
+      /env: xraySpawnEnv\(engine\)/.test(vmSrc));
+  }
   check('H-9 xray is launched with a stdin config and no workDir override (no config-dir confusion)', /args: \['run', '-config', 'stdin:'\]/.test(ctrlsSrc) && !/workDir: dirPath\(ENGINE_CFG\.v2ray/.test(ctrlsSrc));
   check('H-9 bypass-iran emits geoip:ir + geosite:ir rules (the files the chain ships)', /geoip:ir/.test(src('renderer/profiles.js')) && /geosite:ir/.test(src('renderer/profiles.js')));
   }
@@ -1702,7 +1719,8 @@ function loadSubs(stub) {
           PROTO_LABEL: { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan' },
           secLabel: (s) => String(s || ''),
           profileFlag: () => 'DE',
-          EP: { subscriptionQuotaText: () => '' }, // BUILD 2064 (L-2) card quota line
+          EP: { subscriptionQuotaText: () => '', // BUILD 2064 (L-2) card quota line
+            pickSubscriptionQuota: (g, r) => ({ quota: (g && g.quota) || (r && r.quota) || null, source: 'group' }) }, // F2 L-b
         };
         vm.createContext(ctx);
         vm.runInContext(paintSrc, ctx);

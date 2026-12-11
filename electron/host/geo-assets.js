@@ -15,7 +15,9 @@
  * the rollback copy. Reset-to-bundled deletes both generations.
  *
  * Spawn discipline: xrayEnv() below is the ONE place
- * XRAY_LOCATION_ASSET is set or stripped. proc-manager applies it
+ * XRAY_LOCATION_ASSET is SET (v2ray-manager's no-geoAssets
+ * fallback only strips it, case-variants included).
+ * proc-manager applies it
  * to every xray proc.start (connect, app speed/DNS scratch,
  * renderer throwaway fallback) and v2ray-manager to its throwaway
  * ping/speed/validate spawns, so every Xray spawn reads the same
@@ -180,7 +182,13 @@ function createGeoAssets(deps) {
    * re-hash MBs per child. */
   const hashCache = new Map();
   function fileSha256(file, st) {
-    const key = file + '|' + st.mtimeMs + '|' + st.size;
+    /* BUILD 2064 fix F2 (adversarial L-e): the cache key carries
+     * inode + ctime as well as mtime + size — a same-size
+     * replacement with a forged/restored mtime (utimes cannot
+     * forge ctime, a rename changes the inode) no longer hits a
+     * stale digest. */
+    const key = file + '|' + (st.ino || 0) + '|' + (st.ctimeMs || 0) +
+      '|' + st.mtimeMs + '|' + st.size;
     const hit = hashCache.get(key);
     if (hit) return hit;
     const digest = sha256Hex(fsImpl.readFileSync(file));
@@ -208,7 +216,14 @@ function createGeoAssets(deps) {
       if (!rec || rec.bytes !== st.size) {
         return { ok: false, reason: f + ' size does not match its recorded metadata' };
       }
-      if (rec.sha256 && fileSha256(file, st) !== String(rec.sha256).toLowerCase()) {
+      /* BUILD 2064 fix F2 (adversarial L-e): a meta.json without
+       * a per-file sha256 used to skip hash validation entirely.
+       * The hash is REQUIRED — its absence is corrupt metadata,
+       * never a pass. */
+      if (!rec.sha256 || !/^[0-9a-fA-F]{64}$/.test(String(rec.sha256))) {
+        return { ok: false, reason: f + ' metadata carries no valid sha256' };
+      }
+      if (fileSha256(file, st) !== String(rec.sha256).toLowerCase()) {
         return { ok: false, reason: f + ' hash does not match its recorded metadata' };
       }
       sizes[f] = st.size;
@@ -257,9 +272,16 @@ function createGeoAssets(deps) {
    * updated dir when present, the variable stripped otherwise. */
   function xrayEnv(baseEnv) {
     const env = Object.assign({}, baseEnv || {});
+    /* BUILD 2064 fix F2 (adversarial M-3): Windows environment
+     * names are case-insensitive — strip EVERY case variant
+     * (xray_location_asset, Xray_Location_Asset, ...) before
+     * setting the one canonical key, or a lowercase inherited /
+     * renderer-supplied variant survives and races it. */
+    for (const k of Object.keys(env)) {
+      if (k.toUpperCase() === 'XRAY_LOCATION_ASSET') delete env[k];
+    }
     const dir = assetDir();
     if (dir) env.XRAY_LOCATION_ASSET = dir;
-    else delete env.XRAY_LOCATION_ASSET;
     return env;
   }
 
@@ -327,7 +349,17 @@ function createGeoAssets(deps) {
       try {
         child = spawnImpl(exe, ['run', '-test', '-config', tmp], {
           windowsHide: true,
-          env: Object.assign({}, process.env, { XRAY_LOCATION_ASSET: dir }),
+          env: (() => {
+            /* M-3: same case-variant strip as xrayEnv — a
+             * lowercase inherited variant must not race the
+             * staging dir on Windows. */
+            const e = Object.assign({}, process.env);
+            for (const k of Object.keys(e)) {
+              if (k.toUpperCase() === 'XRAY_LOCATION_ASSET') delete e[k];
+            }
+            e.XRAY_LOCATION_ASSET = dir;
+            return e;
+          })(),
         });
       } catch (e) {
         try { fsImpl.unlinkSync(tmp); } catch { /* gone */ }
@@ -335,8 +367,11 @@ function createGeoAssets(deps) {
         return reject(new Error('geo update: could not start the Xray core test (' + e.message + ')'));
       }
       let stderr = '';
-      if (child.stderr) child.stderr.on('data', (d) => { stderr += String(d).slice(-2000); });
-      if (child.stdout) child.stdout.on('data', (d) => { stderr += String(d).slice(-2000); });
+      /* BUILD 2064 fix F2 (adversarial L-e): truncate the
+       * ACCUMULATOR, not just each chunk — `+= slice(-2000)`
+       * grew without bound on a chatty core. */
+      if (child.stderr) child.stderr.on('data', (d) => { stderr = (stderr + String(d)).slice(-2000); });
+      if (child.stdout) child.stdout.on('data', (d) => { stderr = (stderr + String(d)).slice(-2000); });
       const timer = setTimeout(() => {
         try { child.kill(); } catch { /* gone */ }
         cleanup();
@@ -441,6 +476,12 @@ function createGeoAssets(deps) {
   }
 
   function reset() {
+    /* Known residual (adversarial L-e, noted): a reset landing
+     * between a spawn path's assetDir() read and the core start
+     * can delete `current` under that one spawn — the connect
+     * fails by name and the next start uses bundled. Fail-safe
+     * (no leak, no wrong assets); closing it needs spawn-owner
+     * coordination this module does not have. */
     if (updateInFlight) throw new Error('geo update is in progress — wait for it to finish before resetting');
     const base = baseDir();
     if (base) {

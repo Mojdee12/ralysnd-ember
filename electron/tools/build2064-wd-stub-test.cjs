@@ -22,7 +22,7 @@ const srcRepo = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8');
 /* ---------- L-10: lanternProofVerdict, every branch ---------- */
 const ctrl = src('renderer/controllers.js');
 {
-  const vStart = ctrl.indexOf('function lanternProofVerdict');
+  const vStart = ctrl.indexOf('function normalizeExitIp'); // F2 M-1 helper rides the extraction
   const vEnd = ctrl.indexOf('async function systemExitIp', vStart);
   check('L-10 verdict extractable', vStart >= 0 && vEnd > vStart);
   const verdict = eval(ctrl.slice(vStart, vEnd) + ';lanternProofVerdict');
@@ -47,6 +47,28 @@ const ctrl = src('renderer/controllers.js');
     /let baselineIp = await systemExitIp\(6000\);\s*\n\s*if \(!baselineIp && !this\._gen\.stale\(gen\)\) baselineIp = await systemExitIp\(6000\);/.test(ctrl));
   check('L-10 no fetch-only pass text remains',
     !ctrl.includes('no baseline exit IP to compare'));
+  /* F2 adversarial M-1: cross-family / representation mismatch
+   * must never pass as "exit changed". */
+  const v6base = verdict({ fetchOk: true, baselineIp: '2001:db8::1', exitIp: '203.0.113.7' });
+  check('F2 M-1 v6 baseline + v4 exit (same host direct) -> fail unverified',
+    v6base.ok === false && /different IP families/.test(v6base.reason) &&
+    /unverified, not changed/.test(v6base.reason), v6base.reason);
+  check('F2 M-1 v4 baseline + v6 exit -> fail unverified',
+    verdict({ fetchOk: true, baselineIp: '203.0.113.7', exitIp: '2001:db8::1' }).ok === false);
+  check('F2 M-1 v6 compressed vs expanded same address -> fail (did not change)',
+    verdict({ fetchOk: true, baselineIp: '2001:0db8:0000:0000:0000:0000:0000:0001',
+      exitIp: '2001:DB8::1' }).ok === false &&
+    /did not change/.test(verdict({ fetchOk: true,
+      baselineIp: '2001:db8:0:0:0:0:0:1', exitIp: '2001:db8::1' }).reason));
+  check('F2 M-1 v6 embedded-v4 tail equals hex form -> fail',
+    verdict({ fetchOk: true, baselineIp: '::ffff:203.0.113.7',
+      exitIp: '0:0:0:0:0:ffff:cb00:7107' }).ok === false);
+  check('F2 M-1 genuine same-family change passes (v6 and v4)',
+    verdict({ fetchOk: true, baselineIp: '2001:db8::1', exitIp: '2001:db8::2' }).ok === true &&
+    verdict({ fetchOk: true, baselineIp: '203.0.113.7', exitIp: '198.51.100.9' }).ok === true);
+  check('F2 M-1 unparseable read -> fail unverified, never pass',
+    verdict({ fetchOk: true, baselineIp: '999.1.1.1', exitIp: '5.6.7.8' }).ok === false &&
+    verdict({ fetchOk: true, baselineIp: '1.2.3.4', exitIp: 'not-an-ip' }).ok === false);
 }
 
 /* ---------- L-10: systemExitIp two vendors (real code) ---------- */
@@ -199,6 +221,37 @@ const ctrl = src('renderer/controllers.js');
     enc.engineSettings.a === 1 && enc.lantern.selectedServer === 'mine' &&
     enc.lanternSessions.length === 1 && enc.subscriptions.length === 1,
     JSON.stringify(enc));
+
+  /* F2 adversarial L-g: ENCRYPTED restore omitting sections
+   * resets them (confirm promises Replace ALL for both kinds),
+   * and quota survives the subscription allowlist sanitized. */
+  const encAbsent = {};
+  const encAbsentForced = B.sanitizeRestoredStoreExtras(encAbsent, [], { encrypted: true });
+  check('F2 L-g encrypted absent sections injected + reported',
+    JSON.stringify(encAbsent.subscriptions) === '[]' &&
+    JSON.stringify(encAbsent.groups) === '[]' &&
+    JSON.stringify(encAbsent.engineSettings) === '{}' &&
+    JSON.stringify(encAbsent.lantern) === '{"privateServers":[],"selectedServer":null}' &&
+    Array.isArray(encAbsent.lanternSessions) && encAbsent.lanternSessions.length === 0 &&
+    ['subscriptions', 'groups', 'engineSettings', 'lantern', 'lanternSessions']
+      .every(k => encAbsentForced.includes(k)),
+    JSON.stringify({ encAbsent, encAbsentForced }));
+  const B2 = vm.runInContext('({ sanitizeRestoredSubscription })', ctx);
+  const subQ = B2.sanitizeRestoredSubscription(
+    { id: 's1', name: 'S', quota: { upload: 5, download: -2, total: 100,
+        expire: 1893456000, evil: 'x' }, quotaAt: 12345 },
+    { encrypted: false });
+  check('F2 L-g quota survives restore allowlist, shape-sanitized',
+    subQ && JSON.stringify(subQ.quota) ===
+      '{"upload":5,"download":0,"total":100,"expire":1893456000}' &&
+    subQ.quotaAt === 12345 && !('evil' in subQ.quota),
+    JSON.stringify(subQ));
+  const subQBad = B2.sanitizeRestoredSubscription(
+    { id: 's2', name: 'S', quota: { upload: 'x', expire: 99999999999999 } },
+    { encrypted: true });
+  check('F2 L-g absurd quota expiry clamped on restore, no NaN date',
+    subQBad && subQBad.quota.expire === 0 && subQBad.quota.upload === 0,
+    JSON.stringify(subQBad));
 
   /* ---------- L-9: Mozilla delta locks (source tripwires) ---------- */
   const dash = srcRepo('core/internal/service/dashboard.go');

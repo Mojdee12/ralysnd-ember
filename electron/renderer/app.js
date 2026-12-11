@@ -657,8 +657,10 @@ async function syncSubsProfilesToStore() {
           hwid: '', autoUpdate: false, lastFetchedAt: grp.updatedAt });
         store.subscriptions = [...(store.subscriptions || []), rec];
       }
-      if (rec && JSON.stringify(rec.quota || null) !== JSON.stringify(grp.quota || null)) {
+      if (rec && (JSON.stringify(rec.quota || null) !== JSON.stringify(grp.quota || null) ||
+          (Number(rec.quotaAt) || 0) !== (Number(grp.quotaAt) || Number(grp.updatedAt) || 0))) {
         rec.quota = grp.quota || null;
+        rec.quotaAt = Number(grp.quotaAt) || Number(grp.updatedAt) || 0; // F2 L-b
         quotaTouched = true;
       }
     }
@@ -755,6 +757,7 @@ function normalizeSubscription(s) {
   /* BUILD 2064 (L-2): panel quota/expiry from the last fetch's
    * subscription-userinfo header; null = none reported. */
   if (s.quota === undefined) s.quota = null;
+  if (s.quotaAt === undefined) s.quotaAt = 0; // F2 L-b: quota freshness
   return s;
 }
 async function fetchSubscriptionBody(url, hwid, opts) {
@@ -900,6 +903,7 @@ async function importSubscription(url, existing) {
    * fetch with no header clears a stale quota instead of
    * presenting it as current. */
   sub.quota = fetchedSub.quota || null;
+  sub.quotaAt = Date.now(); // F2 L-b: record quota is the fresh one now
   const { profiles, errors, duplicates } = EP.parseSubscriptionBody(body);
   if (!profiles.length) throw new Error('No usable configs in that subscription' + (errors.length ? ' (' + errors.length + ' unparseable lines)' : ''));
   if (existing) {
@@ -986,8 +990,10 @@ async function syncOneSubToStore(subId) {
     ? (S.subscriptionGroups() || []).find(g => g.id === subId) : null;
   if (grp && grp.updatedAt) {
     const rec = (store.subscriptions || []).find(x => x && x.id === subId);
-    if (rec && JSON.stringify(rec.quota || null) !== JSON.stringify(grp.quota || null)) {
+    if (rec && (JSON.stringify(rec.quota || null) !== JSON.stringify(grp.quota || null) ||
+        (Number(rec.quotaAt) || 0) !== (Number(grp.quotaAt) || Number(grp.updatedAt) || 0))) {
       rec.quota = grp.quota || null;
+      rec.quotaAt = Number(grp.quotaAt) || Number(grp.updatedAt) || 0; // F2 L-b
       await persistSubscriptions();
     }
   }
@@ -1812,11 +1818,18 @@ async function paintV2raySubs() {
         (autoRec.nextAutoAt ? ', next ' + fmtTime(autoRec.nextAutoAt) : '') +
         (autoRec.autoFailures ? ' \u00b7 ' + autoRec.autoFailures + ' failed attempt(s), backing off' : '')
       : '';
-    /* BUILD 2064 (L-2): quota/expiry from the panel header —
-     * live group first, persisted record as the boot fallback;
-     * no header ever = no quota text (never invented). */
+    /* BUILD 2064 (L-2) + fix F2 (adversarial L-b): quota from
+     * whichever source was fetched later (group vs record —
+     * a store-only refresh updates only the record); a quota
+     * left beside a fetch error is labelled last-known, never
+     * presented as current. No header ever = no quota text. */
     const quotaRec = (store.subscriptions || []).find(x => x && x.id === g.id);
-    const quotaText = EP.subscriptionQuotaText(g.quota || (quotaRec && quotaRec.quota) || null, Date.now());
+    const quotaPick = EP.pickSubscriptionQuota(g, quotaRec || null);
+    const quotaStale = quotaPick.quota && (g.quotaStale === true ||
+      (quotaPick.source === 'record' && !!(quotaRec && quotaRec.lastAutoError) &&
+        quotaPick.at <= (Number(quotaRec.lastAutoAt) || 0)));
+    const quotaText = EP.subscriptionQuotaText(quotaPick.quota, Date.now()) +
+      (quotaStale ? ' (last known — refresh failed)' : '');
     const meta = (g.profiles || []).length + ' server' + ((g.profiles || []).length === 1 ? '' : 's') +
       ' \u00b7 Updated ' + fmtTime(g.updatedAt) + autoMeta +
       (quotaText ? ' \u00b7 ' + esc(quotaText) : '') +
@@ -4927,6 +4940,12 @@ function sanitizeRestoredSubscription(s, opts) {
   }
   out.updatedAt = Number.isFinite(s.updatedAt) ? s.updatedAt : 0;
   out.lastFetchedAt = Number.isFinite(s.lastFetchedAt) ? s.lastFetchedAt : out.updatedAt;
+  /* BUILD 2064 fix F2 (adversarial L-g): quota survives the
+   * restore allowlist, shape-sanitized (numbers only, clamped
+   * expiry, unknown keys dropped) — it used to be dropped, so
+   * a restored sub lost its quota until the next fetch. */
+  out.quota = EP.sanitizeSubscriptionQuota(s.quota);
+  out.quotaAt = (Number.isFinite(s.quotaAt) && s.quotaAt > 0) ? s.quotaAt : 0;
   if (encrypted) {
     out.hwid = typeof s.hwid === 'string' ? s.hwid.slice(0, 256) : '';
     out.autoUpdate = s.autoUpdate === true;
@@ -5019,6 +5038,20 @@ function sanitizeRestoredStoreExtras(clean, profiles, opts) {
     forced.push('lantern');
     clean.lanternSessions = []; forced.push('lanternSessions');
   } else {
+    /* BUILD 2064 fix F2 (adversarial L-g): an ENCRYPTED restore
+     * omitting sections used to leave this machine's sections
+     * in place while the confirm promises "Replace ALL Ember
+     * data (... engine and Lantern state)" for both kinds.
+     * Absent sections get the same injected resets as plain;
+     * carried sections keep the owner's values below. */
+    if (!('subscriptions' in clean)) { clean.subscriptions = []; forced.push('subscriptions'); }
+    if (!('groups' in clean)) { clean.groups = []; forced.push('groups'); }
+    if (!('engineSettings' in clean)) { clean.engineSettings = {}; forced.push('engineSettings'); }
+    if (!('lantern' in clean)) {
+      clean.lantern = { privateServers: [], selectedServer: null };
+      forced.push('lantern');
+    }
+    if (!('lanternSessions' in clean)) { clean.lanternSessions = []; forced.push('lanternSessions'); }
     if ('engineSettings' in clean &&
         (!clean.engineSettings || typeof clean.engineSettings !== 'object' || Array.isArray(clean.engineSettings))) {
       clean.engineSettings = {}; forced.push('engineSettings');
