@@ -124,8 +124,9 @@ async function bridgeArgs(perApp) {
     (ctrl.match(/perApp:/g) || []).length >= 2);
   check('H-6 Lantern proof verdict: unchanged exit IP fails',
     ctrl.includes('the exit IP did not change'));
-  check('H-6 Connected stamped only after proof',
-    /const proof = await this\._trafficProof\(baselineIp, gen\);[\s\S]{0,900}engineState\.set\('lantern', 'Connected'\)/.test(ctrl));
+  check('H-6 Connected stamped only after proof [2064 M-2R: dual-family baselineIps]',
+    /const proof = await this\._trafficProof\(baselineIps, gen\);[\s\S]{0,900}engineState\.set\('lantern', 'Connected'\)/.test(ctrl) &&
+    ctrl.indexOf("engineState.set('lantern', 'Connected')") > ctrl.indexOf('await this._trafficProof(baselineIps, gen)'));
   check('H-6 proof failure disconnects instead of Connected',
     ctrl.includes('traffic was not proven through its tunnel'));
   check('H-6 session bytes recorded from controller counters',
