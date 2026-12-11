@@ -360,5 +360,59 @@ check('F-3 QR round-trip with UTF-8 name in vmess payload',
   }
 }
 
+/* ---------- BUILD 2063 fix3 locks (RR2-1/RR2-3) ---------- */
+{
+  /* RR2-1: realistic-FQDN probe set + geosite inverse anywhere.
+   * These sole-matcher direct rules were ACCEPTED and compiled
+   * into the built config before fix3. */
+  const rr21Bad = [
+    { domain: ['regexp:\\.[a-z]{2,}$'], outboundTag: 'direct' },
+    { domain: ['regexp:^[a-z0-9-]+(\\.[a-z0-9-]+)*\\.[a-z]{2,}$'], outboundTag: 'direct' },
+    { domain: ['geosite:geolocation-!cn'], outboundTag: 'direct' },
+    { domain: ['geosite:geolocation-!cn@ads'], outboundTag: 'direct' },
+    { type: 'field', domain: ['geosite:geolocation-!cn'], outboundTag: 'direct' },
+    { type: 'field', domain: ['regexp:\\.[a-z]{2,}$'], outboundTag: 'direct' },
+    { ip: ['geoip:geolocation-!cn'], outboundTag: 'direct' },
+  ];
+  rr21Bad.forEach((rule, i) =>
+    check('RR2-1 catch-all ' + (i + 1) + ' rejected', throws(() => P.compileRoutingRules([rule]), /catch-all/)));
+  check('RR2-1 built config refuses the FQDN-regexp + geosite-inverse direct rules (re-probe)',
+    throws(() => P.buildXrayConfig(prof, { customRules: [rr21Bad[0]] }), /catch-all/) &&
+    throws(() => P.buildXrayConfig(prof, { customRules: [rr21Bad[2]] }), /catch-all/));
+  const rr21Good = [
+    { domain: ['geosite:category-ads-all'], outboundTag: 'direct' },
+    { domain: ['geosite:geolocation-cn'], outboundTag: 'direct' },
+    { domain: ['regexp:^.*\\.example\\.com$'], outboundTag: 'direct' },
+    { domain: ['domain:ir', 'domain:cn'], outboundTag: 'direct' },
+  ];
+  rr21Good.forEach((rule, i) =>
+    check('RR2-1 near-miss legit rule ' + (i + 1) + ' still accepted',
+      P.compileRoutingRules([rule]).rules.length === 1));
+  /* RR2-3: two sole-matcher direct rules tiling the space. */
+  const rr23Bad = [
+    [{ ip: ['0.0.0.0/1'], outboundTag: 'direct' }, { ip: ['128.0.0.0/1'], outboundTag: 'direct' }],
+    [{ protocol: ['http', 'tls'], outboundTag: 'direct' }, { protocol: ['quic', 'bittorrent'], outboundTag: 'direct' }],
+    [{ port: '1-1000', outboundTag: 'direct' }, { port: '1001-65535', outboundTag: 'direct' }],
+    [{ network: ['tcp'], outboundTag: 'direct' }, { network: ['udp'], outboundTag: 'direct' }],
+    [{ domain: ['regexp:\\.[a-z]{2,}$'], port: '443', outboundTag: 'direct' },
+     { domain: ['regexp:\\.[a-z]{2,}$'], port: '80', outboundTag: 'direct' }], // narrowed: must NOT throw (checked below)
+  ];
+  rr23Bad.slice(0, 4).forEach((rules, i) =>
+    check('RR2-3 two-rule direct tiling ' + (i + 1) + ' rejected (compile + validate + built config)',
+      throws(() => P.compileRoutingRules(rules), /catch-all across rules/) &&
+      throws(() => P.validateRoutingRules(rules), /catch-all across rules/) &&
+      throws(() => P.buildXrayConfig(prof, { customRules: rules }), /catch-all across rules/)));
+  check('RR2-3 narrowed/port-split + disabled-half + block tiling still accepted',
+    P.compileRoutingRules(rr23Bad[4]).rules.length === 2 &&
+    P.compileRoutingRules([{ ip: ['0.0.0.0/1'], outboundTag: 'direct' },
+      { ip: ['128.0.0.0/1'], outboundTag: 'direct', enabled: false }]).rules.length === 1 &&
+    P.compileRoutingRules([{ ip: ['0.0.0.0/1'], outboundTag: 'block' },
+      { ip: ['128.0.0.0/1'], outboundTag: 'block' }]).rules.length === 2 &&
+    P.compileRoutingRules([{ domain: ['domain:ir'], outboundTag: 'direct' },
+      { domain: ['domain:cn'], outboundTag: 'direct' },
+      { ip: ['10.0.0.0/8'], outboundTag: 'direct' },
+      { port: '80', outboundTag: 'direct' }, { port: '443', outboundTag: 'direct' }]).rules.length === 5);
+}
+
 console.log('\nbuild2063-wc: ' + pass + ' pass, ' + fail + ' fail');
 process.exit(fail ? 1 : 0);

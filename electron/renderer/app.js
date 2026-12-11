@@ -4748,23 +4748,46 @@ function sanitizeRestoredSubscription(s, opts) {
  * restore resets engineSettings/lantern/lanternSessions
  * (credential-bearing or untyped bags — see backupStrippedStore)
  * and reports them; encrypted restore shape-sanitizes them.
- * selectedEngine is enum-clamped, selectedProfileId must name
- * a restored profile, groups (no consumer) must be a string
- * list or drop. Mutates `clean`, returns forced names. */
+ * groups (no consumer) must be a string list or drop.
+ * BUILD 2063 fix3 (RR2-2): plain restore must not transplant
+ * steering/bookkeeping either — a crafted plain backup naming
+ * selectedEngine 'v2ray' + selectedProfileId of a restored
+ * profile carrying inline credentials planted a selected,
+ * immediately connectable attacker profile, version:99
+ * transplanted a foreign schema version, and a future
+ * lastDailyReportDate suppressed the daily report. Plain
+ * restore therefore resets selection to the safe default
+ * (mozilla, no profile selected — injected even when the
+ * backup omits the keys, so a pre-restore selection cannot
+ * land on a replaced profile), drops version (this machine's
+ * schema version stays), and clears the report date; each
+ * change is reported. Encrypted restore (passphrase =
+ * consent) keeps the owner's values, enum/shape-clamped as
+ * before. Mutates `clean`, returns forced names. */
 function sanitizeRestoredStoreExtras(clean, profiles, opts) {
   const encrypted = !!(opts && opts.encrypted);
   const forced = [];
-  if ('selectedEngine' in clean && !ENGINES.includes(clean.selectedEngine)) {
-    clean.selectedEngine = 'mozilla'; forced.push('selectedEngine');
-  }
-  if ('selectedProfileId' in clean && clean.selectedProfileId != null &&
-      !profiles.some(p => p.id === clean.selectedProfileId)) {
-    clean.selectedProfileId = null; forced.push('selectedProfileId');
-  }
-  if ('version' in clean && typeof clean.version !== 'number') { delete clean.version; forced.push('version'); }
-  if ('lastDailyReportDate' in clean &&
-      !(typeof clean.lastDailyReportDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(clean.lastDailyReportDate))) {
-    clean.lastDailyReportDate = ''; forced.push('lastDailyReportDate');
+  if (!encrypted) {
+    if (clean.selectedEngine !== 'mozilla') forced.push('selectedEngine');
+    clean.selectedEngine = 'mozilla';
+    if (clean.selectedProfileId != null) forced.push('selectedProfileId');
+    clean.selectedProfileId = null;
+    if ('version' in clean) { delete clean.version; forced.push('version'); }
+    if (clean.lastDailyReportDate) forced.push('lastDailyReportDate');
+    clean.lastDailyReportDate = '';
+  } else {
+    if ('selectedEngine' in clean && !ENGINES.includes(clean.selectedEngine)) {
+      clean.selectedEngine = 'mozilla'; forced.push('selectedEngine');
+    }
+    if ('selectedProfileId' in clean && clean.selectedProfileId != null &&
+        !profiles.some(p => p.id === clean.selectedProfileId)) {
+      clean.selectedProfileId = null; forced.push('selectedProfileId');
+    }
+    if ('version' in clean && typeof clean.version !== 'number') { delete clean.version; forced.push('version'); }
+    if ('lastDailyReportDate' in clean &&
+        !(typeof clean.lastDailyReportDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(clean.lastDailyReportDate))) {
+      clean.lastDailyReportDate = ''; forced.push('lastDailyReportDate');
+    }
   }
   if ('groups' in clean) {
     if (Array.isArray(clean.groups) && clean.groups.every(g => typeof g === 'string')) {

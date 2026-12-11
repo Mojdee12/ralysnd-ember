@@ -461,9 +461,15 @@ const CREDENTIAL_SEGMENTS = new Set(['password', 'passwd', 'psk', 'uuid',
 function isCredentialKeyName(k) {
   const name = String(k || '');
   if (name === 'publicKey' || name === 'enableSessionResumption') return false;
+  /* BUILD 2063 fix3 (RR2-4): digit-suffixed credential names
+   * (password1, apikey2, token2, session2) are the same
+   * credential with a counter — strip trailing digits per
+   * segment before matching (monkey1/authority2 stay public:
+   * their stripped forms are still not credential segments). */
   const segs = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .split(/[^A-Za-z0-9]+/).filter(Boolean).map(x => x.toLowerCase());
+    .split(/[^A-Za-z0-9]+/).filter(Boolean)
+    .map(x => x.toLowerCase().replace(/\d+$/, ''));
   /* preSharedKey segments to pre/shared/key — `key` catches it;
    * apiKey -> api/key likewise. */
   if (segs.some(seg => CREDENTIAL_SEGMENTS.has(seg))) return true;
@@ -474,7 +480,7 @@ function isCredentialKeyName(k) {
    * suffixes) on the separator-stripped lowercase name, without
    * substring-matching `key`/`auth` alone (monkey/authority
    * stay public, L-R1). */
-  const flat = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const flat = name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/\d+$/, ''); // RR2-4: apikey2 -> apikey
   if (['accesstoken', 'refreshtoken', 'idtoken', 'authtoken',
     'bearertoken', 'sessionid', 'sessiontoken', 'sessionkey',
     'clientsecret', 'appsecret', 'authvalue', 'authcode',
@@ -490,12 +496,17 @@ function isCredentialKeyName(k) {
 function safeDisplayName(value, fallback) {
   const n = String(value == null ? '' : value).trim();
   if (!n) return fallback;
-  const credAssign = /(?:^|[\s?&;,])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|auth|token|password|passwd|secret|uuid|psk|api[_-]?key|credential|session)\s*=/i;
+  /* BUILD 2063 fix3 (RR2-4): colon form and the Bearer scheme
+   * are the same leak as token=… — `token: SENTINEL`,
+   * `Authorization: Bearer SENTINEL` and a bare
+   * `Bearer SENTINEL` name/group persisted verbatim. */
+  const credAssign = /(?:^|[\s?&;,])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|authorization|auth|token|password|passwd|secret|uuid|psk|api[_-]?key|credential|session|bearer)\s*[:=]/i;
+  const bearerScheme = /\bbearer\s+\S{4,}/i;
   const jwt = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/;
   if (/:\/\//.test(n)) {
     try { return new URL(n).hostname || fallback; } catch { return fallback; }
   }
-  if (credAssign.test(n) || jwt.test(n)) return fallback;
+  if (credAssign.test(n) || bearerScheme.test(n) || jwt.test(n)) return fallback;
   /* scheme:secret@host or user:pass@host (no //): keep host. */
   const at = n.lastIndexOf('@');
   if (at > 0 && n.slice(0, at).includes(':')) {
@@ -512,6 +523,17 @@ function safeDisplayName(value, fallback) {
  * whole value is credential-bearing, so the whole value goes
  * to the vault and merge restores it byte-for-byte. */
 const OPAQUE_PARAM_KEYS = ['finalMask', 'xhttpExtra', 'echOutbound', 'headers'];
+/* BUILD 2063 fix3 (RR2-4): a header BAG is opaque whatever
+ * the parser called it — params.httpHeaders:{'X-Custom':…}
+ * persisted in the public half because only the exact name
+ * 'headers' was wholesale-vaulted. Any key whose flattened
+ * name ends in header/headers (httpHeaders, requestHeaders,
+ * wsHeaders, extra_headers) vaults wholesale at any depth;
+ * merge restores it byte-for-byte, so nothing is lost. */
+function isOpaqueParamKey(k) {
+  if (OPAQUE_PARAM_KEYS.includes(k)) return true;
+  return /headers?$/.test(String(k || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
+}
 function isOpaqueValue(v) {
   if (typeof v === 'string') return v !== '';
   if (Array.isArray(v)) return v.length > 0;
@@ -543,7 +565,7 @@ function collectExtraSecrets(obj, prefix, out) {
      * depth — params.opts.headers:[{name,value}] persisted
      * because only top-level params.headers was vaulted. The
      * whole subtree rides extra at its path; merge restores it. */
-    if (OPAQUE_PARAM_KEYS.includes(k) && isOpaqueValue(v)) {
+    if (isOpaqueParamKey(k) && isOpaqueValue(v)) {
       out[JSON.stringify(segPath)] = v;
       continue;
     }
@@ -558,7 +580,7 @@ function scrubExtraSecrets(obj) {
   for (const k of Object.keys(obj)) {
     if (isDangerousSegment(k)) continue;
     const v = obj[k];
-    if (OPAQUE_PARAM_KEYS.includes(k) && isOpaqueValue(v)) continue; // RR-6: any depth
+    if (isOpaqueParamKey(k) && isOpaqueValue(v)) continue; // RR-6/RR2-4: any depth, any header-bag name
     if (v && typeof v === 'object') { out[k] = scrubExtraSecrets(v); continue; }
     if (isCredentialKeyName(k)) continue;
     out[k] = v;
@@ -604,7 +626,7 @@ function profileSecretsOf(p) {
   for (const k of Object.keys(p)) {
     if (k === 'params' || k === 'credRef' || CREDENTIAL_TOP_KEYS.includes(k)) continue;
     if (isDangerousSegment(k)) continue;
-    if (OPAQUE_PARAM_KEYS.includes(k) && isOpaqueValue(p[k])) {
+    if (isOpaqueParamKey(k) && isOpaqueValue(p[k])) {
       extraTop[JSON.stringify([k])] = p[k]; // RR-6: opaque at top level too
     } else if (p[k] && typeof p[k] === 'object') {
       /* RR-6 sibling: a nested top-level bag (opts.headers,
@@ -1685,7 +1707,11 @@ function ipTokenInterval(tok) {
   return null;
 }
 function ipTokensCoverAll(tokens) {
-  if (tokens.some(t => /^geoip:!/.test(t))) return true;
+  /* BUILD 2063 fix3 (RR2-1): an inverse category ANYWHERE in
+   * the name (geoip:geolocation-!cn, not only geoip:!cn) is a
+   * complement — it matches nearly everything outside the
+   * named set, so it is universal, never narrowing. */
+  if (tokens.some(t => t.startsWith('geoip:') && t.slice(6).includes('!'))) return true;
   for (const family of [4, 6]) {
     const ivs = tokens.map(ipTokenInterval).filter(x => x && x.family === family)
       .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
@@ -1702,15 +1728,30 @@ function ipTokensCoverAll(tokens) {
   }
   return false;
 }
-const DOMAIN_PROBE_HOSTS = ['a', 'ab', 'localhost', 'x.y',
-  'example.com', 'www.example.org', 'a-b.example.net',
+/* BUILD 2063 fix3 (RR2-1): every DOTTED probe is a realistic
+ * FQDN (labels + a >=2-char TLD, the shape every real internet
+ * hostname has). The old set carried 'x.y' — a 1-char TLD no
+ * real hostname has — so a sole direct rule
+ * regexp:\.[a-z]{2,}$ matched every real FQDN yet missed that
+ * one probe and was accepted + compiled. Dotted probes span
+ * short/long labels, digits, hyphens, punycode, subdomains and
+ * 2..6-char TLDs so a TLD-shape regexp cannot slip between
+ * them. Single-label probes stay for the all-hosts check. */
+const DOMAIN_PROBE_HOSTS = ['a', 'ab', 'localhost',
+  'x.yy', 'a1.bc', 'example.com', 'www.example.org', 'a-b.example.net',
   'gmail.com', 'qq.com', 'microsoft.com',
   '123.example.io', 'xn--nxasmq5b.example.ir', 'z9.q7.example.de',
   'host123.sub.domain.example.xyz', 'mail-server-01.example.top',
   'a1b2c3.example.site', 'node42.example.online',
-  'kxmprtvz.example.info', 'q.example.biz', 'w8.example.me'];
+  'kxmprtvz.example.info', 'q.example.biz', 'w8.example.me',
+  'cdn7.assets.example.museum', 'r2-d2.example.travel'];
 function domainTokenMatchesHost(tok, host) {
-  if (tok.startsWith('geosite:')) return tok.startsWith('geosite:!');
+  /* RR2-1: geosite:geolocation-!cn (inverse category, also
+   * with an @attr suffix) matches nearly every non-CN domain —
+   * any '!' in the category makes it a complement/universal,
+   * mirroring the geoip rule. Plain categories
+   * (geosite:category-ads-all, geosite:cn) stay narrowing. */
+  if (tok.startsWith('geosite:')) return tok.slice(8).includes('!');
   if (tok.startsWith('keyword:')) return host.includes(tok.slice(8).toLowerCase());
   if (tok.startsWith('full:')) return host === tok.slice(5).toLowerCase();
   if (tok.startsWith('domain:')) {
@@ -1724,6 +1765,17 @@ function domainTokenMatchesHost(tok, host) {
 }
 function domainTokensCoverAll(tokens) {
   if (!tokens.length) return false;
+  /* BUILD 2063 fix3 (RR2-3, recorded threshold): enumerating
+   * common TLDs (domain:com/org/net/io/ir/de/...) or keyword
+   * unions (.com/.org/.net/.io) covers most real traffic yet
+   * misses rare-TLD probes, so no finite probe set proves it
+   * universal, and a TLD-count bar would block legit
+   * multi-country direct rules (domain:ir + domain:cn + ...).
+   * That enumeration is therefore an inherent, editor-visible
+   * threshold — the user also has a legit direct-all preset,
+   * and plain restore resets customRules wholesale, so it is
+   * not a silent crafted-backup vector. Two-rule TILING that
+   * does tile the whole space is caught cross-rule below. */
   /* A <=1-char keyword matches nearly every host (the old
    * bar) even if a probe happens to lack that character. */
   if (tokens.some(t => t.startsWith('keyword:') && t.length <= 9)) return true;
@@ -1894,15 +1946,74 @@ function validateRawFieldRule(r, i) {
   }
   return r;
 }
+/* BUILD 2063 fix3 (RR2-3): cross-rule union for DIRECT rules.
+ * Per-rule validation cannot see two sole-matcher direct rules
+ * tiling the whole space between them (ip 0.0.0.0/1 in one,
+ * 128.0.0.0/1 in the next; protocol http+tls then
+ * quic+bittorrent; port halves; tcp then udp; domain tokens
+ * whose union matches every probe). Enabled direct rules with
+ * exactly ONE matcher group are pooled by group kind and the
+ * union must not be universal — the same bar a single rule
+ * already faces. A rule with a second, narrowing group is not
+ * pooled (its traffic is genuinely narrowed), and block/proxy
+ * tiling is not a leak direction. Disabled rules never pool. */
+function validateDirectRuleUnion(rules) {
+  const byKind = { domain: [], ip: [], source: [], port: [],
+    sourcePort: [], network: [], protocol: [] };
+  (Array.isArray(rules) ? rules : []).forEach((r, i) => {
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.enabled === false) return;
+    if (r.outboundTag !== 'direct') return;
+    const label = routingRuleLabel(r, i);
+    const groups = [];
+    const domain = ruleList(r.domain);
+    if (domain.length) groups.push(['domain', domain.map(t => validateDomainToken(t, label))]);
+    const ip = ruleList(r.ip);
+    if (ip.length) groups.push(['ip', ip.map(t => validateIpToken(t, label))]);
+    const source = ruleList(r.source);
+    if (source.length) groups.push(['source', source.map(t => validateIpToken(t, label))]);
+    const portRanges = parsePortSpec(r.port == null ? '' : String(r.port), label);
+    if (portRanges.length) groups.push(['port', portRanges]);
+    const sourcePortRanges = parsePortSpec(r.sourcePort == null ? '' : String(r.sourcePort), label);
+    if (sourcePortRanges.length) groups.push(['sourcePort', sourcePortRanges]);
+    const network = ruleList(r.network).map(x => x.toLowerCase());
+    if (network.length) groups.push(['network', network]);
+    const protocol = ruleList(r.protocol).map(x => x.toLowerCase());
+    if (protocol.length) groups.push(['protocol', protocol]);
+    if (ruleList(r.inboundTag).length) groups.push(['inboundTag', []]);
+    if (ruleList(r.user).length) groups.push(['user', []]);
+    if (r.attrs != null) groups.push(['attrs', []]);
+    if (groups.length !== 1) return;
+    const kind = groups[0][0];
+    if (byKind[kind]) byKind[kind].push(...groups[0][1]);
+  });
+  const checks = [
+    [domainTokensCoverAll(byKind.domain), 'every domain'],
+    [ipTokensCoverAll(byKind.ip), 'every IP'],
+    [ipTokensCoverAll(byKind.source), 'every source IP'],
+    [portRangesCoverAll(byKind.port), 'every port (1-65535)'],
+    [portRangesCoverAll(byKind.sourcePort), 'every source port'],
+    [byKind.network.includes('tcp') && byKind.network.includes('udp'), 'tcp+udp'],
+    [ROUTING_PROTOCOLS.every(x => byKind.protocol.includes(x)), 'every sniffed protocol'],
+  ];
+  for (const [covered, what] of checks) {
+    if (covered) {
+      throw new Error('Custom routing rules together match ' + what +
+        ' and route it direct — that is a catch-all across rules. Narrow them, or use a routing preset');
+    }
+  }
+}
 function validateRoutingRules(rules) {
   if (!Array.isArray(rules)) throw new Error('Custom routing rules must be a list');
-  return rules.map((r, i) => (r && r.type === 'field') ? validateRawFieldRule(r, i) : validateRoutingRule(r, i));
+  const out = rules.map((r, i) => (r && r.type === 'field') ? validateRawFieldRule(r, i) : validateRoutingRule(r, i));
+  validateDirectRuleUnion(rules); // RR2-3: two-rule tiling
+  return out;
 }
 /* Compile persisted rules to Xray field rules + balancers.
  * Disabled user rules are skipped; enabled invalid rules
  * throw. Raw {type:'field'} rules (2060 shape) pass verbatim
  * after the same outbound/matcher checks. */
 function compileRoutingRules(rules, poolInfo) {
+  validateDirectRuleUnion(rules); // RR2-3: built config gets the same cross-rule bar
   const out = [], balancers = [];
   const addBalancer = tag => {
     if (!balancers.some(b => b.tag === tag)) {

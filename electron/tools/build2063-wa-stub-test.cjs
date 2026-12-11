@@ -528,6 +528,46 @@ for (const [label, outbound, sentinels] of [
       JSON.stringify(P.mergeProfileSecrets(rr6.pub, rr6.secrets).params).includes('SENT-nested-hdr') &&
       JSON.stringify(P.mergeProfileSecrets(rr6.pub, rr6.secrets).params).includes('SENT-at'),
       JSON.stringify(rr6.pub));
+    /* RR2-2 plain restore must not select an attacker profile */
+    const selPlain = { selectedEngine: 'v2ray', selectedProfileId: 'p1',
+      version: 99, lastDailyReportDate: '2999-01-01' };
+    const selPlainForced = B.sanitizeRestoredStoreExtras(selPlain, [{ id: 'p1' }], { encrypted: false });
+    const selAbsent = {};
+    B.sanitizeRestoredStoreExtras(selAbsent, [{ id: 'p1' }], { encrypted: false });
+    const selEnc = { selectedEngine: 'v2ray', selectedProfileId: 'p1',
+      version: 3, lastDailyReportDate: '2026-12-01' };
+    const selEncForced = B.sanitizeRestoredStoreExtras(selEnc, [{ id: 'p1' }], { encrypted: true });
+    check('RR2-2 plain restore resets selection/version/report-date + reports; encrypted keeps owner values',
+      selPlain.selectedEngine === 'mozilla' && selPlain.selectedProfileId === null &&
+      !('version' in selPlain) && selPlain.lastDailyReportDate === '' &&
+      ['selectedEngine', 'selectedProfileId', 'version', 'lastDailyReportDate']
+        .every(k => selPlainForced.includes(k)) &&
+      selAbsent.selectedEngine === 'mozilla' && selAbsent.selectedProfileId === null &&
+      selAbsent.lastDailyReportDate === '' &&
+      selEnc.selectedEngine === 'v2ray' && selEnc.selectedProfileId === 'p1' &&
+      selEnc.version === 3 && selEnc.lastDailyReportDate === '2026-12-01' &&
+      selEncForced.length === 0,
+      JSON.stringify({ selPlain, selPlainForced, selEnc, selEncForced }));
+    /* RR2-4 scrub residuals: Bearer/token: names, header bags,
+     * digit-suffixed credential keys */
+    const rr24 = P.splitProfileSecrets({ id: 'rr24', protocol: 'vless', address: 'h', port: 443,
+      name: 'Bearer SENT-bearer', group: 'token: SENT-colon',
+      params: { uuid: 'u', httpHeaders: { 'X-Custom': 'SENT-hdr' },
+        opts: { requestHeaders: [{ name: 'A', value: 'SENT-reqhdr' }] },
+        password1: 'SENT-pw1', apikey2: 'SENT-ak2', token2: 'SENT-tok2',
+        monkey1: 'keep', authority2: 'keep2' } });
+    const rr24Merged = P.mergeProfileSecrets(rr24.pub, rr24.secrets);
+    check('RR2-4 Bearer/token: names + httpHeaders/requestHeaders + password1/apikey2 scrubbed, merge restores',
+      !JSON.stringify(rr24.pub).includes('SENT-') &&
+      rr24.pub.name === 'Profile' && rr24.pub.group === '' &&
+      rr24.pub.params.monkey1 === 'keep' && rr24.pub.params.authority2 === 'keep2' &&
+      rr24Merged.params.httpHeaders['X-Custom'] === 'SENT-hdr' &&
+      JSON.stringify(rr24Merged.params).includes('SENT-reqhdr') &&
+      rr24Merged.params.password1 === 'SENT-pw1' &&
+      rr24Merged.params.apikey2 === 'SENT-ak2' &&
+      P.safeDisplayName('DE Frankfurt 1', 'Profile') === 'DE Frankfurt 1' &&
+      P.safeDisplayName('tokenizer node', 'Profile') === 'tokenizer node',
+      JSON.stringify(rr24.pub));
     /* M-R10 + M-R11 source locks */
     const appSrc2 = src('renderer/app.js');
     const syncOne = appSrc2.slice(appSrc2.indexOf('async function syncOneSubToStore'),
