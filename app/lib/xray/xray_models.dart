@@ -1798,13 +1798,23 @@ class Subscription {
   double get usedFraction =>
       totalBytes > 0 ? (usedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
 
-  int get remainingDays {
+  int get remainingDays => remainingDaysAt(DateTime.now());
+
+  /// Days left as of [now] — the same math as
+  /// [remainingDays], but against an explicit clock so UI
+  /// can render it deterministically in tests (the
+  /// subscription goldens pin the clock — see
+  /// XrayController.nowForUi — and a fixed expiry would
+  /// otherwise still move "N days left" daily). Live
+  /// callers pass the wall clock, which is exactly
+  /// [remainingDays]. The build 2096 (L4) floor rule
+  /// lives here, once: ceil reported 4 days for 3.2
+  /// remaining, so the <=3-day low warning (quotaLow)
+  /// fired a day late.
+  int remainingDaysAt(DateTime now) {
     if (expireEpochSec <= 0) return -1;
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final d = (expireEpochSec - now) / 86400;
-    // Build 2096 (post-2095 audit L4): floor, not ceil —
-    // ceil reported 4 days for 3.2 remaining, so the
-    // <=3-day low warning (quotaLow) fired a day late.
+    final nowSec = now.millisecondsSinceEpoch ~/ 1000;
+    final d = (expireEpochSec - nowSec) / 86400;
     return d < 0 ? 0 : d.floor();
   }
 

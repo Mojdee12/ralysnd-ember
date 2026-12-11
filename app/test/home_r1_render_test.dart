@@ -29,6 +29,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:firefox_vpn/app_settings.dart';
 import 'package:firefox_vpn/core/core_controller.dart';
 import 'package:firefox_vpn/ui/app.dart';
+import 'package:firefox_vpn/ui/ember/ember_home.dart';
 import 'package:firefox_vpn/xray/xray_models.dart';
 
 import 'widget_test.dart' as wt;
@@ -160,7 +161,7 @@ Future<CoreController> _pumpShell(
     '${tmp.path}/xray/state.json',
   ).writeAsStringSync(jsonEncode(_storeDoc()));
 
-  final sinceMs = DateTime.now().millisecondsSinceEpoch - 161000;
+  final sinceMs = _pinnedNow.millisecondsSinceEpoch - 161000;
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(const MethodChannel('app/android'), (
@@ -228,11 +229,34 @@ Future<CoreController> _pumpShell(
   return core;
 }
 
+/// Build 2183 (W-CLOCKLEAK): the pinned "now" for the
+/// connected shot. The session age renders
+/// pinnedNow − sinceMs, exactly 02:41 every run, instead of
+/// the live clock's wandering seconds digit (the known
+/// wobble in the file header). The pump seeds sinceMs from
+/// this same instant; the test pins the controller's UI
+/// clock (XrayController.nowForUi) before the golden
+/// compare. Live behaviour is untouched — the seam defaults
+/// to the wall clock.
+final _pinnedNow = DateTime(2026, 12, 11, 8, 30);
+
+/// Pins the pumped shell's session clock to [_pinnedNow]
+/// and rebuilds, so the golden compare sees the fixed
+/// session age.
+Future<void> _pinSessionClock(WidgetTester tester) async {
+  final home = tester.widget<EmberHome>(find.byType(EmberHome));
+  home.xray.nowForUi = () => _pinnedNow;
+  home.xray.notifyListeners();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 60));
+}
+
 void main() {
   setUpAll(_loadRealFonts);
 
   testWidgets('render: home connected (pro3)', (tester) async {
     final core = await _pumpShell(tester, connected: true);
+    await _pinSessionClock(tester);
     await expectLater(
       find.byType(VpnApp),
       matchesGoldenFile('screenshots/home-r1-connected.png'),

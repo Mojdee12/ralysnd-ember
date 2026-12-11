@@ -404,6 +404,31 @@ class _ConnectCancelled implements Exception {
   const _ConnectCancelled();
 }
 
+/// Build 2183 (W-CLOCKLEAK): one cancellable delay for the
+/// adoption-proof wait (see [XrayController._proofDelay]).
+/// A bare `Future.delayed` owns a Timer no one can cancel;
+/// this owns the [Timer] itself, so [cancel] both stops the
+/// Timer and completes the waiter at once with `false`. When
+/// the Timer fires first, the waiter completes `true`.
+class _ProofWait {
+  _ProofWait(this.duration) {
+    _timer = Timer(duration, () {
+      if (!_completer.isCompleted) _completer.complete(true);
+    });
+  }
+
+  final Duration duration;
+  late final Timer _timer;
+  final Completer<bool> _completer = Completer<bool>();
+
+  Future<bool> get future => _completer.future;
+
+  void cancel() {
+    _timer.cancel();
+    if (!_completer.isCompleted) _completer.complete(false);
+  }
+}
+
 /// Build 2125 (audit A25-22): the store document's decode,
 /// top-level so it can run on a background isolate via
 /// compute() for large documents (see load()).
@@ -714,9 +739,28 @@ class XrayController extends ChangeNotifier {
   /// geo install) checks it between steps and stops.
   bool _disposed = false;
 
+  /// Build 2183 (W-CLOCKLEAK): the clock UI readouts render
+  /// "now" from — the home session age and the daily-report
+  /// header. A test seam in the tree's established shape
+  /// (a `DateTime Function()` field defaulting to
+  /// [DateTime.now], cf. `nowForWatchdog` on the Psiphon
+  /// controller): golden tests pin it to a fixed instant so
+  /// those readouts are deterministic run to run. It is
+  /// deliberately NOT `@visibleForTesting` — the product UI
+  /// reads it on every render, so the annotation would warn
+  /// at each call site. Nothing in the app ever assigns it,
+  /// so live behaviour is the wall clock, unchanged.
+  DateTime Function() nowForUi = DateTime.now;
+
   @override
   void dispose() {
     _disposed = true;
+    // Build 2183 (W-CLOCKLEAK): cancel any adoption-proof
+    // wait in flight — its Timer must not outlive the
+    // controller (a pending Timer at test teardown fails
+    // the test, and a disposed controller must not keep
+    // being polled by its own proof).
+    _cancelProofWait();
     // Build 2096 (post-2095 audit L17): the 30-minute
     // auto-update timer was never cancelled — a disposed
     // controller kept sweeping (and saving) forever.
@@ -13308,6 +13352,50 @@ class XrayController extends ChangeNotifier {
     return bridgeFetchProves(r);
   }
 
+  /// Build 2183 (W-CLOCKLEAK): one cancellable delay owned
+  /// by the adoption-proof wait. The wait used to be a bare
+  /// `Future.delayed` — a Timer with no cancel handle, so
+  /// a controller disposed (or a session ended) mid-proof
+  /// left a pending Timer behind: a widget test failed at
+  /// teardown whenever the pixels happened to match, and a
+  /// disposed controller kept being polled. The wait is now
+  /// a real [Timer] owned here: [cancel] cancels it and
+  /// completes the waiter at once with `false`, so the proof
+  /// returns `false` promptly with no Timer left pending.
+  /// When nothing cancels, the full duration elapses and
+  /// the waiter completes `true` — the proof window, the
+  /// grace, the outcomes and the journaling are unchanged.
+  final Set<_ProofWait> _proofWaits = {};
+
+  /// Awaits [duration] unless [_cancelProofWait] fires
+  /// first. Returns `true` when the full duration elapsed,
+  /// `false` when cancelled. A set (not one field) holds
+  /// the waits: a second proof for a new session can start
+  /// while the old session's proof is still winding down,
+  /// and a single handle would orphan the first wait's
+  /// Timer.
+  Future<bool> _proofDelay(Duration duration) async {
+    final wait = _ProofWait(duration);
+    _proofWaits.add(wait);
+    try {
+      return await wait.future;
+    } finally {
+      _proofWaits.remove(wait);
+    }
+  }
+
+  /// Cancels every adoption-proof wait in flight (dispose
+  /// / session end). Each waiter completes at once with
+  /// `false`, so its proof returns `false` promptly; the
+  /// proof's completion handler is a no-op for a dead or
+  /// disposed session, so no outcome is recorded.
+  void _cancelProofWait() {
+    for (final wait in _proofWaits.toList()) {
+      wait.cancel();
+    }
+    _proofWaits.clear();
+  }
+
   Future<bool> awaitXrayCarries(
     void Function() checkAlive, {
     bool freshProof = false,
@@ -13350,7 +13438,13 @@ class XrayController extends ChangeNotifier {
       if (exitInfo != null && await _bridgeProofPass(checkAlive)) {
         return true;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 800));
+      // Build 2183 (W-CLOCKLEAK): cancellable wait (see
+      // [_proofDelay]) — a dispose / session end mid-proof
+      // returns false at once instead of leaving a pending
+      // Timer behind. The 12 s window is unchanged.
+      if (!await _proofDelay(const Duration(milliseconds: 800))) {
+        return false;
+      }
     }
     checkAlive();
     if (!state.running) return false;
@@ -13386,7 +13480,12 @@ class XrayController extends ChangeNotifier {
           'coming back through the tunnel — one '
           'confirmation re-check after a short grace.',
     );
-    await Future<void>.delayed(const Duration(seconds: 5));
+    // Build 2183 (W-CLOCKLEAK): cancellable wait (see
+    // [_proofDelay]) — the same leak class as the 800 ms
+    // poll delay above. The 5 s grace is unchanged.
+    if (!await _proofDelay(const Duration(seconds: 5))) {
+      return false;
+    }
     checkAlive();
     await refreshState();
     if (!state.running) return false;
@@ -14726,6 +14825,14 @@ class XrayController extends ChangeNotifier {
   }
 
   Future<void> _stopTunnel() async {
+    // Build 2183 (W-CLOCKLEAK): the session is ending, so
+    // any adoption-proof wait in flight ends with it — the
+    // wait belongs to the ending session, and its
+    // completion handler is a no-op for a dead session
+    // anyway (it requires state.running and the same
+    // sinceMs). Cancelling only makes that exit prompt
+    // instead of after the next 800 ms tick.
+    _cancelProofWait();
     // Build 2183 (diag bundle, per-session markers): the
     // session-end line — the journal's closing bracket for
     // the start line refreshState wrote, so an export can

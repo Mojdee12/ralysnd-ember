@@ -1790,7 +1790,10 @@ class _ConnectedHero extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  _fmtSessionAge(xray.state.sinceMs),
+                  _fmtSessionAge(
+                    xray.state.sinceMs,
+                    now: xray.nowForUi(),
+                  ),
                   style: const TextStyle(
                     fontSize: Ember.fontDisplay,
                     fontWeight: FontWeight.w300,
@@ -1819,9 +1822,13 @@ class _ConnectedHero extends StatelessWidget {
 
 /// "04:12" / "01:04:12" for a session that started at
 /// [sinceMs] (build 2050); — before the first sample.
-String _fmtSessionAge(int sinceMs) {
+/// [now] is the clock the age is measured against — the
+/// wall clock by default; golden tests pass the pinned
+/// clock (see [XrayController.nowForUi]).
+String _fmtSessionAge(int sinceMs, {DateTime? now}) {
   if (sinceMs <= 0) return '\u2014';
-  var sec = (DateTime.now().millisecondsSinceEpoch - sinceMs) ~/ 1000;
+  var sec =
+      ((now ?? DateTime.now()).millisecondsSinceEpoch - sinceMs) ~/ 1000;
   if (sec < 0) sec = 0;
   String two(int v) => v.toString().padLeft(2, '0');
   final h = sec ~/ 3600;
@@ -1980,7 +1987,10 @@ class _SessionSummaryCardState extends State<_SessionSummaryCard> {
               // Build 2144 (reskin, pro5 detail sample): the
               // SESSION panel's big light value.
               Text(
-                _fmtSessionAge(xray.state.sinceMs),
+                _fmtSessionAge(
+                  xray.state.sinceMs,
+                  now: xray.nowForUi(),
+                ),
                 style: const TextStyle(
                   fontSize: Ember.fontDisplay,
                   fontWeight: FontWeight.w300,

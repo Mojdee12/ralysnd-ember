@@ -52,7 +52,13 @@ class DailyReportPage extends StatelessWidget {
         child: ListenableBuilder(
           listenable: xray,
           builder: (context, _) {
-            final now = DateTime.now();
+            // Build 2183 (W-CLOCKLEAK): the page's "today"
+            // reads the controller's UI clock (see
+            // [XrayController.nowForUi]) — the wall clock
+            // live, a pinned instant in golden tests, so
+            // the header date and the day's counts are
+            // deterministic run to run.
+            final now = xray.nowForUi();
             final journal = xray.problemJournal;
             final counts = journal.countsForDay(now);
             final events = journal.forDay(now);

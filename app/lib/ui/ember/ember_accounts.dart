@@ -1279,8 +1279,14 @@ class _SubBandState extends State<_SubBand> {
     final profiles = xray.profilesOf(sub);
     final health = sub.healthOf(profiles);
     final balancerOn = xray.settings.balancerGroupIds.contains(sub.id);
-    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    // Build 2183 (W-CLOCKLEAK): the expiry math reads the
+    // controller's UI clock (see XrayController.nowForUi) —
+    // the wall clock live, a pinned instant in the
+    // subscription goldens, so "expired" and "N days left"
+    // are deterministic run to run.
+    final nowSec = xray.nowForUi().millisecondsSinceEpoch ~/ 1000;
     final expired = sub.expireEpochSec > 0 && sub.expireEpochSec <= nowSec;
+    final daysLeft = sub.remainingDaysAt(xray.nowForUi());
     const actionStyle = TextStyle(
       fontSize: Ember.fontSmall,
       fontWeight: FontWeight.w700,
@@ -1407,8 +1413,8 @@ class _SubBandState extends State<_SubBand> {
                   Text(
                     expired
                         ? AppLocalizations.of(context).emberLabelExpired
-                        : sub.remainingDays > 0
-                        ? l.daysLeft(latDigits(sub.remainingDays))
+                        : daysLeft > 0
+                        ? l.daysLeft(latDigits(daysLeft))
                         : AppLocalizations.of(context).emberAccountsExpiresToday,
                     style: Ember.caption.copyWith(
                       color: sub.quotaLow ? Ember.red : null,

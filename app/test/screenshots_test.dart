@@ -140,8 +140,13 @@ XrayController _sampleXray() {
       uploadBytes: 12 << 30,
       downloadBytes: 30 << 30,
       totalBytes: 100 << 30,
+      // Build 2183 (W-CLOCKLEAK): fixed expiry dates — the
+      // cards render "expires 2027-01-01" / "expires
+      // 2026-12-17" every run instead of now+21d / now+6d
+      // dates that move daily. The "updated ago" lines stay
+      // relative (always "3h ago" / "1d ago").
       expireEpochSec:
-          now.add(const Duration(days: 21)).millisecondsSinceEpoch ~/ 1000,
+          DateTime(2027, 1, 1).millisecondsSinceEpoch ~/ 1000,
       lastUpdatedMs: now
           .subtract(const Duration(hours: 3))
           .millisecondsSinceEpoch,
@@ -155,7 +160,7 @@ XrayController _sampleXray() {
       downloadBytes: 31 << 30,
       totalBytes: 50 << 30,
       expireEpochSec:
-          now.add(const Duration(days: 6)).millisecondsSinceEpoch ~/ 1000,
+          DateTime(2026, 12, 17).millisecondsSinceEpoch ~/ 1000,
       lastUpdatedMs: now
           .subtract(const Duration(days: 1))
           .millisecondsSinceEpoch,
@@ -394,6 +399,12 @@ void main() {
     wt.stillMotion(tester);
     _phone(tester);
     final xray = _sampleXray();
+    // Build 2183 (W-CLOCKLEAK): the cards' "expired" and
+    // "N days left" read the controller's UI clock — pinned
+    // here to the same fixed instant the expiries are seeded
+    // from, so both the dates and the counts are
+    // deterministic run to run.
+    xray.nowForUi = () => DateTime(2026, 12, 11, 8, 30);
     await tester.pumpWidget(
       _ground(
         EmberAccounts(core: _deadCore(), xray: xray, v2ray: true),

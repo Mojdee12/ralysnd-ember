@@ -600,7 +600,14 @@ void main() {
     _device(tester);
     final xray = XrayController();
     addTearDown(xray.dispose);
-    final now = DateTime.now();
+    // Build 2183 (W-CLOCKLEAK): the report's "today" is
+    // pinned to a fixed date — the header date and the day's
+    // counts are deterministic run to run instead of moving
+    // with the calendar. The seeded events below are
+    // recorded on that same date.
+    final day = DateTime(2026, 12, 11);
+    xray.nowForUi = () => day;
+    final now = day;
     int at(int h, int m) =>
         DateTime(now.year, now.month, now.day, h, m)
             .millisecondsSinceEpoch;

@@ -200,8 +200,12 @@ Subscription _trafficSub() {
     uploadBytes: 12 << 30,
     downloadBytes: 30 << 30,
     totalBytes: 100 << 30,
+    // Build 2183 (W-CLOCKLEAK): the expiry is a FIXED date
+    // — the card renders "expires 2027-01-01" every run
+    // instead of a now+21d date that moves daily. The
+    // "updated ago" line stays relative (always "3h ago").
     expireEpochSec:
-        now.add(const Duration(days: 21)).millisecondsSinceEpoch ~/ 1000,
+        DateTime(2027, 1, 1).millisecondsSinceEpoch ~/ 1000,
     lastUpdatedMs: now.subtract(const Duration(hours: 3)).millisecondsSinceEpoch,
     profileCount: 24,
   );
@@ -304,6 +308,12 @@ void main() {
     _device(tester);
     final xray = XrayController();
     addTearDown(xray.dispose);
+    // Build 2183 (W-CLOCKLEAK): the card's "expired" and
+    // "N days left" read the controller's UI clock — pinned
+    // here to the same fixed instant the expiry is seeded
+    // from, so both the date and the count are
+    // deterministic run to run.
+    xray.nowForUi = () => DateTime(2026, 12, 11, 8, 30);
     xray.subscriptions = [_trafficSub()];
     await tester.pumpWidget(
       _ground(
@@ -644,7 +654,14 @@ void main() {
     _device(tester);
     final xray = XrayController();
     addTearDown(xray.dispose);
-    final now = DateTime.now();
+    // Build 2183 (W-CLOCKLEAK): the report's "today" is
+    // pinned to a fixed date — the header date and the day's
+    // counts are deterministic run to run instead of moving
+    // with the calendar. The seeded events below are
+    // recorded on that same date.
+    final day = DateTime(2026, 12, 11);
+    xray.nowForUi = () => day;
+    final now = day;
     int at(int h, int m) =>
         DateTime(now.year, now.month, now.day, h, m).millisecondsSinceEpoch;
     xray.problemJournal.record(

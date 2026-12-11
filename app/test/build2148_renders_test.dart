@@ -30,6 +30,7 @@ import 'package:firefox_vpn/core/core_api.dart';
 import 'package:firefox_vpn/core/core_controller.dart';
 import 'package:firefox_vpn/ui/app.dart';
 import 'package:firefox_vpn/ui/ember/dpi_lab_page.dart';
+import 'package:firefox_vpn/ui/ember/ember_home.dart';
 import 'package:firefox_vpn/ui/ember/ember_servers.dart';
 import 'package:firefox_vpn/ui/ember/ember_theme.dart';
 import 'package:firefox_vpn/l10n/app_localizations.dart';
@@ -341,7 +342,7 @@ Future<CoreController> _pumpHomeShell(
       'connectedProfileId': 'p1',
     }),
   );
-  final sinceMs = DateTime.now().millisecondsSinceEpoch - 161000;
+  final sinceMs = _pinnedNow.millisecondsSinceEpoch - 161000;
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(const MethodChannel('app/android'), (
@@ -397,6 +398,27 @@ Future<CoreController> _pumpHomeShell(
     await tester.pump(const Duration(milliseconds: 60));
   }
   return core;
+}
+
+/// Build 2183 (W-CLOCKLEAK): the pinned "now" for the
+/// home-connected shot. The session age renders
+/// pinnedNow - sinceMs, exactly 02:41 every run, instead of
+/// the live clock's wandering seconds digit. The pump seeds
+/// sinceMs from this same instant; the test pins the
+/// controller's UI clock (XrayController.nowForUi) before
+/// the golden compare. Live behaviour is untouched — the
+/// seam defaults to the wall clock.
+final _pinnedNow = DateTime(2026, 12, 11, 8, 30);
+
+/// Pins the pumped shell's session clock to [_pinnedNow]
+/// and rebuilds, so the golden compare sees the fixed
+/// session age.
+Future<void> _pinSessionClock(WidgetTester tester) async {
+  final home = tester.widget<EmberHome>(find.byType(EmberHome));
+  home.xray.nowForUi = () => _pinnedNow;
+  home.xray.notifyListeners();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 60));
 }
 
 void main() {
@@ -562,6 +584,7 @@ void main() {
     tester,
   ) async {
     final core = await _pumpHomeShell(tester, connected: true);
+    await _pinSessionClock(tester);
     await expectLater(
       find.byType(VpnApp),
       matchesGoldenFile('screenshots/ember2148-home-connected.png'),
