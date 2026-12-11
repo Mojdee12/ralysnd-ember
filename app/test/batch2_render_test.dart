@@ -49,6 +49,15 @@ XrayController _sampleXray() {
   final xray = XrayController();
   addTearDown(xray.dispose);
   final now = DateTime.now();
+  // Build 2183 (W-SCANZERO): pin the UI clock to the seed
+  // instant — the Subscriptions band renders "N days left"
+  // from `remainingDaysAt(nowForUi())`, and the seed expiry
+  // is exactly `now + 21 days`, so a live clock renders 20
+  // (floor of 20.99…) whenever the render lands a second
+  // past the seed, and 21 only when both share a second.
+  // The golden pins 21; without this the test is a coin
+  // flip on the wall-clock second boundary.
+  xray.nowForUi = () => now;
   xray.profiles = [
     Profile(
       id: 'p1',

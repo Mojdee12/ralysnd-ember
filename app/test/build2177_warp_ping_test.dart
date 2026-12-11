@@ -447,9 +447,13 @@ void main() {
 
       // The fixed page: the same tap provisions the identity
       // first, the gate passes, and real pings show.
+      // Build 2183 (W-SCANZERO): M-4 removed Ping All — the
+      // per-country ping action on the (only) GB row is the
+      // tap now; `_pingCountry` provisions first, same as
+      // the old sweep did.
       await _pumpCountryPage(tester, xray, relay: relay);
-      expect(find.text('Ping all'), findsOneWidget);
-      await tester.tap(find.text('Ping all'));
+      expect(find.byTooltip('Ping'), findsOneWidget);
+      await tester.tap(find.byTooltip('Ping'));
       await tester.pump();
       // The tap's provisioning reads the relay prefs (real file
       // I/O) — drain it before the result pumps.
@@ -516,7 +520,9 @@ void main() {
       final xray = XrayController();
       addTearDown(xray.dispose);
       await _pumpCountryPage(tester, xray, relay: relay);
-      await tester.tap(find.text('Ping all'));
+      // Build 2183 (W-SCANZERO): M-4 removed Ping All — the
+      // per-country ping action on the GB row is the tap now.
+      await tester.tap(find.byTooltip('Ping'));
       await tester.pump();
       await _drainRealIo(tester);
       await tester.pump(const Duration(seconds: 2));
@@ -536,7 +542,9 @@ void main() {
       final xray = XrayController();
       addTearDown(xray.dispose);
       await _pumpCountryPage(tester, xray, relay: relay);
-      await tester.tap(find.text('Ping all'));
+      // Build 2183 (W-SCANZERO): M-4 removed Ping All — the
+      // per-country ping action on the GB row is the tap now.
+      await tester.tap(find.byTooltip('Ping'));
       await tester.pump();
       await _drainRealIo(tester);
       await tester.pump(const Duration(seconds: 2));

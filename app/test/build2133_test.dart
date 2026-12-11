@@ -290,15 +290,17 @@ void main() {
         final accounts = read('lib/ui/ember/ember_accounts.dart');
         final at = accounts.indexOf('class _SubBandState');
         expect(at, greaterThanOrEqualTo(0));
-        // PIN UPDATED by build 2167 (WS4): the window grows
-        // 6500 -> 8000 — localization lengthened the band
-        // body (long AppLocalizations expressions), pushing
-        // the totalBytes condition past the old window; all
-        // three conditions stand in _SubBandState's build.
+        // PIN UPDATED by build 2183 (W-SCANZERO): W-CLOCKLEAK
+        // moved the days-left render off the live-clock
+        // `sub.remainingDays` onto the pinned UI clock —
+        // `daysLeft = sub.remainingDaysAt(xray.nowForUi())`
+        // above, rendered when `daysLeft > 0`. Same three
+        // conditions, same band.
         final body = accounts.substring(at, at + 8000);
         expect(body, contains('if (sub.totalBytes > 0)'));
         expect(body, contains('if (sub.expireEpochSec > 0)'));
-        expect(body, contains('sub.remainingDays > 0'));
+        expect(body, contains('daysLeft > 0'));
+        expect(body, contains('remainingDaysAt(xray.nowForUi())'));
       },
     );
 

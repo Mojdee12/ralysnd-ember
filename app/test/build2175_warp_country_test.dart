@@ -133,12 +133,14 @@ void main() {
       expect(p.colo, 'FRA');
     });
 
-    testWidgets('page state shows the canned probe after Ping all',
+    testWidgets('page state shows the canned probe after a per-country ping',
         (tester) async {
-      // Build 2177: Ping-all provisions the probe identity first,
-      // which needs `dataDir` — seed a valid lane-0 identity so
-      // the page takes the sync reuse path (no registration, no
-      // real I/O under the FakeAsync zone). Without the mock the
+      // Build 2183 (W-SCANZERO): M-4 removed Ping All — the
+      // per-row ping action provisions the probe identity
+      // first (same `_pingCountry` path), which needs
+      // `dataDir` — seed a valid lane-0 identity so the page
+      // takes the sync reuse path (no registration, no real
+      // I/O under the FakeAsync zone). Without the mock the
       // unanswered channel call hangs the provisioning step.
       final messenger = TestDefaultBinaryMessengerBinding.instance
           .defaultBinaryMessenger;
@@ -166,8 +168,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Ping all'), findsOneWidget);
-      await tester.tap(find.text('Ping all'));
+      // Build 2183 (W-SCANZERO): M-4 removed the Ping All
+      // button — the per-country ping action (the speed
+      // icon on a row) is the ping entry now. DE is the
+      // first row, and the fake returns the canned DE probe
+      // for it.
+      expect(find.byTooltip('Ping'), findsWidgets);
+      await tester.tap(find.byTooltip('Ping').first);
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
       // The canned DE probe: 120 ms, 7.4 Mbit/s, exit DE / FRA.

@@ -163,7 +163,7 @@ void main() {
       expect(identical(page.xray, xray), isTrue);
     });
 
-    testWidgets('Ping all is reachable from the engine page',
+    testWidgets('Per-country ping is reachable from the engine page',
         (tester) async {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -183,8 +183,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(find.byType(WarpCountryPage), findsOneWidget);
-      expect(find.text('Ping all'), findsOneWidget);
-      await tester.tap(find.text('Ping all'));
+      // Build 2183 (W-SCANZERO): M-4 removed the Ping All
+      // button — the per-country ping action (the speed
+      // icon on a row) is the ping entry now. DE is the
+      // first row in the mock catalogue.
+      expect(find.byTooltip('Ping'), findsWidgets);
+      await tester.tap(find.byTooltip('Ping').first);
       await tester.pump();
       // Build 2177: the tap provisions the probe identity first,
       // which reads the relay prefs through real file I/O — that
