@@ -259,12 +259,30 @@ function createV2rayManager(deps) {
     if (p && p.pin && !/^[0-9a-f]{64}$/.test(pin)) throw new Error('subscription certificate pin is not a SHA-256 fingerprint (64 hex chars)');
     const fallbackUrl = String((p && p.fallbackUrl) || '');
     if (fallbackUrl && !/^https?:\/\//i.test(fallbackUrl)) throw new Error('subscription fallback URL must be http(s)');
+    const fallbackPin = normalizePin(p && p.fallbackPin);
+    if (p && p.fallbackPin && !/^[0-9a-f]{64}$/.test(fallbackPin)) throw new Error('subscription fallback certificate pin is not a SHA-256 fingerprint (64 hex chars)');
     const hwid = String((p && p.hwid) || '');
     const headers = { 'User-Agent': 'Ralysnd-Ember/2062' };
     if (hwid) headers['x-hwid'] = hwid;
+    /* BUILD 2062 FIX (review W-3): one pin for BOTH URLs was
+     * wrong — the fallback is a different host with a different
+     * certificate, so the primary's pin always refused it (or,
+     * had it matched, would have pinned the wrong host). Each
+     * URL is checked against ITS OWN pin. Safety invariant kept:
+     * when the primary is pinned but the fallback has no pin of
+     * its own, the fallback is REFUSED with a plain sentence
+     * (set a fallback pin, or clear the primary pin) — never
+     * fetched unpinned, never checked against the primary pin. */
+    /* The primary is always attempted first (it may be healthy
+     * even when the fallback is misconfigured); the fallback is
+     * refused, not fetched unpinned, when the primary is pinned
+     * but the fallback has no pin of its own. */
+    const attempts = [{ url, pin, needsPin: false }];
+    if (fallbackUrl) attempts.push({ url: fallbackUrl, pin: fallbackPin, needsPin: !!pin });
     let lastErr = null;
-    for (const attemptUrl of [url, fallbackUrl].filter(Boolean)) {
-      try { return await fetchSubscriptionOnce(attemptUrl, pin, headers); }
+    for (const a of attempts) {
+      if (a.needsPin && !a.pin) throw new Error('subscription fallback URL has no certificate pin — the primary URL is pinned, so the fallback cannot be fetched unpinned (set a fallback pin for ' + new URL(a.url).hostname + ')');
+      try { return await fetchSubscriptionOnce(a.url, a.pin, headers); }
       catch (e) { lastErr = e; }
     }
     throw lastErr || new Error('subscription fetch failed');

@@ -312,11 +312,28 @@ function loadSubs(stub) {
   try { await mgrPin.fetchSubscription({ url: 'https://example.com/sub', pin: 'deadbeef' }); } catch (e) { badPinErr = String(e.message); }
   check('O-3 malformed pin refused before fetch', /not a SHA-256 fingerprint/.test(badPinErr || ''), badPinErr);
   const mgrFb = M.createV2rayManager({ httpsImpl: httpsStubFor((u) => u.includes('/fallback') ? fakeRes(200, bodyB64, GOOD_FP) : fakeRes(404, undefined, GOOD_FP)) });
-  const fb = await mgrFb.fetchSubscription({ url: 'https://example.com/primary', fallbackUrl: 'https://example.com/fallback', pin: GOOD_PIN });
+  const fb = await mgrFb.fetchSubscription({ url: 'https://example.com/primary', fallbackUrl: 'https://example.com/fallback', pin: GOOD_PIN, fallbackPin: GOOD_PIN });
   check('O-3 fallback URL tried once, with the same pin', fb.status === 200 && fb.url === 'https://example.com/fallback');
   const mgrNoPin = M.createV2rayManager({ httpsImpl: httpsStubFor(() => fakeRes(200, bodyB64, GOOD_FP)) });
   const noPin = await mgrNoPin.fetchSubscription({ url: 'https://example.com/sub' });
   check('O-3 no pin set → plain fetch still works', noPin.status === 200);
+  /* ---------- REVIEW W-3 (functional): per-URL certificate pins ---------- */
+  const FB_PIN = 'cd'.repeat(32);
+  const mgrFbPin = M.createV2rayManager({ httpsImpl: httpsStubFor((u) => u.includes('/fallback') ? fakeRes(200, bodyB64, BAD_FP) : fakeRes(500, undefined, GOOD_FP)) });
+  const fbPin = await mgrFbPin.fetchSubscription({ url: 'https://example.com/primary', fallbackUrl: 'https://example.com/fallback', pin: GOOD_PIN, fallbackPin: FB_PIN });
+  check('REVIEW W-3 fallback fetches under its OWN pin (primary pin would refuse it)', fbPin.status === 200 && fbPin.url === 'https://example.com/fallback');
+  let fbNoPinErr = null;
+  try { await mgrFbPin.fetchSubscription({ url: 'https://example.com/primary', fallbackUrl: 'https://example.com/fallback', pin: GOOD_PIN }); } catch (e) { fbNoPinErr = String(e.message); }
+  check('REVIEW W-3 pinned primary + pin-less fallback: fallback refused plainly, never unpinned', /has no certificate pin/.test(fbNoPinErr || ''), fbNoPinErr);
+  let fbWrongPinErr = null;
+  try { await mgrFbPin.fetchSubscription({ url: 'https://example.com/primary', fallbackUrl: 'https://example.com/fallback', pin: GOOD_PIN, fallbackPin: GOOD_PIN }); } catch (e) { fbWrongPinErr = String(e.message); }
+  check('REVIEW W-3 fallback with the PRIMARY pin (wrong host) is refused', /does not match the pinned fingerprint/.test(fbWrongPinErr || ''), fbWrongPinErr);
+  const mgrFbPrimaryOk = M.createV2rayManager({ httpsImpl: httpsStubFor((u) => u.includes('/fallback') ? fakeRes(200, bodyB64, BAD_FP) : fakeRes(200, bodyB64, GOOD_FP)) });
+  const primOk = await mgrFbPrimaryOk.fetchSubscription({ url: 'https://example.com/primary', fallbackUrl: 'https://example.com/fallback', pin: GOOD_PIN });
+  check('REVIEW W-3 a healthy primary still fetches when the fallback has no pin (refusal is fallback-only)', primOk.status === 200 && primOk.url === 'https://example.com/primary');
+  check('REVIEW W-3 renderer passes fallbackPin to the host verb (app.js + v2ray-subs)',
+    appSrc.includes("fallbackPin: o.fallbackPin || ''") && appSrc.includes("fallbackPin: sub.fallbackPin || ''") && src('renderer/v2ray-subs.js').includes("fallbackPin: (sub && sub.fallbackPin) || ''"));
+  check('REVIEW W-3 the subscription menu has a Fallback pin item', appSrc.includes("label: 'Fallback pin…'"));
 
   /* ---------- O-6 (functional): log clearing, 2171 clear-all rule ---------- */
   const HL = require(path.join(ROOT, 'host', 'host-log.js'));
@@ -1238,7 +1255,7 @@ function loadSubs(stub) {
     check('SCAN L-5 deleteEngineConfig exists in main.js and the DELETE /api/engine-configs/:name route calls it',
       /function deleteEngineConfig\(opts\)/.test(mainSrcL5) && httpApiSrc.includes("pattern: ['api', 'engine-configs', ':name']") && httpApiSrc.includes("needFn('deleteEngineConfig')"));
     check('SCAN L-5 fetchSubscriptionOnce exists and fetchSubscription tries primary then fallback through it',
-      /async function fetchSubscriptionOnce\(url, pin, headers\)/.test(vmgrSrc) && vmgrSrc.includes('fetchSubscriptionOnce(attemptUrl, pin, headers)'));
+      /async function fetchSubscriptionOnce\(url, pin, headers\)/.test(vmgrSrc) && vmgrSrc.includes('fetchSubscriptionOnce(a.url, a.pin, headers)'));
     check('SCAN L-5 boot calls rehydrateProfileCredentials (two-phase vault migration)',
       /await rehydrateProfileCredentials\(\)/.test(appSrc));
     check('SCAN L-5 deleteProfileCredentials clears the cache entry and deletes cred:<id>',

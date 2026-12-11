@@ -599,7 +599,7 @@ async function fetchSubscriptionBody(url, hwid, opts) {
   const o = opts || {};
   if (o.pin || o.fallbackUrl) {
     try {
-      const r = await CTRLS.svc('v2ray.fetchSubscription', { url, hwid: hwid || '', pin: o.pin || '', fallbackUrl: o.fallbackUrl || '' });
+      const r = await CTRLS.svc('v2ray.fetchSubscription', { url, hwid: hwid || '', pin: o.pin || '', fallbackUrl: o.fallbackUrl || '', fallbackPin: o.fallbackPin || '' });
       if (r && typeof r.text === 'string') return r.text;
       throw new Error('Subscription fetch returned no text');
     } catch (e) {
@@ -699,7 +699,7 @@ async function importSubscription(url, existing) {
   if (!url) url = await subscriptionUrl(sub);
   if (!url) throw new Error('Subscription "' + sub.name + '" has no URL stored — add it again.');
   const fallbackUrl = await subscriptionFallbackUrl(sub);
-  const body = await fetchSubscriptionBody(url, sub.hwid || '', { pin: sub.pin || '', fallbackUrl });
+  const body = await fetchSubscriptionBody(url, sub.hwid || '', { pin: sub.pin || '', fallbackUrl, fallbackPin: sub.fallbackPin || '' });
   const { profiles, errors, duplicates } = EP.parseSubscriptionBody(body);
   if (!profiles.length) throw new Error('No usable configs in that subscription' + (errors.length ? ' (' + errors.length + ' unparseable lines)' : ''));
   if (existing) {
@@ -4492,6 +4492,20 @@ function subscriptionMenuItems(g) {
         sub.fallbackUrl = u;
         await persistSubscriptions();
         showSvcNote(u ? 'Fallback URL saved for ' + sub.name + '.' : 'Fallback URL cleared for ' + sub.name + '.');
+      } },
+    { label: 'Fallback pin…', fn: async () => {
+        /* BUILD 2062 FIX (review W-3): the fallback URL is a
+         * different host, so it needs its OWN certificate pin —
+         * the primary's pin can never match it. */
+        const sub = getSub();
+        const cur = sub.fallbackPin || '';
+        const v = await emberPrompt('Fallback certificate pin (SHA-256 fingerprint, 64 hex chars; empty clears it):', cur);
+        if (v == null) return;
+        const pin = String(v).replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+        if (pin && !/^[0-9a-f]{64}$/.test(pin)) { showSvcError(new Error('Not a SHA-256 fingerprint — 64 hex characters are needed.')); return; }
+        sub.fallbackPin = pin;
+        await persistSubscriptions();
+        showSvcNote(pin ? 'Fallback certificate pin saved for ' + sub.name + '.' : 'Fallback certificate pin cleared for ' + sub.name + '.');
       } },
     ...(builtin ? [] : [{ label: 'Remove subscription', fn: async () => {
         if (!(await emberConfirm('Remove subscription "' + g.name + '" and its ' + g.profiles.length + ' config(s)?'))) return;

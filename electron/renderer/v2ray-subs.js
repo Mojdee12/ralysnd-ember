@@ -247,7 +247,7 @@
     var fallbackUrl = await subscriptionFallbackUrl(sub);
     if (pin || fallbackUrl) {
       try {
-        var vr = await svc('v2ray.fetchSubscription', { url: url, pin: pin, fallbackUrl: fallbackUrl });
+        var vr = await svc('v2ray.fetchSubscription', { url: url, pin: pin, fallbackUrl: fallbackUrl, fallbackPin: (sub && sub.fallbackPin) || '' });
         var vtext = (vr && vr.text) || '';
         if (!vtext) throw new Error(sub.name + ': subscription fetch returned no text');
         return vtext;
