@@ -1234,7 +1234,7 @@ function loadSubs(stub) {
         EP: P,
         window: {},
         document: { getElementById: () => null },
-        __storeWrites: [], __errors: [], __bulkCalls: 0, __bulkDeleteCalls: 0,
+        __storeWrites: [], __errors: [], __bulkCalls: 0, __bulkDeleteCalls: 0, __putCalls: 0,
         __vault: vault,
       };
       ctx.storeSet = async (key, value) => { ctx.__storeWrites.push({ key, value: JSON.parse(JSON.stringify(value)) }); if (!ctx.__storeSetNoAssign) { if (key === 'profiles') ctx.store.profiles = value; if (key === 'subscriptions') ctx.store.subscriptions = value; } };
@@ -1262,6 +1262,7 @@ function loadSubs(stub) {
       };
       ctx.apiPut = async (path, body) => {
         const key = decodeURIComponent(path.replace('/api/secrets/', ''));
+        ctx.__putCalls++;
         ctx.__vault[key] = body.value;
         return true;
       };
@@ -1271,6 +1272,11 @@ function loadSubs(stub) {
           // FIX-ROUND-2 (R2-W6): one-shot delay for the interleave lock below.
           if (ctx.__bulkDelayOnce) { ctx.__bulkDelayOnce = false; await new Promise(r => setTimeout(r, ctx.__bulkDelayMs || 30)); }
           if (failBulk === 'throw') throw new Error('vault unavailable');
+          /* FIX-ROUND-5 (MATRIX4-2): the stub host has no bulk
+           * verb — needFn's exact text for a missing host
+           * dependency. Must route to the per-key fallback,
+           * never throw like a real vault failure. */
+          if (failBulk === 'not-wired') throw new Error('http-api: host dependency secretSetMany is not wired');
           if (failBulk === 'partial') return { written: [] };
           for (const [k, v] of Object.entries(body.entries || {})) ctx.__vault[k] = v;
           return { written: Object.keys(body.entries || {}) };
@@ -1329,6 +1335,28 @@ function loadSubs(stub) {
       const ok = await vm.runInContext('(async () => persistProfiles())()', ctx);
       const written = ctx.__storeWrites.find(w => w.key === 'profiles');
       check('FIX C-1 unverified vault write: credential stays inline, persist returns false', ok === false && written && JSON.stringify(written.value).includes('11111111-2222-3333-4444-555555555555'));
+    }
+    // FIX-ROUND-5 (MATRIX4-2): the bulk verb is missing on the
+    // host — needFn throws 'http-api: host dependency
+    // secretSetMany is not wired'. That text must route to the
+    // per-key fallback (not throw like a real vault failure):
+    // persist succeeds, every credential lands via per-key
+    // writes, and the state is stripped. A genuine vault
+    // failure ('vault unavailable') must STILL throw through —
+    // the C-1 'throw' lock above proves the discrimination.
+    {
+      const ctx = mkFixCtx({}, 'not-wired');
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555'), mkProfile('p2', '22222222-2222-3333-4444-555555555555')];
+      const ok = await vm.runInContext('(async () => persistProfiles())()', ctx);
+      const written = ctx.__storeWrites.find(w => w.key === 'profiles');
+      check('FIX5 MATRIX4-2 a missing bulk verb falls back to per-key writes (persist true, both creds vaulted, state stripped)',
+        ok === true && ctx.__bulkCalls === 1 && ctx.__putCalls === 2 && !!ctx.__vault['cred:p1'] && !!ctx.__vault['cred:p2'] &&
+        written && !JSON.stringify(written.value).includes('11111111') && !JSON.stringify(written.value).includes('22222222'),
+        'ok=' + ok + ' bulk=' + ctx.__bulkCalls + ' puts=' + ctx.__putCalls);
+      check('FIX5 MATRIX4-2 a missing bulk verb surfaces no loud error (the fallback is the designed path)', ctx.__errors.length === 0, ctx.__errors.join('|'));
+      check('FIX5 MATRIX4-2 isMissingRouteError matches the needFn not-wired text and still rejects a real vault failure',
+        vm.runInContext('isMissingRouteError(new Error("http-api: host dependency secretSetMany is not wired"))', ctx) === true &&
+        vm.runInContext('isMissingRouteError(new Error("vault unavailable"))', ctx) === false);
     }
     // C-2: bulk delete of dropped profiles + the orphan sweep.
     {

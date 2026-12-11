@@ -38,7 +38,16 @@ async function secretsSetMany(entries) { return apiPost('/api/secrets/bulk', { e
 async function secretsDeleteMany(keys) { return apiPost('/api/secrets/bulk-delete', { keys }); }
 async function secretsListKeys() { return apiGet('/api/secrets'); }
 function isMissingRouteError(e) {
-  return /Unknown service method|HTTP 404|HTTP 405|Cannot POST|not found/i.test(String((e && e.message) || e));
+  /* BUILD 2062 FIX (FIX5 MATRIX4-2): the host's needFn throws
+   * 'http-api: host dependency <verb> is not wired' when a bulk
+   * verb is absent (an older host without it) — that text did NOT
+   * match this regex, so vaultPutMany threw instead of falling
+   * back to per-key writes. 'host dependency … is not wired'
+   * means exactly 'this host lacks that verb', never a data
+   * failure, so matching it cannot mask a real vault error: a
+   * corrupt vault or a dead host throws a different text and
+   * still rethrows (locked by the C-1 'vault unavailable' test). */
+  return /Unknown service method|HTTP 404|HTTP 405|Cannot POST|not found|host dependency .* is not wired/i.test(String((e && e.message) || e));
 }
 /* BUILD 2062 FIX (C-1/C-3): the vault write cache + bulk writer.
  * vaultedValues remembers the plaintext last CONFIRMED on disk per
