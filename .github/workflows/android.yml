@@ -114,6 +114,15 @@ jobs:
           "$BT/apksigner" verify --print-certs pkg/RalysndEmber2.apk
           sha256sum pkg/RalysndEmber2.apk
 
+      # Build 2183 (CI gate): the 2182 gomobile packaging gate
+      # runs on the packaged APK BEFORE publish — a packaged
+      # APK with two go/Seq copies, libbox classes in the main
+      # dex, or a swapped gomobile AAR fails the build here
+      # instead of shipping a black-screen launch crash (the
+      # 2181 failure mode). Exit 0 is required.
+      - name: Gate (2182 gomobile packaging)
+        run: scripts/check-2182-gomobile.sh pkg/RalysndEmber2.apk
+
       - uses: actions/upload-artifact@v7
         with:
           name: RalysndEmber2-apk

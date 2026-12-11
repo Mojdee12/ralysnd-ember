@@ -27,13 +27,17 @@
 # Plus asset checks: both plugin dexes are present, the
 # plugin dex defines go.* + libbox.* (222 classes), and the
 # bridge dex defines bridgeplugin classes only.
+# Plus (e), build 2183 (L4): the recorded gomobile AARs are
+# pinned by sha256 (see EXPECTED_AARS below) — the counts
+# above pin the shape, not the provenance: a different AAR
+# with the same counts used to pass.
 set -eu
 APK="${1:-}"
 [ -n "$APK" ] || { echo "usage: $0 <apk>|<exploded-apk-dir>" >&2; exit 2; }
 [ -e "$APK" ] || { echo "not found: $APK" >&2; exit 2; }
 
 python3 - "$APK" <<'PYEOF'
-import struct, sys, zipfile, os, subprocess, tempfile
+import struct, sys, zipfile, os, subprocess, tempfile, hashlib
 
 target = sys.argv[1]
 failures = []
@@ -172,6 +176,46 @@ else:
                 fail("(d) Java_mobile_Mobile__1init NOT in libgojni.so")
         finally:
             os.unlink(path)
+
+# (e) Recorded AAR provenance (build 2183, L4). Hashes
+# measured 2026-12-11 from the committed files in
+# app/android/app/libs/ (the AARs the 2182 fix rests on);
+# re-measure with `sha256sum` and update both hashes here
+# whenever either AAR is legitimately replaced, and say so
+# in the commit — a silent AAR swap must fail the gate.
+# The check runs when the AAR files are findable next to
+# the checkout (CI runs from the repo root, where they are
+# committed); a bare-APK run elsewhere prints SKIP, never
+# fails — the APK-side checks above already cover the
+# packaging there.
+EXPECTED_AARS = {
+    'core.aar': 'd5d64dae432cd69553c8139b5bb5e9b7c614296ee3d30e170172357cc29def79',
+    'libbox.aar': '9a519f119768380794eb30c69bb084df946175867411b30e07030b8850330e1b',
+}
+
+def find_aar(name):
+    here = os.path.abspath(os.getcwd())
+    for _ in range(4):
+        p = os.path.join(here, 'app', 'android', 'app', 'libs', name)
+        if os.path.isfile(p):
+            return p
+        parent = os.path.dirname(here)
+        if parent == here:
+            break
+        here = parent
+    return None
+
+for aar_name, want in EXPECTED_AARS.items():
+    aar_path = find_aar(aar_name)
+    if aar_path is None:
+        print(f"SKIP: (e) {aar_name} not found next to this checkout; provenance unchecked")
+        continue
+    with open(aar_path, 'rb') as f:
+        got = hashlib.sha256(f.read()).hexdigest()
+    if got == want:
+        ok(f"(e) {aar_name} sha256 matches the recorded 2182 AAR ({aar_path})")
+    else:
+        fail(f"(e) {aar_name} sha256 {got} != recorded {want} ({aar_path})")
 
 # Asset dexes
 plugin = load_asset('assets/libbox-plugin.dex')
