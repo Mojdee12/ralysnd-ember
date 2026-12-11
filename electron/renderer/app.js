@@ -855,7 +855,6 @@ function accountHTML() {
    <div style="margin-top:16px"><span class="ptitle">Active sessions</span></div>
    <div class="kv" style="margin-top:6px"><span class="k">Windows &middot; this device</span><span class="v" style="color:#3ED598">Active now</span></div>
    <div class="kv"><span class="k">Android &middot; phone</span><span class="v">Last seen Dec 9</span></div>
-   <div style="margin-top:14px"><span class="btn btn-ghost" data-action="account-signout-everywhere">Sign out everywhere</span></div>
   </div>
  </div>
  <div style="display:flex;flex-direction:column;gap:16px;min-height:0">
@@ -1854,10 +1853,14 @@ function toggleBinding(label, ctx) {
   if (currentScreen === 'lantern' && /smart routing/.test(l)) {
     return { disabled: 'Smart routing is not in the host Lantern API allow-list yet.' };
   }
-  // BUILD 2060 win-fresh: the Mozilla page's WARP-as-backup switch
-  // and the Guardian "Use relay" switch have no consumer on
-  // Windows — WARP is Android-only, and the relay is part of the
-  // core tunnel. Disabled with the true reason, never live.
+  // BUILD 2060 win-fresh / BUILD 2062 (appearance-C, M-1): the
+  // Mozilla page's WARP-as-backup switch and the Guardian "Use
+  // relay" switch have no consumer on Windows — WARP is
+  // Android-only, and the relay is part of the core tunnel. Both
+  // rows were REMOVED from the template in 2062 (a dead switch is
+  // worse than no switch); these branches stay as backstops so any
+  // future row with such a label is disabled with the true reason,
+  // never live.
   if (/warp/.test(l)) return { disabled: 'WARP is Android-only — no WARP engine ships on Windows.' };
   if (/use relay/.test(l)) return { disabled: 'The Guardian relay is part of the Mozilla core tunnel — there is no separate relay switch in this build.' };
   if (/start on boot|start with windows/.test(l)) return { key: 'startOnBoot' }; // BUILD 2062 (appearance/H-4): the sample's wording is "Start with Windows" 
@@ -3866,6 +3869,18 @@ async function buildProblemReport() {
   }
   return lines.join('\n');
 }
+/* BUILD 2062 (appearance-C, M-1): "Export diagnostics" is a real
+ * button now — it saves the same secret-free report the problem
+ * report builds (buildProblemReport: engine states, redacted
+ * settings, log tails; no credentials, no configs) through the
+ * existing save-dialog path, as ember-diagnostics.txt. User
+ * initiated, minimal, nothing recorded anywhere. */
+async function exportDiagnostics() {
+  const r = await apiPost('/api/reports/save-text', { suggestedName: 'ember-diagnostics.txt', text: await buildProblemReport() });
+  if (!r || r.cancelled) return;
+  if (!r.ok) throw new Error(r.error || 'Saving the diagnostics export failed.');
+  showSvcNote('Diagnostics saved to ' + r.path + '.');
+}
 async function saveProblemReport() {
   const r = await apiPost('/api/reports/save-text', { suggestedName: 'ember-problem-report.txt', text: await buildProblemReport() });
   if (!r || r.cancelled) return;
@@ -4637,8 +4652,15 @@ function wireAccountPage() {
     showSvcNote('Session stats cleared.');
   });
   dis('account-change-password', 'There is no Ember account password on this machine — sign-in lives in the Mozilla core.');
-  dis('account-signout-everywhere', 'Sign-out everywhere is not available in this build — sign out removes the session on this machine only.');
-  dis('account-export-diag', 'No diagnostics export exists on Windows yet — the Logs page and the problem report hold the diagnostics that exist.');
+  /* BUILD 2062 (appearance-C, M-1): "Sign out everywhere" REMOVED —
+   * no FxA token-revocation surface exists anywhere in the shell or
+   * the core API (sign-in tokens live in the core; the only sign-out
+   * surface is DELETE /api/accounts/{id}, local-only), so the button
+   * could never do what it says. The Session card already states
+   * sign-out is local-only. "Export diagnostics" is now a real
+   * implementation (exportDiagnostics, below) — same secret-free
+   * report + save-dialog path as the problem report. */
+  bind('account-export-diag', async () => { await exportDiagnostics(); });
   paintAccountMozilla().catch(() => {});
 }
 

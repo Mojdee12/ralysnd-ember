@@ -385,6 +385,19 @@ function loadSubs(stub) {
   check('H-4 Settings template divs balance', (st.match(/<div\b/g) || []).length === (st.match(/<\/div>/g) || []).length);
   check('H-4 old hero line gone (only the Advanced hero remains)', !st.includes('New features stay') && (st.match(/Engine section follows the selected engine/g) || []).length === 1);
 
+  /* ---------- Appearance-C (M-1): Mozilla dead switches + Account disabled controls ---------- */
+  const mz = tpl.mozilla;
+  check('C Mozilla "Use relay" dead switch removed from the template', !mz.includes('Use relay'));
+  check('C Mozilla "Backup engine" card removed from the template', !mz.includes('Backup engine') && !mz.includes('Automatic WARP backup') && !mz.includes('WARP as backup'));
+  check('C Mozilla Guardian relay panel + live Test button kept', mz.includes('Guardian relay') && mz.includes('guardian-test') && mz.includes('guardian-last-test'));
+  check('C Mozilla Servers panel kept', mz.includes('mozilla-servers-live'));
+  check('C Mozilla template divs balance', (mz.match(/<div\b/g) || []).length === (mz.match(/<\/div>/g) || []).length);
+  check('C Account "Sign out everywhere" removed (no FxA revoke surface exists)', !appSrc.includes('account-signout-everywhere'));
+  check('C Account local "Sign out" kept', appSrc.includes("bind('account-signout'"));
+  check('C Account "Export diagnostics" is a live bind now (not dis)', appSrc.includes("bind('account-export-diag'") && !appSrc.includes("dis('account-export-diag'"));
+  check('C exportDiagnostics defined + saves the secret-free report via the save-dialog path', /async function exportDiagnostics/.test(appSrc) && /ember-diagnostics\.txt/.test(appSrc) && /buildProblemReport\(\)/.test(appSrc) && /\/api\/reports\/save-text/.test(appSrc));
+  check('C toggleBinding keeps the warp/use-relay backstops (disabled, never live)', /\/warp\//.test(appSrc) && /\/use relay\//.test(appSrc));
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('SUITE CRASH: ' + (e && e.stack || e)); process.exit(1); });
