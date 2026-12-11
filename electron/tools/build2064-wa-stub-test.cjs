@@ -644,6 +644,181 @@ check('F4 H-1R legit local-chain + remote proxy configs still build',
       { protocol: 'socks', settings: { address: 'proxy.example.net', port: 1080 } })),
       { socksPort: 10808 });
     return b.proofInbound.tag === 'socks-in'; })());
+/* ---------- BUILD 2064 fix F5: adversarial round-3 H-1R2 + Low ---------- */
+/* H-1R2(1): matched proxy-protocol inbound+outbound pairs —
+ * dial targets are collected by shape from EVERY outbound
+ * (servers[] / flat / vnext[] / peers[].endpoint / nested),
+ * balancer-selected or not. */
+const advPairCfg = (pairIn, pairOut) => ({
+  inbounds: [{ tag: 'socks-in', listen: '127.0.0.1', port: 10808,
+    protocol: 'socks', settings: { auth: 'noauth', udp: true },
+    sniffing: { enabled: true, destOverride: ['http', 'tls'] } }, pairIn],
+  outbounds: [
+    { tag: 'proxy', protocol: 'vless',
+      settings: { address: 'de.example.net', port: 443, id: UUID, encryption: 'none' } },
+    pairOut,
+    { tag: 'direct', protocol: 'freedom' }],
+  routing: { rules: [
+    { type: 'field', domain: ['domain:speed.cloudflare.com',
+      'domain:www.google.com'], outboundTag: 'proxy' },
+    { type: 'field', inboundTag: [pairIn.tag], outboundTag: 'direct' },
+    { type: 'field', network: 'tcp,udp', outboundTag: pairOut.tag }] },
+});
+const advSsPair = advPairCfg(
+  { tag: 'ss-in', listen: '127.0.0.1', port: 11080, protocol: 'shadowsocks',
+    settings: { method: 'aes-256-gcm', password: 'pw', network: 'tcp,udp' } },
+  { tag: 'ss-out', protocol: 'shadowsocks',
+    settings: { address: '127.0.0.1', port: 11080,
+      method: 'aes-256-gcm', password: 'pw' } });
+check('F5 H-1R2 shadowsocks pair (flat + servers[]) refused by name',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(advSsPair)),
+    { socksPort: 10808, proofUdp: true }), /"ss-out" \(shadowsocks\) dials loopback port 11080.*own inbound ports/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(advPairCfg(
+    { tag: 'ss-in', listen: '127.0.0.1', port: 11080, protocol: 'shadowsocks',
+      settings: { method: 'aes-256-gcm', password: 'pw' } },
+    { tag: 'ss-out', protocol: 'shadowsocks',
+      settings: { servers: [{ address: '127.0.0.1', port: 11080,
+        method: 'aes-256-gcm', password: 'pw' }] } }))),
+    { socksPort: 10808, proofUdp: true }), /own inbound ports/));
+check('F5 H-1R2 vless + trojan flat pairs refused by name',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(advPairCfg(
+    { tag: 'vl-in', listen: '127.0.0.1', port: 11081, protocol: 'vless',
+      settings: { clients: [{ id: UUID }], decryption: 'none' } },
+    { tag: 'vl-out', protocol: 'vless',
+      settings: { address: '127.0.0.1', port: 11081, id: UUID, encryption: 'none' } }))),
+    { socksPort: 10808, proofUdp: true }), /own inbound ports/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(advPairCfg(
+    { tag: 'tr-in', listen: '127.0.0.1', port: 11082, protocol: 'trojan',
+      settings: { clients: [{ password: 'pw' }] } },
+    { tag: 'tr-out', protocol: 'trojan',
+      settings: { address: '127.0.0.1', port: 11082, password: 'pw' } }))),
+    { socksPort: 10808, proofUdp: true }), /own inbound ports/));
+check('F5 H-1R2 vmess vnext[] + wireguard peers[].endpoint + nested pair refused',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(advPairCfg(
+    { tag: 'vm-in', listen: '127.0.0.1', port: 11083, protocol: 'vmess',
+      settings: { clients: [{ id: UUID }] } },
+    { tag: 'vm-out', protocol: 'vmess',
+      settings: { vnext: [{ address: '127.0.0.1', port: 11083,
+        users: [{ id: UUID }] }] } }))),
+    { socksPort: 10808, proofUdp: true }), /own inbound ports/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(advPairCfg(
+    { tag: 'wg-in', listen: '127.0.0.1', port: 11084, protocol: 'wireguard',
+      settings: { secretKey: 'x' } },
+    { tag: 'wg-out', protocol: 'wireguard',
+      settings: { secretKey: 'x',
+        peers: [{ publicKey: 'y', endpoint: '127.0.0.1:11084' }] } }))),
+    { socksPort: 10808, proofUdp: true }), /own inbound ports/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(advPairCfg(
+    { tag: 'n-in', listen: '127.0.0.1', port: 11085, protocol: 'socks',
+      settings: { auth: 'noauth' } },
+    { tag: 'n-out', protocol: 'somefuture',
+      settings: { deep: { list: [{ address: '127.0.0.1', port: 11085 }] } } }))),
+    { socksPort: 10808, proofUdp: true }), /own inbound ports/));
+check('F5 H-1R2 balancer selecting the SS loop refused (all outbounds checked)',
+  (() => { const c = JSON.parse(JSON.stringify(advSsPair));
+    c.outbounds[1].tag = 'ss-loop';
+    c.routing = { balancers: [{ tag: 'bal', selector: ['ss-'] }], rules: [
+      { type: 'field', domain: ['domain:speed.cloudflare.com'], outboundTag: 'proxy' },
+      { type: 'field', inboundTag: ['ss-in'], outboundTag: 'direct' },
+      { type: 'field', network: 'tcp,udp', balancerTag: 'bal' }] };
+    return throws(() => P.buildCustomXrayConfig(
+      P.parseCustomJson(JSON.stringify(c)), { socksPort: 10808, proofUdp: true }),
+      /own inbound ports/); })() &&
+  /* Unused (unrouted) re-entry outbound refuses too. */
+  throws(() => P.buildCustomXrayConfig(withCfg({ outbounds: [
+    ...fullCfg.outbounds,
+    { tag: 'ss-idle', protocol: 'shadowsocks',
+      settings: { servers: [{ address: '127.0.0.1', port: 18080,
+        method: 'aes-256-gcm', password: 'pw' }] } }] }),
+    { socksPort: 10808 }), /own inbound ports/));
+/* H-1R2(2): loopback spellings normalized before the test. */
+check('F5 H-1R2 loopback spellings refused (octal/hex/decimal/trailing-dot/mapped)',
+  ['0177.0.0.1', '127.0.0.1.', '::ffff:127.0.0.1', '::ffff:7f00:1',
+   '0x7f.0.0.1', '017700000001', '2130706433', '0x7f000001',
+   '127.1', '0x7f.1', '0177.1', '[::ffff:7f00:0001]',
+   '0:0:0:0:0:ffff:127.0.0.1', '::127.0.0.1', '0.0.0.1']
+    .every(addr => throws(() => P.buildCustomXrayConfig(
+      P.parseCustomJson(JSON.stringify(advPairCfg(
+        { tag: 'x-in', listen: '127.0.0.1', port: 11083, protocol: 'socks',
+          settings: { auth: 'noauth' } },
+        { tag: 'again', protocol: 'socks',
+          settings: { address: addr, port: 11083 } }))),
+      { socksPort: 10808, proofUdp: true }), /own inbound ports/)));
+/* H-1R2(3): inbound port ranges expand into the own-ports set. */
+check('F5 H-1R2 inbound port range re-entry refused; range covering proof refused',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(advPairCfg(
+    { tag: 'r-in', listen: '127.0.0.1', port: '11084-11086', protocol: 'socks',
+      settings: { auth: 'noauth' } },
+    { tag: 'again', protocol: 'socks',
+      settings: { address: '127.0.0.1', port: 11085 } }))),
+    { socksPort: 10808, proofUdp: true }), /dials loopback port 11085.*own inbound ports/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(advPairCfg(
+    { tag: 'r-in', listen: '127.0.0.1', port: '10800-10810', protocol: 'socks',
+      settings: { auth: 'noauth' } },
+    { tag: 'again', protocol: 'socks',
+      settings: { address: 'proxy.example.net', port: 1080 } }))),
+    { socksPort: 10808, proofUdp: true }), /port range "10800-10810" covers/));
+check('F5 H-1R2 legit remote proxy + local chain to non-inbound port still build',
+  (() => { const b = P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      advPairCfg(
+        { tag: 'ss-in', listen: '127.0.0.1', port: 11080, protocol: 'shadowsocks',
+          settings: { method: 'aes-256-gcm', password: 'pw' } },
+        { tag: 'ss-out', protocol: 'shadowsocks',
+          settings: { address: 'ss.example.net', port: 8388,
+            method: 'aes-256-gcm', password: 'pw' } }))),
+      { socksPort: 10808, proofUdp: true });
+    return b.proofInbound.tag === 'socks-in'; })() &&
+  (() => { const b = P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      advPairCfg(
+        { tag: 'r-in', listen: '127.0.0.1', port: '11084-11086', protocol: 'socks',
+          settings: { auth: 'noauth' } },
+        { tag: 'again', protocol: 'socks',
+          settings: { address: '127.0.0.1', port: 7890 } }))),
+      { socksPort: 10808, proofUdp: true });
+    return b.config.inbounds[1].port === '11084-11086'; })() &&
+  /* Non-loopback numeric spellings are not loopback:
+   * 0300.0250.0.1 is octal 192.168.0.1, 134744072 is 8.8.8.8. */
+  ['0300.0250.0.1', '192.168.0.1', '134744072', '::ffff:808:808']
+    .every(addr => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      advPairCfg(
+        { tag: 'x-in', listen: '127.0.0.1', port: 11083, protocol: 'socks',
+          settings: { auth: 'noauth' } },
+        { tag: 'again', protocol: 'socks',
+          settings: { address: addr, port: 11083 } }))),
+      { socksPort: 10808, proofUdp: true }).proofInbound.tag === 'socks-in') &&
+  /* Custom outbound: SS to the proof port refuses (any
+   * spelling), remote SS and local non-inbound SS build. */
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    { protocol: 'shadowsocks',
+      settings: { servers: [{ address: '0177.0.0.1', port: 10808,
+        method: 'aes-256-gcm', password: 'pw' }] } })),
+    { socksPort: 10808 }), /own inbound ports/) &&
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    { protocol: 'shadowsocks',
+      settings: { servers: [{ address: 'ss.example.net', port: 8388,
+        method: 'aes-256-gcm', password: 'pw' }] } })),
+    { socksPort: 10808 }).proofInbound.tag === 'socks-in' &&
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    { protocol: 'shadowsocks',
+      settings: { servers: [{ address: '127.0.0.1', port: 7890,
+        method: 'aes-256-gcm', password: 'pw' }] } })),
+    { socksPort: 10808 }).proofInbound.tag === 'socks-in');
+/* F5 Low: only exact "none" disables a log file. */
+check('F5 Low log.access/error NONE / padded none refused by name; exact none builds',
+  ['NONE', ' none ', 'none\t', ' '].every(v =>
+    throws(() => P.buildCustomXrayConfig(withCfg({
+      log: { access: v, error: 'none', loglevel: 'warning' } }),
+      { socksPort: 10808 }), /log\.access is set.*exactly "none"/) &&
+    throws(() => P.buildCustomXrayConfig(withCfg({
+      log: { access: 'none', error: v, loglevel: 'warning' } }),
+      { socksPort: 10808 }), /log\.error names a log file path.*exactly "none"/)) &&
+  P.buildCustomXrayConfig(withCfg({
+    log: { access: 'none', error: 'none', loglevel: 'warning' } }),
+    { socksPort: 10808 }).proofInbound.injected === true &&
+  P.buildCustomXrayConfig(withCfg({
+    log: { access: '', error: '', loglevel: 'warning' } }),
+    { socksPort: 10808 }).proofInbound.injected === true);
+
 /* Tiling pooling: network/port/IP/sourcePort/protocol unions. */
 check('F4 tiling network-split + port-halves + mixes refused by name',
   [
@@ -781,6 +956,21 @@ const bin = process.env.EMBER_XRAY_BIN;
         { Path: '/y', Host: 'cdn.example.net', 'User-Agent': 'probe' };
       return P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(c)),
         { socksPort: 10808 }); })();
+    const rangeBuilt = P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      advPairCfg(
+        { tag: 'r-in', listen: '127.0.0.1', port: '11084-11086', protocol: 'socks',
+          settings: { auth: 'noauth' } },
+        { tag: 'again', protocol: 'socks',
+          settings: { address: '127.0.0.1', port: 7890 } }))),
+      { socksPort: 10808, proofUdp: true });
+    const remoteSsBuilt = P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      advPairCfg(
+        { tag: 'ss-in', listen: '127.0.0.1', port: 11080, protocol: 'shadowsocks',
+          settings: { method: 'aes-256-gcm', password: 'pw', network: 'tcp,udp' } },
+        { tag: 'ss-out', protocol: 'shadowsocks',
+          settings: { address: 'ss.example.net', port: 8388,
+            method: 'aes-256-gcm', password: 'pw' } }))),
+      { socksPort: 10808, proofUdp: true });
     const chainBuilt = P.buildCustomXrayConfig(withCfg({ outbounds: [
       { tag: 'proxy', protocol: 'socks',
         settings: { address: '127.0.0.1', port: 7890 } },
@@ -795,6 +985,8 @@ const bin = process.env.EMBER_XRAY_BIN;
       ['F1 log.access/error none', accessNoneBuilt.config],
       ['F4 ws header Path/Host/User-Agent', headersBuilt.config],
       ['F4 legit local-chain socks outbound', chainBuilt.config],
+      ['F5 legit inbound port range + local chain', rangeBuilt.config],
+      ['F5 legit remote shadowsocks pair shape', remoteSsBuilt.config],
     ]) {
       const r = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
         { input: JSON.stringify(cfg), encoding: 'utf8', timeout: 20000 });
@@ -830,6 +1022,15 @@ const bin = process.env.EMBER_XRAY_BIN;
     check('F4 B-1R real binary accepts raw long-s shape (gate must refuse it)',
       rawS.status === 0, 'exit=' + rawS.status + ' ' +
       String(rawS.stderr || rawS.stdout || '').slice(0, 300));
+    /* F5 H-1R2: the core likewise ACCEPTS the raw
+     * shadowsocks-pair re-entry shape (run -test only) —
+     * the builder refusal above is the only thing between
+     * it and proof-passing direct traffic. */
+    const rawPair = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
+      { input: JSON.stringify(advSsPair), encoding: 'utf8', timeout: 20000 });
+    check('F5 H-1R2 real binary accepts raw SS-pair shape (gate must refuse it)',
+      rawPair.status === 0, 'exit=' + rawPair.status + ' ' +
+      String(rawPair.stderr || rawPair.stdout || '').slice(0, 300));
   } else {
     console.log('UNTESTED real-binary leg (EMBER_XRAY_BIN unset)');
   }

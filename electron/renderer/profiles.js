@@ -3920,26 +3920,182 @@ function customRulePortRanges(spec) {
   }
   return out;
 }
-/* F4 H-1R: loopback-dial test for outbound addresses —
- * isLoopbackListen plus the wildcard forms a dial turns
- * into loopback (0.0.0.0 / ::) and localhost spellings. */
-function isLoopbackDialAddress(address) {
-  const s = String(address == null ? '' : address).trim().toLowerCase()
-    .replace(/^\[(.*)\]$/, '$1');
-  return isLoopbackListen(s) || s === '0.0.0.0' || s === '::' ||
-    /^([a-z0-9-]+\.)*localhost\.?$/.test(s) ||
-    /* inet shorthand a Windows resolver may still honour:
-     * 127.1, bare 127, decimal/hex integer forms. */
-    /^127(\.\d{1,3}){0,3}$/.test(s) || /^\d{7,10}$/.test(s) ||
-    /^0x[0-9a-f]{7,8}$/.test(s);
+/* F4 H-1R + F5 H-1R2: loopback-dial test for outbound
+ * addresses. A resolver honours far more spellings than
+ * dotted decimal (round-3 binary-proven: 0177.0.0.1 octal,
+ * 127.0.0.1. trailing dot, ::ffff:127.0.0.1 and
+ * ::ffff:7f00:1 v4-mapped, 0x7f.0.0.1 hex part,
+ * 017700000001 octal integer), so numeric forms are
+ * NORMALIZED to a 32-bit value before the loopback test:
+ * inet_aton shapes (1-4 parts, each decimal / 0x hex /
+ * leading-0 octal; the last part fills the remaining
+ * bytes), trailing dot, zone suffix, v4-mapped and
+ * v4-compatible v6. Overflow wraps (masked) — a resolver
+ * that wraps lands on loopback, one that rejects never
+ * dials; either way refusing at an own inbound port is
+ * fail-closed and no legit public proxy is spelled so.
+ * 127/8 and 0/8 (this-host) count, plus the wildcard
+ * forms a dial turns into loopback (0.0.0.0 / ::) and
+ * localhost spellings. */
+function numericIpPartValues(tok) {
+  if (/^0x[0-9a-f]+$/.test(tok)) return [BigInt(tok)];
+  if (!/^\d+$/.test(tok)) return null;
+  const values = [BigInt(tok)]; // decimal reading
+  if (tok.length > 1 && tok[0] === '0' && /^[0-7]+$/.test(tok)) {
+    values.push(BigInt('0o' + tok)); // octal reading (inet_aton)
+  }
+  return values;
 }
-/* F4 H-1R: refuse direct-capable re-entry outbounds.
- * inboundPorts = this config's own inbound ports (proof
- * inbound included for a full config; Ember's proof port
- * for a custom outbound). */
+/* All 32-bit readings of a numeric IPv4 spelling, or null
+ * when it is not numeric-IP-shaped at all (a hostname). */
+function numericIpv4Values(s) {
+  const parts = s.split('.');
+  if (parts.length > 4) return null;
+  const options = parts.map(numericIpPartValues);
+  if (options.some(o => !o)) return null;
+  let combos = [[]];
+  for (const opts of options) {
+    combos = combos.flatMap(c => opts.map(v => c.concat(v)));
+  }
+  return combos.map(vals => {
+    let value = 0n;
+    vals.forEach((v, i) => {
+      const width = i < vals.length - 1 ? 8n : BigInt(8 * (5 - vals.length));
+      const shift = i < vals.length - 1
+        ? BigInt(24 - 8 * i) : 0n;
+      value |= (v & ((1n << width) - 1n)) << shift;
+    });
+    return Number(value & 0xffffffffn);
+  });
+}
+function ipv4ValueIsLoopback(value) {
+  const first = Math.floor(value / 16777216);
+  return first === 127 || first === 0;
+}
+function isLoopbackDialAddress(address) {
+  let s = String(address == null ? '' : address).trim().toLowerCase()
+    .replace(/^\[(.*)\]$/, '$1');
+  const zone = s.indexOf('%');
+  if (zone >= 0) s = s.slice(0, zone);
+  s = s.replace(/\.+$/, ''); // trailing-dot FQDN spelling of an IP
+  if (!s) return false;
+  if (/^([a-z0-9-]+\.)*localhost$/.test(s)) return true;
+  if (s.includes(':')) {
+    /* IPv6: expand, then ::1 / :: / v4-mapped
+     * (::ffff:a.b.c.d, ::ffff:7f00:1) / v4-compatible. */
+    let tail = [];
+    if (s.includes('.')) {
+      const cut = s.lastIndexOf(':');
+      const v4 = numericIpv4Values(s.slice(cut + 1));
+      if (!v4) return false;
+      if (v4.some(ipv4ValueIsLoopback) &&
+          /^0*:?0*:?0*:?0*:?0*:(ffff)?:?$/.test(s.slice(0, cut + 1))) {
+        return true;
+      }
+      const v = v4[0];
+      tail = [Math.floor(v / 65536), v % 65536];
+      s = s.slice(0, cut);
+      if (s.endsWith(':')) s += ':';
+      if (!s) s = '::';
+    }
+    const halves = s.split('::');
+    if (halves.length > 2) return false;
+    const groupsOf = part => part === '' ? [] : part.split(':');
+    let groups;
+    if (halves.length === 2) {
+      const left = groupsOf(halves[0]);
+      const right = groupsOf(halves[1]);
+      const missing = 8 - tail.length - left.length - right.length;
+      if (missing < 1) return false;
+      groups = left.concat(Array(missing).fill('0'), right);
+    } else {
+      groups = groupsOf(s);
+      if (groups.length + tail.length !== 8) return false;
+    }
+    const values = [];
+    for (const g of groups) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return false;
+      values.push(parseInt(g, 16));
+    }
+    const all = values.concat(tail);
+    if (all.every(v => v === 0)) return true; // :: wildcard dial
+    if (all.slice(0, 7).every(v => v === 0) && all[7] === 1) return true;
+    if (all.slice(0, 5).every(v => v === 0) &&
+        (all[5] === 0xffff || all[5] === 0)) {
+      return ipv4ValueIsLoopback(all[6] * 65536 + all[7]);
+    }
+    return false;
+  }
+  const v4 = numericIpv4Values(s);
+  return !!v4 && v4.some(ipv4ValueIsLoopback);
+}
+/* F5 H-1R2: an inbound (or dial-target) port spec — a
+ * number, a numeric string, Xray's "11084-11086" range
+ * form, or a comma list of those — expanded into a set.
+ * Clamped to 1-65535, so even "1-65535" is a bounded
+ * 65535 entries; a reversed range expands swapped
+ * (core rejects it, refusing is fail-closed). */
+function expandPortSpec(spec, into) {
+  const out = into || new Set();
+  const toks = Array.isArray(spec) ? spec : [spec];
+  for (const tok of toks) {
+    if (typeof tok === 'number') {
+      if (Number.isInteger(tok) && tok >= 1 && tok <= 65535) out.add(tok);
+      continue;
+    }
+    for (const part of String(tok == null ? '' : tok).split(',')) {
+      const m = /^\s*(\d+)(?:-(\d+))?\s*$/.exec(part);
+      if (!m) continue;
+      let lo = Number(m[1]);
+      let hi = m[2] ? Number(m[2]) : lo;
+      if (lo > hi) { const t = lo; lo = hi; hi = t; }
+      lo = Math.max(1, lo); hi = Math.min(65535, hi);
+      for (let port = lo; port <= hi; port++) out.add(port);
+    }
+  }
+  return out;
+}
+/* F5 H-1R2: EVERY dial target an outbound's settings
+ * carry, whatever the protocol — a matched proxy-protocol
+ * inbound+outbound pair (shadowsocks servers[], vless /
+ * trojan flat address+port, vmess vnext[], wireguard
+ * peers[].endpoint, freedom redirect, socks/http) re-enters
+ * exactly like the F4 socks shape, so collection is by
+ * SHAPE, not protocol name: any nested address+port pair
+ * anywhere in settings, plus endpoint/redirect host:port
+ * strings. */
+function collectOutboundDialTargets(settings) {
+  const targets = [];
+  const seen = new Set();
+  const walk = node => {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (!Array.isArray(node)) {
+      if (node.address !== undefined && node.port !== undefined) {
+        targets.push({ address: node.address, port: node.port });
+      }
+      for (const key of ['endpoint', 'redirect']) {
+        const raw = node[key];
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        const m = /^(?:\[(.+)\]|(.+)):(\d+(?:-\d+)?)$/.exec(raw.trim());
+        if (m) targets.push({ address: m[1] || m[2], port: m[3] });
+      }
+    }
+    for (const v of Object.values(node)) walk(v);
+  };
+  walk(settings);
+  return targets;
+}
+/* F4 H-1R + F5 H-1R2: refuse re-entry outbounds — any
+ * outbound (routed, balancer-selected, or unused: ALL are
+ * checked) dialing a loopback spelling at one of this
+ * config's own inbound ports, whatever its protocol.
+ * inboundPorts = own inbound port specs (ranges expanded;
+ * proof inbound included for a full config, Ember's proof
+ * port for a custom outbound). */
 function assertNoReentryOutbounds(outbounds, inboundPorts) {
-  const ownPorts = new Set((inboundPorts || [])
-    .map(p => Number(p)).filter(p => Number.isInteger(p) && p >= 1 && p <= 65535));
+  const ownPorts = new Set();
+  for (const spec of inboundPorts || []) expandPortSpec(spec, ownPorts);
   for (const o of outbounds || []) {
     if (!o || typeof o !== 'object') continue;
     const proto = String(o.protocol || '').trim().toLowerCase();
@@ -3950,28 +4106,13 @@ function assertNoReentryOutbounds(outbounds, inboundPorts) {
         'inboundTag, where a narrowed rule can send it direct (freedom) while ' +
         'the proof hosts ride the proxy. Remove the loopback outbound.');
     }
-    const st = isPlainJsonObject(o.settings) ? o.settings : {};
-    const targets = [];
-    if (proto === 'socks' || proto === 'http') {
-      if (st.address !== undefined || st.port !== undefined) {
-        targets.push({ address: st.address, port: st.port });
-      }
-      if (Array.isArray(st.servers)) {
-        for (const srv of st.servers) {
-          if (srv && typeof srv === 'object') {
-            targets.push({ address: srv.address, port: srv.port });
-          }
-        }
-      }
-    }
-    if (proto === 'freedom' && typeof st.redirect === 'string' && st.redirect.trim()) {
-      const m = /^(?:\[(.+)\]|([^:]+)):(\d+)$/.exec(st.redirect.trim());
-      if (m) targets.push({ address: m[1] || m[2], port: Number(m[3]) });
-    }
-    for (const t of targets) {
-      if (isLoopbackDialAddress(t.address) && ownPorts.has(Number(t.port))) {
-        throw new Error('Custom config refused: ' + label + ' (' + proto + ') ' +
-          'dials loopback port ' + Number(t.port) + ', one of this config\'s ' +
+    for (const t of collectOutboundDialTargets(o.settings)) {
+      if (!isLoopbackDialAddress(t.address)) continue;
+      const hit = [...expandPortSpec(t.port)].find(port => ownPorts.has(port));
+      if (hit !== undefined) {
+        throw new Error('Custom config refused: ' + label +
+          (proto ? ' (' + proto + ')' : '') +
+          ' dials loopback port ' + hit + ', one of this config\'s ' +
           'own inbound ports — traffic re-enters through that inbound, where ' +
           'a narrowed rule can send it direct (freedom) while the proof hosts ' +
           'ride the proxy. Point it at the real proxy, or remove it.');
@@ -4199,14 +4340,19 @@ function assertCustomConfigRunnable(cfg) {
   assertNoCaseVariantKeys(cfg, ''); // B-1: before any exact-case read below
   const log = isPlainJsonObject(cfg.log) ? cfg.log : null;
   if (log) {
-    /* L-d: "none" is Xray's explicit access-log disable. */
-    if (typeof log.access === 'string' && log.access.trim() &&
-        log.access.trim().toLowerCase() !== 'none') {
-      throw new Error('Custom config refused: log.access is set — an access log records every destination. Remove "access" from the log section, or set it to "none" (privacy).');
+    /* L-d + F5 Low: exact "none" is Xray's only explicit
+     * log-file disable — the core treats "NONE" / " none "
+     * as a literal file path in its working directory
+     * (round-3 binary-proven), so only the exact spelling
+     * (or empty/absent) builds; every other value is a
+     * file path and refuses by name. */
+    if (log.access !== undefined && log.access !== null &&
+        log.access !== '' && log.access !== 'none') {
+      throw new Error('Custom config refused: log.access is set — an access log records every destination. Remove "access" from the log section, or set it to exactly "none" (privacy).');
     }
-    if (typeof log.error === 'string' && log.error.trim() &&
-        log.error.trim().toLowerCase() !== 'none') {
-      throw new Error('Custom config refused: log.error names a log file path. Remove "error" from the log section — Ember keeps core logs in its own log view only.');
+    if (log.error !== undefined && log.error !== null &&
+        log.error !== '' && log.error !== 'none') {
+      throw new Error('Custom config refused: log.error names a log file path. Remove "error" from the log section, or set it to exactly "none" — Ember keeps core logs in its own log view only.');
     }
     if (log.dnsLog === true) {
       throw new Error('Custom config refused: log.dnsLog records DNS queries. Set it to false or remove it (privacy).');
@@ -4304,7 +4450,8 @@ function customMetricsPort(cfg, proofPort) {
       throw new Error('Custom config refused: its metrics port ' + port +
         ' collides with Ember\'s proof SOCKS port. Move the metrics listener to another loopback port.');
     }
-    const clash = (cfg.inbounds || []).find(x => x && Number(x.port) === port &&
+    const clash = (cfg.inbounds || []).find(x => x &&
+      expandPortSpec(x.port).has(port) &&
       !(metrics.tag && x.tag === metrics.tag &&
         String(x.protocol || '').trim().toLowerCase() === 'dokodemo-door'));
     if (clash) {
@@ -4335,9 +4482,9 @@ function buildCustomXrayConfig(profile, opts) {
     const rawOutbound = JSON.parse(profile.configText);
     assertNoCaseVariantKeys(rawOutbound, '');
     assertCustomOutboundDialerProxy(rawOutbound);
-    /* F4 H-1R: same re-entry class against Ember's own
-     * proof SOCKS inbound (loopback outbound, or a
-     * socks/http/freedom-redirect dial to 127.0.0.1 at the
+    /* F4 H-1R + F5 H-1R2: same re-entry class against
+     * Ember's own proof SOCKS inbound (loopback outbound,
+     * or ANY protocol dialing a loopback spelling at the
      * proof port, re-enters the generated config). */
     assertNoReentryOutbounds([rawOutbound], [proofPort]);
     const config = buildXrayConfig(profile, o);
@@ -4354,7 +4501,10 @@ function buildCustomXrayConfig(profile, opts) {
   assertCustomConfigRunnable(cfg);
   const metricsPort = customMetricsPort(cfg, proofPort);
   const inbounds = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
-  const atProofPort = inbounds.filter(ib => Number(ib.port) === proofPort);
+  /* F5 H-1R2: a port RANGE covering the proof port occupies
+   * it too — injecting the proof inbound would bind-conflict. */
+  const atProofPort = inbounds.filter(ib => ib &&
+    expandPortSpec(ib.port).has(proofPort));
   const namedProof = inbounds.find(ib => ib.tag === EMBER_PROOF_INBOUND_TAG);
   const exactSocks = ib => {
     if (!ib || String(ib.protocol || '').trim().toLowerCase() !== 'socks' ||
@@ -4371,10 +4521,13 @@ function buildCustomXrayConfig(profile, opts) {
   };
   let proofInbound;
   const reusable = atProofPort.find(exactSocks);
-  if (reusable) {
+  /* F5 H-1R2: reuse only when the exact SOCKS is the SOLE
+   * occupant — a second inbound (or a range) also covering
+   * the proof port bind-conflicts with it core-side. */
+  if (reusable && atProofPort.length === 1) {
     proofInbound = { tag: reusable.tag || '', port: proofPort, injected: false };
   } else if (atProofPort.length) {
-    const ib = atProofPort[0];
+    const ib = atProofPort.find(x => x !== reusable) || atProofPort[0];
     const st = isPlainJsonObject(ib.settings) ? ib.settings : {};
     const why = String(ib.protocol || '').trim().toLowerCase() !== 'socks'
       ? 'it is a "' + ib.protocol + '" inbound, not SOCKS'
@@ -4382,7 +4535,9 @@ function buildCustomXrayConfig(profile, opts) {
         ? 'it requires SOCKS authentication Ember cannot present'
         : (o.proofUdp === true && st.udp === false)
           ? 'it has UDP relay off, which the TUN bridge needs'
-          : 'it is not a plain loopback no-auth SOCKS inbound';
+          : typeof ib.port === 'string' && ib.port.includes('-')
+            ? 'its port range "' + ib.port + '" covers that port'
+            : 'it is not a plain loopback no-auth SOCKS inbound';
     throw new Error('Custom config refused: inbound "' + (ib.tag || ib.protocol) +
       '" already uses port ' + proofPort + ', Ember\'s proof/TUN SOCKS port, and ' + why +
       '. Move that inbound to another port or make it a plain loopback no-auth SOCKS inbound — Ember never rewrites it silently.');

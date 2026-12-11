@@ -1232,10 +1232,21 @@ function lanternProofVerdict(v) {
    * retry could never fix a systematic family split. Now:
    * every family present on BOTH sides must have changed
    * (one unchanged family is direct traffic for that
-   * family — fail); a family present on only one side is
-   * simply not compared; NO family present on both sides
-   * is unverified, never "changed" (F2 M-1). The singular
-   * baselineIp/exitIp shape still works (one-entry maps). */
+   * family — fail); a BASELINE family with no exit read
+   * is simply not compared (the M-2R systematic-split
+   * fix); NO family present on both sides is unverified,
+   * never "changed" (F2 M-1).
+   * BUILD 2064 fix F5 (adversarial M-2R2): the asymmetry
+   * matters — an EXIT family with NO baseline is
+   * unverified and FAILS even when the other family
+   * paired and changed (baseline {4}, exit {4 changed,
+   * 6 unbaselined} passed under F4: if Lantern tunnels
+   * v4 only, the uncompared v6 exit is a direct leak
+   * stamped Connected). Baseline acquisition reaches it:
+   * trace answering v4 pre-connect learns no v6 baseline,
+   * trace answering v6 post-connect supplies the
+   * uncompared family. The singular baselineIp/exitIp
+   * shape still works (one-entry maps). */
   const collect = (map, singular) => {
     const out = {};
     const put = (raw) => {
@@ -1272,6 +1283,14 @@ function lanternProofVerdict(v) {
     if (baseline[f] === exit[f]) {
       return { ok: false, reason: 'the exit IP did not change — traffic is not going through Lantern' };
     }
+  }
+  const unbaselined = exitFamilies.filter(f => !baseline[f]);
+  if (unbaselined.length) {
+    return { ok: false, reason: 'the IPv' + unbaselined.join('/IPv') +
+      ' exit IP has no IPv' + unbaselined.join('/IPv') +
+      ' baseline to compare against, so that family is unverified — ' +
+      'it may be going direct while the other family rides Lantern. ' +
+      'Try connecting again' };
   }
   return { ok: true, reason: 'exit IP changed and fetch succeeded' };
 }

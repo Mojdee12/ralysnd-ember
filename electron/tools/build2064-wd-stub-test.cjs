@@ -87,12 +87,36 @@ const ctrl = src('renderer/controllers.js');
     verdict({ fetchOk: true,
       baselineIps: { 6: '2001:db8::1', 4: '203.0.113.7' },
       exitIps: { 6: '2001:db8::1', 4: '198.51.100.9' } }).ok === false);
-  check('F4 M-2R both families changed -> pass; v6-only pair changed -> pass',
+  check('F4 M-2R both families changed -> pass; baseline-only family uncompared -> pass',
     verdict({ fetchOk: true,
       baselineIps: { 6: '2001:db8::1', 4: '203.0.113.7' },
       exitIps: { 6: '2001:db8::2', 4: '198.51.100.9' } }).ok === true &&
+    /* Baseline family without an exit read stays
+     * uncompared (the M-2R systematic-split fix) — the
+     * F5 asymmetry is exit-side only. */
+    verdict({ fetchOk: true,
+      baselineIps: { 6: '2001:db8::1', 4: '203.0.113.7' },
+      exitIps: { 6: '2001:db8::2' } }).ok === true &&
     verdict({ fetchOk: true, baselineIps: { 6: '2001:db8::1' },
-      exitIps: { 6: '2001:db8::2', 4: '198.51.100.9' } }).ok === true);
+      exitIps: { 6: '2001:db8::2' } }).ok === true);
+  /* F5 M-2R2: an EXIT family with NO baseline is
+   * unverified and fails even when the other family
+   * paired and changed — both directions. (F4 asserted
+   * the mirror as a pass; that was the weakening.) */
+  check('F5 M-2R2 exit family without baseline -> fail unverified (both directions)',
+    verdict({ fetchOk: true, baselineIps: { 4: '203.0.113.7' },
+      exitIps: { 4: '198.51.100.9', 6: '2001:db8::1' } }).ok === false &&
+    /IPv6 exit IP has no IPv6 baseline/.test(verdict({ fetchOk: true,
+      baselineIps: { 4: '203.0.113.7' },
+      exitIps: { 4: '198.51.100.9', 6: '2001:db8::1' } }).reason) &&
+    /unverified/.test(verdict({ fetchOk: true,
+      baselineIps: { 4: '203.0.113.7' },
+      exitIps: { 4: '198.51.100.9', 6: '2001:db8::1' } }).reason) &&
+    verdict({ fetchOk: true, baselineIps: { 6: '2001:db8::1' },
+      exitIps: { 6: '2001:db8::2', 4: '198.51.100.9' } }).ok === false &&
+    /IPv4 exit IP has no IPv4 baseline/.test(verdict({ fetchOk: true,
+      baselineIps: { 6: '2001:db8::1' },
+      exitIps: { 6: '2001:db8::2', 4: '198.51.100.9' } }).reason));
   check('F4 M-2R exit family has NO baseline -> fail unverified, never pass',
     verdict({ fetchOk: true, baselineIps: { 6: '2001:db8::1' },
       exitIps: { 4: '198.51.100.9' } }).ok === false &&
