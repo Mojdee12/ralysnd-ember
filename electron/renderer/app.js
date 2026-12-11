@@ -1486,6 +1486,10 @@ async function paintV2raySubs() {
       v2raySubsUpdating = false;
       upd.textContent = oldLabel;
       paintV2raySubs().catch(() => {});
+      /* BUILD 2062 FIX (MATRIX-2): the rail footer + Servers nav tag
+       * kept the pre-Update config count until the next navigation
+       * (paintV2raySubs/paintEnginePage never refreshed them). */
+      refreshRailStates();
       if (currentScreen === 'v2ray') paintEnginePage();
     };
   }
@@ -2303,15 +2307,35 @@ function wireToggles() {
     tgl.style.cursor = 'pointer';
     tgl.onclick = async e => {
       if (e && e.stopPropagation) e.stopPropagation();
-      const on = !tgl.classList.contains('on');
-      tgl.classList.toggle('on', on);
+      /* BUILD 2062 FIX (MATRIX-5): the new state is read from the
+       * SETTING, not from this element's own class — two toggles
+       * share the killSwitch key (Connection + Privacy cards), and
+       * reading the clicked element left the twin stale (one on,
+       * one off, until a re-render). After persisting, every toggle
+       * bound to the same key is repainted from the setting, so
+       * both always show the same state. */
+      const on = !settingGet(b.key);
       await persistSetting(b.key, on);
+      syncTogglesForKey(b.key, on);
       // BUILD 2055 (WS3): the kill-switch toggle takes effect at
       // flip time, not just at the next connect — ON arms for a
       // live covered session, OFF disarms (user intent).
       if (b.key === 'killSwitch') await killSwitchOnToggleFlip(on);
     };
     bindSrowToggleRow(row, tgl);
+  });
+}
+/* BUILD 2062 FIX (MATRIX-5): repaint every .tgl bound to one settings
+ * key from the setting value — the single source of truth for twin
+ * toggles (killSwitch in the Connection + Privacy cards). */
+function syncTogglesForKey(key, value) {
+  document.querySelectorAll('#app .tgl').forEach(other => {
+    const r = other.closest('.krow,.srow,.growhead');
+    const label = r ? ((r.querySelector('.nm,.t') || {}).textContent || '') : '';
+    const inEngineSection = !!(r && r.closest('.engine-section'));
+    let b;
+    try { b = toggleBinding(label.trim(), { engineSection: inEngineSection, engine: store.selectedEngine || 'mozilla' }); } catch { return; }
+    if (b && b.key === key) other.classList.toggle('on', !!value);
   });
 }
 
@@ -3349,20 +3373,9 @@ async function importBackup() {
   if (!(await emberConfirm('Replace ALL Ember data (settings, profiles, subscriptions) with this backup?'))) return;
   for (const k of Object.keys(clean)) await storeSet(k, clean[k]);
   store = await storeGet();
-  /* BUILD 2062 (H-6): sessions left open by a previous run (the
-   * app closed mid-session) are marked interrupted — never given
-   * a fabricated end time. The rail footer's last exit is restored
-   * from the newest recorded session that has one. */
-  try {
-    const openSessions = (store.lanternSessions || []).filter(s => s && !s.endedAt);
-    if (openSessions.length) {
-      openSessions.forEach(s => { s.interrupted = true; });
-      storeSet('lanternSessions', store.lanternSessions).catch(() => {});
-    }
-    const lastExitSession = (store.lanternSessions || []).find(s => s && s.exit);
-    if (lastExitSession) window.__emberLanternLastExit = lastExitSession.exit;
-  } catch {}
-  /* BUILD 2062 (B-3): rehydrate profile credentials from the DPAPI
+  /* BUILD 2062 FIX (MATRIX-4): same marking/restore as boot() —
+   * one function, not a second copy (see markInterruptedLanternSessions). */
+  markInterruptedLanternSessions();  /* BUILD 2062 (B-3): rehydrate profile credentials from the DPAPI
    * vault into memory (disk keeps only the public form). Legacy
    * profiles still carrying credentials inline are migrated: the
    * inline values ARE the secrets for this boot, and the persist
@@ -3775,7 +3788,13 @@ function wireSettingsPage() {
     if (card === 'DPI Lab' || card === 'Logs') return; // dedicated wiring below
     const label = rowLabelOf(row);
     const l = label.toLowerCase();
-    const val = row.querySelector('.val');
+    /* BUILD 2062 FIX (MATRIX-6): the 3-card "Show connection log"
+     * row carries its value in .pval, not .val — the loop skipped
+     * it entirely, so the #/logs branch below was unreachable and
+     * the row was a dead control. Only this row falls back to
+     * .pval: the other .pval rows (Language, Theme, Version, …)
+     * are inert display values by design and stay unwired. */
+    const val = row.querySelector('.val') || (l === 'show connection log' ? row.querySelector('.pval') : null);
     if (!val || val.querySelector('.tgl') || val.querySelector('.pchip') || val.querySelector('.fieldbox') || val.querySelector('input')) return;
     const dis = r => disableWithReason(val, r);
     // FIX-ROUND3: go() binds BOTH the .val control and the whole
@@ -5501,6 +5520,25 @@ function autoReconnectOnWord(eng, word) {
  * boot, never given a fabricated end time. */
 const LANTERN_SESSION_CAP = 30;
 let currentLanternSession = null; // open session, or null
+/* BUILD 2062 FIX (MATRIX-4): the interrupted-marking + last-exit
+ * restore used to live ONLY in importBackup() — boot() never ran
+ * it, so an open session from a crashed run stayed invisible in
+ * Recent until a backup import, and the rail footer never showed
+ * the last exit after a restart. One function, called from BOTH
+ * boot() and importBackup(). Sessions left open are marked
+ * interrupted (never given a fabricated end time); the last exit
+ * is restored from the newest recorded session that has one. */
+function markInterruptedLanternSessions() {
+  try {
+    const openSessions = (store.lanternSessions || []).filter(s => s && !s.endedAt);
+    if (openSessions.length) {
+      openSessions.forEach(s => { s.interrupted = true; });
+      storeSet('lanternSessions', store.lanternSessions).catch(() => {});
+    }
+    const lastExitSession = (store.lanternSessions || []).find(s => s && s.exit);
+    if (lastExitSession) window.__emberLanternLastExit = lastExitSession.exit;
+  } catch {}
+}
 function lanternSessions() { return Array.isArray(store.lanternSessions) ? store.lanternSessions : []; }
 async function persistLanternSessions() { await storeSet('lanternSessions', lanternSessions()).catch(() => {}); }
 function lanternSessionMinutes(s) {
@@ -5641,8 +5679,11 @@ function paintLanternSessions() {
   const todayMin = closed.filter(s => new Date(s.startedAt).toDateString() === today)
     .reduce((acc, s) => acc + (lanternSessionMinutes(s) || 0), 0);
   set('lantern-data-today', fmtDurationMin(todayMin));
-  if (currentLanternSession) set('lantern-data-session', fmtDurationMin((Date.now() - new Date(currentLanternSession.startedAt)) / 60000) + ' &middot; connected');
-  else set('lantern-data-session', last ? fmtDurationMin(lanternSessionMinutes(last)) + ' &middot; last session' : '0 min &middot; not connected');
+  /* BUILD 2062 FIX (MATRIX-3): set() assigns textContent, so the
+   * literal middle dot (U+00B7) is used here — '&middot;' rendered
+   * as visible text. The innerHTML rows above keep '&middot;'. */
+  if (currentLanternSession) set('lantern-data-session', fmtDurationMin((Date.now() - new Date(currentLanternSession.startedAt)) / 60000) + ' · connected');
+  else set('lantern-data-session', last ? fmtDurationMin(lanternSessionMinutes(last)) + ' · last session' : '0 min · not connected');
   const weekMin = [0, 0, 0, 0, 0, 0, 0]; // index 0 = 6 days ago, 6 = today
   const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
   for (const s of closed) {
@@ -5985,6 +6026,10 @@ async function boot() {
   templates = await (await fetch('templates.json')).json();
   meta = await apiGet('/api/meta');
   store = await storeGet();
+  /* BUILD 2062 FIX (MATRIX-4): mark sessions left open by a previous
+   * run interrupted + restore the last exit — this runs at BOOT, not
+   * only on backup import (see markInterruptedLanternSessions). */
+  markInterruptedLanternSessions();
   /* BUILD 2062 (B-3): rehydrate profile credentials from the DPAPI
    * vault into memory (disk keeps only the public form); legacy
    * inline credentials / subscription URLs are migrated to the vault

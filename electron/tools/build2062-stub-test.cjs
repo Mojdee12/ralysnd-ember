@@ -724,8 +724,8 @@ function loadSubs(stub) {
   check('H-6 main.js DEFAULT_STATE declares lanternSessions', /lanternSessions:\s*\[\]/.test(mainSrc));
   check('H-6 lanternSessions carried by backups', appSrc.includes("'lanternSessions'") && /BACKUP_STORE_KEYS[\s\S]{0,400}lanternSessions/.test(appSrc));
   check('H-6 recorder wired on engine words (boot adoption included)', /engineState\.on\(\(eng, word\) => lanternSessionOnWord\(eng, word\)\)/.test(appSrc));
-  check('H-6 boot marks sessions left open as interrupted (no fabricated end)', /interrupted = true/.test(appSrc) && /left open by a previous run/.test(appSrc));
-  check('H-6 rail-footer exit restored from the newest recorded session', /__emberLanternLastExit = lastExitSession\.exit/.test(appSrc) && /__emberLanternLastExit = s\.exit/.test(appSrc));
+  check('H-6 boot marks sessions left open as interrupted (no fabricated end)', /function markInterruptedLanternSessions/.test(appSrc) && /interrupted = true/.test(appSrc));
+  check('H-6 rail-footer exit restored from the newest recorded session', /__emberLanternLastExit = lastExitSession\.exit/.test(appSrc));
   check('H-6 bytes stay null (daemon exposes no counters — never fabricated)', /downBytes: null, upBytes: null/.test(appSrc));
   // functional: extract the session helpers + paint, run against a stubbed document
   const h6fn = (name) => {
@@ -956,7 +956,7 @@ function loadSubs(stub) {
     };
     vm.createContext(vaultCtx);
     vm.runInContext(mainSrc.slice(vaultStart, vaultEnd), vaultCtx);
-    vm.runInContext('this.__v = { secretSetMany, secretDeleteMany, secretKeys, secretSet, secretGet, vaultCorrupt, readSecrets };', vaultCtx);
+    vm.runInContext('this.__v = { secretSetMany, secretDeleteMany, secretKeys, secretSet, secretGet, readSecrets };', vaultCtx);
     const vaultFile = path.join(vaultTmp, 'ember-secrets.json');
     const vaultKeys = () => JSON.parse(fs.readFileSync(vaultFile, 'utf8'));
     const r1 = vm.runInContext('__v.secretSetMany({ "cred:a": "{\\"uuid\\":\\"u1\\"}", "cred:b": "{\\"uuid\\":\\"u2\\"}", "suburl:s1": "https://example.com/sub" })', vaultCtx);
@@ -1128,6 +1128,70 @@ function loadSubs(stub) {
     check('FIX W-9 main.js refuses corrupt-vault writes (source pin)', /secretsCorrupt = true/.test(mainSrc) && /refusing to overwrite/.test(mainSrc) && /\.bak/.test(mainSrc));
     check('FIX C-3 http-api exposes the bulk verbs', src('host/http-api.js').includes("pattern: ['api', 'secrets', 'bulk']") && src('host/http-api.js').includes("pattern: ['api', 'secrets', 'bulk-delete']") && src('host/http-api.js').includes("pattern: ['api', 'secrets']"));
   }
+
+  /* ---------- FIX-ROUND-1 (MATRIX-1..MATRIX-6) ---------- */
+  // MATRIX-1: compact server rows + content-sized panels (no clip).
+  const appCss = src('renderer/app.css');
+  check('FIX MATRIX-1 server rows are compact (padding 4px, not 10px)', /\.srvrow\{display:flex;align-items:center;gap:13px;padding:4px 10px;/.test(appCss));
+  check('FIX MATRIX-1 flag chip shrunk to the compact row (30px)', /\.flagc\{width:30px;height:30px;/.test(appCss));
+  check('FIX MATRIX-1 grid aligns panels to content (no stretch + hidden clip)', /\.srvgroups\{align-items:start;\}/.test(appCss));
+  // MATRIX-4: boot runs the interrupted-marking + last-exit restore
+  // (BEHAVIOUR test — the old text pins passed while boot did nothing).
+  const markSrc = fixFn('markInterruptedLanternSessions');
+  check('FIX MATRIX-4 markInterruptedLanternSessions extractable', !!markSrc);
+  if (markSrc) {
+    const m4ctx = {
+      console, window: {},
+      store: { lanternSessions: [
+        { startedAt: '2026-12-11T05:00:00Z', endedAt: null, exit: 'Frankfurt, DE', latencyMs: null },
+        { startedAt: '2026-12-10T05:00:00Z', endedAt: '2026-12-10T06:00:00Z', exit: 'Amsterdam, NL', latencyMs: 88 },
+        { startedAt: '2026-12-11T04:00:00Z', endedAt: null, exit: null, latencyMs: null },
+      ] },
+      __storeSets: [],
+    };
+    m4ctx.storeSet = async (k, v) => { m4ctx.__storeSets.push(k); };
+    vm.createContext(m4ctx);
+    vm.runInContext(markSrc, m4ctx);
+    vm.runInContext('markInterruptedLanternSessions()', m4ctx);
+    const ss = m4ctx.store.lanternSessions;
+    check('FIX MATRIX-4 open sessions are marked interrupted, closed ones untouched', ss[0].interrupted === true && ss[2].interrupted === true && ss[1].interrupted !== true, JSON.stringify(ss.map(s => s.interrupted)));
+    check('FIX MATRIX-4 the marked list is persisted', m4ctx.__storeSets.includes('lanternSessions'));
+    check('FIX MATRIX-4 last exit restored from the newest session that has one', m4ctx.window.__emberLanternLastExit === 'Frankfurt, DE', String(m4ctx.window.__emberLanternLastExit));
+    const bootStart = appSrc.indexOf('async function boot()');
+    const bootSrc = bootStart >= 0 ? appSrc.slice(bootStart, bootStart + 3000) : '';
+    check('FIX MATRIX-4 boot() calls the marking (not only importBackup)', bootSrc.includes('markInterruptedLanternSessions()'));
+    check('FIX MATRIX-4 importBackup() calls the same function (no second copy)', (appSrc.match(/markInterruptedLanternSessions\(\)/g) || []).length >= 3);
+  }
+  // MATRIX-6: the 3-card "Show connection log" row is wired.
+  check('FIX MATRIX-6 val loop falls back to .pval for the Show-connection-log row', /l === 'show connection log' \? row\.querySelector\('\.pval'\)/.test(appSrc));
+  check('FIX MATRIX-6 the Show-connection-log branch still navigates to #/logs', /show connection log\/.*#\/logs/.test(appSrc));
+  // MATRIX-3: literal middle dot in the textContent paints.
+  check('FIX MATRIX-3 Lantern time-this-session uses a literal middle dot (no &middot; in textContent)', appSrc.includes("+ ' · connected'") && appSrc.includes("+ ' · last session'") && appSrc.includes("'0 min · not connected'"));
+  check('FIX MATRIX-3 no &middot; entity survives in a set(lantern-data-session) call', !/set\('lantern-data-session'[^;]*&middot;/.test(appSrc));
+  // MATRIX-5: dual kill-switch toggles share one source of truth.
+  check('FIX MATRIX-5 toggle click reads the SETTING, not its own class', /const on = !settingGet\(b\.key\);[\s\S]{0,300}syncTogglesForKey\(b\.key, on\)/.test(appSrc));
+  check('FIX MATRIX-5 syncTogglesForKey repaints every twin from the setting', /function syncTogglesForKey\(key, value\)/.test(appSrc) && /other\.classList\.toggle\('on', !!value\)/.test(appSrc));
+  const tbSrc = fixFn('toggleBinding');
+  const syncSrc = fixFn('syncTogglesForKey');
+  check('FIX MATRIX-5 toggleBinding + syncTogglesForKey extractable', !!(tbSrc && syncSrc));
+  if (tbSrc && syncSrc) {
+    const mkTgl = (label) => {
+      const cls = new Set();
+      const row = { querySelector: () => ({ textContent: label }), closest: () => null };
+      return { classList: { toggle: (c, v) => { if (v === undefined) { if (cls.has(c)) cls.delete(c); else cls.add(c); } else if (v) cls.add(c); else cls.delete(c); }, contains: (c) => cls.has(c) }, closest: () => row, __cls: cls };
+    };
+    const t1 = mkTgl('Kill switch'); const t2 = mkTgl('Block outside the tunnel');
+    const m5ctx = { console, Set, document: { querySelectorAll: () => [t1, t2] }, currentScreen: 'settings', store: { selectedEngine: 'mozilla' } };
+    vm.createContext(m5ctx);
+    vm.runInContext(tbSrc, m5ctx);
+    vm.runInContext(syncSrc, m5ctx);
+    vm.runInContext("syncTogglesForKey('killSwitch', true)", m5ctx);
+    check('FIX MATRIX-5 both kill-switch twins paint ON from one call', t1.__cls.has('on') && t2.__cls.has('on'));
+    vm.runInContext("syncTogglesForKey('killSwitch', false)", m5ctx);
+    check('FIX MATRIX-5 both kill-switch twins paint OFF from one call', !t1.__cls.has('on') && !t2.__cls.has('on'));
+  }
+  // MATRIX-2: the Update handler refreshes the rail counts.
+  check('FIX MATRIX-2 Update handler calls refreshRailStates() after re-painting', /paintV2raySubs\(\)\.catch\(\(\) => \{\}\);\s*\/\* BUILD 2062 FIX \(MATRIX-2\)[\s\S]{0,300}refreshRailStates\(\);/.test(appSrc));
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
   process.exit(fail ? 1 : 0);
