@@ -2547,7 +2547,36 @@ class MozillaController extends ProcEngine {
  * double-count bytes already persisted and could trip the
  * session data budget on phantom traffic). */
 const trafficPoller = {
-  timer: null, last: null,
+  timer: null, last: null, failStreak: 0, failReason: null, metricsDeadNoted: false,
+  /* BUILD 2062 (M-8): a dead metrics endpoint used to freeze the
+   * session counters silently while the tunnel stayed live — the
+   * Home "Session time" kept running but the traffic deltas
+   * stopped, with no surfacing. Two consecutive failed probes
+   * (the same threshold as the blocked-watcher's persisted-
+   * counter fallback) raise onMetricsDead once; the next good
+   * sample clears it. Reasons: 'endpoint' (the loopback metrics
+   * fetch failed or returned garbage) and 'adopted' (a sing-box
+   * session adopted at boot — its per-session clash secret was
+   * never set this boot, so there is no key to poll with). */
+  noteFailure(reason) {
+    this.failStreak = (this.failStreak || 0) + 1;
+    this.failReason = reason;
+    if (this.failStreak >= 2 && !this.metricsDeadNoted) {
+      this.metricsDeadNoted = true;
+      try {
+        if (typeof window !== 'undefined' && window.EmberControllers && typeof window.EmberControllers.onMetricsDead === 'function') window.EmberControllers.onMetricsDead(true, reason);
+      } catch {}
+    }
+  },
+  noteSuccess() {
+    this.failStreak = 0;
+    if (this.metricsDeadNoted) {
+      this.metricsDeadNoted = false;
+      try {
+        if (typeof window !== 'undefined' && window.EmberControllers && typeof window.EmberControllers.onMetricsDead === 'function') window.EmberControllers.onMetricsDead(false);
+      } catch {}
+    }
+  },
   parseTotals(text) {
     let up = 0, down = 0, found = false;
     let j = null;
@@ -2600,16 +2629,17 @@ const trafficPoller = {
     let r = null, totals = null;
     if (sbLive) {
       const secret = controllers.singbox.clashSecret;
-      if (!secret) return;
+      if (!secret) { this.noteFailure('adopted'); return; }
       r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:49202/connections', headers: { authorization: 'Bearer ' + secret } }).catch(() => null);
-      if (!r || !r.ok) return;
+      if (!r || !r.ok) { this.noteFailure('endpoint'); return; }
       totals = this.parseClashTotals(r.text);
     } else {
       r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:49201/debug/vars' }).catch(() => null);
-      if (!r || !r.ok) return;
+      if (!r || !r.ok) { this.noteFailure('endpoint'); return; }
       totals = this.parseTotals(r.text);
     }
-    if (!totals) return;
+    if (!totals) { this.noteFailure('endpoint'); return; }
+    this.noteSuccess();
     if (!this.last) { this.last = totals; return; } // first sample = baseline
     // Totals decrease = the core restarted and its counters
     // reset: rebase (delta 0 for this sample), never count the
@@ -2625,10 +2655,16 @@ const trafficPoller = {
     const live = isConnectedWord(engineState.get('v2ray'));
     if (live && !this.timer) {
       this.last = null;
+      this.failStreak = 0; this.failReason = null;
       this.timer = telemetryEvery(() => { this.tick().catch(() => {}); }, 5000);
       this.tick().catch(() => {});
     } else if (!live && this.timer) {
       this.timer.stop(); this.timer = null; this.last = null;
+      /* BUILD 2062 (M-8): a disconnect ends the session — a
+       * standing dead-metrics note clears with it, never
+       * outliving the session it described. */
+      this.failStreak = 0;
+      if (this.metricsDeadNoted) { this.metricsDeadNoted = false; try { if (typeof window !== 'undefined' && window.EmberControllers && typeof window.EmberControllers.onMetricsDead === 'function') window.EmberControllers.onMetricsDead(false); } catch {} }
     }
   },
 };

@@ -492,8 +492,8 @@ function loadSubs(stub) {
       engineState: { get: () => 'Connected' },
       telemetryEvery: (fn) => ({ stop: () => {} }),
       controllers: { singbox: { running: false, clashSecret: null }, v2ray: { running: true } },
-      window: { EmberControllers: { onTraffic: (d) => tpCtx.__traffic.push(d) } },
-      __traffic: [],
+      window: { EmberControllers: { onTraffic: (d) => tpCtx.__traffic.push(d), onMetricsDead: (dead, reason) => tpCtx.__metricsDead.push({ dead, reason }) } },
+      __traffic: [], __metricsDead: [],
     };
     vm.createContext(tpCtx);
     vm.runInContext(tpSrc + '\nthis.__tp = trafficPoller;', tpCtx);
@@ -516,6 +516,30 @@ function loadSubs(stub) {
     tpCtx.controllers.singbox.clashSecret = null; tp.last = null; calls.length = 0;
     await tp.tick();
     check('M-3 sing-box tick with no secret fetches nothing (never invents counters)', calls.length === 0, JSON.stringify(calls));
+
+    /* ---------- M-8: dead metrics endpoint surfaces a note after 2 failed probes ---------- */
+    // (the tick above was failure #1 for the adopted sing-box session: no secret)
+    check('M-8 one failed probe does NOT raise the note yet (threshold is 2)', tpCtx.__metricsDead.length === 0 && tp.failStreak === 1, JSON.stringify({ dead: tpCtx.__metricsDead, streak: tp.failStreak }));
+    await tp.tick();
+    check('M-8 two consecutive failures raise the dead-metrics note once, with the adopted reason', tpCtx.__metricsDead.length === 1 && tpCtx.__metricsDead[0].dead === true && tpCtx.__metricsDead[0].reason === 'adopted', JSON.stringify(tpCtx.__metricsDead));
+    await tp.tick();
+    check('M-8 further failures do not re-fire the note', tpCtx.__metricsDead.length === 1, JSON.stringify(tpCtx.__metricsDead));
+    // recovery: restore the secret, two good ticks → the note clears
+    tpCtx.controllers.singbox.clashSecret = 'deadbeef0123456789abcdef01234567';
+    tp.last = null; calls.length = 0;
+    await tp.tick(); await tp.tick();
+    check('M-8 the next good sample clears the note', tpCtx.__metricsDead.length === 2 && tpCtx.__metricsDead[1].dead === false && tp.failStreak === 0, JSON.stringify({ dead: tpCtx.__metricsDead, streak: tp.failStreak }));
+    // endpoint failure: xray path, apiPost failing
+    tpCtx.controllers.singbox.running = false;
+    const failApi = tpCtx.apiPost;
+    tpCtx.apiPost = async () => ({ ok: false });
+    tp.last = null; tpCtx.__metricsDead.length = 0;
+    await tp.tick(); await tp.tick();
+    check('M-8 a dead xray endpoint raises the note with the endpoint reason', tpCtx.__metricsDead.length === 1 && tpCtx.__metricsDead[0].dead === true && tpCtx.__metricsDead[0].reason === 'endpoint', JSON.stringify(tpCtx.__metricsDead));
+    tpCtx.apiPost = failApi;
+    // the renderer wires onMetricsDead next to onTraffic, with both note texts
+    check('M-8 the renderer wires onMetricsDead with the adopted + endpoint texts', /onMetricsDead = \(dead, reason\)/.test(appSrc) && /adopted at boot/.test(appSrc) && /local metrics endpoint is not answering/.test(appSrc) && /Traffic counters are not updating/.test(appSrc));
+    check('M-8 sync() clears a standing note on disconnect', /standing dead-metrics note clears with it/.test(ctrlsSrc));
   }
 
   /* ---------- M-4: boot adoption leaves a running engine painted Idle ---------- */

@@ -4918,6 +4918,23 @@ async function onTrafficDelta(d) {
   }
 }
 if (window.EmberControllers) window.EmberControllers.onTraffic = d => { onTrafficDelta(d).catch(() => {}); };
+/* BUILD 2062 (M-8): the traffic poller's dead-metrics note — the
+ * counters freeze while the tunnel stays live, so the user is
+ * told instead of watching a stuck "0 MB". Raised after 2
+ * consecutive failed probes (same threshold as the blocked-
+ * watcher's fallback), cleared when a good sample lands or the
+ * session ends. The clear only touches OUR note (the text
+ * guard) — another sticky note (budget, blocked alert) is never
+ * cleared by a metrics recovery. */
+if (window.EmberControllers) window.EmberControllers.onMetricsDead = (dead, reason) => {
+  if (dead) {
+    showSvcNote(reason === 'adopted'
+      ? 'Traffic counters are not updating — this session was adopted at boot, so its per-session metrics key is unknown. Reconnect to restore the counters.'
+      : 'Traffic counters are not updating — the local metrics endpoint is not answering. The tunnel is still up; reconnect if the counters stay frozen.');
+  } else if (svcStickyNote && /Traffic counters are not updating/.test(svcStickyNote)) {
+    svcStickyNote = null; refreshServiceBar();
+  }
+};
 async function endTrafficSession() {
   if (!trafficSession) return;
   trafficSession = null;
