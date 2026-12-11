@@ -1853,6 +1853,9 @@ function ipTokenInterval(tok) {
     let v = 0n;
     for (const o of addr.split('.')) v = (v << 8n) | BigInt(Number(o));
     const bits = slash > 0 ? Number(tok.slice(slash + 1)) : 32;
+    /* F8: malformed bits ("/abc", "/33") are no interval —
+     * the core rejects them at load; never crash the gate. */
+    if (!Number.isInteger(bits) || bits < 0 || bits > 32) return null;
     const host = 32 - bits;
     const start = host === 32 ? 0n : (v >> BigInt(host)) << BigInt(host);
     return { family: 4, start, end: start + (1n << BigInt(host)) - 1n };
@@ -1878,6 +1881,7 @@ function ipTokenInterval(tok) {
     let v = 0n;
     for (const g of groups) v = (v << 16n) | BigInt(g);
     const bits = slash > 0 ? Number(tok.slice(slash + 1)) : 128;
+    if (!Number.isInteger(bits) || bits < 0 || bits > 128) return null;
     const host = 128 - bits;
     const start = host === 128 ? 0n : (v >> BigInt(host)) << BigInt(host);
     return { family: 6, start, end: start + (1n << BigInt(host)) - 1n };
@@ -3731,6 +3735,10 @@ const CUSTOM_KNOWN_KEYS = (() => {
     'publicKey', 'shortId', 'spiderX', 'vnext', 'peers', 'endpoint',
     'secretKey', 'preSharedKey', 'mtu', 'reserved', 'levels', 'system',
     'source', 'sourcePort', 'attrs', 'redirect', 'userLevel', 'mux',
+    /* F8 H-1R6: honoured routing-rule matcher fields —
+     * a case variant (Process/LOCALPORT/…) must refuse
+     * by name, the core's Go fold honours it. */
+    'process', 'localPort', 'localIP', 'sourceIP', 'vlessRoute',
     'xudpConcurrency', 'xudpProxyUDP443', 'packetEncoding', 'fragment',
     'packets', 'length', 'interval', 'maxSplit', 'tcpFastOpen', 'tproxy',
     'mark', 'tcpMptcp', 'tcpKeepAliveInterval', 'tcpKeepAliveIdle',
@@ -3908,7 +3916,16 @@ function assertCustomOutboundDialerProxy(raw) {
  * inboundTag rule, and inboundTag:[""] collapses to
  * universal, refused by (1)). Freedom-only configs still
  * build — documented, editor-visible, direct-all preset
- * parity. Same recorded class as FV-1..3/L-f. */
+ * parity. Same recorded class as FV-1..3/L-f.
+ * BUILD 2064 fix F8 (adversarial H-1R6): (6) the
+ * first-freedom CREDIT in (3) is exact-only — the
+ * over-approximating universality that is fail-closed
+ * for direct rules was fail-open as credit (a narrowed
+ * process/attrs/localPort/localIP/sourceIP/vlessRoute/
+ * domain/protocol/single-family-IP proxy rule satisfied
+ * (3) while general traffic defaulted to freedom). Only
+ * provably-exact universals earn credit now; see
+ * ruleEarnsUniversalCredit. */
 function customRulePortRanges(spec) {
   const out = [];
   const toks = Array.isArray(spec) ? spec : [spec];
@@ -4381,6 +4398,18 @@ function assertNoReentryOutbounds(outbounds, inboundPorts, hostsEntries) {
           'a narrowed rule can send it direct (freedom) while the proof hosts ' +
           'ride the proxy. Point it at the real proxy, or remove it.');
       }
+      /* F8 Low: a canonical IP-literal dial (non-loopback —
+       * loopback refused just above) is never resolved
+       * through dns.hosts, so an unknown (regexp/geosite)
+       * loopback hosts entry cannot remap it into an own
+       * inbound — binary-verified: public-IP dial fetch 000
+       * under regexp:.* -> 127.0.0.1, hostname dial 200.
+       * Non-canonical numeric spellings (octal/hex/trailing
+       * dot) keep the refusal — only the exact literal
+       * forms skip the hosts check. */
+      const dialLiteral = String(t.address == null ? '' : t.address).trim()
+        .replace(/^\[(.*)\]$/, '$1');
+      if (isIpv4Literal(dialLiteral) || isIpv6Literal(dialLiteral)) continue;
       const resolved = dnsHostsResolvesLoopback(hostsEntries, t.address);
       if (resolved.loopback || resolved.unknown) {
         throw new Error('Custom config refused: ' + label +
@@ -4535,6 +4564,140 @@ function assertCustomRoutingNotDirectAll(cfg, proofTag) {
     if (r.attrs !== undefined && r.attrs !== null) groups.push(true);
     return groups.every(g => g); // no matcher at all = catch-all
   };
+  /* BUILD 2064 fix F8 (adversarial H-1R6): ruleIsUniversal
+   * above OVER-approximates — it ignores matcher fields it
+   * does not read (process/localPort/localIP/sourceIP/
+   * vlessRoute), counts attrs universal, and its domain/
+   * protocol/IP bars are probe/single-family heuristics.
+   * For a DIRECT rule that is fail-closed (refuse). Reused
+   * as the first-freedom CREDIT it was fail-open: a
+   * process:["nope.exe"] -> proxy rule earned "universal
+   * non-direct" credit while matching nothing in the core,
+   * so proof hosts rode the proxy and everything else fell
+   * through to the freedom default (binary-proven fetch
+   * 200 general / 000 proof, every spelling in the round-6
+   * report). Credit is therefore EXACT-only: a rule earns
+   * it only when every key it carries is in the exact set
+   * below and every matcher present is provably universal
+   * in the core — no matcher at all (the core rejects a
+   * matcher-less field rule at load, so crediting it can
+   * never run direct), network tcp+udp in a spelling the
+   * core honours exactly, a full 1-65535 port/sourcePort
+   * range, source covering BOTH families with plain CIDR
+   * tokens only (the source is always an IP). A dest-IP
+   * matcher earns NO credit even covering both families:
+   * under the default AsIs strategy it does not match a
+   * domain destination at all, and under IPIfNonMatch a
+   * name the core DNS will not resolve (localhost class)
+   * still falls through to freedom — both binary-proven
+   * fetch 200 general / 000 proof. domain/protocol/
+   * attrs/process/
+   * localPort/localIP/sourceIP/vlessRoute/user/inboundTag
+   * — present at all, empty or not — and any unknown rule
+   * key are narrowing for credit: no credit, the
+   * first-freedom refusal fires. The outbound/balancer
+   * named must exist exactly as spelled and not be (or
+   * select) direct; a dangling/space-padded tag earns
+   * nothing. The direct side keeps the over-approximation
+   * untouched. */
+  const exactNetworkFull = spec => {
+    let toks;
+    if (typeof spec === 'string') {
+      /* Core-honoured spellings only (binary-verified):
+       * "tcp,udp" / "TCP,UDP" / "tcp, udp" / trailing comma
+       * match all; " tcp,udp " and "tcp;udp" match nothing. */
+      if (!/^(tcp|udp)(,\s*(tcp|udp))*,?$/i.test(spec)) return false;
+      toks = spec.split(',').filter(Boolean).map(s => s.trim().toLowerCase());
+    } else if (Array.isArray(spec)) {
+      /* ["tcp","udp"] matches all; ["tcp,udp"] / ["tcp "]
+       * match nothing in the core. */
+      if (!spec.length ||
+          spec.some(t => typeof t !== 'string' || !/^(tcp|udp)$/i.test(t))) {
+        return false;
+      }
+      toks = spec.map(t => t.toLowerCase());
+    } else return false;
+    return toks.includes('tcp') && toks.includes('udp');
+  };
+  const exactPortFull = spec => {
+    /* String form only: an array port is core-rejected and
+     * a bare number cannot span the range. Lead/trail
+     * spaces are honoured by the core; spaces around the
+     * hyphen are core-rejected, so they earn no credit. */
+    if (typeof spec !== 'string') return false;
+    const ranges = [];
+    for (const part of spec.split(',')) {
+      const m = /^\s*(\d+)(?:-(\d+))?\s*$/.exec(part);
+      if (!m) return false;
+      const lo = Number(m[1]), hi = m[2] ? Number(m[2]) : lo;
+      if (lo > hi || hi > 65535) return false;
+      ranges.push({ lo, hi });
+    }
+    return portRangesCoverAll(ranges);
+  };
+  const exactIpBothFamilies = spec => {
+    let toks;
+    if (typeof spec === 'string') toks = spec.split(',');
+    else if (Array.isArray(spec)) toks = spec;
+    else return false;
+    if (!toks.length) return false;
+    const clean = [];
+    for (const t of toks) {
+      /* Plain CIDR/IP tokens only — geoip: categories
+       * (inverse included) are the core's data, never
+       * provably exact here. A trailing space is
+       * core-rejected; a leading one is honoured. */
+      if (typeof t !== 'string' || !/^\s*\S+$/.test(t)) return false;
+      const tok = t.trim();
+      const slash = tok.lastIndexOf('/');
+      if (slash > 0) {
+        const addr = tok.slice(0, slash), bits = tok.slice(slash + 1);
+        const max = isIpv4Literal(addr) ? 32 : isIpv6Literal(addr) ? 128 : -1;
+        if (max < 0 || !/^\d+$/.test(bits) || Number(bits) > max) return false;
+      }
+      if (!ipTokenInterval(tok)) return false;
+      clean.push(tok);
+    }
+    return [4, 6].every(family => {
+      const ivs = clean.map(ipTokenInterval)
+        .filter(x => x.family === family)
+        .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+      if (!ivs.length) return false;
+      const max = family === 4 ? (1n << 32n) - 1n : (1n << 128n) - 1n;
+      let next = 0n;
+      for (const iv of ivs) {
+        if (iv.start > next) return false;
+        if (iv.end >= next) next = iv.end + 1n;
+        if (next > max) return true;
+      }
+      return next > max;
+    });
+  };
+  const CREDIT_RULE_KEYS = new Set(['type', 'outboundTag', 'balancerTag',
+    'domainMatcher', 'network', 'port', 'sourcePort', 'ip', 'source']);
+  const ruleEarnsUniversalCredit = r => {
+    for (const k of Object.keys(r)) {
+      if (!CREDIT_RULE_KEYS.has(k)) return false;
+    }
+    const ot = typeof r.outboundTag === 'string' ? r.outboundTag : '';
+    const bt = typeof r.balancerTag === 'string' ? r.balancerTag : '';
+    if (!!ot === !!bt) return false; // exactly one target, exact spelling
+    if (ot) {
+      const target = byTag.get(ot);
+      if (!target || isDirectOutbound(target)) return false;
+    } else {
+      if (!balancers.some(b => b && String(b.tag || '') === bt)) return false;
+      if (balancerCanSelectDirect(bt)) return false;
+    }
+    if ('network' in r && !exactNetworkFull(r.network)) return false;
+    if ('port' in r && !exactPortFull(r.port)) return false;
+    if ('sourcePort' in r && !exactPortFull(r.sourcePort)) return false;
+    /* Dest-IP present at all poisons credit (see above):
+     * it cannot match an unresolved domain destination. */
+    if ('ip' in r) return false;
+    if ('source' in r && !exactIpBothFamilies(r.source)) return false;
+    return true;
+  };
   let hasUniversalNonDirect = false;
   rules.forEach((r, i) => {
     if (!isPlainJsonObject(r)) {
@@ -4542,7 +4705,7 @@ function assertCustomRoutingNotDirectAll(cfg, proofTag) {
     }
     const direct = routesDirect(r);
     const universal = ruleIsUniversal(r);
-    if (universal && !direct) hasUniversalNonDirect = true;
+    if (ruleEarnsUniversalCredit(r)) hasUniversalNonDirect = true;
     if (!direct) return;
     const inboundTags = ruleList(r.inboundTag);
     if (proofTag && inboundTags.includes(proofTag)) {
@@ -4663,7 +4826,9 @@ function assertCustomRoutingNotDirectAll(cfg, proofTag) {
       (first.tag || 'freedom') + '" is freedom (direct), so all traffic no ' +
       'rule matches goes direct while a proxy outbound sits beside it — ' +
       'Connected could be earned on direct traffic. Put the proxy outbound ' +
-      'first, or add a catch-all rule routing to the proxy.');
+      'first, or add a catch-all rule routing to the proxy (network ' +
+      '"tcp,udp" or port "1-65535" — a domain/IP/protocol/process/' +
+      'attrs-narrowed rule does not count).');
   }
 }
 /* Privacy/conflict gate for a full custom config. Throws
