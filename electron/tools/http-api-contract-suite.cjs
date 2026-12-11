@@ -2463,7 +2463,10 @@ test('T19 app.js boot + wrappers — DOM-stubbed boot against the live host', as
   const importP = AT.importBackup();
   await answerDialog();
   await importP;
-  eq((await AT.storeGet('settings')).localDns, '9.9.9.9', 'app.js importBackup restores the exported settings');
+  /* RR-1: a PLAIN import resets settings to safe defaults
+   * (allowlist) — exported localDns 9.9.9.9 does NOT transplant;
+   * only serversSort-class keys restore. Encrypted keeps. */
+  eq((await AT.storeGet('settings')).localDns, '8.8.8.8', 'app.js importBackup plain restore resets settings to safe defaults (RR-1)');
   /* PIN flow through the app's own setPinFlow (two prompts:
    * new PIN, confirm) into the vault. */
   const pinP = AT.setPinFlow();

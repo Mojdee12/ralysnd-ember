@@ -573,8 +573,8 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   ok(R.out.backupKeys.includes('profiles') && R.out.backupKeys.includes('settings') && !R.out.backupKeys.includes('evilKey') &&
      R.out.backupProfiles === 1 && R.out.backupDropped === true,
     'C Backup round-trip: export-shaped data re-imports onto BACKUP_STORE_KEYS only; unknown key, identity-less profile and non-http subscription are dropped and counted', JSON.stringify(R.out.backupKeys));
-  ok(R.out.backupSettings && R.out.backupSettings.fakeDns === true,
-    'C Backup round-trip: restored settings are live in the store after import (deep-equal on the seeded key)');
+  ok(R.out.backupSettings && R.out.backupSettings.fakeDns === false,
+    'C Backup round-trip: plain import resets seeded fakeDns to safe default in the live store (RR-1 allowlist)');
   ok(/not an Ember backup/.test(R.out.backupCorrupt || ''), 'C Backup import: a file without a settings object + profiles list is refused before anything is transplanted', R.out.backupCorrupt);
   ok(R.out.exportNote === true, 'C Backup export: the honesty note (credentials NOT included, encrypted option named — 2063 NEW-3) is shown');
   ok(R.out.navAway.hash === '#/settings' && R.out.navAway.pending === 'DPI Lab',

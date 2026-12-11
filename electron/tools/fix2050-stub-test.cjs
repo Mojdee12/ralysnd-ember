@@ -345,7 +345,7 @@ const SYNC_IO_DISPOSITIONS = [
   ['main.js', 'copyFileSync', '#8', 'Mozilla prepare: backup of an unparseable config.json before refusing — once per prepare; + the vault .bak (BUILD 2062 FIX W-9): a copy of the last good ember-secrets.json before any vault write'], 
   ['main.js', 'unlinkSync', '#22', 'port-file removal on quit (before-quit + session-end, BUILD 2059 Phase 2 scan-to-zero F3) — the main.js half of the #22 port-file lifecycle; session-end is sync-only so async cannot run there, and the quit path is never a connect path'],
   ['main.js', 'existsSync', '#10 + scope', 'tray-icon candidate probe at launch — not a per-call leg'],
-  ['main.js', 'readdirSync', '#27 (BUILD 2062 W-5)', 'boot-only sweep of userData/engine-configs — one readdir of a tiny ephemeral dir at startup, never a connect path or a poll'], 
+  ['main.js', 'readdirSync', '#27 (BUILD 2062 W-5)', 'boot/quit sweep of userData/engine-configs + tmpdir credential temps (RR-4) — tiny ephemeral dirs at startup/quit, never a connect path or a poll'], 
   /* host/converge.js — audit site #12 */
   ['host/converge.js', 'readFileSync', '#12', 'converge journal load — startup-only pass, never a connect path'],
   ['host/converge.js', 'writeFileSync', '#12', 'converge journal save — the pre-change entry must be on disk before the change'],
@@ -379,7 +379,8 @@ const SYNC_IO_DISPOSITIONS = [
   ['host/mozilla-arman-driver.js', 'existsSync', '#23', 'MozillaCoreProcess.connect: one stat of the core exe before spawn — the spawn must not start without a core, and the check runs once per connect attempt, never per poll'],
   /* host/v2ray-manager.js — audit site #24 (BUILD 2060) */
   ['host/v2ray-manager.js', 'writeFileSync', '#24', 'validateConfig: the config text is written to a temp file for `xray run -test` (xray needs a path), once per user-invoked validation'],
-  ['host/v2ray-manager.js', 'unlinkSync', '#24', 'validateConfig: the temp file is removed in finally after the test run — the write/unlink bracket one subprocess invocation, never a poll'], 
+  ['host/v2ray-manager.js', 'unlinkSync', '#24', 'validateConfig: the temp file is removed in finally after the test run — the write/unlink bracket one subprocess invocation, never a poll'],
+  ['host/v2ray-manager.js', 'readdirSync', '#28 (BUILD 2063 RR-4)', 'boot sweep of crash-leftover credential temp files in tmpdir at manager construction — one readdir, startup/first-use only, never a connect path or poll'],  
   /* host/proc-manager.js — staging analogue of audit site #11 */
   ['host/proc-manager.js', 'mkdirSync', '#11 analogue', 'ensureSpawnDirs: creating an engine\'s data/log dirs is part of spawning it — per start, the staging is the operation'],
   /* host/protected-store.js — audit site #16 */
