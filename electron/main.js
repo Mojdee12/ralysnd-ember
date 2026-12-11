@@ -624,6 +624,27 @@ function loadState() {
       (stateCache.settings.dnsPreset === 'google' || stateCache.settings.dnsPreset === undefined)) {
     stateCache.settings.remoteDns = 'https://8.8.8.8/dns-query';
   }
+  /* BUILD 2064 (L-4): one-time domainStrategy migration.
+   * Pre-2063 builds defaulted domainStrategy to IPIfNonMatch
+   * and persisted it, so a stored IPIfNonMatch is usually the
+   * old default, not a choice — but 2063 also let the user
+   * pick IPIfNonMatch explicitly in Settings, and the two
+   * are indistinguishable in the store. Deliberate rule:
+   * on the FIRST load of a store without the migration
+   * flag, a stored IPIfNonMatch migrates to AsIs (the
+   * v2rayNG default, BUILD 2063 C-1) and the flag is set;
+   * any IPIfNonMatch picked after that (Settings cycle,
+   * encrypted restore) is a genuine explicit choice and is
+   * never touched again. IPOnDemand was never a default,
+   * so it is always explicit and never migrated. The flag
+   * persists on the next saveState; until then the
+   * migration simply re-runs idempotently. */
+  if (stateCache.domainStrategy2064MigrationApplied !== true) {
+    if (stateCache.settings.domainStrategy === 'IPIfNonMatch') {
+      stateCache.settings.domainStrategy = 'AsIs';
+    }
+    stateCache.domainStrategy2064MigrationApplied = true;
+  }
   return stateCache;
 }
 function saveState() {
