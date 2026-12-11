@@ -2435,9 +2435,9 @@ test('T19 app.js boot + wrappers — DOM-stubbed boot against the live host', as
   ok(!appText.startsWith('Failed to start'), 'app.js boot completes without "Failed to start" (got: ' + JSON.stringify(appText.slice(0, 160)) + ')');
   eq(global.window.__emberSettings.tunMode, true, 'boot: window.__emberSettings carries the live store settings');
   /* The wrappers against the live host. */
-  await AT.storeSet('settings', Object.assign({}, global.window.__emberSettings, { contract: 'T19' }));
+  await AT.storeSet('settings', Object.assign({}, global.window.__emberSettings, { localDns: '9.9.9.9' }));
   const settings = await AT.storeGet('settings');
-  eq(settings.contract, 'T19', 'app.js storeSet/storeGet round-trip through the live host');
+  eq(settings.localDns, '9.9.9.9', 'app.js storeSet/storeGet round-trip through the live host');
   const whole = await AT.storeGet();
   has(whole, 'profiles', 'app.js whole-store storeGet() carries profiles');
   has(whole, 'settings', 'app.js whole-store storeGet() carries settings');
@@ -2456,14 +2456,14 @@ test('T19 app.js boot + wrappers — DOM-stubbed boot against the live host', as
   dialogSaveAnswers.push({ canceled: false, filePath: backupPath });
   await AT.exportBackup();
   const exported = JSON.parse(fs.readFileSync(backupPath, 'utf8'));
-  eq(exported.settings.contract, 'T19', 'app.js exportBackup writes the live store');
-  await AT.storeSet('settings', Object.assign({}, global.window.__emberSettings, { contract: 'T19-wiped' }));
-  eq((await AT.storeGet('settings')).contract, 'T19-wiped', 'settings wiped before the import leg');
+  eq(exported.settings.localDns, '9.9.9.9', 'app.js exportBackup writes the live store');
+  await AT.storeSet('settings', Object.assign({}, global.window.__emberSettings, { localDns: '1.1.1.1' }));
+  eq((await AT.storeGet('settings')).localDns, '1.1.1.1', 'settings wiped before the import leg');
   dialogOpenAnswers.push({ canceled: false, filePaths: [backupPath] });
   const importP = AT.importBackup();
   await answerDialog();
   await importP;
-  eq((await AT.storeGet('settings')).contract, 'T19', 'app.js importBackup restores the exported settings');
+  eq((await AT.storeGet('settings')).localDns, '9.9.9.9', 'app.js importBackup restores the exported settings');
   /* PIN flow through the app's own setPinFlow (two prompts:
    * new PIN, confirm) into the vault. */
   const pinP = AT.setPinFlow();

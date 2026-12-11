@@ -471,7 +471,7 @@ function loadSubs(stub) {
   const fragSites = (appSrc.match(/fragment: settingGet\('fragment'\)/g) || []).length;
   const muxSites = (appSrc.match(/mux: settingGet\('mux'\) === true/g) || []).length;
   // BUILD 2063 (F-1): both connect sites share xrayConnectOpts — fragment/mux live once in the helper, both sites call it.
-  const xrayOptsSites = (appSrc.match(/EP\.buildXrayConfig\(p, xrayConnectOpts\(/g) || []).length;
+  const xrayOptsSites = (appSrc.match(/const connectOpts = xrayConnectOpts\(/g) || []).length; // fix round: opts captured for metrics-port note
   check('H-4 fragment passed at both real buildXrayConfig connect sites', fragSites === 1 && xrayOptsSites === 2, 'frag ' + fragSites + ' sites ' + xrayOptsSites);
   check('H-4 mux passed at both real buildXrayConfig connect sites', muxSites === 1 && xrayOptsSites === 2, 'mux ' + muxSites + ' sites ' + xrayOptsSites);
   const fragCfg = P.buildXrayConfig(dnsProfile, { fragment: { enabled: true, randomGeometry: true } });
@@ -549,8 +549,9 @@ function loadSubs(stub) {
       if (ch === '{') depth++;
       else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
     }
-    const ftSrc = src('main.js').slice(start, end);
-    const ftCtx = { console, AbortController, setTimeout, clearTimeout, fetch: async (url, o) => { ftCtx.__last = { url, headers: (o && o.headers) || {} }; return { ok: true, status: 200, text: async () => 'ok' }; } };
+    const rbStart = src('main.js').indexOf('async function readBodyCapped');
+    const ftSrc = src('main.js').slice(rbStart, start) + src('main.js').slice(start, end);
+    const ftCtx = { console, Buffer, AbortController, setTimeout, clearTimeout, fetch: async (url, o) => { ftCtx.__last = { url, headers: (o && o.headers) || {} }; return { ok: true, status: 200, text: async () => 'ok' }; } };
     vm.createContext(ftCtx);
     vm.runInContext(ftSrc + '\nthis.__ft = fetchTextNet;', ftCtx);
     let r = await vm.runInContext('__ft({ url: "http://127.0.0.1:49202/connections", headers: { authorization: "Bearer secret1" } })', ftCtx);
@@ -741,7 +742,7 @@ function loadSubs(stub) {
   check('M-5 the daily report uses the SAME secret-free buildProblemReport as Export diagnostics', /text: await buildProblemReport\(\)/.test(appSrc) && /maybeDailyReport/.test(appSrc) && /text: await buildProblemReport\(\)/.test(appSrc.split('async function saveProblemReport')[1] || ''));
   check('M-5 the daily report is gated on dailyProblemReport (default OFF) and written once per date', /if \(settingGet\('dailyProblemReport'\) !== true\) return;/.test(appSrc) && /if \(store\.lastDailyReportDate === today\) return;/.test(appSrc));
   check('M-5 the LAN password is vault-only, never a settings key (so it can never reach the report)', !/lanAuthPass:/.test(src('main.js').split('DEFAULT_STATE')[1].split('};')[0] || '') && /lives ONLY in the safeStorage vault under the secret key 'lanAuthPass'/.test(src('main.js')));
-  check('M-5 the report redacts secret settings keys (pass/secret/token/key/hwid)', /REPORT_SECRET_KEY_RE = \/pass\|secret\|token\|key\|hwid\/i/.test(appSrc) && /\[excluded\]/.test(appSrc));
+  check('M-5 the report redacts secret settings keys (widened fix-round set)', /REPORT_SECRET_KEY_RE = \/pass\|secret\|token\|key\|hwid\|session\|bearer\|cookie\|signature\|auth\|credential\|private\|psk\|uuid\/i/.test(appSrc) && /\[excluded\]/.test(appSrc));
   // buildProblemReport functional: extract + vm with stubbed seams, check the redaction
   const bpStart = appSrc.indexOf('async function buildProblemReport() {');
   check('M-5 buildProblemReport extractable for the functional check', bpStart >= 0);
@@ -769,7 +770,7 @@ function loadSubs(stub) {
     const rep = bpCtx.__report;
     check('M-5 report carries engine words + selected profile NAME + protocol only (no link/address)', rep.includes('v2ray: Connected') && rep.includes('DarkPX #1 (vless)') && !rep.includes('vless://') && !rep.includes('hunter2'), rep.slice(0, 400));
     check('M-5 report redacts secret settings values ([excluded]), keeps the plain ones', rep.includes('somePassword: [excluded]') && rep.includes('apiToken: [excluded]') && rep.includes('hwid: [excluded]') && rep.includes('remoteDns: "https://cloudflare-dns.com/dns-query"'), rep.slice(rep.indexOf('Settings:'), rep.indexOf('Settings:') + 500));
-    check('M-5 report names the LAN username (documented: a username, password is vault-only)', rep.includes('lanAuthUser: "bob"'), rep.slice(rep.indexOf('Settings:'), rep.indexOf('Settings:') + 500));
+    check('M-5 report EXCLUDES the LAN username too (fix round: auth-named keys never reach the report)', rep.includes('lanAuthUser: [excluded]') && !rep.includes('"bob"'), rep.slice(rep.indexOf('Settings:'), rep.indexOf('Settings:') + 500));
   }
 
   /* ---------- M-6: wizard failure surface (WebView2 offline) ---------- */
@@ -1844,6 +1845,7 @@ function loadSubs(stub) {
       const code = extractFrom(profSrc, fn);
       if (code) vm.runInContext(code, profCtx);
     }
+    vm.runInContext(profSrc.slice(profSrc.indexOf('const CREDENTIAL_SEGMENTS'), profSrc.indexOf('function profileSecretsOf')), profCtx);
     vm.runInContext("const CREDENTIAL_PARAM_KEYS = " + JSON.stringify(P.CREDENTIAL_PARAM_KEYS) + "; const CREDENTIAL_TOP_KEYS = " + JSON.stringify(P.CREDENTIAL_TOP_KEYS) + "; const CREDENTIAL_KEY_RE = /(password|passwd|psk|uuid|secret|token|seed|private|preshared|pre-shared|credential|auth|authorization|api[-_]?key|obfs[-_]?password|plugin|key)$/i;", profCtx);
     check('SCAN L-5 resolveDnsHosts accepts 1.2.3.4 + 2001:db8::1, rejects 999.999.999.999 + deadbeef',
       (() => {
