@@ -3737,6 +3737,7 @@ const CUSTOM_KNOWN_KEYS = (() => {
     'tcpUserTimeout', 'tcpCongestion', 'interface', 'v6only',
     'tcpWindowClamp', 'penetrate', 'happyEyeballs', 'tryDelayMs',
     'prioritizeIPv6', 'maxConcurrentTry', 'echConfigList', 'echSockopt',
+    'proxySettings', 'downloadSettings',
     'verifyPeerCertByName', 'pinnedPeerCertSha256', 'cipherSuites',
     'curvePreferences', 'masterKeyLog', 'enableSessionResumption',
     'minVersion', 'maxVersion', 'rejectUnknownSni', 'disableSystemRoot',
@@ -4063,7 +4064,15 @@ function expandPortSpec(spec, into) {
  * exactly like the F4 socks shape, so collection is by
  * SHAPE, not protocol name: any nested address+port pair
  * anywhere in settings, plus endpoint/redirect host:port
- * strings. */
+ * strings. F6 defence-in-depth: the same walk runs over
+ * streamSettings too — xhttp downloadSettings (and its
+ * extra.downloadSettings twin) carry a literal
+ * address+port dial target; round 4 found no working
+ * re-entry through it (the download connection is
+ * session-bound to the upload server), but a loopback
+ * download target at an own inbound / proof port is the
+ * same shape class and refuses, while remote and
+ * local-non-inbound download targets build. */
 function collectOutboundDialTargets(settings) {
   const targets = [];
   const seen = new Set();
@@ -4086,14 +4095,166 @@ function collectOutboundDialTargets(settings) {
   walk(settings);
   return targets;
 }
-/* F4 H-1R + F5 H-1R2: refuse re-entry outbounds — any
- * outbound (routed, balancer-selected, or unused: ALL are
- * checked) dialing a loopback spelling at one of this
- * config's own inbound ports, whatever its protocol.
+/* F6 H-1R3: in-config dns.hosts resolution. A hostname
+ * dial target is not safe just because it is not a
+ * loopback literal: with sockopt/freedom domainStrategy
+ * UseIP the core resolves it through its internal DNS,
+ * where the config's own dns.hosts can map it to
+ * loopback at an own inbound port (round-4 binary-proven
+ * fetch 200 with proof hosts blackholed). The hosts map
+ * is in the config text, so it is statically checkable —
+ * unlike attacker/wildcard external DNS, which stays the
+ * documented residual. Core semantics, binary-verified
+ * on 26.12.8 (controls: no-xray fetch 000, direct 200):
+ * keys are domain-rule matchers — plain exact, full:
+ * exact, domain: suffix (apex + subdomains, dot
+ * boundary), keyword: substring, regexp: pattern,
+ * geosite: list — with the domain part case-insensitive
+ * and the prefix case-sensitive; a trailing-dot or
+ * space-padded plain key matches nothing, while a
+ * trailing-dot / upper-case / space-padded dial address
+ * still matches the exact key. Values are a string or an
+ * array (the core picks randomly, so ANY loopback entry
+ * counts), whitespace-trimmed, and a hostname value
+ * chains through the same map (alias -> loopback
+ * honoured). Value spellings the core does not honour as
+ * IPs (0177.0.0.1, 127.0.0.1., localhost) still refuse
+ * through isLoopbackDialAddress normalization —
+ * fail-closed, and no working config maps so. A
+ * geosite:/uncompilable-regexp key cannot be evaluated
+ * from the config text; it counts as "unknown" and only
+ * refuses in the narrow re-entry combination (loopback
+ * value + hostname dial target at an own inbound port),
+ * never on its own — a geosite:ads -> 127.0.0.1 block
+ * entry with no such dial target builds. */
+function customDnsHostsEntries(cfg) {
+  if (!cfg || cfg.dns === undefined || cfg.dns === null) return [];
+  if (!isPlainJsonObject(cfg.dns)) {
+    throw new Error('Custom config "dns" is not an object — fix it or remove the section');
+  }
+  const hosts = cfg.dns.hosts;
+  if (hosts === undefined || hosts === null) return [];
+  if (!isPlainJsonObject(hosts)) {
+    throw new Error('Custom config "dns.hosts" is not an object — fix it or remove it');
+  }
+  return Object.keys(hosts).map(key => {
+    const raw = hosts[key];
+    const values = Array.isArray(raw) ? raw : [raw];
+    for (const v of values) {
+      if (typeof v !== 'string') {
+        /* The core rejects non-string hosts values at load
+         * (a null value panics it) — name it here instead. */
+        throw new Error('Custom config refused: dns.hosts entry "' +
+          key.slice(0, 80) + '" has a non-string value — hosts values must ' +
+          'be an IP/hostname string or an array of them.');
+      }
+    }
+    return { key, values };
+  });
+}
+function normalizeDialHostname(address) {
+  return String(address == null ? '' : address).trim().toLowerCase()
+    .replace(/\.+$/, '');
+}
+/* true / false / 'unknown' (geosite: and friends, or a
+ * regexp JS cannot compile — RE2-only constructs). */
+function dnsHostsKeyMatches(key, hostname) {
+  const host = normalizeDialHostname(hostname);
+  if (key.startsWith('full:')) {
+    return key.slice(5).toLowerCase() === host;
+  }
+  if (key.startsWith('domain:')) {
+    const d = key.slice(7).toLowerCase();
+    return host === d || host.endsWith('.' + d);
+  }
+  if (key.startsWith('keyword:')) {
+    return host.includes(key.slice(8).toLowerCase());
+  }
+  if (key.startsWith('regexp:')) {
+    try { return new RegExp(key.slice(7)).test(host); }
+    catch { return 'unknown'; }
+  }
+  if (key.includes(':')) return 'unknown'; // geosite: etc.
+  return key.toLowerCase() === host;
+}
+/* Does dns.hosts resolve this hostname to a loopback
+ * spelling (directly, in an array, or through a chained
+ * hostname value)? Returns { loopback, unknown, key } —
+ * unknown = an unevaluable key (geosite:/regexp) carries
+ * a loopback(-chained) value and MIGHT match. */
+function dnsHostsResolvesLoopback(entries, hostname, seen) {
+  const host = normalizeDialHostname(hostname);
+  if (!host) return { loopback: false, unknown: false, key: '' };
+  const visited = seen || new Set();
+  if (visited.has(host) || visited.size > 16) {
+    return { loopback: false, unknown: false, key: '' }; // chain cycle: core dial fails
+  }
+  visited.add(host);
+  let unknownKey = '';
+  for (const entry of entries || []) {
+    const match = dnsHostsKeyMatches(entry.key, host);
+    if (match === false) continue;
+    for (const raw of entry.values) {
+      const value = raw.trim();
+      if (!value) continue;
+      let hit = isLoopbackDialAddress(value);
+      if (!hit && !value.includes(':') &&
+          !numericIpv4Values(value.replace(/\.+$/, ''))) {
+        /* Hostname value: chain through the same map
+         * (branch-local visited copy, so an earlier
+         * unevaluable entry cannot mask a later exact
+         * chain through the same alias). */
+        hit = dnsHostsResolvesLoopback(entries, value, new Set(visited)).loopback;
+      }
+      if (hit) {
+        if (match === true) return { loopback: true, unknown: false, key: entry.key };
+        unknownKey = entry.key;
+      }
+    }
+  }
+  return { loopback: false, unknown: !!unknownKey, key: unknownKey };
+}
+/* F6 H-1R3 (proof hosts): dns.hosts mapping an Ember
+ * proof host itself to loopback refuses by name. The
+ * proof fetches are HTTPS with certificate verification
+ * for the proof hostname, so a loopback (or public-IP)
+ * mapping cannot fake a proof pass — binary-verified: a
+ * local self-signed server for speed.cloudflare.com
+ * reached via hosts->127.0.0.1 answers --insecure (200)
+ * and fails system-CA verification (000). Public-IP
+ * pinning of a proof host therefore builds (cert
+ * protects it, DNS pinning is legit); a loopback mapping
+ * can only break the proof or attempt to poison the
+ * exit-IP/ping reads, has no legit use, and refuses.
+ * Unevaluable keys (geosite:google -> loopback) build
+ * under the same cert argument — documented residual. */
+const CUSTOM_PROOF_HOSTS = ['speed.cloudflare.com', 'www.google.com',
+  'www.cloudflare.com', 'api.ipify.org'];
+function assertDnsHostsNotProofLoopback(entries) {
+  for (const host of CUSTOM_PROOF_HOSTS) {
+    const r = dnsHostsResolvesLoopback(entries, host);
+    if (r.loopback) {
+      throw new Error('Custom config refused: dns.hosts entry "' +
+        r.key.slice(0, 80) + '" maps Ember\'s proof host "' + host +
+        '" to loopback — the tunnel proof fetches that host over HTTPS, ' +
+        'so the mapping can only break the proof or poison its exit-IP ' +
+        'read. Remove the mapping (pinning the host to a public IP is ' +
+        'allowed).');
+    }
+  }
+}
+/* F4 H-1R + F5 H-1R2 + F6 H-1R3: refuse re-entry
+ * outbounds — any outbound (routed, balancer-selected,
+ * or unused: ALL are checked) dialing a loopback
+ * spelling at one of this config's own inbound ports,
+ * whatever its protocol, whether the loopback is literal
+ * or reached through the config's own dns.hosts.
  * inboundPorts = own inbound port specs (ranges expanded;
  * proof inbound included for a full config, Ember's proof
- * port for a custom outbound). */
-function assertNoReentryOutbounds(outbounds, inboundPorts) {
+ * port for a custom outbound). hostsEntries = the full
+ * config's dns.hosts (empty for a custom outbound, which
+ * carries no dns section). */
+function assertNoReentryOutbounds(outbounds, inboundPorts, hostsEntries) {
   const ownPorts = new Set();
   for (const spec of inboundPorts || []) expandPortSpec(spec, ownPorts);
   for (const o of outbounds || []) {
@@ -4106,10 +4267,24 @@ function assertNoReentryOutbounds(outbounds, inboundPorts) {
         'inboundTag, where a narrowed rule can send it direct (freedom) while ' +
         'the proof hosts ride the proxy. Remove the loopback outbound.');
     }
-    for (const t of collectOutboundDialTargets(o.settings)) {
-      if (!isLoopbackDialAddress(t.address)) continue;
+    /* F6 Low (proxySettings): the shipped core REMOVED
+     * outbound proxySettings — any non-null value fails
+     * config load (binary-verified 26.12.8), so the old
+     * freedom+proxySettings->proxy direct refusal was not
+     * an over-refusal in effect; name the real reason and
+     * the migration instead, for every outbound. */
+    if (o.proxySettings !== undefined && o.proxySettings !== null) {
+      throw new Error('Custom config refused: ' + label + ' carries ' +
+        '"proxySettings", which the shipped Xray core removed — it fails ' +
+        'to load. Migrate it to streamSettings.sockopt.dialerProxy ' +
+        'naming the outbound to dial through, or remove it.');
+    }
+    const targets = collectOutboundDialTargets(o.settings)
+      .concat(collectOutboundDialTargets(o.streamSettings));
+    for (const t of targets) {
       const hit = [...expandPortSpec(t.port)].find(port => ownPorts.has(port));
-      if (hit !== undefined) {
+      if (hit === undefined) continue;
+      if (isLoopbackDialAddress(t.address)) {
         throw new Error('Custom config refused: ' + label +
           (proto ? ' (' + proto + ')' : '') +
           ' dials loopback port ' + hit + ', one of this config\'s ' +
@@ -4117,15 +4292,38 @@ function assertNoReentryOutbounds(outbounds, inboundPorts) {
           'a narrowed rule can send it direct (freedom) while the proof hosts ' +
           'ride the proxy. Point it at the real proxy, or remove it.');
       }
+      const resolved = dnsHostsResolvesLoopback(hostsEntries, t.address);
+      if (resolved.loopback || resolved.unknown) {
+        throw new Error('Custom config refused: ' + label +
+          (proto ? ' (' + proto + ')' : '') + ' dials "' +
+          String(t.address).trim().slice(0, 80) + '" at port ' + hit +
+          ', and this config\'s dns.hosts entry "' +
+          resolved.key.slice(0, 80) + '" ' +
+          (resolved.loopback ? 'maps that hostname to loopback'
+            : 'may map that hostname to loopback (Ember cannot evaluate ' +
+              'that hosts key from the config text)') +
+          ' — with domainStrategy UseIP the core resolves it through ' +
+          'dns.hosts, so traffic re-enters through the own inbound on ' +
+          'port ' + hit + ', where a narrowed rule can send it direct ' +
+          '(freedom) while the proof hosts ride the proxy. Point the ' +
+          'outbound at the real proxy, or remove the dns.hosts mapping.');
+      }
     }
   }
 }
 function assertCustomRoutingNotDirectAll(cfg, proofTag) {
   const outbounds = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
-  /* F4 H-1R: re-entry outbounds refuse outright (the proof
-   * inbound is already in cfg.inbounds at this point). */
+  /* F4 H-1R + F6 H-1R3: re-entry outbounds refuse
+   * outright (the proof inbound is already in
+   * cfg.inbounds at this point), including hostname dial
+   * targets this config's dns.hosts maps to loopback;
+   * dns.hosts mapping a proof host to loopback refuses
+   * by name too. */
+  const hostsEntries = customDnsHostsEntries(cfg);
   assertNoReentryOutbounds(outbounds,
-    (Array.isArray(cfg.inbounds) ? cfg.inbounds : []).map(ib => ib && ib.port));
+    (Array.isArray(cfg.inbounds) ? cfg.inbounds : []).map(ib => ib && ib.port),
+    hostsEntries);
+  assertDnsHostsNotProofLoopback(hostsEntries);
   const byTag = new Map();
   for (const o of outbounds) if (o && o.tag) byTag.set(String(o.tag), o);
   const isDirectOutbound = (o, seen) => {
@@ -4147,10 +4345,66 @@ function assertCustomRoutingNotDirectAll(cfg, proofTag) {
     throw new Error('Custom config "routing.rules" is not an array — fix it or remove it');
   }
   const balancers = routing && Array.isArray(routing.balancers) ? routing.balancers : [];
+  /* F6 H-1R4: balancer selectors are RAW tag prefixes in
+   * the core — "" (and a null entry, which the core reads
+   * as "") is a prefix of every tag, so selector [""]
+   * selects freedom among everything else (round-4
+   * binary-proven intermittent direct). ruleList trimmed
+   * and dropped empties, blinding the gate. Entries are
+   * now read exactly as the core reads them (binary-
+   * verified 26.12.8): an array of strings, or one
+   * comma-split string ("proxy,direct" = two entries);
+   * matching is the raw prefix, untrimmed — "direct "
+   * and " direct" match nothing and build (the F5
+   * over-refusal Low), while any prefix of a freedom tag
+   * ("d", "dir", "direct") can select direct. Empty /
+   * whitespace-only / null entries, a missing or empty
+   * selector list (the core rejects it at load, used or
+   * not), and non-string entries refuse by name for
+   * EVERY balancer, routed or not. */
+  const selectorEntries = b => {
+    const label = 'balancer "' + (b && b.tag ? b.tag : '?') + '"';
+    const raw = b ? b.selector : undefined;
+    let entries;
+    if (typeof raw === 'string') entries = raw.split(',');
+    else if (Array.isArray(raw)) entries = raw;
+    else if (raw === undefined || raw === null) entries = [];
+    else {
+      throw new Error('Custom config refused: ' + label + ' has a ' +
+        '"selector" that is not a string or an array of strings — the ' +
+        'core cannot load it. List the outbound tag prefixes it may ' +
+        'select, for example "selector": ["proxy"].');
+    }
+    if (!entries.length) {
+      throw new Error('Custom config refused: ' + label + ' has an empty ' +
+        '"selector" list — the core rejects it at load. List the ' +
+        'outbound tag prefixes it may select, for example ' +
+        '"selector": ["proxy"], or remove the balancer.');
+    }
+    for (const entry of entries) {
+      if (entry === null || entry === undefined ||
+          (typeof entry === 'string' && entry.trim() === '')) {
+        throw new Error('Custom config refused: ' + label + ' has an ' +
+          'empty "selector" entry — an empty prefix matches every ' +
+          'outbound tag in the core, freedom (direct) included, so ' +
+          'Connected could be earned while the balancer sends general ' +
+          'traffic direct. Name the tag prefixes it may select, for ' +
+          'example "selector": ["proxy"].');
+      }
+      if (typeof entry !== 'string') {
+        throw new Error('Custom config refused: ' + label + ' has a ' +
+          'non-string "selector" entry — the core cannot load it. ' +
+          'Selector entries are outbound tag prefixes, for example ' +
+          '"selector": ["proxy"].');
+      }
+    }
+    return entries;
+  };
+  for (const b of balancers) if (b && typeof b === 'object') selectorEntries(b);
   const balancerCanSelectDirect = tag => {
     const b = balancers.find(x => x && String(x.tag || '') === tag);
     if (!b) return false;
-    const selectors = ruleList(b.selector);
+    const selectors = selectorEntries(b);
     if (typeof b.fallbackTag === 'string' &&
         isDirectOutbound(byTag.get(b.fallbackTag.trim()))) return true;
     return outbounds.some(o => o && o.tag && isDirectOutbound(o) &&
@@ -4418,6 +4672,9 @@ function assertCustomConfigRunnable(cfg) {
   if (cfg.stats !== undefined && !isPlainJsonObject(cfg.stats)) {
     throw new Error('Custom config "stats" is not an object — fix it or remove the section');
   }
+  /* F6 H-1R3: dns / dns.hosts shapes the core rejects at
+   * load (a null hosts value panics it) refuse by name. */
+  customDnsHostsEntries(cfg);
 }
 /* The user metrics port, when the config carries one Ember
  * may poll: metrics.listen (loopback) or a loopback
@@ -4482,11 +4739,14 @@ function buildCustomXrayConfig(profile, opts) {
     const rawOutbound = JSON.parse(profile.configText);
     assertNoCaseVariantKeys(rawOutbound, '');
     assertCustomOutboundDialerProxy(rawOutbound);
-    /* F4 H-1R + F5 H-1R2: same re-entry class against
-     * Ember's own proof SOCKS inbound (loopback outbound,
-     * or ANY protocol dialing a loopback spelling at the
-     * proof port, re-enters the generated config). */
-    assertNoReentryOutbounds([rawOutbound], [proofPort]);
+    /* F4 H-1R + F5 H-1R2 + F6: same re-entry class
+     * against Ember's own proof SOCKS inbound (loopback
+     * outbound, or ANY protocol dialing a loopback
+     * spelling at the proof port — settings or
+     * streamSettings downloadSettings — re-enters the
+     * generated config; a custom outbound carries no
+     * dns.hosts, so no hosts resolution applies). */
+    assertNoReentryOutbounds([rawOutbound], [proofPort], []);
     const config = buildXrayConfig(profile, o);
     const accounting = o.trafficAccounting !== false;
     return { config,

@@ -819,6 +819,205 @@ check('F5 Low log.access/error NONE / padded none refused by name; exact none bu
     log: { access: '', error: '', loglevel: 'warning' } }),
     { socksPort: 10808 }).proofInbound.injected === true);
 
+/* ---------- BUILD 2064 fix F6: adversarial round-4 H-1R3/H-1R4 + Lows ---------- */
+/* H-1R3: dns.hosts in-config resolution re-enters an own
+ * inbound (round-4 shape verbatim). Dial-target hostnames
+ * resolve through cfg.dns.hosts — exact / full: / domain:
+ * / keyword: / regexp: keys, array values, chained
+ * hostname values, spelling-normalized IP values — and a
+ * loopback result at an own inbound port refuses by name. */
+const advHostsCfg = (hosts, address, port) => ({
+  inbounds: [
+    { tag: 'socks-in', listen: '127.0.0.1', port: 10808, protocol: 'socks',
+      settings: { auth: 'noauth', udp: true },
+      sniffing: { enabled: true, destOverride: ['http', 'tls'] } },
+    { tag: 's2', listen: '127.0.0.1', port: 11083, protocol: 'socks',
+      settings: { auth: 'noauth' } }],
+  outbounds: [
+    { tag: 'proxy', protocol: 'blackhole' },
+    { tag: 'loop', protocol: 'socks',
+      settings: { address: address || 'node.example.net', port: port || 11083 },
+      streamSettings: { sockopt: { domainStrategy: 'UseIP' } } },
+    { tag: 'direct', protocol: 'freedom' }],
+  dns: { hosts, servers: ['1.1.1.1'] },
+  routing: { rules: [
+    { type: 'field', domain: ['domain:speed.cloudflare.com',
+      'domain:www.google.com', 'domain:cloudflare.com',
+      'domain:api.ipify.org'], outboundTag: 'proxy' },
+    { type: 'field', inboundTag: ['s2'], outboundTag: 'direct' },
+    { type: 'field', network: 'tcp,udp', outboundTag: 'loop' }] },
+});
+const hostsRefused = (hosts, address, port) =>
+  throws(() => P.buildCustomXrayConfig(
+    P.parseCustomJson(JSON.stringify(advHostsCfg(hosts, address, port))),
+    { socksPort: 10808, proofUdp: true }), /dns\.hosts entry/);
+check('F6 H-1R3 dns.hosts loopback re-entry refused by name (round-4 shape)',
+  hostsRefused({ 'node.example.net': '127.0.0.1' }) &&
+  hostsRefused({ 'node.example.net': ['203.0.113.9', '127.0.0.1'] }) &&
+  hostsRefused({ 'node.example.net': '127.0.0.1' }, 'node.example.net.') &&
+  hostsRefused({ 'NODE.EXAMPLE.NET': '127.0.0.1' }) &&
+  hostsRefused({ 'node.example.net': '127.0.0.1' }, 'NODE.EXAMPLE.NET') &&
+  hostsRefused({ 'domain:example.net': '127.0.0.1' }) &&
+  hostsRefused({ 'full:node.example.net': '127.0.0.1' }) &&
+  hostsRefused({ 'keyword:example': '127.0.0.1' }) &&
+  hostsRefused({ 'regexp:^node\\.example\\.net$': '127.0.0.1' }) &&
+  /* Unevaluable key + loopback value + own-port hostname
+   * dial refuses fail-closed (geosite:google really does
+   * contain www.google.com, binary-verified). */
+  hostsRefused({ 'geosite:google': '127.0.0.1' }, 'www.google.com') &&
+  hostsRefused({ 'node.example.net': 'alias.example.net',
+    'alias.example.net': '127.0.0.1' }) &&
+  hostsRefused({ 'node.example.net': ['alias.example.net'],
+    'domain:example.net': '127.0.0.1' }) &&
+  /* Unevaluable entry first must not mask the exact chain. */
+  hostsRefused({ 'geosite:google': 'alias.example.net',
+    'node.example.net': 'alias.example.net',
+    'alias.example.net': '127.0.0.1' }) &&
+  ['::ffff:127.0.0.1', '::1', ' 127.0.0.1 ', '0177.0.0.1', '127.0.0.1.',
+   'localhost'].every(v => hostsRefused({ 'node.example.net': v })) &&
+  /* VLESS pair form: hostname address at the own vl-in port. */
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    Object.assign(advHostsCfg({ 'node.example.net': '127.0.0.1' }), {
+      outbounds: [
+        { tag: 'proxy', protocol: 'blackhole' },
+        { tag: 'loop', protocol: 'vless',
+          settings: { address: 'node.example.net', port: 11083, id: UUID,
+            encryption: 'none' },
+          streamSettings: { sockopt: { domainStrategy: 'UseIP' } } },
+        { tag: 'direct', protocol: 'freedom' }] }))),
+    { socksPort: 10808, proofUdp: true }), /dns\.hosts entry/));
+check('F6 H-1R3 legit dns.hosts mappings still build (remote / local non-inbound / no-match keys)',
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'node.example.net': '203.0.113.9' }))),
+    { socksPort: 10808, proofUdp: true }).proofInbound.tag === 'socks-in' &&
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'node.example.net': '127.0.0.1' }, 'node.example.net', 7890))),
+    { socksPort: 10808, proofUdp: true }).proofInbound.tag === 'socks-in' &&
+  /* Plain suffix key and trailing-dot key match nothing
+   * in the core (binary-verified) — they build. */
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'example.net': '127.0.0.1' }))),
+    { socksPort: 10808, proofUdp: true }).proofInbound.tag === 'socks-in' &&
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'node.example.net.': '127.0.0.1' }))),
+    { socksPort: 10808, proofUdp: true }).proofInbound.tag === 'socks-in' &&
+  /* geosite block entry with no own-port hostname dial. */
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'geosite:category-ads-all': '127.0.0.1',
+      'node.example.net': '203.0.113.9' }, 'node.example.net', 443))),
+    { socksPort: 10808, proofUdp: true }).proofInbound.tag === 'socks-in');
+check('F6 H-1R3 dns.hosts proof-host loopback refused; public pin builds',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'speed.cloudflare.com': '127.0.0.1',
+      'node.example.net': '203.0.113.9' }))),
+    { socksPort: 10808, proofUdp: true }), /proof host "speed\.cloudflare\.com" to loopback/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'domain:cloudflare.com': '127.0.0.1',
+      'node.example.net': '203.0.113.9' }))),
+    { socksPort: 10808, proofUdp: true }), /proof host/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'keyword:google': '127.0.0.1',
+      'node.example.net': '203.0.113.9' }))),
+    { socksPort: 10808, proofUdp: true }), /proof host "www\.google\.com"/) &&
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'speed.cloudflare.com': '104.16.0.1',
+      'node.example.net': '203.0.113.9' }))),
+    { socksPort: 10808, proofUdp: true }).proofInbound.tag === 'socks-in');
+check('F6 H-1R3 malformed dns/hosts shapes refuse by name (core rejects/panics)',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'node.example.net': null }))),
+    { socksPort: 10808 }), /non-string value/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ dns: 'nope' }),
+    { socksPort: 10808 }), /"dns" is not an object/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ dns: { hosts: 'nope' } }),
+    { socksPort: 10808 }), /"dns\.hosts" is not an object/));
+/* H-1R4: empty-string balancer selector selects freedom. */
+const advBalCfg = selector => ({
+  inbounds: [{ tag: 'socks-in', listen: '127.0.0.1', port: 10808,
+    protocol: 'socks', settings: { auth: 'noauth', udp: true } }],
+  outbounds: [{ tag: 'proxy', protocol: 'blackhole' },
+    { tag: 'direct', protocol: 'freedom' }],
+  routing: { balancers: [{ tag: 'bal', selector }], rules: [
+    { type: 'field', domain: ['domain:speed.cloudflare.com',
+      'domain:www.google.com', 'domain:cloudflare.com',
+      'domain:api.ipify.org'], outboundTag: 'proxy' },
+    { type: 'field', network: 'tcp,udp', balancerTag: 'bal' }] },
+});
+const balBuild = selector => P.buildCustomXrayConfig(
+  P.parseCustomJson(JSON.stringify(advBalCfg(selector))),
+  { socksPort: 10808, proofUdp: true });
+check('F6 H-1R4 empty/whitespace/null selector entries refused by name',
+  [[''], ['proxy', ''], [' '], [null], '', 'proxy,,direct'].every(sel =>
+    throws(() => balBuild(sel), /empty "selector" entry/)) &&
+  throws(() => balBuild([]), /empty "selector" list/) &&
+  throws(() => { const c = advBalCfg(['proxy']);
+      delete c.routing.balancers[0].selector;
+      return P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(c)),
+        { socksPort: 10808 }); }, /empty "selector" list/) &&
+  throws(() => balBuild([123]), /non-string "selector" entry/) &&
+  /* Unused balancer with an empty entry refuses too. */
+  throws(() => { const c = advBalCfg(['']);
+      c.routing.rules = [{ type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }];
+      return P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(c)),
+        { socksPort: 10808 }); }, /empty "selector" entry/));
+check('F6 H-1R4 selector prefixes of a freedom tag can select direct (d/dir/string forms)',
+  [['d'], ['dir'], ['direct'], 'direct', 'proxy,direct', ['proxy', 'd']]
+    .every(sel => throws(() => balBuild(sel),
+      /matches all traffic and routes it direct/)));
+check('F6 H-1R4 legit selectors still build (proxy prefix / raw-space prefixes match nothing)',
+  balBuild(['proxy']).proofInbound.tag === 'socks-in' &&
+  balBuild(['prox']).proofInbound.tag === 'socks-in' &&
+  balBuild('proxy').proofInbound.tag === 'socks-in' &&
+  /* F5 Low: "direct " is a raw prefix matching no tag in
+   * the core (binary-verified fetch 000) — it builds. */
+  balBuild(['direct ']).proofInbound.tag === 'socks-in' &&
+  balBuild(' direct').proofInbound.tag === 'socks-in');
+/* F6 Lows: proxySettings (core-removed) named refusal;
+ * streamSettings downloadSettings dial targets walked. */
+check('F6 Low proxySettings refuses by name (core removed it); null builds',
+  throws(() => P.buildCustomXrayConfig(withCfg({ outbounds: [
+      fullCfg.outbounds[0],
+      { tag: 'direct', protocol: 'freedom', proxySettings: { tag: 'proxy' } }] }),
+    { socksPort: 10808 }), /"proxySettings", which the shipped Xray core removed/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      { protocol: 'socks', settings: { address: 'proxy.example.net', port: 1080 },
+        proxySettings: { tag: 'x' } })), { socksPort: 10808 }),
+    /"proxySettings"/) &&
+  P.buildCustomXrayConfig(withCfg({ outbounds: [
+      fullCfg.outbounds[0],
+      { tag: 'direct', protocol: 'freedom', proxySettings: null }] }),
+    { socksPort: 10808 }).proofInbound.injected === true);
+check('F6 downloadSettings dial target at own/proof port refused; remote builds',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      { protocol: 'vless',
+        settings: { address: 'de.example.net', port: 443, id: UUID, encryption: 'none' },
+        streamSettings: { network: 'xhttp', xhttpSettings: {
+          downloadSettings: { address: '127.0.0.1', port: 10808 } } } })),
+    { socksPort: 10808 }), /own inbound ports/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      Object.assign(advHostsCfg({ 'node.example.net': '203.0.113.9' }), {
+        outbounds: [
+          { tag: 'proxy', protocol: 'blackhole' },
+          { tag: 'loop', protocol: 'vless',
+            settings: { address: 'de.example.net', port: 443, id: UUID,
+              encryption: 'none' },
+            streamSettings: { network: 'xhttp', xhttpSettings: { extra: {
+              downloadSettings: { address: '127.0.0.1', port: 11083 } } } } },
+          { tag: 'direct', protocol: 'freedom' }] }))),
+    { socksPort: 10808, proofUdp: true }), /own inbound ports/) &&
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      { protocol: 'vless',
+        settings: { address: 'de.example.net', port: 443, id: UUID, encryption: 'none' },
+        streamSettings: { network: 'xhttp', xhttpSettings: {
+          downloadSettings: { address: 'dl.example.net', port: 443 } } } })),
+    { socksPort: 10808 }).proofInbound.tag === 'socks-in' &&
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      { protocol: 'vless',
+        settings: { address: 'de.example.net', port: 443, id: UUID, encryption: 'none' },
+        streamSettings: { network: 'xhttp', xhttpSettings: {
+          downloadSettings: { address: '127.0.0.1', port: 7890 } } } })),
+    { socksPort: 10808 }).proofInbound.tag === 'socks-in');
+
 /* Tiling pooling: network/port/IP/sourcePort/protocol unions. */
 check('F4 tiling network-split + port-halves + mixes refused by name',
   [
@@ -977,6 +1176,11 @@ const bin = process.env.EMBER_XRAY_BIN;
       { tag: 'direct', protocol: 'freedom' }],
       routing: { rules: [{ type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }] } }),
       { socksPort: 10808 });
+    const hostsRemoteBuilt = P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      advHostsCfg({ 'node.example.net': '203.0.113.9',
+        'speed.cloudflare.com': '104.16.0.1' }))),
+      { socksPort: 10808, proofUdp: true });
+    const selectorSpaceBuilt = balBuild(['direct ']);
     for (const [label, cfg] of [
       ['full custom verbatim + proof inbound', built.config],
       ['custom outbound generated', obBuilt.config],
@@ -987,6 +1191,8 @@ const bin = process.env.EMBER_XRAY_BIN;
       ['F4 legit local-chain socks outbound', chainBuilt.config],
       ['F5 legit inbound port range + local chain', rangeBuilt.config],
       ['F5 legit remote shadowsocks pair shape', remoteSsBuilt.config],
+      ['F6 legit dns.hosts remote mapping + proof-host public pin', hostsRemoteBuilt.config],
+      ['F6 legit selector ["direct "] raw prefix', selectorSpaceBuilt.config],
     ]) {
       const r = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
         { input: JSON.stringify(cfg), encoding: 'utf8', timeout: 20000 });
@@ -1031,6 +1237,22 @@ const bin = process.env.EMBER_XRAY_BIN;
     check('F5 H-1R2 real binary accepts raw SS-pair shape (gate must refuse it)',
       rawPair.status === 0, 'exit=' + rawPair.status + ' ' +
       String(rawPair.stderr || rawPair.stdout || '').slice(0, 300));
+    /* F6 H-1R3/H-1R4: the core likewise ACCEPTS the raw
+     * dns.hosts re-entry shape and the empty-selector
+     * balancer (run -test only) — the builder refusals
+     * above are the only thing between them and
+     * proof-passing direct traffic. */
+    for (const [label, rawCfg] of [
+      ['F6 H-1R3 real binary accepts raw dns.hosts re-entry shape (gate must refuse it)',
+        advHostsCfg({ 'node.example.net': '127.0.0.1' })],
+      ['F6 H-1R4 real binary accepts raw empty-selector balancer (gate must refuse it)',
+        advBalCfg([''])],
+    ]) {
+      const rawF6 = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
+        { input: JSON.stringify(rawCfg), encoding: 'utf8', timeout: 20000 });
+      check(label, rawF6.status === 0, 'exit=' + rawF6.status + ' ' +
+        String(rawF6.stderr || rawF6.stdout || '').slice(0, 300));
+    }
   } else {
     console.log('UNTESTED real-binary leg (EMBER_XRAY_BIN unset)');
   }
