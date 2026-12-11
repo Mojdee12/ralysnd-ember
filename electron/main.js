@@ -775,7 +775,14 @@ function secretDeleteMany(keys) {
  * evidence that anything is orphaned). */
 function secretKeys() {
   const all = readSecrets();
-  return { keys: Object.keys(all), corrupt: secretsCorrupt };
+  /* BUILD 2062 FIX (review R3-W4): the renderer change-cache needs
+   * a fingerprint of the vault FILE, not just the key list — a
+   * same-key-set value swap is otherwise invisible to it. mtimeMs
+   * + size ride the inventory (the same pair readSecrets already
+   * keys its cache on); a missing file reports nulls. */
+  let mtimeMs = null, size = null;
+  try { const st = fs.statSync(secretsFile()); mtimeMs = st.mtimeMs; size = st.size; } catch {}
+  return { keys: Object.keys(all), corrupt: secretsCorrupt, mtimeMs, size };
 }
 /* BUILD 2048K: outright vault deletion (secret:delete). Same
  * tmp+rename discipline as secretSet; deleting an absent key is

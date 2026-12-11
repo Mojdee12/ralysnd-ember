@@ -52,29 +52,51 @@ function isMissingRouteError(e) {
  * failure (corrupt vault, host down) still throws, and the caller
  * then keeps ALL inline credentials. */
 const vaultedValues = new Map();
+/* BUILD 2062 FIX (review R3-W4): the vault file's fingerprint.
+ * The key-presence revalidation (R2-W4) cannot see a same-key-set
+ * value swap — every cached key is still present, so the cache is
+ * trusted and the swapped (wrong) value survives while the good
+ * inline copy is stripped. The host inventory now carries the
+ * file's mtimeMs+size (the same pair its readSecrets cache keys
+ * on); a moved fingerprint drops the whole cache, so the write
+ * below re-stores everything and the host decrypt-compare dedup
+ * decides per key. An inventory without a fingerprint (older
+ * host) keeps the old key-presence behaviour. */
+let vaultFingerprint = null; // { mtimeMs, size } of ember-secrets.json as last reported
+async function revalidateVaultCache() {
+  let inv = null;
+  try { inv = await secretsListKeys(); } catch {}
+  if (!inv || inv.corrupt || !Array.isArray(inv.keys)) return inv;
+  const fp = (typeof inv.mtimeMs === 'number' && typeof inv.size === 'number') ? { mtimeMs: inv.mtimeMs, size: inv.size } : null;
+  if (fp && vaultFingerprint && (fp.mtimeMs !== vaultFingerprint.mtimeMs || fp.size !== vaultFingerprint.size)) vaultedValues.clear();
+  if (fp) vaultFingerprint = fp;
+  const onDisk = new Set(inv.keys);
+  for (const k of vaultedValues.keys()) {
+    if (!onDisk.has(k)) { vaultedValues.clear(); break; }
+  }
+  return inv;
+}
+async function adoptVaultFingerprint() {
+  /* After OUR OWN write: adopt the new fingerprint as the baseline
+   * WITHOUT invalidating — the file moved, but the move is ours
+   * and vaultedValues already holds the written values. (Without
+   * this, our own write would look like an external swap on the
+   * next persist and the C-3 dedup would never hold.) */
+  vaultFingerprint = null;
+  await revalidateVaultCache();
+}
 async function vaultPutMany(entries) {
-  /* BUILD 2062 FIX (review R2-W4): the change cache trusts disk
-   * without revalidation — if the vault file is replaced or
-   * deleted externally mid-session, a stale cache hit would skip
-   * the write and persistProfiles would then strip the inline
-   * copy, destroying the only surviving copy. Revalidate cheaply
-   * before trusting the cache: the host's key inventory must
-   * still contain every key we believe is vaulted; any missing
-   * key drops the whole cache so the write below re-stores
-   * everything. A failed inventory read fails open to the old
-   * behaviour (the host verify-back still guards the write
-   * itself). One extra round-trip per persist — the orphan sweep
-   * already makes one on every clean persist, so this adds no
-   * new order of cost. */
-  try {
-    const inv = await secretsListKeys();
-    if (inv && !inv.corrupt && Array.isArray(inv.keys)) {
-      const onDisk = new Set(inv.keys);
-      for (const k of vaultedValues.keys()) {
-        if (!onDisk.has(k)) { vaultedValues.clear(); break; }
-      }
-    }
-  } catch {}
+  /* BUILD 2062 FIX (review R2-W4 + R3-W4): revalidate before
+   * trusting the cache — the host's key inventory must still
+   * contain every key we believe is vaulted, and the vault file's
+   * fingerprint must not have moved (an external rewrite with the
+   * same key set but different values). Any failure drops the
+   * whole cache so the write below re-stores everything. A failed
+   * inventory read fails open to the old behaviour (the host
+   * verify-back still guards the write itself). One extra
+   * round-trip per persist — the orphan sweep already makes one
+   * on every clean persist, so this adds no new order of cost. */
+  await revalidateVaultCache();
   const changed = {};
   for (const [k, v] of Object.entries(entries || {})) {
     if (vaultedValues.get(k) !== v) changed[k] = v;
@@ -98,20 +120,24 @@ async function vaultPutMany(entries) {
   const written = new Set((r && r.written) || []);
   const failed = keys.filter(k => !written.has(k));
   for (const k of written) vaultedValues.set(k, changed[k]);
+  await adoptVaultFingerprint();
   return { written: keys.filter(k => written.has(k)), failed };
 }
 async function vaultDeleteMany(keys) {
   const list = (keys || []).filter(k => typeof k === 'string' && k);
   if (!list.length) return { deleted: [] };
+  let out;
   try {
     const r = await secretsDeleteMany(list);
     for (const k of list) vaultedValues.delete(k);
-    return r || { deleted: list };
+    out = r || { deleted: list };
   } catch (e) {
     if (!isMissingRouteError(e)) throw e;
     for (const k of list) { try { await secretsDelete(k); } catch {} vaultedValues.delete(k); }
-    return { deleted: list };
+    out = { deleted: list };
   }
+  await adoptVaultFingerprint();
+  return out;
 }
 
 const LOGS = window.EmberControllers.logs;

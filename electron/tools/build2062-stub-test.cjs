@@ -1169,16 +1169,19 @@ function loadSubs(stub) {
     }
     return null;
   };
-  const fixFns = ['secretsGet', 'secretsHas', 'secretsSet', 'secretsDelete', 'secretsSetMany', 'secretsDeleteMany', 'secretsListKeys', 'isMissingRouteError', 'vaultPutMany', 'vaultDeleteMany', 'persistProfiles', 'sweepOrphanVaultCredentials', 'deleteProfileCredentials', 'deleteManyProfileCredentials', 'persistSubscriptions', 'rehydrateProfileCredentials', 'serializePersist'];
+  const fixFns = ['secretsGet', 'secretsHas', 'secretsSet', 'secretsDelete', 'secretsSetMany', 'secretsDeleteMany', 'secretsListKeys', 'isMissingRouteError', 'revalidateVaultCache', 'adoptVaultFingerprint', 'vaultPutMany', 'vaultDeleteMany', 'persistProfiles', 'sweepOrphanVaultCredentials', 'deleteProfileCredentials', 'deleteManyProfileCredentials', 'persistSubscriptions', 'rehydrateProfileCredentials', 'serializePersist'];
   const fixSrcs = fixFns.map(fixFn);
   check('FIX renderer vault functions extractable', fixSrcs.every(Boolean), fixFns.filter((f, i) => !fixSrcs[i]).join(','));
   // The helpers block also needs the `const vaultedValues = new Map();` line.
   const vaultedDecl = appSrc.match(/const vaultedValues = new Map\(\);/);
   check('FIX vaultedValues change-cache declared', !!vaultedDecl);
+  // FIX-ROUND-3 (R3-W4): the fingerprint baseline the cache revalidates against.
+  const vaultFpDecl = appSrc.match(/let vaultFingerprint = null;/);
+  check('FIX3 R3-W4 vaultFingerprint baseline declared', !!vaultFpDecl);
   // FIX-ROUND-2 (R2-W6): the persist serialiser needs its chain declaration too.
   const persistChainDecl = appSrc.match(/let persistChain = Promise\.resolve\(\);/);
   check('FIX2 R2-W6 persistChain declared', !!persistChainDecl);
-  if (fixSrcs.every(Boolean) && vaultedDecl && persistChainDecl) {
+  if (fixSrcs.every(Boolean) && vaultedDecl && vaultFpDecl && persistChainDecl) {
     const mkFixCtx = (vault, failBulk) => {
       const ctx = {
         console, Map, Set, Object, JSON, Promise,
@@ -1199,7 +1202,17 @@ function loadSubs(stub) {
         return ctx.__vault[key] === undefined ? null : ctx.__vault[key];
       };
       ctx.apiGet = async (path) => {
-        if (path === '/api/secrets') return { keys: Object.keys(ctx.__vault), corrupt: false };
+        if (path === '/api/secrets') {
+          /* FIX-ROUND-3 (R3-W4): the host-model inventory carries
+           * the vault file's fingerprint (mtimeMs+size in the real
+           * host) — modelled here as a content hash + length, so
+           * ANY vault content change moves the fingerprint, even
+           * a same-key-set same-length value swap. */
+          const s = JSON.stringify(ctx.__vault);
+          let h = 0;
+          for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+          return { keys: Object.keys(ctx.__vault), corrupt: false, mtimeMs: h, size: s.length };
+        }
         return vaultGet(path);
       };
       ctx.apiPut = async (path, body) => {
@@ -1227,6 +1240,7 @@ function loadSubs(stub) {
       ctx.apiDelete = async (path) => { const key = decodeURIComponent(path.replace('/api/secrets/', '')); delete ctx.__vault[key]; return true; };
       vm.createContext(ctx);
       vm.runInContext(vaultedDecl[0], ctx);
+      if (vaultFpDecl) vm.runInContext(vaultFpDecl[0], ctx);
       vm.runInContext(persistChainDecl[0], ctx);
       for (const fn of fixSrcs) vm.runInContext(fn, ctx);
       return ctx;
@@ -1329,6 +1343,30 @@ function loadSubs(stub) {
       check('FIX2 R2-W4 an externally-deleted vault entry is re-written (cache revalidated, not trusted blind)', ok === true && ctx.__bulkCalls === 1 && !!ctx.__vault['cred:p1'], 'bulk=' + ctx.__bulkCalls);
       const written = ctx.__storeWrites.filter(w => w.key === 'profiles').pop();
       check('FIX2 R2-W4 the re-validated persist still strips (write verified)', written && !JSON.stringify(written.value).includes('11111111'));
+    }
+    // FIX-ROUND-3 (R3-W4): a SAME-KEY-SET value swap must drop the
+    // cache — the old key-presence check alone trusts it (every
+    // cached key is still present). Swap cred:p1's value behind
+    // the cache's back (same keys, same length — only the content
+    // differs, so only the fingerprint can see it); the next
+    // persist must rewrite the good value instead of skipping the
+    // write on a cache hit.
+    {
+      const ctx = mkFixCtx({});
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555'), mkProfile('p2', '22222222-2222-3333-4444-555555555555')];
+      await vm.runInContext('(async () => persistProfiles())()', ctx);
+      check('FIX3 R3-W4 setup: first persist vaults both profiles', ctx.__bulkCalls === 1 && !!ctx.__vault['cred:p1'] && !!ctx.__vault['cred:p2']);
+      ctx.__vault['cred:p1'] = '{"uuid":"XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"}'; // same key set, same length, wrong value
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555'), mkProfile('p2', '22222222-2222-3333-4444-555555555555')];
+      ctx.__bulkCalls = 0;
+      const ok = await vm.runInContext('(async () => persistProfiles())()', ctx);
+      check('FIX3 R3-W4 a same-key-set value swap is re-written (fingerprint moved, cache dropped)', ok === true && ctx.__bulkCalls === 1 && ctx.__vault['cred:p1'] === '{"uuid":"11111111-2222-3333-4444-555555555555"}', 'bulk=' + ctx.__bulkCalls);
+      // And the fingerprint adoption holds: a third persist with no
+      // change writes nothing (our own write must not look like an
+      // external swap on the next persist, or the C-3 dedup dies).
+      ctx.__bulkCalls = 0;
+      const ok3 = await vm.runInContext('(async () => persistProfiles())()', ctx);
+      check('FIX3 R3-W4 our own write does not trip the fingerprint (third persist: 0 vault calls)', ok3 === true && ctx.__bulkCalls === 0, 'bulk=' + ctx.__bulkCalls);
     }
     check('FIX2 R2-W4 subscription removal routes suburl deletes through vaultDeleteMany (cache invalidated)',
       /vaultDeleteMany\(\['suburl:' \+ subId, 'suburlfb:' \+ subId\]\)/.test(appSrc) && !/secretsDelete\('suburl:' \+ subId\)/.test(appSrc));
