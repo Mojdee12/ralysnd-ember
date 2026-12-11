@@ -443,6 +443,130 @@ async function sectionSmokeTimeout() {
   }
 }
 
+/* ---------- BUILD 2061 (FIX-LEG-HANG) regression locks ----------
+ * CI run 48678853995 corrected the first diagnosis: the hang
+ * was NOT the uninstall cleanup child (no uninstall log file
+ * ever appeared, unins000.exe never started, the bounded
+ * 300 s wait never printed). The hang was INSIDE the
+ * `& node harness2061-uninstall-running-leg.cjs` invocation:
+ * the leg printed PASS at 00:29:38 and then never returned,
+ * because main() resolving does not exit Node while
+ * spawnCaptured holds the live child handle + piped stdio.
+ * These locks pin (a) the explicit process.exit(0) on the
+ * leg's success path + the corrected SURVIVAL NOTE, (b) the
+ * no-job-object / no-unref premises in spawnCaptured, (c)
+ * the bounded leg wait in build-windows.ps1, and (d) the
+ * mechanism itself, behaviourally, on Linux: a leg-shaped
+ * spawn (long-lived child, piped stdio, detached:false, no
+ * unref) + process.exit(0) exits promptly WHILE the child
+ * survives — and the same shape WITHOUT the explicit exit
+ * stays alive, proving the loop-hold is real. */
+async function sectionLegHang() {
+  const { spawn, execFile } = require('child_process');
+  const leg = fs.readFileSync(path.join(__dirname, 'harness2061-uninstall-running-leg.cjs'), 'utf8');
+  const hostLeg = fs.readFileSync(path.join(__dirname, 'harness2050-host-leg.cjs'), 'utf8');
+  const build = fs.readFileSync(path.join(winWork, 'scripts/build-windows.ps1'), 'utf8');
+  // (a) The success path exits explicitly, after the PASS print.
+  {
+    const passAt = leg.indexOf('uninstall-running leg: PASS');
+    const exitAt = leg.indexOf('process.exit(0)', passAt);
+    ok(passAt !== -1 && exitAt !== -1 && exitAt > passAt,
+      'U: the leg calls process.exit(0) AFTER the PASS print on the success path (main() resolving alone never exits Node)');
+    ok(leg.includes("process.stdout.write('uninstall-running leg: PASS"),
+      'U: the PASS line is written with a flush callback, so it lands before process.exit(0) cuts the pipe');
+    ok(!leg.includes('so the host keeps running after this leg exits'),
+      'U: the old SURVIVAL NOTE claim (plain exit suffices) is gone');
+    ok(leg.includes('no kill-on-close job object is attached') && leg.includes('FIX-LEG-HANG'),
+      'U: the corrected SURVIVAL NOTE names the real mechanism (explicit process.exit(0); no kill-on-close job object)');
+    ok(leg.includes('await host.kill()'),
+      'U: the failure path still kills the host before exit 1 (no stray process left)');
+  }
+  // (b) The premises in spawnCaptured, firsthand from source.
+  {
+    ok(hostLeg.includes("detached: false") && hostLeg.includes("stdio: ['ignore', 'pipe', 'pipe']"),
+      'U: spawnCaptured spawns detached:false with piped stdio — the loop-hold shape');
+    ok(!hostLeg.includes('.unref('),
+      'U: spawnCaptured never unrefs the child (no unref anywhere in harness2050-host-leg.cjs)');
+    ok(!/require\([^)]*job-object/.test(hostLeg) && !/require\([^)]*proc-manager/.test(hostLeg),
+      'U: launchPackagedHost requires no job-object / proc-manager module — no kill-on-close job on this path (the one proc-manager mention is a comment, not a require)');
+  }
+  // (c) The smoke bounds the leg invocation.
+  {
+    ok(build.includes('function Wait-SmokeBoundedLeg'),
+      'U: the smoke has a bounded-leg helper (Wait-SmokeBoundedLeg)');
+    ok(build.includes('$Proc.WaitForExit(180000)'),
+      'U: the leg bound is WaitForExit(180000) — 180 s');
+    ok(build.includes('3x that budget'),
+      'U: the 180 s bound carries its rationale (3x the 60 s host-surface timeout — catches a hang, never a slow launch)');
+    ok(build.includes('Wait-SmokeBoundedLeg -Proc $smokeLeg'),
+      'U: the uninstall-running leg invocation goes through the bounded wait');
+    ok(!build.split('\n').filter((l) => !l.trim().startsWith('#')).some((l) => l.includes('& node') && l.includes('harness2061-uninstall-running-leg.cjs')),
+      'U: no bare `& node harness2061-uninstall-running-leg.cjs` invocation remains (the form that hung run 48678853995)');
+    ok(build.includes("SMOKE: $Label TIMED OUT after 180 s (bounded wait)"),
+      'U: the leg timeout throws LOUDLY (never a silent skip)');
+  }
+  // (d) Behavioural proof of the mechanism, Linux-runnable.
+  // The leg-shaped parent: long-lived child, piped stdio,
+  // detached:false, no unref — exactly spawnCaptured's shape.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2061-leghang-'));
+  try {
+    const parentWithExit = path.join(dir, 'parent-exit.cjs');
+    fs.writeFileSync(parentWithExit,
+      "'use strict';\n" +
+      "const { spawn } = require('child_process');\n" +
+      "const child = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)'],\n" +
+      "  { stdio: ['ignore', 'pipe', 'pipe'], detached: false });\n" +
+      "process.stdout.write('CHILD_PID=' + child.pid + '\\n', () => process.exit(0));\n");
+    const parentNoExit = path.join(dir, 'parent-noexit.cjs');
+    fs.writeFileSync(parentNoExit,
+      "'use strict';\n" +
+      "const { spawn } = require('child_process');\n" +
+      "const child = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)'],\n" +
+      "  { stdio: ['ignore', 'pipe', 'pipe'], detached: false });\n" +
+      "console.log('CHILD_PID=' + child.pid);\n");
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    // With process.exit(0): the parent exits promptly AND the
+    // child survives it (the fix's whole mechanism).
+    {
+      const t0 = Date.now();
+      const out = await new Promise((resolve, reject) => {
+        execFile(process.execPath, [parentWithExit], { timeout: 10000 }, (e, stdout) => {
+          if (e) reject(e); else resolve(String(stdout));
+        });
+      });
+      const elapsed = Date.now() - t0;
+      const m = out.match(/CHILD_PID=(\d+)/);
+      ok(m !== null, 'U: the leg-shaped parent reports its child pid', out.slice(0, 200));
+      const childPid = m ? Number(m[1]) : 0;
+      ok(elapsed < 10000, 'U: the leg-shaped parent exits promptly with process.exit(0) (' + elapsed + ' ms)');
+      ok(childPid > 0 && alive(childPid),
+        'U: the child SURVIVES the parent process.exit(0) (pid ' + childPid + ' alive after the parent exited)');
+      if (childPid > 0) { try { process.kill(childPid, 'SIGKILL'); } catch {} }
+      await new Promise((r) => setTimeout(r, 300));
+      ok(!alive(childPid), 'U: the surviving child is reaped by the test afterwards (no stray process left)');
+    }
+    // Without process.exit(0): the same shape stays alive —
+    // the loop-hold is real, not hypothetical.
+    {
+      const p = spawn(process.execPath, [parentNoExit], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      if (p.stdout) p.stdout.on('data', (d) => { out += String(d); });
+      await new Promise((r) => setTimeout(r, 3000));
+      const stillRunning = p.exitCode === null && p.signalCode === null;
+      const m = out.match(/CHILD_PID=(\d+)/);
+      const childPid = m ? Number(m[1]) : 0;
+      ok(stillRunning,
+        'U: WITHOUT process.exit(0) the leg-shaped parent is STILL RUNNING after 3 s (the event loop is held by the live child — this is the 48678853995 hang)');
+      p.kill('SIGKILL');
+      if (childPid > 0) { try { process.kill(childPid, 'SIGKILL'); } catch {} }
+      await new Promise((r) => setTimeout(r, 300));
+      ok(!alive(childPid), 'U: the no-exit control child is reaped afterwards (no stray process left)');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /* ---------- Inno + build-script source pins ---------- */
 function sectionPins() {
   const iss = fs.readFileSync(path.join(winWork, 'app/windows/installer/firefox-vpn.iss'), 'utf8');
@@ -716,6 +840,7 @@ function sectionPins() {
 (async () => {
   await sectionCleanup();
   await sectionSmokeTimeout();
+  await sectionLegHang();
   sectionPins();
   console.log('installer2050: ' + count + ' checks, ' + fails + ' failures');
   process.exit(fails ? 1 : 0);

@@ -15,13 +15,26 @@
  * left running, 1 = finding. On failure the host IS killed
  * (no stray process is left for the smoke's finally).
  *
- * SURVIVAL NOTE: the host is spawned through
- * launchPackagedHost (spawnCaptured, detached:false, no job
- * object) — on Windows a child outlives its parent's exit,
- * so the host keeps running after this leg exits. Its
- * stdout/stderr pipes point at this leg's dead capture
- * stream; Chromium ignores writes to a broken pipe. If a
- * runner ever kills the host on leg exit anyway, the smoke's
+ * SURVIVAL NOTE (corrected, BUILD 2061 FIX-LEG-HANG): the old
+ * note claimed the host "keeps running after this leg exits"
+ * as if main() resolving were enough — that was WRONG, and
+ * CI runs 48670392879 + 48678853995 hung on it. main()
+ * resolving does NOT exit Node: launchPackagedHost's
+ * spawnCaptured (harness2050-host-leg.cjs:135-137) spawns
+ * with stdio ['ignore','pipe','pipe'], detached:false and
+ * NO unref(), so the live child handle + piped stdio keep
+ * Node's event loop alive forever and the leg never returns
+ * (the first-launch leg does not hang only because it kills
+ * its host in finally). The success path therefore calls
+ * process.exit(0) EXPLICITLY, in the stdout-write callback
+ * so the PASS line flushes first. The host survives that
+ * exit because NO kill-on-close job object is attached on
+ * this path — verified firsthand: spawnCaptured creates no
+ * job object, requires neither host/job-object.js nor
+ * proc-manager (that machinery lives on a different path,
+ * exercised by harness2050-jobobject-leg.cjs), and libuv's
+ * spawn creates no job object of its own. If a runner ever
+ * kills the host on leg exit anyway, the smoke's
  * pre-uninstall Get-Process assertion fails loudly — the
  * variant is never silently skipped. */
 const { launchPackagedHost, pidAlive } = require('./harness2050-host-leg.cjs');
@@ -35,8 +48,17 @@ async function main() {
     const health = await host.client.health();
     if (health.status !== 200) throw new Error('health check failed: HTTP ' + health.status);
     if (!pidAlive(host.hostPid)) throw new Error('host pid ' + host.hostPid + ' is not alive after launch');
-    console.log('uninstall-running leg: PASS — the packaged host is up (pid ' + host.hostPid +
-      ') and is LEFT RUNNING for the uninstaller to close');
+    // BUILD 2061 FIX-LEG-HANG: exit EXPLICITLY. main()
+    // resolving is not enough — spawnCaptured's live child
+    // handle + piped stdio hold Node's event loop open, so
+    // without this the leg hangs here forever (CI runs
+    // 48670392879 + 48678853995). The write callback
+    // guarantees the PASS line flushes before Node dies
+    // (stdout to a pipe is async); the host survives because
+    // no kill-on-close job object is attached (see the
+    // SURVIVAL NOTE above).
+    process.stdout.write('uninstall-running leg: PASS — the packaged host is up (pid ' + host.hostPid +
+      ') and is LEFT RUNNING for the uninstaller to close\n', () => process.exit(0));
   } catch (e) {
     await host.kill();
     throw e;

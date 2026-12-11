@@ -881,6 +881,44 @@ if (-not $elevated2050) {
             throw "SMOKE: $Label TIMED OUT after 300 s (bounded wait) — the process tree was killed; a hung child inside it is the suspect" + (Get-SmokeInnoLogTail $LogPath)
         }
     }
+    # BUILD 2061 (FIX-LEG-HANG): CI run 48678853995 proved the
+    # FIRST diagnosis wrong — the hang was NOT the uninstall
+    # cleanup child. The Smoke log's last line was the
+    # uninstall-running leg's PASS at 00:29:38, no uninstall
+    # log file ever appeared (unins000.exe never started), and
+    # the leg's next line never printed: the hang was INSIDE
+    # the `& node harness2061-uninstall-running-leg.cjs`
+    # invocation itself. Cause: the leg's main() resolved but
+    # Node never exited — spawnCaptured holds the live child
+    # handle + piped stdio, so the event loop stays alive on
+    # the deliberately-left-running host forever. The leg now
+    # calls process.exit(0) explicitly; this helper is the
+    # defense in depth, the same shape as
+    # Wait-SmokeBoundedProcess (a future leg hang fails in
+    # minutes with a message, never rides the 15-min step
+    # ceiling silently). Why 180 s: the leg finishes in
+    # seconds once the host is up, and the host launch inside
+    # it already carries its own 60 s surface timeout — 180 s
+    # is 3x that budget, so it catches a hang, never a
+    # slow-but-working launch. No Inno log exists for a node
+    # leg, so there is no log tail here — the leg's own
+    # stdout/stderr files (printed by the caller) are the
+    # evidence instead.
+    function Wait-SmokeBoundedLeg([System.Diagnostics.Process]$Proc, [string]$Label) {
+        if (-not $Proc.WaitForExit(180000)) {
+            Write-Host "SMOKE: $Label did not exit within 180 s — dumping state before killing its tree"
+            foreach ($name in 'unins000', 'Ralysnd Ember', 'firefox-vpn-core') {
+                try {
+                    $found = Get-Process -Name $name -ErrorAction SilentlyContinue
+                    if ($found) { $found | Format-Table Id, ProcessName, StartTime, CPU | Out-String | Write-Host }
+                    else { Write-Host "SMOKE: no process named '$name' is running" }
+                } catch { Write-Host "SMOKE: could not list '$name': $_" }
+            }
+            try { & taskkill /F /T /PID $Proc.Id 2>$null | Out-Null } catch {}
+            try { Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+            throw "SMOKE: $Label TIMED OUT after 180 s (bounded wait) — the process tree was killed; a hung leg is the suspect"
+        }
+    }
     try {
         # Seed the 2049 per-user install.
         if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
@@ -963,8 +1001,20 @@ if (-not $elevated2050) {
         # STOPPED variant uses.)
         New-Service -Name 'AmneziaWGTunnel$smoke2061' -BinaryPathName "`"$env:SystemRoot\System32\svchost.exe`"" -DisplayName 'AmneziaWG Tunnel (2061 smoke dummy)' -StartupType Manual | Out-Null
         if (-not (Get-Service 'AmneziaWGTunnel$smoke2061' -ErrorAction SilentlyContinue)) { throw 'SMOKE 2061: the dummy AmneziaWGTunnel$smoke2061 service did not register' }
-        & node "$root\electron\tools\harness2061-uninstall-running-leg.cjs" $smokeNew
-        if ($LASTEXITCODE -ne 0) { throw 'SMOKE 2061: the uninstall-running leg FAILED — the app did not come up and stay running' }
+        # FIX-LEG-HANG: the leg runs BOUNDED (Start-Process, no
+        # -Wait) through Wait-SmokeBoundedLeg — the bare `& node`
+        # form hung the whole Smoke step on run 48678853995
+        # when the leg never returned. Its stdout/stderr go to
+        # files under $smokeLogDir (a Start-Process child has no
+        # console of its own) and are printed below, so the PASS
+        # line still lands in the step log.
+        $smokeLegOut = Join-Path $smokeLogDir 'uninstall-running-leg.out.log'
+        $smokeLegErr = Join-Path $smokeLogDir 'uninstall-running-leg.err.log'
+        $smokeLeg = Start-Process node -ArgumentList "`"$root\electron\tools\harness2061-uninstall-running-leg.cjs`"", "`"$smokeNew`"" -PassThru -NoNewWindow -RedirectStandardOutput $smokeLegOut -RedirectStandardError $smokeLegErr
+        Wait-SmokeBoundedLeg -Proc $smokeLeg -Label 'uninstall-running leg'
+        if (Test-Path $smokeLegOut) { Write-Host (Get-Content $smokeLegOut -Raw) }
+        if ((Test-Path $smokeLegErr) -and ((Get-Content $smokeLegErr -Raw).Trim() -ne '')) { Write-Host (Get-Content $smokeLegErr -Raw) }
+        if ($smokeLeg.ExitCode -ne 0) { throw 'SMOKE 2061: the uninstall-running leg FAILED — the app did not come up and stay running' }
         if (-not (Get-Process 'Ralysnd Ember' -ErrorAction SilentlyContinue)) { throw 'SMOKE 2061: the app process is not running before the uninstall — the running-app variant did not happen' }
         Write-Host 'SMOKE 2061: app is running + dummy AmneziaWGTunnel$smoke2061 registered; the silent uninstall must close the app and remove the tunnel itself'
         # Silent uninstall, keep semantics (R-42 exit-code gate).
