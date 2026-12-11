@@ -796,8 +796,14 @@ class ProcEngine {
     if (this._gen.stale(gen)) {
       // D-7: superseded while the spawn was in flight — tear
       // down what this attempt started and settle as cancelled.
+      // BUILD 2062 FIX (review R3-W3, same class as the catch
+      // below): do NOT set Idle here — this generation is stale,
+      // so a newer start or stop() owns the word now, and an
+      // Idle set would fire the boot listener's clearing on a
+      // live session. (The proc.stop teardown above is untouched:
+      // it tears down what THIS attempt started.)
       try { await svc('proc.stop', { name: this.cfg.proc }); } catch {}
-      this.running = false; engineState.set(this.engine, 'Idle');
+      this.running = false;
       throw connectCancelledError(this.engine);
     }
     if (params.stdin && configText !== undefined && configText !== null) await feedConfig(this.cfg.proc, configText);
@@ -860,8 +866,17 @@ class ProcEngine {
       // pending (the generation went stale mid-flight): the
       // late failure is normalised to the cancelled error so
       // the funnel paints the cancel, not a failure.
+      // BUILD 2062 FIX (review R3-W3): a SUPERSEDED start must
+      // not clobber the live session's word — this catch used to
+      // set Idle unconditionally, and the boot listener then
+      // deleted the live session's proof globals + session start
+      // on that stale Connected → Idle transition. Skip the set
+      // when this generation is stale: the newer session (or
+      // stop(), which sets Stopping then Idle itself) owns the
+      // word now. The cancelled error still throws so the caller
+      // settles correctly.
       if ((e && e.cancelled) || this._gen.stale(gen)) {
-        engineState.set(this.engine, 'Idle');
+        if (!this._gen.stale(gen)) engineState.set(this.engine, 'Idle');
         throw (e && e.cancelled) ? e : connectCancelledError(this.engine);
       }
       engineState.set(this.engine, 'Failed');

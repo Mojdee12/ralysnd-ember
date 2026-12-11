@@ -1719,6 +1719,103 @@ function loadSubs(stub) {
     /window\.EmberControllers\.onExitIp = \(\) => \{ refreshConnectBar\(\); \};/.test(appSrc));
   }
 
+  // ---------- BUILD 2062 FIX (review R3-W3): a superseded start must not clobber the live session ----------
+  {
+    const extractCtrlBlock = (startRe) => {
+      const start = ctrlSrc.search(startRe);
+      if (start < 0) return null;
+      const open = ctrlSrc.indexOf('{', start);
+      if (open < 0) return null;
+      let depth = 0;
+      for (let k = open; k < ctrlSrc.length; k++) {
+        const ch = ctrlSrc[k];
+        if (ch === '{') depth++;
+        else if (ch === '}') { depth--; if (depth === 0) return ctrlSrc.slice(start, k + 1); }
+      }
+      return null;
+    };
+    const genSrc = extractCtrlBlock(/class ConnectGeneration \{/);
+    const cancelSrc = extractCtrlBlock(/function connectCancelledError\(label\) \{/);
+    const procSrc = extractCtrlBlock(/class ProcEngine \{/);
+    check('FIX3 R3-W3 ConnectGeneration + connectCancelledError + ProcEngine extractable', !!(genSrc && cancelSrc && procSrc));
+    if (genSrc && cancelSrc && procSrc) {
+      const mkCtx = () => {
+        const ctx = vm.createContext({
+          console,
+          __words: [],
+          __svcCalls: [],
+          engineState: {
+            map: {},
+            set(e, w) {
+              if (this.map[e] === w) return;
+              this.map[e] = w;
+              ctx.__words.push(w);
+            },
+            get(e) { return this.map[e] || 'Idle'; },
+          },
+          svc: async (method) => { ctx.__svcCalls.push(method); return {}; },
+          captureProxyMode: () => false,
+          exePath: (f, e) => e,
+          feedConfig: async () => {},
+          waitProcRunning: async () => {},
+          waitSocksAnswer: async () => {},
+          waitTunUp: async () => {},
+          TUN_EXE: 'ember-tun-bridge.exe',
+          VERIFY_TIMEOUT_MS: 15000,
+          TUN_VERIFY_TIMEOUT_MS: 10000,
+        });
+        vm.runInContext(genSrc, ctx);
+        vm.runInContext(cancelSrc, ctx);
+        vm.runInContext(procSrc, ctx);
+        vm.runInContext("__eng = new ProcEngine('v2ray', { proc: 'xray', exe: 'xray.exe', folder: 'core', socksPort: 10808, verifySocks: true });", ctx);
+        return ctx;
+      };
+      check('FIX3 R3-W3 stop-during-proof + fast reconnect: the stale start never sets Idle after Connected',
+        await (async () => {
+          const ctx = mkCtx();
+          let releaseSlow = null;
+          ctx.__slowProof = new Promise((r) => { releaseSlow = r; });
+          vm.runInContext('__slowProofFn = () => __slowProof;', ctx);
+          const p1 = vm.runInContext("__eng.start(undefined, undefined, { proofBeforeTun: true, extraProof: __slowProofFn })", ctx);
+          p1.then(() => {}, () => {}); // mark handled; awaited below
+          await new Promise((r) => setTimeout(r, 30)); // p1 is inside its slow proof
+          await vm.runInContext('__eng.stop()', ctx); // stop bumps the generation; word Idle
+          const p2 = vm.runInContext("__eng.start(undefined, undefined, { proofBeforeTun: true, extraProof: async () => ({ ok: true, ms: 10 }) })", ctx);
+          await p2; // the new session reaches Connected
+          if (vm.runInContext('__words[__words.length - 1]', ctx) !== 'Connected') return false;
+          releaseSlow({ ok: true, ms: 999 }); // the superseded proof resolves late
+          await p1.catch(() => {});
+          const words = vm.runInContext('__words', ctx);
+          const lastConnected = words.lastIndexOf('Connected');
+          // No Idle set after the live session connected (the old
+          // code set Idle here, firing the boot listener's clearing
+          // on the live session's proof globals).
+          return lastConnected >= 0 && !words.slice(lastConnected + 1).includes('Idle');
+        })());
+      check('FIX3 R3-W3 a current-generation proof failure still settles Failed (the guard is stale-only)',
+        await (async () => {
+          const ctx = mkCtx();
+          // A proof that throws a non-cancelled error with no
+          // superseding start/stop: the catch takes the Failed
+          // branch — the stale-guard must not swallow the normal
+          // failure path.
+          const p = vm.runInContext("__eng.start(undefined, undefined, { proofBeforeTun: true, extraProof: async () => { throw new Error('proof host down'); } })", ctx);
+          p.then(() => {}, () => {});
+          await p.catch(() => {});
+          return vm.runInContext('__words[__words.length - 1]', ctx) === 'Failed';
+        })());
+    }
+    check('FIX3 R3-W3 the stale catch skips the Idle set when its generation is stale',
+      /if \(\(e && e\.cancelled\) \|\| this\._gen\.stale\(gen\)\) \{[\s\S]{0,400}if \(!this\._gen\.stale\(gen\)\) engineState\.set\(this\.engine, 'Idle'\);/.test(ctrlSrc));
+    check('FIX3 R3-W3 the superseded-while-spawning branch no longer sets Idle (same clobber class as the catch)',
+      (() => {
+        const i = ctrlSrc.indexOf('superseded while the spawn was in flight');
+        if (i < 0) return false;
+        const seg = ctrlSrc.slice(i, ctrlSrc.indexOf('throw connectCancelledError', i));
+        return !seg.includes('engineState.set');
+      })());
+  }
+
   // ---------- BUILD 2062 FIX (review W-5): boot clears stale engine configs ----------
   check('REVIEW W-5 clearStaleEngineConfigs runs at boot (whenReady, before the API server starts)',
     /app\.whenReady\(\)\.then[\s\S]{0,400}clearStaleEngineConfigs\(\)/.test(mainSrc));
