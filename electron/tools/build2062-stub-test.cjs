@@ -982,6 +982,51 @@ function loadSubs(stub) {
     check('H-7 run refuses an unknown verb', /unknown verb/.test(badVerbErr), badVerbErr);
   } finally { fs.rmSync(h7tmp, { recursive: true, force: true }); }
 
+  // FIX-ROUND-2 (R2-W1): the sysproxyRun tracker wrapper in main.js,
+  // functional — a resolved ours:true restore is a FAILED restore
+  // and must KEEP the tracker, so the quit settle's restore still
+  // invokes the helper instead of taking its null branch and
+  // reporting restored:true without running anything.
+  {
+    const wrapStart = mainSrc.indexOf('async function sysproxyRun(verb, target) {');
+    check('FIX2 R2-W1 sysproxyRun wrapper extractable from main.js', wrapStart >= 0);
+    const wrapOpen = mainSrc.indexOf('{', wrapStart);
+    let depth = 0, wrapEnd = -1;
+    for (let k = wrapOpen; k < mainSrc.length; k++) {
+      const ch = mainSrc[k];
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { wrapEnd = k + 1; break; } }
+    }
+    const wCtx = { console, __rawResult: null, __rawThrow: false, __rawCalls: 0 };
+    wCtx.sysproxyRunRaw = async (verb, target) => {
+      wCtx.__rawCalls++;
+      if (wCtx.__rawThrow) throw new Error('helper gone');
+      return wCtx.__rawResult;
+    };
+    vm.createContext(wCtx);
+    vm.runInContext('let sysproxyServer = null;\n' + mainSrc.slice(wrapStart, wrapEnd) +
+      '\nthis.__srv = () => sysproxyServer;\nthis.__run = sysproxyRun;', wCtx);
+    wCtx.__rawResult = { enabled: true, server: 'socks=127.0.0.1:10808', ours: true, taken: false, takenBy: '' };
+    await vm.runInContext('__run("set", { server: "socks=127.0.0.1:10808" })', wCtx);
+    check('FIX2 R2-W1 set tracks the server', vm.runInContext('__srv()', wCtx) === 'socks=127.0.0.1:10808');
+    await vm.runInContext('__run("restore", { server: "socks=127.0.0.1:10808" })', wCtx);
+    check('FIX2 R2-W1 a resolved ours:true restore KEEPS the tracker (failed restore, settle must still retry)',
+      vm.runInContext('__srv()', wCtx) === 'socks=127.0.0.1:10808');
+    const callsBefore = wCtx.__rawCalls;
+    wCtx.__rawResult = { enabled: false, server: '', ours: false, taken: false, takenBy: '' };
+    await vm.runInContext('__run("restore", { server: "socks=127.0.0.1:10808" })', wCtx);
+    check('FIX2 R2-W1 the retry restore still invokes the helper after a failed restore', wCtx.__rawCalls === callsBefore + 1);
+    check('FIX2 R2-W1 a resolved ours:false restore CLEARS the tracker', vm.runInContext('__srv()', wCtx) === null);
+    await vm.runInContext('__run("set", { server: "socks=127.0.0.1:10808" })', wCtx);
+    wCtx.__rawThrow = true;
+    try { await vm.runInContext('__run("restore", { server: "socks=127.0.0.1:10808" })', wCtx); } catch {}
+    check('FIX2 R2-W1 a throwing restore keeps the tracker', vm.runInContext('__srv()', wCtx) === 'socks=127.0.0.1:10808');
+    wCtx.__rawThrow = false;
+    wCtx.__rawResult = { enabled: false, server: '', ours: false, taken: false, takenBy: '' };
+    await vm.runInContext('__run("clear")', wCtx);
+    check('FIX2 R2-W1 clear with ours:false clears the tracker', vm.runInContext('__srv()', wCtx) === null);
+  }
+
   /* ---------- H-9: geo dat packaging (verified by reading the CI path) ---------- */
   const fetchPs1 = srcRepo('scripts/fetch-windows-sidecars.ps1');
   check('H-9 fetch script copies geoip.dat + geosite.dat from the Xray zip into tools/sidecars/xray', /Copy-Item \(Join-Path \$xrayDir 'geoip\.dat'\) \$dest/.test(fetchPs1) && /Copy-Item \(Join-Path \$xrayDir 'geosite\.dat'\) \$dest/.test(fetchPs1) && /\$dest = Join-Path \$root 'tools\\sidecars\\xray'/.test(fetchPs1));
@@ -1003,17 +1048,25 @@ function loadSubs(stub) {
     const vaultStart = mainSrc.indexOf('/* ---------- secrets (safeStorage) ---------- */');
     const vaultEnd = mainSrc.indexOf('/* ---------- updater (pinned guard from build 2040) ---------- */');
     check('FIX vault block extractable from main.js', vaultStart >= 0 && vaultEnd > vaultStart);
+    /* FIX-ROUND-2 (R2-W4): the stub's encryption is NON-deterministic
+     * on purpose now (a per-call counter, like production DPAPI) —
+     * the "unchanged values are never rewritten" lock below only
+     * passes if secretSetMany dedups by DECRYPT-COMPARE, never by
+     * comparing ciphertexts. A deterministic stub would let a
+     * ciphertext comparison pass the lock while production rewrote
+     * the whole vault on every bulk call. */
+    let encCounter = 0;
     const vaultCtx = {
       console, fs, path, Buffer,
       app: { getPath: () => vaultTmp },
       safeStorage: {
-        encryptString: (s) => Buffer.from('enc:' + String(s), 'utf8'),
-        decryptString: (b) => String(b).toString('utf8').replace(/^enc:/, ''),
+        encryptString: (s) => Buffer.from('enc:' + (++encCounter) + ':' + String(s), 'utf8'),
+        decryptString: (b) => String(b).toString('utf8').replace(/^enc:\d+:/, ''),
       },
     };
     vm.createContext(vaultCtx);
     vm.runInContext(mainSrc.slice(vaultStart, vaultEnd), vaultCtx);
-    vm.runInContext('this.__v = { secretSetMany, secretDeleteMany, secretKeys, secretSet, secretGet, readSecrets };', vaultCtx);
+    vm.runInContext('this.__v = { secretSetMany, secretDeleteMany, secretKeys, secretSet, secretDelete, secretGet, readSecrets, verifySecretsOnDisk, backupVaultFile };', vaultCtx);
     const vaultFile = path.join(vaultTmp, 'ember-secrets.json');
     const vaultKeys = () => JSON.parse(fs.readFileSync(vaultFile, 'utf8'));
     const r1 = vm.runInContext('__v.secretSetMany({ "cred:a": "{\\"uuid\\":\\"u1\\"}", "cred:b": "{\\"uuid\\":\\"u2\\"}", "suburl:s1": "https://example.com/sub" })', vaultCtx);
@@ -1025,6 +1078,69 @@ function loadSubs(stub) {
     check('FIX secretDeleteMany deletes many keys in one write', rDel && rDel.deleted.length === 1 && !('cred:a' in vaultKeys()) && ('cred:b' in vaultKeys()));
     check('FIX secretKeys lists the vault inventory', (() => { const k = vm.runInContext('__v.secretKeys()', vaultCtx); return k && Array.isArray(k.keys) && k.keys.includes('cred:b') && k.corrupt === false; })());
     check('FIX a vault write leaves a .bak of the last good vault', fs.existsSync(vaultFile + '.bak'));
+    // FIX-ROUND-2 (R2-W3): verify-back decrypt-compares — a
+    // present-but-wrong value must FAIL, not pass on presence.
+    check('FIX2 R2-W3 verifySecretsOnDisk passes a correct value',
+      vm.runInContext('__v.verifySecretsOnDisk({ "cred:b": "{\\"uuid\\":\\"u2\\"}" })', vaultCtx).length === 0);
+    check('FIX2 R2-W3 verifySecretsOnDisk fails a present-but-wrong value',
+      eq(vm.runInContext('__v.verifySecretsOnDisk({ "cred:b": "not-the-stored-value" })', vaultCtx), ['cred:b']));
+    check('FIX2 R2-W3 verifySecretsOnDisk fails a missing key',
+      eq(vm.runInContext('__v.verifySecretsOnDisk({ "cred:nope": "x" })', vaultCtx), ['cred:nope']));
+    check('FIX2 R2-W3 verifySecretsOnDisk fails when a key that must be absent is still present',
+      eq(vm.runInContext('__v.verifySecretsOnDisk({ "cred:b": null })', vaultCtx), ['cred:b']));
+    check('FIX2 R2-W3 verifySecretsOnDisk passes when a key that must be absent is absent',
+      vm.runInContext('__v.verifySecretsOnDisk({ "cred:nope": null })', vaultCtx).length === 0);
+    {
+      // Present-but-garbage: store a value that decrypts to
+      // something else under the key, then verify the real value.
+      const doctored = vaultKeys();
+      doctored['cred:b'] = Buffer.from('enc:999:{"uuid":"WRONG"}', 'utf8').toString('base64');
+      fs.writeFileSync(vaultFile, JSON.stringify(doctored));
+      check('FIX2 R2-W3 verifySecretsOnDisk fails a present-but-garbage entry',
+        eq(vm.runInContext('__v.verifySecretsOnDisk({ "cred:b": "{\\"uuid\\":\\"u2\\"}" })', vaultCtx), ['cred:b']));
+      // Restore the healthy vault (rewrite the true value) so the
+      // locks below start from a good vault.
+      const restored = vaultKeys();
+      restored['cred:b'] = Buffer.from('enc:999:{"uuid":"u2"}', 'utf8').toString('base64');
+      fs.writeFileSync(vaultFile, JSON.stringify(restored));
+      check('FIX2 R2-W3 the doctored vault is healthy again before the R2-C1 lock',
+        vm.runInContext('__v.verifySecretsOnDisk({ "cred:b": "{\\"uuid\\":\\"u2\\"}" })', vaultCtx).length === 0);
+    }
+    // FIX-ROUND-2 (R2-C1): mid-session corruption — NO intervening
+    // read between the corruption and the write. The round-1 lock
+    // called secretKeys() first, which refreshed the flag and hid
+    // the stale-flag hole: at boot the flag sits false after a
+    // healthy read, and every writer asserted BEFORE its own read.
+    // Healthy vault -> corrupt the file on disk -> every writer
+    // must throw, vault bytes + .bak byte-identical.
+    {
+      // A second write so a .bak of the good vault exists.
+      vm.runInContext('__v.secretSetMany({ "cred:c": "{\\"uuid\\":\\"u3\\"}" })', vaultCtx);
+      const goodVault = fs.readFileSync(vaultFile, 'utf8');
+      const goodBak = fs.readFileSync(vaultFile + '.bak', 'utf8');
+      fs.writeFileSync(vaultFile, '{corrupt mid-session');
+      const tryWrite = (expr) => { try { vm.runInContext(expr, vaultCtx); return false; } catch (e) { return /refusing to overwrite|corrupt/.test(String(e && e.message || e)); } };
+      check('FIX2 R2-C1 secretSetMany REFUSES a vault corrupted mid-session (no intervening read)', tryWrite('__v.secretSetMany({ "cred:z": "x" })'));
+      check('FIX2 R2-C1 secretSet REFUSES a vault corrupted mid-session', tryWrite('__v.secretSet("cred:z", "x")'));
+      check('FIX2 R2-C1 secretDeleteMany REFUSES a vault corrupted mid-session', tryWrite('__v.secretDeleteMany(["cred:b"])'));
+      check('FIX2 R2-C1 secretDelete REFUSES a vault corrupted mid-session', tryWrite('__v.secretDelete("cred:b")'));
+      check('FIX2 R2-C1 the corrupt vault file is byte-identical after the refused writes', fs.readFileSync(vaultFile, 'utf8') === '{corrupt mid-session');
+      check('FIX2 R2-C1 the good .bak is byte-identical (never overwritten with the corrupt file)', fs.readFileSync(vaultFile + '.bak', 'utf8') === goodBak);
+      check('FIX2 R2-C1 the .bak still holds the pre-write healthy vault (2 keys, not the corrupt file)', Object.keys(JSON.parse(goodBak)).length === 2 && goodVault !== goodBak);
+      // The backup guard, called directly: even if a write ever
+      // reached writeSecrets with a corrupt file on disk, the
+      // .bak must not be clobbered.
+      vm.runInContext('__v.backupVaultFile()', vaultCtx);
+      check('FIX2 R2-C1 backupVaultFile never copies a corrupt vault over the good .bak', fs.readFileSync(vaultFile + '.bak', 'utf8') === goodBak);
+      // R2-W5 lock (delete verify-back): the verifier itself is
+      // proven above (null expectations); pin the call sites.
+      check('FIX2 R2-W5 secretDeleteMany verifies the delete back and throws on mismatch',
+        /function secretDeleteMany[\s\S]{0,1200}verifySecretsOnDisk\(Object\.fromEntries\(deleted\.map/.test(mainSrc) && /The vault delete did not verify/.test(mainSrc));
+      check('FIX2 R2-W5 secretDelete verifies the delete back and throws on mismatch',
+        /function secretDelete\(key\)[\s\S]{0,600}verifySecretsOnDisk\(\{ \[key\]: null \}\)/.test(mainSrc));
+      check('FIX2 R2-W1 sysproxyRun clears the tracker only on ours === false (a resolved ours:true keeps it for the settle)',
+        /if \(\(verb === 'restore' \|\| verb === 'clear'\) && r && r\.ours === false\) sysproxyServer = null;/.test(mainSrc));
+    }
     // W-9: corrupt the vault file, then prove no write can wipe it.
     fs.writeFileSync(vaultFile, '{not json');
     check('FIX corrupt vault reports corrupt:true (not an empty key list)', (() => { const k = vm.runInContext('__v.secretKeys()', vaultCtx); return k && k.corrupt === true; })());

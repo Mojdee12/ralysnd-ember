@@ -193,7 +193,18 @@ let sysproxyServer = null;
 async function sysproxyRun(verb, target) {
   const r = await sysproxyRunRaw(verb, target);
   if (verb === 'set' && target && target.server) sysproxyServer = String(target.server);
-  if (verb === 'restore' || verb === 'clear') sysproxyServer = null;
+  /* BUILD 2062 FIX (review R2-W1): a restore/clear that RESOLVES
+   * with ours:true (the system proxy still points at our server)
+   * is a FAILED restore — the tracker must be KEPT so the quit
+   * settle (and any later attempt) can still retry the helper.
+   * Clearing it here made the settle take its null branch and
+   * report restored:true without ever running the helper. Only
+   * ours === false (our setting is gone) clears the tracker. A
+   * throw keeps it too (the clear lines never run). What this
+   * leaves behind after quit/reboot: nothing new — the tracker
+   * is in-memory only; the settle still runs the helper restore
+   * (and its sync fallback) at quit as before. */
+  if ((verb === 'restore' || verb === 'clear') && r && r.ours === false) sysproxyServer = null;
   return r;
 }
 const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, log: hostLog,
@@ -608,7 +619,7 @@ function readSecrets() {
   const f = secretsFile();
   let st;
   try { st = fs.statSync(f); }
-  catch { secretsCache = null; return {}; } // no vault file yet: genuinely empty
+  catch { secretsCache = null; secretsCorrupt = false; return {}; } // no vault file yet: genuinely empty (FIX2-C1: a deleted corrupt file is an empty vault, not a corrupt one — the flag must not stick)
   try {
     if (secretsCache && secretsCache.mtimeMs === st.mtimeMs && secretsCache.size === st.size) return secretsCache.all;
     const all = JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -618,15 +629,33 @@ function readSecrets() {
     return all;
   } catch { secretsCache = null; secretsCorrupt = true; return {}; }
 }
+/* BUILD 2062 FIX (review R2-C1): refresh the corrupt flag from
+ * disk — bypassing the mtime cache — before any write asserts on
+ * it. assertVaultWritable() alone checks a module-level boolean
+ * that only readSecrets() sets, so a vault corrupted mid-session
+ * (disk error, AV quarantine, external edit) passed the stale
+ * false flag and the write overwrote the whole vault with only
+ * the new keys. Every writer below refreshes first, so the flag
+ * can never be stale at write time. */
+function refreshVaultCorruptFlag() {
+  secretsCache = null;
+  readSecrets();
+}
 function assertVaultWritable() {
   if (secretsCorrupt) throw new Error('The encrypted vault file (ember-secrets.json) is unreadable or corrupt — refusing to overwrite it, so no stored credential is lost. Delete or restore the vault file, then try again.');
 }
 /* Best-effort backup of the last good vault before any write, so a
- * later corruption never destroys the only copy (W-9). */
+ * later corruption never destroys the only copy (W-9). BUILD 2062
+ * FIX (review R2-C1): never back up a corrupt vault over the good
+ * .bak — the file is parsed first, and only a file that parses as
+ * an object is copied. A corrupt file is not a backup. */
 function backupVaultFile() {
   try {
     const f = secretsFile();
-    if (fs.existsSync(f)) fs.copyFileSync(f, f + '.bak');
+    if (!fs.existsSync(f)) return;
+    const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    fs.copyFileSync(f, f + '.bak');
   } catch {}
 }
 function writeSecrets(all) {
@@ -636,24 +665,40 @@ function writeSecrets(all) {
   secretsCache = null;
 }
 /* Verify-back: re-read the vault from disk after a write and confirm
- * every key the caller asked to store is present. Returns the list
- * of keys that did NOT verify (empty = all good). */
-function verifySecretsOnDisk(keys) {
+ * every key the caller asked to store is present AND decrypts to
+ * the expected plaintext, and every key asked to be deleted is
+ * absent. `expected` maps key -> plaintext (must be present and
+ * equal) or key -> null (must be absent). Returns the list of keys
+ * that did NOT verify (empty = all good). BUILD 2062 FIX (review
+ * R2-W3): presence alone is not proof — a present-but-wrong value
+ * (torn value, bit-rot, wrong-key write) used to pass, and the
+ * caller then stripped the only good copy. The host holds
+ * safeStorage, so decrypt-compare is the cheap airtight check. */
+function verifySecretsOnDisk(expected) {
   secretsCache = null;
   const back = readSecrets();
-  return (keys || []).filter(k => !(k in back));
+  const bad = [];
+  for (const [k, v] of Object.entries(expected || {})) {
+    if (v == null) { if (k in back) bad.push(k); continue; }
+    if (!(k in back)) { bad.push(k); continue; }
+    let dec = null, okDec = false;
+    try { dec = safeStorage.decryptString(Buffer.from(back[k], 'base64')); okDec = true; } catch {}
+    if (!okDec || dec !== String(v)) bad.push(k);
+  }
+  return bad;
 }
 function secretGet(key) {
   const all = readSecrets(); if (!all[key]) return null;
   try { return safeStorage.decryptString(Buffer.from(all[key], 'base64')); } catch { return null; }
 }
 function secretSet(key, value) {
+  refreshVaultCorruptFlag();
   assertVaultWritable();
   const all = readSecrets();
   if (value == null || value === '') delete all[key];
   else all[key] = safeStorage.encryptString(String(value)).toString('base64');
   writeSecrets(all);
-  const missing = verifySecretsOnDisk(value == null || value === '' ? [] : [key]);
+  const missing = verifySecretsOnDisk(value == null || value === '' ? { [key]: null } : { [key]: value });
   if (missing.length) throw new Error('The vault write did not verify on disk for key ' + key + ' — the value may not be stored.');
 }
 /* BUILD 2062 FIX (C-3): ONE read/modify/write for a whole batch of
@@ -663,28 +708,49 @@ function secretSet(key, value) {
  * { written: [keys confirmed on disk] }; a verify-back failure
  * throws, so the caller keeps the inline credentials (C-1). */
 function secretSetMany(entries) {
+  refreshVaultCorruptFlag();
   assertVaultWritable();
   if (!entries || typeof entries !== 'object') throw new Error('secretSetMany needs {entries}');
   const all = readSecrets();
-  const wanted = [];
+  const wanted = {};
+  const deleted = [];
   let changed = false;
   for (const [key, value] of Object.entries(entries)) {
-    if (value == null || value === '') { if (key in all) { delete all[key]; changed = true; } }
-    else {
-      const enc = safeStorage.encryptString(String(value)).toString('base64');
-      if (all[key] !== enc) { all[key] = enc; wanted.push(key); changed = true; }
+    if (value == null || value === '') {
+      if (key in all) { delete all[key]; deleted.push(key); changed = true; }
+    } else {
+      /* BUILD 2062 FIX (review R2-W4): decrypt-compare dedup.
+       * Production DPAPI encryption (safeStorage.encryptString /
+       * CryptProtectData) is non-deterministic — a fresh encryption
+       * of the same plaintext never equals the stored bytes — so
+       * comparing ciphertexts could never dedup and every bulk
+       * call rewrote the whole vault. Compare the stored
+       * PLAINTEXT instead; an undecryptable stored value counts
+       * as changed and is overwritten. */
+      let cur = null, haveCur = false;
+      if (key in all) {
+        try { cur = safeStorage.decryptString(Buffer.from(all[key], 'base64')); haveCur = true; } catch { haveCur = false; }
+      }
+      if (!haveCur || cur !== String(value)) {
+        all[key] = safeStorage.encryptString(String(value)).toString('base64');
+        wanted[key] = String(value);
+        changed = true;
+      }
     }
   }
   if (!changed) return { written: [] };
   writeSecrets(all);
-  const missing = verifySecretsOnDisk(wanted);
+  const expected = Object.assign({}, wanted);
+  for (const k of deleted) expected[k] = null;
+  const missing = verifySecretsOnDisk(expected);
   if (missing.length) throw new Error('The vault write did not verify on disk for ' + missing.length + ' key(s) — the values may not be stored.');
-  return { written: wanted };
+  return { written: Object.keys(wanted) };
 }
 /* BUILD 2062 FIX (C-2): bulk delete for dropped profiles' vault
  * entries — one read/modify/write, not one rewrite per profile.
  * Returns { deleted: [keys removed] }. */
 function secretDeleteMany(keys) {
+  refreshVaultCorruptFlag();
   assertVaultWritable();
   if (!Array.isArray(keys)) throw new Error('secretDeleteMany needs {keys}');
   const all = readSecrets();
@@ -695,6 +761,12 @@ function secretDeleteMany(keys) {
   }
   if (!deleted.length) return { deleted: [] };
   writeSecrets(all);
+  /* BUILD 2062 FIX (review R2-W5): verify-back on delete — a
+   * write that silently fails to remove a key (or a concurrent
+   * modification between read and write) used to be reported as
+   * deleted. Re-read and confirm every key is absent. */
+  const missing = verifySecretsOnDisk(Object.fromEntries(deleted.map(k => [k, null])));
+  if (missing.length) throw new Error('The vault delete did not verify on disk for ' + missing.length + ' key(s) — the entries may still be stored.');
   return { deleted };
 }
 /* Vault key inventory for the orphan sweep (C-2). The corrupt flag
@@ -711,11 +783,17 @@ function secretKeys() {
  * account must be able to prove its key is GONE, not merely
  * overwritten with an empty value. */
 function secretDelete(key) {
+  refreshVaultCorruptFlag();
   assertVaultWritable();
   const all = readSecrets();
   if (!(key in all)) return;
   delete all[key];
   writeSecrets(all);
+  /* BUILD 2062 FIX (review R2-W5 / R2-N4): verify-back on delete —
+   * a silently-failed delete used to leave the credential in the
+   * vault with the caller believing it gone. */
+  const missing = verifySecretsOnDisk({ [key]: null });
+  if (missing.length) throw new Error('The vault delete did not verify on disk for key ' + key + ' — the entry may still be stored.');
 }
 
 /* ---------- updater (pinned guard from build 2040) ---------- */
