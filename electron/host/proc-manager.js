@@ -134,6 +134,10 @@ class ProcManager {
     this.spawnImpl = deps.spawnImpl || spawn;
     this.now = deps.now || Date.now;
     this.skipSpawnDir = deps.skipSpawnDir || null;
+    /* BUILD 2064 (L-1): geo user-asset env for xray spawns
+     * (host/geo-assets.js xrayEnv — the one place
+     * XRAY_LOCATION_ASSET is set/stripped). */
+    this.geoAssets = deps.geoAssets || null;
     this.procs = new Map();      // name → record
     this.starting = new Set();   // names with a start in flight (R-06)
     this.hooks = [];
@@ -237,7 +241,16 @@ class ProcManager {
     // only when asked; the job backend may wrap the spawn
     // (Linux pdeathsig) — on Windows the wrap is identity and
     // assignment happens after spawn.
-    const env = Object.assign({}, process.env, spec.env || {});
+    let env = Object.assign({}, process.env, spec.env || {});
+    /* BUILD 2064 (L-1): EVERY xray spawn through proc-manager
+     * (connect ProcEngine, app speed/DNS scratch, renderer
+     * throwaway ping/validate) reads the same validated geo
+     * asset dir; bundled = the variable stripped, so neither a
+     * renderer-supplied nor an inherited value can redirect
+     * the core. Other engines' env is untouched. */
+    if (resolved.key === 'xray' && this.geoAssets && typeof this.geoAssets.xrayEnv === 'function') {
+      env = this.geoAssets.xrayEnv(env);
+    }
     const wrapped = this.job ? this.job.wrapSpawn(resolved.exePath, args)
       : { exe: resolved.exePath, args };
     let child;

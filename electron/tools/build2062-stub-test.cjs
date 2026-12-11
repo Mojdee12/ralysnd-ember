@@ -80,7 +80,7 @@ check('B-2 fetchThroughSocksProof exported', src('renderer/controllers.js').incl
 check('B-2 ProcEngine runs the proof before the TUN rises', /proofBeforeTun/.test(src('renderer/controllers.js')));
 
 /* ---------- B-3: credentials out of the persistable profile form ---------- */
-check('B-3 credential keys cover every parser credential field (2063 NEW-1)', eq(P.CREDENTIAL_PARAM_KEYS, ['uuid', 'password', 'psk', 'obfsPassword', 'quicKey', 'seed', 'username', 'path', 'serviceName', 'shortId', 'spiderX']));
+check('B-3 credential keys cover every parser credential field (2063 NEW-1)', eq(P.CREDENTIAL_PARAM_KEYS, ['uuid', 'password', 'psk', 'obfsPassword', 'quicKey', 'auth', 'seed', 'username', 'path', 'serviceName', 'shortId', 'spiderX']) /* BUILD 2064 (L-3): hysteria auth */);
 const secretProfile = P.parseLink('vless://11111111-2222-3333-4444-555555555555@de1.example.net:443?encryption=none&security=tls&sni=example.com&type=tcp#Secret%20One');
 secretProfile.params.password = 'hunter2';
 const split = P.splitProfileSecrets(secretProfile);
@@ -1073,7 +1073,22 @@ function loadSubs(stub) {
   check('H-9 build stages the whole xray sidecar folder into the shipped tree (xray.exe REQUIRED)', ps1.includes('Copy-Item "$scDir\\*" "$out\\$($sc[0])" -Recurse -Force') && ps1.includes("@('xray', 'xray.exe'") && ps1.includes('REQUIRED sidecar missing'));
   const iss = srcRepo('app/windows/installer/firefox-vpn.iss');
   check('H-9 installer ships the whole staged tree recursively (the .dat files ride along)', /Source: "\{#SourceDir\}\\\*"; DestDir: "\{app\}"; Excludes: "user-data,portable"; Flags: ignoreversion recursesubdirs/.test(iss));
-  check('H-9 no XRAY_LOCATION_ASSET override anywhere (the default — assets beside the exe — applies)', !/XRAY_LOCATION_ASSET/.test(src('main.js')) && !/XRAY_LOCATION_ASSET/.test(appSrc) && !/XRAY_LOCATION_ASSET/.test(ps1) && !/XRAY_LOCATION_ASSET/.test(fetchPs1));
+  /* BUILD 2064 (L-1) deliberately updates this lock: the geo
+   * user-asset update sets XRAY_LOCATION_ASSET in exactly one
+   * host module (geo-assets.js xrayEnv), applied by BOTH spawn
+   * owners (proc-manager connect/scratch + v2ray-manager
+   * throwaway) so every Xray spawn reads the same validated
+   * pair; bundled = variable stripped (assets beside the exe).
+   * Renderer, main wiring, and packaging still never name it. */
+  check('H-9/L-1 XRAY_LOCATION_ASSET lives only in host/geo-assets.js (renderer/main/packaging never name it)',
+    !/XRAY_LOCATION_ASSET/.test(src('main.js')) && !/XRAY_LOCATION_ASSET/.test(appSrc) &&
+    !/XRAY_LOCATION_ASSET/.test(ps1) && !/XRAY_LOCATION_ASSET/.test(fetchPs1) &&
+    /env\.XRAY_LOCATION_ASSET = dir/.test(src('host/geo-assets.js')) &&
+    /delete env\.XRAY_LOCATION_ASSET/.test(src('host/geo-assets.js')));
+  check('H-9/L-1 both Xray spawn owners apply geoAssets.xrayEnv (proc-manager + v2ray-manager)',
+    /resolved\.key === 'xray'[^}]*geoAssets\.xrayEnv\(env\)/.test(src('host/proc-manager.js')) &&
+    /geoAssets\.xrayEnv\(process\.env\)/.test(src('host/v2ray-manager.js')) &&
+    /env: xraySpawnEnv\(engine\)/.test(src('host/v2ray-manager.js')));
   check('H-9 xray is launched with a stdin config and no workDir override (no config-dir confusion)', /args: \['run', '-config', 'stdin:'\]/.test(ctrlsSrc) && !/workDir: dirPath\(ENGINE_CFG\.v2ray/.test(ctrlsSrc));
   check('H-9 bypass-iran emits geoip:ir + geosite:ir rules (the files the chain ships)', /geoip:ir/.test(src('renderer/profiles.js')) && /geosite:ir/.test(src('renderer/profiles.js')));
   }
@@ -1679,6 +1694,7 @@ function loadSubs(stub) {
           PROTO_LABEL: { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan' },
           secLabel: (s) => String(s || ''),
           profileFlag: () => 'DE',
+          EP: { subscriptionQuotaText: () => '' }, // BUILD 2064 (L-2) card quota line
         };
         vm.createContext(ctx);
         vm.runInContext(paintSrc, ctx);
@@ -1891,6 +1907,11 @@ function loadSubs(stub) {
         },
       },
       apiPost: async () => { throw new Error('apiPost must not be called in the pin-refusal test'); },
+      /* BUILD 2064 (L-2): fetchSubscriptionBody parses quota via
+       * EP.parseSubscriptionUserinfo (locked for real in the
+       * build2064-wc suite); here a pass-through stub proves the
+       * header reaches it and the {text, quota} shape. */
+      EP: { parseSubscriptionUserinfo: (h) => (h ? { header: h } : null) },
       secretsGet: async (k) => (k === 'suburl:s1' ? 'https://sub.example/x' : null),
       storeSet: async (k, v) => { l5Ctx.store[k] = v; },
       showSvcNote: (m) => { l5Ctx.__notes.push(m); },
@@ -1915,12 +1936,12 @@ function loadSubs(stub) {
         try { await vm.runInContext("fetchSubscriptionBody('https://sub.example/x', '', { pin: 'aabb' })", l5Ctx); return false; }
         catch (e) { return /fetch refused rather than unpinned/.test(String(e && e.message || e)); }
       })());
-    check('SCAN L-5 fetchSubscriptionBody returns the host text when the pinned verb answers',
+    check('SCAN L-5/L-2 fetchSubscriptionBody returns {text, quota} when the pinned verb answers',
       await (async () => {
-        vm.runInContext("CTRLS.svc = async () => ({ text: 'vless://body' });", l5Ctx);
+        vm.runInContext("CTRLS.svc = async () => ({ text: 'vless://body', subscriptionUserinfo: 'upload=1; total=2' });", l5Ctx);
         const t = await vm.runInContext("fetchSubscriptionBody('https://sub.example/x', '', { pin: 'aabb' })", l5Ctx);
         vm.runInContext("CTRLS.svc = async (m) => { throw new Error('Unknown service method: ' + m); };", l5Ctx);
-        return t === 'vless://body';
+        return t && t.text === 'vless://body' && t.quota && t.quota.header === 'upload=1; total=2';
       })());
     check('SCAN L-5 subscriptionUrl prefers the inline URL, then the vault, then empty',
       await (async () => {

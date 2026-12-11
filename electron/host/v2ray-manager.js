@@ -197,6 +197,17 @@ function createV2rayManager(deps) {
    * job, exactly like proc-manager children — quit/crash can
    * no longer orphan up to 16 credential-holding cores. */
   const job = deps.job || null;
+  /* BUILD 2064 (L-1): geo user-asset env (host/geo-assets.js).
+   * Throwaway xray spawns (ping/speed/validate) must read the
+   * same asset dir as the connect spawn in proc-manager. */
+  const geoAssets = deps.geoAssets || null;
+  function xraySpawnEnv(engine) {
+    if (engine === 'singbox') return undefined;
+    if (geoAssets && typeof geoAssets.xrayEnv === 'function') return geoAssets.xrayEnv(process.env);
+    const env = Object.assign({}, process.env);
+    delete env.XRAY_LOCATION_ASSET; // bundled default; never inherit a stray override
+    return env;
+  }
   const allChildren = new Set();
   /* BUILD 2063 fix2 (RR-4): credential temp files are TRACKED.
    * sing-box ping/validate configs carry profile credentials;
@@ -350,7 +361,7 @@ function createV2rayManager(deps) {
     }
     let child;
     try {
-      child = spawnImpl(exe, args, { windowsHide: true });
+      child = spawnImpl(exe, args, { windowsHide: true, env: xraySpawnEnv(engine) });
     } catch (e) {
       if (tmp) unlinkTemp(tmp);
       throw e;
@@ -562,7 +573,12 @@ function createV2rayManager(deps) {
         res.once('end', resolve);
         res.once('error', reject);
       });
-      return { url: current, text: Buffer.concat(chunks).toString('utf8'), status: 200 };
+      /* BUILD 2064 (L-2): surface the panel's quota header (the
+       * user's own subscription fetch — no new telemetry). Only
+       * this one header rides back; absent = null. */
+      const userinfo = res.headers && res.headers['subscription-userinfo'];
+      return { url: current, text: Buffer.concat(chunks).toString('utf8'), status: 200,
+        subscriptionUserinfo: typeof userinfo === 'string' && userinfo ? userinfo : null };
     }
     throw new Error('subscription fetch failed: too many redirects (over ' + MAX_REDIRECTS + ')');
   }
@@ -814,7 +830,7 @@ function createV2rayManager(deps) {
     const tmp = writeTempConfig('ember-v2ray-test-', configText); // RR-4 tracked/random/0600
     try {
       const out = await new Promise((resolve, reject) => {
-        const child = spawnImpl(exe, engine === 'singbox' ? ['check', '-c', tmp] : ['run', '-test', '-config', tmp], { windowsHide: true });
+        const child = spawnImpl(exe, engine === 'singbox' ? ['check', '-c', tmp] : ['run', '-test', '-config', tmp], { windowsHide: true, env: xraySpawnEnv(engine) });
         childTemp.set(child, tmp);
         assignToJob(child); // H-R3
         let stderr = '';

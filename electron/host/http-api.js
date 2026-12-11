@@ -562,6 +562,11 @@ function createHttpApi(deps) {
     { method: 'POST', pattern: ['api', 'v2ray', 'speed-test'], run: (c) => needFn('hostCall')('v2ray.speedTest', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'validate-config'], run: (c) => needFn('hostCall')('v2ray.validateConfig', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'stats'], run: (c) => needFn('hostCall')('v2ray.readStats', c.body) },
+    /* BUILD 2064 (L-1): geo data status/update/reset — update
+     * and reset are user-initiated Settings actions only. */
+    { method: 'GET', pattern: ['api', 'geo', 'status'], run: () => needFn('hostCall')('geo.status', {}) },
+    { method: 'POST', pattern: ['api', 'geo', 'update'], run: () => needFn('hostCall')('geo.update', {}) },
+    { method: 'POST', pattern: ['api', 'geo', 'reset'], run: () => needFn('hostCall')('geo.reset', {}) },
     { method: 'POST', pattern: ['api', 'net', 'speed-test'], run: (c) => needFn('speedTest')(c.body) },
     { method: 'POST', pattern: ['api', 'net', 'fetch-text-via-socks'], run: (c) => needFn('fetchTextViaSocks')(c.body) },
     { method: 'POST', pattern: ['api', 'net', 'dns-probe'], run: (c) => needFn('dnsProbe')(c.body) },
