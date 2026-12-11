@@ -321,6 +321,21 @@ func (s *session) udpRoute(source, dst netip.AddrPort) udpVerdict {
 	set := s.programSet()
 	carried := s.carriesUDP(dst)
 	call := callLike(dst)
+	if set.only {
+		// BUILD 2063 (O-2): only listed programs use the VPN.
+		// Unlisted/unidentified UDP goes direct on every port
+		// (including DNS and QUIC — the app chose direct for
+		// it); listed UDP follows the normal carried/refused
+		// rules below, with no skip-list shortcut.
+		name := programName(s.owners.udp(source))
+		if _, ok := set.lookup(name); !ok {
+			return udpDirect
+		}
+		if carried {
+			return udpThroughVPN
+		}
+		return udpRefused
+	}
 	if set.size() == 0 {
 		if carried {
 			return udpThroughVPN

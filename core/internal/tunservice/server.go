@@ -262,7 +262,7 @@ func (s *Server) serveConn(raw net.Conn) {
 			case tunapi.TypeRoute:
 				out = s.route(c)
 			case tunapi.TypePrograms:
-				out = s.programs(c, m.Programs)
+				out = s.programs(c, m.Programs, m.ProgramsMode)
 			case tunapi.TypeUDPPorts:
 				out = s.udpPorts(c, m.UDPPorts)
 			default:
@@ -293,6 +293,9 @@ func (s *Server) serveConn(raw net.Conn) {
 }
 
 func (s *Server) open(c *tunapi.Conn, m tunapi.Message, protocol int) tunapi.Message {
+	if m.ProgramsMode != "" && m.ProgramsMode != tunapi.ProgramsSkip && m.ProgramsMode != tunapi.ProgramsOnly {
+		return tunapi.Errorf(tunapi.CodeBadRequest, "unknown programs mode %q", m.ProgramsMode)
+	}
 	// The service connects nowhere but to the core on this computer.
 	if proxy, err := netip.ParseAddrPort(m.Proxy); err != nil || !proxy.Addr().IsLoopback() {
 		return tunapi.Errorf(tunapi.CodeBadRequest, "the proxy must be a loopback address and port, not %q", m.Proxy)
@@ -361,12 +364,15 @@ func (s *Server) route(c *tunapi.Conn) tunapi.Message {
 }
 
 // programs replaces the programs that skip the VPN in c's session.
-func (s *Server) programs(c *tunapi.Conn, programs []tunapi.Program) tunapi.Message {
+func (s *Server) programs(c *tunapi.Conn, programs []tunapi.Program, mode string) tunapi.Message {
+	if mode != "" && mode != tunapi.ProgramsSkip && mode != tunapi.ProgramsOnly {
+		return tunapi.Errorf(tunapi.CodeBadRequest, "unknown programs mode %q", mode)
+	}
 	sess := s.sessionOf(c)
 	if sess == nil || sess.dev == nil {
 		return tunapi.Errorf(tunapi.CodeBadRequest, "open the TUN session first")
 	}
-	sess.setPrograms(programs)
+	sess.setPrograms(programs, mode)
 	return tunapi.Message{Type: tunapi.TypeProgramsSet}
 }
 

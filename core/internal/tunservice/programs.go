@@ -25,10 +25,13 @@ import (
 type programSet struct {
 	names    map[string]bool
 	patterns []tunapi.Program
+	// only (BUILD 2063, O-2): the list is inverted — only these
+	// programs use the VPN; every other program goes direct.
+	only bool
 }
 
-func newProgramSet(programs []tunapi.Program) programSet {
-	set := programSet{names: map[string]bool{}}
+func newProgramSet(programs []tunapi.Program, mode string) programSet {
+	set := programSet{names: map[string]bool{}, only: mode == tunapi.ProgramsOnly}
 	for _, p := range programs {
 		switch name := strings.TrimSpace(p.Name); {
 		case name == "":
@@ -132,19 +135,37 @@ func (s *session) programSet() programSet {
 // setPrograms replaces the programs that skip the VPN: for the TCP
 // connections that open from now on, and every UDP flow, which is judged
 // again (a program just added may call at once; one just removed stops).
-func (s *session) setPrograms(programs []tunapi.Program) {
-	set := newProgramSet(programs)
+func (s *session) setPrograms(programs []tunapi.Program, mode string) {
+	set := newProgramSet(programs, mode)
 	s.programs.Store(&set)
 	if s.dev != nil {
 		s.dev.ResetFlows()
 	}
-	logx.Info("TUN: programs that skip the VPN count=%d", set.size())
+	if set.only {
+		logx.Info("TUN: per-app only mode count=%d (only these programs use the VPN)", set.size())
+	} else {
+		logx.Info("TUN: programs that skip the VPN count=%d", set.size())
+	}
 }
 
 // directTCP reports whether the TCP connection from source is sent
 // directly: its program's whole traffic skips the VPN.
 func (s *session) directTCP(source netip.AddrPort) bool {
 	set := s.programSet()
+	if set.only {
+		// BUILD 2063 (O-2): only listed programs use the VPN. An
+		// unlisted or unidentified program goes direct — that is
+		// the mode's contract, stated in the UI. An empty list
+		// therefore tunnels nothing (the host refuses to start
+		// only-mode with no apps, so this is unreachable from
+		// the shell; the service still honours it literally).
+		name := programName(lookProgram(false, source))
+		if _, ok := set.lookup(name); ok {
+			return false
+		}
+		logx.Debug("TUN: program=%s connects directly (per-app only mode)", name)
+		return true
+	}
 	if set.size() == 0 {
 		return false
 	}

@@ -119,7 +119,16 @@ type Message struct {
 	Path string `json:"path,omitempty"`
 	// Programs (open, programs) skip the VPN: the service sends their
 	// traffic directly, outside the TUN, instead of to the core.
-	Programs []Program `json:"programs,omitempty"`
+	// BUILD 2063 (O-2, per-app): ProgramsMode inverts that list —
+	// ProgramsOnly means ONLY the listed programs go through the
+	// VPN and every other program is sent directly. Empty (or
+	// ProgramsSkip) is the original armanlife shape, unchanged, so
+	// an older peer that ignores the field keeps skip semantics;
+	// a peer that sends ProgramsOnly to an older service would get
+	// skip semantics, which is why the bridge and the service ship
+	// in the same package and the host validates the mode.
+	Programs     []Program `json:"programs,omitempty"`
+	ProgramsMode string    `json:"programs_mode,omitempty"`
 	// Program (udp_refused) is the program's executable file name.
 	Program string `json:"program,omitempty"`
 	// UDPPorts (open, udp_ports) are the UDP destination ports the service
@@ -137,6 +146,12 @@ type Message struct {
 
 // Program is a program that skips the VPN, by its executable's file name
 // (steam.exe), compared without case.
+// ProgramsMode values (Message.ProgramsMode, BUILD 2063 O-2).
+const (
+	ProgramsSkip = "skip" // listed programs bypass the VPN (default)
+	ProgramsOnly = "only" // only listed programs use the VPN
+)
+
 type Program struct {
 	Name string `json:"name"`
 	// UDPOnly: only its UDP (calls, games) skips the VPN; its TCP still goes

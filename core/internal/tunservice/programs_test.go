@@ -51,7 +51,7 @@ func coreSession(t *testing.T, programs ...tunapi.Program) (s *session, core *tu
 	t.Cleanup(cancel)
 	s = &session{owner: tunapi.NewConn(b), protocol: 2, dns: tun.NewDesktopFakeDNS(), ctx: ctx, cancel: cancel}
 	s.live.Store(true)
-	s.setPrograms(programs)
+	s.setPrograms(programs, "")
 	return s, tunapi.NewConn(a)
 }
 
@@ -87,7 +87,7 @@ func TestProgramsAreKnownByTheirFileName(t *testing.T) {
 		{Name: ""},
 		{Name: "steam*", UDPOnly: true},
 		{Name: "*game*"},
-	})
+	}, "")
 	if set.size() != 4 {
 		t.Fatalf("set %+v", set)
 	}
@@ -242,7 +242,7 @@ func TestTCPOfAProgramThatSkipsTheVPNConnectsDirectly(t *testing.T) {
 	}
 	t.Cleanup(func() { dialDirect = old })
 	s := testSession(t, socksServer(t, "u", "p"))
-	s.setPrograms([]tunapi.Program{{Name: "CURL.EXE"}, {Name: "telegram.exe", UDPOnly: true}})
+	s.setPrograms([]tunapi.Program{{Name: "CURL.EXE"}, {Name: "telegram.exe", UDPOnly: true}}, "")
 	reply, _ := s.dns.Answer(dnsQuery(t, "example.com."))
 	dst := netip.AddrPortFrom(lastA(t, reply), 443)
 	for _, c := range []struct {
@@ -337,7 +337,7 @@ func TestDirectUDPGoesOutAndComesBack(t *testing.T) {
 	t.Cleanup(func() { lookupDirect = old })
 	fakeOwners(t, map[uint16]string{1000: `C:\Games\Game.exe`})
 	s := testSession(t, "127.0.0.1:1")
-	s.setPrograms([]tunapi.Program{{Name: "game.exe"}})
+	s.setPrograms([]tunapi.Program{{Name: "game.exe"}}, "")
 	reply, _ := s.dns.Answer(dnsQuery(t, "echo.example."))
 	fake := netip.AddrPortFrom(lastA(t, reply), echo.Port())
 	f := newFakePacketFlow()
@@ -426,4 +426,42 @@ func TestTheProgramsChangeWhileTheTUNRuns(t *testing.T) {
 		t.Fatalf("trusted %v", sess.trusted)
 	}
 	roundTrip(t, c, tunapi.Message{Type: tunapi.TypeClose})
+}
+
+// BUILD 2063 (O-2): per-app only mode inverts the list — listed
+// programs use the VPN, unlisted and unidentified programs go
+// direct (TCP and UDP, every port).
+func TestPerAppOnlyModeInvertsTheProgramList(t *testing.T) {
+	fakeOwners(t, map[uint16]string{3000: `C:\Apps\Telegram.exe`, 3001: `C:\Tools\curl.exe`})
+	s := testSession(t, "127.0.0.1:1")
+	s.setPrograms([]tunapi.Program{{Name: "telegram.exe"}}, tunapi.ProgramsOnly)
+	s.setUDPPorts([]tunapi.PortRange{{From: 53, To: 53}, {From: 443, To: 443}})
+	if s.directTCP(port(3000)) {
+		t.Error("listed program's TCP went direct in only mode")
+	}
+	if !s.directTCP(port(3001)) {
+		t.Error("unlisted program's TCP did not go direct in only mode")
+	}
+	if !s.directTCP(port(3002)) {
+		t.Error("unidentified program's TCP did not go direct in only mode")
+	}
+	call := netip.MustParseAddrPort("1.2.3.4:3478")
+	dns := netip.MustParseAddrPort("8.8.8.8:53")
+	if got := s.udpRoute(port(3001), call); got != udpDirect {
+		t.Errorf("unlisted UDP route = %v, want direct", got)
+	}
+	if got := s.udpRoute(port(3001), dns); got != udpDirect {
+		t.Errorf("unlisted DNS route = %v, want direct", got)
+	}
+	if got := s.udpRoute(port(3000), dns); got != udpThroughVPN {
+		t.Errorf("listed DNS route = %v, want through VPN", got)
+	}
+	if got := s.udpRoute(port(3000), call); got != udpRefused {
+		t.Errorf("listed uncarried UDP route = %v, want refused", got)
+	}
+	// Skip mode (the default) is unchanged by the mode field.
+	s.setPrograms([]tunapi.Program{{Name: "curl.exe"}}, tunapi.ProgramsSkip)
+	if s.directTCP(port(3000)) || !s.directTCP(port(3001)) {
+		t.Error("skip mode verdicts changed")
+	}
 }

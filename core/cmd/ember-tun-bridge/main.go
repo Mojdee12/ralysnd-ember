@@ -63,12 +63,16 @@ func main() {
 	mtu := flag.Int("mtu", 0, "the TUN adapter MTU (0 = automatic, 1400)")
 	var skips stringList
 	flag.Var(&skips, "skip", "an executable file name the service sends outside the TUN (repeatable)")
+	// BUILD 2063 (O-2, per-app include): with -only, the -skip
+	// list is inverted — ONLY those executables go through the
+	// TUN and every other program is sent directly.
+	only := flag.Bool("only", false, "only the -skip executables use the TUN; all other programs go direct")
 	flag.Parse()
 	if *proxy == "" {
-		fmt.Fprintln(os.Stderr, "usage: ember-tun-bridge -proxy host:port [-mtu N] [-skip exe.exe ...]")
+		fmt.Fprintln(os.Stderr, "usage: ember-tun-bridge -proxy host:port [-mtu N] [-only] [-skip exe.exe ...]")
 		os.Exit(2)
 	}
-	os.Exit(run(*proxy, []string(skips), *mtu))
+	os.Exit(run(*proxy, []string(skips), *mtu, *only))
 }
 
 type stringList []string
@@ -79,7 +83,7 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-func run(proxy string, skips []string, mtu int) int {
+func run(proxy string, skips []string, mtu int, only bool) int {
 	fmt.Fprintf(os.Stderr, "ember-tun-bridge %s: start proxy=%s skip=%v mtu=%d\n", version.Current, proxy, skips, mtu)
 	if err := ensureService(); err != nil {
 		fmt.Printf("ERROR service-missing %s\n", err)
@@ -97,8 +101,12 @@ func run(proxy string, skips []string, mtu int) int {
 	for _, name := range skips {
 		programs = append(programs, tunapi.Program{Name: name})
 	}
+	mode := tunapi.ProgramsSkip
+	if only {
+		mode = tunapi.ProgramsOnly
+	}
 	reply, err := ask(conn, tunapi.Message{
-		Type: tunapi.TypeOpen, Proxy: proxy, Programs: programs, MTU: mtu,
+		Type: tunapi.TypeOpen, Proxy: proxy, Programs: programs, ProgramsMode: mode, MTU: mtu,
 	})
 	if err == nil && (reply.Type != tunapi.TypeOpened || reply.Interface == nil) {
 		err = fmt.Errorf("unexpected reply %q", reply.Type)

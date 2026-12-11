@@ -103,7 +103,7 @@ func newSession(s *Server, owner *tunapi.Conn, client string, protocol int, m tu
 		ctx:      ctx,
 		cancel:   cancel,
 	}
-	sess.setPrograms(m.Programs)
+	sess.setPrograms(m.Programs, m.ProgramsMode)
 	sess.setUDPPorts(m.UDPPorts)
 	cfg := tunstack.Config{
 		Name:  AdapterName,
