@@ -151,7 +151,7 @@ check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>
   check('SCAN L-7 dist artifact filenames carry the build number (setup + portable zip + bundle zip)',
     /Ralysnd-Ember-\$version-b\$BuildNumber-Windows-Setup-x64/.test(src('../scripts/build-windows.ps1')) && /Ralysnd-Ember-\$version-b\$BuildNumber-Windows-x64\.zip/.test(src('../scripts/build-windows.ps1')) && /Ralysnd-Ember-\$version-b\$BuildNumber-Windows-Setup\.zip/.test(src('../scripts/build-windows.ps1')));
   check('SCAN L-1 paintHome sets the Verified-ago line from the real proof time and shows Switch server only when connected',
-    /proofVerifiedAt\(eng\)/.test(appSrc) && /home-proof-verified/.test(appSrc) && /home-switch-server/.test(appSrc) && /verifiedAgoText\(proofVerifiedAt\(eng\)\)/.test(appSrc));
+    /proofVerifiedAt\(eng\)/.test(appSrc) && /home-proof-verified/.test(appSrc) && /home-switch-server/.test(appSrc) && /verifiedAgoText\(proofVerifiedAt\(eng\), eng\)/.test(appSrc));
   check('SCAN L-1 the 1 s tick refreshes the Verified-ago line (not behind the clock early-return)',
     appSrc.indexOf("if (v && currentScreen === 'home'") > appSrc.indexOf('telemetryEvery'));
   check('SCAN L-3 Edit profile opens the Firefox account settings (the only real profile-edit destination)',
@@ -1169,13 +1169,16 @@ function loadSubs(stub) {
     }
     return null;
   };
-  const fixFns = ['secretsGet', 'secretsHas', 'secretsSet', 'secretsDelete', 'secretsSetMany', 'secretsDeleteMany', 'secretsListKeys', 'isMissingRouteError', 'vaultPutMany', 'vaultDeleteMany', 'persistProfiles', 'sweepOrphanVaultCredentials', 'deleteProfileCredentials', 'deleteManyProfileCredentials', 'persistSubscriptions', 'rehydrateProfileCredentials'];
+  const fixFns = ['secretsGet', 'secretsHas', 'secretsSet', 'secretsDelete', 'secretsSetMany', 'secretsDeleteMany', 'secretsListKeys', 'isMissingRouteError', 'vaultPutMany', 'vaultDeleteMany', 'persistProfiles', 'sweepOrphanVaultCredentials', 'deleteProfileCredentials', 'deleteManyProfileCredentials', 'persistSubscriptions', 'rehydrateProfileCredentials', 'serializePersist'];
   const fixSrcs = fixFns.map(fixFn);
   check('FIX renderer vault functions extractable', fixSrcs.every(Boolean), fixFns.filter((f, i) => !fixSrcs[i]).join(','));
   // The helpers block also needs the `const vaultedValues = new Map();` line.
   const vaultedDecl = appSrc.match(/const vaultedValues = new Map\(\);/);
   check('FIX vaultedValues change-cache declared', !!vaultedDecl);
-  if (fixSrcs.every(Boolean) && vaultedDecl) {
+  // FIX-ROUND-2 (R2-W6): the persist serialiser needs its chain declaration too.
+  const persistChainDecl = appSrc.match(/let persistChain = Promise\.resolve\(\);/);
+  check('FIX2 R2-W6 persistChain declared', !!persistChainDecl);
+  if (fixSrcs.every(Boolean) && vaultedDecl && persistChainDecl) {
     const mkFixCtx = (vault, failBulk) => {
       const ctx = {
         console, Map, Set, Object, JSON, Promise,
@@ -1186,7 +1189,7 @@ function loadSubs(stub) {
         __storeWrites: [], __errors: [], __bulkCalls: 0, __bulkDeleteCalls: 0,
         __vault: vault,
       };
-      ctx.storeSet = async (key, value) => { ctx.__storeWrites.push({ key, value: JSON.parse(JSON.stringify(value)) }); if (key === 'profiles') ctx.store.profiles = value; if (key === 'subscriptions') ctx.store.subscriptions = value; };
+      ctx.storeSet = async (key, value) => { ctx.__storeWrites.push({ key, value: JSON.parse(JSON.stringify(value)) }); if (!ctx.__storeSetNoAssign) { if (key === 'profiles') ctx.store.profiles = value; if (key === 'subscriptions') ctx.store.subscriptions = value; } };
       ctx.showSvcError = (e) => { ctx.__errors.push(String((e && e.message) || e)); };
       ctx.showSvcNote = () => {};
       // Host surface fakes: apiGet/apiPut/apiPost/apiDelete over the in-memory vault.
@@ -1207,6 +1210,8 @@ function loadSubs(stub) {
       ctx.apiPost = async (path, body) => {
         if (path === '/api/secrets/bulk') {
           ctx.__bulkCalls++;
+          // FIX-ROUND-2 (R2-W6): one-shot delay for the interleave lock below.
+          if (ctx.__bulkDelayOnce) { ctx.__bulkDelayOnce = false; await new Promise(r => setTimeout(r, ctx.__bulkDelayMs || 30)); }
           if (failBulk === 'throw') throw new Error('vault unavailable');
           if (failBulk === 'partial') return { written: [] };
           for (const [k, v] of Object.entries(body.entries || {})) ctx.__vault[k] = v;
@@ -1222,6 +1227,7 @@ function loadSubs(stub) {
       ctx.apiDelete = async (path) => { const key = decodeURIComponent(path.replace('/api/secrets/', '')); delete ctx.__vault[key]; return true; };
       vm.createContext(ctx);
       vm.runInContext(vaultedDecl[0], ctx);
+      vm.runInContext(persistChainDecl[0], ctx);
       for (const fn of fixSrcs) vm.runInContext(fn, ctx);
       return ctx;
     };
@@ -1304,9 +1310,98 @@ function loadSubs(stub) {
       const written = ctx.__storeWrites.find(w => w.key === 'profiles');
       check('FIX C-1 migration: a failed vault write leaves legacy inline credentials in state', written && JSON.stringify(written.value).includes('11111111-2222-3333-4444-555555555555'), JSON.stringify(written && written.value));
     }
+    // FIX-ROUND-2 (R2-W4): the change cache revalidates against the
+    // host key inventory — an externally-deleted vault entry is
+    // re-written instead of trusted-blind and stripped.
+    {
+      const ctx = mkFixCtx({});
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555'), mkProfile('p2', '22222222-2222-3333-4444-555555555555')];
+      await vm.runInContext('(async () => persistProfiles())()', ctx);
+      check('FIX2 R2-W4 setup: first persist vaults both profiles', ctx.__bulkCalls === 1 && !!ctx.__vault['cred:p1'] && !!ctx.__vault['cred:p2']);
+      delete ctx.__vault['cred:p1']; // external deletion behind the cache's back
+      // Re-seed the in-memory profiles with their secrets (in
+      // production the in-memory profiles keep their secrets —
+      // only the persisted form is stripped; the harness storeSet
+      // assignment is what stripped them here).
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555'), mkProfile('p2', '22222222-2222-3333-4444-555555555555')];
+      ctx.__bulkCalls = 0;
+      const ok = await vm.runInContext('(async () => persistProfiles())()', ctx);
+      check('FIX2 R2-W4 an externally-deleted vault entry is re-written (cache revalidated, not trusted blind)', ok === true && ctx.__bulkCalls === 1 && !!ctx.__vault['cred:p1'], 'bulk=' + ctx.__bulkCalls);
+      const written = ctx.__storeWrites.filter(w => w.key === 'profiles').pop();
+      check('FIX2 R2-W4 the re-validated persist still strips (write verified)', written && !JSON.stringify(written.value).includes('11111111'));
+    }
+    check('FIX2 R2-W4 subscription removal routes suburl deletes through vaultDeleteMany (cache invalidated)',
+      /vaultDeleteMany\(\['suburl:' \+ subId, 'suburlfb:' \+ subId\]\)/.test(appSrc) && !/secretsDelete\('suburl:' \+ subId\)/.test(appSrc));
+    // FIX-ROUND-2 (R2-W6): two overlapping persists serialise — the
+    // second run re-reads the store when it runs, so the newest
+    // list ends up on disk. Without the mutex the slow first run
+    // would storeSet its stale list AFTER the second run and the
+    // update would be lost. __storeSetNoAssign models the real
+    // storeSet (IPC only — the renderer owns `store` in memory).
+    {
+      const ctx = mkFixCtx({});
+      ctx.__storeSetNoAssign = true;
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555')];
+      ctx.__bulkDelayOnce = true; ctx.__bulkDelayMs = 40;
+      const a = vm.runInContext('(async () => persistProfiles())()', ctx);
+      await new Promise(r => setTimeout(r, 5)); // A has captured v1 and is awaiting the slow vault write
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555'), mkProfile('p2', '22222222-2222-3333-4444-555555555555')];
+      const b = vm.runInContext('(async () => persistProfiles())()', ctx);
+      await Promise.all([a, b]);
+      const writes = ctx.__storeWrites.filter(w => w.key === 'profiles');
+      const last = writes[writes.length - 1];
+      check('FIX2 R2-W6 two overlapping persists serialise: the last disk state is the newest list (no lost update)',
+        last && last.value.length === 2, JSON.stringify(last && last.value.map(v => v.id)));
+    }
     check('FIX W-9 main.js refuses corrupt-vault writes (source pin)', /secretsCorrupt = true/.test(mainSrc) && /refusing to overwrite/.test(mainSrc) && /\.bak/.test(mainSrc));
     check('FIX C-3 http-api exposes the bulk verbs', src('host/http-api.js').includes("pattern: ['api', 'secrets', 'bulk']") && src('host/http-api.js').includes("pattern: ['api', 'secrets', 'bulk-delete']") && src('host/http-api.js').includes("pattern: ['api', 'secrets']"));
   }
+
+  /* ---------- FIX-ROUND-2 (R2-W2 / L-NEW-2 / MATRIX2-2) ---------- */
+  // R2-W2: "Verified … ago" is V2Ray-only — Mozilla/Lantern read "Connected … ago".
+  {
+    const extractAppFn = (name) => {
+      const start = appSrc.search(new RegExp('(?:async )?function ' + name + '\\('));
+      if (start < 0) return null;
+      const open = appSrc.indexOf('{', start);
+      if (open < 0) return null;
+      let depth = 0;
+      for (let i = open; i < appSrc.length; i++) {
+        const ch = appSrc[i];
+        if (ch === '{') depth++;
+        else if (ch === '}') { depth--; if (depth === 0) return appSrc.slice(start, i + 1); }
+      }
+      return null;
+    };
+    const pva = extractAppFn('proofVerifiedAt');
+    const vat = extractAppFn('verifiedAgoText');
+    check('FIX2 R2-W2 proofVerifiedAt + verifiedAgoText extractable', !!pva && !!vat);
+    if (pva && vat) {
+      const now = Date.now();
+      const ctx = vm.createContext({ console, window: { __emberV2rayProof: { at: now - 30000 } }, sessionStartByEngine: { mozilla: now - 65000, lantern: now - 3000, v2ray: now - 90000 } });
+      vm.runInContext(pva, ctx);
+      vm.runInContext(vat, ctx);
+      check('FIX2 R2-W2 V2Ray connected shows the real proof time as "Verified"',
+        vm.runInContext('verifiedAgoText(proofVerifiedAt("v2ray"), "v2ray")', ctx) === 'Verified 30 s ago');
+      check('FIX2 R2-W2 Mozilla connected reads "Connected … ago", never "Verified"',
+        vm.runInContext('verifiedAgoText(proofVerifiedAt("mozilla"), "mozilla")', ctx) === 'Connected 1 min ago');
+      check('FIX2 R2-W2 Lantern connected reads "Connected just now", never "Verified"',
+        vm.runInContext('verifiedAgoText(proofVerifiedAt("lantern"), "lantern")', ctx) === 'Connected just now');
+      check('FIX2 R2-W2 no proof and no session start reads "—"',
+        (() => {
+          const emptyCtx = vm.createContext({ console, window: {}, sessionStartByEngine: {} });
+          vm.runInContext(pva, emptyCtx);
+          vm.runInContext(vat, emptyCtx);
+          return vm.runInContext('verifiedAgoText(proofVerifiedAt("lantern"), "lantern")', emptyCtx) === '—';
+        })());
+    }
+    check('FIX2 R2-W2 both paint sites pass the engine to verifiedAgoText',
+      /verifiedAgoText\(proofAt, eng\)/.test(appSrc) && /verifiedAgoText\(proofVerifiedAt\(eng\), eng\)/.test(appSrc));
+  }
+  check('FIX2 L-NEW-2 proof globals are cleared when an engine leaves Connected',
+    /delete sessionStartByEngine\[eng\];[\s\S]{0,600}delete window\.__emberV2rayProof;[\s\S]{0,200}delete window\.__emberExitIp;/.test(appSrc));
+  check('FIX2 MATRIX2-2 Home Subscription falls back to the profile own group when live groups are empty',
+    /const subGrp = \(live && live\.group\) \|\| p\.group;/.test(appSrc) && /set\('home-sel-sub', subGrp/.test(appSrc));
 
   /* ---------- FIX-ROUND-1 (MATRIX-1..MATRIX-6) ---------- */
   // MATRIX-1: compact server rows + content-sized panels (no clip).
@@ -1542,6 +1637,10 @@ function loadSubs(stub) {
       SOCKS_PROOF_URL: 'https://speed.cloudflare.com/__down?bytes=1000',
       SOCKS_PROOF_FALLBACK_URL: 'https://www.google.com/generate_204',
       EXIT_IP_TRACE_URL: 'https://www.cloudflare.com/cdn-cgi/trace',
+      /* FIX-ROUND-2 (L-NEW-1): the trace generation lives in a
+       * module-level `let` in controllers.js, outside the extracted
+       * function slice — the ctx carries the same counter. */
+      socksProofGeneration: 0,
       __calls: [],
       apiPost: async (path, body) => {
         w1Ctx.__calls.push(body.url);
@@ -1549,7 +1648,9 @@ function loadSubs(stub) {
         if (body.url.includes('generate_204')) return w1Ctx.__fallback;
         if (body.url.includes('cdn-cgi/trace')) {
           if (w1Ctx.__traceHang) return new Promise(() => {}); // W-8: a trace that never answers
-          return { ok: true, text: 'ip=1.2.3.4\n' };
+          const ip = w1Ctx.__traceIp || '1.2.3.4'; // captured at call time: a slow trace keeps ITS session's IP
+          if (w1Ctx.__traceDelayMs) await new Promise(r => setTimeout(r, w1Ctx.__traceDelayMs));
+          return { ok: true, text: 'ip=' + ip + '\n' };
         }
         return { ok: false, error: 'unknown url' };
       },
@@ -1590,6 +1691,23 @@ function loadSubs(stub) {
         vm.runInContext("__calls = []; __primary = { ok: false, error: 'Cloudflare blocked' }; __fallback = { ok: false, error: 'Google blocked' };", w1Ctx);
         try { await vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx); return false; }
         catch (e) { return /both proof hosts \(Cloudflare, Google\)/.test(String(e && e.message || e)); }
+      })());
+    check('FIX2 L-NEW-1 a late trace from session N cannot overwrite session N+1 exit IP',
+      await (async () => {
+        // Session N's trace is slow (60 ms); session N+1 starts
+        // before it lands and its own trace lands immediately.
+        vm.runInContext("__traceHang = false; __traceDelayMs = 60; __traceIp = '1.1.1.1'; __calls = []; __primary = { ok: true, bytes: 1000, ms: 42, mbps: 1 };", w1Ctx);
+        const r1 = await vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx);
+        if (!r1 || !r1.ok) return false;
+        vm.runInContext("__traceDelayMs = 0; __traceIp = '2.2.2.2';", w1Ctx);
+        const r2 = await vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx);
+        if (!r2 || !r2.ok) return false;
+        await new Promise(rr => setTimeout(rr, 50));
+        if (vm.runInContext('window.__emberExitIp', w1Ctx) !== '2.2.2.2') return false;
+        await new Promise(rr => setTimeout(rr, 80));
+        const kept = vm.runInContext('window.__emberExitIp', w1Ctx) === '2.2.2.2';
+        vm.runInContext("__traceDelayMs = 0; __traceIp = '1.2.3.4';", w1Ctx);
+        return kept;
       })());
   check('REVIEW W-8 the proof fetch is bounded to 10 s (not the 60 s speed-test default)',
     /apiPost\('\/api\/net\/speed-test', \{ socksPort, url: SOCKS_PROOF_URL, timeoutMs: 10000 \}\)/.test(ctrlSrc));

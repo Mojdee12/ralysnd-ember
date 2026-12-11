@@ -493,7 +493,18 @@ class ConnectGeneration {
 const SOCKS_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
 const SOCKS_PROOF_FALLBACK_URL = 'https://www.google.com/generate_204';
 const EXIT_IP_TRACE_URL = 'https://www.cloudflare.com/cdn-cgi/trace';
+/* BUILD 2062 FIX (scan L-NEW-1): generation for the fire-and-
+ * forget exit-IP trace. Every fetchThroughSocksProof call bumps
+ * the generation and its trace captures the value; a late trace
+ * from session N bails when a newer session has started, so it
+ * can never overwrite session N+1's exit IP or repaint the strip
+ * with a stale IP. (Capturing window.__emberV2rayProof at launch
+ * would NOT work: for V2Ray the proof object is assigned only
+ * after the proof returns, so at launch it is still the previous
+ * session's object.) */
+let socksProofGeneration = 0;
 async function fetchThroughSocksProof(socksPort, label) {
+  const traceGen = ++socksProofGeneration;
   /* BUILD 2062 FIX (review W-8): the proof fetch is bounded to
    * 10 s (a 1 KB download through a live tunnel; the 60 s
    * default belongs to real speed tests, not the proof). */
@@ -536,6 +547,10 @@ async function fetchThroughSocksProof(socksPort, label) {
     .then(t => {
       const m = t && t.ok && typeof t.text === 'string' ? /^ip=(.+)$/m.exec(t.text) : null;
       if (!m) return;
+      /* BUILD 2062 FIX (scan L-NEW-1): a newer proof has started
+       * since this trace was launched — this IP belongs to the old
+       * session; drop it instead of overwriting the new one. */
+      if (traceGen !== socksProofGeneration) return;
       r.exitIp = m[1].trim();
       try { window.__emberExitIp = r.exitIp; } catch {}
       try { if (window.__emberV2rayProof) window.__emberV2rayProof.exitIp = r.exitIp; } catch {}

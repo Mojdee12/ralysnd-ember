@@ -53,6 +53,28 @@ function isMissingRouteError(e) {
  * then keeps ALL inline credentials. */
 const vaultedValues = new Map();
 async function vaultPutMany(entries) {
+  /* BUILD 2062 FIX (review R2-W4): the change cache trusts disk
+   * without revalidation — if the vault file is replaced or
+   * deleted externally mid-session, a stale cache hit would skip
+   * the write and persistProfiles would then strip the inline
+   * copy, destroying the only surviving copy. Revalidate cheaply
+   * before trusting the cache: the host's key inventory must
+   * still contain every key we believe is vaulted; any missing
+   * key drops the whole cache so the write below re-stores
+   * everything. A failed inventory read fails open to the old
+   * behaviour (the host verify-back still guards the write
+   * itself). One extra round-trip per persist — the orphan sweep
+   * already makes one on every clean persist, so this adds no
+   * new order of cost. */
+  try {
+    const inv = await secretsListKeys();
+    if (inv && !inv.corrupt && Array.isArray(inv.keys)) {
+      const onDisk = new Set(inv.keys);
+      for (const k of vaultedValues.keys()) {
+        if (!onDisk.has(k)) { vaultedValues.clear(); break; }
+      }
+    }
+  } catch {}
   const changed = {};
   for (const [k, v] of Object.entries(entries || {})) {
     if (vaultedValues.get(k) !== v) changed[k] = v;
@@ -170,7 +192,24 @@ async function persistSetting(key, value) {
  * true when every secret verified, false when any was kept inline.
  * On a clean persist, orphaned cred:* vault entries (profiles that
  * no longer exist) are swept (C-2 backstop). */
+/* BUILD 2062 FIX (review R2-W6): persists are serialised through
+ * one promise chain. Two overlapping persistProfiles() calls could
+ * interleave at the vault await and the stale one would win on
+ * disk (B's state change lost from the state file until the next
+ * persist healed it — a crash in between lost it for good). Each
+ * queued run re-reads store.profiles / store.subscriptions when
+ * it runs, so no update is lost; a failed run never blocks the
+ * chain (the chain swallows rejections, the caller still sees
+ * its own run's result). No persist ever calls another persist,
+ * so the chain cannot deadlock on re-entrancy. */
+let persistChain = Promise.resolve();
+function serializePersist(fn) {
+  const run = persistChain.then(fn, fn);
+  persistChain = run.catch(() => {});
+  return run;
+}
 async function persistProfiles() {
+  return serializePersist(async () => {
   const list = store.profiles || [];
   const pairs = [];
   const toWrite = {};
@@ -197,6 +236,7 @@ async function persistProfiles() {
   await storeSet('profiles', pairs.map(x => x.pub));
   if (!failedKeys.size && !vaultError) await sweepOrphanVaultCredentials();
   return !(failedKeys.size || vaultError);
+  });
 }
 /* BUILD 2062 FIX (C-2): sweep vault entries for profiles that no
  * longer exist. Best-effort, never throws; skipped entirely when
@@ -638,6 +678,7 @@ async function subscriptionUrl(sub) {
  * inline in the state record with a loud error, never silently
  * dropped. Returns true when every URL verified. */
 async function persistSubscriptions() {
+  return serializePersist(async () => {
   const subs = store.subscriptions || [];
   const pairs = [];
   const toWrite = {};
@@ -670,6 +711,7 @@ async function persistSubscriptions() {
   store.subscriptions = pubs;
   await storeSet('subscriptions', pubs);
   return !(failedKeys.size || vaultError);
+  });
 }
 /* Resolve a subscription's vaulted fallback URL ('' when none). */
 async function subscriptionFallbackUrl(sub) {
@@ -4513,8 +4555,13 @@ function subscriptionMenuItems(g) {
         store.profiles = (store.profiles || []).filter(p => p.subId !== subId);
         for (const pr of removed) await deleteProfileCredentials(pr.id);
         store.subscriptions = (store.subscriptions || []).filter(x => x.id !== subId);
-        try { await secretsDelete('suburl:' + subId); } catch {}
-        try { await secretsDelete('suburlfb:' + subId); } catch {}
+        /* BUILD 2062 FIX (review R2-W4): the raw secretsDelete
+         * calls below used to leave stale suburl:/suburlfb:
+         * entries in the vaultedValues change cache — a later
+         * persist would skip re-writing a same-id URL and strip
+         * the inline copy. Route through vaultDeleteMany, which
+         * invalidates the cache entries. */
+        await vaultDeleteMany(['suburl:' + subId, 'suburlfb:' + subId]).catch(() => {});
         await persistProfiles();
         await persistSubscriptions();
         renderServersPage();
@@ -4816,23 +4863,26 @@ function wireServersPage() {
  * real source paints '—'. */
 /* BUILD 2062 FIX (scan L-1): the "Verified … ago" line's source.
  * V2Ray carries the exact proof timestamp (__emberV2rayProof.at,
- * stamped when the through-tunnel proof succeeded); every engine
- * falls back to the session start, which the engineState listener
- * stamps on the transition INTO Connected — and Connected is only
- * painted on a completed proof, so that transition is the verify
- * moment for Mozilla/Lantern too. */
+ * stamped when the through-tunnel proof succeeded). Mozilla and
+ * Lantern never run a through-tunnel proof (no extraProof), so
+ * their fallback is the session start — and that is NOT a
+ * verification. BUILD 2062 FIX (review R2-W2): the line reads
+ * "Connected … ago" for every engine except V2Ray, so no engine
+ * displays a through-tunnel-proof claim for a session that had
+ * no through-tunnel proof. */
 function proofVerifiedAt(eng) {
   try {
     if (eng === 'v2ray' && window.__emberV2rayProof && window.__emberV2rayProof.at) return window.__emberV2rayProof.at;
   } catch {}
   return sessionStartByEngine[eng] || null;
 }
-function verifiedAgoText(at) {
+function verifiedAgoText(at, eng) {
   if (!at) return '—';
+  const verb = eng === 'v2ray' ? 'Verified' : 'Connected';
   const s = Math.max(0, Math.floor((Date.now() - at) / 1000));
-  if (s < 5) return 'Verified just now';
-  if (s < 60) return 'Verified ' + s + ' s ago';
-  return 'Verified ' + Math.floor(s / 60) + ' min ago';
+  if (s < 5) return verb + ' just now';
+  if (s < 60) return verb + ' ' + s + ' s ago';
+  return verb + ' ' + Math.floor(s / 60) + ' min ago';
 }
 function paintHome() {
   const eng = engineOf('home');
@@ -4848,7 +4898,14 @@ function paintHome() {
     set('home-sel-meta', (PROTO_LABEL[p.protocol] || p.protocol) + (p.security ? ' · ' + secLabel(p.security) : '') + ' · ' + p.address + ':' + p.port + ((p.params && p.params.fp) ? ' · fingerprint ' + p.params.fp : ''));
     const pingEl = document.getElementById('home-sel-ping');
     if (pingEl) pingEl.innerHTML = pingMs != null ? esc(pingMs + ' ms') + ' · <span class="' + (pingMs <= 120 ? 'h-ok' : 'h-slow') + '">' + (pingMs <= 120 ? 'Fast' : 'Slow') + '</span>' : 'Not measured yet';
-    set('home-sel-sub', (live && live.group) ? (live.builtin ? 'Built-in · ' : '') + live.group : '—');
+    /* BUILD 2062 FIX (matrix MATRIX2-2): the Subscription row used
+     * to read only the LIVE subscription groups, so it showed "—"
+     * until a refresh populated them in-session — even though the
+     * profile's own group is statically known. Fall back to the
+     * profile's own group (same "Built-in · " rule as the V2Ray
+     * page's selected-config card). */
+    const subGrp = (live && live.group) || p.group;
+    set('home-sel-sub', subGrp ? (((live && live.builtin) || String(p.subId || '').indexOf('builtin-') === 0 ? 'Built-in · ' : '') + subGrp) : '—');
     set('home-up', fmtBytes(p.upBytes || 0));
     set('home-down', fmtBytes(p.downBytes || 0));
     set('home-lat', (isConnectedWord(engineState.get(eng)) && pingMs != null) ? pingMs + ' ms' : '—');
@@ -4913,7 +4970,7 @@ function paintHome() {
    * completed proof, so the connect transition IS the verify
    * moment). The 1 s clock tick below keeps it fresh. */
   const proofAt = connected ? proofVerifiedAt(eng) : null;
-  set('home-proof-verified', connected ? verifiedAgoText(proofAt) : '—');
+  set('home-proof-verified', connected ? verifiedAgoText(proofAt, eng) : '—');
   const swBtn = document.getElementById('home-switch-server');
   if (swBtn) swBtn.style.display = connected ? '' : 'none';
   if (connected && p) {
@@ -6199,7 +6256,16 @@ async function boot() {
     // out. (A boot-adopted session starts counting at adoption.)
     if (eng) {
       if (isConnectedWord(word)) { if (!sessionStartByEngine[eng]) sessionStartByEngine[eng] = Date.now(); }
-      else delete sessionStartByEngine[eng];
+      else {
+        delete sessionStartByEngine[eng];
+        /* BUILD 2062 FIX (scan L-NEW-2): the proof globals are
+         * session-scoped — clear them when the engine leaves
+         * Connected, so a stale __emberV2rayProof.at / __emberExitIp
+         * can never be painted for a later session that reaches
+         * Connected without running a proof. */
+        try { delete window.__emberV2rayProof; } catch {}
+        try { delete window.__emberExitIp; } catch {}
+      }
     }
     refreshRailStates(); refreshConnectBar();
     // FIX-ROUND5 hero coherence: on an engine page, re-compose ONLY
@@ -6254,7 +6320,7 @@ async function boot() {
      * would never refresh there (caught by the L-1 browser
      * probe: the line froze at "12 s ago" while seconds passed). */
     const v = document.getElementById('home-proof-verified');
-    if (v && currentScreen === 'home' && eng && isConnectedWord(engineState.get(eng))) v.textContent = verifiedAgoText(proofVerifiedAt(eng));
+    if (v && currentScreen === 'home' && eng && isConnectedWord(engineState.get(eng))) v.textContent = verifiedAgoText(proofVerifiedAt(eng), eng);
   }, 1000);
   window.addEventListener('hashchange', render);
   const dismiss = document.getElementById('svcdismiss');
