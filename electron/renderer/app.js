@@ -5293,6 +5293,18 @@ async function closeLanternSession() {
   await persistLanternSessions();
   paintLanternSessions();
 }
+/* BUILD 2062 (H-3): the kill switch covers V2Ray + Mozilla
+ * only — a Lantern connect with the switch ON gets no protection
+ * and no warning today. Warn once per Lantern session, at the
+ * Connected transition (boot adoption included). Lantern WFP
+ * coverage itself is NOT in this build: the daemon exposes no
+ * TUN adapter identity (its API is /vpn/status, /vpn/connect,
+ * /vpn/disconnect only), and the kill-switch design forbids
+ * arming with a guessed interface index. */
+function warnLanternKillSwitchGap(eng, word) {
+  if (eng !== 'lantern' || !isConnectedWord(word)) return;
+  if (settingGet('killSwitch')) showSvcNote('Kill switch is on, but it does not cover Lantern sessions — only V2Ray and Mozilla. Your Lantern traffic has no kill-switch protection.');
+}
 function lanternSessionOnWord(eng, word) {
   if (eng !== 'lantern') return;
   if (isConnectedWord(word)) { startLanternSession(); return; }
@@ -5774,6 +5786,8 @@ async function boot() {
    * transitions (boot adoption included — reconcile stamps
    * Connected through engineState). */
   engineState.on((eng, word) => lanternSessionOnWord(eng, word));
+  /* BUILD 2062 (H-3): Lantern kill-switch gap warning, same transitions. */
+  engineState.on((eng, word) => warnLanternKillSwitchGap(eng, word));
   subscribePush('update.available', async d => {
     notifyIfEnabled('Update available', 'Ralysnd Ember ' + (d.version || '') + ' is available.');
     if (d && d.url && await emberConfirm('Ralysnd Ember ' + (d.version || '') + ' is available. Open the download page?')) openExternalUrl(d.url);

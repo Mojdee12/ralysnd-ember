@@ -58,7 +58,7 @@ const { createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
  * Go kill switch helper (core/cmd/ember-killswitch) — the
  * router hands it each killswitch verb; the helper installs
  * the static WFP rules per verb and exits. */
-const { createKillswitchRun, killswitchExePath } = require('./host/killswitch-helper');
+const { createKillswitchRun, killswitchExePath, killswitchDisarmSync } = require('./host/killswitch-helper');
 /* BUILD 2059 Phase 4 (D-02/D-29): the host's seam to the
  * Service Control Manager (sc.exe) — the FirefoxVPNTun
  * on-demand start/stop and the vendor-tunnel sweep. */
@@ -166,7 +166,14 @@ const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager
 /* R-39 quit settle: Lantern disconnect-then-stop, then
  * proc-manager's serial stopAll, bounded; syncSettle is the
  * session-end / last-resort path. */
-const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, log: hostLog });
+/* BUILD 2062 (H-3): one shared kill-switch run function — the
+ * svcRouter's killswitch verbs AND the quit settle's disarm use
+ * the same helper, so a quit always disarms through the shipped
+ * path (never a parallel one). */
+const killswitchExe = killswitchExePath(corePaths);
+const killswitchRun = createKillswitchRun({ exePath: killswitchExe });
+const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, log: hostLog,
+  killswitch: { disarm: () => killswitchRun('disarm'), disarmSync: () => killswitchDisarmSync(killswitchExe) } });
 installUncaughtPolicy({ log: hostLog, settle: () => { try { quitSettle.syncSettle(); } catch {} } });
 
 /* ---------- BUILD 2060: Mozilla core, driver-owned ----------
@@ -317,7 +324,7 @@ const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, p
 const svcRouter = createSvcRouter({
   corePaths, boundary: hostBoundary,
   managers: { tun: tunManager, lantern: lanternManager },
-  killswitchRun: createKillswitchRun({ exePath: killswitchExePath(corePaths) }),
+  killswitchRun,
 });
 
 /* WS-F (R-36): the ONE call surface svc:call and the test

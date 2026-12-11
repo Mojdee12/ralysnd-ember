@@ -28,12 +28,21 @@ const SETTLE_DEADLINE_MS = 10000;   // the P6 bound on the whole async settle
 
 class QuitSettle {
   /* deps: { proc, lantern, log, deadlineMs, setTimeoutImpl,
-   *         clearTimeoutImpl } — proc is the host proc-manager;
-   * lantern (optional) is anything with settleForQuit(). */
+   *         clearTimeoutImpl, killswitch } — proc is the host
+   * proc-manager; lantern (optional) is anything with
+   * settleForQuit(); killswitch (optional) is anything with
+   * disarm() → Promise (async settle) and/or disarmSync()
+   * (sync settle). BUILD 2062 (H-3): the settle disarms the kill
+   * switch LAST — the block held while the tunnels came down,
+   * then nothing is left behind after quit (no persistent
+   * firewall rule, per the Dec 9 security constraint). Before
+   * this, an armed switch outlived quit and the machine had no
+   * internet until reboot or relaunch. */
   constructor(deps) {
     deps = deps || {};
     this.proc = deps.proc || null;
     this.lantern = deps.lantern || null;
+    this.killswitch = deps.killswitch || null;
     this.log = deps.log || { log: () => {} };
     this.deadlineMs = deps.deadlineMs != null ? deps.deadlineMs : SETTLE_DEADLINE_MS;
     this._setTimeout = deps.setTimeoutImpl || setTimeout;
@@ -56,7 +65,7 @@ class QuitSettle {
   }
 
   async _run() {
-    const result = { lanternStopped: false, timedOut: false, syncFinished: false };
+    const result = { lanternStopped: false, timedOut: false, syncFinished: false, killSwitchDisarmed: false };
     let timer = null;
     const deadline = new Promise((resolve) => {
       timer = this._setTimeout(() => resolve('deadline'), this.deadlineMs);
@@ -75,6 +84,19 @@ class QuitSettle {
       // (2) proc-family children, serially (R-11).
       if (this.proc && typeof this.proc.stopAll === 'function') {
         try { await this.proc.stopAll(); } catch {}
+      }
+      // (3) BUILD 2062 (H-3): disarm the kill switch LAST — the
+      // block held while the tunnels came down; nothing is left
+      // behind after quit. Best-effort, logged, never throws.
+      if (this.killswitch && typeof this.killswitch.disarm === 'function') {
+        try {
+          const r = await this.killswitch.disarm();
+          result.killSwitchDisarmed = !!(r && r.armed === false);
+          this._log('ember-host: quit settle: kill switch disarmed (armed=' + String(r && r.armed) + ')');
+        } catch (e) {
+          this._log('ember-host: quit settle: kill-switch disarm FAILED: ' +
+            String((e && e.message) || e) + ' — the block may survive until reboot or relaunch');
+        }
       }
       return 'done';
     })();
@@ -101,6 +123,11 @@ class QuitSettle {
     this._settled = true;
     if (this.proc && typeof this.proc.killAllSync === 'function') {
       try { this.proc.killAllSync(); } catch {}
+    }
+    /* BUILD 2062 (H-3): sync disarm for the session-end path —
+     * same reason as the async step, best-effort, never throws. */
+    if (this.killswitch && typeof this.killswitch.disarmSync === 'function') {
+      try { this.killswitch.disarmSync(); } catch {}
     }
   }
 }

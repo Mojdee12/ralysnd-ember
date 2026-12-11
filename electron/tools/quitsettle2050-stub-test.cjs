@@ -108,6 +108,52 @@ async function main() {
     await sleep(0);
   }
 
+  /* ---- BUILD 2062 (H-3): disarm LAST, after the tunnels are down ---- */
+  {
+    const order = [];
+    const proc = fakeProc(order);
+    const lantern = { async settleForQuit() { order.push('lantern.settleForQuit'); return { stopped: true }; } };
+    const killswitch = { disarmCalls: 0, async disarm() { this.disarmCalls++; order.push('killswitch.disarm'); return { armed: false, interfaceIndex: 7 }; } };
+    const qs = new QuitSettle({ proc, lantern, log: { log: () => {} }, killswitch });
+    const r = await qs.settleForQuit();
+    ok(order.join('>') === 'lantern.settleForQuit>proc.stopAll>killswitch.disarm',
+      'QS H-3 disarm runs LAST (after Lantern stop + proc stopAll)', order.join('>'));
+    ok(r.killSwitchDisarmed === true, 'QS H-3 settle reports the disarm', JSON.stringify(r));
+    ok(killswitch.disarmCalls === 1, 'QS H-3 disarm runs exactly once');
+  }
+
+  /* ---- H-3: a disarm failure never strands the settle or throws ---- */
+  {
+    const order = [];
+    const proc = fakeProc(order);
+    const killswitch = { async disarm() { order.push('killswitch.disarm'); throw new Error('helper gone'); } };
+    const qs = new QuitSettle({ proc, log: { log: () => {} }, killswitch });
+    const r = await qs.settleForQuit();
+    ok(r.killSwitchDisarmed === false && proc.stopAllCalls === 1, 'QS H-3 disarm failure is logged, settle still completes');
+  }
+
+  /* ---- H-3: syncSettle disarms synchronously (session-end path) ---- */
+  {
+    const order = [];
+    const proc = fakeProc(order);
+    const killswitch = { disarmSyncCalls: 0, disarmSync() { this.disarmSyncCalls++; order.push('killswitch.disarmSync'); } };
+    const qs = new QuitSettle({ proc, log: { log: () => {} }, killswitch });
+    qs.syncSettle();
+    ok(order.join('>') === 'proc.killAllSync>killswitch.disarmSync',
+      'QS H-3 syncSettle disarms after killing the proc family', order.join('>'));
+    ok(killswitch.disarmSyncCalls === 1, 'QS H-3 sync disarm runs once');
+    qs.syncSettle();
+    ok(killswitch.disarmSyncCalls === 2, 'QS H-3 sync disarm is safe to run twice (idempotent helper)');
+  }
+
+  /* ---- H-3: no killswitch dep wired — settle is unchanged ---- */
+  {
+    const proc = fakeProc([]);
+    const qs = new QuitSettle({ proc, log: { log: () => {} } });
+    const r = await qs.settleForQuit();
+    ok(r.killSwitchDisarmed === false && proc.stopAllCalls === 1, 'QS H-3 settle without a killswitch dep still works');
+  }
+
   console.log('--- quitsettle2050: ' + count + ' checks, ' + fails + ' failures');
   process.exit(fails ? 1 : 0);
 }

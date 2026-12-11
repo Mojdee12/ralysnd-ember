@@ -511,6 +511,38 @@ function loadSubs(stub) {
   check('H-2 OQ-2 correction recorded in the delta study', delta.includes('OQ-2 — CLOSED') && delta.includes('recoverCorrupt'));
   check('H-2 OQ-3 recorded as REMAINING (rebase needs Go toolchain)', delta.includes('OQ-3 — REMAINING'));
   check('H-2 OQ-4 recorded as REMAINING / UNPROVEN (real-PC sign-in)', delta.includes('OQ-4 — REMAINING'));
+
+  /* ---------- H-3: kill switch — disarm on quit + Lantern warning ---------- */
+  const qsSrc = src('host/quit-settle.js');
+  check('H-3 quit-settle accepts a killswitch dep', /this\.killswitch = deps\.killswitch/.test(qsSrc));
+  check('H-3 async settle disarms LAST (after proc stopAll)', /proc\.stopAll[\s\S]{0,800}killswitch\.disarm/.test(qsSrc));
+  check('H-3 sync settle disarms (session-end path)', /syncSettle[\s\S]{0,600}disarmSync/.test(qsSrc));
+  check('H-3 disarm failure is logged, never throws the settle', /kill-switch disarm FAILED/.test(qsSrc));
+  const khSrc = src('host/killswitch-helper.js');
+  check('H-3 killswitchDisarmSync exported', khSrc.includes('killswitchDisarmSync') && /module\.exports = \{[^}]*killswitchDisarmSync/.test(khSrc));
+  check('H-3 main.js wires one shared run fn into the settle + router', /const killswitchRun = createKillswitchRun/.test(mainSrc) && /killswitch: \{ disarm:/.test(mainSrc) && /killswitchRun,/.test(mainSrc));
+  check('H-3 Lantern connect-time gap warning exists', /function warnLanternKillSwitchGap/.test(appSrc) && /does not cover Lantern sessions/.test(appSrc));
+  check('H-3 Lantern warning registered on engine words', /engineState\.on\(\(eng, word\) => warnLanternKillSwitchGap\(eng, word\)\)/.test(appSrc));
+  check('H-3 Lantern still NOT in the kill-switch coverage (no silent claim)', /KILLSWITCH_ENGINES = \['v2ray', 'mozilla'\]/.test(appSrc));
+  // killswitchDisarmSync functional: fake helper exes that print the real JSON shape
+  const KH = require(path.join(ROOT, 'host', 'killswitch-helper.js'));
+  const h3tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2062-ks-'));
+  try {
+    const mkFake = (name, body) => {
+      const f = path.join(h3tmp, name);
+      fs.writeFileSync(f, '#!/usr/bin/env node\n' + body + '\n');
+      fs.chmodSync(f, 0o755);
+      return f;
+    };
+    const okExe = mkFake('ks-ok.js', "console.log(JSON.stringify({armed:false,interfaceIndex:7}));");
+    const armedExe = mkFake('ks-armed.js', "console.log(JSON.stringify({armed:true,interfaceIndex:7}));");
+    const badExe = mkFake('ks-bad.js', "console.log('not json');");
+    check('H-3 disarmSync true when the helper reports armed:false', KH.killswitchDisarmSync(okExe) === true);
+    check('H-3 disarmSync false when the helper still reports armed', KH.killswitchDisarmSync(armedExe) === false);
+    check('H-3 disarmSync false on unreadable helper output', KH.killswitchDisarmSync(badExe) === false);
+    check('H-3 disarmSync false on a missing exe (never throws)', KH.killswitchDisarmSync(path.join(h3tmp, 'nope')) === false);
+    check('H-3 disarmSync false on a null exe (never throws)', KH.killswitchDisarmSync(null) === false);
+  } finally { fs.rmSync(h3tmp, { recursive: true, force: true }); }
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));

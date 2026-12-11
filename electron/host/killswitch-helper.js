@@ -113,4 +113,23 @@ function createKillswitchRun(opts) {
   };
 }
 
-module.exports = { createKillswitchRun, killswitchExePath, KILLSWITCH_TIMEOUT_MS };
+/* BUILD 2062 (H-3): the synchronous disarm for the session-end
+ * settle — spawnSync, same exe + ['disarm'], short timeout.
+ * Returns true when the helper reported armed:false, false
+ * otherwise (missing exe, timeout, non-zero exit, unreadable
+ * output). Never throws. Disarming when not armed is a success
+ * no-op in the helper, so this is safe to run twice. */
+const { spawnSync } = require('child_process');
+function killswitchDisarmSync(exePath, opts) {
+  try {
+    if (!exePath) return false;
+    const timeoutMs = (opts && opts.timeoutMs) || 5000;
+    const r = spawnSync(exePath, ['disarm'], { timeout: timeoutMs, windowsHide: true, encoding: 'utf8' });
+    if (!r || r.error || r.status !== 0) return false;
+    const line = String(r.stdout || '').split(/\r?\n/).find((l) => l.trim());
+    if (!line) return false;
+    const parsed = JSON.parse(line);
+    return !!(parsed && typeof parsed === 'object' && parsed.armed === false);
+  } catch { return false; }
+}
+module.exports = { createKillswitchRun, killswitchExePath, killswitchDisarmSync, KILLSWITCH_TIMEOUT_MS };
