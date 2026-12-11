@@ -1000,7 +1000,7 @@ function accountHTML() {
   // the owner's full name). NO Data & privacy / Licences / About card —
   // owner order, added later as real features. Live ids preserved
   // (acct-ver, update-word, acct-svc, acct-svc-val, [data-action=update]).
-  return shellHTML('account', `<div class="head"><div><div class="eyebrow">Profile &middot; Mozilla &middot; Session</div><h1>Account</h1><div class="hint">Your account on this machine.</div></div><div class="hact"><span class="btn btn-ghost" data-action="update">Check for updates</span></div></div>
+  return shellHTML('account', `<div class="head"><div><div class="eyebrow">Profile &middot; Mozilla &middot; Session</div><h1>Account</h1><div class="hint">Your account on this machine.</div></div><div class="hact"><span class="btn btn-ghost" data-action="account-edit-profile">Edit profile</span><span class="btn btn-ghost" data-action="update">Check for updates</span></div></div>
 <div class="grid" style="grid-template-columns:1fr 1fr;flex:1;min-height:0">
  <div style="display:flex;flex-direction:column;gap:16px;min-height:0">
   <div class="panel" style="padding:24px">
@@ -4979,6 +4979,11 @@ function wireAccountPage() {
   };
   bind('account-signout', async () => { await mozillaSignOut(); render(); });
   bind('account-open-mozilla', () => { location.hash = '#/mozilla'; });
+  /* BUILD 2062 FIX (scan L-3): the sample's "Edit profile" header
+   * button — it opens the Firefox account settings in the browser,
+   * where the Mozilla account profile is actually edited (the
+   * sign-in flow already lives on accounts.firefox.com). */
+  bind('account-edit-profile', () => { openExternalUrl('https://accounts.firefox.com/settings'); });
   bind('account-clear-stats', async () => {
     (store.profiles || []).forEach(pr => { pr.upBytes = 0; pr.downBytes = 0; });
     await persistProfiles();

@@ -153,6 +153,8 @@ check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>
     /proofVerifiedAt\(eng\)/.test(appSrc) && /home-proof-verified/.test(appSrc) && /home-switch-server/.test(appSrc) && /verifiedAgoText\(proofVerifiedAt\(eng\)\)/.test(appSrc));
   check('SCAN L-1 the 1 s tick refreshes the Verified-ago line (not behind the clock early-return)',
     appSrc.indexOf("if (v && currentScreen === 'home'") > appSrc.indexOf('telemetryEvery'));
+  check('SCAN L-3 Edit profile opens the Firefox account settings (the only real profile-edit destination)',
+    /account-edit-profile/.test(appSrc) && appSrc.includes("openExternalUrl('https://accounts.firefox.com/settings')"));
 check('APP-A exit-IP probe exists (host verb + trace URL)', src('main.js').includes('fetchTextViaSocksNet') && src('host/http-api.js').includes("pattern: ['api', 'net', 'fetch-text-via-socks']") && src('renderer/controllers.js').includes('cdn-cgi/trace'));
 check('APP-A proof attaches exitIp, paint reads it', src('renderer/controllers.js').includes('r.exitIp') && appSrc.includes('__emberExitIp'));
 check('APP-A V2Ray has one merged Routing & DNS card', src('renderer/templates.json').includes('Routing &amp; DNS') && appSrc.includes("getElementById('v2ray-routing-val')") && appSrc.includes("getElementById('v2ray-dns-val')"));
@@ -1209,6 +1211,154 @@ function loadSubs(stub) {
   // MATRIX-2: the Update handler refreshes the rail counts.
   check('FIX MATRIX-2 Update handler calls refreshRailStates() after re-painting', /paintV2raySubs\(\)\.catch\(\(\) => \{\}\);\s*\/\* BUILD 2062 FIX \(MATRIX-2\)[\s\S]{0,300}refreshRailStates\(\);/.test(appSrc));
 
+
+  // ---------- BUILD 2062 FIX (scan L-5): pin the unpinned new surface ----------
+  {
+    const mainSrcL5 = src('main.js');
+    const httpApiSrc = src('host/http-api.js');
+    const vmgrSrc = src('host/v2ray-manager.js');
+    const profSrc = src('renderer/profiles.js');
+    const subsSrc = src('renderer/v2ray-subs.js');
+    // Source pins (the surface the scan found with zero locks).
+    check('SCAN L-5 deleteEngineConfig exists in main.js and the DELETE /api/engine-configs/:name route calls it',
+      /function deleteEngineConfig\(opts\)/.test(mainSrcL5) && httpApiSrc.includes("pattern: ['api', 'engine-configs', ':name']") && httpApiSrc.includes("needFn('deleteEngineConfig')"));
+    check('SCAN L-5 fetchSubscriptionOnce exists and fetchSubscription tries primary then fallback through it',
+      /async function fetchSubscriptionOnce\(url, pin, headers\)/.test(vmgrSrc) && vmgrSrc.includes('fetchSubscriptionOnce(attemptUrl, pin, headers)'));
+    check('SCAN L-5 boot calls rehydrateProfileCredentials (two-phase vault migration)',
+      /await rehydrateProfileCredentials\(\)/.test(appSrc));
+    check('SCAN L-5 deleteProfileCredentials clears the cache entry and deletes cred:<id>',
+      /vaultedValues\.delete\('cred:'/.test(appSrc) && /secretsDelete\('cred:'/.test(appSrc));
+    check('SCAN L-5 guardianTest runs the real core test and paints the measured result',
+      /CTRLS\.mozilla\.runTest\(\)/.test(appSrc) && /paintGuardianPanel\(st, t\)/.test(appSrc));
+    check('SCAN L-5 v2ray-subs subscriptionUrl resolves the vaulted URL first',
+      subsSrc.includes("vaultGet('suburl:'"));
+
+    // --- Functional: profiles.js pure surface (resolveDnsHosts pins
+    // the isIpLiteral validator; profileSecretsOf; clashEntryToProfile).
+    const extractFrom = (text, name) => {
+      const start = text.search(new RegExp('(?:async )?function ' + name + '\\('));
+      if (start < 0) return null;
+      const open = text.indexOf('{', start);
+      if (open < 0) return null;
+      let depth = 0;
+      for (let i = open; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '{') depth++;
+        else if (ch === '}') { depth--; if (depth === 0) return text.slice(start, i + 1); }
+      }
+      return null;
+    };
+    const profCtx = vm.createContext({ console, Buffer, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob });
+    for (const fn of ['resolveDnsHosts', 'profileSecretsOf', 'clashEntryToProfile', 'parseLink', 'b64EncodeText', 'b64DecodeText', 'parseVmess', 'normalizeProfile', 'newId', 'safeName', 'validPort']) {
+      const code = extractFrom(profSrc, fn);
+      if (code) vm.runInContext(code, profCtx);
+    }
+    vm.runInContext("const CREDENTIAL_PARAM_KEYS = ['uuid', 'password', 'quicKey'];", profCtx);
+    check('SCAN L-5 resolveDnsHosts accepts 1.2.3.4 + 2001:db8::1, rejects 999.999.999.999 + deadbeef',
+      (() => {
+        try {
+          const ok = vm.runInContext("resolveDnsHosts({ dnsHosts: [{ host: 'example.com', addresses: ['1.2.3.4', '2001:db8::1'] }] })", profCtx);
+          if (!ok || ok['example.com'] === undefined) return false;
+          for (const bad of ['999.999.999.999', 'deadbeef', '12345']) {
+            try { vm.runInContext(`resolveDnsHosts({ dnsHosts: [{ host: 'h.example', addresses: ['${bad}'] }] })`, profCtx); return false; }
+            catch (e) { if (!/invalid IP/.test(String(e && e.message || e))) return false; }
+          }
+          return true;
+        } catch (e) { return false; }
+      })());
+    check('SCAN L-5 profileSecretsOf extracts uuid/password/link, skips empty values',
+      (() => {
+        try {
+          const r = vm.runInContext("profileSecretsOf({ params: { uuid: 'u-1', password: '', quicKey: 'k' }, link: 'vless://x' })", profCtx);
+          return r && r.uuid === 'u-1' && r.quicKey === 'k' && !('password' in r) && r.link === 'vless://x';
+        } catch (e) { return false; }
+      })());
+    check('SCAN L-5 clashEntryToProfile converts a vmess entry and requires a uuid',
+      (() => {
+        try {
+          const p = vm.runInContext("clashEntryToProfile({ name: 'T1', type: 'vmess', server: 'vm.example.net', port: 443, uuid: '11111111-2222-3333-4444-555555555555', tls: true })", profCtx);
+          if (!p || p.protocol !== 'vmess' || p.address !== 'vm.example.net') return false;
+          try { vm.runInContext("clashEntryToProfile({ name: 'T2', type: 'vmess', server: 'vm.example.net' })", profCtx); return false; }
+          catch (e) { return /no uuid/.test(String(e && e.message || e)); }
+        } catch (e) { return false; }
+      })());
+
+    // --- Functional: app.js fetchSubscriptionBody + subscriptionUrl.
+    const l5Ctx = vm.createContext({
+      console, Buffer, URL, URLSearchParams,
+      window: {},
+      store: { lanternSessions: [] },
+      CTRLS: {
+        svc: async (m) => { if (m === 'v2ray.fetchSubscription') throw new Error('Unknown service method: v2ray.fetchSubscription'); throw new Error('bad svc ' + m); },
+        lantern: { selected: async () => ({ name: 'Frankfurt, DE', ping: 84 }) },
+        mozilla: {
+          runTest: async () => ({ ok: true, total_ms: 123, exit_country: 'DE' }),
+          guardianStatus: async () => ({ relay: 'on' }),
+        },
+      },
+      apiPost: async () => { throw new Error('apiPost must not be called in the pin-refusal test'); },
+      secretsGet: async (k) => (k === 'suburl:s1' ? 'https://sub.example/x' : null),
+      storeSet: async (k, v) => { l5Ctx.store[k] = v; },
+      showSvcNote: (m) => { l5Ctx.__notes.push(m); },
+      __notes: [],
+      __painted: [],
+      __paintCalls: 0,
+      document: { querySelector: () => ({ textContent: 'Test' }) },
+    });
+    vm.runInContext('let currentLanternSession = null;', l5Ctx);
+    vm.runInContext('const LANTERN_SESSION_CAP = 30;', l5Ctx);
+    vm.runInContext('function lanternSessions() { return Array.isArray(store.lanternSessions) ? store.lanternSessions : []; }', l5Ctx);
+    vm.runInContext('async function persistLanternSessions() { await storeSet("lanternSessions", lanternSessions()).catch(() => {}); }', l5Ctx);
+    vm.runInContext('function paintLanternSessions() { __paintCalls++; }', l5Ctx);
+    vm.runInContext('function paintGuardianPanel(st, t) { __painted.push([st, t]); }', l5Ctx);
+    for (const fn of ['fetchSubscriptionBody', 'subscriptionUrl', 'startLanternSession', 'closeLanternSession', 'guardianTest']) {
+      const code = fixFn(fn);
+      if (!code) throw new Error('L-5: could not extract ' + fn);
+      vm.runInContext(code, l5Ctx);
+    }
+    check('SCAN L-5 fetchSubscriptionBody refuses a pinned fetch when the host verb is unavailable (never unpinned)',
+      await (async () => {
+        try { await vm.runInContext("fetchSubscriptionBody('https://sub.example/x', '', { pin: 'aabb' })", l5Ctx); return false; }
+        catch (e) { return /fetch refused rather than unpinned/.test(String(e && e.message || e)); }
+      })());
+    check('SCAN L-5 fetchSubscriptionBody returns the host text when the pinned verb answers',
+      await (async () => {
+        vm.runInContext("CTRLS.svc = async () => ({ text: 'vless://body' });", l5Ctx);
+        const t = await vm.runInContext("fetchSubscriptionBody('https://sub.example/x', '', { pin: 'aabb' })", l5Ctx);
+        vm.runInContext("CTRLS.svc = async (m) => { throw new Error('Unknown service method: ' + m); };", l5Ctx);
+        return t === 'vless://body';
+      })());
+    check('SCAN L-5 subscriptionUrl prefers the inline URL, then the vault, then empty',
+      await (async () => {
+        const a = await vm.runInContext("subscriptionUrl({ url: 'https://inline.example/y' })", l5Ctx);
+        const b = await vm.runInContext("subscriptionUrl({ id: 's1' })", l5Ctx);
+        const c = await vm.runInContext("subscriptionUrl({ id: 'nope' })", l5Ctx);
+        return a === 'https://inline.example/y' && b === 'https://sub.example/x' && c === '';
+      })());
+    check('SCAN L-5 startLanternSession records an open session and closeLanternSession ends it with the exit',
+      await (async () => {
+        vm.runInContext('startLanternSession();', l5Ctx);
+        await new Promise(r => setTimeout(r, 50));
+        const open = vm.runInContext('lanternSessions()[0]', l5Ctx);
+        if (!open || open.endedAt || open.exit !== 'Frankfurt, DE') return false;
+        await vm.runInContext('closeLanternSession();', l5Ctx);
+        const closed = vm.runInContext('lanternSessions()[0]', l5Ctx);
+        return !!closed && !!closed.endedAt && closed.exit === 'Frankfurt, DE' && vm.runInContext('window.__emberLanternLastExit', l5Ctx) === 'Frankfurt, DE';
+      })());
+    check('SCAN L-5 guardianTest runs the real core test and paints the measured result',
+      await (async () => {
+        await vm.runInContext('guardianTest();', l5Ctx);
+        const painted = vm.runInContext('__painted', l5Ctx);
+        const notes = vm.runInContext('__notes', l5Ctx);
+        return painted.length === 1 && painted[0][1] && painted[0][1].total_ms === 123 && notes.some(n => /123 ms/.test(n));
+      })());
+
+    // NOTE (L-5): the pin/fallback BEHAVIOUR (match, mismatch, no-cert,
+    // malformed pin, fallback-once) is already locked functionally by
+    // the O-3 block above (httpsStubFor + fakeRes, two-macrotask
+    // delivery); duplicating it here would only re-test the same
+    // surface. L-5 keeps the fetchSubscriptionOnce source pin above.
+  }
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('SUITE CRASH: ' + (e && e.stack || e)); process.exit(1); });

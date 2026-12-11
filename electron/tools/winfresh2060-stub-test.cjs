@@ -337,6 +337,10 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
   const acctSrc = stripComments(extractFn(appSrc, 'accountHTML'));
   ok(acctSrc.includes('Ralysnd') && !acctSrc.includes('Data & privacy') && !acctSrc.includes('Licences') && !acctSrc.includes('About'),
     'W-7: Account page shows "Ralysnd" and NO Data & privacy / Licences / About card (owner order)');
+  /* BUILD 2062 FIX (scan L-3): the sample's Edit profile header
+   * button ships, wired to the Firefox account settings. */
+  ok(acctSrc.includes('Edit profile') && acctSrc.includes('data-action="account-edit-profile"'),
+    'W-7: Account page ships the Edit profile header button (L-3)');
   const setcards = (tpl.settings.match(/setcard/g) || []).length;
   /* BUILD 2062 FIX (Appearance-B): 15 -> 14 by design — the whole
    * "Traffic & groups" section was dropped (empty after pruning:
