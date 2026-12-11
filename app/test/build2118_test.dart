@@ -46,7 +46,7 @@ void main() {
     // PIN UPDATED by build 2180: version pin re-pointed 2179 → 2180.
     // PIN UPDATED by build 2181: version pin re-pointed 2180 → 2181.
     // PIN UPDATED by build 2182: version pin re-pointed 2181 → 2182.
-    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2183'));
+    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2184'));
   });
 
   test('backdrop asset is a 3200px WebP over 600 KB', () {

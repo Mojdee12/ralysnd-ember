@@ -15,7 +15,7 @@
 //    completes under a long one — these fail if the setting were
 //    ignored at any layer the Dart side controls;
 //  - the widget: the V2Ray section shows the "Delay test timeout"
-//    chip row after "Test All parallelism", and tapping a chip
+//    chip row after "Group ping parallelism", and tapping a chip
 //    sets the setting and persists it.
 
 import 'dart:io';
@@ -229,9 +229,10 @@ void main() {
         find.text('How long each test request waits for an answer'),
         findsOneWidget,
       );
-      // The row sits directly after Test All parallelism, in the
-      // same delay-test family of the V2Ray section.
-      expect(find.text('Test All parallelism'), findsOneWidget);
+      // The row sits directly after Group ping parallelism
+      // (renamed build 2184 Low-4), in the same delay-test
+      // family of the V2Ray section.
+      expect(find.text('Group ping parallelism'), findsOneWidget);
       // Every offered choice is on the row. '3s' and '15s' occur
       // nowhere else on the page; '5s'/'8s'/'10s'/'20s' also
       // appear on the Reconnect delay row, so those are only
@@ -261,7 +262,7 @@ void main() {
       expect(xray.settings.delayTestTimeoutSec, 8);
     });
 
-    test('the row is present in source after Test All parallelism', () {
+    test('the row is present in source after Group ping parallelism', () {
       // A source pin against silent removal: the widget test
       // above proves the row renders; this pins the placement.
       final src = File(
@@ -270,10 +271,11 @@ void main() {
       // PIN UPDATED by build 2167 (WS4): both labels are
       // localized — the indexOf pins now anchor on the ARB key
       // names at their label call sites in ember_settings.dart
-      // (emberSettingsTestAllParallelism, en 'Test All
-      // parallelism', still sits before
+      // (emberSettingsGroupPingParallelism, en 'Group ping
+      // parallelism' — renamed build 2184 Low-4, still
+      // sits before
       // emberSettingsDelayTestTimeout, en 'Delay test timeout').
-      final parallelismAt = src.indexOf('emberSettingsTestAllParallelism');
+      final parallelismAt = src.indexOf('emberSettingsGroupPingParallelism');
       final timeoutAt = src.indexOf('emberSettingsDelayTestTimeout');
       expect(parallelismAt, isNonNegative);
       expect(timeoutAt, greaterThan(parallelismAt));

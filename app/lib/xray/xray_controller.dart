@@ -813,8 +813,9 @@ class XrayController extends ChangeNotifier {
   /// start could also resurrect a just-stopped manual scan.
   /// The pipeline now claims `scanRunning` for its run (no
   /// manual scan can start inside it), cancels on its own
-  /// flag (set by [stopTestAll] too), and builds `testedIds`
-  /// only from profiles `testDelay` actually completed.
+  /// flag (set by [stopTestAll] too), and builds its
+  /// tested-evidence list only from profile objects
+  /// `testDelay` actually completed.
   bool _pipelineCancel = false;
 
   // ---- Adaptive failover (build 2026, Stage A) -----------------
@@ -953,10 +954,10 @@ class XrayController extends ChangeNotifier {
   /// probe fires without user action on re-proof failure
   /// and adoption-proof failure — but only once per
   /// session: without this latch the re-proof cadence
-  /// would re-fire it on every failed re-check. The probe
-  /// itself stays automatic (its results on failure are
-  /// the point of the diagnostics bundle) and sends no
-  /// user data — HEAD `/` to 4 fixed hosts through the
+  /// would re-fire it on every failed re-check. Build
+  /// 2184 (Low-7): the automatic probe only runs while
+  /// autoFreezeDiagnostics is ON (DEFAULT OFF). It sends
+  /// no user data — HEAD `/` to 4 fixed hosts through the
   /// tunnel, SOCKS credentials only to the loopback
   /// SOCKS, one journal line per domain. The owner's
   /// manual Run Check bypasses this latch (it passes
@@ -5235,14 +5236,21 @@ class XrayController extends ChangeNotifier {
   /// pipeline — runs in the background after a refresh
   /// (never blocks the refresh itself). Tests up to
   /// [subPipelineTestCap] of the subscription's profiles,
-  /// then dedupes the fetch (keeps one copy, counts the
-  /// rest), deletes the dead, and sorts the survivors by
+  /// confirmation-retests the failures (build 2184, Low 2:
+  /// deletion needs two consecutive failures), then
+  /// dedupes the fetch (keeps one copy, counts the
+  /// rest), deletes the twice-failed dead, and sorts the
+  /// survivors by
   /// delay. Skipped while a delay scan is running — and it
   /// claims [scanRunning] for its own run, on its own
   /// cancel flag (build 2183, W-REVIEWFIX B-1), so no
   /// manual scan can start inside it and a Stop mid-run
-  /// deletes nothing. The one-line report lands on the
-  /// subscription and in the journal.
+  /// deletes nothing. The run snapshots the member objects
+  /// at start and applies only to that snapshot's
+  /// intersection with the live membership (adversarial
+  /// M-c): profiles arriving mid-run are left untouched.
+  /// The one-line report lands on the subscription and in
+  /// the journal.
   /// Test seam for the B-1 lock: runs the subscription
   /// pipeline directly (the product entry is the background
   /// call from the refresh path, gated by
@@ -5254,69 +5262,196 @@ class XrayController extends ChangeNotifier {
   Future<void> _runSubPipeline(Subscription sub) async {
     if (!subscriptions.contains(sub)) return;
     if (scanRunning) return;
-    final members = profilesOf(sub);
-    if (members.isEmpty) return;
-    final toTest = members.take(subPipelineTestCap).toList();
+    // Adversarial M-c: snapshot the subscription's member
+    // OBJECTS at run start. Everything this run may
+    // dedupe, sort or delete is bounded to this snapshot;
+    // a profile arriving mid-run (a refresh, an import, a
+    // same-id replacement) holds no evidence from this
+    // run and is left untouched at apply time.
+    final snapshot = profilesOf(sub);
+    if (snapshot.isEmpty) return;
+    final toTest = snapshot.take(subPipelineTestCap).toList();
+    final subLabel = sub.name.isEmpty
+        ? (Uri.tryParse(sub.url)?.host ?? 'a subscription')
+        : sub.name;
     // Build 2183 (W-REVIEWFIX B-1): claim the scan, so no
     // manual scan can start mid-pipeline and no `_scanCancel
     // = false` here can resurrect a just-stopped one. The
     // funnel runs on the pipeline's OWN cancel flag, and
-    // `testedIds` is built only from profiles `testDelay`
-    // actually completed — a profile the funnel never
-    // reached keeps its stale verdict and is never deleted
-    // as dead (see [deadProfiles]' own invariant).
+    // `testedProfiles` is built only from profiles
+    // `testDelay` actually completed — a profile the funnel
+    // never reached keeps its stale verdict and is never
+    // deleted as dead (see [deadProfiles]' own invariant).
+    // Build 2184 (Low 2/3): a first-pass failure is only a
+    // candidate — it is confirmation-retested and deleted
+    // solely on a SECOND consecutive failure; the funnel
+    // is exception-wrapped and every scan/cancel/progress
+    // field resets in the finally, so a throw can neither
+    // delete on stale evidence nor leave a stuck scan.
+    // Adversarial M-c: the evidence lists hold the tested
+    // OBJECTS, never ids — a same-id twin must not inherit
+    // another profile's failures.
     _pipelineCancel = false;
+    scanPhase = 'real';
+    scanTotal = toTest.length;
+    scanDone = 0;
+    scanAlive = 0;
     scanRunning = true;
-    final testedIds = <String>{};
+    final testedProfiles = <Profile>[];
+    final confirmedDeadProfiles = <Profile>[];
+    var confirmationRetests = 0;
     try {
-      await _funnelPool(toTest, 4, (p) async {
-        await testDelay(p);
-        testedIds.add(p.id);
-      }, cancelled: () => _pipelineCancel);
-    } finally {
-      scanRunning = false;
-    }
-    // A stop mid-run deletes NOTHING: the funnel only
-    // reached a fraction of `toTest`, and the rest still
-    // carry whatever verdicts an earlier run left.
-    if (_pipelineCancel) {
+      try {
+        await _funnelPool(toTest, 4, (p) async {
+          await testDelay(p);
+          if (!testedProfiles.any((t) => identical(t, p))) {
+            testedProfiles.add(p);
+          }
+          scanDone++;
+          if (p.delayMs >= 0) scanAlive++;
+          _notifyScanProgress();
+        }, cancelled: () => _pipelineCancel);
+        if (!_pipelineCancel) {
+          // Confirmation retest (Low 2): only this run's
+          // completed, unstarred failures. Starred profiles
+          // are never deleted, so retesting them would burn
+          // a core for a verdict nobody acts on; inconclusive
+          // outcomes (no-network / sidecar-busy / gateway)
+          // carry delayFailed=false and are not candidates.
+          final candidates = [
+            for (final p in toTest)
+              if (testedProfiles.any((t) => identical(t, p)) &&
+                  p.delayFailed &&
+                  !p.starred)
+                p,
+          ];
+          if (candidates.isNotEmpty) {
+            confirmationRetests = candidates.length;
+            // Progress honesty: the retest is real extra
+            // work, so the total grows instead of the bar
+            // sitting at 100% while cores still run.
+            scanTotal += candidates.length;
+            _notifyScanProgress();
+            await _funnelPool(candidates, 4, (p) async {
+              await testDelay(p);
+              scanDone++;
+              if (p.delayMs >= 0) {
+                scanAlive++;
+              } else if (p.delayFailed && !p.starred) {
+                // Second consecutive failure — and only
+                // this — makes the profile deletable. A
+                // retest that succeeds or turns inconclusive
+                // (delayFailed=false) leaves it kept. The
+                // star is re-read here, so starring during
+                // the retest still saves the profile.
+                if (!confirmedDeadProfiles.any((t) => identical(t, p))) {
+                  confirmedDeadProfiles.add(p);
+                }
+              }
+              _notifyScanProgress();
+            }, cancelled: () => _pipelineCancel);
+          }
+        }
+      } catch (e) {
+        // Low 3: a funnel throw (e.g. testDelay's sidecar
+        // teardown) deletes NOTHING — the evidence is
+        // partial — and is journaled + surfaced on the
+        // subscription instead of escaping the unawaited
+        // refresh-path call as an unhandled async error.
+        // Only the error TYPE is recorded: an exception
+        // message can carry a config address or credential.
+        sub.lastPipelineReport =
+            'Update pipeline failed — nothing deleted.';
+        diagnostics.add(
+          'subscription',
+          '$subLabel: update pipeline failed (${e.runtimeType}) '
+              '— nothing deleted.',
+          ok: false,
+        );
+        return;
+      }
+      // A stop mid-run deletes NOTHING: the funnel only
+      // reached a fraction of `toTest`, and the rest still
+      // carry whatever verdicts an earlier run left. The
+      // same holds for a stop during the confirmation
+      // retest — partial second-pass evidence deletes
+      // nothing either.
+      if (_pipelineCancel) {
+        diagnostics.add(
+          'subscription',
+          '$subLabel: update pipeline stopped — nothing deleted.',
+          ok: false,
+        );
+        return;
+      }
+      if (!subscriptions.contains(sub)) return;
+      // Adversarial M-c: plan ONLY the snapshot
+      // intersection — snapshot objects still in the
+      // subscription, matched by identity. A refresh
+      // landing mid-run replaces profile objects under the
+      // same ids; the replacements (and any other arrival)
+      // are not deduped, sorted or deleted on this run's
+      // stale evidence, and snapshot members removed or
+      // moved mid-run are neither resurrected nor counted
+      // as pipeline deletions. The report names both.
+      final split = pipelineSnapshotIntersection(
+        snapshot: snapshot,
+        current: profilesOf(sub),
+      );
+      final plan = planSubscriptionPipeline(
+        split.intersection,
+        testedProfiles: testedProfiles,
+        confirmedDeadProfiles: confirmedDeadProfiles,
+        confirmationRetests: confirmationRetests,
+        total: snapshot.length,
+        arrivedMidRun: split.arrived.length,
+        goneMidRun: split.gone,
+      );
+      // Slot-fill apply: only the intersection's slots in
+      // the full list change. Arrivals and every other
+      // profile keep their object and relative order; the
+      // list object itself is mutated in place, as before.
+      final applied = applyPipelineSurvivors(
+        all: profiles,
+        intersection: split.intersection,
+        survivors: plan.survivors,
+      );
+      profiles
+        ..clear()
+        ..addAll(applied);
+      sub.profileCount = profilesOf(sub).length;
+      sub.lastPipelineReport = plan.report.line;
       diagnostics.add(
         'subscription',
-        '${sub.name.isEmpty ? (Uri.tryParse(sub.url)?.host ?? 'a subscription') : sub.name}: '
-            'update pipeline stopped — nothing deleted.',
+        '$subLabel: ${plan.report.line}',
+        ok: true,
+      );
+      await _save();
+    } catch (e) {
+      // Apply/save phase (Low 3): the plan may already be
+      // in memory, so this must NOT claim "nothing
+      // deleted" — it journals the failure honestly and
+      // the finally still resets the scan state.
+      sub.lastPipelineReport =
+          'Update pipeline failed while applying results.';
+      diagnostics.add(
+        'subscription',
+        '$subLabel: update pipeline failed while applying '
+            'results (${e.runtimeType}).',
         ok: false,
       );
-      return;
+    } finally {
+      // Low 3: no path — success, stop, funnel throw,
+      // apply throw — leaves a stuck scan or a latched
+      // cancel behind.
+      scanRunning = false;
+      scanPhase = '';
+      scanDone = 0;
+      scanTotal = 0;
+      scanAlive = 0;
+      _pipelineCancel = false;
+      if (!_disposed) notifyListeners();
     }
-    if (!subscriptions.contains(sub)) return;
-    final current = profilesOf(sub);
-    final plan = planSubscriptionPipeline(
-      current,
-      testedIds: testedIds,
-      total: members.length,
-    );
-    final firstIndex = profiles.indexWhere(
-      (p) => p.subscriptionId == sub.id,
-    );
-    profiles.removeWhere((p) => p.subscriptionId == sub.id);
-    if (firstIndex >= 0) {
-      profiles.insertAll(
-        firstIndex.clamp(0, profiles.length),
-        plan.survivors,
-      );
-    } else {
-      profiles.addAll(plan.survivors);
-    }
-    sub.profileCount = plan.survivors.length;
-    sub.lastPipelineReport = plan.report.line;
-    diagnostics.add(
-      'subscription',
-      '${sub.name.isEmpty ? (Uri.tryParse(sub.url)?.host ?? 'a subscription') : sub.name}: '
-          '${plan.report.line}',
-      ok: true,
-    );
-    await _save();
-    notifyListeners();
   }
 
   /// Build 2095 (V2Ray journey audit #7): the counts are
@@ -8006,6 +8141,13 @@ class XrayController extends ChangeNotifier {
   @visibleForTesting
   int get mtuRetryOverrideForTest => _mtuRetryOverride;
 
+  /// Test seam for the Low-5 lock: the retry's arming
+  /// flag itself. A throwing disconnect inside
+  /// `retryWithLoweredMtu` must leave this false, or every
+  /// later manual disconnect would keep the override.
+  @visibleForTesting
+  bool get mtuRetryArmedForTest => _mtuRetryArmed;
+
   /// Build 2183 (feature #3): the last confirmed session
   /// freeze ("session froze after N seconds"), or null
   /// when no freeze has been confirmed this run. The
@@ -8107,8 +8249,17 @@ class XrayController extends ChangeNotifier {
       'Retrying with a lowered MTU ($lowered instead of $effective).',
     );
     lastFreezeFinding = null;
-    await disconnect();
-    _mtuRetryArmed = false;
+    // Build 2184 (Low-5): disarm in finally — a throwing
+    // disconnect must not leave the flag armed, or every
+    // later manual disconnect would keep the override
+    // (disconnect() clears it only while disarmed) and it
+    // would leak into an unrelated connect. The throw
+    // still propagates; no reconnect is attempted.
+    try {
+      await disconnect();
+    } finally {
+      _mtuRetryArmed = false;
+    }
     await connect();
   }
 
@@ -8648,7 +8799,13 @@ class XrayController extends ChangeNotifier {
             ? _sessionMtuOverride
             : settings.tunnelMtu,
       );
-      if (freeze != null) {
+      // Build 2184 (Low-7): the finding + its journal
+      // line are automatic diagnostics — gated by
+      // autoFreezeDiagnostics (DEFAULT OFF). Off, no
+      // finding is recorded and nothing is journaled for
+      // it; the watchdog's escalation below (its own
+      // switch) is unaffected.
+      if (freeze != null && settings.autoFreezeDiagnostics) {
         lastFreezeFinding = freeze;
         diagnostics.add(
           'watchdog',
@@ -12540,9 +12697,7 @@ class XrayController extends ChangeNotifier {
       // Quarantined slots read as `out` with no delay.
       diagnostics.add(
         'connect',
-        'Balancer pool: ${[
-          for (var i = 0; i < snapshot.slotNodes.length; i++)
-            'slot $i ${snapshot.slotNodes[i]} '
+        'Balancer pool: ${[for (var i = 0; i < snapshot.slotNodes.length; i++) 'slot $i ${ snapshot.slotNodes[ i]} '
                 '${snapshot.quarantinedNodeIds.contains(snapshot.slotNodes[i]) ? 'out' : '${snapshot.lastLatencyMs[snapshot.slotNodes[i]] ?? 0} ms'}',
         ].join(', ')}.',
         ok: true,
@@ -15916,14 +16071,26 @@ class XrayController extends ChangeNotifier {
   /// re-proof cadence must not re-fire it on every failed
   /// re-check. The probe sends no user data (fixed hosts
   /// only, HEAD `/`, SOCKS credentials stay on the
-  /// loopback SOCKS), so keeping it automatic is safe and
-  /// its failure results stay in the next diagnostics
-  /// export. The owner's manual Run Check leaves this off
+  /// loopback SOCKS). Build 2184 (Low-7): automatic runs
+  /// require autoFreezeDiagnostics ON (DEFAULT OFF). The
+  /// owner's manual Run Check leaves oncePerSession off
   /// and always re-probes.
   Future<Map<String, int>> runLiveDomainProbe({
     Future<int> Function(int port, String host)? probe,
     bool oncePerSession = false,
   }) async {
+    // Build 2184 (Low-7): the AUTOMATIC probe (the two
+    // oncePerSession call sites) is gated by
+    // autoFreezeDiagnostics, DEFAULT OFF — off, it never
+    // fires and journals nothing. The gate sits before
+    // the once-per-session latch, so turning the switch
+    // on mid-session still allows that session's one
+    // automatic run. The owner's manual Run Check
+    // (oncePerSession: false) is user-initiated and
+    // always runs, as does the diagnostics Share.
+    if (oncePerSession && !settings.autoFreezeDiagnostics) {
+      return const {};
+    }
     if (_liveProbeInFlight || !state.running) return const {};
     final sinceMs = state.sinceMs;
     if (oncePerSession && _liveProbeAutoRunFor == sinceMs) {

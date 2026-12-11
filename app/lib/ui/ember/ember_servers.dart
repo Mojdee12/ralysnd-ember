@@ -1110,12 +1110,18 @@ class _V2rayServersState extends State<_V2rayServers> {
                 selSubF.bestPingName,
                 selSubF.bestPingMs,
                 selSubF.lastPingMs,
+                // Build 2184 (Low 6): derive from this
+                // group's own stored delays (the rows'
+                // source), scoped to the group — never the
+                // whole store, never a global ping.
+                profiles: xray.profilesOf(selSubF),
               )
             : pingSummaryText(
                 l,
                 xray.settings.looseBestPingName,
                 xray.settings.looseBestPingMs,
                 xray.settings.looseLastPingMs,
+                profiles: xray.looseProfiles,
               );
         // The pushed page's top row state (pageLead mode):
         // derived exactly like _StatusStrip below.

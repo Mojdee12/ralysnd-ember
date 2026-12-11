@@ -671,7 +671,18 @@ void main() {
     });
 
     test('the completion sweep keeps one previous APK (rollback)', () {
-      expect(up, contains('others.sublist(1)'));
+      // PIN UPDATED by build 2184 (Low 1 + adversarial
+      // L-a): the inline others.sublist(1) completion
+      // sweep is superseded by the shared pruneUpdateApks
+      // (newest-2 total INCLUDING the spared candidate
+      // and current build, exact bound
+      // max(2, protected present), skipped while the
+      // current build is unknown) — behaviour pinned in
+      // build2184_delta_test.dart, shape pinned here.
+      expect(up, contains('pruneUpdateApks('));
+      expect(up, contains('keepPaths: {target.path}'));
+      expect(up, contains('currentBuild: currentBuild'));
+      expect(up, isNot(contains('others.sublist(1)')));
     });
 
     test('a stranded APK is re-offered only after verification', () {

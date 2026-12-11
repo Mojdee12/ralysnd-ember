@@ -1755,9 +1755,6 @@ class AppLocalizationsFa extends AppLocalizations {
   String get perAppProxy => 'مسیریابی به‌ازای هر برنامه';
 
   @override
-  String get pingAll => 'پینگ همه';
-
-  @override
   String get pingLabel => 'پینگ';
 
   @override
@@ -1888,30 +1885,32 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get smartIranSubtitle =>
-      'سایت‌ها و برنامه‌های ایرانی بدون VPN، مستقیم';
+      'برنامه‌ها و سایت‌های ایرانی در روش‌های پوشش‌داده‌شده مستقیم می‌روند';
 
   @override
   String get smartIranExplain =>
-      'قرار است با روشن بودن، در همهٔ روش‌های اتصال برنامه: (۱) برنامه‌های ایرانی مثل بانک‌ها، اسنپ، دیوار، بله و روبیکا کاملاً بیرون از VPN می‌مانند و VPN را نمی‌بینند؛ (۲) آی‌پی‌های ایران از تونل بیرون می‌روند؛ (۳) همهٔ دامنه‌های .ir و ده‌ها هزار سایت ایرانی دیگر (حتی آن‌هایی که خارج از ایران میزبانی می‌شوند) مستقیم باز می‌شوند. سرعت سایت‌های داخلی بالا می‌رود، حجم VPN مصرف نمی‌شود و سایت‌هایی که با VPN باز نمی‌شوند درست کار می‌کنند. از اتصال بعدیِ بعد از روشن کردن اعمال می‌شود.';
+      'پوشش به روش اتصال بستگی دارد. در V2Ray (از جمله انتقال‌های RegionHop و DNSTT و OLCRTC): (1) برنامه‌های ایرانی مثل بانک‌ها، اسنپ، دیوار، بله و روبیکا کاملاً بیرون از VPN می‌مانند؛ (2) آی‌پی‌های ایران از تونل بیرون می‌روند؛ و (3) دامنه‌های .ir و ده‌ها هزار سایت ایرانی دیگر مستقیم باز می‌شوند. در bridge لایهٔ 3 (فقط وقتی تنظیم L3 bridge روشن است، برای پروفایل‌های WireGuard/Tailscale): مورد (1) به‌علاوهٔ فقط دامنه‌های .ir — بدون آی‌پی‌های ایران و بدون فهرست گسترده‌تر سایت‌ها. در Mozilla و WARP و MASQUE فقط مورد (1) اعمال می‌شود. Lantern، OpenVPN، Psiphon، URnetwork و WireGuard مستقل پوشش داده نمی‌شوند. از اتصال بعدیِ بعد از روشن کردن اعمال می‌شود.';
 
   @override
   String get smartIranLists => 'فهرست‌ها';
 
   @override
-  String get smartIranIpRanges => 'رنج‌های آی‌پی ایران';
+  String get smartIranIpRanges => 'رنج‌های آی‌پی ایران (فقط V2Ray)';
 
   @override
   String get smartIranDomains => 'دامنه‌های ایرانی';
 
   @override
-  String get smartIranDomainsValue => 'همهٔ .ir + حدود ۵۷٬۰۰۰ سایت';
+  String get smartIranDomainsValue =>
+      'V2Ray: همهٔ .ir + حدود 57,000 سایت · bridge: فقط .ir';
 
   @override
   String get smartIranListsNote =>
       'منبع: Chocolate4U/Iran-v2ray-rules که هر روز ساخته می‌شود. این بیلد فهرست‌های روز ساخت را همراه دارد؛ به‌روزرسانی خودکار در بیلد بعدی می‌آید.';
 
   @override
-  String get smartIranAppsOutside => 'برنامه‌هایی که بیرون از VPN می‌مانند';
+  String get smartIranAppsOutside =>
+      'برنامه‌هایی که در روش‌های پوشش‌داده‌شده بیرون می‌مانند';
 
   @override
   String get smartIranNoIranianApp => 'برنامهٔ ایرانی‌ای پیدا نشد';
@@ -1927,7 +1926,7 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get smartIranAppsNote =>
-      'برنامه‌های ایرانی خودکار پیدا می‌شوند؛ هر کدام را می‌توانید خاموش کنید یا برنامهٔ دیگری اضافه کنید.';
+      'در روش‌های پوشش‌داده‌شده، برنامه‌های ایرانی خودکار پیدا می‌شوند؛ هر کدام را می‌توانید خاموش کنید یا برنامهٔ دیگری اضافه کنید.';
 
   @override
   String get smartIranNoApps => 'فهرست برنامه‌های نصب‌شده خوانده نشد.';
@@ -1975,9 +1974,6 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get tagline => 'امن • سریع • خصوصی';
-
-  @override
-  String get testAllDelays => 'تست همه';
 
   @override
   String get tuicNote =>
@@ -2626,6 +2622,13 @@ class AppLocalizationsFa extends AppLocalizations {
   String get emberSettingsConnectedButBlockedAlert => 'هشدار متصل-اما-مسدود';
 
   @override
+  String get emberSettingsAutoFreezeDiagnostics => 'تشخیص خودکار فریز و تونل';
+
+  @override
+  String get emberSettingsAutoFreezeDiagnosticsSub =>
+      'ثبت یافتهٔ فریز و آزمون 4 سایت ثابت از داخل تونل هنگام ناموفق بودن اثبات اتصال. خاموش: هیچ‌چیز خودکار اجرا نمی‌شود؛ بررسی دستی همچنان کار می‌کند';
+
+  @override
   String get emberSettingsConnectionColumns => 'ستون‌های اتصال';
 
   @override
@@ -2643,7 +2646,8 @@ class AppLocalizationsFa extends AppLocalizations {
   String get emberSettingsCoreSettings => 'تنظیمات هسته';
 
   @override
-  String get emberSettingsCoresTestingAtOnce => 'هسته‌های در حال آزمون هم‌زمان';
+  String get emberSettingsCoresTestingAtOnceWhen =>
+      'هسته‌های در حال آزمون هم‌زمان هنگام پینگ یک اشتراک یا گروه';
 
   @override
   String get emberSettingsCouldNotBeRead =>
@@ -3564,7 +3568,7 @@ class AppLocalizationsFa extends AppLocalizations {
   String get emberSettingsSyncViaGithub => 'همگام‌سازی از طریق GitHub';
 
   @override
-  String get emberSettingsTestAllParallelism => 'موازی‌سازی آزمون همه';
+  String get emberSettingsGroupPingParallelism => 'موازی‌سازی پینگ گروهی';
 
   @override
   String get emberSettingsTestWhichEvasionStrategy =>

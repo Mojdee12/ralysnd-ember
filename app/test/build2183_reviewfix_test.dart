@@ -134,6 +134,10 @@ void main() {
       final plan = planSubscriptionPipeline(
         [testedDead, staleDead, alive],
         testedIds: {'tested-dead', 'alive'},
+        // Build 2184 (Low 2): 'tested-dead' also failed
+        // its confirmation retest; the stale one was
+        // never tested, so it cannot be confirmed either.
+        confirmedDeadIds: {'tested-dead'},
         total: 3,
       );
       expect(
@@ -175,10 +179,21 @@ void main() {
       expect(src.contains('cancelled: () => _pipelineCancel'), isTrue);
       // The run claims scanRunning, so no manual scan can
       // start inside it.
-      expect(src.contains('scanRunning = true;\n    final testedIds'), isTrue);
-      // testedIds is built ONLY from completions.
-      expect(src.contains('testedIds.add(p.id);'), isTrue);
-      expect(src.contains('final testedIds = {for (final p in toTest) p.id};'), isFalse);
+      expect(
+        src.contains('scanRunning = true;\n    final testedProfiles'),
+        isTrue,
+      );
+      // Tested evidence is built ONLY from completions, and
+      // holds the tested OBJECTS (build 2184, adversarial
+      // M-c) — never an id set a same-id twin could inherit.
+      expect(src.contains('testedProfiles.add(p);'), isTrue);
+      expect(src.contains('final testedIds'), isFalse);
+      expect(src.contains('confirmedDeadIds'), isFalse);
+      // The run snapshots members at start and plans only
+      // the snapshot intersection at apply time.
+      expect(src.contains('final snapshot = profilesOf(sub);'), isTrue);
+      expect(src.contains('pipelineSnapshotIntersection('), isTrue);
+      expect(src.contains('applyPipelineSurvivors('), isTrue);
       // A stop mid-run returns before any deletion.
       expect(src.contains('if (_pipelineCancel) {'), isTrue);
       // The user's Stop cancels the pipeline too.
@@ -401,6 +416,11 @@ void main() {
     test('controller: an automatic probe runs once per session, a manual one re-runs', () async {
       final controller = _controllerWithMocks();
       addTearDown(controller.dispose);
+      // Build 2184 (Low-7): automatic diagnostics are
+      // DEFAULT OFF now — this lock covers the ON
+      // behaviour (the OFF gate is locked in
+      // build2184_lows4578_test.dart).
+      controller.settings.autoFreezeDiagnostics = true;
       controller.state = const XrayState(
         running: true,
         name: 'p1',

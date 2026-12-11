@@ -1201,20 +1201,67 @@ String _subUpdatedAgo(int lastUpdatedMs, AppLocalizations l) {
 /// never read by any UI; the Accounts band and the Servers
 /// group header share these words (same fields, same line).
 /// The "ago" reuses formatSince's words (Latin digits).
+///
+/// Build 2184 (Low 6): the summary must never contradict
+/// the rows under it. Keying solely on [lastPingMs] said
+/// "Not tested yet" over rows already showing latencies
+/// whenever delays arrived without a recorded per-sub ping
+/// (backup restore, import, health check, single-row test).
+/// Callers now pass the group's own [profiles] — the same
+/// stored delayMs/delayFailed the rows render — and the
+/// Best figure derives from them: tested rows yield a Best
+/// (and, with no recorded ping time, the tested/working
+/// count instead of an invented "last ping"), while
+/// "Not tested yet" survives only when nothing in the
+/// group carries a result. A recorded [lastPingMs] still
+/// supplies the "Last ping: AGO" part, and a stored best
+/// whose row is gone no longer outlives it.
 String pingSummaryText(
   AppLocalizations l,
   String bestName,
   int bestMs,
-  int lastPingMs,
-) {
-  if (lastPingMs <= 0) return l.notTestedYet;
+  int lastPingMs, {
+  List<Profile>? profiles,
+}) {
+  Profile? rowBest;
+  var tested = 0;
+  var alive = 0;
+  if (profiles != null) {
+    for (final p in profiles) {
+      if (p.delayMs >= 0) {
+        tested++;
+        alive++;
+        if (rowBest == null || p.delayMs < rowBest.delayMs) rowBest = p;
+      } else if (p.delayFailed) {
+        tested++;
+      }
+    }
+  }
+  if (lastPingMs <= 0 && tested == 0) return l.notTestedYet;
   final parts = <String>[];
-  if (bestMs >= 0) parts.add(l.bestPingResult(bestName, bestMs));
-  parts.add(
-    l.lastPingLabel(
-      formatSince(l, DateTime.fromMillisecondsSinceEpoch(lastPingMs)),
-    ),
-  );
+  if (profiles != null) {
+    if (rowBest != null) {
+      parts.add(l.bestPingResult(rowBest.displayName, rowBest.delayMs));
+    }
+  } else if (bestMs >= 0) {
+    parts.add(l.bestPingResult(bestName, bestMs));
+  }
+  if (lastPingMs > 0) {
+    parts.add(
+      l.lastPingLabel(
+        formatSince(l, DateTime.fromMillisecondsSinceEpoch(lastPingMs)),
+      ),
+    );
+  } else {
+    // Tested rows but no recorded ping run: say what the
+    // rows prove, never a fabricated ping time.
+    parts.add(
+      l.emberAccountsOfTestedNodesWorking(
+        latDigits(alive).toString(),
+        latDigits(tested).toString(),
+      ),
+    );
+  }
   return parts.join(' · ');
 }
 
@@ -1572,6 +1619,10 @@ class _SubBandState extends State<_SubBand> {
                 sub.bestPingName,
                 sub.bestPingMs,
                 sub.lastPingMs,
+                // Build 2184 (Low 6): the same profiles the
+                // rows/health line read, so the summary can
+                // never say "Not tested yet" over tested rows.
+                profiles: profiles,
               ),
               style: Ember.caption,
               overflow: TextOverflow.ellipsis,

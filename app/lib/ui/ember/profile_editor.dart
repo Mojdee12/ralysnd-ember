@@ -2591,28 +2591,42 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
             ),
           ),
           // Build 2150 (audit E49-09): the settle scrim —
-          // the base colour at near-full strength over the
-          // app-bar zone, easing to clear just below it.
-          // Content scrolling beneath the title settles
-          // behind this instead of striking through; the
-          // AppBar's own foreground (title, Save) paints
-          // above it. IgnorePointer: it never eats a tap.
+          // the base colour over the app-bar zone, easing
+          // to clear just below it. Content scrolling
+          // beneath the title settles behind this instead
+          // of striking through; the AppBar's own
+          // foreground (title, Save) paints above it.
+          // IgnorePointer: it never eats a tap.
+          // Build 2184 (Low-8): fully OPAQUE through the
+          // whole toolbar zone — at 0xE6/0xC2 the scrolled
+          // field labels and chips stayed legible behind
+          // "Edit config" (ember2149/2150 editor goldens).
+          // The fade now lives only in the 18 dp below
+          // the toolbar.
           Positioned(
             top: 0,
             left: 0,
             right: 0,
             height:
                 MediaQuery.of(context).padding.top + kToolbarHeight + 18,
-            child: const IgnorePointer(
+            child: IgnorePointer(
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    stops: [0, 0.7, 1],
-                    colors: [
-                      Color(0xE6050607),
-                      Color(0xC2050607),
+                    stops: [
+                      0,
+                      (MediaQuery.of(context).padding.top +
+                              kToolbarHeight) /
+                          (MediaQuery.of(context).padding.top +
+                              kToolbarHeight +
+                              18),
+                      1,
+                    ],
+                    colors: const [
+                      Color(0xFF050607),
+                      Color(0xFF050607),
                       Color(0x00050607),
                     ],
                   ),

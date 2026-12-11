@@ -5,13 +5,15 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Build 2183 (Smart Iran, Layer 1 — Xray path): the native
+ * Build 2183 (Smart Iran, Layer 1 — Xray path; build 2184
+ * H-1 adds the Mozilla path): the native
  * per-app exclusion, read from the SAME store the Dart side
  * owns (`<filesDir>/smart_iran.json`, written only by the
  * Smart Iran page through [FileSmartIranStore] on the Dart
  * side — see `lib/smart_iran/smart_iran.dart`).
  *
- * Shape (a): [XrayVpnService.applyApps] reads this file
+ * Shape (a): [XrayVpnService.applyApps] and
+ * [CoreService.applyApps] read this file
  * natively at VPN-builder time and merges the outside-apps
  * list into the effective per-app sets IN MEMORY ONLY. The
  * user's own BYPASS / ONLY SharedPreferences sets are never
@@ -37,11 +39,11 @@ import java.io.File
  *
  * Smart Iran OFF means the effective sets are exactly the
  * user's own sets: byte-identical behaviour to the
- * no-Smart-Iran build. The TUN-reuse fingerprint
- * ([XrayVpnService.tunAppsFingerprint]) includes the
- * outside list, so toggling Smart Iran re-establishes the
- * TUN instead of reusing an interface built for the other
- * set.
+ * no-Smart-Iran build. Both TUN-reuse fingerprints
+ * ([XrayVpnService.tunAppsFingerprint] and CoreService's)
+ * include the outside list, so toggling Smart Iran
+ * re-establishes the TUN instead of reusing an interface
+ * built for the other set.
  */
 object SmartIranNative {
 
@@ -170,7 +172,7 @@ object SmartIranNative {
             .toSet()
     }
 
-    /** The two sets [XrayVpnService.applyApps] consumes. */
+    /** The two sets the applyApps hooks consume. */
     data class EffectiveSets(
         /** Apps allowed into the VPN (include mode only). */
         val include: Set<String>,

@@ -6,10 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Build 2183 (Smart Iran, Layer 1 — Xray path): contract
- * tests for the native per-app exclusion
- * ([SmartIranNative], consumed by
- * [XrayVpnService.applyApps]).
+ * Build 2183 (Smart Iran, Layer 1 — Xray path; build 2184
+ * H-1 adds the Mozilla path): contract tests for the native
+ * per-app exclusion ([SmartIranNative], consumed by
+ * [XrayVpnService.applyApps] and [CoreService.applyApps]).
  *
  * Pure seams only, no Android runtime: the prefs-document
  * parse, the Iranian-app rule, the outside-apps rule, and
@@ -226,5 +226,166 @@ class SmartIranNativeTest {
             outside = outside,
         )
         assertEquals(only, sets.include)
+    }
+
+    // ── build 2184 (H-1): the Mozilla composition ────────────────────────────────────
+    //
+    // CoreService.applyApps consumes exactly this composition
+    // (the Dart source lock in
+    // build2184_smart_iran_mozilla_test.dart pins the call
+    // site and its parity with XrayVpnService.applyApps).
+    // These tests pin the semantics the Mozilla Builder then
+    // applies: the include-mode fall-through, the own
+    // package, the hand-removal winning over the rule, and
+    // OFF / missing / damaged leaving the user's own sets
+    // exactly as stored in BOTH modes.
+
+    @Test
+    fun `mozilla include mode with only outside apps falls through excluding them`() {
+        // The user's ONLY set names nothing but Smart Iran
+        // outside apps: the allow list resolves to empty, so
+        // CoreService.applyApps falls through to the
+        // disallowed branch — and the outside apps must be
+        // in THAT set, or the fall-through would tunnel the
+        // very apps Smart Iran exists to keep out.
+        val prefs = SmartIranNative.Prefs(
+            enabled = true,
+            addedApps = emptySet(),
+            removedApps = emptySet(),
+        )
+        val outside = SmartIranNative.outsideApps(installed, ownPackage, prefs)
+        val sets = SmartIranNative.effectiveSets(
+            CoreService.MODE_INCLUDE,
+            only = setOf("ir.mservices.market", "cab.snapp.passenger"),
+            bypass = setOf("com.whatsapp"),
+            outside = outside,
+        )
+        assertTrue(sets.include.isEmpty())
+        assertEquals(
+            setOf(
+                "com.whatsapp",
+                "ir.mservices.market",
+                "cab.snapp.passenger",
+                "ir.example.bank",
+            ),
+            sets.exclude,
+        )
+    }
+
+    @Test
+    fun `mozilla own package is never an outside app`() {
+        // Even added by hand: outsideApps drops self, so the
+        // core's own traffic handling stays exactly the
+        // applyApps rule (own package removed from both
+        // effective sets, disallowed once in the
+        // fall-through / exclude branch).
+        val prefs = SmartIranNative.Prefs(
+            enabled = true,
+            addedApps = setOf(ownPackage),
+            removedApps = emptySet(),
+        )
+        val outside = SmartIranNative.outsideApps(installed, ownPackage, prefs)
+        assertFalse(outside.contains(ownPackage))
+        val sets = SmartIranNative.effectiveSets(
+            CoreService.MODE_EXCLUDE,
+            only = emptySet(),
+            bypass = setOf(ownPackage),
+            outside = outside,
+        )
+        // applyApps applies `sets.exclude - packageName`
+        // after disallowing the own package itself.
+        assertFalse((sets.exclude - ownPackage).contains(ownPackage))
+    }
+
+    @Test
+    fun `mozilla a hand-removed Iranian app stays in the tunnel`() {
+        // The user's per-app choice wins over the rule in
+        // both modes: removed by hand, Snapp is not outside,
+        // so exclude mode does not disallow it and include
+        // mode keeps it allowed.
+        val prefs = SmartIranNative.Prefs(
+            enabled = true,
+            addedApps = emptySet(),
+            removedApps = setOf("cab.snapp.passenger"),
+        )
+        val outside = SmartIranNative.outsideApps(installed, ownPackage, prefs)
+        assertFalse(outside.contains("cab.snapp.passenger"))
+        val exclude = SmartIranNative.effectiveSets(
+            CoreService.MODE_EXCLUDE,
+            only = emptySet(),
+            bypass = emptySet(),
+            outside = outside,
+        )
+        assertFalse(exclude.exclude.contains("cab.snapp.passenger"))
+        val include = SmartIranNative.effectiveSets(
+            CoreService.MODE_INCLUDE,
+            only = setOf("cab.snapp.passenger", "ir.mservices.market"),
+            bypass = emptySet(),
+            outside = outside,
+        )
+        assertEquals(setOf("cab.snapp.passenger"), include.include)
+    }
+
+    @Test
+    fun `mozilla OFF missing or damaged leaves both modes exactly the users sets`() {
+        // Every no-Smart-Iran state — disabled in the store,
+        // no store file, a damaged store — reaches applyApps
+        // as an empty outside list (loadOutsideApps /
+        // parsePrefsJson contract), and the effective sets
+        // are then exactly the stored ONLY / BYPASS sets:
+        // the pre-2184 Builder calls, unchanged.
+        val only = setOf("com.whatsapp", "ir.mservices.market", ownPackage)
+        val bypass = setOf("com.example.custom", ownPackage)
+        for (raw in listOf<String?>(
+            null,
+            "",
+            "{not json",
+            """{"enabled":false,"addedApps":["cab.snapp.passenger"]}""",
+        )) {
+            val prefs = SmartIranNative.parsePrefsJson(raw)
+            val outside = SmartIranNative.outsideApps(installed, ownPackage, prefs)
+            assertEquals(emptySet<String>(), outside)
+            val include = SmartIranNative.effectiveSets(
+                CoreService.MODE_INCLUDE, only, bypass, outside,
+            )
+            assertEquals(only, include.include)
+            assertEquals(bypass, include.exclude)
+            val exclude = SmartIranNative.effectiveSets(
+                CoreService.MODE_EXCLUDE, only, bypass, outside,
+            )
+            assertTrue(exclude.include.isEmpty())
+            assertEquals(bypass, exclude.exclude)
+        }
+    }
+
+    @Test
+    fun `mozilla the merge never mutates the users stored sets`() {
+        // In-memory only: the ONLY / BYPASS sets handed in
+        // (the SharedPreferences sets applyApps read) come
+        // out of the merge untouched, whatever the mode.
+        val only = mutableSetOf("com.whatsapp", "cab.snapp.passenger")
+        val bypass = mutableSetOf("com.example.custom")
+        val outside = mutableSetOf("cab.snapp.passenger", "ir.example.bank")
+        SmartIranNative.effectiveSets(CoreService.MODE_INCLUDE, only, bypass, outside)
+        SmartIranNative.effectiveSets(CoreService.MODE_EXCLUDE, only, bypass, outside)
+        assertEquals(setOf("com.whatsapp", "cab.snapp.passenger"), only)
+        assertEquals(setOf("com.example.custom"), bypass)
+        assertEquals(setOf("cab.snapp.passenger", "ir.example.bank"), outside)
+    }
+
+    @Test
+    fun `mozilla an unknown stored mode takes the exclude branch`() {
+        // appMode falls back to MODE_EXCLUDE for anything
+        // unstored; applyApps branches on MODE_INCLUDE only,
+        // so any other stored value must merge as exclude —
+        // outside apps disallowed, never allowed-listed.
+        val sets = SmartIranNative.effectiveSets(
+            mode = "something-else",
+            only = setOf("com.whatsapp"),
+            bypass = emptySet(),
+            outside = setOf("cab.snapp.passenger"),
+        )
+        assertTrue(sets.include.isEmpty())
+        assertEquals(setOf("cab.snapp.passenger"), sets.exclude)
     }
 }

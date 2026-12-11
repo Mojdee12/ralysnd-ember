@@ -95,7 +95,16 @@ void main() {
     test('the download verifies, sweeps and cleans up (pins)', () {
       final src = File('lib/ui/ember/ember_updater.dart').readAsStringSync();
       expect(src, contains('hasher.hex() != r.apkDigest'));
-      expect(src, contains("startsWith('RalysndEmber2-')"));
+      // PIN UPDATED by build 2184 (Low 1 + adversarial
+      // L-a): the updates/ sweep is the shared
+      // pruneUpdateApks now (newest-2 bound including
+      // protected candidate/current, skipped while the
+      // current build is unknown) — behaviour pinned in
+      // build2184_delta_test.dart; the old inline
+      // startsWith('RalysndEmber2-') sweep is gone.
+      expect(src, contains('pruneUpdateApks('));
+      expect(src, contains(r"RegExp(r'^RalysndEmber2-(.+)\.apk$')"));
+      expect(src, contains('currentBuild: currentBuild'));
       // Build 2125 SUPERSESSION (recorded, not silent):
       // A25-09 retires the B8-2 finally-delete — a leftover
       // .part is resume state now, and its orphan control

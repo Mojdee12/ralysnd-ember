@@ -19,7 +19,9 @@
 library;
 
 import 'dart:async';
+
 import '../../l10n/app_localizations.dart';
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -137,8 +139,7 @@ class EmberRelease {
   /// update.
   bool get uncomparable => build == null;
 
-  bool isNewerThan(int currentBuild) =>
-      build != null && build! > currentBuild;
+  bool isNewerThan(int currentBuild) => build != null && build! > currentBuild;
 }
 
 /// Parses the GitHub "latest release" JSON. Returns null when
@@ -148,7 +149,18 @@ class EmberRelease {
 /// "no update information", never as an update. A pure semver
 /// tag parses with a null [EmberRelease.build] (build 2127,
 /// A26-21): visible, uncomparable, never newer.
-EmberRelease? parseLatestRelease(Object? json, {AppLocalizations? l10n}) {
+///
+/// [currentBuild] is the running build, threaded to the
+/// delta picker: only a delta declaring that exact from
+/// build (and this release's build as its to) is carried
+/// on the release; any other delta is skipped at parse
+/// time and the whole download is the path. Omitting it
+/// (unknown current build) carries no delta.
+EmberRelease? parseLatestRelease(
+  Object? json, {
+  AppLocalizations? l10n,
+  int? currentBuild,
+}) {
   if (json is! Map) return null;
   final tag = json['tag_name'];
   if (tag is! String) return null;
@@ -163,8 +175,14 @@ EmberRelease? parseLatestRelease(Object? json, {AppLocalizations? l10n}) {
   var apkSize = 0;
   var apkDigest = '';
   // Build 2183 (feature #1): the release's delta asset,
-  // when it ships one — picked by name, never by position.
-  final delta = pickEmberDeltaAsset(assets);
+  // when it ships one that applies to this device —
+  // picked by its declared from/to builds, never by
+  // position (a delta from another base is skipped).
+  final delta = pickEmberDeltaAsset(
+    assets,
+    currentBuild: currentBuild,
+    targetBuild: build,
+  );
   for (final a in assets) {
     if (a is Map && a['name'] == emberUpdateAssetName) {
       final url = a['browser_download_url'];
@@ -190,8 +208,10 @@ EmberRelease? parseLatestRelease(Object? json, {AppLocalizations? l10n}) {
     name: name is String && name.isNotEmpty
         ? name
         : build != null
-        ? (l10n?.emberUpdaterBuild((build).toString()) ?? "Build ${(build).toString()}")
-        : (l10n?.emberUpdaterRelease((tag).toString()) ?? "Release ${(tag).toString()}"),
+        ? (l10n?.emberUpdaterBuild((build).toString()) ??
+              "Build ${(build).toString()}")
+        : (l10n?.emberUpdaterRelease((tag).toString()) ??
+              "Release ${(tag).toString()}"),
     notes: body is String ? body : '',
     apkUrl: apkUrl,
     apkSize: apkSize,
@@ -207,12 +227,20 @@ EmberRelease? parseLatestRelease(Object? json, {AppLocalizations? l10n}) {
 /// returns the newest entry that carries the APK asset.
 /// Drafts are invisible to an unauthenticated reader, so
 /// Beta sees published releases and pre-releases only.
-EmberRelease? parseNewestRelease(Object? json, {AppLocalizations? l10n}) {
+EmberRelease? parseNewestRelease(
+  Object? json, {
+  AppLocalizations? l10n,
+  int? currentBuild,
+}) {
   if (json is! List) return null;
   EmberRelease? best;
   EmberRelease? firstUncomparable;
   for (final entry in json) {
-    final r = parseLatestRelease(entry, l10n: l10n);
+    final r = parseLatestRelease(
+      entry,
+      l10n: l10n,
+      currentBuild: currentBuild,
+    );
     if (r == null) continue;
     // Build 2127 (A26-21): an uncomparable (semver-tagged)
     // release never outranks a numbered one — it is kept
@@ -311,8 +339,117 @@ const emberUpdateFeedMaxBytes = 16 * 1024 * 1024;
 /// slow-drip endpoint could fill the storage before the
 /// check ever fired. 512 MB is far above any real
 /// release (the current APK is ~141 MB) and far below a
-/// storage-fill attack.
-const emberUpdateApkMaxBytes = 512 * 1024 * 1024;
+/// storage-fill attack. Build 2184 (adversarial M-a):
+/// the same ceiling bounds a delta's declared patched
+/// size before allocation (emberDeltaMaxPatchedBytes in
+/// delta_update.dart) — one constant, so the download
+/// and delta bounds can never drift apart.
+const emberUpdateApkMaxBytes = emberDeltaMaxPatchedBytes;
+
+/// Sentinel for [pruneUpdateApks]'s currentBuild: the
+/// caller did not state a current build at all (no
+/// unknown-build guard), as opposed to stating null
+/// (the current build is unknown — pruning is skipped).
+const Object _pruneCurrentBuildUnstated = Object();
+
+/// Build 2184 (Low 1): eviction for updates/. Downloaded
+/// APKs are ~240 MB each and accumulated with no bound —
+/// the post-download sweep covered only the whole-download
+/// path, so the delta path, a stranded re-offer, and
+/// anything left by older builds piled up forever. This
+/// prunes `RalysndEmber2-<tag>.apk` files (by build
+/// number, then modification time), always sparing
+/// [keepPaths] (the install candidate) and [keepBuilds].
+/// `.part` files are never touched (resume state;
+/// _sweepStaleParts owns them), and files whose tag names
+/// no build are left alone. Returns how many files were
+/// deleted; housekeeping never throws.
+///
+/// Build 2184 (adversarial L-a) — honest bound: protected
+/// files count INSIDE [keepNewest], they do not ride on
+/// top of it. The exact bound on surviving parseable
+/// APKs is max([keepNewest], protected files present):
+/// with the default keepNewest 2, a protected old current
+/// build plus the newest other APK survive (2 total, not
+/// 3); only when the protected set itself exceeds
+/// keepNewest does the total exceed it, and then it is
+/// exactly the protected count — candidate/current are
+/// never deleted to meet the bound, and no unprotected
+/// file is kept either. (The first 2184 shape counted
+/// protected files toward the running total only when
+/// reached in newest-first order, so an old protected
+/// file survived ON TOP of the newest 2.)
+///
+/// [currentBuild] states the running build: an int also
+/// protects that build's APK (the delta base / rollback
+/// copy, counted inside the bound above); an explicit
+/// null means the current build is UNKNOWN and pruning
+/// is skipped entirely (returns 0) — without knowing
+/// which APK is the current build's, the sweep could
+/// delete the delta base / rollback copy. Omitting it
+/// states nothing and applies no guard (tests, callers
+/// with no current-build concept). Every updater call
+/// site passes it.
+Future<int> pruneUpdateApks(
+  Directory dir, {
+  Set<String> keepPaths = const {},
+  Set<int> keepBuilds = const {},
+  int keepNewest = 2,
+  Object? currentBuild = _pruneCurrentBuildUnstated,
+}) async {
+  // L-a: unknown current build — do not prune at all.
+  if (currentBuild == null) return 0;
+  final protectedBuilds = <int>{
+    ...keepBuilds,
+    if (currentBuild is int) currentBuild,
+  };
+  var deleted = 0;
+  try {
+    if (!await dir.exists()) return 0;
+    final candidates = <({File file, int build, DateTime modified})>[];
+    await for (final e in dir.list()) {
+      if (e is! File) continue;
+      final name = e.uri.pathSegments.last;
+      final m = RegExp(r'^RalysndEmber2-(.+)\.apk$').firstMatch(name);
+      if (m == null) continue;
+      final build = buildFromReleaseTag(m.group(1)!);
+      if (build == null) continue;
+      DateTime modified;
+      try {
+        modified = await e.lastModified();
+      } catch (_) {
+        modified = DateTime.fromMillisecondsSinceEpoch(0);
+      }
+      candidates.add((file: e, build: build, modified: modified));
+    }
+    candidates.sort((a, b) {
+      final byBuild = b.build.compareTo(a.build);
+      return byBuild != 0 ? byBuild : b.modified.compareTo(a.modified);
+    });
+    bool isProtected(({File file, int build, DateTime modified}) c) =>
+        keepPaths.contains(c.file.path) || protectedBuilds.contains(c.build);
+    // L-a: protected files consume the keepNewest budget
+    // first; only the remaining slots go to the newest
+    // unprotected files.
+    final protectedPresent = candidates.where(isProtected).length;
+    var unprotectedSlots = keepNewest - protectedPresent;
+    if (unprotectedSlots < 0) unprotectedSlots = 0;
+    for (final c in candidates) {
+      if (isProtected(c)) continue;
+      if (unprotectedSlots > 0) {
+        unprotectedSlots--;
+        continue;
+      }
+      try {
+        await c.file.delete();
+        deleted++;
+      } catch (_) {}
+    }
+  } catch (_) {
+    // Housekeeping never breaks an update.
+  }
+  return deleted;
+}
 
 enum EmberUpdateState {
   idle,
@@ -573,9 +710,7 @@ class EmberUpdater extends ChangeNotifier {
     _set(EmberUpdateState.checking);
     try {
       final text = _fetcher != null
-          ? await _fetcher(
-              Uri.parse(emberUpdateFeedUrlFor(startChannel)),
-            )
+          ? await _fetcher(Uri.parse(emberUpdateFeedUrlFor(startChannel)))
           : await _fetchFeed(startChannel);
       if (settings.updateChannel != startChannel) {
         // The switch already invalidated the cache via
@@ -585,11 +720,22 @@ class EmberUpdater extends ChangeNotifier {
         return;
       }
       // Feature 13: the Beta feed is a list, Stable a single
-      // release object.
+      // release object. The current build resolves BEFORE
+      // the parse so the delta picker can skip a delta
+      // whose declared from build is not this device's.
+      await resolvePackageBuild();
       final decoded = jsonDecode(text);
       final parsed = startChannel == 'beta'
-          ? parseNewestRelease(decoded, l10n: l10n)
-          : parseLatestRelease(decoded, l10n: l10n);
+          ? parseNewestRelease(
+              decoded,
+              l10n: l10n,
+              currentBuild: currentBuild,
+            )
+          : parseLatestRelease(
+              decoded,
+              l10n: l10n,
+              currentBuild: currentBuild,
+            );
       if (parsed == null) {
         release = null;
         // Build 2092 (item 58): no release, no downloaded
@@ -609,9 +755,7 @@ class EmberUpdater extends ChangeNotifier {
           // Build 2098 (Item C): a genuine "no releases"
           // answer IS a completed look — it stamps the
           // throttle like a usable payload does below.
-          settings.update(
-            lastEmberUpdateCheckMs: now.millisecondsSinceEpoch,
-          );
+          settings.update(lastEmberUpdateCheckMs: now.millisecondsSinceEpoch);
           errorText = '';
           _set(EmberUpdateState.upToDate);
         } else {
@@ -624,7 +768,8 @@ class EmberUpdater extends ChangeNotifier {
           // every auto-check for a day — even after a
           // tunnel came up. The error still surfaces.
           errorText =
-              (l10n?.emberUpdaterNoUpdateInformationCame ?? 'No update information came back from GitHub. Try again later.');
+              (l10n?.emberUpdaterNoUpdateInformationCame ??
+              'No update information came back from GitHub. Try again later.');
           _set(EmberUpdateState.error);
         }
         return;
@@ -671,6 +816,21 @@ class EmberUpdater extends ChangeNotifier {
       // Build 2098 (Item C): compare against the package's
       // own build number, not only the define.
       await resolvePackageBuild();
+      // Build 2184 (Low 1): startup/check eviction — bound
+      // updates/ even when no download happens this run
+      // (residue from older builds, the delta path, or a
+      // stranded file). The offered release's file, the
+      // install candidate, and the current build's APK
+      // (delta base / rollback) are spared.
+      await pruneUpdateApks(
+        Directory('$dataDir${Platform.pathSeparator}updates'),
+        keepPaths: {
+          if (downloadedPath != null) downloadedPath!,
+          '$dataDir${Platform.pathSeparator}updates'
+              '${Platform.pathSeparator}RalysndEmber2-${parsed.tag}.apk',
+        },
+        currentBuild: currentBuild,
+      );
       // Build 2106 (journey audit F-09): an unresolved
       // package build is UNKNOWN — no update is offered.
       // Build 2125 (audit A25-52 / P-56): the state no
@@ -681,7 +841,8 @@ class EmberUpdater extends ChangeNotifier {
       final current = currentBuild;
       if (current == null) {
         errorText =
-            (l10n?.emberUpdaterThisAppSOwn ?? 'This app\'s own build number could not be read, so the check cannot say whether an update exists.');
+            (l10n?.emberUpdaterThisAppSOwn ??
+            'This app\'s own build number could not be read, so the check cannot say whether an update exists.');
         _set(EmberUpdateState.unknownBuild);
       } else if (parsed.uncomparable) {
         // Build 2127 (A26-21): a semver-tagged release is
@@ -714,17 +875,23 @@ class EmberUpdater extends ChangeNotifier {
       }
     } on SocketException {
       errorText =
-          (l10n?.emberUpdaterCouldNotReachGithub ?? 'Could not reach GitHub. Check your connection and try again.');
+          (l10n?.emberUpdaterCouldNotReachGithub ??
+          'Could not reach GitHub. Check your connection and try again.');
       _set(EmberUpdateState.error);
     } on HttpException {
       errorText =
-          (l10n?.emberUpdaterCouldNotReachGithub ?? 'Could not reach GitHub. Check your connection and try again.');
+          (l10n?.emberUpdaterCouldNotReachGithub ??
+          'Could not reach GitHub. Check your connection and try again.');
       _set(EmberUpdateState.error);
     } on TimeoutException {
-      errorText = (l10n?.emberUpdaterGithubTookTooLong ?? 'GitHub took too long to answer. Try again.');
+      errorText =
+          (l10n?.emberUpdaterGithubTookTooLong ??
+          'GitHub took too long to answer. Try again.');
       _set(EmberUpdateState.error);
     } catch (_) {
-      errorText = (l10n?.emberUpdaterTheUpdateCheckFailed ?? 'The update check failed. Try again.');
+      errorText =
+          (l10n?.emberUpdaterTheUpdateCheckFailed ??
+          'The update check failed. Try again.');
       _set(EmberUpdateState.error);
     }
   }
@@ -773,7 +940,11 @@ class EmberUpdater extends ChangeNotifier {
         lastError = e;
       }
     }
-    throw lastError ??  HttpException((l10n?.emberUpdaterFeedAnsweredWithAn ?? 'feed answered with an error'));
+    throw lastError ??
+        HttpException(
+          (l10n?.emberUpdaterFeedAnsweredWithAn ??
+              'feed answered with an error'),
+        );
   }
 
   Future<String> _fetchFeedOnce(String channel, {String? proxy}) async {
@@ -799,7 +970,10 @@ class EmberUpdater extends ChangeNotifier {
       // returned at the busy guard.
       final response = await request.close().timeout(stallTimeout);
       if (response.statusCode != 200) {
-        throw  HttpException((l10n?.emberUpdaterFeedAnsweredWithAn ?? 'feed answered with an error'));
+        throw HttpException(
+          (l10n?.emberUpdaterFeedAnsweredWithAn ??
+              'feed answered with an error'),
+        );
       }
       // Build 2125 (audit A25-50 / P-54): accumulate under
       // the byte cap instead of joining unbounded.
@@ -807,7 +981,10 @@ class EmberUpdater extends ChangeNotifier {
       await for (final chunk in response.timeout(stallTimeout)) {
         builder.add(chunk);
         if (builder.length > emberUpdateFeedMaxBytes) {
-          throw  HttpException((l10n?.emberUpdaterFeedResponseTooLarge ?? 'feed response too large'));
+          throw HttpException(
+            (l10n?.emberUpdaterFeedResponseTooLarge ??
+                'feed response too large'),
+          );
         }
       }
       return utf8.decode(builder.takeBytes());
@@ -830,13 +1007,10 @@ class EmberUpdater extends ChangeNotifier {
       final keepName = keepTag == null
           ? null
           : 'RalysndEmber2-$keepTag.apk.part';
-      final staleBefore = DateTime.now().subtract(
-        const Duration(days: 7),
-      );
+      final staleBefore = DateTime.now().subtract(const Duration(days: 7));
       await for (final e in dir.list()) {
         if (e is File && e.path.endsWith('.part')) {
-          var keep = keepName != null &&
-              e.uri.pathSegments.last == keepName;
+          var keep = keepName != null && e.uri.pathSegments.last == keepName;
           if (keep) {
             try {
               if ((await e.lastModified()).isBefore(staleBefore)) {
@@ -877,11 +1051,11 @@ class EmberUpdater extends ChangeNotifier {
     var current = url;
     for (var hop = 0; hop <= 5; hop++) {
       final allowed =
-          urlPolicyOverride?.call(current) ??
-          emberUpdateUrlAllowed(current);
+          urlPolicyOverride?.call(current) ?? emberUpdateUrlAllowed(current);
       if (!allowed) {
-        throw  HttpException(
-          (l10n?.emberUpdaterTheDownloadAddressWas ?? 'the download address was refused'),
+        throw HttpException(
+          (l10n?.emberUpdaterTheDownloadAddressWas ??
+              'the download address was refused'),
         );
       }
       final request = await client.getUrl(Uri.parse(current));
@@ -891,10 +1065,7 @@ class EmberUpdater extends ChangeNotifier {
         'RalysndEmber/$appVersion',
       );
       if (rangeFrom > 0) {
-        request.headers.set(
-          HttpHeaders.rangeHeader,
-          'bytes=$rangeFrom-',
-        );
+        request.headers.set(HttpHeaders.rangeHeader, 'bytes=$rangeFrom-');
       }
       final resp = await request.close().timeout(stallTimeout);
       final status = resp.statusCode;
@@ -903,15 +1074,14 @@ class EmberUpdater extends ChangeNotifier {
           status == 303 ||
           status == 307 ||
           status == 308) {
-        final location = resp.headers.value(
-          HttpHeaders.locationHeader,
-        );
+        final location = resp.headers.value(HttpHeaders.locationHeader);
         try {
           await resp.drain<void>();
         } catch (_) {}
         if (location == null || hop == 5) {
-          throw  HttpException(
-            (l10n?.emberUpdaterDownloadAnsweredWithAn ?? 'download answered with an error'),
+          throw HttpException(
+            (l10n?.emberUpdaterDownloadAnsweredWithAn ??
+                'download answered with an error'),
           );
         }
         current = Uri.parse(current).resolve(location).toString();
@@ -919,7 +1089,10 @@ class EmberUpdater extends ChangeNotifier {
       }
       return resp;
     }
-    throw  HttpException((l10n?.emberUpdaterDownloadAnsweredWithAn ?? 'download answered with an error'));
+    throw HttpException(
+      (l10n?.emberUpdaterDownloadAnsweredWithAn ??
+          'download answered with an error'),
+    );
   }
 
   /// Build 2126 (audit A26-24): true when [resp]'s
@@ -989,6 +1162,13 @@ class EmberUpdater extends ChangeNotifier {
       downloadedPath = file.path;
       downloadedVerified = true;
       progress = 1;
+      // Build 2184 (Low 1): a re-offered stranded APK is a
+      // verified candidate — prune the rest around it.
+      await pruneUpdateApks(
+        dir,
+        keepPaths: {file.path},
+        currentBuild: currentBuild,
+      );
       return true;
     } catch (_) {
       return false;
@@ -1032,10 +1212,7 @@ class EmberUpdater extends ChangeNotifier {
   /// an error state. The patched file passes the same
   /// gates as a fresh download (feed size + digest, then
   /// the signing-cert check) before Install is offered.
-  Future<bool> _tryDeltaDownload(
-    EmberRelease r,
-    String startChannel,
-  ) async {
+  Future<bool> _tryDeltaDownload(EmberRelease r, String startChannel) async {
     if (!settings.deltaUpdatesEnabled) return false;
     if (r.deltaUrl.isEmpty) {
       lastDeltaFallback = 'the release ships no delta package';
@@ -1059,11 +1236,7 @@ class EmberUpdater extends ChangeNotifier {
     for (final viaProxy in [if (proxy != null) proxy, null]) {
       final candidate = _client(proxy: viaProxy);
       try {
-        final resp = await _openGetChecked(
-          candidate,
-          r.deltaUrl,
-          rangeFrom: 0,
-        );
+        final resp = await _openGetChecked(candidate, r.deltaUrl, rangeFrom: 0);
         if (resp.statusCode != 200) {
           try {
             await resp.drain<void>();
@@ -1108,11 +1281,19 @@ class EmberUpdater extends ChangeNotifier {
     try {
       baseBytes = await base.readAsBytes();
     } catch (_) {
-      lastDeltaFallback =
-          'the kept APK of the current build could not be read';
+      lastDeltaFallback = 'the kept APK of the current build could not be read';
       return false;
     }
-    final patched = applyEmberDelta(baseBytes, deltaBytes);
+    // Build 2184 (adversarial M-a): the feed's APK size
+    // bounds the delta's declared total BEFORE allocation
+    // (applyEmberDelta refuses a mismatched/huge total
+    // with a clean null); verifyPatchedApk below remains
+    // the size+digest gate on the patched bytes.
+    final patched = applyEmberDelta(
+      baseBytes,
+      deltaBytes,
+      expectedSize: r.apkSize > 0 ? r.apkSize : null,
+    );
     if (patched == null) {
       lastDeltaFallback = 'the delta package did not apply to this build';
       return false;
@@ -1161,6 +1342,15 @@ class EmberUpdater extends ChangeNotifier {
     downloadedPath = target.path;
     downloadedVerified = true;
     deltaUsed = true;
+    // Build 2184 (Low 1): the delta path used to skip the
+    // post-download sweep entirely — prune here too,
+    // sparing the new candidate and the base just patched
+    // from (the current build, still the rollback copy).
+    await pruneUpdateApks(
+      dir,
+      keepPaths: {target.path},
+      currentBuild: currentBuild,
+    );
     progress = 1;
     resumableBytes = 0;
     _set(EmberUpdateState.downloaded);
@@ -1211,7 +1401,8 @@ class EmberUpdater extends ChangeNotifier {
         emberUpdateInitialUrlAllowed(r.apkUrl);
     if (!urlAllowed) {
       errorText =
-          (l10n?.emberUpdaterTheUpdateSDownload ?? 'The update\'s download address was not a GitHub address, so it was refused.');
+          (l10n?.emberUpdaterTheUpdateSDownload ??
+          'The update\'s download address was not a GitHub address, so it was refused.');
       _set(EmberUpdateState.error);
       return;
     }
@@ -1317,15 +1508,12 @@ class EmberUpdater extends ChangeNotifier {
                 } catch (_) {}
                 await part.delete().catchError((_) => part);
                 resumeFrom = 0;
-                resp = await _openGetChecked(
-                  candidate,
-                  r.apkUrl,
-                  rangeFrom: 0,
-                );
+                resp = await _openGetChecked(candidate, r.apkUrl, rangeFrom: 0);
                 if (resp.statusCode == 200) return resp;
               }
-              throw  HttpException(
-                (l10n?.emberUpdaterDownloadAnsweredWithAn ?? 'download answered with an error'),
+              throw HttpException(
+                (l10n?.emberUpdaterDownloadAnsweredWithAn ??
+                    'download answered with an error'),
               );
             }
 
@@ -1341,7 +1529,10 @@ class EmberUpdater extends ChangeNotifier {
         }
         if (opened == null) {
           throw openError ??
-               HttpException((l10n?.emberUpdaterDownloadAnsweredWithAn ?? 'download answered with an error'));
+              HttpException(
+                (l10n?.emberUpdaterDownloadAnsweredWithAn ??
+                    'download answered with an error'),
+              );
         }
       }
       final response = opened;
@@ -1408,7 +1599,8 @@ class EmberUpdater extends ChangeNotifier {
         // the post-stream size check gives it).
         await part.delete().catchError((_) => part);
         errorText =
-            (l10n?.emberUpdaterTheDownloadGrewPast ?? 'The download grew past the release\'s size and was discarded.');
+            (l10n?.emberUpdaterTheDownloadGrewPast ??
+            'The download grew past the release\'s size and was discarded.');
         _set(EmberUpdateState.error);
         return;
       }
@@ -1431,7 +1623,8 @@ class EmberUpdater extends ChangeNotifier {
           await part.delete().catchError((_) => part);
         }
         errorText =
-            (l10n?.emberUpdaterTheDownloadWasIncomplete ?? 'The download was incomplete — the part already fetched is kept, and Download will resume it.');
+            (l10n?.emberUpdaterTheDownloadWasIncomplete ??
+            'The download was incomplete — the part already fetched is kept, and Download will resume it.');
         _set(EmberUpdateState.error);
         return;
       }
@@ -1441,7 +1634,8 @@ class EmberUpdater extends ChangeNotifier {
       if (r.apkDigest.isNotEmpty && hasher.hex() != r.apkDigest) {
         await part.delete().catchError((_) => part);
         errorText =
-            (l10n?.emberUpdaterTheDownloadedUpdateDid ?? 'The downloaded update did not match the checksum the feed published for it, so it was discarded. Try again.');
+            (l10n?.emberUpdaterTheDownloadedUpdateDid ??
+            'The downloaded update did not match the checksum the feed published for it, so it was discarded. Try again.');
         _set(EmberUpdateState.error);
         return;
       }
@@ -1456,7 +1650,8 @@ class EmberUpdater extends ChangeNotifier {
       if (!await _signingCertMatches(part.path)) {
         await part.delete().catchError((_) => part);
         errorText =
-            (l10n?.emberUpdaterTheDownloadedUpdateWas ?? 'The downloaded update was not signed with this app\'s release key, so it was discarded. It did not come from this app\'s releases.');
+            (l10n?.emberUpdaterTheDownloadedUpdateWas ??
+            'The downloaded update was not signed with this app\'s release key, so it was discarded. It did not come from this app\'s releases.');
         _set(EmberUpdateState.error);
         return;
       }
@@ -1484,35 +1679,21 @@ class EmberUpdater extends ChangeNotifier {
       _set(EmberUpdateState.downloaded);
       // Build 2116 (AB-07): older builds' APKs (~150 MB
       // each) used to accumulate in updates/ forever.
-      // Build 2125 (audit A25-08 / P-19): the sweep now
-      // keeps ONE previous build's APK beside the new one
-      // — up to 2124 it deleted every older file, so a bad
-      // update left nothing on the device to roll back
-      // to. The newest other APK (by modification time)
-      // stays; anything older goes.
-      try {
-        final others = <File>[];
-        await for (final e in dir.list()) {
-          if (e is File &&
-              e.path != target.path &&
-              e.uri.pathSegments.last.startsWith('RalysndEmber2-') &&
-              e.path.endsWith('.apk')) {
-            others.add(e);
-          }
-        }
-        if (others.length > 1) {
-          final modified = <String, DateTime>{};
-          for (final f in others) {
-            modified[f.path] = await f.lastModified();
-          }
-          others.sort(
-            (a, b) => modified[b.path]!.compareTo(modified[a.path]!),
-          );
-          for (final f in others.sublist(1)) {
-            await f.delete();
-          }
-        }
-      } catch (_) {}
+      // Build 2125 (audit A25-08 / P-19): one previous
+      // build's APK stays beside the new one — a bad
+      // update must leave something to roll back to.
+      // Build 2184 (Low 1): that sweep is now the shared
+      // pruneUpdateApks (newest 2 total INCLUDING the
+      // spared candidate and current build — L-a honest
+      // bound; .part never touched; skipped entirely
+      // while the current build is unknown), also
+      // run by the delta path, the stranded re-offer,
+      // and every check().
+      await pruneUpdateApks(
+        dir,
+        keepPaths: {target.path},
+        currentBuild: currentBuild,
+      );
     } on SocketException {
       // Build 2125 (A25-09): if the cancel flag ended this
       // download, it is a resumable stop, not an error.
@@ -1521,7 +1702,8 @@ class EmberUpdater extends ChangeNotifier {
         return;
       }
       errorText =
-          (l10n?.emberUpdaterTheDownloadWasInterrupted ?? 'The download was interrupted. Check your connection and try again — the part already fetched is kept, and Download will resume it.');
+          (l10n?.emberUpdaterTheDownloadWasInterrupted ??
+          'The download was interrupted. Check your connection and try again — the part already fetched is kept, and Download will resume it.');
       _set(EmberUpdateState.error);
     } on TimeoutException {
       if (_downloadCancelled) {
@@ -1531,7 +1713,8 @@ class EmberUpdater extends ChangeNotifier {
       // Build 2098 (L30): a stalled download is a named
       // failure, not an endless 'downloading'.
       errorText =
-          (l10n?.emberUpdaterTheDownloadStalledAnd ?? 'The download stalled and was stopped. The part already fetched is kept, and Download will resume it.');
+          (l10n?.emberUpdaterTheDownloadStalledAnd ??
+          'The download stalled and was stopped. The part already fetched is kept, and Download will resume it.');
       _set(EmberUpdateState.error);
     } catch (_) {
       if (_downloadCancelled) {
@@ -1540,7 +1723,8 @@ class EmberUpdater extends ChangeNotifier {
       }
       if (state == EmberUpdateState.downloading) {
         errorText =
-            (l10n?.emberUpdaterTheDownloadFailedThe ?? 'The download failed. The part already fetched is kept, and Download will resume it.');
+            (l10n?.emberUpdaterTheDownloadFailedThe ??
+            'The download failed. The part already fetched is kept, and Download will resume it.');
         _set(EmberUpdateState.error);
       }
     } finally {
@@ -1591,7 +1775,8 @@ class EmberUpdater extends ChangeNotifier {
         downloadedPath = null;
         downloadedVerified = false;
         errorText =
-            (l10n?.emberUpdaterTheDownloadedFileNo ?? 'The downloaded file no longer matches the checksum the feed published for it, so it was discarded instead of installed. Download it again.');
+            (l10n?.emberUpdaterTheDownloadedFileNo ??
+            'The downloaded file no longer matches the checksum the feed published for it, so it was discarded instead of installed. Download it again.');
         _set(EmberUpdateState.available);
         return;
       }
@@ -1601,14 +1786,29 @@ class EmberUpdater extends ChangeNotifier {
       // nothing to hand back (no installer was opened): that is
       // a failed install, not a silent success.
       final opened = await AndroidCore.installApk(path);
+      if (opened) {
+        // Build 2184 (Low 1): after a verified candidate
+        // is handed to the installer, bound updates/
+        // around it. The candidate itself is spared (the
+        // installer may still be reading it, and it
+        // becomes the next delta's base), as is the
+        // current build's rollback copy.
+        await pruneUpdateApks(
+          Directory('$dataDir${Platform.pathSeparator}updates'),
+          keepPaths: {path},
+          currentBuild: currentBuild,
+        );
+      }
       if (!opened) {
         errorText =
-            (l10n?.emberUpdaterAndroidCouldNotOpen ?? 'Android could not open the installer. The downloaded file is kept — try again.');
+            (l10n?.emberUpdaterAndroidCouldNotOpen ??
+            'Android could not open the installer. The downloaded file is kept — try again.');
         _set(EmberUpdateState.error);
       }
     } catch (_) {
       errorText =
-          (l10n?.emberUpdaterAndroidCouldNotOpen ?? 'Android could not open the installer. The downloaded file is kept — try again.');
+          (l10n?.emberUpdaterAndroidCouldNotOpen ??
+          'Android could not open the installer. The downloaded file is kept — try again.');
       _set(EmberUpdateState.error);
     }
   }

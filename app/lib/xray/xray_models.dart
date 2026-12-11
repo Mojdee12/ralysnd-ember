@@ -2269,9 +2269,13 @@ class XraySettings {
   /// Clamps a tunnel MTU to the offered range (see [tunnelMtu]).
   static int clampTunnelMtu(int v) => v < 1280 ? 1280 : (v > 1500 ? 1500 : v);
 
-  /// Test All's real-test parallelism (build 2032, the v2go
-  /// fold-in's modest version): how many throwaway cores test at
-  /// once in the funnel's real stage. Clamped 1..8 where used.
+  /// Group-ping real-test parallelism (build 2032, the v2go
+  /// fold-in's modest version; label reworded build 2184
+  /// Low-4 — there is no global Test All, the funnel runs
+  /// per subscription/group scope): how many throwaway
+  /// cores test at once in the funnel's real stage.
+  /// Clamped 1..8 where used. The stored key keeps its
+  /// historic name so existing stores round-trip.
   /// Build 2101: the default rises 4 → 8 — the stage-3 duration
   /// diagnosis (settings-dns-2099-diagnosis.md, S5) found the
   /// 4-wide stage the dominant cost of a full-list test; the
@@ -3281,6 +3285,20 @@ class XraySettings {
   /// exactly; nothing else changes either way.
   bool blockedAlert = true;
 
+  /// Automatic freeze & tunnel diagnostics (build 2184,
+  /// Low-7): when ON, a confirmed session freeze becomes
+  /// the structured finding (journaled, shown on the
+  /// Diagnosis page with the lowered-MTU retry) and a
+  /// failed data-plane proof fires the live-tunnel
+  /// per-domain probe once per session (4 fixed hosts,
+  /// journaled). DEFAULT OFF (the features law): off,
+  /// neither runs automatically and nothing is journaled
+  /// for them — the stall watchdog's own escalation (its
+  /// separate switch), the manual Run Check / diagnosis,
+  /// and the user-initiated diagnostics Share are
+  /// unaffected either way.
+  bool autoFreezeDiagnostics = false;
+
   /// Tunnel bridge (build 2155 — the 2153 bridge swap,
   /// shipped under the 2155 number): which TUN → SOCKS
   /// bridge the V2Ray path runs. 'hev' is
@@ -3533,6 +3551,7 @@ class XraySettings {
     'detailedLogUntilMs': detailedLogUntilMs,
     'detailedLogPrevLogLevel': detailedLogPrevLogLevel,
     'blockedAlert': blockedAlert,
+    'autoFreezeDiagnostics': autoFreezeDiagnostics,
     'v2rayBridge': v2rayBridge,
     'balancerGroupIds': balancerGroupIds,
     'sidecarSshEnabled': sidecarSshEnabled,
@@ -4066,6 +4085,9 @@ class XraySettings {
     // DEFAULT ON in-memory value (the owner's ordered
     // exception); a stored value is honoured verbatim.
     s.blockedAlert = _storedBool(j, 'blockedAlert', s.blockedAlert);
+    // Build 2184 (Low-7): absent key keeps DEFAULT OFF.
+    s.autoFreezeDiagnostics =
+        _storedBool(j, 'autoFreezeDiagnostics', s.autoFreezeDiagnostics);
     // Build 2155 (the 2153 swap): an absent or wrong-typed
     // key keeps the field default. Build 2164 (WS-1a):
     // that default is 'tunlink' (see the field doc — the

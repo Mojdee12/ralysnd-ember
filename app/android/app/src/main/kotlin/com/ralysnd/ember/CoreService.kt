@@ -350,8 +350,9 @@ class CoreService : VpnService() {
      * decides the interface itself and is not a constant:
      * the interface MTU, and a fingerprint of the per-app
      * routing the Builder applies (CoreService's stored
-     * mode + Only/Bypass sets — applyApps reads the same
-     * store). The addresses, routes and DNS server are
+     * mode + Only/Bypass sets + the Smart Iran outside
+     * list — applyApps reads the same stores). The
+     * addresses, routes and DNS server are
      * constants of startTunnel (172.19.0.1/30, 0.0.0.0/0,
      * fdfe:dcba:9876::1/126, ::/0, 172.19.0.2), so equality
      * here IS "same addresses/routes/MTU/apps". A reconnect
@@ -371,9 +372,19 @@ class CoreService : VpnService() {
      *  tunAppsFingerprint, over this service's own store. */
     private fun tunAppsFingerprint(): Int {
         val mode = appMode(this)
-        val only = appSet(this, ONLY).sorted().joinToString(",")
-        val bypass = appSet(this, BYPASS).sorted().joinToString(",")
-        return listOf(mode, only, bypass).hashCode()
+        val only = appSet(this, ONLY)
+            .sorted().joinToString(",")
+        val bypass = appSet(this, BYPASS)
+            .sorted().joinToString(",")
+        // Build 2184 (H-1, Smart Iran on the Mozilla path):
+        // the outside list is part of the interface's shape
+        // — without it a Smart Iran toggle would reuse a TUN
+        // built for the other set (the Xray fingerprint's
+        // 2183 rule, mirrored). OFF it reads empty, a
+        // constant, so the reuse decision is unchanged.
+        val smartIran = SmartIranNative.loadOutsideApps(this)
+            .sorted().joinToString(",")
+        return listOf(mode, only, bypass, smartIran).hashCode()
     }
 
     /** Sets up the VPN interface and gives its device to the core. */
@@ -514,6 +525,21 @@ class CoreService : VpnService() {
      * Which apps use the VPN (Routing in the settings): only the chosen
      * ones (Proxy selected apps), or all but this app and the chosen ones
      * (Bypass selected apps). Apps no longer installed are skipped.
+     * Build 2184 (H-1, Smart Iran on the Mozilla path): the
+     * outside-apps list joins the effective sets — in memory
+     * only, from [SmartIranNative.loadOutsideApps] (the Dart
+     * side's `<filesDir>/smart_iran.json`, read at builder
+     * time), exactly as [XrayVpnService.applyApps] has done
+     * since 2183. Exclude mode: outside apps are disallowed
+     * with the user's BYPASS set. Include mode: they are
+     * filtered OUT of the allow list (an allowed list already
+     * keeps every unlisted app, this one included, out of
+     * the VPN), and if that leaves nothing installed the
+     * fall-through below disallows them with the BYPASS set,
+     * as before. Smart Iran OFF, missing or damaged: the
+     * outside list is empty and this is byte-for-byte the
+     * pre-2184 behaviour. The user's BYPASS / ONLY sets are
+     * never written here.
      */
     private fun applyApps(builder: Builder) {
         fun each(packages: Set<String>, add: (String) -> Unit) {
@@ -525,20 +551,25 @@ class CoreService : VpnService() {
                 }
             }
         }
-        // Only the chosen apps that are still installed: with none, the
-        // allow list would be empty, and Android would send every app, this
-        // one included, into the VPN (a loop). Then it is as if none were
-        // chosen. The Builder keeps what was added, so the count decides.
-        if (appMode(this) == MODE_INCLUDE) {
+        val mode = appMode(this)
+        val sets = SmartIranNative.effectiveSets(
+            mode,
+            appSet(this, ONLY),
+            appSet(this, BYPASS),
+            SmartIranNative.loadOutsideApps(this),
+        )
+        if (mode == MODE_INCLUDE) {
             var added = 0
-            each(appSet(this, ONLY) - packageName) {
+            each(sets.include - packageName) {
                 builder.addAllowedApplication(it)
                 added++
             }
             if (added > 0) return
             // Build 2125 (audit A25-36 / P-41): the Only
-            // set resolved to nothing installed; the
-            // fall-through to all-apps below is journaled,
+            // set resolved to nothing installed, so the
+            // builder falls through to all-apps semantics
+            // below (an empty allow-list would tunnel this
+            // app too — a loop). The inversion is journaled,
             // never silent.
             CrashLog.breadcrumb(
                 this,
@@ -546,7 +577,9 @@ class CoreService : VpnService() {
             )
         }
         builder.addDisallowedApplication(packageName)
-        each(appSet(this, BYPASS) - packageName) { builder.addDisallowedApplication(it) }
+        each(sets.exclude - packageName) {
+            builder.addDisallowedApplication(it)
+        }
     }
 
     /** When the VPN interface last came up. */

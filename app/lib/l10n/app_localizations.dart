@@ -3183,12 +3183,6 @@ abstract class AppLocalizations {
   /// **'Per-app routing'**
   String get perAppProxy;
 
-  /// No description provided for @pingAll.
-  ///
-  /// In en, this message translates to:
-  /// **'Ping all'**
-  String get pingAll;
-
   /// No description provided for @pingLabel.
   ///
   /// In en, this message translates to:
@@ -3420,13 +3414,13 @@ abstract class AppLocalizations {
   /// No description provided for @smartIranSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Iranian sites and apps go direct, without the VPN'**
+  /// **'Iranian apps and sites go direct on covered methods'**
   String get smartIranSubtitle;
 
   /// No description provided for @smartIranExplain.
   ///
   /// In en, this message translates to:
-  /// **'Designed to, on every connection method of the app: (1) Iranian apps such as banks, Snapp, Divar, Bale and Rubika stay entirely outside the VPN and never see it; (2) Iran\'s IP ranges leave the tunnel; (3) every .ir domain and tens of thousands of other Iranian sites (even those hosted abroad) open directly. Domestic sites get faster, use no VPN data, and the ones that refuse VPNs work. Applies from the next connect after you turn it on.'**
+  /// **'Coverage depends on the connection method. On V2Ray (including RegionHop, DNSTT and OLCRTC transports): (1) Iranian apps such as banks, Snapp, Divar, Bale and Rubika stay entirely outside the VPN; (2) Iran\'s IP ranges leave the tunnel; and (3) .ir domains and tens of thousands of other Iranian sites open directly. On the L3 bridge (only when the L3 bridge setting is on, for WireGuard/Tailscale profiles): (1) plus .ir domains only — no Iran IP ranges and no wider site list. On Mozilla, WARP and MASQUE, only (1) applies. Lantern, OpenVPN, Psiphon, URnetwork and standalone WireGuard are not covered. Applies from the next connect after you turn it on.'**
   String get smartIranExplain;
 
   /// No description provided for @smartIranLists.
@@ -3438,7 +3432,7 @@ abstract class AppLocalizations {
   /// No description provided for @smartIranIpRanges.
   ///
   /// In en, this message translates to:
-  /// **'Iran\'s IP ranges'**
+  /// **'Iran\'s IP ranges (V2Ray only)'**
   String get smartIranIpRanges;
 
   /// No description provided for @smartIranDomains.
@@ -3450,7 +3444,7 @@ abstract class AppLocalizations {
   /// No description provided for @smartIranDomainsValue.
   ///
   /// In en, this message translates to:
-  /// **'all .ir + ~57,000 sites'**
+  /// **'V2Ray: all .ir + ~57,000 sites · bridge: .ir only'**
   String get smartIranDomainsValue;
 
   /// No description provided for @smartIranListsNote.
@@ -3462,7 +3456,7 @@ abstract class AppLocalizations {
   /// No description provided for @smartIranAppsOutside.
   ///
   /// In en, this message translates to:
-  /// **'Apps that will stay outside the VPN'**
+  /// **'Apps that stay outside on covered methods'**
   String get smartIranAppsOutside;
 
   /// No description provided for @smartIranNoIranianApp.
@@ -3492,7 +3486,7 @@ abstract class AppLocalizations {
   /// No description provided for @smartIranAppsNote.
   ///
   /// In en, this message translates to:
-  /// **'Iranian apps are found automatically; you can switch any off or add another.'**
+  /// **'On covered methods, Iranian apps are found automatically; you can switch any off or add another.'**
   String get smartIranAppsNote;
 
   /// No description provided for @smartIranNoApps.
@@ -3584,12 +3578,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Secure • Fast • Private'**
   String get tagline;
-
-  /// No description provided for @testAllDelays.
-  ///
-  /// In en, this message translates to:
-  /// **'Test all'**
-  String get testAllDelays;
 
   /// No description provided for @tuicNote.
   ///
@@ -4681,6 +4669,18 @@ abstract class AppLocalizations {
   /// **'Connected-but-blocked alert'**
   String get emberSettingsConnectedButBlockedAlert;
 
+  /// No description provided for @emberSettingsAutoFreezeDiagnostics.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic freeze & tunnel diagnostics'**
+  String get emberSettingsAutoFreezeDiagnostics;
+
+  /// No description provided for @emberSettingsAutoFreezeDiagnosticsSub.
+  ///
+  /// In en, this message translates to:
+  /// **'Journal a freeze finding and probe 4 fixed sites through the tunnel when a proof fails. Off: nothing runs automatically; manual checks still work'**
+  String get emberSettingsAutoFreezeDiagnosticsSub;
+
   /// No description provided for @emberSettingsConnectionColumns.
   ///
   /// In en, this message translates to:
@@ -4711,11 +4711,11 @@ abstract class AppLocalizations {
   /// **'Core settings'**
   String get emberSettingsCoreSettings;
 
-  /// No description provided for @emberSettingsCoresTestingAtOnce.
+  /// No description provided for @emberSettingsCoresTestingAtOnceWhen.
   ///
   /// In en, this message translates to:
-  /// **'Cores testing at once'**
-  String get emberSettingsCoresTestingAtOnce;
+  /// **'Cores testing at once when pinging a subscription or group'**
+  String get emberSettingsCoresTestingAtOnceWhen;
 
   /// No description provided for @emberSettingsCouldNotBeRead.
   ///
@@ -6239,11 +6239,11 @@ abstract class AppLocalizations {
   /// **'Sync via GitHub'**
   String get emberSettingsSyncViaGithub;
 
-  /// No description provided for @emberSettingsTestAllParallelism.
+  /// No description provided for @emberSettingsGroupPingParallelism.
   ///
   /// In en, this message translates to:
-  /// **'Test All parallelism'**
-  String get emberSettingsTestAllParallelism;
+  /// **'Group ping parallelism'**
+  String get emberSettingsGroupPingParallelism;
 
   /// No description provided for @emberSettingsTestWhichEvasionStrategy.
   ///

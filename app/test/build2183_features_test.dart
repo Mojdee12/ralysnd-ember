@@ -190,12 +190,15 @@ void main() {
           'digest': 'sha256:abcdef',
         },
       ];
-      final picked = pickEmberDeltaAsset(assets);
+      final picked = pickEmberDeltaAsset(assets, currentBuild: 2182);
       expect(picked, isNotNull);
       expect(picked!.size, 1234);
       expect(picked.digest, 'abcdef');
-      expect(pickEmberDeltaAsset([assets.first]), isNull);
-      expect(pickEmberDeltaAsset([]), isNull);
+      expect(
+        pickEmberDeltaAsset([assets.first], currentBuild: 2182),
+        isNull,
+      );
+      expect(pickEmberDeltaAsset([], currentBuild: 2182), isNull);
     });
 
     test('parseLatestRelease carries the delta asset', () {
@@ -219,7 +222,7 @@ void main() {
             'digest': 'sha256:bbbb',
           },
         ],
-      });
+      }, currentBuild: 2182);
       expect(release, isNotNull);
       expect(release!.deltaUrl, contains('.delta'));
       expect(release.deltaSize, 10);
@@ -490,6 +493,9 @@ void main() {
       final picked = deadProfiles(
         [dead, starredDead, staleDead],
         testedIds: {'dead', 'starred'},
+        // Build 2184 (Low 2): deletion needs the
+        // confirmation retest to have failed too.
+        confirmedDeadIds: {'dead', 'starred', 'stale'}
       );
       expect(picked.map((p) => p.id), ['dead']);
     });
@@ -511,6 +517,8 @@ void main() {
       final plan = planSubscriptionPipeline(
         [a, aCopy, dead, fast],
         testedIds: {'a', 'a2', 'd', 'f'},
+        confirmedDeadIds: {'d'},
+        confirmationRetests: 1,
         total: 4,
       );
       expect(plan.survivors.map((p) => p.id), ['f', 'a']);

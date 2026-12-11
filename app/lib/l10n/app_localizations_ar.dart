@@ -1774,9 +1774,6 @@ class AppLocalizationsAr extends AppLocalizations {
   String get perAppProxy => 'Per-app routing';
 
   @override
-  String get pingAll => 'Ping all';
-
-  @override
   String get pingLabel => 'Ping';
 
   @override
@@ -1906,30 +1903,32 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get smartIranSubtitle =>
-      'Iranian sites and apps go direct, without the VPN';
+      'Iranian apps and sites go direct on covered methods';
 
   @override
   String get smartIranExplain =>
-      'Designed to, on every connection method of the app: (1) Iranian apps such as banks, Snapp, Divar, Bale and Rubika stay entirely outside the VPN and never see it; (2) Iran\'s IP ranges leave the tunnel; (3) every .ir domain and tens of thousands of other Iranian sites (even those hosted abroad) open directly. Domestic sites get faster, use no VPN data, and the ones that refuse VPNs work. Applies from the next connect after you turn it on.';
+      'Coverage depends on the connection method. On V2Ray (including RegionHop, DNSTT and OLCRTC transports): (1) Iranian apps such as banks, Snapp, Divar, Bale and Rubika stay entirely outside the VPN; (2) Iran\'s IP ranges leave the tunnel; and (3) .ir domains and tens of thousands of other Iranian sites open directly. On the L3 bridge (only when the L3 bridge setting is on, for WireGuard/Tailscale profiles): (1) plus .ir domains only — no Iran IP ranges and no wider site list. On Mozilla, WARP and MASQUE, only (1) applies. Lantern, OpenVPN, Psiphon, URnetwork and standalone WireGuard are not covered. Applies from the next connect after you turn it on.';
 
   @override
   String get smartIranLists => 'Lists';
 
   @override
-  String get smartIranIpRanges => 'Iran\'s IP ranges';
+  String get smartIranIpRanges => 'Iran\'s IP ranges (V2Ray only)';
 
   @override
   String get smartIranDomains => 'Iranian domains';
 
   @override
-  String get smartIranDomainsValue => 'all .ir + ~57,000 sites';
+  String get smartIranDomainsValue =>
+      'V2Ray: all .ir + ~57,000 sites · bridge: .ir only';
 
   @override
   String get smartIranListsNote =>
       'Source: Chocolate4U/Iran-v2ray-rules, rebuilt daily. This build ships the lists from the build day; automatic refresh comes in a later build.';
 
   @override
-  String get smartIranAppsOutside => 'Apps that will stay outside the VPN';
+  String get smartIranAppsOutside =>
+      'Apps that stay outside on covered methods';
 
   @override
   String get smartIranNoIranianApp => 'No Iranian app found';
@@ -1945,7 +1944,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get smartIranAppsNote =>
-      'Iranian apps are found automatically; you can switch any off or add another.';
+      'On covered methods, Iranian apps are found automatically; you can switch any off or add another.';
 
   @override
   String get smartIranNoApps => 'Could not list installed apps.';
@@ -1993,9 +1992,6 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get tagline => 'Secure • Fast • Private';
-
-  @override
-  String get testAllDelays => 'Test all delays';
 
   @override
   String get tuicNote =>
@@ -2647,6 +2643,14 @@ class AppLocalizationsAr extends AppLocalizations {
       'Connected-but-blocked alert';
 
   @override
+  String get emberSettingsAutoFreezeDiagnostics =>
+      'Automatic freeze & tunnel diagnostics';
+
+  @override
+  String get emberSettingsAutoFreezeDiagnosticsSub =>
+      'Journal a freeze finding and probe 4 fixed sites through the tunnel when a proof fails. Off: nothing runs automatically; manual checks still work';
+
+  @override
   String get emberSettingsConnectionColumns => 'Connection columns';
 
   @override
@@ -2663,7 +2667,8 @@ class AppLocalizationsAr extends AppLocalizations {
   String get emberSettingsCoreSettings => 'Core settings';
 
   @override
-  String get emberSettingsCoresTestingAtOnce => 'Cores testing at once';
+  String get emberSettingsCoresTestingAtOnceWhen =>
+      'Cores testing at once when pinging a subscription or group';
 
   @override
   String get emberSettingsCouldNotBeRead =>
@@ -3583,7 +3588,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get emberSettingsSyncViaGithub => 'Sync via GitHub';
 
   @override
-  String get emberSettingsTestAllParallelism => 'Test All parallelism';
+  String get emberSettingsGroupPingParallelism => 'Group ping parallelism';
 
   @override
   String get emberSettingsTestWhichEvasionStrategy =>

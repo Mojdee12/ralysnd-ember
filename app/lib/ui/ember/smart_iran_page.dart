@@ -13,15 +13,20 @@
 /// Build 2183: the switch IS active — the Xray injection, the
 /// bridge transport feed and the bridge per-app lists all read
 /// the saved prefs, so turning it on changes traffic from the
-/// next connect; the Xray path's app-level exclusion is the
-/// native hook in XrayVpnService.applyApps via SmartIranNative
-/// (same smart_iran.json, in-memory merge, user BYPASS sets
-/// never written), so Iranian apps stay outside the TUN too.
+/// next connect; the app-level exclusion is the native hook
+/// in XrayVpnService.applyApps (2183) and, since build 2184
+/// (H-1), CoreService.applyApps on the Mozilla path too, both
+/// via SmartIranNative (same smart_iran.json, in-memory
+/// merge, user BYPASS sets never written), so Iranian apps
+/// stay outside the TUN on those paths too.
 ///
-/// Strings are literals for now: the `smartIran*` ARB keys are
-/// staged in `app_en.arb` / `app_fa.arb` for the coordinator's
-/// gen-l10n run (see the build log); this page switches to
-/// them once generated. No refresh button: the daily-list
+/// Strings are literals that mirror the generated
+/// `smartIran*` ARB keys (`app_en.arb` / `app_fa.arb`) —
+/// keep the two in step; the coverage copy states the real
+/// per-method tiers (V2Ray full; L3 bridge app-exclusion +
+/// .ir only, gate on; Mozilla/WARP/MASQUE app-exclusion
+/// only; Lantern/OpenVPN/Psiphon/URnetwork/standalone
+/// WireGuard uncovered). No refresh button: the daily-list
 /// download is deferred in this build (no hardcoded download
 /// URLs), so the page shows the shipped seed's counts and says
 /// the lists ship with the app — no dead controls.
@@ -189,7 +194,8 @@ class _SmartIranPageState extends State<SmartIranPage> {
               children: [
                 MapSettingRow(
                   label: 'Smart Iran Routing',
-                  subtitle: 'Iranian sites and apps go direct, without the VPN',
+                  subtitle:
+                      'Iranian apps and sites go direct on covered methods',
                   trailing: EmberToggle(
                     value: prefs.enabled,
                     onChanged: _setEnabled,
@@ -199,15 +205,19 @@ class _SmartIranPageState extends State<SmartIranPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Designed to, on every connection method of the app: '
-              '(1) Iranian apps such as banks, Snapp, Divar, Bale '
-              'and Rubika stay entirely outside the VPN and never '
-              'see it; (2) Iran\u2019s IP ranges leave the tunnel; '
-              '(3) every .ir domain and tens of thousands of other '
-              'Iranian sites (even those hosted abroad) open '
-              'directly. Domestic sites get faster, use no VPN '
-              'data, and the ones that refuse VPNs work. Applies '
-              'from the next connect after you turn it on.',
+              'Coverage depends on the connection method. On V2Ray '
+              '(including RegionHop, DNSTT and OLCRTC transports): '
+              '(1) Iranian apps such as banks, Snapp, Divar, Bale and '
+              'Rubika stay entirely outside the VPN; (2) Iran\u2019s IP '
+              'ranges leave the tunnel; and (3) .ir domains and tens of '
+              'thousands of other Iranian sites open directly. On the L3 '
+              'bridge (only when the L3 bridge setting is on, for '
+              'WireGuard/Tailscale profiles): (1) plus .ir domains only '
+              '\u2014 no Iran IP ranges and no wider site list. On '
+              'Mozilla, WARP and MASQUE, only (1) applies. Lantern, '
+              'OpenVPN, Psiphon, URnetwork and standalone WireGuard are '
+              'not covered. Applies from the next connect after you turn '
+              'it on.',
               style: Ember.caption,
             ),
             const SizedBox(height: 14),
@@ -215,14 +225,15 @@ class _SmartIranPageState extends State<SmartIranPage> {
               title: 'Lists',
               children: [
                 MapSettingRow(
-                  label: 'Iran\u2019s IP ranges',
+                  label: 'Iran\u2019s IP ranges (V2Ray only)',
                   subtitle:
                       'IPv4: ${_seedStats.$1} \u00b7 IPv6: ${_seedStats.$2}',
                   trailing: const SizedBox.shrink(),
                 ),
                 MapSettingRow(
                   label: 'Iranian domains',
-                  subtitle: 'all .ir + ~57,000 sites',
+                  subtitle:
+                      'V2Ray: all .ir + ~57,000 sites \u00b7 bridge: .ir only',
                   trailing: const SizedBox.shrink(),
                 ),
               ],
@@ -236,7 +247,7 @@ class _SmartIranPageState extends State<SmartIranPage> {
             ),
             const SizedBox(height: 14),
             MapSettingsPanel(
-              title: 'Apps that will stay outside the VPN',
+              title: 'Apps that stay outside on covered methods',
               children: [
                 if (_appsFailed)
                   Padding(
@@ -276,7 +287,7 @@ class _SmartIranPageState extends State<SmartIranPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              '$outsideCount app(s) will stay outside the VPN once this is active. Iranian '
+              '$outsideCount app(s) will stay outside the VPN on covered methods once this is active. Iranian '
               'apps are found automatically; you can switch any off '
               'or add another.',
               style: Ember.caption,
@@ -370,7 +381,10 @@ class _AppRow extends StatelessWidget {
                           ),
                           child: const Text(
                             'Suggested',
-                            style: TextStyle(fontSize: Ember.fontMicro, color: Ember.orange),
+                            style: TextStyle(
+                              fontSize: Ember.fontMicro,
+                              color: Ember.orange,
+                            ),
                           ),
                         ),
                     ],

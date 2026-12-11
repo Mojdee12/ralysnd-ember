@@ -205,13 +205,17 @@ class EmberSettings extends StatelessWidget {
             ),
             // Build 2176 — Smart Iran routing (owner order #3a):
             // the ported three-layer route (apps / addresses /
-            // names), DEFAULT OFF. The row only opens the page;
-            // the page owns the switch and the per-app choices.
-            // Literal strings until the coordinator's gen-l10n
-            // run lands the staged smartIran* ARB keys.
+            // names), DEFAULT OFF, active since build 2183
+            // (Mozilla app-exclusion since 2184); coverage
+            // depends on the connection method — the page
+            // states the real tiers. The row only opens the
+            // page; the page owns the switch and per-app
+            // choices. Literal strings mirror the generated
+            // smartIran* ARB keys.
             MapSettingRow(
               label: 'Smart Iran Routing',
-              subtitle: 'Iranian sites and apps go direct, without the VPN (not active yet)',
+              subtitle:
+                  'Iranian apps and sites go direct on covered methods',
               trailing: _navChevron,
               onTap: () => Navigator.of(
                 context,
@@ -2679,14 +2683,17 @@ class _XraySection extends StatelessWidget {
                   ],
                 ),
               ],
-              // Test All parallelism (build 2032): how many
-              // throwaway cores the funnel's real stage runs at
-              // once. Higher is faster and heavier.
+              // Group ping parallelism (build 2032; label
+              // reworded build 2184 Low-4 — no global Test
+              // All exists, the funnel runs per
+              // subscription/group scope): how many
+              // throwaway cores the funnel's real stage runs
+              // at once. Higher is faster and heavier.
               _ChipGroupRow(
                 label: AppLocalizations.of(context)
-                    .emberSettingsTestAllParallelism,
+                    .emberSettingsGroupPingParallelism,
                 subtitle: AppLocalizations.of(context)
-                    .emberSettingsCoresTestingAtOnce,
+                    .emberSettingsCoresTestingAtOnceWhen,
                 chips: [
                   for (final n in const [2, 4, 6, 8])
                     EmberChip(
@@ -2989,6 +2996,28 @@ class _XraySection extends StatelessWidget {
                   value: s.blockedAlert,
                   onChanged: (v) async {
                     s.blockedAlert = v;
+                    await _saveSection();
+                  },
+                ),
+              ),
+              // Build 2184 (Low-7): automatic freeze &
+              // tunnel diagnostics — the freeze finding +
+              // journal line and the automatic live-tunnel
+              // probe. DEFAULT OFF (the features law): off,
+              // neither runs or journals automatically;
+              // manual checks and the diagnostics Share
+              // stay user-initiated either way. Turning it
+              // off also drops a finding already recorded.
+              MapSettingRow(
+                label: AppLocalizations.of(context)
+                    .emberSettingsAutoFreezeDiagnostics,
+                subtitle: AppLocalizations.of(context)
+                    .emberSettingsAutoFreezeDiagnosticsSub,
+                trailing: MapToggle(
+                  value: s.autoFreezeDiagnostics,
+                  onChanged: (v) async {
+                    s.autoFreezeDiagnostics = v;
+                    if (!v) xray.lastFreezeFinding = null;
                     await _saveSection();
                   },
                 ),
