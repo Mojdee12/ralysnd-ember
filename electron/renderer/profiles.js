@@ -1442,8 +1442,10 @@ function outboundFor(p) {
    * custom config has no single outbound and can never be a
    * pool/chain/routing member (PattNG exclusion shape). */
   if (p.protocol === CUSTOM_OUTBOUND_PROTOCOL) {
+    assertCustomJsonCaseKeys(p); // B-1 (pool/chain member path too)
     validateCustomProfile(p);
     const raw = JSON.parse(p.configText);
+    assertCustomOutboundDialerProxy(raw); // L-d
     raw.tag = 'proxy';
     return raw;
   }
@@ -3419,11 +3421,16 @@ function outboundDisplayOf(o) {
     if (m) { address = m[1]; port = Number(m[2]) || 0; }
   }
   const security = (o && o.streamSettings && o.streamSettings.security) || '';
-  return { address: String(address || ''), port, security: String(security || ''),
+  /* L-d: the derived display address persists in the public
+   * half — a crafted settings.address "token: X" must not
+   * land in state verbatim. */
+  return { address: safeDisplayName(String(address || ''), ''), port,
+    security: String(security || ''),
     protocol: String((o && o.protocol) || '') };
 }
 function firstProxyOutbound(outbounds) {
-  return (outbounds || []).find(o => o && !['freedom', 'blackhole', 'dns'].includes(o.protocol)) ||
+  return (outbounds || []).find(o => o &&
+    !['freedom', 'blackhole', 'dns'].includes(String(o.protocol || '').toLowerCase())) ||
     (outbounds || [])[0] || null;
 }
 /* Build a custom profile from a parsed object + its source
@@ -3577,15 +3584,296 @@ function assertCustomCompatible(profile, opts) {
       (bad.length === 1 ? 'it' : 'them') + ' off in Settings, or pick a regular profile.');
   }
 }
+/* BUILD 2064 fix F1 (B-1): Xray's Go encoding/json loader
+ * matches struct fields CASE-INSENSITIVELY and duplicate
+ * variant keys resolve last-wins, while every gate below
+ * matches exact spellings. A config carrying "Log"/"Access",
+ * "API", "Metrics"/"Listen", a second "Listen" beside
+ * "listen", or protocol:"TUN" therefore sailed past the
+ * privacy gate and ran with an access log, debug log,
+ * unauthenticated API and LAN listeners (adversarial B-1,
+ * proven on a real core). The walk refuses, by name, before
+ * any gate/build reads the config:
+ *   (a) any object holding two keys that are equal
+ *       case-insensitively but spelled differently;
+ *   (b) any key whose lowercase form is a known Xray config
+ *       key but whose spelling is not the exact canonical
+ *       one (the core would honour it; the gate would not
+ *       see it).
+ * Unknown keys pass untouched (verbatim means verbatim);
+ * exact-case configs are unaffected. Applied to the full
+ * custom config AND the custom outbound. */
+const CUSTOM_KNOWN_KEYS = (() => {
+  const exact = ['log', 'access', 'error', 'loglevel', 'dnsLog', 'api',
+    'reverse', 'metrics', 'stats', 'listen', 'protocol', 'tag', 'settings',
+    'address', 'port', 'inbounds', 'outbounds', 'routing', 'rules',
+    'inboundTag', 'outboundTag', 'domain', 'ip', 'network', 'streamSettings',
+    'sockopt', 'dialerProxy', 'auth', 'udp', 'sniffing', 'destOverride',
+    'services', 'servers', 'users', 'id', 'password',
+    /* extended structural vocabulary (same Go-matching class) */
+    'remarks', 'dns', 'policy', 'observatory', 'burstObservatory',
+    'balancers', 'balancerTag', 'selector', 'strategy', 'fallbackTag',
+    'domainStrategy', 'domainMatcher', 'type', 'enabled', 'routeOnly',
+    'metadataOnly', 'allocate', 'refresh', 'concurrency', 'accounts',
+    'user', 'pass', 'username', 'method', 'encryption', 'flow', 'security',
+    'wsSettings', 'grpcSettings', 'tlsSettings', 'realitySettings',
+    'tcpSettings', 'kcpSettings', 'quicSettings', 'httpSettings',
+    'splithttpSettings', 'xhttpSettings', 'finalmask', 'headers', 'path',
+    'serviceName', 'serverName', 'fingerprint', 'alpn', 'allowInsecure',
+    'publicKey', 'shortId', 'spiderX', 'vnext', 'peers', 'endpoint',
+    'secretKey', 'preSharedKey', 'mtu', 'reserved', 'levels', 'system',
+    'source', 'sourcePort', 'attrs', 'redirect', 'userLevel', 'mux',
+    'xudpConcurrency', 'xudpProxyUDP443', 'packetEncoding', 'fragment',
+    'packets', 'length', 'interval', 'maxSplit', 'tcpFastOpen', 'tproxy',
+    'mark', 'tcpMptcp', 'tcpKeepAliveInterval', 'tcpKeepAliveIdle',
+    'tcpUserTimeout', 'tcpCongestion', 'interface', 'v6only',
+    'tcpWindowClamp', 'penetrate', 'happyEyeballs', 'tryDelayMs',
+    'prioritizeIPv6', 'maxConcurrentTry', 'echConfigList', 'echSockopt',
+    'verifyPeerCertByName', 'pinnedPeerCertSha256', 'cipherSuites',
+    'curvePreferences', 'masterKeyLog', 'enableSessionResumption',
+    'minVersion', 'maxVersion', 'rejectUnknownSni', 'disableSystemRoot',
+    'authority', 'mode', 'extra', 'seed', 'header', 'tti', 'uplinkCapacity',
+    'downlinkCapacity', 'congestion', 'readBufferSize', 'writeBufferSize',
+    'acceptProxyProtocol', 'followRedirect', 'timeout', 'handshake',
+    'connIdle', 'uplinkOnly', 'downlinkOnly', 'bufferSize',
+    'statsUserUplink', 'statsUserDownlink', 'statsInboundUplink',
+    'statsInboundDownlink', 'statsOutboundUplink', 'statsOutboundDownlink',
+    'bridges', 'portals', 'hosts', 'queryStrategy', 'disableCache',
+    'disableFallback', 'disableFallbackIfMatch', 'clientIp', 'serveStale',
+    'serveExpiredTTL', 'enableParallelQuery', 'useSystemHosts',
+    'subjectSelector', 'pingConfig', 'destination', 'sampling',
+    'healthCheck', 'checkInterval', 'checkFrequency'];
+  const map = new Map();
+  for (const k of exact) map.set(k.toLowerCase(), k);
+  return map;
+})();
+function assertNoCaseVariantKeys(value, pathLabel, depth) {
+  if ((depth || 0) > 200) {
+    throw new Error('Custom config refused: JSON nested deeper than 200 levels at ' +
+      (pathLabel || 'the top level') + ' — Ember cannot gate it safely.');
+  }
+  if (Array.isArray(value)) {
+    value.forEach((v, i) =>
+      assertNoCaseVariantKeys(v, pathLabel + '[' + i + ']', (depth || 0) + 1));
+    return;
+  }
+  if (!isPlainJsonObject(value)) return;
+  const seen = new Map(); // lowercase -> first spelling
+  for (const k of Object.keys(value)) {
+    const lower = k.toLowerCase();
+    const first = seen.get(lower);
+    if (first !== undefined && first !== k) {
+      throw new Error('Custom config refused: "' + first.slice(0, 80) + '" and "' +
+        k.slice(0, 80) + '" at ' + (pathLabel || 'the top level') +
+        ' are the same Xray key spelled two ways — the core honours the last one ' +
+        'case-insensitively, so Ember cannot gate it safely. Keep one exact spelling.');
+    }
+    seen.set(lower, k);
+    const canonical = CUSTOM_KNOWN_KEYS.get(lower);
+    if (canonical && canonical !== k) {
+      throw new Error('Custom config refused: key "' + k.slice(0, 80) + '" at ' +
+        (pathLabel || 'the top level') + ' is a case variant of the Xray key "' +
+        canonical + '" — the core matches keys case-insensitively, so Ember ' +
+        'cannot gate it safely. Spell it exactly "' + canonical + '".');
+    }
+  }
+  for (const k of Object.keys(value)) {
+    assertNoCaseVariantKeys(value[k], pathLabel ? pathLabel + '.' + k : k,
+      (depth || 0) + 1);
+  }
+}
+/* BUILD 2064 fix F1 (L-d): a custom outbound rides Ember's
+ * generated config, where Ember's own internal tags exist
+ * (direct/metrics/dns-out/…) or are reserved. A verbatim
+ * dialerProxy naming one would dial through Ember's freedom
+ * inbound-side plumbing or dangle — refuse by name. The
+ * outbound's own tag is retagged 'proxy', so 'proxy' is a
+ * self-reference and refuses too. */
+function assertCustomOutboundDialerProxy(raw) {
+  const internal = t => RESERVED_OUTBOUND_TAGS.has(t) || t === 'proxy' ||
+    t === 'pool' || t.startsWith(POOL_MEMBER_PREFIX) || t === 'chain-hop';
+  const walk = v => {
+    if (Array.isArray(v)) { v.forEach(walk); return; }
+    if (!isPlainJsonObject(v)) return;
+    for (const k of Object.keys(v)) {
+      if (k === 'dialerProxy' && typeof v[k] === 'string') {
+        const t = v[k].trim();
+        if (t && internal(t)) {
+          throw new Error('Custom outbound refused: sockopt.dialerProxy names "' + t +
+            '", an Ember internal tag — a custom outbound cannot dial through ' +
+            'Ember\'s own direct/metrics/dns plumbing. Remove dialerProxy or ' +
+            'use a full custom config with its own outbounds.');
+        }
+      }
+      walk(v[k]);
+    }
+  };
+  walk(raw);
+}
+/* BUILD 2064 fix F1 (H-1): a full custom config must not earn
+ * Connected while general traffic goes direct. Refused by
+ * name: (1) a UNIVERSAL routing rule (no matcher, or every
+ * matcher group universal — network tcp,udp, port 0-65535,
+ * domain regexp:.* / keyword:'' class, full-range IP, …,
+ * reusing the FV universality helpers) whose outboundTag
+ * resolves to a freedom/direct outbound (or a balancer that
+ * can select one); (2) any rule whose inboundTag names the
+ * proof inbound (ember-proof-socks, or the reused user SOCKS
+ * tag) and routes to freedom/direct — the proof/TUN inbound
+ * may not be singled out for direct; (3) a freedom FIRST
+ * outbound (the default route for unmatched traffic) while a
+ * proxy outbound exists and no universal rule routes to a
+ * non-direct outbound — proof-hosts-to-proxy plus
+ * everything-else-default-direct is the same lie without a
+ * universal rule. Legit split routing (geoip:ir -> direct
+ * with a proxy default / universal proxy rule) builds.
+ * Residual (documented, editor-visible): non-universal
+ * tiling sets (IP halves, TLD enumerations under the FV-3
+ * threshold, attrs-narrowed halves) can still cover most
+ * traffic direct across several rules — the same recorded
+ * class as FV-1..3/L-f; no finite check separates them from
+ * a deliberate multi-country direct rule. */
+function customRulePortRanges(spec) {
+  const out = [];
+  const toks = Array.isArray(spec) ? spec : [spec];
+  for (const tok of toks) {
+    for (const part of String(tok == null ? '' : tok).split(',')) {
+      const m = /^\s*(\d+)(?:-(\d+))?\s*$/.exec(part);
+      if (!m) return null; // unparsable: core rejects it; not universal here
+      out.push({ lo: Number(m[1]), hi: m[2] ? Number(m[2]) : Number(m[1]) });
+    }
+  }
+  return out;
+}
+function assertCustomRoutingNotDirectAll(cfg, proofTag) {
+  const outbounds = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
+  const byTag = new Map();
+  for (const o of outbounds) if (o && o.tag) byTag.set(String(o.tag), o);
+  const isDirectOutbound = (o, seen) => {
+    if (!o || String(o.protocol || '').toLowerCase() !== 'freedom') return false;
+    const dp = o.streamSettings && o.streamSettings.sockopt &&
+      o.streamSettings.sockopt.dialerProxy;
+    if (typeof dp !== 'string' || !dp.trim()) return true;
+    const target = byTag.get(dp.trim());
+    if (!target || (seen && seen.has(dp.trim()))) return true; // dangling/cycle: freedom dial
+    const next = new Set(seen || []); next.add(dp.trim());
+    return isDirectOutbound(target, next);
+  };
+  const routing = cfg.routing;
+  if (routing !== undefined && !isPlainJsonObject(routing)) {
+    throw new Error('Custom config "routing" is not an object — fix it or remove the section');
+  }
+  const rules = routing && routing.rules !== undefined ? routing.rules : [];
+  if (!Array.isArray(rules)) {
+    throw new Error('Custom config "routing.rules" is not an array — fix it or remove it');
+  }
+  const balancers = routing && Array.isArray(routing.balancers) ? routing.balancers : [];
+  const balancerCanSelectDirect = tag => {
+    const b = balancers.find(x => x && String(x.tag || '') === tag);
+    if (!b) return false;
+    const selectors = ruleList(b.selector);
+    if (typeof b.fallbackTag === 'string' &&
+        isDirectOutbound(byTag.get(b.fallbackTag.trim()))) return true;
+    return outbounds.some(o => o && o.tag && isDirectOutbound(o) &&
+      selectors.some(s => String(o.tag).startsWith(s)));
+  };
+  const routesDirect = r => {
+    const ot = typeof r.outboundTag === 'string' ? r.outboundTag.trim() : '';
+    if (ot) return isDirectOutbound(byTag.get(ot));
+    const bt = typeof r.balancerTag === 'string' ? r.balancerTag.trim() : '';
+    if (bt) return balancerCanSelectDirect(bt);
+    return false;
+  };
+  const ruleIsUniversal = r => {
+    const groups = [];
+    const domain = ruleList(r.domain);
+    if (domain.length) groups.push(domainTokensCoverAll(domain));
+    const ip = ruleList(r.ip);
+    if (ip.length) groups.push(ipTokensCoverAll(ip));
+    const source = ruleList(r.source);
+    if (source.length) groups.push(ipTokensCoverAll(source));
+    if (r.port !== undefined && r.port !== null && String(r.port) !== '') {
+      const ranges = customRulePortRanges(r.port);
+      groups.push(!!ranges && portRangesCoverAll(ranges));
+    }
+    if (r.sourcePort !== undefined && r.sourcePort !== null && String(r.sourcePort) !== '') {
+      const ranges = customRulePortRanges(r.sourcePort);
+      groups.push(!!ranges && portRangesCoverAll(ranges));
+    }
+    const network = ruleList(r.network).map(s => s.toLowerCase());
+    if (network.length) groups.push(network.includes('tcp') && network.includes('udp'));
+    const protocol = ruleList(r.protocol).map(s => s.toLowerCase());
+    if (protocol.length) groups.push(ROUTING_PROTOCOLS.every(x => protocol.includes(x)));
+    /* inboundTag narrows to one inbound — except the proof
+     * inbound, which check (2) refuses outright for direct. */
+    if (ruleList(r.inboundTag).length) groups.push(false);
+    if (ruleList(r.user).length) groups.push(false);
+    /* attrs semantics cannot be proven narrowing (FV class):
+     * treated as universal, like validateRawFieldRule. */
+    if (r.attrs !== undefined && r.attrs !== null) groups.push(true);
+    return groups.every(g => g); // no matcher at all = catch-all
+  };
+  let hasUniversalNonDirect = false;
+  rules.forEach((r, i) => {
+    if (!isPlainJsonObject(r)) {
+      throw new Error('Custom config routing rule ' + (i + 1) + ' is not an object — fix it or remove it');
+    }
+    const direct = routesDirect(r);
+    const universal = ruleIsUniversal(r);
+    if (universal && !direct) hasUniversalNonDirect = true;
+    if (!direct) return;
+    const inboundTags = ruleList(r.inboundTag);
+    if (proofTag && inboundTags.includes(proofTag)) {
+      throw new Error('Custom config refused: routing rule ' + (i + 1) +
+        ' names the proof inbound "' + proofTag + '" and routes it direct ' +
+        '(freedom) — Ember\'s tunnel proof rides that inbound, so Connected ' +
+        'could be earned while general traffic goes direct. Route the proof ' +
+        'inbound through the proxy, or narrow the direct rule by domain/IP ' +
+        'without naming the proof inbound.');
+    }
+    if (universal) {
+      throw new Error('Custom config refused: routing rule ' + (i + 1) +
+        ' matches all traffic and routes it direct (freedom) — Ember will ' +
+        'not stamp Connected on a direct-all config. Narrow the rule (for ' +
+        'example geoip:ir) with the proxy as the default, or use a regular ' +
+        'profile with Ember\'s direct-all routing preset.');
+    }
+  });
+  const first = outbounds[0];
+  const hasProxyOutbound = outbounds.some(o => o &&
+    !['freedom', 'blackhole', 'dns'].includes(String(o.protocol || '').toLowerCase()));
+  if (isDirectOutbound(first) && hasProxyOutbound && !hasUniversalNonDirect) {
+    throw new Error('Custom config refused: its first outbound "' +
+      (first.tag || 'freedom') + '" is freedom (direct), so all traffic no ' +
+      'rule matches goes direct while a proxy outbound sits beside it — ' +
+      'Connected could be earned on direct traffic. Put the proxy outbound ' +
+      'first, or add a catch-all rule routing to the proxy.');
+  }
+}
 /* Privacy/conflict gate for a full custom config. Throws
  * named refusals; returns nothing when the config may run. */
+/* B-1: walk BEFORE classify/validate read exact keys, so a
+ * case-variant section ("Outbounds", "Settings") refuses by
+ * name instead of a generic unrecognised-JSON error. A JSON
+ * syntax error is left for validateCustomProfile to name. */
+function assertCustomJsonCaseKeys(profile) {
+  if (!profile || typeof profile.configText !== 'string' ||
+      !profile.configText.trim()) return;
+  let parsed;
+  try { parsed = JSON.parse(profile.configText); } catch { return; }
+  assertNoCaseVariantKeys(parsed, '');
+}
 function assertCustomConfigRunnable(cfg) {
+  assertNoCaseVariantKeys(cfg, ''); // B-1: before any exact-case read below
   const log = isPlainJsonObject(cfg.log) ? cfg.log : null;
   if (log) {
-    if (typeof log.access === 'string' && log.access.trim()) {
-      throw new Error('Custom config refused: log.access is set — an access log records every destination. Remove "access" from the log section (privacy).');
+    /* L-d: "none" is Xray's explicit access-log disable. */
+    if (typeof log.access === 'string' && log.access.trim() &&
+        log.access.trim().toLowerCase() !== 'none') {
+      throw new Error('Custom config refused: log.access is set — an access log records every destination. Remove "access" from the log section, or set it to "none" (privacy).');
     }
-    if (typeof log.error === 'string' && log.error.trim()) {
+    if (typeof log.error === 'string' && log.error.trim() &&
+        log.error.trim().toLowerCase() !== 'none') {
       throw new Error('Custom config refused: log.error names a log file path. Remove "error" from the log section — Ember keeps core logs in its own log view only.');
     }
     if (log.dnsLog === true) {
@@ -3611,10 +3899,13 @@ function assertCustomConfigRunnable(cfg) {
     if (!isPlainJsonObject(ib) || typeof ib.protocol !== 'string' || !ib.protocol) {
       throw new Error('Custom config inbound ' + (i + 1) + ' has no "protocol"');
     }
-    if (ib.protocol === 'api') {
+    /* B-1: protocol VALUES compare case-insensitively —
+     * the core accepts "TUN"/"API"/"SOCKS" spellings. */
+    const ibProtocol = ib.protocol.trim().toLowerCase();
+    if (ibProtocol === 'api') {
       throw new Error('Custom config refused: an "api" inbound opens an unauthenticated control API. Remove it.');
     }
-    if (ib.protocol === 'tun') {
+    if (ibProtocol === 'tun') {
       throw new Error('Custom config refused: it carries its own "tun" inbound, but Ember provides the TUN bridge itself. Remove the tun inbound — Ember feeds the tunnel through its proof SOCKS inbound.');
     }
     if (ib.tag) {
@@ -3670,7 +3961,7 @@ function customMetricsPort(cfg, proofPort) {
     }
   } else if (metrics.tag) {
     const ib = (cfg.inbounds || []).find(x => x && x.tag === metrics.tag &&
-      x.protocol === 'dokodemo-door');
+      String(x.protocol || '').trim().toLowerCase() === 'dokodemo-door');
     if (ib) port = Number(ib.port) || 0;
   }
   if (port) {
@@ -3682,7 +3973,8 @@ function customMetricsPort(cfg, proofPort) {
         ' collides with Ember\'s proof SOCKS port. Move the metrics listener to another loopback port.');
     }
     const clash = (cfg.inbounds || []).find(x => x && Number(x.port) === port &&
-      !(metrics.tag && x.tag === metrics.tag && x.protocol === 'dokodemo-door'));
+      !(metrics.tag && x.tag === metrics.tag &&
+        String(x.protocol || '').trim().toLowerCase() === 'dokodemo-door'));
     if (clash) {
       throw new Error('Custom config refused: its metrics port ' + port +
         ' collides with inbound "' + (clash.tag || clash.protocol) + '". Move one of them.');
@@ -3698,6 +3990,7 @@ function customMetricsPort(cfg, proofPort) {
  * the verbatim outbound. */
 function buildCustomXrayConfig(profile, opts) {
   const o = opts || {};
+  assertCustomJsonCaseKeys(profile); // B-1 named refusal first
   validateCustomProfile(profile);
   assertCustomCompatible(profile, o);
   const proofPort = Number(o.socksPort) || 10808;
@@ -3705,6 +3998,11 @@ function buildCustomXrayConfig(profile, opts) {
     throw new Error('Proof SOCKS port must be an integer in 1-65535');
   }
   if (profile.protocol === CUSTOM_OUTBOUND_PROTOCOL) {
+    /* B-1/L-d: case-variant keys + internal dialerProxy
+     * refuse before the generated config is built. */
+    const rawOutbound = JSON.parse(profile.configText);
+    assertNoCaseVariantKeys(rawOutbound, '');
+    assertCustomOutboundDialerProxy(rawOutbound);
     const config = buildXrayConfig(profile, o);
     const accounting = o.trafficAccounting !== false;
     return { config,
@@ -3714,6 +4012,7 @@ function buildCustomXrayConfig(profile, opts) {
       trafficAvailable: accounting };
   }
   const cfg = JSON.parse(profile.configText);
+  assertNoCaseVariantKeys(cfg, ''); // B-1, before classify/gate read exact keys
   classifyCustomJson(cfg);
   assertCustomConfigRunnable(cfg);
   const metricsPort = customMetricsPort(cfg, proofPort);
@@ -3721,7 +4020,8 @@ function buildCustomXrayConfig(profile, opts) {
   const atProofPort = inbounds.filter(ib => Number(ib.port) === proofPort);
   const namedProof = inbounds.find(ib => ib.tag === EMBER_PROOF_INBOUND_TAG);
   const exactSocks = ib => {
-    if (!ib || ib.protocol !== 'socks' || Number(ib.port) !== proofPort) return false;
+    if (!ib || String(ib.protocol || '').trim().toLowerCase() !== 'socks' ||
+        Number(ib.port) !== proofPort) return false;
     if (!isLoopbackListen(ib.listen)) return false;
     const st = isPlainJsonObject(ib.settings) ? ib.settings : {};
     if (st.auth && st.auth !== 'noauth') return false;
@@ -3739,7 +4039,7 @@ function buildCustomXrayConfig(profile, opts) {
   } else if (atProofPort.length) {
     const ib = atProofPort[0];
     const st = isPlainJsonObject(ib.settings) ? ib.settings : {};
-    const why = ib.protocol !== 'socks'
+    const why = String(ib.protocol || '').trim().toLowerCase() !== 'socks'
       ? 'it is a "' + ib.protocol + '" inbound, not SOCKS'
       : (st.auth && st.auth !== 'noauth') || (Array.isArray(st.accounts) && st.accounts.length)
         ? 'it requires SOCKS authentication Ember cannot present'
@@ -3760,6 +4060,10 @@ function buildCustomXrayConfig(profile, opts) {
       settings: { auth: 'noauth', udp: true } });
     proofInbound = { tag: EMBER_PROOF_INBOUND_TAG, port: proofPort, injected: true };
   }
+  /* H-1: direct-all / proof-inbound-direct refusals, now
+   * that the proof inbound tag is known (injected or the
+   * reused user SOCKS tag). */
+  assertCustomRoutingNotDirectAll(cfg, proofInbound.tag);
   return { config: cfg, proofInbound, metricsPort,
     trafficAvailable: !!(isPlainJsonObject(cfg.stats) && metricsPort) };
 }

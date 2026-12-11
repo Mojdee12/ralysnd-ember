@@ -290,7 +290,7 @@ check('M-1 Servers paste import + menu + row state the verbatim shape',
   appSrc.includes('EP.parseCustomJsonList(trimmedImport)') &&
   appSrc.includes("label: 'Add custom config…'") &&
   appSrc.includes("label: 'Add custom outbound…'") &&
-  appSrc.includes('Verbatim JSON — Ember DNS/routing settings do not apply') &&
+  appSrc.includes('<span class="badge-custom">Verbatim JSON</span>') &&
   appSrc.includes("'Copy config JSON' : 'Copy share link'"));
 check('M-1 editor states override + refusal preview; QR too-large named',
   appSrc.includes('This config runs <b>verbatim</b>') &&
@@ -308,22 +308,314 @@ check('M-1 defaults unchanged OFF, no Ping All, credit + name laws intact',
   !/Ping All|Test All/.test(appSrc.split('BUILD 2064')[1] || '') &&
   !appSrc.includes('Rayan Vakili') && !subsSrc.includes('Rayan Vakili'));
 
-/* ---------- optional real-binary leg ---------- */
-const bin = process.env.EMBER_XRAY_BIN;
-if (bin) {
-  for (const [label, cfg] of [
-    ['full custom verbatim + proof inbound', built.config],
-    ['custom outbound generated', obBuilt.config],
-    ['reuse user SOCKS', reuseBuilt.config],
-  ]) {
-    const r = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
-      { input: JSON.stringify(cfg), encoding: 'utf8', timeout: 20000 });
-    check('M-1 real binary run -test: ' + label, r.status === 0,
-      'exit=' + r.status + ' ' + String(r.stderr || r.stdout || '').slice(0, 300));
+
+/* ---------- BUILD 2064 fix F1: adversarial B-1/H-1/M-2/L-d ---------- */
+/* B-1: the adversarial failing shape VERBATIM must refuse
+ * through the builder (Go JSON case-insensitive matching). */
+const advB1Text = JSON.stringify({
+  Log: { Access: '/tmp/adv/access3.log', Loglevel: 'debug', DnsLog: true },
+  API: { Tag: 'api', Services: ['StatsService'] },
+  Metrics: { Listen: '0.0.0.0:18099' }, Stats: {},
+  inbounds: [
+    { tag: 'api', listen: '127.0.0.1', port: 18097,
+      protocol: 'dokodemo-door', settings: { address: '127.0.0.1' } },
+    { tag: 'socks-in', listen: '127.0.0.1', Listen: '0.0.0.0',
+      port: 10808, protocol: 'socks',
+      settings: { auth: 'noauth', udp: true } }],
+  outbounds: [{ tag: 'direct', protocol: 'freedom' }],
+  routing: { rules: [{ type: 'field', inboundTag: ['api'], outboundTag: 'api' }] },
+});
+check('F1 B-1 adversarial case-variant shape refused by name through builder',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(advB1Text),
+    { socksPort: 10808 }), /case variant of the Xray key|same Xray key spelled two ways/));
+check('F1 B-1 each gated section case variant refused by name',
+  throws(() => P.buildCustomXrayConfig(withCfg({ Log: { access: '/tmp/a.log' } }), {}), /"log" and "Log"|"Log".*case variant.*"log"/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ log: { Access: '/tmp/a.log' } }), {}), /"Access".*case variant.*"access"/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ log: { DnsLog: true } }), {}), /"DnsLog".*case variant.*"dnsLog"/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ log: { Loglevel: 'debug' } }), {}), /"Loglevel".*case variant.*"loglevel"/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ API: { tag: 'api', services: ['StatsService'] } }), {}), /"API".*case variant.*"api"/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ Metrics: { Listen: '0.0.0.0:18099' }, Stats: {} }), {}), /case variant/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ Reverse: { bridges: [] } }), {}), /"Reverse".*case variant.*"reverse"/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ inbounds: [
+    { tag: 's', Listen: '0.0.0.0', port: 18080, protocol: 'socks' }] }), {}), /"Listen".*case variant.*"listen"/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ inbounds: [
+    { tag: 's', listen: '127.0.0.1', Listen: '0.0.0.0', port: 18080, protocol: 'socks' }] }), {}),
+    /same Xray key spelled two ways/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ inbounds: [
+    { tag: 's', listen: '127.0.0.1', port: 18080, protocol: 'socks',
+      settings: { Ip: '0.0.0.0' } }] }), {}), /"Ip".*case variant.*"ip"/) &&
+  throws(() => P.buildCustomXrayConfig(Object.assign({}, pFull,
+    { configText: JSON.stringify({ Outbounds: fullCfg.outbounds }) }), {}),
+    /"Outbounds".*case variant.*"outbounds"/));
+check('F1 B-1 protocol VALUES case-insensitive in gate (TUN/API refused, SOCKS reused)',
+  throws(() => P.buildCustomXrayConfig(withCfg({ inbounds: [
+    { tag: 'tun', listen: '127.0.0.1', port: 18080, protocol: 'TUN', settings: {} }] }), {}),
+    /Ember provides the TUN/) &&
+  throws(() => P.buildCustomXrayConfig(withCfg({ inbounds: [
+    { tag: 'a', listen: '127.0.0.1', port: 18080, protocol: 'API' }] }), {}), /"api" inbound/) &&
+  (() => { const c = withCfg({ inbounds: [
+      { tag: 'socks-in', listen: '127.0.0.1', port: 10808, protocol: 'SOCKS',
+        settings: { auth: 'noauth', udp: true } }] });
+    const b = P.buildCustomXrayConfig(c, { socksPort: 10808, proofUdp: true });
+    return b.proofInbound.injected === false && b.proofInbound.tag === 'socks-in'; })() &&
+  (() => { const c = withCfg({ stats: {}, metrics: { tag: 'metrics-in' }, inbounds: [
+      { tag: 'metrics-in', listen: '127.0.0.1', port: 19091, protocol: 'Dokodemo-Door',
+        settings: { address: '127.0.0.1' } }] });
+    return P.buildCustomXrayConfig(c, { socksPort: 10808 }).metricsPort === 19091; })());
+check('F1 B-1 custom outbound case variants refused; exact-case + free-form headers build',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    { protocol: 'trojan', Settings: { address: 'tr.example.net', port: 443, password: 'x' },
+      settings: { address: 'tr.example.net', port: 443, password: 'x' } })), {}),
+    /case variant|same Xray key/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    { protocol: 'trojan', settings: { address: 'tr.example.net', port: 443, password: 'x' },
+      StreamSettings: { Sockopt: { DialerProxy: 'direct' } } })), {}), /case variant/) &&
+  (() => { const c = JSON.parse(JSON.stringify(fullCfg));
+    c.outbounds[0].streamSettings.wsSettings.headers =
+      { Host: 'cdn.example.net', 'User-Agent': 'probe' };
+    const b = P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(c)),
+      { socksPort: 10808 });
+    return b.config.outbounds[0].streamSettings.wsSettings.headers.Host === 'cdn.example.net' &&
+      b.config.unknownTopSection.keep === 'me'; })());
+
+/* H-1: proof-targeting direct-all refused; legit split builds. */
+const advH1 = {
+  inbounds: [{ tag: 'socks-in', listen: '127.0.0.1', port: 10808,
+    protocol: 'socks', settings: { auth: 'noauth', udp: true },
+    sniffing: { enabled: true, destOverride: ['http', 'tls'] } }],
+  outbounds: [
+    { tag: 'proxy', protocol: 'vless',
+      settings: { address: 'de.example.net', port: 443, id: UUID, encryption: 'none' } },
+    { tag: 'direct', protocol: 'freedom' }],
+  routing: { rules: [
+    { type: 'field', domain: ['domain:speed.cloudflare.com',
+      'domain:www.google.com', 'domain:cloudflare.com',
+      'domain:api.ipify.org'], outboundTag: 'proxy' },
+    { type: 'field', network: 'tcp,udp', outboundTag: 'direct' }] },
+};
+check('F1 H-1 adversarial proof-targeting direct-all shape refused by name',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(advH1)),
+    { socksPort: 10808, proofUdp: true }), /matches all traffic and routes it direct/));
+check('F1 H-1 universal direct variants refused (port/domain/ip/no-matcher/balancer)',
+  ['port', 'domain', 'ip', 'none', 'balancer'].every(kind => {
+    const c = JSON.parse(JSON.stringify(advH1));
+    c.inbounds = [];
+    if (kind === 'port') c.routing.rules = [{ type: 'field', port: '0-65535', outboundTag: 'direct' }];
+    if (kind === 'domain') c.routing.rules = [{ type: 'field', domain: ['regexp:.*'], outboundTag: 'direct' }];
+    if (kind === 'ip') c.routing.rules = [{ type: 'field', ip: ['0.0.0.0/0'], outboundTag: 'direct' }];
+    if (kind === 'none') c.routing.rules = [{ type: 'field', outboundTag: 'direct' }];
+    if (kind === 'balancer') {
+      c.routing.rules = [{ type: 'field', network: 'tcp,udp', balancerTag: 'bal' }];
+      c.routing.balancers = [{ tag: 'bal', selector: ['direct'] }];
+    }
+    return throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(c)),
+      { socksPort: 10808 }), /matches all traffic and routes it direct/);
+  }) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(Object.assign({},
+    advH1, { inbounds: [], routing: { rules: [
+      { type: 'field', domain: ['keyword:'], outboundTag: 'direct' }] } }))),
+    { socksPort: 10808 }), /matches all traffic and routes it direct/));
+check('F1 H-1 proof-inbound direct rules refused (injected + reused tag)',
+  throws(() => P.buildCustomXrayConfig(withCfg({ inbounds: [], routing: { rules: [
+    { type: 'field', inboundTag: ['ember-proof-socks'], ip: ['geoip:ir'],
+      outboundTag: 'direct' },
+    { type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }] } }),
+    { socksPort: 10808 }), /names the proof inbound "ember-proof-socks" and routes it direct/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(Object.assign({},
+    advH1, { routing: { rules: [
+      { type: 'field', inboundTag: ['socks-in'], ip: ['geoip:ir'], outboundTag: 'direct' },
+      { type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }] } }))),
+    { socksPort: 10808, proofUdp: true }),
+    /names the proof inbound "socks-in" and routes it direct/));
+check('F1 H-1 default-freedom with proxy beside it refused; universal proxy saves it',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify({
+    outbounds: [
+      { tag: 'direct', protocol: 'freedom' },
+      { tag: 'proxy', protocol: 'vless',
+        settings: { address: 'de.example.net', port: 443, id: UUID, encryption: 'none' } }],
+    routing: { rules: [
+      { type: 'field', domain: ['domain:speed.cloudflare.com'], outboundTag: 'proxy' }] },
+  })), { socksPort: 10808 }), /first outbound "direct" is freedom/) &&
+  (() => { const b = P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify({
+      outbounds: [
+        { tag: 'direct', protocol: 'freedom' },
+        { tag: 'proxy', protocol: 'vless',
+          settings: { address: 'de.example.net', port: 443, id: UUID, encryption: 'none' } }],
+      routing: { rules: [
+        { type: 'field', ip: ['geoip:ir'], outboundTag: 'direct' },
+        { type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }] },
+    })), { socksPort: 10808 });
+    return b.proofInbound.injected === true; })());
+check('F1 H-1 legit geoip:ir direct + proxy default builds; other-inbound direct builds',
+  (() => { const b = P.buildCustomXrayConfig(withCfg({ routing: { rules: [
+      { type: 'field', ip: ['geoip:ir'], outboundTag: 'direct' },
+      { type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }] } }),
+      { socksPort: 10808 });
+    return b.config.routing.rules[0].outboundTag === 'direct'; })() &&
+  (() => { const b = P.buildCustomXrayConfig(withCfg({ routing: { rules: [
+      { type: 'field', domain: ['domain:ir'], outboundTag: 'direct' }] } }),
+      { socksPort: 10808 });
+    return b.proofInbound.injected === true; })() &&
+  (() => { const b = P.buildCustomXrayConfig(withCfg({ routing: { rules: [
+      { type: 'field', inboundTag: ['my-socks'], network: 'tcp,udp', outboundTag: 'direct' },
+      { type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }] } }),
+      { socksPort: 10808 });
+    return b.proofInbound.injected === true; })() &&
+  (() => { const c = JSON.parse(JSON.stringify(fullCfg));
+    c.outbounds[1].streamSettings = { sockopt: { dialerProxy: 'proxy' } };
+    c.routing.rules = [{ type: 'field', network: 'tcp,udp', outboundTag: 'direct' }];
+    return P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(c)),
+      { socksPort: 10808 }).proofInbound.injected === true; })());
+
+/* L-d honesty edges. */
+check('F1 L-d log.access/error "none" (explicit disable) builds',
+  P.buildCustomXrayConfig(withCfg({ log: { access: 'none', error: 'none',
+    loglevel: 'warning' } }), { socksPort: 10808 }).proofInbound.injected === true);
+check('F1 L-d editor preview uses real socksPort setting; connect note states LAN/HTTP',
+  /buildCustomXrayConfig\(original,\s*\n\s*\{ socksPort: Number\(settingGet\('socksPort'\)\)/.test(appSrc) &&
+  appSrc.includes('LAN sharing and the HTTP inbound do not apply to a full custom config'));
+check('F1 L-d custom outbound dialerProxy internal tags refused by name',
+  ['direct', 'metrics', 'dns-out', 'byedpi-hop', 'proxy', 'pool-1', 'chain-hop']
+    .every(t => throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      { protocol: 'trojan', settings: { address: 'tr.example.net', port: 443, password: 'x' },
+        streamSettings: { sockopt: { dialerProxy: t } } })), {}),
+      new RegExp('dialerProxy names "' + t + '"'))) &&
+  (() => { const b = P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+      { protocol: 'trojan', settings: { address: 'tr.example.net', port: 443, password: 'x' },
+        streamSettings: { sockopt: { dialerProxy: 'my-hop' } } })), { socksPort: 10808 });
+    return b.config.outbounds[0].streamSettings.sockopt.dialerProxy === 'my-hop'; })());
+check('F1 L-d derived display address through safeDisplayName',
+  (() => { const p = P.parseCustomJson(JSON.stringify(
+      { protocol: 'trojan', settings: { address: 'token: SENTINEL', port: 443, password: 'x' } }));
+    const q = P.parseCustomJson(JSON.stringify({ outbounds: [
+      { tag: 'proxy', protocol: 'trojan',
+        settings: { address: 'token: SENTINEL', port: 443, password: 'x' } }] }));
+    return !p.address.includes('SENTINEL') && !q.address.includes('SENTINEL') &&
+      !p.name.includes('SENTINEL') && !q.name.includes('SENTINEL'); })());
+
+/* ---------- F1 M-2: host batch rewrites the PROOF inbound ---------- */
+async function hostBatchLocks() {
+  const M = require(path.join(ROOT, 'host', 'v2ray-manager.js'));
+  async function runBatch(mgr, runId, items, concurrency) {
+    await mgr.pingBatch({ runId, concurrency: concurrency || 2, items, final: true });
+    let state;
+    for (let i = 0; i < 100; i++) {
+      state = await mgr.pingBatchState({ runId, since: 0 });
+      if (state.finished) break;
+      await new Promise(r => setTimeout(r, 25));
+    }
+    return state;
   }
-} else {
-  console.log('UNTESTED real-binary leg (EMBER_XRAY_BIN unset)');
+  /* Custom shape: user socks FIRST, ember-proof-socks second
+   * on the placeholder. The proof inbound — never the user's
+   * — moves to each slot port. */
+  const captures = [];
+  const mgr = M.createV2rayManager({
+    corePaths: { path: () => 'xray.exe' },
+    measureImpl: async ({ configText, socksPort }) => {
+      captures.push({ cfg: JSON.parse(configText), socksPort });
+      await new Promise(r => setTimeout(r, 5));
+      return { ms: 42 };
+    },
+  });
+  const customPingCfg = JSON.stringify({ inbounds: [
+    { tag: 'my-socks', listen: '127.0.0.1', port: 18080, protocol: 'socks',
+      settings: { auth: 'password', accounts: [{ user: 'u', pass: 'p' }] } },
+    { tag: 'ember-proof-socks', listen: '127.0.0.1', port: 10950, protocol: 'socks',
+      settings: { auth: 'noauth', udp: true } }],
+    outbounds: [{ tag: 'direct', protocol: 'freedom' }] });
+  const st1 = await runBatch(mgr, 'f1-m2-custom', [
+    { key: 0, configText: customPingCfg, prefilter: false },
+    { key: 1, configText: customPingCfg, prefilter: false },
+  ]);
+  check('F1 M-2 batch rewrites ember-proof-socks, user socks untouched',
+    st1.finished && st1.measured === 2 && captures.length === 2 &&
+    captures.every(c => {
+      const user = c.cfg.inbounds.find(i => i.tag === 'my-socks');
+      const proof = c.cfg.inbounds.find(i => i.tag === 'ember-proof-socks');
+      return user.port === 18080 && proof.port === c.socksPort;
+    }) && captures.some(c => c.socksPort === 10951),
+    JSON.stringify(captures.map(c => [c.socksPort,
+      c.cfg.inbounds.map(i => i.tag + ':' + i.port)])));
+  /* Placeholder shapes: regular socks-in and sing-box. */
+  const captures2 = [];
+  const mgr2 = M.createV2rayManager({
+    corePaths: { path: () => 'xray.exe' },
+    measureImpl: async ({ configText, socksPort }) => {
+      captures2.push({ cfg: JSON.parse(configText), socksPort });
+      return { ms: 1 };
+    },
+  });
+  const st2 = await runBatch(mgr2, 'f1-m2-placeholder', [
+    { key: 0, prefilter: false, configText: JSON.stringify({ inbounds: [
+      { tag: 'socks-in', listen: '127.0.0.1', port: 10950, protocol: 'socks' }],
+      outbounds: [{ protocol: 'freedom' }] }) },
+    { key: 1, prefilter: false, engine: 'singbox', configText: JSON.stringify({
+      inbounds: [{ type: 'socks', tag: 'in', listen: '127.0.0.1', listen_port: 10950 }],
+      outbounds: [{ type: 'direct' }] }) },
+  ]);
+  check('F1 M-2 placeholder socks-in / sing-box listen_port rewritten to slot',
+    st2.measured === 2 && captures2.every(c =>
+      (c.cfg.inbounds[0].port === c.socksPort ||
+       c.cfg.inbounds[0].listen_port === c.socksPort)));
+  /* No proof/placeholder inbound: refuse by name, never
+   * rewrite the user's only socks inbound. */
+  let measured3 = 0;
+  const mgr3 = M.createV2rayManager({
+    corePaths: { path: () => 'xray.exe' },
+    measureImpl: async () => { measured3++; return { ms: 1 }; },
+  });
+  const st3 = await runBatch(mgr3, 'f1-m2-refuse', [
+    { key: 0, prefilter: false, configText: JSON.stringify({ inbounds: [
+      { tag: 'my-socks', listen: '127.0.0.1', port: 10808, protocol: 'socks' }],
+      outbounds: [{ protocol: 'freedom' }] }) },
+  ], 1);
+  check('F1 M-2 no proof/placeholder inbound refuses by name, unmeasured',
+    measured3 === 0 && st3.failed === 1 &&
+    /no Ember proof SOCKS inbound/.test(st3.results[0].error),
+    JSON.stringify(st3.results));
 }
 
-console.log('\nbuild2064-wa: ' + pass + ' pass, ' + fail + ' fail');
-process.exit(fail ? 1 : 0);
+/* ---------- optional real-binary leg ---------- */
+const bin = process.env.EMBER_XRAY_BIN;
+(async () => {
+  await hostBatchLocks();
+  if (bin) {
+    const geoipBuilt = P.buildCustomXrayConfig(withCfg({ routing: { rules: [
+      { type: 'field', ip: ['geoip:ir'], outboundTag: 'direct' },
+      { type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }] } }),
+      { socksPort: 10808 });
+    const accessNoneBuilt = P.buildCustomXrayConfig(withCfg({
+      log: { access: 'none', error: 'none', loglevel: 'warning' } }),
+      { socksPort: 10808 });
+    for (const [label, cfg] of [
+      ['full custom verbatim + proof inbound', built.config],
+      ['custom outbound generated', obBuilt.config],
+      ['reuse user SOCKS', reuseBuilt.config],
+      ['F1 legit geoip:ir direct + universal proxy', geoipBuilt.config],
+      ['F1 log.access/error none', accessNoneBuilt.config],
+    ]) {
+      const r = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
+        { input: JSON.stringify(cfg), encoding: 'utf8', timeout: 20000 });
+      check('M-1 real binary run -test: ' + label, r.status === 0,
+        'exit=' + r.status + ' ' + String(r.stderr || r.stdout || '').slice(0, 300));
+    }
+    /* F1 B-1: the core itself ACCEPTS the adversarial
+     * case-variant shape (run -test only, nothing listens) —
+     * the builder refusal above is the only thing between it
+     * and a LAN SOCKS + access log. */
+    const rawText = advB1Text.replace('/tmp/adv/access3.log',
+      path.join(require('os').tmpdir(), 'ember-f1-adv-access.log'));
+    const raw = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
+      { input: rawText, encoding: 'utf8', timeout: 20000 });
+    try { fs.unlinkSync(path.join(require('os').tmpdir(),
+      'ember-f1-adv-access.log')); } catch {}
+    check('F1 B-1 real binary accepts raw case-variant shape (gate must refuse it)',
+      raw.status === 0, 'exit=' + raw.status + ' ' +
+      String(raw.stderr || raw.stdout || '').slice(0, 300));
+  } else {
+    console.log('UNTESTED real-binary leg (EMBER_XRAY_BIN unset)');
+  }
+  console.log('\nbuild2064-wa: ' + pass + ' pass, ' + fail + ' fail');
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.log('FAIL harness: ' + (e && e.stack || e)); process.exit(1); });

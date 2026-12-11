@@ -2284,6 +2284,7 @@ function noteCustomConnected(p, built) {
     ' trafficAvailable=' + built.trafficAvailable);
   if (p.protocol === EP.CUSTOM_PROTOCOL) {
     showSvcNote('Custom config connected verbatim — Ember DNS, routing preset and sniffing settings do not apply to it. ' +
+      'LAN sharing and the HTTP inbound do not apply to a full custom config either. ' +
       (built.proofInbound.injected
         ? 'Ember added its loopback proof SOCKS inbound (' + EP.EMBER_PROOF_INBOUND_TAG + ') for the tunnel proof. '
         : 'Your loopback SOCKS inbound is used for the tunnel proof. ') +
@@ -3248,7 +3249,10 @@ function openProfileEditor(original) {
    * conflict gate) says so in the editor, before connect. */
   let customRefusal = '';
   if (isCustom && original.id) {
-    try { EP.buildCustomXrayConfig(original, { socksPort: 10808, proofUdp: true }); }
+    /* L-d: preview with the real socksPort setting, so the
+     * refusal shown here is the one connect would hit. */
+    try { EP.buildCustomXrayConfig(original,
+      { socksPort: Number(settingGet('socksPort')) || 10808, proofUdp: true }); }
     catch (e) { customRefusal = String(e.message || e); }
   }
   let values = EP.profileEditorValues(original || EP.blankProfile('vless'));
