@@ -302,6 +302,7 @@
       domainStrategy: s.domainStrategy || 'IPIfNonMatch',
       sniffing: s.sniffing !== false,
       fakeDns: s.fakeDns === true,
+      dnsHosts: (s.dnsHosts || []), // BUILD 2062 (O-4): probes honour custom DNS hosts
       trafficAccounting: false, // a throwaway probe core needs no stats
       logLevel: 'error',
     };

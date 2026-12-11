@@ -1463,6 +1463,7 @@ async function startV2rayDonorFace() {
       lanSharing: settingGet('lanSharing'),
       lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
       trafficAccounting: settingGet('trafficAccounting'),
+      dnsHosts: settingGet('dnsHosts') || [],
       hop,
     });
     await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts((CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort')) });
@@ -3762,6 +3763,7 @@ async function speedTestProfile(p) {
   }
   const { exePath } = window.EmberControllers;
   const cfg = EP.buildXrayConfig(p, {
+    dnsHosts: settingGet('dnsHosts') || [],
     socksPort: SPEED_TEST_PORT,
     remoteDns: settingGet('remoteDns'), domainStrategy: settingGet('domainStrategy'),
     routingPreset: settingGet('routingPreset'), sniffing: settingGet('sniffing'),
@@ -3807,6 +3809,7 @@ async function dnsPingProfile(p, dnsChain) {
   }
   const { exePath } = window.EmberControllers;
   const cfg = EP.buildXrayConfig(p, {
+    dnsHosts: settingGet('dnsHosts') || [],
     socksPort: SPEED_TEST_PORT,
     remoteDns: settingGet('remoteDns'), domainStrategy: settingGet('domainStrategy'),
     routingPreset: settingGet('routingPreset'), sniffing: settingGet('sniffing'),
@@ -5087,6 +5090,7 @@ async function toggleConnect(engine) {
             lanSharing: settingGet('lanSharing'),
             lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
             trafficAccounting: settingGet('trafficAccounting'),
+      dnsHosts: settingGet('dnsHosts') || [],
             hop,
           });
           await c.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts((c.cfg && c.cfg.socksPort) || settingGet('socksPort')) });

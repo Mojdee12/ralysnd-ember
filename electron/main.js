@@ -488,6 +488,7 @@ const DEFAULT_STATE = {
     // real consumer; a key with no consumer is not added (see the
     // phase report's remainder list). Ember-added features stay
     // DEFAULT OFF; DNS/LAN defaults stay v2rayNG's.
+    dnsHosts: [],             // BUILD 2062 (O-4): custom DNS hosts [{host, addresses}] — consumer: profiles.js resolveDnsHosts → buildXrayConfig dns.hosts; empty by default (no pinning)
     dnsPreset: 'google',        // 'google' | 'cloudflare' | 'custom' — consumer: profiles.js resolveDnsServers (preset 'google' + transport 'doh' resolves to the remoteDns default above, so the default config is unchanged)
     dnsTransport: 'doh',        // 'doh' | 'udp' | 'tcp' — consumer: profiles.js resolveDnsServers
     listenAddress: '127.0.0.1', // consumer: profiles.js buildXrayConfig (SOCKS inbound listen when lanSharing is off)

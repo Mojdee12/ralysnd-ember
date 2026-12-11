@@ -591,6 +591,32 @@ function resolveDnsServers(o) {
  * controllers.js tun.start opts.mtu → tun-manager → bridge -mtu →
  * tunservice sessionMTU, so the Settings Tunnel MTU row is a
  * working control. See the Phase 3 remainder list. */
+/* BUILD 2062 (O-4): custom DNS hosts (src2 dns_hosts.dart — per-host
+ * pinning). opts.dnsHosts is an array of {host, addresses} (addresses
+ * a string or array of IPs). resolveDnsHosts validates each entry
+ * (host must look like a domain, every address a v4/v6 literal) and
+ * returns the Xray dns.hosts map, or throws naming the bad entry —
+ * a malformed hosts entry fails the build loudly, never silently
+ * dropped. Empty/missing → null (no hosts block emitted). */
+function resolveDnsHosts(o) {
+  const list = (o && Array.isArray(o.dnsHosts)) ? o.dnsHosts : [];
+  if (!list.length) return null;
+  const hosts = {};
+  const ipRe = /^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+$/;
+  const hostRe = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/;
+  for (const e of list) {
+    const host = String((e && e.host) || '').trim().toLowerCase();
+    if (!hostRe.test(host)) throw new Error('Custom DNS host is not a valid domain: ' + JSON.stringify(String((e && e.host) || '')));
+    const addrs = Array.isArray(e.addresses) ? e.addresses : (typeof e.addresses === 'string' ? [e.addresses] : (typeof e.ip === 'string' ? [e.ip] : []));
+    const clean = addrs.map(a => String(a).trim()).filter(Boolean);
+    if (!clean.length) throw new Error('Custom DNS host ' + host + ' has no IP address');
+    for (const a of clean) {
+      if (!ipRe.test(a)) throw new Error('Custom DNS host ' + host + ' has an invalid IP: ' + a);
+    }
+    hosts[host] = clean.length === 1 ? clean[0] : clean;
+  }
+  return hosts;
+}
 function buildXrayConfig(profile, opts) {
   const o = opts || {};
   const socksPort = o.socksPort || 10808;
@@ -748,7 +774,12 @@ function buildXrayConfig(profile, opts) {
   if (o.fakeDns) cfg.fakedns = [{ ipPool: '198.18.0.0/15', poolSize: 65535 }];
   const dnsServers = resolveDnsServers(o);
   if (o.fakeDns) dnsServers.unshift('fakedns');
-  if (dnsServers.length) cfg.dns = { servers: dnsServers };
+  const dnsHosts = resolveDnsHosts(o); // BUILD 2062 (O-4)
+  if (dnsServers.length || dnsHosts) {
+    cfg.dns = {};
+    if (dnsServers.length) cfg.dns.servers = dnsServers;
+    if (dnsHosts) cfg.dns.hosts = dnsHosts;
+  }
   return cfg;
 }
 
@@ -1161,4 +1192,4 @@ function parseMetricsVars(text) {
   return found ? { upBytes: up, downBytes: down } : null;
 }
 
-window.EmberProfiles = { parseLink, parseSubscriptionBody, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS };
+window.EmberProfiles = { parseLink, parseSubscriptionBody, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS };
