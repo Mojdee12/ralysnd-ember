@@ -150,6 +150,26 @@ check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>
     /const flag = profileFlag\(r\);/.test(appSrc) && (appSrc.match(/\[a-z\]\{2\}/g) || []).length === 1);
   check('SCAN L-7 dist artifact filenames carry the build number (setup + portable zip + bundle zip)',
     /Ralysnd-Ember-\$version-b\$BuildNumber-Windows-Setup-x64/.test(src('../scripts/build-windows.ps1')) && /Ralysnd-Ember-\$version-b\$BuildNumber-Windows-x64\.zip/.test(src('../scripts/build-windows.ps1')) && /Ralysnd-Ember-\$version-b\$BuildNumber-Windows-Setup\.zip/.test(src('../scripts/build-windows.ps1')));
+  // ---------- BUILD 2062 CI repair (run 48742129487): the L-7 rename missed two literals ----------
+  // Package built every artifact, then its summary Get-Item'd the
+  // pre-rename Setup.zip name and crashed (exit 1); the portable
+  // zip's Package-stage name was likewise never renamed. The fix:
+  // artifact names defined ONCE at the top ($zip/$setupName/
+  // $bundleZip), the summary lists those variables and guards
+  // missing files with a named throw. These locks pin all three.
+  check('CI-REPAIR no stale pre-rename artifact literal survives in build-windows.ps1',
+    !/Ralysnd-Ember-\$version-Windows-(x64\.zip|Setup)/.test(src('../scripts/build-windows.ps1')));
+  check('CI-REPAIR artifact names are assigned exactly once each ($zip/$setupName/$bundleZip single source)',
+    (src('../scripts/build-windows.ps1').match(/\$zip =/g) || []).length === 1 &&
+    (src('../scripts/build-windows.ps1').match(/\$setupName =/g) || []).length === 1 &&
+    (src('../scripts/build-windows.ps1').match(/\$bundleZip =/g) || []).length === 1);
+  check('CI-REPAIR Package summary lists the produced variables ($bundleZip included) and guards missing artifacts by name',
+    /\$builtArtifacts = @\(\$zip, "\$root\\dist\\\$setupName\.exe", "\$root\\dist\\\$setupInnerName\.exe", \$wizardExe, \$bundleZip\)/.test(src('../scripts/build-windows.ps1')) &&
+    /\$missingArtifacts = @\(\$builtArtifacts \| Where-Object \{ -not \(Test-Path \$_\) \}\)/.test(src('../scripts/build-windows.ps1')) &&
+    /throw \("Package did not produce expected artifact\(s\): "/.test(src('../scripts/build-windows.ps1')));
+  check('CI-REPAIR CI passes -BuildNumber explicitly to Package and Smoke (filenames carry it; no default dependence)',
+    /-Stage Package -BuildNumber 2062/.test(src('../.github/workflows/windows.yml')) &&
+    /-Stage Smoke -BuildNumber 2062/.test(src('../.github/workflows/windows.yml')));
   check('SCAN L-1 paintHome sets the Verified-ago line from the real proof time and shows Switch server only when connected',
     /proofVerifiedAt\(eng\)/.test(appSrc) && /home-proof-verified/.test(appSrc) && /home-switch-server/.test(appSrc) && /verifiedAgoText\(proofVerifiedAt\(eng\), eng\)/.test(appSrc));
   check('SCAN L-1 the 1 s tick refreshes the Verified-ago line (not behind the clock early-return)',

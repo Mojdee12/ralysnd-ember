@@ -62,12 +62,18 @@ $out = "$root\dist\Ralysnd-Ember-$version"
 # ContractSuite / TierB / Package / Smoke invocation must not throw
 # on the tree the Build stage just produced.
 if (($Stage -eq 'Full' -or $Stage -eq 'Build') -and (Test-Path $out)) { throw "$out already exists; bump the version in electron\package.json" }
-# The artifact names are pure functions of $version, so they are
-# defined here for every stage: the Smoke stage locates the
-# installer by $setupName, and the Package stage re-assigns the
-# identical values below.
+# The artifact names are pure functions of $version + $BuildNumber,
+# so they are defined ONCE here for every stage: the Smoke stage
+# locates the installer by $setupName, and the Package stage
+# produces exactly these names. BUILD 2062 CI repair: scan L-7
+# renamed the artifacts to carry -b<build> in three places but
+# missed the Package summary's Setup.zip literal (and left the
+# portable zip's Package-stage name un-renamed), so Package built
+# everything and then crashed in its own summary (run
+# 48742129487). One definition, used everywhere, cannot drift.
 $zip = "$root\dist\Ralysnd-Ember-$version-b$BuildNumber-Windows-x64.zip"
 $setupName = "Ralysnd-Ember-$version-b$BuildNumber-Windows-Setup-x64" # BUILD 2062 (scan L-7): the build number is in the filename
+$bundleZip = "$root\dist\Ralysnd-Ember-$version-b$BuildNumber-Windows-Setup.zip" # BUILD 2062 (scan L-7)
 
 # Inno Setup's compiler: ISCC on the PATH, else its usual places.
 $isccLocations = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
@@ -635,10 +641,8 @@ Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $app | Out-Null
 Get-ChildItem $out -Force | Where-Object { $_.Name -notin 'user-data', 'portable' } | Copy-Item -Destination $app -Recurse
 try {
-    $zip = "$root\dist\Ralysnd-Ember-$version-Windows-x64.zip"
     Compress-Archive -Path $app -DestinationPath $zip -CompressionLevel Optimal -Force
 
-    $setupName = "Ralysnd-Ember-$version-b$BuildNumber-Windows-Setup-x64" # BUILD 2062 (scan L-7): same name as the top-level assignment
     & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$app" "/DOutputDir=$root\dist" "/DOutputName=$setupName" "$root\app\windows\installer\firefox-vpn.iss"
     if ($LASTEXITCODE -ne 0) { throw 'the installer did not build' }
     # BUILD 2060: the Inno setup exe is renamed -inner the moment
@@ -663,7 +667,6 @@ try {
     # is bundled beside the setup exe in the shipped zip.
     $wizardStage = "$root\dist\.wizard-stage-$version"
     $wizardExe = "$root\dist\Install-Ralysnd-Ember.exe"
-    $bundleZip = "$root\dist\Ralysnd-Ember-$version-b$BuildNumber-Windows-Setup.zip" # BUILD 2062 (scan L-7)
     Remove-Item -Recurse -Force $wizardStage -ErrorAction SilentlyContinue
     Copy-Item -Path "$root\app\windows\installer\wizard" -Destination $wizardStage -Recurse
     $totalFiles = (Get-ChildItem $app -File -Recurse).Count
@@ -792,10 +795,19 @@ try {
     Compress-Archive -Path $wizardExe, "$root\dist\$setupInnerName.exe" -DestinationPath $bundleZip -CompressionLevel Optimal -Force
 } finally { Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue }
 
-# The "Built ..." summary lives inside the Package stage: it
-# references $zip/$setupName, which the Package stage defines.
+# The "Built ..." summary lives inside the Package stage. It
+# lists the SAME variables Package produced ($zip, $setupName,
+# $bundleZip — defined once at the top), never re-typed literals:
+# a re-typed name is what crashed run 48742129487 after every
+# artifact had built. A missing artifact fails loudly here with
+# its name, never as a raw Get-Item exception.
+$builtArtifacts = @($zip, "$root\dist\$setupName.exe", "$root\dist\$setupInnerName.exe", $wizardExe, $bundleZip)
+$missingArtifacts = @($builtArtifacts | Where-Object { -not (Test-Path $_) })
+if ($missingArtifacts.Count -gt 0) {
+    throw ("Package did not produce expected artifact(s): " + ($missingArtifacts -join ', '))
+}
 Write-Host "Built $out"
-foreach ($f in $zip, "$root\dist\$setupName.exe", "$root\dist\$setupInnerName.exe", "$root\dist\Install-Ralysnd-Ember.exe", "$root\dist\Ralysnd-Ember-$version-Windows-Setup.zip") {
+foreach ($f in $builtArtifacts) {
     Write-Host ("Built {0} ({1:N1} MB)" -f $f, ((Get-Item $f).Length / 1MB))
 }
 } # end STAGE Package
