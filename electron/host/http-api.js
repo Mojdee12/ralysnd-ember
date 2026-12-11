@@ -544,6 +544,7 @@ function createHttpApi(deps) {
     { method: 'POST', pattern: ['api', 'v2ray', 'validate-config'], run: (c) => needFn('hostCall')('v2ray.validateConfig', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'stats'], run: (c) => needFn('hostCall')('v2ray.readStats', c.body) },
     { method: 'POST', pattern: ['api', 'net', 'speed-test'], run: (c) => needFn('speedTest')(c.body) },
+    { method: 'POST', pattern: ['api', 'net', 'fetch-text-via-socks'], run: (c) => needFn('fetchTextViaSocks')(c.body) },
     { method: 'POST', pattern: ['api', 'net', 'dns-probe'], run: (c) => needFn('dnsProbe')(c.body) },
     // K. store / secrets — K4 (secrets.get) implemented: the
     // post-cut renderer reads lanAuthPass + appLockPinHash.

@@ -260,7 +260,7 @@ function createV2rayManager(deps) {
     const fallbackUrl = String((p && p.fallbackUrl) || '');
     if (fallbackUrl && !/^https?:\/\//i.test(fallbackUrl)) throw new Error('subscription fallback URL must be http(s)');
     const hwid = String((p && p.hwid) || '');
-    const headers = { 'User-Agent': 'Ralysnd-Ember/2061' };
+    const headers = { 'User-Agent': 'Ralysnd-Ember/2062' };
     if (hwid) headers['x-hwid'] = hwid;
     let lastErr = null;
     for (const attemptUrl of [url, fallbackUrl].filter(Boolean)) {

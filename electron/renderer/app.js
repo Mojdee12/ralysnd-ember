@@ -745,7 +745,7 @@ function railHTML(active) {
     '<span class="ic">' + icon + '</span><span class="lb">' + label + '</span><span class="tag"></span>' +
     (eng ? '<span class="ddot"></span>' : '') + '</div>';
   return '<div class="rail"><div class="brand">' + shield + '<div><div class="name">EMBER</div>' +
-    '<div class="sub">WINDOWS &middot; v2061</div></div></div>' +
+    '<div class="sub">WINDOWS &middot; v2062</div></div></div>' +
     '<div class="nav"><div class="sec">Engines</div>' + item('home', 'Home', homeIc, null) +
     /* The rail's visual order is the approved sample's: Mozilla,
      * Lantern, V2Ray — NOT DOCK_ORDER (the engine-logic order,
@@ -757,7 +757,7 @@ function railHTML(active) {
     item('account', 'Account', tabIc.account, null) + '</div>' +
     '<div class="railfoot"><div class="st" id="rail-status-word" style="color:#8E8E94">DISCONNECTED</div>' +
     '<div class="d" id="rail-status-sub">No tunnel.</div>' +
-    '<div class="ver">RALYSND EMBER &middot; BUILD 2061</div></div></div>';
+    '<div class="ver">RALYSND EMBER &middot; BUILD 2062</div></div></div>';
 }
 function shellHTML(active, mainHTML) {
   return '<div class="stage"><div class="app">' + railHTML(active) +
@@ -865,7 +865,7 @@ function accountHTML() {
   </div>
   <div class="panel" style="flex:1">
    <div class="phead"><span class="ptitle">This device</span></div>
-   <div class="kv"><span class="k">Build</span><span class="v">2061 &middot; Windows &middot; <span id="acct-ver">2.2.0</span></span></div>
+   <div class="kv"><span class="k">Build</span><span class="v">2062 &middot; Windows &middot; <span id="acct-ver">2.2.0</span></span></div>
    <div class="kv"><span class="k">Engines on this build</span><span class="v">V2Ray &middot; Mozilla &middot; Lantern</span></div>
    <div class="kv"><span class="k">Configs</span><span class="v">Built-in DarkPX + Ermao</span></div>
    <div class="kv"><span class="k">Update status</span><span class="v" id="update-word">Not checked yet.</span></div>
@@ -995,6 +995,41 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', fitS
  * used to print (Connected reads ON, the open page's idle engine
  * reads Open). The protection word still goes to the tray via
  * setProtection, exactly as the rail foot did. */
+/* BUILD 2062 (appearance): the win-fresh samples paint the rail
+ * footer PER SCREEN when disconnected — Home shows the session
+ * counters, Servers the config count, Settings the optional-features
+ * state, V2Ray/Mozilla/Lantern their readiness, Account the sign-in
+ * state. Every value below is real state; a value with no live
+ * source falls back to the plain "No tunnel." form, never an
+ * invented one. */
+let mozillaAccountState = 'unknown'; // 'signed-in' | 'not-signed-in' | 'unknown' — set by the async account painters
+const OPTIONAL_FEATURE_KEYS = ['killSwitch', 'autoConnect', 'startOnBoot', 'closeToTray', 'smartRouting', 'byedpiHop', 'dailyProblemReport', 'appLock', 'subscriptionAutoUpdate', 'lanSharing', 'mux', 'fragment', 'fakeDns', 'dpiLabEnabled'];
+function disconnectedFooter() {
+  const n = (store.profiles || []).length;
+  const screen = (typeof currentScreen === 'string' && currentScreen) || 'home';
+  if (screen === 'home') {
+    const p = selectedProfileFor(engineOf('home'));
+    return 'No tunnel. Session ' + fmtBytes(p ? (p.upBytes || 0) : 0) + ' up / ' + fmtBytes(p ? (p.downBytes || 0) : 0) + ' down.';
+  }
+  if (screen === 'servers') return 'No tunnel. ' + n + ' configs ready.';
+  if (screen === 'settings') {
+    const on = OPTIONAL_FEATURE_KEYS.filter(k => !!settingGet(k)).length + (Number(settingGet('sessionBudgetMb') || 0) > 0 ? 1 : 0);
+    return on === 0 ? 'No tunnel. All optional features off.' : 'No tunnel. ' + on + ' optional feature' + (on === 1 ? '' : 's') + ' on.';
+  }
+  if (screen === 'v2ray') return 'No tunnel. V2Ray ready \u2014 ' + n + ' configs.';
+  if (screen === 'mozilla') {
+    return 'No tunnel. Mozilla ready' + (mozillaAccountState === 'signed-in' ? ' \u2014 signed in.' : mozillaAccountState === 'not-signed-in' ? ' \u2014 not signed in.' : '.');
+  }
+  if (screen === 'lantern') {
+    let last = null;
+    try { last = (typeof window !== 'undefined' && window.__emberLanternLastExit) || null; } catch {}
+    return 'No tunnel. Lantern ready' + (last ? ' \u2014 last exit ' + last + '.' : '.');
+  }
+  if (screen === 'account') {
+    return 'No tunnel. ' + (mozillaAccountState === 'signed-in' ? 'Signed in.' : mozillaAccountState === 'not-signed-in' ? 'Not signed in.' : 'Mozilla account unknown.');
+  }
+  return 'No tunnel. ' + n + ' configs ready.';
+}
 function refreshRailStates() {
   /* BUILD 2060 win-fresh: the engine state words live on the rail
    * nav items (.nitem[data-eng] .tag + .ddot) and in the rail
@@ -1055,7 +1090,7 @@ function refreshRailStates() {
     const prMs = (prLive && prLive.ms != null) ? prLive.ms : (pr ? pr.ping : null);
     sEl.textContent = live
       ? (ENGINE_LABEL[selEng] || selEng) + ' · ' + (pr ? cityCountryOf(pr) : '—') + (prMs != null ? ' · ' + prMs + ' ms' : '') + (pr ? ' · ' + fmtBytes(pr.upBytes || 0) + ' up / ' + fmtBytes(pr.downBytes || 0) + ' down' : '')
-      : 'No tunnel. ' + (store.profiles || []).length + ' configs ready.';
+      : disconnectedFooter();
   }
   apiPost('/api/protection', { word: live ? 'Protected' : 'Not protected' }).catch(() => {}); // P-6: fire-and-forget, never depends on a reply
 }
@@ -1154,8 +1189,14 @@ function paintBarCells(eng, connected) {
      * a live session's real counters, zero when there is none. */
     rSess.textContent = fmtBytes(p ? (p.upBytes || 0) : 0) + ' up · ' + fmtBytes(p ? (p.downBytes || 0) : 0) + ' down';
   }
+  /* BUILD 2062 (appearance, B-2): the middle slot is the live exit
+   * IP from the through-tunnel proof (window.__emberExitIp, set by
+   * fetchThroughSocksProof's cdn-cgi/trace fetch). No proof yet, or
+   * the probe failed — the slot stays '—', never an invented IP. */
+  let exitIp = null;
+  try { exitIp = (typeof window !== 'undefined' && window.__emberExitIp) || (typeof window !== 'undefined' && window.__emberV2rayProof && window.__emberV2rayProof.exitIp) || null; } catch {}
   const exitText = connected
-    ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) + ' · — · ' +
+    ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) + ' · ' + (exitIp || '—') + ' · ' +
       (p && p.ping != null ? p.ping + ' ms' : '—')
     : '— · No tunnel';
   const exit = document.getElementById('cs-exit');
@@ -1348,13 +1389,20 @@ function paintEnginePage() {
     const line = sess && sess.querySelector('.line');
     if (line) line.textContent = 'Per-config traffic is counted and kept, as on Android — ' + profiles.length + ' config(s) on this machine.';
     paintV2raySubs().catch(() => {});
-    const rtVal = krowVal(/^routing$/i);
+    /* BUILD 2062 (appearance): the win-fresh V2Ray sample has ONE
+     * "Routing & DNS" card, not two krows — the values live on
+     * #v2ray-routing-val / #v2ray-dns-val now, and the card navigates
+     * to Settings (the full DNS/Routing panels live there, in
+     * Advanced) exactly as the old rows did. */
+    const rtVal = document.getElementById('v2ray-routing-val');
     if (rtVal) rtVal.innerHTML = esc(ROUTING_LABELS[settingGet('routingPreset')] || 'Global') + ' <span class="chev">›</span>';
-    const dnsVal = krowVal(/^dns$/i);
+    const dnsVal = document.getElementById('v2ray-dns-val');
     if (dnsVal) {
       const dp = settingGet('dnsPreset');
       dnsVal.innerHTML = esc(dp === 'cloudflare' ? 'Cloudflare' : dp === 'custom' ? 'Custom' : 'Global') + ' <span class="chev">›</span>';
     }
+    const rdCard = document.getElementById('v2ray-routing-dns');
+    if (rdCard && !rdCard.dataset.emberWired) { rdCard.dataset.emberWired = '1'; rdCard.style.cursor = 'pointer'; rdCard.onclick = () => { location.hash = '#/settings'; }; }
   } else if (eng === 'mozilla') {
     setHeroSub('account state is read from the running core.');
     paintMozillaAccount();
@@ -1418,7 +1466,7 @@ function v2rayProofOpts(socksPort) {
     proofBeforeTun: true,
     extraProof: async () => {
       const r = await CTRLS.fetchThroughSocksProof(port, 'V2Ray');
-      try { window.__emberV2rayProof = { ok: true, ms: (r && r.ms) || null, at: Date.now() }; } catch {}
+      try { window.__emberV2rayProof = { ok: true, ms: (r && r.ms) || null, exitIp: (r && r.exitIp) || null, at: Date.now() }; } catch {}
       return r;
     },
   };
@@ -1544,6 +1592,7 @@ async function paintMozillaAccount() {
      * ≥5-minute predicate — the same one the connect gate
      * consults — not "any life left". */
     const fresh = window.EmberControllers.mozillaPassFreshEnough(exp, Date.now());
+    mozillaAccountState = acct ? 'signed-in' : 'not-signed-in';
     if (acct) {
       setCard(card, 'Signed in', acct,
         'Guardian pass ' + (exp ? (fresh ? 'is fresh (expires ' + new Date(exp * 1000).toLocaleString() + ')' : 'is not fresh enough — the next connect bootstraps first, or Prepare renews it now') : 'state not reported by the core') +
@@ -3754,6 +3803,10 @@ async function maybeDailyReport() {
 
 function fmtBytes(n) {
   n = Number(n) || 0;
+  /* BUILD 2062 (appearance, L-1): the win-fresh samples render session
+   * traffic in MB ("Session 0 MB up / 0 MB down") — zero bytes reads
+   * "0 MB", not "0 B". Small nonzero values keep their B/KB form. */
+  if (n === 0) return '0 MB';
   if (n < 1024) return n + ' B';
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
   if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
@@ -4524,6 +4577,7 @@ async function paintAccountMozilla() {
     await CTRLS.mozilla.ensureCoreRunning();
     const st = await CTRLS.mozilla.guardianStatus();
     const acct = st && st.active_account && (st.active_account.email || st.active_account.name);
+    mozillaAccountState = acct ? 'signed-in' : 'not-signed-in';
     if (acct) {
       pill.className = 'pill ok';
       set(pillTxt, 'Signed in');
@@ -4542,6 +4596,7 @@ async function paintAccountMozilla() {
       set(relay, '—');
     }
   } catch (e) {
+    mozillaAccountState = 'unknown';
     pill.className = 'pill';
     set(pillTxt, 'Unknown');
     set(title, 'Account state unknown');

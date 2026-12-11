@@ -410,7 +410,7 @@ const httpApi = createHttpApi({
   tcpPing: tcpPingProbe, fetchText: fetchTextNet,
   mozillaDashboard, mozillaDashboardStream,
   mozillaValidate: httpLocalValidate,
-  speedTest: speedTestNet, dnsProbe: dnsProbeNet,
+  speedTest: speedTestNet, fetchTextViaSocks: fetchTextViaSocksNet, dnsProbe: dnsProbeNet,
   saveTextFile, saveDailyReport,
   applyShortcutRoute, storeGet, storeSet,
   secretGet, secretSet, secretHas, secretDelete,
@@ -1151,6 +1151,29 @@ async function speedTestNet(opts) {
     clearTimeout(timer);
     const ms = Date.now() - started;
     return { ok: true, bytes, ms, mbps: ms > 0 ? (bytes * 8 / (ms / 1000) / 1e6) : 0 };
+  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+}
+/* BUILD 2062 (appearance, B-2): fetch a small text body through a
+ * live SOCKS port — the exit-IP probe (cdn-cgi/trace) for the
+ * through-tunnel proof. Same ember-speedtest partition + setProxy
+ * shape as speedTestNet; 15 s bound, 4 KB cap, text only. A failure
+ * is an honest {ok:false} — the proof never depends on this call. */
+async function fetchTextViaSocksNet(opts) {
+  const port = Number(opts && opts.socksPort);
+  const url = String((opts && opts.url) || '');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, error: 'net:fetchTextViaSocks needs a valid socksPort.' };
+  if (!/^https:\/\//i.test(url)) return { ok: false, error: 'net:fetchTextViaSocks needs an https URL.' };
+  const ses = session.fromPartition('ember-speedtest', { cache: false });
+  try {
+    await ses.setProxy({ proxyRules: 'socks5://127.0.0.1:' + port });
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 15000);
+    const res = await ses.fetch(url, { signal: ctl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return { ok: false, error: 'Fetch HTTP ' + res.status };
+    const text = await res.text();
+    if (text.length > 4096) return { ok: false, error: 'Fetch body exceeds the 4 KB cap.' };
+    return { ok: true, text };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 }
 /* Through-proxy DNS probe (UI-S-B2 task 3c): manual SOCKS5 TCP

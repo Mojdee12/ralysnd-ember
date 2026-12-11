@@ -135,6 +135,18 @@ const dnsCfg = P.buildXrayConfig(P.parseLink('vless://11111111-2222-3333-4444-55
 check('O-4 buildXrayConfig emits dns.hosts (single address as string)', dnsCfg.dns && eq(dnsCfg.dns.hosts, { 'example.com': '1.2.3.4' }));
 check('O-4 no dnsHosts → no hosts block', !('hosts' in P.buildXrayConfig(P.parseLink('vless://11111111-2222-3333-4444-555555555555@de1.example.net:443?encryption=none&type=tcp#DNS2'), {}).dns));
 
+/* ---------- Appearance-A: small deltas (fmtBytes, footer, stamps, exit IP, V2Ray card) ---------- */
+check('APP-A fmtBytes(0) is "0 MB" (sample session form)', /if \(n === 0\) return '0 MB'/.test(appSrc));
+check('APP-A per-screen disconnected footer exists', appSrc.includes('function disconnectedFooter()'));
+check('APP-A footer Home shows session counters', appSrc.includes("Session ' + fmtBytes(p ? (p.upBytes || 0) : 0) + ' up / '"));
+check('APP-A footer Servers shows config count', appSrc.includes("No tunnel. ' + n + ' configs ready.'"));
+check('APP-A footer Settings counts optional features', appSrc.includes('All optional features off.'));
+check('APP-A footer Mozilla/Account use the signed-in tri-state', appSrc.includes('mozillaAccountState'));
+check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>2061 &middot;/.test(src('renderer/templates.json')) && !/v2061|BUILD 2061/.test(appSrc));
+check('APP-A exit-IP probe exists (host verb + trace URL)', src('main.js').includes('fetchTextViaSocksNet') && src('host/http-api.js').includes("pattern: ['api', 'net', 'fetch-text-via-socks']") && src('renderer/controllers.js').includes('cdn-cgi/trace'));
+check('APP-A proof attaches exitIp, paint reads it', src('renderer/controllers.js').includes('r.exitIp') && appSrc.includes('__emberExitIp'));
+check('APP-A V2Ray has one merged Routing & DNS card', src('renderer/templates.json').includes('Routing &amp; DNS') && appSrc.includes("getElementById('v2ray-routing-val')") && appSrc.includes("getElementById('v2ray-dns-val')"));
+
 /* ---------- O-5: Clash YAML import ---------- */
 const clashYaml = [
   'proxies:',

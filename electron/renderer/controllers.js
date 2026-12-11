@@ -491,6 +491,7 @@ class ConnectGeneration {
 /* The honesty-gate fetch: a real HTTPS fetch through the engine's
  * own SOCKS, via the SAME speedTest bridge. */
 const SOCKS_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
+const EXIT_IP_TRACE_URL = 'https://www.cloudflare.com/cdn-cgi/trace';
 async function fetchThroughSocksProof(socksPort, label) {
   const r = await apiPost('/api/net/speed-test', { socksPort, url: SOCKS_PROOF_URL })
     .catch(e => ({ ok: false, error: String(e.message || e) }));
@@ -498,6 +499,22 @@ async function fetchThroughSocksProof(socksPort, label) {
     throw new Error(label + ' reported its tunnel up, but a real HTTPS fetch through its SOCKS (127.0.0.1:' +
       socksPort + ') failed: ' + ((r && r.error) || 'unknown error'));
   }
+  /* BUILD 2062 (appearance, B-2): the proof also learns the exit IP —
+   * a second small fetch through the SAME SOCKS port, to Cloudflare's
+   * trace endpoint (same provider family as the proof URL, no new
+   * destination class). The IP is informational only: a failed probe
+   * leaves exitIp null and the proof still passes — the tunnel is
+   * proven by the download above, not by this lookup. */
+  r.exitIp = null;
+  try {
+    const t = await apiPost('/api/net/fetch-text-via-socks', { socksPort, url: EXIT_IP_TRACE_URL })
+      .catch(() => null);
+    const m = t && t.ok && typeof t.text === 'string' ? /^ip=(.+)$/m.exec(t.text) : null;
+    if (m) {
+      r.exitIp = m[1].trim();
+      try { window.__emberExitIp = r.exitIp; } catch {}
+    }
+  } catch {}
   return r;
 }
 /* shell.log from the controllers (app.js's shellLog is the same
