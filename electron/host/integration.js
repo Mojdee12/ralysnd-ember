@@ -56,8 +56,29 @@
  *             the bridge helper's "UP … index=<i>" line);
  *   mozilla — the adapter named "Firefox VPN" (the Mozilla
  *             core's AdapterName, tunservice/adapter_windows.go)
- *             in the host's adapter table.
- * NOT covered: every other engine name, which refuses by name. */
+ *             in the host's adapter table;
+ *   lantern — BUILD 2063 (H-3): the radiance daemon exposes no
+ *             adapter identity over its IPC (allowlist is
+ *             status/connect/disconnect/servers only), so the
+ *             adapter is identified by EVIDENCE, never by a
+ *             guessed name: the router snapshots the adapter
+ *             table before lantern.start (and before a connect
+ *             when no snapshot exists), and at arm time the
+ *             Lantern adapter is the ONE adapter that appeared
+ *             since the snapshot (Firefox VPN excluded). Zero
+ *             or several new adapters is a NAMED refusal — the
+ *             switch is never armed on a guessed ifIndex, and
+ *             the renderer paints the session as NOT protected.
+ * NOT covered: every other engine name, which refuses by name.
+ *
+ * Leaves behind (H-3, owner security constraint): arming for
+ * Lantern installs the SAME static WFP ruleset as V2Ray/
+ * Mozilla (core/internal/wfp, D-01): clean quit/user
+ * disconnect/toggle-off disarms; a crash while armed leaves
+ * the static block until relaunch (boot reconcile disarms)
+ * or reboot (BFE stop clears static objects); no persistent
+ * firewall rule, no resident service, no auto-connect is
+ * added by this coverage. */
 const { findAdapterIndex, defaultAdapterTable } = require('./tun-manager');
 const { TUN_SERVICE_NAME, SERVICE_STATE } = require('./win-service');
 
@@ -106,10 +127,45 @@ function resolveKillSwitchTarget(engine, seams) {
       return { interfaceIndex: idx, programs: killSwitchPrograms(s.corePaths, 'xray') };
     }
     case 'mozilla': return byAdapterName(MOZILLA_ADAPTER_NAME, 'mozillaCore');
+    case 'lantern': {
+      const table = typeof s.ifTable === 'function' ? s.ifTable() : [];
+      const idx = identifyLanternAdapter(table, s.lanternBaseline);
+      return { interfaceIndex: idx, programs: killSwitchPrograms(s.corePaths, 'lanternd') };
+    }
     default:
       throw new Error('killswitch: unknown engine ' + JSON.stringify(e) +
         ' — no tunnel adapter can be identified for it');
   }
+}
+
+/* identifyLanternAdapter(table, baselineIndices) → ifIndex
+ * (BUILD 2063, H-3). Pure. The Lantern adapter is the single
+ * adapter present in `table` whose index was NOT in the
+ * pre-daemon baseline and which is not Ember's own Firefox
+ * VPN adapter. Anything else — no baseline (daemon adopted
+ * already running), no new adapter, or more than one — is a
+ * named refusal: arming WFP on a guessed interface could
+ * permit the physical NIC and block the tunnel, the exact
+ * opposite of a kill switch. */
+function identifyLanternAdapter(table, baselineIndices) {
+  if (!baselineIndices || typeof baselineIndices.has !== 'function') {
+    throw new Error('killswitch: cannot arm for engine "lantern": no pre-connect adapter baseline was recorded ' +
+      '(the daemon was already running when Ember started) — restart Lantern from Ember so its adapter can be identified');
+  }
+  const rows = Array.isArray(table) ? table : [];
+  const fresh = rows.filter(r => r && r.index > 0 && !baselineIndices.has(r.index) &&
+    String(r.alias || '').toLowerCase() !== MOZILLA_ADAPTER_NAME.toLowerCase() &&
+    String(r.description || '').toLowerCase() !== MOZILLA_ADAPTER_NAME.toLowerCase());
+  if (fresh.length === 0) {
+    throw new Error('killswitch: cannot arm for engine "lantern": no new tunnel adapter appeared since the pre-connect baseline — Lantern\'s adapter could not be identified');
+  }
+  if (fresh.length > 1) {
+    throw new Error('killswitch: cannot arm for engine "lantern": ' + fresh.length +
+      ' new adapters appeared since the pre-connect baseline (' +
+      fresh.map(r => JSON.stringify(r.alias || r.description || r.index)).join(', ') +
+      ') — refusing to guess which one is Lantern\'s');
+  }
+  return fresh[0].index;
 }
 
 /* withExeKey(params, corePaths) → params (a shallow copy when
@@ -151,13 +207,35 @@ function createSvcRouter(deps) {
       default: throw new Error('unknown tun method ' + String(method));
     }
   });
+  /* BUILD 2063 (H-3): the pre-Lantern adapter baseline for
+   * kill-switch identification (identifyLanternAdapter).
+   * Snapshotted BEFORE lantern.start spawns the daemon, and
+   * before a /vpn/connect when no snapshot exists yet (daemon
+   * adopted but adapter not yet created). Kept across
+   * disconnects (radiance may keep its adapter while the
+   * daemon lives, so a fresh snapshot at reconnect would
+   * include it and identify nothing) and cleared only on
+   * lantern.stop, so a stale baseline from a previous daemon
+   * life can never identify the wrong adapter. In-memory only: a crash loses it, and the boot
+   * reconcile disarms any stale static block (app.js). */
+  let lanternBaseline = null;
+  const snapshotLanternBaseline = () => {
+    try {
+      const rows = ifTable();
+      lanternBaseline = new Set((Array.isArray(rows) ? rows : []).map(r => r && r.index).filter(i => i > 0));
+    } catch { lanternBaseline = null; }
+  };
   const lanternCall = wrap('lantern-manager', async (method, params) => {
     const p = params || {};
     switch (method) {
-      case 'lantern.start': return m.lantern.start(withExeKey(p, corePaths));
-      case 'lantern.stop': return m.lantern.stop();
+      case 'lantern.start': snapshotLanternBaseline(); return m.lantern.start(withExeKey(p, corePaths));
+      case 'lantern.stop': lanternBaseline = null; return m.lantern.stop();
       case 'lantern.state': return m.lantern.state();
-      case 'lantern.call': return m.lantern.call(p);
+      case 'lantern.call': {
+        const path = String(p.path || '');
+        if (path === '/vpn/connect' && !lanternBaseline) snapshotLanternBaseline();
+        return m.lantern.call(p);
+      }
       default: throw new Error('unknown lantern method ' + String(method));
     }
   });
@@ -182,6 +260,7 @@ function createSvcRouter(deps) {
     switch (method) {
       case 'v2ray.fetchSubscription': return cachedV2ray.fetchSubscription(p);
       case 'v2ray.pingProfile': return cachedV2ray.pingProfile(p);
+      case 'v2ray.cancelPingRun': return cachedV2ray.cancelPingRun(p);
       case 'v2ray.speedTest': return cachedV2ray.speedTest(p);
       case 'v2ray.validateConfig': return cachedV2ray.validateConfig(p);
       case 'v2ray.readStats': return cachedV2ray.readStats(p);
@@ -208,7 +287,7 @@ function createSvcRouter(deps) {
     switch (method) {
       case 'killswitch.arm': {
         const target = resolveKillSwitchTarget(p.engine, {
-          tunManager: m.tun, ifTable, corePaths,
+          tunManager: m.tun, ifTable, corePaths, lanternBaseline,
         });
         return run('arm', target);
       }
@@ -480,6 +559,6 @@ function logAbsentConvergeSeams(log) {
 module.exports = {
   createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
   withExeKey, CONVERGE_ABSENT_SEAMS,
-  resolveKillSwitchTarget,
+  resolveKillSwitchTarget, identifyLanternAdapter,
   MOZILLA_ADAPTER_NAME, KILLSWITCH_NO_HELPER_REASON,
 };

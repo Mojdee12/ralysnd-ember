@@ -230,6 +230,45 @@ function defaultAdapterTable() {
   return () => [];
 }
 
+/* BUILD 2063 (W-E, O-2 per-app): the per-app rule the renderer
+ * may send with tun.start — { mode: 'exclude'|'include', apps:
+ * ['telegram.exe', ...] } — validated HERE, at the host edge,
+ * so a renderer bug can never hand the TUN service a path, a
+ * wildcard, or an empty include list (which would tunnel
+ * nothing while painting Connected). Apps are executable FILE
+ * NAMES only (the TUN service matches socket-owner file names,
+ * armanlife's programs shape); paths are refused by name.
+ * exclude = listed apps bypass the tunnel (skip list);
+ * include = ONLY listed apps use the tunnel (bridge -only).
+ * Returns null for no per-app rule (absent/disabled), else
+ * { mode, apps } deduped case-insensitively. Throws named. */
+const PER_APP_EXE_RE = /^[A-Za-z0-9][A-Za-z0-9 ._+\-]{0,127}\.exe$/i;
+function normalizePerApp(perApp) {
+  if (perApp === undefined || perApp === null) return null;
+  if (typeof perApp !== 'object') throw new Error('per-app: rule must be an object {mode, apps}');
+  const mode = String(perApp.mode || '');
+  if (mode !== 'exclude' && mode !== 'include') {
+    throw new Error('per-app: mode must be "exclude" or "include", not ' + JSON.stringify(mode));
+  }
+  if (!Array.isArray(perApp.apps)) throw new Error('per-app: apps must be a list of executable file names');
+  const seen = new Set(); const apps = [];
+  for (const raw of perApp.apps) {
+    const name = String(raw || '').trim();
+    if (!name) continue;
+    if (/[\\/:*?"<>|]/.test(name) || !PER_APP_EXE_RE.test(name)) {
+      throw new Error('per-app: ' + JSON.stringify(name) + ' is not an executable file name (name only, ending .exe, no path)');
+    }
+    const key = name.toLowerCase();
+    if (!seen.has(key)) { seen.add(key); apps.push(name); }
+  }
+  if (apps.length > 200) throw new Error('per-app: at most 200 apps per rule');
+  if (mode === 'include' && apps.length === 0) {
+    throw new Error('per-app: include mode needs at least one app — an empty list would tunnel nothing');
+  }
+  if (apps.length === 0) return null; // exclude with no apps = no rule
+  return { mode, apps };
+}
+
 class TunManager {
   /* deps: { proc, log, emit, adapterBytes, now, appExeName,
    * tunService } —
@@ -338,6 +377,17 @@ class TunManager {
       this._log('ember-service: tun.start name=' + p.name + ' REFUSED: bad MTU ' + p.mtu);
       throw new Error('bad TUN MTU ' + p.mtu + ' (0 for automatic, or 1280..9000)');
     }
+    /* BUILD 2063 (W-E, O-2): per-app rule, validated at this
+     * edge (normalizePerApp throws named). exclude apps join
+     * the skip list; include apps REPLACE it as the only-list
+     * (the engine exe and the app exe are unlisted, so they go
+     * direct by the mode's own contract — no self-tunnel). */
+    const perApp = normalizePerApp(p.perApp);
+    if (perApp && perApp.mode === 'exclude') {
+      for (const app of perApp.apps) {
+        if (!skip.some(s => String(s).toLowerCase() === app.toLowerCase())) skip.push(app);
+      }
+    }
     if (this.cur.state === 'starting' || this.cur.state === 'up') {
       const owner = this.cur.name;
       this._log('ember-service: tun.start name=' + p.name + ' REFUSED: TUN already held by ' + owner);
@@ -367,7 +417,12 @@ class TunManager {
     }
     const args = ['-proxy', '127.0.0.1:' + p.socksPort];
     if (mtu !== 0) args.push('-mtu', String(mtu));
-    for (const s of skip) args.push('-skip', String(s));
+    if (perApp && perApp.mode === 'include') {
+      args.push('-only');
+      for (const app of perApp.apps) args.push('-skip', app);
+    } else {
+      for (const s of skip) args.push('-skip', String(s));
+    }
     const procName = this.procLabel(p.name);
     try {
       await this.proc.start({ name: procName, exe, args, stdin: true });
@@ -595,6 +650,6 @@ class TunManager {
   }
 }
 
-module.exports = { TunManager, bridgeFailureMessage, win32AdapterBytes, NAME_RE,
+module.exports = { TunManager, bridgeFailureMessage, win32AdapterBytes, NAME_RE, normalizePerApp,
   win32AdapterTable, defaultAdapterTable, parseIfRow, findAdapterIndex, IF_SWEEP_MAX,
   IF_ROW2_IN_OCTETS_OFF, IF_ROW2_OUT_OCTETS_OFF };
