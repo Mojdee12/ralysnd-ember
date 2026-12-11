@@ -1061,7 +1061,18 @@ function loadSubs(stub) {
       app: { getPath: () => vaultTmp },
       safeStorage: {
         encryptString: (s) => Buffer.from('enc:' + (++encCounter) + ':' + String(s), 'utf8'),
-        decryptString: (b) => String(b).toString('utf8').replace(/^enc:\d+:/, ''),
+        /* FIX-ROUND-3 (R3-W1): the stub models DPAPI integrity —
+         * decryptString THROWS unless the value carries the
+         * enc:<n>: prefix. A bit-rotted ciphertext (a flipped
+         * base64 character) fails production decrypt the same
+         * way; a stub that decrypted anything would let the
+         * backup guard pass value-garbage and the lock below
+         * would prove nothing. */
+        decryptString: (b) => {
+          const s = String(b).toString('utf8');
+          if (!/^enc:\d+:/.test(s)) throw new Error('DPAPI integrity failure');
+          return s.replace(/^enc:\d+:/, '');
+        },
       },
     };
     vm.createContext(vaultCtx);
@@ -1132,6 +1143,40 @@ function loadSubs(stub) {
       // .bak must not be clobbered.
       vm.runInContext('__v.backupVaultFile()', vaultCtx);
       check('FIX2 R2-C1 backupVaultFile never copies a corrupt vault over the good .bak', fs.readFileSync(vaultFile + '.bak', 'utf8') === goodBak);
+      // FIX-ROUND-3 (R3-W1): JSON-valid but VALUE-garbage must not
+      // clobber the good .bak either. Restore the healthy vault,
+      // let it back up once (positive control), then rot one
+      // value's ciphertext while keeping the JSON valid — the
+      // guard must skip the copy and the .bak must stay the
+      // healthy vault. A non-string value is garbage too.
+      {
+        fs.writeFileSync(vaultFile, goodVault);
+        vm.runInContext('__v.backupVaultFile()', vaultCtx);
+        check('FIX3 R3-W1 a healthy vault still backs up (.bak === vault)',
+          fs.readFileSync(vaultFile + '.bak', 'utf8') === goodVault);
+        const rotted = JSON.parse(goodVault);
+        rotted['cred:b'] = Buffer.from('garbage-no-integrity-prefix', 'utf8').toString('base64');
+        fs.writeFileSync(vaultFile, JSON.stringify(rotted));
+        vm.runInContext('__v.backupVaultFile()', vaultCtx);
+        check('FIX3 R3-W1 backupVaultFile skips a JSON-valid vault with an undecryptable value (.bak untouched)',
+          fs.readFileSync(vaultFile + '.bak', 'utf8') === goodVault);
+        const wrongType = JSON.parse(goodVault);
+        wrongType['cred:c'] = 42;
+        fs.writeFileSync(vaultFile, JSON.stringify(wrongType));
+        vm.runInContext('__v.backupVaultFile()', vaultCtx);
+        check('FIX3 R3-W1 backupVaultFile skips a vault with a non-string value (.bak untouched)',
+          fs.readFileSync(vaultFile + '.bak', 'utf8') === goodVault);
+        // A value-rotted vault still parses (readSecrets is
+        // parse-only by R2-C1 design — the rotted credential is
+        // already unrecoverable), so the guard's job is ONLY the
+        // .bak: prove a later write's backup still skips it.
+        // (The W-9 section below starts by writing '{not json',
+        // so no restore is strictly needed — restore anyway so
+        // the vault is healthy for any lock that follows.)
+        fs.writeFileSync(vaultFile, goodVault);
+        check('FIX3 R3-W1 the healthy vault reads clean again after the lock',
+          (() => { const k = vm.runInContext('__v.secretKeys()', vaultCtx); return k && k.corrupt === false; })());
+      }
       // R2-W5 lock (delete verify-back): the verifier itself is
       // proven above (null expectations); pin the call sites.
       check('FIX2 R2-W5 secretDeleteMany verifies the delete back and throws on mismatch',

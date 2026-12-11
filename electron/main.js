@@ -648,13 +648,27 @@ function assertVaultWritable() {
  * later corruption never destroys the only copy (W-9). BUILD 2062
  * FIX (review R2-C1): never back up a corrupt vault over the good
  * .bak — the file is parsed first, and only a file that parses as
- * an object is copied. A corrupt file is not a backup. */
+ * an object is copied. A corrupt file is not a backup.
+ * BUILD 2062 FIX (review R3-W1): JSON shape alone is not enough —
+ * a vault whose values are undecryptable garbage (bit-rot flipping
+ * a base64 character; DPAPI integrity then fails the decrypt)
+ * still parses as an object, and copying it over the good .bak
+ * destroys the only recovery copy while the writers keep merging
+ * the garbage values back on every write. Decrypt-validate every
+ * value; any failure keeps the existing .bak untouched. (If ALL
+ * values fail decrypt — e.g. DPAPI rotation on another machine —
+ * the .bak is equally undecryptable there, so skipping loses
+ * nothing.) */
 function backupVaultFile() {
   try {
     const f = secretsFile();
     if (!fs.existsSync(f)) return;
     const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    for (const v of Object.values(parsed)) {
+      if (typeof v !== 'string') return;
+      try { safeStorage.decryptString(Buffer.from(v, 'base64')); } catch { return; }
+    }
     fs.copyFileSync(f, f + '.bak');
   } catch {}
 }
