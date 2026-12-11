@@ -1394,6 +1394,22 @@ function loadSubs(stub) {
           vm.runInContext(vat, emptyCtx);
           return vm.runInContext('verifiedAgoText(proofVerifiedAt("lantern"), "lantern")', emptyCtx) === '—';
         })());
+      // FIX-ROUND-3 (scan L-NEW-4): a boot-ADOPTED V2Ray session
+      // has a session start but never ran the through-tunnel
+      // proof — the old fallback made it read "Verified … ago"
+      // for a proof that never happened. Now it reads "—".
+      check('FIX3 L-NEW-4 a V2Ray session start with no proof timestamp reads "—", never "Verified"',
+        (() => {
+          const adoptedCtx = vm.createContext({ console, window: {}, sessionStartByEngine: { v2ray: now - 90000 } });
+          vm.runInContext(pva, adoptedCtx);
+          vm.runInContext(vat, adoptedCtx);
+          return vm.runInContext('proofVerifiedAt("v2ray")', adoptedCtx) === null &&
+            vm.runInContext('verifiedAgoText(proofVerifiedAt("v2ray"), "v2ray")', adoptedCtx) === '—';
+        })());
+      // Mozilla/Lantern keep the session-start fallback with the
+      // "Connected" verb (they never claim verification).
+      check('FIX3 L-NEW-4 Mozilla with a session start but no proof still reads "Connected … ago"',
+        vm.runInContext('verifiedAgoText(proofVerifiedAt("mozilla"), "mozilla")', ctx) === 'Connected 1 min ago');
     }
     check('FIX2 R2-W2 both paint sites pass the engine to verifiedAgoText',
       /verifiedAgoText\(proofAt, eng\)/.test(appSrc) && /verifiedAgoText\(proofVerifiedAt\(eng\), eng\)/.test(appSrc));

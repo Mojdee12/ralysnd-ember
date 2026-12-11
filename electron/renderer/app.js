@@ -4799,6 +4799,15 @@ function proofVerifiedAt(eng) {
   try {
     if (eng === 'v2ray' && window.__emberV2rayProof && window.__emberV2rayProof.at) return window.__emberV2rayProof.at;
   } catch {}
+  /* BUILD 2062 FIX (scan L-NEW-4): a V2Ray session adopted at boot
+   * never ran the through-tunnel proof (adoption checks proc + TUN
+   * + SOCKS only), so falling back to the session start made the
+   * line read "Verified … ago" for a proof that never happened
+   * this session. V2Ray without a proof timestamp returns null
+   * (→ "—"); the session age still shows in the SESSION clock.
+   * Mozilla/Lantern never claim verification — their fallback
+   * stays the session start with the "Connected" verb. */
+  if (eng === 'v2ray') return null;
   return sessionStartByEngine[eng] || null;
 }
 function verifiedAgoText(at, eng) {
@@ -4890,10 +4899,12 @@ function paintHome() {
   if (fastestWrap) fastestWrap.style.display = connected ? 'none' : '';
   /* BUILD 2062 FIX (scan L-1): the sample's "Verified … ago" line
    * over Proof of connection, from the real proof time — the
-   * V2Ray through-tunnel proof's own timestamp when present,
-   * else the session start (Connected is only ever painted on a
-   * completed proof, so the connect transition IS the verify
-   * moment). The 1 s clock tick below keeps it fresh. */
+   * V2Ray through-tunnel proof's own timestamp when present.
+   * A V2Ray session with no proof timestamp (e.g. adopted at
+   * boot — adoption never runs the through-tunnel proof) reads
+   * "—", never "Verified": Connected is NOT the verify moment
+   * for an adopted session (scan L-NEW-4). The 1 s clock tick
+   * below keeps it fresh. */
   const proofAt = connected ? proofVerifiedAt(eng) : null;
   set('home-proof-verified', connected ? verifiedAgoText(proofAt, eng) : '—');
   const swBtn = document.getElementById('home-switch-server');
