@@ -294,7 +294,16 @@ void main() {
     test('the Dart ordering pin: cert check after the digest check', () {
       final dart = src('lib/ui/ember/ember_updater.dart');
       final digestAt = dart.indexOf('checksum the feed published');
-      final certAt = dart.indexOf('_signingCertMatches(part.path)');
+      // Build 2183 (Delta): a second cert check exists in the
+      // Delta verify path (:1143) — digest-then-cert holds
+      // there too (verifyPatchedApk checks size + digest
+      // first) — but this pin guards the full-download site,
+      // so the cert check is searched for AFTER the digest
+      // string of the full-download flow (:1444 → :1456).
+      final certAt = dart.indexOf(
+        '_signingCertMatches(part.path)',
+        digestAt,
+      );
       expect(digestAt, greaterThan(0));
       expect(certAt, greaterThan(digestAt));
     });

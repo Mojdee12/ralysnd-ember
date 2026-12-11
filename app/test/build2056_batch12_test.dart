@@ -268,9 +268,24 @@ void main() {
             )
             .first,
       );
+      // Build 2183 (feature #8): the per-profile uTLS
+      // fingerprint picker is a second DropdownButton<String>
+      // with value '' (Auto) in the same editor, so the bare
+      // value pin matches two widgets. Scope to the fragment
+      // dropdown: its menu carries the shipped fragment
+      // shapes, the fingerprint picker's does not.
       expect(
         find.byWidgetPredicate(
-          (w) => w is DropdownButton<String> && w.value == '',
+          (w) =>
+              w is DropdownButton<String> &&
+              w.value == '' &&
+              (w.items ?? const <DropdownMenuItem<String>>[]).any(
+                (i) =>
+                    i.value != null &&
+                    i.value!.isNotEmpty &&
+                    !const {'chrome', 'firefox', 'safari', 'edge'}
+                        .contains(i.value),
+              ),
         ),
         findsOneWidget,
       );

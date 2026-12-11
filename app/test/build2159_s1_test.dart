@@ -499,16 +499,20 @@ void main() {
     });
   });
 
-  group('O-6 — proof-unverified has a single report source', () {
+  group('O-6 — proof-unverified has exactly two report sources', () {
     test('the adoption site records nothing; the re-proof site '
-        'still does (source pins)', () {
+        'still does, plus the live-probe site (source pins)', () {
       final src = File(
         'lib/xray/xray_controller.dart',
       ).readAsStringSync();
-      // Exactly one ProblemTypes.proofUnverified record
-      // remains in the controller — the re-proof site.
-      expect('ProblemTypes.proofUnverified'.allMatches(src).length, 1);
+      // Exactly two ProblemTypes.proofUnverified records
+      // remain in the controller — the re-proof site (stage
+      // 'session proof') and the Build 2183 (diag bundle G5)
+      // live-domain-probe site (stage 'live domain probe',
+      // once per session, latched by _partialBlockRecordedFor).
+      expect('ProblemTypes.proofUnverified'.allMatches(src).length, 2);
       expect(src, contains("stage: 'session proof'"));
+      expect(src, contains("stage: 'live domain probe'"));
       expect(src.contains("stage: 'adoption'"), isFalse);
       // The O-6 note marks the adoption site, and the
       // unverified stamp + diagnostics line around it stay.

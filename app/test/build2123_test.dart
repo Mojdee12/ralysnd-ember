@@ -218,10 +218,13 @@ void main() {
       expect(c.contains('_diagKeepBytes = 256 * 1024'), isTrue);
     });
 
-    test('the export tail widened to 400 lines', () {
+    // Build 2183 (diag bundle F8): the export tail widened
+    // 400 → 800 lines (journal ring widened to 600; the
+    // per-session markers must survive the export tail too).
+    test('the export tail widened to 800 lines', () {
       final c = dartSrc('xray/xray_controller.dart');
       expect(
-        c.contains('lines.length > 400 ? lines.length - 400 : 0'),
+        c.contains('lines.length > 800 ? lines.length - 800 : 0'),
         isTrue,
       );
     });
