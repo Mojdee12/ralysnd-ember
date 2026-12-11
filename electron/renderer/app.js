@@ -4455,8 +4455,14 @@ function buildServerRow(p) {
   const kebab = row.querySelector('.kebab');
   kebab.onclick = ev => {
     ev.stopPropagation();
+    /* BUILD 2062 FIX (FIX2, renderInspector removal): the dead
+     * inspector's CONNECT button flipped to DISCONNECT while its
+     * engine was connected — the row kebab's Connect item keeps
+     * that behaviour (the label is computed at menu-open time,
+     * and toggleConnect toggles either way). */
+    const liveConnected = isConnectedWord(engineState.get(p.engine === 'singbox' ? 'v2ray' : (p.engine || 'v2ray')));
     showMenu(kebab, [
-      { label: 'Connect', fn: async () => {
+      { label: liveConnected ? 'Disconnect' : 'Connect', fn: async () => {
           store.selectedProfileId = p.id;
           await storeSet('selectedProfileId', p.id);
           if (p.engine) { await storeSet('selectedEngine', p.engine); store.selectedEngine = p.engine; }
@@ -4708,87 +4714,6 @@ function liveProfileSession(p) {
   const sel = p.engine === 'singbox' ? selectedProfile() : selectedProfileFor(face);
   if (!sel || sel.id !== p.id) return null;
   return { ctrl };
-}
-function renderInspector() {
-  const insp = document.querySelector('.insp');
-  if (!insp) return;
-  const p = selectedProfile();
-  if (!p) {
-    insp.innerHTML = `<div class="micro" style="color:var(--faint)">Selected config</div>
-      <div class="nm">No config selected</div>
-      <div class="ds" style="margin-top:8px">Import a config with the toolbar — paste a link, import a file, or add a subscription.</div>`;
-    return;
-  }
-  const dnsChain = EP.resolveDnsServers({
-    dnsPreset: settingGet('dnsPreset'), dnsTransport: settingGet('dnsTransport'),
-    remoteDns: settingGet('remoteDns'), localDns: settingGet('localDns'),
-  });
-  const liveSession = liveProfileSession(p);
-  const isConnectedProfile = !!liveSession;
-  const liveInsp = liveProfileOf(p);
-  const inspMs = (liveInsp && liveInsp.ms != null) ? liveInsp.ms : p.ping;
-  insp.innerHTML = `<div class="micro" style="color:var(--faint)">Selected config</div>
-    <div class="nm">${esc(p.name)}</div>
-    <div class="heroping"><span class="n">${inspMs != null ? inspMs : '—'}</span><span class="ms">ms</span></div>
-    <div class="health"><span class="d"></span>${inspMs != null ? (liveInsp ? 'TESTED · SUBSCRIPTION PING' : 'TESTED · TCP PING') : 'UNTESTED'}${p.quarantined ? ' · QUARANTINED' : ''}</div>
-    <div class="facts">
-      <div class="fact"><span class="k">Protocol</span><span class="v">${esc(PROTO_LABEL[p.protocol] || p.protocol)} · ${esc(secLabel(p.security))}</span></div>
-      <div class="fact"><span class="k">Address</span><span class="v">${esc(p.address)} : ${p.port}</span></div>
-      <div class="fact"><span class="k">Engine</span><span class="v">${esc(ENGINE_LABEL[p.engine] || p.engine || '')}</span></div>
-      <div class="fact"><span class="k">Traffic</span><span class="v">↓ ${fmtBytes(p.downBytes || 0)} · ↑ ${fmtBytes(p.upBytes || 0)}</span></div>
-      <div class="fact"><span class="k">DNS chain</span><span class="v">${esc(dnsChain.join(' → ') || '—')}</span></div>
-    </div>
-    <div class="ds" style="margin-top:6px">DNS chain is the app-wide chain this config will use (Settings → DNS).</div>
-    <div class="connectbtn">${isConnectedWord(engineState.get(p.engine === 'singbox' ? 'v2ray' : (p.engine || 'v2ray'))) ? 'DISCONNECT' : 'CONNECT'}</div>
-    <div class="diag"><div class="b" id="insp-ping">Ping</div><div class="b" id="insp-speed">Speed test</div></div>
-    <div class="diag"><div class="b" id="insp-dnsping">DNS ping</div><div class="b" id="insp-reset">Reset traffic</div></div>
-    <div class="ds" id="insp-diag-result" style="margin-top:8px"></div>`;
-  const cb = insp.querySelector('.connectbtn');
-  cb.style.cursor = 'pointer';
-  cb.onclick = async () => {
-    if (p.engine) { await storeSet('selectedEngine', p.engine); store.selectedEngine = p.engine; }
-    toggleConnect(p.engine || 'v2ray');
-  };
-  const pingBtn = insp.querySelector('#insp-ping');
-  pingBtn.style.cursor = 'pointer';
-  pingBtn.onclick = async () => { await pingProfileInto(p, pingBtn); renderServersPage(); };
-  const result = insp.querySelector('#insp-diag-result');
-  const speedBtn = insp.querySelector('#insp-speed');
-  speedBtn.style.cursor = 'pointer';
-  speedBtn.onclick = async () => {
-    speedBtn.textContent = 'Testing…';
-    try { result.textContent = speedResultText(await speedTestProfile(p)); }
-    catch (e) { result.textContent = 'Speed test failed: ' + (e.message || e); }
-    speedBtn.textContent = 'Speed test';
-  };
-  const dnsBtn = insp.querySelector('#insp-dnsping');
-  /* BUILD 2048 (F-17 remainder + Android 2149 discipline): enabled
-   * whenever the probe can ride SOMETHING real — the live session
-   * for this config (liveProfileSession, incl. adopted/sing-box),
-   * or a throwaway Xray instance for an Xray-family config.
-   * Disabled only when neither exists (a non-Xray config that is
-   * not connected), with that exact reason. */
-  const dnsPingable = isConnectedProfile || ['vless', 'vmess', 'trojan', 'ss', 'socks'].includes(p.protocol);
-  if (!dnsPingable) {
-    disableWithReason(dnsBtn, 'DNS ping probes through the live tunnel or a throwaway Xray instance — this config runs on another engine, so connect it first.');
-  } else {
-    dnsBtn.style.cursor = 'pointer';
-    dnsBtn.onclick = async () => {
-      dnsBtn.textContent = 'Probing…';
-      try {
-        const { r, dnsServer } = await dnsPingProfile(p, dnsChain);
-        result.textContent = r.ok ? 'DNS ping (' + dnsServer + ' via this config): ' + r.ms + ' ms'
-          : 'DNS ping failed: ' + (r.error || 'unknown error');
-      } catch (e) { result.textContent = 'DNS ping failed: ' + (e.message || e); }
-      dnsBtn.textContent = 'DNS ping';
-    };
-  }
-  const resetBtn = insp.querySelector('#insp-reset');
-  resetBtn.style.cursor = 'pointer';
-  resetBtn.onclick = async () => {
-    p.upBytes = 0; p.downBytes = 0;
-    await persistProfiles(); renderServersPage();
-  };
 }
 function wireServersPage() {
   renderServersPage();

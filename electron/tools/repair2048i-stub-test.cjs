@@ -417,69 +417,86 @@ async function part2(EC) {
     t2(!!liveProfileSession(xrP) && liveProfileSession(xrP).ctrl === CTRLS.v2ray,
       'F-17: adopted Xray session (word + running + selected) is live');
 
-    /* ---------- Servers inspector (fake DOM) ---------- */
-    const insp = new El('div'); document._qs['.insp'] = insp;
+    /* ---------- Servers inspector REMOVED (BUILD 2062 FIX2) ----------
+     * renderInspector() is dead code (zero callers, no .insp element
+     * since the B-5 grouped view). Its actions live in the row kebab
+     * (Connect / Ping / Reset) or as direct calls below (DNS ping /
+     * speed test ride the same functions the inspector buttons
+     * called). The behavioural locks stay: DNS ping rides the live
+     * session's SOCKS, scratch discipline for non-live configs,
+     * reset zeroes + persists, ping stamps ms, speed test rides the
+     * live session with no scratch core. */
     /* BUILD 2062 FIX (B-5 grouped view): rows live in group panels
      * under .srvgroups now, not a flat .srvlist. */
     const groups = new El('div'); document._qs['.srvgroups'] = groups;
     const serverRows = () => groups.children.flatMap(panel => panel.children.filter(c => c.className.includes('srvrow')));
-    // Inspector scenario A: the ADOPTED sing-box profile is selected
+    const dnsChain = EP.resolveDnsServers({
+      dnsPreset: settingGet('dnsPreset'), dnsTransport: settingGet('dnsTransport'),
+      remoteDns: settingGet('remoteDns'), localDns: settingGet('localDns'),
+    });
+    // DNS ping scenario A: the ADOPTED sing-box profile is selected
     store.selectedProfileId = 'sb1';
     CTRLS.v2ray.running = false; CTRLS.singbox.running = true; engineState.set('v2ray', 'Connected');
-    renderInspector();
-    const dnsBtn = insp._q['#insp-dnsping'];
-    t2(typeof dnsBtn.onclick === 'function' && !dnsBtn.classList.contains('dis'),
-      'Inspector DNS ping: ENABLED for the adopted-session profile (was disabled pre-fix)');
-    t2(insp.innerHTML.includes('DISCONNECT'),
-      'Inspector CONNECT label flips to DISCONNECT for the live profile');
-    await dnsBtn.onclick();
-    const probe = calls.filter(c => c[0] === 'dnsProbe').pop();
-    t2(!!probe && probe[1].socksPort === 20862 && probe[1].dnsServer === '8.8.8.8',
-      'Inspector DNS ping: dnsProbe rides the LIVE sing-box SOCKS (20862) to the chain DNS server', JSON.stringify(probe));
-    t2((insp._q['#insp-diag-result'].textContent || '').includes('DNS ping (8.8.8.8 via this config): 42 ms'),
-      'Inspector DNS ping: result text paints the measured ms', insp._q['#insp-diag-result'].textContent);
-    // Inspector scenario B: the Xray profile, live via trafficSession
+    t2(!!liveProfileSession(sbP) && liveProfileSession(sbP).ctrl.cfg.socksPort === 20862,
+      'DNS ping (live session): the adopted sing-box profile is live on SOCKS 20862');
+    calls.length = 0;
+    const dnsA = await dnsPingProfile(sbP, dnsChain);
+    const probeA = calls.filter(c => c[0] === 'dnsProbe').pop();
+    t2(!!dnsA && dnsA.r && dnsA.r.ok && dnsA.r.ms === 42 && dnsA.dnsServer === '8.8.8.8',
+      'DNS ping (live session): probe returns ok with the measured ms', JSON.stringify(dnsA));
+    t2(!!probeA && probeA[1].socksPort === 20862 && probeA[1].dnsServer === '8.8.8.8',
+      'DNS ping (live session): dnsProbe rides the LIVE sing-box SOCKS (20862) to the chain DNS server', JSON.stringify(probeA));
+    // Kebab scenario B: the Xray profile is live via trafficSession
     store.selectedProfileId = 'xr1';
     CTRLS.singbox.running = false; CTRLS.v2ray.running = true;
     trafficSession = { engine: 'v2ray', profileId: 'xr1', bytes: 0, down: 0, lastPersist: 0 };
-    // Inspector Reset traffic
-    xrP.upBytes = 111; xrP.downBytes = 222; renderInspector();
-    await insp._q['#insp-reset'].onclick();
+    renderServersPage();
+    const xrRow = serverRows().find(r => r.innerHTML.includes('>XR<'));
+    t2(!!xrRow, 'Kebab: the live Xray profile renders a row', 'rows=' + serverRows().length);
+    xrRow.querySelector('.kebab').click();
+    const kebabMenu = lastMenu();
+    t2(!!menuItem(kebabMenu, 'Disconnect'),
+      'Kebab (FIX2): the live profile offers Disconnect, not Connect (the inspector flip, kept)');
+    t2(!!menuItem(kebabMenu, 'Ping (TCP)') && !!menuItem(kebabMenu, 'Reset traffic'),
+      'Kebab: the live profile offers Ping (TCP) + Reset traffic');
+    // Kebab Reset traffic
+    xrP.upBytes = 111; xrP.downBytes = 222; calls.length = 0;
+    menuItem(kebabMenu, 'Reset traffic').click(); await tick();
     t2(xrP.upBytes === 0 && xrP.downBytes === 0 && has(c => c[0] === 'store.set' && c[1] === 'profiles'),
-      'Inspector Reset traffic: counters zeroed AND persisted');
-    // Inspector Ping
-    renderInspector();
-    await insp._q['#insp-ping'].onclick(); await tick();
+      'Kebab Reset traffic: counters zeroed AND persisted');
+    // Kebab Ping (TCP) — re-open the menu (each click closes it) and re-find the row (Reset re-rendered it)
+    serverRows().find(r => r.innerHTML.includes('>XR<')).querySelector('.kebab').click();
+    const kebabMenu2 = lastMenu();
+    menuItem(kebabMenu2, 'Ping (TCP)').click(); await tick();
     t2(has(c => c[0] === 'tcpPing' && c[1] === 'de.example.net' && c[2] === 443) && (store.profiles.find(x => x.id === 'xr1') || {}).ping === 33,
-      'Inspector Ping: net:tcpPing to the profile endpoint; ms stamped on the profile (live object — persistProfiles replaces store.profiles with fresh public copies, C-1)');
-    // Inspector Speed test rides the live session (no scratch start)
-    calls.length = 0; renderInspector();
-    await insp._q['#insp-speed'].onclick();
-    t2(has(c => c[0] === 'speedTest' && c[1].socksPort === 10808) && !has(c => c[0] === 'svc' && c[2] && c[2].name === 'xray-speedtest'),
-      'Inspector Speed test: live Xray session measured directly on 10808, no scratch core started');
-    t2((insp._q['#insp-diag-result'].textContent || '').includes('Speed:'),
-      'Inspector Speed test: result text paints Mbps');
+      'Kebab Ping: net:tcpPing to the profile endpoint; ms stamped on the profile (live object — persistProfiles replaces store.profiles with fresh public copies, C-1)');
+    // Speed test rides the live session (no scratch start)
+    calls.length = 0;
+    const srLive = await speedTestProfile(xrP);
+    t2(srLive && srLive.ok && has(c => c[0] === 'speedTest' && c[1].socksPort === 10808) && !has(c => c[0] === 'svc' && c[2] && c[2].name === 'xray-speedtest'),
+      'Speed test (live session): measured directly on 10808, no scratch core started');
+    t2(speedResultText(srLive).includes('Speed:'),
+      'Speed test (live session): result text paints Mbps');
 
     /* ---------- DNS ping: scratch discipline for a non-live Xray config ---------- */
     CTRLS.v2ray.running = false; CTRLS.singbox.running = false; engineState.set('v2ray', 'Idle');
-    store.selectedProfileId = 'xr2'; renderInspector();
-    const dnsBtn2 = insp._q['#insp-dnsping'];
-    t2(typeof dnsBtn2.onclick === 'function',
-      'DNS ping (Android 2149): a non-live Xray config is NOT disabled — it probes via a throwaway instance');
+    store.selectedProfileId = 'xr2';
+    t2(!liveProfileSession(xr2),
+      'DNS ping (Android 2149): a non-live Xray config has no live session to ride');
     calls.length = 0;
-    await dnsBtn2.onclick();
+    const dnsB = await dnsPingProfile(xr2, dnsChain);
     const startIx = calls.findIndex(c => c[0] === 'svc' && c[1] === 'proc.start');
     const probeIx = calls.findIndex(c => c[0] === 'dnsProbe');
     const stopIx = calls.findIndex(c => c[0] === 'svc' && c[1] === 'proc.stop');
-    t2(startIx >= 0 && calls[startIx][2].name === 'xray-speedtest' && probeIx > startIx && stopIx > probeIx,
+    t2(dnsB && dnsB.r && dnsB.r.ok && startIx >= 0 && calls[startIx][2].name === 'xray-speedtest' && probeIx > startIx && stopIx > probeIx,
       'DNS ping scratch: xray-speedtest started, probe through 10809, scratch stopped after', JSON.stringify(calls.map(c => c[0])));
     t2(calls[probeIx][1].socksPort === 10809, 'DNS ping scratch: probe port is the dedicated scratch port 10809');
     // Scratch teardown also on probe failure
     dnsPlan.fn = async () => ({ ok: false, error: 'no answer' });
     calls.length = 0;
-    await dnsBtn2.onclick();
-    t2(has(c => c[0] === 'svc' && c[1] === 'proc.stop') && (insp._q['#insp-diag-result'].textContent || '').includes('DNS ping failed'),
-      'DNS ping scratch: scratch core stopped even when the probe fails; failure painted honestly');
+    const dnsC = await dnsPingProfile(xr2, dnsChain);
+    t2(has(c => c[0] === 'svc' && c[1] === 'proc.stop') && dnsC && dnsC.r && dnsC.r.ok === false,
+      'DNS ping scratch: scratch core stopped even when the probe fails; failure returned honestly');
     dnsPlan.fn = async () => ({ ok: true, ms: 42 });
 
     /* ---------- Speed test: scratch discipline ---------- */
@@ -1034,11 +1051,14 @@ function part4() {
     'P4 CI-48362800615: the P3 port-file path is derived from defaultLogPath(process.env), never a hardcoded tmpdir path');
   ok(/await host1\.stop\(\)/.test(selfSrc),
     'P4 CI-48362800615: part1 stops its stub host (restore() alone leaves 35281 bound)');
-  const inspSlice = sliceOf(appSrc, 'function renderInspector()', 'function wireServersPage');
-  ok(!/trafficSession && trafficSession\.profileId === p\.id/.test(inspSlice)
-    && inspSlice.includes('liveProfileSession(p)'),
-    'P4 F-17 lock: the inspector no longer gates on trafficSession alone — liveProfileSession is the gate');
-  const helperSlice = sliceOf(appSrc, 'function liveProfileSession(p)', 'function renderInspector()');
+  /* BUILD 2062 FIX2 (renderInspector removal): the inspector is gone —
+   * its CONNECT/DISCONNECT flip lives in the row kebab (P2 drives it),
+   * and liveProfileSession is the gate the kebab/DNS-ping paths use. */
+  ok(!/function renderInspector\(\)/.test(appSrc),
+    'P4 F-17 lock: renderInspector() is removed (dead code since the B-5 grouped view)');
+  ok(/label: liveConnected \? 'Disconnect' : 'Connect'/.test(appSrc),
+    'P4 F-17 lock: the row kebab Connect item flips to Disconnect for the live profile');
+  const helperSlice = sliceOf(appSrc, 'function liveProfileSession(p)', 'function wireServersPage');
   ok(helperSlice.includes('CTRLS.singbox') && helperSlice.includes('isConnectedWord(engineState.get(face))')
     && helperSlice.includes('selectedProfileFor(face)'),
     'P4 F-17 lock: liveProfileSession checks the sing-box owner, the connected word, and face selection');

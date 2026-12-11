@@ -211,9 +211,12 @@ function resetWord(e) { EC.engineState.set(e, 'Idle'); }
   const checkUpdateFn = sliceOf(appSrc, 'async function checkUpdate()', 'async function boot()');
   ok(/try\s*\{/.test(checkUpdateFn) && /catch/.test(checkUpdateFn) && /showSvcNote|word\.textContent/.test(checkUpdateFn.slice(checkUpdateFn.indexOf('catch'))),
     'F-17: app checkUpdate wraps the bridge call in try/catch with user-visible failure feedback');
-  const inspSlice = sliceOf(appSrc, 'function renderInspector()', 'function renderServersPage');
-  ok(/DISCONNECT/.test(inspSlice) && /isConnectedWord\(engineState\.get\(/.test(inspSlice),
-    'F-17: the Servers inspector CONNECT button flips to DISCONNECT while its engine is connected');
+  /* BUILD 2062 FIX2 (renderInspector removal): the dead inspector is
+   * gone — its CONNECT/DISCONNECT flip lives in the row kebab now. */
+  ok(!/function renderInspector\(\)/.test(appSrc) && !/\.insp/.test(appSrc) && !/insp-ping|insp-dnsping|insp-reset|insp-speed/.test(appSrc),
+    'F-17 (FIX2): renderInspector() is removed — dead code since the B-5 grouped view (zero callers, no .insp element, no insp-* buttons)');
+  ok(/label: liveConnected \? 'Disconnect' : 'Connect'/.test(appSrc) && /isConnectedWord\(engineState\.get\(p\.engine === 'singbox'/.test(appSrc),
+    'F-17 (FIX2): the row kebab Connect item flips to Disconnect while its engine is connected (the inspector behaviour, kept)');
   ok(!/stopDaemon/.test(ctrlSrc), 'F-17 dead code: LanternEngine.stopDaemon removed (full-tree grep: zero callers)');
   ok(!/sessionBudget\s*:/.test(appSrc) && !/sessionBudget\s*:/.test(mainSrc) &&
      !/batteryReport\s*:/.test(appSrc) && !/batteryReport\s*:/.test(mainSrc) &&
