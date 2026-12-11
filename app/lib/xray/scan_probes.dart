@@ -57,6 +57,28 @@ bool funnelSkipsCheapStages(Profile p) =>
     p.protocol == Protocol.tailscale ||
     p.protocol == Protocol.openconnect;
 
+/// A bounded worker pool over [items] (build 2187: lifted
+/// out of the controller unchanged so the ping-16 width is
+/// provable by effect in tests): at most [width] jobs run
+/// at once, workers stop taking new items once [cancelled]
+/// answers true, and items already in flight finish.
+Future<void> runFunnelPool<T>(
+  List<T> items,
+  int width,
+  Future<void> Function(T) job, {
+  required bool Function() cancelled,
+}) async {
+  var index = 0;
+  Future<void> worker() async {
+    while (index < items.length && !cancelled()) {
+      final item = items[index++];
+      await job(item);
+    }
+  }
+
+  await Future.wait([for (var i = 0; i < width; i++) worker()]);
+}
+
 /// Stage 1: a plain TCP connect to [host]:[port]. The connect
 /// time in ms, or -1 when the endpoint does not answer inside
 /// [timeout]. [host] may be a domain (system resolution) or an

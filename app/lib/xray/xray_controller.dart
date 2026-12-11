@@ -5302,7 +5302,8 @@ class XrayController extends ChangeNotifier {
     var confirmationRetests = 0;
     try {
       try {
-        await _funnelPool(toTest, 4, (p) async {
+        await _funnelPool(toTest, settings.effectiveTestAllConcurrency,
+            (p) async {
           await testDelay(p);
           if (!testedProfiles.any((t) => identical(t, p))) {
             testedProfiles.add(p);
@@ -5332,7 +5333,16 @@ class XrayController extends ChangeNotifier {
             // sitting at 100% while cores still run.
             scanTotal += candidates.length;
             _notifyScanProgress();
-            await _funnelPool(candidates, 4, (p) async {
+            // Build 2187 (review R-3): the confirmation pass
+            // runs gentler than the first — two failures
+            // under the same 16-core saturation are not
+            // near-independent deletion evidence.
+            await _funnelPool(
+                candidates,
+                settings.effectiveTestAllConcurrency < 4
+                    ? settings.effectiveTestAllConcurrency
+                    : 4,
+                (p) async {
               await testDelay(p);
               scanDone++;
               if (p.delayMs >= 0) {
@@ -6497,6 +6507,12 @@ class XrayController extends ChangeNotifier {
       if (settings.defaultsMigrated2101) m['defaultsMigrated2101'] = true;
       if (settings.defaultsMigrated2111) m['defaultsMigrated2111'] = true;
       if (settings.defaultsMigrated2113) m['defaultsMigrated2113'] = true;
+      // Build 2187 (review M-1): NO defaultsMigrated2187
+      // overlay — the flag is always true in memory, so
+      // stamping it over a pre-2187 backup (stored 8, no
+      // flag) restored onto a fresh install would defeat
+      // the ping-16 migration forever. A post-migration
+      // backup already carries the flag beside its value.
       if (settings.defaultsMigrated2103) m['defaultsMigrated2103'] = true;
       if (settings.defaultsReset2114) m['defaultsReset2114'] = true;
       if (settings.domainStrategyMigrated) {
@@ -15634,8 +15650,9 @@ class XrayController extends ChangeNotifier {
           ..addAll(tlsChecked);
       }
 
-      // Stage 3 — the real tests, bounded by the Test All
-      // concurrency setting (default 8 since build 2101), fed
+      // Stage 3 — the real tests, bounded by the group-ping
+      // parallelism setting (default 16 since build 2187,
+      // owner order — 16-at-a-time like PattNG), fed
       // in funnel order. Each test runs the bulk shape (one
       // request round, ~10 s budget, no per-test store save —
       // build 2101, S5).
@@ -15652,7 +15669,7 @@ class XrayController extends ChangeNotifier {
         );
         scanTotal = feed.length;
         notifyListeners();
-        await _funnelPool(feed, settings.testAllConcurrency.clamp(1, 8), (
+        await _funnelPool(feed, settings.effectiveTestAllConcurrency, (
           p,
         ) async {
           final ms = await testDelay(p, bulk: true);
@@ -15742,18 +15759,12 @@ class XrayController extends ChangeNotifier {
     int width,
     Future<void> Function(Profile) job, {
     bool Function()? cancelled,
-  }) async {
-    final isCancelled = cancelled ?? () => _scanCancel;
-    var index = 0;
-    Future<void> worker() async {
-      while (index < items.length && !isCancelled()) {
-        final p = items[index++];
-        await job(p);
-      }
-    }
-
-    await Future.wait([for (var i = 0; i < width; i++) worker()]);
-  }
+  }) => runFunnelPool<Profile>(
+    items,
+    width,
+    job,
+    cancelled: cancelled ?? () => _scanCancel,
+  );
 
   /// The sandbox test of one profile (build 2061, feature queue
   /// #1): one throwaway core proves delay + hold + exit in a

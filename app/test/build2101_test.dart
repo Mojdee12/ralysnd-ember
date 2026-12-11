@@ -162,7 +162,8 @@ void main() {
       expect(s.remoteDns, 'https://cloudflare-dns.com/dns-query');
       expect(s.localDns, '1.1.1.1');
       expect(s.fakeDns, isFalse);
-      expect(s.testAllConcurrency, 8);
+      // Build 2187: ping-16 default (owner order).
+      expect(s.testAllConcurrency, 16);
       expect(defaultRemoteDns, 'https://cloudflare-dns.com/dns-query');
       expect(defaultDirectDns, '223.5.5.5');
     });
@@ -212,7 +213,8 @@ void main() {
     });
 
     test('the stored old concurrency default migrates, others keep', () {
-      expect(XraySettings.fromJson({'testAllConcurrency': 4}).testAllConcurrency, 8);
+      // Build 2187: the chain now runs 4 -> 8 -> 16.
+      expect(XraySettings.fromJson({'testAllConcurrency': 4}).testAllConcurrency, 16);
       expect(XraySettings.fromJson({'testAllConcurrency': 3}).testAllConcurrency, 3);
       expect(XraySettings.fromJson({'testAllConcurrency': 6}).testAllConcurrency, 6);
     });
@@ -370,7 +372,7 @@ void main() {
       // PIN UPDATED by build 2180: version pin re-pointed 2179 → 2180.
       // PIN UPDATED by build 2181: version pin re-pointed 2180 → 2181.
       // PIN UPDATED by build 2182: version pin re-pointed 2181 → 2182.
-      expect(pubspec, contains('version: 2.2.0+2186'));
+      expect(pubspec, contains('version: 2.2.0+2187'));
     });
   });
 }

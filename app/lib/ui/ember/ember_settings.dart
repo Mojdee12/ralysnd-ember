@@ -2694,7 +2694,7 @@ class _XraySection extends StatelessWidget {
                 subtitle: AppLocalizations.of(context)
                     .emberSettingsCoresTestingAtOnceWhen,
                 chips: [
-                  for (final n in const [2, 4, 6, 8])
+                  for (final n in const [2, 4, 6, 8, 16])
                     EmberChip(
                       label: '$n',
                       compact: true,

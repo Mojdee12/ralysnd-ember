@@ -63,22 +63,24 @@ object XrayTester {
      * password-protected inbound. `java.net` asks the default
      * [Authenticator] when a SOCKS5 proxy demands auth, so one
      * installed authenticator serves every probe — but it
-     * answers ONLY for the exact loopback host + the stored
-     * port, and only while credentials are set, so it can
-     * never leak the password to another host or a test core.
-     * Installed once; empty credentials clear the fields.
+     * answers ONLY for the exact loopback host + a port with
+     * registered credentials, so it can never leak the
+     * password to another host or a test core.
+     * Build 2187: credentials are a per-port registry, not
+     * one global triple — with 16 delay tests in flight, a
+     * noauth test core clearing "the" credentials would
+     * otherwise break a concurrent live-tunnel probe's auth.
+     * Installed once; empty credentials unregister [port].
      */
     private object SocksAuth : Authenticator() {
-        @Volatile var user = ""
-        @Volatile var pass = ""
-        @Volatile var port = 0
+        val byPort =
+            java.util.concurrent.ConcurrentHashMap<Int, Pair<String, String>>()
 
         override fun getPasswordAuthentication(): PasswordAuthentication? {
-            if (requestingHost != "127.0.0.1" || requestingPort != port) {
-                return null
-            }
-            if (user.isEmpty() || pass.isEmpty()) return null
-            return PasswordAuthentication(user, pass.toCharArray())
+            if (requestingHost != "127.0.0.1") return null
+            val creds = byPort[requestingPort] ?: return null
+            if (creds.first.isEmpty() || creds.second.isEmpty()) return null
+            return PasswordAuthentication(creds.first, creds.second.toCharArray())
         }
     }
 
@@ -88,12 +90,18 @@ object XrayTester {
     /** Sets (or clears, when empty) the SOCKS credentials for [port]. */
     private fun setSocksAuth(user: String, pass: String, port: Int) {
         if (!socksAuthInstalled) {
-            Authenticator.setDefault(SocksAuth)
-            socksAuthInstalled = true
+            synchronized(SocksAuth) {
+                if (!socksAuthInstalled) {
+                    Authenticator.setDefault(SocksAuth)
+                    socksAuthInstalled = true
+                }
+            }
         }
-        SocksAuth.user = user
-        SocksAuth.pass = pass
-        SocksAuth.port = port
+        if (user.isEmpty() || pass.isEmpty()) {
+            SocksAuth.byPort.remove(port)
+        } else {
+            SocksAuth.byPort[port] = user to pass
+        }
     }
 
     /**
@@ -945,13 +953,19 @@ object XrayTester {
             return mapOf("ok" to 0, "error" to "no DNS server to ping", "results" to emptyMap<String, Any>())
         }
         setSocksAuth(user, pass, port)
-        return mapOf(
-            "ok" to 1,
-            "error" to "",
-            "results" to probeDnsList(clean, timeoutMs) { server ->
-                probeDnsViaSocks(port, server, timeoutMs, user, pass)
-            },
-        )
+        try {
+            return mapOf(
+                "ok" to 1,
+                "error" to "",
+                "results" to probeDnsList(clean, timeoutMs) { server ->
+                    probeDnsViaSocks(port, server, timeoutMs, user, pass)
+                },
+            )
+        } finally {
+            // Build 2187 (review R-2): credentials live only
+            // for the probe that needed them.
+            setSocksAuth("", "", port)
+        }
     }
 
     /**
@@ -1716,8 +1730,14 @@ object XrayTester {
      * password-protected inbound; ''/'' is the noauth behaviour
      * of every earlier build.
      */
-    fun tunnelCheck(port: Int, user: String = "", pass: String = ""): Long =
-        timeRequest(port, user, pass)
+    fun tunnelCheck(port: Int, user: String = "", pass: String = ""): Long {
+        try {
+            return timeRequest(port, user, pass)
+        } finally {
+            // Build 2187 (review R-2): clear-after-probe.
+            setSocksAuth("", "", port)
+        }
+    }
 
     /**
      * Build 2166: one real HTTPS fetch bound to the VPN
@@ -1860,6 +1880,21 @@ object XrayTester {
      * same ip + country code the fallback existed for.
      */
     fun exitInfo(port: Int, user: String = "", pass: String = ""): Map<String, String>? {
+        try {
+            return exitInfoInner(port, user, pass)
+        } finally {
+            // Build 2187 (review R-2): clear-after-probe —
+            // the registry must not retain the live port's
+            // LAN password past the probe that needed it.
+            setSocksAuth("", "", port)
+        }
+    }
+
+    private fun exitInfoInner(
+        port: Int,
+        user: String = "",
+        pass: String = "",
+    ): Map<String, String>? {
         setSocksAuth(user, pass, port)
         // (1) Cloudflare's trace — the only source that also
         // gives a country code, so it stays first.

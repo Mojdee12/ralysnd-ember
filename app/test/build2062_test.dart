@@ -342,7 +342,10 @@ void main() {
       final kt = ktSrc('XrayTester.kt');
       expect(kt, contains('private object SocksAuth : Authenticator()'));
       expect(kt, contains('requestingHost != "127.0.0.1"'));
-      expect(kt, contains('requestingPort != port'));
+      // Build 2187: per-port registry replaces the single
+      // stored port (16 concurrent tests must not clear a
+      // live probe's credentials) — same loopback+port pin.
+      expect(kt, contains('byPort[requestingPort]'));
       expect(kt, contains('Authenticator.setDefault(SocksAuth)'));
       expect(
         kt,

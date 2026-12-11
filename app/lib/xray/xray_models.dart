@@ -2274,13 +2274,27 @@ class XraySettings {
   /// Low-4 — there is no global Test All, the funnel runs
   /// per subscription/group scope): how many throwaway
   /// cores test at once in the funnel's real stage.
-  /// Clamped 1..8 where used. The stored key keeps its
-  /// historic name so existing stores round-trip.
-  /// Build 2101: the default rises 4 → 8 — the stage-3 duration
+  /// Clamped 1..16 where used ([effectiveTestAllConcurrency]).
+  /// The stored key keeps its historic name so existing
+  /// stores round-trip.
+  /// Build 2101: the default rose 4 → 8 — the stage-3 duration
   /// diagnosis (settings-dns-2099-diagnosis.md, S5) found the
   /// 4-wide stage the dominant cost of a full-list test; the
   /// cores are short-lived, so the wider pool is safe.
-  int testAllConcurrency = 8;
+  /// Build 2187: the default rises 8 → 16 on the owner's
+  /// order (2026-12-11 «اره» — mobile ping 16-at-a-time like
+  /// PattNG, matching the Windows 2063 pool).
+  int testAllConcurrency = 16;
+
+  /// Clamps a group-ping parallelism to the offered range
+  /// (see [testAllConcurrency]).
+  static int clampTestAllConcurrency(int v) =>
+      v < 1 ? 1 : (v > 16 ? 16 : v);
+
+  /// The clamped width the funnel's real stage runs at — a
+  /// corrupt stored value can never break or widen a test.
+  int get effectiveTestAllConcurrency =>
+      clampTestAllConcurrency(testAllConcurrency);
 
   /// The delay-test timeout (build 2109, feature-watch
   /// 2026-11-12, FlClash 0.9.2): the per-request timeout, in
@@ -2348,6 +2362,16 @@ class XraySettings {
   /// in-memory-true / stored-false-fallback shape as
   /// [defaultsMigrated2111]; any other value is kept.
   bool defaultsMigrated2113 = true;
+
+  /// Set once the build-2187 ping-16 migration has run: a
+  /// stored testAllConcurrency still equal to the pre-2187
+  /// default (8) moves to the new default (16, owner order
+  /// 2026-12-11 — 16-at-a-time like PattNG). Same one-time
+  /// doctrine and in-memory-true / stored-false-fallback
+  /// shape as [defaultsMigrated2111]; an explicit lower
+  /// choice (2/4/6) is kept, and an 8 re-entered after the
+  /// migration is kept.
+  bool defaultsMigrated2187 = true;
 
   /// Set once the build-2103 defaults migration has run: a
   /// stored ipv6Route / sniffQuic still true was the shipped
@@ -3490,6 +3514,7 @@ class XraySettings {
     'defaultsMigrated2101': defaultsMigrated2101,
     'defaultsMigrated2111': defaultsMigrated2111,
     'defaultsMigrated2113': defaultsMigrated2113,
+    'defaultsMigrated2187': defaultsMigrated2187,
     'defaultsMigrated2103': defaultsMigrated2103,
     'defaultsReset2114': defaultsReset2114,
     'addressNameHealed2103': addressNameHealed2103,
@@ -3768,6 +3793,21 @@ class XraySettings {
         s.remoteDns = 'https://cloudflare-dns.com/dns-query';
       }
       s.defaultsMigrated2113 = true;
+    }
+    s.defaultsMigrated2187 = _storedBool(j, 'defaultsMigrated2187', false);
+    if (!s.defaultsMigrated2187) {
+      // One-time build-2187 migration (owner order 2026-12-11:
+      // mobile ping 16-at-a-time like PattNG): a stored
+      // testAllConcurrency of exactly the pre-2187 default (8)
+      // was the shipped default, not a deliberate choice, so
+      // it moves to 16. Runs after the 2101 migration above,
+      // so a pre-2101 store chains 4 → 8 → 16 in one load.
+      // Any other stored value is a deliberate choice and is
+      // kept; an 8 re-entered afterwards is kept too.
+      if (s.testAllConcurrency == 8) {
+        s.testAllConcurrency = 16;
+      }
+      s.defaultsMigrated2187 = true;
     }
     s.socksPort = _storedInt(j, 'socksPort', s.socksPort);
     s.httpPort = _storedInt(j, 'httpPort', s.httpPort);

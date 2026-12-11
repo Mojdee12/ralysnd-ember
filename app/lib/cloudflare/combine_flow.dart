@@ -36,8 +36,9 @@
 /// `Profile` built from the rewritten URI (`parseLink`) — the
 /// real-outbound proof the donor's `measureDelay` is. One
 /// `testDelay` call per shot; concurrent `testDelay` is an
-/// established Ember pattern (Test All's `_funnelPool`, up to 8
-/// in flight), so the donor's concurrency-3 cap is safe here.
+/// established Ember pattern (the group ping's `_funnelPool`,
+/// up to 16 in flight since build 2187), so the donor's
+/// concurrency-3 cap is safe here.
 /// No `CombineCoach.offer` call on the filing path (the
 /// coordinator wires the offer after W-A/W-C land).
 ///

@@ -1685,7 +1685,7 @@ class MainActivity : FlutterActivity() {
                     // The endurance qualification (build 2029A):
                     // probes at 0/+2.5/+5.4 s on ONE connection.
                     val config = call.argument<String>("config") ?: ""
-                    inBackground(result) { XrayTester.endurance(this, config) }
+                    inPingPool(result) { XrayTester.endurance(this, config) }
                 }
                 "networkFingerprint" -> {
                     // Winning-shape cache key material (build
@@ -1745,7 +1745,7 @@ class MainActivity : FlutterActivity() {
                     val rounds = call.argument<Int>("rounds") ?: 2
                     val budgetMs = (call.argument<Int>("budgetMs") ?: 0).toLong()
                     val timeoutMs = call.argument<Int>("timeoutMs") ?: 8000
-                    inBackground(result) {
+                    inPingPool(result) {
                         XrayTester.measureDelayEx(
                             this, config, rounds, budgetMs, timeoutMs,
                         )
@@ -2843,11 +2843,38 @@ class MainActivity : FlutterActivity() {
     }
 
     private val worker = Executors.newSingleThreadExecutor()
+
+    /**
+     * Build 2187 (owner order: mobile ping 16-at-a-time like
+     * PattNG): the delay-test branches run on their OWN
+     * 16-thread pool. They used to ride [worker] — a single
+     * thread — so the Dart funnel's 16 jobs serialised
+     * natively, one throwaway core at a time, and parked
+     * every other background call behind them. XrayTester is
+     * parallel-shaped (synchronized port rotation, per-port
+     * config/log files, per-port SOCKS auth registry), so 16
+     * concurrent instances are safe. Stateful ops keep the
+     * single [worker].
+     */
+    private val pingPool = Executors.newFixedThreadPool(16)
     private val main = Handler(Looper.getMainLooper())
 
     /** Runs [work] off the UI thread and answers with its value. */
     private fun inBackground(result: Result, work: () -> Any?) {
         worker.execute {
+            val value = try {
+                work()
+            } catch (e: Exception) {
+                null
+            }
+            main.post { result.success(value) }
+        }
+    }
+
+    /** Like [inBackground] on the 16-thread ping pool (build
+     *  2187) — delay tests only, never stateful ops. */
+    private fun inPingPool(result: Result, work: () -> Any?) {
+        pingPool.execute {
             val value = try {
                 work()
             } catch (e: Exception) {
@@ -3184,6 +3211,15 @@ class MainActivity : FlutterActivity() {
         }
         // Off, nothing needs the core once the UI is gone.
         if (isFinishing && !CoreService.on) CoreService.stopCore()
+        // Build 2187 (review R-1): fixed-pool threads are
+        // non-daemon and never time out — without shutdown,
+        // every finish-and-relaunch in this long-lived
+        // process leaks the ping pool's 16 threads (and the
+        // worker's one). shutdown(), not shutdownNow():
+        // queued/in-flight work finishes and answers as
+        // today, then the threads die.
+        pingPool.shutdown()
+        worker.shutdown()
         super.onDestroy()
     }
 
