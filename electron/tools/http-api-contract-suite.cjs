@@ -2940,7 +2940,17 @@ test('T24 phase-4 PC fixes — TUN demand-start seam + converge steps 4/5 over a
  * Linux instead of only on Windows CI: in run 48362800615
  * the fallback itself worked (the server logged its random
  * port) but the suite read the port file from the wrong
- * directory and got null, so the fallback was never proven. */
+ * directory and got null, so the fallback was never proven.
+ * BUILD 2062 FIX (scan L-6): T20's precondition is that the
+ * preferred port (35281) is FREE when the suite starts — the
+ * check's own holder must bind it. If a stale listener from a
+ * previous/concurrent run still holds it, holder.listen fails
+ * EADDRINUSE and T20 fails even though the fallback code is
+ * fine (reproduced 2026-12-11: squatter on 35281 -> holder
+ * EADDRINUSE; solo re-run then 23 passed, 0 failed in 64.9 s).
+ * That is VM contention, not a fallback defect — do NOT weaken
+ * the check to skip on a pre-held port; a skip would mask a
+ * real fallback regression. Re-run solo instead. */
 async function eaddrinuseFallbackCheck() {
   const rec = { name: 'T20 EADDRINUSE fallback — preferred port held, server falls back and the port file reads back', status: 'pass', ms: 0, notes: [], error: null };
   const s0 = Date.now();
