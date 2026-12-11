@@ -1,0 +1,298 @@
+'use strict';
+/* BUILD 2062 — regression-lock suite for the 2062 Blocker + O-item fixes.
+ *
+ * Run: node electron/tools/build2062-stub-test.cjs
+ * Exit 0 = every gate test passed; exit 1 = a gate test failed.
+ *
+ * What it proves (real code, real shapes — no Electron, no mocks of
+ * the units under test; only the host/network seams are stubbed):
+ *   B-1 TUN MTU 1400 default (Go source tripwire + Settings control)
+ *   B-2 V2Ray proof-before-TUN on all four connect sites
+ *   B-3 credentials split out of the persistable profile form
+ *   B-4 per-sub ping cap/budget + Servers render cap, no silent auto-fetch
+ *   B-5 Servers grouped view (template + renderer functions)
+ *   O-1 KCP transport emission (src2 shape) + seed round-trip
+ *   O-3 cert pin + fallback URL (stub TLS socket, real checkPin path)
+ *   O-4 custom DNS hosts (validation + Xray dns.hosts emission)
+ *   O-5 Clash YAML import (bundled parser test vector)
+ *   O-6 log clearing per the 2171 clear-all rule (+ archive flip)
+ *
+ * Go code is never compiled here (no toolchain on this VM): B-1's Go
+ * half is a source tripwire — CI must run `go test ./...` in core/,
+ * where TestSessionMTUDefault1400 is the executable lock. */
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const os = require('os');
+const { EventEmitter } = require('events');
+
+const ROOT = path.join(__dirname, '..');           // electron/
+const REPO = path.join(__dirname, '..', '..');  // win-work root (Go core lives here)
+let pass = 0, fail = 0;
+const failures = [];
+function check(name, cond, detail) {
+  if (cond) { pass++; console.log('PASS ' + name); }
+  else { fail++; failures.push(name); console.log('FAIL ' + name + (detail ? ' — ' + detail : '')); }
+}
+function eq(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+function throws(fn, re) {
+  try { fn(); return false; }
+  catch (e) { return re ? re.test(String(e && e.message || e)) : true; }
+}
+function src(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
+function srcRepo(rel) { return fs.readFileSync(path.join(REPO, rel), 'utf8'); }
+
+/* ---------- load profiles.js in a sandbox (same harness as 2060) ---------- */
+function loadProfiles() {
+  const sandbox = {
+    console, URL, URLSearchParams, TextDecoder, TextEncoder,
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(src('renderer/profiles.js'), sandbox, { filename: 'profiles.js' });
+  return sandbox.EmberProfiles;
+}
+const P = loadProfiles();
+
+/* ---------- B-1: TUN MTU 1400 default ---------- */
+const tunSvc = srcRepo('core/internal/tunservice/server.go');
+check('B-1 defaultSessionMTU is 1400 (not 9000)', /defaultSessionMTU\s*=\s*1400/.test(tunSvc));
+check('B-1 no 9000 session default remains', !/defaultSessionMTU\s*=\s*9000/.test(tunSvc));
+const tunTest = srcRepo('core/internal/tunservice/server_test.go');
+check('B-1 regression-lock test TestSessionMTUDefault1400 exists', tunTest.includes('TestSessionMTUDefault1400'));
+check('B-1 lock covers 0 / out-of-range → 1400', /0.*1400|-1.*1400|9001.*1400/.test(tunTest));
+check('B-1 bridge accepts -mtu', srcRepo('core/cmd/ember-tun-bridge/main.go').includes('-mtu'));
+check('B-1 tun-manager passes -mtu to the bridge', src('host/tun-manager.js').includes("'-mtu'") || src('host/tun-manager.js').includes('"-mtu"'));
+check('B-1 Settings default tunnelMtu is 0 (Automatic)', /tunnelMtu:\s*0/.test(src('main.js')));
+check('B-1 Settings MTU row cycles Automatic (1400)', src('renderer/app.js').includes('Automatic (1400)'));
+
+/* ---------- B-2: V2Ray through-tunnel proof on all four connect sites ---------- */
+const appSrc = src('renderer/app.js');
+const proofSites = (appSrc.match(/v2rayProofOpts\(/g) || []).length;
+check('B-2 v2rayProofOpts used at 4 connect sites (+1 definition = 5)', proofSites === 5, 'found ' + proofSites);
+check('B-2 proof opts demand proofBeforeTun', /function v2rayProofOpts[\s\S]{0,400}proofBeforeTun:\s*true/.test(appSrc));
+check('B-2 proof fetches through the SOCKS port (speed.cloudflare.com)', src('renderer/controllers.js').includes('speed.cloudflare.com/__down?bytes=1000'));
+check('B-2 fetchThroughSocksProof exported', src('renderer/controllers.js').includes('fetchThroughSocksProof,'));
+check('B-2 ProcEngine runs the proof before the TUN rises', /proofBeforeTun/.test(src('renderer/controllers.js')));
+
+/* ---------- B-3: credentials out of the persistable profile form ---------- */
+check('B-3 credential keys are uuid/password/quicKey', eq(P.CREDENTIAL_PARAM_KEYS, ['uuid', 'password', 'quicKey']));
+const secretProfile = P.parseLink('vless://11111111-2222-3333-4444-555555555555@de1.example.net:443?encryption=none&security=tls&sni=example.com&type=tcp#Secret%20One');
+secretProfile.params.password = 'hunter2';
+const split = P.splitProfileSecrets(secretProfile);
+check('B-3 public form has no uuid', !('uuid' in (split.pub.params || {})) && !JSON.stringify(split.pub).includes('11111111-2222-3333-4444-555555555555'));
+check('B-3 public form has no password/quicKey/link', !JSON.stringify(split.pub).includes('hunter2') && !('password' in (split.pub.params || {})) && !('quicKey' in (split.pub.params || {})) && !('link' in split.pub));
+check('B-3 public form carries a credRef', typeof split.pub.credRef === 'string' && split.pub.credRef.startsWith('cred:'));
+check('B-3 secrets carry the credentials', split.secrets.uuid === '11111111-2222-3333-4444-555555555555' && split.secrets.password === 'hunter2');
+const merged = P.mergeProfileSecrets(split.pub, split.secrets);
+check('B-3 merge restores the full profile', merged.params.uuid === '11111111-2222-3333-4444-555555555555' && merged.params.password === 'hunter2' && merged.address === 'de1.example.net');
+check('B-3 app.js persists via splitProfileSecrets', appSrc.includes('splitProfileSecrets') && appSrc.includes('secretsSet'));
+check('B-3 sing-box config deleted on engine stop', src('renderer/controllers.js').includes('singbox-config.json'));
+
+/* ---------- B-4: ping cap/budget + render cap + no silent auto-fetch ---------- */
+const subsSrc = src('renderer/v2ray-subs.js');
+check('B-4 PING_CAP is 50', /var PING_CAP\s*=\s*50/.test(subsSrc));
+check('B-4 PING_BUDGET_MS is 5 minutes', /var PING_BUDGET_MS\s*=\s*5\s*\*\s*60\s*\*\s*1000/.test(subsSrc));
+check('B-4 SERVERS_RENDER_CAP is 200', /SERVERS_RENDER_CAP\s*=\s*200/.test(appSrc));
+/* serverGroups is defined BEFORE renderServersPage in app.js, so the
+ * slice runs forward to the next top-level function after it. */
+const renderStart = appSrc.indexOf('function renderServersPage');
+const renderEnd = appSrc.indexOf('\nfunction ', renderStart + 10);
+const renderSrc = (renderStart >= 0 && renderEnd > renderStart) ? appSrc.slice(renderStart, renderEnd) : '';
+check('B-4 renderServersPage honours the render cap', renderSrc.includes('SERVERS_RENDER_CAP'));
+check('B-4 no silent auto-fetch of built-ins on first V2Ray visit', !/first-paint[\s\S]{0,200}updateSubscription/.test(appSrc) && appSrc.includes('Updating'));
+
+/* ---------- B-5: Servers grouped view ---------- */
+const templates = JSON.parse(src('renderer/templates.json'));
+check('B-5 servers template has the grouped grid', templates.servers.includes('srvgroups'));
+check('B-5 servers template has Add subscription', templates.servers.includes('Add subscription') && templates.servers.includes('data-act="addsub"'));
+check('B-5 servers template has search + Filter + chips', templates.servers.includes('srv-chips') && templates.servers.includes('data-act="filter"'));
+check('B-5 renderer builds grouped panels', appSrc.includes('function serverGroups') && appSrc.includes('function buildServerRow') && appSrc.includes('function renderServersPage'));
+check('B-5 grouped panels carry per-group best latency', /Best\s/.test(appSrc) && appSrc.includes('serverRowMs'));
+
+/* ---------- O-1: KCP transport ---------- */
+const kcpLink = 'vless://11111111-2222-3333-4444-555555555555@kcp.example.net:443?encryption=none&type=kcp&seed=SEED123&headerType=none#KCP%20One';
+const kcpProfile = P.parseLink(kcpLink);
+check('O-1 KCP link parses network + seed', kcpProfile.params.network === 'kcp' && kcpProfile.params.seed === 'SEED123');
+const kcpCfg = P.buildXrayConfig(kcpProfile, {});
+const kcpSs = kcpCfg.outbounds[0].streamSettings;
+check('O-1 KCP emits src2 shape (mtu 1350, tti 50, up 12, down 100, no congestion, buffers 2/2)', kcpSs.network === 'kcp' && kcpSs.kcpSettings && kcpSs.kcpSettings.mtu === 1350 && kcpSs.kcpSettings.tti === 50 && kcpSs.kcpSettings.uplinkCapacity === 12 && kcpSs.kcpSettings.downlinkCapacity === 100 && kcpSs.kcpSettings.congestion === false && kcpSs.kcpSettings.readBufferSize === 2 && kcpSs.kcpSettings.writeBufferSize === 2);
+check('O-1 KCP header + seed emitted', kcpSs.kcpSettings.header.type === 'none' && kcpSs.kcpSettings.seed === 'SEED123');
+const kcpRebuilt = P.parseLink(P.buildShareLink(kcpProfile));
+check('O-1 KCP seed survives share-link round-trip', kcpRebuilt.params.network === 'kcp' && kcpRebuilt.params.seed === 'SEED123');
+
+/* ---------- O-4: custom DNS hosts ---------- */
+check('O-4 resolveDnsHosts maps host → addresses', eq(P.resolveDnsHosts({ dnsHosts: [{ host: 'example.com', addresses: ['1.2.3.4', '2001:db8::1'] }] }), { 'example.com': ['1.2.3.4', '2001:db8::1'] }));
+check('O-4 resolveDnsHosts empty → null (no hosts block)', P.resolveDnsHosts({ dnsHosts: [] }) === null && P.resolveDnsHosts({}) === null);
+check('O-4 resolveDnsHosts bad domain throws naming it', throws(() => P.resolveDnsHosts({ dnsHosts: [{ host: 'not a domain!', addresses: ['1.2.3.4'] }] }), /not a domain/));
+check('O-4 resolveDnsHosts bad IP throws', throws(() => P.resolveDnsHosts({ dnsHosts: [{ host: 'example.com', addresses: ['999.999.999.999'] }] }), /example\.com/));
+check('O-4 resolveDnsHosts host with no address throws', throws(() => P.resolveDnsHosts({ dnsHosts: [{ host: 'example.com', addresses: [] }] }), /no IP address/));
+const dnsCfg = P.buildXrayConfig(P.parseLink('vless://11111111-2222-3333-4444-555555555555@de1.example.net:443?encryption=none&type=tcp#DNS'), { dnsHosts: [{ host: 'example.com', addresses: '1.2.3.4' }] });
+/* A single address is emitted as a plain string (valid Xray
+ * dns.hosts form); two or more stay an array — see resolveDnsHosts. */
+check('O-4 buildXrayConfig emits dns.hosts (single address as string)', dnsCfg.dns && eq(dnsCfg.dns.hosts, { 'example.com': '1.2.3.4' }));
+check('O-4 no dnsHosts → no hosts block', !('hosts' in P.buildXrayConfig(P.parseLink('vless://11111111-2222-3333-4444-555555555555@de1.example.net:443?encryption=none&type=tcp#DNS2'), {}).dns));
+
+/* ---------- O-5: Clash YAML import ---------- */
+const clashYaml = [
+  'proxies:',
+  '  - name: Clash VMess',
+  '    type: vmess',
+  '    server: vm.example.net',
+  '    port: 443',
+  '    uuid: 11111111-2222-3333-4444-555555555555',
+  '    alterId: 0',
+  '    cipher: auto',
+  '    tls: true',
+  '  - name: Clash VLESS KCP',
+  '    type: vless',
+  '    server: vl.example.net',
+  '    port: 8443',
+  '    uuid: 22222222-3333-4444-5555-666666666666',
+  '    network: kcp',
+  '  - name: Clash Trojan',
+  '    type: trojan',
+  '    server: tr.example.net',
+  '    port: 443',
+  '    password: trojan-pass',
+  '  - name: Clash Unsupported',
+  '    type: wireguard',
+  '    server: wg.example.net',
+  '    port: 51820',
+  '  - name: Clash No Server',
+  '    type: vmess',
+  '    port: 443',
+].join('\n');
+const clash = P.parseClashYaml(clashYaml);
+check('O-5 Clash YAML parses 3 supported entries', clash.profiles.length === 3, 'got ' + clash.profiles.length + ' profiles, ' + clash.errors.length + ' errors');
+check('O-5 Clash vmess keeps uuid + TLS', clash.profiles[0].protocol === 'vmess' && clash.profiles[0].params.uuid === '11111111-2222-3333-4444-555555555555' && clash.profiles[0].security === 'tls');
+check('O-5 Clash vless keeps kcp network', clash.profiles[1].protocol === 'vless' && clash.profiles[1].params.network === 'kcp' && clash.profiles[1].port === 8443);
+check('O-5 Clash trojan keeps password', clash.profiles[2].protocol === 'trojan' && clash.profiles[2].params.password === 'trojan-pass');
+check('O-5 Clash unsupported type + missing server are errors, never fatal', clash.errors.length === 2 && /wireguard/.test(clash.errors.join(' ')) && /no server/.test(clash.errors.join(' ')));
+
+/* ---------- B-4 (functional): per-sub ping cap over a 60-config sub ---------- */
+function loadSubs(stub) {
+  const sandbox = {
+    console, URL, URLSearchParams, TextDecoder, TextEncoder,
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    setTimeout, clearTimeout,
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    __emberSettings: {},
+    navigator: {},
+    document: { createElement: () => ({ select: () => {} }), body: { appendChild: () => {}, removeChild: () => {} }, execCommand: () => true },
+  };
+  sandbox.window = sandbox;
+  sandbox.EmberProfiles = P;
+  sandbox.EmberControllers = stub;
+  sandbox.performance = { now: () => Date.now() };
+  vm.createContext(sandbox);
+  vm.runInContext(src('renderer/v2ray-subs.js'), sandbox, { filename: 'v2ray-subs.js' });
+  return sandbox.EmberV2raySubs;
+}
+
+(async () => {
+  const BULK = [];
+  for (let i = 0; i < 60; i++) {
+    BULK.push('vless://11111111-2222-3333-4444-555555555555@bulk.example.net:' + (10000 + i) + '?encryption=none&type=tcp#Bulk%20' + i);
+  }
+  const bulkBodyB64 = Buffer.from(BULK.join('\n')).toString('base64');
+  const stub = {
+    async svc(method) {
+      if (method.startsWith('v2ray.')) throw new Error('Ember host error for /api/v2ray/ping-profile (HTTP 404)');
+      if (method === 'proc.start' || method === 'proc.stop' || method === 'proc.write' || method === 'proc.close-stdin') return null;
+      if (method === 'proc.state') return { running: true };
+      throw new Error('Unknown service method: ' + method);
+    },
+    async apiPost(pathName) {
+      if (pathName === '/api/net/fetch-text') return { ok: true, text: bulkBodyB64 };
+      if (pathName === '/api/net/tcp-ping') return { ok: true, ms: 84 };
+      if (pathName === '/api/net/speed-test') return { ok: true, bytes: 0, ms: 84, mbps: 0 };
+      throw new Error('Ember host error for ' + pathName + ' (HTTP 404)');
+    },
+  };
+  const S = loadSubs(stub);
+  const upd = await S.updateSubscription('builtin-darkpx');
+  check('B-4 bulk sub carries 60 configs', upd.count === 60, 'count ' + upd.count);
+  const ping = await S.pingSubscription('builtin-darkpx');
+  check('B-4 ping measures at most PING_CAP (50 of 60)', ping.measured === 50, 'measured ' + ping.measured);
+  check('B-4 ping reports capped + total', ping.capped === true && ping.total === 60, JSON.stringify({ capped: ping.capped, total: ping.total }));
+  check('B-4 ping best is the real stub latency', ping.best && ping.best.ms === 84);
+  check('B-4 unmeasured configs stay untested (no invented latency)', S.profilesOf('builtin-darkpx').filter(p => p.lastPingMs === null).length === 10);
+
+  /* ---------- O-3 (functional): cert pin + fallback URL ---------- */
+  const M = require(path.join(ROOT, 'host', 'v2ray-manager.js'));
+  const GOOD_PIN = 'ab'.repeat(32);
+  const GOOD_FP = 'AB:'.repeat(31) + 'AB';
+  const BAD_FP = 'CD:'.repeat(31) + 'CD';
+  function fakeRes(statusCode, body, fp) {
+    const res = new EventEmitter();
+    res.statusCode = statusCode; res.headers = {};
+    res.resume = () => {};
+    res.socket = { getPeerCertificate: () => (fp === undefined ? null : { fingerprint256: fp }) };
+    setImmediate(() => {
+      if (body !== undefined) res.emit('data', Buffer.from(body));
+      res.emit('end');
+    });
+    return res;
+  }
+  function httpsStubFor(route) {
+    return {
+      get(url, opts, cb) {
+        const req = new EventEmitter();
+        req.destroy = () => {};
+        setImmediate(() => cb(route(String(url))));
+        return req;
+      },
+    };
+  }
+  const bodyB64 = Buffer.from('vless://11111111-2222-3333-4444-555555555555@pin.example.net:443?encryption=none&type=tcp#Pinned').toString('base64');
+  const mgrPin = M.createV2rayManager({ httpsImpl: httpsStubFor(() => fakeRes(200, bodyB64, GOOD_FP)) });
+  const pinned = await mgrPin.fetchSubscription({ url: 'https://example.com/sub', pin: GOOD_PIN });
+  check('O-3 matching pin fetches', pinned.status === 200 && pinned.text === bodyB64);
+  let mismatchErr = null;
+  try { await M.createV2rayManager({ httpsImpl: httpsStubFor(() => fakeRes(200, bodyB64, BAD_FP)) }).fetchSubscription({ url: 'https://example.com/sub', pin: GOOD_PIN }); } catch (e) { mismatchErr = String(e.message); }
+  check('O-3 mismatched pin refuses (never falls back unpinned)', /does not match the pinned fingerprint/.test(mismatchErr || ''), mismatchErr);
+  let noCertErr = null;
+  try { await M.createV2rayManager({ httpsImpl: httpsStubFor(() => fakeRes(200, bodyB64, undefined)) }).fetchSubscription({ url: 'https://example.com/sub', pin: GOOD_PIN }); } catch (e) { noCertErr = String(e.message); }
+  check('O-3 unreadable certificate refuses', /could not be read/.test(noCertErr || ''), noCertErr);
+  let badPinErr = null;
+  try { await mgrPin.fetchSubscription({ url: 'https://example.com/sub', pin: 'deadbeef' }); } catch (e) { badPinErr = String(e.message); }
+  check('O-3 malformed pin refused before fetch', /not a SHA-256 fingerprint/.test(badPinErr || ''), badPinErr);
+  const mgrFb = M.createV2rayManager({ httpsImpl: httpsStubFor((u) => u.includes('/fallback') ? fakeRes(200, bodyB64, GOOD_FP) : fakeRes(404, undefined, GOOD_FP)) });
+  const fb = await mgrFb.fetchSubscription({ url: 'https://example.com/primary', fallbackUrl: 'https://example.com/fallback', pin: GOOD_PIN });
+  check('O-3 fallback URL tried once, with the same pin', fb.status === 200 && fb.url === 'https://example.com/fallback');
+  const mgrNoPin = M.createV2rayManager({ httpsImpl: httpsStubFor(() => fakeRes(200, bodyB64, GOOD_FP)) });
+  const noPin = await mgrNoPin.fetchSubscription({ url: 'https://example.com/sub' });
+  check('O-3 no pin set → plain fetch still works', noPin.status === 200);
+
+  /* ---------- O-6 (functional): log clearing, 2171 clear-all rule ---------- */
+  const HL = require(path.join(ROOT, 'host', 'host-log.js'));
+  check('O-6 LOG_CLEAR_RULE is clear-all (2171)', HL.LOG_CLEAR_RULE === 'clear-all');
+  check('O-6 main.js has a local clearServiceLog binding (T18/H3)', /function clearServiceLog\(opts\)/.test(src('main.js')));
+  check('O-6 /api/logs/clear route exists', src('host/http-api.js').includes("pattern: ['api', 'logs', 'clear']"));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2062-log-'));
+  const prevProgramData = process.env.ProgramData;
+  process.env.ProgramData = tmpRoot;
+  try {
+    const logDir = path.join(tmpRoot, 'Ralysnd Ember');
+    fs.mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, 'service.log');
+    fs.writeFileSync(logFile, 'x'.repeat(100));
+    fs.writeFileSync(logFile + '.old', 'old-content');
+    const cleared = HL.clearServiceLog({});
+    check('O-6 clear-all truncates service.log to 0', cleared.cleared === true && cleared.rule === 'clear-all' && fs.statSync(logFile).size === 0);
+    check('O-6 clear-all deletes service.log.old', !fs.existsSync(logFile + '.old'));
+    fs.writeFileSync(logFile, 'fresh-content');
+    const archived = HL.clearServiceLog({ archive: true });
+    check('O-6 archive flip rotates to .old instead (2100 rule)', archived.cleared === true && archived.rule === 'archive' && !fs.existsSync(logFile) && fs.readFileSync(logFile + '.old', 'utf8') === 'fresh-content');
+  } finally {
+    if (prevProgramData === undefined) delete process.env.ProgramData; else process.env.ProgramData = prevProgramData;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error('SUITE CRASH: ' + (e && e.stack || e)); process.exit(1); });

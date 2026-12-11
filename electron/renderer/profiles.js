@@ -750,7 +750,14 @@ function resolveDnsHosts(o) {
   const list = (o && Array.isArray(o.dnsHosts)) ? o.dnsHosts : [];
   if (!list.length) return null;
   const hosts = {};
-  const ipRe = /^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+$/;
+  /* BUILD 2062 (O-4, suite-found): a bare \d{1,3} shape check accepted
+   * '999.999.999.999' and bare hex words ('deadbeef', '12345') as IP
+   * literals. An IPv4 quad needs every octet 0-255; an IPv6 literal
+   * needs a colon and hex/colons only. */
+  const isIpLiteral = (a) => {
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(a)) return a.split('.').every(o => Number(o) <= 255);
+    return a.includes(':') && /^[0-9a-fA-F:]+$/.test(a);
+  };
   const hostRe = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/;
   for (const e of list) {
     const host = String((e && e.host) || '').trim().toLowerCase();
@@ -759,7 +766,7 @@ function resolveDnsHosts(o) {
     const clean = addrs.map(a => String(a).trim()).filter(Boolean);
     if (!clean.length) throw new Error('Custom DNS host ' + host + ' has no IP address');
     for (const a of clean) {
-      if (!ipRe.test(a)) throw new Error('Custom DNS host ' + host + ' has an invalid IP: ' + a);
+      if (!isIpLiteral(a)) throw new Error('Custom DNS host ' + host + ' has an invalid IP: ' + a);
     }
     hosts[host] = clean.length === 1 ? clean[0] : clean;
   }
