@@ -539,6 +539,29 @@ check('NEW-4 Stop uses the win-fresh btn-red shape with progress', /btn btn-red"
       check('M-R8 occupied scratch port refused pre-spawn (slot identity)',
         /already in use/.test(err) && spawned === 0, err + ' spawned=' + spawned);
     }
+
+    /* Stop-instant: signal-killed child (exitCode null,
+     * signalCode set) settles at once, never rides deadlines. */
+    {
+      const mgr = M.createV2rayManager({
+        corePaths: { path: (k) => '/bin/' + k },
+        spawnImpl: () => {
+          const c = fakeChild2();
+          c.kill = (sig) => { c.kills.push(sig || 'SIGTERM'); c.signalCode = 'SIGTERM';
+            setImmediate(() => c.emit('exit', null, 'SIGTERM')); return true; };
+          return c;
+        },
+      });
+      const p = mgr.pingProfile({ configText: '{}', socksPort: 10996, runId: 'fix-sig' });
+      const settled = p.then(() => 'resolved', (e) => String(e.message || e));
+      await new Promise(r => setTimeout(r, 60));
+      const t0 = Date.now();
+      await mgr.cancelPingRun({ runId: 'fix-sig' });
+      const msg = await settled;
+      check('STOP signal-killed ping settles instantly as cancelled',
+        msg === 'ping cancelled' && Date.now() - t0 < 1500,
+        msg + ' settle ' + (Date.now() - t0) + ' ms');
+    }
   }
 
   console.log('\nbuild2063-wb: ' + pass + ' passed, ' + fail + ' failed');

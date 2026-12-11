@@ -223,12 +223,20 @@ function createV2rayManager(deps) {
   /* Wait until something accepts TCP on 127.0.0.1:port (the scratch
    * SOCKS inbound), or throw. The child being gone is reported with
    * its exit code when known. */
+  /* A signal-killed child has exitCode === null and
+   * signalCode set — both mean exited. Missing signalCode
+   * made Stop wait out the 10 s port deadline (proof-caught). */
+  function childExited(child) {
+    return !!child && ((child.exitCode !== null && child.exitCode !== undefined) ||
+      (child.signalCode !== null && child.signalCode !== undefined));
+  }
   function waitForPort(port, child, timeoutMs) {
     const deadline = Date.now() + timeoutMs;
     return new Promise((resolve, reject) => {
       const attempt = () => {
-        if (child.exitCode !== null && child.exitCode !== undefined) {
-          return reject(new Error('xray exited during start (code ' + child.exitCode + ')'));
+        if (childExited(child)) {
+          return reject(new Error('core exited during start (code ' +
+            (child.exitCode != null ? child.exitCode : child.signalCode) + ')'));
         }
         if (Date.now() > deadline) return reject(new Error('xray SOCKS port ' + port + ' did not open within ' + Math.round(timeoutMs / 1000) + ' s'));
         const s = netImpl.connect({ host: '127.0.0.1', port });
@@ -257,7 +265,7 @@ function createV2rayManager(deps) {
     });
   }
   function awaitChildExit(child, timeoutMs) {
-    if (!child || (child.exitCode !== null && child.exitCode !== undefined)) return Promise.resolve();
+    if (!child || childExited(child)) return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
       const done = () => { if (!settled) { settled = true; clearTimeout(t); resolve(); } };
@@ -322,7 +330,7 @@ function createV2rayManager(deps) {
      * it never keeps the host alive on its own. */
     if (child && typeof child.once === 'function') {
       const t = setTimeout(() => {
-        try { if (child.exitCode === null || child.exitCode === undefined) child.kill('SIGKILL'); } catch { /* gone */ }
+        try { if (!childExited(child)) child.kill('SIGKILL'); } catch { /* gone */ }
       }, 2000);
       if (t && typeof t.unref === 'function') t.unref();
       child.once('exit', () => clearTimeout(t));
