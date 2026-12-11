@@ -154,12 +154,15 @@ const flatCfg = JSON.stringify({ outbounds: [{ protocol: 'vless', tag: 'proxy',
     finalmask: { udp: [{ type: 'mkcp-legacy', settings: { value: 'seed1' } }] },
     sockopt: { dialMode: 'ForceIPv4' } } }] });
 const pf = P.parseConfigJson(flatCfg);
-check('parseConfigJson flat + kcp seed readback', pf.params.uuid === UUID &&
-  pf.params.seed === 'seed1' && pf.params.dialMode === 'ForceIPv4');
+/* BUILD 2064 (M-1): verbatim — flat settings, kcp seed and
+ * dialMode survive in the built config as written. */
+check('parseConfigJson flat config verbatim', pf.protocol === 'custom' &&
+  JSON.stringify(P.buildCustomXrayConfig(pf, { socksPort: 10808 }).config.outbounds[0]) ===
+  JSON.stringify(JSON.parse(flatCfg).outbounds[0]));
 const legacyCfg = JSON.stringify({ outbounds: [{ protocol: 'trojan', tag: 'proxy',
   settings: { servers: [{ address: 'h.example.net', port: 443, password: 'pw' }] },
   streamSettings: { network: 'tcp', security: 'tls', tlsSettings: { serverName: 'h.example.net' } } }] });
-check('parseConfigJson legacy nested still reads', P.parseConfigJson(legacyCfg).params.password === 'pw');
+check('parseConfigJson legacy nested config verbatim', P.parseConfigJson(legacyCfg).protocol === 'custom' && P.parseConfigJson(legacyCfg).configText === legacyCfg);
 
 /* C-1/C-2 defaults */
 const cfgDef = P.buildXrayConfig(P.parseLink(`vless://${UUID}@h.example.net:443#x`), {});

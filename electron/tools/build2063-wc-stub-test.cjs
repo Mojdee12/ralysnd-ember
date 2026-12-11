@@ -224,7 +224,7 @@ check('F-2 editor masks secrets, autocomplete off, sub-overwrite warned',
 
 /* ---- F-3: share + QR ---- */
 check('F-3 share/QR reachable from profile menu',
-  appSrc.includes("label: 'Copy share link'") && appSrc.includes("label: 'Show QR code'") &&
+  appSrc.includes("'Copy config JSON' : 'Copy share link'") && appSrc.includes("label: 'Show QR code'") &&
   appSrc.includes('copyProfileLink') && appSrc.includes('encodeToCanvas'));
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 check('F-3 qrcode-generator pinned + shipped in files',

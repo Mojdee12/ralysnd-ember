@@ -219,7 +219,8 @@ check('M-R7 pool members measured-only (claim truthful)',
   /measured eligible Xray profile/.test(appSrc));
 check('M-R8 metrics port excludes slot range; poller set only on success',
   /port >= 10950 && port <= 10981/.test(appSrc) &&
-  (appSrc.match(/noteMetricsPortConnected\(connectOpts\.metricsPort\)/g) || []).length === 2 &&
+  /* BUILD 2064 (M-1): accounting-off notes port 0 (counters unavailable). */
+  (appSrc.match(/noteMetricsPortConnected\(connectOpts\.trafficAccounting === false \? 0 : connectOpts\.metricsPort\)/g) || []).length === 2 &&
   !/function allocateMetricsPort\(\) \{[^}]*__emberMetricsPort/.test(appSrc));
 check('M-R10 both sync paths persist before credential delete',
   (appSrc.match(/M-R10/g) || []).length >= 2);
