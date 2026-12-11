@@ -602,44 +602,59 @@ function tunProofVerdict(v) {
   if (o.systemIp && !o.socksIp) {
     return { ok: false, reason: 'the system route answered but the through-SOCKS exit IP could not be read, so the TUN route cannot be verified against the tunnel' };
   }
-  /* Trace vendor down on the system route but the fallback
-   * host answered: the old two-vendor availability shape.
-   * No IP comparison is possible; stated in the result. */
-  return { ok: true, via: 'tun-fallback', exitIp: null };
+  /* BUILD 2063 fix2 (RR-5): NO pass without an IP comparison.
+   * The old tun-fallback stamped Connected when the trace was
+   * blocked but Google answered — exactly the direct-traffic
+   * lie H-R6 exists to prevent (TUN captures nothing, trace
+   * DPI-blocked direct, generate_204 answers direct). A second
+   * IP vendor is tried first (fetchThroughTunProof); if no
+   * system exit IP can be read at all, the proof FAILS with
+   * the reason named — availability cost is a retry, never a
+   * silent Connected on unverified traffic. */
+  return { ok: false, reason: 'the system-route exit IP could not be read from either IP vendor' +
+    (o.socksIp ? ' (the tunnel SOCKS exits at ' + o.socksIp + ')' : '') +
+    ', so the TUN route cannot be verified against the tunnel — Connected would be a guess. Try connecting again' };
 }
+const EXIT_IP_FALLBACK_URL = 'https://api.ipify.org';
 async function fetchThroughTunProof(label, opts) {
   const o = opts || {};
   const started = Date.now();
   const traceIp = (r) => {
-    const m = r && r.ok && typeof r.text === 'string' ? /^ip=(.+)$/m.exec(r.text) : null;
-    return m ? m[1].trim() : null;
+    if (!r || !r.ok || typeof r.text !== 'string') return null;
+    const m = /^ip=(.+)$/m.exec(r.text);
+    if (m) return m[1].trim();
+    const bare = r.text.trim();
+    return (/^\d+\.\d+\.\d+\.\d+$/.test(bare) || /^[0-9a-fA-F:]+$/.test(bare) && bare.includes(':')) ? bare : null;
+  };
+  /* RR-5: exit IP from vendor 1 (Cloudflare trace), then
+   * vendor 2 (ipify) — on BOTH routes, so a blocked trace
+   * still yields a comparable IP instead of a fallback pass. */
+  const socksExitIp = async () => {
+    for (const url of [EXIT_IP_TRACE_URL, EXIT_IP_FALLBACK_URL]) {
+      const t = await apiPost('/api/net/fetch-text-via-socks', { socksPort: o.socksPort, url })
+        .catch(() => null);
+      const ip = traceIp(t);
+      if (ip) return ip;
+    }
+    return null;
   };
   let socksIp = null;
-  if (o.socksPort) {
-    let t = await apiPost('/api/net/fetch-text-via-socks', { socksPort: o.socksPort, url: EXIT_IP_TRACE_URL })
-      .catch(() => null);
-    socksIp = traceIp(t);
-    if (!socksIp && !o.shellDirect) {
-      t = await apiPost('/api/net/fetch-text-via-socks', { socksPort: o.socksPort, url: EXIT_IP_TRACE_URL })
-        .catch(() => null);
-      socksIp = traceIp(t);
-    }
-  }
+  if (o.socksPort) socksIp = await socksExitIp();
   if (o.shellDirect) {
     const verdict = tunProofVerdict({ shellDirect: true, socksIp });
     if (!verdict.ok) throw new Error(label + ' TUN proof failed: ' + verdict.reason + '.');
     return { ok: true, ms: Date.now() - started, exitIp: verdict.exitIp, via: verdict.via };
   }
-  let r = await apiPost('/api/net/fetch-text', { url: EXIT_IP_TRACE_URL })
-    .catch(e => ({ ok: false, error: String(e.message || e) }));
-  let systemIp = traceIp(r);
-  let systemOk = !!(r && r.ok);
-  let systemError = (r && r.error) || '';
-  if (!systemOk) {
-    const f = await apiPost('/api/net/fetch-text', { url: SOCKS_PROOF_FALLBACK_URL })
+  let systemIp = null;
+  let systemOk = false;
+  let systemError = '';
+  for (const url of [EXIT_IP_TRACE_URL, EXIT_IP_FALLBACK_URL]) {
+    const r = await apiPost('/api/net/fetch-text', { url })
       .catch(e => ({ ok: false, error: String(e.message || e) }));
-    if (f && f.ok) { systemOk = true; systemIp = null; }
-    else if (f && f.error) systemError = (systemError || 'unknown') + '; fallback: ' + f.error;
+    if (r && r.ok) systemOk = true;
+    else if (r && r.error) systemError = (systemError ? systemError + '; ' : '') + r.error;
+    systemIp = traceIp(r);
+    if (systemIp) break;
   }
   const verdict = tunProofVerdict({ systemOk, systemIp, socksIp, systemError });
   if (!verdict.ok) {

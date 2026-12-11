@@ -4362,7 +4362,10 @@ async function appLockGate() {
 function safeSubscriptionName(name, url) {
   const n = String(name || '').trim();
   const candidate = /^https?:\/\//i.test(n) ? n : (n ? '' : String(url || ''));
-  if (!candidate) return n || 'Subscription';
+  if (!candidate) {
+    /* RR-6 sibling: schemeless token names scrub too. */
+    return (EP && EP.safeDisplayName) ? EP.safeDisplayName(n, 'Subscription') : (n || 'Subscription');
+  }
   try { return new URL(candidate).hostname || 'Subscription'; }
   catch { return 'Subscription'; }
 }
@@ -4376,6 +4379,18 @@ function backupStrippedStore(whole, opts) {
   const out = {};
   const src = (whole && typeof whole === 'object') ? whole : {};
   for (const k of Object.keys(src)) out[k] = src[k];
+  if (!encrypted) {
+    /* BUILD 2063 fix2 (RR-9): engineSettings/lantern never ride
+     * a PLAIN backup verbatim — lantern.privateServers can carry
+     * lantern:// credential links and selectedServer steers the
+     * next Lantern connect; engineSettings is an untyped bag a
+     * future writer could put secrets in. Session history
+     * (exit IPs) stays out of plain backups too. The encrypted
+     * envelope keeps them (restore still shape-sanitizes). */
+    delete out.engineSettings;
+    delete out.lantern;
+    delete out.lanternSessions;
+  }
   if (src.settings && typeof src.settings === 'object') {
     out.settings = Object.assign({}, src.settings);
     if (!encrypted) {
@@ -4391,25 +4406,38 @@ function backupStrippedStore(whole, opts) {
     .map(s => {
       const pub = Object.assign({}, s);
       delete pub.url; delete pub.fallbackUrl;
-      if (!encrypted) delete pub.hwid;
-      if (typeof pub.name === 'string' && /^https?:\/\//i.test(pub.name)) {
-        pub.name = safeSubscriptionName(pub.name, '');
-      }
+      if (!encrypted) { delete pub.hwid; pub.autoUpdate = false; } // RR-1: no silent fetch after plain restore
+      if (typeof pub.name === 'string') pub.name = safeSubscriptionName(pub.name, '');
       return pub;
     });
   return out;
 }
-/* BUILD 2063 fix (H-R5): restored settings are VALIDATED,
- * never transplanted verbatim. Allowlisted keys only, types
- * checked against the defaults, enums clamped, custom rules
- * run through the routing validator (invalid rules dropped
- * and counted — a crafted backup cannot install a direct
- * catch-all), and the dangerous flips (lanSharing,
- * httpInbound, autoConnect, startOnBoot, killSwitch,
- * perAppEnabled, pool/chain) are forced OFF on a PLAIN
- * restore; an encrypted restore (passphrase-proven, the
- * user's own complete backup) keeps them. Returns
- * { settings, dropped, forcedOff }. Pure — suite-locked. */
+/* BUILD 2063 fix (H-R5) + fix2 (RR-1): restored settings are
+ * VALIDATED, never transplanted verbatim. Types checked
+ * against the defaults, enums clamped, custom rules run
+ * through the routing validator. On a PLAIN restore the
+ * allowlist is now the whole policy: only keys PROVEN safe
+ * (serversSort — a cosmetic list order with no traffic,
+ * network, credential, persistence or inert-now-active-later
+ * effect) restore as-is; EVERY other key a plain backup
+ * carries is forced to its safe default and reported. The
+ * audit behind this: listenAddress 0.0.0.0 is an invisible
+ * unauthenticated LAN SOCKS (no UI row), tunMode:false +
+ * routingPreset direct-all is the full leak, remoteDns/
+ * localDns/dnsHosts steer resolution, webdavUrl exfiltrates
+ * the vaulted WebDAV password on next use, appLock/
+ * autoConnect/startOnBoot/subscriptionAutoUpdate/
+ * updateCheckOnLaunch/fragment/autoReconnect/globalShortcut/
+ * dailyProblemReport/dpiLabEnabled arm behaviour, sniffing/
+ * udpRelay/connectedButBlocked OFF disarm protection, and
+ * pool/perApp/chain/mux/reconnect/sub-refresh parameters are
+ * inert only until the user later enables the feature — then
+ * the crafted values wake up. An encrypted restore
+ * (passphrase = consent, the owner's complete backup) keeps
+ * owner settings. Returns { settings, dropped, forcedOff }
+ * (forcedOff = keys reset to safe defaults, reported to the
+ * user). Pure — suite-locked. */
+const PLAIN_RESTORE_SAFE_SETTINGS = ['serversSort'];
 function sanitizeRestoredSettings(raw, opts) {
   const encrypted = !!(opts && opts.encrypted);
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
@@ -4423,7 +4451,7 @@ function sanitizeRestoredSettings(raw, opts) {
     poolStrategy: ['leastPing', 'leastLoad', 'random', 'roundRobin'],
     serversSort: ['group', 'fastest'],
     perAppMode: ['exclude', 'include'],
-    mozillaBootstrap: ['off', 'on', 'auto'],
+    mozillaBootstrap: ['off', 'v2ray', 'relay'], // RR-1 audit: real consumer values (controllers bootstrapDonor); off/on/auto dropped legit encrypted restores
     muxXudpProxyUdp443: ['reject', 'allow', 'skip'],
   };
   const out = {};
@@ -4481,11 +4509,35 @@ function sanitizeRestoredSettings(raw, opts) {
       if (u.protocol !== 'https:' || u.username || u.password) { delete out.webdavUrl; dropped++; }
     } catch { delete out.webdavUrl; dropped++; }
   }
+  /* Numeric ranges even on encrypted restore (absurd values
+   * break connects; passphrase consent is not a DoS waiver). */
+  const ranges = { tunnelMtu: [0, 9000], reconnectDelaySec: [1, 3600],
+    reconnectAttempts: [0, 100], subRefreshHours: [1, 720],
+    sessionBudgetMb: [0, 1000000], poolCount: [2, 32],
+    muxXudpConcurrency: [0, 1024] };
+  for (const k of Object.keys(ranges)) {
+    if (k in out && (out[k] < ranges[k][0] || out[k] > ranges[k][1])) { delete out[k]; dropped++; }
+  }
+  /* listenAddress must be an IP literal when present. */
+  if (typeof out.listenAddress === 'string' && out.listenAddress &&
+      !/^\d+\.\d+\.\d+\.\d+$/.test(out.listenAddress) && !out.listenAddress.includes(':')) {
+    delete out.listenAddress; dropped++;
+  }
   const forcedOff = [];
   if (!encrypted) {
-    for (const k of ['lanSharing', 'httpInbound', 'autoConnect', 'startOnBoot',
-      'killSwitch', 'perAppEnabled', 'poolEnabled', 'chainEnabled', 'byedpiHop']) {
-      if (out[k] === true) { out[k] = false; forcedOff.push(k); }
+    /* RR-1 allowlist: everything not proven safe resets to
+     * its safe default (both directions — protective keys
+     * default ON, feature keys default OFF) and is reported.
+     * Keys absent from the backup stay absent (defaults apply
+     * at read/merge), so only carried flips are named. */
+    for (const k of Object.keys(out)) {
+      if (PLAIN_RESTORE_SAFE_SETTINGS.includes(k)) continue;
+      const d = defaults[k];
+      const same = JSON.stringify(out[k]) === JSON.stringify(d);
+      if (!same) {
+        out[k] = Array.isArray(d) ? d.slice() : d;
+        forcedOff.push(k);
+      }
     }
   }
   return { settings: out, dropped, forcedOff };
@@ -4496,10 +4548,10 @@ async function exportBackup() {
   const r = await apiPost('/api/backup/export', { text: JSON.stringify(payload, null, 1) });
   if (!r || r.cancelled) return;
   if (!r.ok) throw new Error(r.error || 'Backup export failed.');
-  showSvcNote('Backup exported to ' + r.path + '. This plain backup contains settings and the profile/subscription lists WITHOUT credentials: ' +
-    'profile UUIDs/passwords/keys, share links, raw config text, subscription URLs, the WebDAV address/username and HWIDs are NOT included (they stay in the encrypted vault on this computer), ' +
-    'and neither are the LAN-sharing password or the app-lock PIN. Restoring it on another computer gives profiles that cannot connect until their links or subscriptions are re-imported. ' +
-    'For a complete copy, use "Export encrypted backup" in the Backup & restore menu.');
+  showSvcNote('Backup exported to ' + r.path + '. This plain backup contains the profile/subscription lists WITHOUT credentials: ' +
+    'profile UUIDs/passwords/keys, share links, raw config text, subscription URLs, the WebDAV address/username, HWIDs, engine/Lantern state and session history are NOT included (they stay in the encrypted vault on this computer), ' +
+    'and neither are the LAN-sharing password or the app-lock PIN. Restoring a plain backup resets settings to safe defaults (only the server sort order is kept) and gives profiles that cannot connect until their links or subscriptions are re-imported. ' +
+    'For a complete copy that restores your settings as they were, use "Export encrypted backup" in the Backup & restore menu.');
 }
 /* --- encrypted complete backup (NEW-3) --- */
 const BACKUP_KDF_ITERATIONS = 310000;
@@ -4652,6 +4704,109 @@ function backupMissingReport(profiles, subscriptions, backupVault, existingVault
   }
   return { profilesWithoutCredentials, subscriptionsWithoutUrl };
 }
+/* BUILD 2063 fix2 (RR-1/RR-9): one restored subscription,
+ * field-allowlisted. Plain restore: autoUpdate forced OFF
+ * (a crafted plain backup must not start fetching an attacker
+ * URL on a timer), hwid dropped, interval/auto-state reset —
+ * the URL itself stays for a MANUAL refresh the user starts.
+ * Encrypted restore keeps owner autoUpdate/hwid (clamped).
+ * Unknown fields never transplant. Pure — suite-locked. */
+function sanitizeRestoredSubscription(s, opts) {
+  const encrypted = !!(opts && opts.encrypted);
+  if (!s || typeof s !== 'object' || Array.isArray(s) || typeof s.id !== 'string' || !s.id) return null;
+  const urlOk = (u) => typeof u !== 'string' || !u || /^https?:\/\//i.test(u);
+  if (!urlOk(s.url) || !urlOk(s.fallbackUrl)) return null;
+  const out = { id: s.id.slice(0, 128), name: safeSubscriptionName(s.name, s.url || '') };
+  if (typeof s.url === 'string' && s.url) out.url = s.url.slice(0, 4096);
+  if (typeof s.fallbackUrl === 'string' && s.fallbackUrl) out.fallbackUrl = s.fallbackUrl.slice(0, 4096);
+  for (const k of ['pin', 'fallbackPin']) {
+    if (typeof s[k] === 'string' && /^[0-9a-fA-F: ]{0,128}$/.test(s[k])) out[k] = s[k];
+  }
+  out.updatedAt = Number.isFinite(s.updatedAt) ? s.updatedAt : 0;
+  out.lastFetchedAt = Number.isFinite(s.lastFetchedAt) ? s.lastFetchedAt : out.updatedAt;
+  if (encrypted) {
+    out.hwid = typeof s.hwid === 'string' ? s.hwid.slice(0, 256) : '';
+    out.autoUpdate = s.autoUpdate === true;
+    out.autoIntervalHours = (Number.isFinite(s.autoIntervalHours) &&
+      s.autoIntervalHours >= 1 && s.autoIntervalHours <= 720) ? s.autoIntervalHours : 24;
+    out.lastAutoAt = Number.isFinite(s.lastAutoAt) ? s.lastAutoAt : 0;
+    out.nextAutoAt = Number.isFinite(s.nextAutoAt) ? s.nextAutoAt : 0;
+    out.autoFailures = Number.isFinite(s.autoFailures) ? Math.max(0, Math.floor(s.autoFailures)) : 0;
+    out.lastAutoError = typeof s.lastAutoError === 'string' ? s.lastAutoError.slice(0, 200) : '';
+  } else {
+    out.hwid = '';
+    out.autoUpdate = false;
+    out.autoIntervalHours = 24;
+    out.lastAutoAt = 0;
+    out.nextAutoAt = 0;
+    out.autoFailures = 0;
+    out.lastAutoError = '';
+  }
+  return out;
+}
+/* BUILD 2063 fix2 (RR-9): top-level store extras. Plain
+ * restore resets engineSettings/lantern/lanternSessions
+ * (credential-bearing or untyped bags — see backupStrippedStore)
+ * and reports them; encrypted restore shape-sanitizes them.
+ * selectedEngine is enum-clamped, selectedProfileId must name
+ * a restored profile, groups (no consumer) must be a string
+ * list or drop. Mutates `clean`, returns forced names. */
+function sanitizeRestoredStoreExtras(clean, profiles, opts) {
+  const encrypted = !!(opts && opts.encrypted);
+  const forced = [];
+  if ('selectedEngine' in clean && !ENGINES.includes(clean.selectedEngine)) {
+    clean.selectedEngine = 'mozilla'; forced.push('selectedEngine');
+  }
+  if ('selectedProfileId' in clean && clean.selectedProfileId != null &&
+      !profiles.some(p => p.id === clean.selectedProfileId)) {
+    clean.selectedProfileId = null; forced.push('selectedProfileId');
+  }
+  if ('version' in clean && typeof clean.version !== 'number') { delete clean.version; forced.push('version'); }
+  if ('lastDailyReportDate' in clean &&
+      !(typeof clean.lastDailyReportDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(clean.lastDailyReportDate))) {
+    clean.lastDailyReportDate = ''; forced.push('lastDailyReportDate');
+  }
+  if ('groups' in clean) {
+    if (Array.isArray(clean.groups) && clean.groups.every(g => typeof g === 'string')) {
+      clean.groups = clean.groups.map(g => EP.safeDisplayName(g, '')).filter(Boolean).slice(0, 256);
+    } else { delete clean.groups; forced.push('groups'); }
+  }
+  if (!encrypted) {
+    if ('engineSettings' in clean) { clean.engineSettings = {}; forced.push('engineSettings'); }
+    if ('lantern' in clean) {
+      clean.lantern = { privateServers: [], selectedServer: null };
+      forced.push('lantern');
+    }
+    if ('lanternSessions' in clean) { clean.lanternSessions = []; forced.push('lanternSessions'); }
+  } else {
+    if ('engineSettings' in clean &&
+        (!clean.engineSettings || typeof clean.engineSettings !== 'object' || Array.isArray(clean.engineSettings))) {
+      clean.engineSettings = {}; forced.push('engineSettings');
+    }
+    if ('lantern' in clean) {
+      const l = (clean.lantern && typeof clean.lantern === 'object' && !Array.isArray(clean.lantern)) ? clean.lantern : {};
+      clean.lantern = {
+        privateServers: (Array.isArray(l.privateServers) ? l.privateServers : [])
+          .filter(x => typeof x === 'string').map(x => x.slice(0, 4096)).slice(0, 64),
+        selectedServer: typeof l.selectedServer === 'string' ? l.selectedServer.slice(0, 4096) : null,
+      };
+    }
+    if ('lanternSessions' in clean) {
+      clean.lanternSessions = (Array.isArray(clean.lanternSessions) ? clean.lanternSessions : [])
+        .filter(x => x && typeof x === 'object' && !Array.isArray(x))
+        .map(x => ({
+          startedAt: Number.isFinite(x.startedAt) ? x.startedAt : 0,
+          endedAt: Number.isFinite(x.endedAt) ? x.endedAt : null,
+          exit: typeof x.exit === 'string' ? x.exit.slice(0, 128) : null,
+          latencyMs: Number.isFinite(x.latencyMs) ? x.latencyMs : null,
+          downBytes: Number.isFinite(x.downBytes) ? x.downBytes : null,
+          upBytes: Number.isFinite(x.upBytes) ? x.upBytes : null,
+          ...(x.interrupted === true ? { interrupted: true } : {}),
+        })).slice(0, 30);
+    }
+  }
+  return forced;
+}
 async function importBackup() {
   const r = await apiPost('/api/backup/import', {});
   if (!r || r.cancelled) return;
@@ -4698,20 +4853,23 @@ async function applyBackupData(data, opts) {
     else dropped++;
   }
   clean.profiles = profiles;
+  const extrasForced = sanitizeRestoredStoreExtras(clean, profiles, { encrypted: wasEncrypted });
+  let subsAutoForcedOff = 0;
   if (clean.subscriptions !== undefined) {
     if (!Array.isArray(clean.subscriptions)) { dropped++; delete clean.subscriptions; }
     else {
       const subs = [];
       for (const s of clean.subscriptions) {
-        if (s && typeof s === 'object' && !Array.isArray(s) &&
-            typeof s.id === 'string' &&
-            (typeof s.url !== 'string' || !s.url || /^https?:\/\//i.test(s.url))) subs.push(s);
-        /* BUILD 2062 (B-3): a subscription may carry no url — its URL
-         * lives in the DPAPI vault (suburl:<id>), not in the backup.
-         * A backup restored on another machine cannot recover vaulted
-         * URLs (DPAPI is machine-bound); the sub then fails refresh
-         * with a plain sentence until re-added. */
-        else dropped++;
+        /* RR-1: field-allowlisted; plain restore forces
+         * autoUpdate OFF + drops hwid (no silent timer fetch
+         * of a crafted URL). A subscription may carry no url —
+         * its URL lives in the DPAPI vault (suburl:<id>), not
+         * in the backup (BUILD 2062 B-3). */
+        const cleanSub = sanitizeRestoredSubscription(s, { encrypted: wasEncrypted });
+        if (cleanSub) {
+          if (!wasEncrypted && s.autoUpdate === true) subsAutoForcedOff++;
+          subs.push(cleanSub);
+        } else dropped++;
       }
       clean.subscriptions = subs;
     }
@@ -4772,8 +4930,12 @@ async function applyBackupData(data, opts) {
   if (vaultWriteFailed) {
     note += ' ' + vaultWriteFailed + ' credential entr' + (vaultWriteFailed === 1 ? 'y' : 'ies') + ' from the backup could not be written to the vault — those profiles stay without credentials until re-imported.';
   }
-  if (sanitized.forcedOff.length) {
-    note += ' For safety these were restored OFF (plain backup): ' + sanitized.forcedOff.join(', ') + ' — turn them back on in Settings if you want them.';
+  if (sanitized.forcedOff.length || extrasForced.length || subsAutoForcedOff) {
+    note += ' For safety these were restored to safe defaults (plain backup): ' +
+      sanitized.forcedOff.concat(extrasForced).join(', ') +
+      (subsAutoForcedOff ? (sanitized.forcedOff.length || extrasForced.length ? ', ' : '') +
+        'subscription auto-update (' + subsAutoForcedOff + ')' : '') +
+      ' — set them again in Settings if you want them. An encrypted backup restores your settings as they were.';
   }
   note += ' The LAN-sharing password and app-lock PIN are never part of a backup and must be re-entered if you use them.';
   showSvcNote(note);
