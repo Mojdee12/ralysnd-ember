@@ -423,10 +423,17 @@ String smartIranWireGuardAllowedIps(
 /// Returns a NEW map; the input is never mutated. Disabled →
 /// the input returned unchanged.
 ///
-/// NOTE: this is the pure transform. Calling it from the live
-/// connect path is a protected-file hook (Xray controller /
-/// platform service) and is BLOCKED for this build — see the
-/// build log. Nothing calls this in production yet.
+/// NOTE: this is the pure transform, and it IS called in
+/// production (since build 2183): the config builder's
+/// `_applySmartIran` runs it over the finished tunnel and
+/// balancer configs whenever the saved Smart Iran switch is
+/// on (the controller reads the switch per connect attempt
+/// and passes `smartIranEnabled` into `buildTunnelConfig` /
+/// `buildBalancerTunnelConfig`, including the balancer-pool
+/// base config since 2185). Default OFF: disabled, the
+/// builders return their config unchanged. (This note
+/// replaces a stale pre-2183 claim, corrected in 2185,
+/// that nothing called this in production.)
 Map<String, Object?> smartIranInjectXray(
   Map<String, Object?> config, {
   required bool enabled,

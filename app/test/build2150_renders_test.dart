@@ -105,11 +105,41 @@ Future<void> _loadRealFonts() async {
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 600)),
-  );
+  await _waitForImagesDecoded(tester);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
+}
+
+/// Build 2185 (F-1): deterministic capture, the batch4
+/// shape (build 2184 M-3) — wait until every [Image] in
+/// the tree (the dotted map backdrop WebP above all) has
+/// actually decoded its first frame, instead of hoping a
+/// fixed delay outlasts the decode. Under suite load a
+/// fixed-delay settle loses that race (the ui-subscriptions
+/// master was captured backdrop-less and then failed
+/// deterministically at 39.65% against warm-cache renders).
+/// [precacheImage] on the very providers the widgets hold
+/// completes only when the frame is in the image cache the
+/// paint reads. No timeout-and-continue: a decode that
+/// never lands fails the test loudly instead of capturing
+/// a map-less frame.
+Future<void> _waitForImagesDecoded(WidgetTester tester) async {
+  final providers = <ImageProvider<Object>, BuildContext>{};
+  for (final element in find.byType(Image).evaluate()) {
+    final image = element.widget as Image;
+    providers.putIfAbsent(image.image, () => element);
+  }
+  expect(
+    providers,
+    isNotEmpty,
+    reason: 'the map backdrop image must be in the tree',
+  );
+  await tester.runAsync(
+    () => Future.wait([
+      for (final entry in providers.entries)
+        precacheImage(entry.key, entry.value),
+    ]),
+  );
 }
 
 Widget _ground(Widget child) => MaterialApp(
@@ -188,6 +218,8 @@ Future<CoreController> _pumpShell(
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
   }
+  await _waitForImagesDecoded(tester);
+  await tester.pump();
   return core;
 }
 
@@ -204,9 +236,10 @@ Subscription _trafficSub() {
     // — the card renders "expires 2027-01-01" every run
     // instead of a now+21d date that moves daily. The
     // "updated ago" line stays relative (always "3h ago").
-    expireEpochSec:
-        DateTime(2027, 1, 1).millisecondsSinceEpoch ~/ 1000,
-    lastUpdatedMs: now.subtract(const Duration(hours: 3)).millisecondsSinceEpoch,
+    expireEpochSec: DateTime(2027, 1, 1).millisecondsSinceEpoch ~/ 1000,
+    lastUpdatedMs: now
+        .subtract(const Duration(hours: 3))
+        .millisecondsSinceEpoch,
     profileCount: 24,
   );
 }
@@ -233,12 +266,9 @@ class _FakePanel {
 ''';
 
   static const _probes = {
-    'de':
-        '{"ok":true,"latencyMs":96,"ip":"46.101.96.161","google":"ok","detail":""}',
-    'nl':
-        '{"ok":true,"latencyMs":121,"ip":"142.93.135.10","google":"ok","detail":""}',
-    'us':
-        '{"ok":true,"latencyMs":148,"ip":"157.245.7.59","google":"ok","detail":""}',
+    'de': '{"ok":true,"latencyMs":96,"ip":"46.101.96.161","google":"ok","detail":""}',
+    'nl': '{"ok":true,"latencyMs":121,"ip":"142.93.135.10","google":"ok","detail":""}',
+    'us': '{"ok":true,"latencyMs":148,"ip":"157.245.7.59","google":"ok","detail":""}',
   };
 
   Future<void> start() async {
@@ -257,13 +287,13 @@ class _FakePanel {
         res.write('<html><body>login</body></html>');
       } else if (path == '/p/login' && req.method == 'POST') {
         final body = await utf8.decoder.bind(req).join();
-        if (body.contains('pass' 'word=right')) {
+        if (body.contains(
+          'pass'
+          'word=right',
+        )) {
           res.statusCode = 303;
           res.headers.set('location', '/p/');
-          res.headers.set(
-            'set-cookie',
-            'psi_session=tok.en; Path=/; HttpOnly',
-          );
+          res.headers.set('set-cookie', 'psi_session=tok.en; Path=/; HttpOnly');
         } else {
           res.statusCode = 200;
           res.write('<html><body>login</body></html>');
@@ -301,9 +331,7 @@ class _FakePanel {
 void main() {
   setUpAll(_loadRealFonts);
 
-  testWidgets('render (a): subscriptions — figure at 44, no ✕', (
-    tester,
-  ) async {
+  testWidgets('render (a): subscriptions — figure at 44, no ✕', (tester) async {
     wt.stillMotion(tester);
     _device(tester);
     final xray = XrayController();
@@ -316,9 +344,7 @@ void main() {
     xray.nowForUi = () => DateTime(2026, 12, 11, 8, 30);
     xray.subscriptions = [_trafficSub()];
     await tester.pumpWidget(
-      _ground(
-        EmberAccounts(core: _deadCore(), xray: xray, v2ray: true),
-      ),
+      _ground(EmberAccounts(core: _deadCore(), xray: xray, v2ray: true)),
     );
     await _settle(tester);
     await expectLater(
@@ -479,9 +505,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('render (f): psiphon regions — settled ground', (
-    tester,
-  ) async {
+  testWidgets('render (f): psiphon regions — settled ground', (tester) async {
     wt.stillMotion(tester);
     _device(tester);
     final psiphon = PsiphonController();
@@ -561,7 +585,8 @@ void main() {
     xray.settings
       ..regionHopPanelUrl = panel.base
       ..regionHopPanelPassword = 'right'
-      ..regionHopRelays = 'de 26000 rh-de pw\\nnl 26001 rh-nl pw\\nus 26002 rh-us pw';
+      ..regionHopRelays =
+          'de 26000 rh-de pw\\nnl 26001 rh-nl pw\\nus 26002 rh-us pw';
     xray.profiles = [
       Profile(
         id: 'regionhop-de',
@@ -583,11 +608,7 @@ void main() {
       verified: true,
     );
     await tester.pumpWidget(_ground(RegionHopPage(xray: xray)));
-    for (
-      var i = 0;
-      i < 30 && find.text('Check').evaluate().isEmpty;
-      i++
-    ) {
+    for (var i = 0; i < 30 && find.text('Check').evaluate().isEmpty; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 300)),
       );
@@ -605,6 +626,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
       }
     }
+    await _waitForImagesDecoded(tester);
+    await tester.pump();
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('screenshots/ember2150-regionhop.png'),
@@ -647,9 +670,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('render (j): daily report — app-dialect title', (
-    tester,
-  ) async {
+  testWidgets('render (j): daily report — app-dialect title', (tester) async {
     wt.stillMotion(tester);
     _device(tester);
     final xray = XrayController();
@@ -695,9 +716,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('render (k): dns presets — app-dialect title', (
-    tester,
-  ) async {
+  testWidgets('render (k): dns presets — app-dialect title', (tester) async {
     wt.stillMotion(tester);
     _device(tester);
     await tester.pumpWidget(
@@ -716,9 +735,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('render (l): home disconnected — two chip rows', (
-    tester,
-  ) async {
+  testWidgets('render (l): home disconnected — two chip rows', (tester) async {
     // Build 2159 (A-1): the switcher is restored to the
     // owner's accepted two-row composition; this golden
     // still holds the 2150 one-row capture and must be
@@ -750,9 +767,7 @@ void main() {
     core.dispose();
   });
 
-  testWidgets('render (n): confirm dialog — hairline panel', (
-    tester,
-  ) async {
+  testWidgets('render (n): confirm dialog — hairline panel', (tester) async {
     wt.stillMotion(tester);
     _device(tester);
     await tester.pumpWidget(

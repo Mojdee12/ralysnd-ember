@@ -1935,6 +1935,16 @@ class AppLocalizationsId extends AppLocalizations {
   String get smartIranNoApps => 'Could not list installed apps.';
 
   @override
+  String smartIranIpRangesValue(String ipv4, String ipv6) {
+    return 'IPv4: $ipv4 · IPv6: $ipv6';
+  }
+
+  @override
+  String smartIranOutsideCount(String count) {
+    return '$count app(s) will stay outside the VPN on covered methods once this is active.';
+  }
+
+  @override
   String get sniffing => 'Sniffing';
 
   @override

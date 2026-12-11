@@ -157,9 +157,8 @@ Future<CoreController> _pumpShell(
     } catch (_) {}
   });
   Directory('${tmp.path}/xray').createSync(recursive: true);
-  File(
-    '${tmp.path}/xray/state.json',
-  ).writeAsStringSync(jsonEncode(_storeDoc()));
+  File('${tmp.path}/xray/state.json')
+      .writeAsStringSync(jsonEncode(_storeDoc()));
 
   final sinceMs = _pinnedNow.millisecondsSinceEpoch - 161000;
   final messenger =
@@ -226,7 +225,41 @@ Future<CoreController> _pumpShell(
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
   }
+  await _waitForImagesDecoded(tester);
+  await tester.pump();
   return core;
+}
+
+/// Build 2185 (F-1): deterministic capture, the batch4
+/// shape (build 2184 M-3) — wait until every [Image] in
+/// the tree (the dotted map backdrop WebP above all) has
+/// actually decoded its first frame, instead of hoping a
+/// fixed delay outlasts the decode. Under suite load a
+/// fixed-delay settle loses that race (the ui-subscriptions
+/// master was captured backdrop-less and then failed
+/// deterministically at 39.65% against warm-cache renders).
+/// [precacheImage] on the very providers the widgets hold
+/// completes only when the frame is in the image cache the
+/// paint reads. No timeout-and-continue: a decode that
+/// never lands fails the test loudly instead of capturing
+/// a map-less frame.
+Future<void> _waitForImagesDecoded(WidgetTester tester) async {
+  final providers = <ImageProvider<Object>, BuildContext>{};
+  for (final element in find.byType(Image).evaluate()) {
+    final image = element.widget as Image;
+    providers.putIfAbsent(image.image, () => element);
+  }
+  expect(
+    providers,
+    isNotEmpty,
+    reason: 'the map backdrop image must be in the tree',
+  );
+  await tester.runAsync(
+    () => Future.wait([
+      for (final entry in providers.entries)
+        precacheImage(entry.key, entry.value),
+    ]),
+  );
 }
 
 /// Build 2183 (W-CLOCKLEAK): the pinned "now" for the

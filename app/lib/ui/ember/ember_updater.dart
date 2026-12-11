@@ -236,11 +236,7 @@ EmberRelease? parseNewestRelease(
   EmberRelease? best;
   EmberRelease? firstUncomparable;
   for (final entry in json) {
-    final r = parseLatestRelease(
-      entry,
-      l10n: l10n,
-      currentBuild: currentBuild,
-    );
+    final r = parseLatestRelease(entry, l10n: l10n, currentBuild: currentBuild);
     if (r == null) continue;
     // Build 2127 (A26-21): an uncomparable (semver-tagged)
     // release never outranks a numbered one — it is kept
@@ -323,6 +319,23 @@ bool emberUpdateDeltaUrlAllowed(String url) {
     r'^/Mojdee12/ralysnd-ember/releases/download/[^/]+/RalysndEmber2[^/]*\.delta$',
   ).hasMatch(uri.path);
 }
+
+/// Build 2185 (Low 2): a delta only earns its download
+/// when it is strictly smaller than the whole APK it
+/// replaces — 0 < deltaSize < apkSize. Until 2184 the
+/// client never looked at [EmberRelease.deltaSize] at
+/// all, so a delta as large as (or larger than) the APK,
+/// or a zero-size one, was downloaded and applied anyway
+/// (bandwidth-only: size+digest+cert still gated the
+/// install). An unknown APK size (<= 0) cannot prove the
+/// delta is smaller, so it fails closed to the whole
+/// download — which verifyPatchedApk would have forced
+/// anyway. Checked on the manifest figure before any
+/// byte is fetched and again on the actual downloaded
+/// length before apply, so a lying manifest cannot
+/// smuggle an oversize delta past the first check.
+bool emberDeltaSizeAcceptable(int deltaSize, int apkSize) =>
+    apkSize > 0 && deltaSize > 0 && deltaSize < apkSize;
 
 /// Build 2125 (audit A25-50 / P-54): the feed body cap.
 /// The feed is a few KB of JSON; up to 2124 the body was
@@ -726,16 +739,8 @@ class EmberUpdater extends ChangeNotifier {
       await resolvePackageBuild();
       final decoded = jsonDecode(text);
       final parsed = startChannel == 'beta'
-          ? parseNewestRelease(
-              decoded,
-              l10n: l10n,
-              currentBuild: currentBuild,
-            )
-          : parseLatestRelease(
-              decoded,
-              l10n: l10n,
-              currentBuild: currentBuild,
-            );
+          ? parseNewestRelease(decoded, l10n: l10n, currentBuild: currentBuild)
+          : parseLatestRelease(decoded, l10n: l10n, currentBuild: currentBuild);
       if (parsed == null) {
         release = null;
         // Build 2092 (item 58): no release, no downloaded
@@ -1218,6 +1223,13 @@ class EmberUpdater extends ChangeNotifier {
       lastDeltaFallback = 'the release ships no delta package';
       return false;
     }
+    // Build 2185 (Low 2): manifest size gate, before any
+    // byte is fetched (see emberDeltaSizeAcceptable).
+    if (!emberDeltaSizeAcceptable(r.deltaSize, r.apkSize)) {
+      lastDeltaFallback =
+          'the delta package size is not smaller than the whole APK';
+      return false;
+    }
     final base = await _findBaseApkForDelta();
     if (base == null) {
       lastDeltaFallback =
@@ -1245,9 +1257,19 @@ class EmberUpdater extends ChangeNotifier {
         }
         final builder = BytesBuilder(copy: false);
         var overLimit = false;
+        var oversize = false;
         await for (final chunk in resp.timeout(downloadStallTimeout)) {
           if (_downloadCancelled) break;
           builder.add(chunk);
+          // Build 2185 (Low 2): the actual stream is held
+          // to the same bound as the manifest figure — a
+          // delta that reaches the whole APK's size has
+          // already lost its point, so stop fetching it
+          // instead of buffering it to the 512 MiB ceiling.
+          if (builder.length >= r.apkSize) {
+            oversize = true;
+            break;
+          }
           if (builder.length > emberUpdateApkMaxBytes) {
             overLimit = true;
             break;
@@ -1256,6 +1278,13 @@ class EmberUpdater extends ChangeNotifier {
         if (_downloadCancelled) {
           _set(EmberUpdateState.available);
           return true;
+        }
+        if (oversize) {
+          // Same bytes on every transport: no retry, the
+          // whole download below is the path.
+          lastDeltaFallback =
+              'the delta package size is not smaller than the whole APK';
+          return false;
         }
         if (overLimit) continue;
         deltaBytes = builder.takeBytes();
@@ -1268,6 +1297,14 @@ class EmberUpdater extends ChangeNotifier {
     }
     if (deltaBytes == null) {
       lastDeltaFallback = 'the delta package could not be downloaded';
+      return false;
+    }
+    // Build 2185 (Low 2): actual-length gate before apply
+    // — the manifest figure was checked before download,
+    // the bytes that really arrived are checked here.
+    if (!emberDeltaSizeAcceptable(deltaBytes.length, r.apkSize)) {
+      lastDeltaFallback =
+          'the delta package size is not smaller than the whole APK';
       return false;
     }
     if (r.deltaDigest.isNotEmpty) {

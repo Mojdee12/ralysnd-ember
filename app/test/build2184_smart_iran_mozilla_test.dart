@@ -218,17 +218,17 @@ void main() {
         jsonDecode(_readSource('lib/l10n/app_$locale.arb'))
             as Map<String, dynamic>;
 
-    test('en explain + page literal narrow the claim to actual coverage', () {
+    test('en explain narrows the claim; page renders it via l10n', () {
       final en = arb('en')['smartIranExplain'] as String;
       final page = _readSource('lib/ui/ember/smart_iran_page.dart');
-      // The page literal is split across adjacent strings;
-      // collapse the joins so phrase checks read the copy
-      // the user sees.
-      final pageCopy = page
-          .replaceAll(RegExp(r"'\s*\n\s*'"), '')
-          .replaceAll('\\u2019', '\u2019')
-          .replaceAll('\\u2014', '\u2014');
-      for (final text in [en, pageCopy]) {
+      // Build 2185 (Low 1): the page no longer carries an
+      // English literal of the explain copy (that made the
+      // fa ARB dead) — it renders the l10n getter, so the
+      // tier phrases are pinned on the ARB text the getter
+      // serves, and the page is pinned to the getter.
+      expect(page, contains('l10n.smartIranExplain'));
+      expect(page, isNot(contains('Coverage depends on the connection')));
+      for (final text in [en]) {
         expect(text, contains('Coverage depends on the connection method'));
         // V2Ray full tier, transports named.
         expect(text, contains('On V2Ray (including RegionHop, DNSTT'));
@@ -248,10 +248,7 @@ void main() {
         expect(text, contains('bridge setting is on, for'));
         expect(text, contains('WireGuard/Tailscale profiles): (1) plus'));
         expect(text, contains('.ir domains only'));
-        expect(
-          text,
-          contains('no Iran IP ranges and no wider site list'),
-        );
+        expect(text, contains('no Iran IP ranges and no wider site list'));
         // App-exclusion-only tier.
         expect(text, contains('On Mozilla, WARP and MASQUE, only (1)'));
         // Complete uncovered enumeration; standalone
@@ -272,19 +269,21 @@ void main() {
       }
       // Subtitle + Lists qualification (page, Settings, ARB).
       final settings = _readSource('lib/ui/ember/ember_settings.dart');
-      const subtitle =
-          'Iranian apps and sites go direct on covered methods';
+      const subtitle = 'Iranian apps and sites go direct on covered methods';
       expect(arb('en')['smartIranSubtitle'], subtitle);
-      expect(page, contains(subtitle));
-      expect(settings, contains(subtitle));
+      expect(page, contains('l10n.smartIranSubtitle'));
+      expect(page, isNot(contains(subtitle)));
+      expect(settings, contains('.smartIranSubtitle'));
+      expect(settings, isNot(contains(subtitle)));
       expect(settings, isNot(contains('not active yet')));
       expect(arb('en')['smartIranIpRanges'], contains('V2Ray only'));
-      expect(pageCopy, contains('IP ranges (V2Ray only)'));
+      expect(page, contains('l10n.smartIranIpRanges'));
       expect(
         arb('en')['smartIranDomainsValue'],
         'V2Ray: all .ir + ~57,000 sites \u00b7 bridge: .ir only',
       );
-      expect(page, contains('bridge: .ir only'));
+      expect(page, contains('l10n.smartIranDomainsValue'));
+      expect(page, isNot(contains('bridge: .ir only')));
     });
 
     test('fa explain narrows the claim and uses Latin digits only', () {

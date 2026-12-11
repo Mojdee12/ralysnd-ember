@@ -150,8 +150,12 @@ void main() {
       // armed, so no later manual disconnect could clear
       // the override and it leaked into the next connect.
       expect(controller.mtuRetryArmedForTest, isFalse);
-      expect(controller.mtuRetryOverrideForTest, isNonZero);
-      // A later manual disconnect now clears the override.
+      // Build 2185 (L5 residual): the throwing disconnect
+      // also clears the override itself — before, it stayed
+      // set for the next unrelated connect to spend, and
+      // only a later manual disconnect cleared it.
+      expect(controller.mtuRetryOverrideForTest, 0);
+      // A later manual disconnect keeps it cleared.
       await controller.disconnect();
       expect(controller.mtuRetryOverrideForTest, 0);
       expect(controller.mtuRetryArmedForTest, isFalse);

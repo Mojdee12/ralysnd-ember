@@ -20,9 +20,12 @@
 /// merge, user BYPASS sets never written), so Iranian apps
 /// stay outside the TUN on those paths too.
 ///
-/// Strings are literals that mirror the generated
-/// `smartIran*` ARB keys (`app_en.arb` / `app_fa.arb`) —
-/// keep the two in step; the coverage copy states the real
+/// Build 2185 (Low 1): every string on this page comes
+/// from the generated `smartIran*` l10n getters
+/// (`app_en.arb` / `app_fa.arb`; other locales fall back
+/// per the generated localizations) — until 2184 the page
+/// rendered English literals for every locale and the fa
+/// copy was dead. The coverage copy states the real
 /// per-method tiers (V2Ray full; L3 bridge app-exclusion +
 /// .ir only, gate on; Mozilla/WARP/MASQUE app-exclusion
 /// only; Lantern/OpenVPN/Psiphon/URnetwork/standalone
@@ -49,6 +52,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../core/android_core.dart';
+import '../../l10n/app_localizations.dart';
 import '../../smart_iran/smart_iran.dart';
 import 'ember_theme.dart';
 import 'map_widgets.dart';
@@ -152,10 +156,11 @@ class _SmartIranPageState extends State<SmartIranPage> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     if (!_loaded || _prefs == null) {
       return Scaffold(
         appBar: AppBar(
-          title: Text('Smart Iran Routing', style: Ember.heading),
+          title: Text(l10n.smartIranTitle, style: Ember.heading),
           backgroundColor: Colors.transparent,
           elevation: 0,
           foregroundColor: Ember.text,
@@ -180,7 +185,7 @@ class _SmartIranPageState extends State<SmartIranPage> {
               .toList();
     return Scaffold(
       appBar: AppBar(
-        title: Text('Smart Iran Routing', style: Ember.heading),
+        title: Text(l10n.smartIranTitle, style: Ember.heading),
         backgroundColor: Colors.transparent,
         elevation: 0,
         foregroundColor: Ember.text,
@@ -190,12 +195,11 @@ class _SmartIranPageState extends State<SmartIranPage> {
           padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
           children: [
             MapSettingsPanel(
-              title: 'Smart Iran Routing',
+              title: l10n.smartIranTitle,
               children: [
                 MapSettingRow(
-                  label: 'Smart Iran Routing',
-                  subtitle:
-                      'Iranian apps and sites go direct on covered methods',
+                  label: l10n.smartIranTitle,
+                  subtitle: l10n.smartIranSubtitle,
                   trailing: EmberToggle(
                     value: prefs.enabled,
                     onChanged: _setEnabled,
@@ -204,63 +208,41 @@ class _SmartIranPageState extends State<SmartIranPage> {
               ],
             ),
             const SizedBox(height: 8),
-            Text(
-              'Coverage depends on the connection method. On V2Ray '
-              '(including RegionHop, DNSTT and OLCRTC transports): '
-              '(1) Iranian apps such as banks, Snapp, Divar, Bale and '
-              'Rubika stay entirely outside the VPN; (2) Iran\u2019s IP '
-              'ranges leave the tunnel; and (3) .ir domains and tens of '
-              'thousands of other Iranian sites open directly. On the L3 '
-              'bridge (only when the L3 bridge setting is on, for '
-              'WireGuard/Tailscale profiles): (1) plus .ir domains only '
-              '\u2014 no Iran IP ranges and no wider site list. On '
-              'Mozilla, WARP and MASQUE, only (1) applies. Lantern, '
-              'OpenVPN, Psiphon, URnetwork and standalone WireGuard are '
-              'not covered. Applies from the next connect after you turn '
-              'it on.',
-              style: Ember.caption,
-            ),
+            Text(l10n.smartIranExplain, style: Ember.caption),
             const SizedBox(height: 14),
             MapSettingsPanel(
-              title: 'Lists',
+              title: l10n.smartIranLists,
               children: [
                 MapSettingRow(
-                  label: 'Iran\u2019s IP ranges (V2Ray only)',
-                  subtitle:
-                      'IPv4: ${_seedStats.$1} \u00b7 IPv6: ${_seedStats.$2}',
+                  label: l10n.smartIranIpRanges,
+                  subtitle: l10n.smartIranIpRangesValue(
+                    _seedStats.$1.toString(),
+                    _seedStats.$2.toString(),
+                  ),
                   trailing: const SizedBox.shrink(),
                 ),
                 MapSettingRow(
-                  label: 'Iranian domains',
-                  subtitle:
-                      'V2Ray: all .ir + ~57,000 sites \u00b7 bridge: .ir only',
+                  label: l10n.smartIranDomains,
+                  subtitle: l10n.smartIranDomainsValue,
                   trailing: const SizedBox.shrink(),
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            Text(
-              'Source: Chocolate4U/Iran-v2ray-rules, rebuilt daily. '
-              'This build ships the lists from the build day; '
-              'automatic refresh comes in a later build.',
-              style: Ember.caption,
-            ),
+            Text(l10n.smartIranListsNote, style: Ember.caption),
             const SizedBox(height: 14),
             MapSettingsPanel(
-              title: 'Apps that stay outside on covered methods',
+              title: l10n.smartIranAppsOutside,
               children: [
                 if (_appsFailed)
                   Padding(
                     padding: const EdgeInsets.all(12),
-                    child: Text(
-                      'Could not list installed apps.',
-                      style: Ember.body,
-                    ),
+                    child: Text(l10n.smartIranNoApps, style: Ember.body),
                   )
                 else if (shown.isEmpty)
                   Padding(
                     padding: const EdgeInsets.all(12),
-                    child: Text('No Iranian app found', style: Ember.body),
+                    child: Text(l10n.smartIranNoIranianApp, style: Ember.body),
                   )
                 else
                   for (final app in shown)
@@ -275,8 +257,8 @@ class _SmartIranPageState extends State<SmartIranPage> {
                     ),
                 MapSettingRow(
                   label: _showAll
-                      ? 'Iranian apps only'
-                      : 'Show every app to add',
+                      ? l10n.smartIranIranianOnly
+                      : l10n.smartIranShowAll,
                   trailing: const Icon(
                     Icons.chevron_right_rounded,
                     color: Ember.text,
@@ -287,9 +269,8 @@ class _SmartIranPageState extends State<SmartIranPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              '$outsideCount app(s) will stay outside the VPN on covered methods once this is active. Iranian '
-              'apps are found automatically; you can switch any off '
-              'or add another.',
+              '${l10n.smartIranOutsideCount(outsideCount.toString())} '
+              '${l10n.smartIranAppsNote}',
               style: Ember.caption,
             ),
           ],
@@ -379,9 +360,9 @@ class _AppRow extends StatelessWidget {
                             color: Ember.orange.withValues(alpha: 0.2),
                             borderRadius: BorderRadius.circular(6),
                           ),
-                          child: const Text(
-                            'Suggested',
-                            style: TextStyle(
+                          child: Text(
+                            AppLocalizations.of(context).smartIranSuggested,
+                            style: const TextStyle(
                               fontSize: Ember.fontMicro,
                               color: Ember.orange,
                             ),

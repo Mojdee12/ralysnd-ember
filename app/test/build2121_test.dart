@@ -143,12 +143,42 @@ Future<CoreController> _pumpShell(
   core.start();
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 600)),
-  );
+  await _waitForImagesDecoded(tester);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
   return core;
+}
+
+/// Build 2185 (F-1): deterministic capture, the batch4
+/// shape (build 2184 M-3) — wait until every [Image] in
+/// the tree (the dotted map backdrop WebP above all) has
+/// actually decoded its first frame, instead of hoping a
+/// fixed delay outlasts the decode. Under suite load a
+/// fixed-delay settle loses that race (the ui-subscriptions
+/// master was captured backdrop-less and then failed
+/// deterministically at 39.65% against warm-cache renders).
+/// [precacheImage] on the very providers the widgets hold
+/// completes only when the frame is in the image cache the
+/// paint reads. No timeout-and-continue: a decode that
+/// never lands fails the test loudly instead of capturing
+/// a map-less frame.
+Future<void> _waitForImagesDecoded(WidgetTester tester) async {
+  final providers = <ImageProvider<Object>, BuildContext>{};
+  for (final element in find.byType(Image).evaluate()) {
+    final image = element.widget as Image;
+    providers.putIfAbsent(image.image, () => element);
+  }
+  expect(
+    providers,
+    isNotEmpty,
+    reason: 'the map backdrop image must be in the tree',
+  );
+  await tester.runAsync(
+    () => Future.wait([
+      for (final entry in providers.entries)
+        precacheImage(entry.key, entry.value),
+    ]),
+  );
 }
 
 /// The acceptance assertions for one surface size.
@@ -202,7 +232,7 @@ void main() {
     // PIN UPDATED by build 2180: version pin re-pointed 2179 → 2180.
     // PIN UPDATED by build 2181: version pin re-pointed 2180 → 2181.
     // PIN UPDATED by build 2182: version pin re-pointed 2181 → 2182.
-    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2184'));
+    expect(_read('pubspec.yaml'), contains('version: 2.2.0+2185'));
   });
 
   test('brand panel is back to the pre-2118 compact footprint', () {
@@ -268,9 +298,7 @@ void main() {
     }
   });
 
-  testWidgets('header at 411x915: R1 wordmark header, no rail', (
-    tester,
-  ) async {
+  testWidgets('header at 411x915: R1 wordmark header, no rail', (tester) async {
     final core = await _pumpShell(tester, 411, 915);
     _expectHeader(tester, 411, 915);
     await expectLater(
@@ -281,9 +309,7 @@ void main() {
     core.dispose();
   });
 
-  testWidgets('header at 390x844: R1 wordmark header, no rail', (
-    tester,
-  ) async {
+  testWidgets('header at 390x844: R1 wordmark header, no rail', (tester) async {
     final core = await _pumpShell(tester, 390, 844);
     _expectHeader(tester, 390, 844);
     await expectLater(

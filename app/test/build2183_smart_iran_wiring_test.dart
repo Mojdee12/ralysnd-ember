@@ -300,7 +300,13 @@ void main() {
       expect(src.contains('smartIranEnabled: (await _loadSmartIranPrefs())'), isTrue);
       // The per-app merge lives on the bridge connect path.
       expect(src.contains('smartIranPrefs.outsideApps('), isTrue);
-      expect(src.contains('smartIranPrefs.allowedFilter('), isTrue);
+      // Build 2185 (M-A): the merge moved into the pure
+      // bridgeSmartIranPackageLists helper (which calls the
+      // prefs' allowedFilter) so the empty-include
+      // fall-through is effect-tested; the controller must
+      // route through it with the stored Bypass set.
+      expect(src.contains('bridgeSmartIranPackageLists('), isTrue);
+      expect(src.contains('bypass: routing.bypass'), isTrue);
     });
 
     test('Layer 1 native hook: the Xray TUN merges Smart Iran outside apps in memory only', () {

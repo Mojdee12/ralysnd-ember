@@ -210,12 +210,11 @@ class EmberSettings extends StatelessWidget {
             // depends on the connection method — the page
             // states the real tiers. The row only opens the
             // page; the page owns the switch and per-app
-            // choices. Literal strings mirror the generated
-            // smartIran* ARB keys.
+            // choices. Build 2185 (Low 1): row copy via the
+            // smartIran* l10n getters, same as the page.
             MapSettingRow(
-              label: 'Smart Iran Routing',
-              subtitle:
-                  'Iranian apps and sites go direct on covered methods',
+              label: AppLocalizations.of(context).smartIranTitle,
+              subtitle: AppLocalizations.of(context).smartIranSubtitle,
               trailing: _navChevron,
               onTap: () => Navigator.of(
                 context,

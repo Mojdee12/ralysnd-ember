@@ -1170,6 +1170,25 @@
   "smartIranSuggested": "Suggested",
   "smartIranAppsNote": "On covered methods, Iranian apps are found automatically; you can switch any off or add another.",
   "smartIranNoApps": "Could not list installed apps.",
+  "smartIranIpRangesValue": "IPv4: {ipv4} \u00b7 IPv6: {ipv6}",
+  "@smartIranIpRangesValue": {
+    "placeholders": {
+      "ipv4": {
+        "type": "String"
+      },
+      "ipv6": {
+        "type": "String"
+      }
+    }
+  },
+  "smartIranOutsideCount": "{count} app(s) will stay outside the VPN on covered methods once this is active.",
+  "@smartIranOutsideCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
   "sniffing": "Sniffing",
   "socksPort": "Local SOCKS port",
   "sortByDelay": "Sort by delay",

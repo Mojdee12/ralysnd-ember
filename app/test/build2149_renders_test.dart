@@ -83,11 +83,41 @@ Future<void> _loadRealFonts() async {
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 600)),
-  );
+  await _waitForImagesDecoded(tester);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
+}
+
+/// Build 2185 (F-1): deterministic capture, the batch4
+/// shape (build 2184 M-3) — wait until every [Image] in
+/// the tree (the dotted map backdrop WebP above all) has
+/// actually decoded its first frame, instead of hoping a
+/// fixed delay outlasts the decode. Under suite load a
+/// fixed-delay settle loses that race (the ui-subscriptions
+/// master was captured backdrop-less and then failed
+/// deterministically at 39.65% against warm-cache renders).
+/// [precacheImage] on the very providers the widgets hold
+/// completes only when the frame is in the image cache the
+/// paint reads. No timeout-and-continue: a decode that
+/// never lands fails the test loudly instead of capturing
+/// a map-less frame.
+Future<void> _waitForImagesDecoded(WidgetTester tester) async {
+  final providers = <ImageProvider<Object>, BuildContext>{};
+  for (final element in find.byType(Image).evaluate()) {
+    final image = element.widget as Image;
+    providers.putIfAbsent(image.image, () => element);
+  }
+  expect(
+    providers,
+    isNotEmpty,
+    reason: 'the map backdrop image must be in the tree',
+  );
+  await tester.runAsync(
+    () => Future.wait([
+      for (final entry in providers.entries)
+        precacheImage(entry.key, entry.value),
+    ]),
+  );
 }
 
 Widget _ground(Widget child) => MaterialApp(
@@ -165,6 +195,8 @@ Future<CoreController> _pumpShell(
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
   }
+  await _waitForImagesDecoded(tester);
+  await tester.pump();
   return core;
 }
 
@@ -465,8 +497,7 @@ void main() {
         case 'dataDir':
           return '${tmp.path}/core';
         case 'xrayDnsPing':
-          final servers =
-              (call.arguments as Map)['servers'] as List<Object?>;
+          final servers = (call.arguments as Map)['servers'] as List<Object?>;
           return <String, Object?>{
             'ok': 1,
             'error': '',
@@ -567,13 +598,7 @@ void main() {
     // stamps DateTime.now(), and the caption prints it as
     // an absolute local time — a now-stamped golden could
     // only ever match within its own minute.
-    profile.dnsPingAtMs = DateTime(
-      2026,
-      11,
-      12,
-      10,
-      30,
-    ).millisecondsSinceEpoch;
+    profile.dnsPingAtMs = DateTime(2026, 11, 12, 10, 30).millisecondsSinceEpoch;
     xray.notifyListeners();
     await tester.pump();
     await tester.tap(find.text('Check DNS'));
@@ -591,9 +616,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('render (j): daily problem report — seeded day', (
-    tester,
-  ) async {
+  testWidgets('render (j): daily problem report — seeded day', (tester) async {
     // Expansion 4: the Daily problem report page with a
     // realistic day of recorded problems.
     wt.stillMotion(tester);
@@ -609,8 +632,7 @@ void main() {
     xray.nowForUi = () => day;
     final now = day;
     int at(int h, int m) =>
-        DateTime(now.year, now.month, now.day, h, m)
-            .millisecondsSinceEpoch;
+        DateTime(now.year, now.month, now.day, h, m).millisecondsSinceEpoch;
     void seed(
       String type,
       int h,
@@ -787,9 +809,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('picker test all: per-row pings, session-only', (
-    tester,
-  ) async {
+  testWidgets('picker test all: per-row pings, session-only', (tester) async {
     // Expansion 5 refinement (the owner's Karing
     // screenshot): Test all probes every preset — no
     // controller is passed, so the probes go direct — and

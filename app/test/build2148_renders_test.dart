@@ -77,11 +77,41 @@ Future<void> _loadRealFonts() async {
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 600)),
-  );
+  await _waitForImagesDecoded(tester);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
+}
+
+/// Build 2185 (F-1): deterministic capture, the batch4
+/// shape (build 2184 M-3) — wait until every [Image] in
+/// the tree (the dotted map backdrop WebP above all) has
+/// actually decoded its first frame, instead of hoping a
+/// fixed delay outlasts the decode. Under suite load a
+/// fixed-delay settle loses that race (the ui-subscriptions
+/// master was captured backdrop-less and then failed
+/// deterministically at 39.65% against warm-cache renders).
+/// [precacheImage] on the very providers the widgets hold
+/// completes only when the frame is in the image cache the
+/// paint reads. No timeout-and-continue: a decode that
+/// never lands fails the test loudly instead of capturing
+/// a map-less frame.
+Future<void> _waitForImagesDecoded(WidgetTester tester) async {
+  final providers = <ImageProvider<Object>, BuildContext>{};
+  for (final element in find.byType(Image).evaluate()) {
+    final image = element.widget as Image;
+    providers.putIfAbsent(image.image, () => element);
+  }
+  expect(
+    providers,
+    isNotEmpty,
+    reason: 'the map backdrop image must be in the tree',
+  );
+  await tester.runAsync(
+    () => Future.wait([
+      for (final entry in providers.entries)
+        precacheImage(entry.key, entry.value),
+    ]),
+  );
 }
 
 /// A page on the app's own ground (the batch harnesses'
@@ -198,7 +228,9 @@ XrayController _sampleXray() {
       name: 'u',
       url: 'https://panel.example.net/sub/rayan',
       profileCount: 95,
-      lastUpdatedMs: now.subtract(const Duration(hours: 1)).millisecondsSinceEpoch,
+      lastUpdatedMs: now
+          .subtract(const Duration(hours: 1))
+          .millisecondsSinceEpoch,
     ),
   ];
   return xray;
@@ -293,6 +325,8 @@ Future<CoreController> _pumpShell(
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
   }
+  await _waitForImagesDecoded(tester);
+  await tester.pump();
   return core;
 }
 
@@ -397,6 +431,8 @@ Future<CoreController> _pumpHomeShell(
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
   }
+  await _waitForImagesDecoded(tester);
+  await tester.pump();
   return core;
 }
 
@@ -447,9 +483,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('render (b): mozilla locations — one full page', (
-    tester,
-  ) async {
+  testWidgets('render (b): mozilla locations — one full page', (tester) async {
     wt.stillMotion(tester);
     _device(tester);
     final core = CoreController(
@@ -481,6 +515,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
     }
+    await _waitForImagesDecoded(tester);
+    await tester.pump();
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('screenshots/ember2148-mozilla-locations.png'),
@@ -533,9 +569,7 @@ void main() {
     core.dispose();
   });
 
-  testWidgets('render (h): dpi lab profile picker — full page', (
-    tester,
-  ) async {
+  testWidgets('render (h): dpi lab profile picker — full page', (tester) async {
     // FIX 7 (class 6): the Lab's config picker, formerly a
     // half-height bottom sheet, as the pushed full page it
     // is now. Two eligible profiles so the list reads as a
@@ -580,9 +614,7 @@ void main() {
     xray.dispose();
   });
 
-  testWidgets('render (f): home connected — orange DISCONNECT', (
-    tester,
-  ) async {
+  testWidgets('render (f): home connected — orange DISCONNECT', (tester) async {
     final core = await _pumpHomeShell(tester, connected: true);
     await _pinSessionClock(tester);
     await expectLater(
@@ -593,9 +625,7 @@ void main() {
     core.dispose();
   });
 
-  testWidgets('render (g): home disconnected — dark CONNECT', (
-    tester,
-  ) async {
+  testWidgets('render (g): home disconnected — dark CONNECT', (tester) async {
     final core = await _pumpHomeShell(tester, connected: false);
     await expectLater(
       find.byType(VpnApp),

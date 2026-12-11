@@ -145,8 +145,7 @@ XrayController _sampleXray() {
       // 2026-12-17" every run instead of now+21d / now+6d
       // dates that move daily. The "updated ago" lines stay
       // relative (always "3h ago" / "1d ago").
-      expireEpochSec:
-          DateTime(2027, 1, 1).millisecondsSinceEpoch ~/ 1000,
+      expireEpochSec: DateTime(2027, 1, 1).millisecondsSinceEpoch ~/ 1000,
       lastUpdatedMs: now
           .subtract(const Duration(hours: 3))
           .millisecondsSinceEpoch,
@@ -159,8 +158,7 @@ XrayController _sampleXray() {
       uploadBytes: 9 << 30,
       downloadBytes: 31 << 30,
       totalBytes: 50 << 30,
-      expireEpochSec:
-          DateTime(2026, 12, 17).millisecondsSinceEpoch ~/ 1000,
+      expireEpochSec: DateTime(2026, 12, 17).millisecondsSinceEpoch ~/ 1000,
       lastUpdatedMs: now
           .subtract(const Duration(days: 1))
           .millisecondsSinceEpoch,
@@ -190,7 +188,10 @@ Widget _ground(Widget child, {bool banded = false}) => MaterialApp(
   supportedLocales: AppLocalizations.supportedLocales,
   home: Scaffold(
     backgroundColor: Ember.bg,
-    body: EmberBackground(banded: banded, child: SafeArea(child: child)),
+    body: EmberBackground(
+      banded: banded,
+      child: SafeArea(child: child),
+    ),
   ),
 );
 
@@ -239,6 +240,46 @@ Future<void> _loadRealFonts() async {
   ]);
 }
 
+Future<void> _settle(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+  await _waitForImagesDecoded(tester);
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+/// Build 2185 (F-1): deterministic capture, the batch4
+/// shape (build 2184 M-3) — wait until every [Image] in
+/// the tree (the dotted map backdrop WebP above all) has
+/// actually decoded its first frame, instead of hoping a
+/// fixed delay outlasts the decode. Under suite load a
+/// fixed-delay settle loses that race (the ui-subscriptions
+/// master was captured backdrop-less and then failed
+/// deterministically at 39.65% against warm-cache renders).
+/// [precacheImage] on the very providers the widgets hold
+/// completes only when the frame is in the image cache the
+/// paint reads. No timeout-and-continue: a decode that
+/// never lands fails the test loudly instead of capturing
+/// a map-less frame.
+Future<void> _waitForImagesDecoded(WidgetTester tester) async {
+  final providers = <ImageProvider<Object>, BuildContext>{};
+  for (final element in find.byType(Image).evaluate()) {
+    final image = element.widget as Image;
+    providers.putIfAbsent(image.image, () => element);
+  }
+  expect(
+    providers,
+    isNotEmpty,
+    reason: 'the map backdrop image must be in the tree',
+  );
+  await tester.runAsync(
+    () => Future.wait([
+      for (final entry in providers.entries)
+        precacheImage(entry.key, entry.value),
+    ]),
+  );
+}
+
 void main() {
   setUpAll(_loadRealFonts);
 
@@ -250,28 +291,27 @@ void main() {
     // engine stopped, everything else null — a fresh app.
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('app/android'),
-      (call) async {
-        if (call.method == 'xrayState') {
-          return <String, Object?>{
-            'running': false,
-            'name': '',
-            'sinceMs': 0,
-            'up': 0,
-            'down': 0,
-            'coreRestarts': 0,
-            'coreProblem': '',
-            'chainUnderlay': false,
-            'chainProblem': '',
-            'awg': false,
-            'awgConfig': '',
-            'rotationGen': 0,
-          };
-        }
-        return null;
-      },
-    );
+    messenger.setMockMethodCallHandler(const MethodChannel('app/android'), (
+      call,
+    ) async {
+      if (call.method == 'xrayState') {
+        return <String, Object?>{
+          'running': false,
+          'name': '',
+          'sinceMs': 0,
+          'up': 0,
+          'down': 0,
+          'coreRestarts': 0,
+          'coreProblem': '',
+          'chainUnderlay': false,
+          'chainProblem': '',
+          'awg': false,
+          'awgConfig': '',
+          'rotationGen': 0,
+        };
+      }
+      return null;
+    });
     addTearDown(
       () => messenger.setMockMethodCallHandler(
         const MethodChannel('app/android'),
@@ -286,18 +326,19 @@ void main() {
     core.start();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    // Let real async work (the backdrop image decode) finish,
-    // then settle a frame — goldens otherwise catch the shell
+    // Wait for the backdrop image decode to actually land
+    // (build 2185 F-1, the batch4 precache shape), then
+    // settle a frame — goldens otherwise catch the shell
     // over a not-yet-decoded ground.
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 600)),
-    );
+    await _waitForImagesDecoded(tester);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     // Switch to the V2Ray engine from the chip rail.
     await tester.tap(find.text('V2Ray').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
+    await _waitForImagesDecoded(tester);
+    await tester.pump();
     await expectLater(
       find.byType(VpnApp),
       matchesGoldenFile('screenshots/ui-home.png'),
@@ -348,8 +389,7 @@ void main() {
         banded: true,
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await _settle(tester);
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('screenshots/ui-mozilla.png'),
@@ -362,8 +402,7 @@ void main() {
     _phone(tester);
     final xray = _sampleXray();
     await tester.pumpWidget(_ground(DpiLabPage(xray: xray)));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await _settle(tester);
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('screenshots/ui-dpi-lab.png'),
@@ -386,8 +425,7 @@ void main() {
         banded: true,
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await _settle(tester);
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('screenshots/ui-servers.png'),
@@ -411,8 +449,7 @@ void main() {
         banded: true,
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await _settle(tester);
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('screenshots/ui-subscriptions.png'),
@@ -428,8 +465,7 @@ void main() {
     await tester.pumpWidget(
       _ground(MasqueHomePage(masque: masque), banded: true),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await _settle(tester);
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('screenshots/ui-engine.png'),
@@ -460,8 +496,7 @@ void main() {
         banded: true,
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await _settle(tester);
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('screenshots/ui-settings.png'),

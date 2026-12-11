@@ -116,11 +116,41 @@ Future<void> _loadRealFonts() async {
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 600)),
-  );
+  await _waitForImagesDecoded(tester);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
+}
+
+/// Build 2185 (F-1): deterministic capture, the batch4
+/// shape (build 2184 M-3) — wait until every [Image] in
+/// the tree (the dotted map backdrop WebP above all) has
+/// actually decoded its first frame, instead of hoping a
+/// fixed delay outlasts the decode. Under suite load a
+/// fixed-delay settle loses that race (the ui-subscriptions
+/// master was captured backdrop-less and then failed
+/// deterministically at 39.65% against warm-cache renders).
+/// [precacheImage] on the very providers the widgets hold
+/// completes only when the frame is in the image cache the
+/// paint reads. No timeout-and-continue: a decode that
+/// never lands fails the test loudly instead of capturing
+/// a map-less frame.
+Future<void> _waitForImagesDecoded(WidgetTester tester) async {
+  final providers = <ImageProvider<Object>, BuildContext>{};
+  for (final element in find.byType(Image).evaluate()) {
+    final image = element.widget as Image;
+    providers.putIfAbsent(image.image, () => element);
+  }
+  expect(
+    providers,
+    isNotEmpty,
+    reason: 'the map backdrop image must be in the tree',
+  );
+  await tester.runAsync(
+    () => Future.wait([
+      for (final entry in providers.entries)
+        precacheImage(entry.key, entry.value),
+    ]),
+  );
 }
 
 /// The Mozilla core, absent (the screenshots precedent).
@@ -188,9 +218,7 @@ XrayController _sampleXray() {
       downloadBytes: 44 << 30,
       totalBytes: 200 << 30,
       expireEpochSec:
-          DateTime.now()
-              .add(const Duration(days: 21))
-              .millisecondsSinceEpoch ~/
+          DateTime.now().add(const Duration(days: 21)).millisecondsSinceEpoch ~/
           1000,
       lastUpdatedMs: DateTime.now()
           .subtract(const Duration(hours: 3))
@@ -223,7 +251,6 @@ Widget _settings(XrayController xray, AppSettings settings) {
   );
 }
 
-
 void main() {
   setUpAll(_loadRealFonts);
 
@@ -231,9 +258,7 @@ void main() {
     wt.stillMotion(tester);
     _device(tester);
     final xray = _sampleXray();
-    await tester.pumpWidget(
-      _settings(xray, AppSettings()..emberMode = 1),
-    );
+    await tester.pumpWidget(_settings(xray, AppSettings()..emberMode = 1));
     await _settle(tester);
     await expectLater(
       find.byType(MaterialApp),
@@ -246,9 +271,7 @@ void main() {
     wt.stillMotion(tester);
     _device(tester);
     final xray = _sampleXray();
-    await tester.pumpWidget(
-      _settings(xray, AppSettings()..emberMode = 1),
-    );
+    await tester.pumpWidget(_settings(xray, AppSettings()..emberMode = 1));
     await _settle(tester);
     // Scroll the Connection panel to the top of the frame
     // (the drag's momentum carries ~2x the offset; the
@@ -267,9 +290,7 @@ void main() {
     wt.stillMotion(tester);
     _device(tester);
     final xray = _sampleXray();
-    await tester.pumpWidget(
-      _settings(xray, AppSettings()..emberMode = 1),
-    );
+    await tester.pumpWidget(_settings(xray, AppSettings()..emberMode = 1));
     await _settle(tester);
     await tester.scrollUntilVisible(
       find.text('DNS'),
@@ -289,9 +310,7 @@ void main() {
     wt.stillMotion(tester);
     _device(tester);
     final xray = _sampleXray();
-    await tester.pumpWidget(
-      _settings(xray, AppSettings()..emberMode = 1),
-    );
+    await tester.pumpWidget(_settings(xray, AppSettings()..emberMode = 1));
     await _settle(tester);
     await tester.scrollUntilVisible(
       find.text('Back up V2Ray data'),

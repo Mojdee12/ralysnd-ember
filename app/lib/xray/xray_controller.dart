@@ -8255,10 +8255,19 @@ class XrayController extends ChangeNotifier {
     // (disconnect() clears it only while disarmed) and it
     // would leak into an unrelated connect. The throw
     // still propagates; no reconnect is attempted.
+    // Build 2185 (L5 residual): disarming alone was not
+    // enough — disconnect() clears the override only while
+    // disarmed, and during this call it is armed, so a
+    // throw left `lowered` in the field for the next
+    // unrelated connect to spend. When disconnect threw,
+    // clear the override here too.
+    var stopped = false;
     try {
       await disconnect();
+      stopped = true;
     } finally {
       _mtuRetryArmed = false;
+      if (!stopped) _mtuRetryOverride = 0;
     }
     await connect();
   }
@@ -10126,9 +10135,15 @@ class XrayController extends ChangeNotifier {
     // bridge path — the saved outside list joins the TUN's
     // exclude list (exclude mode), or is filtered out of the
     // include list (only mode, via the prefs' own
-    // allowedFilter). A failure anywhere here leaves the
-    // stored routing lists untouched and Smart Iran off for
-    // this attempt — never a failed connect over it.
+    // allowedFilter). Build 2185 (M-A): the merge itself is
+    // [bridgeSmartIranPackageLists] — when filtering empties
+    // the include list (Only set solely of outside apps) it
+    // falls through to exclude = own + Bypass + outside,
+    // mirroring Mozilla/Xray, instead of the all-apps TUN an
+    // empty include + empty exclude produced. A failure
+    // anywhere here leaves the stored routing lists untouched
+    // and Smart Iran off for this attempt — never a failed
+    // connect over it.
     var bridgeLists = lists;
     var bridgeSmartIran = false;
     try {
@@ -10140,19 +10155,12 @@ class XrayController extends ChangeNotifier {
           installed.map((a) => a.package),
           ownPackage: 'com.ralysnd.ember',
         );
-        if (outside.isNotEmpty) {
-          if (lists.include.isNotEmpty) {
-            bridgeLists = (
-              include: smartIranPrefs.allowedFilter(lists.include),
-              exclude: lists.exclude,
-            );
-          } else {
-            bridgeLists = (
-              include: lists.include,
-              exclude: {...lists.exclude, ...outside}.toList()..sort(),
-            );
-          }
-        }
+        bridgeLists = bridgeSmartIranPackageLists(
+          lists: lists,
+          bypass: routing.bypass,
+          outside: outside,
+          prefs: smartIranPrefs,
+        );
       }
     } catch (_) {
       bridgeSmartIran = false;
@@ -12613,6 +12621,12 @@ class XrayController extends ChangeNotifier {
   String? _buildBalancerPoolConfig2159(
     List<Profile> members, {
     required Map<String, List<String>> serverHostPins,
+    // Build 2185 (M-B): the saved Smart Iran switch for this
+    // attempt, threaded into the base config below. Default
+    // false (OFF law); the one production caller passes the
+    // switch it read for the attempt, exactly as the 2147
+    // balancer path does.
+    bool smartIranOn = false,
   }) {
     try {
       final reserveIds =
@@ -12726,6 +12740,12 @@ class XrayController extends ChangeNotifier {
                   members,
                   settings,
                   serverHostPins: serverHostPins,
+                  // Build 2185 (M-B): the pool's base config
+                  // carries the saved switch — without this
+                  // the pool session silently lost the .ir /
+                  // site-list / Iran-IP direct rules the 2147
+                  // balancer and plain paths keep.
+                  smartIranEnabled: smartIranOn,
                 ),
               )
               as Map<String, dynamic>;
@@ -14522,9 +14542,12 @@ class XrayController extends ChangeNotifier {
         ),
       );
       // Build 2183 (Smart Iran wiring): the saved switch, read
-      // once for this attempt — the balancer and the plain
-      // config below both ride it, so a Smart-Iran session
-      // never silently drops the rules on the balancer path.
+      // once for this attempt — every config this attempt can
+      // build rides it: the 2159 balancer-pool config, the
+      // 2147 balancer config and the plain config below.
+      // (Build 2185, M-B: the pool variant originally omitted
+      // the flag, so a pool session DID silently drop the
+      // rules; it is threaded through now and lock-tested.)
       final smartIranOn = (await _loadSmartIranPrefs()).enabled;
       String? balancerConfig;
       if (p.subscriptionId.isNotEmpty &&
@@ -14579,6 +14602,7 @@ class XrayController extends ChangeNotifier {
                     ? _buildBalancerPoolConfig2159(
                         members,
                         serverHostPins: pins,
+                        smartIranOn: smartIranOn,
                       )
                     : null) ??
                 buildBalancerTunnelConfig(

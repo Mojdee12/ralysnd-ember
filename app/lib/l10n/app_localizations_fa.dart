@@ -1932,6 +1932,16 @@ class AppLocalizationsFa extends AppLocalizations {
   String get smartIranNoApps => 'فهرست برنامه‌های نصب‌شده خوانده نشد.';
 
   @override
+  String smartIranIpRangesValue(String ipv4, String ipv6) {
+    return 'آی‌پی نسخه 4: $ipv4 · آی‌پی نسخه 6: $ipv6';
+  }
+
+  @override
+  String smartIranOutsideCount(String count) {
+    return '$count برنامه در روش‌های پوشش‌داده‌شده، وقتی فعال شود، بیرون از VPN می‌ماند.';
+  }
+
+  @override
   String get sniffing => 'اسنیفینگ';
 
   @override

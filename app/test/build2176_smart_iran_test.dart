@@ -18,6 +18,7 @@ import 'package:firefox_vpn/smart_iran/iran_cidr.dart';
 import 'package:firefox_vpn/smart_iran/iran_seed.dart';
 import 'package:firefox_vpn/smart_iran/smart_iran.dart';
 import 'package:firefox_vpn/ui/ember/smart_iran_page.dart';
+import 'package:firefox_vpn/l10n/app_localizations.dart';
 
 void main() {
   // ---------------------------------------------------------- IranCidr
@@ -429,7 +430,17 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, null);
       });
-      await tester.pumpWidget(MaterialApp(home: SmartIranPage(prefs: prefs)));
+      // Build 2185 (Low 1): the page reads AppLocalizations,
+      // so the harness supplies the delegates (en here; the
+      // fa rendering is pinned in build2185_low12_test).
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: SmartIranPage(prefs: prefs),
+        ),
+      );
       await tester.pumpAndSettle();
     }
 

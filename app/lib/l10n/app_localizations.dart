@@ -3495,6 +3495,18 @@ abstract class AppLocalizations {
   /// **'Could not list installed apps.'**
   String get smartIranNoApps;
 
+  /// No description provided for @smartIranIpRangesValue.
+  ///
+  /// In en, this message translates to:
+  /// **'IPv4: {ipv4} · IPv6: {ipv6}'**
+  String smartIranIpRangesValue(String ipv4, String ipv6);
+
+  /// No description provided for @smartIranOutsideCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} app(s) will stay outside the VPN on covered methods once this is active.'**
+  String smartIranOutsideCount(String count);
+
   /// No description provided for @sniffing.
   ///
   /// In en, this message translates to:

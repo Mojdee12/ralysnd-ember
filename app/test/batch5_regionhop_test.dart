@@ -138,13 +138,13 @@ class _FakePanel {
         // written whole, file tooling rewrites the pattern
         // and the fake would never match (found the hard
         // way — the client was never at fault).
-        if (body.contains('pass' 'word=right')) {
+        if (body.contains(
+          'pass'
+          'word=right',
+        )) {
           res.statusCode = 303;
           res.headers.set('location', '/p/');
-          res.headers.set(
-            'set-cookie',
-            'psi_session=tok.en; Path=/; HttpOnly',
-          );
+          res.headers.set('set-cookie', 'psi_session=tok.en; Path=/; HttpOnly');
         } else {
           res.statusCode = 200;
           res.write('<html><body>login</body></html>');
@@ -159,12 +159,14 @@ class _FakePanel {
           res.headers.contentType = ContentType.json;
           res.write(_status);
         }
-      } else if (path.startsWith('/p/tunnels/') &&
-          path.endsWith('/test')) {
+      } else if (path.startsWith('/p/tunnels/') && path.endsWith('/test')) {
         final name = path.split('/')[3];
         res.statusCode = 200;
         res.headers.contentType = ContentType.json;
-        res.write(_probes[name] ?? '{"ok":false,"latencyMs":0,"ip":"","google":"","detail":""}');
+        res.write(
+          _probes[name] ??
+              '{"ok":false,"latencyMs":0,"ip":"","google":"","detail":""}',
+        );
       } else {
         res.statusCode = 404;
       }
@@ -173,6 +175,38 @@ class _FakePanel {
       // A gone client does not matter to the fake.
     }
   }
+}
+
+/// Build 2185 (F-1): deterministic capture, the batch4
+/// shape (build 2184 M-3) — wait until every [Image] in
+/// the tree (the dotted map backdrop WebP above all) has
+/// actually decoded its first frame, instead of hoping a
+/// fixed delay outlasts the decode. Under suite load a
+/// fixed-delay settle loses that race (the ui-subscriptions
+/// master was captured backdrop-less and then failed
+/// deterministically at 39.65% against warm-cache renders).
+/// [precacheImage] on the very providers the widgets hold
+/// completes only when the frame is in the image cache the
+/// paint reads. No timeout-and-continue: a decode that
+/// never lands fails the test loudly instead of capturing
+/// a map-less frame.
+Future<void> _waitForImagesDecoded(WidgetTester tester) async {
+  final providers = <ImageProvider<Object>, BuildContext>{};
+  for (final element in find.byType(Image).evaluate()) {
+    final image = element.widget as Image;
+    providers.putIfAbsent(image.image, () => element);
+  }
+  expect(
+    providers,
+    isNotEmpty,
+    reason: 'the map backdrop image must be in the tree',
+  );
+  await tester.runAsync(
+    () => Future.wait([
+      for (final entry in providers.entries)
+        precacheImage(entry.key, entry.value),
+    ]),
+  );
 }
 
 void main() {
@@ -194,7 +228,8 @@ void main() {
     xray.settings
       ..regionHopPanelUrl = panel.base
       ..regionHopPanelPassword = 'right'
-      ..regionHopRelays = 'de 26000 rh-de pw\nnl 26001 rh-nl pw\nus 26002 rh-us pw';
+      ..regionHopRelays =
+          'de 26000 rh-de pw\nnl 26001 rh-nl pw\nus 26002 rh-us pw';
     // The DE session is live (the sample's connected row).
     xray.profiles = [
       Profile(
@@ -222,11 +257,7 @@ void main() {
     // The silent auto-login runs on real loopback IO:
     // alternate real-time waits with fake-zone pumps until
     // the list state lands (bounded).
-    for (
-      var i = 0;
-      i < 30 && find.text('Check').evaluate().isEmpty;
-      i++
-    ) {
+    for (var i = 0; i < 30 && find.text('Check').evaluate().isEmpty; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 300)),
       );
@@ -245,6 +276,8 @@ void main() {
       }
     }
     await tester.pump(const Duration(milliseconds: 300));
+    await _waitForImagesDecoded(tester);
+    await tester.pump();
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('screenshots/batch5-regionhop.png'),

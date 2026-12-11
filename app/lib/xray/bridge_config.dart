@@ -131,6 +131,57 @@ String? bridgeConfigError(Profile p) {
   return (include: const [], exclude: excluded);
 }
 
+/// Build 2185 (M-A): the Smart Iran per-app merge on the
+/// bridge connect path, as a pure function so the exact
+/// composition the controller ships is regression-tested by
+/// effect. [lists] is [bridgePackageLists]' output for the
+/// stored routing, [bypass] the stored Bypass set, [outside]
+/// the installed outside apps for this attempt.
+///
+/// OFF (or no outside apps): [lists] unchanged — the stored
+/// routing rides exactly as before Smart Iran existed.
+/// Exclude mode: outside apps join the exclude list.
+/// Include mode: outside apps are filtered out of the
+/// include list — and when that filtering empties it (the
+/// Only set was solely outside apps), the merge falls
+/// through to exclude mode with own + Bypass + outside,
+/// mirroring CoreService/XrayVpnService `applyApps` (whose
+/// effective exclude set is bypass + outside, own package
+/// always disallowed). Before 2185 this case produced
+/// `(include: [], exclude: [])` — an all-apps TUN that
+/// tunnelled the very Iranian apps Smart Iran keeps out.
+({List<String> include, List<String> exclude}) bridgeSmartIranPackageLists({
+  required ({List<String> include, List<String> exclude}) lists,
+  required Set<String> bypass,
+  required List<String> outside,
+  required SmartIranPrefs prefs,
+  String ownPackage = 'com.ralysnd.ember',
+}) {
+  if (!prefs.enabled || outside.isEmpty) return lists;
+  if (lists.include.isNotEmpty) {
+    final filtered = prefs.allowedFilter(lists.include);
+    if (filtered.isNotEmpty) {
+      return (include: filtered, exclude: lists.exclude);
+    }
+    // M-A fall-through: never an empty include AND empty
+    // exclude (all-apps TUN). Mirror the native paths.
+    final excluded = {
+      ownPackage,
+      ...bypass.where((p) => p.isNotEmpty),
+      ...outside.where((p) => p.isNotEmpty),
+    }.toList()
+      ..sort();
+    return (include: const [], exclude: excluded);
+  }
+  final excluded = {
+    ...lists.exclude,
+    ...bypass.where((p) => p.isNotEmpty),
+    ...outside.where((p) => p.isNotEmpty),
+  }.toList()
+    ..sort();
+  return (include: lists.include, exclude: excluded);
+}
+
 /// Builds the bridge-mode sing-box config (design §3.3
 /// shape I, Tailscale variant = shape B with the endpoint
 /// swapped and the same TUN/route/DNS blocks). Throws
