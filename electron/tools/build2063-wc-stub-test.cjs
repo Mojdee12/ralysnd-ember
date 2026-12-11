@@ -124,7 +124,7 @@ check('F-1 editor UI exists, no not-yet copy',
   appSrc.includes('injectRoutingRulesRow') && appSrc.includes('renderRoutingPanel') &&
   !appSrc.includes('No custom-rules editor') && !appSrc.includes('No rules editor on Windows yet'));
 check('F-1 both connect sites carry customRules via shared opts',
-  (appSrc.match(/EP\.buildXrayConfig\(p, xrayConnectOpts\(/g) || []).length === 2 &&
+  (appSrc.match(/const connectOpts = xrayConnectOpts\(/g) || []).length === 2 && (appSrc.match(/EP\.buildXrayConfig\(p, connectOpts\)/g) || []).length === 2 &&
   (appSrc.match(/EP\.buildSingboxConfig\(p, singboxConnectOpts\(/g) || []).length === 2 &&
   /customRules: customRulesList\(\)/.test(appSrc));
 
@@ -264,6 +264,52 @@ check('F-3 vendored QR libs served over HTTP (exact allowlist, traversal still c
   httpApiSrc.includes('!isIndex && !vendored'));
 check('F-3 QR round-trip with UTF-8 name in vmess payload',
   qrRoundTrip(P.buildShareLink(P.parseLink(vmessLink))));
+
+
+/* ---------- BUILD 2063 fix round locks (H-R4/H-R5/M-R4/L-R3) ---------- */
+{
+  const echProf = (tag) => P.parseLink(`vless://${UUID}@h.example.net:443?security=tls&sni=h.example.net&ech=ECHLIST&echOutbound=${encodeURIComponent(JSON.stringify({ tag, protocol: 'freedom' }))}#x`);
+  for (const tag of ['pool-9', 'chain-hop', 'byedpi-hop', 'metrics', 'dns-out', 'ember-pool', 'direct', 'proxy2']) {
+    check('H-R4 ECH tag "' + tag + '" rejected (no balancer/internal collision)',
+      throws(() => P.buildXrayConfig(echProf(tag), {}), /echOutbound tag/));
+  }
+  const poolCfg2 = P.buildXrayConfig(prof, { pool: { profiles: [prof, prof], strategy: 'leastPing' } });
+  check('H-R4 pool selector members are only pool-* proxy outbounds',
+    poolCfg2.outbounds.filter(o => o.tag.startsWith('pool-')).every(o => o.protocol !== 'freedom'));
+  const rawBad = [
+    [{ type: 'field', attrs: {}, outboundTag: 'direct' }, /attrs/],
+    [{ type: 'field', port: '1-65535', outboundTag: 'direct' }, /catch-all/],
+    [{ type: 'field', network: 'tcp,udp', outboundTag: 'direct' }, /catch-all/],
+    [{ type: 'field', ip: ['0.0.0.0/0', '::/0'], outboundTag: 'direct' }, /catch-all/],
+    [{ type: 'field', ip: ['0.0.0.0/0'], outboundTag: 'direct' }, /catch-all/],
+    [{ type: 'field', inboundTag: ['socks-in'], outboundTag: 'direct' }, /catch-all/],
+    [{ type: 'field', domain: ['regexp:.*'], outboundTag: 'direct' }, /catch-all/],
+    [{ type: 'field', domain: ['example.com'], outboundTag: 'metrics' }, /unknown outboundTag/],
+    [{ type: 'field', domain: ['example.com'], outboundTag: 'dns-out' }, /unknown outboundTag/],
+    [{ domain: ['regexp:.*'], outboundTag: 'direct' }, /catch-all/],
+    [{ domain: ['keyword:a'], outboundTag: 'direct' }, /catch-all/],
+    [{ port: '1-1000,1001-65535', outboundTag: 'direct' }, /catch-all/],
+    [{ network: ['tcp', 'udp'], port: '1-65535', outboundTag: 'direct' }, /catch-all/],
+  ];
+  rawBad.forEach(([rule, re], i) => {
+    check('H-R5 catch-all rule ' + (i + 1) + ' rejected', throws(() => P.compileRoutingRules([rule]), re));
+  });
+  check('H-R5 narrowing raw rule still compiles',
+    P.compileRoutingRules([{ type: 'field', domain: ['domain:ir'], network: 'tcp', outboundTag: 'direct' }]).rules.length === 1);
+  /* L-R3 allowInsecure + vcn accepted, without either refused */
+  const vcnProf = P.parseLink(`vless://${UUID}@h.example.net:443?security=tls&sni=h.example.net&allowInsecure=1&vcn=verify.example.net#x`);
+  check('L-R3 allowInsecure+vcn builds (error text truth)',
+    !!P.buildXrayConfig(vcnProf, {}));
+  const aiProf = P.parseLink(`vless://${UUID}@h.example.net:443?security=tls&sni=h.example.net&allowInsecure=1#x`);
+  check('L-R3 allowInsecure alone refused naming pcs/vcn',
+    throws(() => P.buildXrayConfig(aiProf, {}), /pcs.*vcn|pin \(pcs\) or verify name \(vcn\)/));
+  /* M-R4 editor masking source locks */
+  check('M-R4 editor masks by secret flag + secret JSON behind Show secrets',
+    appSrc.includes("(f.type === 'password' || f.secret) && !showSecrets") &&
+    appSrc.includes('data-pe-masked') &&
+    /editorField\('headers'.*secret: true/.test(fs.readFileSync(path.join(ROOT, 'renderer', 'profiles.js'), 'utf8')) &&
+    /editorField\('finalMask'.*secret: true/.test(fs.readFileSync(path.join(ROOT, 'renderer', 'profiles.js'), 'utf8')));
+}
 
 console.log('\nbuild2063-wc: ' + pass + ' pass, ' + fail + ' fail');
 process.exit(fail ? 1 : 0);

@@ -341,6 +341,111 @@ for (const [label, outbound, sentinels] of [
     JSON.stringify(order) === '["write","start","delete"]', order.join(','));
   startFails = false;
 
+
+  /* ---------- BUILD 2063 fix round locks (H-R1/M-R1..R5/R10/R11) ---------- */
+  {
+    const shapes = [
+      ['raw-string finalMask', { finalMask: '{"udp":[{"settings":{"seed":"SENT-fm-raw"}}]}' }, 'SENT-fm-raw'],
+      ['raw-string headers', { headers: 'Authorization: Bearer SENT-hdr-raw' }, 'SENT-hdr-raw'],
+      ['nested xhttpExtra.path', { xhttpExtra: { path: '/SENT-xhttp-path', xmux: {} } }, 'SENT-xhttp-path'],
+      ['nested headers object', { headers: { nested: { custom: 'SENT-hdr-nested' } } }, 'SENT-hdr-nested'],
+      ['array headers', { headers: [{ name: 'X', value: 'SENT-hdr-array' }] }, 'SENT-hdr-array'],
+      ['raw-string xhttpExtra', { xhttpExtra: '{"path":"/SENT-xhttp-raw"}' }, 'SENT-xhttp-raw'],
+      ['raw-string echOutbound', { echOutbound: '{"tag":"e","settings":{"password":"SENT-ech-raw"}}' }, 'SENT-ech-raw'],
+    ];
+    for (const [name, params, sent] of shapes) {
+      const prof = { id: 'fx', protocol: 'vless', address: 'h.example.net', port: 443, name: 'FX', params: Object.assign({ uuid: 'u' }, params) };
+      const { pub, secrets } = P.splitProfileSecrets(prof);
+      const merged = P.mergeProfileSecrets(pub, secrets);
+      check('H-R1 split total: ' + name,
+        !JSON.stringify(pub).includes(sent) &&
+        JSON.stringify(merged.params).includes(sent), JSON.stringify(pub));
+    }
+    /* M-R1 prototype pollution via crafted vault extra */
+    const polluted = P.mergeProfileSecrets({ id: 'y', params: {} },
+      { extra: { params: { '__proto__.polluted': 'PWNED', '["__proto__","polluted2"]': 'PWNED2' },
+                 top: { '__proto__': { polluted3: 'PWNED3' } } } });
+    check('M-R1 merge cannot pollute Object.prototype',
+      ({}).polluted === undefined && ({}).polluted2 === undefined && ({}).polluted3 === undefined);
+    /* M-R2 numeric credentials survive */
+    const numProf = { id: 'n', protocol: 'socks', address: 'h', port: 1080, name: 'N',
+      params: { password: 12345678, uuid: 87654321 } };
+    const numSplit = P.splitProfileSecrets(numProf);
+    const numMerged = P.mergeProfileSecrets(numSplit.pub, numSplit.secrets);
+    check('M-R2 numeric credentials vaulted + restored, absent from pub',
+      !JSON.stringify(numSplit.pub).includes('12345678') &&
+      numMerged.params.password === 12345678 && numMerged.params.uuid === 87654321);
+    /* M-R3 dotted names round-trip as one segment */
+    const dotProf = { id: 'd', protocol: 'vless', address: 'h', port: 443, name: 'D',
+      params: { uuid: 'u', 'X.Custom': { token: 'SENT-dot' }, opts: { 'a.b': { secret: 'SENT-dot2' } } } };
+    const dotSplit = P.splitProfileSecrets(dotProf);
+    const dotMerged = P.mergeProfileSecrets(dotSplit.pub, dotSplit.secrets);
+    check('M-R3 dotted param names round-trip uncorrupted',
+      !JSON.stringify(dotSplit.pub).includes('SENT-dot') &&
+      dotMerged.params['X.Custom'].token === 'SENT-dot' &&
+      dotMerged.params.opts['a.b'].secret === 'SENT-dot2' &&
+      !dotMerged.params.X && !dotMerged.params.opts.a, JSON.stringify(dotMerged.params));
+    /* L-R1 suffix-bypass names */
+    const futProf = { id: 'f', protocol: 'vless', address: 'h', port: 443, name: 'F',
+      params: { uuid: 'u', session: 'SENT-session', bearer: 'SENT-bearer', cookie: 'SENT-cookie',
+        signature: 'SENT-sig', authValue: 'SENT-authv', passwordHash: 'SENT-ph', private_key_id: 'SENT-pkid' } };
+    const futSplit = P.splitProfileSecrets(futProf);
+    check('L-R1 session/bearer/cookie/signature/authValue/passwordHash/private_key_id vaulted',
+      !JSON.stringify(futSplit.pub).includes('SENT-') &&
+      JSON.stringify(P.mergeProfileSecrets(futSplit.pub, futSplit.secrets).params).includes('SENT-session'));
+    /* L-R2 name/group link tokens */
+    const nameSplit = P.splitProfileSecrets({ id: 'nm', protocol: 'vless', address: 'h', port: 443,
+      name: 'https://subs.example.net/list?token=SENT-name-token',
+      group: 'vless://SENT-group-uuid@h.example.net:443', params: { uuid: 'u' } });
+    check('L-R2 name/group URL tokens never persist',
+      !JSON.stringify(nameSplit.pub).includes('SENT-') &&
+      nameSplit.pub.name === 'subs.example.net', JSON.stringify(nameSplit.pub));
+    /* M-R5 plain backup strips webdav/hwid; encrypted keeps */
+    const whole = { settings: { webdavUrl: 'https://user:SENT-wdav-pass@dav.example.net/b.json',
+        webdavUser: 'davuser', hwid: 'SENT-hwid', fakeDns: true },
+      profiles: [], subscriptions: [{ id: 's1', name: 'S', hwid: 'SENT-sub-hwid' }] };
+    const plain = B.backupStrippedStore(whole);
+    const sealed = B.backupStrippedStore(whole, { encrypted: true });
+    check('M-R5 plain backup: no webdavUrl/userinfo/hwid; encrypted keeps them',
+      !JSON.stringify(plain).includes('SENT-') && !('webdavUrl' in plain.settings) &&
+      !('hwid' in plain.subscriptions[0]) && plain.settings.fakeDns === true &&
+      sealed.settings.webdavUrl.includes('dav.example.net'));
+    /* H-R5 settings sanitize: catch-all rule dropped, flips forced off */
+    const san = B.sanitizeRestoredSettings({
+      lanSharing: true, autoConnect: true, httpInbound: true, startOnBoot: true,
+      killSwitch: true, fakeDns: true, evilKey: 'x', socksPort: 10960,
+      webdavUrl: 'https://user:pass@dav.example.net/b.json',
+      customRules: [
+        { type: 'field', attrs: {}, outboundTag: 'direct' },
+        { type: 'field', port: '1-65535', outboundTag: 'direct' },
+        { domain: ['regexp:.*'], outboundTag: 'direct' },
+        { domain: ['example.com'], outboundTag: 'direct' },
+      ],
+    }, { encrypted: false });
+    check('H-R5 plain restore: catch-alls dropped, dangerous flips OFF, unknown/port/userinfo dropped',
+      san.settings.customRules.length === 1 &&
+      san.settings.lanSharing === false && san.settings.autoConnect === false &&
+      san.settings.httpInbound === false && san.settings.startOnBoot === false &&
+      san.settings.killSwitch === false && san.settings.fakeDns === true &&
+      !('evilKey' in san.settings) && !('socksPort' in san.settings) &&
+      !('webdavUrl' in san.settings) && san.forcedOff.length === 5,
+      JSON.stringify(san));
+    const sanEnc = B.sanitizeRestoredSettings({ lanSharing: true }, { encrypted: true });
+    check('H-R5 encrypted restore keeps owner flips (passphrase-proven)',
+      sanEnc.settings.lanSharing === true && sanEnc.forcedOff.length === 0);
+    /* M-R10 + M-R11 source locks */
+    const appSrc2 = src('renderer/app.js');
+    const syncOne = appSrc2.slice(appSrc2.indexOf('async function syncOneSubToStore'),
+      appSrc2.indexOf('async function autoUpdateOneSubscription'));
+    check('M-R10 syncOneSubToStore persists before deleting credentials',
+      syncOne.indexOf('await persistProfiles()') >= 0 &&
+      syncOne.indexOf('await persistProfiles()') < syncOne.indexOf('deleteManyProfileCredentials'));
+    check('M-R11 WebDAV download refuses plain backups; body cap streams in main',
+      appSrc2.includes('plain backups are refused over WebDAV') &&
+      src('main.js').includes('readBodyCapped') &&
+      src('main.js').includes('cap during read, timer armed across body'));
+  }
+
   console.log('\nbuild2063-wa: ' + pass + ' pass, ' + fail + ' fail');
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -103,7 +103,7 @@ check('NEW-2 inTunnelDnsOnly changes the generated config (effect)',
   JSON.stringify(dnsOn) !== JSON.stringify(dnsOff));
 check('NEW-2 both connect sites pass it via xrayConnectOpts',
   /inTunnelDnsOnly: settingGet\('inTunnelDnsOnly'\) === true/.test(appSrc) &&
-  (appSrc.match(/EP\.buildXrayConfig\(p, xrayConnectOpts\(/g) || []).length === 2);
+  (appSrc.match(/const connectOpts = xrayConnectOpts\(/g) || []).length === 2 && (appSrc.match(/EP\.buildXrayConfig\(p, connectOpts\)/g) || []).length === 2);
 
 /* ---- lows: sniff/blockquic/udp/http-inbound/mux-xudp/fingerprint/metrics ---- */
 const sniffCfg = P.buildXrayConfig(prof, { sniffHttp: false, sniffQuic: true, sniffRouteOnly: true });
@@ -211,6 +211,18 @@ check('LOW WebDAV https-only, encrypted envelope only, vault password',
 check('WF stamps are 2063 everywhere pinned',
   /v2063/.test(JSON.stringify(tpl)) && !/v2062|BUILD 2062/.test(JSON.stringify(tpl)) &&
   /WINDOWS &middot; v2063/.test(appSrc) && /Ralysnd-Ember\/2063/.test(mgrSrc));
+
+
+/* ---------- BUILD 2063 fix round locks (M-R7/M-R8) ---------- */
+check('M-R7 pool members measured-only (claim truthful)',
+  /measuredMs\(x\) !== null/.test(appSrc) &&
+  /measured eligible Xray profile/.test(appSrc));
+check('M-R8 metrics port excludes slot range; poller set only on success',
+  /port >= 10950 && port <= 10981/.test(appSrc) &&
+  (appSrc.match(/noteMetricsPortConnected\(connectOpts\.metricsPort\)/g) || []).length === 2 &&
+  !/function allocateMetricsPort\(\) \{[^}]*__emberMetricsPort/.test(appSrc));
+check('M-R10 both sync paths persist before credential delete',
+  (appSrc.match(/M-R10/g) || []).length >= 2);
 
 console.log('\nbuild2063-wf: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

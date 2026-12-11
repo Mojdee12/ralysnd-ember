@@ -138,6 +138,32 @@ async function bridgeArgs(perApp) {
     !src('renderer/templates.json').includes('Android ›') &&
     src('renderer/templates.json').includes('guards V2Ray, Mozilla and Lantern'));
 
+
+  /* ---------- BUILD 2063 fix round locks (L-R5/H-R6 verdict) ---------- */
+  {
+    const { identifyLanternAdapter: identify2 } = require('../host/integration.js');
+    const baselineMap = new Map([[1, 'Wi-Fi\u0000Intel'], [5, 'Old\u0000OldDesc']]);
+    check('L-R5 index reuse by foreign adapter is fresh, not the baseline row',
+      identify2([{ index: 1, alias: 'Wi-Fi', description: 'Intel' },
+                 { index: 5, alias: 'Lantern', description: 'Wintun' }], baselineMap) === 5);
+    check('L-R5 pinned identity matches across renumbering, foreign reuse refused',
+      identify2([{ index: 12, alias: 'Lantern', description: 'Wintun' },
+                 { index: 5, alias: 'Foreign', description: 'Other' }],
+        baselineMap, 'Lantern\u0000Wintun') === 12 &&
+      throws(() => identify2([{ index: 5, alias: 'Foreign', description: 'Other' }],
+        baselineMap, 'Lantern\u0000Wintun'), /no longer present/));
+    /* H-R6 verdict by effect: extract tunProofVerdict */
+    const ctrlSrc2 = src('renderer/controllers.js');
+    const vStart = ctrlSrc2.indexOf('function tunProofVerdict');
+    const vEnd = ctrlSrc2.indexOf('async function fetchThroughTunProof', vStart);
+    const verdict = eval(ctrlSrc2.slice(vStart, vEnd) + ';tunProofVerdict');
+    check('H-R6 proof fails when exit IPs differ (direct traffic)',
+      verdict({ systemOk: true, systemIp: '198.51.100.10', socksIp: '203.0.113.20' }).ok === false &&
+      verdict({ systemOk: true, systemIp: '203.0.113.20', socksIp: '203.0.113.20' }).ok === true &&
+      verdict({ shellDirect: true, socksIp: '203.0.113.20' }).via === 'socks+bridge' &&
+      verdict({ shellDirect: true, socksIp: null }).ok === false);
+  }
+
   console.log('\nbuild2063-we: ' + pass + ' pass, ' + fail + ' fail');
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('CRASH', e); process.exit(1); });

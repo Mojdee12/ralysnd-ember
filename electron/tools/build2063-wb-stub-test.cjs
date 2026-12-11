@@ -456,6 +456,91 @@ check('NEW-4 Stop uses the win-fresh btn-red shape with progress', /btn btn-red"
       JSON.stringify({ started, done: state.done }));
   }
 
+
+  /* ---------- BUILD 2063 fix round locks (H-R2/H-R3/M-R8/M-R9, 16) ---------- */
+  {
+    const M = require(path.join(ROOT, 'host', 'v2ray-manager.js'));
+    check('OWNER 16: host ping concurrency default locked at 16',
+      M.PING_CONCURRENCY_DEFAULT === 16);
+    const subsSrc = src('renderer/v2ray-subs.js');
+    check('OWNER 16: renderer default 16, no hidden settings knob',
+      /PING_CONCURRENCY_DEFAULT = 16/.test(subsSrc) &&
+      !/settings\.pingConcurrency/.test(subsSrc));
+    const { EventEmitter } = require('events');
+    function fakeChild2() {
+      const child = new EventEmitter();
+      child.exitCode = null; child.killed = false; child.kills = [];
+      child.stdin = { write: () => {}, end: () => {} };
+      child.stderr = new EventEmitter();
+      child.kill = (sig) => { child.kills.push(sig || 'SIGTERM'); child.killed = true;
+        child.exitCode = 1; setImmediate(() => child.emit('exit', 1)); return true; };
+      return child;
+    }
+    /* H-R2: sing-box batch item spawns the sing-box exe + run -c */
+    {
+      const spawns = [];
+      const assigned = [];
+      const mgr = M.createV2rayManager({
+        corePaths: { path: (k) => '/bin/' + k },
+        job: { assign: (c) => { assigned.push(c); return null; } },
+        spawnImpl: (exe, args) => { spawns.push({ exe, args }); return fakeChild2(); },
+      });
+      const sbCfg = JSON.stringify({ inbounds: [{ type: 'socks', listen: '127.0.0.1', listen_port: 10950 }], outbounds: [{ type: 'direct' }] });
+      await mgr.pingBatch({ runId: 'fix-sb', items: [{ key: 0, configText: sbCfg, engine: 'singbox', prefilter: false }], final: true });
+      let st;
+      for (let i = 0; i < 60; i++) { st = await mgr.pingBatchState({ runId: 'fix-sb', since: 0 }); if (st.finished) break; await new Promise(r => setTimeout(r, 50)); }
+      check('H-R2 sing-box ping spawns sing-box exe with run -c (never xray)',
+        spawns.length >= 1 && spawns[0].exe === '/bin/singbox' &&
+        spawns[0].args[0] === 'run' && spawns[0].args[1] === '-c', JSON.stringify(spawns));
+      check('H-R3 ping child assigned to kill-on-host-death job', assigned.length >= 1);
+      /* M-R9: dispatch to finished batch refused by name */
+      let dispatchErr = '';
+      try { await mgr.pingBatch({ runId: 'fix-sb', items: [{ key: 1, configText: sbCfg, engine: 'singbox' }], final: true }); }
+      catch (e) { dispatchErr = String(e.message || e); }
+      check('M-R9 dispatch to finished batch refused by name',
+        /already finished|dispatch is already closed/.test(dispatchErr), dispatchErr);
+    }
+    /* H-R3: second concurrent batch refused; cancel-all kills speed child */
+    {
+      const mgr = M.createV2rayManager({
+        corePaths: { path: (k) => '/bin/' + k },
+        measureImpl: async () => { await new Promise(r => setTimeout(r, 400)); return { ms: 1 }; },
+      });
+      const cfg = JSON.stringify({ inbounds: [{ protocol: 'socks', port: 10950 }], outbounds: [] });
+      await mgr.pingBatch({ runId: 'fix-a', items: [{ key: 0, configText: cfg }], final: false });
+      let secondErr = '';
+      try { await mgr.pingBatch({ runId: 'fix-b', items: [{ key: 0, configText: cfg }], final: true }); }
+      catch (e) { secondErr = String(e.message || e); }
+      check('H-R3 second concurrent ping batch refused (reload collision)',
+        /another ping run is already running/.test(secondErr), secondErr);
+      await mgr.cancelPingRun({});
+      const intSrc = src('host/integration.js');
+      const quitSrc = src('host/quit-settle.js');
+      const mainSrc = src('main.js');
+      check('H-R3 job wired integration->manager; quit settle cancels ping',
+        intSrc.includes('job: deps.job') && quitSrc.includes('this.ping.cancel') &&
+        quitSrc.includes('cancelSync') && mainSrc.includes("svcRouter('v2ray.cancelPingRun', {})"));
+    }
+    /* M-R8: occupied scratch port refused, never measured through */
+    {
+      const net = require('net');
+      const server = net.createServer(() => {});
+      await new Promise(r => server.listen(0, '127.0.0.1', r));
+      const port = server.address().port;
+      let spawned = 0;
+      const mgr = M.createV2rayManager({
+        corePaths: { path: (k) => '/bin/' + k },
+        spawnImpl: () => { spawned++; return fakeChild2(); },
+      });
+      let err = '';
+      try { await mgr.pingProfile({ configText: '{}', socksPort: port }); }
+      catch (e) { err = String(e.message || e); }
+      server.close();
+      check('M-R8 occupied scratch port refused pre-spawn (slot identity)',
+        /already in use/.test(err) && spawned === 0, err + ' spawned=' + spawned);
+    }
+  }
+
   console.log('\nbuild2063-wb: ' + pass + ' passed, ' + fail + ' failed');
   if (fail) { console.log('FAILURES: ' + failures.join(' | ')); process.exit(1); }
 })().catch((e) => { console.error('SUITE ERROR', e); process.exit(1); });

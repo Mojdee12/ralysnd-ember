@@ -600,10 +600,13 @@ function mergeProfileSecrets(pub, secrets) {
   if (!pub || typeof pub !== 'object') return pub;
   const out = Object.assign({}, pub);
   const s = (secrets && typeof secrets === 'object') ? secrets : {};
-  const pr = (out.params && typeof out.params === 'object') ? Object.assign({}, out.params) : null;
+  /* Deep clone: merging into shallow-copied nested objects
+   * would mutate the persisted pub form in place. */
+  const pr = (out.params && typeof out.params === 'object')
+    ? JSON.parse(JSON.stringify(out.params)) : null;
   if (pr) {
     for (const k of CREDENTIAL_PARAM_KEYS) if (isSecretValue(s[k])) pr[k] = s[k];
-    for (const k of OPAQUE_PARAM_KEYS) if (isOpaqueValue(s[k])) pr[k] = s[k];
+    for (const k of OPAQUE_PARAM_KEYS) if (isOpaqueValue(s[k])) pr[k] = JSON.parse(JSON.stringify(s[k]));
     if (isSecretValue(s.shadowTlsPassword) && pr.shadowTls && typeof pr.shadowTls === 'object') {
       pr.shadowTls = Object.assign({}, pr.shadowTls, { password: s.shadowTlsPassword });
     }
