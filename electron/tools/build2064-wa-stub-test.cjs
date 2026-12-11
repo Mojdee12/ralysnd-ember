@@ -923,6 +923,68 @@ check('F6 H-1R3 dns.hosts proof-host loopback refused; public pin builds',
     advHostsCfg({ 'speed.cloudflare.com': '104.16.0.1',
       'node.example.net': '203.0.113.9' }))),
     { socksPort: 10808, proofUdp: true }).proofInbound.tag === 'socks-in');
+/* F7 H-1R5: matcher spellings round 5 binary-proved
+ * (fetch 200) — dot-prefixed domain: value is a
+ * dot-suffix (subdomains, not apex), and regexp: keys
+ * are always unknown (RE2 POSIX/Unicode classes compile
+ * in JS with different meaning, so a JS no-match proved
+ * nothing). Proof-host loopback refuses in the same
+ * spellings (positive-only translated regexp check). */
+const hostsBuild = (hosts, address, port) =>
+  P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg(hosts, address, port))),
+    { socksPort: 10808, proofUdp: true }).proofInbound.tag === 'socks-in';
+check('F7 H-1R5 dot-suffix domain: and regexp: hosts re-entry refused by name',
+  hostsRefused({ 'domain:.example.net': '127.0.0.1' }) &&
+  hostsRefused({ 'domain:.EXAMPLE.NET': '127.0.0.1' }) &&
+  hostsRefused({ 'domain:.example.net': ['203.0.113.9', '127.0.0.1'] }) &&
+  hostsRefused({ 'regexp:^[[:alpha:]]+\\.example\\.net$': '127.0.0.1' }) &&
+  hostsRefused({ 'regexp:^\\p{L}+\\.example\\.net$': '127.0.0.1' }) &&
+  hostsRefused({ 'regexp:^[[:alpha:]]+\\.example\\.net$': 'alias.example.net',
+    'alias.example.net': '127.0.0.1' }));
+check('F7 H-1R5 legit neighbours still build (double-dot / plain suffix / apex / geosite+regexp alone / remote)',
+  /* Core does not honour these keys (binary fetch 000). */
+  hostsBuild({ 'domain:..example.net': '127.0.0.1' }) &&
+  hostsBuild({ 'example.net': '127.0.0.1' }) &&
+  /* Dot-suffix excludes the apex: dialling node.example.net
+   * itself is not mapped by domain:.node.example.net. */
+  hostsBuild({ 'domain:.node.example.net': '127.0.0.1' }) &&
+  /* Unknown keys alone (no own-port hostname dial) build. */
+  hostsBuild({ 'geosite:category-ads-all': '127.0.0.1' },
+    'node.example.net', 443) &&
+  hostsBuild({ 'regexp:^ads\\.example\\.com$': '127.0.0.1' },
+    'node.example.net', 443) &&
+  hostsBuild({ 'regexp:^[[:alpha:]]+\\.example\\.net$': '127.0.0.1' },
+    'node.example.net', 443) &&
+  /* Remote (non-loopback) mappings build, regexp included. */
+  hostsBuild({ 'node.example.net': '203.0.113.9' }) &&
+  hostsBuild({ 'regexp:^[[:alpha:]]+\\.example\\.net$': '203.0.113.9' }) &&
+  hostsBuild({ 'domain:.example.net': '203.0.113.9' }));
+check('F7 H-1R5 proof-host loopback refused in dot-suffix/POSIX/Unicode spellings; neighbours build',
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'domain:.cloudflare.com': '127.0.0.1' },
+      'node.example.net', 443))),
+    { socksPort: 10808, proofUdp: true }), /proof host/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'regexp:^[[:alpha:]]+\\.cloudflare\\.com$': '127.0.0.1' },
+      'node.example.net', 443))),
+    { socksPort: 10808, proofUdp: true }), /proof host/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'regexp:^\\p{L}+\\.cloudflare\\.com$': '127.0.0.1' },
+      'node.example.net', 443))),
+    { socksPort: 10808, proofUdp: true }), /proof host/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'regexp:^speed\\.cloudflare\\.com$': '127.0.0.1' },
+      'node.example.net', 443))),
+    { socksPort: 10808, proofUdp: true }), /proof host "speed\.cloudflare\.com"/) &&
+  throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
+    advHostsCfg({ 'regexp:^[[:alpha:]]+\\.cloudflare\\.com$': 'alias.example.net',
+      'alias.example.net': '127.0.0.1' }, 'node.example.net', 443))),
+    { socksPort: 10808, proofUdp: true }), /proof host/) &&
+  /* Public-IP pinning and unevaluable geosite: still build. */
+  hostsBuild({ 'domain:.cloudflare.com': '104.16.0.1' },
+    'node.example.net', 443) &&
+  hostsBuild({ 'geosite:google': '127.0.0.1' }, 'node.example.net', 443));
 check('F6 H-1R3 malformed dns/hosts shapes refuse by name (core rejects/panics)',
   throws(() => P.buildCustomXrayConfig(P.parseCustomJson(JSON.stringify(
     advHostsCfg({ 'node.example.net': null }))),
@@ -1247,6 +1309,15 @@ const bin = process.env.EMBER_XRAY_BIN;
         advHostsCfg({ 'node.example.net': '127.0.0.1' })],
       ['F6 H-1R4 real binary accepts raw empty-selector balancer (gate must refuse it)',
         advBalCfg([''])],
+      /* F7 H-1R5: the three round-5 spellings likewise load
+       * in the core (live fetch 200/200 each, rig-verified) —
+       * the builder refusals above are the only barrier. */
+      ['F7 H-1R5 real binary accepts raw domain:.example.net hosts shape (gate must refuse it)',
+        advHostsCfg({ 'domain:.example.net': '127.0.0.1' })],
+      ['F7 H-1R5 real binary accepts raw POSIX regexp hosts shape (gate must refuse it)',
+        advHostsCfg({ 'regexp:^[[:alpha:]]+\\.example\\.net$': '127.0.0.1' })],
+      ['F7 H-1R5 real binary accepts raw Unicode regexp hosts shape (gate must refuse it)',
+        advHostsCfg({ 'regexp:^\\p{L}+\\.example\\.net$': '127.0.0.1' })],
     ]) {
       const rawF6 = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
         { input: JSON.stringify(rawCfg), encoding: 'utf8', timeout: 20000 });
