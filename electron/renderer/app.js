@@ -1441,9 +1441,12 @@ async function paintV2raySubs() {
       /* BUILD 2060 win-fresh (P20): the approved sample marks EVERY
        * measured row Fast (<=120 ms) or Slow, and the flag chip is the
        * country code from the host's 2-letter prefix (de1 -> DE) with
-       * the protocol glyph as fallback. */
-      const flagM = /^([a-z]{2})\d/i.exec((r.address || '').split('.')[0] || '');
-      const flag = flagM ? flagM[1].toUpperCase() : protoGlyph({ protocol: r.protocol });
+       * the protocol glyph as fallback.
+       * BUILD 2062 (scan M-2): reuse profileFlag (which gates on the
+       * real ISO 3166-1 set via countryCodeOf) instead of stamping
+       * any 2-letter+digit prefix — ab1/go9 used to paint a
+       * fabricated flag here. */
+      const flag = profileFlag(r);
       const health = isSel ? '<div class="h sel">Selected</div>'
         : (typeof r.ms === 'number') ? (r.ms <= 120 ? '<div class="h h-ok">Fast</div>' : '<div class="h h-slow">Slow</div>')
         : r.error ? '<div class="h" style="color:var(--red)">' + esc(String(r.error).slice(0, 40)) + '</div>' : '';

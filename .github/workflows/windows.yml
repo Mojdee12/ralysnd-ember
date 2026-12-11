@@ -123,7 +123,8 @@ jobs:
           # on the Build step, the electron-build stage, until
           # a consumer is named; see the stage split note.)
           EMBER_REGIONHOP_DEFAULTS_B64: ${{ secrets.EMBER_REGIONHOP_DEFAULTS_B64 }}
-        run: ./scripts/build-windows.ps1 -Stage Build
+        # BUILD 2062 (scan M-1): pass the build number explicitly — the ps1 default is the same 2062, so a future default drift cannot silently mis-stamp build.json.
+        run: ./scripts/build-windows.ps1 -Stage Build -BuildNumber 2062
 
       - name: ContractSuite
         shell: pwsh
