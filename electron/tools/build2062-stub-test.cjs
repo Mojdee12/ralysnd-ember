@@ -1558,6 +1558,64 @@ function loadSubs(stub) {
         return vm.runInContext('trafficPoller.failStreak', w6Ctx) === 0 && dead.length === 2 && dead[1][0] === false;
       })());
   }
+
+  // ---------- BUILD 2062 FIX (review W-7): disconnect sysproxy restore failure is surfaced + retried ----------
+  {
+    const w7Ctx = vm.createContext({
+      console, Buffer,
+      __notes: [], __logs: [], __restoreCalls: 0, __restoreScript: [],
+      settingGet: () => false,
+      v2rayLiveSocksPort: () => 10808,
+      isConnectedWord: (w) => w === 'Connected',
+      showSvcNote: (m) => { w7Ctx.__notes.push(String(m)); },
+      shellLog: (l) => { w7Ctx.__logs.push(String(l)); },
+      svc: async (method) => {
+        if (method !== 'sysproxy.restore') throw new Error('unexpected svc ' + method);
+        w7Ctx.__restoreCalls++;
+        const next = w7Ctx.__restoreScript.shift();
+        if (next instanceof Error) throw next;
+        return next;
+      },
+    });
+    vm.runInContext('let activeSysproxyServer = null;', w7Ctx);
+    const sysFn = fixFn('sysproxyOnWord');
+    if (!sysFn) throw new Error('W-7: could not extract sysproxyOnWord');
+    vm.runInContext(sysFn, w7Ctx);
+    const settle = () => new Promise(r => setTimeout(r, 50));
+    check('REVIEW W-7 a clean restore is quiet (one call, no note)',
+      await (async () => {
+        vm.runInContext("__notes = []; __logs = []; __restoreCalls = 0; __restoreScript = [{ ours: false }]; activeSysproxyServer = 'socks=127.0.0.1:10808';", w7Ctx);
+        vm.runInContext("sysproxyOnWord('v2ray', 'Idle');", w7Ctx);
+        await settle();
+        return vm.runInContext('__restoreCalls', w7Ctx) === 1 && vm.runInContext('__notes', w7Ctx).length === 0;
+      })());
+    check('REVIEW W-7 ours:true (still pointing) retries once and succeeds quietly',
+      await (async () => {
+        vm.runInContext("__notes = []; __logs = []; __restoreCalls = 0; __restoreScript = [{ ours: true }, { ours: false }]; activeSysproxyServer = 'socks=127.0.0.1:10808';", w7Ctx);
+        vm.runInContext("sysproxyOnWord('v2ray', 'Idle');", w7Ctx);
+        await settle();
+        return vm.runInContext('__restoreCalls', w7Ctx) === 2 && vm.runInContext('__notes', w7Ctx).length === 0;
+      })());
+    check('REVIEW W-7 a twice-failed restore surfaces a loud note naming the server + a shell.log line',
+      await (async () => {
+        vm.runInContext("__notes = []; __logs = []; __restoreCalls = 0; __restoreScript = [new Error('helper timed out'), new Error('helper timed out')]; activeSysproxyServer = 'socks=127.0.0.1:10808';", w7Ctx);
+        vm.runInContext("sysproxyOnWord('v2ray', 'Idle');", w7Ctx);
+        await settle();
+        const notes = vm.runInContext('__notes', w7Ctx);
+        const logs = vm.runInContext('__logs', w7Ctx);
+        return vm.runInContext('__restoreCalls', w7Ctx) === 2 &&
+          notes.length === 1 && /could not be restored/.test(notes[0]) && notes[0].includes('socks=127.0.0.1:10808') &&
+          logs.length === 1 && /sysproxy restore FAILED/.test(logs[0]);
+      })());
+    check('REVIEW W-7 ours:true twice also surfaces (a resolved answer that leaves the proxy in place is a failure)',
+      await (async () => {
+        vm.runInContext("__notes = []; __logs = []; __restoreCalls = 0; __restoreScript = [{ ours: true }, { ours: true }]; activeSysproxyServer = 'socks=127.0.0.1:10808';", w7Ctx);
+        vm.runInContext("sysproxyOnWord('v2ray', 'Idle');", w7Ctx);
+        await settle();
+        const notes = vm.runInContext('__notes', w7Ctx);
+        return vm.runInContext('__restoreCalls', w7Ctx) === 2 && notes.length === 1 && /still points at/.test(notes[0]);
+      })());
+  }
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('SUITE CRASH: ' + (e && e.stack || e)); process.exit(1); });

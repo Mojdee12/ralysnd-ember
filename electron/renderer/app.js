@@ -5706,7 +5706,25 @@ function sysproxyOnWord(eng, word) {
   if (activeSysproxyServer) {
     const server = activeSysproxyServer;
     activeSysproxyServer = null;
-    svc('sysproxy.restore', { server }).catch(() => {});
+    /* BUILD 2062 FIX (review W-7): the restore failure was
+     * swallowed (.catch(() => {})) — the system proxy then
+     * stayed pointed at the dead local SOCKS port with no
+     * indication, and apps could not reach the internet. The
+     * helper answers {ours} (L-4): ours === false means our
+     * setting is gone; ours === true means it is STILL in
+     * place — that is a failure too, not a success. One retry,
+     * then a loud note naming the server + a shell.log line so
+     * the next PC log shows the attempt. (Quit is covered by
+     * the quit settle's own restore; this is the live
+     * disconnect, where the app stays open.) */
+    const restoreOnce = () => svc('sysproxy.restore', { server }).then(r => {
+      if (r && r.ours === false) return true;
+      throw new Error('the system proxy still points at ' + server);
+    });
+    restoreOnce().catch(() => restoreOnce()).catch(e => {
+      showSvcNote('Proxy mode: the Windows system proxy could not be restored (' + String((e && e.message) || e) + ') — it may still point at ' + server + '. Turn the proxy off in Windows Settings, or reconnect and disconnect again.');
+      shellLog('shell sysproxy restore FAILED server=' + server + ' error=' + String((e && e.message) || e));
+    });
   }
 }
 function lanternSessionOnWord(eng, word) {
